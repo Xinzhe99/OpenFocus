@@ -1,11 +1,39 @@
 """Streaming depth estimation returning a continuous frame index."""
 import ctypes
 from functools import lru_cache
+import sys
+
 import numpy as np
-from core.frame_storage import create_transient_frame as create_frame
-from core.frame_storage import frame_region
-from fusion_methods._openfocus_execution import (
-    execution_job, configure_rows, run_bands, cancellation_check,
+
+from core.frame_storage import create_transient_frame as create_frame, frame_region
+from fusion_methods._cpu_common import monotonic_progress
+from fusion_methods._openfocus_execution import cancellation_check, configure_rows, execution_job, run_bands
+
+_AXIS_BLOCK_ROWS = 2048
+_AXIS_COLUMN_PIXELS_PER_THREAD = 128 * 1024
+_AXIS_COLUMN_SERIAL_PIXELS = 256 * 1024
+_AXIS_ROW_PIXELS_PER_THREAD = 128 * 1024
+
+_DEPTH_HOOKS = (
+    ('fusion_methods._depth_kernel', (
+        ('axis_block', '_DEFAULT_AXIS_BLOCK'),
+        ('_pack_rows_T', '_DEFAULT_PACK_ROWS'),
+        ('_unpack_rows_T', '_DEFAULT_UNPACK_ROWS'),
+    )),
+    ('fusion_methods._openfocus_kernels', (('gray_rows', '_DEFAULT_GRAY_ROWS'),)),
+    ('fusion_methods._openfocus_depth_rows', tuple(
+        (name, f'_DEFAULT_{name.upper()}') for name in (
+            'activity_rows', 'detail_rows', 'smooth_detail_rows',
+            'initialize_detail_rows', 'select_detail_rows', 'detail_confidence_rows',
+            'apply_detail_rows', 'initialize_activity_rows', 'select_activity_rows',
+            'confidence_hist_rows', 'guide_rows', 'snap_rows',
+        )
+    )),
+    ('fusion_methods._openfocus_resample', (
+        ('_resample_rows', '_DEFAULT_RESAMPLE_ROWS'),
+        ('_fill_half_axis', '_DEFAULT_FILL_HALF_AXIS'),
+        ('_fill_linear_axis', '_DEFAULT_FILL_LINEAR_AXIS'),
+    )),
 )
 
 
@@ -35,8 +63,7 @@ def _weight(radius):
     half = np.float32(r / np.float32(3.0))
     exponent = np.float32(np.float32(1.0) / np.float32(half + half))
     value = np.float32(_powf32(np.float32(0.045999825), exponent) * np.float32(4096))
-    weight = max(1, int(value)) & ~1
-    return max(weight, 2)
+    return max(max(1, int(value)) & ~1, 2)
 
 
 def _validate_feather(feather):
@@ -47,8 +74,7 @@ def _validate_feather(feather):
 @lru_cache(maxsize=128)
 def _snap_lut(feather=0):
     exponent = np.float32((np.float32(13) - np.float32(feather)) / np.float32(3))
-    return np.array([int(np.float32(_powf32(np.float32(k) / np.float32(1024),
-                                          exponent) * np.float32(1024)))
+    return np.array([int(np.float32(_powf32(np.float32(k) / np.float32(1024), exponent) * np.float32(1024)))
                      for k in range(1025)], dtype=np.int64)
 
 
@@ -62,40 +88,10 @@ def _as_nd(arr):
 
 
 def _depth_native_hooks_default():
-    import sys
-    dk = sys.modules.get('fusion_methods._depth_kernel')
-    if dk is not None:
-        if not (dk.axis_block is getattr(dk, '_DEFAULT_AXIS_BLOCK', None)
-                and dk._pack_rows_T is getattr(dk, '_DEFAULT_PACK_ROWS', None)
-                and dk._unpack_rows_T is getattr(dk, '_DEFAULT_UNPACK_ROWS', None)):
-            return False
-    km = sys.modules.get('fusion_methods._openfocus_kernels')
-    if km is not None:
-        if km.gray_rows is not getattr(km, '_DEFAULT_GRAY_ROWS', None):
-            return False
-    dm = sys.modules.get('fusion_methods._openfocus_depth_rows')
-    if dm is not None:
-        for attr, def_attr in (
-            ('activity_rows', '_DEFAULT_ACTIVITY_ROWS'),
-            ('detail_rows', '_DEFAULT_DETAIL_ROWS'),
-            ('smooth_detail_rows', '_DEFAULT_SMOOTH_DETAIL_ROWS'),
-            ('initialize_detail_rows', '_DEFAULT_INITIALIZE_DETAIL_ROWS'),
-            ('select_detail_rows', '_DEFAULT_SELECT_DETAIL_ROWS'),
-            ('detail_confidence_rows', '_DEFAULT_DETAIL_CONFIDENCE_ROWS'),
-            ('apply_detail_rows', '_DEFAULT_APPLY_DETAIL_ROWS'),
-            ('initialize_activity_rows', '_DEFAULT_INITIALIZE_ACTIVITY_ROWS'),
-            ('select_activity_rows', '_DEFAULT_SELECT_ACTIVITY_ROWS'),
-            ('confidence_hist_rows', '_DEFAULT_CONFIDENCE_HIST_ROWS'),
-            ('guide_rows', '_DEFAULT_GUIDE_ROWS'),
-            ('snap_rows', '_DEFAULT_SNAP_ROWS'),
-        ):
-            if getattr(dm, attr, None) is not getattr(dm, def_attr, object()):
-                return False
-    rm = sys.modules.get('fusion_methods._openfocus_resample')
-    if rm is not None:
-        if not (rm._resample_rows is getattr(rm, '_DEFAULT_RESAMPLE_ROWS', None)
-                and rm._fill_half_axis is getattr(rm, '_DEFAULT_FILL_HALF_AXIS', None)
-                and rm._fill_linear_axis is getattr(rm, '_DEFAULT_FILL_LINEAR_AXIS', None)):
+    for mod_name, pairs in _DEPTH_HOOKS:
+        mod = sys.modules.get(mod_name)
+        if mod is not None and any(getattr(mod, attr, None) is not getattr(mod, def_attr, object())
+                                   for attr, def_attr in pairs):
             return False
     return True
 
@@ -105,15 +101,68 @@ def _native_axis_plan_i32(native, source_length, target_length, linear=False):
     indices_i64 = np.zeros((target_length, taps), dtype=np.int64)
     weights = np.zeros((target_length, taps), dtype=np.float32)
     counts_i64 = np.empty(target_length, dtype=np.int64)
-    if linear:
-        native.of_fill_linear_axis(int(source_length), indices_i64, weights, counts_i64)
-    else:
-        native.of_fill_half_axis(int(source_length), indices_i64, weights, counts_i64)
-    return (
-        np.ascontiguousarray(indices_i64, dtype=np.int32),
-        weights,
-        np.ascontiguousarray(counts_i64, dtype=np.int32),
-    )
+    (native.of_fill_linear_axis if linear else native.of_fill_half_axis)(
+        int(source_length), indices_i64, weights, counts_i64)
+    return (np.ascontiguousarray(indices_i64, dtype=np.int32),
+            weights, np.ascontiguousarray(counts_i64, dtype=np.int32))
+
+
+def _codes_to_depth(codes, step, cancel):
+    result = create_frame(codes.shape, np.float32)
+    inv_step = np.float32(step)
+
+    def convert(start, stop):
+        cancel()
+        result[start:stop] = codes[start:stop].astype(np.float32) / inv_step
+
+    run_bands(codes.shape[0], 128, convert, scratch_bytes=min(128, codes.shape[0]) * codes.shape[1] * 8)
+    return result
+
+
+def _finish_depth_output(depth_codes, step, cancel, gpu, device_callback, return_codes):
+    if device_callback is not None:
+        cancel()
+        from fusion_methods._openfocus_gpu import device_status
+        device_callback(device_status(gpu))
+    return depth_codes if return_codes else _codes_to_depth(depth_codes, step, cancel)
+
+
+def _resolve_with_warp(frame, warp, should_cancel):
+    from core.registration import _deferred_ecc_gpu
+    from core.source_frames import resolve_frame, without_source_cache_growth
+    with without_source_cache_growth():
+        token = _deferred_ecc_gpu.set(warp)
+        try:
+            return resolve_frame(frame, should_cancel=should_cancel)
+        finally:
+            _deferred_ecc_gpu.reset(token)
+
+
+def _build_guide_lut(hist, size):
+    threshold = int(np.float32(np.float32(size) * np.float32(0.009999999776482582)))
+    lo = int(np.searchsorted(np.cumsum(hist), threshold)) if threshold else 0
+    hi = (65535 - int(np.searchsorted(np.cumsum(hist[::-1]), threshold))) if threshold else 65535
+    positions = np.arange(4096, dtype=np.float64) * 65535.0 / 4095.0
+    span = max(hi - lo, 1)
+    return np.ascontiguousarray(65535.0 * np.sqrt(np.clip((positions - lo) / span, 0, 1)), dtype=np.float32)
+
+
+def _depth_radii(kernel_size):
+    radius = max(1, int(kernel_size or 17) // 2)
+    parameter = float(np.float64(radius) * np.float64(np.float32(0.075)))
+    return np.float32(parameter * 0.5), np.float32(parameter * 2.0)
+
+
+def _smooth_param(smoothing):
+    return np.float32(np.float32(smoothing) * np.float32(0.75) * np.float32(0.03125))
+
+
+def _radius_iir_params(extent, param):
+    r = np.float32(extent * param / np.float32(100))
+    if r == 0:
+        return 0, 0, 0
+    q = int(_weight(r))
+    return int(r), q, (4096 - q) >> 1
 
 
 def _fast_depth_map_half_native(
@@ -122,72 +171,45 @@ def _fast_depth_map_half_native(
     gpu, device_callback, live_preview, cancel,
 ):
     from core.registration import _deferred_ecc_gpu
-    from core.source_frames import resolve_frame, without_source_cache_growth
-    from fusion_methods.openfocus_ab import _frame_pass_workers
     from fusion_methods._openfocus_execution import _current
+    from fusion_methods.openfocus_ab import _frame_pass_workers
 
     shape = frames[0].shape[:2]
     gh, gw = int(shape[0]), int(shape[1])
     if gh <= 0 or gw <= 0:
         raise ValueError('Gray source dimensions must be positive')
     hh, hw = max(1, gh // 2), max(1, gw // 2)
-
     workers = _frame_pass_workers(frames, None, 'openfocus_b', thread_count, activity_only=True)
     job = _current.get()
     n_threads = max(1, int(job.workers if (job is not None and job.row_mode) else workers))
-
     v_half = _native_axis_plan_i32(native, gh, hh, linear=False)
     h_half = _native_axis_plan_i32(native, gw, hw, linear=False)
 
-    radius = max(1, int(kernel_size or 17) // 2)
-    parameter = float(np.float64(radius) * np.float64(np.float32(0.075)))
-    fine_parameter = np.float32(parameter * 0.5)
-    coarse_parameter = np.float32(parameter * 2.0)
+    fine_parameter, coarse_parameter = _depth_radii(kernel_size)
     extent = np.float32(max(hh, hw))
-    fine_radius = np.float32(extent * fine_parameter / np.float32(100))
-    coarse_radius = np.float32(extent * coarse_parameter / np.float32(100))
-    r_fine = int(fine_radius) if fine_radius != 0 else 0
-    q_fine = int(_weight(fine_radius)) if fine_radius != 0 else 0
-    t_fine = (4096 - q_fine) >> 1 if fine_radius != 0 else 0
-    r_coarse = int(coarse_radius) if coarse_radius != 0 else 0
-    q_coarse = int(_weight(coarse_radius)) if coarse_radius != 0 else 0
-    t_coarse = (4096 - q_coarse) >> 1 if coarse_radius != 0 else 0
-
-    smooth = np.float32(np.float32(smoothing) * np.float32(0.75) * np.float32(0.03125))
+    r_fine, q_fine, t_fine = _radius_iir_params(extent, fine_parameter)
+    r_coarse, q_coarse, t_coarse = _radius_iir_params(extent, coarse_parameter)
+    smooth = _smooth_param(smoothing)
     scale = np.float32(extent * smooth / np.float32(100))
-    step = 65535 // (len(frames) - 1)
     count = len(frames)
+    step = 65535 // (count - 1)
     reciprocal = ((1 << 32) + count - 1) // count
 
     half_buf = np.empty((hh, hw), dtype=np.uint16)
     work_buf = np.empty((hh, hw), dtype=np.uint16)
-    best = create_frame((hh, hw), np.uint16)
-    depth = create_frame((hh, hw), np.uint16)
+    best, depth = create_frame((hh, hw), np.uint16), create_frame((hh, hw), np.uint16)
     votes = create_frame((hh, hw), np.uint16) if scale != 0 else None
-    if preserve_detail:
-        detail_buf = np.empty((hh, hw), dtype=np.uint16)
-        detail_best = create_frame((hh, hw), np.uint16)
-        detail_second = create_frame((hh, hw), np.uint16)
-        detail_winner = create_frame((hh, hw), np.uint16)
-    else:
-        detail_buf = detail_best = detail_second = detail_winner = None
+    detail_buf = np.empty((hh, hw), dtype=np.uint16) if preserve_detail else None
+    detail_best = create_frame((hh, hw), np.uint16) if preserve_detail else None
+    detail_second = create_frame((hh, hw), np.uint16) if preserve_detail else None
+    detail_winner = create_frame((hh, hw), np.uint16) if preserve_detail else None
 
-    best_nd = _as_nd(best)
-    depth_nd = _as_nd(depth)
-    votes_nd = _as_nd(votes)
-    db_nd = _as_nd(detail_best)
-    ds_nd = _as_nd(detail_second)
-    dw_nd = _as_nd(detail_winner)
-
+    best_nd, depth_nd, votes_nd = _as_nd(best), _as_nd(depth), _as_nd(votes)
+    db_nd, ds_nd, dw_nd = _as_nd(detail_best), _as_nd(detail_second), _as_nd(detail_winner)
     warp = _deferred_ecc_gpu.get()
     for index in range(count):
         cancel()
-        with without_source_cache_growth():
-            token = _deferred_ecc_gpu.set(warp)
-            try:
-                pixels = resolve_frame(frames[index], should_cancel=should_cancel)
-            finally:
-                _deferred_ecc_gpu.reset(token)
+        pixels = _resolve_with_warp(frames[index], warp, should_cancel)
         cancel()
         if pixels.shape[:2] != shape:
             raise ValueError('OpenFocus depth requires frames with matching shapes')
@@ -196,25 +218,16 @@ def _fast_depth_map_half_native(
         src_scale = 256 if pixels.dtype == np.uint8 else 1
         first = index == 0
         det_target = (db_nd if first else detail_buf) if preserve_detail else None
-        act_target = best_nd if first else work_buf
         with frame_region(pixels) as source:
             native.of_b_prepare_half_and_detail(
-                _as_nd(source), half_buf, det_target,
-                v_half[0], v_half[1], v_half[2],
-                h_half[0], h_half[1], h_half[2],
-                int(src_scale), n_threads,
-            )
+                _as_nd(source), half_buf, det_target, *v_half, *h_half, int(src_scale), n_threads)
         del pixels
         cancel()
         native.of_b_activity_and_select(
-            half_buf, act_target, det_target,
-            best_nd, depth_nd, votes_nd,
-            db_nd, ds_nd, dw_nd,
-            int(q_fine), int(t_fine), int(r_fine),
-            int(q_coarse), int(t_coarse), int(r_coarse),
-            int(index * step), int(reciprocal),
-            first, bool(preserve_detail), n_threads,
-        )
+            half_buf, best_nd if first else work_buf, det_target, best_nd, depth_nd, votes_nd,
+            db_nd, ds_nd, dw_nd, int(q_fine), int(t_fine), int(r_fine),
+            int(q_coarse), int(t_coarse), int(r_coarse), int(index * step), int(reciprocal),
+            first, bool(preserve_detail), n_threads)
         if live_preview is not None:
             live_preview.show_positions(depth, index, count, step * (count - 1))
         if progress_callback is not None:
@@ -222,34 +235,19 @@ def _fast_depth_map_half_native(
 
     del half_buf, work_buf, detail_buf
     cancel()
-
     hist = np.zeros(65536, np.int64) if votes is not None else None
     if preserve_detail or votes is not None:
-        native.of_depth_post_confidence_and_hist(
-            best_nd, votes_nd, db_nd, ds_nd, hist, n_threads,
-        )
+        native.of_depth_post_confidence_and_hist(best_nd, votes_nd, db_nd, ds_nd, hist, n_threads)
     del detail_best, db_nd, votes, votes_nd
     cancel()
-
     if hist is not None:
-        threshold = int(np.float32(np.float32(best_nd.size) * np.float32(0.009999999776482582)))
-        lo = int(np.searchsorted(np.cumsum(hist), threshold)) if threshold else 0
-        hi = (65535 - int(np.searchsorted(np.cumsum(hist[::-1]), threshold))
-              if threshold else 65535)
+        guide_lut = _build_guide_lut(hist, best_nd.size)
         del hist
-        positions = np.arange(4096, dtype=np.float64) * 65535.0 / 4095.0
-        span = max(hi - lo, 1)
-        guide_lut = np.ascontiguousarray(
-            65535.0 * np.sqrt(np.clip((positions - lo) / span, 0, 1)), dtype=np.float32,
-        )
         native.of_depth_guide_parallel(best_nd, guide_lut, n_threads)
         cancel()
         low = np.float32(extent * np.float32(smooth * np.float32(64)) / np.float32(100))
-        tm = (4096 - _weight(scale)) >> 1
-        tl = (4096 - _weight(low)) >> 1
-        r_guide = int(scale)
-        t_x = _axis_threads(hh * hw, 1, n_threads)
-        t_y = _axis_threads(hh * hw, 0, n_threads)
+        tm, tl, r_guide = (4096 - _weight(scale)) >> 1, (4096 - _weight(low)) >> 1, int(scale)
+        t_x, t_y = _axis_threads(hh * hw, 1, n_threads), _axis_threads(hh * hw, 0, n_threads)
         guided_tmp = np.empty((hh, hw), dtype=np.uint16)
         for _ in range(2):
             native.of_depth_axis_iir(depth_nd, best_nd, guided_tmp, 0, 0, tm, tl, r_guide, 1, t_x)
@@ -258,47 +256,17 @@ def _fast_depth_map_half_native(
             cancel()
         del guided_tmp
     del best, best_nd
-
     snap_lut = _snap_lut_i32(feather) if (step >> 1) else None
     if snap_lut is not None or preserve_detail:
-        native.of_depth_snap_and_detail_parallel(
-            depth_nd, snap_lut, int(step), ds_nd, dw_nd, n_threads,
-        )
+        native.of_depth_snap_and_detail_parallel(depth_nd, snap_lut, int(step), ds_nd, dw_nd, n_threads)
     del detail_second, detail_winner, ds_nd, dw_nd
     cancel()
-
-    v_lin = _native_axis_plan_i32(native, hh, gh, linear=True)
-    h_lin = _native_axis_plan_i32(native, hw, gw, linear=True)
     full_depth = create_frame((gh, gw), np.uint16)
     native.of_resample_u16_parallel(
-        depth_nd, _as_nd(full_depth),
-        v_lin[0], v_lin[1], v_lin[2],
-        h_lin[0], h_lin[1], h_lin[2],
-        n_threads,
-    )
+        depth_nd, _as_nd(full_depth), *_native_axis_plan_i32(native, hh, gh, linear=True),
+        *_native_axis_plan_i32(native, hw, gw, linear=True), n_threads)
     del depth, depth_nd
-    cancel()
-
-    if device_callback is not None:
-        from fusion_methods._openfocus_gpu import device_status
-        device_callback(device_status(gpu))
-    if return_codes:
-        return full_depth
-    result = create_frame(full_depth.shape, np.float32)
-    inv_step = np.float32(step)
-    def convert(start, stop):
-        cancel()
-        result[start:stop] = full_depth[start:stop].astype(np.float32) / inv_step
-    run_bands(full_depth.shape[0], 128, convert,
-              scratch_bytes=min(128, full_depth.shape[0]) * full_depth.shape[1] * 8)
-    return result
-
-
-_AXIS_BLOCK_ROWS = 2048
-
-_AXIS_COLUMN_PIXELS_PER_THREAD = 128 * 1024
-_AXIS_COLUMN_SERIAL_PIXELS = 256 * 1024
-_AXIS_ROW_PIXELS_PER_THREAD = 128 * 1024
+    return _finish_depth_output(full_depth, step, cancel, gpu, device_callback, return_codes)
 
 
 def _axis_threads(pixels, axis, limit):
@@ -312,87 +280,53 @@ def _axis_threads(pixels, axis, limit):
     return max(1, min(int(limit), int(wanted)))
 
 
+def _iir_coeffs(has_guide, main, low):
+    if not has_guide:
+        q = _weight(main)
+        return q, (4096 - q) >> 1, 0, 0
+    return 0, 0, (4096 - _weight(main)) >> 1, (4096 - _weight(low)) >> 1
+
+
 def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
-    import sys
     from core._native import load_native
     from fusion_methods._openfocus_execution import _current
     cancel = cancellation_check(cancel)
-
-    src_arr = np.asarray(src)
-    if type(src_arr) is not np.ndarray:
-        src_arr = src_arr.view(np.ndarray)
-    guide_arr = None if guide is None else np.asarray(guide)
-    if guide_arr is not None and type(guide_arr) is not np.ndarray:
-        guide_arr = guide_arr.view(np.ndarray)
+    src_arr = _as_nd(np.asarray(src))
+    guide_arr = _as_nd(None if guide is None else np.asarray(guide))
     dk_mod = sys.modules.get('fusion_methods._depth_kernel')
-    axis_is_default = (
-        dk_mod is None
-        or dk_mod.axis_block is getattr(dk_mod, '_DEFAULT_AXIS_BLOCK', dk_mod.axis_block)
-    )
+    axis_is_default = (dk_mod is None or dk_mod.axis_block is getattr(dk_mod, '_DEFAULT_AXIS_BLOCK', dk_mod.axis_block))
     native = load_native() if axis_is_default else None
     if (native is not None and hasattr(native, 'of_depth_axis_iir')
             and src_arr.ndim == 2 and src_arr.dtype == np.uint16 and src_arr.flags.c_contiguous
-            and (guide_arr is None or (guide_arr.ndim == 2 and guide_arr.dtype == np.uint16
-                                       and guide_arr.flags.c_contiguous))):
+            and (guide_arr is None or (guide_arr.ndim == 2 and guide_arr.dtype == np.uint16 and guide_arr.flags.c_contiguous))):
         h, w = src_arr.shape
         out_arr = allocate((h, w), np.uint16) if output is None else output
-        out_pixels = np.asarray(out_arr)
-        if type(out_pixels) is not np.ndarray:
-            out_pixels = out_pixels.view(np.ndarray)
+        out_pixels = _as_nd(np.asarray(out_arr))
         if out_pixels.ndim == 2 and out_pixels.dtype == np.uint16 and out_pixels.flags.c_contiguous:
-            q = t = tm = tl = 0
-            if guide_arr is None:
-                q = _weight(main)
-                t = (4096 - q) >> 1
-            else:
-                tm = (4096 - _weight(main)) >> 1
-                tl = (4096 - _weight(low)) >> 1
+            q, t, tm, tl = _iir_coeffs(guide_arr is not None, main, low)
             job = _current.get()
-            n_threads = job.workers if (job is not None and job.row_mode) else 1
-            n_threads = _axis_threads(h * w, axis, n_threads)
+            n_threads = _axis_threads(h * w, axis, job.workers if (job is not None and job.row_mode) else 1)
             cancel()
             native.of_depth_axis_iir(src_arr, guide_arr, out_pixels, q, t, tm, tl,
                                      int(count), 1 if axis else 0, max(1, int(n_threads)))
             cancel()
             return out_arr
 
-    from fusion_methods._depth_kernel import axis_block, _pack_rows_T, _unpack_rows_T
-    src = src_arr
-    guide = guide_arr
-    if axis:
-        orig_src = src
-        orig_guide = guide
-        src = src.T
-        if guide is not None:
-            guide = guide.T
-    else:
-        orig_src = None
-        orig_guide = None
+    from fusion_methods._depth_kernel import _pack_rows_T, _unpack_rows_T, axis_block
+    src, guide = (src_arr.T, None if guide_arr is None else guide_arr.T) if axis else (src_arr, guide_arr)
+    orig_src, orig_guide = (src_arr, guide_arr) if axis else (None, None)
     h, w = src.shape
     count = max(1, min(int(count), h))
     pack = bool(axis)
-    if output is None:
-        out = allocate((h, w), np.uint16)
-    else:
-        out = output.T if axis else output
+    out = allocate((h, w), np.uint16) if output is None else (output.T if axis else output)
     out_pixels = np.asarray(out)
     orig_out = out_pixels.T if axis else None
-    fast_pack_src = bool(
-        pack and orig_src is not None and orig_out is not None
-        and orig_src.dtype == np.uint16 and orig_out.dtype == np.uint16
-        and orig_src.flags.c_contiguous and orig_out.flags.c_contiguous
-    )
-    fast_pack_guide = bool(
-        pack and orig_guide is not None
-        and orig_guide.dtype == np.uint16 and orig_guide.flags.c_contiguous
-    )
-    q = t = tm = tl = 0
-    if guide is None:
-        q = _weight(main)
-        t = (4096 - q) >> 1
-    else:
-        tm = (4096 - _weight(main)) >> 1
-        tl = (4096 - _weight(low)) >> 1
+    fast_pack_src = bool(pack and orig_src is not None and orig_out is not None
+                         and orig_src.dtype == np.uint16 and orig_out.dtype == np.uint16
+                         and orig_src.flags.c_contiguous and orig_out.flags.c_contiguous)
+    fast_pack_guide = bool(pack and orig_guide is not None and orig_guide.dtype == np.uint16 and orig_guide.flags.c_contiguous)
+    q, t, tm, tl = _iir_coeffs(guide is not None, main, low)
+
     def columns(left, right, workspace):
         first, packed_src, packed_guide, packed_out = workspace
         first = np.asarray(first)
@@ -411,14 +345,11 @@ def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
                     strip_guide[:, :strip_cols] = guide[:, left:right]
                 destination = np.asarray(packed_out)
             else:
-                strip_guide = None
-                destination = source
+                strip_guide, destination = None, source
             begin, end = 0, strip_cols
         else:
-            source, strip_guide, destination = src, guide, out_pixels
-            begin, end = left, right
-        initial = ((source[:count, begin:end].sum(axis=0, dtype=np.uint64) << 4)
-                   // count)
+            source, strip_guide, destination, begin, end = src, guide, out_pixels, left, right
+        initial = (source[:count, begin:end].sum(axis=0, dtype=np.uint64) << 4) // count
         if strip_guide is None:
             initial *= t + q
         acc = (initial & 0xffffffff).astype(np.uint32)
@@ -440,13 +371,11 @@ def _axis(src, guide, main, low, count, axis, cancel, allocate, *, output=None):
                 out_pixels[:, left:right] = destination[:, :strip_cols]
 
     strip_shape = h, min(w, 64)
-    history_dtype = np.uint16 if guide is None else np.uint32
-    packed_planes = (3 if guide is not None else 1) if pack else 0
-    strip_bytes = h * strip_shape[1] * ((2 if guide is None else 4) + 2 * packed_planes)
     scratch = np.empty if allocate is create_frame else allocate
     run_bands(w, 64, columns,
-              scratch_bytes=strip_bytes + count * strip_shape[1] * 8 + strip_shape[1] * 32,
-              workspace=lambda: (scratch(strip_shape, history_dtype),
+              scratch_bytes=(h * strip_shape[1] * ((2 if guide is None else 4) + 2 * ((3 if guide is not None else 1) if pack else 0))
+                             + count * strip_shape[1] * 8 + strip_shape[1] * 32),
+              workspace=lambda: (scratch(strip_shape, np.uint16 if guide is None else np.uint32),
                                  scratch(strip_shape, np.uint16) if pack else None,
                                  scratch(strip_shape, np.uint16) if (pack and guide is not None) else None,
                                  scratch(strip_shape, np.uint16) if (pack and guide is not None) else None))
@@ -466,6 +395,7 @@ def _mapped_cast(image, dtype, cancel, allocate):
     def cast(start, stop):
         cancel()
         result[start:stop] = image[start:stop]
+
     run_bands(image.shape[0], 128, cast)
     return result
 
@@ -490,40 +420,28 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
                      *, half_resolution=False, preserve_detail=False, gpu=None):
     """Return ordered activity planes from the admitted source window."""
     from core.registration import _deferred_ecc_gpu
-    from core.source_frames import resolve_frame, without_source_cache_growth
-    from fusion_methods.openfocus_ab import (
-        _check_cancel, _frame_pass_workers, _ordered_frame_results)
-    from fusion_methods._openfocus_pixels import frame_gray_codes
     from fusion_methods._openfocus_depth_rows import activity_rows, detail_rows, smooth_detail_rows
+    from fusion_methods._openfocus_pixels import frame_gray_codes
+    from fusion_methods.openfocus_ab import _check_cancel, _frame_pass_workers, _ordered_frame_results
 
     if not 2 <= len(frames) <= 65536:
         raise ValueError('OpenFocus depth requires between 2 and 65536 source frames')
-    workers = _frame_pass_workers(frames, img_resize, 'openfocus_b', thread_count,
-                                  activity_only=True)
+    workers = _frame_pass_workers(frames, img_resize, 'openfocus_b', thread_count, activity_only=True)
     if gpu is not None and not gpu.failed:
         workers = 1
     warp = _deferred_ecc_gpu.get()
-    shape = (frames[0].shape[:2] if img_resize is None
-             else (int(img_resize[1]), int(img_resize[0])))
+    shape = frames[0].shape[:2] if img_resize is None else (int(img_resize[1]), int(img_resize[0]))
     axes = None
     if half_resolution:
         from fusion_methods._openfocus_resample import half_gray_axes
         axes = half_gray_axes(*shape)
-    radius = max(1, int(kernel_size or 17) // 2)
-    parameter = float(np.float64(radius) * np.float64(np.float32(0.075)))
-    fine_parameter = np.float32(parameter * 0.5)
-    coarse_parameter = np.float32(parameter * 2.0)
+    fine_parameter, coarse_parameter = _depth_radii(kernel_size)
 
     def produce(index, cancelled):
         def cancel():
             _check_cancel(cancelled)
 
-        with without_source_cache_growth():
-            token = _deferred_ecc_gpu.set(warp)
-            try:
-                pixels = resolve_frame(frames[index], should_cancel=cancelled)
-            finally:
-                _deferred_ecc_gpu.reset(token)
+        pixels = _resolve_with_warp(frames[index], warp, cancelled)
         with frame_region(pixels) as source:
             gray = frame_gray_codes(source, img_resize, cancelled, depth_color=True)
         del pixels
@@ -538,71 +456,39 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
             detail = create_frame((height, width), np.uint16)
             band = 64
             scratch_rows = min(height, band + 4)
-
-            fuse_half = (
-                half_resolution and axes is not None
-                and _resamp._resample_rows is _resamp._DEFAULT_RESAMPLE_ROWS
-                and gray.dtype == np.uint16 and gray.ndim == 2 and gray.strides[1] == 2
-            )
+            fuse_half = (half_resolution and axes is not None
+                         and _resamp._resample_rows is _resamp._DEFAULT_RESAMPLE_ROWS
+                         and gray.dtype == np.uint16 and gray.ndim == 2 and gray.strides[1] == 2)
             native = load_native() if fuse_half else None
             fuse_half = bool(native is not None and hasattr(native, 'of_resample_rows_u16'))
+            half_out = create_frame((height, width), np.uint16) if fuse_half else None
+            gray_nd, half_nd = (_as_nd(gray), _as_nd(half_out)) if fuse_half else (None, None)
 
-            if fuse_half:
-                vertical, horizontal = axes
-                half_out = create_frame((height, width), np.uint16)
-                gray_nd = gray if type(gray) is np.ndarray else gray.view(np.ndarray)
-                half_nd = half_out if type(half_out) is np.ndarray else half_out.view(np.ndarray)
-
-                def measure_detail_and_half(start, stop, workspace):
+            def measure_detail(start, stop, workspace):
+                cancel()
+                pooled, columns = workspace
+                first, last = max(0, start - 2), min(height, stop + 2)
+                pooled = pooled[:last - first]
+                detail_rows(gray, pooled, first)
+                cancel()
+                smooth_detail_rows(pooled, detail[first:stop], start - first, stop - first, columns)
+                if fuse_half:
                     cancel()
-                    pooled, columns = workspace
-                    first = max(0, start - 2)
-                    last = min(height, stop + 2)
-                    pooled = pooled[:last - first]
-                    detail_rows(gray, pooled, first)
-                    cancel()
-                    smooth_detail_rows(pooled, detail[first:stop], start - first,
-                                       stop - first, columns)
-                    cancel()
+                    vertical, horizontal = axes
                     native.of_resample_rows_u16(
-                        gray_nd, half_nd,
-                        vertical.indices, vertical.weights, vertical.counts,
-                        horizontal.indices, horizontal.weights, horizontal.counts,
-                        start, stop,
-                    )
+                        gray_nd, half_nd, vertical.indices, vertical.weights, vertical.counts,
+                        horizontal.indices, horizontal.weights, horizontal.counts, start, stop)
 
-                run_bands(height, band, measure_detail_and_half,
-                          scratch_bytes=width * (2 * scratch_rows + 8) + gray.shape[1] * 4,
-                          workspace=lambda: (create_frame((scratch_rows, width), np.uint16),
-                                             np.empty(width, np.int32)),
-                          width=width)
-                gray = half_out
-            else:
-                def measure_detail(start, stop, workspace):
-                    cancel()
-                    pooled, columns = workspace
-                    first = max(0, start - 2)
-                    last = min(height, stop + 2)
-                    pooled = pooled[:last - first]
-                    detail_rows(gray, pooled, first)
-                    cancel()
-                    smooth_detail_rows(pooled, detail[first:stop], start - first,
-                                       stop - first, columns)
-
-                run_bands(height, band, measure_detail,
-                          scratch_bytes=width * (2 * scratch_rows + 4),
-                          workspace=lambda: (create_frame((scratch_rows, width), np.uint16),
-                                             np.empty(width, np.int32)),
-                          width=width)
-                if half_resolution:
-                    gray = _resamp.half_gray(gray, cancelled, axes=axes)
+            run_bands(height, band, measure_detail,
+                      scratch_bytes=width * (2 * scratch_rows + (8 if fuse_half else 4)) + (gray.shape[1] * 4 if fuse_half else 0),
+                      workspace=lambda: (create_frame((scratch_rows, width), np.uint16), np.empty(width, np.int32)),
+                      width=width)
+            gray = half_out if fuse_half else (_resamp.half_gray(gray, cancelled, axes=axes) if half_resolution else gray)
         elif half_resolution:
             from fusion_methods._openfocus_resample import half_gray
             gray = half_gray(gray, cancelled, axes=axes)
         extent = np.float32(max(gray.shape))
-        fine_radius = np.float32(extent * fine_parameter / np.float32(100))
-        coarse_radius = np.float32(extent * coarse_parameter / np.float32(100))
-        fine = _filter(gray, fine_radius, cancel)
+        fine = _filter(gray, np.float32(extent * fine_parameter / np.float32(100)), cancel)
         diff = fine
         if gpu is not None and not gpu.failed:
             from fusion_methods._openfocus_gpu import GpuError, log_fallback
@@ -623,13 +509,9 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
                         gpu.release()
                 activity_rows(gray, fine, diff, start, stop)
         else:
-            def activity(start, stop):
-                cancel()
-                activity_rows(gray, fine, diff, start, stop)
-            run_bands(gray.shape[0], 128, activity)
+            run_bands(gray.shape[0], 128, lambda s, e: (cancel(), activity_rows(gray, fine, diff, s, e)))
         del gray, fine
-        activity = _filter(diff, coarse_radius, cancel, overwrite=True)
-        return activity, detail
+        return _filter(diff, np.float32(extent * coarse_parameter / np.float32(100)), cancel, overwrite=True), detail
 
     return _ordered_frame_results(len(frames), produce, workers, should_cancel)
 
@@ -647,94 +529,56 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
         raise ValueError('OpenFocus depth requires between 2 and 65536 source frames')
     if preserve_detail and not half_resolution:
         raise ValueError('Detail preservation requires half-resolution depth')
-    algorithm = 'openfocus_c' if half_resolution else 'openfocus_b'
-    configure_rows(frames, img_resize, algorithm, thread_count, should_cancel)
-
-    def cancel():
-        _check_cancel(should_cancel)
+    configure_rows(frames, img_resize, 'openfocus_c' if half_resolution else 'openfocus_b',
+                   thread_count, should_cancel)
+    cancel = lambda: _check_cancel(should_cancel)  # noqa: E731
     gpu = _gpu
     if gpu is None and use_gpu:
-        from fusion_methods._openfocus_gpu import Merge, GpuError, log_fallback
-        width = frames[0].shape[1] if img_resize is None else int(img_resize[0])
+        from fusion_methods._openfocus_gpu import GpuError, Merge, log_fallback
         try:
-            gpu = Merge(width, 1)
+            gpu = Merge(frames[0].shape[1] if img_resize is None else int(img_resize[0]), 1)
         except GpuError as exc:
             log_fallback(exc)
-    if progress_callback is not None:
-        callback = progress_callback
-        reported = -1
-        def progress_callback(index, total):
-            nonlocal reported
-            if index > reported:
-                callback(index, total)
-                reported = index
+    progress_callback = monotonic_progress(progress_callback)
+    shape = frames[0].shape[:2] if img_resize is None else (int(img_resize[1]), int(img_resize[0]))
+    step = 65535 // (len(frames) - 1)
 
     if gpu is not None and half_resolution:
-        from fusion_methods._openfocus_gpu import GpuError, log_fallback, device_status
-        shape = (frames[0].shape[:2] if img_resize is None
-                 else (int(img_resize[1]), int(img_resize[0])))
+        from fusion_methods._openfocus_gpu import GpuError, log_fallback
         try:
-            full_depth_kwargs = {'live_preview': _live_preview}
-            if not preserve_detail:
-                full_depth_kwargs['preserve_detail'] = False
-            accelerated = gpu.full_depth(frames, shape, img_resize, kernel_size,
-                                         smoothing, feather, should_cancel,
-                                         progress_callback, **full_depth_kwargs)
+            kw = {'live_preview': _live_preview, **({} if preserve_detail else {'preserve_detail': False})}
+            accelerated = gpu.full_depth(frames, shape, img_resize, kernel_size, smoothing, feather,
+                                         should_cancel, progress_callback, **kw)
         except GpuError as exc:
             gpu.failed = True
             log_fallback(exc)
             accelerated = None
         if accelerated is not None:
-            cancel()
-            if device_callback is not None:
-                device_callback(device_status(gpu))
-            if return_codes:
-                return accelerated
-            step = 65535 // (len(frames) - 1)
-            result = create_frame(accelerated.shape, np.float32)
-            def convert_gpu(start, stop):
-                cancel()
-                result[start:stop] = accelerated[start:stop].astype(np.float32) / np.float32(step)
-            run_bands(accelerated.shape[0], 128, convert_gpu,
-                      scratch_bytes=min(128, accelerated.shape[0]) * accelerated.shape[1] * 8)
-            return result
+            return _finish_depth_output(accelerated, step, cancel, gpu, device_callback, return_codes)
 
-
-    smooth = np.float32(np.float32(smoothing) * np.float32(0.75) * np.float32(0.03125))
-    if _depth_native_hooks_default():
-        from core._native import load_native
-        native = load_native()
-    else:
-        native = None
-
-    if (native is not None and half_resolution and img_resize is None
-            and (gpu is None or gpu.failed)
+    smooth = _smooth_param(smoothing)
+    native = __import__('core._native', fromlist=['load_native']).load_native() if _depth_native_hooks_default() else None
+    if (native is not None and half_resolution and img_resize is None and (gpu is None or gpu.failed)
             and hasattr(native, 'of_b_prepare_half_and_detail')
-            and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16)
-                    and getattr(f, 'ndim', 3) in (2, 3) for f in frames)):
+            and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) and getattr(f, 'ndim', 3) in (2, 3) for f in frames)):
         return _fast_depth_map_half_native(
-            native, frames, kernel_size, smoothing, feather, should_cancel,
-            progress_callback, thread_count, return_codes, preserve_detail,
-            gpu, device_callback, _live_preview, cancel,
-        )
+            native, frames, kernel_size, smoothing, feather, should_cancel, progress_callback,
+            thread_count, return_codes, preserve_detail, gpu, device_callback, _live_preview, cancel)
 
     if not (native is not None and hasattr(native, 'of_depth_axis_iir')):
         from fusion_methods._depth_kernel import prepare_depth_kernel
         prepare_depth_kernel(guided=smooth != 0, should_cancel=should_cancel)
 
     from fusion_methods._openfocus_depth_rows import (
-        apply_detail_rows, confidence_hist_rows, detail_confidence_rows,
-        guide_rows, initialize_activity_rows, initialize_detail_rows, reciprocal32,
+        apply_detail_rows, confidence_hist_rows, detail_confidence_rows, guide_rows,
+        initialize_activity_rows, initialize_detail_rows, reciprocal32,
         select_activity_rows, select_detail_rows, snap_rows,
     )
 
-    step = 65535 // (len(frames) - 1)
     reciprocal = reciprocal32(len(frames))
-    best = depth = votes = None
-    detail_best = detail_second = detail_winner = None
-    produced = _activity_frames(frames, img_resize, kernel_size, thread_count,
-                                should_cancel, half_resolution=half_resolution,
-                                preserve_detail=preserve_detail, gpu=gpu)
+    best = depth = votes = detail_best = detail_second = detail_winner = None
+    produced = _activity_frames(frames, img_resize, kernel_size, thread_count, should_cancel,
+                                half_resolution=half_resolution, preserve_detail=preserve_detail, gpu=gpu)
     try:
         for index, (activity, detail) in produced:
             cancel()
@@ -749,52 +593,27 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
                     detail_best = detail
                     detail_second = create_frame(detail.shape, np.uint16)
                     detail_winner = create_frame(detail.shape, np.uint16)
-                if preserve_detail and detail.shape == activity.shape:
-                    def initialize_both(start, stop):
-                        cancel()
-                        initialize_detail_rows(detail_second, detail_winner, start, stop)
-                        initialize_activity_rows(activity, depth, votes, reciprocal,
-                                                 start, stop)
-                    run_bands(activity.shape[0], 128, initialize_both)
-                else:
-                    if preserve_detail:
-                        def initialize_detail(start, stop):
-                            cancel()
-                            initialize_detail_rows(detail_second, detail_winner, start, stop)
-                        run_bands(detail.shape[0], 128, initialize_detail)
-                    def initialize(start, stop):
-                        cancel()
-                        initialize_activity_rows(activity, depth, votes, reciprocal,
-                                                 start, stop)
-                    run_bands(activity.shape[0], 128, initialize)
-                if preserve_detail:
-                    del detail
+                    if detail.shape != activity.shape:
+                        run_bands(detail.shape[0], 128,
+                                  lambda s, e: (cancel(), initialize_detail_rows(detail_second, detail_winner, s, e)))
+                run_bands(activity.shape[0], 128, lambda s, e: (
+                    cancel(),
+                    initialize_detail_rows(detail_second, detail_winner, s, e) if (preserve_detail and detail.shape == activity.shape) else None,
+                    initialize_activity_rows(activity, depth, votes, reciprocal, s, e)))
             else:
                 if activity.shape != best.shape:
                     raise ValueError('OpenFocus depth requires frames with matching shapes')
                 code = index * step
-                if preserve_detail and detail.shape == activity.shape:
-                    def select_both(start, stop):
-                        cancel()
-                        select_detail_rows(detail, detail_best, detail_second,
-                                           detail_winner, code, start, stop)
-                        select_activity_rows(activity, best, depth, votes, code,
-                                             reciprocal, start, stop)
-                    run_bands(activity.shape[0], 128, select_both)
-                    del detail
-                else:
-                    if preserve_detail:
-                        def select_detail(start, stop):
-                            cancel()
-                            select_detail_rows(detail, detail_best, detail_second,
-                                               detail_winner, code, start, stop)
-                        run_bands(detail.shape[0], 128, select_detail)
-                        del detail
-                    def select(start, stop):
-                        cancel()
-                        select_activity_rows(activity, best, depth, votes, code,
-                                             reciprocal, start, stop)
-                    run_bands(activity.shape[0], 128, select)
+                same_det = preserve_detail and detail.shape == activity.shape
+                if preserve_detail and not same_det:
+                    run_bands(detail.shape[0], 128,
+                              lambda s, e: (cancel(), select_detail_rows(detail, detail_best, detail_second, detail_winner, code, s, e)))
+                run_bands(activity.shape[0], 128, lambda s, e: (
+                    cancel(),
+                    select_detail_rows(detail, detail_best, detail_second, detail_winner, code, s, e) if same_det else None,
+                    select_activity_rows(activity, best, depth, votes, code, reciprocal, s, e)))
+            if preserve_detail:
+                del detail
             if _live_preview is not None:
                 _live_preview.show_positions(depth, index, len(frames), step * (len(frames) - 1))
             if progress_callback is not None:
@@ -804,59 +623,26 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
         produced.close()
     cancel()
     if preserve_detail:
-        def detail_confidence(start, stop):
-            cancel()
-            detail_confidence_rows(best, detail_best, detail_second, start, stop)
-        run_bands(best.shape[0], 128, detail_confidence)
+        run_bands(best.shape[0], 128, lambda s, e: (cancel(), detail_confidence_rows(best, detail_best, detail_second, s, e)))
         del detail_best
     if votes is not None:
         hist = np.zeros(65536, np.int64)
         for rows in _rows(best, cancel):
             confidence_hist_rows(best, votes, hist, rows.start, rows.stop)
         del votes
-        threshold = int(np.float32(np.float32(best.size) * np.float32(0.009999999776482582)))
-        lo = int(np.searchsorted(np.cumsum(hist), threshold)) if threshold else 0
-        hi = (65535 - int(np.searchsorted(np.cumsum(hist[::-1]), threshold))
-              if threshold else 65535)
-        positions = np.arange(4096, dtype=np.float64) * 65535.0 / 4095.0
-        span = max(hi - lo, 1)
-        guide_lut = (65535.0 * np.sqrt(np.clip((positions - lo) / span, 0, 1))).astype(np.float32)
-        def make_guide(start, stop):
-            cancel()
-            guide_rows(best, guide_lut, start, stop)
-        run_bands(best.shape[0], 128, make_guide)
+        guide_lut = _build_guide_lut(hist, best.size)
+        run_bands(best.shape[0], 128, lambda s, e: (cancel(), guide_rows(best, guide_lut, s, e)))
         low = np.float32(extent * np.float32(smooth * np.float32(64)) / np.float32(100))
         for _ in range(2):
             depth = _filter(depth, scale, cancel, best, low)
     del best
-    half = step >> 1
-    if half:
+    if step >> 1:
         lut = _snap_lut(feather)
-        def snap(start, stop):
-            cancel()
-            snap_rows(depth, lut, step, start, stop)
-        run_bands(depth.shape[0], 128, snap)
+        run_bands(depth.shape[0], 128, lambda s, e: (cancel(), snap_rows(depth, lut, step, s, e)))
     if preserve_detail:
-        def apply_detail(start, stop):
-            cancel()
-            apply_detail_rows(depth, detail_second, detail_winner, start, stop)
-        run_bands(depth.shape[0], 128, apply_detail)
+        run_bands(depth.shape[0], 128, lambda s, e: (cancel(), apply_detail_rows(depth, detail_second, detail_winner, s, e)))
         del detail_second, detail_winner
     if half_resolution:
         from fusion_methods._openfocus_resample import expand_depth
-        shape = (frames[0].shape[:2] if img_resize is None
-                 else (int(img_resize[1]), int(img_resize[0])))
         depth = expand_depth(depth, shape, should_cancel)
-    if device_callback is not None:
-        cancel()
-        from fusion_methods._openfocus_gpu import device_status
-        device_callback(device_status(gpu))
-    if return_codes:
-        return depth
-    result = create_frame(depth.shape, np.float32)
-    def convert(start, stop):
-        cancel()
-        result[start:stop] = depth[start:stop].astype(np.float32) / np.float32(step)
-    run_bands(depth.shape[0], 128, convert,
-              scratch_bytes=min(128, depth.shape[0]) * depth.shape[1] * 8)
-    return result
+    return _finish_depth_output(depth, step, cancel, gpu, device_callback, return_codes)

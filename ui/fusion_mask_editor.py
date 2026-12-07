@@ -1,20 +1,17 @@
 """Paint per-frame fusion exclusions in the source canvas."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
 from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen
-from PyQt6.QtWidgets import (
-    QButtonGroup, QHBoxLayout, QLabel, QPushButton, QSpinBox, QVBoxLayout, QWidget,
-)
+from PyQt6.QtWidgets import QButtonGroup, QLabel, QSpinBox, QWidget
 
 from locales import trans
+from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.design_tokens import SPACE, palette
 from widgets.magnifier_label import _is_touchpad_gesture
-
 
 _BLUE = QColor(palette("light")["accent"])
 _MASK_OPACITY = 0.34
@@ -40,51 +37,33 @@ class FusionMaskEditor(QWidget):
         super().__init__(parent)
         self.setObjectName("panelControlBar")
         self._canvas = canvas
-        self._active = False
+        self._active = self._can_undo = self._can_redo = False
         self._has_pixmap = canvas.view_zoom_state()[3]
-        self._frame_id = None
-        self._shape = None
+        self._frame_id = self._shape = self._drag = self._hover = self._overlay = self._overlay_key = None
         self._strokes = ()
-        self._can_undo = False
-        self._can_redo = False
-        self._drag: _Drag | None = None
-        self._hover: QPointF | None = None
         self._wheel_delta = 0
-        self._overlay: QImage | None = None
-        self._overlay_key = None
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(SPACE["md"], SPACE["xs"], SPACE["md"], SPACE["xs"])
-        layout.setSpacing(SPACE["xs"])
-        mode_row = QHBoxLayout()
-        history_row = QHBoxLayout()
-        mode_row.setSpacing(SPACE["xs"])
-        history_row.setSpacing(SPACE["xs"])
+        layout = make_vbox(self, margins=(SPACE["md"], SPACE["xs"], SPACE["md"], SPACE["xs"]), spacing=SPACE["xs"])
+        mode_row, history_row = make_hbox(spacing=SPACE["xs"]), make_hbox(spacing=SPACE["xs"])
         layout.addLayout(mode_row)
         layout.addLayout(history_row)
 
         modes = QButtonGroup(self)
         self._buttons = {}
-        for action, row, style in (
-            ("paint", mode_row, "panelToggle"),
-            ("erase", mode_row, "panelToggle"),
-            ("undo", history_row, "secondaryButton"),
-            ("redo", history_row, "secondaryButton"),
-            ("clear", history_row, "secondaryButton"),
+        for action, row, style, slot in (
+            ("paint", mode_row, "panelToggle", None), ("erase", mode_row, "panelToggle", None),
+            ("undo", history_row, "secondaryButton", self.undoRequested),
+            ("redo", history_row, "secondaryButton", self.redoRequested),
+            ("clear", history_row, "secondaryButton", self._clear),
         ):
-            button = QPushButton(self)
-            button.setObjectName(style)
-            button.setProperty("controlId", f"fusion_mask_{action}")
+            btn = make_button("", slot, object_name=style, checkable=(row is mode_row),
+                              control_id=f"fusion_mask_{action}", parent=self)
             if row is mode_row:
-                button.setCheckable(True)
-                modes.addButton(button)
-            row.addWidget(button)
-            self._buttons[action] = button
-            register_help_target(button, "fusion_mask")
+                modes.addButton(btn)
+            row.addWidget(btn)
+            self._buttons[action] = btn
+            register_help_target(btn, "fusion_mask")
         self._buttons["paint"].setChecked(True)
-        self._buttons["undo"].clicked.connect(self.undoRequested)
-        self._buttons["redo"].clicked.connect(self.redoRequested)
-        self._buttons["clear"].clicked.connect(self._clear)
 
         self._brush_label = QLabel(self)
         self._brush_size = QSpinBox(self)
@@ -93,7 +72,7 @@ class FusionMaskEditor(QWidget):
         self._brush_size.setValue(40)
         self._brush_size.setSingleStep(4)
         self._brush_size.setKeyboardTracking(False)
-        self._brush_size.valueChanged.connect(lambda _value: self._canvas.update())
+        self._brush_size.valueChanged.connect(lambda _v: self._canvas.update())
         self._brush_label.setBuddy(self._brush_size)
         mode_row.addWidget(self._brush_label)
         mode_row.addWidget(self._brush_size)
@@ -113,14 +92,12 @@ class FusionMaskEditor(QWidget):
         self.setAccessibleName(trans.t("fusion_mask_tool"))
         for action, button in self._buttons.items():
             key = f"fusion_mask_{action}"
-            label = trans.t(key)
-            hint = trans.t(f"{key}_hint")
+            label, hint = trans.t(key), trans.t(f"{key}_hint")
             button.setText(label)
             button.setAccessibleName(label)
             button.setToolTip(hint)
             button.setAccessibleDescription(hint)
-        label = trans.t("fusion_mask_brush_size")
-        hint = trans.t("fusion_mask_brush_size_hint")
+        label, hint = trans.t("fusion_mask_brush_size"), trans.t("fusion_mask_brush_size_hint")
         self._brush_label.setText(label)
         self._brush_size.setAccessibleName(label)
         self._brush_size.setAccessibleDescription(hint)
@@ -134,8 +111,7 @@ class FusionMaskEditor(QWidget):
         if frame_id != self._frame_id:
             self._can_undo = self._can_redo = False
         self._frame_id, self._shape, self._strokes = frame_id, shape, strokes
-        self._drag = None
-        self._overlay_key = None
+        self._drag = self._overlay_key = None
         self._update_controls()
         self._canvas.update()
 
@@ -146,10 +122,7 @@ class FusionMaskEditor(QWidget):
         self.setVisible(active)
         self._wheel_delta = 0
         if not active:
-            self._drag = None
-            self._hover = None
-            self._overlay = None
-            self._overlay_key = None
+            self._drag = self._hover = self._overlay = self._overlay_key = None
         self._update_controls()
         self._canvas.update()
 
@@ -181,8 +154,7 @@ class FusionMaskEditor(QWidget):
 
     def _clear(self):
         if self._ready() and self._strokes:
-            self._drag = None
-            self._overlay_key = None
+            self._drag = self._overlay_key = None
             self._commit(())
             self._canvas.update()
 
@@ -193,8 +165,7 @@ class FusionMaskEditor(QWidget):
 
     def _cancel_drag(self):
         if self._drag is not None:
-            self._drag = None
-            self._overlay_key = None
+            self._drag = self._overlay_key = None
             self._canvas.update()
 
     def _image_rect(self):
@@ -210,9 +181,8 @@ class FusionMaskEditor(QWidget):
         return (x, y) if 0.0 <= x < 1.0 and 0.0 <= y < 1.0 else None
 
     def _uses_canvas_gesture(self):
-        canvas = self._canvas
-        return (canvas._space_pressed or canvas._is_panning or canvas._magnifier_active
-                or canvas.align_roi_mode or canvas.roi_mode)
+        c = self._canvas
+        return c._space_pressed or c._is_panning or c._magnifier_active or c.align_roi_mode or c.roi_mode
 
     def _brush_rect(self, pos, image_rect):
         if self._drag is None:
@@ -226,11 +196,8 @@ class FusionMaskEditor(QWidget):
     def _set_hover(self, pos, image_rect=None):
         canvas = self._canvas
         if self._hover != pos:
-            if image_rect is None:
-                image_rect = self._image_rect()
-            dirty = QRectF()
-            if self._hover is not None:
-                dirty = self._brush_rect(self._hover, image_rect)
+            image_rect = self._image_rect() if image_rect is None else image_rect
+            dirty = self._brush_rect(self._hover, image_rect) if self._hover is not None else QRectF()
             if pos is not None:
                 dirty = dirty.united(self._brush_rect(pos, image_rect))
             self._hover = pos
@@ -302,9 +269,8 @@ class FusionMaskEditor(QWidget):
             self._canvas.setFocus(Qt.FocusReason.MouseFocusReason)
             if point is not None:
                 radius = self._brush_size.value() / 2.0
-                brush = (self._buttons["erase"].isChecked(), radius / image_rect.width(),
-                         radius / image_rect.height())
-                self._drag = _Drag(brush)
+                self._drag = _Drag((self._buttons["erase"].isChecked(),
+                                    radius / image_rect.width(), radius / image_rect.height()))
                 self._add_point(point, image_rect)
             return True
         if self._drag is None:
@@ -338,21 +304,19 @@ class FusionMaskEditor(QWidget):
             drag.inside = True
         else:
             drag.runs[-1].append(point)
-
         if self._overlay_key == self._geometry_key(image_rect):
             painter = self._buffer_painter(image_rect)
-            if previous is None:
-                self._draw_run(painter, image_rect, drag.brush, (point,))
-            else:
-                self._draw_run(painter, image_rect, drag.brush, (previous, point), continuation=True)
+            self._draw_run(painter, image_rect, drag.brush,
+                           (point,) if previous is None else (previous, point),
+                           continuation=previous is not None)
             painter.end()
-        x = image_rect.x() + point[0] * image_rect.width()
-        y = image_rect.y() + point[1] * image_rect.height()
-        dirty = self._brush_rect(QPointF(x, y), image_rect)
+        dirty = self._brush_rect(
+            QPointF(image_rect.x() + point[0] * image_rect.width(),
+                    image_rect.y() + point[1] * image_rect.height()), image_rect)
         if previous is not None:
-            x = image_rect.x() + previous[0] * image_rect.width()
-            y = image_rect.y() + previous[1] * image_rect.height()
-            dirty = dirty.united(self._brush_rect(QPointF(x, y), image_rect))
+            dirty = dirty.united(self._brush_rect(
+                QPointF(image_rect.x() + previous[0] * image_rect.width(),
+                        image_rect.y() + previous[1] * image_rect.height()), image_rect))
         self._repaint_rect(dirty)
 
     def _geometry_key(self, image_rect):
@@ -380,8 +344,7 @@ class FusionMaskEditor(QWidget):
             painter.setBrush(_BLUE)
             painter.drawEllipse(last, 1.0, 1.0)
         if len(points) > 1:
-            pen = QPen(_BLUE, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
-            painter.setPen(pen)
+            painter.setPen(QPen(_BLUE, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
             for x, y in points_iter:
                 current = QPointF(x / rx, y / ry)
                 painter.drawLine(last, current)
@@ -390,8 +353,7 @@ class FusionMaskEditor(QWidget):
 
     def _rebuild_overlay(self, key):
         image_rect, size, dpr = key
-        width = max(1, round(size.width() * dpr))
-        height = max(1, round(size.height() * dpr))
+        width, height = max(1, round(size.width() * dpr)), max(1, round(size.height() * dpr))
         if (self._overlay is None or self._overlay.width() != width or self._overlay.height() != height
                 or self._overlay.devicePixelRatio() != dpr):
             self._overlay = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
@@ -427,8 +389,7 @@ class FusionMaskEditor(QWidget):
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             rect = self._brush_rect(self._hover, image_rect)
-            painter.setPen(QPen(QColor(0, 0, 0, 185), 2.6))
-            painter.drawEllipse(rect)
-            painter.setPen(QPen(QColor(255, 255, 255, 235), 1.1))
-            painter.drawEllipse(rect)
+            for color, width in ((QColor(0, 0, 0, 185), 2.6), (QColor(255, 255, 255, 235), 1.1)):
+                painter.setPen(QPen(color, width))
+                painter.drawEllipse(rect)
             painter.restore()

@@ -1,3 +1,4 @@
+"""Live preview mailbox and desktop canvas preview UI tests."""
 import multiprocessing
 from types import SimpleNamespace
 
@@ -6,10 +7,12 @@ import pytest
 
 pytest.importorskip('PyQt6')
 
+from core import fusion_live_preview
+from core.render_process import _LivePreviewMailbox
+from locales import trans
+
 
 def _publish_preview(shared):
-    from core.render_process import _LivePreviewMailbox
-
     mailbox = _LivePreviewMailbox(shared)
     gray = np.full((2, 3), 31, np.uint8)
     mailbox.publish(gray, 4, 4, False)
@@ -18,9 +21,12 @@ def _publish_preview(shared):
     gray[:] = 255
 
 
-def test_preview_mailbox_shares_only_latest_snapshot_with_spawned_child():
-    from core.render_process import _LivePreviewMailbox
+def _step_clock(monkeypatch, start=1, stop=25):
+    clock = iter(range(start, stop))
+    monkeypatch.setattr(fusion_live_preview, 'monotonic', lambda: next(clock))
 
+
+def test_preview_mailbox_shares_only_latest_snapshot_with_spawned_child():
     context = multiprocessing.get_context('spawn')
     mailbox = _LivePreviewMailbox.create(context)
     assert mailbox.take() is None
@@ -39,8 +45,6 @@ def test_preview_mailbox_shares_only_latest_snapshot_with_spawned_child():
 
 
 def test_preview_mailbox_drops_contention_and_oversized_pixels():
-    from core.render_process import _LivePreviewMailbox
-
     mailbox = _LivePreviewMailbox.create(multiprocessing.get_context('spawn'))
     frame = np.full((2, 3), 31, np.uint8)
     mailbox.publish(frame, 1, 4, False)
@@ -54,7 +58,7 @@ def test_preview_mailbox_drops_contention_and_oversized_pixels():
 @pytest.fixture
 def live_view(qapp, monkeypatch):
     from controllers import render_manager
-    from tests.test_gui_units import _render_window, _patched_render_manager
+    from tests.test_gui_units import _patched_render_manager, _render_window
     from ui.image_panels import create_result_panel
     from utils import recovery
 
@@ -72,7 +76,7 @@ def live_view(qapp, monkeypatch):
     window.view_stack = panel.view_stack
     manager, _ = _patched_render_manager(monkeypatch, window)
 
-    def publish_result(label, **kwargs):
+    def publish_result(label, **_kwargs):
         window.fusion_results.insert(0, window.fusion_result)
         window.output_list.insertItem(0, label)
 
@@ -87,9 +91,8 @@ def live_view(qapp, monkeypatch):
 @pytest.mark.parametrize('method', ['openfocus_a', 'openfocus_b', 'openfocus_c'])
 def test_openfocus_abc_live_preview_enabled_for_standalone_gallery_showcase(live_view, method):
     """A/B/C live process visualization runs on main canvas alongside standalone Gallery wait window."""
-    manager, panel, _ = live_view
-    window = manager.window
-    window.set_fusion_method(method)
+    manager, _panel, _ = live_view
+    manager.window.set_fusion_method(method)
     assert manager.start_render() == 'started'
     assert manager._live_preview_timer is not None
     assert manager._render_context.get('live_source_rows') == (0, 1)
@@ -102,23 +105,19 @@ def test_live_canvas_keeps_previews_out_of_output_history(live_view, outcome):
     page, stack = panel.live_preview_page, panel.view_stack
     normal_page = stack.currentWidget()
     assert manager.start_render() == 'started'
-    worker = manager.worker
     gray = bytes([135]) * 6
     frames = iter([None, (gray, 3, 2, 1, 2, False), (gray, 3, 2, 2, 2, True)])
-    worker.take_live_preview = lambda: next(frames, None)
+    manager.worker.take_live_preview = lambda: next(frames, None)
     manager._poll_live_preview()
     assert stack.currentWidget() is normal_page
     manager._poll_live_preview()
     assert stack.currentWidget() is page
     assert page._image.pixelColor(0, 1).getRgb() == (135, 135, 135, 255)
-    assert window.fusion_result is previous
-    assert window.output_list.count() == 1
-    assert window.fusion_results[0] is previous
-    assert '1/2' in page.status.text()
+    assert window.fusion_result is previous and window.output_list.count() == 1
+    assert window.fusion_results[0] is previous and '1/2' in page.status.text()
     focus_label = page.status.text()
     manager._poll_live_preview()
-    assert '2/2' in page.status.text()
-    assert page.status.text().replace('2/2', '1/2') != focus_label
+    assert '2/2' in page.status.text() and page.status.text().replace('2/2', '1/2') != focus_label
 
     final = np.full_like(window.raw_images[0], 222)
     if outcome == 'stale':
@@ -134,19 +133,16 @@ def test_live_canvas_keeps_previews_out_of_output_history(live_view, outcome):
         manager.on_render_finished(window.raw_images, final, False, 0, 1, 'CPU')
 
     assert stack.currentWidget() is normal_page
-    assert not page.status.text()
-    assert page._image.isNull()
+    assert not page.status.text() and page._image.isNull()
     assert not manager._live_preview_timer.isActive()
     if outcome == 'finish':
         assert manager.last_state == 'done'
         assert window.fusion_result is window.output_manager.displayed_image is final
-        assert window.fusion_results[0] is final
-        assert window.fusion_results[1] is previous
+        assert window.fusion_results[0] is final and window.fusion_results[1] is previous
         assert window.output_list.count() == 2
     else:
         assert manager.last_state == {'stale': 'discarded', 'cancel': 'cancelled', 'error': 'error'}[outcome]
-        assert window.fusion_result is previous
-        assert window.fusion_results[0] is previous
+        assert window.fusion_result is previous and window.fusion_results[0] is previous
         assert window.output_list.count() == 1
 
 
@@ -158,7 +154,6 @@ def test_preview_is_requested_only_for_ordinary_desktop_fusion(live_view, mode):
         window.set_fusion_method('guided_filter')
     elif mode == 'wipe':
         window.wipe_active = True
-
     assert manager.start_render(interactive=mode != 'control', preview=mode == 'quick') == 'started'
     assert manager._live_preview_timer is None
 
@@ -182,8 +177,7 @@ def test_live_preview_follows_included_layers_after_ecc_and_history_browsing(liv
     assert manager.start_render(confirmed=True) == 'started'
 
     gray = bytes([80]) * 6
-    frames = iter((None, (gray, 3, 2, 1, 2, False), (gray, 3, 2, 2, 2, False),
-                   (gray, 3, 2, 1, 2, True)))
+    frames = iter((None, (gray, 3, 2, 1, 2, False), (gray, 3, 2, 2, 2, False), (gray, 3, 2, 1, 2, True)))
     manager.worker.take_live_preview = lambda: next(frames, None)
     manager._poll_live_preview()
     window.output_list.setCurrentRow(2)
@@ -201,16 +195,12 @@ def test_live_preview_follows_included_layers_after_ecc_and_history_browsing(liv
 
 
 def test_b_blend_reveals_focus_layers_without_whitening_completed_pixels(monkeypatch):
-    from core import fusion_live_preview
-
     frames = []
-    clock = iter(range(20))
-    monkeypatch.setattr(fusion_live_preview, 'monotonic', lambda: next(clock))
+    _step_clock(monkeypatch, 0, 20)
     preview = fusion_live_preview.LiveFusionPreview(lambda *args: frames.append(args))
     depth = np.array([[0, 16383, 32767, 49150, 65534]], np.uint16)
-    preview.show_blend(depth, 0, 3)
-    preview.show_blend(depth, 1, 3)
-    preview.show_blend(depth, 2, 3)
+    for step in range(3):
+        preview.show_blend(depth, step, 3)
 
     assert [frame[1:] for frame in frames] == [(1, 3, True), (2, 3, True), (3, 3, True)]
     np.testing.assert_array_equal(frames[0][0], [[0, 32, 0, 0, 0]])
@@ -235,17 +225,12 @@ def test_switching_to_wipe_dismisses_live_preview(live_view):
     assert panel.view_stack.currentWidget() is panel.live_preview_page
 
     OpenFocus.set_wipe_mode(window, True)
-    assert panel.view_stack.currentIndex() == 1
-    assert panel.live_preview_page._image.isNull()
+    assert panel.view_stack.currentIndex() == 1 and panel.live_preview_page._image.isNull()
     manager._poll_live_preview()
     assert panel.view_stack.currentIndex() == 1
 
 
 def test_tiled_live_preview_mailbox_shows_tile_count_and_preserves_source_row(live_view, monkeypatch):
-    from core import fusion_live_preview
-    from core.render_process import _LivePreviewMailbox
-    from locales import trans
-
     manager, panel, _ = live_view
     window = manager.window
     window.raw_images.append(window.raw_images[0].copy())
@@ -253,9 +238,7 @@ def test_tiled_live_preview_mailbox_shows_tile_count_and_preserves_source_row(li
     window.file_list.addItem('f2.png')
     window.file_list.setCurrentRow(2)
 
-    clock = iter(range(1, 20))
-    monkeypatch.setattr(fusion_live_preview, 'monotonic', lambda: next(clock))
-
+    _step_clock(monkeypatch)
     mailbox = _LivePreviewMailbox.create(multiprocessing.get_context('spawn'))
     preview = fusion_live_preview.LiveFusionPreview(mailbox.publish)
     assert manager.start_render() == 'started'
@@ -277,12 +260,7 @@ def test_tiled_live_preview_mailbox_shows_tile_count_and_preserves_source_row(li
 
 
 def test_preview_mailbox_and_show_tiles_accept_strided_uint8_views(monkeypatch):
-    from core import fusion_live_preview
-    from core.render_process import _LivePreviewMailbox
-
-    clock = iter(range(1, 10))
-    monkeypatch.setattr(fusion_live_preview, 'monotonic', lambda: next(clock))
-
+    _step_clock(monkeypatch, 1, 10)
     rgb = np.arange(64 * 96 * 3, dtype=np.uint8).reshape(64, 96, 3)
     strided = rgb[:, :, 0]
     assert not strided.flags.c_contiguous

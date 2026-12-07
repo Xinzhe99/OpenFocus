@@ -395,6 +395,17 @@ def test_label_preview_develops_linear_pixels_before_drawing(qapp):
     preview.deleteLater()
 
 
+def _wire_output(window, record, *, selected=True):
+    item = object()
+    state = [item if selected else None]
+    window.output_list = SimpleNamespace(currentItem=lambda: state[0], count=lambda: 1)
+    window.output_manager = SimpleNamespace(
+        record_for_item=lambda value: record if value is item else None,
+        record_for_row=lambda _row: record,
+    )
+    return item, state
+
+
 def _visible_preview_rgb(preview):
     pixmap = preview.pixmap()
     assert pixmap is not None and not pixmap.isNull()
@@ -428,12 +439,7 @@ def test_label_manager_preview_uses_each_sources_linear_metadata(manager, qapp,
         record_image, "historical",
         context=SimpleNamespace(linear_dng_metadata=record_meta,
                                 source_paths=()))
-    item = object()
-    manager.window.output_list = SimpleNamespace(currentItem=lambda: item,
-                                                 count=lambda: 1)
-    manager.window.output_manager = SimpleNamespace(
-        record_for_item=lambda selected: record if selected is item else None,
-        record_for_row=lambda _row: record)
+    _wire_output(manager.window, record)
     colors = {}
 
     def edit(_dialog):
@@ -482,12 +488,7 @@ def test_registered_preview_tracks_selected_history(manager, qapp, monkeypatch, 
     if mode == "context":
         record.linear_dng_metadata = None
     record.annotations_baked = mode == "baked"
-    item = object()
-    selected = [None]
-    manager.window.output_list = SimpleNamespace(currentItem=lambda: selected[0], count=lambda: 1)
-    manager.window.output_manager = SimpleNamespace(
-        record_for_item=lambda value: record if value is item else None,
-        record_for_row=lambda _row: record)
+    item, selected = _wire_output(manager.window, record, selected=False)
     colors = {}
 
     def edit(_dialog):
@@ -539,12 +540,7 @@ def test_label_manager_preview_does_not_develop_baked_output(manager, qapp,
         context=SimpleNamespace(linear_dng_metadata=metadata,
                                 source_paths=()))
     record.annotations_baked = True
-    item = object()
-    manager.window.output_list = SimpleNamespace(currentItem=lambda: item,
-                                                 count=lambda: 1)
-    manager.window.output_manager = SimpleNamespace(
-        record_for_item=lambda selected: record if selected is item else None,
-        record_for_row=lambda _row: record)
+    _wire_output(manager.window, record)
     colors = {}
 
     def edit(_dialog):
@@ -783,3 +779,27 @@ def test_pending_label_fit_uses_latest_edit_during_fusion(manager, qapp, monkeyp
         release.set()
         owner.join(2)
     assert manager.labels.get(label.label_id).config.format == 'original'
+
+
+@pytest.mark.parametrize("spec, idx, expected", [
+    ("All", 0, True), ("All", 99, True), ("", 5, True), (None, 5, True), ("all", 3, True),
+    ("3-7", 2, True), ("3-7", 6, True), ("3-7", 1, False), ("3-7", 7, False),
+    ("7-3", 2, True), ("7-3", 6, True), ("7-3", 1, False),
+    ("1,4,9", 0, True), ("1,4,9", 3, True), ("1,4,9", 8, True), ("1,4,9", 1, False),
+    ("1-3,7", 0, True), ("1-3,7", 6, True), ("1-3,7", 3, False),
+    ("abc", 5, False), ("x,y", 5, False),
+    ("2", 1, True), ("2", 0, False), ("2", 2, False),
+])
+def test_label_range_matching(spec, idx, expected):
+    assert bool(LabelAdder._index_in_range(spec, idx)) is expected
+
+
+def test_label_range_validation_and_all_flags():
+    parsed = parse_label_range("3-5,x")
+    assert not parsed.valid
+    assert parsed.error == "range_not_a_number"
+    assert not parsed.matches(2)
+    for spec in ("0", "-2", "1-0", "1,,3"):
+        assert not parse_label_range(spec).valid, spec
+    for spec in ("All", "", "all"):
+        assert parse_label_range(spec).all_frames

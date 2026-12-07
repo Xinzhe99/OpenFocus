@@ -14,10 +14,7 @@ from typing import Sequence
 OSS_LICENSE_NAME = "Apache License, Version 2.0"
 OSS_LICENSE_SPDX = "Apache-2.0"
 OSS_LICENSE_URL = "http://www.apache.org/licenses/LICENSE-2.0"
-_FALLBACK_LICENSE_TEXT = (
-    f"{OSS_LICENSE_NAME}\n"
-    f"{OSS_LICENSE_URL}\n"
-)
+_FALLBACK_LICENSE_TEXT = f"{OSS_LICENSE_NAME}\n{OSS_LICENSE_URL}\n"
 
 
 @dataclass(frozen=True)
@@ -38,35 +35,18 @@ class LicenseInfo:
 
 def default_license_search_dirs() -> list[Path]:
     """Return candidate directories for bundled LICENSE, NOTICE, and EULA.txt."""
-    candidates: list[Path] = []
     if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
-        candidates.append(exe_dir)
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass:
+        candidates = [Path(sys.executable).resolve().parent]
+        if meipass := getattr(sys, "_MEIPASS", None):
             candidates.append(Path(meipass).resolve())
     else:
-        candidates.append(Path(__file__).resolve().parent.parent)
-
-    deduped: list[Path] = []
-    seen: set[Path] = set()
-    for directory in candidates:
-        if directory not in seen:
-            seen.add(directory)
-            deduped.append(directory)
-    return deduped
+        candidates = [Path(__file__).resolve().parent.parent]
+    return list(dict.fromkeys(candidates))
 
 
-def find_bundled_file(
-    filename: str,
-    search_dirs: Sequence[Path | str] | None = None,
-) -> Path | None:
+def find_bundled_file(filename: str, search_dirs: Sequence[Path | str] | None = None) -> Path | None:
     """Find ``filename`` in ``search_dirs`` (or default runtime locations)."""
-    directories = (
-        [Path(d) for d in search_dirs]
-        if search_dirs is not None
-        else default_license_search_dirs()
-    )
+    directories = [Path(d) for d in search_dirs] if search_dirs is not None else default_license_search_dirs()
     for directory in directories:
         candidate = directory / filename
         try:
@@ -77,64 +57,40 @@ def find_bundled_file(
     return None
 
 
-def _read_nonempty_text(path: Path | None) -> str | None:
+def _load_bundled_text(filename: str, search_dirs: Sequence[Path | str] | None) -> tuple[str | None, Path | None]:
+    path = find_bundled_file(filename, search_dirs=search_dirs)
     if path is None:
-        return None
+        return None, None
     try:
         text = path.read_text(encoding="utf-8-sig")
     except (OSError, UnicodeError):
-        return None
-    if not text.strip():
-        return None
-    return text
+        return None, None
+    return (text, path) if text.strip() else (None, None)
 
 
-def load_license_text(
-    search_dirs: Sequence[Path | str] | None = None,
-) -> str:
+def load_license_text(search_dirs: Sequence[Path | str] | None = None) -> str:
     """Load the bundled Apache 2.0 LICENSE text, with a concise fallback."""
-    path = find_bundled_file("LICENSE", search_dirs=search_dirs)
-    text = _read_nonempty_text(path)
-    return text if text is not None else _FALLBACK_LICENSE_TEXT
+    return _load_bundled_text("LICENSE", search_dirs)[0] or _FALLBACK_LICENSE_TEXT
 
 
-def load_notice_text(
-    search_dirs: Sequence[Path | str] | None = None,
-) -> str | None:
+def load_notice_text(search_dirs: Sequence[Path | str] | None = None) -> str | None:
     """Load the bundled Apache 2.0 NOTICE text if present."""
-    path = find_bundled_file("NOTICE", search_dirs=search_dirs)
-    return _read_nonempty_text(path)
+    return _load_bundled_text("NOTICE", search_dirs)[0]
 
 
-def load_eula_text(
-    *,
-    search_dirs: Sequence[Path | str] | None = None,
-) -> tuple[str | None, Path | None]:
-    """Load optional official-release ``EULA.txt`` and its path when bundled.
-
-    Returns ``(None, None)`` in pure open-source builds where no ``EULA.txt``
-    is present beside the executable or at the repository root.
-    """
-    eula_path = find_bundled_file("EULA.txt", search_dirs=search_dirs)
-    eula_text = _read_nonempty_text(eula_path)
-    if eula_text is not None:
-        return eula_text, eula_path
-    return None, None
+def load_eula_text(*, search_dirs: Sequence[Path | str] | None = None) -> tuple[str | None, Path | None]:
+    """Load optional official-release ``EULA.txt`` and its path when bundled."""
+    return _load_bundled_text("EULA.txt", search_dirs)
 
 
-def get_license_summary(
-    *,
-    search_dirs: Sequence[Path | str] | None = None,
-) -> LicenseInfo:
+def get_license_summary(*, search_dirs: Sequence[Path | str] | None = None) -> LicenseInfo:
     """Resolve full license, NOTICE, and optional EULA details for UI display."""
-    license_text = load_license_text(search_dirs=search_dirs)
-    notice_text = load_notice_text(search_dirs=search_dirs)
     eula_text, eula_path = load_eula_text(search_dirs=search_dirs)
     return LicenseInfo(
         oss_license_name=OSS_LICENSE_NAME,
         oss_license_spdx=OSS_LICENSE_SPDX,
-        license_text=license_text,
-        notice_text=notice_text,
+        license_text=load_license_text(search_dirs=search_dirs),
+        notice_text=load_notice_text(search_dirs=search_dirs),
         eula_text=eula_text,
         eula_path=eula_path,
     )

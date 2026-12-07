@@ -1,17 +1,9 @@
-"""Crash auto-recovery: session snapshots plus a dirty-exit lock.
-
-A project snapshot (.ofproj) is rewritten after every meaningful state
-change (stack loaded, render finished) into a fixed recovery slot next to
-the user's settings, and a lock file marks the session as live. A lock
-left behind at startup means the previous session died without a clean
-closeEvent (crash, kill, power loss) — the user is then offered a
-one-click restore of that snapshot.
-"""
+"""Crash auto-recovery: session snapshots plus a dirty-exit lock."""
 import os
-import tempfile
 from typing import Optional
 
 from utils import app_paths
+from utils.file_modes import atomic_temp_write
 
 RECOVERY_DIR_NAME = "recovery"
 SESSION_FILE = "session.ofproj"
@@ -20,15 +12,13 @@ PENDING_RESTORE_FILE = "restore_pending.txt"
 
 
 def _base_dir() -> str:
-    """Directory holding settings — portable-aware, so recovery data
-    travels with a portable install exactly like the settings do."""
+    """Directory holding settings, matching portable/data-dir resolution."""
     if os.environ.get("OPENFOCUS_DATA_DIR"):
         return str(app_paths.user_data_dir())
     if app_paths.is_portable_mode():
         return app_paths.portable_data_dir()
     from utils.settings_store import get_settings
-    ini = get_settings().fileName()
-    return os.path.dirname(str(ini))
+    return os.path.dirname(str(get_settings().fileName()))
 
 
 def recovery_dir() -> str:
@@ -41,6 +31,10 @@ def session_path() -> str:
 
 def lock_path() -> str:
     return os.path.join(recovery_dir(), LOCK_FILE)
+
+
+def pending_restore_path() -> str:
+    return os.path.join(recovery_dir(), PENDING_RESTORE_FILE)
 
 
 def init_lock() -> None:
@@ -63,17 +57,7 @@ def mark_clean_exit() -> None:
 
 
 def write_snapshot(window) -> bool:
-    """Persist the current session to the recovery slot. Best-effort:
-    never raises into callers (render/load handlers).
-
-    An empty workspace is a real state: it removes any older snapshot so a
-    restart cannot resurrect a session the user had already cleared, and
-    reports success because there is nothing to save.
-
-    Path-backed stacks store page, scale and transform metadata through the
-    project serializer. Legacy pathless arrays use project sidecars written
-    by a pixel worker; recovery never converts descriptors into a RAM stack.
-    """
+    """Persist the current session to the recovery slot (best-effort)."""
     if not getattr(window, "raw_images", None):
         try:
             from utils.project_file import remove_project_snapshot
@@ -84,41 +68,32 @@ def write_snapshot(window) -> bool:
     try:
         from utils.project_file import save_project
         os.makedirs(recovery_dir(), mode=0o700, exist_ok=True)
-        document = {"version": 1, "project_path": str(getattr(window, "project_path", "") or ""),
-                    "dirty": bool(getattr(window, "_project_dirty", False))}
-        ok, _err = save_project(window, session_path(), recovery_document=document,
-                                private=True)
+        document = {
+            "version": 1,
+            "project_path": str(getattr(window, "project_path", "") or ""),
+            "dirty": bool(getattr(window, "_project_dirty", False)),
+        }
+        ok, _err = save_project(window, session_path(), recovery_document=document, private=True)
         return bool(ok)
     except Exception:
         return False
 
 
-def pending_restore_path() -> str:
-    return os.path.join(recovery_dir(), PENDING_RESTORE_FILE)
-
-
 def load_snapshot_state(path: Optional[str] = None, *, should_cancel=None) -> Optional[dict]:
     """Validated project state from the recovery snapshot, lock ignored."""
     try:
-        if path is None:
-            path = session_path()
-        if not os.path.isfile(path):
+        target = session_path() if path is None else path
+        if not os.path.isfile(target):
             return None
         from utils.project_file import validate_project
-        ok, _err, state = validate_project(path, should_cancel=should_cancel)
+        ok, _err, state = validate_project(target, should_cancel=should_cancel)
         return state if ok else None
     except Exception:
         return None
 
 
 def mark_pending_restore(window) -> bool:
-    """Snapshot the session and ask the next launch to restore it silently.
-
-    Restore the freshly written snapshot; the marker retains only the saved
-    document association. An empty workspace has nothing to restore and
-    leaves no marker: one left without a snapshot would restore whatever
-    session a later launch saves.
-    """
+    """Snapshot the session and ask the next launch to restore it silently."""
     try:
         if not write_snapshot(window):
             return False
@@ -126,29 +101,18 @@ def mark_pending_restore(window) -> bool:
             clear_pending_restore()
             return True
         os.makedirs(recovery_dir(), mode=0o700, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(dir=recovery_dir(), suffix=".pending.tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(str(getattr(window, "project_path", "") or ""))
-            os.replace(temporary, pending_restore_path())
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
+        project_path = str(getattr(window, "project_path", "") or "")
+        atomic_temp_write(
+            pending_restore_path(), lambda stream, _tmp: stream.write(project_path),
+            suffix=".pending.tmp", mode="w", encoding="utf-8", apply_mode=False,
+        )
         return True
     except Exception:
         return False
 
 
 def pending_restore():
-    """None when no update-restart is pending; otherwise the project path to
-    reopen ('' means "restore the session snapshot").
-
-    A marker whose snapshot no longer exists is removed: kept, it would
-    silently restore the snapshot of whichever session exits next.
-    """
+    """None when no update-restart is pending; otherwise the project path to reopen."""
     try:
         path = pending_restore_path()
         if not os.path.isfile(path):

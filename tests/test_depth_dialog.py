@@ -135,6 +135,65 @@ def _output_context(frames, output, method="dct", **kwargs):
         source_indices=[2 + i * 3 for i in range(len(frames))], **kwargs)
 
 
+def _patch_ramp(monkeypatch):
+    from core import depth_map
+    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+
+
+def _patch_save_target(monkeypatch, target):
+    from utils.file_dialogs import FileDialog
+    monkeypatch.setattr(FileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+
+
+def _visual_snapshot(index, map_key, preview_size, *, map_only=True, texture=None,
+                     texture_identity='color', smooth=2):
+    return {
+        'index': index,
+        'mask': None,
+        'map_key': map_key,
+        'map_only': map_only,
+        'texture_color': texture is None,
+        'texture': texture,
+        'texture_metadata': None,
+        'texture_identity': texture_identity,
+        'overlay_identity': None,
+        'color': {
+            'smooth': smooth,
+            'colormap': 'turbo',
+            'stops': None,
+            'invert': False,
+            'gamma': 1.0,
+            'overlay': None,
+            'overlay_metadata': None,
+            'overlay_identity': None,
+            'opacity': 0.3,
+        },
+        'physical': False,
+        'z_enabled': False,
+        'indices': (0, 1),
+        'z0': 0.0,
+        'step': 1.0,
+        'direction': 1,
+        'pixel_size': None,
+        'mesh_size': 600,
+        'relief': 0.15,
+        'preview_dpr': 1.0,
+        'preview_size': preview_size,
+    }
+
+
+def _run_visual_worker(snapshot, cache=None):
+    import dialogs.depthmap as dm
+
+    results, errors = [], []
+    worker = dm.DepthVisualWorker(snapshot, {} if cache is None else cache)
+    worker.ok.connect(results.append)
+    worker.failed.connect(errors.append)
+    worker.run()
+    assert errors == [] and len(results) == 1
+    return results[0]
+
+
 def test_switch_depth_measure_reuses_compatible_workspace_output(depth_dialog, qapp, monkeypatch):
     from PyQt6.QtWidgets import QListWidgetItem
     from controllers.output_manager import OutputRecord, OUTPUT_RECORD_ROLE
@@ -336,8 +395,7 @@ def test_openfocus_depth_smoothing_edit_changes_measurement(
 
 def test_depth_parameter_drafts_are_local_and_not_overridden(depth_dialog, monkeypatch, qapp):
     """DM-A04: context seeds once; B/C and each source have local drafts."""
-    from core import depth_map
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     from copy import deepcopy
     from core.algorithms import resolve_fusion_parameters
     drafts = {'dct': {'kernel_size': 9},
@@ -494,7 +552,7 @@ def test_depth_change_cancels_without_restart(depth_dialog, monkeypatch, qapp):
 def test_depth_late_signals_cannot_replace_active_result(depth_dialog, monkeypatch, qapp):
     """DM-A06: identity and revision guard every outcome and cleanup callback."""
     from core import depth_map
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
     dialog.compute_btn.click()
     obsolete = dialog._worker
@@ -541,7 +599,7 @@ def test_depth_actions_recover_after_cancel_and_failure(depth_dialog, monkeypatc
     from core import depth_map
     from locales import trans
     import dialogs.depthmap as dm
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
     _click_and_finish(qapp, dialog)
     previous = dialog._index01.copy()
@@ -586,9 +644,8 @@ def test_depth_actions_recover_after_cancel_and_failure(depth_dialog, monkeypatc
 @pytest.mark.parametrize("change", ["kernel", "levels", "source", "alignment", "revision"])
 def test_depth_stale_map_blocks_every_export(depth_dialog, monkeypatch, qapp, change):
     """DM-A08: handler guards agree with buttons, including revision mismatch."""
-    from core import depth_map
     from utils.file_dialogs import FileDialog
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     if change == 'levels':
         monkeypatch.setattr('ui.algorithm_combo._package_available', lambda _name: True)
     frames = _synthetic_thirds(48, 64)
@@ -635,9 +692,8 @@ def test_depth_stale_map_blocks_every_export(depth_dialog, monkeypatch, qapp, ch
 
 def test_depth_automatic_texture_uses_matching_output(depth_dialog, monkeypatch, qapp):
     """DM-A09: selected historical output remains bound after main-window edits."""
-    from core import depth_map
     from utils.image_utils import to_display_uint8
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     frames = _synthetic_thirds(48, 64)
     image = np.zeros((48, 64, 3), np.uint16)
     yy, xx = np.indices(image.shape[:2])
@@ -673,58 +729,39 @@ def test_depth_overlay_develops_texture_with_the_pixels_own_metadata(depth_dialo
     frames = [np.full((24, 32, 3), 9000, np.uint16)]
     image = np.full((24, 32, 3), 7000, np.uint16)
 
-    context = build_render_context(frames, image,
-                                   linear_dng_metadata=record_meta)
-    dialog, window = depth_dialog("dct", frames, image, context)
-    window.linear_dng_metadata = stack_meta
-    dialog._index01 = np.zeros((24, 32), np.float32)
-    dialog._map_output_texture = image
-    dialog._map_context = context
-    dialog._map_linear_dng_metadata = record_meta
-    dialog._map_request = dialog._request
-    dialog._stale = False
-    dialog._map_valid_mask = None
-    dialog.overlay_chk.blockSignals(True)
-    dialog.overlay_chk.setChecked(False)
-    colored = dialog._stereo_source_texture()()
-    dialog.overlay_chk.setChecked(True)
-    dialog.opacity_spin.blockSignals(True)
-    dialog.opacity_spin.setValue(0.5)
-    out = dialog._stereo_source_texture()()
-    base = to_display_uint8(develop_linear(image, record_meta)).astype(np.float32)
-    expected = np.clip(base * 0.5 + colored.astype(np.float32) * 0.5,
-                       0, 255).astype(np.uint8)
-    np.testing.assert_array_equal(out, expected)
+    def assert_overlay(ctx, map_meta, expected_developed):
+        dialog, window = depth_dialog("dct", frames, image, ctx)
+        window.linear_dng_metadata = stack_meta
+        dialog._index01 = np.zeros((24, 32), np.float32)
+        dialog._map_output_texture = image
+        dialog._map_context = ctx
+        dialog._map_linear_dng_metadata = map_meta
+        dialog._map_request = dialog._request
+        dialog._stale = False
+        dialog._map_valid_mask = None
+        dialog.overlay_chk.blockSignals(True)
+        dialog.overlay_chk.setChecked(False)
+        colored = dialog._stereo_source_texture()()
+        dialog.overlay_chk.setChecked(True)
+        dialog.opacity_spin.blockSignals(True)
+        dialog.opacity_spin.setValue(0.5)
+        out = dialog._stereo_source_texture()()
+        base = to_display_uint8(expected_developed).astype(np.float32)
+        expected = np.clip(base * 0.5 + colored.astype(np.float32) * 0.5, 0, 255).astype(np.uint8)
+        np.testing.assert_array_equal(out, expected)
 
+    assert_overlay(build_render_context(frames, image, linear_dng_metadata=record_meta),
+                   record_meta, develop_linear(image, record_meta))
     # A historical map without its own metadata must stay undisplayed rather
     # than inheriting the currently loaded stack calibration.
-    context_no_meta = build_render_context(frames, image)
-    dialog2, window2 = depth_dialog("dct", frames, image, context_no_meta)
-    window2.linear_dng_metadata = stack_meta
-    dialog2._index01 = np.zeros((24, 32), np.float32)
-    dialog2._map_output_texture = image
-    dialog2._map_context = context_no_meta
-    dialog2._map_linear_dng_metadata = None
-    dialog2._map_request = dialog2._request
-    dialog2._stale = False
-    dialog2._map_valid_mask = None
-    dialog2.overlay_chk.blockSignals(True)
-    dialog2.overlay_chk.setChecked(False)
-    colored2 = dialog2._stereo_source_texture()()
-    dialog2.overlay_chk.setChecked(True)
-    dialog2.opacity_spin.blockSignals(True)
-    dialog2.opacity_spin.setValue(0.5)
-    base2 = to_display_uint8(image).astype(np.float32)
-    expected2 = np.clip(base2 * 0.5 + colored2.astype(np.float32) * 0.5,
-                        0, 255).astype(np.uint8)
-    np.testing.assert_array_equal(dialog2._stereo_source_texture()(), expected2)
+    assert_overlay(build_render_context(frames, image), None, image)
 
 
 @pytest.mark.parametrize("method,reverse", [("dct", False), ("openfocus_b", True), ("openfocus_c", True)])
 def test_depth_automatic_texture_uses_completed_source_frame(depth_dialog, monkeypatch, qapp, method, reverse):
     """DM-A10: registration and reversal determine first-frame pixels/identity."""
-    from core import compare_worker, depth_map
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    from core import compare_worker
+    _patch_ramp(monkeypatch)
     frames = [np.full((24, 32, 3), (10 + i, 60 + i, 120 + i), np.uint8) for i in range(3)]
     aligned = [frame + 20 for frame in frames]
     monkeypatch.setattr(compare_worker, "align_frames", lambda *a, **k: aligned)
@@ -803,9 +840,8 @@ def test_depth_texture_and_2d_colormap_are_independent(depth_dialog, monkeypatch
 @pytest.mark.parametrize("gray", [False, True])
 def test_depth_texture_handles_domain_and_bit_depth(depth_dialog, monkeypatch, qapp, gray):
     """DM-A12: nonzero ROI, 16-bit display conversion, grayscale expansion."""
-    from core import depth_map
     from utils.image_utils import to_display_uint8
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     h, w = 30, 42
     x = np.array([0, 40000, 65535], np.uint16)[np.arange(w) % 3]
     image = np.broadcast_to(x, (h, w)).copy()
@@ -832,11 +868,10 @@ def test_depth_texture_handles_domain_and_bit_depth(depth_dialog, monkeypatch, q
 
 @pytest.mark.parametrize('source_mode', ['current', 'output'])
 def test_depth_texture_develops_native_raw(depth_dialog, monkeypatch, qapp, source_mode):
-    from core import depth_map
     from utils.linear_dng import LinearDNGMetadata, develop_linear
     from utils.image_utils import to_display_uint8
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     frame = np.full((48, 64, 3), [7000, 11000, 14000], np.uint16)
     frames = [frame, frame.copy()]
     metadata = LinearDNGMetadata(
@@ -857,10 +892,8 @@ def test_depth_texture_develops_native_raw(depth_dialog, monkeypatch, qapp, sour
 @pytest.mark.parametrize("texture_kind", ["auto", "frame", "output"])
 def test_depth_obj_uses_the_resolved_preview_texture(depth_dialog, monkeypatch, qapp, tmp_path, texture_kind):
     """DM-A13: actual dialog QThread/exporter and Unicode OBJ→MTL→PNG readback."""
-    from core import depth_map
-    from utils.file_dialogs import FileDialog
     from utils.mesh_export import obj_paths
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     if texture_kind == "output":
         frames = _synthetic_thirds(48, 64)
         output = np.full((48, 64, 3), (40000, 0, 65535), np.uint16)
@@ -880,7 +913,7 @@ def test_depth_obj_uses_the_resolved_preview_texture(depth_dialog, monkeypatch, 
     assert max(dialog._mesh_texture.shape[:2]) > 12
     expected = dialog._mesh_texture.copy()
     target = tmp_path / "模型-é_日本.obj"
-    monkeypatch.setattr(FileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    _patch_save_target(monkeypatch, target)
     dialog.btn_save_3d.click()
     _wait(qapp, lambda: dialog._export_worker is None)
     files = [Path(path) for path in obj_paths(target)]
@@ -913,10 +946,9 @@ def test_depth_stl_save_picker_persists_confirmed_filter(depth_dialog, monkeypat
     import struct
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit
-    from core import depth_map
     from utils.file_dialogs import FileDialog, control_picker_context
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
     _click_and_finish(qapp, dialog)
     target = tmp_path / 'mesh-output'
@@ -970,18 +1002,16 @@ def test_depth_stereo_preview_and_export_readback(depth_dialog, monkeypatch, qap
     from PyQt6.QtGui import QImage
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QPushButton
-    from core import depth_map
     from dialogs import stereo_3d_export as stereo
     from locales import trans
-    from utils.file_dialogs import FileDialog
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     monkeypatch.setattr(stereo, 'get_settings', lambda: depth_dialog.settings)
     dialog, _ = depth_dialog()
     _click_and_finish(qapp, dialog)
     cls = stereo.StereoPairExportDialog if pair else stereo.AnaglyphExportDialog
     target = tmp_path / '立体-é.png'
-    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *args: (str(target), ''))
+    _patch_save_target(monkeypatch, target)
     previews = []
     settings = []
     failures = []
@@ -1031,12 +1061,11 @@ def test_depth_turntable_controls_and_export_readback(
     from PyQt6.QtCore import QTimer, Qt
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit
-    from core import depth_map
     from dialogs import depthmap as dm, stereo_3d_export as stereo
     from locales import trans
     from utils.file_dialogs import FileDialog, control_picker_context
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     monkeypatch.setattr(stereo, 'get_settings', lambda: depth_dialog.settings)
     monkeypatch.setattr(dm, 'image_save_dir', lambda: str(tmp_path))
     dialog, _ = depth_dialog()
@@ -1184,11 +1213,9 @@ def test_depth_turntable_controls_and_export_readback(
 
 def test_depth_export_cancel_restores_actions(depth_dialog, monkeypatch, qapp, tmp_path):
     """DM-A14: real exporter cancellation preserves an existing file group."""
-    from core import depth_map
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
     from utils import mesh_export
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
     _click_and_finish(qapp, dialog)
     target = tmp_path / "保留.obj"
@@ -1205,7 +1232,7 @@ def test_depth_export_cancel_restores_actions(depth_dialog, monkeypatch, qapp, t
         return export(*args, **kwargs)
 
     monkeypatch.setattr(mesh_export, "export_obj", blocked_export)
-    monkeypatch.setattr(FileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    _patch_save_target(monkeypatch, target)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     dialog.btn_save_3d.click()
     _wait(qapp, entered.is_set)
@@ -1466,10 +1493,9 @@ def test_depth_dtcwt_levels_seed_from_main_and_preserve_local_draft(depth_dialog
 
 @pytest.mark.parametrize("kind", ["color", "raw", "physical"])
 def test_depth_image_exports_protect_standalone_sources(depth_dialog, monkeypatch, qapp, tmp_path, kind):
-    from core import depth_map
     from utils.file_dialogs import FileDialog
 
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     source = tmp_path / ("source.png" if kind == "color" else "source.tif")
     source.write_bytes(b"original standalone source")
     dialog, _ = depth_dialog(_standalone_retouch_paths={str(source)})
@@ -1498,19 +1524,17 @@ def test_depth_image_exports_protect_standalone_sources(depth_dialog, monkeypatc
 
 @pytest.mark.parametrize("companion", range(4))
 def test_depth_mesh_protects_every_standalone_companion(depth_dialog, monkeypatch, qapp, tmp_path, companion):
-    from core import depth_map
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
     from utils.mesh_export import obj_paths
 
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     target = tmp_path / "model.any"
     files = [Path(name) for name in obj_paths(target)]
     source = files[companion]
     source.write_bytes(b"original standalone source")
     dialog, _ = depth_dialog(_standalone_retouch_paths={str(source)})
     _click_and_finish(qapp, dialog)
-    monkeypatch.setattr(FileDialog, "getSaveFileName", lambda *a, **k: (str(target), ""))
+    _patch_save_target(monkeypatch, target)
     prompts = []
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: prompts.append(1))
 
@@ -1523,10 +1547,7 @@ def test_depth_mesh_protects_every_standalone_companion(depth_dialog, monkeypatc
 
 
 def test_depth_export_protects_hardlinked_standalone_source(depth_dialog, monkeypatch, qapp, tmp_path):
-    from core import depth_map
-    from utils.file_dialogs import FileDialog
-
-    monkeypatch.setattr(depth_map, "compute_focus_index", _ramp)
+    _patch_ramp(monkeypatch)
     source = tmp_path / "source.png"
     alias = tmp_path / "alias.png"
     source.write_bytes(b"original standalone source")
@@ -1536,7 +1557,7 @@ def test_depth_export_protects_hardlinked_standalone_source(depth_dialog, monkey
         pytest.skip(f"hard links unavailable: {exc}")
     dialog, _ = depth_dialog(_standalone_retouch_paths={str(source)})
     _click_and_finish(qapp, dialog)
-    monkeypatch.setattr(FileDialog, "getSaveFileName", lambda *a, **k: (str(alias), ""))
+    _patch_save_target(monkeypatch, alias)
     dialog._save()
     assert source.read_bytes() == b"original standalone source"
     assert alias.read_bytes() == b"original standalone source"
@@ -1545,12 +1566,10 @@ def test_depth_export_protects_hardlinked_standalone_source(depth_dialog, monkey
 
 @pytest.mark.parametrize('raw', [False, True])
 def test_depth_products_export_roi_order_and_16bit(depth_dialog, monkeypatch, qapp, tmp_path, raw):
-    from core import depth_map
     from PIL import Image
-    from utils.file_dialogs import FileDialog
     from utils.linear_dng import LinearDNGMetadata, develop_linear
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     frames = [np.full((20, 30, 3), (1000, 2000, 3000), np.uint16),
               np.full((20, 30, 3), (40000, 50000, 60000), np.uint16)]
     output = frames[0].copy()
@@ -1567,7 +1586,7 @@ def test_depth_products_export_roi_order_and_16bit(depth_dialog, monkeypatch, qa
     window.linear_dng_metadata = current_meta
     dialog._current_linear_dng_metadata = current_meta
     target = tmp_path / 'indices-é.tif'
-    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *a, **k: (str(target), ''))
+    _patch_save_target(monkeypatch, target)
     dialog.btn_save_indices.click()
     _wait(qapp, lambda: dialog._export_worker is None)
     with Image.open(target) as image:
@@ -1579,6 +1598,7 @@ def test_depth_products_export_roi_order_and_16bit(depth_dialog, monkeypatch, qa
     expected_indices[3:13, 4:20] = np.where(np.arange(16) < 8, 1, 2)
     np.testing.assert_array_equal(indices, expected_indices)
     target = tmp_path / 'render-é.tif'
+    _patch_save_target(monkeypatch, target)
     dialog.btn_save_render.click()
     _wait(qapp, lambda: dialog._export_worker is None)
     with Image.open(target) as image:
@@ -1596,10 +1616,9 @@ def test_depth_products_export_roi_order_and_16bit(depth_dialog, monkeypatch, qa
 
 
 def test_depth_products_refuse_stale_map(depth_dialog, monkeypatch, qapp):
-    from core import depth_map
     from utils.file_dialogs import FileDialog
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
     _click_and_finish(qapp, dialog)
     dialog._invalidate_computation()
@@ -1612,81 +1631,56 @@ def test_depth_products_refuse_stale_map(depth_dialog, monkeypatch, qapp):
     assert not asked
 
 
-def test_depth_product_cancellation_preserves_existing_file(depth_dialog, monkeypatch, qapp, tmp_path):
-    from core import depth_map, depth_products
-    from utils.file_dialogs import FileDialog
-
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
-    dialog, _ = depth_dialog()
-    _click_and_finish(qapp, dialog)
-    target = tmp_path / 'existing.tif'
-    target.write_bytes(b'original file')
-    entered, release = Event(), Event()
-    depth_dialog.releases.append(release)
-    estimate = depth_products.estimate_indices
-
-    def blocked(*args, **kwargs):
-        entered.set()
-        assert release.wait(10)
-        return estimate(*args, **kwargs)
-
-    monkeypatch.setattr(depth_products, 'estimate_indices', blocked)
-    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *a, **k: (str(target), ''))
-    dialog.btn_save_indices.click()
-    _wait(qapp, entered.is_set)
-    dialog.cancel_btn.click()
-    release.set()
-    _wait(qapp, lambda: dialog._export_worker is None)
-    assert target.read_bytes() == b'original file'
-    assert dialog.btn_save_indices.isEnabled()
-
-
-def test_depth_raw_render_cancellation_during_development(depth_dialog, monkeypatch, qapp, tmp_path):
-    from core import depth_map
-    from utils.file_dialogs import FileDialog
+@pytest.mark.parametrize('kind', ['indices', 'raw_render'])
+def test_depth_product_cancellation_preserves_existing_file(depth_dialog, monkeypatch, qapp, tmp_path, kind):
+    from core import depth_products
     from utils import linear_dng
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
-    frames = [np.full((20, 30, 3), value, np.uint16) for value in (1000, 40000)]
-    metadata = linear_dng.LinearDNGMetadata(
-        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
-        (0.5, 1.0, 0.7), 'Maker', 'Historical')
-    context = _output_context(frames, frames[0], linear_dng_metadata=metadata)
-    dialog, _ = depth_dialog('dct', frames, frames[0], context)
+    _patch_ramp(monkeypatch)
+    if kind == 'indices':
+        dialog, _ = depth_dialog()
+        mod, attr, btn_name = depth_products, 'estimate_indices', 'btn_save_indices'
+    else:
+        frames = [np.full((20, 30, 3), value, np.uint16) for value in (1000, 40000)]
+        metadata = linear_dng.LinearDNGMetadata(
+            ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+            (0.5, 1.0, 0.7), 'Maker', 'Historical')
+        dialog, _ = depth_dialog('dct', frames, frames[0],
+                                 _output_context(frames, frames[0], linear_dng_metadata=metadata))
+        mod, attr, btn_name = linear_dng, 'develop_linear', 'btn_save_render'
     _click_and_finish(qapp, dialog)
-    target = tmp_path / 'existing-render.tif'
+    target = tmp_path / f'existing-{kind}.tif'
     target.write_bytes(b'original file')
     entered, release = Event(), Event()
     depth_dialog.releases.append(release)
-    develop = linear_dng.develop_linear
+    orig = getattr(mod, attr)
 
     def blocked(*args, **kwargs):
         entered.set()
         assert release.wait(10)
-        return develop(*args, **kwargs)
+        return orig(*args, **kwargs)
 
-    monkeypatch.setattr(linear_dng, 'develop_linear', blocked)
-    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *a, **k: (str(target), ''))
-    dialog.btn_save_render.click()
+    monkeypatch.setattr(mod, attr, blocked)
+    _patch_save_target(monkeypatch, target)
+    btn = getattr(dialog, btn_name)
+    btn.click()
     _wait(qapp, entered.is_set)
     dialog.cancel_btn.click()
     release.set()
     _wait(qapp, lambda: dialog._export_worker is None)
     assert target.read_bytes() == b'original file'
-    assert dialog.btn_save_render.isEnabled()
+    assert btn.isEnabled()
 
 
 def test_depth_index_metadata_tracks_reversed_inputs(depth_dialog, monkeypatch, qapp, tmp_path):
-    from core import depth_map
     from PIL import Image
-    from utils.file_dialogs import FileDialog
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     frames = _synthetic_thirds(48, 64)
     dialog, _ = depth_dialog('openfocus_b', frames, stack_reverse_order=True)
     _click_and_finish(qapp, dialog)
     target = tmp_path / 'order.tif'
-    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *a, **k: (str(target), ''))
+    _patch_save_target(monkeypatch, target)
     dialog.btn_save_indices.click()
     _wait(qapp, lambda: dialog._export_worker is None)
     with Image.open(target) as image:
@@ -1697,10 +1691,9 @@ def test_depth_index_metadata_tracks_reversed_inputs(depth_dialog, monkeypatch, 
 
 
 def test_depth_product_memory_refusal_preserves_file(depth_dialog, monkeypatch, qapp, tmp_path):
-    from core import depth_map, resource_policy
-    from utils.file_dialogs import FileDialog
+    from core import resource_policy
 
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
     _click_and_finish(qapp, dialog)
     target = tmp_path / 'existing.tif'
@@ -1712,7 +1705,7 @@ def test_depth_product_memory_refusal_preserves_file(depth_dialog, monkeypatch, 
         raise resource_policy.ResourceLimitError('insufficient memory')
 
     monkeypatch.setattr(resource_policy, 'require_memory', reject)
-    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *a, **k: (str(target), ''))
+    _patch_save_target(monkeypatch, target)
     dialog.btn_save_render.click()
     _wait(qapp, lambda: dialog._export_worker is None)
     assert requests and requests[0] > dialog._map_frames[0].nbytes
@@ -1941,18 +1934,16 @@ def test_unavailable_depth_methods_are_disabled_with_a_reason(
 
 @pytest.mark.parametrize('companion', range(1, 4))
 def test_depth_mesh_rejects_companion_directory_before_confirmation(depth_dialog, monkeypatch, qapp, tmp_path, companion):
-    from core import depth_map
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
     from utils.mesh_export import obj_paths
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
     _click_and_finish(qapp, dialog)
     target = tmp_path / 'model.obj'
     conflict = Path(obj_paths(target)[companion])
     conflict.mkdir()
     (conflict / 'sentinel').write_bytes(b'keep')
-    monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *a, **k: (str(target), ''))
+    _patch_save_target(monkeypatch, target)
     prompts = []
     monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: prompts.append(1))
     dialog._export_3d()
@@ -1962,8 +1953,7 @@ def test_depth_mesh_rejects_companion_directory_before_confirmation(depth_dialog
 
 
 def test_depth_map_retains_captured_source_paths(depth_dialog, monkeypatch, qapp, tmp_path):
-    from core import depth_map
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     source = tmp_path / 'old.tif'
     source.write_bytes(b'keep')
     dialog, window = depth_dialog(image_source_paths=[str(source)])
@@ -2006,7 +1996,7 @@ def test_depth_retains_resolved_registration_frames(depth_dialog, monkeypatch, q
 
 def test_depth_visual_discards_obsolete_parameter_request(depth_dialog, monkeypatch, qapp):
     from core import depth_map
-    monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+    _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
     _click_and_finish(qapp, dialog)
     entered, release = Event(), Event()
@@ -2117,7 +2107,6 @@ def test_selected_render_exports_roi_depth_without_measuring(depth_dialog, monke
 
 
 def test_visual_worker_bounds_memory_for_102mp_3d_preview(monkeypatch):
-    import dialogs.depthmap as dm
     import core.resource_policy as rp
 
     H, W = 8736, 11648
@@ -2130,51 +2119,12 @@ def test_visual_worker_bounds_memory_for_102mp_3d_preview(monkeypatch):
     recorded = []
     monkeypatch.setattr(rp, "require_memory", lambda bytes_needed, **_kw: recorded.append(int(bytes_needed)))
 
-    snapshot = {
-        'index': huge_index,
-        'mask': None,
-        'map_key': 'test-102mp',
-        'map_only': False,
-        'texture_color': False,
-        'texture': huge_texture,
-        'texture_metadata': None,
-        'texture_identity': 'tex',
-        'overlay_identity': None,
-        'color': {
-            'smooth': 2,
-            'colormap': 'turbo',
-            'stops': None,
-            'invert': False,
-            'gamma': 1.0,
-            'overlay': None,
-            'overlay_metadata': None,
-            'overlay_identity': None,
-            'opacity': 0.3,
-        },
-        'physical': False,
-        'z_enabled': False,
-        'indices': (0, 1),
-        'z0': 0.0,
-        'step': 1.0,
-        'direction': 1,
-        'pixel_size': None,
-        'mesh_size': 600,
-        'relief': 0.15,
-        'preview_dpr': 1.0,
-        'preview_size': (800, 600),
-    }
-
-    worker = dm.DepthVisualWorker(snapshot, {})
-    results = []
-    errors = []
-    worker.ok.connect(results.append)
-    worker.failed.connect(errors.append)
-    worker.run()
-
-    assert errors == []
+    snapshot = _visual_snapshot(
+        huge_index, 'test-102mp', (800, 600),
+        map_only=False, texture=huge_texture, texture_identity='tex',
+    )
+    res = _run_visual_worker(snapshot)
     assert recorded and recorded[0] < 350 * 1024 * 1024
-    assert len(results) == 1
-    res = results[0]
     assert res['error'] == ''
     assert res['extent'] == (H - 1, W - 1)
     assert max(res['surface'].shape) == 600
@@ -2182,7 +2132,6 @@ def test_visual_worker_bounds_memory_for_102mp_3d_preview(monkeypatch):
 
 
 def test_visual_worker_2d_map_downsamples_before_smoothing_and_caches(monkeypatch):
-    import dialogs.depthmap as dm
     import core.depth_map as depth_map
     import core.resource_policy as rp
 
@@ -2199,221 +2148,52 @@ def test_visual_worker_2d_map_downsamples_before_smoothing_and_caches(monkeypatc
         lambda idx, strength=0: (smooth_shapes.append((idx.shape, strength)), orig_smooth(idx, strength))[1],
     )
 
-    snapshot = {
-        'index': huge_index,
-        'mask': None,
-        'map_key': 'test-2d-102mp',
-        'map_only': True,
-        'texture_color': True,
-        'texture': None,
-        'texture_metadata': None,
-        'texture_identity': 'color',
-        'overlay_identity': None,
-        'color': {
-            'smooth': 2,
-            'colormap': 'turbo',
-            'stops': None,
-            'invert': False,
-            'gamma': 1.0,
-            'overlay': None,
-            'overlay_metadata': None,
-            'opacity': 0.3,
-        },
-        'physical': False,
-        'z_enabled': False,
-        'indices': (0, 1),
-        'z0': 0.0,
-        'step': 1.0,
-        'direction': 1,
-        'pixel_size': None,
-        'mesh_size': 600,
-        'relief': 0.15,
-        'preview_dpr': 1.0,
-        'preview_size': (800, 600),
-    }
-
-    results = []
-    w1 = dm.DepthVisualWorker(snapshot, {'keep_3d': 'marker'})
-    w1.ok.connect(results.append)
-    w1.run()
-    assert len(results) == 1
+    snapshot = _visual_snapshot(huge_index, 'test-2d-102mp', (800, 600))
+    res1 = _run_visual_worker(snapshot, {'keep_3d': 'marker'})
     assert recorded_mem and recorded_mem[0] < 100 * 1024 * 1024
     expected_scale = min(800 / W, 600 / H, 1.0)
     assert len(smooth_shapes) == 1 and smooth_shapes[0] == ((600, 800), max(1, int(2 * expected_scale)))
-    cache = results[0]['cache']
-    assert cache.get('keep_3d') == 'marker'
-    assert 'map_smooth' in cache
+    cache = res1['cache']
+    assert cache.get('keep_3d') == 'marker' and 'map_smooth' in cache
 
     # Changing colormap/invert reuses cached smoothed preview without re-smoothing.
     snap2 = dict(snapshot, color=dict(snapshot['color'], invert=True))
-    results2 = []
-    w2 = dm.DepthVisualWorker(snap2, cache)
-    w2.ok.connect(results2.append)
-    w2.run()
-    assert len(results2) == 1
+    _run_visual_worker(snap2, cache)
     assert len(smooth_shapes) == 1
 
 
-def test_visual_worker_2d_map_preserves_thin_structure_with_scaled_smoothing():
+@pytest.mark.parametrize("case", ["thin_bar", "half_scale_thin_bar", "smooth1_spikes"])
+def test_visual_worker_2d_map_scaled_smoothing_preserves_features(case):
     import dialogs.depthmap as dm
 
     idx = np.full((480, 640), 0.15, dtype=np.float32)
-    idx[:, 100:108] = 0.85
-    opts = {
-        'smooth': 5,
-        'colormap': 'turbo',
-        'stops': None,
-        'invert': False,
-        'gamma': 1.0,
-        'overlay': None,
-        'overlay_metadata': None,
-        'opacity': 0.3,
-    }
-    full_color = dm._depth_color_pixels(idx, None, dict(opts))
+    if case == "thin_bar":
+        idx[:, 100:108] = 0.85
+        smooth, preview_size, expected_shape = 5, (160, 120), (120, 160)
+    elif case == "half_scale_thin_bar":
+        idx[:, 100:104] = 0.85
+        smooth, preview_size, expected_shape = 3, (320, 240), (240, 320)
+    else:
+        idx[12:468:15, 12:628:24] = 0.95
+        smooth, preview_size, expected_shape = 1, (639, 479), (479, int(640 * 479 / 480))
 
-    snapshot = {
-        'index': idx,
-        'mask': None,
-        'map_key': 'thin-bar',
-        'map_only': True,
-        'texture_color': True,
-        'texture': None,
-        'texture_metadata': None,
-        'texture_identity': 'color',
-        'overlay_identity': None,
-        'color': dict(opts),
-        'physical': False,
-        'z_enabled': False,
-        'indices': (0, 1),
-        'z0': 0.0,
-        'step': 1.0,
-        'direction': 1,
-        'pixel_size': None,
-        'mesh_size': 600,
-        'relief': 0.15,
-        'preview_dpr': 1.0,
-        'preview_size': (160, 120),
-    }
+    snapshot = _visual_snapshot(idx, case, preview_size, smooth=smooth)
+    full_color = dm._depth_color_pixels(idx, None, dict(snapshot['color']))
+    if case == "smooth1_spikes":
+        assert np.all(full_color == full_color[0, 0])
 
-    results = []
-    worker = dm.DepthVisualWorker(snapshot, {})
-    worker.ok.connect(results.append)
-    worker.run()
-    assert len(results) == 1
-    preview = results[0]['preview']
-    assert preview.shape[:2] == (120, 160)
-    # Full-res smooth=5 keeps the 8px bar; downsampled 160x120 preview must preserve
-    # the corresponding 2-column strip (cols 25:27) instead of wiping it to background.
-    np.testing.assert_array_equal(preview[60, 25], full_color[240, 104])
-    np.testing.assert_array_equal(preview[60, 26], full_color[240, 104])
-    assert not np.array_equal(preview[60, 25], preview[60, 10])
-
-
-def test_visual_worker_2d_map_preserves_half_scale_thin_bar():
-    import dialogs.depthmap as dm
-
-    idx = np.full((480, 640), 0.15, dtype=np.float32)
-    idx[:, 100:104] = 0.85
-    opts = {
-        'smooth': 3,
-        'colormap': 'turbo',
-        'stops': None,
-        'invert': False,
-        'gamma': 1.0,
-        'overlay': None,
-        'overlay_metadata': None,
-        'opacity': 0.3,
-    }
-    full_color = dm._depth_color_pixels(idx, None, dict(opts))
-
-    snapshot = {
-        'index': idx,
-        'mask': None,
-        'map_key': 'half-scale-thin-bar',
-        'map_only': True,
-        'texture_color': True,
-        'texture': None,
-        'texture_metadata': None,
-        'texture_identity': 'color',
-        'overlay_identity': None,
-        'color': dict(opts),
-        'physical': False,
-        'z_enabled': False,
-        'indices': (0, 1),
-        'z0': 0.0,
-        'step': 1.0,
-        'direction': 1,
-        'pixel_size': None,
-        'mesh_size': 600,
-        'relief': 0.15,
-        'preview_dpr': 1.0,
-        'preview_size': (320, 240),
-    }
-
-    results = []
-    worker = dm.DepthVisualWorker(snapshot, {})
-    worker.ok.connect(results.append)
-    worker.run()
-    assert len(results) == 1
-    preview = results[0]['preview']
-    assert preview.shape[:2] == (240, 320)
-    # Full-res smooth=3 preserves the 4px bar; half-scale 320x240 preview floors
-    # smooth_strength to 1 (3x3 median), preserving the 2-column strip (cols 50:52).
-    np.testing.assert_array_equal(preview[120, 50], full_color[240, 102])
-    np.testing.assert_array_equal(preview[120, 51], full_color[240, 102])
-    assert not np.array_equal(preview[120, 50], preview[120, 20])
-
-
-def test_visual_worker_2d_map_smooth1_downscaled_clears_isolated_spikes():
-    import dialogs.depthmap as dm
-
-    idx = np.full((480, 640), 0.15, dtype=np.float32)
-    idx[12:468:15, 12:628:24] = 0.95
-    opts = {
-        'smooth': 1,
-        'colormap': 'turbo',
-        'stops': None,
-        'invert': False,
-        'gamma': 1.0,
-        'overlay': None,
-        'overlay_metadata': None,
-        'opacity': 0.3,
-    }
-    full_color = dm._depth_color_pixels(idx, None, dict(opts))
-    assert np.all(full_color == full_color[0, 0])
-
-    snapshot = {
-        'index': idx,
-        'mask': None,
-        'map_key': 'smooth1-spikes',
-        'map_only': True,
-        'texture_color': True,
-        'texture': None,
-        'texture_metadata': None,
-        'texture_identity': 'color',
-        'overlay_identity': None,
-        'color': dict(opts),
-        'physical': False,
-        'z_enabled': False,
-        'indices': (0, 1),
-        'z0': 0.0,
-        'step': 1.0,
-        'direction': 1,
-        'pixel_size': None,
-        'mesh_size': 600,
-        'relief': 0.15,
-        'preview_dpr': 1.0,
-        'preview_size': (639, 479),
-    }
-
-    results = []
-    worker = dm.DepthVisualWorker(snapshot, {})
-    worker.ok.connect(results.append)
-    worker.run()
-    assert len(results) == 1
-    preview = results[0]['preview']
-    assert preview.shape[:2] == (479, int(640 * 479 / 480))
-    np.testing.assert_array_equal(preview, np.broadcast_to(full_color[0, 0], preview.shape))
+    preview = _run_visual_worker(snapshot)['preview']
+    assert preview.shape[:2] == expected_shape
+    if case == "thin_bar":
+        np.testing.assert_array_equal(preview[60, 25], full_color[240, 104])
+        np.testing.assert_array_equal(preview[60, 26], full_color[240, 104])
+        assert not np.array_equal(preview[60, 25], preview[60, 10])
+    elif case == "half_scale_thin_bar":
+        np.testing.assert_array_equal(preview[120, 50], full_color[240, 102])
+        np.testing.assert_array_equal(preview[120, 51], full_color[240, 102])
+        assert not np.array_equal(preview[120, 50], preview[120, 20])
+    else:
+        np.testing.assert_array_equal(preview, np.broadcast_to(full_color[0, 0], preview.shape))
 
 
 def test_depth_dialog_fullscreen_maximize_stretch_and_lighting_disclosure(depth_dialog, qapp):

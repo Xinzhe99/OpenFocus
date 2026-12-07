@@ -1,19 +1,4 @@
-"""Exercise the shipped StackMFF models and report their actual execution engines.
-
-Run from a checkout with ONNX Runtime and OpenCV installed::
-
-    python tools/diagnose_stackmff.py
-    python tools/diagnose_stackmff.py --torch
-    python tools/diagnose_stackmff.py --weights-dir PATH_TO_BUNDLE_WEIGHTS --torch
-    python tools/diagnose_stackmff.py --gpu
-
-PyTorch and ONNX are development-only dependencies for --torch. No source
-images are opened; the deterministic focus stack is two 64x80 colour frames.
-With --gpu the whole and tiled fusion paths request the verified accelerator.
-Each method runs twice to exercise checkpoint switching and report fallback.
-The logit/checkpoint parity comparison always uses the CPU execution provider.
-Similarity of a particular image is not evidence that checkpoints are identical.
-"""
+"""Exercise the shipped StackMFF models and report their actual execution engines."""
 import argparse
 import hashlib
 import json
@@ -23,28 +8,24 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-
-def _sha256(path):
-    digest = hashlib.sha256()
-    with open(path, 'rb') as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(block)
-    return digest.hexdigest()
+try:
+    from tools._common import sha256_file
+except ImportError:
+    from _common import sha256_file
 
 
 def _difference(a, b):
     import numpy as np
-    difference = np.abs(a.astype(np.float64) - b.astype(np.float64))
-    return {'max_abs': float(difference.max()),
-            'mean_abs': float(difference.mean()),
-            'different_values': int(np.count_nonzero(difference))}
+    diff = np.abs(a.astype(np.float64) - b.astype(np.float64))
+    return {"max_abs": float(diff.max()), "mean_abs": float(diff.mean()),
+            "different_values": int(np.count_nonzero(diff))}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--weights-dir', type=Path, default=ROOT / 'weights')
-    parser.add_argument('--torch', action='store_true', help='also compare original PyTorch checkpoints')
-    parser.add_argument('--gpu', action='store_true', help='request GPU for the public fusion consumers')
+    parser.add_argument("--weights-dir", type=Path, default=ROOT / "weights")
+    parser.add_argument("--torch", action="store_true", help="also compare original PyTorch checkpoints")
+    parser.add_argument("--gpu", action="store_true", help="request GPU for the public fusion consumers")
     args = parser.parse_args(argv)
     import cv2
     import numpy as np
@@ -55,82 +36,70 @@ def main(argv=None):
     from fusion_methods import neural_runtime
     from utils.logging_setup import image_result_details
 
-    models = {
-        'stackmff': get_fusion('stackmff'),
-        'stackmff_v2': get_fusion('stackmffv2'),
-        'stackmff_v3': get_fusion('stackmffv3'),
-    }
+    models = {k: get_fusion(m) for k, m in (("stackmff", "stackmff"), ("stackmff_v2", "stackmffv2"), ("stackmff_v3", "stackmffv3"))}
     paths = {key: args.weights_dir / Path(spec.weights).name for key, spec in models.items()}
-
-    report = {'runtime_version': ort.__version__,
-              'available_providers': ort.get_available_providers(),
-              'hardware_dxgi': directml_adapters(),
-              'logit_provider': 'CPUExecutionProvider', 'models': {}}
+    report = {"runtime_version": ort.__version__, "available_providers": ort.get_available_providers(),
+              "hardware_dxgi": directml_adapters(), "logit_provider": "CPUExecutionProvider", "models": {}}
     stack = np.random.default_rng(7).random((1, 2, 64, 64), dtype=np.float32)
-    outputs = {}
-    states = {}
+    outputs, states = {}, {}
     if args.torch:
-        import torch
         import onnx
+        import torch
         from tools.export_stackmff_onnx import _variants
         torch.set_num_threads(1)
-        report['torch_version'] = torch.__version__
-        report['torch_cuda_available'] = torch.cuda.is_available()
-        report['torch_cuda_devices'] = [torch.cuda.get_device_name(i)
-                                        for i in range(torch.cuda.device_count())]
+        report["torch_version"], report["torch_cuda_available"] = torch.__version__, torch.cuda.is_available()
+        report["torch_cuda_devices"] = [torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
         variants = _variants()
     for method, path in paths.items():
-        session = ort.InferenceSession(str(path), providers=['CPUExecutionProvider'])
-        outputs[method] = session.run(['logits'], {'input': stack})[0]
-        details = {'onnx_sha256': _sha256(path),
-                   'inputs': [(item.name, item.shape) for item in session.get_inputs()],
-                   'outputs': [(item.name, item.shape) for item in session.get_outputs()],
-                   'metadata': session.get_modelmeta().custom_metadata_map}
+        session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
+        outputs[method] = session.run(["logits"], {"input": stack})[0]
+        details = {"onnx_sha256": sha256_file(path),
+                   "inputs": [(item.name, item.shape) for item in session.get_inputs()],
+                   "outputs": [(item.name, item.shape) for item in session.get_outputs()],
+                   "metadata": session.get_modelmeta().custom_metadata_map}
         if args.torch:
-            details['checkpoint_sha256'] = _sha256(path.with_suffix('.pth'))
-            checkpoint = torch.load(path.with_suffix('.pth'), map_location='cpu', weights_only=True)
-            states[method] = {key.removeprefix('backbone.'): value
-                              for key, value in checkpoint['model'].items()}
-            details['checkpoint_args'] = checkpoint.get('args')
+            ckpt_path = path.with_suffix(".pth")
+            details["checkpoint_sha256"] = sha256_file(ckpt_path)
+            checkpoint = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+            states[method] = {k.removeprefix("backbone."): v for k, v in checkpoint["model"].items()}
+            details["checkpoint_args"] = checkpoint.get("args")
             graph = onnx.load(str(path))
-            details['initializer_count'] = len(graph.graph.initializer)
-            details['initializer_sha256'] = hashlib.sha256(
-                b''.join(item.raw_data for item in graph.graph.initializer)).hexdigest()
-            model = variants[method][1](path.with_suffix('.pth'))
+            details["initializer_count"] = len(graph.graph.initializer)
+            details["initializer_sha256"] = hashlib.sha256(b"".join(i.raw_data for i in graph.graph.initializer)).hexdigest()
             with torch.no_grad():
-                reference = model.forward_logits(torch.from_numpy(stack)).numpy()
-            details['onnx_vs_torch_logits'] = _difference(outputs[method], reference)
-        report['models'][method] = details
-    report['v1_vs_v3_logits'] = _difference(outputs['stackmff'], outputs['stackmff_v3'])
+                reference = variants[method][1](ckpt_path).forward_logits(torch.from_numpy(stack)).numpy()
+            details["onnx_vs_torch_logits"] = _difference(outputs[method], reference)
+        report["models"][method] = details
+    report["v1_vs_v3_logits"] = _difference(outputs["stackmff"], outputs["stackmff_v3"])
     if args.torch:
-        report['v1_v3_parameters'] = {
-            'total': len(states['stackmff']),
-            'identical': sum(torch.equal(value, states['stackmff_v3'][key])
-                             for key, value in states['stackmff'].items())}
+        report["v1_v3_parameters"] = {
+            "total": len(states["stackmff"]),
+            "identical": sum(torch.equal(v, states["stackmff_v3"][k]) for k, v in states["stackmff"].items()),
+        }
 
     texture = np.random.default_rng(37).integers(0, 256, (64, 80, 3), dtype=np.uint8)
     blurred = cv2.GaussianBlur(texture, (9, 9), 2)
     top = (np.indices((64, 80))[0] < 32)[..., None]
     frames = [np.where(top, texture, blurred), np.where(top, blurred, texture)]
-    report['consumers'] = {}
+    report["consumers"] = {}
     for tiled in (False, True):
-        fused = {}
-        identities = {}
+        fused, identities = {}, {}
         for key in tuple(models) * 2:
             method = models[key].id
             fusion = MultiFocusFusion(method, use_gpu=args.gpu, exposure_match=False,
-                tile_enabled=tiled, tile_block_size=64, tile_overlap=16, tile_threshold=32)
+                                      tile_enabled=tiled, tile_block_size=64, tile_overlap=16, tile_threshold=32)
             result = fusion.fuse(frames, thread_count=1, model_path=str(paths[key].resolve()))
             if method in fused and not np.array_equal(result, fused[method]):
-                raise RuntimeError(f'{method} changed after switching checkpoints')
+                raise RuntimeError(f"{method} changed after switching checkpoints")
             fused[method] = result
-            identities[method] = {**image_result_details(result), 'device': fusion.get_info()['device']}
-        report['consumers']['tiled' if tiled else 'whole'] = {
-            'v1_vs_v3': _difference(fused['stackmff'], fused['stackmffv3']),
-            'results': identities, 'repeat_equal': True}
-    report['cached_device_diagnostics'] = neural_runtime.device_diagnostics()
+            identities[method] = {**image_result_details(result), "device": fusion.get_info()["device"]}
+        report["consumers"]["tiled" if tiled else "whole"] = {
+            "v1_vs_v3": _difference(fused["stackmff"], fused["stackmffv3"]),
+            "results": identities, "repeat_equal": True,
+        }
+    report["cached_device_diagnostics"] = neural_runtime.device_diagnostics()
     print(json.dumps(report, indent=2, ensure_ascii=False))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

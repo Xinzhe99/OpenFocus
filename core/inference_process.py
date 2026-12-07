@@ -4,13 +4,11 @@ import subprocess
 import sys
 import threading
 
-
 _DLL_LOCK = threading.Lock()
 
 
 def _spawn_posix(command, kwargs):
     import fcntl
-
     with open(command[0], 'rb') as binary:
         fd = binary.fileno()
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -31,8 +29,9 @@ def spawn(command, **kwargs):
                 env[key] = env.pop(key + '_ORIG')
             elif key in env:
                 paths = env[key].split(os.pathsep)
-                env[key] = os.pathsep.join(p for p in paths if p and not (
-                    os.path.normcase(os.path.abspath(p)) + os.sep).startswith(root + os.sep))
+                env[key] = os.pathsep.join(
+                    p for p in paths
+                    if p and not (os.path.normcase(os.path.abspath(p)) + os.sep).startswith(root + os.sep))
     kwargs.setdefault('cwd', os.path.dirname(command[0]))
     kwargs.setdefault('env', env)
     if sys.platform != 'win32':
@@ -40,7 +39,6 @@ def spawn(command, **kwargs):
     kwargs.setdefault('creationflags', subprocess.CREATE_NO_WINDOW)
     if not bundle:
         return subprocess.Popen(command, **kwargs)
-
     # PyInstaller's Win32 DLL directory is inherited independently of PATH.
     import ctypes
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)

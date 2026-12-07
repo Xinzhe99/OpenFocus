@@ -10,6 +10,12 @@ from core.render_context import RenderContext, SourceFrame
 from utils import layered_tiff
 
 
+def _admit_layered(monkeypatch, budget=512 * 1024 * 1024, *, ram_known=True):
+    monkeypatch.setattr(layered_tiff, 'ram_budget', lambda snapshot: budget)
+    monkeypatch.setattr(layered_tiff, 'probe_resources',
+                        lambda: type('Snapshot', (), {'ram_known': ram_known})())
+
+
 def _context(dtype):
     base = np.empty((18, 20, 3), dtype)
     base[:] = (21, 47, 101) if dtype == np.uint8 else (2100, 4700, 10100)
@@ -27,8 +33,7 @@ def test_layers_preserve_composite_sources_and_mask(tmp_path, monkeypatch, dtype
     from psdtags import PsdChannelId, PsdKey, TiffImageSourceData
     import tifffile
 
-    monkeypatch.setattr(layered_tiff, 'ram_budget', lambda snapshot: 512 * 1024 * 1024)
-    monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': True})())
+    _admit_layered(monkeypatch)
     image, context = _context(dtype)
     path = tmp_path / '层 照片.tif'
     layered_tiff.export_layered_tiff(path, image, context)
@@ -59,8 +64,7 @@ def test_layers_preserve_composite_sources_and_mask(tmp_path, monkeypatch, dtype
 
 
 def test_preflight_rejects_invalid_context_and_never_overwrites_source(tmp_path, monkeypatch):
-    monkeypatch.setattr(layered_tiff, 'ram_budget', lambda snapshot: 512 * 1024 * 1024)
-    monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': True})())
+    _admit_layered(monkeypatch)
     image, context = _context(np.uint8)
     source_path = tmp_path / 'source.tif'
     source_path.write_bytes(b'original')
@@ -82,18 +86,16 @@ def test_admission_and_cancellation_keep_existing_file(tmp_path, monkeypatch):
     image, context = _context(np.uint16)
     path = tmp_path / 'existing.tif'
     path.write_bytes(b'previous')
-    monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': True})())
-    monkeypatch.setattr(layered_tiff, 'ram_budget', lambda snapshot: 1)
+    _admit_layered(monkeypatch, budget=1)
     with pytest.raises(layered_tiff.LayeredExportTooLarge, match='memory budget') as refused:
         layered_tiff.export_layered_tiff(path, image, context)
     assert refused.value.limit == 1 and refused.value.needed > refused.value.limit
-    monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': False})())
+    _admit_layered(monkeypatch, budget=1, ram_known=False)
     with pytest.raises(ValueError, match='memory budget'):
         layered_tiff.export_layered_tiff(path, image, context)
     assert path.read_bytes() == b'previous'
-    monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': True})())
+    _admit_layered(monkeypatch)
     assert path.read_bytes() == b'previous'
-    monkeypatch.setattr(layered_tiff, 'ram_budget', lambda snapshot: 512 * 1024 * 1024)
     cancelled = [False]
     def interrupt_after_sync(fd):
         cancelled[0] = True
@@ -105,8 +107,7 @@ def test_admission_and_cancellation_keep_existing_file(tmp_path, monkeypatch):
 
 
 def test_unsupported_layer_names_and_missing_sources_fail(tmp_path, monkeypatch):
-    monkeypatch.setattr(layered_tiff, 'ram_budget', lambda snapshot: 512 * 1024 * 1024)
-    monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': True})())
+    _admit_layered(monkeypatch)
     image, context = _context(np.uint8)
     with pytest.raises(ValueError, match='no retained'):
         layered_tiff.export_layered_tiff(tmp_path / 'out.tif', image, None)
@@ -119,8 +120,7 @@ def test_export_preserves_rgb_profile_and_rejects_excess_frames(tmp_path, monkey
     from PIL import ImageCms
     import tifffile
 
-    monkeypatch.setattr(layered_tiff, 'ram_budget', lambda snapshot: 512 * 1024 * 1024)
-    monkeypatch.setattr(layered_tiff, 'probe_resources', lambda: type('Snapshot', (), {'ram_known': True})())
+    _admit_layered(monkeypatch)
     image, context = _context(np.uint8)
     profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
     path = tmp_path / 'profile.tif'

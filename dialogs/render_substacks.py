@@ -5,39 +5,26 @@ from typing import Sequence
 
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
-    QButtonGroup,
-    QCheckBox,
-    QDialog,
-    QFrame,
-    QGridLayout,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QPushButton,
-    QRadioButton,
-    QSizePolicy,
-    QSpinBox,
-    QVBoxLayout,
+    QAbstractItemView, QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout,
+    QLabel, QListWidget, QListWidgetItem, QRadioButton, QSpinBox,
 )
 
 from core.algorithms import get_fusion, get_registration
 from core.substack_utils import (
-    MIN_SUBSTACK_SIZE,
-    SubstackRange,
-    default_chunk_size,
-    default_substack_count,
-    max_overlap_for_chunk,
-    max_overlap_for_count,
-    max_substack_count,
-    partition_substacks,
+    MIN_SUBSTACK_SIZE, SubstackRange, default_chunk_size, default_substack_count,
+    max_overlap_for_chunk, max_overlap_for_count, max_substack_count, partition_substacks,
 )
 from locales import trans
-from ui.context_help import register_help_target
 from ui import styles as ui_styles
+from ui._qt_builders import button_bar, make_group, make_vbox
+from ui.context_help import register_help_target
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
+
+
+def _make_spin(control_id: str, lo: int, hi: int, val: int) -> QSpinBox:
+    spin = QSpinBox(minimum=lo, maximum=hi, value=val, minimumWidth=96)
+    spin.setProperty("controlId", control_id)
+    return spin
 
 
 class RenderSubstacksDialog(QDialog):
@@ -46,16 +33,9 @@ class RenderSubstacksDialog(QDialog):
     Enqueue = 2
 
     def __init__(
-        self,
-        parent=None,
-        *,
-        frame_count: int = 0,
-        included_indices: Sequence[int] | None = None,
-        fusion_method: str | None = None,
-        alignment_method: str | None = None,
-        theme: str | None = None,
-        settings: dict | None = None,
-        pipeline_busy=None,
+        self, parent=None, *, frame_count: int = 0, included_indices: Sequence[int] | None = None,
+        fusion_method: str | None = None, alignment_method: str | None = None,
+        theme: str | None = None, settings: dict | None = None, pipeline_busy=None,
     ) -> None:
         super().__init__(parent)
         self.setObjectName("renderSubstacksDialog")
@@ -75,13 +55,11 @@ class RenderSubstacksDialog(QDialog):
         )
         self._fusion_method = fusion_method or (
             parent.current_fusion_method()
-            if parent is not None and callable(getattr(parent, "current_fusion_method", None))
-            else "openfocus_b"
+            if parent is not None and callable(getattr(parent, "current_fusion_method", None)) else "openfocus_b"
         )
         self._alignment_method = alignment_method or (
             parent.current_alignment_method()
-            if parent is not None and callable(getattr(parent, "current_alignment_method", None))
-            else "ecc"
+            if parent is not None and callable(getattr(parent, "current_alignment_method", None)) else "ecc"
         )
         self._theme = theme or getattr(parent, "ui_theme", None) or ui_styles.CURRENT_THEME
         self._ranges: list[SubstackRange] = []
@@ -108,135 +86,83 @@ class RenderSubstacksDialog(QDialog):
         self.adjustSize()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(SPACE["lg"], SPACE["lg"], SPACE["lg"], SPACE["lg"])
-        root.setSpacing(SPACE["md"])
-
-        self._title_label = QLabel()
-        self._title_label.setObjectName("substackDialogTitle")
+        root = make_vbox(self, margins=SPACE["lg"], spacing=SPACE["md"])
+        self._title_label = QLabel(objectName="substackDialogTitle")
         root.addWidget(self._title_label)
 
-        self._split_group = QGroupBox()
-        split_grid = QGridLayout(self._split_group)
-        split_grid.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["md"])
-        split_grid.setHorizontalSpacing(SPACE["md"])
-        split_grid.setVerticalSpacing(SPACE["md"])
-
+        self._split_group, split_grid = make_group("", QGridLayout, margins=SPACE["md"], spacing=SPACE["md"])
         self._mode_group = QButtonGroup(self)
-        self.radio_chunk_size = QRadioButton()
+        self.radio_chunk_size = QRadioButton(checked=True)
         self.radio_chunk_size.setProperty("controlId", "substack_radio_chunk_size")
-        self.radio_chunk_size.setChecked(True)
         self.radio_count = QRadioButton()
         self.radio_count.setProperty("controlId", "substack_radio_count")
-        self._mode_group.addButton(self.radio_chunk_size)
-        self._mode_group.addButton(self.radio_count)
+        for rb in (self.radio_chunk_size, self.radio_count):
+            self._mode_group.addButton(rb)
 
-        self.spin_chunk_size = QSpinBox()
-        self.spin_chunk_size.setProperty("controlId", "substack_spin_chunk_size")
-        self.spin_chunk_size.setRange(MIN_SUBSTACK_SIZE, self._frame_count)
-        self.spin_chunk_size.setValue(default_chunk_size(self._frame_count))
-        self.spin_chunk_size.setMinimumWidth(96)
-
+        self.spin_chunk_size = _make_spin(
+            "substack_spin_chunk_size", MIN_SUBSTACK_SIZE, self._frame_count, default_chunk_size(self._frame_count),
+        )
         max_count = max(2, max_substack_count(self._frame_count))
-        self.spin_count = QSpinBox()
-        self.spin_count.setProperty("controlId", "substack_spin_count")
-        self.spin_count.setRange(2, max_count)
-        self.spin_count.setValue(max(2, default_substack_count(self._frame_count)))
-        self.spin_count.setMinimumWidth(96)
-
+        self.spin_count = _make_spin(
+            "substack_spin_count", 2, max_count, max(2, default_substack_count(self._frame_count)),
+        )
         self._overlap_label = QLabel()
-        self.spin_overlap = QSpinBox()
-        self.spin_overlap.setProperty("controlId", "substack_spin_overlap")
-        self.spin_overlap.setRange(0, max_overlap_for_chunk(self.spin_chunk_size.value()))
-        self.spin_overlap.setValue(min(1, self.spin_overlap.maximum()))
-        self.spin_overlap.setMinimumWidth(96)
+        max_ov = max_overlap_for_chunk(self.spin_chunk_size.value())
+        self.spin_overlap = _make_spin("substack_spin_overlap", 0, max_ov, min(1, max_ov))
         self._overlap_label.setBuddy(self.spin_overlap)
 
         split_grid.addWidget(self.radio_chunk_size, 0, 0)
         split_grid.addWidget(self.spin_chunk_size, 0, 1, Qt.AlignmentFlag.AlignRight)
         split_grid.addWidget(self.radio_count, 1, 0)
         split_grid.addWidget(self.spin_count, 1, 1, Qt.AlignmentFlag.AlignRight)
-
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setObjectName("substackDivider")
+        sep = QFrame(frameShape=QFrame.Shape.HLine, objectName="substackDivider")
         split_grid.addWidget(sep, 2, 0, 1, 2)
-
         split_grid.addWidget(self._overlap_label, 3, 0)
         split_grid.addWidget(self.spin_overlap, 3, 1, Qt.AlignmentFlag.AlignRight)
         split_grid.setColumnStretch(0, 1)
         root.addWidget(self._split_group)
 
-        self._preview_group = QGroupBox()
-        preview_layout = QVBoxLayout(self._preview_group)
-        preview_layout.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["md"])
-        preview_layout.setSpacing(SPACE["sm"])
-
-        self.preview_summary_label = QLabel()
-        self.preview_summary_label.setObjectName("substackSummaryPill")
-        self.preview_summary_label.setWordWrap(True)
+        self._preview_group, preview_layout = make_group("", margins=SPACE["md"], spacing=SPACE["sm"])
+        self.preview_summary_label = QLabel(wordWrap=True, objectName="substackSummaryPill")
         preview_layout.addWidget(self.preview_summary_label)
 
-        self.preview_list = QListWidget()
-        self.preview_list.setObjectName("substackPreviewList")
+        self.preview_list = QListWidget(
+            objectName="substackPreviewList", selectionMode=QAbstractItemView.SelectionMode.NoSelection,
+            focusPolicy=Qt.FocusPolicy.NoFocus, minimumHeight=120, maximumHeight=190,
+        )
         self.preview_list.setProperty("controlId", "substack_preview_list")
-        self.preview_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.preview_list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.preview_list.setMinimumHeight(120)
-        self.preview_list.setMaximumHeight(190)
         preview_layout.addWidget(self.preview_list, 1)
         root.addWidget(self._preview_group, 1)
 
         self.chk_auto_restack = QCheckBox()
         self.chk_auto_restack.setProperty("controlId", "substack_chk_auto_restack")
-        self.chk_auto_restack.setChecked(False)
         root.addWidget(self.chk_auto_restack)
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(SPACE["sm"])
-        btn_row.addStretch(1)
-        self.btn_cancel = QPushButton()
-        self.btn_cancel.setObjectName("secondaryButton")
-        self.btn_cancel.clicked.connect(self.reject)
-        self.btn_enqueue = QPushButton()
-        self.btn_enqueue.setObjectName("secondaryButton")
-        self.btn_enqueue.setProperty("controlId", "substack_btn_enqueue")
-        self.btn_enqueue.clicked.connect(lambda: self.done(self.Enqueue))
-        self.btn_render = QPushButton()
-        self.btn_render.setObjectName("primaryButton")
-        self.btn_render.setProperty("controlId", "substack_btn_render")
+        self._busy_hint = QLabel(wordWrap=True, objectName="mutedLabel")
+        root.addWidget(self._busy_hint)
+
+        btn_row, (self.btn_cancel, self.btn_enqueue, self.btn_render) = button_bar((
+            ("", self.reject, {"object_name": "secondaryButton", "auto_default": False}),
+            ("", lambda: self.done(self.Enqueue), {"object_name": "secondaryButton", "control_id": "substack_btn_enqueue", "auto_default": False}),
+            ("", self._render_now, {"object_name": "primaryButton", "control_id": "substack_btn_render"}),
+        ), spacing=SPACE["sm"])
         self.btn_render.setDefault(True)
-        self.btn_render.clicked.connect(self._render_now)
-        btn_row.addWidget(self.btn_cancel)
-        btn_row.addWidget(self.btn_enqueue)
-        btn_row.addWidget(self.btn_render)
+        self.btn_enqueue.setVisible(self._pipeline_busy is not None)
         root.addLayout(btn_row)
-        self._busy_hint = QLabel()
-        self._busy_hint.setObjectName("mutedLabel")
-        self._busy_hint.setWordWrap(True)
-        root.insertWidget(root.count() - 1, self._busy_hint)
 
         self.radio_chunk_size.toggled.connect(self._on_mode_changed)
-        self.btn_enqueue.setVisible(self._pipeline_busy is not None)
-        self.btn_enqueue.setAutoDefault(False)
-        self.btn_cancel.setAutoDefault(False)
         self.spin_chunk_size.valueChanged.connect(self._on_split_changed)
         self.spin_count.valueChanged.connect(self._on_split_changed)
         self.spin_overlap.valueChanged.connect(self._update_preview)
         self._sync_spin_enabled()
-        register_help_target(self._split_group, "substacks")
-        register_help_target(self._preview_group, "substacks")
-        register_help_target(self.chk_auto_restack, "substacks")
-        register_help_target(self.btn_render, "substacks")
+        for widget in (self._split_group, self._preview_group, self.chk_auto_restack, self.btn_render):
+            register_help_target(widget, "substacks")
         register_help_target(self.btn_enqueue, "render_queue")
 
     def _method_display(self) -> tuple[str, str]:
         try:
-            fusion_name = (
-                trans.t("radio_no_fusion")
-                if self._fusion_method == "none"
-                else trans.t(get_fusion(self._fusion_method).label_key)
-            )
+            fusion_name = (trans.t("radio_no_fusion") if self._fusion_method == "none"
+                           else trans.t(get_fusion(self._fusion_method).label_key))
         except ValueError:
             fusion_name = str(self._fusion_method)
         try:
@@ -269,34 +195,22 @@ class RenderSubstacksDialog(QDialog):
 
     def _update_preview(self) -> None:
         max_ov = self._current_max_overlap()
-        overlap_tip = trans.t("substack_overlap_hint").format(max_overlap=max_ov)
-        self._overlap_label.setToolTip(overlap_tip)
-        self.spin_overlap.setToolTip(overlap_tip)
-        mode = self.selected_mode()
+        tip = trans.t("substack_overlap_hint").format(max_overlap=max_ov)
+        self._overlap_label.setToolTip(tip)
+        self.spin_overlap.setToolTip(tip)
         self._ranges = partition_substacks(
-            self._frame_count,
-            mode=mode,
-            chunk_size=self.spin_chunk_size.value(),
-            substack_count=self.spin_count.value(),
-            overlap=self.spin_overlap.value(),
-            included_indices=self._included_indices,
+            self._frame_count, mode=self.selected_mode(),
+            chunk_size=self.spin_chunk_size.value(), substack_count=self.spin_count.value(),
+            overlap=self.spin_overlap.value(), included_indices=self._included_indices,
         )
-        self.preview_summary_label.setText(
-            trans.t("substack_preview_summary").format(
-                substacks=len(self._ranges),
-                frames=self._frame_count,
-                overlap=self.spin_overlap.value(),
-            )
-        )
+        self.preview_summary_label.setText(trans.t("substack_preview_summary").format(
+            substacks=len(self._ranges), frames=self._frame_count, overlap=self.spin_overlap.value(),
+        ))
         self.preview_list.clear()
         for sr in self._ranges:
-            text = trans.t("substack_preview_item").format(
-                index=sr.index,
-                start=sr.display_start,
-                end=sr.display_end,
-                count=sr.count,
-            )
-            self.preview_list.addItem(QListWidgetItem(text))
+            self.preview_list.addItem(QListWidgetItem(trans.t("substack_preview_item").format(
+                index=sr.index, start=sr.display_start, end=sr.display_end, count=sr.count,
+            )))
         self._sync_actions()
 
     def _sync_actions(self) -> None:
@@ -317,13 +231,9 @@ class RenderSubstacksDialog(QDialog):
         fusion_name, align_name = self._method_display()
         self.setWindowTitle(trans.t("substack_dialog_title"))
         self._title_label.setText(trans.t("substack_dialog_title"))
-        self._split_group.setToolTip(
-            trans.t("substack_dialog_subtitle").format(
-                frames=self._frame_count,
-                method=fusion_name,
-                alignment=align_name,
-            )
-        )
+        self._split_group.setToolTip(trans.t("substack_dialog_subtitle").format(
+            frames=self._frame_count, method=fusion_name, alignment=align_name,
+        ))
         self._split_group.setTitle(trans.t("substack_group_split"))
         self.radio_chunk_size.setText(trans.t("substack_mode_chunk_size"))
         self.radio_count.setText(trans.t("substack_mode_count"))
@@ -340,53 +250,22 @@ class RenderSubstacksDialog(QDialog):
     def apply_theme(self, theme: str = "light") -> None:
         """Apply Light / Dark / Gray tokens from ``utils.design_tokens``."""
         self._theme = theme if theme in ("light", "dark", "gray") else "light"
-        t = palette(self._theme)
-        f = ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
-        self.setStyleSheet(
-            f"""
-            QDialog#renderSubstacksDialog {{
-                background-color: {t["bg"]};
-                color: {t["text"]};
-            }}
-            QLabel#substackDialogTitle {{
-                color: {t["text"]};
-                font-size: {f['title']}pt;
-                font-weight: {WEIGHT["semibold"]};
-            }}
-            QFrame#substackDivider {{
-                color: {t["border"]};
-                background-color: {t["border"]};
-                max-height: 1px;
-                margin-top: {SPACE["xs"]}px;
-                margin-bottom: {SPACE["xs"]}px;
-            }}
-            QLabel#substackSummaryPill {{
-                background-color: {t["accentSoft"]};
-                color: {t["accentSoftText"]};
-                border: 1px solid {t["border"]};
-                border-radius: {RADIUS["sm"]}px;
-                padding: {SPACE["xs"]}px {SPACE["sm"]}px;
-                font-weight: {WEIGHT["medium"]};
-            }}
-            QListWidget#substackPreviewList {{
-                background-color: {t["surfaceSunken"]};
-                color: {t["text"]};
-                border: 1px solid {t["border"]};
-                border-radius: {RADIUS["sm"]}px;
-                padding: {SPACE["xs"]}px;
-            }}
-            QListWidget#substackPreviewList::item {{
-                padding: {SPACE["xs"]}px {SPACE["sm"]}px;
-                border-bottom: 1px solid {t["border"]};
-            }}
-            """
-        )
-        minimum_width = 460
+        t, f = palette(self._theme), ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
+        self.setStyleSheet(f"""
+            QDialog#renderSubstacksDialog {{ background-color: {t["bg"]}; color: {t["text"]}; }}
+            QLabel#substackDialogTitle {{ color: {t["text"]}; font-size: {f['title']}pt; font-weight: {WEIGHT["semibold"]}; }}
+            QFrame#substackDivider {{ color: {t["border"]}; background-color: {t["border"]}; max-height: 1px; margin: {SPACE["xs"]}px 0; }}
+            QLabel#substackSummaryPill {{ background-color: {t["accentSoft"]}; color: {t["accentSoftText"]};
+                border: 1px solid {t["border"]}; border-radius: {RADIUS["sm"]}px; padding: {SPACE["xs"]}px {SPACE["sm"]}px; font-weight: {WEIGHT["medium"]}; }}
+            QListWidget#substackPreviewList {{ background-color: {t["surfaceSunken"]}; color: {t["text"]};
+                border: 1px solid {t["border"]}; border-radius: {RADIUS["sm"]}px; padding: {SPACE["xs"]}px; }}
+            QListWidget#substackPreviewList::item {{ padding: {SPACE["xs"]}px {SPACE["sm"]}px; border-bottom: 1px solid {t["border"]}; }}
+        """)
+        min_w = 460
         if f['body'] > FONT['body']:
-            margins = self.layout().contentsMargins()
-            checkbox_width = self.chk_auto_restack.sizeHint().width()
-            minimum_width = max(minimum_width, checkbox_width + margins.left() + margins.right())
-        self.setMinimumWidth(minimum_width)
+            m = self.layout().contentsMargins()
+            min_w = max(min_w, self.chk_auto_restack.sizeHint().width() + m.left() + m.right())
+        self.setMinimumWidth(min_w)
 
     def selected_mode(self) -> str:
         return "chunk_size" if self.radio_chunk_size.isChecked() else "count"
@@ -408,10 +287,8 @@ class RenderSubstacksDialog(QDialog):
 
     def plan_settings(self) -> dict:
         return {
-            "mode": self.selected_mode(),
-            "chunk_size": self.chunk_size(),
-            "substack_count": self.substack_count(),
-            "overlap": self.overlap(),
+            "mode": self.selected_mode(), "chunk_size": self.chunk_size(),
+            "substack_count": self.substack_count(), "overlap": self.overlap(),
             "auto_restack": self.auto_restack(),
         }
 

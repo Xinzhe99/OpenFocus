@@ -8,9 +8,11 @@ import numpy as np
 import pytest
 
 pytest.importorskip("PyQt6")
-from PyQt6.QtCore import QEventLoop, QMimeData, QPointF, Qt, QTimer, QUrl
-from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtGui import QDragEnterEvent
 
+from tests._support import make_textured_frame
+from tests.test_batch_drag_drop import _drag, _drop_on, _wait_import
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -28,21 +30,6 @@ def _make_video(path, *, frames=4, size=(96, 64), seed=0):
     finally:
         writer.release()
     return path
-
-
-def _wait_import(dialog, qapp, timeout_ms=20000):
-    loop = QEventLoop()
-
-    def poll():
-        if dialog._import_busy:
-            QTimer.singleShot(20, poll)
-        else:
-            loop.quit()
-
-    QTimer.singleShot(20, poll)
-    QTimer.singleShot(timeout_ms, loop.quit)
-    loop.exec()
-    qapp.processEvents()
 
 
 def test_video_decode_session_reuses_single_child_and_recovers(tmp_path):
@@ -92,8 +79,7 @@ def test_batch_dialog_queues_videos_via_drop_and_path_input_and_rejects_images(q
     dialog = BatchProcessingDialog(None)
     try:
         # Loose PNGs remain rejected.
-        mime_png = QMimeData()
-        mime_png.setUrls([QUrl.fromLocalFile(str(loose_png))])
+        mime_png = _drag([str(loose_png)])
         enter_png = QDragEnterEvent(
             QPointF(5, 5).toPoint(), Qt.DropAction.CopyAction, mime_png,
             Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
@@ -101,17 +87,8 @@ def test_batch_dialog_queues_videos_via_drop_and_path_input_and_rejects_images(q
         assert not enter_png.isAccepted()
 
         # Dropped MP4s are accepted and decoded into thumbnails.
-        mime_vid = QMimeData()
-        mime_vid.setUrls([QUrl.fromLocalFile(str(v1))])
-        enter_vid = QDragEnterEvent(
-            QPointF(5, 5).toPoint(), Qt.DropAction.CopyAction, mime_vid,
-            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
-        qapp.sendEvent(dialog, enter_vid)
+        enter_vid, _drop_vid = _drop_on(dialog, [str(v1)], qapp)
         assert enter_vid.isAccepted()
-        drop_vid = QDropEvent(
-            QPointF(5, 5), Qt.DropAction.CopyAction, mime_vid,
-            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
-        qapp.sendEvent(dialog, drop_vid)
 
         # Path input also accepts video files.
         dialog.path_input.setText(str(v2))
@@ -134,12 +111,7 @@ def test_batch_worker_processes_videos_and_mixed_folders(tmp_path, qapp):
     v2 = _make_video(tmp_path / 'clip_two.mp4', frames=4, seed=2)
     folder = tmp_path / 'folder_stack'
     folder.mkdir()
-    yy, xx = np.indices((64, 96))
-    textured = np.dstack((
-        (xx * 9 + yy * 15) % 256,
-        (xx * 5 + yy * 19) % 256,
-        (xx * 13 + yy * 7) % 256,
-    )).astype(np.uint8)
+    textured = make_textured_frame((64, 96, 3), np.uint8, seed=11)
     for i in range(3):
         arr = textured if i == 0 else cv2.GaussianBlur(textured, (2 * i + 1, 2 * i + 1), 0)
         assert cv2.imwrite(str(folder / f'{i:03d}.png'), arr)
@@ -160,8 +132,7 @@ def test_batch_worker_processes_videos_and_mixed_folders(tmp_path, qapp):
         use_gpu=False,
         exposure_match=False,
     )
-    results = []
-    errors = []
+    results, errors = [], []
     worker.finished.connect(results.append)
     worker.error.connect(errors.append)
     worker.run()

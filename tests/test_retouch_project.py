@@ -46,6 +46,14 @@ def _state(path):
     return state
 
 
+@pytest.fixture
+def saved_project(tmp_path):
+    doc, record, direct, _ = _session(tmp_path)
+    path = tmp_path / 'repair.ofproj'
+    retouch_project.save_retouch_project(doc, record, path)
+    return path, _state(path), direct
+
+
 def _asset(path, relative):
     return Path(str(path) + '.sources') / relative
 
@@ -133,11 +141,8 @@ def test_retouch_project_round_trips_provenance_and_reuses_restored_source(tmp_p
     assert saved['retouch_session']['context'] == state['retouch_session']['context']
 
 
-def test_retouch_project_accepts_legacy_context_without_provenance(tmp_path):
-    doc, record, direct, _ = _session(tmp_path)
-    path = tmp_path / 'repair.ofproj'
-    retouch_project.save_retouch_project(doc, record, path)
-    state = _state(path)
+def test_retouch_project_accepts_legacy_context_without_provenance(saved_project):
+    path, state, direct = saved_project
     metadata = state['retouch_session']['context']
     for key in ('parameters', 'source_indices', 'source_revision', 'source_content_revision',
                 'parent_output_id', 'created_at'):
@@ -154,22 +159,16 @@ def test_retouch_project_accepts_legacy_context_without_provenance(tmp_path):
     ('source_content_revision', '9'), ('parent_output_id', []), ('created_at', float('inf')),
     ('parameters', {'selected_retouch_sources': 'yes'}), ('parameters', {'strength': [float('nan')]}),
 ])
-def test_retouch_project_rejects_invalid_provenance(tmp_path, key, value):
-    doc, record, _, _ = _session(tmp_path)
-    path = tmp_path / 'repair.ofproj'
-    retouch_project.save_retouch_project(doc, record, path)
-    state = _state(path)
+def test_retouch_project_rejects_invalid_provenance(saved_project, key, value):
+    path, state, _ = saved_project
     state['retouch_session']['context'][key] = value
     with pytest.raises(ValueError, match='Invalid retouch project context'):
         retouch_project.validate_retouch_project_state(path, state)
 
 
 @pytest.mark.parametrize('part', ['base', 'frame', 'checkpoint'])
-def test_reopen_rejects_same_length_asset_corruption(tmp_path, part):
-    doc, record, _, _ = _session(tmp_path)
-    path = tmp_path / 'repair.ofproj'
-    retouch_project.save_retouch_project(doc, record, path)
-    state = _state(path)
+def test_reopen_rejects_same_length_asset_corruption(saved_project, part):
+    path, state, _ = saved_project
     payload = (state['frame_order'][1] if part == 'frame' else state['retouch_session'][part])
     asset = _asset(path, payload['asset'])
     with asset.open('r+b') as stream:

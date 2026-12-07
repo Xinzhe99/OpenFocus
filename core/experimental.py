@@ -20,12 +20,10 @@ def alignment_is_locked(window, method):
 
 
 def legacy_enabled(window):
-    """Return True when the user explicitly opted into superseded legacy models."""
     return bool(getattr(window, 'legacy_features', False))
 
 
 def fusion_is_legacy(method):
-    """Return True when the given fusion method id is marked legacy."""
     if not method or method == 'none':
         return False
     from core.algorithms import get_fusion

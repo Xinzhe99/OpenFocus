@@ -68,6 +68,13 @@ def discovery_path() -> Path:
     return Path(user_data_dir()) / DISCOVERY_FILE
 
 
+def _win_fn(dll, name, argtypes, restype):
+    fn = getattr(dll, name)
+    fn.argtypes = argtypes
+    fn.restype = restype
+    return fn
+
+
 def _private_file(path):
     """Create a new file with access limited to the current user."""
     if sys.platform != "win32":
@@ -79,70 +86,57 @@ def _private_file(path):
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     advapi = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel.GetCurrentProcess.restype = wintypes.HANDLE
-    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-    kernel.CloseHandle.restype = wintypes.BOOL
-    kernel.LocalFree.argtypes = [wintypes.HLOCAL]
-    kernel.LocalFree.restype = wintypes.HLOCAL
-    advapi.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
-                                       ctypes.POINTER(wintypes.HANDLE)]
-    advapi.OpenProcessToken.restype = wintypes.BOOL
-    advapi.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int,
-                                           wintypes.LPVOID, wintypes.DWORD,
-                                           ctypes.POINTER(wintypes.DWORD)]
-    advapi.GetTokenInformation.restype = wintypes.BOOL
-    advapi.ConvertSidToStringSidW.argtypes = [wintypes.LPVOID,
-                                              ctypes.POINTER(wintypes.LPWSTR)]
-    advapi.ConvertSidToStringSidW.restype = wintypes.BOOL
-    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
-        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID),
-        ctypes.POINTER(wintypes.ULONG)]
-    advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype = wintypes.BOOL
 
     class SecurityAttributes(ctypes.Structure):
         _fields_ = [("length", wintypes.DWORD), ("descriptor", wintypes.LPVOID),
                     ("inherit", wintypes.BOOL)]
 
-    kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                                   ctypes.POINTER(SecurityAttributes), wintypes.DWORD,
-                                   wintypes.DWORD, wintypes.HANDLE]
-    kernel.CreateFileW.restype = wintypes.HANDLE
-    token = wintypes.HANDLE()
-    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    sid_string = wintypes.LPWSTR()
-    descriptor = wintypes.LPVOID()
+    get_proc = _win_fn(kernel, "GetCurrentProcess", [], wintypes.HANDLE)
+    close_handle = _win_fn(kernel, "CloseHandle", [wintypes.HANDLE], wintypes.BOOL)
+    local_free = _win_fn(kernel, "LocalFree", [wintypes.HLOCAL], wintypes.HLOCAL)
+    create_file = _win_fn(kernel, "CreateFileW", [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(SecurityAttributes),
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE], wintypes.HANDLE)
+    open_token = _win_fn(advapi, "OpenProcessToken", [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)], wintypes.BOOL)
+    get_token_info = _win_fn(advapi, "GetTokenInformation", [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD)], wintypes.BOOL)
+    sid_to_str = _win_fn(advapi, "ConvertSidToStringSidW", [
+        wintypes.LPVOID, ctypes.POINTER(wintypes.LPWSTR)], wintypes.BOOL)
+    sddl_to_sd = _win_fn(advapi, "ConvertStringSecurityDescriptorToSecurityDescriptorW", [
+        wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(wintypes.LPVOID),
+        ctypes.POINTER(wintypes.ULONG)], wintypes.BOOL)
+
+    def fail(cond):
+        if not cond:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    token, sid_string, descriptor = wintypes.HANDLE(), wintypes.LPWSTR(), wintypes.LPVOID()
+    fail(open_token(get_proc(), 0x0008, ctypes.byref(token)))
     try:
         size = wintypes.DWORD()
-        advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
-        if not size.value:
-            raise ctypes.WinError(ctypes.get_last_error())
+        get_token_info(token, 1, None, 0, ctypes.byref(size))
+        fail(size.value)
         info = ctypes.create_string_buffer(size.value)
-        if not advapi.GetTokenInformation(token, 1, info, size, ctypes.byref(size)):
-            raise ctypes.WinError(ctypes.get_last_error())
+        fail(get_token_info(token, 1, info, size, ctypes.byref(size)))
         sid = ctypes.cast(info, ctypes.POINTER(wintypes.LPVOID)).contents
-        if not advapi.ConvertSidToStringSidW(sid, ctypes.byref(sid_string)):
-            raise ctypes.WinError(ctypes.get_last_error())
-        sddl = f"D:P(A;;FA;;;{sid_string.value})"
-        if not advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl, 1, ctypes.byref(descriptor), None):
-            raise ctypes.WinError(ctypes.get_last_error())
+        fail(sid_to_str(sid, ctypes.byref(sid_string)))
+        fail(sddl_to_sd(f"D:P(A;;FA;;;{sid_string.value})", 1, ctypes.byref(descriptor), None))
         attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
-        handle = kernel.CreateFileW(str(path), 0x40000000, 0, ctypes.byref(attributes),
-                                    1, 0x80, None)
-        if handle == ctypes.c_void_p(-1).value:
-            raise ctypes.WinError(ctypes.get_last_error())
+        handle = create_file(str(path), 0x40000000, 0, ctypes.byref(attributes), 1, 0x80, None)
+        fail(handle != ctypes.c_void_p(-1).value)
         try:
             return msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
         except BaseException:
-            kernel.CloseHandle(handle)
+            close_handle(handle)
             raise
     finally:
         if descriptor:
-            kernel.LocalFree(descriptor)
+            local_free(descriptor)
         if sid_string:
-            kernel.LocalFree(ctypes.cast(sid_string, wintypes.HLOCAL))
-        kernel.CloseHandle(token)
+            local_free(ctypes.cast(sid_string, wintypes.HLOCAL))
+        close_handle(token)
 
 
 def write_discovery(socket_name, token, pid, version):

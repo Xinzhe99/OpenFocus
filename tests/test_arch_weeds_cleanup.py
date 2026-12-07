@@ -1,5 +1,4 @@
 """Regression tests for Phase 1A architecture & boundary cleanups."""
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -8,6 +7,21 @@ import sys
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _run_snippet(code: str, *, timeout: int = 15) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env['PYTHONPATH'] = str(ROOT)
+    return subprocess.run(
+        [sys.executable, '-c', code],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        encoding='utf-8',
+        env=env,
+        timeout=timeout,
+        check=True,
+    )
 
 
 def test_locales_and_openfocus_ab_work_without_pyqt6():
@@ -37,36 +51,14 @@ else:
     raise AssertionError('Expected ValueError for single frame')
 print('HEADLESS_LOCALES_OK')
 """
-    env = os.environ.copy()
-    env['PYTHONPATH'] = str(ROOT)
-    res = subprocess.run(
-        [sys.executable, '-c', code],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        env=env,
-        check=True,
-    )
-    assert 'HEADLESS_LOCALES_OK' in res.stdout
+    assert 'HEADLESS_LOCALES_OK' in _run_snippet(code).stdout
 
 
 def test_ui_context_help_imports_standalone_without_cycle():
-    code = """
-import ui.context_help
-assert hasattr(ui.context_help, 'register_help_target')
-print('UI_CYCLE_OK')
-"""
-    env = os.environ.copy()
-    env['PYTHONPATH'] = str(ROOT)
-    res = subprocess.run(
-        [sys.executable, '-c', code],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        env=env,
-        check=True,
+    res = _run_snippet(
+        "import ui.context_help\n"
+        "assert hasattr(ui.context_help, 'register_help_target')\n"
+        "print('UI_CYCLE_OK')\n"
     )
     assert 'UI_CYCLE_OK' in res.stdout
 
@@ -125,18 +117,7 @@ assert loader.wait_for_idle(0.9) is True
 
 print('WA_DELETE_ON_CLOSE_OK')
 """
-    env = os.environ.copy()
-    env['PYTHONPATH'] = str(ROOT)
-    res = subprocess.run(
-        [sys.executable, '-c', code],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        env=env,
-        timeout=15,
-        check=True,
-    )
+    res = _run_snippet(code)
     assert 'No such signal' not in res.stderr
     assert 'WA_DELETE_ON_CLOSE_OK' in res.stdout
 
@@ -181,16 +162,4 @@ assert results['settled'] is False
 assert results['elapsed'] < 0.18, f"loop spun too long: {results['elapsed']:.3f}s"
 print(f"APP_QUIT_SINGLE_LOOP_OK loops={loop_count} elapsed={results['elapsed']:.4f}")
 """
-    env = os.environ.copy()
-    env['PYTHONPATH'] = str(ROOT)
-    res = subprocess.run(
-        [sys.executable, '-c', code],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        encoding='utf-8',
-        env=env,
-        timeout=15,
-        check=True,
-    )
-    assert 'APP_QUIT_SINGLE_LOOP_OK' in res.stdout
+    assert 'APP_QUIT_SINGLE_LOOP_OK' in _run_snippet(code).stdout

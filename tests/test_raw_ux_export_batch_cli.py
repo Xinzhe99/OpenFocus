@@ -1245,14 +1245,21 @@ def test_batch_converter_dng_ram_admission_before_sensor_unpack(tmp_path, monkey
 
 def test_compare_roi_cache_same_thread_gc_reentrancy():
     import gc
-    import inspect
-    import sys
     import weakref
     from core import compare_worker as cw
     from core.source_frames import process_frame
 
     pixels = np.zeros((8, 8, 3), dtype=np.uint8)
     box = (0, 0, 8, 8)
+    dead_ref = None
+
+    class CollectOnSize(np.ndarray):
+        @property
+        def nbytes(self):
+            if dead_ref is not None:
+                assert cw._ROI_CROP_CACHE_LOCK.locked()
+                gc.collect()
+            return super().nbytes
 
     def make_cycle():
         owners = []
@@ -1263,7 +1270,7 @@ def test_compare_roi_cache_same_thread_gc_reentrancy():
 
         f = process_frame(pixels, proc)
         owners.append(f)
-        cw._roi_cache_put(f, box, pixels)
+        cw._roi_cache_put(f, box, pixels.view(CollectOnSize))
         return weakref.ref(f)
 
     was_enabled = gc.isenabled()
@@ -1273,23 +1280,10 @@ def test_compare_roi_cache_same_thread_gc_reentrancy():
         dead_ref = make_cycle()
         assert dead_ref() is not None and len(cw._ROI_CROP_CACHE) == 1
         live = process_frame(pixels, lambda img: img)
-        src_lines, start_line = inspect.getsourcelines(cw._roi_cache_put)
-        target_line = next(start_line + i for i, ln in enumerate(src_lines) if "total = sum(" in ln)
-
-        def trace_fn(py_frame, event, _arg):
-            if event == "line" and py_frame.f_code is cw._roi_cache_put.__code__ and py_frame.f_lineno == target_line:
-                sys.settrace(None)
-                assert cw._ROI_CROP_CACHE_LOCK.locked()
-                gc.collect()
-            return trace_fn
-
-        sys.settrace(trace_fn)
-        try:
-            cw._roi_cache_put(live, box, pixels)
-        finally:
-            sys.settrace(None)
+        cw._roi_cache_put(live, box, pixels)
         assert dead_ref() is None
         assert len(cw._ROI_CROP_CACHE) == 1
+        np.testing.assert_array_equal(cw._roi_cache_get(live, box), pixels)
     finally:
         cw.clear_roi_crop_cache()
         if was_enabled:

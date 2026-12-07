@@ -10,16 +10,13 @@ from utils import recovery
 from utils.logging_setup import get_logger
 from utils.ui_utils import show_warning_box, style_message_box
 
-
 _log = get_logger(__name__)
 
 
 def prompt_crash_recovery(parent):
     """Return validated state only when the user explicitly selects Restore."""
-    path = recovery.crash_snapshot_path()
-    if path is None:
+    if (path := recovery.crash_snapshot_path()) is None:
         return None
-
     box = QMessageBox(parent)
     if hasattr(QMessageBox, 'Option'):
         box.setOption(QMessageBox.Option.DontUseNativeDialog)
@@ -39,13 +36,7 @@ def prompt_crash_recovery(parent):
     layout = box.layout()
     layout.addWidget(progress, layout.rowCount(), 0, 1, layout.columnCount())
 
-    result = SimpleQueue()
-    cancelled = Event()
-    state = None
-    timer = QTimer(box)
-
-    def validate():
-        result.put(recovery.load_snapshot_state(path, should_cancel=cancelled.is_set))
+    result, cancelled, state, timer = SimpleQueue(), Event(), None, QTimer(box)
 
     def check_result():
         nonlocal state
@@ -68,7 +59,8 @@ def prompt_crash_recovery(parent):
     timer.timeout.connect(check_result)
     timer.start(50)
     try:
-        Thread(target=validate, name='openfocus-recovery-validation', daemon=True).start()
+        Thread(target=lambda: result.put(recovery.load_snapshot_state(path, should_cancel=cancelled.is_set)),
+               name='openfocus-recovery-validation', daemon=True).start()
         box.exec()
         return state if box.clickedButton() is restore else None
     finally:
@@ -79,11 +71,11 @@ def prompt_crash_recovery(parent):
 
 def restore_crash_session(window):
     """Offer recovery and start replay with the main window's load controls."""
-    source_manager = window.source_manager
-    generation = getattr(source_manager, '_load_generation', 0)
+    sm = window.source_manager
+    generation = getattr(sm, '_load_generation', 0)
     state = prompt_crash_recovery(window)
-    if (state is None or window.raw_images or getattr(source_manager, '_load_worker', None) is not None
-            or generation != getattr(source_manager, '_load_generation', 0)
+    if (state is None or window.raw_images or getattr(sm, '_load_worker', None) is not None
+            or generation != getattr(sm, '_load_generation', 0)
             or getattr(window, '_shutting_down', False)):
         return False
 

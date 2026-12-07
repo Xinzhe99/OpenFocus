@@ -1,46 +1,22 @@
-"""Source stack list widget with swipe multi-selection, batch checkbox toggle, and Ctrl+Drag reorder."""
+"""Source stack list widget with swipe multi-selection, batch check, and Ctrl+Drag reorder."""
 from __future__ import annotations
 
 from PyQt6.QtCore import (
-    QItemSelection,
-    QItemSelectionModel,
-    QPersistentModelIndex,
-    QPoint,
-    QRect,
-    Qt,
-    QTimer,
-    pyqtSignal,
+    QItemSelection, QItemSelectionModel, QPersistentModelIndex, QPoint, QRect, Qt, QTimer, pyqtSignal,
 )
 from PyQt6.QtGui import QDragEnterEvent, QDragMoveEvent, QDropEvent, QFocusEvent, QHideEvent, QKeyEvent, QMouseEvent
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QListWidget,
-    QListWidgetItem,
-    QStyle,
-    QStyleOptionViewItem,
-    QWidget,
+    QAbstractItemView, QApplication, QListWidget, QListWidgetItem, QStyle, QStyleOptionViewItem, QWidget,
 )
+
+from utils.frame_pixels import block_signals
 
 
 class SourceListWidget(QListWidget):
-    """QListWidget tailored for high-frequency source-frame triage.
-
-    Interaction model:
-    - Plain left-button drag (no modifier): contiguous swipe multi-selection
-      with smooth edge auto-scrolling. Does not trigger drag-drop reorder.
-    - Clicking the checkbox indicator of an item inside a multi-selection
-      (or pressing ``Space`` with multiple rows selected): batch-toggles all
-      selected rows together while preserving the multi-selection.
-    - ``Ctrl`` + left-button click (or ``Cmd`` on macOS, i.e. Qt's
-      ``ControlModifier``): individual toggle when released before the drag
-      threshold; internal row reorder (``InternalMove``) once moved past
-      ``QApplication.startDragDistance()``.
-    """
+    """QListWidget tailored for high-frequency source-frame triage."""
 
     order_changed = pyqtSignal()
     batchCheckRequested = pyqtSignal(list, Qt.CheckState)
-
     _AUTO_SCROLL_INTERVAL_MS = 35
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -49,37 +25,23 @@ class SourceListWidget(QListWidget):
         self.setAcceptDrops(False)
         self.setDropIndicatorShown(False)
         self.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
-
-        self._swipe_active = False
+        self._swipe_active = self._ctrl_drag_started = self._internal_reordering = False
         self._swipe_anchor: int | None = None
-        self._swipe_last_row = -1
+        self._swipe_last_row = self._ctrl_press_row = -1
         self._swipe_last_pos: QPoint | None = None
-
-        self._auto_scroll_timer = QTimer(self)
-        self._auto_scroll_timer.setInterval(self._AUTO_SCROLL_INTERVAL_MS)
-        self._auto_scroll_timer.timeout.connect(self._on_auto_scroll)
-
-        self._pending_batch_check: (
-            tuple[QPersistentModelIndex, list[QPersistentModelIndex], Qt.CheckState] | None
-        ) = None
-
         self._ctrl_press_pos: QPoint | None = None
-        self._ctrl_press_row = -1
-        self._ctrl_drag_started = False
-        self._internal_reordering = False
-
-        model = self.model()
-        if model is not None:
-            model.modelReset.connect(self._cancel_pending_gestures)
-            model.rowsRemoved.connect(self._cancel_pending_gestures)
-            model.rowsInserted.connect(self._cancel_pending_gestures)
+        self._pending_batch_check: tuple[QPersistentModelIndex, list[QPersistentModelIndex], Qt.CheckState] | None = None
+        self._auto_scroll_timer = QTimer(self, interval=self._AUTO_SCROLL_INTERVAL_MS)
+        self._auto_scroll_timer.timeout.connect(self._on_auto_scroll)
+        if (model := self.model()) is not None:
+            for sig in (model.modelReset, model.rowsRemoved, model.rowsInserted):
+                sig.connect(self._cancel_pending_gestures)
 
     def _cancel_pending_gestures(self, *_args: object) -> None:
-        if self._internal_reordering:
-            return
-        self._stop_swipe()
-        self._pending_batch_check = None
-        self._clear_ctrl_press()
+        if not self._internal_reordering:
+            self._stop_swipe()
+            self._pending_batch_check = None
+            self._clear_ctrl_press()
 
     def clear(self) -> None:
         self._cancel_pending_gestures()
@@ -87,135 +49,97 @@ class SourceListWidget(QListWidget):
 
     def _selected_rows(self) -> list[int]:
         sel_model = self.selectionModel()
-        if sel_model is None:
-            return []
-        return sorted({idx.row() for idx in sel_model.selectedIndexes() if idx.isValid()})
+        return sorted({idx.row() for idx in sel_model.selectedIndexes() if idx.isValid()}) if sel_model else []
 
     def checkbox_rect(self, item: QListWidgetItem | None) -> QRect:
-        """Return the viewport-coordinate rectangle of *item*'s checkbox indicator."""
         if item is None or not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable):
             return QRect()
-        item_rect = self.visualItemRect(item)
-        if not item_rect.isValid():
+        item_rect, style = self.visualItemRect(item), self.style()
+        if not item_rect.isValid() or style is None:
             return QRect()
         option = QStyleOptionViewItem()
         self.initViewItemOption(option)
-        option.rect = item_rect
+        option.rect, option.checkState = item_rect, item.checkState()
         option.features |= QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator
-        option.checkState = item.checkState()
         if not item.icon().isNull():
             option.features |= QStyleOptionViewItem.ViewItemFeature.HasDecoration
-            option.icon = item.icon()
-            option.decorationSize = self.iconSize()
-        text = item.text()
-        if text:
+            option.icon, option.decorationSize = item.icon(), self.iconSize()
+        if item.text():
             option.features |= QStyleOptionViewItem.ViewItemFeature.HasDisplay
-            option.text = text
-        style = self.style()
-        if style is None:
-            return QRect()
-        return style.subElementRect(
-            QStyle.SubElement.SE_ItemViewItemCheckIndicator, option, self
-        )
+            option.text = item.text()
+        return style.subElementRect(QStyle.SubElement.SE_ItemViewItemCheckIndicator, option, self)
 
     def _is_on_checkbox(self, item: QListWidgetItem | None, pos: QPoint) -> bool:
         rect = self.checkbox_rect(item)
         return rect.isValid() and rect.contains(pos)
 
+    @staticmethod
+    def _toggled_state(item: QListWidgetItem | None) -> Qt.CheckState:
+        checked = item is not None and item.checkState() == Qt.CheckState.Checked
+        return Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked
+
     def _trigger_batch_check(self, rows: list[int], target_state: Qt.CheckState) -> None:
         if not rows:
             return
-        pause_updates = self.updatesEnabled()
-        if pause_updates:
+        pause = self.updatesEnabled()
+        if pause:
             self.setUpdatesEnabled(False)
-        model = self.model()
-        blocked = self.blockSignals(True)
-        model_blocked = model.blockSignals(True) if model is not None else False
-        first_changed = -1
-        last_changed = -1
+        model, first, last = self.model(), -1, -1
         try:
-            for row in rows:
-                item = self.item(row)
-                if item is not None and item.checkState() != target_state:
-                    item.setCheckState(target_state)
-                    if first_changed < 0:
-                        first_changed = row
-                    last_changed = row
+            with block_signals(self):
+                with block_signals(model):
+                    for row in rows:
+                        if (item := self.item(row)) is not None and item.checkState() != target_state:
+                            item.setCheckState(target_state)
+                            first, last = (row if first < 0 else first), row
+                if model is not None and first >= 0:
+                    top, bot = model.index(first, 0), model.index(last, 0)
+                    if top.isValid() and bot.isValid():
+                        model.dataChanged.emit(top, bot, [int(Qt.ItemDataRole.CheckStateRole)])
         finally:
-            if model is not None:
-                model.blockSignals(model_blocked)
-                if first_changed >= 0:
-                    top_idx = model.index(first_changed, 0)
-                    bot_idx = model.index(last_changed, 0)
-                    if top_idx.isValid() and bot_idx.isValid():
-                        model.dataChanged.emit(
-                            top_idx,
-                            bot_idx,
-                            [int(Qt.ItemDataRole.CheckStateRole)],
-                        )
-            self.blockSignals(blocked)
-            if pause_updates:
+            if pause:
                 self.setUpdatesEnabled(True)
         self.batchCheckRequested.emit(list(rows), target_state)
 
+    def _update_row_selection(self, row: int, mode: QItemSelectionModel.SelectionFlag) -> None:
+        model, sel_model = self.model(), self.selectionModel()
+        if model is None or sel_model is None or not (idx := model.index(row, 0)).isValid():
+            return
+        if mode != QItemSelectionModel.SelectionFlag.NoUpdate:
+            sel_model.select(idx, mode)
+        sel_model.setCurrentIndex(idx, QItemSelectionModel.SelectionFlag.NoUpdate)
+
     def _select_single_row(self, row: int) -> None:
-        model = self.model()
-        sel_model = self.selectionModel()
-        if model is None or sel_model is None:
-            return
-        index = model.index(row, 0)
-        if not index.isValid():
-            return
-        sel_model.setCurrentIndex(
-            index,
-            QItemSelectionModel.SelectionFlag.ClearAndSelect
-            | QItemSelectionModel.SelectionFlag.Rows,
-        )
+        model, sel_model = self.model(), self.selectionModel()
+        if model is not None and sel_model is not None and (idx := model.index(row, 0)).isValid():
+            flags = QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows
+            sel_model.setCurrentIndex(idx, flags)
 
     def _select_contiguous_range(self, anchor: int, target: int) -> None:
-        model = self.model()
-        sel_model = self.selectionModel()
+        model, sel_model = self.model(), self.selectionModel()
         if model is None or sel_model is None:
             return
-        lo, hi = (anchor, target) if anchor <= target else (target, anchor)
-        top_idx = model.index(lo, 0)
-        bot_idx = model.index(hi, 0)
-        if not top_idx.isValid() or not bot_idx.isValid():
-            return
-        selection = QItemSelection(top_idx, bot_idx)
-        sel_model.select(
-            selection,
-            QItemSelectionModel.SelectionFlag.ClearAndSelect
-            | QItemSelectionModel.SelectionFlag.Rows,
-        )
+        top_idx, bot_idx = model.index(min(anchor, target), 0), model.index(max(anchor, target), 0)
+        if top_idx.isValid() and bot_idx.isValid():
+            flags = QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows
+            sel_model.select(QItemSelection(top_idx, bot_idx), flags)
 
     def _row_at_y(self, y: int) -> int:
-        count = self.count()
-        if count <= 0:
-            return -1
-        vp = self.viewport()
-        if vp is None:
+        count, vp = self.count(), self.viewport()
+        if count <= 0 or vp is None or vp.rect().isEmpty():
             return -1
         vp_rect = vp.rect()
-        if vp_rect.isEmpty():
-            return -1
         x = max(vp_rect.left() + 1, min(vp_rect.right() - 1, vp_rect.center().x()))
         if y < vp_rect.top():
-            item = self.itemAt(QPoint(x, vp_rect.top() + 1))
-            return self.row(item) if item is not None else 0
+            return self.row(item) if (item := self.itemAt(QPoint(x, vp_rect.top() + 1))) is not None else 0
         if y > vp_rect.bottom():
-            item = self.itemAt(QPoint(x, vp_rect.bottom() - 1))
-            return self.row(item) if item is not None else count - 1
-        item = self.itemAt(QPoint(x, y))
-        if item is not None:
+            return self.row(item) if (item := self.itemAt(QPoint(x, vp_rect.bottom() - 1))) is not None else count - 1
+        if (item := self.itemAt(QPoint(x, y))) is not None:
             return self.row(item)
-        if self._swipe_anchor is not None:
-            return count - 1
-        return -1
+        return count - 1 if self._swipe_anchor is not None else -1
 
     def _update_swipe_selection(self, pos: QPoint) -> None:
-        hovered_row = self._row_at_y(pos.y())
-        if hovered_row < 0:
+        if (hovered_row := self._row_at_y(pos.y())) < 0:
             return
         if self._swipe_anchor is None:
             self._swipe_anchor = hovered_row
@@ -224,60 +148,39 @@ class SourceListWidget(QListWidget):
             self._select_contiguous_range(self._swipe_anchor, hovered_row)
 
     def _update_auto_scroll_state(self, pos: QPoint) -> None:
-        vp = self.viewport()
-        if vp is None:
+        if (vp := self.viewport()) is None:
             return
-        vp_rect = vp.rect()
-        outside = pos.y() < vp_rect.top() or pos.y() > vp_rect.bottom()
-        if outside:
-            if not self._auto_scroll_timer.isActive():
-                self._auto_scroll_timer.start()
-        elif self._auto_scroll_timer.isActive():
+        outside = pos.y() < vp.rect().top() or pos.y() > vp.rect().bottom()
+        if outside and not self._auto_scroll_timer.isActive():
+            self._auto_scroll_timer.start()
+        elif not outside:
             self._auto_scroll_timer.stop()
 
     def _on_auto_scroll(self) -> None:
-        if not self._swipe_active or self._swipe_last_pos is None:
-            self._auto_scroll_timer.stop()
-            return
-        vp = self.viewport()
-        vbar = self.verticalScrollBar()
-        if vp is None or vbar is None:
-            self._auto_scroll_timer.stop()
-            return
-        vp_rect = vp.rect()
-        y = self._swipe_last_pos.y()
-        step_base = max(1, vbar.singleStep())
+        vp, vbar = self.viewport(), self.verticalScrollBar()
+        if not self._swipe_active or self._swipe_last_pos is None or vp is None or vbar is None:
+            return self._auto_scroll_timer.stop()
+        vp_rect, y, step_base = vp.rect(), self._swipe_last_pos.y(), max(1, vbar.singleStep())
         if y < vp_rect.top():
-            dist = vp_rect.top() - y
-            delta = step_base * max(1, min(5, 1 + dist // 30))
-            vbar.setValue(max(vbar.minimum(), vbar.value() - delta))
+            sign, dist = -1, vp_rect.top() - y
         elif y > vp_rect.bottom():
-            dist = y - vp_rect.bottom()
-            delta = step_base * max(1, min(5, 1 + dist // 30))
-            vbar.setValue(min(vbar.maximum(), vbar.value() + delta))
+            sign, dist = 1, y - vp_rect.bottom()
         else:
-            self._auto_scroll_timer.stop()
-            return
+            return self._auto_scroll_timer.stop()
+        delta = step_base * max(1, min(5, 1 + dist // 30))
+        vbar.setValue(max(vbar.minimum(), min(vbar.maximum(), vbar.value() + sign * delta)))
         self._update_swipe_selection(self._swipe_last_pos)
 
     def _stop_swipe(self) -> None:
-        self._swipe_active = False
-        self._swipe_anchor = None
-        self._swipe_last_row = -1
-        self._swipe_last_pos = None
-        if self._auto_scroll_timer.isActive():
-            self._auto_scroll_timer.stop()
+        self._swipe_active, self._swipe_anchor = False, None
+        self._swipe_last_row, self._swipe_last_pos = -1, None
+        self._auto_scroll_timer.stop()
 
     def _clear_ctrl_press(self) -> None:
-        self._ctrl_press_pos = None
-        self._ctrl_press_row = -1
-        self._ctrl_drag_started = False
+        self._ctrl_press_pos, self._ctrl_press_row, self._ctrl_drag_started = None, -1, False
 
     def _run_internal_reorder_drag(self) -> None:
-        prev_mode = self.dragDropMode()
-        prev_drag = self.dragEnabled()
-        prev_drop = self.acceptDrops()
-        prev_indicator = self.showDropIndicator()
+        prev = (self.dragDropMode(), self.dragEnabled(), self.acceptDrops(), self.showDropIndicator())
         self._internal_reordering = True
         try:
             self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
@@ -288,288 +191,161 @@ class SourceListWidget(QListWidget):
             self.startDrag(Qt.DropAction.MoveAction)
         finally:
             self._internal_reordering = False
-            self.setDragEnabled(prev_drag)
-            self.setAcceptDrops(prev_drop)
-            self.setDropIndicatorShown(prev_indicator)
-            self.setDragDropMode(prev_mode)
+            self.setDragEnabled(prev[1])
+            self.setAcceptDrops(prev[2])
+            self.setDropIndicatorShown(prev[3])
+            self.setDragDropMode(prev[0])
             self._clear_ctrl_press()
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
+        self._pending_batch_check = None
         if event is None or event.button() != Qt.MouseButton.LeftButton:
-            self._pending_batch_check = None
-            super().mousePressEvent(event)
-            return
-
-        pos = event.position().toPoint()
-        mods = event.modifiers()
+            return super().mousePressEvent(event)
+        pos, mods = event.position().toPoint(), event.modifiers()
         item = self.itemAt(pos)
-        has_ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
-        has_shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
-
-        if has_shift:
+        if mods & Qt.KeyboardModifier.ShiftModifier:
             self._stop_swipe()
             self._clear_ctrl_press()
-            self._pending_batch_check = None
-            super().mousePressEvent(event)
-            return
-
-        if has_ctrl:
+            return super().mousePressEvent(event)
+        if mods & Qt.KeyboardModifier.ControlModifier:
             self._stop_swipe()
-            self._pending_batch_check = None
             if item is None or self._is_on_checkbox(item, pos):
                 self._clear_ctrl_press()
-                super().mousePressEvent(event)
-                return
+                return super().mousePressEvent(event)
             self.setFocus(Qt.FocusReason.MouseFocusReason)
-            self._ctrl_press_pos = pos
-            self._ctrl_press_row = self.row(item)
-            self._ctrl_drag_started = False
-            event.accept()
-            return
-
+            self._ctrl_press_pos, self._ctrl_press_row, self._ctrl_drag_started = pos, self.row(item), False
+            return event.accept()
         self._clear_ctrl_press()
-
         if item is not None and self._is_on_checkbox(item, pos):
             self._stop_swipe()
-            selected_rows = self._selected_rows()
-            if item.isSelected() and len(selected_rows) > 1:
-                target_state = (
-                    Qt.CheckState.Unchecked
-                    if item.checkState() == Qt.CheckState.Checked
-                    else Qt.CheckState.Checked
-                )
-                model = self.model()
-                anchor_idx = self.indexFromItem(item)
+            if item.isSelected() and len(selected_rows := self._selected_rows()) > 1:
+                model, anchor_idx = self.model(), self.indexFromItem(item)
                 if model is not None and anchor_idx.isValid():
                     anchor_pidx = QPersistentModelIndex(anchor_idx)
-                    selected_pidxs = [
-                        QPersistentModelIndex(model.index(r, 0)) for r in selected_rows
-                    ]
+                    selected_pidxs = [QPersistentModelIndex(model.index(r, 0)) for r in selected_rows]
                     if anchor_pidx.isValid() and all(p.isValid() for p in selected_pidxs):
-                        self._pending_batch_check = (anchor_pidx, selected_pidxs, target_state)
+                        self._pending_batch_check = (anchor_pidx, selected_pidxs, self._toggled_state(item))
                         self.setFocus(Qt.FocusReason.MouseFocusReason)
-                        event.accept()
-                        return
-                self._pending_batch_check = None
-                event.accept()
-                return
-            self._pending_batch_check = None
-            super().mousePressEvent(event)
-            return
-
-        self._pending_batch_check = None
+                return event.accept()
+            return super().mousePressEvent(event)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
         if self.count() == 0:
-            super().mousePressEvent(event)
-            return
-
+            return super().mousePressEvent(event)
+        self._swipe_active, self._swipe_last_pos = True, pos
         if item is not None:
             row = self.row(item)
-            self._swipe_active = True
-            self._swipe_anchor = row
-            self._swipe_last_row = row
-            self._swipe_last_pos = pos
+            self._swipe_anchor = self._swipe_last_row = row
             self._select_single_row(row)
         else:
-            sel_model = self.selectionModel()
-            if sel_model is not None:
+            if (sel_model := self.selectionModel()) is not None:
                 sel_model.clearSelection()
-            self._swipe_active = True
-            self._swipe_anchor = None
-            self._swipe_last_row = -1
-            self._swipe_last_pos = pos
+            self._swipe_anchor, self._swipe_last_row = None, -1
         event.accept()
 
     def mouseDoubleClickEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
-        if (
-            event is not None
-            and event.button() == Qt.MouseButton.LeftButton
-            and event.modifiers() == Qt.KeyboardModifier.NoModifier
-        ):
+        if event is not None and event.button() == Qt.MouseButton.LeftButton and event.modifiers() == Qt.KeyboardModifier.NoModifier:
             pos = event.position().toPoint()
             item = self.itemAt(pos)
-            if (
-                item is not None
-                and self._is_on_checkbox(item, pos)
-                and item.isSelected()
-                and len(self._selected_rows()) > 1
-            ):
-                self.mousePressEvent(event)
-                return
+            if item is not None and self._is_on_checkbox(item, pos) and item.isSelected() and len(self._selected_rows()) > 1:
+                return self.mousePressEvent(event)
         super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
         if event is None:
-            super().mouseMoveEvent(event)
-            return
-
+            return super().mouseMoveEvent(event)
+        left_down = bool(event.buttons() & Qt.MouseButton.LeftButton)
         if self._pending_batch_check is not None:
-            if not (event.buttons() & Qt.MouseButton.LeftButton):
+            if not left_down:
                 self._pending_batch_check = None
-            event.accept()
-            return
-
+            return event.accept()
         pos = event.position().toPoint()
-
         if self._ctrl_press_pos is not None:
-            if not (event.buttons() & Qt.MouseButton.LeftButton):
+            if not left_down:
                 self._clear_ctrl_press()
-                event.accept()
-                return
-            if (
-                not self._ctrl_drag_started
-                and (pos - self._ctrl_press_pos).manhattanLength()
-                >= QApplication.startDragDistance()
-            ):
+            elif not self._ctrl_drag_started and (pos - self._ctrl_press_pos).manhattanLength() >= QApplication.startDragDistance():
                 self._ctrl_drag_started = True
                 row = self._ctrl_press_row
-                pressed_item = self.item(row) if row >= 0 else None
-                if pressed_item is not None:
-                    if not pressed_item.isSelected():
-                        self._select_single_row(row)
-                    else:
-                        model = self.model()
-                        sel_model = self.selectionModel()
-                        if model is not None and sel_model is not None:
-                            idx = model.index(row, 0)
-                            if idx.isValid():
-                                sel_model.setCurrentIndex(
-                                    idx, QItemSelectionModel.SelectionFlag.NoUpdate
-                                )
+                if (pressed := self.item(row) if row >= 0 else None) is not None:
+                    self._select_single_row(row) if not pressed.isSelected() else self._update_row_selection(row, QItemSelectionModel.SelectionFlag.NoUpdate)
                 self._run_internal_reorder_drag()
-            event.accept()
-            return
-
+            return event.accept()
         if self._swipe_active:
-            if not (event.buttons() & Qt.MouseButton.LeftButton):
+            if not left_down:
                 self._stop_swipe()
-                event.accept()
-                return
-            self._swipe_last_pos = pos
-            self._update_auto_scroll_state(pos)
-            self._update_swipe_selection(pos)
-            event.accept()
-            return
-
+            else:
+                self._swipe_last_pos = pos
+                self._update_auto_scroll_state(pos)
+                self._update_swipe_selection(pos)
+            return event.accept()
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent | None) -> None:  # noqa: N802
-        if event is None:
-            super().mouseReleaseEvent(event)
-            return
-
-        if self._pending_batch_check is not None and event.button() == Qt.MouseButton.LeftButton:
+        if event is None or event.button() != Qt.MouseButton.LeftButton:
+            return super().mouseReleaseEvent(event)
+        if self._pending_batch_check is not None:
             anchor_pidx, selected_pidxs, target_state = self._pending_batch_check
             self._pending_batch_check = None
             pos = event.position().toPoint()
-            if (
-                anchor_pidx.isValid()
-                and self.indexAt(pos) == anchor_pidx
-                and all(p.isValid() for p in selected_pidxs)
-            ):
-                released_item = self.item(anchor_pidx.row())
-                if released_item is not None and self._is_on_checkbox(released_item, pos):
-                    rows = sorted({p.row() for p in selected_pidxs})
-                    if rows:
+            if anchor_pidx.isValid() and self.indexAt(pos) == anchor_pidx and all(p.isValid() for p in selected_pidxs):
+                if (released := self.item(anchor_pidx.row())) is not None and self._is_on_checkbox(released, pos):
+                    if rows := sorted({p.row() for p in selected_pidxs}):
                         self._trigger_batch_check(rows, target_state)
-            event.accept()
-            return
-
-        if self._ctrl_press_pos is not None and event.button() == Qt.MouseButton.LeftButton:
-            row = self._ctrl_press_row
-            dragged = self._ctrl_drag_started
+            return event.accept()
+        if self._ctrl_press_pos is not None:
+            row, dragged = self._ctrl_press_row, self._ctrl_drag_started
             self._clear_ctrl_press()
             if not dragged and 0 <= row < self.count():
-                model = self.model()
-                sel_model = self.selectionModel()
-                if model is not None and sel_model is not None:
-                    idx = model.index(row, 0)
-                    if idx.isValid():
-                        sel_model.select(
-                            idx,
-                            QItemSelectionModel.SelectionFlag.Toggle
-                            | QItemSelectionModel.SelectionFlag.Rows,
-                        )
-                        sel_model.setCurrentIndex(
-                            idx, QItemSelectionModel.SelectionFlag.NoUpdate
-                        )
-            event.accept()
-            return
-
-        if self._swipe_active and event.button() == Qt.MouseButton.LeftButton:
+                self._update_row_selection(row, QItemSelectionModel.SelectionFlag.Toggle | QItemSelectionModel.SelectionFlag.Rows)
+            return event.accept()
+        if self._swipe_active:
             final_row = self._swipe_last_row
             self._stop_swipe()
             if 0 <= final_row < self.count() and final_row != self.currentRow():
-                model = self.model()
-                sel_model = self.selectionModel()
-                if model is not None and sel_model is not None:
-                    idx = model.index(final_row, 0)
-                    if idx.isValid():
-                        sel_model.setCurrentIndex(
-                            idx, QItemSelectionModel.SelectionFlag.NoUpdate
-                        )
-            event.accept()
-            return
-
+                self._update_row_selection(final_row, QItemSelectionModel.SelectionFlag.NoUpdate)
+            return event.accept()
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent | None) -> None:  # noqa: N802
-        if (
-            event is not None
-            and event.key() == Qt.Key.Key_Space
-            and event.modifiers() == Qt.KeyboardModifier.NoModifier
-        ):
-            selected_rows = self._selected_rows()
-            if len(selected_rows) > 1:
+        if event is not None and event.key() == Qt.Key.Key_Space and event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            if len(selected_rows := self._selected_rows()) > 1:
                 current = self.currentItem()
                 if current is None or not current.isSelected():
                     current = self.item(selected_rows[0])
-                target_state = (
-                    Qt.CheckState.Unchecked
-                    if current is not None and current.checkState() == Qt.CheckState.Checked
-                    else Qt.CheckState.Checked
-                )
-                self._trigger_batch_check(selected_rows, target_state)
-                event.accept()
-                return
+                self._trigger_batch_check(selected_rows, self._toggled_state(current))
+                return event.accept()
         super().keyPressEvent(event)
 
-    def dragEnterEvent(self, event: QDragEnterEvent | None) -> None:  # noqa: N802
+    def _forward_internal_drag(self, event, super_fn) -> bool:
         if event is None or not self._internal_reordering or event.source() is not self:
             if event is not None:
                 event.ignore()
-            return
-        super().dragEnterEvent(event)
+            return False
+        super_fn(event)
+        return True
+
+    def dragEnterEvent(self, event: QDragEnterEvent | None) -> None:  # noqa: N802
+        self._forward_internal_drag(event, super().dragEnterEvent)
 
     def dragMoveEvent(self, event: QDragMoveEvent | None) -> None:  # noqa: N802
-        if event is None or not self._internal_reordering or event.source() is not self:
-            if event is not None:
-                event.ignore()
-            return
-        super().dragMoveEvent(event)
+        self._forward_internal_drag(event, super().dragMoveEvent)
 
     def dropEvent(self, event: QDropEvent | None) -> None:  # noqa: N802
         if event is None or not self._internal_reordering or event.source() is not self:
-            if event is not None:
-                event.ignore()
-            return
-        blocked = self.blockSignals(True)
-        try:
+            return event.ignore() if event is not None else None
+        with block_signals(self):
             super().dropEvent(event)
-        finally:
-            self.blockSignals(blocked)
         self.order_changed.emit()
 
-    def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
+    def _reset_gestures_on_blur(self) -> None:
         self._stop_swipe()
         self._pending_batch_check = None
         if not self._internal_reordering:
             self._clear_ctrl_press()
+
+    def hideEvent(self, event: QHideEvent | None) -> None:  # noqa: N802
+        self._reset_gestures_on_blur()
         super().hideEvent(event)
 
     def focusOutEvent(self, event: QFocusEvent | None) -> None:  # noqa: N802
-        self._stop_swipe()
-        self._pending_batch_check = None
-        if not self._internal_reordering:
-            self._clear_ctrl_press()
+        self._reset_gestures_on_blur()
         super().focusOutEvent(event)

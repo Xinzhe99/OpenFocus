@@ -1,8 +1,9 @@
 """Auto background with a known focus direction: the near foreground stays
 as stacked (core/background_fill.py, core/focus_order.py)."""
+from contextlib import nullcontext
+from dataclasses import replace
 import json
 import subprocess
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import cv2
@@ -90,7 +91,7 @@ def test_known_direction_overrides_the_guessed_far_end(scene, known):
 
 
 def test_near_foreground_stays_as_stacked(scene, known):
-    frames, fused, _ = scene
+    _frames, fused, _ = scene
     rows = _near_rows()
     assert _band(known.image, rows) > 0.9 * _band(fused, rows)
     np.testing.assert_allclose(known.image[rows].astype(np.float32).mean(),
@@ -173,7 +174,7 @@ def test_clean_correction_follows_the_foreground_feather(scene, monkeypatch):
 
 
 def test_background_behind_is_still_replaced(scene, known):
-    frames, fused, disc = scene
+    _frames, fused, disc = scene
     behind = np.zeros((H, W), bool)
     behind[:int(H * 0.12)] = True
     behind &= cv2.dilate(disc.astype(np.uint8), np.ones((121, 121), np.uint8)) == 0
@@ -209,55 +210,27 @@ def test_near_end_must_be_an_end(scene, endpoint):
 
 
 def _om(steps):
-    positions = {f"f{i}.ORF": FocusPosition(f"f{i}.ORF", step, near_step=20000, infinity_step=0)
-                 for i, step in enumerate(steps)}
-    return positions
+    return {f"f{i}.ORF": FocusPosition(f"f{i}.ORF", step, near_step=20000, infinity_step=0)
+            for i, step in enumerate(steps)}
 
 
-def test_focus_near_end_from_om_focus_steps(monkeypatch):
-    # Larger steps are nearer (near_step > infinity_step).
-    steps = [18216, 17997, 17778, 17559, 17121, 16902]
+@pytest.mark.parametrize("steps, forward_expected, check_reverse", [
+    ([18216, 17997, 17778, 17559, 17121, 16902], 0, True),       # monotonic near->far
+    ([18216, 17997, 17778, 17400, 17559, 17121, 16902], 0, False),  # mid-depth shot inside stack
+    ([17400, 18216, 17997, 17778, 17559, 17121, 16902], None, False),  # mid-depth shot at end
+    ([9, 8, 7, 6, 5, 4, 3, 2, 1, 4], None, True),                  # no true far endpoint
+    ([5, 5, 5, 5, 5, 2, 2], 0, True),                              # tied extrema with clear trend
+    ([5, 2, 2, 5, 2, 5, 5, 2], None, False),                       # tied extrema without trend
+])
+def test_focus_near_end_from_om_focus_steps(monkeypatch, steps, forward_expected, check_reverse):
     positions = _om(steps)
     monkeypatch.setattr(focus_order, "read_om_system_focus", positions.get)
     paths = list(positions)
-    assert focus_near_end(paths) == 0
-    assert focus_near_end(paths[::-1]) == len(paths) - 1
-
-
-def test_focus_near_end_tolerates_a_mid_depth_shot_inside_the_stack(monkeypatch):
-    # OM SYSTEM shot 1 is taken mid-depth; ordered by step it sits mid-stack.
-    steps = [18216, 17997, 17778, 17400, 17559, 17121, 16902]
-    positions = _om(steps)
-    monkeypatch.setattr(focus_order, "read_om_system_focus", positions.get)
-    assert focus_near_end(list(positions)) == 0
-
-
-def test_focus_near_end_refuses_a_mid_depth_end_frame(monkeypatch):
-    # Name order: the mid-depth shot 1 comes first, so frame 0 is not nearest.
-    steps = [17400, 18216, 17997, 17778, 17559, 17121, 16902]
-    positions = _om(steps)
-    monkeypatch.setattr(focus_order, "read_om_system_focus", positions.get)
-    assert focus_near_end(list(positions)) is None
-
-
-def test_focus_near_end_requires_a_true_far_endpoint(monkeypatch):
-    positions = _om([9, 8, 7, 6, 5, 4, 3, 2, 1, 4])
-    monkeypatch.setattr(focus_order, "read_om_system_focus", positions.get)
-    paths = list(positions)
-    assert focus_near_end(paths) is None
-    assert focus_near_end(paths[::-1]) is None
-
-
-def test_focus_near_end_accepts_tied_focus_extrema(monkeypatch):
-    positions = _om([5, 5, 5, 5, 5, 2, 2])
-    monkeypatch.setattr(focus_order, "read_om_system_focus", positions.get)
-    paths = list(positions)
-    assert focus_near_end(paths) == 0
-    assert focus_near_end(paths[::-1]) == len(paths) - 1
-    # True extrema with no strong trend are still ambiguous.
-    positions = _om([5, 2, 2, 5, 2, 5, 5, 2])
-    monkeypatch.setattr(focus_order, "read_om_system_focus", positions.get)
-    assert focus_near_end(list(positions)) is None
+    assert focus_near_end(paths) == forward_expected
+    assert focus_near_end(iter(paths)) == forward_expected
+    if check_reverse:
+        rev_expected = None if forward_expected is None else len(paths) - 1 - forward_expected
+        assert focus_near_end(paths[::-1]) == rev_expected
 
 
 def test_focus_near_end_needs_known_direction_and_steps(monkeypatch):
@@ -303,18 +276,32 @@ def test_metadata_probe_gracefully_falls_back_on_process_or_decoding_failure(mon
     assert focus_order.order_by_focus(paths) == (paths, None)
 
 
-def test_retouch_reads_the_direction_only_for_matching_sources(monkeypatch):
-    monkeypatch.setattr(focus_order, "focus_near_end", lambda paths, **kwargs: 0)
-    frames = [SimpleNamespace(name="a.ORF"), SimpleNamespace(name="b.ORF")]
-    doc = SimpleNamespace(frames=frames,
-                          context=SimpleNamespace(source_paths=("/x/a.ORF", "/x/b.ORF")))
-    assert RetouchDocument._focus_near_end(doc) == 0
-    doc.context.source_paths = ("/x/b.ORF", "/x/a.ORF")          # not these frames
-    assert RetouchDocument._focus_near_end(doc) is None
-    doc.context.source_paths = ("/x/a.ORF",)                     # frame count differs
-    assert RetouchDocument._focus_near_end(doc) is None
-    doc.context.source_paths = ()
-    assert RetouchDocument._focus_near_end(doc) is None
+def test_retouch_reads_the_direction_only_for_matching_sources(scene, monkeypatch):
+    doc = _retouch(scene)
+    paths = doc.context.source_paths
+    metadata_paths, directions = [], []
+
+    def read_direction(probe_paths, *, cancelled):
+        metadata_paths.append(probe_paths)
+        assert cancelled is should_cancel
+        return 0
+
+    def stop_after_preparation(*args, near_end, **kwargs):
+        directions.append(near_end)
+        raise bf.BackgroundFillCancelled
+
+    def should_cancel():
+        return False
+
+    monkeypatch.setattr(focus_order, "focus_near_end", read_direction)
+    monkeypatch.setattr(bf, "replace_background", stop_after_preparation)
+    for source_paths in (paths, paths[::-1], paths[:-1], ()):
+        doc.context = replace(doc.context, source_paths=source_paths)
+        assert doc.auto_background(cancelled=should_cancel) == "cancelled"
+
+    assert metadata_paths == [tuple(paths)]
+    assert directions == [0, None, None, None]
+    assert not doc.can_undo
 
 
 def _retouch(scene):
@@ -346,10 +333,8 @@ def test_retouch_replays_background_without_live_focus_metadata(scene, tmp_path,
     else:
         doc.save_checkpoint(str(path))
 
-    def unexpected_probe(*args, **kwargs):
-        pytest.fail("checkpoint replay read live focus metadata")
-
-    monkeypatch.setattr(focus_order, "focus_near_end", unexpected_probe)
+    monkeypatch.setattr(focus_order, "focus_near_end",
+                        lambda *a, **kw: pytest.fail("checkpoint replay read live focus metadata"))
     fresh = _retouch(scene)
     fresh.initialize_checkpoint()
     fresh.load_checkpoint(str(path))

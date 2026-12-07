@@ -1,19 +1,26 @@
 """Bounded spatial inference for StackMFF V2.
 
-Each inference sees the complete focal stack.  Tiles contribute expected layer
+Each inference sees the complete focal stack. Tiles contribute expected layer
 positions to a single feathered image, which is normalized once before any
 source pixels are selected.
 """
-
 
 import cv2
 import numpy as np
 
 from constants import TILE_OVERLAP
-from fusion_methods import neural_common as common
-from utils.image_utils import apply_exposure_gain
 from core.frame_storage import create_frame
+from fusion_methods import neural_common as common
 from fusion_methods.stackmff_v2 import _STRIP_ROWS, _expected_positions, _sample
+from utils.image_utils import apply_exposure_gain
+
+_MAX_V2_CHUNK_BYTES = 512 * 1024 ** 2
+
+
+def _padded_axis_indices(length, align, mode):
+    pad = (-length) % align
+    idx = np.arange(length, dtype=np.int32)
+    return np.pad(idx, (0, pad), mode=mode) if pad else idx
 
 
 class _Source:
@@ -31,28 +38,27 @@ class _Source:
         self.dtype = np.dtype(np.float32) if gains is not None and self.mixed_16 else first.dtype
         self.original_items = None
         if resize:
-            from core.source_frames import (SourceFrame, ProcessedFrame, process_frame,
-                                            materialize_frames, frame_resolution_bytes,
-                                            source_cache_growth_bytes)
             from core.frame_storage import scratch_directory, select_scratch
             from core.resource_policy import require_memory
+            from core.source_frames import (
+                ProcessedFrame, SourceFrame, frame_resolution_bytes,
+                materialize_frames, process_frame, source_cache_growth_bytes,
+            )
             mixed_16 = self.mixed_16
 
             def prepare(image, index):
                 if gains is not None:
-                    image = common.working_frame(image, mixed_16)
-                    image = apply_exposure_gain(image, gains[index])
+                    image = apply_exposure_gain(common.working_frame(image, mixed_16), gains[index])
                 return cv2.resize(image, resize)
 
-            prepared = []
-            paths = []
+            prepared, paths = [], []
             for index, frame in enumerate(self.items):
                 common.cancel(should_cancel)
-                shape = (resize[1], resize[0]) + (frame.shape[2:]
-                    if frame.ndim != 3 or frame.shape[2] != 1 else ())
+                shape = (resize[1], resize[0]) + (
+                    frame.shape[2:] if frame.ndim != 3 or frame.shape[2] != 1 else ())
                 dtype = np.float32 if gains is not None and mixed_16 else frame.dtype
-                prepared.append(process_frame(frame,
-                    lambda image, index=index: prepare(image, index), shape=shape, dtype=dtype,
+                prepared.append(process_frame(
+                    frame, lambda image, index=index: prepare(image, index), shape=shape, dtype=dtype,
                     should_cancel=should_cancel,
                     scratch_bytes=frame.nbytes * 4 + int(np.prod(shape)) * np.dtype(dtype).itemsize * 2))
                 original = frame
@@ -60,13 +66,11 @@ class _Source:
                     original = original.source
                 if isinstance(original, SourceFrame):
                     paths.append(original.path)
-            require_memory(max(frame_resolution_bytes(frame) for frame in prepared)
-                           + source_cache_growth_bytes(prepared))
+            require_memory(max(frame_resolution_bytes(f) for f in prepared) + source_cache_growth_bytes(prepared))
             self.original_items = self.items
             with scratch_directory():
-                select_scratch(sum(frame.nbytes for frame in prepared), paths)
-                self.items = materialize_frames(prepared, should_cancel, thread_count=1,
-                                                prefer_ram=False)
+                select_scratch(sum(f.nbytes for f in prepared), paths)
+                self.items = materialize_frames(prepared, should_cancel, thread_count=1, prefer_ram=False)
             self.gains = None
 
     def get(self, index, region=None):
@@ -81,10 +85,7 @@ class _Source:
                  else self._crop(item, region, self.should_cancel))
         if self.gains is not None:
             if self.mixed_16:
-                if frame.dtype == np.uint16:
-                    frame = frame.astype(np.float32) * (255.0 / 65535.0)
-                elif frame.dtype != np.float32:
-                    frame = frame.astype(np.float32)
+                frame = common.working_frame(frame, True)
             frame = apply_exposure_gain(frame, self.gains[index])
         return frame
 
@@ -96,18 +97,18 @@ class _Source:
         from core.source_frames import borrow_frame_region
 
         if x + width <= w and y + height <= h:
-            region = np.s_[y:y + height, x:x + width]
+            sl = np.s_[y:y + height, x:x + width]
             if isinstance(frame, np.ndarray) and not is_mapped_frame(frame):
-                return frame[region]
-            with borrow_frame_region(frame, region, should_cancel=should_cancel) as crop:
+                return frame[sl]
+            with borrow_frame_region(frame, sl, should_cancel=should_cancel) as crop:
                 return crop.copy(order='C')
         ph, pw = (-h) % common.ATTENTION_PAD_ALIGN, (-w) % common.ATTENTION_PAD_ALIGN
         mode = 'reflect' if ph < h and pw < w else 'edge'
-        rows = np.pad(np.arange(h), (0, ph), mode=mode)[y:y + height]
-        cols = np.pad(np.arange(w), (0, pw), mode=mode)[x:x + width]
-        top, left = rows.min(), cols.min()
-        key = np.s_[top:rows.max() + 1, left:cols.max() + 1]
-        with borrow_frame_region(frame, key, should_cancel=should_cancel) as crop:
+        rows = _padded_axis_indices(h, common.ATTENTION_PAD_ALIGN, mode)[y:y + height]
+        cols = _padded_axis_indices(w, common.ATTENTION_PAD_ALIGN, mode)[x:x + width]
+        top, left = int(rows.min()), int(cols.min())
+        with borrow_frame_region(frame, np.s_[top:int(rows.max()) + 1, left:int(cols.max()) + 1],
+                                 should_cancel=should_cancel) as crop:
             return crop[(rows - top)[:, None], cols[None, :] - left]
 
 
@@ -127,28 +128,27 @@ def tiled_output_bytes(height, width, channels, result_count):
 def _plan(source, model_path, use_gpu, tile_size, execution_plan,
           thread_count, resource_preference, result_count):
     from core.resource_policy import ResourceLimitError, plan_neural_tiles
-    from fusion_methods.neural_runtime import resolve_job_device, estimate_inference_bytes
+    from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
+    from fusion_methods.neural_runtime import estimate_inference_bytes, resolve_job_device
     from fusion_methods.stackmff_v2 import _prepare_inference
+
     h, w = source.shape[:2]
     channels = source.shape[2] if len(source.shape) == 3 else 1
     device = (execution_plan.device_kind if execution_plan is not None and use_gpu
               else resolve_job_device(use_gpu))
-    from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
-    source_resolution = max(frame_resolution_bytes(frame) for frame in source.items)
-    source_cache = source_cache_growth_bytes(source.items)
     block, outer = plan_neural_tiles(
-        len(source.items), h, w, channels, tile_size or min(h, w), device,
-        estimate_inference_bytes, directory=False,
-        source_resolution_bytes=source_resolution, source_cache_bytes=source_cache,
-        itemsize=source.dtype.itemsize, preference=resource_preference,
-        user_threads=thread_count)
+        len(source.items), h, w, channels, tile_size or min(h, w), device, estimate_inference_bytes,
+        directory=False, source_resolution_bytes=max(frame_resolution_bytes(f) for f in source.items),
+        source_cache_bytes=source_cache_growth_bytes(source.items),
+        itemsize=source.dtype.itemsize, preference=resource_preference, user_threads=thread_count)
     if execution_plan is not None:
         from dataclasses import replace
-        outer = replace(outer, ram_budget=min(outer.ram_budget, execution_plan.ram_budget),
-                        vram_budget=min(outer.vram_budget, execution_plan.vram_budget)
-                        if execution_plan.vram_budget else outer.vram_budget,
-                        device_fallback=outer.device_fallback or execution_plan.device_fallback,
-                        native_threads=min(outer.native_threads, execution_plan.native_threads))
+        outer = replace(
+            outer, ram_budget=min(outer.ram_budget, execution_plan.ram_budget),
+            vram_budget=(min(outer.vram_budget, execution_plan.vram_budget)
+                         if execution_plan.vram_budget else outer.vram_budget),
+            device_fallback=outer.device_fallback or execution_plan.device_fallback,
+            native_threads=min(outer.native_threads, execution_plan.native_threads))
     fixed = tiled_output_bytes(h, w, channels, result_count)
     while True:
         try:
@@ -166,7 +166,7 @@ def _plan(source, model_path, use_gpu, tile_size, execution_plan,
 def _weights(x0, y0, x1, y1, width, height, overlap):
     from core.multi_focus_fusion import MultiFocusFusion
     return MultiFocusFusion._compute_tile_weights(
-        None, x0, y0, x1, y1, x1-x0, y1-y0, width, height, overlap)
+        None, x0, y0, x1, y1, x1 - x0, y1 - y0, width, height, overlap)
 
 
 def _stage_tile_planes(source, region, should_cancel):
@@ -186,7 +186,14 @@ def _stage_tile_planes(source, region, should_cancel):
     return planes
 
 
-_MAX_V2_CHUNK_BYTES = 512 * 1024 ** 2
+def _alloc_worker_buffers(io_workers, block, source_w, has_u16, has_u8, mixed_16, has_gains):
+    return (
+        [np.empty((block, source_w, 3), dtype=np.uint16) if has_u16 else None for _ in range(io_workers)],
+        [np.empty((block, source_w, 3), dtype=np.uint8) if has_u8 else None for _ in range(io_workers)],
+        [np.empty((block, block, 3), dtype=np.float32) if mixed_16 else None for _ in range(io_workers)],
+        [np.empty((block, block, 3), dtype=np.uint8) if (has_u8 and not mixed_16 and has_gains) else None
+         for _ in range(io_workers)],
+    )
 
 
 def _stage_direct_rgb_chunk(source, y, chunk_xs, block, source_h, source_w,
@@ -197,8 +204,7 @@ def _stage_direct_rgb_chunk(source, y, chunk_xs, block, source_h, source_w,
     from fusion_methods.neural_runtime import run_neural_tasks
 
     count = len(source.items)
-    k_count = len(chunk_xs)
-    chunk_planes = np.empty((k_count, count, block, block), dtype=np.float32)
+    chunk_planes = np.empty((len(chunk_xs), count, block, block), dtype=np.float32)
     if y + block <= source_h:
         y_top, y_bot, local_rows = y, y + block, None
     else:
@@ -211,112 +217,85 @@ def _stage_direct_rgb_chunk(source, y, chunk_xs, block, source_h, source_w,
         if local_rows is None and x + block <= source_w:
             tile_specs.append((True, x, None))
         else:
-            r_loc = (local_rows if local_rows is not None
-                     else np.arange(y - y_top, y - y_top + block, dtype=np.int32))
-            c_loc = all_cols[x:x + block].astype(np.int32)
-            tile_specs.append((False, r_loc, c_loc))
+            r_loc = local_rows if local_rows is not None else np.arange(y - y_top, y - y_top + block, dtype=np.int32)
+            tile_specs.append((False, r_loc, all_cols[x:x + block].astype(np.int32)))
 
     has_u16 = any(item.dtype == np.uint16 for item in source.items)
     has_u8 = any(item.dtype == np.uint8 for item in source.items)
     mixed_16 = bool(source.mixed_16 or has_u16)
     gains = source.gains
     if worker_buffers is None:
-        worker_u16 = [np.empty((block, source_w, 3), dtype=np.uint16) if has_u16 else None
-                      for _ in range(io_workers)]
-        worker_u8 = [np.empty((block, source_w, 3), dtype=np.uint8) if has_u8 else None
-                     for _ in range(io_workers)]
-        worker_bgr_f32 = [np.empty((block, block, 3), dtype=np.float32) if mixed_16 else None
-                          for _ in range(io_workers)]
-        worker_bgr_u8 = [np.empty((block, block, 3), dtype=np.uint8)
-                         if (has_u8 and not mixed_16 and gains is not None) else None
-                         for _ in range(io_workers)]
-    else:
-        worker_u16, worker_u8, worker_bgr_f32, worker_bgr_u8 = worker_buffers
-
+        worker_buffers = _alloc_worker_buffers(io_workers, block, source_w, has_u16, has_u8,
+                                               mixed_16, gains is not None)
+    worker_u16, worker_u8, worker_bgr_f32, worker_bgr_u8 = worker_buffers
     inv255 = np.float32(255.0)
 
     def _stage_worker(worker_id):
-        b_u16 = worker_u16[worker_id]
-        b_u8 = worker_u8[worker_id]
-        bgr_f32 = worker_bgr_f32[worker_id]
-        bgr_u8 = worker_bgr_u8[worker_id]
+        b_u16, b_u8 = worker_u16[worker_id], worker_u8[worker_id]
+        bgr_f32, bgr_u8 = worker_bgr_f32[worker_id], worker_bgr_u8[worker_id]
         for idx in range(worker_id, count, io_workers):
             common.cancel(should_cancel)
             item = source.items[idx]
+            is_u16 = item.dtype == np.uint16
             gain = gains[idx] if gains is not None else 1.0
             rgb_gain = isinstance(gain, tuple)
             scalar_gain = 1.0 if rgb_gain else gain
-            if item.dtype == np.uint16:
-                band = read_rgb_tiff_rows(item, y_top, y_bot, b_u16, should_cancel=should_cancel)
-                for k_idx, (fast, a, b_idx) in enumerate(tile_specs):
+            band = read_rgb_tiff_rows(item, y_top, y_bot, b_u16 if is_u16 else b_u8,
+                                      should_cancel=should_cancel)
+            for k_idx, (fast, a, b_idx) in enumerate(tile_specs):
+                dst = chunk_planes[k_idx, idx]
+                if is_u16 or mixed_16:
+                    fn = ((kernels.pack_rgb_u16_to_bgr_f32 if fast else kernels.pack_rgb_u16_to_bgr_f32_indexed)
+                          if is_u16 else
+                          (kernels.pack_rgb_u8_to_bgr_f32 if fast else kernels.pack_rgb_u8_to_bgr_f32_indexed))
                     if fast:
-                        kernels.pack_rgb_u16_to_bgr_f32(band, 0, a, block, block, bgr_f32, scalar_gain)
+                        fn(band, 0, a, block, block, bgr_f32, scalar_gain)
                     else:
-                        kernels.pack_rgb_u16_to_bgr_f32_indexed(band, a, b_idx, bgr_f32, scalar_gain)
+                        fn(band, a, b_idx, bgr_f32, scalar_gain)
                     if rgb_gain:
                         apply_exposure_gain(bgr_f32, gain, copy=False)
-                    dst = chunk_planes[k_idx, idx]
                     cv2.cvtColor(bgr_f32, cv2.COLOR_BGR2GRAY, dst=dst)
                     np.divide(dst, inv255, out=dst, dtype=np.float32)
-            else:
-                band = read_rgb_tiff_rows(item, y_top, y_bot, b_u8, should_cancel=should_cancel)
-                for k_idx, (fast, a, b_idx) in enumerate(tile_specs):
-                    dst = chunk_planes[k_idx, idx]
-                    if mixed_16:
-                        if fast:
-                            kernels.pack_rgb_u8_to_bgr_f32(band, 0, a, block, block, bgr_f32, scalar_gain)
-                        else:
-                            kernels.pack_rgb_u8_to_bgr_f32_indexed(band, a, b_idx, bgr_f32, scalar_gain)
-                        if rgb_gain:
-                            apply_exposure_gain(bgr_f32, gain, copy=False)
-                        cv2.cvtColor(bgr_f32, cv2.COLOR_BGR2GRAY, dst=dst)
-                        np.divide(dst, inv255, out=dst, dtype=np.float32)
-                    elif gain == 1.0:
-                        if fast:
-                            kernels.rgb_u8_to_luma(band, 0, a, block, block, dst)
-                        else:
-                            kernels.rgb_u8_to_luma_indexed(band, a, b_idx, dst)
-                    else:
-                        if fast:
-                            kernels.pack_rgb_u8_to_bgr_u8(band, 0, a, block, block, bgr_u8)
-                        else:
-                            kernels.pack_rgb_u8_to_bgr_u8_indexed(band, a, b_idx, bgr_u8)
-                        adjusted = apply_exposure_gain(bgr_u8, gain)
-                        common.write_luma_plane(adjusted, dst)
+                elif gain == 1.0:
+                    (kernels.rgb_u8_to_luma(band, 0, a, block, block, dst) if fast
+                     else kernels.rgb_u8_to_luma_indexed(band, a, b_idx, dst))
+                else:
+                    (kernels.pack_rgb_u8_to_bgr_u8(band, 0, a, block, block, bgr_u8) if fast
+                     else kernels.pack_rgb_u8_to_bgr_u8_indexed(band, a, b_idx, bgr_u8))
+                    common.write_luma_plane(apply_exposure_gain(bgr_u8, gain), dst)
 
     run_neural_tasks(io_workers, range(io_workers), _stage_worker)
     common.cancel(should_cancel)
     return chunk_planes
 
 
-def tiled_depth(source, model_path, use_gpu, should_cancel=None,
-                execution_plan=None, thread_count=None,
-                resource_preference='balanced', tile_size=None, tile_overlap=TILE_OVERLAP,
-                progress_callback=None, result_count=0):
+def tiled_depth(source, model_path, use_gpu, should_cancel=None, execution_plan=None,
+                thread_count=None, resource_preference='balanced', tile_size=None,
+                tile_overlap=TILE_OVERLAP, progress_callback=None, result_count=0):
     """Return globally normalized depth and sampled indices for a source."""
     with common.neural_lease(execution_plan, should_cancel):
         return _tiled_depth_under_lease(
-            source, model_path, use_gpu, should_cancel, execution_plan,
-            thread_count, resource_preference, tile_size, tile_overlap,
-            progress_callback, result_count)
+            source, model_path, use_gpu, should_cancel, execution_plan, thread_count,
+            resource_preference, tile_size, tile_overlap, progress_callback, result_count)
 
 
-def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
-                             execution_plan=None, thread_count=None,
-                             resource_preference='balanced', tile_size=None, tile_overlap=TILE_OVERLAP,
-                             progress_callback=None, result_count=0, tile_grid_callback=None):
+def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None, execution_plan=None,
+                             thread_count=None, resource_preference='balanced', tile_size=None,
+                             tile_overlap=TILE_OVERLAP, progress_callback=None, result_count=0,
+                             tile_grid_callback=None):
+    from core.multi_focus_fusion import _effective_tile_overlap, _tile_axis_starts
+    from core.source_frames import is_direct_rgb_tiff
     from fusion_methods import neural_runtime
+
     source_h, source_w = source.shape[:2]
     h = source_h + (-source_h) % common.ATTENTION_PAD_ALIGN
     w = source_w + (-source_w) % common.ATTENTION_PAD_ALIGN
     count = len(source.items)
-    block, model, device, plan = _plan(source, model_path, use_gpu, tile_size,
-                                      execution_plan, thread_count,
-                                      resource_preference, result_count)
+    block, model, device, plan = _plan(source, model_path, use_gpu, tile_size, execution_plan,
+                                      thread_count, resource_preference, result_count)
     block = max(block, min(common.ATTENTION_PAD_ALIGN, h, w))
     if block >= common.ATTENTION_PAD_ALIGN:
         block = (block // common.ATTENTION_PAD_ALIGN) * common.ATTENTION_PAD_ALIGN
-    from core.multi_focus_fusion import _effective_tile_overlap, _tile_axis_starts
     overlap = _effective_tile_overlap(tile_overlap, block)
     ys = sorted(set(_tile_axis_starts(h, block, overlap, common.ATTENTION_PAD_ALIGN)))
     xs = sorted(set(_tile_axis_starts(w, block, overlap, common.ATTENTION_PAD_ALIGN)))
@@ -324,14 +303,10 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
     if tile_grid_callback is not None:
         tile_grid_callback(block, overlap, total)
 
-    from core.source_frames import is_direct_rgb_tiff
-
-    kernels = None
-    max_k = 1
+    kernels, max_k = None, 1
     if len(xs) > 1 and all(is_direct_rgb_tiff(item) for item in source.items):
-        for item in source.items:
-            if item.shape[:2] != (source_h, source_w):
-                raise ValueError('All frames must have the same dimensions')
+        if any(item.shape[:2] != (source_h, source_w) for item in source.items):
+            raise ValueError('All frames must have the same dimensions')
         has_u16 = any(item.dtype == np.uint16 for item in source.items)
         has_u8 = any(item.dtype == np.uint8 for item in source.items)
         mixed_16 = source.mixed_16 or has_u16
@@ -343,7 +318,7 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
         elif source.gains is not None:
             worker_bytes += tile_pixels * (3 * 7 + 1)
         kernels, max_k = common.plan_rgb_staging(plan, len(xs), count * tile_pixels * 4,
-                                                io_workers * worker_bytes, _MAX_V2_CHUNK_BYTES)
+                                                 io_workers * worker_bytes, _MAX_V2_CHUNK_BYTES)
 
     expected = create_frame((h, w), np.float32)
     weight = None
@@ -372,24 +347,12 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
             progress_callback(done, total)
 
     if kernels is not None:
-        ph = (-source_h) % common.ATTENTION_PAD_ALIGN
-        pw = (-source_w) % common.ATTENTION_PAD_ALIGN
+        ph, pw = (-source_h) % common.ATTENTION_PAD_ALIGN, (-source_w) % common.ATTENTION_PAD_ALIGN
         pad_mode = 'reflect' if ph < source_h and pw < source_w else 'edge'
-        all_rows = (np.pad(np.arange(source_h, dtype=np.int32), (0, ph), mode=pad_mode)
-                    if ph else np.arange(source_h, dtype=np.int32))
-        all_cols = (np.pad(np.arange(source_w, dtype=np.int32), (0, pw), mode=pad_mode)
-                    if pw else np.arange(source_w, dtype=np.int32))
-        worker_buffers = (
-            [np.empty((block, source_w, 3), dtype=np.uint16) if has_u16 else None
-             for _ in range(io_workers)],
-            [np.empty((block, source_w, 3), dtype=np.uint8) if has_u8 else None
-             for _ in range(io_workers)],
-            [np.empty((block, block, 3), dtype=np.float32) if mixed_16 else None
-             for _ in range(io_workers)],
-            [np.empty((block, block, 3), dtype=np.uint8)
-             if (has_u8 and not mixed_16 and source.gains is not None) else None
-             for _ in range(io_workers)],
-        )
+        all_rows = _padded_axis_indices(source_h, common.ATTENTION_PAD_ALIGN, pad_mode)
+        all_cols = _padded_axis_indices(source_w, common.ATTENTION_PAD_ALIGN, pad_mode)
+        worker_buffers = _alloc_worker_buffers(io_workers, block, source_w, has_u16, has_u8,
+                                               mixed_16, source.gains is not None)
 
     for y in ys:
         common.cancel(should_cancel)
@@ -401,9 +364,8 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
                     chunk_xs = xs[start:stop]
                     try:
                         chunk_planes = _stage_direct_rgb_chunk(
-                            source, y, chunk_xs, block, source_h, source_w,
-                            all_rows, all_cols, kernels, io_workers, should_cancel,
-                            worker_buffers=worker_buffers)
+                            source, y, chunk_xs, block, source_h, source_w, all_rows, all_cols,
+                            kernels, io_workers, should_cancel, worker_buffers=worker_buffers)
                     except common.StackMFFKernelUnavailable:
                         pass
                     else:
@@ -416,9 +378,8 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
                 del worker_buffers, all_rows, all_cols
             for i in range(start, stop):
                 common.cancel(should_cancel)
-                x = xs[i]
-                planes = _stage_tile_planes(source, (x, y, block, block), should_cancel)
-                _accumulate_tile(x, y, planes)
+                planes = _stage_tile_planes(source, (xs[i], y, block, block), should_cancel)
+                _accumulate_tile(xs[i], y, planes)
                 del planes
     common.cancel(should_cancel)
     if weight is not None:
@@ -438,23 +399,23 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None,
     return expected[:source_h, :source_w], index[:source_h, :source_w]
 
 
-def tiled_fusion(input_source, img_resize, model_path, use_gpu,
-                 should_cancel=None, execution_plan=None, thread_count=None,
-                 resource_preference='balanced', tile_size=None, tile_overlap=TILE_OVERLAP,
-                 progress_callback=None, exposure_gains=None, source_all_uint8=None):
+def tiled_fusion(input_source, img_resize, model_path, use_gpu, should_cancel=None, execution_plan=None,
+                 thread_count=None, resource_preference='balanced', tile_size=None,
+                 tile_overlap=TILE_OVERLAP, progress_callback=None, exposure_gains=None,
+                 source_all_uint8=None):
     """Fuse a list or directory without materializing a full-frame stack."""
     with common.neural_lease(execution_plan, should_cancel):
         return _tiled_fusion_under_lease(
-            input_source, img_resize, model_path, use_gpu, should_cancel,
-            execution_plan, thread_count, resource_preference, tile_size,
-            tile_overlap, progress_callback, exposure_gains, source_all_uint8)
+            input_source, img_resize, model_path, use_gpu, should_cancel, execution_plan,
+            thread_count, resource_preference, tile_size, tile_overlap, progress_callback,
+            exposure_gains, source_all_uint8)
 
 
-def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu,
-                              should_cancel=None, execution_plan=None, thread_count=None,
-                              resource_preference='balanced', tile_size=None, tile_overlap=TILE_OVERLAP,
-                              progress_callback=None, exposure_gains=None, source_all_uint8=None,
-                              focus_callback=None, tile_grid_callback=None):
+def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu, should_cancel=None,
+                              execution_plan=None, thread_count=None, resource_preference='balanced',
+                              tile_size=None, tile_overlap=TILE_OVERLAP, progress_callback=None,
+                              exposure_gains=None, source_all_uint8=None, focus_callback=None,
+                              tile_grid_callback=None):
     source = _Source(input_source, img_resize, exposure_gains, should_cancel)
     total_tiles = 0
 
@@ -463,16 +424,14 @@ def _tiled_fusion_under_lease(input_source, img_resize, model_path, use_gpu,
         total_tiles = total
         progress_callback(done, total + 1)
 
-    depth, index = _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel,
-                               execution_plan, thread_count, resource_preference,
-                               tile_size, tile_overlap, report_tile if progress_callback else None,
-                               1, tile_grid_callback)
+    depth, index = _tiled_depth_under_lease(
+        source, model_path, use_gpu, should_cancel, execution_plan, thread_count, resource_preference,
+        tile_size, tile_overlap, report_tile if progress_callback else None, 1, tile_grid_callback)
     del depth
     if source_all_uint8 is None:
         source_all_uint8 = (source.items[0].dtype == np.uint8 if source.directory else
                             all(item.dtype == np.uint8 for item in source.items))
-    output = _sample(source.items, index, should_cancel,
-                     dtype=np.uint8 if source_all_uint8 else np.float32,
+    output = _sample(source.items, index, should_cancel, dtype=np.uint8 if source_all_uint8 else np.float32,
                      gains=source.gains, normalize_for_exposure=source.mixed_16,
                      original_frames=source.original_items)
     if focus_callback is not None:

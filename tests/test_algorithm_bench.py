@@ -68,11 +68,16 @@ def test_unavailable_results_cannot_pass(tmp_path, capsys, before, after):
     assert "all outputs bit-identical" not in output
 
 
-def test_failed_run_publishes_all_rows_and_returns_failure(tmp_path, monkeypatch, capsys):
+@pytest.fixture
+def bench_env(tmp_path, monkeypatch):
     stack = tmp_path / "stack"
     stack.mkdir()
     monkeypatch.setattr(bench, "STACK_DIR", str(stack))
     monkeypatch.setattr(bench.cv2, "imread", lambda path: np.zeros((2, 2), dtype=np.uint8))
+    return tmp_path
+
+
+def test_failed_run_publishes_all_rows_and_returns_failure(bench_env, monkeypatch, capsys):
     monkeypatch.setattr(bench, "fusion_algorithms", lambda: [types.SimpleNamespace(id=x) for x in ("good", "bad")])
 
     class Fuser:
@@ -86,19 +91,15 @@ def test_failed_run_publishes_all_rows_and_returns_failure(tmp_path, monkeypatch
 
     monkeypatch.setitem(sys.modules, "core.multi_focus_fusion", types.SimpleNamespace(MultiFocusFusion=Fuser))
     assert bench.run_benchmark("run") == 1
-    report = bench.load_report(tmp_path / "run.txt")
+    report = bench.load_report(bench_env / "run.txt")
     assert len(report["good"][1]) == 64
     assert report["bad"][1:3] == ("SKIP", "RuntimeError: backend broke")
     assert "1 succeeded, 1 failed" in capsys.readouterr().out
 
 
-def test_interruption_preserves_existing_report(tmp_path, monkeypatch):
-    stack = tmp_path / "stack"
-    stack.mkdir()
-    destination = tmp_path / "run.txt"
+def test_interruption_preserves_existing_report(bench_env, monkeypatch):
+    destination = bench_env / "run.txt"
     destination.write_text(row(), encoding="utf-8")
-    monkeypatch.setattr(bench, "STACK_DIR", str(stack))
-    monkeypatch.setattr(bench.cv2, "imread", lambda path: np.zeros((2, 2), dtype=np.uint8))
     monkeypatch.setattr(bench, "fusion_algorithms", lambda: [types.SimpleNamespace(id="a")])
 
     class Fuser:

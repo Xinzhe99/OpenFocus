@@ -1,60 +1,72 @@
-"""Project files reference source frames and reproducible processing settings.
-
-Ordinary projects store processing settings. Retouch projects store verified
-history and lossless assets. File-backed flat-field corrections are restored
-only while their reference remains unchanged.
-
-Lazy frames record container path, zero-based page, working scale and ordered
-transforms. Legacy pathless arrays are persisted as TIFF files in the adjacent
-``<project>.sources`` directory and reopened lazily without a second resize.
-"""
+"""Project files reference source frames and reproducible processing settings."""
 import hashlib
 import json
-import os
 import math
+import os
+from pathlib import Path
 import re
-import tempfile
 import shutil
 import stat
-from pathlib import Path
+import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
-from utils.file_modes import apply_default_directory_mode, apply_destination_mode
-
-from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, registration_algorithms,
-                             get_fusion, get_registration,
-                             migrate_openfocus_parameters, resolve_fusion_parameters,
-                             desktop_registration_parameters)
-from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from core.algorithms import (CROP_ONLY_ALIGNMENT, desktop_registration_parameters, fusion_algorithms,
+                             get_fusion, get_registration, migrate_openfocus_parameters,
+                             registration_algorithms, resolve_fusion_parameters)
+from utils.file_modes import apply_default_directory_mode, apply_destination_mode
+from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
+from utils.scalebar import _STATE_FIELDS as _SCALEBAR_FIELDS
 
 PROJECT_SUFFIX = ".ofproj"
 FORMAT_VERSION = 4
+TEMPLATE_SUFFIX = ".oftemplate"
+TEMPLATE_VERSION = 2
+TEMPLATE_SETTINGS = (
+    "fusion_method", "alignment_method", "stack_reverse_order", "base_frame_correct",
+    "exposure_match", "exposure_match_rgb", "thread_count", "tile_enabled",
+    "tile_block_size", "tile_overlap", "tile_threshold", "reg_downscale_width",
+    "ai_batch_size", "method_parameters", "registration_parameters", "brightness_by_method",
+    "sharpen_output", "sharpen_strength", "sensor_denoise", "auto_defect_repair",
+)
 
 _PROJECT_JSON_LIMIT = 64 * 1024 * 1024
 _PROJECT_MASK_LIMIT = 256 * 1024 * 1024
 _PROJECT_READ_CHUNK = 1024 * 1024
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 
-
-# Microsoft winnt.h non-surrogate cloud placeholder reparse tags:
-# IO_REPARSE_TAG_CLOUD..IO_REPARSE_TAG_CLOUD_F (0x9000001A..0x9000F01A)
-# and legacy IO_REPARSE_TAG_ONEDRIVE (0x80000021).
-# Any tag with the Name Surrogate bit (0x20000000) — including symlinks,
-# junctions, WSL symlinks (0xA000001D), and WCI links (0xA0000027) — as
-# well as unknown or missing tags remain rejected (fail-closed).
+# Non-surrogate cloud placeholder reparse tags (winnt.h).
 _REPARSE_TAG_NAME_SURROGATE = 0x20000000
 _IO_REPARSE_TAG_CLOUD = 0x9000001A
 _IO_REPARSE_TAG_CLOUD_MASK = 0x0000F000
 _IO_REPARSE_TAG_ONEDRIVE = 0x80000021
 
+_SIMPLE_SETTINGS = (
+    ("stack_reverse_order", False, bool), ("sharpen_output", False, bool),
+    ("sharpen_strength", DEFAULT_SHARPEN_STRENGTH, None), ("sensor_denoise", False, bool),
+    ("exposure_match_rgb", False, bool), ("exposure_reference_index", None, None),
+    ("auto_defect_repair", False, bool), ("thread_count", 4, None),
+    ("tile_enabled", True, None), ("tile_block_size", TILE_BLOCK_SIZE, None),
+    ("tile_overlap", TILE_OVERLAP, None), ("tile_threshold", TILE_THRESHOLD, None),
+    ("reg_downscale_width", None, None), ("ai_batch_size", 2, None),
+)
+_RESTORE_CASTS = {
+    "stack_reverse_order": (False, bool), "sharpen_output": (False, bool),
+    "exposure_match_rgb": (False, bool), "auto_defect_repair": (False, bool),
+    "tile_enabled": (True, bool), "tile_block_size": (TILE_BLOCK_SIZE, int),
+    "tile_overlap": (TILE_OVERLAP, int), "tile_threshold": (TILE_THRESHOLD, int),
+}
+_CHECKED_BOXES = (
+    ("stack_reverse_order", "chk_reverse_order"), ("sharpen_output", "chk_sharpen_output"),
+    ("base_frame_correct", "chk_base_correct"), ("exposure_match", "chk_exposure_match"),
+    ("exposure_match_rgb", "chk_exposure_match_rgb"), ("auto_defect_repair", "chk_auto_defect_repair"),
+)
 
-def _is_cloud_placeholder_reparse_tag(tag: int) -> bool:
-    if not tag or (tag & _REPARSE_TAG_NAME_SURROGATE):
-        return False
-    return (
-        tag == _IO_REPARSE_TAG_ONEDRIVE
-        or (tag & ~_IO_REPARSE_TAG_CLOUD_MASK) == _IO_REPARSE_TAG_CLOUD
-    )
+
+def _check_project_cancel(should_cancel):
+    if should_cancel is not None and should_cancel():
+        from core.registration import RegistrationCancelled
+        raise RegistrationCancelled()
 
 
 def _is_reparse_point(info):
@@ -62,38 +74,34 @@ def _is_reparse_point(info):
     if not (attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         return False
     tag = getattr(info, "st_reparse_tag", 0)
-    return not _is_cloud_placeholder_reparse_tag(tag)
+    return not (tag and not (tag & _REPARSE_TAG_NAME_SURROGATE) and (
+        tag == _IO_REPARSE_TAG_ONEDRIVE or (tag & ~_IO_REPARSE_TAG_CLOUD_MASK) == _IO_REPARSE_TAG_CLOUD))
 
 
 def _require_local_reference(path):
     if os.name != "nt":
         return
     from ctypes import windll
-
     raw = os.fspath(path)
-    if not os.path.isabs(raw) and not raw.startswith("\\\\"):
-        raw = os.path.abspath(raw)
-    path = Path(raw)
-    drive = path.drive.removeprefix("\\\\?\\")
-    if (not re.fullmatch(r"[a-zA-Z]:", drive) or any(":" in part for part in path.parts[1:])
+    p = Path(raw if (os.path.isabs(raw) or raw.startswith("\\\\")) else os.path.abspath(raw))
+    drive = p.drive.removeprefix("\\\\?\\")
+    if (not re.fullmatch(r"[a-zA-Z]:", drive) or any(":" in part for part in p.parts[1:])
             or windll.kernel32.GetDriveTypeW(drive + "\\") not in (2, 3, 5, 6)):
-        raise ValueError(f"Project reference is not on a local drive: {path}")
-    for parent in reversed(path.parents):
+        raise ValueError(f"Project reference is not on a local drive: {p}")
+    for parent in reversed(p.parents):
         if _is_reparse_point(parent.lstat()):
-            raise ValueError(f"Project reference has a redirected parent directory: {path}")
+            raise ValueError(f"Project reference has a redirected parent directory: {p}")
 
 
 def _project_file_chunks(path, *, max_bytes, memory_factor, should_cancel=None, reference=False):
     from core.resource_policy import require_memory
-
     _check_project_cancel(should_cancel)
     if reference:
         _require_local_reference(path)
     entry = os.lstat(path)
     if not stat.S_ISREG(entry.st_mode) or _is_reparse_point(entry):
         raise ValueError(f"Project input must be a regular file: {path}")
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     _check_project_cancel(should_cancel)
     with os.fdopen(os.open(path, flags), "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -106,8 +114,7 @@ def _project_file_chunks(path, *, max_bytes, memory_factor, should_cancel=None, 
         remaining = size
         while remaining:
             _check_project_cancel(should_cancel)
-            chunk = stream.read(min(remaining, _PROJECT_READ_CHUNK))
-            if not chunk:
+            if not (chunk := stream.read(min(remaining, _PROJECT_READ_CHUNK))):
                 break
             remaining -= len(chunk)
             yield chunk
@@ -118,13 +125,12 @@ def _project_file_chunks(path, *, max_bytes, memory_factor, should_cancel=None, 
 
 def _read_project_json(path, *, should_cancel=None, reference=False, object_pairs_hook=None):
     chunks = _project_file_chunks(path, max_bytes=_PROJECT_JSON_LIMIT, memory_factor=32,
-                                 should_cancel=should_cancel, reference=reference)
+                                  should_cancel=should_cancel, reference=reference)
     return json.loads(b"".join(chunks).decode("utf-8"), object_pairs_hook=object_pairs_hook)
 
 
 def _project_sensor_mask(path, *, expected_digest=None, should_cancel=None):
-    digest = hashlib.sha256()
-    encoded = bytearray() if expected_digest is not None else None
+    digest, encoded = hashlib.sha256(), (bytearray() if expected_digest is not None else None)
     for chunk in _project_file_chunks(path, max_bytes=_PROJECT_MASK_LIMIT,
                                       memory_factor=3 if encoded is not None else 0,
                                       should_cancel=should_cancel, reference=True):
@@ -139,16 +145,17 @@ def _project_sensor_mask(path, *, expected_digest=None, should_cancel=None):
         load_sensor_defect_mask(path, should_cancel, encoded=encoded)
     return actual
 
-TEMPLATE_SUFFIX = ".oftemplate"
-TEMPLATE_VERSION = 2
-TEMPLATE_SETTINGS = (
-    "fusion_method", "alignment_method", "stack_reverse_order",
-    "base_frame_correct", "exposure_match", "exposure_match_rgb", "thread_count", "tile_enabled",
-    "tile_block_size", "tile_overlap", "tile_threshold", "reg_downscale_width",
-    "ai_batch_size", "method_parameters", "registration_parameters",
-    "brightness_by_method", "sharpen_output", "sharpen_strength", "sensor_denoise",
-    "auto_defect_repair",
-)
+
+def _finite_scalar(value, field):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"invalid {field}")
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError):
+        raise ValueError(f"invalid {field}") from None
+    if not math.isfinite(number):
+        raise ValueError(f"invalid {field}")
+    return number
 
 
 def validate_template_settings(settings, *, old_parameters=False):
@@ -169,8 +176,7 @@ def validate_template_settings(settings, *, old_parameters=False):
         value = settings.get(key)
         if value is None and key == "reg_downscale_width":
             continue
-        minimum = (0 if key in ("thread_count", "tile_overlap")
-                   else TILE_BLOCK_MIN if key == "tile_block_size" else 1)
+        minimum = 0 if key in ("thread_count", "tile_overlap") else (TILE_BLOCK_MIN if key == "tile_block_size" else 1)
         if key in settings and (type(value) is not int or value < minimum):
             raise ValueError(f"invalid {key}")
     if settings.get("tile_overlap", 0) >= settings.get("tile_block_size", TILE_BLOCK_SIZE):
@@ -182,20 +188,26 @@ def validate_template_settings(settings, *, old_parameters=False):
 def template_from_state(state):
     """Extract settings from a validated project or a window snapshot."""
     settings = state.get("settings", {})
-    return validate_template_settings({key: settings[key] for key in TEMPLATE_SETTINGS if key in settings})
+    return validate_template_settings({k: settings[k] for k in TEMPLATE_SETTINGS if k in settings})
 
 
-def atomic_json_write(path, data, *, should_cancel=None, indent=2):
+def atomic_json_write(path, data, *, should_cancel=None, indent=2, suffix='.tmp', allow_nan=False,
+                      trailing_newline=True, fsync=True, preserve_mode=True, on_staged=None):
     """Write JSON beside its destination and replace it only after success."""
     _check_project_cancel(should_cancel)
-    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix='.tmp')
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)) or ".", suffix=suffix)
     try:
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=indent, allow_nan=False)
-            stream.write('\n')
-            stream.flush()
-            os.fsync(stream.fileno())
-        apply_destination_mode(temporary, path)
+            json.dump(data, stream, ensure_ascii=False, indent=indent, allow_nan=allow_nan)
+            if trailing_newline:
+                stream.write('\n')
+            if fsync:
+                stream.flush()
+                os.fsync(stream.fileno())
+        if preserve_mode:
+            apply_destination_mode(temporary, path)
+        if on_staged is not None:
+            on_staged(temporary)
         _check_project_cancel(should_cancel)
         os.replace(temporary, path)
     except BaseException:
@@ -207,8 +219,7 @@ def atomic_json_write(path, data, *, should_cancel=None, indent=2):
 
 
 def save_template(window, path):
-    settings = template_from_state(_collect_state(window))
-    atomic_json_write(path, {"openfocus_template": TEMPLATE_VERSION, "settings": settings})
+    atomic_json_write(path, {"openfocus_template": TEMPLATE_VERSION, "settings": template_from_state(_collect_state(window))})
 
 
 def load_template(path):
@@ -219,6 +230,7 @@ def load_template(path):
                 raise ValueError(f"duplicate field: {key}")
             result[key] = value
         return result
+
     data = _read_project_json(os.path.realpath(path), object_pairs_hook=unique_pairs)
     if isinstance(data, dict) and "openfocus_project" in data:
         ok, error, state = validate_project(path, require_sources=False)
@@ -242,40 +254,18 @@ def apply_template(window, settings):
     """Apply processing settings to the currently loaded sources, untouched."""
     settings = validate_template_settings(settings)
     registrations = settings.setdefault("registration_parameters", {})
-    alignment = settings.get("alignment_method", "none")
-    if alignment != CROP_ONLY_ALIGNMENT:
+    if (alignment := settings.get("alignment_method", "none")) != CROP_ONLY_ALIGNMENT:
         registrations.setdefault(alignment, {})
     settings["registration_parameters"] = {
-        name: desktop_registration_parameters(name, values)
-        for name, values in registrations.items()}
-    before = template_from_state(_collect_state(window))
-    state = _collect_state(window)
+        name: desktop_registration_parameters(name, values) for name, values in registrations.items()
+    }
+    before = template_from_state(state := _collect_state(window))
     state["settings"].update(settings)
     if settings.get("thread_count") is not None:
         window.thread_count = int(settings["thread_count"])
     _apply_after_load(window, state)
-    after = template_from_state(_collect_state(window))
-    mark = getattr(window, "_mark_project_dirty", None)
-    if after != before and callable(mark):
+    if template_from_state(_collect_state(window)) != before and callable(mark := getattr(window, "_mark_project_dirty", None)):
         mark()
-
-
-def _finite_scalar(value, field):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"invalid {field}")
-    try:
-        number = float(value)
-    except (OverflowError, TypeError, ValueError):
-        raise ValueError(f"invalid {field}") from None
-    if not math.isfinite(number):
-        raise ValueError(f"invalid {field}")
-    return number
-
-
-def _check_project_cancel(should_cancel):
-    if should_cancel is not None and should_cancel():
-        from core.registration import RegistrationCancelled
-        raise RegistrationCancelled()
 
 
 def _validate_source_transforms(transforms, scale, *, require_sources=True, should_cancel=None):
@@ -286,18 +276,16 @@ def _validate_source_transforms(transforms, scale, *, require_sources=True, shou
         _check_project_cancel(should_cancel)
         if not isinstance(item, dict):
             raise ValueError("invalid source transformations")
-        operation = item.get("operation")
-        if operation in ("rotate", "flip"):
-            if item.get("code") not in ((0, 1, 2) if operation == "rotate" else (-1, 0, 1)):
+        op = item.get("operation")
+        if op in ("rotate", "flip"):
+            if item.get("code") not in ((0, 1, 2) if op == "rotate" else (-1, 0, 1)):
                 raise ValueError("invalid source transformations")
-        elif operation == "flat_field":
+        elif op == "flat_field":
             path, digest = item.get("path"), item.get("sha256")
-            sigma, reference_scale = item.get("sigma"), item.get("scale")
-            sigma = _finite_scalar(sigma, "source_transforms sigma")
-            reference_scale = _finite_scalar(reference_scale, "source_transforms scale")
-            if (not isinstance(path, str) or not os.path.isabs(path)
-                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                    or not 1 <= sigma <= 40 or abs(reference_scale - scale) > 1e-9):
+            sigma = _finite_scalar(item.get("sigma"), "source_transforms sigma")
+            ref_scale = _finite_scalar(item.get("scale"), "source_transforms scale")
+            if (not isinstance(path, str) or not os.path.isabs(path) or not isinstance(digest, str)
+                    or not _SHA256_RE.fullmatch(digest) or not 1 <= sigma <= 40 or abs(ref_scale - scale) > 1e-9):
                 raise ValueError("Invalid flat-field reference or working scale; export the source stack first")
             if require_sources:
                 load_flat_field_reference(path, expected_hash=digest)
@@ -306,19 +294,15 @@ def _validate_source_transforms(transforms, scale, *, require_sources=True, shou
 
 
 def _validated_roi_selection(selection):
-    """Return optional ROI metadata safe to apply after loading the stack."""
     if not isinstance(selection, dict) or type(selection.get("active")) is not bool:
         return None
     if not selection["active"]:
         return {"active": False}
-    size = selection.get("size")
-    rect = selection.get("rect")
-    if (not isinstance(size, list) or len(size) != 2
-            or any(type(side) is not int or side <= 0 for side in size)):
+    size, rect = selection.get("size"), selection.get("rect")
+    if not isinstance(size, list) or len(size) != 2 or any(type(s) is not int or s <= 0 for s in size):
         return None
     if rect is not None:
-        if (not isinstance(rect, list) or len(rect) != 4
-                or any(type(value) is not int for value in rect)):
+        if not isinstance(rect, list) or len(rect) != 4 or any(type(v) is not int for v in rect):
             return None
         x, y, w, h = rect
         if min(x, y) < 0 or min(w, h) <= 0 or x + w > size[0] or y + h > size[1]:
@@ -326,11 +310,18 @@ def _validated_roi_selection(selection):
     return {"active": True, "size": size, "rect": rect}
 
 
+def _scalebar_cast(val, default):
+    if type(default) is bool:
+        return bool(val)
+    return float((val or 0.0) if default == 0.0 else val) if type(default) is float else val
+
+
 def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
-    """Snapshot everything restorable from the main window."""
     from constants import app_display_version
-    method = window.current_fusion_method()
-    brightness = getattr(window, "brightness_option_for", None)
+    from utils import watermark
+    from utils.settings_store import brightness_memory_to_json
+
+    method, brightness = window.current_fusion_method(), getattr(window, "brightness_option_for", None)
     crop_only = getattr(window, 'is_crop_only_selected', lambda: False)()
     alignment = CROP_ONLY_ALIGNMENT if crop_only else window.current_alignment_method()
     if method != "none":
@@ -338,99 +329,56 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
     if not crop_only:
         get_registration(alignment)
     settings = {
-        "fusion_method": method,
-        "alignment_method": alignment,
-        "stack_reverse_order": bool(getattr(window, "stack_reverse_order", False)),
-        "sharpen_output": bool(getattr(window, "sharpen_output", False)),
-        "sharpen_strength": getattr(window, "sharpen_strength", DEFAULT_SHARPEN_STRENGTH),
+        "fusion_method": method, "alignment_method": alignment,
         "defect_mask_path": os.path.abspath(window.defect_mask_path) if getattr(window, "defect_mask_path", "") else "",
-        "sensor_denoise": bool(getattr(window, "sensor_denoise", False)),
-        "base_frame_correct": bool(brightness("base_correct", method))
-        if callable(brightness) else bool(getattr(window, "base_frame_correct", False)),
-        "exposure_match": bool(brightness("exposure_match", method))
-        if callable(brightness) else bool(getattr(window, "exposure_match", False)),
-        "exposure_match_rgb": bool(getattr(window, "exposure_match_rgb", False)),
-        "exposure_reference_index": getattr(window, "exposure_reference_index", None),
-        "auto_defect_repair": bool(getattr(window, "auto_defect_repair", False)),
-        "thread_count": getattr(window, "thread_count", 4),
-        "tile_enabled": getattr(window, "tile_enabled", True),
-        "tile_block_size": getattr(window, "tile_block_size", TILE_BLOCK_SIZE),
-        "tile_overlap": getattr(window, "tile_overlap", TILE_OVERLAP),
-        "tile_threshold": getattr(window, "tile_threshold", TILE_THRESHOLD),
-        "reg_downscale_width": getattr(window, "reg_downscale_width", None),
-        "ai_batch_size": getattr(window, "ai_batch_size", 2),
+        "base_frame_correct": bool(brightness("base_correct", method) if callable(brightness)
+                                   else getattr(window, "base_frame_correct", False)),
+        "exposure_match": bool(brightness("exposure_match", method) if callable(brightness)
+                               else getattr(window, "exposure_match", False)),
         "current_index": getattr(window, "current_display_index", -1),
-        "excluded_frames": sorted(
-            int(i) for i in (getattr(window, "excluded_frames", set()) or set())),
-        "scale_bar_enabled": bool(getattr(window, "scale_bar_enabled", False)),
-        "scale_um_per_px_manual": float(getattr(window, "scale_um_per_px_manual", 0.0) or 0.0),
-        "scale_bar_position": getattr(window, "scale_bar_position", "bottom-right"),
-        "scale_bar_color": getattr(window, "scale_bar_color", "auto"),
-        "scale_bar_target": getattr(window, "scale_bar_target", "all"),
-        "scale_bar_font_family": getattr(window, "scale_bar_font_family", ""),
-        "scale_bar_font_size": float(getattr(window, "scale_bar_font_size", 0.0) or 0.0),
-        "scale_bar_font_bold": bool(getattr(window, "scale_bar_font_bold", False)),
-        "scale_bar_text_align": getattr(window, "scale_bar_text_align", "auto"),
-        "scale_bar_custom_x": float(getattr(window, "scale_bar_custom_x", 0.95)),
-        "scale_bar_custom_y": float(getattr(window, "scale_bar_custom_y", 0.95)),
-        "scale_bar_calibration_mode": (
-            "manual" if float(getattr(window, "scale_um_per_px_manual", 0.0) or 0.0) > 0
-            else "metadata"),
+        "excluded_frames": sorted(int(i) for i in (getattr(window, "excluded_frames", set()) or set())),
+        **{k: (cast(getattr(window, k, default)) if cast is not None else getattr(window, k, default))
+           for k, default, cast in _SIMPLE_SETTINGS},
+        **{attr: _scalebar_cast(getattr(window, attr, default), default)
+           for attr, default in _SCALEBAR_FIELDS.values()},
     }
-    from utils import watermark
-    settings["watermark"] = watermark.settings_from_window(window)
-    settings["watermark"]["outputs"] = watermark.record_configs(window)
+    settings["scale_bar_calibration_mode"] = "manual" if settings["scale_um_per_px_manual"] > 0 else "metadata"
+    settings["watermark"] = {**watermark.settings_from_window(window), "outputs": watermark.record_configs(window)}
     if settings["defect_mask_path"]:
-        settings["defect_mask_sha256"] = _project_sensor_mask(
-            settings["defect_mask_path"], should_cancel=should_cancel)
+        settings["defect_mask_sha256"] = _project_sensor_mask(settings["defect_mask_path"], should_cancel=should_cancel)
     settings["method_parameters"] = {
-        spec.id: resolve_fusion_parameters(spec.id, window.fusion_parameters_for(spec.id))
-        for spec in fusion_algorithms()}
-    registration_for = getattr(window, "registration_parameters_for", None)
-    memory = getattr(window, "_registration_parameters_by_method", {})
+        s.id: resolve_fusion_parameters(s.id, window.fusion_parameters_for(s.id)) for s in fusion_algorithms()
+    }
+    reg_for, reg_mem = getattr(window, "registration_parameters_for", None), getattr(window, "_registration_parameters_by_method", {})
     settings["registration_parameters"] = {
-        spec.id: (registration_for(spec.id) if callable(registration_for)
-                  else desktop_registration_parameters(spec.id, memory.get(spec.id)))
-        for spec in registration_algorithms()}
-    from utils.settings_store import brightness_memory_to_json
-    settings["brightness_by_method"] = json.loads(brightness_memory_to_json(
-        getattr(window, "_brightness_by_method", {})))
-    labels = {}
+        s.id: (reg_for(s.id) if callable(reg_for) else desktop_registration_parameters(s.id, reg_mem.get(s.id)))
+        for s in registration_algorithms()
+    }
+    settings["brightness_by_method"] = json.loads(brightness_memory_to_json(getattr(window, "_brightness_by_method", {})))
     lm = getattr(window, "label_manager", None)
-    if lm is not None and hasattr(lm, "export_state"):
-        labels = lm.export_state()
+    labels = lm.export_state() if lm is not None and hasattr(lm, "export_state") else {}
+
     folder = getattr(window, "current_folder_path", "") or ""
     recorded = list(getattr(window, "image_source_paths", None) or [])
-    names = list(getattr(window, "image_filenames", []))
     images = list(getattr(window, "raw_images", ()) or ())
-    if not names:
-        names = [f"frame_{index + 1:04d}.tif" for index in range(len(images))]
+    names = list(getattr(window, "image_filenames", [])) or [f"frame_{i + 1:04d}.tif" for i in range(len(images))]
     paths = []
     for i, name in enumerate(names):
         image = images[i] if i < len(images) else None
-        descriptor_path = getattr(image, "path", None)
-        if descriptor_path:
-            paths.append(descriptor_path)
-            continue
-        if i < len(recorded) and recorded[i] and os.path.isfile(recorded[i]):
+        if desc_path := getattr(image, "path", None):
+            paths.append(desc_path)
+        elif i < len(recorded) and recorded[i] and os.path.isfile(recorded[i]):
             paths.append(recorded[i])
-            continue
-        cand = os.path.join(folder, name)
-        if os.path.isfile(cand):
+        elif os.path.isfile(cand := os.path.join(folder, name)):
             paths.append(cand)
-            continue
-        mapped = _multipage_container_for(name, folder)
-        paths.append(mapped if mapped else name)
-    source_indices = {}
-    sources = []
-    frame_order = []
-    baseline = getattr(getattr(window, "source_manager", None), "_stack_baseline", None)
-    snapshot_scales = {}
-    if baseline:
-        for image in baseline["images"]:
-            if getattr(image, "path", None) and image.scale != baseline["scale"]:
-                key = (os.path.normcase(os.path.abspath(image.path)), image.page)
-                snapshot_scales[key] = baseline["scale"] / image.scale
+        else:
+            paths.append(_multipage_container_for(name, folder) or name)
+
+    source_indices, sources, frame_order, snapshot_scales = {}, [], [], {}
+    if baseline := getattr(getattr(window, "source_manager", None), "_stack_baseline", None):
+        for img in baseline["images"]:
+            if getattr(img, "path", None) and img.scale != baseline["scale"]:
+                snapshot_scales[(os.path.normcase(os.path.abspath(img.path)), img.page)] = baseline["scale"] / img.scale
     fusion_masks = getattr(window, 'fusion_masks', {})
     for index, (path, name) in enumerate(zip(paths, names)):
         path = os.path.abspath(path)
@@ -443,26 +391,19 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
             frame['fusion_mask'] = fusion_masks[index]
         image = images[index] if index < len(images) else None
         if getattr(image, "path", None):
-            frame["page"] = getattr(image, "page", None)
-            frame["scale"] = float(image.scale)
-            frame["transforms"] = list(image.transforms)
-            snapshot_scale = snapshot_scales.get((key, image.page))
-            if snapshot_scale is not None:
-                frame.update(snapshot=True, snapshot_scale=snapshot_scale)
+            frame.update(page=getattr(image, "page", None), scale=float(image.scale), transforms=list(image.transforms))
+            if (snap_scale := snapshot_scales.get((key, image.page))) is not None:
+                frame.update(snapshot=True, snapshot_scale=snap_scale)
         frame_order.append(frame)
     capture_roi = getattr(window, "capture_roi_selection", None)
     roi = _validated_roi_selection(capture_roi()) if capture_roi is not None else None
     return {
-        "openfocus_project": FORMAT_VERSION,
-        "app_version": app_display_version(),
-        "sources": sources,
-        "source_folders": [os.path.dirname(path) for path in sources],
+        "openfocus_project": FORMAT_VERSION, "app_version": app_display_version(),
+        "sources": sources, "source_folders": [os.path.dirname(p) for p in sources],
         "scale_factor": getattr(window, "current_scale_factor", 1.0),
         "source_px_um": getattr(window, "source_px_um", None),
         "linear_raw": getattr(window, "linear_dng_metadata", None) is not None,
-        "settings": settings,
-        "labels": labels,
-        "frame_order": frame_order,
+        "settings": settings, "labels": labels, "frame_order": frame_order,
         "source_transforms": list(getattr(window, "source_transforms", [])),
         "unrecoverable_source_changes": list(getattr(window, "unrecoverable_source_changes", [])),
         **({"roi_selection": roi} if roi is not None else {}),
@@ -470,24 +411,18 @@ def _collect_state(window, *, should_cancel=None) -> Dict[str, Any]:
 
 
 def _multipage_container_for(name: str, folder: str) -> str:
-    """Map a synthetic multi-page frame name (X_page_NNN.tif, emitted by
-    core.image_loader for each TIFF page) back to its container file."""
-    m = re.match(r"^(.*)_page_\d{3,}\.(tif|tiff)$", name, re.IGNORECASE)
-    if not m:
+    if not (m := re.match(r"^(.*)_page_\d{3,}\.(tif|tiff)$", name, re.IGNORECASE)):
         return ""
     for ext in dict.fromkeys((m.group(2), m.group(2).lower(), m.group(2).upper(), "tif", "tiff", "TIF", "TIFF")):
-        cand = os.path.join(folder, f"{m.group(1)}.{ext}")
-        if os.path.isfile(cand):
+        if os.path.isfile(cand := os.path.join(folder, f"{m.group(1)}.{ext}")):
             return cand
     return ""
 
 
 def _owned_sidecars(project_path, *, should_cancel=None, reference=False):
-    """Read only explicitly recorded, safe sidecars belonging to this project."""
     root = os.path.abspath(str(project_path) + ".sources")
     try:
-        document = _read_project_json(project_path, should_cancel=should_cancel, reference=reference)
-        manifest = document.get("owned_sidecars", [])
+        manifest = _read_project_json(project_path, should_cancel=should_cancel, reference=reference).get("owned_sidecars", [])
     except (OSError, ValueError, AttributeError, MemoryError, RecursionError):
         return set()
     if not isinstance(manifest, list):
@@ -498,13 +433,11 @@ def _owned_sidecars(project_path, *, should_cancel=None, reference=False):
         if not isinstance(relative, str) or os.path.isabs(relative):
             continue
         parts = relative.replace("\\", "/").split("/")
-        if len(parts) != 2 or any(part in ("", ".", "..") for part in parts):
+        if len(parts) != 2 or any(p in ("", ".", "..") for p in parts):
             continue
-        directory = os.path.join(root, parts[0])
-        filename = os.path.join(directory, parts[1])
-        if os.path.islink(root) or os.path.islink(directory) or os.path.islink(filename):
-            continue
-        if os.path.commonpath((root, os.path.abspath(filename))) == root and os.path.isfile(filename):
+        directory, filename = os.path.join(root, parts[0]), os.path.join(root, parts[0], parts[1])
+        if (not any(os.path.islink(p) for p in (root, directory, filename))
+                and os.path.commonpath((root, os.path.abspath(filename))) == root and os.path.isfile(filename)):
             owned.add(os.path.abspath(filename))
     return owned
 
@@ -525,17 +458,14 @@ def _foreign_sidecar(source, project_path, owned_by_project, *, should_cancel=No
 def _remove_owned_files(files):
     for path in files:
         directory = os.path.dirname(path)
-        root = os.path.dirname(directory)
-        if os.path.islink(root) or os.path.islink(directory) or os.path.islink(path):
+        if any(os.path.islink(p) for p in (os.path.dirname(directory), directory, path)):
             continue
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
-        try:
-            os.rmdir(directory)
-        except OSError:
-            pass
+        for fn, arg in ((os.unlink, path), (os.rmdir, directory)):
+            try:
+                fn(arg)
+            except OSError:
+                pass
+
 
 def _retire_owned_files(files):
     from core.source_frames import retire_owned_files
@@ -555,24 +485,21 @@ def remove_project_snapshot(path):
 
 def _persist_pathless_sources(window, state, project_path, created, directories, *,
                               private=False, should_cancel=None):
-    """Create a private generation for in-memory and foreign-owned sources."""
     import numpy as np
     from utils.frame_pixels import run_pixel_worker
     from utils.image_utils import imwrite_auto
-    pending = []
-    owned_by_project = {}
+
+    pending, owned_by_project = [], {}
     recorded = list(getattr(window, "image_source_paths", ()) or ())
     for index, frame in enumerate(state["frame_order"]):
         _check_project_cancel(should_cancel)
-        source = state["sources"][frame["source"]]
-        image = window.raw_images[index]
+        source, image = state["sources"][frame["source"]], window.raw_images[index]
         pathless = (not os.path.isfile(source) and isinstance(image, np.ndarray)
                     and not (index < len(recorded) and recorded[index]))
-        if pathless or _foreign_sidecar(source, project_path, owned_by_project,
-                                        should_cancel=should_cancel):
+        if pathless or _foreign_sidecar(source, project_path, owned_by_project, should_cancel=should_cancel):
             pending.append((index, image, source, pathless))
     if not pending:
-        return
+        return None
     root = os.path.abspath(str(project_path) + ".sources")
     directory_mode = 0o700 if private else 0o777
     if not private and os.name != 'nt':
@@ -603,6 +530,7 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
                 shutil.copyfile(source, destination)
             paths[index] = (destination, pathless)
         return paths
+
     paths = run_pixel_worker(window, "OpenFocus project", persist)
     sources, folders, order = [], [], []
     for index, frame in enumerate(state["frame_order"]):
@@ -619,21 +547,15 @@ def _persist_pathless_sources(window, state, project_path, created, directories,
 
 def save_project(window, path: str, *, recovery_document=None,
                  private=False, should_cancel=None) -> Tuple[bool, str]:
-    """Write the current session state to an .ofproj file.
-
-    ``private`` keeps the file and its sidecars readable by the owner only
-    (the crash-recovery snapshot) and skips the disk sync, which would
-    otherwise run on the GUI thread after every load and render. A project
-    the user saves gets the mode a plain ``open()`` would give it.
-    """
+    """Write the current session state to an .ofproj file."""
     if not getattr(window, "raw_images", []):
         return False, "no images loaded"
-    limitations = getattr(window, "unrecoverable_source_changes", [])
-    if limitations:
+    if limitations := getattr(window, "unrecoverable_source_changes", []):
         return False, "Export the processed source stack before saving a project: " + "; ".join(limitations)
+    from core.image_loader import ImageStackLoader
     from utils.path_identity import same_path
-    created, directories = set(), set()
-    committed = False
+
+    created, directories, committed = set(), set(), False
     try:
         state = _collect_state(window, should_cancel=should_cancel)
         if any(same_path(path, source) for source in state["sources"]):
@@ -643,43 +565,26 @@ def save_project(window, path: str, *, recovery_document=None,
             _validate_recovery_document(recovery_document)
             state["recovery_document"] = dict(recovery_document)
         directory_mode = _persist_pathless_sources(window, state, path, created, directories,
-                                                  private=private, should_cancel=should_cancel)
-        _validate_source_transforms(state.get("source_transforms", []), state["scale_factor"],
-                                    should_cancel=should_cancel)
-        missing = [source for source in state["sources"] if not os.path.isfile(source)]
-        if missing:
+                                                   private=private, should_cancel=should_cancel)
+        _validate_source_transforms(state.get("source_transforms", []), state["scale_factor"], should_cancel=should_cancel)
+        if missing := [s for s in state["sources"] if not os.path.isfile(s)]:
             return False, "Source file is unavailable: " + missing[0]
-        from core.image_loader import ImageStackLoader
-        videos = [source for source in state["sources"]
-                  if os.path.splitext(source)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS]
-        if videos and len(state["sources"]) != 1:
+        if (any(os.path.splitext(s)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS for s in state["sources"])
+                and len(state["sources"]) != 1):
             return False, "Export the mixed video/image source stack before saving a project"
-        referenced = {os.path.abspath(source) for source in state["sources"]}
-        retained = (old_owned & referenced) | created
+        retained = (old_owned & {os.path.abspath(s) for s in state["sources"]}) | created
         root = os.path.abspath(str(path) + ".sources")
-        state["owned_sidecars"] = sorted(os.path.relpath(source, root) for source in old_owned | created)
-        fd, tmp = tempfile.mkstemp(
-            suffix=".ofproj.tmp", dir=os.path.dirname(os.path.abspath(path)) or ".")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(state, f, ensure_ascii=False, indent=2)
-                if not private:
-                    f.flush()
-                    os.fsync(f.fileno())
-            if not private:
-                apply_destination_mode(tmp, path)
-                for sidecar in created:
-                    apply_destination_mode(sidecar, tmp)
-                for directory in directories:
-                    apply_default_directory_mode(directory, limit=directory_mode)
-            _check_project_cancel(should_cancel)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        state["owned_sidecars"] = sorted(os.path.relpath(s, root) for s in old_owned | created)
+
+        def _apply_modes(tmp):
+            for sidecar in created:
+                apply_destination_mode(sidecar, tmp)
+            for directory in directories:
+                apply_default_directory_mode(directory, limit=directory_mode)
+
+        atomic_json_write(path, state, should_cancel=should_cancel, suffix=".ofproj.tmp", allow_nan=True,
+                          trailing_newline=False, fsync=not private, preserve_mode=not private,
+                          on_staged=None if private else _apply_modes)
         committed = True
         try:
             _retire_owned_files(old_owned - retained)
@@ -699,22 +604,19 @@ def save_project(window, path: str, *, recovery_document=None,
                     pass
 
 
+def _project_source_exists(path, should_cancel):
+    _check_project_cancel(should_cancel)
+    return os.path.isfile(path)
+
+
 def _resolve_sources(state: Dict[str, Any], project_dir: str, *, should_cancel=None) -> Optional[List[str]]:
-    """Locate every recorded frame. Returns the aligned path list, or None.
-    Legacy generated video paths are relative to the working directory.
-    Other relative paths resolve from the project or its recorded folders.
-    Missing absolute references require explicit relocation.
-    """
-    recorded_folders = state.get("source_folders") or []
-    sources = state["sources"]
+    recorded_folders, sources = state.get("source_folders") or [], state["sources"]
     if len(sources) == 1 and not os.path.isabs(sources[0]):
         from core.image_loader import ImageStackLoader
-
         recorded = sources[0]
         if os.path.splitext(recorded)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS:
             app_version = state.get("app_version")
-            if (isinstance(app_version, str) and app_version
-                    and recorded_folders == [os.path.dirname(recorded)]):
+            if isinstance(app_version, str) and app_version and recorded_folders == [os.path.dirname(recorded)]:
                 source = recorded
             elif recorded_folders and recorded_folders[0]:
                 source = os.path.join(project_dir, str(recorded_folders[0]), os.path.basename(recorded))
@@ -722,25 +624,17 @@ def _resolve_sources(state: Dict[str, Any], project_dir: str, *, should_cancel=N
                 source = os.path.join(project_dir, recorded)
             source = os.path.abspath(source)
             return [source] if _project_source_exists(source, should_cancel) else None
-
     resolved: List[str] = []
     for i, recorded in enumerate(sources):
-        name = os.path.basename(recorded)
         candidates = [recorded] if os.path.isabs(recorded) else []
         if not os.path.isabs(recorded):
             if i < len(recorded_folders) and recorded_folders[i]:
-                candidates.append(os.path.join(project_dir, str(recorded_folders[i]), name))
+                candidates.append(os.path.join(project_dir, str(recorded_folders[i]), os.path.basename(recorded)))
             candidates.append(os.path.join(project_dir, recorded))
-        hit = next((c for c in candidates if c and _project_source_exists(c, should_cancel)), None)
-        if hit is None:
+        if (hit := next((c for c in candidates if c and _project_source_exists(c, should_cancel)), None)) is None:
             return None
         resolved.append(os.path.abspath(hit))
     return resolved
-
-
-def _project_source_exists(path, should_cancel):
-    _check_project_cancel(should_cancel)
-    return os.path.isfile(path)
 
 
 def _validate_recovery_document(document):
@@ -750,23 +644,141 @@ def _validate_recovery_document(document):
         raise ValueError("invalid recovery_document")
 
 
+def _validate_frames_meta(frames, source_count, should_cancel):
+    if frames is not None and (not isinstance(frames, list) or not frames or any(
+            not isinstance(f, dict) or not isinstance(f.get("source"), int)
+            or not 0 <= f["source"] < source_count or not isinstance(f.get("name"), str)
+            or (f.get("page") is not None and (type(f["page"]) is not int or f["page"] < 0))
+            for f in frames)):
+        raise ValueError("invalid project frame order")
+    for frame in frames or ():
+        _check_project_cancel(should_cancel)
+        if type(frame.get("snapshot", False)) is not bool:
+            raise ValueError("invalid source snapshot")
+        for key in ("scale", "snapshot_scale"):
+            if key in frame and _finite_scalar(frame[key], f"frame {key}") <= 0:
+                raise ValueError(f"invalid frame {key}")
+        if "transforms" in frame:
+            if not isinstance(frame["transforms"], list):
+                raise ValueError("invalid frame transformations")
+            for op in frame["transforms"]:
+                if not isinstance(op, dict):
+                    raise ValueError("invalid frame transformations")
+                if op.get("operation") == "resize":
+                    if any(type(op.get(k)) is not int or op[k] <= 0 for k in ("width", "height")):
+                        raise ValueError("invalid frame dimensions")
+                elif op.get("operation") in ("rotate", "flip"):
+                    _validate_source_transforms([op], frame.get("scale", 1.0), require_sources=False)
+                else:
+                    raise ValueError("invalid frame transformations")
+        if 'fusion_mask' in frame:
+            from core.fusion_masks import validate_mask_strokes
+            frame['fusion_mask'] = validate_mask_strokes(frame['fusion_mask'])
+
+
+def _validate_project_body(path: str, state: Any, source_root: Optional[str],
+                           require_sources: bool, should_cancel) -> None:
+    if not isinstance(state, dict) or "openfocus_project" not in state:
+        raise ValueError("not an OpenFocus project file")
+    version = state.get("openfocus_project")
+    if not isinstance(version, int) or not 1 <= version <= FORMAT_VERSION:
+        raise ValueError("unsupported project format version")
+    if "recovery_document" in state:
+        _validate_recovery_document(state["recovery_document"])
+    sources = state.get("sources", [])
+    if not isinstance(sources, list) or not sources or not all(isinstance(p, str) and p for p in sources):
+        raise ValueError("project contains no valid sources")
+    if not isinstance(state.get("source_folders", []), list):
+        raise ValueError("invalid source folders")
+    if not isinstance(state.get("settings", {}), dict) or not isinstance(state.get("labels", {}), dict):
+        raise ValueError("invalid project settings or labels")
+    if type(state.get("linear_raw", False)) is not bool:
+        raise ValueError("invalid linear RAW setting")
+    if (px := state.get("source_px_um")) is not None and _finite_scalar(px, "source_px_um") <= 0:
+        raise ValueError("invalid source_px_um")
+    if (roi := _validated_roi_selection(state.pop("roi_selection", None))) is not None:
+        state["roi_selection"] = roi
+    settings = state.setdefault("settings", {})
+    for key, msg in (("exposure_match_rgb", "invalid inter-frame RGB balancing setting"),
+                     ("auto_defect_repair", "invalid automatic defect repair setting"),
+                     ("sharpen_output", "invalid output sharpening setting")):
+        if key != "sharpen_output":
+            settings.setdefault(key, False)
+        if type(settings.get(key, False)) is not bool:
+            raise ValueError(msg)
+    settings["sharpen_strength"] = validate_sharpen_strength(
+        settings.get("sharpen_strength", DEFAULT_SHARPEN_STRENGTH))
+    mask_path, digest = settings.get("defect_mask_path", ""), settings.get("defect_mask_sha256", "")
+    if (not isinstance(mask_path, str) or type(settings.get("sensor_denoise", False)) is not bool
+            or (mask_path and (not os.path.isabs(mask_path) or not isinstance(digest, str)
+                               or not _SHA256_RE.fullmatch(digest)))
+            or (not mask_path and digest)):
+        raise ValueError("invalid sensor cleanup settings")
+    if mask_path and require_sources:
+        _project_sensor_mask(mask_path, expected_digest=digest, should_cancel=should_cancel)
+    frames = state.get("frame_order")
+    _validate_frames_meta(frames, len(sources), should_cancel)
+    reference = settings.setdefault("exposure_reference_index", None)
+    if reference is not None and (type(reference) is not int or reference < 0
+                                  or (frames is not None and reference >= len(frames))):
+        raise ValueError("invalid exposure matching reference frame")
+    project_dir = os.path.dirname(os.path.abspath(path))
+    if require_sources:
+        resolved = (_relocated_sources(state, source_root, project_dir, should_cancel=should_cancel)
+                    if source_root is not None else _resolve_sources(state, project_dir, should_cancel=should_cancel))
+        if resolved is None:
+            missing = [p for p in sources if not _project_source_exists(p, should_cancel)] or sources
+            raise ValueError(f"{len(missing)} source file(s) missing:\n" + "\n".join(missing))
+        state["resolved_sources"] = resolved
+    _normalize_algorithm_settings(settings, legacy=version < 3, old_parameters=version < 4)
+    registrations = settings["registration_parameters"]
+    settings["registration_parameters"] = {
+        spec.id: desktop_registration_parameters(spec.id, registrations.get(spec.id))
+        for spec in registration_algorithms()
+    }
+    state['openfocus_project'] = FORMAT_VERSION
+
+    def _num(key, cast, default):
+        try:
+            settings[key] = cast(settings.get(key, default))
+        except (TypeError, ValueError, OverflowError):
+            settings[key] = default
+
+    for key, default in (("thread_count", 4), ("tile_block_size", TILE_BLOCK_SIZE),
+                         ("tile_overlap", TILE_OVERLAP), ("tile_threshold", TILE_THRESHOLD),
+                         ("reg_downscale_width", 1024), ("ai_batch_size", 2), ("current_index", -1)):
+        _num(key, int, default)
+    if settings["tile_block_size"] < TILE_BLOCK_MIN:
+        settings["tile_block_size"] = TILE_BLOCK_SIZE
+    for key, default in (("scale_um_per_px_manual", 0.0), ("scale_bar_font_size", 0.0),
+                         ("scale_bar_custom_x", 0.95), ("scale_bar_custom_y", 0.95)):
+        _num(key, float, default)
+        if not math.isfinite(settings[key]):
+            settings[key] = default
+    if not isinstance(settings.get("excluded_frames", []), list):
+        raise ValueError("invalid excluded frame list")
+    try:
+        state["scale_factor"] = float(state.get("scale_factor", 1.0))
+    except OverflowError:
+        raise ValueError("invalid scale_factor") from None
+    except (TypeError, ValueError):
+        state["scale_factor"] = 1.0
+    if not math.isfinite(state["scale_factor"]) or not 0 < state["scale_factor"] <= 1:
+        raise ValueError("invalid scale_factor")
+    _validate_source_transforms(state.get("source_transforms", []), state["scale_factor"],
+                                require_sources=require_sources, should_cancel=should_cancel)
+
+
 def validate_project(path: str, source_root: Optional[str] = None, *, require_sources=True,
                      should_cancel=None, allow_retouch=False) -> Tuple[bool, str, Dict[str, Any]]:
-    """Read and validate a project file. Returns (ok, error, state).
-
-    The resolved paths are stored back into the state as `resolved_sources`,
-    so apply_project() opens exactly the frames that were found here."""
+    """Read and validate a project file. Returns (ok, error, state)."""
     _check_project_cancel(should_cancel)
     try:
         state = _read_project_json(os.path.realpath(path), should_cancel=should_cancel)
     except (OSError, ValueError, MemoryError, RecursionError) as exc:
         return False, f"cannot read project: {exc}", {}
-    if not isinstance(state, dict) or "openfocus_project" not in state:
-        return False, "not an OpenFocus project file", {}
-    version = state.get("openfocus_project")
-    if not isinstance(version, int) or not 1 <= version <= FORMAT_VERSION:
-        return False, "unsupported project format version", {}
-    if "retouch_session" in state:
+    if (isinstance(state, dict) and "retouch_session" in state
+            and isinstance(state.get("openfocus_project"), int) and 1 <= state["openfocus_project"] <= FORMAT_VERSION):
         if not allow_retouch:
             return False, "Open a resumable retouch project in the desktop retouch workspace", {}
         from utils.retouch_project import validate_retouch_project_state
@@ -777,156 +789,20 @@ def validate_project(path: str, source_root: Optional[str] = None, *, require_so
         _check_project_cancel(should_cancel)
         return True, "", state
     try:
-        if "recovery_document" in state:
-            _validate_recovery_document(state["recovery_document"])
-    except ValueError as exc:
-        return False, str(exc), {}
-    sources = state.get("sources", [])
-    if not isinstance(sources, list) or not sources or not all(
-            isinstance(p, str) and p for p in sources):
-        return False, "project contains no valid sources", {}
-    if not isinstance(state.get("source_folders", []), list):
-        return False, "invalid source folders", {}
-    if not isinstance(state.get("settings", {}), dict) or not isinstance(state.get("labels", {}), dict):
-        return False, "invalid project settings or labels", {}
-    if type(state.get("linear_raw", False)) is not bool:
-        return False, "invalid linear RAW setting", {}
-    source_px_um = state.get("source_px_um")
-    try:
-        if source_px_um is not None and _finite_scalar(source_px_um, "source_px_um") <= 0:
-            raise ValueError("invalid source_px_um")
-    except ValueError as exc:
-        return False, str(exc), {}
-    roi = _validated_roi_selection(state.pop("roi_selection", None))
-    if roi is not None:
-        state["roi_selection"] = roi
-    settings = state.setdefault("settings", {})
-    settings.setdefault("exposure_match_rgb", False)
-    if type(settings["exposure_match_rgb"]) is not bool:
-        return False, "invalid inter-frame RGB balancing setting", {}
-    settings.setdefault("auto_defect_repair", False)
-    if type(settings["auto_defect_repair"]) is not bool:
-        return False, "invalid automatic defect repair setting", {}
-    if type(settings.get("sharpen_output", False)) is not bool:
-        return False, "invalid output sharpening setting", {}
-    try:
-        settings["sharpen_strength"] = validate_sharpen_strength(
-            settings.get("sharpen_strength", DEFAULT_SHARPEN_STRENGTH))
-    except ValueError as exc:
-        return False, str(exc), {}
-    mask_path = settings.get("defect_mask_path", "")
-    digest = settings.get("defect_mask_sha256", "")
-    if (not isinstance(mask_path, str) or type(settings.get("sensor_denoise", False)) is not bool
-            or (mask_path and (not os.path.isabs(mask_path) or not isinstance(digest, str)
-                               or not re.fullmatch(r"[0-9a-f]{64}", digest)))
-            or (not mask_path and digest)):
-        return False, "invalid sensor cleanup settings", {}
-    if mask_path and require_sources:
-        try:
-            _project_sensor_mask(mask_path, expected_digest=digest, should_cancel=should_cancel)
-        except (OSError, ValueError, MemoryError) as exc:
-            return False, str(exc), {}
-    frames = state.get("frame_order")
-    if frames is not None and (not isinstance(frames, list) or not frames or any(
-            not isinstance(frame, dict)
-            or not isinstance(frame.get("source"), int)
-            or not 0 <= frame["source"] < len(sources)
-            or not isinstance(frame.get("name"), str)
-            or (frame.get("page") is not None and
-                (type(frame["page"]) is not int or frame["page"] < 0)) for frame in frames)):
-        return False, "invalid project frame order", {}
-    reference = settings.setdefault("exposure_reference_index", None)
-    if reference is not None and (type(reference) is not int or reference < 0
-                                  or (frames is not None and reference >= len(frames))):
-        return False, "invalid exposure matching reference frame", {}
-    try:
-        for frame in frames or ():
-            _check_project_cancel(should_cancel)
-            if type(frame.get("snapshot", False)) is not bool:
-                raise ValueError("invalid source snapshot")
-            for key in ("scale", "snapshot_scale"):
-                if key in frame:
-                    if _finite_scalar(frame[key], f"frame {key}") <= 0:
-                        raise ValueError(f"invalid frame {key}")
-            if "transforms" in frame:
-                if not isinstance(frame["transforms"], list):
-                    raise ValueError("invalid frame transformations")
-                for operation in frame["transforms"]:
-                    if not isinstance(operation, dict):
-                        raise ValueError("invalid frame transformations")
-                    if operation.get("operation") == "resize":
-                        if any(type(operation.get(key)) is not int or operation[key] <= 0 for key in ("width", "height")):
-                            raise ValueError("invalid frame dimensions")
-                    elif operation.get("operation") in ("rotate", "flip"):
-                        _validate_source_transforms([operation], frame.get("scale", 1.0), require_sources=False)
-                    else:
-                        raise ValueError("invalid frame transformations")
-            if 'fusion_mask' in frame:
-                from core.fusion_masks import validate_mask_strokes
-
-                frame['fusion_mask'] = validate_mask_strokes(frame['fusion_mask'])
-    except (ValueError, TypeError) as exc:
-        return False, str(exc), {}
-    project_dir = os.path.dirname(os.path.abspath(path))
-    if require_sources:
-        resolved = (_relocated_sources(state, source_root, project_dir, should_cancel=should_cancel)
-                    if source_root is not None else
-                    _resolve_sources(state, project_dir, should_cancel=should_cancel))
-        if resolved is None:
-            missing = [p for p in sources if not _project_source_exists(p, should_cancel)] or sources
-            return False, f"{len(missing)} source file(s) missing:\n" + "\n".join(missing), {}
-        state["resolved_sources"] = resolved
-
-    def _num(key, cast, default):
-        try:
-            settings[key] = cast(settings.get(key, default))
-        except (TypeError, ValueError, OverflowError):
-            settings[key] = default
-
-    try:
-        _normalize_algorithm_settings(settings, legacy=version < 3, old_parameters=version < 4)
-        registrations = settings["registration_parameters"]
-        settings["registration_parameters"] = {
-            spec.id: desktop_registration_parameters(spec.id, registrations.get(spec.id))
-            for spec in registration_algorithms()}
-        state['openfocus_project'] = FORMAT_VERSION
-    except (TypeError, ValueError) as exc:
-        return False, str(exc), {}
-    _num("thread_count", int, 4)
-    _num("tile_block_size", int, TILE_BLOCK_SIZE)
-    if settings["tile_block_size"] < TILE_BLOCK_MIN:
-        settings["tile_block_size"] = TILE_BLOCK_SIZE
-    _num("tile_overlap", int, TILE_OVERLAP)
-    _num("tile_threshold", int, TILE_THRESHOLD)
-    _num("reg_downscale_width", int, 1024)
-    _num("ai_batch_size", int, 2)
-    for key, default in (("scale_um_per_px_manual", 0.0), ("scale_bar_font_size", 0.0),
-                         ("scale_bar_custom_x", 0.95), ("scale_bar_custom_y", 0.95)):
-        _num(key, float, default)
-        if not math.isfinite(settings[key]):
-            settings[key] = default
-    if not isinstance(settings.get("excluded_frames", []), list):
-        return False, "invalid excluded frame list", {}
-    _num("current_index", int, -1)
-    try:
-        state["scale_factor"] = float(state.get("scale_factor", 1.0))
-    except OverflowError:
-        return False, "invalid scale_factor", {}
-    except (TypeError, ValueError):
-        state["scale_factor"] = 1.0
-    if not math.isfinite(state["scale_factor"]) or not 0 < state["scale_factor"] <= 1:
-        return False, "invalid scale_factor", {}
-    try:
-        _validate_source_transforms(state.get("source_transforms", []), state["scale_factor"],
-                                    require_sources=require_sources, should_cancel=should_cancel)
-    except (OSError, ValueError) as exc:
+        _validate_project_body(path, state, source_root, require_sources, should_cancel)
+    except (OSError, ValueError, TypeError, MemoryError) as exc:
         return False, str(exc), {}
     _check_project_cancel(should_cancel)
     return True, "", state
 
 
+def _check_legacy_kernel(kernel):
+    if isinstance(kernel, bool) or not isinstance(kernel, int) or kernel < 1:
+        raise ValueError("invalid legacy method kernel")
+    return kernel
+
+
 def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False):
-    """Strict canonical validation with legacy fields translated only on read."""
     method = settings.get("fusion_method", "none")
     if method != "none":
         get_fusion(method)
@@ -938,14 +814,14 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
     if alignment != CROP_ONLY_ALIGNMENT:
         get_registration(alignment)
     settings["alignment_method"] = alignment
-    parameters = settings.get("method_parameters", {})
-    registrations = settings.get("registration_parameters", {})
-    brightness = settings.get("brightness_by_method", {})
-    if not all(isinstance(value, dict) for value in (parameters, registrations, brightness)):
+    parameters, registrations, brightness = (
+        settings.get("method_parameters", {}), settings.get("registration_parameters", {}),
+        settings.get("brightness_by_method", {}),
+    )
+    if not all(isinstance(v, dict) for v in (parameters, registrations, brightness)):
         raise ValueError("invalid method, registration or brightness parameters")
+    brightness = {opt: dict(vals) if isinstance(vals, dict) else vals for opt, vals in brightness.items()}
     canonical = {}
-    brightness = {option: dict(values) if isinstance(values, dict) else values
-                  for option, values in brightness.items()}
     for name, values in parameters.items():
         get_fusion(name)
         if not isinstance(values, dict):
@@ -953,17 +829,12 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
         values = dict(values)
         if legacy:
             if "kernel_size" in values:
-                kernel = values["kernel_size"]
-                if isinstance(kernel, bool) or not isinstance(kernel, int) or kernel < 1:
-                    raise ValueError("invalid legacy method kernel")
-            if "smoothing" in values:
-                smoothing = values["smoothing"]
-                if isinstance(smoothing, bool) or not isinstance(smoothing, (int, float)) \
-                        or not math.isfinite(smoothing) or not 0 <= smoothing <= 8:
-                    raise ValueError("invalid legacy method smoothing")
-            declared = {parameter.key for parameter in get_fusion(name).parameters}
-            if name in ('openfocus_a', 'openfocus_b'):
-                declared.add('kernel_size')
+                _check_legacy_kernel(values["kernel_size"])
+            if "smoothing" in values and (isinstance(values["smoothing"], bool)
+                                         or not isinstance(values["smoothing"], (int, float))
+                                         or not math.isfinite(values["smoothing"]) or not 0 <= values["smoothing"] <= 8):
+                raise ValueError("invalid legacy method smoothing")
+            declared = {p.key for p in get_fusion(name).parameters} | ({'kernel_size'} if name in ('openfocus_a', 'openfocus_b') else set())
             if "kernel_size" not in declared:
                 values.pop("kernel_size", None)
             if name not in ("openfocus_a", "openfocus_b", "openfocus_c"):
@@ -972,38 +843,28 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
                 if option in values:
                     brightness.setdefault(option, {})[name] = values.pop(option)
             if "smoothing" in values:
-                smoothing = values.pop("smoothing")
-                key = "depth_smoothing" if name == "openfocus_b" else "blend_smoothing"
-                values.setdefault(key, smoothing)
+                values.setdefault("depth_smoothing" if name == "openfocus_b" else "blend_smoothing", values.pop("smoothing"))
         if old_parameters and not legacy and name in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
-            unknown = set(values) & {'radius', 'smoothing', 'feather'}
-            if unknown:
+            if unknown := (set(values) & {'radius', 'smoothing', 'feather'}):
                 raise ValueError(f"invalid legacy method parameters: {sorted(unknown)}")
         canonical[name] = values
     if legacy:
-        for old, owner, key in (("ai_mode", "stackmffv3", "mode"),
-                                ("dtcwt_levels", "dtcwt", "N")):
+        for old, owner, key in (("ai_mode", "stackmffv3", "mode"), ("dtcwt_levels", "dtcwt", "N")):
             if old in settings:
                 canonical.setdefault(owner, {}).setdefault(key, settings[old])
     if method != "none":
-        spec = get_fusion(method)
-        values = canonical.setdefault(method, {})
-        declared = {parameter.key for parameter in spec.parameters}
+        values, declared = canonical.setdefault(method, {}), {p.key for p in get_fusion(method).parameters}
         if legacy and method in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
             declared.add('depth_smoothing' if method == 'openfocus_b' else 'blend_smoothing')
             if method != 'openfocus_c':
                 declared.add('kernel_size')
         if legacy and "kernel_size" in settings and "kernel_size" in declared:
-            kernel = settings["kernel_size"]
-            if isinstance(kernel, bool) or not isinstance(kernel, int) or kernel < 1:
-                raise ValueError("invalid legacy method kernel")
+            kernel = _check_legacy_kernel(settings["kernel_size"])
             values.setdefault("kernel_size", kernel - 1 if kernel % 2 == 0 else kernel)
-        for old, key in (("ofb_depth_smoothing", "depth_smoothing"),
-                         ("of_blend_smoothing", "blend_smoothing")):
+        for old, key in (("ofb_depth_smoothing", "depth_smoothing"), ("of_blend_smoothing", "blend_smoothing")):
             if legacy and old in settings and key in declared:
                 values.setdefault(key, settings[old])
-        for old, option in (("base_frame_correct", "base_correct"),
-                            ("exposure_match", "exposure_match")):
+        for old, option in (("base_frame_correct", "base_correct"), ("exposure_match", "exposure_match")):
             if old in settings:
                 brightness.setdefault(option, {}).setdefault(method, settings[old])
     for option, values in brightness.items():
@@ -1021,31 +882,27 @@ def _normalize_algorithm_settings(settings, *, legacy=True, old_parameters=False
         resolved = resolve_fusion_parameters(name, values)
         if name == "stackmffv3":
             values.setdefault("inference_scale", resolved["inference_scale"])
-        settings["method_parameters"][name] = {key: resolved[key] for key in values}
+        settings["method_parameters"][name] = {k: resolved[k] for k in values}
     for name, values in registrations.items():
         if not isinstance(values, dict):
             raise ValueError(f"invalid registration parameters: {name}")
-    settings["registration_parameters"] = {}
-    for name, values in registrations.items():
-        resolved = desktop_registration_parameters(name, values)
-        settings["registration_parameters"][name] = {key: resolved[key] for key in values}
+    settings["registration_parameters"] = {
+        name: {k: desktop_registration_parameters(name, values)[k] for k in values}
+        for name, values in registrations.items()
+    }
     settings["brightness_by_method"] = brightness
 
 
 def _relocated_sources(state, root, project_dir, *, should_cancel=None):
-    """Map one selected replacement root without guessing among basenames."""
-    sources = state.get("sources", [])
-    if not sources:
+    if not (sources := state.get("sources", [])):
         return None
-    absolute = [os.path.abspath(path if os.path.isabs(path)
-                                else os.path.join(project_dir, path)) for path in sources]
+    absolute = [os.path.abspath(p if os.path.isabs(p) else os.path.join(project_dir, p)) for p in sources]
     try:
-        old_root = os.path.commonpath([os.path.dirname(path) for path in absolute])
+        old_root = os.path.commonpath([os.path.dirname(p) for p in absolute])
     except ValueError:
         return None
-    mapped = [os.path.abspath(os.path.join(root, os.path.relpath(path, old_root)))
-              for path in absolute]
-    return mapped if all(_project_source_exists(path, should_cancel) for path in mapped) else None
+    mapped = [os.path.abspath(os.path.join(root, os.path.relpath(p, old_root))) for p in absolute]
+    return mapped if all(_project_source_exists(p, should_cancel) for p in mapped) else None
 
 
 def validate_project_for_open(window, path):
@@ -1054,11 +911,12 @@ def validate_project_for_open(window, path):
     if ok or "source file(s) missing:" not in error:
         return ok, error, state
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
     from locales import trans
+    from utils.file_dialogs import FileDialog
     from utils.ui_utils import style_message_box
+
     root = FileDialog.getExistingDirectory(window, trans.t("project_relocate_title"),
-                                             os.path.dirname(os.path.abspath(path)))
+                                           os.path.dirname(os.path.abspath(path)))
     if not root:
         return False, "", {}
     ok, error, state = validate_project(path, source_root=root)
@@ -1078,159 +936,131 @@ def validate_project_for_open(window, path):
     box.exec()
     if box.clickedButton() is not accept:
         return False, "", {}
-    replacements = {os.path.normcase(os.path.abspath(before)): os.path.normcase(os.path.abspath(after))
-                    for before, after in mapping}
+    replacements = {os.path.normcase(os.path.abspath(b)): os.path.normcase(os.path.abspath(a)) for b, a in mapping}
     for label in state.get("labels", {}).get("labels_v2", []):
-        if not isinstance(label, dict) or not isinstance(label.get("frame_ids"), list):
-            continue
-        identities = []
-        for identity in label["frame_ids"]:
-            origin, separator, name = identity.rpartition("::")
-            identities.append(replacements.get(origin, origin) + separator + name)
-        label["frame_ids"] = identities
+        if isinstance(label, dict) and isinstance(label.get("frame_ids"), list):
+            label["frame_ids"] = [
+                replacements.get(origin, origin) + sep + name
+                for identity in label["frame_ids"]
+                for origin, sep, name in (identity.rpartition("::"),)
+            ]
     state["sources_relocated"] = True
     return True, "", state
 
 
-def apply_project(window, state: Dict[str, Any],
-                  on_loaded=None, on_error=None, *, on_finished=None, crash_restore=False) -> None:
-    """Load the project's sources and restore settings/labels/index.
-
-    `on_loaded` runs only after lazy frames and their settings are installed;
-    asynchronous failures reach `on_error` before replacing the current stack.
-    `on_finished` receives the loader's terminal error or None after installation.
-    """
-    sources: List[str] = state.get("resolved_sources") or state["sources"]
-
+def apply_project(window, state: Dict[str, Any], on_loaded=None, on_error=None, *,
+                  on_finished=None, crash_restore=False) -> None:
+    """Load the project's sources and restore settings/labels/index."""
     from core.image_loader import ImageStackLoader
+    sources: List[str] = state.get("resolved_sources") or state["sources"]
     videos = [p for p in sources if os.path.splitext(p)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS]
     if videos and len(sources) != 1:
         raise ValueError("Mixed video/image projects require exporting the source stack first")
     if crash_restore:
         loader = window.image_loader
-
-        def prepare(options, should_cancel):
-            return _prepare_project_frames(loader, state, options, should_cancel=should_cancel)
+        prepare = lambda options, should_cancel: _prepare_project_frames(loader, state, options, should_cancel=should_cancel)
     else:
-        def prepare(options):
-            return _prepare_project_load(window, state, options)
+        prepare = lambda options: _prepare_project_load(window, state, options)
 
     def installed():
         _apply_after_load(window, state)
-        roi = _validated_roi_selection(state.get("roi_selection"))
-        if roi and roi["active"]:
+        if (roi := _validated_roi_selection(state.get("roi_selection"))) and roi["active"]:
             window.restore_roi_selection(roi)
         if on_loaded is not None:
             on_loaded()
 
     window.source_manager._start_load_worker(
         **({"video": sources[0]} if videos else {"filepaths": list(sources)}),
-        scale=float(state.get("scale_factor", 1.0) or 1.0),
-        append=False,
-        linear_raw=state.get("linear_raw", False),
-        crash_restore=crash_restore,
-        prepare_options=prepare,
-        on_error=on_error,
-        on_success=installed,
-        on_finished=on_finished,
+        scale=float(state.get("scale_factor", 1.0) or 1.0), append=False,
+        linear_raw=state.get("linear_raw", False), crash_restore=crash_restore,
+        prepare_options=prepare, on_error=on_error, on_success=installed, on_finished=on_finished,
     )
 
 
 def _prepare_project_load(window, state, options):
     from utils.frame_pixels import run_pixel_worker
-    return run_pixel_worker(window, "OpenFocus project",
-                            lambda: _prepare_project_frames(window.image_loader, state, options))
+    return run_pixel_worker(window, "OpenFocus project", lambda: _prepare_project_frames(window.image_loader, state, options))
 
 
 def _prepare_project_frames(loader, state, options, *, should_cancel=None):
-    """Order lazy frames and replay descriptors before publishing the stack."""
-    from core.source_frames import transform_frame, materialize_frames, scan_source
-    sources = state.get("resolved_sources") or state["sources"]
-    paths = list(getattr(loader, "image_paths", []))
-    frames = state.get("frame_order")
-    decoded = {os.path.normcase(os.path.abspath(path)) for path in paths}
+    from core.source_frames import materialize_frames, scan_source, transform_frame
+
+    sources, paths, frames = state.get("resolved_sources") or state["sources"], list(getattr(loader, "image_paths", [])), state.get("frame_order")
+    decoded = {os.path.normcase(os.path.abspath(p)) for p in paths}
     for source in sources:
         _check_project_cancel(should_cancel)
         if os.path.normcase(os.path.abspath(source)) not in decoded:
             raise ValueError("Project source could not be decoded: " + source)
+    scan_header = lambda p, s, page: scan_source(
+        p, scale=s, linear=state.get("linear_raw", False), header_only=True, page_index=page, should_cancel=should_cancel)[0]
     if frames is not None:
-        lookup = {(os.path.normcase(os.path.abspath(path)), name): i
-                  for i, (path, name) in enumerate(zip(paths, options.filenames))}
+        lookup = {(os.path.normcase(os.path.abspath(p)), n): i for i, (p, n) in enumerate(zip(paths, options.filenames))}
+        page_lookup = {(os.path.normcase(os.path.abspath(p)), getattr(img, "page", None)): i
+                       for i, (p, img) in enumerate(zip(paths, options.base_images))}
         order = []
-        page_lookup = {(os.path.normcase(os.path.abspath(path)), getattr(image, "page", None)): i
-                       for i, (path, image) in enumerate(zip(paths, options.base_images))}
         for frame in frames:
             _check_project_cancel(should_cancel)
-            source = os.path.normcase(os.path.abspath(sources[frame["source"]]))
-            key = (source, frame["name"])
-            match = (page_lookup.get((source, frame.get("page")))
-                     if "page" in frame else lookup.get(key))
-            if match is None:
+            src = os.path.normcase(os.path.abspath(sources[frame["source"]]))
+            if (match := page_lookup.get((src, frame.get("page"))) if "page" in frame else lookup.get((src, frame["name"]))) is None:
                 raise ValueError("Project frame could not be decoded: " + frame["name"])
             order.append(match)
         profiles = tuple(getattr(loader, "source_icc_profiles", ()) or ())
-        options.source_icc_profiles = tuple(
-            profiles[i] if i < len(profiles) else b"" for i in order)
-        exifs = tuple(getattr(options, "source_exifs", ()) or ())
-        if exifs:
+        options.source_icc_profiles = tuple(profiles[i] if i < len(profiles) else b"" for i in order)
+        if exifs := tuple(getattr(options, "source_exifs", ()) or ()):
             options.source_exifs = tuple(exifs[i] if i < len(exifs) else b"" for i in order)
-        options.filenames = [frame["name"] for frame in frames]
+        options.filenames = [f["name"] for f in frames]
         options.base_images = [options.base_images[i] for i in order]
         paths = [paths[i] for i in order]
-        if any(frame.get("snapshot") or ("scale" in frame and frame["scale"] != getattr(image, "scale", None))
-               for frame, image in zip(frames, options.base_images)):
+        if any(f.get("snapshot") or ("scale" in f and f["scale"] != getattr(img, "scale", None))
+               for f, img in zip(frames, options.base_images)):
             restored = []
             for index, (frame, image) in enumerate(zip(frames, options.base_images)):
                 _check_project_cancel(should_cancel)
                 scale = frame.get("scale", 1.0 if frame.get("snapshot") else getattr(image, "scale", 1.0))
                 if frame.get("snapshot") or scale != getattr(image, "scale", None):
-                    image = scan_source(paths[index], scale=scale, linear=state.get("linear_raw", False),
-                                        header_only=True, page_index=frame.get("page", 0),
-                                        should_cancel=should_cancel)[0]
+                    image = scan_header(paths[index], scale, frame.get("page", 0))
                 restored.append(image)
             options.base_images = restored
+
     working_scale = getattr(options, "scale_factor", state.get("scale_factor", 1.0))
-    reset_scales = [(frames[index].get("snapshot_scale", working_scale) * image.scale)
-                    if frames and frames[index].get("snapshot") else
-                    getattr(image, "scale", working_scale)
-                    for index, image in enumerate(options.base_images)]
-    reset_scale = (reset_scales[0] if reset_scales and
-                   all(scale == reset_scales[0] for scale in reset_scales) else working_scale)
+    reset_scales = [
+        (frames[i].get("snapshot_scale", working_scale) * img.scale)
+        if frames and frames[i].get("snapshot") else getattr(img, "scale", working_scale)
+        for i, img in enumerate(options.base_images)
+    ]
+    reset_scale = reset_scales[0] if reset_scales and all(s == reset_scales[0] for s in reset_scales) else working_scale
     options.reset_scale_factor = reset_scale
     if "source_px_um" in state:
         options.source_px_um = state["source_px_um"]
     options.reset_images = [
-        image if scale == reset_scale else scan_source(
-            paths[index], scale=image.scale * reset_scale / scale, linear=state.get("linear_raw", False),
-            header_only=True, page_index=getattr(image, "page", 0), should_cancel=should_cancel)[0]
-        for index, (image, scale) in enumerate(zip(options.base_images, reset_scales))]
+        img if s == reset_scale else scan_header(paths[i], img.scale * reset_scale / s, getattr(img, "page", 0))
+        for i, (img, s) in enumerate(zip(options.base_images, reset_scales))
+    ]
     if frames:
         for index, frame in enumerate(frames):
             _check_project_cancel(should_cancel)
-            for operation in frame.get("transforms", []):
+            for op in frame.get("transforms", []):
                 options.base_images[index] = transform_frame(
-                    options.base_images[index], operation["operation"],
-                    **{key: value for key, value in operation.items() if key != "operation"})
+                    options.base_images[index], op["operation"], **{k: v for k, v in op.items() if k != "operation"})
     for item in state.get("source_transforms", []):
         _check_project_cancel(should_cancel)
         if item["operation"] == "flat_field":
-            from utils.dust_map import load_flat_field_reference, compute_flat_field, apply_flat_field
+            from utils.dust_map import apply_flat_field, compute_flat_field, load_flat_field_reference
             white, _ = load_flat_field_reference(item["path"], expected_hash=item["sha256"])
             _check_project_cancel(should_cancel)
             gain = compute_flat_field(white, sigma=item["sigma"])
             originals = materialize_frames(options.base_images, should_cancel=should_cancel)
             options.base_images = materialize_frames(
-                (image if frames and frames[index].get("snapshot") else apply_flat_field(image, gain)
-                 for index, image in enumerate(originals)), should_cancel=should_cancel)
+                (img if frames and frames[i].get("snapshot") else apply_flat_field(img, gain)
+                 for i, img in enumerate(originals)), should_cancel=should_cancel)
         else:
-            for index, image in enumerate(options.base_images):
+            for i, img in enumerate(options.base_images):
                 _check_project_cancel(should_cancel)
-                if not frames or not (frames[index].get("snapshot") or "transforms" in frames[index]):
-                    options.base_images[index] = transform_frame(image, item["operation"], code=item["code"])
+                if not frames or not (frames[i].get("snapshot") or "transforms" in frames[i]):
+                    options.base_images[i] = transform_frame(img, item["operation"], code=item["code"])
     options.working_images = list(options.base_images)
     settings = state.get("settings", {})
-    options.excluded_frames = _excluded_frame_indices(
-        settings.get("excluded_frames"), len(options.working_images))
+    options.excluded_frames = _excluded_frame_indices(settings.get("excluded_frames"), len(options.working_images))
     options.initial_index = int(settings.get("current_index", -1))
     options.reset_paths = list(paths)
     _check_project_cancel(should_cancel)
@@ -1243,19 +1073,19 @@ def _excluded_frame_indices(indices, frame_count):
 
 
 def _apply_after_load(window, state: Dict[str, Any]) -> None:
-    """Apply saved settings; persist once, after the whole restore."""
     scope = getattr(window, "_restore_scope", None)
     if callable(scope):
         with scope():
             _apply_settings(window, state)
     else:
         _apply_settings(window, state)
-    persist = getattr(window, "persist_settings", None)
-    if callable(persist):
+    if callable(persist := getattr(window, "persist_settings", None)):
         persist()
 
 
 def _apply_settings(window, state: Dict[str, Any]) -> None:
+    from utils import watermark
+
     settings = state.get("settings", {})
     window.source_transforms = list(state.get("source_transforms", []))
     window.unrecoverable_source_changes = list(state.get("unrecoverable_source_changes", []))
@@ -1277,95 +1107,38 @@ def _apply_settings(window, state: Dict[str, Any]) -> None:
         window.set_fusion_method(method)
     window.set_alignment_method(settings["alignment_method"])
     for hook in ("refresh_algorithm_parameters", "refresh_registration_parameters"):
-        refresh = getattr(window, hook, None)
-        if callable(refresh):
+        if callable(refresh := getattr(window, hook, None)):
             refresh()
-
-
-    reverse = bool(settings.get("stack_reverse_order", False))
-    window.stack_reverse_order = reverse
-    chk = getattr(window, "chk_reverse_order", None)
-    if chk is not None:
-        chk.setChecked(reverse)
-    window.sharpen_output = bool(settings.get("sharpen_output", False))
     window.sharpen_strength = settings.get("sharpen_strength", DEFAULT_SHARPEN_STRENGTH)
-    sharpen_chk = getattr(window, "chk_sharpen_output", None)
-    if sharpen_chk is not None:
-        sharpen_chk.setChecked(window.sharpen_output)
-
-    base_correct = window._brightness_by_method.get(
-        ("base_correct", method), settings.get("base_frame_correct", False))
-    if method:
-        window._brightness_by_method[("base_correct", method)] = base_correct
-    window.base_frame_correct = base_correct
-    base_chk = getattr(window, "chk_base_correct", None)
-    if base_chk is not None:
-        base_chk.setChecked(base_correct)
-
-    from core.algorithms import get_fusion
-    default_exposure = (get_fusion(method).default_exposure_match
-                        if method and method != "none" else False)
-    exposure_match = window._brightness_by_method.get(
-        ("exposure_match", method), settings.get("exposure_match", default_exposure))
-    if method:
-        window._brightness_by_method[("exposure_match", method)] = exposure_match
-    window.exposure_match = exposure_match
-    exp_chk = getattr(window, "chk_exposure_match", None)
-    if exp_chk is not None:
-        exp_chk.setChecked(exposure_match)
-    window.exposure_match_rgb = settings.get("exposure_match_rgb", False)
-    exp_rgb_chk = getattr(window, "chk_exposure_match_rgb", None)
-    if exp_rgb_chk is not None:
-        exp_rgb_chk.setChecked(window.exposure_match_rgb)
-    repair = settings.get("auto_defect_repair", False)
-    repair_chk = getattr(window, "chk_auto_defect_repair", None)
-    if repair_chk is not None:
-        repair_chk.setChecked(repair)
-    window.auto_defect_repair = repair
-
-    window.tile_enabled = bool(settings.get("tile_enabled", True))
-    window.tile_block_size = int(settings.get("tile_block_size", TILE_BLOCK_SIZE))
-    window.tile_overlap = int(settings.get("tile_overlap", TILE_OVERLAP))
-    window.tile_threshold = int(settings.get("tile_threshold", TILE_THRESHOLD))
-    if settings.get("reg_downscale_width"):
-        window.reg_downscale_width = int(settings["reg_downscale_width"])
-    if settings.get("ai_batch_size"):
-        window.ai_batch_size = int(settings["ai_batch_size"])
-
-    window.scale_bar_enabled = bool(settings.get("scale_bar_enabled", False))
-    window.scale_um_per_px_manual = float(settings.get("scale_um_per_px_manual", 0.0) or 0.0)
-    window.scale_bar_position = settings.get("scale_bar_position", "bottom-right")
-    window.scale_bar_color = settings.get("scale_bar_color", "auto")
-    window.scale_bar_target = settings.get("scale_bar_target", "all")
-    window.scale_bar_font_family = settings.get("scale_bar_font_family", "")
-    window.scale_bar_font_size = float(settings.get("scale_bar_font_size", 0.0) or 0.0)
-    window.scale_bar_font_bold = bool(settings.get("scale_bar_font_bold", False))
-    window.scale_bar_text_align = settings.get("scale_bar_text_align", "auto")
-    window.scale_bar_custom_x = float(settings.get("scale_bar_custom_x", 0.95))
-    window.scale_bar_custom_y = float(settings.get("scale_bar_custom_y", 0.95))
-
-    from utils import watermark
+    default_exposure = get_fusion(method).default_exposure_match if method and method != "none" else False
+    for opt, attr, fallback in (("base_correct", "base_frame_correct", False), ("exposure_match", "exposure_match", default_exposure)):
+        val = window._brightness_by_method.get((opt, method), settings.get(opt if opt == "exposure_match" else attr, fallback))
+        if method:
+            window._brightness_by_method[(opt, method)] = val
+        setattr(window, attr, val)
+    for attr, (default, cast) in _RESTORE_CASTS.items():
+        setattr(window, attr, cast(settings.get(attr, default)))
+    for attr, chk_attr in _CHECKED_BOXES:
+        if (chk := getattr(window, chk_attr, None)) is not None:
+            chk.setChecked(getattr(window, attr))
+    for key in ("reg_downscale_width", "ai_batch_size"):
+        if settings.get(key):
+            setattr(window, key, int(settings[key]))
+    for attr, default in _SCALEBAR_FIELDS.values():
+        setattr(window, attr, _scalebar_cast(settings.get(attr, default), default))
     watermark.apply_settings(window, settings.get("watermark") or {})
-
-    labels = state.get("labels", {})
     lm = getattr(window, "label_manager", None)
     if lm is not None and hasattr(lm, "import_state"):
-        lm.import_state(labels)
-
+        lm.import_state(state.get("labels", {}))
     frame_count = len(getattr(window, "raw_images", None) or [])
-    window.fusion_masks = {i: frame['fusion_mask']
-                           for i, frame in enumerate(state.get('frame_order') or ())
+    window.fusion_masks = {i: frame['fusion_mask'] for i, frame in enumerate(state.get('frame_order') or ())
                            if i < frame_count and frame.get('fusion_mask')}
     reference = settings.get("exposure_reference_index")
-    window.exposure_reference_index = (
-        reference if type(reference) is int and 0 <= reference < frame_count else None)
-    excluded = settings.get("excluded_frames")
-    if excluded is not None:
+    window.exposure_reference_index = reference if type(reference) is int and 0 <= reference < frame_count else None
+    if (excluded := settings.get("excluded_frames")) is not None:
         window.excluded_frames = _excluded_frame_indices(excluded, frame_count)
-        if hasattr(window, "source_manager") and hasattr(
-                window.source_manager, "decorate_source_items"):
+        if hasattr(window, "source_manager") and hasattr(window.source_manager, "decorate_source_items"):
             window.source_manager.decorate_source_items()
-
     if hasattr(window, "_sync_brightness_checkboxes"):
         window._sync_brightness_checkboxes()
     idx = int(settings.get("current_index", -1))

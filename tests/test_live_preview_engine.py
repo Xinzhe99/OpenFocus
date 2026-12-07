@@ -9,8 +9,8 @@ import cv2
 import numpy as np
 import pytest
 
+from conftest import laplacian_sharpness as _laplacian_var
 from core.live_preview import (
-    DEFAULT_PREVIEW_SIZE,
     LIVE_PREVIEW_METHODS,
     PREVIEW_SIZES,
     LivePreviewCancelled,
@@ -80,9 +80,18 @@ def _make_synthetic_focus_stack(
     return frames
 
 
-def _laplacian_var(bgr: np.ndarray) -> float:
-    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    return float(cv2.Laplacian(gray, cv2.CV_64F).var())
+def _register_custom_preview(monkeypatch, module_name, runners, specs):
+    import sys
+    import types
+    from core import algorithms
+
+    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
+    module = types.ModuleType(module_name)
+    for attr, fn in runners.items():
+        setattr(module, attr, fn)
+    monkeypatch.setitem(sys.modules, module_name, module)
+    for spec in specs:
+        algorithms.register_fusion(spec)
 
 
 class TestProxyAcquisitionAndMemory:
@@ -480,32 +489,24 @@ class TestLookupCancellationAndLifecycle:
 
 def test_registered_live_preview_extensions_render_via_descriptor(monkeypatch):
     from dataclasses import replace
-    import sys
-    import types
     from core import algorithms
 
-    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
-    algorithms.register_fusion(
-        replace(
-            algorithms.get_fusion("openfocus_b"),
-            id="qa_preview_extension",
-            display_name="QA Preview Ext",
-        )
-    )
-
-    module = types.ModuleType("openfocus_test_custom_preview")
-    module.blend_preview = lambda fusion, images, img_resize=None, **kw: images[-1].copy()
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    algorithms.register_fusion(
-        algorithms.FusionAlgorithm(
-            id="qa_custom_preview",
-            label_key="qa_custom_preview",
-            display_name="QA Custom Preview",
-            file_tag="QACustom",
-            runner="openfocus_test_custom_preview:blend_preview",
-            supports_live_preview=True,
-            manual_tiling_supported=False,
-        )
+    _register_custom_preview(
+        monkeypatch,
+        "openfocus_test_custom_preview",
+        {"blend_preview": lambda fusion, images, img_resize=None, **kw: images[-1].copy()},
+        [
+            replace(algorithms.get_fusion("openfocus_b"), id="qa_preview_extension", display_name="QA Preview Ext"),
+            algorithms.FusionAlgorithm(
+                id="qa_custom_preview",
+                label_key="qa_custom_preview",
+                display_name="QA Custom Preview",
+                file_tag="QACustom",
+                runner="openfocus_test_custom_preview:blend_preview",
+                supports_live_preview=True,
+                manual_tiling_supported=False,
+            ),
+        ],
     )
 
     stack = _make_synthetic_focus_stack(n_frames=3, height=96, width=144)
@@ -523,11 +524,7 @@ def test_registered_live_preview_extensions_render_via_descriptor(monkeypatch):
 
 
 def test_custom_preview_parameters_ranges_and_attached_depth_histogram(monkeypatch):
-    import sys
-    import types
     from core import algorithms
-
-    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
 
     def _level_runner(fusion, images, img_resize=None, level=24, focus_callback=None, **kw):
         h, w = images[0].shape[:2]
@@ -539,44 +536,38 @@ def test_custom_preview_parameters_ranges_and_attached_depth_histogram(monkeypat
         h, w = images[0].shape[:2]
         return np.full((h, w, 3), int(radius), dtype=np.uint8)
 
-    module = types.ModuleType("openfocus_test_custom_params_preview")
-    module.level_runner = _level_runner
-    module.radius_runner = _radius_runner
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-
-    level_spec = algorithms.FusionAlgorithm(
-        id="qa_custom_level",
-        label_key="qa_level",
-        display_name="QA Custom Level",
-        file_tag="QALevel",
-        runner="openfocus_test_custom_params_preview:level_runner",
-        parameters=(algorithms.ParameterSpec("level", "qa_level", 24, 0, 255),),
-        depth=algorithms.DepthSpec(
-            "openfocus_test_custom_params_preview:level_runner",
-            (),
-            render_attached=True,
-        ),
-        supports_live_preview=True,
-        manual_tiling_supported=False,
+    _register_custom_preview(
+        monkeypatch,
+        "openfocus_test_custom_params_preview",
+        {"level_runner": _level_runner, "radius_runner": _radius_runner},
+        [
+            algorithms.FusionAlgorithm(
+                id="qa_custom_level",
+                label_key="qa_level",
+                display_name="QA Custom Level",
+                file_tag="QALevel",
+                runner="openfocus_test_custom_params_preview:level_runner",
+                parameters=(algorithms.ParameterSpec("level", "qa_level", 24, 0, 255),),
+                depth=algorithms.DepthSpec("openfocus_test_custom_params_preview:level_runner", (), render_attached=True),
+                supports_live_preview=True,
+                manual_tiling_supported=False,
+            ),
+            algorithms.FusionAlgorithm(
+                id="qa_custom_radius",
+                label_key="qa_radius",
+                display_name="QA Custom Radius",
+                file_tag="QARadius",
+                runner="openfocus_test_custom_params_preview:radius_runner",
+                parameters=(algorithms.ParameterSpec("radius", "qa_radius", 64, 51, 128),),
+                supports_live_preview=True,
+                manual_tiling_supported=False,
+            ),
+        ],
     )
-    radius_spec = algorithms.FusionAlgorithm(
-        id="qa_custom_radius",
-        label_key="qa_radius",
-        display_name="QA Custom Radius",
-        file_tag="QARadius",
-        runner="openfocus_test_custom_params_preview:radius_runner",
-        parameters=(algorithms.ParameterSpec("radius", "qa_radius", 64, 51, 128),),
-        supports_live_preview=True,
-        manual_tiling_supported=False,
-    )
-    algorithms.register_fusion(level_spec)
-    algorithms.register_fusion(radius_spec)
 
     stack = _make_synthetic_focus_stack(n_frames=2, height=48, width=64)
     with LivePreviewSession(stack, size="small", align_method="none") as session:
-        res = session.render(
-            LivePreviewRequest(method="qa_custom_level", parameters={"level": 196})
-        )
+        res = session.render(LivePreviewRequest(method="qa_custom_level", parameters={"level": 196}))
         assert int(res.image_bgr[0, 0, 0]) == 196
         np.testing.assert_allclose(res.depth_histogram, np.array([0.0, 1.0], dtype=np.float32))
 
@@ -595,53 +586,42 @@ def test_custom_preview_parameters_ranges_and_attached_depth_histogram(monkeypat
 
 
 def test_choice_and_unbounded_parameter_specs_render_in_live_preview(monkeypatch):
-    import sys
-    import types
     from core import algorithms
-
-    monkeypatch.setattr(algorithms, "_FUSION", dict(algorithms._FUSION))
 
     def _choice_smoothing_runner(fusion, images, img_resize=None, smoothing="coarse", **kw):
         h, w = images[0].shape[:2]
-        val = 180 if smoothing == "fine" else 60
-        return np.full((h, w, 3), val, dtype=np.uint8)
+        return np.full((h, w, 3), 180 if smoothing == "fine" else 60, dtype=np.uint8)
 
     def _unbounded_radius_runner(fusion, images, img_resize=None, radius=8, **kw):
         h, w = images[0].shape[:2]
         return np.full((h, w, 3), int(radius), dtype=np.uint8)
 
-    module = types.ModuleType("openfocus_test_choice_unbounded")
-    module.choice_runner = _choice_smoothing_runner
-    module.unbounded_runner = _unbounded_radius_runner
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-
-    algorithms.register_fusion(
-        algorithms.FusionAlgorithm(
-            id="qa_choice_smoothing",
-            label_key="qa_smoothing",
-            display_name="QA Choice Smoothing",
-            file_tag="QAChoice",
-            runner="openfocus_test_choice_unbounded:choice_runner",
-            parameters=(
-                algorithms.ParameterSpec(
-                    "smoothing", "qa_smoothing", "coarse", choices=("coarse", "fine")
-                ),
+    _register_custom_preview(
+        monkeypatch,
+        "openfocus_test_choice_unbounded",
+        {"choice_runner": _choice_smoothing_runner, "unbounded_runner": _unbounded_radius_runner},
+        [
+            algorithms.FusionAlgorithm(
+                id="qa_choice_smoothing",
+                label_key="qa_smoothing",
+                display_name="QA Choice Smoothing",
+                file_tag="QAChoice",
+                runner="openfocus_test_choice_unbounded:choice_runner",
+                parameters=(algorithms.ParameterSpec("smoothing", "qa_smoothing", "coarse", choices=("coarse", "fine")),),
+                supports_live_preview=True,
+                manual_tiling_supported=False,
             ),
-            supports_live_preview=True,
-            manual_tiling_supported=False,
-        )
-    )
-    algorithms.register_fusion(
-        algorithms.FusionAlgorithm(
-            id="qa_unbounded_radius",
-            label_key="qa_radius",
-            display_name="QA Unbounded Radius",
-            file_tag="QAUnbounded",
-            runner="openfocus_test_choice_unbounded:unbounded_runner",
-            parameters=(algorithms.ParameterSpec("radius", "qa_radius", 8),),
-            supports_live_preview=True,
-            manual_tiling_supported=False,
-        )
+            algorithms.FusionAlgorithm(
+                id="qa_unbounded_radius",
+                label_key="qa_radius",
+                display_name="QA Unbounded Radius",
+                file_tag="QAUnbounded",
+                runner="openfocus_test_choice_unbounded:unbounded_runner",
+                parameters=(algorithms.ParameterSpec("radius", "qa_radius", 8),),
+                supports_live_preview=True,
+                manual_tiling_supported=False,
+            ),
+        ],
     )
 
     stack = _make_synthetic_focus_stack(n_frames=2, height=48, width=64)

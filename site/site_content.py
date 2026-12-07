@@ -4,13 +4,11 @@ import json
 import os
 from pathlib import Path
 
-
 SITE = Path(__file__).resolve().parent
 LANGUAGES = json.loads((SITE / "languages.json").read_text(encoding="utf-8"))
 REPO = "https://github.com/Xinzhe99/OpenFocus"
 ACCOUNT = "https://account.openfocus.top"
 MANUAL = {code: f"{REPO}/blob/main/docs/USER_MANUAL_{code.upper()}.md" for code in LANGUAGES}
-
 ORIGIN = os.environ.get("SITE_ORIGIN", "").strip().rstrip("/") or "https://openfocus.top"
 RELEASE = {
     "page": f"{REPO}/releases/latest",
@@ -43,24 +41,17 @@ def load_locale(code: str, language: dict) -> dict:
         "openfocus -i ./stack -m dtcwt -a ecc --threads 8",
     ])
     formats = copy["download"]["formats"]
-    cards = [
-        {"os": platform, "kind": formats[format_name], "kind_id": kind,
-         "url": RELEASE[kind.replace("-", "_")]}
-        for platform, format_name, kind in DESKTOP_PACKAGES
+    copy["download"]["cards"] = [
+        *({"os": os_name, "kind": formats[fmt], "kind_id": kind, "url": RELEASE[kind.replace("-", "_")]}
+          for os_name, fmt, kind in DESKTOP_PACKAGES),
+        {"os": "Windows / macOS / Linux", "kind": formats["cli"], "size": "PyPI", "url": RELEASE["pypi"]},
     ]
-    cards.append({"os": "Windows / macOS / Linux", "kind": formats["cli"],
-                  "size": "PyPI", "url": RELEASE["pypi"]})
-    copy["download"]["cards"] = cards
     footer = copy["footer"]
     footer["links"] = [
-        (nav["github"], REPO),
-        (nav["docs"], MANUAL[code]),
-        (nav["contributors"], f"/{path}contributors/"),
-        (footer["changelog"], f"{REPO}/blob/main/CHANGELOG.md"),
-        (copy["community"]["title"], "#community"),
-        (copy["privacy"]["title"], copy["privacy"]["url"]),
-        (footer["terms"], f"{ACCOUNT}/terms?lang={account_lang}"),
-        (footer["cite"], "https://doi.org/10.5281/zenodo.23050823"),
+        (nav["github"], REPO), (nav["docs"], MANUAL[code]),
+        (nav["contributors"], f"/{path}contributors/"), (footer["changelog"], f"{REPO}/blob/main/CHANGELOG.md"),
+        (copy["community"]["title"], "#community"), (copy["privacy"]["title"], copy["privacy"]["url"]),
+        (footer["terms"], f"{ACCOUNT}/terms?lang={account_lang}"), (footer["cite"], "https://doi.org/10.5281/zenodo.23050823"),
     ]
     return copy
 

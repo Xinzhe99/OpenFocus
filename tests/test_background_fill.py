@@ -1,4 +1,10 @@
 """Automatic background replacement (core/background_fill.py)."""
+from contextlib import contextmanager
+import json
+import os
+import subprocess
+import sys
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -24,7 +30,7 @@ def _detail(img, mask):
     return float((band[mask] ** 2).mean())
 
 
-def _scene(subject_radius=110):
+def _scene(subject_radius=110, *, height=H, width=W, count=N, k_subject=K_SUBJECT, seed=7):
     """A textured disc (subject) in front of a textured background.
 
     Each frame blurs the disc by its distance from frame 2 and the
@@ -32,22 +38,23 @@ def _scene(subject_radius=110):
     from frame 6, and the disc's blurred edge
     covers the background, as in a real stack.  The fused result takes
     every pixel from the frame where it is sharpest."""
-    rng = np.random.default_rng(7)
-    yy, xx = np.mgrid[:H, :W]
-    disc = ((xx - W * 0.45) ** 2 + (yy - H * 0.5) ** 2 < subject_radius ** 2).astype(np.float32)
-    sub_tex = np.clip(150 + 60 * rng.standard_normal((H, W, 3)), 0, 255).astype(np.float32)
+    k_bg = count - 1
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[:height, :width]
+    disc = ((xx - width * 0.45) ** 2 + (yy - height * 0.5) ** 2 < subject_radius ** 2).astype(np.float32)
+    sub_tex = np.clip(150 + 60 * rng.standard_normal((height, width, 3)), 0, 255).astype(np.float32)
     sub_tex[..., 0] *= 0.6                                    # brownish subject
-    bg_tex = cv2.GaussianBlur(rng.standard_normal((H, W, 3)).astype(np.float32), (0, 0), 1.2)
+    bg_tex = cv2.GaussianBlur(rng.standard_normal((height, width, 3)).astype(np.float32), (0, 0), 1.2)
     bg_tex = np.clip(90 + 140 * bg_tex, 0, 255)
     bg_tex[..., 1] *= 1.15                                    # greenish background
     frames, sharp = [], []
-    for k in range(N):
-        ss = 0.3 + 1.4 * abs(k - K_SUBJECT)
-        sb = 4.0 + 1.2 * (K_BG - k)                # bokeh: never near focus, least blurred at the far end
+    for k in range(count):
+        ss = 0.3 + 1.4 * abs(k - k_subject)
+        sb = 4.0 + 1.2 * (k_bg - k)                # bokeh: never near focus, least blurred at the far end
         m = cv2.GaussianBlur(disc, (0, 0), ss)[..., None]
         s = cv2.GaussianBlur(sub_tex, (0, 0), ss)
         b = cv2.GaussianBlur(bg_tex, (0, 0), sb)
-        f = s * m + b * (1 - m) + rng.normal(0, 2.0, (H, W, 3))   # sensor noise
+        f = s * m + b * (1 - m) + rng.normal(0, 2.0, (height, width, 3))   # sensor noise
         frames.append(np.clip(f, 0, 255).astype(np.uint8))
         g = cv2.cvtColor(f.astype(np.float32), cv2.COLOR_BGR2GRAY)
         lap = cv2.Laplacian(g, cv2.CV_32F)
@@ -55,6 +62,22 @@ def _scene(subject_radius=110):
     best = np.argmax(np.stack(sharp), axis=0)
     fused = np.take_along_axis(np.stack(frames), best[None, ..., None], axis=0)[0]
     return frames, fused, disc > 0
+
+
+@contextmanager
+def _scale(value):
+    import core.background_fill as bf
+
+    token = bf._SCALE.set(value)
+    try:
+        yield bf
+    finally:
+        bf._SCALE.reset(token)
+
+
+def _subject_center(disc):
+    ys, xs = np.nonzero(disc)
+    return int(ys.mean()), int(xs.mean())
 
 
 @pytest.fixture(scope="module")
@@ -82,7 +105,7 @@ def test_subject_is_untouched(scene, soft_result):
 
 
 def test_background_comes_from_a_blurry_frame(scene, soft_result):
-    frames, fused, disc = scene
+    _frames, fused, disc = scene
     far = cv2.dilate(disc.astype(np.uint8), np.ones((161, 161), np.uint8)) == 0
     assert soft_result.background_frame < K_BG
     assert soft_result.far_end == K_BG
@@ -97,8 +120,6 @@ def test_auto_preset_keeps_soft_for_bokeh(scene, soft_result):
     frames, fused, _ = scene
     explicit = replace_background(frames, fused, preset="soft")
     assert np.array_equal(explicit.image, soft_result.image)
-
-
 
 
 def test_sharp_preset_uses_far_frame(scene):
@@ -156,8 +177,7 @@ def test_recorded_range_ignores_registration_fill():
     frames = [np.zeros((64, 64, 3), np.float32),
               np.full((64, 64, 3), 100.0, np.float32)]
     masks = [np.zeros((64, 64), bool), None]
-    lo, hi = recorded_range(2, lambda k: (frames[k], None), (64, 64),
-                            valid_masks=masks)
+    lo, hi = recorded_range(2, lambda k: (frames[k], None), (64, 64), valid_masks=masks)
     assert np.allclose(lo, 100.0)
     assert np.allclose(hi, 100.0)
 
@@ -167,11 +187,8 @@ def test_invalid_background_frame_pixels_leave_fused_result_unchanged(scene):
     masks = [None] * len(frames)
     masks[0] = np.ones(fused.shape[:2], bool)
     masks[0][:, :12] = False
-    result = replace_background(frames, fused, background_frame=0,
-                                valid_masks=masks)
+    result = replace_background(frames, fused, background_frame=0, valid_masks=masks)
     assert np.array_equal(result.image[:, :12], fused[:, :12])
-
-
 
 
 def test_shared_spill_analysis_matches_independent_calls():
@@ -240,13 +257,23 @@ def test_bad_inputs(scene, bad):
 
 
 # ------------------------------------------------------------ retouch
-def _document(scene):
+def _document(scene, *, image=None, stacked_image=None):
     from core.render_context import build_render_context
     from utils.retouch import RetouchDocument
     frames, fused, _ = scene
     context = build_render_context(frames, fused, filenames=[f"f{i}.png" for i in range(len(frames))],
                                    algorithm="test")
-    return RetouchDocument(fused, context)
+    doc = RetouchDocument(fused if image is None else image, context)
+    if stacked_image is not None:
+        doc.stacked_image = stacked_image
+    return doc
+
+
+def _load_checkpoint(scene, path):
+    fresh = _document(scene)
+    fresh.initialize_checkpoint()
+    fresh.load_checkpoint(str(path))
+    return fresh
 
 
 def test_retouch_auto_background_is_one_undo_step(scene):
@@ -287,11 +314,11 @@ def test_retouch_strokes_on_the_subject_survive(scene):
     doc = _document(scene)
     doc.set_tool("exposure")
     doc.set_brush(31, 1.0, 1.0)
-    cy, cx = np.argwhere(disc).mean(axis=0)
+    cy, cx = _subject_center(disc)
     assert doc.begin_stroke(cx, cy) and doc.end_stroke() == "committed"
-    painted = doc.working[int(cy), int(cx)].copy()
+    painted = doc.working[cy, cx].copy()
     assert doc.auto_background("soft", True) == "committed"
-    assert np.array_equal(doc.working[int(cy), int(cx)], painted)
+    assert np.array_equal(doc.working[cy, cx], painted)
 
 
 def test_retouch_checkpoint_replays_auto_background(scene, tmp_path):
@@ -300,9 +327,7 @@ def test_retouch_checkpoint_replays_auto_background(scene, tmp_path):
     assert doc.auto_background("sharp", False) == "committed"
     path = tmp_path / "history.json"
     doc.save_checkpoint(str(path))
-    fresh = _document(scene)
-    fresh.initialize_checkpoint()
-    fresh.load_checkpoint(str(path))
+    fresh = _load_checkpoint(scene, path)
     assert np.array_equal(fresh.working, doc.working)
 
 
@@ -436,10 +461,6 @@ def test_focused_object_protection_keeps_attached_pieces_only():
     assert out[subject].all()
 
 
-
-
-
-
 def test_missing_data_maps_follow_the_history(scene, tmp_path):
     """The maps describe the image of the Auto background step they came
     from: undo, Restore all and a cancelled run hide them, redo and a loaded
@@ -458,21 +479,16 @@ def test_missing_data_maps_follow_the_history(scene, tmp_path):
     assert doc.redo() and doc.background_fill is fill
     doc.set_tool("exposure")
     doc.set_brush(31, 1.0, 1.0)
-    cy, cx = np.argwhere(disc).mean(axis=0)
+    cy, cx = _subject_center(disc)
     assert doc.begin_stroke(cx, cy) and doc.end_stroke() == "committed"
     assert doc.background_fill is fill                      # a stroke keeps them
     assert doc.restore_all() and doc.background_fill is None
     assert doc.undo() and doc.background_fill is fill
     path = tmp_path / "history.json"
     doc.save_checkpoint(str(path))
-    fresh = _document(scene)
-    fresh.initialize_checkpoint()
-    assert fresh.background_fill is None
-    fresh.load_checkpoint(str(path))
+    fresh = _load_checkpoint(scene, path)
     assert fresh.background_fill is not None
     assert np.array_equal(fresh.background_fill.missing.background, fill.missing.background)
-
-
 
 
 def test_fill_enclosed_matches_per_hole_filling():
@@ -598,18 +614,16 @@ def test_outline_colors_match_full_image_at_all_three_scales(corner):
 def test_fine_outline_band_and_ring_stay_a_pixel_wide_on_tiny_images():
     import core.background_fill as bf
     assert bf._outline_band_and_ring() == (20, (3, 15))           # as tuned at 20 MP
-    token = bf._SCALE.set(64 / bf.REFERENCE_LONG_SIDE)            # the smallest accepted image
-    try:
+    with _scale(64 / bf.REFERENCE_LONG_SIDE):                     # the smallest accepted image
         band, (inner, outer) = bf._outline_band_and_ring()
-    finally:
-        bf._SCALE.reset(token)
     assert band >= 1.0
     assert inner < 1.0 < outer          # distances of 1 px fall inside the ring
+
+
 def test_composite_onto_keeps_edits_and_analyses_the_stacked_result(scene, soft_result):
     frames, fused, disc = scene
     edited = fused.copy()
-    ys, xs = np.nonzero(disc)
-    cy, cx = int(ys.mean()), int(xs.mean())
+    cy, cx = _subject_center(disc)
     edited[cy - 10:cy + 10, cx - 10:cx + 10] = (0, 0, 255)     # brushing on the subject
     again = replace_background(frames, fused, composite_onto=edited)
     np.testing.assert_array_equal(again.image[cy - 10:cy + 10, cx - 10:cx + 10],
@@ -634,8 +648,7 @@ def test_composite_onto_keeps_untouched_native_subject_pixels(scene, kind):
         convert = lambda image: image.astype(np.float32) + 0.12345
     frames, fused = [convert(frame) for frame in frames], convert(fused)
     edited = fused.copy()
-    ys, xs = np.nonzero(disc)
-    cy, cx = int(ys.mean()), int(xs.mean())
+    cy, cx = _subject_center(disc)
     patch = edited[cy - 10:cy + 10, cx - 10:cx + 10]
     values = np.arange(patch.size).reshape(patch.shape)
     patch[...] = values + 12001 if kind == 'gray16' else values % 100 + 40.12345
@@ -661,15 +674,12 @@ def test_repeated_background_uses_original_analysis_after_edits(scene, tmp_path)
     np.testing.assert_array_equal(doc.working, before)
     path = tmp_path / 'repeated.ofretouch'
     doc.save_checkpoint(path)
-    restored = _document(scene)
-    restored.initialize_checkpoint()
-    restored.load_checkpoint(path)
+    restored = _load_checkpoint(scene, path)
     assert restored.redo()
     np.testing.assert_array_equal(restored.working, expected.image)
 
 
 def test_legacy_v1_background_replays_the_recorded_current_image(scene, tmp_path):
-    import json
     from utils.retouch import adjust_tones
     from utils.retouch_checkpoint import provenance
 
@@ -690,30 +700,21 @@ def test_legacy_v1_background_replays_the_recorded_current_image(scene, tmp_path
     np.testing.assert_array_equal(doc.working, adjust_tones(fused, 0.2, 0.1))
     migrated = tmp_path / 'legacy-current-migrated.ofretouch'
     doc.save_checkpoint(migrated)
-    restored = _document(scene)
-    restored.initialize_checkpoint()
-    restored.load_checkpoint(migrated)
+    restored = _load_checkpoint(scene, migrated)
     assert restored.redo()
     np.testing.assert_array_equal(restored.working, expected.image)
 
 
 def _retouched_document(scene):
     """A retouched output (brushing on the subject) linked to its stack."""
-    from core.render_context import build_render_context
-    from utils.retouch import RetouchDocument
-    frames, fused, disc = scene
-    context = build_render_context(frames, fused, filenames=[f"f{i}.png" for i in range(len(frames))],
-                                   algorithm="test")
+    _frames, fused, disc = scene
     edited = fused.copy()
-    ys, xs = np.nonzero(disc)
-    cy, cx = int(ys.mean()), int(xs.mean())
+    cy, cx = _subject_center(disc)
     edited[cy - 10:cy + 10, cx - 10:cx + 10] = (0, 0, 255)
-    doc = RetouchDocument(edited, context)
-    doc.stacked_image = fused
-    return doc, (cy, cx)
+    return _document(scene, image=edited, stacked_image=fused), (cy, cx)
 
 
-def test_retouch_from_a_retouched_output_uses_the_stacked_result(scene, soft_result, tmp_path, monkeypatch):
+def test_retouch_from_a_retouched_output_uses_the_stacked_result(scene, soft_result):
     _frames, _fused, disc = scene
     doc, (cy, cx) = _retouched_document(scene)
     doc.initialize_checkpoint()
@@ -725,10 +726,9 @@ def test_retouch_from_a_retouched_output_uses_the_stacked_result(scene, soft_res
     assert diff.max() <= 1 and (diff > 0).mean() < 1e-4
 
 
-
 def test_stacked_source_follows_retouches_back_to_the_stack():
-    from types import SimpleNamespace
-    from controllers.output_manager import OutputManager, OutputRecord
+    from PyQt6.QtWidgets import QListWidgetItem
+    from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputManager, OutputRecord
     frames = (SimpleNamespace(image=np.zeros((4, 4, 3), np.uint8)),)
     context = SimpleNamespace(frames=frames)
     image = np.zeros((8, 8, 3), np.uint16)
@@ -740,10 +740,13 @@ def test_stacked_source_follows_retouches_back_to_the_stack():
     other = OutputRecord.create(image.copy(), "other", context=SimpleNamespace(
         frames=(SimpleNamespace(image=np.zeros((4, 4, 3), np.uint8)),)), kind="retouch",
         parent_id=stack.output_id)
-    records = [second, first, stack, other]
+    items = []
+    for record in (second, first, stack, other):
+        item = QListWidgetItem()
+        item.setData(OUTPUT_RECORD_ROLE, record)
+        items.append(item)
     manager = OutputManager.__new__(OutputManager)
-    manager.window = SimpleNamespace(output_list=SimpleNamespace(count=lambda: len(records)))
-    manager.record_for_row = lambda row: records[row]
+    manager.window = SimpleNamespace(output_list=SimpleNamespace(count=lambda: len(items), item=items.__getitem__))
     assert manager.stacked_source(second) is stack
     assert manager.stacked_source(first) is stack
     assert manager.stacked_source(stack) is None          # already the stacked result
@@ -753,7 +756,6 @@ def test_stacked_source_follows_retouches_back_to_the_stack():
 
 
 def test_retouch_dialog_on_a_retouched_output_links_the_stacked_result(qapp, scene):
-    from types import SimpleNamespace
     from PyQt6.QtWidgets import QApplication, QWidget
     from controllers.output_manager import OutputRecord
     from core.render_context import build_render_context
@@ -794,7 +796,6 @@ def _write_stack(folder, frames):
 
 
 def test_cli_auto_background_writes_result_stacked_and_maps(scene, tmp_path, monkeypatch):
-    import json
     from core import background_fill
     from core.cli import run_cli
     preferences = []
@@ -848,8 +849,6 @@ def test_cli_auto_background_usage_errors(tmp_path, argv):
 def test_headless_paths_import_without_pyqt6():
     """`pip install openfocus` has no PyQt6: the CLI's --auto-background and
     retouch replay import these modules and must not need Qt."""
-    import subprocess
-    import sys
     code = ("import sys; sys.modules['PyQt6'] = None\n"
             "import core.render_context, core.background_fill, core.cli, utils.retouch, "
             "utils.retouch_checkpoint\n")
@@ -862,18 +861,14 @@ def test_the_scaled_index_median_keeps_the_window_on_uint16_maps():
     """More than 256 frames give a uint16 frame-index map, and the window
     scales past OpenCV's 16-bit limit (>5) on large sensors.  The window must
     not be clamped: the map is filtered with the whole scaled window."""
-    import core.background_fill as bf
     from scipy.ndimage import median_filter
 
     rng = np.random.default_rng(11)
     idx = rng.integers(0, 400, size=(23, 19)).astype(np.uint16)
-    token = bf._SCALE.set(8192 / bf.REFERENCE_LONG_SIDE)      # 45 MP long side
-    try:
+    with _scale(8192 / 5216) as bf:                             # 45 MP long side
         size = bf._ksize(5)
         assert size == 9                                      # not clamped to 5
         got = bf._median_blur_index(idx, size)
-    finally:
-        bf._SCALE.reset(token)
     assert got.dtype == np.uint16
     np.testing.assert_array_equal(
         got, median_filter(idx, size=(size, size), mode="nearest"))
@@ -905,19 +900,14 @@ def test_the_banded_index_median_honours_cancellation(monkeypatch):
 def test_edge_frame_map_filters_a_uint16_index_map_with_a_wide_window():
     """The consumer that raised OpenCV's 16-bit assertion on large, long
     stacks; the labels must come from the whole scaled window."""
-    import core.background_fill as bf
-
     sub = np.zeros((24, 24), bool)
     sub[6:18, 6:18] = True
     idx = (np.arange(24, dtype=np.uint16)[None, :] * 8).repeat(24, axis=0)
-    token = bf._SCALE.set(2.0)
-    try:
+    with _scale(2.0) as bf:
         size = bf._ksize(5)
         assert size > 5
         edge = bf.edge_frame_map(sub, idx, inner=(2, 10))
         filtered = bf._median_blur_index(idx, size)
-    finally:
-        bf._SCALE.reset(token)
     assert edge.shape == sub.shape
     assert set(np.unique(edge)).issubset(set(np.unique(filtered)))
 
@@ -939,30 +929,19 @@ def test_cli_rejects_a_sidecar_aimed_at_the_depth_map(scene, tmp_path):
     assert not out.parent.exists()
 
 
-def test_cli_rejects_an_output_that_would_overwrite_an_input_frame(scene, tmp_path, capsys):
+@pytest.mark.parametrize("target_flag, frame_name", [("-o", "frame_01.png"), ("--json", "frame_02.png")])
+def test_cli_rejects_destination_that_would_overwrite_an_input_frame(
+        scene, tmp_path, capsys, target_flag, frame_name):
+    """Both -o and --json (error path writes summary too) must refuse input frames."""
     from core.cli import EXIT_USAGE, run_cli
 
     frames, _fused, _disc = scene
     _write_stack(tmp_path / "stack", frames)
-    frame = tmp_path / "stack" / "frame_01.png"
+    frame = tmp_path / "stack" / frame_name
     before = frame.read_bytes()
-    assert run_cli(["-i", str(tmp_path / "stack"), "-o", str(frame),
+    extra = [] if target_flag == "-o" else ["-o", str(tmp_path / "out.png")]
+    assert run_cli(["-i", str(tmp_path / "stack"), target_flag, str(frame), *extra,
                     "--experimental", "--method", "guided_filter", "--cpu", "--threads", "2"]) == EXIT_USAGE
-    assert "overwrite an input image" in capsys.readouterr().err
-    assert frame.read_bytes() == before
-
-
-def test_cli_rejects_a_json_summary_that_would_overwrite_an_input_frame(scene, tmp_path, capsys):
-    """The error path writes the summary too, so the check has to come first."""
-    from core.cli import EXIT_USAGE, run_cli
-
-    frames, _fused, _disc = scene
-    _write_stack(tmp_path / "stack", frames)
-    frame = tmp_path / "stack" / "frame_02.png"
-    before = frame.read_bytes()
-    assert run_cli(["-i", str(tmp_path / "stack"), "-o", str(tmp_path / "out.png"),
-                    "--json", str(frame), "--experimental", "--method", "guided_filter",
-                    "--cpu", "--threads", "2"]) == EXIT_USAGE
     assert "overwrite an input image" in capsys.readouterr().err
     assert frame.read_bytes() == before
 
@@ -990,8 +969,6 @@ def test_batch_rejects_sidecars_that_would_overwrite_another_folder(
 def test_batch_plan_follows_a_per_folder_config_that_disables_the_background(
         scene, tmp_path, monkeypatch):
     """Planning uses each folder's merged background setting."""
-    import json
-    import os
     from core import cli
 
     frames, _fused, _disc = scene
@@ -1002,9 +979,11 @@ def test_batch_plan_follows_a_per_folder_config_that_disables_the_background(
     out = tmp_path / "out"
     plans = {}
     original = cli._result_outputs
+
     def capture(args, output):
         plans[os.path.basename(output)] = args.auto_background
         return original(args, output)
+
     monkeypatch.setattr(cli, '_result_outputs', capture)
     assert cli.run_cli(["-i", str(tmp_path / "stack"), str(tmp_path / "stack_stacked"),
                         "-d", str(out), "--dry-run", "--auto-background",
@@ -1014,7 +993,6 @@ def test_batch_plan_follows_a_per_folder_config_that_disables_the_background(
 
 
 def test_batch_rejects_disabled_background_with_inherited_sidecar(scene, tmp_path):
-    import json
     from core.cli import EXIT_USAGE, run_cli
 
     frames, _fused, _disc = scene

@@ -13,9 +13,14 @@ from utils.app_paths import user_data_dir
 from utils.report_bundle import snapshot_failure, snapshot_sign_in_failure
 from utils.report_client import ReportClient, automatic_snapshot, revoke_automatic
 from utils.reporting import build_channel, report_metadata, retry_reports
-from utils.settings_store import automatic_reports_allowed, get_settings, REPORTS_AUTO_SEND_KEY, REPORTS_CHOICE_KEY
+from utils.settings_store import (
+    REPORTS_AUTO_SEND_KEY, REPORTS_CHOICE_KEY, automatic_reports_allowed, get_settings,
+)
 
 _logger = logging_setup.get_logger(__name__)
+_NOTIFIER = None
+_ACTIVE = set()
+
 
 class _CleanupNotifier(QObject):
     failed = pyqtSignal()
@@ -25,22 +30,18 @@ class _CleanupNotifier(QObject):
         self.failed.connect(self._show_failure)
 
     def _show_failure(self):
-        QMessageBox.warning(QApplication.activeWindow(), trans.t('msg_error'),
-                            trans.t('report_cleanup_failed'))
-
-
-_NOTIFIER = None
+        QMessageBox.warning(QApplication.activeWindow(), trans.t('msg_error'), trans.t('report_cleanup_failed'))
 
 
 def discard_automatic_reports():
     """Revoke synchronously, then delete queued automatic reports."""
     directory = user_data_dir() / 'reports'
     global _NOTIFIER
-    app = QApplication.instance()
-    if app is not None and _NOTIFIER is None:
+    if (app := QApplication.instance()) is not None and _NOTIFIER is None:
         _NOTIFIER = _CleanupNotifier(app)
     notifier = _NOTIFIER
     revoke_automatic(directory)
+
     def discard():
         try:
             ReportClient(directory).discard_automatic(only_if_revoked=True)
@@ -48,9 +49,8 @@ def discard_automatic_reports():
             _logger.error('Automatic report security cleanup failed')
             if notifier is not None:
                 notifier.failed.emit()
-    threading.Thread(target=discard, daemon=True).start()
 
-_ACTIVE = set()
+    threading.Thread(target=discard, daemon=True).start()
 
 
 class _Retry(QObject):
@@ -60,10 +60,8 @@ class _Retry(QObject):
         super().__init__(app)
         self.window = weakref.ref(window)
         self.attempts = 0
-        self.in_flight = False
-        self.new_report = False
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
+        self.in_flight = self.new_report = False
+        self.timer = QTimer(self, singleShot=True)
         self.timer.timeout.connect(self._start)
         self.finished.connect(self._finished)
 
@@ -84,15 +82,14 @@ class _Retry(QObject):
         window = self.window()
         account = getattr(window, '_account_client', None) if window is not None else None
         settings = get_settings()
-        auto_send = automatic_reports_allowed(settings)
-        account_only = settings.value(REPORTS_CHOICE_KEY) == 'account_default'
-        permission = automatic_snapshot(user_data_dir() / 'reports')
-        threading.Thread(target=self._run, args=(account, auto_send, account_only, permission), daemon=True).start()
+        args = (account, automatic_reports_allowed(settings),
+                settings.value(REPORTS_CHOICE_KEY) == 'account_default',
+                automatic_snapshot(user_data_dir() / 'reports'))
+        threading.Thread(target=self._run, args=args, daemon=True).start()
 
     def _run(self, account, auto_send, account_only, permission):
         try:
-            retry_reports(account, include_auto=auto_send, account_only_auto=account_only,
-                          permission=permission)
+            retry_reports(account, include_auto=auto_send, account_only_auto=account_only, permission=permission)
             pending = bool(ReportClient(user_data_dir() / 'reports').pending_count)
         except Exception:
             _logger.warning('Could not retry queued reports')
@@ -112,11 +109,9 @@ class _Retry(QObject):
 
 
 def schedule_report_retries(window, *, urgent=False):
-    app = QApplication.instance()
-    if app is None:
+    if (app := QApplication.instance()) is None:
         return
-    settings = get_settings()
-    if not settings.value(REPORTS_AUTO_SEND_KEY, True, type=bool):
+    if not get_settings().value(REPORTS_AUTO_SEND_KEY, True, type=bool):
         discard_automatic_reports()
     job = next(iter(_ACTIVE), None)
     if job is None:
@@ -135,8 +130,7 @@ class _CaptureTrigger(QObject):
         self.queued.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
 
     def _deliver(self):
-        window = self.window()
-        if window is not None and not getattr(window, '_shutting_down', False):
+        if (window := self.window()) is not None and not getattr(window, '_shutting_down', False):
             schedule_report_retries(window, urgent=True)
 
 
@@ -144,19 +138,16 @@ class _FailureReports(logging.Handler):
     def __init__(self, trigger, settings):
         super().__init__(logging.ERROR)
         self.trigger = trigger
-        self.settings_file = settings.fileName()
-        self.settings_format = settings.format()
+        self.settings_file, self.settings_format = settings.fileName(), settings.format()
         self.path = user_data_dir() / 'reports'
-        self.local = threading.local()
-        self.facts = None
+        self.local, self.facts = threading.local(), None
         self.reports = ReportClient(self.path)
 
     def createLock(self):
         self.lock = None
 
     def handle(self, record):
-        filtered = self.filter(record)
-        if filtered:
+        if filtered := self.filter(record):
             self.emit(filtered if isinstance(filtered, logging.LogRecord) else record)
         return filtered
 
@@ -194,13 +185,11 @@ class _FailureReports(logging.Handler):
             user = account.current_user() if account is not None else None
             owner = user.get('id') if isinstance(user, dict) else None
             if not owner and (settings.value(REPORTS_CHOICE_KEY) == 'account_default'
-                              or account is not None and account.is_signed_in()):
+                              or (account is not None and account.is_signed_in())):
                 return
-            facts = self.facts
-            if facts is None:
-                facts = diagnostics.system_facts()
-                self.facts = facts
-            bundle = snapshot_failure(record, facts)
+            if self.facts is None:
+                self.facts = diagnostics.system_facts()
+            bundle = snapshot_failure(record, self.facts)
         metadata = report_metadata(bundle, source='auto', locale=trans.current_lang)
         result = self.reports.enqueue(metadata, bundle.data, owner_id=owner, sign_in=sign_in,
                                       permission=permission, deadline=time.monotonic() + .25)
@@ -212,8 +201,7 @@ def start_failure_capture(window):
     if build_channel() != 'release':
         return
     app = QApplication.instance()
-    trigger = _CaptureTrigger(window, app)
-    handler = _FailureReports(trigger, get_settings())
+    handler = _FailureReports(_CaptureTrigger(window, app), get_settings())
     logger = logging_setup.get_logger()
     logger.addHandler(handler)
 

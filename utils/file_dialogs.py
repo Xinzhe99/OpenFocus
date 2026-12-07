@@ -133,19 +133,14 @@ def _windows_folder_paths(parent, caption, directory, multiple):
         def __init__(self, value):
             super().__init__((ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(value).bytes_le))
 
-    ptr = ctypes.c_void_p
-    hresult = ctypes.c_int32
-    ole = ctypes.WinDLL("ole32")
-    shell = ctypes.WinDLL("shell32")
-    ole.CoInitializeEx.argtypes = [ptr, wintypes.DWORD]
-    ole.CoInitializeEx.restype = hresult
-    ole.CoUninitialize.argtypes = []
-    ole.CoTaskMemFree.argtypes = [ptr]
+    ptr, hresult = ctypes.c_void_p, ctypes.c_int32
+    ole, shell = ctypes.WinDLL("ole32"), ctypes.WinDLL("shell32")
+    ole.CoInitializeEx.argtypes, ole.CoInitializeEx.restype = [ptr, wintypes.DWORD], hresult
+    ole.CoUninitialize.argtypes, ole.CoTaskMemFree.argtypes = [], [ptr]
     ole.CoCreateInstance.argtypes = [ctypes.POINTER(GUID), ptr, wintypes.DWORD,
                                      ctypes.POINTER(GUID), ctypes.POINTER(ptr)]
     ole.CoCreateInstance.restype = hresult
-    shell.SHCreateItemFromParsingName.argtypes = [wintypes.LPCWSTR, ptr,
-                                                   ctypes.POINTER(GUID), ctypes.POINTER(ptr)]
+    shell.SHCreateItemFromParsingName.argtypes = [wintypes.LPCWSTR, ptr, ctypes.POINTER(GUID), ctypes.POINTER(ptr)]
     shell.SHCreateItemFromParsingName.restype = hresult
 
     def check(result, operation):
@@ -154,62 +149,51 @@ def _windows_folder_paths(parent, caption, directory, multiple):
 
     def call(obj, index, result_type, argtypes, *args):
         table = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ptr))).contents
-        method = ctypes.WINFUNCTYPE(result_type, ptr, *argtypes)(table[index])
-        return method(obj, *args)
+        return ctypes.WINFUNCTYPE(result_type, ptr, *argtypes)(table[index])(obj, *args)
 
     def release(obj):
         if obj.value:
             call(obj, 2, wintypes.ULONG, ())
 
-    initialized = ole.CoInitializeEx(None, 2)
-    check(initialized, "CoInitializeEx")
+    check(ole.CoInitializeEx(None, 2), "CoInitializeEx")
     dialog = ptr()
     try:
         clsid = GUID("dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7")
         iid_dialog = GUID("d57c7288-d4ad-4768-be02-9d969532d960")
         iid_item = GUID("43826d1e-e718-42ee-bc55-a1e261c37bfe")
-        check(ole.CoCreateInstance(ctypes.byref(clsid), None, 1,
-                                   ctypes.byref(iid_dialog), ctypes.byref(dialog)),
+        check(ole.CoCreateInstance(ctypes.byref(clsid), None, 1, ctypes.byref(iid_dialog), ctypes.byref(dialog)),
               "CoCreateInstance(IFileOpenDialog)")
         flags = wintypes.DWORD()
-        check(call(dialog, 10, hresult, (ctypes.POINTER(wintypes.DWORD),),
-                   ctypes.byref(flags)), "GetOptions")
-        flags.value |= 0x20 | 0x40 | 0x800
-        if multiple:
-            flags.value |= 0x200
+        check(call(dialog, 10, hresult, (ctypes.POINTER(wintypes.DWORD),), ctypes.byref(flags)), "GetOptions")
+        flags.value |= 0x20 | 0x40 | 0x800 | (0x200 if multiple else 0)
         check(call(dialog, 9, hresult, (wintypes.DWORD,), flags), "SetOptions")
         if caption:
             check(call(dialog, 17, hresult, (wintypes.LPCWSTR,), caption), "SetTitle")
         if directory and os.path.isdir(directory):
             folder = ptr()
-            check(shell.SHCreateItemFromParsingName(os.path.abspath(directory), None,
-                                                     ctypes.byref(iid_item), ctypes.byref(folder)),
-                  "SHCreateItemFromParsingName")
+            check(shell.SHCreateItemFromParsingName(
+                os.path.abspath(directory), None, ctypes.byref(iid_item), ctypes.byref(folder)),
+                "SHCreateItemFromParsingName")
             try:
                 check(call(dialog, 12, hresult, (ptr,), folder), "SetFolder")
             finally:
                 release(folder)
-        owner = int(parent.winId()) if parent is not None else 0
-        result = call(dialog, 3, hresult, (wintypes.HWND,), owner)
+        result = call(dialog, 3, hresult, (wintypes.HWND,), int(parent.winId()) if parent is not None else 0)
         if result & 0xffffffff == 0x800704C7:
             return []
         check(result, "IFileOpenDialog.Show")
         items = ptr()
-        check(call(dialog, 27, hresult, (ctypes.POINTER(ptr),), ctypes.byref(items)),
-              "GetResults")
+        check(call(dialog, 27, hresult, (ctypes.POINTER(ptr),), ctypes.byref(items)), "GetResults")
         try:
             count = wintypes.DWORD()
-            check(call(items, 7, hresult, (ctypes.POINTER(wintypes.DWORD),),
-                       ctypes.byref(count)), "GetCount")
+            check(call(items, 7, hresult, (ctypes.POINTER(wintypes.DWORD),), ctypes.byref(count)), "GetCount")
             paths = []
             for index in range(count.value):
                 item = ptr()
-                check(call(items, 8, hresult, (wintypes.DWORD, ctypes.POINTER(ptr)),
-                           index, ctypes.byref(item)), "GetItemAt")
+                check(call(items, 8, hresult, (wintypes.DWORD, ctypes.POINTER(ptr)), index, ctypes.byref(item)), "GetItemAt")
                 try:
                     name = ptr()
-                    check(call(item, 5, hresult, (ctypes.c_uint32, ctypes.POINTER(ptr)),
-                               0x80058000, ctypes.byref(name)), "GetDisplayName")
+                    check(call(item, 5, hresult, (ctypes.c_uint32, ctypes.POINTER(ptr)), 0x80058000, ctypes.byref(name)), "GetDisplayName")
                     try:
                         paths.append(ctypes.wstring_at(name))
                     finally:
@@ -223,54 +207,46 @@ def _windows_folder_paths(parent, caption, directory, multiple):
         release(dialog)
         ole.CoUninitialize()
 
+
 def _macos_folder_paths(parent, caption, directory, multiple):
     """Use NSOpenPanel so multiple folders remain a native Finder selection."""
     import ctypes
-
     try:
         objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
         ctypes.CDLL("/System/Library/Frameworks/AppKit.framework/AppKit")
     except OSError as exc:
         raise OSError("The macOS folder picker is unavailable") from exc
     ptr = ctypes.c_void_p
-    objc.objc_getClass.argtypes = [ctypes.c_char_p]
-    objc.objc_getClass.restype = ptr
-    objc.sel_registerName.argtypes = [ctypes.c_char_p]
-    objc.sel_registerName.restype = ptr
+    objc.objc_getClass.argtypes, objc.objc_getClass.restype = [ctypes.c_char_p], ptr
+    objc.sel_registerName.argtypes, objc.sel_registerName.restype = [ctypes.c_char_p], ptr
     address = ctypes.cast(objc.objc_msgSend, ptr).value
 
     def send(obj, selector, result=ptr, types=(), *args):
-        fn = ctypes.CFUNCTYPE(result, ptr, ptr, *types)(address)
-        return fn(obj, objc.sel_registerName(selector.encode()), *args)
+        return ctypes.CFUNCTYPE(result, ptr, ptr, *types)(address)(obj, objc.sel_registerName(selector.encode()), *args)
 
     def nsstring(text):
-        return send(objc.objc_getClass(b"NSString"), "stringWithUTF8String:", ptr,
-                    (ctypes.c_char_p,), os.fsencode(text))
+        return send(objc.objc_getClass(b"NSString"), "stringWithUTF8String:", ptr, (ctypes.c_char_p,), os.fsencode(text))
 
     pool = send(send(objc.objc_getClass(b"NSAutoreleasePool"), "alloc"), "init")
     try:
         panel = send(objc.objc_getClass(b"NSOpenPanel"), "openPanel")
         if not panel:
             raise OSError("The macOS folder picker is unavailable")
-        for selector, value in (("setCanChooseDirectories:", True),
-                                ("setCanChooseFiles:", False),
-                                ("setAllowsMultipleSelection:", multiple)):
-            send(panel, selector, None, (ctypes.c_bool,), value)
+        for sel, val in (("setCanChooseDirectories:", True), ("setCanChooseFiles:", False),
+                         ("setAllowsMultipleSelection:", multiple)):
+            send(panel, sel, None, (ctypes.c_bool,), val)
         if caption:
             send(panel, "setTitle:", None, (ptr,), nsstring(caption))
         if directory and os.path.isdir(directory):
-            url = send(objc.objc_getClass(b"NSURL"), "fileURLWithPath:", ptr,
-                       (ptr,), nsstring(os.path.abspath(directory)))
+            url = send(objc.objc_getClass(b"NSURL"), "fileURLWithPath:", ptr, (ptr,), nsstring(os.path.abspath(directory)))
             send(panel, "setDirectoryURL:", None, (ptr,), url)
         if send(panel, "runModal", ctypes.c_long) != 1:
             return []
         urls = send(panel, "URLs")
-        count = send(urls, "count", ctypes.c_ulong)
         paths = []
-        for index in range(count):
+        for index in range(send(urls, "count", ctypes.c_ulong)):
             url = send(urls, "objectAtIndex:", ptr, (ctypes.c_ulong,), index)
-            path = send(url, "path")
-            encoded = send(path, "UTF8String", ctypes.c_char_p)
+            encoded = send(send(url, "path"), "UTF8String", ctypes.c_char_p)
             if not encoded:
                 raise OSError("The macOS folder picker returned an invalid path")
             paths.append(os.fsdecode(encoded))
@@ -291,12 +267,9 @@ def _portal_folder_paths(parent, caption, directory, multiple):
     bus = QDBusConnection.sessionBus()
     if not bus.isConnected():
         raise OSError("The desktop folder picker requires a D-Bus session")
-    service = "org.freedesktop.portal.Desktop"
-    portal_path = "/org/freedesktop/portal/desktop"
-    chooser = "org.freedesktop.portal.FileChooser"
-    request_interface = "org.freedesktop.portal.Request"
-    properties = QDBusMessage.createMethodCall(service, portal_path,
-                                                "org.freedesktop.DBus.Properties", "Get")
+    service, portal_path = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+    chooser, request_interface = "org.freedesktop.portal.FileChooser", "org.freedesktop.portal.Request"
+    properties = QDBusMessage.createMethodCall(service, portal_path, "org.freedesktop.DBus.Properties", "Get")
     properties.setArguments([chooser, "version"])
     reply = bus.call(properties, QDBus.CallMode.BlockWithGui)
     if reply.type() == QDBusMessage.MessageType.ErrorMessage or not reply.arguments():
@@ -332,9 +305,8 @@ def _portal_folder_paths(parent, caption, directory, multiple):
                    "multiple": QDBusVariant(multiple), "modal": QDBusVariant(True)}
         if directory and os.path.isdir(directory):
             options["current_folder"] = QDBusVariant(QByteArray(os.fsencode(os.path.abspath(directory)) + b"\0"))
-        window_id = ""
-        if parent_window is not None and QApplication.platformName().lower() == "xcb":
-            window_id = f"x11:{int(parent_window.winId()):x}"
+        window_id = (f"x11:{int(parent_window.winId()):x}"
+                     if parent_window is not None and QApplication.platformName().lower() == "xcb" else "")
         message = QDBusMessage.createMethodCall(service, portal_path, chooser, "OpenFile")
         message.setArguments([window_id, caption, options])
         if was_enabled:
@@ -384,18 +356,14 @@ class _NativeFolderDialog:
     """Minimal exec/selectedFiles interface shared by folder consumers."""
 
     def __init__(self, parent, caption, directory, multiple):
-        self._parent = parent
-        self._caption = caption
-        self._directory = directory
-        self._multiple = multiple
-        self._files = []
+        self._parent, self._caption = parent, caption
+        self._directory, self._multiple, self._files = directory, multiple, []
 
     def exec(self):
         self._files = []
         try:
             with _native_picker_context():
-                self._files = _native_folder_paths(self._parent, self._caption,
-                                                   self._directory, self._multiple)
+                self._files = _native_folder_paths(self._parent, self._caption, self._directory, self._multiple)
         except OSError as exc:
             QMessageBox.critical(self._parent, self._caption or "Select Folder", str(exc))
             return QFileDialog.DialogCode.Rejected
@@ -412,47 +380,28 @@ def _use_native_file_dialog():
     return not _control_picker.get()
 
 
-def _case_insensitive_pattern(pattern: str) -> str:
-    """"*.jpg" -> "*.[jJ][pP][gG]"; patterns already holding classes are kept."""
-    if "[" in pattern:
-        return pattern
-    return "".join(f"[{c.lower()}{c.upper()}]" if c.lower() != c.upper() else c
-                   for c in pattern)
-
-
 def _case_insensitive_filters(file_filter: str) -> dict:
-    """Map each name filter to one whose patterns ignore letter case.
-
-    Linux platform pickers (GTK, and the desktop portal backed by it) match
-    glob patterns case-sensitively, so "*.jpg" hides "IMG_0001.JPG" and
-    "*.orf" hides "P1010001.ORF". Bracket classes match both cases there,
-    and the label shown to the user is the text before the parentheses.
-    """
+    """Map each name filter to one whose patterns ignore letter case (for Linux/GTK)."""
     mapping = {}
     for name_filter in (file_filter or "").split(";;"):
-        match = re.fullmatch(r"(.*\()([^()]*)(\)\s*)", name_filter)
-        if not match:
+        if not (match := re.fullmatch(r"(.*\()([^()]*)(\)\s*)", name_filter)):
             continue
-        patterns = " ".join(_case_insensitive_pattern(p) for p in match.group(2).split())
+        patterns = " ".join(
+            p if "[" in p else "".join(f"[{c.lower()}{c.upper()}]" if c.lower() != c.upper() else c for c in p)
+            for p in match.group(2).split()
+        )
         rewritten = match.group(1) + patterns + match.group(3)
         if rewritten != name_filter:
             mapping[name_filter] = rewritten
     return mapping
 
 
-def _native_filters_need_case_folding():
-    return not (sys.platform == "win32" or sys.platform == "darwin")
-
-
-def _pick_native_file(parent, caption, directory, file_filter, selected_filter,
-                      options, mode, accept):
+def _pick_native_file(parent, caption, directory, file_filter, selected_filter, options, mode, accept):
     """Use Qt's platform dialog, reporting an unavailable native helper."""
     from PyQt6.QtCore import QEventLoop
-
     directory = os.fspath(directory) if directory is not None else ""
     folded = (_case_insensitive_filters(file_filter)
-              if accept == FileDialog.AcceptMode.AcceptOpen
-              and _native_filters_need_case_folding() else {})
+              if accept == FileDialog.AcceptMode.AcceptOpen and sys.platform not in ("win32", "darwin") else {})
     if folded:
         file_filter = ";;".join(folded.get(f, f) for f in file_filter.split(";;"))
         selected_filter = folded.get(selected_filter, selected_filter)
@@ -467,33 +416,22 @@ def _pick_native_file(parent, caption, directory, file_filter, selected_filter,
         if accept == FileDialog.AcceptMode.AcceptSave:
             _follow_filter_suffix(dialog)
         dialog.directoryEntered.connect(_remember_dialog_directory)
-
-        # Qt creates its widget layout only when no platform helper exists.
-        # Check again after showing: a helper can decline to open at runtime.
         if dialog.layout() is not None:
             QMessageBox.critical(parent, caption or "Select File",
                                  "The system file picker is unavailable. "
                                  "Install or enable the desktop's Qt platform integration.")
             return [], ""
-        loop = QEventLoop()
-        result = []
-
-        def finished(code):
-            result.append(code)
-            loop.quit()
-
-        dialog.finished.connect(finished)
+        loop, result = QEventLoop(), []
+        dialog.finished.connect(lambda code: (result.append(code), loop.quit()))
         dialog.open()
         if dialog.layout() is not None:
             dialog.reject()
-            QMessageBox.critical(parent, caption or "Select File",
-                                 "The system file picker could not be opened.")
+            QMessageBox.critical(parent, caption or "Select File", "The system file picker could not be opened.")
             return [], ""
         if not result:
             loop.exec()
         if result[0] == QFileDialog.DialogCode.Accepted:
-            files = dialog.selectedFiles()
-            if files:
+            if files := dialog.selectedFiles():
                 _remember_dialog_directory(os.path.dirname(files[0]))
             chosen = dialog.selectedNameFilter()
             return files, original_filter.get(chosen, chosen)
@@ -512,8 +450,7 @@ class FileDialog(QFileDialog):
         self.directoryEntered.connect(_remember_dialog_directory)
         self._remember_directory_changes = True
         make_folder_path_editable(self)
-        file_types = self.findChild(QComboBox, "fileTypeCombo")
-        if file_types is not None:
+        if (file_types := self.findChild(QComboBox, "fileTypeCombo")) is not None:
             file_types.setMinimumContentsLength(18)
             file_types.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
             file_types.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
@@ -522,13 +459,11 @@ class FileDialog(QFileDialog):
         super().setDirectory(directory)
         if getattr(self, "_remember_directory_changes", False):
             _remember_dialog_directory(self.directory().absolutePath())
-        edit = getattr(self, "_folder_path_edit", None)
-        if edit is not None:
+        if (edit := getattr(self, "_folder_path_edit", None)) is not None:
             edit.setText(self.directory().absolutePath())
             edit.setToolTip("")
         if self.fileMode() == self.FileMode.Directory:
-            filename = self.findChild(QLineEdit, "fileNameEdit")
-            if filename is not None:
+            if (filename := self.findChild(QLineEdit, "fileNameEdit")) is not None:
                 filename.clear()
 
     @classmethod
@@ -540,8 +475,7 @@ class FileDialog(QFileDialog):
         dialog.setOption(cls.Option.ShowDirsOnly, True)
         if multiple:
             for view_class, name in ((QListView, "listView"), (QTreeView, "treeView")):
-                view = dialog.findChild(view_class, name)
-                if view is not None:
+                if (view := dialog.findChild(view_class, name)) is not None:
                     view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         return dialog
 
@@ -549,8 +483,7 @@ class FileDialog(QFileDialog):
     def _pick(cls, parent, caption, directory, filter, selectedFilter, options, mode, accept):
         if mode != cls.FileMode.Directory and _use_native_file_dialog():
             with _native_picker_context():
-                return _pick_native_file(parent, caption, directory, filter, selectedFilter,
-                                         options, mode, accept)
+                return _pick_native_file(parent, caption, directory, filter, selectedFilter, options, mode, accept)
         dialog = cls(parent, caption, directory, filter)
         dialog.setOptions(options | cls.Option.DontUseNativeDialog)
         dialog.setFileMode(mode)
@@ -561,11 +494,9 @@ class FileDialog(QFileDialog):
             _follow_filter_suffix(dialog)
         screen = parent.screen() if parent is not None else dialog.screen()
         if screen is not None:
-            available_width = screen.availableGeometry().width()
-            if dialog.width() > available_width * 0.9:
-                # Qt may restore a width saved when filter text stretched the
-                # dialog across the screen. Keep the dialog resizable.
-                dialog.resize(min(900, int(available_width * 0.8)), dialog.height())
+            avail_w = screen.availableGeometry().width()
+            if dialog.width() > avail_w * 0.9:
+                dialog.resize(min(900, int(avail_w * 0.8)), dialog.height())
         try:
             if dialog.exec() == cls.DialogCode.Accepted:
                 return dialog.selectedFiles(), dialog.selectedNameFilter()
@@ -576,22 +507,22 @@ class FileDialog(QFileDialog):
     @classmethod
     def getOpenFileName(cls, parent=None, caption="", directory="", filter="",
                         initialFilter="", options=QFileDialog.Option(0)):
-        files, selected = cls._pick(parent, caption, directory, filter, initialFilter,
-                                    options, cls.FileMode.ExistingFile, cls.AcceptMode.AcceptOpen)
-        return (files[0] if files else ""), selected
+        files, sel = cls._pick(parent, caption, directory, filter, initialFilter, options,
+                               cls.FileMode.ExistingFile, cls.AcceptMode.AcceptOpen)
+        return (files[0] if files else ""), sel
 
     @classmethod
     def getOpenFileNames(cls, parent=None, caption="", directory="", filter="",
                          initialFilter="", options=QFileDialog.Option(0)):
-        return cls._pick(parent, caption, directory, filter, initialFilter,
-                         options, cls.FileMode.ExistingFiles, cls.AcceptMode.AcceptOpen)
+        return cls._pick(parent, caption, directory, filter, initialFilter, options,
+                         cls.FileMode.ExistingFiles, cls.AcceptMode.AcceptOpen)
 
     @classmethod
     def getSaveFileName(cls, parent=None, caption="", directory="", filter="",
                         initialFilter="", options=QFileDialog.Option(0)):
-        files, selected = cls._pick(parent, caption, directory, filter, initialFilter,
-                                    options, cls.FileMode.AnyFile, cls.AcceptMode.AcceptSave)
-        return (files[0] if files else ""), selected
+        files, sel = cls._pick(parent, caption, directory, filter, initialFilter, options,
+                               cls.FileMode.AnyFile, cls.AcceptMode.AcceptSave)
+        return (files[0] if files else ""), sel
 
     @classmethod
     def getExistingDirectory(cls, parent=None, caption="", directory="",

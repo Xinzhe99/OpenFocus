@@ -5,10 +5,10 @@ import threading
 import zipfile
 
 from PyQt6.QtCore import QObject, pyqtSignal
-from PyQt6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPlainTextEdit,
-                             QPushButton, QVBoxLayout)
+from PyQt6.QtWidgets import QDialog, QLabel, QPlainTextEdit
 
 from locales import trans
+from ui._qt_builders import button_bar, make_vbox
 from utils.app_paths import user_data_dir
 from utils.report_bundle import build_report_bundle
 from utils.report_client import ReportClient
@@ -45,12 +45,11 @@ class ReportReviewDialog(QDialog):
         self.sent_or_queued = False
         self.locale = trans.current_lang
         self.severity = 'crash' if crash_text else 'error'
-        self.bundle = None
-        self._job = None
-        self._operation = None
+        self.bundle = self._job = self._operation = None
         self.setWindowTitle(trans.t('report_review'))
         self.resize(720, 560)
-        layout = QVBoxLayout(self)
+
+        layout = make_vbox(self)
         scope = QLabel(trans.t('report_scope'))
         scope.setWordWrap(True)
         layout.addWidget(scope)
@@ -60,29 +59,28 @@ class ReportReviewDialog(QDialog):
         self.status = QLabel(trans.t('report_prepare'))
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        buttons = QHBoxLayout()
-        self.send_button = QPushButton(trans.t('report_send'))
-        self.send_button.setEnabled(False)
-        self.send_button.clicked.connect(self._send)
-        buttons.addWidget(self.send_button)
-        buttons.addStretch()
-        close = QPushButton(trans.t('btn_close'))
-        close.clicked.connect(self.reject)
-        buttons.addWidget(close)
+
+        buttons, (self.send_button, _) = button_bar((
+            (trans.t('report_send'), self._send, {'enabled': False}),
+            (trans.t('btn_close'), self.reject),
+        ), stretch_before=False)
+        buttons.insertStretch(1)
         layout.addLayout(buttons)
 
         def prepare():
-            bundle = build_report_bundle(crash_text=crash_text, log_text=log_text,
-                                         app_version=app_version, build_channel=build_channel)
-            metadata = report_metadata(bundle, source='manual', locale=self.locale,
-                                       severity=self.severity)
+            bundle = build_report_bundle(
+                crash_text=crash_text, log_text=log_text, app_version=app_version, build_channel=build_channel,
+            )
+            metadata = report_metadata(bundle, source='manual', locale=self.locale, severity=self.severity)
             metadata['installation_id'] = ReportClient(user_data_dir() / 'reports').installation_id
             sections = [json.dumps(metadata, indent=2, ensure_ascii=False)]
             with zipfile.ZipFile(io.BytesIO(bundle.data)) as archive:
                 for name in archive.namelist():
                     sections.append(name + '\n' + json.dumps(
-                        json.loads(archive.read(name)), indent=2, ensure_ascii=False))
+                        json.loads(archive.read(name)), indent=2, ensure_ascii=False,
+                    ))
             return bundle, '\n\n'.join(sections)
+
         self._start('prepare', prepare)
 
     def _start(self, operation, call):
@@ -100,8 +98,9 @@ class ReportReviewDialog(QDialog):
         bundle = self.bundle
         account = getattr(self.window_main, '_account_client', None)
         locale = self.locale
-        self._start('send', lambda: send_bundle(bundle, source='manual', locale=locale,
-                                                account=account, severity=self.severity))
+        self._start('send', lambda: send_bundle(
+            bundle, source='manual', locale=locale, account=account, severity=self.severity,
+        ))
 
     def _finished(self, result, ok):
         operation, self._operation = self._operation, None

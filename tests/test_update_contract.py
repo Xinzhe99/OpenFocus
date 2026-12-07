@@ -7,24 +7,11 @@ import zipfile
 from types import SimpleNamespace
 
 import pytest
-from PyQt6.QtCore import QSettings, QThread
+from PyQt6.QtCore import QThread
 
 from controllers import update_manager as um
+from tests._support import isolated_update_manager as manager
 from utils import self_update, updater
-
-
-@pytest.fixture
-def manager(qapp, monkeypatch, tmp_path):
-    from utils import settings_store
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    monkeypatch.setattr(settings_store, "get_settings", lambda: settings)
-    host = SimpleNamespace(_shutting_down=False, prepare_for_update_restart=lambda: True)
-    result = um.UpdateManager(host)
-    yield result
-    result._idle_timer.stop()
-    result._check_timer.stop()
-    result.deleteLater()
-    qapp.processEvents()
 
 
 def test_check_deduplicates_and_hops_to_gui_before_notification(manager, qapp, monkeypatch):
@@ -741,7 +728,8 @@ def test_intel_mac_does_not_offer_unqualified_arm_installer(monkeypatch):
     assert updater.find_installer_asset(release) is None
 
 
-def test_digest_failure_never_extracts_and_removes_bad_zip(tmp_path, monkeypatch):
+@pytest.mark.parametrize("cleanup_fails", [False, True], ids=["deleted", "locked"])
+def test_digest_failure_never_extracts_and_removes_bad_zip(tmp_path, monkeypatch, cleanup_fails):
     import hashlib
     package = tmp_path / "update.zip"
     package.write_bytes(b"changed payload")
@@ -751,10 +739,19 @@ def test_digest_failure_never_extracts_and_removes_bad_zip(tmp_path, monkeypatch
     worker = um._StageThread(str(package), str(tmp_path / "stage"), digest)
     outcomes = []
     worker.done.connect(lambda *args: outcomes.append(args))
-    worker.run()
-    assert outcomes and outcomes[0][0] is False
+
+    def locked(_path):
+        raise PermissionError("locked")
+
+    with monkeypatch.context() as cleanup:
+        if cleanup_fails:
+            cleanup.setattr(os, "remove", locked)
+        worker.run()
+    assert len(outcomes) == 1
+    ok, message, *_ = outcomes[0]
+    assert not ok and message and "locked" not in message
     assert not extracted
-    assert not package.exists()
+    assert package.exists() is cleanup_fails
     worker.deleteLater()
 
 

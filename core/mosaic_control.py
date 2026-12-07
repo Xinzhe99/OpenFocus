@@ -1,41 +1,13 @@
-"""Independent planar control-point fitting; no image, canvas, or UI ownership.
-
-Coordinates are source pixel centers and transforms are 3x3, orientation-preserving
-similarities mapping those centers into canvas pixels. ``dimensions``, when given,
-is one (width, height) integer pair per frame. Overlap uses transformed pixel
-footprints [-.5, width-.5] x [-.5, height-.5], divided by the smaller polygon area.
-Only pairs represented in the supplied control points appear in ``qa.pairs``.
-
-Four enabled points with two-dimensional support are required for an edge. The
-requested anchor is exact; every other component fixes its lowest-index frame to
-its exact starting placement. Insufficient/degenerate edges preserve placements
-unless another supported edge connects the frame. Connectivity describes this
-support graph, independently of whether a starting placement already aligns.
-
-The fit is a joint sparse LSMR similarity solve with Cauchy IRLS and multiplicative
-per-point weights. A deterministic, bounded two-point hypothesis search initializes
-edges before joint fitting. This robust estimator needs a dominant consistent
-population; it cannot identify an intended solution from arbitrary contradictory
-or majority-outlier correspondences. Inliers are enabled CPs with final canvas
-residual <= 2 pixels. A pair is weak for insufficient/degenerate support, fewer than
-four inliers, or p95 > 2 pixels. Disabled points retain measured residuals but do not
-contribute to fitting, statistics, inliers, or connectivity. No hole/coverage-raster
-statistics are synthesized. Cancellation raises InterruptedError, including from
-LSMR's matrix-vector products. Inputs are never mutated; published arrays own
-immutable byte-backed storage rather than borrowing caller arrays.
-"""
-
+"""Independent planar control-point fitting; no image, canvas, or UI ownership."""
 from dataclasses import dataclass
 from itertools import combinations
 import math
 import operator
 from typing import Callable, Sequence
-
 import cv2
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.linalg import LinearOperator, lsmr
-
 
 __all__ = [
     "MosaicControlPoint", "MosaicPairQa", "MosaicQa", "ControlPointFit",
@@ -43,7 +15,6 @@ __all__ = [
 ]
 
 _INLIER_PIXELS = 2.0
-
 
 def _index(value, name):
     if isinstance(value, (bool, np.bool_)):
@@ -53,13 +24,11 @@ def _index(value, name):
     except TypeError as error:
         raise ValueError(f"{name} must be an integer index") from error
 
-
 def _point(value):
     result = tuple(float(x) for x in value)
     if len(result) != 2 or not all(math.isfinite(x) for x in result):
         raise ValueError("Control-point coordinates must contain two finite numbers")
     return result
-
 
 @dataclass(frozen=True, slots=True)
 class MosaicControlPoint:
@@ -82,13 +51,9 @@ class MosaicControlPoint:
         weight = float(self.weight)
         if not math.isfinite(weight) or weight <= 0:
             raise ValueError("Control-point weight must be finite and positive")
-        object.__setattr__(self, "frame_a", a)
-        object.__setattr__(self, "frame_b", b)
-        object.__setattr__(self, "point_a", _point(self.point_a))
-        object.__setattr__(self, "point_b", _point(self.point_b))
-        object.__setattr__(self, "enabled", bool(self.enabled))
-        object.__setattr__(self, "weight", weight)
-
+        for attr, val in (("frame_a", a), ("frame_b", b), ("point_a", _point(self.point_a)),
+                          ("point_b", _point(self.point_b)), ("enabled", bool(self.enabled)), ("weight", weight)):
+            object.__setattr__(self, attr, val)
 
 @dataclass(frozen=True, slots=True)
 class MosaicPairQa:
@@ -102,7 +67,6 @@ class MosaicPairQa:
     reasons: tuple[str, ...]
     overlap_fraction: float | None
 
-
 @dataclass(frozen=True, slots=True)
 class MosaicQa:
     residuals: tuple[float, ...]
@@ -115,12 +79,10 @@ class MosaicQa:
     residual_median: float
     residual_p95: float
 
-
 @dataclass(frozen=True, slots=True)
 class ControlPointFit:
     transforms: tuple[np.ndarray, ...]
     qa: MosaicQa
-
 
 @dataclass(frozen=True, slots=True)
 class _Pair:
@@ -134,16 +96,12 @@ class _Pair:
     supported: bool
     reason: str | None
 
-
 def _cancel(should_cancel):
     if should_cancel is not None and should_cancel():
         raise InterruptedError("Control-point operation cancelled")
 
-
 def _immutable_matrix(matrix):
-    return np.frombuffer(np.asarray(matrix, dtype=np.float64).tobytes(),
-                         dtype=np.float64).reshape(3, 3)
-
+    return np.frombuffer(np.asarray(matrix, dtype=np.float64).tobytes(), dtype=np.float64).reshape(3, 3)
 
 def _prepare(transforms, control_points, dimensions, anchor, should_cancel):
     _cancel(should_cancel)
@@ -163,8 +121,7 @@ def _prepare(transforms, control_points, dimensions, anchor, should_cancel):
     anchor = _index(anchor, "anchor")
     if (matrices and not 0 <= anchor < len(matrices)) or (not matrices and anchor != 0):
         raise ValueError("Anchor must reference a supplied frame (or be 0 for no frames)")
-    points = tuple(control_points)
-    grouped = {}
+    points, grouped = tuple(control_points), {}
     for index, cp in enumerate(points):
         _cancel(should_cancel)
         if not isinstance(cp, MosaicControlPoint):
@@ -176,8 +133,7 @@ def _prepare(transforms, control_points, dimensions, anchor, should_cancel):
     if dimensions is not None:
         sizes = []
         for size in dimensions:
-            values = tuple(size)
-            if len(values) != 2:
+            if len(values := tuple(size)) != 2:
                 raise ValueError("Dimensions must be (width, height) pairs")
             width, height = (_index(v, "dimension") for v in values)
             if width <= 0 or height <= 0:
@@ -190,30 +146,22 @@ def _prepare(transforms, control_points, dimensions, anchor, should_cancel):
     for (a, b), indices in sorted(grouped.items()):
         _cancel(should_cancel)
         enabled = tuple(i for i in indices if points[i].enabled)
-        pa, pb, weights = [], [], []
-        for i in enabled:
-            cp = points[i]
-            pa.append(cp.point_a if cp.frame_a == a else cp.point_b)
-            pb.append(cp.point_b if cp.frame_b == b else cp.point_a)
-            weights.append(cp.weight)
-        pa = np.asarray(pa, dtype=np.float64).reshape(-1, 2)
-        pb = np.asarray(pb, dtype=np.float64).reshape(-1, 2)
+        pa = np.asarray([points[i].point_a if points[i].frame_a == a else points[i].point_b
+                         for i in enabled], dtype=np.float64).reshape(-1, 2)
+        pb = np.asarray([points[i].point_b if points[i].frame_b == b else points[i].point_a
+                         for i in enabled], dtype=np.float64).reshape(-1, 2)
+        weights = np.asarray([points[i].weight for i in enabled], dtype=np.float64)
         reason = ("insufficient_points" if len(enabled) < 4 else
                   "degenerate_support" if not (_has_area(pa) and _has_area(pb)) else None)
-        pairs.append(_Pair(a, b, tuple(indices), enabled, pa, pb,
-                           np.asarray(weights, dtype=np.float64), reason is None, reason))
+        pairs.append(_Pair(a, b, tuple(indices), enabled, pa, pb, weights, reason is None, reason))
     return matrices, points, tuple(pairs), sizes, anchor
 
-
 def _has_area(points):
-    """Reject collapsed, collinear, and numerically near-collinear support."""
     if len(points) < 4:
         return False
-    centered = points - np.mean(points, axis=0)
-    singular = np.linalg.svd(centered, compute_uv=False)
+    singular = np.linalg.svd(points - np.mean(points, axis=0), compute_uv=False)
     floor = np.finfo(np.float64).eps * max(1.0, float(np.max(np.abs(points)))) * 64
     return bool(singular[0] > floor and singular[1] > max(floor, singular[0] * 1e-4))
-
 
 def _components(count, pairs, anchor, should_cancel):
     adjacency = [[] for _ in range(count)]
@@ -221,10 +169,8 @@ def _components(count, pairs, anchor, should_cancel):
         if pair.supported:
             adjacency[pair.a].append(pair.b)
             adjacency[pair.b].append(pair.a)
-    components = []
-    seen = set()
-    order = ([anchor] + [i for i in range(count) if i != anchor]) if count else []
-    for root in order:
+    components, seen = [], set()
+    for root in (([anchor] + [i for i in range(count) if i != anchor]) if count else []):
         _cancel(should_cancel)
         if root in seen:
             continue
@@ -241,26 +187,19 @@ def _components(count, pairs, anchor, should_cancel):
         components.append((root, tuple(sorted(nodes))))
     return tuple(components)
 
-
 def _project(matrix, points):
     return points @ matrix[:2, :2].T + matrix[:2, 2]
 
-
 def _seed_pair(pair, should_cancel):
-    """Deterministic least-median initialization, mapping frame b into frame a."""
     pa, pb = pair.points_a, pair.points_b
     za, zb = pa[:, 0] + 1j * pa[:, 1], pb[:, 0] + 1j * pb[:, 1]
     count = len(pa)
-    if count <= 32:
-        candidates = combinations(range(count), 2)
-    else:
-        candidates = np.random.default_rng(0).integers(0, count, size=(512, 2))
-    best = None
-    floor = np.finfo(np.float64).eps * max(1.0, float(np.max(np.abs(zb)))) * 64
+    candidates = (combinations(range(count), 2) if count <= 32
+                  else np.random.default_rng(0).integers(0, count, size=(512, 2)))
+    best, floor = None, np.finfo(np.float64).eps * max(1.0, float(np.max(np.abs(zb)))) * 64
     for i, j in candidates:
         _cancel(should_cancel)
-        delta = zb[j] - zb[i]
-        if abs(delta) <= floor:
+        if abs(delta := zb[j] - zb[i]) <= floor:
             continue
         coefficient = (za[j] - za[i]) / delta
         if not np.isfinite(coefficient) or abs(coefficient) <= 1e-12:
@@ -275,27 +214,22 @@ def _seed_pair(pair, should_cancel):
         raise ValueError("Supported control points do not yield a finite similarity seed")
     _, coefficient, offset, squared = best
     keep = squared <= max(4.0, float(np.median(squared)) * 6.25)
-    w = pair.weights[keep]
-    w = w / np.max(w)
+    w = pair.weights[keep] / np.max(pair.weights[keep])
     aa, bb = za[keep], zb[keep]
     am, bm = np.sum(w * aa) / np.sum(w), np.sum(w * bb) / np.sum(w)
-    denominator = float(np.sum(w * np.abs(bb - bm) ** 2))
-    if denominator > floor * floor:
+    if (denominator := float(np.sum(w * np.abs(bb - bm) ** 2))) > floor * floor:
         refined = np.sum(w * np.conjugate(bb - bm) * (aa - am)) / denominator
         if np.isfinite(refined) and abs(refined) > 1e-12:
             coefficient, offset = refined, am - refined * bm
     a, b = float(coefficient.real), float(coefficient.imag)
     return np.array(((a, -b, offset.real), (b, a, offset.imag), (0.0, 0.0, 1.0)))
 
-
 def _fit_component(result, root, nodes, pairs, should_cancel):
     if len(nodes) == 1:
         return
     members = set(nodes)
-    edges = [p for p in pairs if p.supported and p.a in members]
-    edges.sort(key=lambda p: (-len(p.enabled), p.a, p.b))
-    seeds = [_seed_pair(p, should_cancel) for p in edges]
-    placed = {root}
+    edges = sorted((p for p in pairs if p.supported and p.a in members), key=lambda p: (-len(p.enabled), p.a, p.b))
+    seeds, placed = [_seed_pair(p, should_cancel) for p in edges], {root}
     while len(placed) < len(nodes):
         _cancel(should_cancel)
         for pair, seed in zip(edges, seeds):
@@ -310,40 +244,33 @@ def _fit_component(result, root, nodes, pairs, should_cancel):
         observations[pair.a].append(pair.points_a)
         observations[pair.b].append(pair.points_b)
     centers = {node: np.mean(np.concatenate(observations[node]), axis=0) for node in nodes}
-    unit = max(1.0, max(float(np.max(np.ptp(np.concatenate(observations[node]), axis=0)))
-                        for node in nodes))
+    unit = max(1.0, max(float(np.max(np.ptp(np.concatenate(observations[node]), axis=0))) for node in nodes))
     origin = _project(result[root], centers[root])
     slots = {node: 4 * i for i, node in enumerate(n for n in nodes if n != root)}
-    rows, columns, values, targets, base_weights = [], [], [], [], []
-    row = 0
+    rows, columns, values, targets, base_weights, row = [], [], [], [], [], 0
     for pair in edges:
         _cancel(should_cancel)
         n = len(pair.enabled)
         fixed = np.zeros((n, 2), dtype=np.float64)
-        for node, points, sign in ((pair.a, pair.points_a, 1.0),
-                                   (pair.b, pair.points_b, -1.0)):
+        for node, points, sign in ((pair.a, pair.points_a, 1.0), (pair.b, pair.points_b, -1.0)):
             centered = points - centers[node]
             if node == root:
                 fixed += sign * (centered @ result[root][:2, :2].T) / unit
                 continue
-            normalized = centered / unit
-            offset = slots[node]
+            normalized, offset = centered / unit, slots[node]
             for axis in (0, 1):
-                coefficients = ((normalized[:, 0], -normalized[:, 1], np.ones(n))
-                                if axis == 0 else
-                                (normalized[:, 1], normalized[:, 0], np.ones(n)))
-                for column, coefficient in zip((offset, offset + 1, offset + 2 + axis),
-                                                coefficients):
+                coeffs = ((normalized[:, 0], -normalized[:, 1], np.ones(n)) if axis == 0
+                          else (normalized[:, 1], normalized[:, 0], np.ones(n)))
+                for column, coeff in zip((offset, offset + 1, offset + 2 + axis), coeffs):
                     rows.append(row + np.arange(n, dtype=np.int64) * 2 + axis)
                     columns.append(np.full(n, column, dtype=np.int64))
-                    values.append(sign * coefficient)
+                    values.append(sign * coeff)
         targets.append((-fixed).ravel())
         base_weights.append(pair.weights)
         row += n * 2
     design = coo_matrix((np.concatenate(values), (np.concatenate(rows), np.concatenate(columns))),
                         shape=(row, 4 * len(slots))).tocsr()
-    target = np.concatenate(targets)
-    weights = np.concatenate(base_weights)
+    target, weights = np.concatenate(targets), np.concatenate(base_weights)
     weights /= np.max(weights)
     current = np.concatenate([np.array((result[node][0, 0], result[node][1, 0],
                                         *((_project(result[node], centers[node]) - origin) / unit)))
@@ -377,35 +304,26 @@ def _fit_component(result, root, nodes, pairs, should_cancel):
             break
     else:
         raise ValueError("Robust control-point fit did not converge in 60 iterations")
-    fitted = {}
     for node, offset in slots.items():
         a, b, x, y = current[offset:offset + 4]
         if math.hypot(a, b) <= 1e-12:
             raise ValueError("Control-point fit collapsed a frame to a singular similarity")
-        linear = np.array(((a, -b), (b, a)))
-        translation = origin + unit * np.array((x, y)) - linear @ centers[node]
-        matrix = np.eye(3, dtype=np.float64)
-        matrix[:2, :2], matrix[:2, 2] = linear, translation
-        fitted[node] = matrix
-    result.update(fitted)
-
+        linear, matrix = np.array(((a, -b), (b, a))), np.eye(3, dtype=np.float64)
+        matrix[:2, :2], matrix[:2, 2] = linear, origin + unit * np.array((x, y)) - linear @ centers[node]
+        result[node] = matrix
 
 def _overlap(first, second, size_a, size_b):
     def polygon(matrix, size):
-        width, height = size
-        corners = np.array(((-0.5, -0.5), (width - 0.5, -0.5),
-                            (width - 0.5, height - 0.5), (-0.5, height - 0.5)))
-        return _project(matrix, corners)
+        w, h = size
+        return _project(matrix, np.array(((-0.5, -0.5), (w - 0.5, -0.5), (w - 0.5, h - 0.5), (-0.5, h - 0.5))))
 
     a, b = polygon(first, size_a), polygon(second, size_b)
     origin = a[0].copy()
     a, b = np.asarray(a - origin, np.float32), np.asarray(b - origin, np.float32)
-    denominator = min(abs(cv2.contourArea(a)), abs(cv2.contourArea(b)))
-    if denominator <= 0:
+    if (denominator := min(abs(cv2.contourArea(a)), abs(cv2.contourArea(b)))) <= 0:
         raise ValueError("Frame footprint is numerically degenerate for OpenCV overlap")
     area, _ = cv2.intersectConvexConvex(a, b, handleNested=True)
     return float(np.clip(area / denominator, 0.0, 1.0))
-
 
 def _qa(matrices, points, pairs, sizes, components, anchor, should_cancel):
     residuals = []
@@ -413,8 +331,7 @@ def _qa(matrices, points, pairs, sizes, components, anchor, should_cancel):
         _cancel(should_cancel)
         residuals.append(float(np.linalg.norm(_project(matrices[cp.frame_a], np.asarray(cp.point_a))
                                               - _project(matrices[cp.frame_b], np.asarray(cp.point_b)))))
-    records = []
-    all_inliers = []
+    records, all_inliers = [], []
     for pair in pairs:
         _cancel(should_cancel)
         distances = [residuals[i] for i in pair.enabled]
@@ -425,14 +342,12 @@ def _qa(matrices, points, pairs, sizes, components, anchor, should_cancel):
         reasons = [pair.reason] if pair.reason is not None else []
         if len(inliers) < 4:
             reasons.append("insufficient_inliers")
-        else:
-            keep = np.asarray([i in inliers for i in pair.enabled], dtype=bool)
-            if not (_has_area(pair.points_a[keep]) and _has_area(pair.points_b[keep])):
-                reasons.append("degenerate_inliers")
+        elif not (_has_area(pair.points_a[keep := np.asarray([i in inliers for i in pair.enabled], dtype=bool)])
+                  and _has_area(pair.points_b[keep])):
+            reasons.append("degenerate_inliers")
         if math.isfinite(p95) and p95 > _INLIER_PIXELS:
             reasons.append("high_residual")
-        overlap = None if sizes is None else _overlap(matrices[pair.a], matrices[pair.b],
-                                                     sizes[pair.a], sizes[pair.b])
+        overlap = None if sizes is None else _overlap(matrices[pair.a], matrices[pair.b], sizes[pair.a], sizes[pair.b])
         records.append(MosaicPairQa(pair.a, pair.b, len(pair.enabled), median, p95,
                                     inliers, bool(reasons), tuple(reasons), overlap))
     connected = [False] * len(matrices)
@@ -443,34 +358,24 @@ def _qa(matrices, points, pairs, sizes, components, anchor, should_cancel):
     enabled_distances = [residuals[i] for i, cp in enumerate(points) if cp.enabled]
     _cancel(should_cancel)
     return MosaicQa(tuple(residuals), tuple(records), tuple(connected),
-                    tuple(i for i, value in enumerate(connected) if not value),
-                    tuple(root for root, _ in components), tuple(sorted(all_inliers)),
-                    len(enabled_distances),
+                    tuple(i for i, v in enumerate(connected) if not v),
+                    tuple(root for root, _ in components), tuple(sorted(all_inliers)), len(enabled_distances),
                     float(np.median(enabled_distances)) if enabled_distances else math.nan,
                     float(np.percentile(enabled_distances, 95)) if enabled_distances else math.nan)
-
 
 def optimize_control_points(
     transforms: Sequence[np.ndarray], control_points: Sequence[MosaicControlPoint], *,
     dimensions: Sequence[tuple[int, int]] | None = None, anchor: int = 0,
     should_cancel: Callable[[], bool] | None = None,
 ) -> ControlPointFit:
-    """Jointly fit supported CP components; return owned immutable placements/QA.
-
-    Invalid input raises ValueError (wrong CP object types raise TypeError).
-    Numerical nonconvergence or a singular fitted placement raises ValueError;
-    no failed fit is silently published as successful. No input is mutated.
-    """
-    matrices, points, pairs, sizes, anchor = _prepare(
-        transforms, control_points, dimensions, anchor, should_cancel)
+    """Jointly fit supported CP components; return owned immutable placements/QA."""
+    matrices, points, pairs, sizes, anchor = _prepare(transforms, control_points, dimensions, anchor, should_cancel)
     components = _components(len(matrices), pairs, anchor, should_cancel)
     result = dict(enumerate(matrices))
     for root, nodes in components:
         _fit_component(result, root, nodes, pairs, should_cancel)
     output = tuple(_immutable_matrix(result[i]) for i in range(len(matrices)))
-    qa = _qa(output, points, pairs, sizes, components, anchor, should_cancel)
-    return ControlPointFit(output, qa)
-
+    return ControlPointFit(output, _qa(output, points, pairs, sizes, components, anchor, should_cancel))
 
 def measure_control_points(
     transforms: Sequence[np.ndarray], control_points: Sequence[MosaicControlPoint], *,
@@ -478,7 +383,6 @@ def measure_control_points(
     should_cancel: Callable[[], bool] | None = None,
 ) -> MosaicQa:
     """Measure original-order canvas residuals and support connectivity, without fitting."""
-    matrices, points, pairs, sizes, anchor = _prepare(
-        transforms, control_points, dimensions, anchor, should_cancel)
+    matrices, points, pairs, sizes, anchor = _prepare(transforms, control_points, dimensions, anchor, should_cancel)
     components = _components(len(matrices), pairs, anchor, should_cancel)
     return _qa(matrices, points, pairs, sizes, components, anchor, should_cancel)

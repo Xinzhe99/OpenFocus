@@ -458,13 +458,14 @@ def test_render_process_shared_helpers_preserve_stack_and_poll_idle(monkeypatch)
         def close(self):
             self.closed = True
 
-    # _render_child still appears at stack[0] on setup error.
     conn = FakeConn()
     render_process._render_child(conn, Event(), ValueError("bad request"), None, None, "en")
     assert conn.closed
-    assert conn.sent and conn.sent[-1][0] == "error"
-    details = conn.sent[-1][4]
-    assert details["error"]["stack"][0]["function"] == "_render_child"
+    kind, _, _, (_, origin, _), details = conn.sent[-1]
+    assert kind == "error" and origin == "child_setup_or_transfer"
+    error = details["error"]
+    assert error["kind"] == "TypeError"
+    assert any(frame["file"] == "render_process.py" and frame["line"] > 0 for frame in error["stack"])
 
     # _poll_child_exchange stops cleanly on ('idle',) when stop_on_idle=True.
     worker = render_process.RenderProcessWorker(

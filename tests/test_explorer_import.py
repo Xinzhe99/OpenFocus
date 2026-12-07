@@ -1,4 +1,5 @@
 """External import requests retain their selection and wait for active work."""
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ import pytest
 pytest.importorskip("PyQt6")
 
 from PyQt6.QtCore import QEvent, QUrl
+from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import QApplication
 from core.app import OpenFocusApplication, PlatformFileHandler
 
@@ -16,8 +18,18 @@ class Timer:
     def __init__(self):
         self.delays = []
 
+    def isActive(self):
+        return bool(self.delays)
+
     def start(self, delay):
         self.delays.append(delay)
+
+
+def _write_pngs(paths):
+    pixels = QImage(1, 1, QImage.Format.Format_RGB32)
+    pixels.fill(0)
+    for path in paths:
+        assert pixels.save(str(path))
 
 
 def test_running_instance_keeps_reply_readable_until_client_disconnects(qapp):
@@ -27,7 +39,7 @@ def test_running_instance_keeps_reply_readable_until_client_disconnects(qapp):
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
     from core.app import _serve_instance_request
-    from tests.test_control_channel import wait_until
+    from tests._support import wait_until
 
     name = f'of-startup-{uuid4().hex}'
     server = QLocalServer()
@@ -51,12 +63,12 @@ def test_running_instance_keeps_reply_readable_until_client_disconnects(qapp):
         client.connectToServer(server.fullServerName())
         assert client.waitForConnected(1000)
         client.write(b'["frame.png"]\n')
-        assert wait_until(client.canReadLine)
+        assert wait_until(client.canReadLine, qapp=qapp)
         assert requests == ['["frame.png"]\n']
         assert client.state() == QLocalSocket.LocalSocketState.ConnectedState
         assert bytes(client.readLine()) == b'OK\n'
         client.disconnectFromServer()
-        assert wait_until(lambda: sip.isdeleted(connections[0]))
+        assert wait_until(lambda: sip.isdeleted(connections[0]), qapp=qapp)
     finally:
         client.abort()
         server.close()
@@ -67,48 +79,51 @@ def test_explorer_combines_folders_and_images_in_selection_order(tmp_path, monke
     folder.mkdir()
     first = folder / "frame2.png"
     second = folder / "frame10.png"
-    first.touch()
-    second.touch()
     image = tmp_path / "separate.png"
-    image.touch()
+    _write_pngs((first, second, image))
     selected = []
     source = SimpleNamespace(
         _folder_import_paths=lambda path, *, strict: [str(second), str(first)],
         load_image_files_from_icon=lambda paths: selected.extend(paths),
     )
-    app = SimpleNamespace(main_window=SimpleNamespace(source_manager=source))
-    monkeypatch.setattr(PlatformFileHandler, "is_image", lambda path: path.endswith(".png"))
+    app = SimpleNamespace(main_window=SimpleNamespace(source_manager=source),
+                          _import_queue=[], _import_processing=False, _import_timer=Timer())
+    monkeypatch.setattr(QApplication, "activeModalWidget", lambda: None)
 
-    OpenFocusApplication._process_explorer(app, [str(folder), str(image)])
+    OpenFocusApplication.queue_import(app, [str(folder), str(image)], explorer=True)
+    OpenFocusApplication._drain_import_queue(app)
 
     assert selected == [str(first), str(second), str(image)]
 
 
 def test_external_import_waits_for_worker_and_preserves_request(tmp_path, monkeypatch):
     state = {"busy": True}
-    source = SimpleNamespace(_reset_busy=lambda: state["busy"])
+    images = [tmp_path / "frame 1.png", tmp_path / "frame 2.png"]
+    _write_pngs(images)
+    paths = [str(image) for image in images]
     received = []
+    source = SimpleNamespace(_reset_busy=lambda: state["busy"], load_image_files_from_icon=received.append)
     request = tmp_path / "openfocus-shell-request.json"
-    request.write_text('["frame 1.png", "frame 2.png"]', encoding="utf-8")
+    request.write_text(json.dumps(paths), encoding="utf-8")
     timer = Timer()
     app = SimpleNamespace(
         main_window=SimpleNamespace(source_manager=source),
-        _import_queue=[(["frame 1.png", "frame 2.png"], True, str(request))],
+        _import_queue=[],
         _import_processing=False,
         _import_timer=timer,
-        _process_explorer=lambda paths: received.append(paths),
     )
     monkeypatch.setattr(QApplication, "activeModalWidget", lambda: None)
+    OpenFocusApplication.queue_import(app, paths, explorer=True, request_path=str(request))
 
     OpenFocusApplication._drain_import_queue(app)
     assert not received
     assert len(app._import_queue) == 1
-    assert timer.delays == [250]
+    assert timer.delays == [100, 250]
     assert request.exists()
 
     state["busy"] = False
     OpenFocusApplication._drain_import_queue(app)
-    assert received == [["frame 1.png", "frame 2.png"]]
+    assert received == [paths]
     assert not app._import_queue
 
     assert not request.exists()

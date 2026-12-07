@@ -13,18 +13,16 @@ def validate_sharpen_strength(value) -> int:
 
 def sharpen_output(image, should_cancel=None, *, strength=DEFAULT_SHARPEN_STRENGTH, thread_count=None):
     """Apply an unsharp mask to color channels at the requested strength percent."""
+    import cv2
+    from contextlib import nullcontext
     from core.registration import _check_cancel
     from core.resource_policy import require_memory
+    from utils.memory import scoped_opencv_threads
 
     strength = validate_sharpen_strength(strength)
     _check_cancel(should_cancel)
     if strength == 0:
         return image
-
-    import cv2
-    from contextlib import nullcontext
-    from utils.memory import scoped_opencv_threads
-
     require_memory(image.size * 12)
     color = image[..., :3] if image.ndim == 3 and image.shape[2] == 4 else image
     ctx = scoped_opencv_threads(thread_count or None) if color.size >= 262_144 else nullcontext()

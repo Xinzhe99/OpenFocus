@@ -20,87 +20,116 @@ from ui.context_help_diagrams import render_help_diagram
 from ui.right_panel import create_right_panel
 
 
-def test_context_help_beacon_click_pick_and_escape_restores_cursor(qapp):
+@pytest.fixture
+def help_host(qapp):
     owner = QWidget()
     layout = QVBoxLayout(owner)
+    manager = ContextHelpManager(owner)
+    yield owner, layout, manager
+    manager.uninstall()
+    owner.close()
+    owner.deleteLater()
+
+
+@pytest.fixture
+def make_help_window(qapp, tmp_path, monkeypatch):
+    from main import OpenFocus
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    created = []
+
+    def create(lang="zh"):
+        monkeypatch.setattr(trans, "current_lang", lang)
+        monkeypatch.setattr(OpenFocus, "_probe_stackmff_availability_async", lambda self: None)
+        monkeypatch.setattr(OpenFocus, "_probe_device_kind_async", lambda self: None)
+        window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+        created.append(window)
+        return window
+
+    yield create
+    for window in created:
+        _destroy_main_window(qapp, window)
+
+
+def _press_left(widget):
+    local = widget.rect().center()
+    press = QMouseEvent(
+        QMouseEvent.Type.MouseButtonPress,
+        local.toPointF(),
+        widget.mapToGlobal(local).toPointF(),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(widget, press)
+
+
+def test_context_help_beacon_click_pick_and_escape_restores_cursor(qapp, help_host):
+    owner, layout, manager = help_host
     beacon = ContextHelpBeacon(owner)
     target = QPushButton("Target", owner)
     register_help_target(target, "fusion")
     layout.addWidget(beacon)
     layout.addWidget(target)
-    manager = ContextHelpManager(owner)
     manager.attach_beacon(beacon)
     owner.resize(320, 180)
     owner.show()
     qapp.processEvents()
-    try:
-        assert QApplication.overrideCursor() is None
-        manager.toggle_pick_mode(beacon)
-        assert manager.mode() == "pick"
-        assert beacon.isChecked()
-        assert QApplication.overrideCursor() is not None
+    assert QApplication.overrideCursor() is None
+    manager.toggle_pick_mode(beacon)
+    assert manager.mode() == "pick"
+    assert beacon.isChecked()
+    assert QApplication.overrideCursor() is not None
 
-        esc = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
-        QApplication.sendEvent(owner, esc)
-        qapp.processEvents()
-        assert manager.mode() == "idle"
-        assert not beacon.isChecked()
-        assert QApplication.overrideCursor() is None
-    finally:
-        manager.uninstall()
-        owner.close()
-        owner.deleteLater()
+    esc = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(owner, esc)
+    qapp.processEvents()
+    assert manager.mode() == "idle"
+    assert not beacon.isChecked()
+    assert QApplication.overrideCursor() is None
 
 
-def test_dragging_beacon_onto_target_opens_illustrated_help(qapp, monkeypatch):
+def test_dragging_beacon_onto_target_opens_illustrated_help(qapp, monkeypatch, help_host):
     monkeypatch.setattr(trans, "current_lang", "zh")
-    owner = QWidget()
-    layout = QVBoxLayout(owner)
+    owner, layout, manager = help_host
     beacon = ContextHelpBeacon(owner)
     target = QPushButton("Fusion Area", owner)
     register_help_target(target, "fusion")
     layout.addWidget(beacon)
     layout.addWidget(target)
-    manager = ContextHelpManager(owner)
     manager.attach_beacon(beacon)
     owner.resize(360, 220)
     owner.show()
     qapp.processEvents()
-    try:
-        shown = []
+    shown = []
 
-        def capture():
-            dlg = owner.findChild(HelpDialog)
-            if dlg is None:
-                return
-            doc = dlg.text_browser.document()
-            img = doc.resource(QTextDocument.ResourceType.ImageResource.value, QUrl("parameter-help.png"))
-            shown.append((dlg.windowTitle(), doc.toPlainText(), img))
-            dlg.accept()
+    def capture():
+        dlg = owner.findChild(HelpDialog)
+        if dlg is None:
+            return
+        doc = dlg.text_browser.document()
+        img = doc.resource(QTextDocument.ResourceType.ImageResource.value, QUrl("parameter-help.png"))
+        shown.append((dlg.windowTitle(), doc.toPlainText(), img))
+        dlg.accept()
 
-        manager.begin_drag_help(beacon)
-        assert manager.mode() == "drag"
-        drop_pos = target.mapToGlobal(target.rect().center())
-        manager.update_pointer(drop_pos)
+    manager.begin_drag_help(beacon)
+    assert manager.mode() == "drag"
+    drop_pos = target.mapToGlobal(target.rect().center())
+    manager.update_pointer(drop_pos)
 
-        QTimer.singleShot(0, capture)
-        manager.finish_drag_help(drop_pos)
-        assert len(shown) == 1
-        title, text, img = shown[0]
-        assert title == trans.t("ctx_help_fusion_title")
-        assert trans.t("ctx_help_fusion_body") in text
-        assert isinstance(img, QImage) and not img.isNull()
-        assert QApplication.overrideCursor() is None
-    finally:
-        manager.uninstall()
-        owner.close()
-        owner.deleteLater()
+    QTimer.singleShot(0, capture)
+    manager.finish_drag_help(drop_pos)
+    assert len(shown) == 1
+    title, text, img = shown[0]
+    assert title == trans.t("ctx_help_fusion_title")
+    assert trans.t("ctx_help_fusion_body") in text
+    assert isinstance(img, QImage) and not img.isNull()
+    assert QApplication.overrideCursor() is None
 
 
-def test_hold_h_intercepts_click_in_dialog_and_skips_text_inputs(qapp, monkeypatch):
+def test_hold_h_intercepts_click_in_dialog_and_skips_text_inputs(qapp, monkeypatch, help_host):
     monkeypatch.setattr(trans, "current_lang", "en")
-    owner = QWidget()
-    lay = QVBoxLayout(owner)
+    owner, lay, manager = help_host
     edit = QLineEdit(owner)
     btn_clicks = {"n": 0}
     action_btn = QPushButton("Trigger", owner)
@@ -108,56 +137,37 @@ def test_hold_h_intercepts_click_in_dialog_and_skips_text_inputs(qapp, monkeypat
     register_help_target(action_btn, "render_action")
     lay.addWidget(edit)
     lay.addWidget(action_btn)
-    manager = ContextHelpManager(owner)
     owner.resize(320, 180)
     owner.show()
     qapp.processEvents()
-    try:
-        # While typing in a QLineEdit, bare H must NOT enter hold_h help mode.
-        edit.setFocus()
-        qapp.processEvents()
-        h_press = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_H, Qt.KeyboardModifier.NoModifier)
-        QApplication.sendEvent(edit, h_press)
-        assert manager.mode() == "idle"
-        assert QApplication.overrideCursor() is None
+    # While typing in a QLineEdit, bare H must NOT enter hold_h help mode.
+    edit.setFocus()
+    qapp.processEvents()
+    QApplication.sendEvent(edit, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_H, Qt.KeyboardModifier.NoModifier))
+    assert manager.mode() == "idle"
+    assert QApplication.overrideCursor() is None
 
-        # When focus is on a non-text widget, holding H enters hold_h and intercepts clicks.
-        action_btn.setFocus()
-        qapp.processEvents()
-        h_press = QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_H, Qt.KeyboardModifier.NoModifier)
-        QApplication.sendEvent(action_btn, h_press)
-        assert manager.mode() == "hold_h"
-        assert QApplication.overrideCursor() is not None
+    # When focus is on a non-text widget, holding H enters hold_h and intercepts clicks.
+    action_btn.setFocus()
+    qapp.processEvents()
+    QApplication.sendEvent(action_btn, QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_H, Qt.KeyboardModifier.NoModifier))
+    assert manager.mode() == "hold_h"
+    assert QApplication.overrideCursor() is not None
 
-        shown = []
+    shown = []
 
-        def capture():
-            dlg = owner.findChild(IllustratedHelpDialog)
-            if dlg is None:
-                return
+    def capture():
+        dlg = owner.findChild(IllustratedHelpDialog)
+        if dlg is not None:
             shown.append(dlg.windowTitle())
             dlg.accept()
 
-        QTimer.singleShot(0, capture)
-        local = action_btn.rect().center()
-        gp = action_btn.mapToGlobal(local)
-        press = QMouseEvent(
-            QMouseEvent.Type.MouseButtonPress,
-            local.toPointF(),
-            gp.toPointF(),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.NoModifier,
-        )
-        QApplication.sendEvent(action_btn, press)
-        qapp.processEvents()
-        assert btn_clicks["n"] == 0
-        assert shown == [trans.t("ctx_help_render_action_title")]
-        assert QApplication.overrideCursor() is None
-    finally:
-        manager.uninstall()
-        owner.close()
-        owner.deleteLater()
+    QTimer.singleShot(0, capture)
+    _press_left(action_btn)
+    qapp.processEvents()
+    assert btn_clicks["n"] == 0
+    assert shown == [trans.t("ctx_help_render_action_title")]
+    assert QApplication.overrideCursor() is None
 
 
 @pytest.mark.parametrize('theme', ['light', 'dark', 'gray'])
@@ -262,12 +272,10 @@ def test_render_more_menu_mirrors_queue_and_compare_buttons(qapp):
         parts.widget.deleteLater()
 
 
-def test_hold_h_works_inside_sub_dialogs(qapp, tmp_path, monkeypatch):
+def test_hold_h_works_inside_sub_dialogs(qapp, make_help_window):
     from dialogs.render_settings import RenderSettingsDialog
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
 
-    monkeypatch.setattr(trans, "current_lang", "zh")
-    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    window = make_help_window("zh")
     dlg = RenderSettingsDialog(window)
     try:
         dlg.show()
@@ -286,23 +294,12 @@ def test_hold_h_works_inside_sub_dialogs(qapp, tmp_path, monkeypatch):
 
         def capture():
             help_dlg = dlg.findChild(IllustratedHelpDialog) or window.findChild(IllustratedHelpDialog)
-            if help_dlg is None:
-                return
-            shown.append(help_dlg.windowTitle())
-            help_dlg.accept()
+            if help_dlg is not None:
+                shown.append(help_dlg.windowTitle())
+                help_dlg.accept()
 
         QTimer.singleShot(0, capture)
-        local = option.rect().center()
-        gp = option.mapToGlobal(local)
-        press = QMouseEvent(
-            QMouseEvent.Type.MouseButtonPress,
-            local.toPointF(),
-            gp.toPointF(),
-            Qt.MouseButton.LeftButton,
-            Qt.MouseButton.LeftButton,
-            Qt.KeyboardModifier.NoModifier,
-        )
-        QApplication.sendEvent(option, press)
+        _press_left(option)
         qapp.processEvents()
         assert shown == [trans.t("ctx_help_opt_reverse_order_title")]
         assert option.isChecked() == before
@@ -311,7 +308,6 @@ def test_hold_h_works_inside_sub_dialogs(qapp, tmp_path, monkeypatch):
     finally:
         dlg.close()
         dlg.deleteLater()
-        _destroy_main_window(qapp, window)
 
 
 def test_context_help_topic_catalog_is_complete_and_audited(qapp):
@@ -380,14 +376,11 @@ def test_widget_tip_fallback_and_form_label_resolution(qapp, monkeypatch):
         host.deleteLater()
 
 
-def test_advanced_settings_removes_inline_captions_and_covers_all_tabs(qapp, tmp_path, monkeypatch):
+def test_advanced_settings_removes_inline_captions_and_covers_all_tabs(make_help_window):
     from PyQt6.QtWidgets import QLabel
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
 
-    monkeypatch.setattr(trans, "current_lang", "zh")
-    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
-    dlg = AdvancedSettingsDialog(window)
+    dlg = AdvancedSettingsDialog(make_help_window("zh"))
     try:
         label_texts = {lbl.text() for lbl in dlg.findChildren(QLabel)}
         for banned in (
@@ -421,7 +414,6 @@ def test_advanced_settings_removes_inline_captions_and_covers_all_tabs(qapp, tmp
     finally:
         dlg.close()
         dlg.deleteLater()
-        _destroy_main_window(qapp, window)
 
 
 def test_subdialogs_resolve_specific_help_topics(qapp, tmp_path, monkeypatch):
@@ -569,15 +561,10 @@ def test_right_panel_icon_action_tooltips_and_help_beacon_labels(qapp, monkeypat
             parts.widget.deleteLater()
 
 
-def test_right_panel_method_help_buttons_open_localized_dialogs(qapp, tmp_path, monkeypatch):
+def test_right_panel_method_help_buttons_open_localized_dialogs(qapp, make_help_window):
     from dialogs.help import RegistrationHelpDialog, RenderMethodHelpDialog
-    from main import OpenFocus
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
 
-    monkeypatch.setattr(OpenFocus, "_probe_stackmff_availability_async", lambda self: None)
-    monkeypatch.setattr(OpenFocus, "_probe_device_kind_async", lambda self: None)
-    monkeypatch.setattr(trans, "current_lang", "en")
-    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    window = make_help_window("en")
     parts = window.right_panel_components
     shown = []
     observer = QTimer(window, interval=1)
@@ -619,33 +606,22 @@ def test_right_panel_method_help_buttons_open_localized_dialogs(qapp, tmp_path, 
             shown.clear()
     finally:
         observer.stop()
-        _destroy_main_window(qapp, window)
 
 
-def test_help_beacon_mounts_in_menubar_corner_and_retranslates_without_clipping(
-        qapp, tmp_path, monkeypatch):
-    from main import OpenFocus
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
+def test_help_beacon_mounts_in_menubar_corner_and_retranslates_without_clipping(qapp, make_help_window):
+    window = make_help_window("zh")
+    beacon = window.btn_context_help
+    menubar = window.menuBar()
+    assert beacon is not None
+    if not menubar.isNativeMenuBar():
+        corner = menubar.cornerWidget(Qt.Corner.TopRightCorner)
+        assert corner is not None and corner.isAncestorOf(beacon)
+        assert not window.right_panel_components.context_help_host.isVisible()
+        assert beacon.text() == "帮助（拖拽 / 按住 H）"
+        assert beacon.width() >= beacon.sizeHint().width()
 
-    monkeypatch.setattr(OpenFocus, "_probe_stackmff_availability_async", lambda self: None)
-    monkeypatch.setattr(OpenFocus, "_probe_device_kind_async", lambda self: None)
-    monkeypatch.setattr(trans, "current_lang", "zh")
-    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
-    try:
-        beacon = window.btn_context_help
-        menubar = window.menuBar()
-        assert beacon is not None
-        if not menubar.isNativeMenuBar():
-            corner = menubar.cornerWidget(Qt.Corner.TopRightCorner)
-            assert corner is not None and corner.isAncestorOf(beacon)
-            assert not window.right_panel_components.context_help_host.isVisible()
-            assert beacon.text() == "帮助（拖拽 / 按住 H）"
-            assert beacon.width() >= beacon.sizeHint().width()
-
-            trans.current_lang = "en"
-            window.update_ui_text()
-            qapp.processEvents()
-            assert beacon.text() == "Help (Drag / Hold H)"
-            assert beacon.width() >= beacon.sizeHint().width()
-    finally:
-        _destroy_main_window(qapp, window)
+        trans.current_lang = "en"
+        window.update_ui_text()
+        qapp.processEvents()
+        assert beacon.text() == "Help (Drag / Hold H)"
+        assert beacon.width() >= beacon.sizeHint().width()

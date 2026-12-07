@@ -33,11 +33,8 @@ class _WindowsShellApi:
         self._shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
         self._shell32.ILFree.argtypes = [ctypes.c_void_p]
         self._shell32.ILFree.restype = None
-        self._release_com = False
-        # The GUI thread normally already is an STA; S_FALSE still counts as
-        # a successful initialization and must be balanced by CoUninitialize.
-        result = self._ole32.CoInitializeEx(None, 0x2)
-        self._release_com = result in (0, 1)
+        # The GUI thread normally already is an STA; S_FALSE (1) still requires CoUninitialize.
+        self._release_com = self._ole32.CoInitializeEx(None, 0x2) in (0, 1)
 
     def il_create(self, path: str):
         return self._shell32.ILCreateFromPathW(path)
@@ -58,14 +55,12 @@ def _select_windows(path: str, *, api=None) -> bool:
     """Open Explorer with ``path`` selected using native shell APIs."""
     api = api or _WindowsShellApi()
     try:
-        pidl = api.il_create(path)
-        if not pidl:
+        if not (pidl := api.il_create(path)):
             return False
         try:
-            result = api.open_and_select(pidl)
+            return api.open_and_select(pidl) == 0
         finally:
             api.il_free(pidl)
-        return result == 0
     finally:
         api.release()
 
@@ -74,26 +69,20 @@ def selection_argv(path: str, *, platform: str | None = None) -> list[str]:
     """File-manager command that selects ``path``, where an argv is used."""
     path = os.path.abspath(os.fspath(path))
     platform = sys.platform if platform is None else platform
-    if platform == "darwin":
-        return ["open", "-R", path]
-    return []
+    return ["open", "-R", path] if platform == "darwin" else []
 
 
 def _start_detached(program: str, arguments: list[str], starter=None) -> bool:
-    starter = starter or (lambda program, arguments: QProcess.startDetached(
-        program, arguments))
+    starter = starter or (lambda p, a: QProcess.startDetached(p, a))
     try:
         result = starter(program, arguments)
     except OSError:
         return False
-    if isinstance(result, tuple):
-        result = result[0] if result else False
-    return bool(result)
+    return bool(result[0] if (isinstance(result, tuple) and result) else (False if isinstance(result, tuple) else result))
 
 
 def _open_parent(path: str, opener=None) -> bool:
-    opener = opener or (lambda directory: QDesktopServices.openUrl(
-        QUrl.fromLocalFile(directory)))
+    opener = opener or (lambda d: QDesktopServices.openUrl(QUrl.fromLocalFile(d)))
     try:
         return bool(opener(os.path.dirname(os.path.abspath(path))))
     except Exception:
@@ -105,12 +94,9 @@ class _LinuxReveal(QObject):
 
     def __init__(self, path, parent, on_finished, opener):
         super().__init__(parent)
-        self.path = path
-        self.on_finished = on_finished
-        self.opener = opener
-        self.done = False
+        self.path, self.on_finished, self.opener = path, on_finished, opener
+        self.done = self.timed_out = False
         self.process = QProcess(self)
-        self.timed_out = False
         self.process.setStandardOutputFile(QProcess.nullDevice())
         self.process.setStandardErrorFile(QProcess.nullDevice())
         self.timer = QTimer(self)
@@ -122,16 +108,15 @@ class _LinuxReveal(QObject):
             parent.destroyed.connect(self._parent_destroyed)
 
     def start(self):
-        program = shutil.which("dbus-send")
-        if not program:
+        if not (program := shutil.which("dbus-send")):
             self._complete(False)
             return
         uri = QUrl.fromLocalFile(self.path).toString().replace(",", "%2C")
-        self.process.start(program, ["--session", "--print-reply",
-                           "--dest=org.freedesktop.FileManager1",
-                           "/org/freedesktop/FileManager1",
-                           "org.freedesktop.FileManager1.ShowItems",
-                           f"array:string:{uri}", "string:"])
+        self.process.start(program, [
+            "--session", "--print-reply", "--dest=org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
+            f"array:string:{uri}", "string:",
+        ])
         if not self.done:
             self.timer.start(2000)
 
@@ -155,25 +140,21 @@ class _LinuxReveal(QObject):
             return
         self.done = True
         self.timer.stop()
-        success = selected or _open_parent(self.path, self.opener)
         try:
-            self.on_finished(bool(success))
+            self.on_finished(bool(selected or _open_parent(self.path, self.opener)))
         finally:
             self.deleteLater()
 
 
-def select_in_file_manager(path: str, *, parent, on_finished,
-                           platform: str | None = None, starter=None,
-                           opener=None, windows_select=None) -> None:
+def select_in_file_manager(path: str, *, parent, on_finished, platform: str | None = None,
+                           starter=None, opener=None, windows_select=None) -> None:
     """Reveal a fixed path and report whether the request was accepted."""
     path = os.path.abspath(os.fspath(path))
     platform = sys.platform if platform is None else platform
     if platform.startswith("win"):
         on_finished(bool((windows_select or _select_windows)(path)))
     elif platform.startswith("linux") or "bsd" in platform:
-        request = _LinuxReveal(path, parent, on_finished, opener)
-        request.start()
+        _LinuxReveal(path, parent, on_finished, opener).start()
     else:
         argv = selection_argv(path, platform=platform)
-        on_finished(_start_detached(argv[0], argv[1:], starter) if argv
-                    else _open_parent(path, opener))
+        on_finished(_start_detached(argv[0], argv[1:], starter) if argv else _open_parent(path, opener))

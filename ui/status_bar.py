@@ -9,11 +9,11 @@ from PyQt6.QtCore import QEvent, QSize, Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QLabel, QPushButton, QSizePolicy, QStatusBar, QStyle,
-    QStyleOption, QStylePainter, QWidget,
+    QLabel, QSizePolicy, QStatusBar, QStyle, QStyleOption, QStylePainter, QWidget,
 )
 
 from locales import trans
+from ui._qt_builders import make_button, make_hbox
 from utils.account_client import BASE_URL
 from utils.design_tokens import palette
 
@@ -31,12 +31,10 @@ class SponsorLink(QLabel):
         self.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self.setTextFormat(Qt.TextFormat.RichText)
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse
-                                     | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
+        self.setTextInteractionFlags(
+            Qt.TextInteractionFlag.LinksAccessibleByMouse | Qt.TextInteractionFlag.LinksAccessibleByKeyboard)
         self.linkActivated.connect(self._open)
-        self._language = None
-        self._placement = None
-        self._reply = None
+        self._language = self._placement = self._reply = None
         self._credit = self._text = ''
         self._url = QUrl()
         self._network = QNetworkAccessManager(self)
@@ -47,8 +45,7 @@ class SponsorLink(QLabel):
         self._colors = palette(theme)
         language = trans.current_lang
         if self._language != language:
-            self._language = language
-            self._placement = None
+            self._language, self._placement = language, None
             if self.isVisible():
                 self._fetch()
         self._update_content()
@@ -56,8 +53,7 @@ class SponsorLink(QLabel):
     def _update_content(self):
         locale = 'zh' if self._language == 'zh' else 'en'
         self._credit = trans.t('status_credit')
-        self._text, self._url = self._placement or (
-            trans.t('status_sponsor'), QUrl(f'{BASE_URL}/sponsor?lang={locale}'))
+        self._text, self._url = self._placement or (trans.t('status_sponsor'), QUrl(f'{BASE_URL}/sponsor?lang={locale}'))
         self.setAccessibleName(self._text)
         self.setAccessibleDescription(self._credit)
         self.setToolTip(escape(f'{self._credit}\n{self._text}'))
@@ -78,11 +74,10 @@ class SponsorLink(QLabel):
         metrics = self.fontMetrics()
         width = max(0, self.contentsRect().width() - 4)
         sponsor = metrics.elidedText(self._text, Qt.TextElideMode.ElideRight, width)
-        prefix_width = width - metrics.horizontalAdvance(sponsor + '   ·   ')
-        credit = metrics.elidedText(self._credit, Qt.TextElideMode.ElideRight, prefix_width)
+        credit = metrics.elidedText(self._credit, Qt.TextElideMode.ElideRight,
+                                    width - metrics.horizontalAdvance(sponsor + '   ·   '))
         prefix = f'{escape(credit)}&nbsp; · &nbsp;' if credit and credit != '…' else ''
-        self.setText(f'{prefix}<a href="sponsor" style="color:{self._colors["accentSoftText"]}">'
-                     f'{escape(sponsor)}</a>')
+        self.setText(f'{prefix}<a href="sponsor" style="color:{self._colors["accentSoftText"]}">{escape(sponsor)}</a>')
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -107,10 +102,10 @@ class SponsorLink(QLabel):
             return
         self._request_language = self._language
         request = QNetworkRequest(QUrl(f'{self._endpoint}?lang={self._language}'))
-        attribute = QNetworkRequest.Attribute
-        request.setAttribute(attribute.CookieLoadControlAttribute, QNetworkRequest.LoadControl.Manual)
-        request.setAttribute(attribute.CookieSaveControlAttribute, QNetworkRequest.LoadControl.Manual)
-        request.setAttribute(attribute.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
+        attr = QNetworkRequest.Attribute
+        request.setAttribute(attr.CookieLoadControlAttribute, QNetworkRequest.LoadControl.Manual)
+        request.setAttribute(attr.CookieSaveControlAttribute, QNetworkRequest.LoadControl.Manual)
+        request.setAttribute(attr.RedirectPolicyAttribute, QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
         request.setRawHeader(b'Accept', b'application/json')
         request.setTransferTimeout(5000)
         self._reply = self._network.get(request)
@@ -162,42 +157,35 @@ class SponsorLink(QLabel):
         super().keyPressEvent(event)
 
 
+def _flat_action_button(key, object_name, slot, parent):
+    btn = make_button(trans.t(key), slot, object_name=object_name, parent=parent)
+    btn.setFlat(True)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.hide()
+    return btn
+
+
 class WorkspaceStatusBar(QStatusBar):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setSizeGripEnabled(False)
         content = QWidget(self)
-        self._row = QHBoxLayout(content)
-        self._row.setContentsMargins(4, 0, 0, 0)
-        self._row.setSpacing(6)
+        self._row = make_hbox(content, margins=(4, 0, 0, 0), spacing=6)
         self._message_label = QLabel(content)
         self._message_label.setTextFormat(Qt.TextFormat.PlainText)
-        self._message_label.setSizePolicy(QSizePolicy.Policy.Ignored,
-                                          QSizePolicy.Policy.Preferred)
+        self._message_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._row.addWidget(self._message_label, 1)
         self._copy_paths = ()
-        self._copy_button = QPushButton(trans.t('export_copy_path'), content)
-        self._copy_button.setObjectName('statusCopyPathButton')
-        self._copy_button.setFlat(True)
-        self._copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._copy_button.clicked.connect(self._copy_active_paths)
-        self._copy_button.hide()
+        self._copy_button = _flat_action_button('export_copy_path', 'statusCopyPathButton', self._copy_active_paths, content)
         self._row.addWidget(self._copy_button, 0)
-        self._reveal_path = ''
-        self._reveal_message = ''
-        self._reveal_button = QPushButton(trans.t('share_reveal'), content)
-        self._reveal_button.setObjectName('statusRevealButton')
-        self._reveal_button.setFlat(True)
-        self._reveal_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._reveal_button.setSizePolicy(QSizePolicy.Policy.Maximum,
-                                          QSizePolicy.Policy.Fixed)
-        self._reveal_button.clicked.connect(self._reveal_active_path)
-        self._reveal_button.hide()
+        self._reveal_path = self._reveal_message = ''
+        self._reveal_button = _flat_action_button('share_reveal', 'statusRevealButton', self._reveal_active_path, content)
+        self._reveal_button.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         self._row.addWidget(self._reveal_button, 0)
         self.addPermanentWidget(content, 1)
         self._review_text = ''
-        self.messageChanged.connect(self._update_message_label)
         self._sponsor = None
+        self.messageChanged.connect(self._update_message_label)
 
     def add_sponsor(self, label):
         self._sponsor = label
@@ -233,12 +221,10 @@ class WorkspaceStatusBar(QStatusBar):
 
         if not self._copy_paths:
             return
-        copied = copy_export_paths(self._copy_paths)
-        feedback = trans.t('export_path_copied' if copied else 'msg_share_clipboard_failed')
+        feedback = trans.t('export_path_copied' if copy_export_paths(self._copy_paths) else 'msg_share_clipboard_failed')
         self._copy_button.setToolTip(feedback)
         self._copy_button.setAccessibleDescription(feedback)
-        QToolTip.showText(self._copy_button.mapToGlobal(self._copy_button.rect().bottomLeft()),
-                          feedback, self._copy_button)
+        QToolTip.showText(self._copy_button.mapToGlobal(self._copy_button.rect().bottomLeft()), feedback, self._copy_button)
 
     def show_path_message(self, message: str, path: str, timeout: int = 8000) -> None:
         """Show a transient message paired with an inline Show in Folder button."""
@@ -266,8 +252,7 @@ class WorkspaceStatusBar(QStatusBar):
             self._reveal_button.hide()
 
     def _reveal_active_path(self) -> None:
-        path = self._reveal_path
-        if not path:
+        if not (path := self._reveal_path):
             return
         from utils.file_manager import select_in_file_manager
         from utils.ui_utils import show_error_box
@@ -275,8 +260,7 @@ class WorkspaceStatusBar(QStatusBar):
 
         def finished(opened, error=None):
             if not opened and not sip.isdeleted(window) and not getattr(window, '_shutting_down', False):
-                show_error_box(window, trans.t('msg_share_failed_title'),
-                               trans.t('msg_share_reveal_failed'), error or path)
+                show_error_box(window, trans.t('msg_share_failed_title'), trans.t('msg_share_reveal_failed'), error or path)
 
         try:
             select_in_file_manager(path, parent=window, on_finished=finished)
@@ -293,8 +277,6 @@ class WorkspaceStatusBar(QStatusBar):
             self._bind_reveal_path('')
 
     def paintEvent(self, event):
-        # Qt's timed messages use our label. Only paint the background here
-        # so the native message cannot overlap progress or the cancel button.
         painter = QStylePainter(self)
         option = QStyleOption()
         option.initFrom(self)

@@ -7,6 +7,7 @@ import pytest
 
 from core import source_frames as sources
 from core.render_context import build_render_context
+from tests.test_retouch import _dialog
 
 
 def _wait(predicate, qtest, steps=500):
@@ -271,9 +272,7 @@ def test_selected_retouch_preview_yields_and_releases_the_bulk_queue(qapp, tmp_p
 
 
 def test_dialog_shows_bounded_display_until_the_full_frame_arrives(qapp, monkeypatch):
-    from PyQt6.QtTest import QTest
     from controllers.output_manager import OutputRecord
-    from dialogs.retouch import RetouchDialog
 
     base = np.full((300, 300, 3), 60, np.uint8)
     frames = [np.full((280, 270, 3), 180, np.uint8), np.full((260, 250, 3), 220, np.uint8)]
@@ -283,10 +282,8 @@ def test_dialog_shows_bounded_display_until_the_full_frame_arrives(qapp, monkeyp
         replace(context.frames[1], image=frames[1], offset_x=50, offset_y=40),
     ))
     record = OutputRecord.create(base, "result.png", context=context)
-    dialog = RetouchDialog(None, record=record, apply_callback=lambda *_: (True, ""))
-    dialog.show()
+    dialog, _ = _dialog(qapp, record=record)
     try:
-        assert _wait(lambda: dialog._source_ready, QTest)
         dialog.doc.source_navigation_previews[1] = None
         monkeypatch.setattr(dialog, "_finish_source_request", lambda: None)
         dialog._select_frame(1)
@@ -315,19 +312,15 @@ def test_dialog_shows_bounded_display_until_the_full_frame_arrives(qapp, monkeyp
 
 
 def test_dialog_keeps_bounded_displays_within_the_navigation_budget(qapp, monkeypatch):
-    from PyQt6.QtTest import QTest
     from controllers.output_manager import OutputRecord
-    from dialogs.retouch import RetouchDialog
     from utils import retouch
 
     base = np.full((64, 64, 3), 60, np.uint8)
     context = build_render_context([base] * 3, base, filenames=["a.png", "b.png", "c.png"],
                                    algorithm="test")
     record = OutputRecord.create(base, "result.png", context=context)
-    dialog = RetouchDialog(None, record=record, apply_callback=lambda *_: (True, ""))
-    dialog.show()
+    dialog, _ = _dialog(qapp, record=record)
     try:
-        assert _wait(lambda: dialog._source_ready, QTest)
         dialog.doc.source_navigation_previews[:] = [None, None, None]
         display = np.zeros((10, 10, 3), np.uint8)
         monkeypatch.setattr(retouch, "_NAVIGATION_PREVIEW_BYTES", display.nbytes * 2)

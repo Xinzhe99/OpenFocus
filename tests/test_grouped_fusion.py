@@ -16,8 +16,16 @@ from core.registration import RegistrationCancelled
 def _files(tmp_path, values, dtype=np.uint8):
     paths = []
     for index, value in enumerate(values):
-        path = tmp_path / f'{index}.png'
-        image = np.full((8, 9, 3), value, dtype=dtype)
+        path = tmp_path / f"{index}.png"
+        assert cv2.imwrite(str(path), np.full((8, 9, 3), value, dtype=dtype))
+        paths.append(path)
+    return paths
+
+
+def _write_same(tmp_path, image, count=5):
+    paths = []
+    for index in range(count):
+        path = tmp_path / f"{index}.png"
         assert cv2.imwrite(str(path), image)
         paths.append(path)
     return paths
@@ -110,11 +118,7 @@ def test_real_fusion_of_identical_frames_matches_full_stack(tmp_path, dtype, sca
     y, x = np.indices((48, 48))
     pattern = (((x * 7 + y * 11) % 200 + 20) * scale).astype(dtype)
     image = np.repeat(pattern[..., None], 3, axis=2)
-    paths = []
-    for index in range(5):
-        path = tmp_path / f'{index}.png'
-        assert cv2.imwrite(str(path), image)
-        paths.append(path)
+    paths = _write_same(tmp_path, image)
     fusion = MultiFocusFusion(algorithm='guided_filter', use_gpu=False, exposure_match=False)
 
     def fuse(images):
@@ -182,28 +186,22 @@ def test_resource_admission_precedes_decoding(tmp_path, monkeypatch, scratch_roo
     assert not list(scratch_root.iterdir())
 
 
-def test_actual_memory_budget_rejects_group(tmp_path, monkeypatch):
-    paths = _files(tmp_path, range(3))
-    gib = 1024 ** 3
-    snapshot = resource_policy.ResourceSnapshot(available_ram=gib + 1024,
-                                                total_ram=2 * gib,
-                                                physical_cores=2, logical_cpus=2)
-    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *args: snapshot)
-    monkeypatch.setattr(grouped, 'decode_image', lambda path: pytest.fail('decoded over ceiling'))
-    with pytest.raises(resource_policy.ResourceLimitError):
-        grouped.grouped_fuse(paths, 2, 0, np.maximum.reduce)
-
-
-def test_configured_memory_limit_rejects_group(tmp_path, monkeypatch):
+@pytest.mark.parametrize("avail_gib,total_gib,override", [
+    (1 + 1024 / (1024 ** 3), 2, None),
+    (8, 16, 1000),
+])
+def test_memory_budget_rejects_group(tmp_path, monkeypatch, avail_gib, total_gib, override):
     from core import multi_focus_fusion
+
     paths = _files(tmp_path, range(3))
     gib = 1024 ** 3
-    snapshot = resource_policy.ResourceSnapshot(available_ram=8 * gib,
-                                                total_ram=16 * gib,
-                                                physical_cores=2, logical_cpus=2)
-    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *args: snapshot)
-    monkeypatch.setattr(multi_focus_fusion, 'memory_budget_bytes', lambda: 1000)
-    monkeypatch.setattr(grouped, 'decode_image', lambda path: pytest.fail('decoded over ceiling'))
+    snapshot = resource_policy.ResourceSnapshot(
+        available_ram=int(avail_gib * gib), total_ram=total_gib * gib, physical_cores=2, logical_cpus=2,
+    )
+    monkeypatch.setattr(resource_policy, "probe_resources", lambda *args: snapshot)
+    if override is not None:
+        monkeypatch.setattr(multi_focus_fusion, "memory_budget_bytes", lambda: override)
+    monkeypatch.setattr(grouped, "decode_image", lambda path: pytest.fail("decoded over ceiling"))
     with pytest.raises(resource_policy.ResourceLimitError):
         grouped.grouped_fuse(paths, 2, 0, np.maximum.reduce)
 
@@ -332,11 +330,7 @@ def test_different_crops_and_singleton_keep_source_coordinates(tmp_path, admitte
     from core.registration import _record_grouped_crop
     y, x = np.indices((48, 52))
     image = np.stack([x, y, x + y], axis=-1).astype(dtype)
-    paths = []
-    for index in range(5):
-        path = tmp_path / f'{index}.png'
-        assert cv2.imwrite(str(path), image)
-        paths.append(path)
+    paths = _write_same(tmp_path, image)
     calls = []
 
     def fuse(images):
@@ -358,11 +352,7 @@ def test_real_registration_preserves_coordinates_across_rounds(tmp_path):
     from core import registration as registration_module
     y, x = np.indices((64, 68))
     image = np.stack([x, y, x + y], axis=-1).astype(np.uint8)
-    paths = []
-    for index in range(5):
-        path = tmp_path / f'{index}.png'
-        assert cv2.imwrite(str(path), image)
-        paths.append(path)
+    paths = _write_same(tmp_path, image)
     registration = registration_module.ImageRegistration(method='openfocus')
 
     def fuse(images):

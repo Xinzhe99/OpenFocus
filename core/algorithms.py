@@ -1,12 +1,9 @@
-"""Explicit, dependency-free algorithm metadata and parameter validation.
-
-Runners and capability hooks are imported only when execution needs them.
-"""
+"""Explicit, dependency-free algorithm metadata and parameter validation."""
+from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import import_module
 import math
 from numbers import Real
-from collections.abc import Mapping
 from typing import cast
 
 
@@ -88,47 +85,53 @@ class RegistrationAlgorithm:
 
 
 FUSION_FAMILY_ORDER = ('openfocus', 'stackmff', 'other')
-
 _FUSION: dict[str, FusionAlgorithm] = {}
 _REGISTRATION: dict[str, RegistrationAlgorithm] = {}
 
-_FUSION_RESERVED = frozenset(('self', 'fusion', 'images', 'input_source', 'img_resize',
-    'parameters', 'thread_count', 'model_path', 'execution_plan', 'block_size',
-    'algorithm', 'overlap', 'should_cancel', 'progress_callback', 'exposure_gains',
-    'deferred_exposure', 'source_all_uint8', 'depth_override', 'tile_size', 'tile_overlap',
-    'focus_callback', 'algorithm_block_size', '_depth_override_is_codes'))
-_TILE_RESERVED = frozenset(('imgs', 'img_dir', 'tile_coords', 'h', 'w', 'height',
-                            'width', 'channels', 'out_dtype'))
+_FUSION_RESERVED = frozenset((
+    'self', 'fusion', 'images', 'input_source', 'img_resize', 'parameters', 'thread_count',
+    'model_path', 'execution_plan', 'block_size', 'algorithm', 'overlap', 'should_cancel',
+    'progress_callback', 'exposure_gains', 'deferred_exposure', 'source_all_uint8',
+    'depth_override', 'tile_size', 'tile_overlap', 'focus_callback', 'algorithm_block_size',
+    '_depth_override_is_codes'))
+_TILE_RESERVED = frozenset(('imgs', 'img_dir', 'tile_coords', 'h', 'w', 'height', 'width', 'channels', 'out_dtype'))
 _NEURAL_TILE_RESERVED = frozenset(('prepare', 'label', 'default_weights', 'mode_normalizer'))
-_NEURAL_TILE_RUNNERS = frozenset(('core.multi_focus_fusion:MultiFocusFusion._fuse_tiled_ai_batched',
-                                  'core.multi_focus_fusion:MultiFocusFusion._fuse_tiled_stackmffv4',
-                                  'core.multi_focus_fusion:MultiFocusFusion._fuse_tiled_stackmff'))
-_DEPTH_RESERVED = frozenset(('images', 'model_path', 'use_gpu', 'progress_callback',
-                             'should_cancel', 'thread_count', 'resource_preference',
-                             'execution_plan', 'block_size'))
-_REGISTRATION_RESERVED = frozenset(('self', 'registration', 'images', 'input_source',
-                                    'thread_count', 'should_cancel', 'output_path'))
+_NEURAL_TILE_RUNNERS = frozenset((
+    'core.multi_focus_fusion:MultiFocusFusion._fuse_tiled_ai_batched',
+    'core.multi_focus_fusion:MultiFocusFusion._fuse_tiled_stackmffv4',
+    'core.multi_focus_fusion:MultiFocusFusion._fuse_tiled_stackmff'))
+_DEPTH_RESERVED = frozenset((
+    'images', 'model_path', 'use_gpu', 'progress_callback', 'should_cancel',
+    'thread_count', 'resource_preference', 'execution_plan', 'block_size'))
+_REGISTRATION_RESERVED = frozenset((
+    'self', 'registration', 'images', 'input_source', 'thread_count', 'should_cancel', 'output_path'))
+_FUSION_BOOL_FIELDS = (
+    'parallel_frames', 'ordered_plan', 'neural', 'sort_frames', 'promotes_color',
+    'default_exposure_match', 'default_base_correct', 'order_sensitive',
+    'external_tiling_default', 'external_tiling_supported', 'streaming_sources',
+    'experimental', 'legacy', 'opencl', 'tile_on_memory_pressure',
+    'supports_live_preview', 'manual_tiling_supported', 'tile_threshold_configurable')
 
 
-def _validate_namespace(id, role, parameters, reserved):
+def _validate_namespace(id: str, role: str, parameters: tuple[ParameterSpec, ...], reserved: frozenset[str]) -> None:
     for parameter in parameters:
         if parameter.key in reserved:
             raise ValueError(f'{role} algorithm {id!r} parameter {parameter.key!r} is reserved')
 
 
-def _path(path):
+def _path(path: object) -> None:
     if not isinstance(path, str) or path.count(':') != 1:
         raise ValueError(f'Invalid lazy callable path: {path!r}')
     module, attrs = path.split(':')
-    if not module or not attrs or any(not part.isidentifier() for part in (module + '.' + attrs).split('.')):
+    if not module or not attrs or any(not part.isidentifier() for part in f'{module}.{attrs}'.split('.')):
         raise ValueError(f'Invalid lazy callable path: {path!r}')
 
 
-def resolve_runner(path):
+def resolve_runner(path: str):
     """Resolve ``module:Class.nested_callable`` without eager backend imports."""
     _path(path)
     module, attrs = path.split(':')
-    result = import_module(module)
+    result: object = import_module(module)
     for attr in attrs.split('.'):
         result = getattr(result, attr)
     if not callable(result):
@@ -136,7 +139,7 @@ def resolve_runner(path):
     return result
 
 
-def _finite_number(value):
+def _finite_number(value: object) -> bool:
     if isinstance(value, bool) or not isinstance(value, Real):
         return False
     try:
@@ -145,32 +148,33 @@ def _finite_number(value):
         return False
 
 
-def validate_parameter(spec, value):
+def validate_parameter(spec: ParameterSpec, value: object):
     if spec.choices:
         if not any(type(value) is type(choice) and value == choice for choice in spec.choices):
             raise ValueError(f'Invalid choice for {spec.key}: {value!r}')
         return value
     if not _finite_number(value):
         raise ValueError(f'{spec.key} must be a finite number')
+    num = cast(float, value)
     if spec.decimals == 0:
-        if int(value) != value:
+        if int(num) != num:
             raise ValueError(f'{spec.key} must be an integer')
-        value = int(value)
+        resolved: int | float = int(num)
     else:
-        value = float(value)
-    if spec.minimum is not None and value < spec.minimum:
+        resolved = float(num)
+    if spec.minimum is not None and resolved < cast(float, spec.minimum):
         raise ValueError(f'{spec.key} must be at least {spec.minimum}')
-    if spec.maximum is not None and value > spec.maximum:
+    if spec.maximum is not None and resolved > cast(float, spec.maximum):
         raise ValueError(f'{spec.key} must be at most {spec.maximum}')
-    if spec.odd and value % 2 != 1:
+    if spec.odd and resolved % 2 != 1:
         raise ValueError(f'{spec.key} must be odd')
-    return value
+    return resolved
 
 
-def _parameters(specs):
+def _parameters(specs: object) -> None:
     if not isinstance(specs, tuple):
         raise ValueError('Parameter descriptors must be a tuple')
-    keys = set()
+    keys: set[str] = set()
     for spec in specs:
         if (not isinstance(spec, ParameterSpec) or not isinstance(spec.key, str)
                 or not spec.key.isidentifier() or not isinstance(spec.label_key, str) or not spec.label_key):
@@ -178,9 +182,11 @@ def _parameters(specs):
         if spec.key in keys:
             raise ValueError(f'Duplicate parameter: {spec.key}')
         keys.add(spec.key)
-        if not isinstance(spec.choices, tuple) or not isinstance(spec.decimals, int) or isinstance(spec.decimals, bool) or spec.decimals < 0:
+        if (not isinstance(spec.choices, tuple) or not isinstance(spec.decimals, int)
+                or isinstance(spec.decimals, bool) or spec.decimals < 0):
             raise ValueError(f'Invalid parameter schema: {spec.key}')
-        if not isinstance(spec.choice_labels, tuple) or (spec.choice_labels and len(spec.choice_labels) != len(spec.choices)):
+        if not isinstance(spec.choice_labels, tuple) or (
+                spec.choice_labels and len(spec.choice_labels) != len(spec.choices)):
             raise ValueError(f'Choice labels must match choices: {spec.key}')
         if any(not isinstance(label, str) or not label for label in spec.choice_labels):
             raise ValueError(f'Invalid choice label: {spec.key}')
@@ -190,7 +196,8 @@ def _parameters(specs):
                 spec.whole_level_editor and (spec.choices or spec.step != 1)):
             raise ValueError(f'Invalid whole-level editor: {spec.key}')
         if spec.choices:
-            if any(not isinstance(v, (str, int, float, bool)) or isinstance(v, float) and not math.isfinite(v) for v in spec.choices):
+            if any(not isinstance(v, (str, int, float, bool))
+                   or (isinstance(v, float) and not math.isfinite(v)) for v in spec.choices):
                 raise ValueError(f'Invalid choices: {spec.key}')
             if len({(type(v), v) for v in spec.choices}) != len(spec.choices):
                 raise ValueError(f'Duplicate choices: {spec.key}')
@@ -199,16 +206,15 @@ def _parameters(specs):
                 if bound is not None and not _finite_number(bound):
                     raise ValueError(f'Invalid numeric schema: {spec.key}')
             if spec.step is None or cast(float, spec.step) <= 0 or (
-                spec.minimum is not None and spec.maximum is not None
-                and cast(float, spec.minimum) > cast(float, spec.maximum)
-            ):
+                    spec.minimum is not None and spec.maximum is not None
+                    and cast(float, spec.minimum) > cast(float, spec.maximum)):
                 raise ValueError(f'Invalid numeric bounds: {spec.key}')
             if spec.odd and spec.decimals:
                 raise ValueError(f'Odd parameters must be integers: {spec.key}')
         validate_parameter(spec, spec.default)
 
 
-def _identity(spec):
+def _identity(spec: FusionAlgorithm | RegistrationAlgorithm) -> None:
     if (not isinstance(spec.id, str) or not spec.id.isidentifier()
             or not isinstance(spec.label_key, str) or not spec.label_key or not isinstance(spec.file_tag, str)
             or (spec.hint_key is not None and not isinstance(spec.hint_key, str))):
@@ -216,7 +222,7 @@ def _identity(spec):
     _parameters(spec.parameters)
 
 
-def register_fusion(spec):
+def register_fusion(spec: FusionAlgorithm) -> None:
     if not isinstance(spec, FusionAlgorithm):
         raise ValueError('Expected FusionAlgorithm')
     _identity(spec)
@@ -232,11 +238,7 @@ def register_fusion(spec):
     _validate_namespace(spec.id, 'fusion', spec.parameters, reserved)
     if not isinstance(spec.display_name, str) or not spec.display_name or not spec.file_tag:
         raise ValueError('Fusion display name and file tag are required')
-    for field in ('parallel_frames', 'ordered_plan', 'neural', 'sort_frames', 'promotes_color',
-                  'default_exposure_match', 'default_base_correct', 'order_sensitive',
-                  'external_tiling_default', 'external_tiling_supported', 'streaming_sources',
-                  'experimental', 'legacy', 'opencl', 'tile_on_memory_pressure',
-                  'supports_live_preview', 'manual_tiling_supported', 'tile_threshold_configurable'):
+    for field in _FUSION_BOOL_FIELDS:
         if not isinstance(getattr(spec, field), bool):
             raise ValueError(f'{field} must be boolean')
     if type(spec.base_frame_side) is not str or spec.base_frame_side not in ('first', 'last'):
@@ -251,15 +253,13 @@ def register_fusion(spec):
         raise ValueError(f'Invalid fusion family: {spec.family!r}')
     if spec.resize_interpolation not in ('linear', 'area'):
         raise ValueError(f'Invalid source resize interpolation: {spec.resize_interpolation!r}')
-    if spec.weights is not None:
-        if (not isinstance(spec.weights, str)
-                or not spec.weights.startswith('weights/')
-                or spec.weights.count('/') != 1
-                or not spec.weights.split('/', 1)[1].endswith('.onnx')):
-            raise ValueError('weights must be weights/<file>.onnx')
+    if spec.weights is not None and (
+            not isinstance(spec.weights, str) or not spec.weights.startswith('weights/')
+            or spec.weights.count('/') != 1 or not spec.weights.split('/', 1)[1].endswith('.onnx')):
+        raise ValueError('weights must be weights/<file>.onnx')
     _path(spec.runner)
-    for hook in (spec.environment, spec.resource_estimator, spec.roi, spec.tile_decider,
-                 spec.tile_runner, spec.depth_planner):
+    for hook in (spec.environment, spec.resource_estimator, spec.roi,
+                 spec.tile_decider, spec.tile_runner, spec.depth_planner):
         if hook is not None:
             _path(hook)
     if spec.depth is not None:
@@ -274,7 +274,7 @@ def register_fusion(spec):
     _FUSION[spec.id] = spec
 
 
-def register_registration(spec):
+def register_registration(spec: RegistrationAlgorithm) -> None:
     if not isinstance(spec, RegistrationAlgorithm):
         raise ValueError('Expected RegistrationAlgorithm')
     _identity(spec)
@@ -295,14 +295,14 @@ def register_registration(spec):
         raise ValueError('none must be an empty alignment')
     for step in spec.steps:
         get_registration(step)
-    inherited = {parameter.key: parameter for parameter in registration_parameter_specs(spec.steps)}
+    inherited = {p.key: p for p in registration_parameter_specs(spec.steps)}
     for parameter in spec.parameters:
         if parameter.key in inherited and inherited[parameter.key] != parameter:
             raise ValueError(f'Conflicting composite registration parameter: {parameter.key}')
     _REGISTRATION[spec.id] = spec
 
 
-def fusion_algorithms():
+def fusion_algorithms() -> tuple[FusionAlgorithm, ...]:
     return tuple(_FUSION.values())
 
 
@@ -319,40 +319,39 @@ def live_preview_fusion_ids() -> tuple[str, ...]:
     return tuple(spec.id for spec in _FUSION.values() if spec.supports_live_preview)
 
 
-def registration_algorithms():
+def registration_algorithms() -> tuple[RegistrationAlgorithm, ...]:
     return tuple(_REGISTRATION.values())
 
 
-def depth_algorithms():
+def depth_algorithms() -> tuple[FusionAlgorithm, ...]:
     return tuple(spec for spec in _FUSION.values() if spec.depth is not None)
 
 
-def get_fusion(id):
+def get_fusion(id: str) -> FusionAlgorithm:
     try:
         return _FUSION[id]
     except (KeyError, TypeError):
         raise ValueError(f'Unknown fusion algorithm: {id!r}') from None
 
 
-def get_registration(id):
+def get_registration(id: str) -> RegistrationAlgorithm:
     try:
         return _REGISTRATION[id]
     except (KeyError, TypeError):
         raise ValueError(f'Unknown registration algorithm: {id!r}') from None
 
 
-def _resolve(specs, values):
+def _resolve(specs: tuple[ParameterSpec, ...], values: Mapping[str, object] | None) -> dict[str, object]:
     if values is not None and not isinstance(values, Mapping):
         raise ValueError('Algorithm parameters must be a mapping')
     values = {} if values is None else values
-    known = {spec.key for spec in specs}
-    unknown = set(values) - known
+    unknown = set(values) - {spec.key for spec in specs}
     if unknown:
         raise ValueError(f'Unknown algorithm parameters: {", ".join(sorted(map(str, unknown)))}')
     return {spec.key: validate_parameter(spec, values.get(spec.key, spec.default)) for spec in specs}
 
 
-def resolve_fusion_parameters(id, values=None, depth=False):
+def resolve_fusion_parameters(id: str, values: Mapping[str, object] | None = None, depth: bool = False) -> dict[str, object]:
     spec = get_fusion(id)
     if depth:
         if spec.depth is None:
@@ -361,35 +360,35 @@ def resolve_fusion_parameters(id, values=None, depth=False):
     return _resolve(spec.parameters, values)
 
 
-def migrate_openfocus_parameters(method, values):
+def migrate_openfocus_parameters(method: str, values: Mapping[str, object]) -> dict[str, object]:
     """Translate earlier parameter units at versioned persistence boundaries."""
-    values = dict(values)
+    migrated: dict[str, object] = dict(values)
     if method not in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
-        return values
-    if 'kernel_size' in values:
-        kernel = values.pop('kernel_size')
+        return migrated
+    if 'kernel_size' in migrated:
+        kernel = migrated.pop('kernel_size')
         if isinstance(kernel, bool) or not isinstance(kernel, int) or kernel < 1 or kernel % 2 != 1:
             raise ValueError('invalid stored OpenFocus kernel_size')
         if method == 'openfocus_c':
             raise ValueError('kernel_size was not an OpenFocus C parameter')
-        values.setdefault('radius', max(1, kernel // 2))
+        migrated.setdefault('radius', max(1, kernel // 2))
     old_key = 'depth_smoothing' if method == 'openfocus_b' else 'blend_smoothing'
-    if old_key in values:
-        value = values.pop(old_key)
-        if not _finite_number(value) or not 0 <= value <= 8:
+    if old_key in migrated:
+        value = migrated.pop(old_key)
+        if not _finite_number(value) or not 0 <= cast(float, value) <= 8:
             raise ValueError('invalid stored OpenFocus smoothing')
         scale = .24 if method == 'openfocus_b' else .6 if method == 'openfocus_c' else 1.
-        values.setdefault('smoothing', value / scale)
+        migrated.setdefault('smoothing', cast(float, value) / scale)
     if method == 'openfocus_b':
-        values.setdefault('feather', 0)
-    return values
+        migrated.setdefault('feather', 0)
+    return migrated
 
 
-def fusion_defaults(id, depth=False):
+def fusion_defaults(id: str, depth: bool = False) -> dict[str, object]:
     return resolve_fusion_parameters(id, depth=depth)
 
 
-def alignment_steps(id_or_steps):
+def alignment_steps(id_or_steps: str | tuple[str, ...] | list[str]) -> tuple[str, ...]:
     if isinstance(id_or_steps, str):
         spec = get_registration(id_or_steps)
         if spec.runner is not None:
@@ -400,12 +399,11 @@ def alignment_steps(id_or_steps):
     return tuple(atom for step in id_or_steps for atom in alignment_steps(step))
 
 
-def registration_parameter_specs(id):
-    steps = alignment_steps(id)
-    specs = []
+def registration_parameter_specs(id: str | tuple[str, ...] | list[str]) -> tuple[ParameterSpec, ...]:
+    specs: list[ParameterSpec] = []
     if isinstance(id, str):
         specs.extend(get_registration(id).parameters)
-    for step in steps:
+    for step in alignment_steps(id):
         for parameter in get_registration(step).parameters:
             existing = next((item for item in specs if item.key == parameter.key), None)
             if existing is not None and existing != parameter:
@@ -415,25 +413,35 @@ def registration_parameter_specs(id):
     return tuple(specs)
 
 
-def _normalize_registration_values(specs, values):
+def _normalize_registration_values(
+    specs: tuple[ParameterSpec, ...],
+    values: Mapping[str, object] | None,
+) -> Mapping[str, object] | None:
     if values is None or not isinstance(values, Mapping):
         return values
     known = {spec.key for spec in specs}
     if ('max_shift_ratio' in values and 'max_shift_ratio' not in known
             and 'max_shift_x_ratio' in known and 'max_shift_y_ratio' in known):
-        values = dict(values)
-        legacy = values.pop('max_shift_ratio')
-        values.setdefault('max_shift_x_ratio', legacy)
-        values.setdefault('max_shift_y_ratio', legacy)
+        updated = dict(values)
+        legacy = updated.pop('max_shift_ratio')
+        updated.setdefault('max_shift_x_ratio', legacy)
+        updated.setdefault('max_shift_y_ratio', legacy)
+        return updated
     return values
 
 
-def resolve_registration_parameters(id, values=None):
+def resolve_registration_parameters(
+    id: str | tuple[str, ...] | list[str],
+    values: Mapping[str, object] | None = None,
+) -> dict[str, object]:
     specs = registration_parameter_specs(id)
     return _resolve(specs, _normalize_registration_values(specs, values))
 
 
-def desktop_registration_parameters(method, values=None):
+def desktop_registration_parameters(
+    method: str | tuple[str, ...] | list[str],
+    values: Mapping[str, object] | None = None,
+) -> dict[str, object]:
     """Resolve desktop job and cache parameters, including older saved settings."""
     specs = registration_parameter_specs(method)
     parameters = _resolve(specs, _normalize_registration_values(specs, values))
@@ -442,7 +450,7 @@ def desktop_registration_parameters(method, values=None):
     return parameters
 
 
-def registration_defaults(id):
+def registration_defaults(id: str | tuple[str, ...] | list[str]) -> dict[str, object]:
     return resolve_registration_parameters(id)
 
 
@@ -456,9 +464,7 @@ _S_C = ParameterSpec('smoothing', 'label_of_smoothing', 4., 0, 14, decimals=6, w
 _FEATHER_B = ParameterSpec('feather', 'label_of_feather', 3, 0, 10)
 _LEVELS = ParameterSpec('N', 'compare_levels', 4, 1, 6)
 _MODE = ParameterSpec('mode', 'label_ai_mode', 'soft', choices=('soft', 'hard'), choice_labels=('radio_ai_soft', 'radio_ai_hard'))
-_V3_SCALE = ParameterSpec('inference_scale', 'label_ai_inference_scale', 'single',
-                          choices=('single', 'dual'), hint_key='label_ai_inference_scale_hint',
-                          choice_labels=('ai_inference_scale_single', 'ai_inference_scale_dual'))
+_V3_SCALE = ParameterSpec('inference_scale', 'label_ai_inference_scale', 'single', choices=('single', 'dual'), hint_key='label_ai_inference_scale_hint', choice_labels=('ai_inference_scale_single', 'ai_inference_scale_dual'))
 _ADAPTER = 'core.algorithm_adapters:'
 _ALIGN_FAILURE = ParameterSpec('failure_policy', 'label_align_failure_policy', 'continue', choices=('continue', 'fail'), choice_labels=('align_failure_continue', 'align_failure_fail'))
 _ALIGN_SHIFT_X = ParameterSpec('max_shift_x_ratio', 'label_align_max_shift_x', 0.25, 0.0, 1.0, 0.01, 2, hint_key='align_max_shift_x_hint')
@@ -469,38 +475,15 @@ _ALIGN_MAX_ROT = ParameterSpec('max_rotation_deg', 'label_align_max_rotation', 1
 _ALIGN_MAX_SCALE = ParameterSpec('max_scale_change', 'label_align_max_scale_change', 0.15, 0.0, 1.0, 0.01, 2, hint_key='align_max_scale_change_hint')
 _ALIGN_AUTO_CROP = ParameterSpec('auto_crop', 'label_align_auto_crop', True, choices=(True, False), hint_key='align_auto_crop_hint')
 _ALIGN_INTERP = ParameterSpec('interpolation', 'label_align_interpolation', 'lanczos', choices=('lanczos', 'cubic', 'linear'), choice_labels=('align_interp_lanczos', 'align_interp_cubic', 'align_interp_linear'), hint_key='align_interp_hint')
-_PERSPECTIVE_ALIGN_PARAMS = (
-    _ALIGN_SHIFT_X, _ALIGN_SHIFT_Y, _ALIGN_MAX_ROT, _ALIGN_MAX_SCALE,
-    _ALIGN_AUTO_CROP, _ALIGN_INTERP, _ALIGN_FAILURE,
-)
-_ECC_CONVERGENCE_PARAMS = (
-    ParameterSpec('iterations', 'label_ecc_iterations', 50, 1, 1000),
-    ParameterSpec('epsilon', 'label_ecc_epsilon', 1e-4, 1e-8, 1e-2, 1e-5, 8),
-)
+_PERSPECTIVE_ALIGN_PARAMS = (_ALIGN_SHIFT_X, _ALIGN_SHIFT_Y, _ALIGN_MAX_ROT, _ALIGN_MAX_SCALE, _ALIGN_AUTO_CROP, _ALIGN_INTERP, _ALIGN_FAILURE)
+_ECC_CONVERGENCE_PARAMS = (ParameterSpec('iterations', 'label_ecc_iterations', 50, 1, 1000), ParameterSpec('epsilon', 'label_ecc_epsilon', 1e-4, 1e-8, 1e-2, 1e-5, 8))
 _FUSION_CLASS = 'core.multi_focus_fusion:MultiFocusFusion.'
 
 FUSION_DEFAULT = 'openfocus_b'
 CROP_ONLY_ALIGNMENT = 'center_crop'
 
-
-register_fusion(FusionAlgorithm(
-    'stackmffv4', 'radio_stackmff_v4', 'StackMFF V4', 'StackMFFV4',
-    _FUSION_CLASS + '_fuse_stackmffv4', (_MODE,),
-    DepthSpec(_ADAPTER + 'depth_stackmffv4', (_MODE,), render_attached=True),
-    hint_key='radio_stackmff_v4_hint', environment=_FUSION_CLASS + '_validate_ai_environment',
-    neural=True, roi=_ADAPTER + 'roi_neural', promotes_color=True,
-    tile_decider=_ADAPTER + 'stackmffv4_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_stackmffv4',
-    depth_planner='core.depth_map:_plan_stackmffv4_depth', weights='weights/stackmff_v4_flash.onnx',
-    category='ai', family='stackmff', streaming_sources=True, experimental=True, legacy=False))
-register_fusion(FusionAlgorithm(
-    'stackmffv3', 'radio_stackmff', 'StackMFF V3', 'StackMFFV3',
-    _FUSION_CLASS + '_fuse_stackmffv3', (_MODE, _V3_SCALE),
-    DepthSpec(_ADAPTER + 'depth_neural', (_MODE, _V3_SCALE), render_attached=True),
-    hint_key='radio_stackmff_hint', environment=_FUSION_CLASS + '_validate_ai_environment',
-    neural=True, roi=_ADAPTER + 'roi_neural', promotes_color=True,
-    tile_decider=_ADAPTER + 'attention_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_ai_batched',
-    depth_planner='core.depth_map:_plan_neural_depth', weights='weights/stackmff_v3_final.onnx',
-    category='ai', family='stackmff', streaming_sources=True, experimental=False, legacy=True))
+register_fusion(FusionAlgorithm('stackmffv4', 'radio_stackmff_v4', 'StackMFF V4', 'StackMFFV4', _FUSION_CLASS + '_fuse_stackmffv4', (_MODE,), DepthSpec(_ADAPTER + 'depth_stackmffv4', (_MODE,), render_attached=True), hint_key='radio_stackmff_v4_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, roi=_ADAPTER + 'roi_neural', promotes_color=True, tile_decider=_ADAPTER + 'stackmffv4_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_stackmffv4', depth_planner='core.depth_map:_plan_stackmffv4_depth', weights='weights/stackmff_v4_flash.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=True, legacy=False))
+register_fusion(FusionAlgorithm('stackmffv3', 'radio_stackmff', 'StackMFF V3', 'StackMFFV3', _FUSION_CLASS + '_fuse_stackmffv3', (_MODE, _V3_SCALE), DepthSpec(_ADAPTER + 'depth_neural', (_MODE, _V3_SCALE), render_attached=True), hint_key='radio_stackmff_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, roi=_ADAPTER + 'roi_neural', promotes_color=True, tile_decider=_ADAPTER + 'attention_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_ai_batched', depth_planner='core.depth_map:_plan_neural_depth', weights='weights/stackmff_v3_final.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=False, legacy=True))
 register_fusion(FusionAlgorithm('stackmffv2', 'radio_stackmff_v2', 'StackMFF V2', 'StackMFFV2', _FUSION_CLASS + '_fuse_stackmffv2', (), DepthSpec(_ADAPTER + 'depth_stackmffv2', (), render_attached=True), hint_key='radio_stackmff_v2_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, order_sensitive=True, promotes_color=True, tile_decider=_ADAPTER + 'stackmffv2_needs_tiles', depth_planner='core.depth_map:_plan_stackmffv2_depth', weights='weights/stackmff_v2_final.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=False, legacy=True))
 register_fusion(FusionAlgorithm('stackmff', 'radio_stackmff_v1', 'StackMFF', 'StackMFF', _FUSION_CLASS + '_fuse_stackmff', (), hint_key='radio_stackmff_v1_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, promotes_color=True, tile_decider=_ADAPTER + 'attention_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_stackmff', weights='weights/stackmff_final.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=False, legacy=True))
 register_fusion(FusionAlgorithm('openfocus_a', 'radio_openfocus_a', 'OpenFocus A', 'OpenFocusA', _FUSION_CLASS + '_fuse_openfocus_a', (_R_OF, _S_A), hint_key='radio_openfocus_a_hint', sort_frames=True, environment=_FUSION_CLASS + '_validate_spatial_environment', resource_estimator=_ADAPTER + 'openfocus_a_resources', tile_decider=_ADAPTER + 'openfocus_a_needs_tiles', roi=_ADAPTER + 'roi_openfocus_a', category='spatial', family='openfocus', resize_interpolation='area', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, base_frame_side='first', supports_live_preview=True, manual_tiling_supported=False))

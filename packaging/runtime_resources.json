@@ -31,6 +31,7 @@
     "core/inference_tensorrt.py",
     "core/__init__.py",
     "core/models/**/*.py",
+    "locales/catalog/**/*.json",
     "weights/stackmff_final.pth",
     "weights/stackmff_v2_final.pth",
     "weights/stackmff_v3_final.pth",

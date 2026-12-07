@@ -1,29 +1,23 @@
 """Settings and configuration dialogs."""
 
-import os
-import math
-from PyQt6.QtCore import Qt, QSize, QTimer, QObject, pyqtSignal
-from PyQt6.QtGui import QFont, QIcon
-from PyQt6.QtWidgets import (
-    QDialog,
-    QCheckBox,
-    QComboBox,
-    QFormLayout,
-    QVBoxLayout,
-    QHBoxLayout,
-    QGridLayout,
-    QLabel,
-    QGroupBox,
-    QSpinBox,
-    QSlider,
-    QPushButton,
-)
-from locales import trans
-from ui.context_help import register_help_target
-from widgets.stepper import StepperSpinBox, hide_spin_buttons
-from utils import resource_path
-import threading
 import itertools
+import math
+import os
+import threading
+
+from PyQt6.QtCore import QObject, QSignalBlocker, QTimer, Qt, pyqtSignal
+from PyQt6.QtWidgets import (
+    QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
+    QLabel, QPushButton, QSlider, QSpinBox,
+)
+
+from locales import trans
+from ui._qt_builders import button_bar, make_button, make_group, make_hbox, make_vbox
+from ui.context_help import register_help_target
+from utils.logging_setup import get_logger
+from widgets.stepper import StepperSpinBox, hide_spin_buttons
+
+_LOG = get_logger(__name__)
 
 
 class _DimensionSignals(QObject):
@@ -38,8 +32,10 @@ def _source_dimensions(path, linear_raw=False):
     """Inspect header geometry only; return oriented dimensions when known."""
     try:
         from core.image_loader import is_raw_source
+
         if is_raw_source(path):
             import rawpy
+
             with rawpy.RawPy() as raw:
                 raw.open_file(os.fspath(path))
                 sizes = raw.sizes
@@ -50,23 +46,26 @@ def _source_dimensions(path, linear_raw=False):
                     width = round(width * sizes.pixel_aspect)
                 if sizes.flip in (4, 5, 6, 7):
                     width, height = height, width
-        elif os.path.splitext(path)[1].lower() in ('.tif', '.tiff'):
+        elif os.path.splitext(path)[1].lower() in (".tif", ".tiff"):
             import tifffile
+
             with tifffile.TiffFile(path) as tif:
                 page = tif.pages[0]
                 width, height = page.imagewidth, page.imagelength
-                tag = page.tags.get('Orientation')
+                tag = page.tags.get("Orientation")
                 if tag is not None and int(tag.value) in (5, 6, 7, 8):
                     width, height = height, width
         else:
             from PIL import Image
             from utils.image_utils import read_image_exif
+
             with Image.open(path) as image:
                 width, height = image.size
                 if read_image_exif(image).get(274, 1) in (5, 6, 7, 8):
                     width, height = height, width
         return (int(width), int(height)) if width > 0 and height > 0 else None
-    except Exception:
+    except Exception as exc:
+        _LOG.debug("Header dimension inspection failed for %s: %s", path, exc)
         return None
 
 
@@ -75,15 +74,21 @@ def _inspect_dimensions(request, paths, folder, linear_raw):
         if folder:
             from core.image_loader import ImageStackLoader
             from utils.sorting import natural_sort_key
+
             with os.scandir(folder) as entries:
-                paths = sorted((entry.path for entry in entries if entry.is_file()
-                                and os.path.splitext(entry.name)[1].lower() in ImageStackLoader.SUPPORTED_FORMATS),
-                               key=lambda path: natural_sort_key(os.path.basename(path)))
+                paths = sorted(
+                    (
+                        entry.path for entry in entries
+                        if entry.is_file()
+                        and os.path.splitext(entry.name)[1].lower() in ImageStackLoader.SUPPORTED_FORMATS
+                    ),
+                    key=lambda p: natural_sort_key(os.path.basename(p)),
+                )
         path = paths[0] if paths else None
-        dimensions = _source_dimensions(path, linear_raw=linear_raw) if path else None
-        result = (dimensions, os.path.basename(path) if path else '')
-    except Exception:
-        result = (None, '')
+        result = (_source_dimensions(path, linear_raw=linear_raw) if path else None, os.path.basename(path) if path else "")
+    except Exception as exc:
+        _LOG.debug("Folder dimension inspection failed: %s", exc)
+        result = (None, "")
     _dimension_signals.ready.emit(request, result)
 
 
@@ -92,7 +97,8 @@ def _inspect_video_dimensions(request, path, should_cancel):
 
     try:
         dimensions = probe_video_dimensions(path, should_cancel)
-    except Exception:
+    except Exception as exc:
+        _LOG.debug("Video dimension inspection failed for %s: %s", path, exc)
         dimensions = None
     if not should_cancel():
         _dimension_signals.ready.emit(request, (dimensions, os.path.basename(path)))
@@ -114,11 +120,11 @@ class DurationDialog(QDialog):
         self.setMinimumWidth(340)
         settings = get_settings()
 
-        layout = QVBoxLayout(self)
+        layout = make_vbox(self)
         options = QFormLayout()
         self.duration_spinbox = StepperSpinBox(
-            minimum=50, maximum=10000, decimals=0, step=50,
-            value=self._DEFAULT_DURATION)
+            minimum=50, maximum=10000, decimals=0, step=50, value=self._DEFAULT_DURATION,
+        )
         self.duration_spinbox.setSuffix(" ms")
         self.duration_spinbox.setMinimumHeight(30)
         self.duration_spinbox.setMinimumWidth(180)
@@ -133,23 +139,17 @@ class DurationDialog(QDialog):
         self.resolution_combo = QComboBox(self)
         for resolution in RESOLUTION_ORDER:
             self.resolution_combo.addItem(trans.t(f"video_res_{resolution}"), resolution)
-        saved_resolution = settings.value(self._RESOLUTION_KEY, "original", type=str)
-        self.resolution_combo.setCurrentIndex(max(0, self.resolution_combo.findData(saved_resolution)))
+        saved_res = settings.value(self._RESOLUTION_KEY, "original", type=str)
+        self.resolution_combo.setCurrentIndex(max(0, self.resolution_combo.findData(saved_res)))
         options.addRow(trans.t("video_export_resolution_label"), self.resolution_combo)
         layout.addLayout(options)
 
-        button_layout = QHBoxLayout()
-        button_layout.addStretch()
-        self.cancel_button = QPushButton(trans.t("btn_cancel"))
-        self.cancel_button.setObjectName("secondaryButton")
-        self.cancel_button.clicked.connect(self.reject)
-        self.ok_button = QPushButton(trans.t("btn_ok"))
-        self.ok_button.setObjectName("primaryButton")
+        btn_row, (self.cancel_button, self.ok_button) = button_bar((
+            (trans.t("btn_cancel"), self.reject, {"object_name": "secondaryButton"}),
+            (trans.t("btn_ok"), self.accept, {"object_name": "primaryButton"}),
+        ))
         self.ok_button.setDefault(True)
-        self.ok_button.clicked.connect(self.accept)
-        button_layout.addWidget(self.cancel_button)
-        button_layout.addWidget(self.ok_button)
-        layout.addLayout(button_layout)
+        layout.addLayout(btn_row)
         register_help_target(self, "gif_export")
         self.adjustSize()
 
@@ -189,7 +189,7 @@ class DownsampleDialog(QDialog):
                  show_dont_ask=False, source_paths=(), source_folder=None,
                  source_video=None, linear_raw=False, base_dimensions=None):
         super().__init__(parent)
-        self.setWindowTitle(trans.t('action_resize' if base_dimensions is not None else 'ds_title'))
+        self.setWindowTitle(trans.t("action_resize" if base_dimensions is not None else "ds_title"))
         self.dont_ask_chk = None
         self._show_dont_ask = bool(show_dont_ask)
         self.setMinimumWidth(380)
@@ -198,7 +198,7 @@ class DownsampleDialog(QDialog):
         self.scale_percent = min(max(1, int(round(initial_scale * 100))), self.max_percent)
         self._dimensions = base_dimensions
         self._base_scale = self._max_scale if base_dimensions else 1.0
-        self._source_name = ''
+        self._source_name = ""
         self._resize_source = base_dimensions is not None
         self._preset_scale = None
         self.preset_buttons = {}
@@ -214,28 +214,32 @@ class DownsampleDialog(QDialog):
         self._update_dimensions()
         if base_dimensions is None and source_video:
             self._cancel_video_probe = threading.Event()
-            threading.Thread(target=_inspect_video_dimensions,
-                             args=(self._dimension_request, source_video, self._cancel_video_probe.is_set),
-                             daemon=True).start()
+            threading.Thread(
+                target=_inspect_video_dimensions,
+                args=(self._dimension_request, source_video, self._cancel_video_probe.is_set),
+                daemon=True,
+            ).start()
         elif base_dimensions is None and (source_paths or source_folder):
-            threading.Thread(target=_inspect_dimensions,
-                             args=(self._dimension_request, tuple(source_paths), source_folder, linear_raw),
-                             daemon=True).start()
+            threading.Thread(
+                target=_inspect_dimensions,
+                args=(self._dimension_request, tuple(source_paths), source_folder, linear_raw),
+                daemon=True,
+            ).start()
 
     def _build_layout(self):
-        layout = QVBoxLayout(self)
+        layout = make_vbox(self)
         register_help_target(self, "adv_startup")
+        layout.addWidget(QLabel(trans.t("action_resize" if self._resize_source else "ds_label")))
+        layout.addWidget(QLabel(trans.t("ds_presets")))
 
-        info_label = QLabel(trans.t('action_resize' if self._resize_source else 'ds_label'))
-        layout.addWidget(info_label)
-        layout.addWidget(QLabel(trans.t('ds_presets')))
         presets_layout = QGridLayout()
-        for index, (name, target) in enumerate((('2K', 2048), ('4K', 4096),
-                                                ('8K', 8192), ('base', None))):
-            button = QPushButton(trans.t('ds_preset_base') if target is None else name)
-            button.setCheckable(True)
+        for index, (name, target) in enumerate((("2K", 2048), ("4K", 4096), ("8K", 8192), ("base", None))):
+            button = make_button(
+                trans.t("ds_preset_base") if target is None else name,
+                lambda _checked=False, t=target: self._select_preset(t),
+                checkable=True,
+            )
             button.setCursor(Qt.CursorShape.PointingHandCursor)
-            button.clicked.connect(lambda _checked=False, t=target: self._select_preset(t))
             self.preset_buttons[name] = button
             presets_layout.addWidget(button, index // 2, index % 2)
         layout.addLayout(presets_layout)
@@ -244,117 +248,88 @@ class DownsampleDialog(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
         self._refresh_presets()
         if self._preset_scale is not None:
-            percent = f'{self._preset_scale * 100:.6f}'.rstrip('0').rstrip('.')
-            self.preset_scale_label.setText(trans.t('ds_preset_scale').format(percent=percent))
+            percent = f"{self._preset_scale * 100:.6f}".rstrip("0").rstrip(".")
+            self.preset_scale_label.setText(trans.t("ds_preset_scale").format(percent=percent))
 
-
-        controls_layout = QHBoxLayout()
-
-        self.decrease_btn = QPushButton("-")
-        self.decrease_btn.setFixedSize(30, 30)
-        self.decrease_btn.setObjectName("stepButton")
-        self.decrease_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.decrease_btn.setAutoRepeat(True)
-        self.decrease_btn.setAutoRepeatDelay(300)
-        self.decrease_btn.setAutoRepeatInterval(50)
-        self.decrease_btn.clicked.connect(lambda: self.slider.setValue(self.slider.value() - 1))
-        
+        controls_layout = make_hbox()
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(1, self.max_percent)
         self.slider.setValue(self.scale_percent)
         self.slider.setTickPosition(QSlider.TickPosition.TicksBelow)
         self.slider.setTickInterval(10)
-        self.slider.setToolTip(trans.t('ds_hint'))
+        self.slider.setToolTip(trans.t("ds_hint"))
 
-        self.increase_btn = QPushButton("+")
-        self.increase_btn.setFixedSize(30, 30)
-        self.increase_btn.setObjectName("stepButton")
-        self.increase_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.increase_btn.setAutoRepeat(True)
-        self.increase_btn.setAutoRepeatDelay(300)
-        self.increase_btn.setAutoRepeatInterval(50)
-        self.increase_btn.clicked.connect(lambda: self.slider.setValue(self.slider.value() + 1))
+        self.decrease_btn = self._step_button("-", -1)
+        self.increase_btn = self._step_button("+", 1)
 
-        self.spinbox = _DownsamplePercentSpinBox()
+        self.spinbox = _DownsamplePercentSpinBox(suffix="%", minimumWidth=80)
         hide_spin_buttons(self.spinbox)
         self.spinbox.setRange(1, self.max_percent)
         self.spinbox.setValue(self.scale_percent)
-        self.spinbox.setSuffix("%")
-        self.spinbox.setToolTip(trans.t('ds_hint'))
-        self.spinbox.setMinimumWidth(80)
+        self.spinbox.setToolTip(trans.t("ds_hint"))
 
-        self.slider.valueChanged.connect(self._slider_changed)
-        self.spinbox.valueChanged.connect(self._spinbox_changed)
+        self.slider.valueChanged.connect(lambda v: self._sync_scale_control(self.spinbox, v))
+        self.spinbox.valueChanged.connect(lambda v: self._sync_scale_control(self.slider, v))
         self.slider.sliderPressed.connect(self._set_manual)
         self.spinbox.lineEdit().textEdited.connect(self._set_manual)
 
-        controls_layout.addWidget(self.decrease_btn)
-        controls_layout.addWidget(self.slider)
-        controls_layout.addWidget(self.increase_btn)
-        controls_layout.addWidget(self.spinbox)
+        for widget in (self.decrease_btn, self.slider, self.increase_btn, self.spinbox):
+            controls_layout.addWidget(widget)
         layout.addLayout(controls_layout)
-        self.resolution_label = QLabel()
-        self.resolution_label.setWordWrap(True)
+
+        self.resolution_label = QLabel(wordWrap=True)
         self.resolution_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.resolution_label)
 
-
         if self._show_dont_ask:
-            self.dont_ask_chk = QCheckBox(trans.t('ds_dont_ask'))
-            self.dont_ask_chk.setToolTip(trans.t('ds_dont_ask_hint'))
+            self.dont_ask_chk = QCheckBox(trans.t("ds_dont_ask"))
+            self.dont_ask_chk.setToolTip(trans.t("ds_dont_ask_hint"))
             layout.addWidget(self.dont_ask_chk)
 
-        button_layout = QHBoxLayout()
-        button_layout.addStretch()
-
-        self.cancel_button = QPushButton(trans.t('btn_cancel'))
-        self.cancel_button.setObjectName("secondaryButton")
-        self.cancel_button.clicked.connect(self.reject)
-
-        self.ok_button = QPushButton(trans.t('btn_ok'))
-        self.ok_button.setObjectName("primaryButton")
+        btn_row, (self.cancel_button, self.ok_button) = button_bar((
+            (trans.t("btn_cancel"), self.reject, {"object_name": "secondaryButton"}),
+            (trans.t("btn_ok"), self.accept, {"object_name": "primaryButton"}),
+        ))
         self.ok_button.setDefault(True)
-        self.ok_button.clicked.connect(self.accept)
-
-        button_layout.addWidget(self.cancel_button)
-        button_layout.addWidget(self.ok_button)
-
-        layout.addLayout(button_layout)
+        layout.addLayout(btn_row)
         self.adjustSize()
+
+    def _step_button(self, text, delta):
+        btn = make_button(text, lambda: self.slider.setValue(self.slider.value() + delta), object_name="stepButton")
+        btn.setFixedSize(30, 30)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setAutoRepeat(True)
+        btn.setAutoRepeatDelay(300)
+        btn.setAutoRepeatInterval(50)
+        return btn
 
     def _set_manual(self, *_args):
         self._preset_scale = None
         for button in self.preset_buttons.values():
             if button.isChecked() or button.objectName():
                 button.setChecked(False)
-                button.setObjectName('')
+                button.setObjectName("")
                 button.style().unpolish(button)
                 button.style().polish(button)
         self.preset_scale_label.clear()
         self._update_dimensions()
 
-    def _slider_changed(self, value):
-        self.spinbox.blockSignals(True)
-        self.spinbox.setValue(value)
-        self.spinbox.blockSignals(False)
-        self._set_manual()
-
-    def _spinbox_changed(self, value):
-        self.slider.blockSignals(True)
-        self.slider.setValue(value)
-        self.slider.blockSignals(False)
+    def _sync_scale_control(self, target, value):
+        with QSignalBlocker(target):
+            target.setValue(value)
         self._set_manual()
 
     def _refresh_presets(self):
-        longest = (int(max(self._dimensions) * (self._max_scale / self._base_scale))
-                   if self._dimensions else 0)
-        for name, target in (('2K', 2048), ('4K', 4096), ('8K', 8192)):
+        longest = int(max(self._dimensions) * (self._max_scale / self._base_scale)) if self._dimensions else 0
+        for name, target in (("2K", 2048), ("4K", 4096), ("8K", 8192)):
             button = self.preset_buttons[name]
             button.setEnabled(target <= longest)
-            button.setToolTip(f'{target} px' if target <= longest else
-                              trans.t('ds_preset_unavailable').format(size=target)
-                              if longest else trans.t('ds_resolution_unknown'))
-        self.preset_buttons['base'].setToolTip(trans.t('ds_preset_base_hint'))
+            button.setToolTip(
+                f"{target} px" if target <= longest
+                else trans.t("ds_preset_unavailable").format(size=target) if longest
+                else trans.t("ds_resolution_unknown")
+            )
+        self.preset_buttons["base"].setToolTip(trans.t("ds_preset_base_hint"))
 
     def _select_preset(self, target):
         longest = max(self._dimensions) if self._dimensions else 0
@@ -370,20 +345,17 @@ class DownsampleDialog(QDialog):
                 scale = math.nextafter(scale, math.inf)
         self._preset_scale = scale
         percent = min(self.max_percent, max(1, round(scale * 100)))
-        self.slider.blockSignals(True)
-        self.spinbox.blockSignals(True)
-        self.slider.setValue(percent)
-        self.spinbox.setValue(percent)
-        self.slider.blockSignals(False)
-        self.spinbox.blockSignals(False)
+        with QSignalBlocker(self.slider), QSignalBlocker(self.spinbox):
+            self.slider.setValue(percent)
+            self.spinbox.setValue(percent)
         for name, button in self.preset_buttons.items():
-            selected = name == ('base' if target is None else f'{target // 1024}K')
+            selected = name == ("base" if target is None else f"{target // 1024}K")
             button.setChecked(selected)
-            button.setObjectName('primaryButton' if selected else '')
+            button.setObjectName("primaryButton" if selected else "")
             button.style().unpolish(button)
             button.style().polish(button)
-        precise_percent = f'{scale * 100:.6f}'.rstrip('0').rstrip('.')
-        self.preset_scale_label.setText(trans.t('ds_preset_scale').format(percent=precise_percent))
+        precise = f"{scale * 100:.6f}".rstrip("0").rstrip(".")
+        self.preset_scale_label.setText(trans.t("ds_preset_scale").format(percent=precise))
         self._update_dimensions()
 
     def _stop_dimensions(self, _result):
@@ -404,25 +376,25 @@ class DownsampleDialog(QDialog):
 
     def _update_dimensions(self, _value=None):
         if not self._dimensions:
-            self.resolution_label.setText(trans.t('ds_resolution_unknown'))
-            self.resolution_label.setToolTip('')
+            self.resolution_label.setText(trans.t("ds_resolution_unknown"))
+            self.resolution_label.setToolTip("")
         else:
             width, height = self._dimensions
             factor = self.get_scale_factor() / self._base_scale
-            result = f'{max(1, int(width * factor))} × {max(1, int(height * factor))}'
-            source = f'{width} × {height}'
-            key = 'ds_resolution_base' if self._resize_source else 'ds_resolution_first'
-            template = trans.t(key)
+            result = f"{max(1, int(width * factor))} × {max(1, int(height * factor))}"
+            source = f"{width} × {height}"
+            template = trans.t("ds_resolution_base" if self._resize_source else "ds_resolution_first")
             full = template.format(name=self._source_name, source=source, result=result)
-            name_width = max(80, self.resolution_label.width() // 2)
             name = self.resolution_label.fontMetrics().elidedText(
-                self._source_name, Qt.TextElideMode.ElideMiddle, name_width)
-            self.resolution_label.setText(template.format(name=name, source='\n' + source, result=result))
+                self._source_name, Qt.TextElideMode.ElideMiddle, max(80, self.resolution_label.width() // 2),
+            )
+            self.resolution_label.setText(template.format(name=name, source="\n" + source, result=result))
             self.resolution_label.setToolTip(full)
         label_width = max(1, self.resolution_label.width())
-        self.resolution_label.setMinimumHeight(
-            max(self.resolution_label.fontMetrics().lineSpacing() * 2,
-                self.resolution_label.heightForWidth(label_width)))
+        self.resolution_label.setMinimumHeight(max(
+            self.resolution_label.fontMetrics().lineSpacing() * 2,
+            self.resolution_label.heightForWidth(label_width),
+        ))
         if self.isVisible():
             self.adjustSize()
 
@@ -436,146 +408,104 @@ class DownsampleDialog(QDialog):
         return bool(self.dont_ask_chk is not None and self.dont_ask_chk.isChecked())
 
 
-class ThreadSettingsDialog(QDialog):
+class _NumericSettingDialog(QDialog):
+    """Shared layout and persistence scaffold for single-integer setting dialogs."""
+
+    _title_key: str
+    _group_key: str
+    _label_key: str
+    _help_tip_key: str
+    _help_title_key: str
+    _help_text_key: str
+    _attr_name: str
+    _spin_attr: str
+    _minimum: int
+    _maximum: int
+    _default_value: int
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.parent_window = parent
+        self.setWindowTitle(trans.t(self._title_key))
+        self.setMinimumWidth(360)
+
+        layout = make_vbox(self)
+        group, g_layout = make_group(trans.t(self._group_key), make_hbox().__class__)
+        lbl = QLabel(trans.t(self._label_key))
+        lbl.setMinimumWidth(max(140, lbl.sizeHint().width()))
+        g_layout.addWidget(lbl)
+
+        spin = StepperSpinBox(minimum=self._minimum, maximum=self._maximum, decimals=0, step=1)
+        spin.setMinimumWidth(150)
+        setattr(self, self._spin_attr, spin)
+        g_layout.addWidget(spin)
+        g_layout.addStretch()
+
+        layout.addWidget(group)
+        register_help_target(self, "adv_resources")
+
+        btn_layout, _ = button_bar((
+            (trans.t("btn_cancel"), self.reject, {"object_name": "secondaryButton"}),
+            (trans.t("btn_ok"), self.on_accept, {"object_name": "primaryButton"}),
+        ))
+        help_btn = make_button("?", self.show_help, tooltip=trans.t(self._help_tip_key), object_name="helpButton")
+        help_btn.setFixedSize(26, 26)
+        btn_layout.insertWidget(0, help_btn)
+        btn_layout.itemAt(btn_layout.count() - 1).widget().setDefault(True)
+        layout.addLayout(btn_layout)
+
+        self.load_defaults()
+        self.adjustSize()
+
+    def show_help(self):
+        from dialogs.help import HelpDialog
+
+        HelpDialog(trans.t(self._help_title_key), trans.t(self._help_text_key), parent=self).exec()
+
+    def load_defaults(self):
+        spin = getattr(self, self._spin_attr)
+        val = getattr(self.parent_window, self._attr_name, self._default_value) if self.parent_window else self._default_value
+        try:
+            spin.setValue(int(val))
+        except (TypeError, ValueError):
+            spin.setValue(self._default_value)
+
+    def on_accept(self):
+        val = int(getattr(self, self._spin_attr).value())
+        if self.parent_window:
+            setattr(self.parent_window, self._attr_name, val)
+            if hasattr(self.parent_window, "persist_settings"):
+                self.parent_window.persist_settings()
+        self.accept()
+
+
+class ThreadSettingsDialog(_NumericSettingDialog):
     """Thread count settings dialog."""
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.parent_window = parent
-        self.setWindowTitle(trans.t("dialog_thread_title"))
-        self.setMinimumWidth(360)
-
-        layout = QVBoxLayout(self)
-
-        group = QGroupBox(trans.t("dialog_thread_group"))
-        g_layout = QHBoxLayout(group)
-
-        lbl = QLabel(trans.t("advanced_threads"))
-        lbl.setMinimumWidth(max(140, lbl.sizeHint().width()))
-        g_layout.addWidget(lbl)
-
-        self.spin_threads = StepperSpinBox(minimum=0, maximum=256,
-                                           decimals=0, step=1)
-        self.spin_threads.setMinimumWidth(150)
-        g_layout.addWidget(self.spin_threads)
-        g_layout.addStretch()
-
-        layout.addWidget(group)
-        register_help_target(self, "adv_resources")
-
-        btn_layout = QHBoxLayout()
-        help_btn = QPushButton("?")
-        help_btn.setToolTip(trans.t("help_btn_app"))
-        help_btn.setFixedSize(26, 26)
-        help_btn.setObjectName("helpButton")
-        help_btn.clicked.connect(self.show_help)
-        btn_layout.addWidget(help_btn)
-        btn_layout.addStretch()
-
-        cancel_btn = QPushButton(trans.t("btn_cancel"))
-        cancel_btn.setObjectName("secondaryButton")
-        cancel_btn.clicked.connect(self.reject)
-        ok_btn = QPushButton(trans.t("btn_ok"))
-        ok_btn.setObjectName("primaryButton")
-        ok_btn.setDefault(True)
-        ok_btn.clicked.connect(self.on_accept)
-        btn_layout.addWidget(cancel_btn)
-        btn_layout.addWidget(ok_btn)
-
-        layout.addLayout(btn_layout)
-
-        self.load_defaults()
-        self.adjustSize()
-
-    def show_help(self):
-        from dialogs.help import HelpDialog
-        help_text = trans.t("dialog_thread_help_text")
-        dlg = HelpDialog(trans.t("dialog_thread_help_title"), help_text, parent=self)
-        dlg.exec()
-
-    def load_defaults(self):
-        self.spin_threads.setValue(getattr(self.parent_window, "thread_count", 0))
-
-    def on_accept(self):
-        val = int(self.spin_threads.value())
-        if self.parent_window:
-            setattr(self.parent_window, "thread_count", val)
-            if hasattr(self.parent_window, "persist_settings"):
-                self.parent_window.persist_settings()
-        self.accept()
+    _title_key = "dialog_thread_title"
+    _group_key = "dialog_thread_group"
+    _label_key = "advanced_threads"
+    _help_tip_key = "help_btn_app"
+    _help_title_key = "dialog_thread_help_title"
+    _help_text_key = "dialog_thread_help_text"
+    _attr_name = "thread_count"
+    _spin_attr = "spin_threads"
+    _minimum = 0
+    _maximum = 256
+    _default_value = 0
 
 
-class AIBatchSettingsDialog(QDialog):
+class AIBatchSettingsDialog(_NumericSettingDialog):
     """StackMFF V3 Batch Size settings dialog for tile batch processing."""
 
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.parent_window = parent
-        self.setWindowTitle(trans.t("dialog_ai_batch_title"))
-        self.setMinimumWidth(360)
-
-        layout = QVBoxLayout(self)
-
-        group = QGroupBox(trans.t("dialog_ai_batch_group"))
-        g_layout = QHBoxLayout(group)
-
-        lbl = QLabel(trans.t("dialog_ai_batch_label"))
-        lbl.setMinimumWidth(max(140, lbl.sizeHint().width()))
-        g_layout.addWidget(lbl)
-
-        self.spin_batch_size = StepperSpinBox(minimum=1, maximum=16,
-                                              decimals=0, step=1)
-        self.spin_batch_size.setMinimumWidth(150)
-        g_layout.addWidget(self.spin_batch_size)
-        g_layout.addStretch()
-
-        layout.addWidget(group)
-        register_help_target(self, "adv_resources")
-
-        btn_layout = QHBoxLayout()
-        help_btn = QPushButton("?")
-        help_btn.setToolTip(trans.t("help_btn_ai_batch"))
-        help_btn.setFixedSize(26, 26)
-        help_btn.setObjectName("helpButton")
-        help_btn.clicked.connect(self.show_help)
-        btn_layout.addWidget(help_btn)
-        btn_layout.addStretch()
-
-        cancel_btn = QPushButton(trans.t("btn_cancel"))
-        cancel_btn.setObjectName("secondaryButton")
-        cancel_btn.clicked.connect(self.reject)
-        ok_btn = QPushButton(trans.t("btn_ok"))
-        ok_btn.setObjectName("primaryButton")
-        ok_btn.setDefault(True)
-        ok_btn.clicked.connect(self.on_accept)
-        btn_layout.addWidget(cancel_btn)
-        btn_layout.addWidget(ok_btn)
-
-        layout.addLayout(btn_layout)
-
-        self.load_defaults()
-        self.adjustSize()
-
-    def show_help(self):
-        from dialogs.help import HelpDialog
-        help_text = trans.t("dialog_ai_batch_help_text")
-        dlg = HelpDialog(trans.t("dialog_ai_batch_help_title"), help_text, parent=self)
-        dlg.exec()
-
-    def load_defaults(self):
-        if self.parent_window:
-            val = getattr(self.parent_window, "ai_batch_size", 2)
-            try:
-                self.spin_batch_size.setValue(int(val))
-            except Exception:
-                self.spin_batch_size.setValue(2)
-        else:
-            self.spin_batch_size.setValue(2)
-
-    def on_accept(self):
-        val = int(self.spin_batch_size.value())
-        if self.parent_window:
-            setattr(self.parent_window, "ai_batch_size", val)
-            if hasattr(self.parent_window, "persist_settings"):
-                self.parent_window.persist_settings()
-        self.accept()
+    _title_key = "dialog_ai_batch_title"
+    _group_key = "dialog_ai_batch_group"
+    _label_key = "dialog_ai_batch_label"
+    _help_tip_key = "help_btn_ai_batch"
+    _help_title_key = "dialog_ai_batch_help_title"
+    _help_text_key = "dialog_ai_batch_help_text"
+    _attr_name = "ai_batch_size"
+    _spin_attr = "spin_batch_size"
+    _minimum = 1
+    _maximum = 16
+    _default_value = 2

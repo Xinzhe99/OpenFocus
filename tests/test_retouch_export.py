@@ -9,7 +9,7 @@ from PyQt6.QtCore import QThread, QTimer
 from PyQt6.QtWidgets import QDialog
 
 from core.background_fill import MissingData, missing_data_overlay
-from dialogs.retouch_export import MissingDataExportDialog
+from dialogs.retouch_export import MissingDataExportDialog, _MissingDataExportWorker
 
 
 def _inputs(tmp_path):
@@ -126,15 +126,10 @@ def test_encoder_failure_does_not_publish_partially_staged_exports(qapp, tmp_pat
         dialog.deleteLater()
 
 
-@pytest.mark.parametrize("failure_phase", ["backup", "publish"])
-@pytest.mark.parametrize("failure_index", range(5))
-def test_publication_failure_restores_all_original_files(qapp, tmp_path, monkeypatch,
-                                                         failure_phase, failure_index):
-    from dialogs.retouch_export import _MissingDataExportWorker
-
+def _check_publication_rollback(tmp_path, monkeypatch, failure_phase, failure_index, existing, error):
     image, missing, targets = _inputs(tmp_path)
-    originals = [f"original {i}".encode() for i in range(len(targets))]
-    for path, data in zip(targets, originals):
+    originals = {targets[i]: f"original {i}".encode() for i in existing}
+    for path, data in originals.items():
         path.write_bytes(data)
     replace = os.replace
     counts = {"backup": 0, "publish": 0}
@@ -151,21 +146,26 @@ def test_publication_failure_restores_all_original_files(qapp, tmp_path, monkeyp
         index = counts[phase]
         counts[phase] += 1
         if phase == failure_phase and index == failure_index:
-            raise PermissionError("injected publication failure")
+            raise error("injected publication failure")
         return replace(source, target)
 
     monkeypatch.setattr(os, "replace", fail_once)
     worker = _MissingDataExportWorker(image, missing, targets)
     worker.run()
     assert worker.status == "failed"
-    assert isinstance(worker.error, PermissionError)
-    assert [p.read_bytes() for p in targets] == originals
+    assert isinstance(worker.error, error)
+    assert {path: path.read_bytes() for path in targets if path.exists()} == originals
     assert not list(tmp_path.glob('.openfocus-map-*'))
 
 
-def test_recovery_failure_preserves_backup(qapp, tmp_path, monkeypatch):
-    from dialogs.retouch_export import _MissingDataExportWorker
+@pytest.mark.parametrize("failure_phase", ["backup", "publish"])
+@pytest.mark.parametrize("failure_index", range(5))
+def test_publication_failure_restores_all_original_files(qapp, tmp_path, monkeypatch,
+                                                         failure_phase, failure_index):
+    _check_publication_rollback(tmp_path, monkeypatch, failure_phase, failure_index, range(5), PermissionError)
 
+
+def test_recovery_failure_preserves_backup(qapp, tmp_path, monkeypatch):
     image, missing, targets = _inputs(tmp_path)
     for i, path in enumerate(targets):
         path.write_bytes(f"old {i}".encode())
@@ -187,36 +187,10 @@ def test_recovery_failure_preserves_backup(qapp, tmp_path, monkeypatch):
 
 
 def test_mixed_targets_restore_originals_on_publish_failure(qapp, tmp_path, monkeypatch):
-    from dialogs.retouch_export import _MissingDataExportWorker
-
-    image, missing, targets = _inputs(tmp_path)
-    targets[0].write_bytes(b'old zero')
-    targets[3].write_bytes(b'old three')
-    replace = os.replace
-    published = [0]
-
-    def fail_third_publish(source, target):
-        source = os.fspath(source)
-        if (os.fspath(target) in {os.fspath(path) for path in targets}
-                and '.openfocus-map-' in source and '.openfocus-map-backup-' not in source):
-            published[0] += 1
-            if published[0] == 3:
-                raise OSError('publish failed')
-        return replace(source, target)
-
-    monkeypatch.setattr(os, 'replace', fail_third_publish)
-    worker = _MissingDataExportWorker(image, missing, targets)
-    worker.run()
-    assert worker.status == 'failed'
-    assert targets[0].read_bytes() == b'old zero'
-    assert targets[3].read_bytes() == b'old three'
-    assert all(not targets[i].exists() for i in (1, 2, 4))
-    assert not list(tmp_path.glob('.openfocus-map-*'))
+    _check_publication_rollback(tmp_path, monkeypatch, "publish", 2, (0, 3), OSError)
 
 
 def test_backup_cleanup_failure_reports_saved_with_path(qapp, tmp_path, monkeypatch):
-    from dialogs.retouch_export import _MissingDataExportWorker
-
     image, missing, targets = _inputs(tmp_path)
     for path in targets:
         path.write_bytes(b'old')
@@ -238,33 +212,10 @@ def test_backup_cleanup_failure_reports_saved_with_path(qapp, tmp_path, monkeypa
 
 @pytest.mark.parametrize('failure_index', range(5))
 def test_new_targets_leave_no_partial_export(qapp, tmp_path, monkeypatch, failure_index):
-    from dialogs.retouch_export import _MissingDataExportWorker
-
-    image, missing, targets = _inputs(tmp_path)
-    replace = os.replace
-    calls = [0]
-    target_paths = {os.fspath(path) for path in targets}
-
-    def fail_publish(source, target):
-        if os.fspath(target) not in target_paths:
-            return replace(source, target)
-        index = calls[0]
-        calls[0] += 1
-        if index == failure_index:
-            raise OSError('injected failure')
-        return replace(source, target)
-
-    monkeypatch.setattr(os, 'replace', fail_publish)
-    worker = _MissingDataExportWorker(image, missing, targets)
-    worker.run()
-    assert worker.status == 'failed'
-    assert all(not target.exists() for target in targets)
-    assert not list(tmp_path.glob('.openfocus-map-*'))
+    _check_publication_rollback(tmp_path, monkeypatch, "publish", failure_index, (), OSError)
 
 
 def test_cancel_after_commit_starts_finishes_group(qapp, tmp_path, monkeypatch):
-    from dialogs.retouch_export import _MissingDataExportWorker
-
     image, missing, targets = _inputs(tmp_path)
     for target in targets:
         target.write_bytes(b'old')

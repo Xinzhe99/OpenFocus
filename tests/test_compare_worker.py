@@ -12,6 +12,7 @@ from PyQt6.QtCore import Qt
 from core.compare_worker import AlignmentWorker, PreviewWorker
 from core.multi_focus_fusion import MultiFocusFusion
 from core.registration import ImageRegistration, RegistrationCancelled
+from tests._support import make_synthetic_stack
 from utils.image_utils import normalize_fuse_input, quantize_fuse_output
 
 
@@ -52,17 +53,7 @@ def test_compare_uses_each_methods_base_setting_in_processing_order(reverse):
 
 
 def _stack(height=80, width=112, dtype=np.uint8):
-    rng = np.random.default_rng(319)
-    sharp = rng.integers(15, 240, (height, width, 3), dtype=np.uint8)
-    blur = cv2.GaussianBlur(sharp, (9, 9), 2)
-    left, right = sharp.copy(), sharp.copy()
-    left[:, width // 2:] = blur[:, width // 2:]
-    right[:, :width // 2] = blur[:, :width // 2]
-    if dtype == np.uint16:
-        # Lower bits carry image information; a uint8 round trip loses it.
-        low = rng.integers(0, 257, sharp.shape, dtype=np.uint16)
-        return [image.astype(np.uint16) * 256 + low for image in (left, right)]
-    return [left, right]
+    return make_synthetic_stack(dtype=dtype, shape=(height, width), count=2, seed=319)
 
 
 def _run(worker):

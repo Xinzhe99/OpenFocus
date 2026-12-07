@@ -39,23 +39,16 @@ def format_error(args, error, *, source=None) -> str:
     detail = error.args[0] if isinstance(error, Exception) and len(error.args) == 1 else error
     if isinstance(detail, Message):
         detail = detail.render(language)
-    elif (language != "en" and isinstance(error, FileNotFoundError)
-          and error.filename in args.input):
+    elif language != "en" and isinstance(error, FileNotFoundError) and error.filename in args.input:
         detail = text("missing_input", language, path=error.filename)
     else:
         detail = str(error)
     prefix = text("error", language)
-    if source is not None:
-        detail = f"{source}: {detail}"
-    return f"{prefix} {detail}"
+    return f"{prefix} {source}: {detail}" if source is not None else f"{prefix} {detail}"
 
 
 def selected_language(argv):
-    """Select a catalog before argparse can print help or errors.
-
-    Leave malformed selectors to the full parser. Its existing unique-prefix
-    rule also accepts --la through --languag (--l is ambiguous).
-    """
+    """Select a catalog before argparse can print help or errors."""
     language = "en"
     for index, token in enumerate(argv):
         if token == "--":

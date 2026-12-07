@@ -1,23 +1,4 @@
-"""Job-scoped disk reuse for decoded and processed frames.
-
-A render may resolve the same lazy frame several times (registration, depth pass,
-blend pass).  This cache stores the already-resolved pixels once, on disk, and
-returns a read-only view for every later consumer.  It is strictly best-effort:
-
-* pixel identity is preserved (the stored copy is the exact `full_resolution()`
-  output, never re-encoded);
-* writes and lookups never raise into the render; failures degrade to the
-  existing repeated-decode behaviour;
-* the cache is only created once the job's scratch directory is bound, and only
-  when that volume can hold the whole distinct frame working set **and** the
-  caller's mandatory staging estimate; otherwise it stays disabled;
-* planning happens lazily at the first lookup, so installing the scope never
-  changes where the job's own scratch selection would place files.
-
-The active scope is process-scoped (not context-local) so producer threads see
-the same store without every call site copying a context.  Renders are
-serialized per process (GUI child process / CLI / one batch task).
-"""
+"""Job-scoped disk reuse for decoded and processed frames."""
 from __future__ import annotations
 
 import contextlib
@@ -32,52 +13,34 @@ from utils.logging_setup import get_logger
 from utils.performance_profile import current as _profile
 
 logger = get_logger(__name__)
-
 RETAINED_FRAME_LIMIT_BYTES = 2 * 1024 ** 3
 NATIVE_PREPARED_FRAME_LIMIT_BYTES = 16 * 1024 ** 3
 
 _active = []
 _active_lock = threading.RLock()
-
+_published_retained = weakref.WeakKeyDictionary()
+_published_lock = threading.Lock()
 
 def current():
     """Return the innermost active scope object, or None outside a render."""
     with _active_lock:
         return _active[-1] if _active else None
 
-
 def within_retention_limit(frames, limit_bytes=None):
-    """Whether a stack is small enough for retain_aligned_frames to keep.
-
-    A render may skip storing aligned frames that nothing else reads again
-    when this is false: they could never be retained.
-    """
+    """Whether a stack is small enough for retain_aligned_frames to keep."""
     limit = RETAINED_FRAME_LIMIT_BYTES if limit_bytes is None else limit_bytes
     return sum(frame.nbytes for frame in frames) <= limit
 
-
 def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
-    """Keep existing mapped alignment results for a bounded stack.
-
-    Never decode or copy to populate this optional cache. Large stacks, disabled
-    caches and cache misses retain their normal lazy descriptors. Mappings are
-    released when the consumer drops its aligned stack and any borrowed views.
-    """
-    from core.source_frames import ProcessedFrame, RetainedFrame, without_retained_pixels
+    """Keep existing mapped alignment results for a bounded stack."""
     from core.frame_storage import is_mapped_frame
+    from core.source_frames import ProcessedFrame, RetainedFrame, without_retained_pixels
 
-    if not within_retention_limit(frames, limit_bytes):
+    if not within_retention_limit(frames, limit_bytes) or (scope := current()) is None or not getattr(scope, 'enabled', True):
         return frames
-    scope = current()
-    if scope is None or not getattr(scope, 'enabled', True):
-        return frames
-    retained = []
-    count = 0
+    retained, count = [], 0
     for frame in frames:
-        if isinstance(frame, RetainedFrame):
-            retained.append(frame)
-            continue
-        if not isinstance(frame, ProcessedFrame) or not _source_paths([frame]):
+        if isinstance(frame, RetainedFrame) or not isinstance(frame, ProcessedFrame) or not _source_paths([frame]):
             retained.append(frame)
             continue
         try:
@@ -88,25 +51,15 @@ def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
         if pixels is None or not is_mapped_frame(pixels):
             retained.append(frame)
             continue
-        retained.append(RetainedFrame(source=without_retained_pixels(frame), processor=None,
-            shape=frame.shape, dtype=frame.dtype, should_cancel=should_cancel,
-            scratch_bytes=0, pixels=pixels))
+        retained.append(RetainedFrame(
+            source=without_retained_pixels(frame), processor=None, shape=frame.shape,
+            dtype=frame.dtype, should_cancel=should_cancel, scratch_bytes=0, pixels=pixels))
         count += 1
     logger.info('retained aligned frames=%d/%d', count, len(frames))
     return retained
 
-
-_published_retained = weakref.WeakKeyDictionary()
-_published_lock = threading.Lock()
-
-
 def publish_retained_frames(frames, holders=None):
-    """Publish the descriptors and return the frames the window should retain.
-
-    A reuse render can return fresh wrappers for the same mappings. Keep the
-    existing holder in each matching slot so earlier outputs can still borrow
-    it. The registry holds only weak references to those mappings.
-    """
+    """Publish the descriptors and return the frames the window should retain."""
     from core.frame_storage import describe_frame
     from core.source_frames import RetainedFrame, without_retained_pixels
 
@@ -128,54 +81,36 @@ def publish_retained_frames(frames, holders=None):
             _published_retained[without_retained_pixels(frame)] = weakref.ref(holder)
     return retained
 
-
 def borrow_retained_frame(frame):
-    """The live RetainedFrame published for ``frame``'s descriptor, else ``frame``.
-
-    The borrowed frame resolves to the same pixels as the descriptor and still
-    validates the original source on every access.
-    """
+    """The live RetainedFrame published for ``frame``'s descriptor, else ``frame``."""
     try:
         with _published_lock:
             ref = _published_retained.get(frame)
     except TypeError:
         return frame
     retained = None if ref is None else ref()
-    if (retained is None or retained.shape != getattr(frame, 'shape', None)
-            or retained.dtype != getattr(frame, 'dtype', None)):
+    if retained is None or retained.shape != getattr(frame, 'shape', None) or retained.dtype != getattr(frame, 'dtype', None):
         return frame
     return retained
 
-
 @contextlib.contextmanager
 def capture_background_frames(frames, should_cancel=None):
-    """Yield a list populated at exit with the pre-exposure samples fusion visited.
-
-    Misses keep their lazy descriptors. Capture uses the render cache's disk
-    admission and can retain a requested source during a read-only fusion pass.
-    """
+    """Yield a list populated at exit with the pre-exposure samples fusion visited."""
     from core.source_frames import PreparedFrame, ProcessedFrame, RetainedFrame, observe_resolved_frames
 
     scope = current()
-    if not isinstance(scope, ScopedCache) or not within_retention_limit(
-            frames, NATIVE_PREPARED_FRAME_LIMIT_BYTES):
+    if not isinstance(scope, ScopedCache) or not within_retention_limit(frames, NATIVE_PREPARED_FRAME_LIMIT_BYTES):
         yield frames
         return
-    targets = {id(frame) for frame in frames if isinstance(frame, ProcessedFrame)
-               and not isinstance(frame, (PreparedFrame, RetainedFrame)) and _source_paths([frame])}
+    targets = {id(f) for f in frames if isinstance(f, ProcessedFrame)
+               and not isinstance(f, (PreparedFrame, RetainedFrame)) and _source_paths([f])}
     if not targets:
         yield frames
         return
-
-    def capture(frame, pixels):
-        if id(frame) in targets:
-            scope.put(frame, pixels, should_cancel=should_cancel, retain=True)
-
     result = list(frames)
-    with observe_resolved_frames(capture):
+    with observe_resolved_frames(lambda f, px: scope.put(f, px, should_cancel=should_cancel, retain=True) if id(f) in targets else None):
         yield result
     result[:] = retain_aligned_frames(frames, should_cancel, limit_bytes=NATIVE_PREPARED_FRAME_LIMIT_BYTES)
-
 
 @contextlib.contextmanager
 def active(scope):
@@ -193,161 +128,88 @@ def active(scope):
                 except ValueError:
                     pass
 
+def _scope_dispatch(attr, fallback, *args):
+    fn = getattr(current(), attr, None)
+    return fallback() if fn is None else fn(*args)
 
 def pixel_digest(image, compute):
-    """Return ``compute()``, the digest of ``image``, hashing a cached copy once.
-
-    Pixels the active scope stored and still retains are immutable for the
-    render, so their digest is remembered. Any other array is hashed each time.
-    """
-    scope = current()
-    remembered = getattr(scope, 'pixel_digest', None)
-    return compute() if remembered is None else remembered(image, compute)
-
+    """Return ``compute()``, hashing a retained cached copy at most once per render."""
+    return _scope_dispatch('pixel_digest', compute, image, compute)
 
 def _validated_direct_tiff(frame):
     from core.source_frames import is_direct_rgb_tiff
-
     if not is_direct_rgb_tiff(frame):
         return None
     frame.validate_source()
     return frame
 
-
 def source_digest(frame, compute):
     """Return ``compute()`` for a direct-mapped source, remembered once per render scope."""
-    scope = current()
-    remembered = getattr(scope, 'source_digest', None)
-    return compute() if remembered is None else remembered(frame, compute)
-
+    return _scope_dispatch('source_digest', compute, frame, compute)
 
 def get_source_digest(frame):
     """Return a remembered direct-mapped source digest after validating source identity."""
-    scope = current()
-    lookup = getattr(scope, 'get_source_digest', None)
-    return None if lookup is None else lookup(frame)
-
+    return _scope_dispatch('get_source_digest', lambda: None, frame)
 
 def file_digest(frame, compute):
-    """Return ``compute()``, a file source's content digest, remembered once per render scope.
-
-    Outside a scope the file is hashed every time.
-    """
-    scope = current()
-    remembered = getattr(scope, 'file_digest', None)
-    return compute() if remembered is None else remembered(frame, compute)
-
+    """Return ``compute()``, a file source's content digest, remembered once per render scope."""
+    return _scope_dispatch('file_digest', compute, frame, compute)
 
 def _buffer_identity(image):
-    """The memory and layout an array reads, or None for a non-array or empty one."""
     if not isinstance(image, np.ndarray) or image.size == 0:
         return None
-    return (image.__array_interface__['data'][0], image.shape, image.strides,
-            image.dtype.str)
-
+    return (image.__array_interface__['data'][0], image.shape, image.strides, image.dtype.str)
 
 def _source_paths(frames):
-    paths = []
-    seen = set()
-    stack = list(frames)
+    paths, seen, stack = [], set(), list(frames)
     while stack:
-        frame = stack.pop()
-        if frame is None or id(frame) in seen:
+        if (frame := stack.pop()) is None or id(frame) in seen:
             continue
         seen.add(id(frame))
-        source = getattr(frame, 'source', None)
-        if source is not None and not isinstance(source, np.ndarray):
+        if (source := getattr(frame, 'source', None)) is not None and not isinstance(source, np.ndarray):
             stack.append(source)
-            continue
-        path = getattr(frame, 'path', None)
-        if isinstance(path, str) and path:
+        elif isinstance(path := getattr(frame, 'path', None), str) and path:
             paths.append(path)
     return paths
 
+def _lazy_frame_stats(frames):
+    total, biggest, seen, stack = 0, 0, set(), list(frames)
+    while stack:
+        frame = stack.pop()
+        if frame is None or isinstance(frame, np.ndarray) or id(frame) in seen:
+            continue
+        seen.add(id(frame))
+        nbytes = int(getattr(frame, 'nbytes', 0) or 0)
+        total += nbytes
+        biggest = max(biggest, nbytes)
+        if (source := getattr(frame, 'source', None)) is not None:
+            stack.append(source)
+    return total, biggest
 
 def _frame_need(frames):
-    """Sum the bytes of every distinct lazy frame and its lazy sources."""
-    total = 0
-    seen = set()
-    stack = list(frames)
-    while stack:
-        frame = stack.pop()
-        if frame is None or isinstance(frame, np.ndarray):
-            continue
-        identity = id(frame)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        total += int(getattr(frame, 'nbytes', 0) or 0)
-        source = getattr(frame, 'source', None)
-        if source is not None:
-            stack.append(source)
-    return total
-
+    return _lazy_frame_stats(frames)[0]
 
 def mandatory_staging_bytes(frames, *, alignment_steps=0, exposure_match=False, deferred=False):
-    """Conservative disk reserve the pipeline itself may need while caching.
-
-    Uses the pipeline's own estimators plus four per-frame resolution envelopes
-    (the bound ``select_frame_scratch`` already asks for). Deferred warps and
-    streaming fusion do not stage full registration or float32 stacks on disk;
-    their per-frame envelope still covers bounded depth/output mappings.
-    """
+    """Conservative disk reserve the pipeline itself may need while caching."""
     from core.frame_storage import estimate_fusion_space, estimate_registration_space
 
-    frames = list(frames)
-    if not frames:
+    if not (frames := list(frames)):
         return 0
-    peak = 0
-    for frame in frames:
-        peak = max(peak, int(getattr(frame, 'nbytes', 0) or 0))
+    envelope = max(4 * max((int(getattr(f, 'nbytes', 0) or 0) for f in frames), default=0), 64 * 1024 ** 2)
     if deferred:
-        return max(4 * peak, 64 * 1024 ** 2)
-    fusion = int(estimate_fusion_space(frames, exposure_match))
-    registration = int(estimate_registration_space(frames, int(alignment_steps or 0)))
-    return registration + fusion + max(4 * peak, 64 * 1024 ** 2)
-
-
-def _largest_frame_bytes(frames):
-    biggest = 0
-    stack = list(frames)
-    seen = set()
-    while stack:
-        frame = stack.pop()
-        if frame is None or isinstance(frame, np.ndarray):
-            continue
-        identity = id(frame)
-        if identity in seen:
-            continue
-        seen.add(identity)
-        biggest = max(biggest, int(getattr(frame, 'nbytes', 0) or 0))
-        source = getattr(frame, 'source', None)
-        if source is not None:
-            stack.append(source)
-    return biggest
-
+        return envelope
+    return (int(estimate_registration_space(frames, int(alignment_steps or 0)))
+            + int(estimate_fusion_space(frames, exposure_match)) + envelope)
 
 def _validate_source(frame):
-    """Re-check the source fingerprint before serving a cached copy."""
     from core.source_frames import validate_frame_source
     validate_frame_source(frame)
 
-
 def planned_cache_bytes(frames):
-    """What a render's cache asks for when planned: ``(bytes, source paths)``.
-
-    The working set of every lazy frame plus one frame of staging floor, as
-    ``ScopedCache`` admits it. Zero for in-memory arrays, which are never
-    cached. For estimates made before a job binds its scratch directory.
-    """
+    """What a render's cache asks for when planned: ``(bytes, source paths)``."""
     frames = list(frames)
-    need = _frame_need(frames)
-    return (need + _staging_floor(frames) if need else 0), _source_paths(frames)
-
-
-def _staging_floor(frames):
-    return max(64 * 1024 * 1024, _largest_frame_bytes(frames))
-
+    need, biggest = _lazy_frame_stats(frames)
+    return (need + max(64 * 1024 * 1024, biggest) if need else 0), _source_paths(frames)
 
 def entry_kind(frame):
     """Classify a cache key for performance counters (never for admission)."""
@@ -356,12 +218,19 @@ def entry_kind(frame):
     if isinstance(frame, SourceFrame):
         return 'source'
     if isinstance(frame, ProcessedFrame):
-        processor = frame.processor
-        if isinstance(processor, partial) and processor.func is _crop_pixels:
-            return 'crop'
-        return 'processed'
+        proc = frame.processor
+        return 'crop' if isinstance(proc, partial) and proc.func is _crop_pixels else 'processed'
     return 'other'
 
+def _check_cancel(owner_cancel, call_cancel=None):
+    if (owner_cancel is not None and owner_cancel()) or (call_cancel is not None and call_cancel()):
+        from core.registration import RegistrationCancelled
+        raise RegistrationCancelled()
+
+def _readonly_view(image):
+    view = image.view()
+    view.setflags(write=False)
+    return view
 
 class ResolutionCache:
     """Disk-backed resolution results for one job; never raises into callers."""
@@ -369,35 +238,20 @@ class ResolutionCache:
     def __init__(self, budget_bytes, *, max_bytes=None, mandatory_bytes=0,
                  floor_bytes=0, directory=None, should_cancel=None):
         self.budget = max(0, int(budget_bytes))
-        self.max_bytes = max(self.budget, int(max_bytes if max_bytes is not None
-                                             else budget_bytes))
-        self.mandatory = max(0, int(mandatory_bytes or 0))
-        self.floor = max(0, int(floor_bytes or 0))
-        self.directory = directory
-        self.should_cancel = should_cancel
-        self._entries = {}
-        self._digests = {}
-        self._used = 0
-        self._degraded = False
-        self._closed = False
+        self.max_bytes = max(self.budget, int(max_bytes if max_bytes is not None else budget_bytes))
+        self.mandatory, self.floor = max(0, int(mandatory_bytes or 0)), max(0, int(floor_bytes or 0))
+        self.directory, self.should_cancel = directory, should_cancel
+        self._entries, self._digests, self._used = {}, {}, 0
+        self._degraded = self._closed = False
         self._lock = threading.RLock()
 
     @property
-    def closed(self):
-        return self._closed
-
+    def closed(self): return self._closed
     @property
-    def degraded(self):
-        return self._degraded
+    def degraded(self): return self._degraded
 
     def pixel_digest(self, image, compute):
-        """Digest of ``image``; computed once for a whole stored entry.
-
-        Only an array reading exactly one retained entry's memory, in that
-        entry's layout, is recognised: callers receive read-only views of it,
-        and the mapping stays owned until the scope closes. A copy, a slice,
-        a reordered view or a fresh decode is hashed by ``compute`` as before.
-        """
+        """Digest of ``image``; computed once for a whole stored entry."""
         identity = _buffer_identity(image)
         with self._lock:
             stored = identity in self._digests
@@ -412,10 +266,7 @@ class ResolutionCache:
         return digest
 
     def _check_cancel(self, should_cancel=None):
-        if ((self.should_cancel is not None and self.should_cancel()) or
-                (should_cancel is not None and should_cancel())):
-            from core.registration import RegistrationCancelled
-            raise RegistrationCancelled()
+        _check_cancel(self.should_cancel, should_cancel)
 
     def get(self, frame, *, should_cancel=None):
         """Return a read-only view of the cached pixels, or None on a miss."""
@@ -425,15 +276,13 @@ class ResolutionCache:
         with self._lock:
             self._check_cancel(should_cancel)
             image = self._entries.get(frame)
-        profile = _profile()
-        if profile.enabled:
+        if (profile := _profile()).enabled:
             profile.cache_event(entry_kind(frame), 'miss' if image is None else 'hit')
         if image is None:
             return None
         _validate_source(frame)
         self._check_cancel(should_cancel)
-        view = image.view()
-        view.setflags(write=False)
+        view = _readonly_view(image)
         self._check_cancel(should_cancel)
         return view
 
@@ -441,21 +290,24 @@ class ResolutionCache:
         if self._used + size > self.max_bytes:
             return False
         if self.directory:
-            import os
             from core.frame_storage import require_disk_space, storage_directory
-            if (os.path.normcase(os.path.abspath(storage_directory()))
-                    != os.path.normcase(os.path.abspath(self.directory))):
+            if os.path.normcase(os.path.abspath(storage_directory())) != os.path.normcase(os.path.abspath(self.directory)):
                 return False
             require_disk_space(size + self.mandatory + self.floor, self.directory)
         return True
+
+    def _degrade(self, profile, msg, *args):
+        self._degraded = True
+        profile.cache_state(degraded=True)
+        logger.info('frame resolution cache degraded: ' + msg, *args)
+        return None
 
     def put(self, frame, image, *, should_cancel=None):
         """Store one resolved frame; returns a read-only view or None on failure."""
         self._check_cancel(should_cancel)
         if self._closed or self._degraded or image is None or isinstance(frame, np.ndarray):
             return None
-        size = int(image.nbytes)
-        profile = _profile()
+        size, profile = int(image.nbytes), _profile()
         started = time.perf_counter_ns() if profile.enabled else 0
         with self._lock:
             self._check_cancel(should_cancel)
@@ -463,47 +315,29 @@ class ResolutionCache:
                 stored = self._entries[frame]
             else:
                 try:
-                    admitted = self._admit(size)
-                except OSError as exc:
-                    self._degraded = True
-                    profile.cache_state(degraded=True)
-                    logger.info('frame resolution cache degraded: %s', exc)
-                    return None
-                if not admitted:
-                    self._degraded = True
-                    profile.cache_state(degraded=True)
-                    logger.info('frame resolution cache degraded: used=%d need=%d max=%d',
-                                self._used, size, self.max_bytes)
-                    return None
-                try:
+                    if not self._admit(size):
+                        return self._degrade(profile, 'used=%d need=%d max=%d', self._used, size, self.max_bytes)
                     from core import frame_storage
                     stored = frame_storage.store_frame(image, prefer_ram=False)
                 except OSError as exc:
-                    self._degraded = True
-                    profile.cache_state(degraded=True)
-                    logger.info('frame resolution cache degraded: %s', exc)
-                    return None
+                    return self._degrade(profile, '%s', exc)
                 try:
                     self._check_cancel(should_cancel)
                 except BaseException:
                     del stored
                     raise
                 self._entries[frame] = stored
-                identity = _buffer_identity(stored)
-                if identity is not None:
+                if (identity := _buffer_identity(stored)) is not None:
                     self._digests[identity] = None
                 self._used += size
                 if profile.enabled:
-                    profile.cache_event(entry_kind(frame), 'put', size,
-                                        time.perf_counter_ns() - started)
+                    profile.cache_event(entry_kind(frame), 'put', size, time.perf_counter_ns() - started)
                     profile.cache_state(retained_bytes=self._used)
                 if self._used > self.budget:
                     self.budget = self._used
-                    logger.info('frame resolution cache grew: used=%d max=%d',
-                                self._used, self.max_bytes)
+                    logger.info('frame resolution cache grew: used=%d max=%d', self._used, self.max_bytes)
         self._check_cancel(should_cancel)
-        view = stored.view()
-        view.setflags(write=False)
+        view = _readonly_view(stored)
         self._check_cancel(should_cancel)
         return view
 
@@ -518,69 +352,41 @@ class ResolutionCache:
             self._digests.clear()
             self._used = 0
 
-
 class ScopedCache:
-    """Lazily planned cache owned by one render scope.
-
-    ``get``/``put`` are no-ops until the job's scratch directory is bound; the
-    first lookup plans the cache against that directory.  Planning failures
-    leave the scope permanently disabled.
-    """
+    """Lazily planned cache owned by one render scope."""
 
     def __init__(self, frames, *, mandatory_bytes=0, should_cancel=None):
-        self._frames = list(frames)
-        self._mandatory = max(0, int(mandatory_bytes or 0))
-        self._should_cancel = should_cancel
+        self._frames, self._mandatory, self._should_cancel = list(frames), max(0, int(mandatory_bytes or 0)), should_cancel
         self._cache = None
-        self._attempted = False
-        self.read_only = False
-        self._closed = False
-        self._source_digests = {}
-        self._file_digests = {}
-        self._lock = threading.RLock()
+        self._attempted = self.read_only = self._closed = False
+        self._source_digests, self._file_digests, self._lock = {}, {}, threading.RLock()
 
     @property
-    def enabled(self):
-        return self._cache is not None
-
+    def enabled(self): return self._cache is not None
     @property
-    def closed(self):
-        return self._closed
-
+    def closed(self): return self._closed
     @property
     def degraded(self):
-        cache = self._cache
-        return bool(cache is not None and cache.degraded)
+        return bool((cache := self._cache) is not None and cache.degraded)
 
     def _plan(self):
         if self._attempted:
             return self._cache
-        from core.frame_storage import capture_scratch, require_disk_space
-        state = capture_scratch()
-        if state is None or state.directory is None:
+        from core.frame_storage import _space, capture_scratch, require_disk_space
+        if (state := capture_scratch()) is None or (directory := state.directory) is None:
             return None
-        directory = state.directory
         with self._lock:
             if self._attempted:
                 return self._cache
             self._attempted = True
-            if self._closed:
-                return None
-            need = _frame_need(self._frames)
-            if need <= 0:
+            if self._closed or (need := (stats := _lazy_frame_stats(self._frames))[0]) <= 0:
                 return None
             try:
-                import shutil
-                floor = _staging_floor(self._frames)
+                floor = max(64 * 1024 * 1024, stats[1])
                 require_disk_space(need + self._mandatory + floor, directory)
-                usage = shutil.disk_usage(directory)
-                reserve = max(1024 ** 3, min(usage.total // 20, 4 * 1024 ** 3))
-                available = max(0, usage.free - reserve)
-                max_budget = max(need, available - self._mandatory - floor)
-                self._cache = ResolutionCache(
-                    need, max_bytes=max_budget, mandatory_bytes=self._mandatory,
-                    floor_bytes=floor, directory=directory,
-                    should_cancel=self._should_cancel)
+                max_budget = max(need, _space(directory)[2] - self._mandatory - floor)
+                self._cache = ResolutionCache(need, max_bytes=max_budget, mandatory_bytes=self._mandatory,
+                                              floor_bytes=floor, directory=directory, should_cancel=self._should_cancel)
                 logger.info('frame resolution cache enabled bytes=%d max=%d mandatory=%d dir=%s',
                             need, max_budget, self._mandatory, directory)
             except OSError as exc:
@@ -592,18 +398,14 @@ class ScopedCache:
     @contextlib.contextmanager
     def reuse_only(self):
         """Borrow existing snapshots during a known single-pass stage."""
-        previous = self.read_only
-        self.read_only = True
+        previous, self.read_only = self.read_only, True
         try:
             yield
         finally:
             self.read_only = previous
 
     def _check_cancel(self, should_cancel=None):
-        if ((self._should_cancel is not None and self._should_cancel()) or
-                (should_cancel is not None and should_cancel())):
-            from core.registration import RegistrationCancelled
-            raise RegistrationCancelled()
+        _check_cancel(self._should_cancel, should_cancel)
 
     def get(self, frame, *, should_cancel=None):
         self._check_cancel(should_cancel)
@@ -626,20 +428,11 @@ class ScopedCache:
         return compute() if cache is None else cache.pixel_digest(image, compute)
 
     def source_digest(self, frame, compute):
-        """Remember one immutable direct-RGB TIFF hash per render scope.
-
-        Never calls ``_plan()``, and always validates the backing file stamp on
-        every lookup.
-        """
-        if self._closed:
-            return compute()
-        key = _validated_direct_tiff(frame)
-        if key is None:
-            return compute()
-        with self._lock:
-            digest = self._source_digests.get(key)
-        if digest is not None:
+        """Remember one immutable direct-RGB TIFF hash per render scope."""
+        if (digest := self.get_source_digest(frame)) is not None:
             return digest
+        if self._closed or (key := _validated_direct_tiff(frame)) is None:
+            return compute()
         digest = compute()
         frame.validate_source()
         with self._lock:
@@ -649,32 +442,21 @@ class ScopedCache:
 
     def get_source_digest(self, frame):
         """Return remembered direct-RGB TIFF hash if present after validating file stamp."""
-        if self._closed:
-            return None
-        key = _validated_direct_tiff(frame)
-        if key is None:
+        if self._closed or (key := _validated_direct_tiff(frame)) is None:
             return None
         with self._lock:
             return self._source_digests.get(key)
 
     def file_digest(self, frame, compute):
-        """Remember one content digest of an unmodified file source per render scope.
-
-        The digest is reused only while the file keeps the size, write time,
-        identity and change time recorded beside it. A rewrite, replacement or
-        timestamp reset moves that generation and hashes the file again, so a
-        change that preserves the stamp is still detected.
-        """
+        """Remember one content digest of an unmodified file source per render scope."""
         from core.source_frames import _file_generation_at
 
         if self._closed:
             return compute()
-        key = (frame.path, frame.page, frame.fingerprint)
-        generation = _file_generation_at(frame.path)
+        key, generation = (frame.path, frame.page, frame.fingerprint), _file_generation_at(frame.path)
         with self._lock:
             remembered = self._file_digests.get(key)
-        if (generation is not None and remembered is not None
-                and remembered[0] == generation):
+        if generation is not None and remembered is not None and remembered[0] == generation:
             return remembered[1]
         digest = compute()
         frame.validate_source()
@@ -694,24 +476,16 @@ class ScopedCache:
         if cache is not None:
             cache.close()
 
-
 @contextlib.contextmanager
 def render_scope(frames, *, mandatory_bytes=0, should_cancel=None):
-    """Bind one lazy resolution scope around a render.
-
-    The scope never selects a scratch directory or changes one the job already
-    chose; planning is deferred to the first resolution, after the pipeline has
-    bound its own scratch directory.
-    """
+    """Bind one lazy resolution scope around a render."""
     from core.frame_storage import scratch_directory
 
-    scope = ScopedCache(frames, mandatory_bytes=mandatory_bytes,
-                        should_cancel=should_cancel)
+    scope = ScopedCache(frames, mandatory_bytes=mandatory_bytes, should_cancel=should_cancel)
     try:
-        frames = list(frames)
+        scope._frames = list(frames)
     except TypeError:
-        frames = []
-    scope._frames = frames
+        scope._frames = []
     with scratch_directory():
         with active(scope):
             try:

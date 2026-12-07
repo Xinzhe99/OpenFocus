@@ -2,12 +2,12 @@
 import os
 import subprocess
 import sys
-import time
 
 import numpy as np
 import pytest
 
 from conftest import make_two_focus_stack
+from tests._support import wait_until
 from utils import logging_setup as logs
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -113,11 +113,7 @@ def test_detail_explains_tiling_planning_and_scratch_without_changing_pixels(log
 
 
 def _wait(worker, qapp):
-    from PyQt6.QtTest import QTest
-    deadline = time.monotonic() + 60
-    while worker.isRunning() and time.monotonic() < deadline:
-        QTest.qWait(10)
-    assert not worker.isRunning()
+    wait_until(lambda: not worker.isRunning(), timeout=60, interval=0.01, qapp=qapp)
     worker.wait(1000)
     qapp.processEvents()
 

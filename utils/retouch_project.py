@@ -22,12 +22,12 @@ from utils.file_modes import apply_default_directory_mode, apply_destination_mod
 from utils.path_identity import same_path
 from utils.project_file import (FORMAT_VERSION, PROJECT_SUFFIX, _owned_sidecars, _remove_owned_files,
                                 _retire_owned_files, atomic_json_write)
-from utils.retouch_checkpoint import (_fingerprint, _load_project_snapshot, _save_project_snapshot,
-                                      pixel_blocks)
+from utils.retouch_checkpoint import _fingerprint, _load_project_snapshot, _save_project_snapshot, pixel_blocks
 
 _ASSET = re.compile(r"generation-[a-z0-9_]{8}/(?:base\.bin|stacked\.bin|frame-\d+\.bin|history\.ofretouch)")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _FILE_CHUNK = 1024 * 1024
+_SPEC_KEYS = ("shape", "dtype", "sha256")
 
 
 def _check_cancel(cancelled):
@@ -40,8 +40,7 @@ def _digest_file(path, cancelled):
     with open(path, "rb") as stream:
         while True:
             _check_cancel(cancelled)
-            block = stream.read(_FILE_CHUNK)
-            if not block:
+            if not (block := stream.read(_FILE_CHUNK)):
                 break
             digest.update(block)
     return digest.hexdigest()
@@ -68,8 +67,8 @@ def _asset_path(project, relative, *, check_links=True):
     directory, filename = relative.split("/")
     folder = os.path.join(root, directory)
     absolute = os.path.join(folder, filename)
-    if check_links and any(os.path.islink(path) or getattr(os.path, "isjunction", lambda _: False)(path)
-                           for path in (root, folder, absolute)):
+    if check_links and any(os.path.islink(p) or getattr(os.path, "isjunction", lambda _: False)(p)
+                           for p in (root, folder, absolute)):
         raise ValueError("Invalid linked retouch project asset: " + relative)
     return absolute
 
@@ -85,9 +84,9 @@ def _pixel_spec(record):
         raise ValueError("Invalid retouch project pixel format")
     _validate_checksum(record)
     shape, dtype = record.get("shape"), record.get("dtype")
-    if (not isinstance(shape, list) or len(shape) not in (2, 3) or
-            any(type(value) is not int or not 0 < value <= 2**31 - 1 for value in shape) or
-            (len(shape) == 3 and shape[2] != 3) or not isinstance(dtype, str)):
+    if (not isinstance(shape, list) or len(shape) not in (2, 3)
+            or any(type(v) is not int or not 0 < v <= 2**31 - 1 for v in shape)
+            or (len(shape) == 3 and shape[2] != 3) or not isinstance(dtype, str)):
         raise ValueError("Invalid retouch project image geometry")
     dtype = np.dtype(dtype)
     if dtype.kind not in "uif" or dtype.itemsize > 8:
@@ -132,8 +131,7 @@ def _read_pixels(project, record, cancelled):
     if os.path.getsize(path) != size:
         raise ValueError("Retouch project asset size does not match: " + record["asset"])
     _check_cancel(cancelled)
-    mapped = _asset_mapping(path, shape, dtype)
-    if mapped is not None:
+    if (mapped := _asset_mapping(path, shape, dtype)) is not None:
         if _fingerprint(mapped, cancelled)["sha256"] != record["sha256"]:
             raise ValueError("Retouch project asset checksum does not match: " + record["asset"])
         return mapped
@@ -159,13 +157,12 @@ def _freeze_reference_pixels(pixels, cancelled):
     """Get a stable frame and its digest with one bounded source scan."""
     owned = create_transient_frame(pixels.shape, pixels.dtype)
     digest = hashlib.sha256()
-    for source, destination in zip(pixel_blocks(pixels), pixel_blocks(owned, write=True)):
+    for src, dst in zip(pixel_blocks(pixels), pixel_blocks(owned, write=True)):
         _check_cancel(cancelled)
-        np.copyto(destination, source)
-        digest.update(memoryview(destination).cast("B"))
+        np.copyto(dst, src)
+        digest.update(memoryview(dst).cast("B"))
     owned.flags.writeable = False
-    return owned, {"shape": list(pixels.shape), "dtype": pixels.dtype.str,
-                   "sha256": digest.hexdigest()}
+    return owned, {"shape": list(pixels.shape), "dtype": pixels.dtype.str, "sha256": digest.hexdigest()}
 
 
 def _is_project_sidecar(path):
@@ -173,24 +170,13 @@ def _is_project_sidecar(path):
     return any(part.casefold().endswith(PROJECT_SUFFIX + ".sources") for part in parts)
 
 
-def _reference_path(path, project):
-    directory = os.path.dirname(project)
-    try:
-        if os.path.commonpath((path, directory)) == directory:
-            return os.path.relpath(path, directory)
-    except ValueError:
-        pass
-    return path
-
-
 def _open_reference(path, reference, expected_shape, cancelled):
     image, = scan_source(path, scale=reference["scale"], header_only=True,
                          page_index=reference["page"], should_cancel=cancelled)
     if len(expected_shape) == 2 and image.grayscale:
         image = replace(image, shape=image.shape[:2], native_shape=image.native_shape[:2])
-    for operation in reference["transforms"]:
-        image = transform_frame(image, operation["operation"],
-                                **{key: value for key, value in operation.items() if key != "operation"})
+    for op in reference["transforms"]:
+        image = transform_frame(image, op["operation"], **{k: v for k, v in op.items() if k != "operation"})
     return image
 
 
@@ -217,8 +203,7 @@ def _reusable_source(original, standalone_path, expected, destination, cancelled
         image = _open_reference(path, reference, expected["shape"], cancelled)
         if list(image.shape) != expected["shape"] or image.dtype.str != expected["dtype"]:
             return None
-        pixels = _reference_pixels(image, cancelled)
-        if _fingerprint(pixels, cancelled) == expected:
+        if _fingerprint(_reference_pixels(image, cancelled), cancelled) == expected:
             return path, reference
     except (OSError, ValueError, MemoryError):
         _check_cancel(cancelled)
@@ -231,9 +216,9 @@ def _encode_blob(data):
 
 def _json_value(value):
     if isinstance(value, dict):
-        return all(isinstance(key, str) and _json_value(item) for key, item in value.items())
+        return all(isinstance(k, str) and _json_value(v) for k, v in value.items())
     if isinstance(value, (list, tuple)):
-        return all(_json_value(item) for item in value)
+        return all(_json_value(v) for v in value)
     if isinstance(value, float):
         return math.isfinite(value)
     return value is None or isinstance(value, (str, int, bool))
@@ -246,16 +231,13 @@ def _validate_context_provenance(context, frame_count):
         raise ValueError("Invalid retouch project context parameters")
     indices = context.get("source_indices", ())
     if (not isinstance(indices, (list, tuple)) or (indices and len(indices) != frame_count)
-            or any(type(index) is not int or index < 0 for index in indices)):
+            or any(type(i) is not int or i < 0 for i in indices)):
         raise ValueError("Invalid retouch project context source indices")
-    revision = context.get("source_revision", 0)
-    content_revision = context.get("source_content_revision")
-    if (type(revision) is not int or revision < 0
-            or (content_revision is not None
-                and (type(content_revision) is not int or content_revision < 0))):
+    rev, content_rev = context.get("source_revision", 0), context.get("source_content_revision")
+    if (type(rev) is not int or rev < 0
+            or (content_rev is not None and (type(content_rev) is not int or content_rev < 0))):
         raise ValueError("Invalid retouch project context source revision")
-    parent = context.get("parent_output_id")
-    timestamp = context.get("created_at", 0)
+    parent, timestamp = context.get("parent_output_id"), context.get("created_at", 0)
     if ((parent is not None and not isinstance(parent, str))
             or type(timestamp) not in (int, float) or not math.isfinite(timestamp)):
         raise ValueError("Invalid retouch project context output provenance")
@@ -263,21 +245,21 @@ def _validate_context_provenance(context, frame_count):
 
 def _context_metadata(context):
     linear = context.linear_dng_metadata
-    parameters = {key: value for key, value in context.parameters.items()
-                  if isinstance(key, str) and _json_value(value)}
-    return {"algorithm": context.algorithm, "alignment_steps": context.alignment_steps,
-            "roi_rect": context.roi_rect, "roi_mode": context.roi_mode,
-            "pixel_size_um": context.pixel_size_um, "source_px_um": context.source_px_um,
-            "source_scale_factor": context.source_scale_factor,
-            "parameters": parameters, "source_indices": context.source_indices,
-            "source_revision": context.source_revision,
-            "source_content_revision": context.source_content_revision,
-            "parent_output_id": context.parent_output_id, "created_at": context.created_at,
-            "source_paths": context.source_paths, "icc_profile": _encode_blob(context.icc_profile),
-            "source_exif": _encode_blob(context.source_exif),
-            "frame_exif": [_encode_blob(blob) for blob in context.frame_exif],
-            "frame_icc_profiles": [_encode_blob(blob) for blob in context.frame_icc_profiles],
-            "linear_dng_metadata": asdict(linear) if linear is not None else None}
+    parameters = {k: v for k, v in context.parameters.items() if isinstance(k, str) and _json_value(v)}
+    return {
+        "algorithm": context.algorithm, "alignment_steps": context.alignment_steps,
+        "roi_rect": context.roi_rect, "roi_mode": context.roi_mode,
+        "pixel_size_um": context.pixel_size_um, "source_px_um": context.source_px_um,
+        "source_scale_factor": context.source_scale_factor, "parameters": parameters,
+        "source_indices": context.source_indices, "source_revision": context.source_revision,
+        "source_content_revision": context.source_content_revision,
+        "parent_output_id": context.parent_output_id, "created_at": context.created_at,
+        "source_paths": context.source_paths, "icc_profile": _encode_blob(context.icc_profile),
+        "source_exif": _encode_blob(context.source_exif),
+        "frame_exif": [_encode_blob(b) for b in context.frame_exif],
+        "frame_icc_profiles": [_encode_blob(b) for b in context.frame_icc_profiles],
+        "linear_dng_metadata": asdict(linear) if linear is not None else None,
+    }
 
 
 def _decode_context(metadata, frame_count):
@@ -292,11 +274,10 @@ def _decode_context(metadata, frame_count):
     for key in ("icc_profile", "source_exif"):
         context[key] = base64.b64decode(context[key], validate=True)
     for key in ("frame_exif", "frame_icc_profiles"):
-        context[key] = tuple(base64.b64decode(blob, validate=True) for blob in context[key])
-    calibration = context["linear_dng_metadata"]
-    if calibration is not None:
+        context[key] = tuple(base64.b64decode(b, validate=True) for b in context[key])
+    if (calibration := context["linear_dng_metadata"]) is not None:
         from utils.linear_dng import LinearDNGMetadata, _validate_metadata
-        calibration = LinearDNGMetadata(**{key: tuple_tree(value) for key, value in calibration.items()})
+        calibration = LinearDNGMetadata(**{k: tuple_tree(v) for k, v in calibration.items()})
         _validate_metadata(calibration)
         context["linear_dng_metadata"] = calibration
     return context
@@ -307,8 +288,7 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
     if doc.stroke_active:
         raise ValueError("Finish the current stroke before saving")
     destination = os.path.abspath(os.fspath(path))
-    if any(same_path(destination, source) for paths in (protected_paths, doc.context.source_paths)
-           for source in paths):
+    if any(same_path(destination, src) for paths in (protected_paths, doc.context.source_paths) for src in paths):
         raise ValueError("Cannot overwrite a source image")
     _check_cancel(cancelled)
     previous = _owned_sidecars(destination)
@@ -318,9 +298,7 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
         made_root = True
     except FileExistsError:
         made_root = False
-    created = set()
-    directory = None
-    committed = False
+    created, directory, committed = set(), None, False
     try:
         if (os.path.islink(root) or getattr(os.path, "isjunction", lambda _: False)(root)
                 or not os.path.isdir(root)):
@@ -329,10 +307,9 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
         generation = os.path.basename(directory)
 
         def asset(name):
-            relative = f"{generation}/{name}"
             target = os.path.join(directory, name)
             created.add(target)
-            return target, relative
+            return target, f"{generation}/{name}"
 
         def write_pixels(name, pixels):
             target, relative = asset(name)
@@ -343,8 +320,7 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
                 captured = frame.image
                 if type(captured) is LazySourceFrame and captured.linear_metadata is None:
                     captured.validate_source()
-                    pixels, fingerprint = _freeze_reference_pixels(
-                        _reference_pixels(captured, cancelled), cancelled)
+                    pixels, fingerprint = _freeze_reference_pixels(_reference_pixels(captured, cancelled), cancelled)
                     captured.validate_source()
                     doc.frames[index] = replace(frame, image=pixels)
                     return fingerprint
@@ -353,56 +329,60 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
                 return None
 
             base = write_pixels("base.bin", doc.base)
-            stacked = (write_pixels("stacked.bin", doc.stacked_image)
-                       if doc.stacked_image is not None else None)
+            stacked = write_pixels("stacked.bin", doc.stacked_image) if doc.stacked_image is not None else None
             sources, frame_order, source_indices, digests = [], [], {}, []
             original = record.context
             selected = original.source_paths[1:] if original.parameters.get("selected_retouch_sources") else ()
             for index, frame in enumerate(doc.frames):
                 _check_cancel(cancelled)
                 fingerprint = freeze(index, frame)
-                pixels = doc.frames[index].image
-                if pixels is None:
+                if (pixels := doc.frames[index].image) is None:
                     raise ValueError("A processed source frame is missing")
                 origin = _original_source(original.frames[index].image)
                 selected_path = selected[index] if index < len(selected) else None
-                if (origin is frame.image and fingerprint is not None
-                        and not _is_project_sidecar(origin.path)):
+                if origin is frame.image and fingerprint is not None and not _is_project_sidecar(origin.path):
                     expected = fingerprint
                     candidate = (origin.path, {"page": origin.page, "scale": origin.scale,
                                                "transforms": list(origin.transforms)})
                 else:
-                    reusable = type(origin) is LazySourceFrame or selected_path is not None
                     candidate = None
-                    if reusable:
+                    if type(origin) is LazySourceFrame or selected_path is not None:
                         expected = fingerprint or _fingerprint(pixels, cancelled)
                         candidate = _reusable_source(origin, selected_path, expected, destination, cancelled)
                 if candidate is None:
                     payload = write_pixels(f"frame-{index + 1:06d}.bin", pixels)
-                    expected = {key: payload[key] for key in ("shape", "dtype", "sha256")}
+                    expected = {k: payload[k] for k in _SPEC_KEYS}
                 else:
                     source, reference = candidate
                     if source not in source_indices:
                         source_indices[source] = len(sources)
-                        sources.append(_reference_path(source, destination))
+                        dest_dir = os.path.dirname(destination)
+                        try:
+                            rel_src = os.path.relpath(source, dest_dir) if os.path.commonpath((source, dest_dir)) == dest_dir else source
+                        except ValueError:
+                            rel_src = source
+                        sources.append(rel_src)
                     payload = {**expected, **reference, "source": source_indices[source]}
                 digests.append(expected)
-                frame_order.append({**payload, "id": str(frame.frame_id), "name": frame.name,
-                                    "frame_page": frame.page, "offset_x": int(frame.offset_x),
-                                    "offset_y": int(frame.offset_y), "aligned": bool(frame.aligned)})
+                frame_order.append({
+                    **payload, "id": str(frame.frame_id), "name": frame.name, "frame_page": frame.page,
+                    "offset_x": int(frame.offset_x), "offset_y": int(frame.offset_y), "aligned": bool(frame.aligned),
+                })
             doc.context = replace(doc.context, frames=tuple(doc.frames))
-            frozen = {"base": {key: base[key] for key in ("shape", "dtype", "sha256")},
-                      "frames": digests}
+            frozen = {"base": {k: base[k] for k in _SPEC_KEYS}, "frames": digests}
             history_path, history_relative = asset("history.ofretouch")
             _save_project_snapshot(doc, history_path, frozen, cancelled)
             history = {"asset": history_relative, "sha256": _digest_file(history_path, cancelled)}
             context = _context_metadata(doc.context)
 
-        state = {"openfocus_project": FORMAT_VERSION, "sources": sources, "frame_order": frame_order,
-                 "owned_sidecars": sorted(os.path.relpath(path, root).replace(os.sep, "/") for path in created),
-                 "retouch_session": {"version": 1, "label": record.label, "base": base,
-                                     "stacked": stacked, "checkpoint": history, "context": context,
-                                     "frame_index": doc.frame_index}}
+        state = {
+            "openfocus_project": FORMAT_VERSION, "sources": sources, "frame_order": frame_order,
+            "owned_sidecars": sorted(os.path.relpath(p, root).replace(os.sep, "/") for p in created),
+            "retouch_session": {
+                "version": 1, "label": record.label, "base": base, "stacked": stacked,
+                "checkpoint": history, "context": context, "frame_index": doc.frame_index,
+            },
+        }
         if record.display_name:
             state['retouch_session']['display_name'] = record.display_name
         validate_retouch_project_state(destination, state)
@@ -430,21 +410,19 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
 
 
 def _validate_reference(frame, sources):
-    source, scale, page = frame.get("source"), frame.get("scale"), frame.get("page")
-    transforms = frame.get("transforms")
+    source, scale, page, transforms = frame.get("source"), frame.get("scale"), frame.get("page"), frame.get("transforms")
     if (type(source) is not int or not 0 <= source < len(sources)
             or type(scale) not in (int, float) or not 0 < scale <= 1
             or type(page) is not int or page < 0 or not isinstance(transforms, list)):
         raise ValueError("Invalid retouch project source reference")
-    for operation in transforms:
-        if isinstance(operation, dict):
-            kind = operation.get("operation")
-            if (kind == "resize" and set(operation) == {"operation", "width", "height"}
-                    and all(type(operation[key]) is int and operation[key] > 0 for key in ("width", "height"))):
+    codes = {"rotate": (0, 1, 2), "flip": (-1, 0, 1)}
+    for op in transforms:
+        if isinstance(op, dict):
+            kind = op.get("operation")
+            if (kind == "resize" and set(op) == {"operation", "width", "height"}
+                    and all(type(op[k]) is int and op[k] > 0 for k in ("width", "height"))):
                 continue
-            codes = {"rotate": (0, 1, 2), "flip": (-1, 0, 1)}
-            if (kind in codes and set(operation) == {"operation", "code"}
-                    and type(operation["code"]) is int and operation["code"] in codes[kind]):
+            if kind in codes and set(op) == {"operation", "code"} and type(op["code"]) is int and op["code"] in codes[kind]:
                 continue
         raise ValueError("Invalid retouch project source transform")
 
@@ -499,8 +477,7 @@ def validate_retouch_project_state(path, state):
                 register_asset(frame, f"frame-{index + 1:06d}.bin")
             else:
                 _validate_reference(frame, sources)
-        if (len(assets) != len(owned) or assets != set(owned)
-                or len({asset.split("/", 1)[0] for asset in assets}) != 1):
+        if len(assets) != len(owned) or assets != set(owned) or len({a.split("/", 1)[0] for a in assets}) != 1:
             raise ValueError("Invalid retouch project asset generation")
     except (KeyError, TypeError, OverflowError, RecursionError) as exc:
         raise ValueError("Invalid retouch project manifest") from exc
@@ -519,8 +496,7 @@ def load_retouch_project(path, state, *, cancelled=None):
     try:
         metadata = _decode_context(session["context"], len(state["frame_order"]))
         with scratch_directory(explicit_directory=storage_directory()), without_source_cache_growth():
-            frames = []
-            reference_frames = []
+            frames, reference_frames = [], []
             base = _read_pixels(project, session["base"], cancelled)
             for item in state["frame_order"]:
                 _check_cancel(cancelled)
@@ -533,11 +509,10 @@ def load_retouch_project(path, state, *, cancelled=None):
                     if list(reference.shape) != item["shape"] or reference.dtype.str != item["dtype"]:
                         raise ValueError("Retouch project source geometry has changed: " + source)
                     image, fingerprint = _freeze_reference_pixels(_reference_pixels(reference, cancelled), cancelled)
-                    if fingerprint != {key: item[key] for key in ("shape", "dtype", "sha256")}:
+                    if fingerprint != {k: item[k] for k in _SPEC_KEYS}:
                         raise ValueError("Retouch project source pixels do not match: " + item["name"])
-                frame = SourceFrame(frame_id=item["id"], name=item["name"], image=image,
-                                    offset_x=item["offset_x"], offset_y=item["offset_y"],
-                                    aligned=item["aligned"], page=item.get("frame_page"))
+                frame = SourceFrame(frame_id=item["id"], name=item["name"], image=image, offset_x=item["offset_x"],
+                                    offset_y=item["offset_y"], aligned=item["aligned"], page=item.get("frame_page"))
                 frames.append(frame)
                 reference_frames.append(replace(frame, image=reference) if reference is not None else frame)
             context = RenderContext(context_id=new_context_id(), width=base.shape[1], height=base.shape[0],
@@ -545,9 +520,8 @@ def load_retouch_project(path, state, *, cancelled=None):
             doc = prepare_retouch_document(base, context, cancelled=cancelled, restoring=True)
             if session["stacked"] is not None:
                 doc.stacked_image = _read_pixels(project, session["stacked"], cancelled)
-            keys = ("shape", "dtype", "sha256")
-            frozen = {"base": {key: session["base"][key] for key in keys},
-                      "frames": [{key: item[key] for key in keys} for item in state["frame_order"]]}
+            frozen = {"base": {k: session["base"][k] for k in _SPEC_KEYS},
+                      "frames": [{k: item[k] for k in _SPEC_KEYS} for item in state["frame_order"]]}
             _load_project_snapshot(doc, checkpoint_path, frozen, cancelled)
             doc.frame_index = session["frame_index"]
             _check_cancel(cancelled)

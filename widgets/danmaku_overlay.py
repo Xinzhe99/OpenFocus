@@ -7,37 +7,14 @@ as danmaku and are reserved for the expandable comment/reply drawer.
 from __future__ import annotations
 
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 import math
 import time
 from typing import Any, Callable, Mapping, Sequence
 
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal, pyqtSlot
-from PyQt6.QtGui import (
-    QColor,
-    QFont,
-    QFontMetricsF,
-    QKeyEvent,
-    QMouseEvent,
-    QPainter,
-    QPainterPath,
-    QPaintEvent,
-    QPen,
-    QPixmap,
-)
-from PyQt6.QtWidgets import (
-    QBoxLayout,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QToolTip,
-    QVBoxLayout,
-    QWidget,
-)
+from PyQt6.QtGui import QColor, QFont, QFontMetricsF, QKeyEvent, QMouseEvent, QPainter, QPainterPath, QPaintEvent, QPen, QPixmap
+from PyQt6.QtWidgets import QBoxLayout, QFrame, QLabel, QLineEdit, QPushButton, QScrollArea, QSizePolicy, QToolTip, QWidget
 
 from locales import trans
 from locales.gallery_i18n import (
@@ -50,15 +27,14 @@ from locales.gallery_i18n import (
     t_gallery,
     translate_report_reason,
 )
+from ui._qt_builders import configure_layout, make_button, make_hbox, make_vbox
 from utils.community_icons import community_icon, community_icon_color, draw_community_icon
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, rgba
 from utils.frame_pixels import is_qobject_alive
 
-
 DANMAKU_POSITIONS: tuple[str, ...] = ("top", "middle", "bottom", "full")
 DANMAKU_DENSITIES: tuple[str, ...] = ("low", "medium", "high")
 DANMAKU_TRANSLATION_MODES: tuple[str, ...] = ("auto", "original", "same_language")
-
 DANMAKU_MAX_CHARS: int = 50
 DANMAKU_COOLDOWN_SEC: int = 10
 
@@ -66,6 +42,11 @@ _DENSITY_PARAMS: dict[str, tuple[int, float, float]] = {
     "low": (2, 1.8, 78.0),
     "medium": (4, 1.0, 96.0),
     "high": (7, 0.55, 112.0),
+}
+_INLINE_ICON_SPECS: dict[str, tuple[str, float, float]] = {
+    "downvote": ("arrow_down", 12.0, 1.45),
+    "comment": ("comment", 13.0, 1.4),
+    "report": ("flag", 12.0, 1.4),
 }
 
 
@@ -76,50 +57,36 @@ def gallery_tr(key: str, **kwargs: Any) -> str:
 
 def report_reason_label(reason_key: str) -> str:
     """Translate a canonical report reason key."""
-    expected_key = f"gallery_report_reason_{reason_key}"
     translated = translate_report_reason(reason_key)
-    if translated != expected_key:
-        return translated
-    return reason_key.replace("_", " ").title()
+    return translated if translated != f"gallery_report_reason_{reason_key}" else reason_key.replace("_", " ").title()
 
 
 def _field(obj: Any, name: str, default: Any = None) -> Any:
-    if isinstance(obj, Mapping):
-        return obj.get(name, default)
-    return getattr(obj, name, default)
+    return obj.get(name, default) if isinstance(obj, Mapping) else getattr(obj, name, default)
 
 
 def _first_field(obj: Any, names: Sequence[str], default: Any = None) -> Any:
+    is_map = isinstance(obj, Mapping)
     for name in names:
-        if isinstance(obj, Mapping):
-            if name in obj and obj[name] is not None:
-                return obj[name]
-        else:
-            val = getattr(obj, name, None)
-            if val is not None:
-                return val
+        val = obj.get(name) if is_map else getattr(obj, name, None)
+        if val is not None:
+            return val
     return default
 
 
 def is_floating_danmaku_comment(comment: Any) -> bool:
-    """Return True iff *comment* is eligible to float as danmaku.
-
-    Author replies (``is_reply=True``, ``is_author_reply=True``, or non-empty
-    ``parent_id``) and non-danmaku comments (``is_danmaku=False``) NEVER float
-    over the canvas.
-    """
+    """Return True iff *comment* is eligible to float as danmaku."""
     if comment is None:
         return False
-    is_reply = bool(_field(comment, "is_reply", False))
-    is_author_reply = bool(_field(comment, "is_author_reply", False))
     parent_id = _field(comment, "parent_id", None)
-    if is_reply or is_author_reply or (parent_id is not None and str(parent_id).strip() != ""):
+    if (
+        bool(_field(comment, "is_reply", False))
+        or bool(_field(comment, "is_author_reply", False))
+        or (parent_id is not None and str(parent_id).strip() != "")
+        or _field(comment, "is_danmaku", None) is False
+    ):
         return False
-    is_danmaku = _field(comment, "is_danmaku", None)
-    if is_danmaku is False:
-        return False
-    content = str(_field(comment, "content", "") or "").strip()
-    return bool(content)
+    return bool(str(_field(comment, "content", "") or "").strip())
 
 
 def is_actionable_comment_id(comment_id: str) -> bool:
@@ -130,9 +97,93 @@ def is_actionable_comment_id(comment_id: str) -> bool:
 def _normalize_vote(raw: Any) -> int:
     if raw in (1, "1", "up", "upvote", True):
         return 1
-    if raw in (-1, "-1", "down", "downvote"):
-        return -1
-    return 0
+    return -1 if raw in (-1, "-1", "down", "downvote") else 0
+
+
+def _tag_widget(widget: QWidget, object_name: str, control_id: str | None = None, *, styled_bg: bool = False) -> Any:
+    widget.setObjectName(object_name)
+    if control_id is not None:
+        widget.setProperty("controlId", control_id)
+    if styled_bg:
+        widget.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    return widget
+
+
+def _make_label(
+    parent: QWidget,
+    object_name: str,
+    text: str = "",
+    control_id: str | None = None,
+    *,
+    plain: bool = False,
+    wrap: bool | None = None,
+    max_width: int | None = None,
+    hidden: bool = False,
+) -> QLabel:
+    lbl = _tag_widget(QLabel(text, parent), object_name, control_id)
+    if plain:
+        lbl.setTextFormat(Qt.TextFormat.PlainText)
+    if wrap is not None:
+        lbl.setWordWrap(wrap)
+    if max_width is not None:
+        lbl.setMaximumWidth(max_width)
+    if hidden:
+        lbl.hide()
+    return lbl
+
+
+def _make_ctrl_button(
+    parent: QWidget,
+    object_name: str,
+    on_click: Callable[..., Any] | None = None,
+    *,
+    control_id: str | None = None,
+    checkable: bool = False,
+) -> QPushButton:
+    btn = make_button("", on_click, checkable=checkable, control_id=control_id, object_name=object_name, parent=parent)
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    return btn
+
+
+def _make_timer(parent: QWidget, slot: Callable[..., Any], interval_ms: int = 0, *, single: bool = False, coarse: bool = False) -> QTimer:
+    timer = QTimer(parent)
+    if single:
+        timer.setSingleShot(True)
+    if coarse:
+        timer.setTimerType(Qt.TimerType.CoarseTimer)
+    if interval_ms > 0:
+        timer.setInterval(interval_ms)
+    timer.timeout.connect(slot)
+    return timer
+
+
+def _rounded_path(rect: QRectF, radius: float) -> QPainterPath:
+    path = QPainterPath()
+    path.addRoundedRect(rect, radius, radius)
+    return path
+
+
+def _paint_pill(
+    painter: QPainter,
+    rect: QRectF,
+    fill: QColor,
+    border: QColor | None,
+    border_width: float,
+    text_rect: QRectF,
+    display_text: str,
+    text_fg: QColor,
+    shadow_alpha: int | None = None,
+) -> None:
+    path = _rounded_path(rect, min(rect.height() / 2.0, float(RADIUS["pill"])))
+    painter.fillPath(path, fill)
+    if border is not None:
+        painter.setPen(QPen(border, border_width))
+        painter.drawPath(path)
+    if shadow_alpha is not None:
+        painter.setPen(QColor(0, 0, 0, shadow_alpha))
+        painter.drawText(text_rect.translated(1.0, 1.0), Qt.AlignmentFlag.AlignCenter, display_text)
+    painter.setPen(text_fg)
+    painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, display_text)
 
 
 @dataclass
@@ -147,34 +198,17 @@ class DanmakuSettings:
     translation_mode: str = "auto"
 
     def normalized(self) -> "DanmakuSettings":
-        pos = self.position if self.position in DANMAKU_POSITIONS else "top"
-        dens = self.density if self.density in DANMAKU_DENSITIES else "medium"
-        mode = (
-            self.translation_mode
-            if self.translation_mode in DANMAKU_TRANSLATION_MODES
-            else "auto"
-        )
-        size = max(12, min(32, int(self.font_size)))
-        alpha = max(0.1, min(1.0, float(self.opacity)))
         return DanmakuSettings(
             enabled=bool(self.enabled),
-            position=pos,
-            font_size=size,
-            opacity=alpha,
-            density=dens,
-            translation_mode=mode,
+            position=self.position if self.position in DANMAKU_POSITIONS else "top",
+            font_size=max(12, min(32, int(self.font_size))),
+            opacity=max(0.1, min(1.0, float(self.opacity))),
+            density=self.density if self.density in DANMAKU_DENSITIES else "medium",
+            translation_mode=self.translation_mode if self.translation_mode in DANMAKU_TRANSLATION_MODES else "auto",
         )
 
     def to_dict(self) -> dict[str, Any]:
-        norm = self.normalized()
-        return {
-            "enabled": norm.enabled,
-            "position": norm.position,
-            "font_size": norm.font_size,
-            "opacity": norm.opacity,
-            "density": norm.density,
-            "translation_mode": norm.translation_mode,
-        }
+        return asdict(self.normalized())
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> "DanmakuSettings":
@@ -235,38 +269,24 @@ class DanmakuItem:
     def from_comment(cls, comment: Any, default_work_id: str = "") -> "DanmakuItem":
         if isinstance(comment, cls):
             return comment
-        cid = str(_first_field(comment, ("id", "comment_id"), "") or "")
-        wid = str(_first_field(comment, ("work_id",), default_work_id) or default_work_id)
-        content = str(_field(comment, "content", "") or "").strip()
-        author_id = str(_first_field(comment, ("author_id", "user_id"), "") or "")
-        author_nick = str(
-            _first_field(comment, ("author_nickname", "author_name", "nickname"), "") or ""
-        )
-        upvotes = int(_first_field(comment, ("upvotes", "upvote_count"), 0) or 0)
-        downvotes = int(_first_field(comment, ("downvotes", "downvote_count"), 0) or 0)
-        vote = _normalize_vote(_first_field(comment, ("viewer_vote", "my_vote", "vote"), 0))
         parent_id = _field(comment, "parent_id", None)
         is_reply = bool(_field(comment, "is_reply", False)) or bool(parent_id)
         raw_dm = _field(comment, "is_danmaku", None)
-        is_dm = (not is_reply) if raw_dm is None else bool(raw_dm)
-        src_lang = normalize_lang_code(_field(comment, "src_lang", ""))
-        translated_content = str(_field(comment, "translated_content", "") or "").strip()
-        translated_lang = normalize_lang_code(_field(comment, "translated_lang", ""))
         return cls(
-            comment_id=cid,
-            work_id=wid,
-            content=content,
-            author_id=author_id,
-            author_nickname=author_nick,
-            upvotes=upvotes,
-            downvotes=downvotes,
-            viewer_vote=vote,
+            comment_id=str(_first_field(comment, ("id", "comment_id"), "") or ""),
+            work_id=str(_first_field(comment, ("work_id",), default_work_id) or default_work_id),
+            content=str(_field(comment, "content", "") or "").strip(),
+            author_id=str(_first_field(comment, ("author_id", "user_id"), "") or ""),
+            author_nickname=str(_first_field(comment, ("author_nickname", "author_name", "nickname"), "") or ""),
+            upvotes=int(_first_field(comment, ("upvotes", "upvote_count"), 0) or 0),
+            downvotes=int(_first_field(comment, ("downvotes", "downvote_count"), 0) or 0),
+            viewer_vote=_normalize_vote(_first_field(comment, ("viewer_vote", "my_vote", "vote"), 0)),
             is_reply=is_reply,
             parent_id=str(parent_id) if parent_id else None,
-            is_danmaku=is_dm,
-            src_lang=src_lang,
-            translated_content=translated_content,
-            translated_lang=translated_lang,
+            is_danmaku=(not is_reply) if raw_dm is None else bool(raw_dm),
+            src_lang=normalize_lang_code(_field(comment, "src_lang", "")),
+            translated_content=str(_field(comment, "translated_content", "") or "").strip(),
+            translated_lang=normalize_lang_code(_field(comment, "translated_lang", "")),
         )
 
 
@@ -280,100 +300,57 @@ class DanmakuActionPopover(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._item: DanmakuItem | None = None
-        self._anchor = QPoint()
-        self._bounds = QRect()
-        self._theme = "dark"
-        self.setObjectName("danmaku_action_popover")
-        self.setProperty("controlId", "danmaku_action_popover")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._anchor, self._bounds, self._theme = QPoint(), QRect(), "dark"
+        _tag_widget(self, "danmaku_action_popover", "danmaku_action_popover", styled_bg=True)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(SPACE["sm"], SPACE["sm"], SPACE["sm"], SPACE["sm"])
-        root.setSpacing(SPACE["xs"])
-
-        header = QHBoxLayout()
-        header.setSpacing(SPACE["xs"])
-        self.lbl_preview = QLabel("", self)
-        self.lbl_preview.setTextFormat(Qt.TextFormat.PlainText)
-        self.lbl_preview.setObjectName("danmakuPopoverPreview")
-        self.lbl_preview.setWordWrap(False)
-        self.lbl_preview.setMaximumWidth(220)
-        self.btn_close = QPushButton("", self)
-        self.btn_close.setObjectName("danmakuPopoverClose")
+        root = make_vbox(self, margins=SPACE["sm"], spacing=SPACE["xs"])
+        header = make_hbox(spacing=SPACE["xs"])
+        self.lbl_preview = _make_label(self, "danmakuPopoverPreview", plain=True, wrap=False, max_width=220)
+        self.btn_close = _make_ctrl_button(self, "danmakuPopoverClose", self.dismiss)
         self.btn_close.setFixedSize(20, 20)
         self.btn_close.setIconSize(QSize(11, 11))
         self.btn_close.setFlat(True)
-        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         header.addWidget(self.lbl_preview, 1)
         header.addWidget(self.btn_close)
         root.addLayout(header)
 
-        self.lbl_original = QLabel("", self)
-        self.lbl_original.setTextFormat(Qt.TextFormat.PlainText)
-        self.lbl_original.setObjectName("danmakuPopoverOriginal")
-        self.lbl_original.setWordWrap(True)
-        self.lbl_original.setMaximumWidth(220)
-        self.lbl_original.hide()
+        self.lbl_original = _make_label(self, "danmakuPopoverOriginal", plain=True, wrap=True, max_width=220, hidden=True)
         root.addWidget(self.lbl_original)
 
-        actions = QHBoxLayout()
-        actions.setSpacing(SPACE["xs"])
-        self.btn_upvote = QPushButton("", self)
-        self.btn_upvote.setObjectName("btn_danmaku_upvote")
-        self.btn_upvote.setProperty("controlId", "btn_danmaku_upvote")
-        self.btn_upvote.setCheckable(True)
-        self.btn_upvote.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self.btn_downvote = QPushButton("", self)
-        self.btn_downvote.setObjectName("btn_danmaku_downvote")
-        self.btn_downvote.setProperty("controlId", "btn_danmaku_downvote")
-        self.btn_downvote.setCheckable(True)
-        self.btn_downvote.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self.btn_report = QPushButton("", self)
-        self.btn_report.setObjectName("btn_danmaku_report")
-        self.btn_report.setProperty("controlId", "btn_danmaku_report")
-        self.btn_report.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        actions.addWidget(self.btn_upvote)
-        actions.addWidget(self.btn_downvote)
-        actions.addWidget(self.btn_report)
+        actions = make_hbox(spacing=SPACE["xs"])
+        self.btn_upvote = _make_ctrl_button(
+            self, "btn_danmaku_upvote", lambda: self._emit_vote(1), control_id="btn_danmaku_upvote", checkable=True
+        )
+        self.btn_downvote = _make_ctrl_button(
+            self, "btn_danmaku_downvote", lambda: self._emit_vote(-1), control_id="btn_danmaku_downvote", checkable=True
+        )
+        self.btn_report = _make_ctrl_button(self, "btn_danmaku_report", self._toggle_report_panel, control_id="btn_danmaku_report")
+        for btn in (self.btn_upvote, self.btn_downvote, self.btn_report):
+            actions.addWidget(btn)
         root.addLayout(actions)
 
-        self.report_panel = QScrollArea(self)
-        self.report_panel.setObjectName("danmakuReportPanel")
+        self.report_panel = _tag_widget(QScrollArea(self), "danmakuReportPanel")
         self.report_panel.setFrameShape(QFrame.Shape.NoFrame)
         self.report_panel.setWidgetResizable(True)
         self.report_panel.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        report_options = QWidget(self.report_panel)
-        report_options.setObjectName("danmakuReportOptions")
-        rep_layout = QVBoxLayout(report_options)
-        rep_layout.setContentsMargins(0, SPACE["xs"], 0, 0)
-        rep_layout.setSpacing(SPACE["xs"])
+        report_options = _tag_widget(QWidget(self.report_panel), "danmakuReportOptions")
+        rep_layout = make_vbox(report_options, margins=(0, SPACE["xs"], 0, 0), spacing=SPACE["xs"])
 
-        self.lbl_report_title = QLabel("", report_options)
-        self.lbl_report_title.setObjectName("danmakuReportTitle")
+        self.lbl_report_title = _make_label(report_options, "danmakuReportTitle")
         rep_layout.addWidget(self.lbl_report_title)
 
         self.reason_buttons: dict[str, QPushButton] = {}
         for reason in REPORT_REASONS:
-            btn = QPushButton("", report_options)
-            btn.setObjectName(f"btn_danmaku_report_{reason}")
-            btn.setProperty("controlId", f"btn_danmaku_report_{reason}")
+            btn = _make_ctrl_button(
+                report_options, f"btn_danmaku_report_{reason}", lambda _checked=False, r=reason: self._emit_report(r),
+                control_id=f"btn_danmaku_report_{reason}",
+            )
             btn.setProperty("reasonKey", reason)
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.clicked.connect(lambda _checked=False, r=reason: self._emit_report(r))
             self.reason_buttons[reason] = btn
             rep_layout.addWidget(btn)
         self.report_panel.setWidget(report_options)
-
         self.report_panel.hide()
         root.addWidget(self.report_panel)
-
-        self.btn_upvote.clicked.connect(lambda: self._emit_vote(1))
-        self.btn_downvote.clicked.connect(lambda: self._emit_vote(-1))
-        self.btn_report.clicked.connect(self._toggle_report_panel)
-        self.btn_close.clicked.connect(self.dismiss)
 
         self.apply_theme(self._theme)
         self.retranslate()
@@ -384,52 +361,27 @@ class DanmakuActionPopover(QFrame):
         return self._item
 
     def _sync_popover_icons(self) -> None:
-        item = self._item
-        vote = item.viewer_vote if item else 0
-        self.btn_close.setIcon(
-            community_icon("close", community_icon_color(self._theme, "muted"), size=12, stroke_width=1.5)
-        )
-        up_color = community_icon_color(self._theme, "on_accent" if vote == 1 else "primary")
-        down_color = community_icon_color(self._theme, "on_accent" if vote == -1 else "primary")
-        self.btn_upvote.setIcon(community_icon("arrow_up", up_color, size=12, stroke_width=1.5))
-        self.btn_upvote.setIconSize(QSize(12, 12))
-        self.btn_downvote.setIcon(community_icon("arrow_down", down_color, size=12, stroke_width=1.5))
-        self.btn_downvote.setIconSize(QSize(12, 12))
+        vote = self._item.viewer_vote if self._item else 0
+        self.btn_close.setIcon(community_icon("close", community_icon_color(self._theme, "muted"), size=12, stroke_width=1.5))
+        for btn, icon_name, active_val in ((self.btn_upvote, "arrow_up", 1), (self.btn_downvote, "arrow_down", -1)):
+            color = community_icon_color(self._theme, "on_accent" if vote == active_val else "primary")
+            btn.setIcon(community_icon(icon_name, color, size=12, stroke_width=1.5))
+            btn.setIconSize(QSize(12, 12))
 
     def apply_theme(self, theme: str) -> None:
         self._theme = theme
         p = palette(theme)
         bg = rgba(p["surface"], 0.96 if theme == "light" else 0.94)
-        border = p["borderStrong"]
-        accent = p["accent"]
-        danger = p["danger"]
         self.setStyleSheet(
-            f"QFrame#danmaku_action_popover {{"
-            f" background-color: {bg};"
-            f" border: 1px solid {border};"
-            f" border-radius: {RADIUS['md']}px; }}"
-            f" QLabel#danmakuPopoverPreview {{ color: {p['text']};"
-            f" font-size: {FONT['caption']}pt; font-weight: {WEIGHT['medium']};"
-            " background: transparent; }"
-            f" QLabel#danmakuPopoverOriginal {{ color: {p['textMuted']};"
-            f" font-size: {FONT['caption']}pt; background: transparent; }}"
-            f" QLabel#danmakuReportTitle {{ color: {p['textMuted']};"
-            f" font-size: {FONT['caption']}pt; background: transparent; }}"
-            " QScrollArea#danmakuReportPanel, QWidget#danmakuReportOptions"
-            " { background: transparent; }"
-            f" QPushButton {{ background-color: {p['surfaceHover']};"
-            f" color: {p['text']}; border: 1px solid {p['border']};"
-            f" border-radius: {RADIUS['sm']}px; padding: 3px 8px;"
-            f" font-size: {FONT['caption']}pt; }}"
+            f"QFrame#danmaku_action_popover {{ background-color: {bg}; border: 1px solid {p['borderStrong']}; border-radius: {RADIUS['md']}px; }}"
+            f" QLabel#danmakuPopoverPreview {{ color: {p['text']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['medium']}; background: transparent; }}"
+            f" QLabel#danmakuPopoverOriginal, QLabel#danmakuReportTitle {{ color: {p['textMuted']}; font-size: {FONT['caption']}pt; background: transparent; }}"
+            " QScrollArea#danmakuReportPanel, QWidget#danmakuReportOptions { background: transparent; }"
+            f" QPushButton {{ background-color: {p['surfaceHover']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px; padding: 3px 8px; font-size: {FONT['caption']}pt; }}"
             f" QPushButton:hover {{ background-color: {p['surfaceActive']}; }}"
-            f" QPushButton#btn_danmaku_upvote:checked {{"
-            f" background-color: {accent}; color: {p['textOnAccent']};"
-            f" border-color: {accent}; }}"
-            f" QPushButton#btn_danmaku_downvote:checked {{"
-            f" background-color: {danger}; color: {p['textOnAccent']};"
-            f" border-color: {danger}; }}"
-            f" QPushButton#danmakuPopoverClose {{ background: transparent;"
-            f" border: none; color: {p['textMuted']}; padding: 0; }}"
+            f" QPushButton#btn_danmaku_upvote:checked {{ background-color: {p['accent']}; color: {p['textOnAccent']}; border-color: {p['accent']}; }}"
+            f" QPushButton#btn_danmaku_downvote:checked {{ background-color: {p['danger']}; color: {p['textOnAccent']}; border-color: {p['danger']}; }}"
+            f" QPushButton#danmakuPopoverClose {{ background: transparent; border: none; color: {p['textMuted']}; padding: 0; }}"
             f" QPushButton#danmakuPopoverClose:hover {{ color: {p['text']}; }}"
         )
         self._sync_popover_icons()
@@ -445,23 +397,13 @@ class DanmakuActionPopover(QFrame):
         self.refresh_counts()
 
     def open_for(
-        self,
-        item: DanmakuItem,
-        anchor: QPoint,
-        bounds: QRect,
-        *,
-        translation_mode: str = "auto",
-        target_lang: str | None = None,
+        self, item: DanmakuItem, anchor: QPoint, bounds: QRect, *, translation_mode: str = "auto", target_lang: str | None = None
     ) -> None:
-        self._item = item
-        self._anchor = anchor
-        self._bounds = bounds
+        self._item, self._anchor, self._bounds = item, anchor, bounds
         self.report_panel.hide()
         resolved, is_translated = item.resolved_text(mode=translation_mode, target_lang=target_lang)
         preview = resolved if len(resolved) <= 28 else f"{resolved[:27]}\u2026"
-        if item.author_nickname:
-            preview = f"{item.author_nickname}: {preview}"
-        self.lbl_preview.setText(preview)
+        self.lbl_preview.setText(f"{item.author_nickname}: {preview}" if item.author_nickname else preview)
         if is_translated:
             self.lbl_original.setText(gallery_tr("gallery_danmaku_original_tooltip", original=item.content))
             self.lbl_original.show()
@@ -475,16 +417,12 @@ class DanmakuActionPopover(QFrame):
 
     def refresh_counts(self) -> None:
         item = self._item
-        up = item.upvotes if item else 0
-        down = item.downvotes if item else 0
         vote = item.viewer_vote if item else 0
         actionable = item is not None and is_actionable_comment_id(item.comment_id)
-        self.btn_upvote.setEnabled(actionable)
-        self.btn_downvote.setEnabled(actionable)
-        self.btn_report.setEnabled(actionable)
-        self.report_panel.setEnabled(actionable)
-        self.btn_upvote.setText(f"{up}")
-        self.btn_downvote.setText(f"{down}")
+        for widget in (self.btn_upvote, self.btn_downvote, self.btn_report, self.report_panel):
+            widget.setEnabled(actionable)
+        self.btn_upvote.setText(f"{item.upvotes if item else 0}")
+        self.btn_downvote.setText(f"{item.downvotes if item else 0}")
         self.btn_upvote.setChecked(vote == 1)
         self.btn_downvote.setChecked(vote == -1)
         self._sync_popover_icons()
@@ -492,13 +430,11 @@ class DanmakuActionPopover(QFrame):
     def _fit_at_anchor(self) -> None:
         margin = SPACE["sm"]
         bounds = self._bounds.adjusted(margin, margin, -margin, -margin)
-        size = self.sizeHint().boundedTo(bounds.size())
-        self.resize(size)
+        self.resize(self.sizeHint().boundedTo(bounds.size()))
         x = min(self._anchor.x(), bounds.right() - self.width() + 1)
         y = self._anchor.y() + SPACE["xs"]
         if y + self.height() > bounds.bottom() + 1:
-            above = self._anchor.y() - self.height() - SPACE["xs"]
-            y = min(above, bounds.bottom() - self.height() + 1)
+            y = min(self._anchor.y() - self.height() - SPACE["xs"], bounds.bottom() - self.height() + 1)
         self.move(max(bounds.left(), x), max(bounds.top(), y))
 
     def _toggle_report_panel(self) -> None:
@@ -506,25 +442,19 @@ class DanmakuActionPopover(QFrame):
             return
         show = self.report_panel.isHidden()
         if show:
-            spacing = self.layout().spacing()
             available = self._bounds.height() - 2 * SPACE["sm"] - self.sizeHint().height()
-            height = self.report_panel.widget().sizeHint().height()
-            self.report_panel.setFixedHeight(max(1, min(height, available - spacing)))
+            self.report_panel.setFixedHeight(max(1, min(self.report_panel.widget().sizeHint().height(), available - self.layout().spacing())))
         self.report_panel.setVisible(show)
         self._fit_at_anchor()
 
     def _emit_vote(self, direction: int) -> None:
-        if self._item is None or not is_actionable_comment_id(self._item.comment_id):
-            return
-        new_vote = 0 if self._item.viewer_vote == direction else direction
-        self.vote_requested.emit(self._item.comment_id, new_vote)
+        if self._item is not None and is_actionable_comment_id(self._item.comment_id):
+            self.vote_requested.emit(self._item.comment_id, 0 if self._item.viewer_vote == direction else direction)
 
     def _emit_report(self, reason_key: str) -> None:
-        if self._item is None or not is_actionable_comment_id(self._item.comment_id):
-            return
-        cid = self._item.comment_id
-        self.report_requested.emit(cid, reason_key)
-        self.dismiss()
+        if self._item is not None and is_actionable_comment_id(self._item.comment_id):
+            self.report_requested.emit(self._item.comment_id, reason_key)
+            self.dismiss()
 
     def dismiss(self) -> None:
         was_visible = self.isVisible() or self._item is not None
@@ -545,82 +475,42 @@ class DanmakuComposerBar(QFrame):
     comments_drawer_requested = pyqtSignal()
 
     def __init__(
-        self,
-        parent: QWidget | None = None,
-        *,
-        max_chars: int = DANMAKU_MAX_CHARS,
-        cooldown_sec: int = DANMAKU_COOLDOWN_SEC,
-        clock: Callable[[], float] | None = None,
+        self, parent: QWidget | None = None, *, max_chars: int = DANMAKU_MAX_CHARS, cooldown_sec: int = DANMAKU_COOLDOWN_SEC, clock: Callable[[], float] | None = None
     ) -> None:
         super().__init__(parent)
         self._max_chars = max(1, int(max_chars))
         self._cooldown_sec = max(0, int(cooldown_sec))
         self._clock: Callable[[], float] = clock or time.monotonic
         self._last_sent_at: float | None = None
-        self._is_open = False
-        self._comment_count = 0
-        self._theme = "dark"
+        self._is_open, self._comment_count, self._theme = False, 0, "dark"
+        _tag_widget(self, "gallery_danmaku_composer", "gallery_danmaku_composer", styled_bg=True)
 
-        self.setObjectName("gallery_danmaku_composer")
-        self.setProperty("controlId", "gallery_danmaku_composer")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-
-        self._layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self)
-        self._layout.setContentsMargins(SPACE["sm"], SPACE["xs"], SPACE["sm"], SPACE["xs"])
-        self._layout.setSpacing(SPACE["xs"])
-        self._fields = QHBoxLayout()
-        self._fields.setSpacing(SPACE["xs"])
-        self._actions = QHBoxLayout()
-        self._actions.setSpacing(SPACE["xs"])
+        self._layout = configure_layout(
+            QBoxLayout(QBoxLayout.Direction.LeftToRight, self),
+            margins=(SPACE["sm"], SPACE["xs"], SPACE["sm"], SPACE["xs"]), spacing=SPACE["xs"],
+        )
+        self._fields, self._actions = make_hbox(spacing=SPACE["xs"]), make_hbox(spacing=SPACE["xs"])
         self._layout.addLayout(self._fields, 1)
         self._layout.addLayout(self._actions)
 
-        self.input_edit = QLineEdit(self)
-        self.input_edit.setObjectName("gallery_danmaku_input")
-        self.input_edit.setProperty("controlId", "gallery_danmaku_input")
+        self.input_edit = _tag_widget(QLineEdit(self), "gallery_danmaku_input", "gallery_danmaku_input")
         self.input_edit.setMaxLength(self._max_chars)
         self.input_edit.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.lbl_counter = _make_label(self, "danmakuCharCounter", f"0/{self._max_chars}", "danmaku_char_counter")
+        self.lbl_cooldown = _make_label(self, "danmakuCooldownLabel", "", "danmaku_cooldown_label", hidden=True)
 
-        self.lbl_counter = QLabel(f"0/{self._max_chars}", self)
-        self.lbl_counter.setObjectName("danmakuCharCounter")
-        self.lbl_counter.setProperty("controlId", "danmaku_char_counter")
+        self.btn_send = _make_ctrl_button(self, "btn_danmaku_send", self.submit, control_id="btn_danmaku_send")
+        self.btn_all_comments = _make_ctrl_button(self, "btn_danmaku_all_comments", self.comments_drawer_requested.emit, control_id="btn_danmaku_all_comments")
+        self.btn_cancel = _make_ctrl_button(self, "btn_danmaku_cancel", self.cancel, control_id="btn_danmaku_cancel")
 
-        self.lbl_cooldown = QLabel("", self)
-        self.lbl_cooldown.setObjectName("danmakuCooldownLabel")
-        self.lbl_cooldown.setProperty("controlId", "danmaku_cooldown_label")
-        self.lbl_cooldown.hide()
+        for w in (self.input_edit, self.lbl_counter, self.lbl_cooldown):
+            self._fields.addWidget(w, 1 if w is self.input_edit else 0)
+        for btn in (self.btn_send, self.btn_all_comments, self.btn_cancel):
+            self._actions.addWidget(btn)
 
-        self.btn_send = QPushButton("", self)
-        self.btn_send.setObjectName("btn_danmaku_send")
-        self.btn_send.setProperty("controlId", "btn_danmaku_send")
-        self.btn_send.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self.btn_all_comments = QPushButton("", self)
-        self.btn_all_comments.setObjectName("btn_danmaku_all_comments")
-        self.btn_all_comments.setProperty("controlId", "btn_danmaku_all_comments")
-        self.btn_all_comments.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self.btn_cancel = QPushButton("", self)
-        self.btn_cancel.setObjectName("btn_danmaku_cancel")
-        self.btn_cancel.setProperty("controlId", "btn_danmaku_cancel")
-        self.btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
-
-        self._fields.addWidget(self.input_edit, 1)
-        self._fields.addWidget(self.lbl_counter)
-        self._fields.addWidget(self.lbl_cooldown)
-        self._actions.addWidget(self.btn_send)
-        self._actions.addWidget(self.btn_all_comments)
-        self._actions.addWidget(self.btn_cancel)
-
-        self._cooldown_timer = QTimer(self)
-        self._cooldown_timer.setInterval(250)
-        self._cooldown_timer.timeout.connect(self._update_cooldown_ui)
-
+        self._cooldown_timer = _make_timer(self, self._update_cooldown_ui, 250)
         self.input_edit.textChanged.connect(self._on_text_changed)
         self.input_edit.returnPressed.connect(self.submit)
-        self.btn_send.clicked.connect(self.submit)
-        self.btn_cancel.clicked.connect(self.cancel)
-        self.btn_all_comments.clicked.connect(self.comments_drawer_requested.emit)
 
         self.apply_theme(self._theme)
         self.retranslate()
@@ -645,43 +535,32 @@ class DanmakuComposerBar(QFrame):
 
     def set_comment_count(self, count: int) -> None:
         self._comment_count = max(0, int(count))
-        self.btn_all_comments.setText(
-            gallery_tr("gallery_danmaku_all_comments", count=self._comment_count)
-        )
+        self.btn_all_comments.setText(gallery_tr("gallery_danmaku_all_comments", count=self._comment_count))
 
     def cooldown_remaining(self) -> float:
         if self._last_sent_at is None or self._cooldown_sec <= 0:
             return 0.0
-        elapsed = self._clock() - self._last_sent_at
-        return max(0.0, float(self._cooldown_sec) - elapsed)
+        return max(0.0, float(self._cooldown_sec) - (self._clock() - self._last_sent_at))
 
     def fit_width(self, width: int) -> None:
         margins = self._layout.contentsMargins()
-        min_row_width = (
-            self._fields.minimumSize().width() + self._actions.minimumSize().width()
-            + self._layout.spacing() + margins.left() + margins.right()
-        )
-        self._layout.setDirection(
-            QBoxLayout.Direction.TopToBottom if width < min_row_width
-            else QBoxLayout.Direction.LeftToRight
-        )
+        min_w = self._fields.minimumSize().width() + self._actions.minimumSize().width() + self._layout.spacing() + margins.left() + margins.right()
+        self._layout.setDirection(QBoxLayout.Direction.TopToBottom if width < min_w else QBoxLayout.Direction.LeftToRight)
 
     def is_open(self) -> bool:
         return self._is_open
 
     def open_composer(self) -> None:
-        if self._is_open:
-            self.show()
-            self.raise_()
-            self.input_edit.setFocus()
-            return
+        was_open = self._is_open
         self._is_open = True
         self.show()
         self.raise_()
-        self._update_cooldown_ui()
-        self._refresh_controls()
+        if not was_open:
+            self._update_cooldown_ui()
+            self._refresh_controls()
         self.input_edit.setFocus()
-        self.composer_opened.emit()
+        if not was_open:
+            self.composer_opened.emit()
 
     def close_composer(self) -> None:
         if not self._is_open:
@@ -710,7 +589,6 @@ class DanmakuComposerBar(QFrame):
             self._update_cooldown_ui()
             self.validation_failed.emit("danmaku_cooldown")
             return False
-
         self._last_sent_at = self._clock()
         self.input_edit.clear()
         self.danmaku_submitted.emit(cleaned)
@@ -740,42 +618,21 @@ class DanmakuComposerBar(QFrame):
         p = palette(theme)
         bg = rgba(p["surface"], 0.96 if theme == "light" else 0.92)
         self.setStyleSheet(
-            f"QFrame#gallery_danmaku_composer {{"
-            f" background-color: {bg};"
-            f" border: 1px solid {p['borderStrong']};"
-            f" border-radius: {RADIUS['md']}px; }}"
-            f" QLineEdit#gallery_danmaku_input {{"
-            f" background-color: {p['controlBg']};"
-            f" color: {p['text']};"
-            f" border: 1px solid {p['controlBorder']};"
-            f" border-radius: {RADIUS['sm']}px;"
-            f" padding: 4px 8px; font-size: {FONT['body']}pt; }}"
-            f" QLineEdit#gallery_danmaku_input:focus {{"
-            f" border-color: {p['borderFocus']}; }}"
-            f" QLabel#danmakuCharCounter {{ color: {p['textMuted']};"
-            f" font-size: {FONT['caption']}pt; background: transparent; }}"
-            f" QLabel#danmakuCooldownLabel {{ color: {p['warning']};"
-            f" font-size: {FONT['caption']}pt; font-weight: {WEIGHT['semibold']};"
-            " background: transparent; }"
-            f" QPushButton#btn_danmaku_send {{"
-            f" background-color: {p['accent']}; color: {p['textOnAccent']};"
-            f" border: none; border-radius: {RADIUS['sm']}px;"
-            f" padding: 4px 10px; font-weight: {WEIGHT['semibold']}; }}"
-            f" QPushButton#btn_danmaku_send:disabled {{"
-            f" background-color: {p['controlDisabled']}; color: {p['textFaint']}; }}"
-            f" QPushButton#btn_danmaku_cancel, QPushButton#btn_danmaku_all_comments {{"
-            f" background-color: {p['surfaceHover']}; color: {p['text']};"
-            f" border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px;"
-            f" padding: 4px 8px; }}"
+            f"QFrame#gallery_danmaku_composer {{ background-color: {bg}; border: 1px solid {p['borderStrong']}; border-radius: {RADIUS['md']}px; }}"
+            f" QLineEdit#gallery_danmaku_input {{ background-color: {p['controlBg']}; color: {p['text']}; border: 1px solid {p['controlBorder']}; border-radius: {RADIUS['sm']}px; padding: 4px 8px; font-size: {FONT['body']}pt; }}"
+            f" QLineEdit#gallery_danmaku_input:focus {{ border-color: {p['borderFocus']}; }}"
+            f" QLabel#danmakuCharCounter {{ color: {p['textMuted']}; font-size: {FONT['caption']}pt; background: transparent; }}"
+            f" QLabel#danmakuCooldownLabel {{ color: {p['warning']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['semibold']}; background: transparent; }}"
+            f" QPushButton#btn_danmaku_send {{ background-color: {p['accent']}; color: {p['textOnAccent']}; border: none; border-radius: {RADIUS['sm']}px; padding: 4px 10px; font-weight: {WEIGHT['semibold']}; }}"
+            f" QPushButton#btn_danmaku_send:disabled {{ background-color: {p['controlDisabled']}; color: {p['textFaint']}; }}"
+            f" QPushButton#btn_danmaku_cancel, QPushButton#btn_danmaku_all_comments {{ background-color: {p['surfaceHover']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px; padding: 4px 8px; }}"
         )
 
     def retranslate(self) -> None:
         self.input_edit.setPlaceholderText(gallery_tr("gallery_danmaku_placeholder"))
         self.btn_send.setText(gallery_tr("gallery_danmaku_send"))
         self.btn_cancel.setText(gallery_tr("gallery_danmaku_cancel"))
-        self.btn_all_comments.setText(
-            gallery_tr("gallery_danmaku_all_comments", count=self._comment_count)
-        )
+        self.btn_all_comments.setText(gallery_tr("gallery_danmaku_all_comments", count=self._comment_count))
         self._update_cooldown_ui()
 
     def _on_text_changed(self, _text: str) -> None:
@@ -784,8 +641,7 @@ class DanmakuComposerBar(QFrame):
     def _update_cooldown_ui(self) -> None:
         remaining = self.cooldown_remaining()
         if remaining > 0.0:
-            secs = max(1, int(remaining + 0.999))
-            self.lbl_cooldown.setText(gallery_tr("gallery_danmaku_cooldown", seconds=secs))
+            self.lbl_cooldown.setText(gallery_tr("gallery_danmaku_cooldown", seconds=max(1, int(remaining + 0.999))))
             self.lbl_cooldown.show()
             if self.isVisible() and not self._cooldown_timer.isActive():
                 self._cooldown_timer.start()
@@ -797,13 +653,8 @@ class DanmakuComposerBar(QFrame):
         self._refresh_controls()
 
     def _refresh_controls(self) -> None:
-        length = len(self.input_edit.text())
-        self.lbl_counter.setText(f"{length}/{self._max_chars}")
-        can_send = (
-            0 < len(self.input_edit.text().strip()) <= self._max_chars
-            and self.cooldown_remaining() <= 0.0
-        )
-        self.btn_send.setEnabled(can_send)
+        self.lbl_counter.setText(f"{len(self.input_edit.text())}/{self._max_chars}")
+        self.btn_send.setEnabled(0 < len(self.input_edit.text().strip()) <= self._max_chars and self.cooldown_remaining() <= 0.0)
 
 
 class DanmakuOverlay(QWidget):
@@ -830,36 +681,27 @@ class DanmakuOverlay(QWidget):
         super().__init__(parent)
         self._settings = (settings or DanmakuSettings()).normalized()
         self._clock: Callable[[], float] = clock or time.perf_counter
-        self._work_id: str = ""
+        self._work_id = ""
         self._active: list[DanmakuItem] = []
         self._queue: list[DanmakuItem] = []
         self._comments: list[DanmakuItem] = []
-        self._paused: bool = False
-        self._fusion_busy: bool = False
-        self._spawn_accum: float = 0.0
+        self._paused = self._fusion_busy = self._last_cursor_pointing = self._pending_initial_spawn = False
+        self._spawn_accum = 0.0
         self._last_tick: float | None = None
         self._hovered_id: str | None = None
         self._hovered_action: str | None = None
-        self._last_cursor_pointing: bool = False
         self._popover_item_id: str | None = None
-        self._toast_text: str = ""
-        self._toast_remaining: float = 0.0
-        self._toast_duration: float = 2.2
-        self._toast_box_w: float = 0.0
-        self._toast_box_h: float = 30.0
-        self._pixmap_cache: OrderedDict[tuple[str, str, int, float, float, bool], QPixmap] = OrderedDict()
-        self._prev_dirty_rect: QRect = QRect()
-        self._pending_initial_spawn: bool = False
-        self._top_safe_margin: float = 14.0
+        self._toast_text, self._toast_remaining, self._toast_duration = "", 0.0, 2.2
+        self._toast_box_w, self._toast_box_h = 0.0, 30.0
+        self._pixmap_cache: OrderedDict[tuple[Any, ...], QPixmap] = OrderedDict()
+        self._prev_dirty_rect = QRect()
+        self._top_safe_margin = 14.0
         self._watched_window: QWidget | None = None
-        self._ui_lang: str = current_ui_language()
-        self._theme: str = "dark"
+        self._ui_lang, self._theme = current_ui_language(), "dark"
         dark_p = palette(self._theme)
-        self._accent_color: QColor = QColor(dark_p["accent"])
-        self._danger_color: QColor = QColor(dark_p["danger"])
+        self._accent_color, self._danger_color = QColor(dark_p["accent"]), QColor(dark_p["danger"])
 
-        self.setObjectName("gallery_danmaku_overlay")
-        self.setProperty("controlId", "gallery_danmaku_overlay")
+        _tag_widget(self, "gallery_danmaku_overlay", "gallery_danmaku_overlay")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
         controls_parent = controls_parent if controls_parent is not None else self
@@ -875,16 +717,8 @@ class DanmakuOverlay(QWidget):
         self.composer.danmaku_submitted.connect(self.comment_submitted.emit)
         self.composer.comments_drawer_requested.connect(self.comments_drawer_requested.emit)
 
-        self._anim_timer = QTimer(self)
-        self._anim_timer.setTimerType(Qt.TimerType.CoarseTimer)
-        self._anim_timer.setInterval(16)
-        self._anim_timer.timeout.connect(self._on_tick)
-
-        self._spawn_wake_timer = QTimer(self)
-        self._spawn_wake_timer.setSingleShot(True)
-        self._spawn_wake_timer.setTimerType(Qt.TimerType.CoarseTimer)
-        self._spawn_wake_timer.timeout.connect(self._on_spawn_wake)
-
+        self._anim_timer = _make_timer(self, self._on_tick, 16, coarse=True)
+        self._spawn_wake_timer = _make_timer(self, self._on_spawn_wake, single=True, coarse=True)
         if auto_retranslate:
             trans.languageChanged.connect(self.retranslate)
 
@@ -903,29 +737,31 @@ class DanmakuOverlay(QWidget):
     def _invalidate_pixmap_cache(self) -> None:
         self._pixmap_cache.clear()
 
-    def _rebuild_bullets(self) -> None:
-        self.popover.dismiss()
-        self._active.clear()
-        self._queue.clear()
-        self._hovered_id = None
-        self._hovered_action = None
-        self._popover_item_id = None
-        self._invalidate_pixmap_cache()
-        self._spawn_accum = 0.0
+    def _clear_hover_state(self) -> None:
+        self._hovered_id = self._hovered_action = None
+        self._last_cursor_pointing = False
         self.setToolTip("")
         QToolTip.hideText()
 
+    def _reset_bullets_state(self) -> None:
+        self.popover.dismiss()
+        self._active.clear()
+        self._queue.clear()
+        self._clear_hover_state()
+        self._popover_item_id = None
+        self._invalidate_pixmap_cache()
+
+    def _rebuild_bullets(self) -> None:
+        self._reset_bullets_state()
+        self._spawn_accum = 0.0
         target_lang = current_ui_language()
         self._ui_lang = target_lang
         mode = self._settings.translation_mode
         for item in self._comments:
-            item.paused = False
-            item.hovered = False
-            item.feedback_text = ""
-            item.feedback_alpha = 0.0
-            if not should_display_comment_for_mode(item, mode, target_lang):
-                continue
-            self._queue.append(item)
+            item.paused = item.hovered = False
+            item.feedback_text, item.feedback_alpha = "", 0.0
+            if should_display_comment_for_mode(item, mode, target_lang):
+                self._queue.append(item)
 
         if self._settings.enabled:
             if self._has_valid_spawn_geometry():
@@ -957,12 +793,8 @@ class DanmakuOverlay(QWidget):
     def set_enabled(self, enabled: bool) -> None:
         self.set_settings(
             DanmakuSettings(
-                enabled=bool(enabled),
-                position=self._settings.position,
-                font_size=self._settings.font_size,
-                opacity=self._settings.opacity,
-                density=self._settings.density,
-                translation_mode=self._settings.translation_mode,
+                enabled=bool(enabled), position=self._settings.position, font_size=self._settings.font_size,
+                opacity=self._settings.opacity, density=self._settings.density, translation_mode=self._settings.translation_mode,
             )
         )
 
@@ -972,11 +804,10 @@ class DanmakuOverlay(QWidget):
 
     def set_fusion_busy(self, busy: bool) -> None:
         flag = bool(busy)
-        if flag == self._fusion_busy:
-            return
-        self._fusion_busy = flag
-        self._anim_timer.setInterval(33 if flag else 16)
-        self._sync_timer()
+        if flag != self._fusion_busy:
+            self._fusion_busy = flag
+            self._anim_timer.setInterval(33 if flag else 16)
+            self._sync_timer()
 
     def set_limits(self, *, max_chars: int | None = None, cooldown_sec: int | None = None) -> None:
         self.composer.set_limits(max_chars=max_chars, cooldown_sec=cooldown_sec)
@@ -985,27 +816,19 @@ class DanmakuOverlay(QWidget):
         if not is_floating_danmaku_comment(comment):
             return None
         item = DanmakuItem.from_comment(comment, default_work_id=self._work_id)
-        if item.is_reply or item.parent_id or not item.is_danmaku:
-            return None
-        return item
+        return None if (item.is_reply or item.parent_id or not item.is_danmaku) else item
 
     def set_comments(self, comments: Sequence[Any], work_id: str = "") -> None:
         """Load comments for a work, filtering strictly to top-level danmaku."""
         self._work_id = str(work_id or "")
-        self._comments = [item for comment in comments if (item := self._floating_item(comment)) is not None]
+        self._comments = [item for c in comments if (item := self._floating_item(c)) is not None]
         self.composer.set_comment_count(len(comments))
         self._position_composer()
         self._rebuild_bullets()
         self._sync_timer()
         self._request_repaint()
 
-    def add_comment(
-        self,
-        comment: Any,
-        *,
-        immediate: bool = True,
-        is_own: bool = False,
-    ) -> DanmakuItem | None:
+    def add_comment(self, comment: Any, *, immediate: bool = True, is_own: bool = False) -> DanmakuItem | None:
         """Add one top-level danmaku comment. Replies are strictly ignored."""
         item = self._floating_item(comment)
         if item is None:
@@ -1015,9 +838,7 @@ class DanmakuOverlay(QWidget):
         if not should_display_comment_for_mode(item, self._settings.translation_mode, self._ui_lang):
             return None
         if not (
-            immediate
-            and self._settings.enabled
-            and self._has_valid_spawn_geometry()
+            immediate and self._settings.enabled and self._has_valid_spawn_geometry()
             and self._spawn_item(item, start_inside=bool(is_own), force=bool(is_own))
         ):
             self._queue.append(item)
@@ -1035,31 +856,16 @@ class DanmakuOverlay(QWidget):
         self._toast_text = text
         self._toast_duration = max(0.6, float(duration_sec))
         self._toast_remaining = self._toast_duration
-        font = QFont(self.font())
-        font.setPixelSize(13)
-        font.setWeight(QFont.Weight.Medium)
-        metrics = QFontMetricsF(font)
-        self._toast_box_w = max(88.0, metrics.horizontalAdvance(text) + 46.0)
+        self._toast_box_w = max(88.0, QFontMetricsF(self._sized_font(13, QFont.Weight.Medium)).horizontalAdvance(text) + 46.0)
         self._toast_box_h = 30.0
         self._sync_timer()
         self._request_repaint()
 
     def clear(self) -> None:
-        self.popover.dismiss()
-        self._active.clear()
-        self._queue.clear()
+        self._reset_bullets_state()
         self._comments.clear()
         self._pending_initial_spawn = False
-        self._hovered_id = None
-        self._hovered_action = None
-        self._last_cursor_pointing = False
-        self._popover_item_id = None
-        self._toast_text = ""
-        self._toast_remaining = 0.0
-        self._toast_box_w = 0.0
-        self._invalidate_pixmap_cache()
-        self.setToolTip("")
-        QToolTip.hideText()
+        self._toast_text, self._toast_remaining, self._toast_box_w = "", 0.0, 0.0
         self._sync_timer()
         self._request_repaint()
 
@@ -1076,8 +882,7 @@ class DanmakuOverlay(QWidget):
     def apply_theme(self, theme: str) -> None:
         self._theme = theme if theme in ("light", "dark", "gray") else "dark"
         p = palette(self._theme)
-        self._accent_color = QColor(p["accent"])
-        self._danger_color = QColor(p["danger"])
+        self._accent_color, self._danger_color = QColor(p["accent"]), QColor(p["danger"])
         self._invalidate_pixmap_cache()
         self.popover.apply_theme(theme)
         self.composer.apply_theme(theme)
@@ -1095,50 +900,44 @@ class DanmakuOverlay(QWidget):
             self._sync_timer()
         else:
             self.popover.dismiss()
-            self._hovered_id = None
-            self._hovered_action = None
-            self._last_cursor_pointing = False
+            self._clear_hover_state()
             self.setCursor(Qt.CursorShape.ArrowCursor)
-            self.setToolTip("")
-            QToolTip.hideText()
             for item in self._active:
                 item.hovered = False
                 self._measure_item(item)
             self._recompute_tracks()
         self._request_repaint()
 
-    def _font(self) -> QFont:
+    def _sized_font(self, pixel_size: int, weight: QFont.Weight) -> QFont:
         font = QFont(self.font())
-        font.setPixelSize(self._settings.font_size)
-        font.setWeight(QFont.Weight.DemiBold)
+        font.setPixelSize(pixel_size)
+        font.setWeight(weight)
         return font
+
+    def _font(self) -> QFont:
+        return self._sized_font(self._settings.font_size, QFont.Weight.DemiBold)
 
     def _measure_item(self, item: DanmakuItem) -> None:
         metrics = QFontMetricsF(self._font())
-        pad_x = 18.0
-        pad_y = 8.0
         display_text, _ = item.bullet_text(self._settings.translation_mode, current_ui_language())
-        item.width = max(48.0, metrics.horizontalAdvance(display_text) + pad_x)
-        item.height = max(24.0, metrics.height() + pad_y)
+        item.width = max(48.0, metrics.horizontalAdvance(display_text) + 18.0)
+        item.height = max(24.0, metrics.height() + 8.0)
 
     def set_top_safe_margin(self, margin: float) -> None:
         """Reserve top vertical inset so danmaku lanes stay clear of floating chrome."""
         val = max(14.0, float(margin))
-        if abs(val - self._top_safe_margin) < 0.5:
-            return
-        self._top_safe_margin = val
-        self._recompute_tracks()
-        self._request_repaint(full=True)
+        if abs(val - self._top_safe_margin) >= 0.5:
+            self._top_safe_margin = val
+            self._recompute_tracks()
+            self._request_repaint(full=True)
 
     def _zone_bounds(self, row_height: float) -> tuple[float, float]:
-        bottom_hud_reserve = 88.0
-        max_top = max(14.0, float(self.height()) - bottom_hud_reserve - row_height)
-        top_margin = min(self._top_safe_margin, max_top)
-        usable = max(0.0, self.height() - top_margin - bottom_hud_reserve)
+        bottom_reserve = 88.0
+        top_margin = min(self._top_safe_margin, max(14.0, float(self.height()) - bottom_reserve - row_height))
+        usable = max(0.0, self.height() - top_margin - bottom_reserve)
         pos = self._settings.position
         if pos == "top":
-            span = min(usable, max(row_height, usable * 0.42))
-            return top_margin, top_margin + span
+            return top_margin, top_margin + min(usable, max(row_height, usable * 0.42))
         if pos == "middle":
             span = min(usable, max(row_height, usable * 0.44))
             center = top_margin + usable / 2
@@ -1151,18 +950,14 @@ class DanmakuOverlay(QWidget):
     def _lane_geometry(self, row_height: float) -> tuple[float, float, int]:
         y0, y1 = self._zone_bounds(row_height)
         max_lanes, _, _ = _DENSITY_PARAMS[self._settings.density]
-        gap = 6.0
-        span = y1 - y0
+        gap, span = 6.0, y1 - y0
         lane_count = min(max_lanes, int((span + gap) / (row_height + gap)))
-        step = (span - row_height) / (lane_count - 1) if lane_count > 1 else 0.0
-        return y0, step, lane_count
+        return y0, (span - row_height) / (lane_count - 1) if lane_count > 1 else 0.0, lane_count
 
     def _has_valid_spawn_geometry(self) -> bool:
         if self.width() <= 0 or self.height() <= 0:
             return False
-        if self.parentWidget() is not None and not self.isVisible() and self.width() <= 100:
-            return False
-        return True
+        return not (self.parentWidget() is not None and not self.isVisible() and self.width() <= 100)
 
     def _spawn_item(self, item: DanmakuItem, *, start_inside: bool = False, force: bool = False) -> bool:
         self._measure_item(item)
@@ -1172,17 +967,12 @@ class DanmakuOverlay(QWidget):
         if track is None:
             if not force:
                 return False
-            if lane_count <= 0:
-                track = 0
-            else:
-                track = min(
-                    range(lane_count),
-                    key=lambda idx: max((b.x + b.width for b in self._active if b.track == idx), default=-9999.0),
-                )
-
+            track = 0 if lane_count <= 0 else min(
+                range(lane_count),
+                key=lambda idx: max((b.x + b.width for b in self._active if b.track == idx), default=-9999.0),
+            )
         _, _, base_speed = _DENSITY_PARAMS[self._settings.density]
-        item.track = track
-        item.y = y0 + track * step
+        item.track, item.y = track, y0 + track * step
         if item.is_own and start_inside:
             item.x = max(16.0, float(self.width()) - item.width - 28.0)
         elif start_inside:
@@ -1215,19 +1005,14 @@ class DanmakuOverlay(QWidget):
         self._active = remaining
 
     def _position_composer(self) -> None:
-        margin_x = SPACE["lg"]
-        w = max(1, min(520, self.width() - margin_x * 2))
+        w = max(1, min(520, self.width() - SPACE["lg"] * 2))
         self.composer.fit_width(w)
         h = max(36, self.composer.sizeHint().height())
-        x = max(SPACE["sm"], (self.width() - w) // 2)
-        y = max(SPACE["sm"], self.height() - h - 64)
-        self.composer.setGeometry(x, y, w, h)
+        self.composer.setGeometry(max(SPACE["sm"], (self.width() - w) // 2), max(SPACE["sm"], self.height() - h - 64), w, h)
 
     def _is_window_minimized(self) -> bool:
         win = self.window()
-        if win is None:
-            return False
-        return bool(win.isMinimized() or (win.windowState() & Qt.WindowState.WindowMinimized))
+        return bool(win is not None and (win.isMinimized() or (win.windowState() & Qt.WindowState.WindowMinimized)))
 
     def _attach_window_filter(self) -> None:
         if not is_qobject_alive(self):
@@ -1248,10 +1033,7 @@ class DanmakuOverlay(QWidget):
         if event is None or not is_qobject_alive(self):
             return False
         try:
-            if (
-                obj is self._watched_window
-                and event.type() == QEvent.Type.WindowStateChange
-            ):
+            if obj is self._watched_window and event.type() == QEvent.Type.WindowStateChange:
                 self._sync_timer()
             return super().eventFilter(obj, event)
         except RuntimeError:
@@ -1259,10 +1041,7 @@ class DanmakuOverlay(QWidget):
 
     def changeEvent(self, event: Any) -> None:
         super().changeEvent(event)
-        if event is not None and event.type() in (
-            QEvent.Type.WindowStateChange,
-            QEvent.Type.ParentChange,
-        ):
+        if event is not None and event.type() in (QEvent.Type.WindowStateChange, QEvent.Type.ParentChange):
             self._attach_window_filter()
             self._sync_timer()
 
@@ -1296,16 +1075,10 @@ class DanmakuOverlay(QWidget):
         if self._toast_remaining <= 0.0 or not self._toast_text:
             return QRectF()
         w = self._toast_box_w if self._toast_box_w > 0.0 else 120.0
-        h = self._toast_box_h
-        x = max(8.0, (self.width() - w) / 2.0)
-        y = max(12.0, self.height() - h - 72.0)
-        return QRectF(x, y, w, h)
+        return QRectF(max(8.0, (self.width() - w) / 2.0), max(12.0, self.height() - self._toast_box_h - 72.0), w, self._toast_box_h)
 
     def _item_dirty_rect(self, item: DanmakuItem) -> QRectF:
-        if item.hovered or item.paused:
-            r = self._expanded_item_rect(item)
-        else:
-            r = item.rect()
+        r = self._expanded_item_rect(item) if (item.hovered or item.paused) else item.rect()
         if item.feedback_text and item.feedback_alpha > 0.0:
             r = r.united(QRectF(r.right() + 4.0, r.top() - 4.0, 52.0, r.height()))
         return r.adjusted(-4.0, -4.0, 4.0, 4.0)
@@ -1318,9 +1091,7 @@ class DanmakuOverlay(QWidget):
         tr = self._toast_rect()
         if not tr.isEmpty():
             total = total.united(tr.adjusted(-4.0, -4.0, 4.0, 4.0))
-        if total.isEmpty():
-            return QRect()
-        return total.toAlignedRect().intersected(self.rect())
+        return QRect() if total.isEmpty() else total.toAlignedRect().intersected(self.rect())
 
     def _request_repaint(self, extra_rect: QRect | None = None, *, full: bool = False) -> None:
         if full:
@@ -1340,24 +1111,21 @@ class DanmakuOverlay(QWidget):
         can_run = self.isVisible() and not self._is_window_minimized()
         has_toast = self._toast_remaining > 0.0
         bullets_on = self._settings.enabled and not self._paused
-        has_active = bullets_on and bool(self._active)
-        has_queued = bullets_on and bool(self._queue)
+        has_active, has_queued = bullets_on and bool(self._active), bullets_on and bool(self._queue)
         if can_run and (has_toast or has_active):
             self._spawn_wake_timer.stop()
             if not self._anim_timer.isActive():
                 self._last_tick = self._clock()
                 self._anim_timer.start()
         elif can_run and not has_toast and not has_active and has_queued:
-            if self._anim_timer.isActive():
-                self._anim_timer.stop()
+            self._anim_timer.stop()
             self._last_tick = None
             _, spawn_interval, _ = _DENSITY_PARAMS[self._settings.density]
             wait_ms = max(16, int(round(max(0.0, spawn_interval - self._spawn_accum) * 1000)))
             if not self._spawn_wake_timer.isActive():
                 self._spawn_wake_timer.start(wait_ms)
         else:
-            if self._anim_timer.isActive():
-                self._anim_timer.stop()
+            self._anim_timer.stop()
             self._spawn_wake_timer.stop()
             self._last_tick = None
 
@@ -1383,15 +1151,13 @@ class DanmakuOverlay(QWidget):
         """Advance active floating bullets and toast lifetime by *dt_sec*."""
         if dt_sec <= 0.0:
             return
-
         dirty_change = False
         toast_active = self._toast_remaining > 0.0
         if toast_active:
             dirty_change = True
             self._toast_remaining = max(0.0, self._toast_remaining - dt_sec)
             if self._toast_remaining <= 0.0:
-                self._toast_text = ""
-                self._toast_box_w = 0.0
+                self._toast_text, self._toast_box_w = "", 0.0
 
         if not self._settings.enabled or self._paused:
             if toast_active:
@@ -1412,8 +1178,7 @@ class DanmakuOverlay(QWidget):
             if item.x + item.width < -12.0:
                 if item.comment_id == self._popover_item_id:
                     self.popover.dismiss()
-                item.paused = False
-                item.hovered = False
+                item.paused = item.hovered = False
                 self._queue.append(item)
                 dirty_change = True
             else:
@@ -1433,32 +1198,18 @@ class DanmakuOverlay(QWidget):
             self._request_repaint()
 
     def _expanded_layout(self, item: DanmakuItem) -> tuple[QRectF, float, dict[str, QRectF]]:
-        """Compute the hovered/pinned pill rectangle, divider X, and inline button rects."""
-        base_w = item.width
-        h = item.height
-        up_w = 38.0 if item.upvotes > 0 else 24.0
-        btn_w = 24.0
-        gap = 2.0
-        divider_gap = 6.0
-        right_pad = 8.0
-        bar_w = divider_gap + up_w + gap + btn_w + gap + btn_w + gap + btn_w + right_pad
-        total_w = base_w + bar_w
+        up_w, btn_w, gap, div_gap, right_pad = (38.0 if item.upvotes > 0 else 24.0), 24.0, 2.0, 6.0, 8.0
+        total_w = item.width + div_gap + up_w + gap * 3 + btn_w * 3 + right_pad
         view_w = float(self.width())
         left = max(8.0, min(item.x, max(8.0, view_w - total_w - 8.0))) if view_w > 0 else item.x
-        expanded_rect = QRectF(left, item.y, total_w, h)
-        div_x = left + base_w
-        btn_h = max(18.0, h - 6.0)
-        by = item.y + (h - btn_h) / 2.0
-        r_up = QRectF(div_x + divider_gap, by, up_w, btn_h)
-        r_down = QRectF(r_up.right() + gap, by, btn_w, btn_h)
-        r_comment = QRectF(r_down.right() + gap, by, btn_w, btn_h)
-        r_report = QRectF(r_comment.right() + gap, by, btn_w, btn_h)
-        return expanded_rect, div_x, {
-            "upvote": r_up,
-            "downvote": r_down,
-            "comment": r_comment,
-            "report": r_report,
-        }
+        div_x = left + item.width
+        btn_h = max(18.0, item.height - 6.0)
+        by, cx = item.y + (item.height - btn_h) / 2.0, div_x + div_gap
+        rects: dict[str, QRectF] = {}
+        for key, width in (("upvote", up_w), ("downvote", btn_w), ("comment", btn_w), ("report", btn_w)):
+            rects[key] = QRectF(cx, by, width, btn_h)
+            cx += width + gap
+        return QRectF(left, item.y, total_w, item.height), div_x, rects
 
     def _expanded_item_rect(self, item: DanmakuItem) -> QRectF:
         return self._expanded_layout(item)[0]
@@ -1468,44 +1219,26 @@ class DanmakuOverlay(QWidget):
 
     def _action_at(self, item: DanmakuItem, pos: QPoint | QPointF) -> str | None:
         pt = QPointF(pos)
-        for key, rect in self._inline_action_rects(item).items():
-            if rect.contains(pt):
-                return key
-        return None
+        return next((key for key, rect in self._inline_action_rects(item).items() if rect.contains(pt)), None)
 
     def bullet_at(self, pos: QPoint | QPointF) -> DanmakuItem | None:
         pt = QPointF(pos)
         for item in reversed(self._active):
             if (item.hovered or item.paused) and self._expanded_item_rect(item).adjusted(0.0, -2.0, 0.0, 2.0).contains(pt):
                 return item
-        for item in reversed(self._active):
-            if item.rect().contains(pt):
-                return item
-        return None
+        return next((item for item in reversed(self._active) if item.rect().contains(pt)), None)
 
     def open_popover_for(self, target: str | DanmakuItem) -> bool:
-        item: DanmakuItem | None = None
-        if isinstance(target, DanmakuItem):
-            item = target
-        else:
-            for candidate in self._active:
-                if candidate.comment_id == target:
-                    item = candidate
-                    break
+        item = target if isinstance(target, DanmakuItem) else next((c for c in self._active if c.comment_id == target), None)
         if item is None:
             return False
-
         was_open = self.popover.isVisible() or self._popover_item_id is not None
         self._release_popover_pin()
         item.paused = True
         self._popover_item_id = item.comment_id
-        anchor = QPoint(int(item.x + 8), int(item.y + item.height))
         self.popover.open_for(
-            item,
-            anchor,
-            self.rect(),
-            translation_mode=self._settings.translation_mode,
-            target_lang=current_ui_language(),
+            item, QPoint(int(item.x + 8), int(item.y + item.height)), self.rect(),
+            translation_mode=self._settings.translation_mode, target_lang=current_ui_language(),
         )
         if not was_open:
             self.popover_opened.emit()
@@ -1518,22 +1251,18 @@ class DanmakuOverlay(QWidget):
         target = self._find_item(comment_id)
         if target is None:
             return None
-        old = target.viewer_vote
-        if old == 1:
+        if target.viewer_vote == 1:
             target.upvotes = max(0, target.upvotes - 1)
-        elif old == -1:
+        elif target.viewer_vote == -1:
             target.downvotes = max(0, target.downvotes - 1)
         if vote == 1:
             target.upvotes += 1
-            target.feedback_text = "+1"
-            target.feedback_alpha = 1.0
+            target.feedback_text, target.feedback_alpha = "+1", 1.0
         elif vote == -1:
             target.downvotes += 1
-            target.feedback_text = "-1"
-            target.feedback_alpha = 1.0
+            target.feedback_text, target.feedback_alpha = "-1", 1.0
         else:
-            target.feedback_text = ""
-            target.feedback_alpha = 0.0
+            target.feedback_text, target.feedback_alpha = "", 0.0
         target.viewer_vote = vote
         if self.popover.current_item is target:
             self.popover.refresh_counts()
@@ -1546,17 +1275,13 @@ class DanmakuOverlay(QWidget):
         if target is None:
             return
         target.viewer_vote = 1 if vote > 0 else (-1 if vote < 0 else 0)
-        target.upvotes = upvotes
-        target.downvotes = downvotes
+        target.upvotes, target.downvotes = upvotes, downvotes
         if self.popover.current_item is target:
             self.popover.refresh_counts()
         self._request_repaint(self._item_dirty_rect(target).toAlignedRect())
 
     def _find_item(self, comment_id: str) -> DanmakuItem | None:
-        for item in self._comments:
-            if item.comment_id == comment_id:
-                return item
-        return None
+        return next((item for item in self._comments if item.comment_id == comment_id), None)
 
     def _release_popover_pin(self) -> None:
         if self._popover_item_id is None:
@@ -1573,8 +1298,7 @@ class DanmakuOverlay(QWidget):
     def _on_popover_report(self, comment_id: str, reason_key: str) -> None:
         item = self._find_item(comment_id)
         if item is not None:
-            item.feedback_text = gallery_tr("gallery_danmaku_reported")
-            item.feedback_alpha = 1.0
+            item.feedback_text, item.feedback_alpha = gallery_tr("gallery_danmaku_reported"), 1.0
         self.comment_reported.emit(comment_id, reason_key)
         self._request_repaint()
 
@@ -1585,14 +1309,12 @@ class DanmakuOverlay(QWidget):
         self._request_repaint()
 
     def _inline_tooltip(self, item: DanmakuItem, action: str | None) -> str:
-        if action == "upvote":
-            return gallery_tr("gallery_danmaku_upvote")
-        if action == "downvote":
-            return gallery_tr("gallery_danmaku_downvote")
-        if action == "comment":
-            return gallery_tr("gallery_btn_comment")
-        if action == "report":
-            return gallery_tr("gallery_danmaku_report")
+        key = {
+            "upvote": "gallery_danmaku_upvote", "downvote": "gallery_danmaku_downvote",
+            "comment": "gallery_btn_comment", "report": "gallery_danmaku_report",
+        }.get(action or "")
+        if key:
+            return gallery_tr(key)
         _, is_translated = item.resolved_text(self._settings.translation_mode, self._ui_lang)
         return original_comment_tooltip(item.content) if is_translated else ""
 
@@ -1603,20 +1325,14 @@ class DanmakuOverlay(QWidget):
         hit = self.bullet_at(event.position())
         hit_id = hit.comment_id if hit is not None else None
         action = self._action_at(hit, event.position()) if hit is not None else None
-        changed = (hit_id != self._hovered_id) or (action != self._hovered_action)
-        if changed:
+        if hit_id != self._hovered_id or action != self._hovered_action:
             for item in self._active:
                 item.hovered = item.comment_id == hit_id
-            self._hovered_id = hit_id
-            self._hovered_action = action
+            self._hovered_id, self._hovered_action = hit_id, action
             want_pointing = hit is not None
             if want_pointing != self._last_cursor_pointing:
                 self._last_cursor_pointing = want_pointing
-                self.setCursor(
-                    Qt.CursorShape.PointingHandCursor
-                    if want_pointing
-                    else Qt.CursorShape.ArrowCursor
-                )
+                self.setCursor(Qt.CursorShape.PointingHandCursor if want_pointing else Qt.CursorShape.ArrowCursor)
             tip = self._inline_tooltip(hit, action) if hit is not None else ""
             if tip != self.toolTip():
                 self.setToolTip(tip)
@@ -1631,12 +1347,7 @@ class DanmakuOverlay(QWidget):
                 item.hovered = False
                 changed = True
         if changed or self._last_cursor_pointing:
-            self._hovered_id = None
-            self._hovered_action = None
-            self._last_cursor_pointing = False
-            if self.toolTip():
-                self.setToolTip("")
-            QToolTip.hideText()
+            self._clear_hover_state()
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self._request_repaint()
         super().leaveEvent(event)
@@ -1652,8 +1363,7 @@ class DanmakuOverlay(QWidget):
                 if action in ("upvote", "downvote"):
                     if is_actionable_comment_id(hit.comment_id):
                         direction = 1 if action == "upvote" else -1
-                        new_vote = 0 if hit.viewer_vote == direction else direction
-                        self._on_popover_vote(hit.comment_id, new_vote)
+                        self._on_popover_vote(hit.comment_id, 0 if hit.viewer_vote == direction else direction)
                     event.accept()
                     return
                 if action == "comment":
@@ -1675,30 +1385,40 @@ class DanmakuOverlay(QWidget):
                 return
         super().mousePressEvent(event)
 
+    def _pill_colors(self, is_own: bool, *, focused: bool = False) -> tuple[QColor, QColor | None, QColor, int | None]:
+        op, is_light = self._settings.opacity, self._theme == "light"
+        if focused:
+            pill_alpha = min(1.0, max(0.75, op * 0.92)) if is_light else min(1.0, op * 0.84)
+            text_alpha = min(1.0, op)
+            border = QColor(self._accent_color)
+            border.setAlpha(int(text_alpha * 220))
+        else:
+            if is_light:
+                pill_alpha = min(1.0, max(0.55, op * (0.90 if is_own else 0.80)))
+                border = QColor(self._accent_color if is_own else palette("light")["borderStrong"])
+                border.setAlpha(int(min(1.0, op) * (220 if is_own else 190)))
+            else:
+                pill_alpha = min(1.0, op * (0.62 if is_own else 0.45))
+                border = QColor(self._accent_color) if is_own else None
+                if border is not None:
+                    border.setAlpha(int(min(1.0, op) * 210))
+            text_alpha = min(1.0, op * (0.98 if is_light else 0.96))
+        fill = QColor(255, 255, 255, int(pill_alpha * 255)) if is_light else QColor(15, 17, 21, int(pill_alpha * 255))
+        text_fg = QColor(17, 24, 39, int(text_alpha * 255)) if is_light else QColor(255, 255, 255, int(text_alpha * 255))
+        return fill, border, text_fg, (None if is_light else int(text_alpha * 180))
+
     def _bullet_pixmap(self, item: DanmakuItem, display_text: str, dpr: float) -> QPixmap:
         """Rasterize an unfocused danmaku pill into a DPR-scaled QPixmap for crisp sub-pixel motion."""
-        rounded_alpha = round(self._settings.opacity, 3)
         rounded_dpr = round(max(1.0, dpr), 2)
-        cache_key = (
-            item.comment_id,
-            display_text,
-            self._settings.font_size,
-            rounded_alpha,
-            rounded_dpr,
-            item.is_own,
-            self._theme,
-        )
+        cache_key = (item.comment_id, display_text, self._settings.font_size, round(self._settings.opacity, 3), rounded_dpr, item.is_own, self._theme)
         cached = self._pixmap_cache.get(cache_key)
         if cached is not None:
             self._pixmap_cache.move_to_end(cache_key)
             return cached
-
         while len(self._pixmap_cache) >= 128:
             self._pixmap_cache.popitem(last=False)
 
-        pw = max(1, int(math.ceil(item.width * rounded_dpr)))
-        ph = max(1, int(math.ceil(item.height * rounded_dpr)))
-        pm = QPixmap(pw, ph)
+        pm = QPixmap(max(1, int(math.ceil(item.width * rounded_dpr))), max(1, int(math.ceil(item.height * rounded_dpr))))
         pm.fill(Qt.GlobalColor.transparent)
         pm.setDevicePixelRatio(rounded_dpr)
 
@@ -1706,228 +1426,114 @@ class DanmakuOverlay(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         p.setFont(self._font())
-
         local_rect = QRectF(0.0, 0.0, item.width, item.height)
-        is_light = self._theme == "light"
-        if is_light:
-            pill_alpha = min(1.0, max(0.55, self._settings.opacity * (0.90 if item.is_own else 0.80)))
-            pill_fill = QColor(255, 255, 255, int(pill_alpha * 255))
-            border_color = QColor(self._accent_color if item.is_own else palette("light")["borderStrong"])
-            border_color.setAlpha(int(min(1.0, self._settings.opacity) * (220 if item.is_own else 190)))
-            text_color = QColor(17, 24, 39, int(min(1.0, self._settings.opacity * 0.98) * 255))
-        else:
-            pill_alpha = min(1.0, self._settings.opacity * (0.62 if item.is_own else 0.45))
-            pill_fill = QColor(15, 17, 21, int(pill_alpha * 255))
-            border_color = QColor(self._accent_color) if item.is_own else None
-            if border_color is not None:
-                border_color.setAlpha(int(min(1.0, self._settings.opacity) * 210))
-            text_color = QColor(255, 255, 255, int(min(1.0, self._settings.opacity * 0.96) * 255))
-
-        path = QPainterPath()
-        radius = min(local_rect.height() / 2.0, float(RADIUS["pill"]))
-        path.addRoundedRect(local_rect, radius, radius)
-
-        p.fillPath(path, pill_fill)
-        if border_color is not None:
-            p.setPen(QPen(border_color, 1.2 if item.is_own else 1.0))
-            p.drawPath(path)
-        if not is_light:
-            p.setPen(QColor(0, 0, 0, int(min(1.0, self._settings.opacity * 0.96) * 180)))
-            p.drawText(local_rect.translated(1.0, 1.0), Qt.AlignmentFlag.AlignCenter, display_text)
-        p.setPen(text_color)
-        p.drawText(local_rect, Qt.AlignmentFlag.AlignCenter, display_text)
+        fill, border, text_fg, shadow_alpha = self._pill_colors(item.is_own, focused=False)
+        _paint_pill(p, local_rect, fill, border, 1.2 if item.is_own else 1.0, local_rect, display_text, text_fg, shadow_alpha)
         p.end()
-
         self._pixmap_cache[cache_key] = pm
         return pm
 
     def _paint_inline_actions(
-        self,
-        painter: QPainter,
-        item: DanmakuItem,
-        div_x: float,
-        action_rects: dict[str, QRectF],
-        base_alpha: float,
-        accent_color: QColor,
-        danger_color: QColor,
+        self, painter: QPainter, item: DanmakuItem, div_x: float, action_rects: dict[str, QRectF],
+        base_alpha: float, accent_color: QColor, danger_color: QColor,
     ) -> None:
-        """Render divider and crisp inline upvote, downvote, comment, and report icons."""
-        actionable = is_actionable_comment_id(item.comment_id)
-        is_light = self._theme == "light"
-        mid_top = item.y + 5.0
-        mid_bottom = item.y + item.height - 5.0
-        div_color = QColor(17, 24, 39, 55) if is_light else QColor(255, 255, 255, 65)
-        painter.setPen(QPen(div_color, 1.0))
-        painter.drawLine(QPointF(div_x, mid_top), QPointF(div_x, mid_bottom))
+        actionable, is_light = is_actionable_comment_id(item.comment_id), self._theme == "light"
+        painter.setPen(QPen(QColor(17, 24, 39, 55) if is_light else QColor(255, 255, 255, 65), 1.0))
+        painter.drawLine(QPointF(div_x, item.y + 5.0), QPointF(div_x, item.y + item.height - 5.0))
 
-        icon_font = QFont(self.font())
-        icon_font.setPixelSize(max(11, int(self._settings.font_size * 0.72)))
-        icon_font.setWeight(QFont.Weight.DemiBold)
+        icon_font = self._sized_font(max(11, int(self._settings.font_size * 0.72)), QFont.Weight.DemiBold)
         painter.setFont(icon_font)
+        muted = QColor(55, 65, 81, 225 if actionable else 115) if is_light else QColor(225, 230, 238, 220 if actionable else 110)
+        hover_fg = QColor(17, 24, 39, 250) if is_light else QColor(255, 255, 255, 245)
+        hover_bg = QColor(17, 24, 39) if is_light else QColor(255, 255, 255)
 
-        muted = (
-            QColor(55, 65, 81, 225 if actionable else 115)
-            if is_light
-            else QColor(225, 230, 238, 220 if actionable else 110)
-        )
-        default_hover_fg = QColor(17, 24, 39, 250) if is_light else QColor(255, 255, 255, 245)
-        default_hover_bg = QColor(17, 24, 39) if is_light else QColor(255, 255, 255)
         for key, r in action_rects.items():
             is_hovered = item.hovered and self._hovered_action == key
-            is_active = (key == "upvote" and item.viewer_vote == 1) or (
-                key == "downvote" and item.viewer_vote == -1
-            )
+            is_active = (key == "upvote" and item.viewer_vote == 1) or (key == "downvote" and item.viewer_vote == -1)
             if is_hovered or is_active:
-                pill_bg = QColor(
-                    accent_color if (key == "upvote" and is_active)
-                    else danger_color if (key == "downvote" and is_active)
-                    else default_hover_bg
-                )
+                pill_bg = QColor(accent_color if (key == "upvote" and is_active) else danger_color if (key == "downvote" and is_active) else hover_bg)
                 pill_bg.setAlpha(185 if is_active else (28 if is_light else 38))
-                btn_path = QPainterPath()
-                btn_path.addRoundedRect(r, r.height() / 2.0, r.height() / 2.0)
-                painter.fillPath(btn_path, pill_bg)
+                painter.fillPath(_rounded_path(r, r.height() / 2.0), pill_bg)
 
             fg = (
                 QColor(255, 255, 255) if is_active
                 else QColor(accent_color) if (key == "upvote" and is_hovered)
                 else QColor(danger_color) if (key in ("downvote", "report") and is_hovered)
-                else default_hover_fg if is_hovered
-                else muted
+                else hover_fg if is_hovered else muted
             )
             fg.setAlpha(int(min(1.0, base_alpha + 0.15) * fg.alpha()))
             painter.setPen(fg)
 
-            if key == "upvote":
-                if item.upvotes > 0:
-                    metrics = QFontMetricsF(icon_font)
-                    count_str = str(item.upvotes)
-                    count_w = metrics.horizontalAdvance(count_str)
-                    icon_size = 11.0
-                    gap = 3.0
-                    total_w = icon_size + gap + count_w
-                    start_x = r.center().x() - total_w / 2.0
-                    icon_rect = QRectF(start_x, r.center().y() - icon_size / 2.0, icon_size, icon_size)
-                    draw_community_icon(painter, "arrow_up", icon_rect, fg, stroke_width=1.45)
-                    txt_rect = QRectF(start_x + icon_size + gap, r.top(), count_w + 2.0, r.height())
-                    painter.drawText(txt_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, count_str)
-                else:
-                    icon_rect = QRectF(r.center().x() - 6.0, r.center().y() - 6.0, 12.0, 12.0)
-                    draw_community_icon(painter, "arrow_up", icon_rect, fg, stroke_width=1.45)
-            elif key == "downvote":
-                icon_rect = QRectF(r.center().x() - 6.0, r.center().y() - 6.0, 12.0, 12.0)
-                draw_community_icon(painter, "arrow_down", icon_rect, fg, stroke_width=1.45)
-            elif key == "comment":
-                icon_rect = QRectF(r.center().x() - 6.5, r.center().y() - 6.5, 13.0, 13.0)
-                draw_community_icon(painter, "comment", icon_rect, fg, stroke_width=1.4)
-            elif key == "report":
-                icon_rect = QRectF(r.center().x() - 6.0, r.center().y() - 6.0, 12.0, 12.0)
-                draw_community_icon(painter, "flag", icon_rect, fg, stroke_width=1.4)
+            if key == "upvote" and item.upvotes > 0:
+                count_str = str(item.upvotes)
+                count_w = QFontMetricsF(icon_font).horizontalAdvance(count_str)
+                start_x = r.center().x() - (14.0 + count_w) / 2.0
+                draw_community_icon(painter, "arrow_up", QRectF(start_x, r.center().y() - 5.5, 11.0, 11.0), fg, stroke_width=1.45)
+                painter.drawText(QRectF(start_x + 14.0, r.top(), count_w + 2.0, r.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, count_str)
+            else:
+                icon_name, sz, sw = ("arrow_up", 12.0, 1.45) if key == "upvote" else _INLINE_ICON_SPECS[key]
+                draw_community_icon(painter, icon_name, QRectF(r.center().x() - sz / 2.0, r.center().y() - sz / 2.0, sz, sz), fg, stroke_width=sw)
+
+    def _paint_feedback(self, painter: QPainter, item: DanmakuItem, anchor_rect: QRectF, font: QFont) -> None:
+        if not item.feedback_text or item.feedback_alpha <= 0.0:
+            return
+        painter.setFont(font)
+        fb_color = QColor(self._accent_color)
+        fb_color.setAlpha(int(item.feedback_alpha * 255))
+        painter.setPen(fb_color)
+        painter.drawText(QRectF(anchor_rect.right() + 4.0, anchor_rect.top() - 4.0, 48.0, anchor_rect.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, item.feedback_text)
 
     def _paint_toast(self, painter: QPainter, accent_color: QColor) -> None:
         if self._toast_remaining <= 0.0 or not self._toast_text:
             return
         is_light = self._theme == "light"
         alpha = min(1.0, self._toast_remaining / 0.45) if self._toast_remaining < 0.45 else 1.0
-        font = QFont(self.font())
-        font.setPixelSize(13)
-        font.setWeight(QFont.Weight.Medium)
-        painter.setFont(font)
+        painter.setFont(self._sized_font(13, QFont.Weight.Medium))
         toast_rect = self._toast_rect()
-        toast_path = QPainterPath()
-        toast_path.addRoundedRect(toast_rect, toast_rect.height() / 2.0, toast_rect.height() / 2.0)
-        bg_fill = QColor(255, 255, 255, int(alpha * 242)) if is_light else QColor(15, 17, 21, int(alpha * 225))
-        painter.fillPath(toast_path, bg_fill)
+        toast_path = _rounded_path(toast_rect, toast_rect.height() / 2.0)
+        painter.fillPath(toast_path, QColor(255, 255, 255, int(alpha * 242)) if is_light else QColor(15, 17, 21, int(alpha * 225)))
         border = QColor(accent_color)
         border.setAlpha(int(alpha * 210))
         painter.setPen(QPen(border, 1.0))
         painter.drawPath(toast_path)
 
-        fg = QColor(17, 24, 39, int(alpha * 250)) if is_light else QColor(255, 255, 255, int(alpha * 250))
         check_rect = QRectF(toast_rect.left() + 12.0, toast_rect.center().y() - 6.5, 13.0, 13.0)
         draw_community_icon(painter, "check", check_rect, QColor(accent_color.red(), accent_color.green(), accent_color.blue(), int(alpha * 250)), stroke_width=1.7)
-        text_rect = QRectF(check_rect.right() + 6.0, toast_rect.top(), max(20.0, toast_rect.width() - 36.0), toast_rect.height())
-        painter.setPen(fg)
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._toast_text)
+        painter.setPen(QColor(17, 24, 39, int(alpha * 250)) if is_light else QColor(255, 255, 255, int(alpha * 250)))
+        painter.drawText(QRectF(check_rect.right() + 6.0, toast_rect.top(), max(20.0, toast_rect.width() - 36.0), toast_rect.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._toast_text)
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:
         has_bullets = self._settings.enabled and bool(self._active)
         has_toast = self._toast_remaining > 0.0 and bool(self._toast_text)
         if not has_bullets and not has_toast:
             return
-
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         base_font = self._font()
-        base_alpha = self._settings.opacity
-        accent_color = self._accent_color
-        danger_color = self._danger_color
-        mode = self._settings.translation_mode
-        target_lang = self._ui_lang
-        dpr = float(self.devicePixelRatioF() or 1.0)
-
+        mode, target_lang, dpr = self._settings.translation_mode, self._ui_lang, float(self.devicePixelRatioF() or 1.0)
         focused_items: list[DanmakuItem] = []
+
         if has_bullets:
             for item in self._active:
                 rect = item.rect()
-                is_focus = item.hovered or item.paused
-                if not is_focus and (rect.right() < 0 or rect.left() > self.width()):
-                    continue
-                if is_focus:
+                if item.hovered or item.paused:
                     focused_items.append(item)
-                    continue
-
-                display_text, _ = item.bullet_text(mode, target_lang)
-                pm = self._bullet_pixmap(item, display_text, dpr)
-                painter.drawPixmap(QPointF(item.x, item.y), pm)
-                if item.feedback_text and item.feedback_alpha > 0.0:
-                    painter.setFont(base_font)
-                    fb_color = QColor(accent_color)
-                    fb_color.setAlpha(int(item.feedback_alpha * 255))
-                    painter.setPen(fb_color)
-                    fb_rect = QRectF(rect.right() + 4.0, rect.top() - 4.0, 48.0, rect.height())
-                    painter.drawText(fb_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, item.feedback_text)
+                elif rect.right() >= 0 and rect.left() <= self.width():
+                    display_text, _ = item.bullet_text(mode, target_lang)
+                    painter.drawPixmap(QPointF(item.x, item.y), self._bullet_pixmap(item, display_text, dpr))
+                    self._paint_feedback(painter, item, rect, base_font)
 
             for item in focused_items:
                 display_text, _ = item.bullet_text(mode, target_lang)
                 exp_rect, div_x, action_rects = self._expanded_layout(item)
-                is_light = self._theme == "light"
-                pill_alpha = min(1.0, max(0.75, base_alpha * 0.92)) if is_light else min(1.0, base_alpha * 0.84)
-                text_alpha = min(1.0, base_alpha)
-
-                path = QPainterPath()
-                radius = min(exp_rect.height() / 2.0, float(RADIUS["pill"]))
-                path.addRoundedRect(exp_rect, radius, radius)
-                pill_fill = QColor(255, 255, 255, int(pill_alpha * 255)) if is_light else QColor(15, 17, 21, int(pill_alpha * 255))
-                painter.fillPath(path, pill_fill)
-                pen_color = QColor(accent_color)
-                pen_color.setAlpha(int(min(1.0, base_alpha) * 220))
-                painter.setPen(pen_color)
-                painter.drawPath(path)
-
-                text_rect = QRectF(exp_rect.left(), exp_rect.top(), item.width, exp_rect.height())
+                fill, border, text_fg, shadow_alpha = self._pill_colors(item.is_own, focused=True)
                 painter.setFont(base_font)
-                if not is_light:
-                    painter.setPen(QColor(0, 0, 0, int(text_alpha * 180)))
-                    painter.drawText(text_rect.translated(1.0, 1.0), Qt.AlignmentFlag.AlignCenter, display_text)
-                text_fg = QColor(17, 24, 39, int(text_alpha * 255)) if is_light else QColor(255, 255, 255, int(text_alpha * 255))
-                painter.setPen(text_fg)
-                painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, display_text)
+                _paint_pill(painter, exp_rect, fill, border, 1.0, QRectF(exp_rect.left(), exp_rect.top(), item.width, exp_rect.height()), display_text, text_fg, shadow_alpha)
+                self._paint_inline_actions(painter, item, div_x, action_rects, self._settings.opacity, self._accent_color, self._danger_color)
+                self._paint_feedback(painter, item, exp_rect, base_font)
 
-                self._paint_inline_actions(
-                    painter, item, div_x, action_rects, base_alpha, accent_color, danger_color
-                )
-
-                if item.feedback_text and item.feedback_alpha > 0.0:
-                    painter.setFont(base_font)
-                    fb_color = QColor(accent_color)
-                    fb_color.setAlpha(int(item.feedback_alpha * 255))
-                    painter.setPen(fb_color)
-                    fb_rect = QRectF(exp_rect.right() + 4.0, exp_rect.top() - 4.0, 48.0, exp_rect.height())
-                    painter.drawText(fb_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, item.feedback_text)
-
-        self._paint_toast(painter, accent_color)
+        self._paint_toast(painter, self._accent_color)
         painter.end()

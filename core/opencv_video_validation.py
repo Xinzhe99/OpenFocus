@@ -2,16 +2,10 @@
 from __future__ import annotations
 
 from typing import Callable
-
 import cv2
 
-
 def validate_opencv_video(
-    path: str,
-    size: tuple[int, int],
-    frame_count: int,
-    *,
-    check_cancel: Callable[[], None] | None = None,
+    path: str, size: tuple[int, int], frame_count: int, *, check_cancel: Callable[[], None] | None = None,
 ) -> None:
     """Verify decoded dimensions and frame count, independent of container metadata."""
     if check_cancel is not None:
@@ -27,7 +21,6 @@ def validate_opencv_video(
         if (width, height) != size:
             raise OSError(f"OpenCV exported {width}×{height} video instead of {size[0]}×{size[1]}")
         del frame
-
         for decoded in range(1, frame_count + 1):
             if check_cancel is not None:
                 check_cancel()

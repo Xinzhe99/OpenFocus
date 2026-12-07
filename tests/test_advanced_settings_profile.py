@@ -1,17 +1,17 @@
 """Exercise the profile through the widgets, the picker, and the INI store."""
 import json
-from time import monotonic
-
-import pytest
 from PyQt6.QtCore import QPoint, QSettings, QTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QDialogButtonBox, QLineEdit, QMessageBox, QWidget
 
 from dialogs.advanced_settings import AdvancedSettingsDialog
 from locales import trans
+from tests._support import wait_until
 from utils import settings_store
 from utils.file_dialogs import FileDialog, control_picker_context
 
+
+import pytest
 
 @pytest.fixture
 def settings_host(qapp, tmp_path, monkeypatch):
@@ -41,13 +41,6 @@ def _show(host, qapp):
 
 def _click(button):
     QTest.mouseClick(button, Qt.MouseButton.LeftButton)
-
-
-def _wait_until(predicate):
-    deadline = monotonic() + 3
-    while not predicate() and monotonic() < deadline:
-        QTest.qWait(5)
-    assert predicate()
 
 
 def _profile_action(dialog, qapp, path, *, import_choice=None, export=False):
@@ -85,7 +78,8 @@ def _profile_action(dialog, qapp, path, *, import_choice=None, export=False):
         QTimer.singleShot(0, choose_file)
         with control_picker_context():
             _click(dialog._profile_export if export else dialog._profile_import)
-        _wait_until(lambda: dialog._profile_import.isEnabled() and dialog._profile_request is None)
+        wait_until(lambda: dialog._profile_import.isEnabled() and dialog._profile_request is None,
+                   timeout=3.0, interval=0.005, qapp=qapp)
     finally:
         watchdog.stop()
         watcher.stop()

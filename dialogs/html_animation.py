@@ -1,4 +1,4 @@
-"""Options dialog for exporting an interactive single-file HTML5 focus-stack viewer."""
+"""Options dialog and shared export form/estimate helpers for HTML5 viewers."""
 from __future__ import annotations
 
 from concurrent.futures import Future
@@ -6,19 +6,7 @@ from threading import Event
 
 from PyQt6 import sip
 from PyQt6.QtCore import QLocale, QObject, QRunnable, QSignalBlocker, Qt, QThreadPool, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (
-    QCheckBox,
-    QComboBox,
-    QDialog,
-    QFormLayout,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QSlider,
-    QSpinBox,
-    QVBoxLayout,
-)
+from PyQt6.QtWidgets import QCheckBox, QComboBox, QDialog, QFormLayout, QLabel, QLineEdit, QPushButton, QSpinBox
 
 from core.html_animation_export import (
     HtmlAnimationOptions,
@@ -26,11 +14,11 @@ from core.html_animation_export import (
     has_cached_html_animation_estimate,
 )
 from locales import trans
+from ui._qt_builders import button_bar, make_hbox, make_slider_row, make_vbox
 from ui.context_help import register_help_target
 from utils.logging_setup import get_logger
 from utils.settings_store import get_settings
 from widgets.stepper import StepperSpinBox
-
 
 logger = get_logger(__name__)
 _DEFAULT_ESTIMATOR = estimate_html_animation_size
@@ -41,33 +29,126 @@ class _EstimateSignals(QObject):
 
 
 class _EstimateTask(QRunnable):
-    def __init__(self, generation: int, future: Future, cancel_event: Event, fn, args: tuple, kwargs: dict):
+    def __init__(self, generation: int, cancel_event: Event, fn, args: tuple, kwargs: dict,
+                 *, future: Future | None = None, ignored_errors: tuple = ()):
         super().__init__()
         self.setAutoDelete(True)
         self.signals = _EstimateSignals()
-        self._generation = generation
-        self._future = future
-        self._cancel_event = cancel_event
-        self._fn = fn
-        self._args = args
-        self._kwargs = kwargs
+        self._generation, self._future, self._cancel_event = generation, future, cancel_event
+        self._fn, self._args, self._kwargs, self._ignored = fn, args, kwargs, ignored_errors
 
     def run(self):
         if self._cancel_event.is_set():
-            self._future.cancel()
+            if self._future is not None:
+                self._future.cancel()
             return
-        if not self._future.set_running_or_notify_cancel():
+        if self._future is not None and not self._future.set_running_or_notify_cancel():
             return
         try:
-            size = self._fn(*self._args, **self._kwargs)
+            result = self._fn(*self._args, **self._kwargs)
+        except self._ignored:
+            if self._future is not None:
+                self._future.cancel()
         except Exception as exc:
-            self._future.set_exception(exc)
+            if self._future is not None:
+                self._future.set_exception(exc)
             if not sip.isdeleted(self.signals):
                 self.signals.finished.emit(self._generation, None, exc)
         else:
-            self._future.set_result(size)
+            if self._future is not None:
+                self._future.set_result(result)
             if not sip.isdeleted(self.signals):
-                self.signals.finished.emit(self._generation, size, None)
+                self.signals.finished.emit(self._generation, result, None)
+
+
+class AsyncEstimator:
+    """Shared debounced background size estimator for HTML export dialogs."""
+
+    def __init__(self, owner: QDialog, delay_ms: int, dispatch_fn, on_result):
+        self.owner = owner
+        self.gen = 0
+        self.cancel_event: Event | None = None
+        self.future: Future | None = None
+        self.cache: dict = {}
+        self._dispatch_fn = dispatch_fn
+        self._on_result = on_result
+        self.timer = QTimer(owner, singleShot=True)
+        self.timer.setInterval(delay_ms)
+        self.timer.timeout.connect(self._dispatch)
+
+    def cancel(self) -> None:
+        self.gen += 1
+        self.timer.stop()
+        if self.cancel_event is not None:
+            self.cancel_event.set()
+            self.cancel_event = None
+        if self.future is not None:
+            self.future.cancel()
+            self.future = None
+
+    def schedule(self) -> None:
+        self.timer.start()
+
+    def _dispatch(self) -> None:
+        if sip.isdeleted(self.owner):
+            return
+        spec = self._dispatch_fn()
+        if spec is None:
+            return
+        fn, args, kwargs, use_future, ignored = spec
+        cancel_event = Event()
+        future = Future() if use_future else None
+        self.cancel_event, self.future = cancel_event, future
+        kwargs = {**kwargs, "should_cancel": cancel_event.is_set, "cache": self.cache}
+        task = _EstimateTask(self.gen, cancel_event, fn, args, kwargs, future=future, ignored_errors=ignored)
+        task.signals.finished.connect(self._finished, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(task)
+
+    def _finished(self, generation: int, result, error) -> None:
+        if sip.isdeleted(self.owner) or generation != self.gen:
+            return
+        self.cancel_event = self.future = None
+        self._on_result(result, error)
+
+
+def init_export_form(dialog: QDialog, title_key: str, min_width: int, hint_key: str | None = None) -> tuple:
+    """Configure common export dialog shell and return ``(layout, form)``."""
+    dialog.setWindowTitle(trans.t(title_key))
+    dialog.setMinimumWidth(min_width)
+    if hint_key:
+        dialog.setToolTip(trans.t(hint_key))
+    layout = make_vbox(dialog, margins=(16, 14, 16, 14), spacing=10)
+    form = QFormLayout()
+    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+    layout.addLayout(form)
+    return layout, form
+
+
+def add_combo_row(form: QFormLayout, label_key: str, items, *, current_data=None, current_index: int | None = None) -> QComboBox:
+    """Create a populated ``QComboBox`` and append it to ``form``."""
+    combo = QComboBox()
+    for text, data in items:
+        combo.addItem(text, data)
+    if current_data is not None and (idx := combo.findData(current_data)) >= 0:
+        combo.setCurrentIndex(idx)
+    elif current_index is not None:
+        combo.setCurrentIndex(current_index)
+    form.addRow(trans.t(label_key), combo)
+    return combo
+
+
+def add_ok_cancel_buttons(dialog: QDialog, layout, *, accept_key: str = "btn_ok", help_topic: str | None = None) -> QPushButton:
+    """Append standard Cancel / primary-accept buttons and optional help target."""
+    row, (_, ok_btn) = button_bar((
+        (trans.t("btn_cancel"), dialog.reject, {"object_name": "secondaryButton"}),
+        (trans.t(accept_key), dialog.accept, {"object_name": "primaryButton"}),
+    ))
+    ok_btn.setDefault(True)
+    layout.addLayout(row)
+    if help_topic:
+        register_help_target(dialog, help_topic)
+    return ok_btn
 
 
 def _read_int(settings, key, default):
@@ -81,153 +162,87 @@ class HtmlAnimationDialog(QDialog):
     """Configure options for single-file interactive HTML5 focus-stack export."""
 
     def __init__(
-        self,
-        parent=None,
-        *,
-        has_registered: bool = False,
-        has_input: bool = True,
-        has_fused: bool = False,
-        default_title: str = "OpenFocus Interactive Focus Stack",
-        sources=None,
-        fused_image=None,
+        self, parent=None, *, has_registered: bool = False, has_input: bool = True,
+        has_fused: bool = False, default_title: str = "OpenFocus Interactive Focus Stack",
+        sources=None, fused_image=None,
     ):
         super().__init__(parent)
-        self._sources = sources or {}
-        self._fused_image = fused_image
+        self._sources, self._fused_image = sources or {}, fused_image
         if sources is not None:
-            has_registered = "registered" in sources
-            has_input = "input" in sources
-            has_fused = fused_image is not None
-        self._estimate: Future | None = None
-        self._estimate_cancel: Event | None = None
-        self._estimate_gen = 0
-        self._estimate_cache: dict = {}
-        self._estimate_timer = QTimer(self)
-        self._estimate_timer.setSingleShot(True)
-        self._estimate_timer.timeout.connect(self._dispatch_estimate)
-        settings = get_settings()
-        defaults = HtmlAnimationOptions()
-        self.setWindowTitle(trans.t("html_anim_dialog_title"))
-        self.setMinimumWidth(440)
+            has_registered, has_input, has_fused = "registered" in sources, "input" in sources, fused_image is not None
+        self._estimator = AsyncEstimator(self, 175, self._build_estimate_task, self._on_estimate_finished)
+        settings, defaults = get_settings(), HtmlAnimationOptions()
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
+        layout, form = init_export_form(self, "html_anim_dialog_title", 440, "html_anim_dialog_hint")
+        src_items = ([((trans.t("menu_registered_stack"), "registered"))] if has_registered else []) + (
+            [((trans.t("menu_input_stack"), "input"))] if has_input else []
+        )
+        self.source_combo = add_combo_row(form, "html_anim_source_label", src_items)
 
-        self.setToolTip(trans.t("html_anim_dialog_hint"))
-
-        form = QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-
-        self.source_combo = QComboBox()
-        if has_registered:
-            self.source_combo.addItem(trans.t("menu_registered_stack"), "registered")
-        if has_input:
-            self.source_combo.addItem(trans.t("menu_input_stack"), "input")
-        form.addRow(trans.t("html_anim_source_label"), self.source_combo)
-
-        self.first_frame = QSpinBox()
-        self.last_frame = QSpinBox()
-        first_label = trans.t("html_anim_first_frame")
-        last_label = trans.t("html_anim_last_frame")
-        self.first_frame.setAccessibleName(first_label)
-        self.first_frame.setToolTip(first_label)
-        self.last_frame.setAccessibleName(last_label)
-        self.last_frame.setToolTip(last_label)
-        range_row = QHBoxLayout()
-        range_row.setContentsMargins(0, 0, 0, 0)
-        range_row.setSpacing(6)
+        self.first_frame, self.last_frame = QSpinBox(), QSpinBox()
+        first_label, last_label = trans.t("html_anim_first_frame"), trans.t("html_anim_last_frame")
+        for spin, text in ((self.first_frame, first_label), (self.last_frame, last_label)):
+            spin.setAccessibleName(text)
+            spin.setToolTip(text)
+        range_row = make_hbox(margins=0, spacing=6)
         range_row.addWidget(self.first_frame, 1)
-        range_sep = QLabel("–")
+        range_sep = QLabel("–", alignment=Qt.AlignmentFlag.AlignCenter)
         range_sep.setObjectName("mutedLabel")
-        range_sep.setAlignment(Qt.AlignmentFlag.AlignCenter)
         range_row.addWidget(range_sep)
         range_row.addWidget(self.last_frame, 1)
         form.addRow(f"{first_label} / {last_label}:", range_row)
 
-        self.width_combo = QComboBox()
-        self.width_combo.addItem("800 px", 800)
-        self.width_combo.addItem("1280 px", 1280)
-        self.width_combo.addItem("1920 px", 1920)
-        self.width_combo.addItem(trans.t("html_anim_original_size"), 0)
-        saved_width = _read_int(settings, "max_width", defaults.max_width)
-        width_index = self.width_combo.findData(saved_width)
-        self.width_combo.setCurrentIndex(width_index if width_index >= 0 else 1)
-        form.addRow(trans.t("html_anim_max_width"), self.width_combo)
+        self.width_combo = add_combo_row(
+            form, "html_anim_max_width",
+            [("800 px", 800), ("1280 px", 1280), ("1920 px", 1920), (trans.t("html_anim_original_size"), 0)],
+            current_data=_read_int(settings, "max_width", defaults.max_width), current_index=1,
+        )
+        self.format_combo = add_combo_row(form, "html_anim_format", [("WebP", "webp"), ("JPEG", "jpeg")])
 
-        self.format_combo = QComboBox()
-        self.format_combo.addItem("WebP", "webp")
-        self.format_combo.addItem("JPEG", "jpeg")
-        form.addRow(trans.t("html_anim_format"), self.format_combo)
-
-        q_row = QHBoxLayout()
-        self.quality_slider = QSlider(Qt.Orientation.Horizontal)
-        self.quality_slider.setRange(75, 95)
-        self.quality_slider.setSingleStep(1)
-        self.quality_slider.setValue(_read_int(settings, "quality", defaults.quality))
+        q_row, self.quality_slider, self.quality_value = make_slider_row(
+            75, 95, _read_int(settings, "quality", defaults.quality),
+            format_value=lambda v: f"{v}%", label_width=38,
+        )
         self.quality_slider.setAccessibleName(trans.t("html_anim_quality"))
-        self.quality_value = QLabel(f"{self.quality_slider.value()}%")
-        self.quality_value.setMinimumWidth(38)
-        self.quality_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.quality_slider.valueChanged.connect(lambda v: self.quality_value.setText(f"{v}%"))
-        q_row.addWidget(self.quality_slider, 1)
-        q_row.addWidget(self.quality_value)
         form.addRow(trans.t("html_anim_quality"), q_row)
 
-        self.fps_spin = StepperSpinBox(minimum=1, maximum=60, decimals=0, step=1, value=defaults.fps)
-        self.fps_spin.setValue(_read_int(settings, "fps", int(defaults.fps)))
+        self.fps_spin = StepperSpinBox(
+            minimum=1, maximum=60, decimals=0, step=1, value=_read_int(settings, "fps", int(defaults.fps)),
+        )
         self.fps_spin.setSuffix(" FPS")
         form.addRow(trans.t("html_anim_fps"), self.fps_spin)
 
         self.title_edit = QLineEdit(default_title or "OpenFocus Interactive Focus Stack")
         form.addRow(trans.t("html_anim_title_label"), self.title_edit)
 
-        self.ping_pong_chk = QCheckBox(trans.t("html_anim_ping_pong"))
-        self.ping_pong_chk.setChecked(True)
-        form.addRow("", self.ping_pong_chk)
-
-        self.include_fused_chk = QCheckBox(trans.t("html_anim_include_fused"))
+        self.ping_pong_chk = QCheckBox(trans.t("html_anim_ping_pong"), checked=True)
+        self.include_fused_chk = QCheckBox(trans.t("html_anim_include_fused"), checked=bool(has_fused))
         self.include_fused_chk.setEnabled(bool(has_fused))
-        self.include_fused_chk.setChecked(bool(has_fused))
-        form.addRow("", self.include_fused_chk)
+        self.footer_chk = QCheckBox(trans.t("html_anim_show_footer"), checked=True)
+        for chk in (self.ping_pong_chk, self.include_fused_chk, self.footer_chk):
+            form.addRow("", chk)
 
-        self.footer_chk = QCheckBox(trans.t("html_anim_show_footer"))
-        self.footer_chk.setChecked(True)
-        form.addRow("", self.footer_chk)
+        self.frame_count, self.size_estimate = QLabel(), QLabel()
+        for lbl in (self.frame_count, self.size_estimate):
+            lbl.setObjectName("mutedLabel")
+            lbl.setVisible(bool(self._sources))
+            layout.addWidget(lbl)
 
-        layout.addLayout(form)
-        self.frame_count = QLabel()
-        self.frame_count.setObjectName("mutedLabel")
-        self.size_estimate = QLabel()
-        self.size_estimate.setObjectName("mutedLabel")
-        layout.addWidget(self.frame_count)
-        layout.addWidget(self.size_estimate)
-        self.frame_count.setVisible(bool(self._sources))
-        self.size_estimate.setVisible(bool(self._sources))
-
-        btn_row = QHBoxLayout()
-        btn_row.addStretch(1)
-        cancel_btn = QPushButton(trans.t("btn_cancel"))
-        cancel_btn.clicked.connect(self.reject)
-        ok_btn = QPushButton(trans.t("html_anim_export_btn"))
-        ok_btn.setObjectName("primaryButton")
-        ok_btn.setDefault(True)
-        ok_btn.clicked.connect(self.accept)
-        btn_row.addWidget(cancel_btn)
-        btn_row.addWidget(ok_btn)
-        layout.addLayout(btn_row)
-        register_help_target(self, "html_animation")
+        add_ok_cancel_buttons(self, layout, accept_key="html_anim_export_btn", help_topic="html_animation")
         self.source_combo.currentIndexChanged.connect(self._reset_range)
         self.first_frame.valueChanged.connect(self._range_changed)
         self.last_frame.valueChanged.connect(self._range_changed)
-        for changed in (
+        for sig in (
             self.width_combo.currentIndexChanged, self.format_combo.currentIndexChanged,
             self.quality_slider.valueChanged, self.fps_spin.valueChanged, self.title_edit.textChanged,
             self.ping_pong_chk.toggled, self.include_fused_chk.toggled, self.footer_chk.toggled,
         ):
-            changed.connect(self._queue_estimate)
+            sig.connect(self._queue_estimate)
         self._reset_range()
+
+    @property
+    def _estimate(self):
+        return self._estimator.future
 
     def _reset_range(self):
         frames, _, _ = self._sources.get(self.selected_source(), ((), (), None))
@@ -246,37 +261,28 @@ class HtmlAnimationDialog(QDialog):
                 peer.setValue(value)
         self._queue_estimate()
 
-    def _cancel_estimate(self):
-        self._estimate_gen += 1
-        self._estimate_timer.stop()
-        if self._estimate_cancel is not None:
-            self._estimate_cancel.set()
-            self._estimate_cancel = None
-        if self._estimate is not None:
-            self._estimate.cancel()
-            self._estimate = None
-
     def _apply_estimated_size(self, size: int):
         size_text = QLocale(trans.current_lang).formattedDataSize(size, 1)
         self.size_estimate.setText(trans.t("html_anim_estimated_size").format(size=size_text))
 
     def _queue_estimate(self):
-        self._cancel_estimate()
+        self._estimator.cancel()
         if not self._sources:
             return
-        count = self.last_frame.value() - self.first_frame.value() + 1
-        self.frame_count.setText(trans.t("html_anim_frame_count").format(count=count))
+        self.frame_count.setText(trans.t("html_anim_frame_count").format(
+            count=self.last_frame.value() - self.first_frame.value() + 1,
+        ))
         frames, labels, metadata = self._sources[self.selected_source()]
         opts = self.options()
         if (estimate_html_animation_size is _DEFAULT_ESTIMATOR
                 and has_cached_html_animation_estimate(
                     frames, fused_image=self._fused_image, options=opts,
-                    linear_dng_metadata=metadata, cache=self._estimate_cache,
+                    linear_dng_metadata=metadata, cache=self._estimator.cache,
                 )):
             try:
                 size = estimate_html_animation_size(
                     frames, labels=labels, fused_image=self._fused_image,
-                    options=opts, linear_dng_metadata=metadata, cache=self._estimate_cache,
+                    options=opts, linear_dng_metadata=metadata, cache=self._estimator.cache,
                 )
             except Exception:
                 logger.debug("Could not estimate HTML animation size", exc_info=True)
@@ -285,39 +291,19 @@ class HtmlAnimationDialog(QDialog):
                 self._apply_estimated_size(size)
             return
         self.size_estimate.setText(trans.t("html_anim_estimating_size"))
-        self._estimate_timer.start(175)
+        self._estimator.schedule()
 
-    def _dispatch_estimate(self):
-        if not self._sources or sip.isdeleted(self):
-            return
+    def _build_estimate_task(self):
+        if not self._sources:
+            return None
         frames, labels, metadata = self._sources[self.selected_source()]
-        gen = self._estimate_gen
-        cancel_event = Event()
-        future: Future = Future()
-        self._estimate_cancel = cancel_event
-        self._estimate = future
-        task = _EstimateTask(
-            gen,
-            future,
-            cancel_event,
-            estimate_html_animation_size,
-            (frames,),
-            {
-                "labels": labels,
-                "fused_image": self._fused_image,
-                "options": self.options(),
-                "should_cancel": cancel_event.is_set,
-                "linear_dng_metadata": metadata,
-                "cache": self._estimate_cache,
-            },
+        return (
+            estimate_html_animation_size, (frames,),
+            {"labels": labels, "fused_image": self._fused_image, "options": self.options(), "linear_dng_metadata": metadata},
+            True, (),
         )
-        task.signals.finished.connect(self._on_estimate_finished, Qt.ConnectionType.QueuedConnection)
-        QThreadPool.globalInstance().start(task)
 
-    def _on_estimate_finished(self, generation: int, size, error):
-        if sip.isdeleted(self) or generation != self._estimate_gen:
-            return
-        self._estimate = self._estimate_cancel = None
+    def _on_estimate_finished(self, size, error):
         if error is not None or size is None:
             logger.debug("Could not estimate HTML animation size: %s", error)
             self.size_estimate.setText(trans.t("html_anim_size_unavailable"))
@@ -325,8 +311,8 @@ class HtmlAnimationDialog(QDialog):
             self._apply_estimated_size(int(size))
 
     def done(self, result):
-        self._cancel_estimate()
-        self._estimate_cache.clear()
+        self._estimator.cancel()
+        self._estimator.cache.clear()
         if result == QDialog.DialogCode.Accepted:
             settings = get_settings()
             settings.setValue("html_animation/max_width", self.width_combo.currentData())

@@ -80,28 +80,29 @@ def _record_control_response(response, *, cancelled=False):
                          error_code=error_code)
 
 
-def _string(args, key, required=True, default=None, choices=None):
+def _arg(args, key, required=False, default=None):
     value = args.get(key, default)
+    if value is None and required:
+        raise ControlError("invalid_argument", f"{key} is required")
+    return value
+
+
+def _string(args, key, required=True, default=None, choices=None):
+    value = _arg(args, key, required, default)
     if value is None:
-        if required:
-            raise ControlError("invalid_argument", f"{key} is required")
         return None
     if not isinstance(value, str) or (required and not value.strip()):
         raise ControlError("invalid_argument", f"{key} must be a non-empty string")
     if choices is not None and value not in choices:
-        raise ControlError("invalid_argument",
-                           f"{key} must be one of {list(choices)}")
+        raise ControlError("invalid_argument", f"{key} must be one of {list(choices)}")
     return value
 
 
 def _integer(args, key, required=False, default=None, minimum=None):
-    value = args.get(key, default)
+    value = _arg(args, key, required, default)
     if value is None:
-        if required:
-            raise ControlError("invalid_argument", f"{key} is required")
         return None
-    if (isinstance(value, bool) or not isinstance(value, (int, float))
-            or isinstance(value, float) and not value.is_integer()):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or (isinstance(value, float) and not value.is_integer()):
         raise ControlError("invalid_argument", f"{key} must be an integer")
     value = int(value)
     if minimum is not None and value < minimum:
@@ -110,10 +111,8 @@ def _integer(args, key, required=False, default=None, minimum=None):
 
 
 def _number(args, key, required=False, default=None):
-    value = args.get(key, default)
+    value = _arg(args, key, required, default)
     if value is None:
-        if required:
-            raise ControlError("invalid_argument", f"{key} is required")
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ControlError("invalid_argument", f"{key} must be a number")
@@ -121,35 +120,28 @@ def _number(args, key, required=False, default=None):
 
 
 def _boolean(args, key, required=False, default=None):
-    value = args.get(key, default)
+    value = _arg(args, key, required, default)
     if value is None:
-        if required:
-            raise ControlError("invalid_argument", f"{key} is required")
         return None
     if not isinstance(value, bool):
         raise ControlError("invalid_argument", f"{key} must be a boolean")
     return value
 
 
-def _dialog_candidate(widget):
-    """A picker is answerable when it is visible or exec'ing modally.
+def _path_list(args, key):
+    value = args.get(key)
+    if value is not None and (not isinstance(value, list) or not all(isinstance(item, str) and item for item in value)):
+        raise ControlError("invalid_argument", f"{key} must be a list of paths")
+    return value
 
-    Some platforms (offscreen Linux in CI, native wrappers) report
-    ``isVisible() == False`` for a dialog that is inside ``exec()``; the
-    modal flag is the reliable signal there, and ``dialog.list`` already
-    reports such windows.
-    """
+
+def _dialog_candidate(widget):
+    """A picker is answerable when it is visible or exec'ing modally."""
     return bool(widget.isVisible() or widget.isModal())
 
 
 def _invoke(widget, method, *values):
-    """Call a dialog slot without touching a SIP-restricted Python member.
-
-    Dialogs constructed by Qt itself (the static ``QFileDialog`` helpers on
-    some platforms) come with wrappers whose Python members raise
-    "no access to protected functions or signals for objects not created
-    from Python"; ``QMetaObject.invokeMethod`` still works on them.
-    """
+    """Call a dialog slot without touching a SIP-restricted Python member."""
     from PyQt6.QtCore import Q_ARG, QMetaObject, Qt
     try:
         getattr(widget, method)(*values)
@@ -157,23 +149,15 @@ def _invoke(widget, method, *values):
     except RuntimeError:
         pass
     if values:
-        return QMetaObject.invokeMethod(
-            widget, method, Qt.ConnectionType.DirectConnection,
-            Q_ARG(str, values[0]))
-    return QMetaObject.invokeMethod(
-        widget, method, Qt.ConnectionType.DirectConnection)
+        return QMetaObject.invokeMethod(widget, method, Qt.ConnectionType.DirectConnection, Q_ARG(str, values[0]))
+    return QMetaObject.invokeMethod(widget, method, Qt.ConnectionType.DirectConnection)
 
 
 def _spec_dict(spec):
     return {
-        "key": spec.key,
-        "label": spec.label_key,
-        "default": spec.default,
-        "minimum": spec.minimum,
-        "maximum": spec.maximum,
-        "step": spec.step,
-        "decimals": spec.decimals,
-        "choices": list(spec.choices),
+        "key": spec.key, "label": spec.label_key, "default": spec.default,
+        "minimum": spec.minimum, "maximum": spec.maximum, "step": spec.step,
+        "decimals": spec.decimals, "choices": list(spec.choices),
     }
 
 
@@ -212,26 +196,19 @@ def _render_state(window):
     else:
         state = "idle"
     progress = getattr(manager, "_control_progress", None)
-    result = getattr(manager, "last_result", None)
+    ctx = getattr(manager, "_render_context", None) or {}
     return {
-        "state": state,
-        "busy": busy,
-        "stage": (getattr(manager, "_render_progress_stage", None)
-                  if active_render else None),
-        "progress": ({"done": int(progress[0]), "total": int(progress[1])}
-                     if progress else None),
-        "method": (getattr(manager, "_render_context", None) or {}).get("algorithm")
-        or window.current_fusion_method(),
-        "preview": bool((getattr(manager, "_render_context", None) or {}).get("preview")),
-        "result": result,
+        "state": state, "busy": busy,
+        "stage": getattr(manager, "_render_progress_stage", None) if active_render else None,
+        "progress": {"done": int(progress[0]), "total": int(progress[1])} if progress else None,
+        "method": ctx.get("algorithm") or window.current_fusion_method(),
+        "preview": bool(ctx.get("preview")),
+        "result": getattr(manager, "last_result", None),
         "error": error,
     }
 
 
 def _view_state(window):
-    def zoom(widget):
-        return float(getattr(widget, "_zoom_factor", 1.0) or 1.0)
-
     source = getattr(window, "lbl_source_img", None)
     result = getattr(window, "lbl_result_img", None)
     slider = getattr(window, "stack_slider", None)
@@ -241,26 +218,23 @@ def _view_state(window):
     result_slider = getattr(window, "result_slider", None)
     view_stack = getattr(window, "view_stack", None)
 
+    def zoom(widget):
+        return float(getattr(widget, "_zoom_factor", 1.0) or 1.0)
+
     def roi(widget):
         getter = getattr(widget, "get_roi_rect", None)
-        if not callable(getter):
-            return None
-        rect = getter()
+        rect = getter() if callable(getter) else None
         return list(rect.getRect()) if rect is not None else None
 
     return {
         "source_index": int(source_index) if source_index is not None and source_index >= 0 else None,
-        "result_index": (int(result_slider.value())
-                         if result_slider is not None else None),
-        "source_zoom": zoom(source),
-        "result_zoom": zoom(result),
-        "result_page": (int(view_stack.currentIndex())
-                        if view_stack is not None else None),
+        "result_index": int(result_slider.value()) if result_slider is not None else None,
+        "source_zoom": zoom(source), "result_zoom": zoom(result),
+        "result_page": int(view_stack.currentIndex()) if view_stack is not None else None,
         "wipe_active": bool(getattr(window, "wipe_active", False)),
         "roi_source": bool(getattr(source, "roi_mode", False)),
         "roi_result": bool(getattr(result, "roi_mode", False)),
-        "roi_source_rect": roi(source),
-        "roi_result_rect": roi(result),
+        "roi_source_rect": roi(source), "roi_result_rect": roi(result),
     }
 
 
@@ -322,8 +296,6 @@ class ControlServer(QObject):
         _log.info("control channel listening on %s", self.socket_name)
 
     def _listen_unix(self):
-        # Qt's UserAccessOption can publish with rename(), overwriting an
-        # existing path. A hard link publishes the private socket exclusively.
         path = self.socket_name
         if not path.startswith('/'):
             path = os.path.join(QDir.tempPath(), path)
@@ -336,11 +308,9 @@ class ControlServer(QObject):
         listener = None
         try:
             os.makedirs(parent, mode=0o700, exist_ok=True)
-            stage_probe = os.path.join(parent, '.of-12345678', 's')
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            if len(os.fsencode(stage_probe)) <= _UNIX_SOCKET_PATH_MAX:
-                self._unix_stage = tempfile.TemporaryDirectory(
-                    prefix='.of-', dir=parent)
+            if len(os.fsencode(os.path.join(parent, '.of-12345678', 's'))) <= _UNIX_SOCKET_PATH_MAX:
+                self._unix_stage = tempfile.TemporaryDirectory(prefix='.of-', dir=parent)
                 staged = os.path.join(self._unix_stage.name, 's')
                 listener.bind(staged)
                 os.chmod(staged, 0o700)
@@ -380,8 +350,7 @@ class ControlServer(QObject):
         self._unix_endpoint = None
         try:
             info = os.lstat(path)
-            if (stat.S_ISSOCK(info.st_mode)
-                    and (info.st_dev, info.st_ino) == (device, inode)):
+            if stat.S_ISSOCK(info.st_mode) and (info.st_dev, info.st_ino) == (device, inode):
                 os.unlink(path)
         except FileNotFoundError:
             pass
@@ -394,65 +363,46 @@ class ControlServer(QObject):
         self._watchdog_stop = threading.Event()
         timer = QTimer(self)
         timer.setInterval(500)
-        timer.timeout.connect(
-            lambda: setattr(self, "_last_tick", time.monotonic()))
+        timer.timeout.connect(lambda: setattr(self, "_last_tick", time.monotonic()))
         timer.start()
         self._watchdog_timer = timer
         path = os.path.join(os.environ.get("TEMP", "."), "openfocus_watchdog.txt")
 
         def watch():
             while not self._watchdog_stop.wait(2.0):
-                lag = time.monotonic() - self._last_tick
-                if lag < 10:
+                if (lag := time.monotonic() - self._last_tick) < 10:
                     continue
                 with open(path, "a", encoding="utf-8") as stream:
                     stream.write(f"\n=== GUI stalled {lag:.1f}s ===\n")
                     faulthandler.dump_traceback(file=stream, all_threads=True)
                 self._last_tick = time.monotonic()
 
-        self._watchdog_thread = threading.Thread(
-            target=watch, name="control-watchdog", daemon=True)
+        self._watchdog_thread = threading.Thread(target=watch, name="control-watchdog", daemon=True)
         self._watchdog_thread.start()
 
     def _install_tracking(self):
-        """Expose loads and renders started outside the control commands.
-
-        `--wait` must bind to one request, but a folder opened from the menu
-        and a render started by the button used to leave the counters stale,
-        so a wait could accept an earlier load or a cancelled render. Wrap the
-        manager entry points once and advance the same generations for every
-        caller.
-        """
-        manager = getattr(self.window, "source_manager", None)
-        starter = getattr(manager, "_start_load_worker", None)
-        if starter is not None:
+        """Expose loads and renders started outside the control commands."""
+        if (starter := getattr(manager := getattr(self.window, "source_manager", None), "_start_load_worker", None)) is not None:
             self._original_start_load = starter
             self._tracked_load_bound = self._tracked_start_load
             manager._start_load_worker = self._tracked_load_bound
-        renderer = getattr(self.window, "render_manager", None)
-        start_render = getattr(renderer, "start_render", None)
-        if start_render is not None:
+        if (start_render := getattr(renderer := getattr(self.window, "render_manager", None), "start_render", None)) is not None:
             self._original_start_render = start_render
             self._tracked_render_bound = self._tracked_start_render
             renderer.start_render = self._tracked_render_bound
 
     def _remove_tracking(self):
-        try:
-            manager = getattr(self.window, "source_manager", None)
-        except RuntimeError:
-            manager = None
-        if (self._tracked_load_bound is not None
-                and getattr(manager, "_start_load_worker", None)
-                is self._tracked_load_bound):
-            manager._start_load_worker = self._original_start_load
-        try:
-            renderer = getattr(self.window, "render_manager", None)
-        except RuntimeError:
-            renderer = None
-        if (self._tracked_render_bound is not None
-                and getattr(renderer, "start_render", None)
-                is self._tracked_render_bound):
-            renderer.start_render = self._original_start_render
+        for mgr_attr, fn_attr, bound_attr, orig_attr in (
+            ("source_manager", "_start_load_worker", "_tracked_load_bound", "_original_start_load"),
+            ("render_manager", "start_render", "_tracked_render_bound", "_original_start_render"),
+        ):
+            try:
+                mgr = getattr(self.window, mgr_attr, None)
+            except RuntimeError:
+                mgr = None
+            bound = getattr(self, bound_attr, None)
+            if bound is not None and getattr(mgr, fn_attr, None) is bound:
+                setattr(mgr, fn_attr, getattr(self, orig_attr))
 
     def _tracked_start_load(self, *args, **kwargs):
         manager = self.window.source_manager
@@ -487,18 +437,13 @@ class ControlServer(QObject):
         self._load_finished = True
         text = str(error or "").strip()
         if text:
-            self._load_error = ("cancelled"
-                                if text.upper().startswith("CANCELLED")
-                                else text)
+            self._load_error = "cancelled" if text.upper().startswith("CANCELLED") else text
 
     def _load_info(self) -> dict:
-        manager = self.window.source_manager
-        active = getattr(manager, "_load_worker", None) is not None
+        active = getattr(self.window.source_manager, "_load_worker", None) is not None
         finished = self._load_finished and not active
         return {
-            "id": self._load_id,
-            "active": active,
-            "finished": finished,
+            "id": self._load_id, "active": active, "finished": finished,
             "error": self._load_error if finished else None,
             "baseline_count": self._load_baseline,
         }
@@ -514,8 +459,6 @@ class ControlServer(QObject):
             connection.setReadBufferSize(MAX_LINE + 1)
             connection.readyRead.connect(lambda c=connection: self._read(c))
             connection.disconnected.connect(lambda c=connection: self._drop(c))
-            # Data can arrive before newConnection reaches this slot. Qt will
-            # not emit readyRead again for bytes already buffered.
             if connection.bytesAvailable():
                 self._read(connection)
 
@@ -530,7 +473,6 @@ class ControlServer(QObject):
         except (ImportError, OSError):
             _log.exception('control: Windows pipe locality verifier unavailable')
             return False
-
         try:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             get_client = kernel32.GetNamedPipeClientComputerNameW
@@ -542,20 +484,16 @@ class ControlServer(QObject):
             client_name = ctypes.create_unicode_buffer(256)
             local_name = ctypes.create_unicode_buffer(256)
             local_size = wintypes.DWORD(len(local_name))
-            handle = int(connection.socketDescriptor())
-            if handle == -1:
+            if (handle := int(connection.socketDescriptor())) == -1:
                 return False
             ctypes.set_last_error(0)
-            if not get_client(wintypes.HANDLE(handle), client_name,
-                              len(client_name)):
+            if not get_client(wintypes.HANDLE(handle), client_name, len(client_name)):
                 if ctypes.get_last_error() == 229:
                     return True
-                _log.warning("control: cannot verify pipe client locality (error %s)",
-                             ctypes.get_last_error())
+                _log.warning("control: cannot verify pipe client locality (error %s)", ctypes.get_last_error())
                 return False
             if not get_local(local_name, ctypes.byref(local_size)):
-                _log.warning("control: cannot read the local computer name (error %s)",
-                             ctypes.get_last_error())
+                _log.warning("control: cannot read the local computer name (error %s)", ctypes.get_last_error())
                 return False
             return client_name.value.lstrip("\\").casefold() == local_name.value.casefold()
         except (OSError, AttributeError, TypeError, ValueError, OverflowError, RuntimeError, ctypes.ArgumentError):
@@ -744,10 +682,7 @@ class ControlServer(QObject):
             if handler is None:
                 raise ControlError("not_found", f"Unknown command: {command}",
                                    f"Known commands: {', '.join(_COMMANDS)}")
-            if getattr(self.window, '_shutting_down', False) and command not in (
-                'ping', 'app.info', 'app.state', 'stack.frames', 'render.state',
-                'output.list', 'batch.state', 'dialog.list', 'ui.actions', 'ui.find', 'ui.tree',
-            ):
+            if getattr(self.window, '_shutting_down', False) and command not in self._READONLY_ON_QUIT:
                 raise ControlError('busy', trans.t('msg_quit_stopping'))
             access = getattr(self.window, '_desktop_access', None)
             if command != 'ping' and access is not None and not access.workspace_available():
@@ -779,12 +714,73 @@ class ControlServer(QObject):
             _record_control_response(response, cancelled=cancelled)
         return response
 
+    _READONLY_ON_QUIT = frozenset({
+        "ping", "app.info", "app.state", "stack.frames", "render.state",
+        "output.list", "batch.state", "dialog.list", "ui.actions", "ui.find", "ui.tree",
+    })
+
+    _RENDER_ERRORS = {
+        "confirm_storage": ("confirm_required", "Temporary storage is low for this render",
+                            "Choose another directory with option.set name=storage_directory, or retry with confirm=true to continue."),
+        "insufficient_storage": ("insufficient_storage", "The temporary directory cannot hold this render",
+                                 "Choose another directory with option.set name=storage_directory and retry; confirm=true does not override this."),
+        "busy": ("busy", "A render is already running", "Wait for render.state to leave 'rendering' or call render.cancel."),
+        "loading": ("busy", "A stack is still loading", "Wait for stack.frames load.finished, then retry."),
+        "confirm_ai": ("confirm_required", "The selected AI model runs on the CPU and is much slower",
+                       "Retry with confirm=true to accept the warning."),
+        "confirm_roi": ("confirm_required", "An ROI render needs an output decision",
+                        "Pass roi_mode ('crop' or 'paste') and roi_base_index, or leave ROI mode."),
+        "unavailable": ("unsupported", "The selected AI model is not available", "Install torch or pick another method."),
+        "stack_changed": ("invalid_argument", "The stack changed while the ROI was active", "Reset the ROI selection and retry."),
+    }
+
+    _SIMPLE_DIALOGS = {
+        "settings": ("dialogs.advanced_settings", "AdvancedSettingsDialog"),
+        "depth": ("dialogs.depthmap", "DepthMapDialog"),
+        "feedback": ("dialogs.feedback", "FeedbackDialog"),
+        "scalebar": ("dialogs.scalebar", "ScaleBarDialog"),
+        "watermark": ("dialogs.watermark", "WatermarkDialog"),
+        "converter": ("dialogs.batch_converter", "BatchConverterDialog"),
+        "mosaic": ("dialogs.mosaic", "MosaicDialog"),
+        "method_help": ("dialogs.help", "RenderMethodHelpDialog"),
+        "registration_help": ("dialogs.help", "RegistrationHelpDialog"),
+        "environment": ("dialogs.about", "EnvironmentInfoDialog"),
+        "contact": ("dialogs.about", "ContactInfoDialog"),
+    }
+
+    def _assert_not_busy(self, manager):
+        if getattr(manager, "_load_worker", None) is not None:
+            raise ControlError("busy", "A stack is already loading", "Poll stack.frames, then retry.")
+        if manager._render_blocks_load():
+            raise ControlError("busy", "A render is still running", "Wait for render.state to finish, or cancel the render.")
+
+    def _output_item(self, index):
+        item = self.window.output_list.item(index)
+        if item is None:
+            raise ControlError("not_found", f"No output at index {index}")
+        return item
+
+    def _set_algorithm(self, args, *, fusion):
+        method = _string(args, "id")
+        self._validate_method_selection(method, args, fusion=fusion)
+        if fusion:
+            self.window.set_fusion_method(method)
+            if "parameters" in args:
+                self.window.set_fusion_parameters(method, args["parameters"])
+            get_params = self.window.fusion_parameters_for
+        else:
+            self.window.set_alignment_method(method)
+            if "parameters" in args:
+                self.window.set_registration_parameters(method, args["parameters"])
+            get_params = self.window.registration_parameters_for
+        self.window.persist_settings()
+        return {"id": method, "parameters": get_params(method)}
+
     def _cmd_ping(self, args):
         return {"pong": True, "version": app_display_version(), "schema": SCHEMA}
 
     def _cmd_app_info(self, args):
         import platform
-        import sys
         from importlib.util import find_spec
         from ui.algorithm_combo import desktop_fusion_lock_reason, fusion_label
 
@@ -792,36 +788,26 @@ class ControlServer(QObject):
         for spec in fusion_algorithms():
             reason = desktop_fusion_lock_reason(self.window, spec.id)
             methods.append({
-                "id": spec.id,
-                "label": fusion_label(spec),
-                "category": spec.category,
-                "experimental": spec.experimental,
-                "legacy": spec.legacy,
-                "available": not reason,
-                "unavailable_reason": reason or None,
-                "neural": spec.neural,
-                "order_sensitive": spec.order_sensitive,
-                "depth_map": spec.depth is not None,
-                "weights": spec.weights,
-                "parameters": [_spec_dict(parameter) for parameter in spec.parameters],
+                "id": spec.id, "label": fusion_label(spec), "category": spec.category,
+                "experimental": spec.experimental, "legacy": spec.legacy,
+                "available": not reason, "unavailable_reason": reason or None,
+                "neural": spec.neural, "order_sensitive": spec.order_sensitive,
+                "depth_map": spec.depth is not None, "weights": spec.weights,
+                "parameters": [_spec_dict(p) for p in spec.parameters],
             })
         capabilities = {
-            "torch": find_spec("torch") is not None,
-            "heic": find_spec("pillow_heif") is not None,
-            "raw": find_spec("rawpy") is not None,
-            "dtcwt": find_spec("dtcwt") is not None,
-            "pyqt": True,
+            name: find_spec(pkg) is not None
+            for name, pkg in (("torch", "torch"), ("heic", "pillow_heif"), ("raw", "rawpy"), ("dtcwt", "dtcwt"))
         }
+        capabilities["pyqt"] = True
         try:
             from utils.platform_utils import cached_compute_gpu
             capabilities["gpu"] = cached_compute_gpu()
         except Exception:
             capabilities["gpu"] = None
         return {
-            "version": app_display_version(),
-            "pid": os.getpid(),
-            "platform": platform.platform(),
-            "python": sys.version.split()[0],
+            "version": app_display_version(), "pid": os.getpid(),
+            "platform": platform.platform(), "python": sys.version.split()[0],
             "methods": methods,
             "registrations": [spec.id for spec in registration_algorithms()] + [CROP_ONLY_ALIGNMENT],
             "capabilities": capabilities,
@@ -834,17 +820,15 @@ class ControlServer(QObject):
         from utils.logging_setup import debug_enabled
         from ui.algorithm_combo import desktop_fusion_lock_reason, fusion_label
         method = window.current_fusion_method()
-        alignment = window.current_alignment_method()
-        if getattr(window, 'is_crop_only_selected', lambda: False)():
-            alignment = CROP_ONLY_ALIGNMENT
+        alignment = (CROP_ONLY_ALIGNMENT if getattr(window, 'is_crop_only_selected', lambda: False)()
+                     else window.current_alignment_method())
         return {
             "stack": _stack_info(window),
             "method": {"id": method,
                        "label": fusion_label(get_fusion(method)) if method != "none" else "none",
                        "unavailable_reason": desktop_fusion_lock_reason(window, method) or None,
                        "parameters": window.fusion_parameters_for(method)},
-            "alignment": {"id": alignment,
-                          "parameters": window.registration_parameters_for(alignment)},
+            "alignment": {"id": alignment, "parameters": window.registration_parameters_for(alignment)},
             "options": {
                 "base_correct": bool(window.chk_base_correct.isChecked()),
                 "exposure_match": bool(window.chk_exposure_match.isChecked()),
@@ -866,8 +850,7 @@ class ControlServer(QObject):
                 "debug_logging": debug_enabled(),
             },
             "render": _render_state(window),
-            "outputs": {"count": window.output_list.count(),
-                        "selected": window.output_list.currentRow()},
+            "outputs": {"count": window.output_list.count(), "selected": window.output_list.currentRow()},
             "dialogs": self._dialog_list(),
             "view": _view_state(window),
             "context": _root_context(window),
@@ -883,13 +866,9 @@ class ControlServer(QObject):
     def _cmd_stack_load(self, args):
         folder = _string(args, "folder", required=False)
         video = _string(args, "video", required=False)
-        files = args.get("files")
+        files = _path_list(args, "files")
         if not folder and not video and not files:
-            raise ControlError("invalid_argument",
-                               "Provide folder, video or files")
-        if files is not None and (not isinstance(files, list)
-                                 or not all(isinstance(item, str) and item for item in files)):
-            raise ControlError("invalid_argument", "files must be a list of paths")
+            raise ControlError("invalid_argument", "Provide folder, video or files")
         scale = float(args.get("scale", 1.0) or 1.0)
         if scale <= 0:
             raise ControlError("invalid_argument", "scale must be positive")
@@ -898,35 +877,21 @@ class ControlServer(QObject):
         if linear_raw and video:
             raise ControlError("invalid_argument", "linear_raw requires a folder or files")
         manager = self.window.source_manager
-        if getattr(manager, "_load_worker", None) is not None:
-            raise ControlError("busy", "A stack is already loading",
-                               "Poll stack.frames, then retry.")
-        if manager._render_blocks_load():
-            raise ControlError("busy", "A render is still running",
-                               "Wait for render.state to finish, or cancel the render.")
-        load_id = None
+        self._assert_not_busy(manager)
+        kwargs = dict(scale=scale, append=append, on_error=_log.warning, non_interactive=True)
         if folder:
-            load_id = manager._start_load_worker(
-                folder=folder, scale=scale, append=append, linear_raw=linear_raw,
-                on_error=_log.warning, non_interactive=True)
+            load_id = manager._start_load_worker(folder=folder, linear_raw=linear_raw, **kwargs)
             source = folder
         elif video:
-            load_id = manager._start_load_worker(
-                video=video, scale=scale, append=append,
-                on_error=_log.warning, non_interactive=True)
+            load_id = manager._start_load_worker(video=video, **kwargs)
             source = video
         else:
-            load_id = manager._start_load_worker(
-                filepaths=list(files), scale=scale, append=append, linear_raw=linear_raw,
-                on_error=_log.warning, non_interactive=True)
             source = list(files)
-        return {"loading": True, "source": source, "load_id": load_id,
-                "baseline_count": self._load_baseline}
+            load_id = manager._start_load_worker(filepaths=source, linear_raw=linear_raw, **kwargs)
+        return {"loading": True, "source": source, "load_id": load_id, "baseline_count": self._load_baseline}
 
     def _cmd_stack_frames(self, args):
-        info = _stack_info(self.window)
-        info["load"] = self._load_info()
-        return info
+        return {**_stack_info(self.window), "load": self._load_info()}
 
     def _cmd_stack_clear(self, args):
         self.window.source_manager.clear_image_stack()
@@ -934,13 +899,10 @@ class ControlServer(QObject):
 
     def _cmd_stack_include(self, args):
         indices = args.get("indices")
-        if (not isinstance(indices, list)
-                or not all(isinstance(index, int) and not isinstance(index, bool)
-                           for index in indices)):
+        if not isinstance(indices, list) or not all(isinstance(i, int) and not isinstance(i, bool) for i in indices):
             raise ControlError("invalid_argument", "indices must be integers")
         include = _boolean(args, "include", default=True)
         window = self.window
-        manager = window.source_manager
         items = []
         for index in indices:
             if not 0 <= index < len(window.raw_images):
@@ -949,25 +911,18 @@ class ControlServer(QObject):
             if item is None:
                 raise ControlError("not_found", f"No frame row at index {index}")
             items.append(item)
+        state = Qt.CheckState.Checked if include else Qt.CheckState.Unchecked
         for item in items:
             blocked = window.file_list.blockSignals(True)
             try:
-                item.setCheckState(Qt.CheckState.Checked if include
-                                   else Qt.CheckState.Unchecked)
+                item.setCheckState(state)
             finally:
                 window.file_list.blockSignals(blocked)
-            manager.on_item_changed(item)
+            window.source_manager.on_item_changed(item)
         return _stack_info(window)
 
     def _cmd_method_set(self, args):
-        method = _string(args, "id")
-        self._validate_method_selection(method, args, fusion=True)
-        self.window.set_fusion_method(method)
-        if "parameters" in args:
-            self.window.set_fusion_parameters(method, args["parameters"])
-        self.window.persist_settings()
-        return {"id": method,
-                "parameters": self.window.fusion_parameters_for(method)}
+        return self._set_algorithm(args, fusion=True)
 
     def _cmd_method_parameters(self, args):
         method = _string(args, "id", required=False) or self.window.current_fusion_method()
@@ -975,21 +930,12 @@ class ControlServer(QObject):
             return {"id": "none", "parameters": {}, "specs": [], "depth": False}
         spec = get_fusion(method)
         return {
-            "id": method,
-            "parameters": self.window.fusion_parameters_for(method),
-            "specs": [_spec_dict(parameter) for parameter in spec.parameters],
-            "depth": spec.depth is not None,
+            "id": method, "parameters": self.window.fusion_parameters_for(method),
+            "specs": [_spec_dict(p) for p in spec.parameters], "depth": spec.depth is not None,
         }
 
     def _cmd_align_set(self, args):
-        method = _string(args, "id")
-        self._validate_method_selection(method, args, fusion=False)
-        self.window.set_alignment_method(method)
-        if "parameters" in args:
-            self.window.set_registration_parameters(method, args["parameters"])
-        self.window.persist_settings()
-        return {"id": method,
-                "parameters": self.window.registration_parameters_for(method)}
+        return self._set_algorithm(args, fusion=False)
 
     def _validate_method_selection(self, method, args, *, fusion):
         from core.experimental import alignment_is_experimental, experimental_enabled
@@ -1007,8 +953,7 @@ class ControlServer(QObject):
             get_registration(method)
         combo = window.combo_fusion if fusion else window.combo_align
         if combo.findData(method) < 0:
-            kind = "Fusion" if fusion else "Registration"
-            raise ValueError(f"{kind} method is not in the selector: {method}")
+            raise ValueError(f"{'Fusion' if fusion else 'Registration'} method is not in the selector: {method}")
         if "parameters" not in args:
             return
         values = args["parameters"]
@@ -1023,8 +968,7 @@ class ControlServer(QObject):
                 raise ValueError("Alignment-only output has no fusion parameters" if fusion
                                  else "Disabled registration has no parameters")
             return
-        current = (window.fusion_parameters_for(method) if fusion
-                   else window.registration_parameters_for(method))
+        current = (window.fusion_parameters_for(method) if fusion else window.registration_parameters_for(method))
         resolver = resolve_fusion_parameters if fusion else desktop_registration_parameters
         resolver(method, {**current, **values})
 
@@ -1032,8 +976,7 @@ class ControlServer(QObject):
         name = _string(args, "name")
         window = self.window
         boolean_options = {"base_correct", "exposure_match", "reverse_order", "use_gpu",
-                           "sharpen_output", "tile_enabled", "preview", "profile_performance",
-                           "debug_logging"}
+                           "sharpen_output", "tile_enabled", "preview", "profile_performance", "debug_logging"}
         integer_options = {"thread_count": 0, "tile_block_size": 64, "tile_overlap": 0,
                            "tile_threshold": 1, "ai_batch_size": 1, "reg_downscale_width": 64}
         if "value" not in args:
@@ -1085,10 +1028,8 @@ class ControlServer(QObject):
             try:
                 configure_storage_directory(value)
             except OSError as error:
-                raise ControlError("invalid_argument",
-                                   f"Temporary directory is not writable: {error}") from error
+                raise ControlError("invalid_argument", f"Temporary directory is not writable: {error}") from error
             window.storage_directory = value
-            value = window.storage_directory
         elif name == "debug_logging":
             from utils.logging_setup import set_log_level
             set_log_level("DEBUG" if value else "INFO")
@@ -1101,10 +1042,8 @@ class ControlServer(QObject):
     def _cmd_render_start(self, args):
         manager = self.window.render_manager
         worker = getattr(manager, "worker", None)
-        if ((worker is not None and worker.isRunning())
-                or getattr(manager, '_pending_storage', None) is not None):
-            raise ControlError("busy", "A render is already running",
-                               "Wait for render.state to leave 'rendering' or call render.cancel.")
+        if (worker is not None and worker.isRunning()) or getattr(manager, '_pending_storage', None) is not None:
+            raise ControlError("busy", *self._RENDER_ERRORS["busy"][1:])
         crop_only = getattr(self.window, 'is_crop_only_selected', lambda: False)()
         preview = _boolean(args, "preview", default=self._default_render_preview and not crop_only)
         if crop_only:
@@ -1112,39 +1051,29 @@ class ControlServer(QObject):
                 raise ControlError("invalid_argument", "Crop-only mode requires a full render.")
             method, alignment = "none", CROP_ONLY_ALIGNMENT
         else:
-            method = self.window.current_fusion_method()
-            alignment = self.window.current_alignment_method()
+            method, alignment = self.window.current_fusion_method(), self.window.current_alignment_method()
         if method == "none" and alignment == "none":
-            raise ControlError(
-                "invalid_argument",
-                "Select a fusion method or an alignment method first",
-                "method.set id=none renders the aligned stack only; with "
-                "alignment 'none' there is nothing to do.")
+            raise ControlError("invalid_argument", "Select a fusion method or an alignment method first",
+                               "method.set id=none renders the aligned stack only; with alignment 'none' there is nothing to do.")
         confirm = _boolean(args, "confirm", default=False)
         roi_mode = _string(args, "roi_mode", required=False)
         roi_choice = None
         if roi_mode is not None:
             if roi_mode not in ("crop", "paste"):
-                raise ControlError("invalid_argument",
-                                   "roi_mode must be 'crop' or 'paste'")
-            roi_choice = {"mode": roi_mode,
-                          "base_index": _integer(args, "roi_base_index",
-                                                 default=0, minimum=0)}
+                raise ControlError("invalid_argument", "roi_mode must be 'crop' or 'paste'")
+            roi_choice = {"mode": roi_mode, "base_index": _integer(args, "roi_base_index", default=0, minimum=0)}
         before = self._render_id
         try:
-            status = manager.start_render(interactive=False, confirmed=confirm,
-                                          preview=preview, roi_choice=roi_choice)
+            status = manager.start_render(interactive=False, confirmed=confirm, preview=preview, roi_choice=roi_choice)
         except ValueError as error:
             raise ControlError("invalid_argument", str(error)) from error
         if status == 'preflight':
             def start(complete):
                 def finished(final_status):
                     try:
-                        result = self._render_start_response(final_status, before, method, alignment, preview)
+                        complete(True, self._render_start_response(final_status, before, method, alignment, preview))
                     except ControlError as error:
                         complete(False, error)
-                    else:
-                        complete(True, result)
                 return manager.set_storage_completion(finished)
             return _DeferredResponse(start)
         return self._render_start_response(status, before, method, alignment, preview)
@@ -1156,83 +1085,42 @@ class ControlServer(QObject):
             if self._render_id == before:
                 self._render_id += 1
             reply = {"started": True, "render_id": self._render_id,
-                     "method": method, "alignment": alignment,
-                     "preview": preview}
+                     "method": method, "alignment": alignment, "preview": preview}
             if storage is not None:
                 reply["storage"] = storage
             return reply
-        if status == "confirm_storage":
-            raise ControlError(
-                "confirm_required",
-                "Temporary storage is low for this render",
-                "Choose another directory with option.set name=storage_directory, "
-                "or retry with confirm=true to continue.",
-                details={"storage": storage})
-        if status == "insufficient_storage":
-            raise ControlError(
-                "insufficient_storage",
-                "The temporary directory cannot hold this render",
-                "Choose another directory with option.set name=storage_directory "
-                "and retry; confirm=true does not override this.",
-                details={"storage": storage})
-        if status == "busy":
-            raise ControlError("busy", "A render is already running",
-                               "Wait for render.state to leave 'rendering' or "
-                               "call render.cancel.")
-        if status == "loading":
-            raise ControlError("busy", "A stack is still loading",
-                               "Wait for stack.frames load.finished, then retry.")
-        if status == "confirm_ai":
-            raise ControlError(
-                "confirm_required",
-                "The selected AI model runs on the CPU and is much slower",
-                "Retry with confirm=true to accept the warning.")
-        if status == "confirm_roi":
-            raise ControlError(
-                "confirm_required",
-                "An ROI render needs an output decision",
-                "Pass roi_mode ('crop' or 'paste') and roi_base_index, or "
-                "leave ROI mode.")
         if status == "no_frames":
             if alignment == CROP_ONLY_ALIGNMENT:
                 raise ControlError("invalid_argument", trans.t('center_crop_stack_empty'))
-            raise ControlError("invalid_argument",
-                               "At least two usable frames are required",
+            raise ControlError("invalid_argument", "At least two usable frames are required",
                                "Load a stack or include more frames first.")
-        if status == "unavailable":
-            raise ControlError("unsupported",
-                               "The selected AI model is not available",
-                               "Install torch or pick another method.")
-        if status == "stack_changed":
-            raise ControlError("invalid_argument",
-                               "The stack changed while the ROI was active",
-                               "Reset the ROI selection and retry.")
-        if status in ("sensor_history_unsupported", "sensor_roi_unsupported",
-                      "roi_outside_image"):
+        if status in ("sensor_history_unsupported", "sensor_roi_unsupported", "roi_outside_image"):
             raise ControlError("invalid_argument", manager.last_error)
         if status == "cancelled":
-            raise _ControlCancelled("The render was cancelled before it started",
-                                    "Retry render.start.")
+            raise _ControlCancelled("The render was cancelled before it started", "Retry render.start.")
+        if status in self._RENDER_ERRORS:
+            code, message, hint = self._RENDER_ERRORS[status]
+            details = {"storage": storage} if status in ("confirm_storage", "insufficient_storage") else None
+            raise ControlError(code, message, hint, details=details)
         raise ControlError("internal", f"Render did not start ({status})")
 
     def _cmd_render_cancel(self, args):
-        cancel = getattr(self.window.render_manager, 'cancel_storage_preflight', None)
+        manager = self.window.render_manager
+        cancel = getattr(manager, 'cancel_storage_preflight', None)
         if callable(cancel) and cancel():
             return {"cancelling": True, "render_id": self._render_id}
-        context_worker = getattr(self.window.render_manager, 'context_worker', None)
+        context_worker = getattr(manager, 'context_worker', None)
         if context_worker is not None:
             context_worker.cancel()
             return {"cancelling": True, "render_id": self._render_id}
-        worker = getattr(self.window.render_manager, "worker", None)
+        worker = getattr(manager, "worker", None)
         if worker is None:
             return {"cancelling": False}
         worker.is_cancelled = True
         return {"cancelling": True, "render_id": self._render_id}
 
     def _cmd_render_state(self, args):
-        state = _render_state(self.window)
-        state["render_id"] = self._render_id
-        return state
+        return {**_render_state(self.window), "render_id": self._render_id}
 
     def _cmd_render_result(self, args):
         state = _render_state(self.window)
@@ -1243,8 +1131,7 @@ class ControlServer(QObject):
             result.setdefault("dtype", str(image.dtype))
         outputs = self._cmd_output_list({})
         row = self.window.output_list.currentRow()
-        result["output"] = next((record for record in outputs["records"]
-                                 if record["index"] == row), None)
+        result["output"] = next((r for r in outputs["records"] if r["index"] == row), None)
         report = getattr(self.window.render_manager, "performance_report", None)
         if report:
             result["performance"] = report
@@ -1259,8 +1146,7 @@ class ControlServer(QObject):
             record = manager.record_for_item(item)
             image = record.image if record is not None else None
             records.append({
-                "index": row,
-                "label": item.text() if item is not None else "",
+                "index": row, "label": item.text() if item is not None else "",
                 "kind": getattr(record, "kind", None),
                 "exported": bool(getattr(record, "exported", False)),
                 "retouchable": bool(getattr(record, "retouchable", False)),
@@ -1268,23 +1154,17 @@ class ControlServer(QObject):
                 "shape": list(image.shape) if image is not None else None,
                 "dtype": str(image.dtype) if image is not None else None,
             })
-        return {"count": len(records), "selected": window.output_list.currentRow(),
-                "records": records}
+        return {"count": len(records), "selected": window.output_list.currentRow(), "records": records}
 
     def _cmd_output_select(self, args):
         index = _integer(args, "index", required=True, minimum=0)
-        item = self.window.output_list.item(index)
-        if item is None:
-            raise ControlError("not_found", f"No output at index {index}")
+        item = self._output_item(index)
         self.window.output_list.setCurrentItem(item)
         return {"selected": index, "label": item.text()}
 
     def _cmd_output_display(self, args):
         index = _integer(args, "index", required=True, minimum=0)
-        item = self.window.output_list.item(index)
-        if item is None:
-            raise ControlError("not_found", f"No output at index {index}")
-        self.window.output_list.setCurrentItem(item)
+        self.window.output_list.setCurrentItem(self._output_item(index))
         self.window.output_manager.display_current_output_row(index)
         return {"displayed": True}
 
@@ -1292,12 +1172,9 @@ class ControlServer(QObject):
         from copy import deepcopy
         from dataclasses import replace
         path = _string(args, "path")
-        index = _integer(args, "index", required=False,
-                         default=self.window.output_list.currentRow(), minimum=0)
         window = self.window
-        item = window.output_list.item(index)
-        if item is None:
-            raise ControlError("not_found", f"No output at index {index}")
+        index = _integer(args, "index", required=False, default=window.output_list.currentRow(), minimum=0)
+        item = self._output_item(index)
         manager = window.output_manager
         original = manager.record_for_item(item)
         if original is None:
@@ -1306,49 +1183,38 @@ class ControlServer(QObject):
         target = window.export_manager.normalize_export_path(path)
         labels = window.label_manager.snapshot()
         if getattr(original, "kind", None) == "aligned":
-            destination = os.path.dirname(target) or None
-            written = manager._export_aligned_record(
-                record, destination=destination, labels_snapshot=labels)
+            written = manager._export_aligned_record(record, destination=os.path.dirname(target) or None,
+                                                     labels_snapshot=labels)
             if not written:
                 raise ControlError("internal", "The aligned stack was not written")
-            manager._mark_record_exported(
-                original, record.image, written,
-                manager._annotation_state(record, labels))
-            return {"path": written, "written": True, "index": index,
-                    "kind": "aligned"}
+            manager._mark_record_exported(original, record.image, written, manager._annotation_state(record, labels))
+            return {"path": written, "written": True, "index": index, "kind": "aligned"}
         if os.path.splitext(target)[1].lower() == '.dng':
             deferred = _DeferredResponse(lambda complete: manager.start_linear_dng_export(
                 record, original, target, labels, completion=complete, show_progress=False))
             deferred.result = {"path": target, "written": True, "index": index}
             return deferred
         manager._write_record(record, target, labels)
-        manager._mark_record_exported(
-            original, record.image, target,
-            manager._annotation_state(record, labels))
+        manager._mark_record_exported(original, record.image, target, manager._annotation_state(record, labels))
         return {"path": target, "written": True, "index": index}
 
     def _cmd_output_delete(self, args):
         index = _integer(args, "index", required=True, minimum=0)
         force = _boolean(args, "force", default=False)
         window = self.window
-        item = window.output_list.item(index)
-        if item is None:
-            raise ControlError("not_found", f"No output at index {index}")
+        item = self._output_item(index)
         manager = window.output_manager
         record = manager.record_for_item(item)
         if record is not None and record.protected and not force:
-            raise ControlError(
-                "confirm_required",
-                "The output is an unexported retouch/compare result",
-                "Export it first, or retry with force=true to discard it.")
+            raise ControlError("confirm_required", "The output is an unexported retouch/compare result",
+                               "Export it first, or retry with force=true to discard it.")
         manager._remove_row(index)
-        if window.output_list.count():
+        count = window.output_list.count()
+        if count:
             current = window.output_list.currentRow()
-            new_index = current - 1 if current > index else current
-            new_index = max(0, min(new_index, window.output_list.count() - 1))
+            new_index = max(0, min(current - 1 if current > index else current, count - 1))
             window.output_list.setCurrentRow(new_index)
-            manager.display_output_image_in_result_view(
-                window.output_list.item(new_index))
+            manager.display_output_image_in_result_view(window.output_list.item(new_index))
         else:
             manager._sync_output_selection_after_removal(0)
         return {"deleted": True, "index": index}
@@ -1358,9 +1224,8 @@ class ControlServer(QObject):
         window = self.window
         path = _string(args, "path") if "path" in args else getattr(window, "project_path", None)
         if not path:
-            raise ControlError(
-                "invalid_argument", "No path given and no project open",
-                "Pass path=... or open a project first.")
+            raise ControlError("invalid_argument", "No path given and no project open",
+                               "Pass path=... or open a project first.")
         ok, error = save_project(window, path)
         if not ok:
             raise ControlError("invalid_argument", error or "Project was not saved")
@@ -1374,19 +1239,12 @@ class ControlServer(QObject):
         force = _boolean(args, "force", default=False)
         window = self.window
         if getattr(window, "_project_dirty", False) and not force:
-            raise ControlError(
-                "confirm_required", "The open project has unsaved changes",
-                "Save it with project.save, or retry with force=true to "
-                "discard the changes.")
+            raise ControlError("confirm_required", "The open project has unsaved changes",
+                               "Save it with project.save, or retry with force=true to discard the changes.")
         ok, error, state = validate_project(path)
         if not ok:
             raise ControlError("invalid_argument", error or "Project is invalid")
-        if getattr(window.source_manager, "_load_worker", None) is not None:
-            raise ControlError("busy", "A stack is already loading",
-                               "Poll stack.frames, then retry.")
-        if window.source_manager._render_blocks_load():
-            raise ControlError("busy", "A render is still running",
-                               "Wait for render.state to finish, or cancel the render.")
+        self._assert_not_busy(window.source_manager)
 
         def loaded():
             window.project_path = path
@@ -1397,71 +1255,61 @@ class ControlServer(QObject):
             apply_project(window, state, on_loaded=loaded, on_error=_log.warning)
         except Exception as error:
             raise ControlError("invalid_argument", str(error)) from error
-        return {"loading": True, "path": path, "load_id": self._load_id,
-                "discarded_unsaved": bool(force)}
+        return {"loading": True, "path": path, "load_id": self._load_id, "discarded_unsaved": bool(force)}
 
     @staticmethod
     def _dialog_busy(dialog):
         importing_stack = (getattr(dialog, "_import_busy", False)
                            and getattr(dialog, "_import_mode", None) != "thumbnails")
-        if (importing_stack
-                or getattr(dialog, "_source_loading", False)
-                or getattr(dialog, "_busy", False)
-                or getattr(dialog, "_close_pending", False)):
+        if any(getattr(dialog, attr, False) for attr in ("_source_loading", "_busy", "_close_pending")) or importing_stack:
             return True
         if getattr(dialog, "_closing", False) and (
-                getattr(dialog, "_pixel_worker", None) is not None
-                or getattr(dialog, "_region_worker", None) is not None):
+            getattr(dialog, "_pixel_worker", None) is not None or getattr(dialog, "_region_worker", None) is not None
+        ):
             return True
-        sensor = getattr(dialog, "sensor_cleanup", None)
-        if getattr(sensor, "_pending", False):
+        if getattr(getattr(dialog, "sensor_cleanup", None), "_pending", False):
             return True
-        for attribute in ("_worker", "worker", "_export_worker"):
-            worker = getattr(dialog, attribute, None)
-            if worker is not None and hasattr(worker, "isRunning") \
-                    and worker.isRunning():
-                return True
-        return False
+        return any(
+            getattr(getattr(dialog, attr, None), "isRunning", lambda: False)()
+            for attr in ("_worker", "worker", "_export_worker")
+        )
 
     def _window_entries(self):
-        from ui.control_surface import window_roots
-        roots = window_roots(self.window)
-        return [(name, widget) for name, widget in roots.items()
-                if name != "main"]
+        return [(name, widget) for name, widget in self._roots().items() if name != "main"]
 
     def _dialog_list(self):
-        managed = {id(dialog) for dialog in self._dialogs.values()}
-        active_modal = QApplication.activeModalWidget()
-        active_window = QApplication.activeWindow()
-        return [{"index": index,
-                 "root": name,
-                 "title": (dialog.windowTitle()
-                           or dialog.objectName()
-                           or type(dialog).__name__),
-                 "class": ("QFileDialog" if isinstance(dialog, QFileDialog)
-                           else type(dialog).__name__),
-                 "visible": True,
-                 "modal": bool(dialog.isModal()),
-                 "popup": name.startswith("popup["),
-                 "managed": id(dialog) in managed,
-                 "active": dialog is active_modal or dialog is active_window,
-                 "busy": self._dialog_busy(dialog)}
-                for index, (name, dialog) in enumerate(self._window_entries())]
+        managed = {id(d) for d in self._dialogs.values()}
+        active_modal, active_window = QApplication.activeModalWidget(), QApplication.activeWindow()
+        return [{
+            "index": index, "root": name,
+            "title": dialog.windowTitle() or dialog.objectName() or type(dialog).__name__,
+            "class": "QFileDialog" if isinstance(dialog, QFileDialog) else type(dialog).__name__,
+            "visible": True, "modal": bool(dialog.isModal()),
+            "popup": name.startswith("popup["), "managed": id(dialog) in managed,
+            "active": dialog is active_modal or dialog is active_window,
+            "busy": self._dialog_busy(dialog),
+        } for index, (name, dialog) in enumerate(self._window_entries())]
 
-    def _open_dialog(self, name, dialog):
+    def _existing_dialog(self, name):
         existing = self._dialogs.get(name)
         if existing is not None and not sip.isdeleted(existing):
             if existing.isVisible():
                 existing.raise_()
                 existing.activateWindow()
-                return {"opened": True, "title": existing.windowTitle(),
-                        "existing": True}
+                return {"opened": True, "title": existing.windowTitle(), "existing": True}
             self._dialogs.pop(name, None)
             existing.close()
+        return None
+
+    def _open_dialog(self, name, dialog):
+        if (reused := self._existing_dialog(name)) is not None:
+            return reused
         dialog.setModal(False)
+
         def forget(*_args):
             if self._dialogs.get(name) is dialog:
                 self._dialogs.pop(name, None)
+
         dialog.finished.connect(forget)
         dialog.destroyed.connect(forget)
         if name == "batch":
@@ -1481,29 +1329,18 @@ class ControlServer(QObject):
             _log.exception("control: batch start failed")
 
     def _cmd_dialog_open(self, args):
+        import importlib
+
         name = _string(args, "name")
+        if (reused := self._existing_dialog(name)) is not None:
+            return reused
         window = self.window
-        existing = self._dialogs.get(name)
-        if existing is not None and not sip.isdeleted(existing):
-            if existing.isVisible():
-                existing.raise_()
-                existing.activateWindow()
-                return {"opened": True, "title": existing.windowTitle(),
-                        "existing": True}
-            self._dialogs.pop(name, None)
-            existing.close()
-        if name == "settings":
-            from dialogs.advanced_settings import AdvancedSettingsDialog
-            dialog = AdvancedSettingsDialog(window)
+        if name in self._SIMPLE_DIALOGS:
+            mod_name, cls_name = self._SIMPLE_DIALOGS[name]
+            dialog = getattr(importlib.import_module(mod_name), cls_name)(window)
         elif name == "batch":
             from dialogs.batch import BatchProcessingDialog
-            folders = args.get("folders")
-            if folders is not None:
-                if (not isinstance(folders, list)
-                        or not all(isinstance(folder, str) and folder
-                                   for folder in folders)):
-                    raise ControlError("invalid_argument",
-                                       "folders must be a list of paths")
+            folders = _path_list(args, "folders")
             output_dir = args.get("output_dir")
             if output_dir is not None and (not isinstance(output_dir, str) or not output_dir):
                 raise ControlError("invalid_argument", "output_dir must be a path")
@@ -1515,47 +1352,16 @@ class ControlServer(QObject):
                 dialog.custom_folder_path.setText(output_dir)
         elif name == "compare":
             if len(getattr(window, "raw_images", []) or []) < 2:
-                raise ControlError("invalid_argument",
-                                   "Comparison needs at least two loaded frames")
+                raise ControlError("invalid_argument", "Comparison needs at least two loaded frames")
             from dialogs.compare import CompareDialog
             dialog = CompareDialog(window)
-        elif name == "depth":
-            from dialogs.depthmap import DepthMapDialog
-            dialog = DepthMapDialog(window)
-        elif name == "feedback":
-            from dialogs.feedback import FeedbackDialog
-            dialog = FeedbackDialog(window)
-        elif name == "scalebar":
-            from dialogs.scalebar import ScaleBarDialog
-            dialog = ScaleBarDialog(window)
-        elif name == "watermark":
-            from dialogs.watermark import WatermarkDialog
-            dialog = WatermarkDialog(window)
-        elif name == "converter":
-            from dialogs.batch_converter import BatchConverterDialog
-            dialog = BatchConverterDialog(window)
-        elif name == 'mosaic':
-            from dialogs.mosaic import MosaicDialog
-            dialog = MosaicDialog(window)
-        elif name == 'dust':
+        elif name == "dust":
             raise ControlError('invalid_argument', trans.t('development_unavailable_hint'))
         elif name == "retouch":
             dialog = self._retouch_dialog()
         elif name == "welcome":
             from dialogs.welcome import WelcomeDialog
             dialog = WelcomeDialog(window, main_window=window)
-        elif name == "method_help":
-            from dialogs.help import RenderMethodHelpDialog
-            dialog = RenderMethodHelpDialog(window)
-        elif name == "registration_help":
-            from dialogs.help import RegistrationHelpDialog
-            dialog = RegistrationHelpDialog(window)
-        elif name == "environment":
-            from dialogs.about import EnvironmentInfoDialog
-            dialog = EnvironmentInfoDialog(window)
-        elif name == "contact":
-            from dialogs.about import ContactInfoDialog
-            dialog = ContactInfoDialog(window)
         else:
             raise ControlError("invalid_argument", f"Unknown dialog: {name}")
         return self._open_dialog(name, dialog)
@@ -1569,11 +1375,9 @@ class ControlServer(QObject):
             raise ControlError("invalid_argument", "Select an output first")
         record = window.output_manager.record_for_item(item)
         if record is None or not record.retouchable:
-            raise ControlError("invalid_argument",
-                               "The selected output has no retouchable source")
+            raise ControlError("invalid_argument", "The selected output has no retouchable source")
         from dialogs.retouch import RetouchDialog
-        return RetouchDialog(window, record=record,
-                             apply_callback=window._apply_retouch_output)
+        return RetouchDialog(window, record=record, apply_callback=window._apply_retouch_output)
 
     def _cmd_dialog_list(self, args):
         return {"dialogs": self._dialog_list()}
@@ -1597,20 +1401,16 @@ class ControlServer(QObject):
                 return entries[0][1]
             if not entries:
                 raise ControlError("not_found", "No dialog or popup is open")
-            raise ControlError("invalid_argument",
-                               "Several windows are open; provide index or title")
-        matches = [dialog for _name, dialog in entries
-                   if title.casefold() in (dialog.windowTitle() or "").casefold()]
+            raise ControlError("invalid_argument", "Several windows are open; provide index or title")
+        matches = [d for _n, d in entries if title.casefold() in (d.windowTitle() or "").casefold()]
         if not matches:
             raise ControlError("not_found", f"No dialog titled {title!r}")
         if len(matches) > 1:
-            raise ControlError("invalid_argument",
-                               f"Several dialogs match {title!r}; provide index")
+            raise ControlError("invalid_argument", f"Several dialogs match {title!r}; provide index")
         return matches[0]
 
     def _cmd_dialog_close(self, args):
-        dialog = self._find_dialog(args)
-        return {"closed": dialog.close()}
+        return {"closed": self._find_dialog(args).close()}
 
     def _cmd_dialog_accept(self, args):
         from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QPushButton
@@ -1618,14 +1418,12 @@ class ControlServer(QObject):
         dialog = self._find_dialog(args)
         title = dialog.windowTitle()
         if self._dialog_busy(dialog):
-            raise ControlError("busy", "The dialog is still working",
-                               "Poll dialog.list until busy is false, then retry.")
+            raise ControlError("busy", "The dialog is still working", "Poll dialog.list until busy is false, then retry.")
         if isinstance(dialog, BatchConverterDialog):
             raise ControlError("unsupported", "The converter has no OK action",
                                "Use ui.click on Convert, or close it with dialog.close.")
         if not hasattr(dialog, "accept"):
-            raise ControlError("unsupported",
-                               f"{type(dialog).__name__} has no accept()")
+            raise ControlError("unsupported", f"{type(dialog).__name__} has no accept()")
         apply_button = getattr(dialog, "btn_apply", None)
         if isinstance(apply_button, QPushButton) and apply_button.isEnabled():
             apply_button.click()
@@ -1633,16 +1431,13 @@ class ControlServer(QObject):
         if not isinstance(ok_button, QPushButton):
             ok_button = getattr(dialog, "btn_ok", None)
         if not isinstance(ok_button, QPushButton):
-            for box in dialog.findChildren(QDialogButtonBox):
-                ok_button = box.button(QDialogButtonBox.StandardButton.Ok)
-                if ok_button is not None:
-                    break
+            ok_button = next((b.button(QDialogButtonBox.StandardButton.Ok)
+                              for b in dialog.findChildren(QDialogButtonBox)
+                              if b.button(QDialogButtonBox.StandardButton.Ok) is not None), None)
         if isinstance(ok_button, QPushButton):
             if not ok_button.isEnabled():
-                raise ControlError(
-                    "invalid_argument",
-                    "The dialog's OK action is disabled",
-                    "Complete the dialog's inputs (see ui.tree), then retry.")
+                raise ControlError("invalid_argument", "The dialog's OK action is disabled",
+                                   "Complete the dialog's inputs (see ui.tree), then retry.")
             ok_button.click()
         else:
             dialog.accept()
@@ -1654,8 +1449,7 @@ class ControlServer(QObject):
             if getattr(dialog, "_close_result", None) == QDialog.DialogCode.Accepted:
                 return {"accepted": True, "title": title}
             if self._dialog_busy(dialog):
-                raise ControlError("busy", "The dialog is still working",
-                                   "Poll dialog.list until busy is false, then retry.")
+                raise ControlError("busy", "The dialog is still working", "Poll dialog.list until busy is false, then retry.")
             raise ControlError("invalid_argument", "The dialog did not accept its inputs",
                                "Check the dialog for invalid inputs or required confirmation.")
         return {"accepted": True, "title": title}
@@ -1663,31 +1457,40 @@ class ControlServer(QObject):
     def _cmd_dialog_reject(self, args):
         dialog = self._find_dialog(args)
         if not hasattr(dialog, "reject"):
-            raise ControlError("unsupported",
-                               f"{type(dialog).__name__} has no reject()")
+            raise ControlError("unsupported", f"{type(dialog).__name__} has no reject()")
         title = dialog.windowTitle()
         dialog.reject()
         return {"rejected": sip.isdeleted(dialog) or not dialog.isVisible(), "title": title}
+
+    def _find_typed_dialog(self, args, cls, not_found_msg, wrong_type_msg, hint=None, *, prefer_active=False):
+        index = _integer(args, "index", required=False, default=None, minimum=0)
+        title = _string(args, "title", required=False)
+        candidates = [w for w in QApplication.topLevelWidgets() if isinstance(w, cls) and _dialog_candidate(w)]
+        if prefer_active and not candidates:
+            active = QApplication.activeModalWidget()
+            if isinstance(active, cls):
+                candidates = [active]
+        if prefer_active and not candidates:
+            raise ControlError("not_found", not_found_msg, hint)
+        if index is not None or title is not None:
+            dialog = self._find_dialog({"index": index, "title": title})
+            if not isinstance(dialog, cls):
+                raise ControlError("invalid_argument", wrong_type_msg)
+            return dialog
+        if not candidates:
+            raise ControlError("not_found", not_found_msg, hint)
+        if prefer_active:
+            active = QApplication.activeModalWidget()
+            return active if active in candidates else candidates[-1]
+        return candidates[-1]
 
     def _cmd_dialog_color(self, args):
         value = _string(args, "color")
         color = QColor(value)
         if not color.isValid():
             raise ControlError("invalid_argument", f"Not a color: {value}")
-        index = _integer(args, "index", required=False, default=None, minimum=0)
-        title = _string(args, "title", required=False)
-        if index is not None or title is not None:
-            dialog = self._find_dialog({"index": index, "title": title})
-            if not isinstance(dialog, QColorDialog):
-                raise ControlError("invalid_argument",
-                                   "The selected window is not a color dialog")
-        else:
-            candidates = [widget for widget in QApplication.topLevelWidgets()
-                          if isinstance(widget, QColorDialog)
-                          and _dialog_candidate(widget)]
-            if not candidates:
-                raise ControlError("not_found", "No color dialog is open")
-            dialog = candidates[-1]
+        dialog = self._find_typed_dialog(args, QColorDialog, "No color dialog is open",
+                                         "The selected window is not a color dialog")
         dialog.setCurrentColor(color)
         dialog.accept()
         return {"accepted": True, "color": color.name()}
@@ -1699,27 +1502,12 @@ class ControlServer(QObject):
             raise ControlError("busy", "A native file picker is open")
         path = _string(args, "path", required=False)
         cancel = _boolean(args, "cancel", default=False)
-        index = _integer(args, "index", required=False, default=None, minimum=0)
-        title = _string(args, "title", required=False)
-        candidates = [widget for widget in QApplication.topLevelWidgets()
-                      if isinstance(widget, QFileDialog)
-                      and _dialog_candidate(widget)]
-        if not candidates:
-            active = QApplication.activeModalWidget()
-            if isinstance(active, QFileDialog):
-                candidates = [active]
-        if not candidates:
-            raise ControlError("not_found", "No file dialog is open",
-                               "Trigger the action, then poll dialog.list for a "
-                               "QFileDialog entry.")
-        if index is not None or title is not None:
-            dialog = self._find_dialog({"index": index, "title": title})
-            if not isinstance(dialog, QFileDialog):
-                raise ControlError("invalid_argument",
-                                   "The selected window is not a file dialog")
-        else:
-            active = QApplication.activeModalWidget()
-            dialog = active if active in candidates else candidates[-1]
+        dialog = self._find_typed_dialog(
+            args, QFileDialog, "No file dialog is open",
+            "The selected window is not a file dialog",
+            "Trigger the action, then poll dialog.list for a QFileDialog entry.",
+            prefer_active=True,
+        )
         if cancel:
             _invoke(dialog, "reject")
             return {"cancelled": True}
@@ -1729,17 +1517,12 @@ class ControlServer(QObject):
         try:
             mode = dialog.fileMode()
         except RuntimeError:
-            mode = (QFileDialog.FileMode.Directory if os.path.isdir(path)
-                    else QFileDialog.FileMode.ExistingFile)
+            mode = QFileDialog.FileMode.Directory if os.path.isdir(path) else QFileDialog.FileMode.ExistingFile
         if mode == QFileDialog.FileMode.Directory:
             if not os.path.isdir(path):
-                raise ControlError("invalid_argument",
-                                   f"Not a directory: {path}")
+                raise ControlError("invalid_argument", f"Not a directory: {path}")
             _invoke(dialog, "setDirectory", path)
         else:
-            # selectFile() can be overwritten by the dialog's own default
-            # filename when accept() runs in the same event-loop turn; set the
-            # visible edit the user would type into.
             try:
                 edit = dialog.findChild(QLineEdit, "fileNameEdit")
             except RuntimeError:
@@ -1756,23 +1539,20 @@ class ControlServer(QObject):
             selected = list(dialog.selectedFiles())
         except RuntimeError:
             selected = [path]
-        return {"accepted": True, "path": path,
-                "mode": str(mode.name),
-                "selected": selected}
+        return {"accepted": True, "path": path, "mode": str(mode.name), "selected": selected}
 
     def _cmd_batch_state(self, args):
         manager = getattr(self.window, "batch_manager", None)
+        thread = getattr(manager, "_thread", None)
         busy = bool(manager is not None and getattr(manager, "_worker", None) is not None
-                    and getattr(manager, "_thread", None) is not None
-                    and manager._thread.isRunning())
-        return {"busy": busy,
-                "results": getattr(manager, "last_results", None),
+                    and thread is not None and thread.isRunning())
+        return {"busy": busy, "results": getattr(manager, "last_results", None),
                 "error": getattr(manager, "last_error", None)}
 
     def _cmd_batch_cancel(self, args):
-        manager = getattr(self.window, "batch_manager", None)
-        if manager is not None and getattr(manager, "_worker", None) is not None:
-            manager._worker.cancel()
+        worker = getattr(getattr(self.window, "batch_manager", None), "_worker", None)
+        if worker is not None:
+            worker.cancel()
             return {"cancelling": True}
         return {"cancelling": False}
 
@@ -1780,14 +1560,48 @@ class ControlServer(QObject):
         from ui.control_surface import window_roots
         return window_roots(self.window)
 
+    def _select_roots(self, window_name):
+        roots = self._roots()
+        if window_name:
+            if window_name not in roots:
+                raise ControlError("not_found", f"Unknown window: {window_name}")
+            return {window_name: roots[window_name]}
+        return roots
+
+    def _resolve_target(self, args, *, required=True, allow_focus=False):
+        from ui.control_surface import resolve_path
+        path = _string(args, "path", required=required)
+        if path:
+            return path, resolve_path(self._roots(), path)
+        if allow_focus:
+            widget = QApplication.focusWidget()
+            if widget is None:
+                raise ControlError("not_found", "No widget has focus")
+            return None, widget
+        return None, self._roots()["main"]
+
+    def _schedule_trigger(self, action, *, retry_on_picker=False):
+        from utils.file_dialogs import control_picker_context, native_picker_active
+
+        def fire():
+            if sip.isdeleted(action) or sip.isdeleted(self.window) or getattr(self.window, '_shutting_down', False):
+                return
+            if retry_on_picker and (native_picker_active() or isinstance(QApplication.activeModalWidget(), QFileDialog)):
+                QTimer.singleShot(100, fire)
+                return
+            with control_picker_context():
+                action.trigger()
+
+        QTimer.singleShot(100, fire)
+
     def _cmd_ui_actions(self, args):
         from ui.control_surface import action_catalog
         return {"actions": action_catalog(self.window)}
 
     def _cmd_ui_trigger(self, args):
         from ui.control_surface import find_action
-        key = _string(args, "key")
         from utils.file_dialogs import native_picker_active
+        key = _string(args, "key")
         if native_picker_active() or isinstance(QApplication.activeModalWidget(), QFileDialog):
             raise ControlError("busy", "A file picker is open")
         action = find_action(self.window, key)
@@ -1795,185 +1609,126 @@ class ControlServer(QObject):
             raise ControlError("not_found", f"Unknown action: {key}")
         if not action.isEnabled():
             raise ControlError("busy", f"Action is disabled: {key}")
-        def fire():
-            if sip.isdeleted(self.window) or getattr(self.window, '_shutting_down', False):
-                return
-            if native_picker_active() or isinstance(QApplication.activeModalWidget(), QFileDialog):
-                QTimer.singleShot(100, fire)
-                return
-            from utils.file_dialogs import control_picker_context
-            with control_picker_context():
-                action.trigger()
-
-        QTimer.singleShot(100, fire)
+        self._schedule_trigger(action, retry_on_picker=True)
         return {"scheduled": True, "key": key}
 
     def _cmd_ui_tree(self, args):
         from ui.control_surface import widget_tree
-        roots = self._roots()
         window = _string(args, "window", required=False)
         depth = _integer(args, "depth", required=False, default=8)
+        roots = self._select_roots(window)
         if window:
-            if window not in roots:
-                raise ControlError("not_found", f"Unknown window: {window}")
             return widget_tree(roots[window], depth, window)
         return [widget_tree(root, depth, name) for name, root in roots.items()]
 
     def _cmd_ui_find(self, args):
         from ui.control_surface import find_widgets
-        object_name = _string(args, "object_name", required=False)
-        control = _string(args, "control_id", required=False)
-        if control:
-            object_name = control
-        class_name = _string(args, "class", required=False)
-        text = _string(args, "text", required=False)
-        window = _string(args, "window", required=False)
-        roots = self._roots()
-        if window:
-            if window not in roots:
-                raise ControlError("not_found", f"Unknown window: {window}")
-            roots = {window: roots[window]}
-        return {"matches": find_widgets(roots, object_name, class_name, text)}
+        object_name = _string(args, "control_id", required=False) or _string(args, "object_name", required=False)
+        return {"matches": find_widgets(
+            self._select_roots(_string(args, "window", required=False)),
+            object_name, _string(args, "class", required=False), _string(args, "text", required=False),
+        )}
 
     def _cmd_ui_click(self, args):
-        from ui.control_surface import click_widget, resolve_path
-        path = _string(args, "path")
-        widget = resolve_path(self._roots(), path)
-        return click_widget(widget,
-                            asynchronous=_boolean(args, "async", default=False))
+        from ui.control_surface import click_widget
+        _, widget = self._resolve_target(args)
+        return click_widget(widget, asynchronous=_boolean(args, "async", default=False))
 
     def _cmd_ui_set(self, args):
-        from ui.control_surface import resolve_path, set_widget_value
-        path = _string(args, "path")
+        from ui.control_surface import set_widget_value
+        path, widget = self._resolve_target(args)
         if "value" not in args:
             raise ControlError("invalid_argument", "value is required")
-        widget = resolve_path(self._roots(), path)
         return {"path": path, "value": set_widget_value(widget, args["value"])}
 
     def _cmd_ui_grab(self, args):
-        from ui.control_surface import grab_widget, resolve_path
+        from ui.control_surface import grab_widget
         output = _string(args, "output")
-        path = _string(args, "path", required=False)
-        roots = self._roots()
-        widget = roots["main"] if not path else resolve_path(roots, path)
+        _, widget = self._resolve_target(args, required=False)
         return grab_widget(widget, output)
 
     def _cmd_ui_context(self, args):
         from ui.control_surface import root_context
-        context = root_context(self.window)
-        context["view"] = _view_state(self.window)
-        context["stack"] = _stack_info(self.window)
-        context["render"] = _render_state(self.window)
-        context["dialogs"] = self._dialog_list()
-        return context
+        return {
+            **root_context(self.window),
+            "view": _view_state(self.window),
+            "stack": _stack_info(self.window),
+            "render": _render_state(self.window),
+            "dialogs": self._dialog_list(),
+        }
 
     def _cmd_ui_focus(self, args):
-        from ui.control_surface import focus_widget, resolve_path
-        path = _string(args, "path")
-        widget = resolve_path(self._roots(), path)
+        from ui.control_surface import focus_widget
+        path, widget = self._resolve_target(args)
         return {"path": path, **focus_widget(widget)}
 
     def _cmd_ui_menu(self, args):
         """List or trigger actions in the open context menu."""
         menu = QApplication.activePopupWidget()
         if not isinstance(menu, QMenu):
-            candidates = [widget for widget in QApplication.topLevelWidgets()
-                          if isinstance(widget, QMenu) and widget.isVisible()]
+            candidates = [w for w in QApplication.topLevelWidgets() if isinstance(w, QMenu) and w.isVisible()]
             menu = candidates[-1] if candidates else None
         if menu is None:
             raise ControlError("not_found", "No context menu is open")
-        actions = []
-        for index, action in enumerate(menu.actions()):
-            actions.append({
-                "index": index,
-                "text": action.text(),
-                "enabled": bool(action.isEnabled()),
-                "separator": bool(action.isSeparator()),
-                "checkable": bool(action.isCheckable()),
-                "checked": bool(action.isChecked()),
-                "submenu": action.menu() is not None,
-                "shortcut": action.shortcut().toString(),
-            })
+        menu_actions = menu.actions()
+        actions = [{
+            "index": i, "text": a.text(), "enabled": bool(a.isEnabled()),
+            "separator": bool(a.isSeparator()), "checkable": bool(a.isCheckable()),
+            "checked": bool(a.isChecked()), "submenu": a.menu() is not None,
+            "shortcut": a.shortcut().toString(),
+        } for i, a in enumerate(menu_actions)]
         if "action" not in args and "index" not in args:
             return {"title": menu.title(), "actions": actions}
         action = args.get("action")
         if action is not None:
-            candidates = [item for item in menu.actions()
-                          if item.text().casefold() == str(action).casefold()]
-            if not candidates:
+            selected = next((a for a in menu_actions if a.text().casefold() == str(action).casefold()), None)
+            if selected is None:
                 raise ControlError("not_found", f"No menu action: {action}")
-            selected = candidates[0]
         else:
             index = _integer(args, "index", required=True, minimum=0)
-            if index >= len(menu.actions()):
+            if index >= len(menu_actions):
                 raise ControlError("not_found", f"No menu action at {index}")
-            selected = menu.actions()[index]
+            selected = menu_actions[index]
         if not selected.isEnabled() or selected.isSeparator():
             raise ControlError("busy", "Menu action is not usable")
+        idx = menu_actions.index(selected)
         if selected.menu() is not None:
             menu.setActiveAction(selected)
-            return {"opened": selected.text(), "index": menu.actions().index(selected)}
-        from PyQt6 import sip
-
-        def fire(action=selected):
-            if (not sip.isdeleted(action) and not sip.isdeleted(self.window)
-                    and not getattr(self.window, '_shutting_down', False)):
-                from utils.file_dialogs import control_picker_context
-                with control_picker_context():
-                    action.trigger()
-
-        QTimer.singleShot(100, fire)
-        return {"scheduled": True, "triggered": selected.text(),
-                "index": menu.actions().index(selected)}
+            return {"opened": selected.text(), "index": idx}
+        self._schedule_trigger(selected)
+        return {"scheduled": True, "triggered": selected.text(), "index": idx}
 
     def _cmd_ui_mouse(self, args):
-        from ui.control_surface import resolve_path, send_mouse
+        from ui.control_surface import send_mouse
         steps = _integer(args, "steps", required=True, default=12, minimum=1)
         if steps > MAX_MOUSE_STEPS:
             raise ControlError("invalid_argument", f"steps must be between 1 and {MAX_MOUSE_STEPS}")
-        path = _string(args, "path")
         action = _string(args, "action", choices=(
             "click", "double_click", "right_click", "middle_click",
             "press", "release", "move", "drag", "wheel"))
-        widget = resolve_path(self._roots(), path)
+        _, widget = self._resolve_target(args)
         return send_mouse(
-            widget, action,
-            x=_number(args, "x", default=0),
-            y=_number(args, "y", default=0),
-            to_x=_number(args, "to_x"),
-            to_y=_number(args, "to_y"),
-            steps=steps,
-            button=args.get("button", "left"),
-            modifiers=args.get("modifiers"),
+            widget, action, x=_number(args, "x", default=0), y=_number(args, "y", default=0),
+            to_x=_number(args, "to_x"), to_y=_number(args, "to_y"), steps=steps,
+            button=args.get("button", "left"), modifiers=args.get("modifiers"),
             delta=_number(args, "delta", default=-120),
         )
 
     def _cmd_ui_key(self, args):
-        from ui.control_surface import resolve_path, send_key
-        path = _string(args, "path", required=False)
-        widget = (resolve_path(self._roots(), path) if path
-                  else QApplication.focusWidget())
-        if widget is None:
-            raise ControlError("not_found", "No widget has focus")
-        action = _string(args, "action", required=False, default="click",
-                         choices=("click", "press", "release"))
-        key = args.get("key")
-        text = args.get("text")
+        from ui.control_surface import send_key
+        _, widget = self._resolve_target(args, required=False, allow_focus=True)
+        action = _string(args, "action", required=False, default="click", choices=("click", "press", "release"))
+        key, text = args.get("key"), args.get("text")
         if key is None and text is None:
             raise ControlError("invalid_argument", "Provide key or text")
-        return send_key(widget, key=key, text=text, action=action,
-                        modifiers=args.get("modifiers"))
+        return send_key(widget, key=key, text=text, action=action, modifiers=args.get("modifiers"))
 
     def _cmd_ui_type(self, args):
-        from ui.control_surface import resolve_path, send_key
+        from ui.control_surface import send_key
         text = _string(args, "text", required=False)
         if text is None or not isinstance(text, str):
             raise ControlError("invalid_argument", "text is required")
-        path = _string(args, "path", required=False)
-        widget = (resolve_path(self._roots(), path) if path
-                  else QApplication.focusWidget())
-        if widget is None:
-            raise ControlError("not_found", "No widget has focus")
+        _, widget = self._resolve_target(args, required=False, allow_focus=True)
         result = send_key(widget, text=text)
         if _boolean(args, "submit", default=False):
             send_key(widget, key="Enter")

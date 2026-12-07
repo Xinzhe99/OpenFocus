@@ -1,5 +1,4 @@
 """Tests for Adaptive (Auto) single-folder stack splitting and simplified batch UI."""
-import os
 import struct
 from types import SimpleNamespace
 
@@ -8,7 +7,6 @@ import numpy as np
 import pytest
 
 from core.adaptive_split import (
-    compute_frame_descriptor,
     descriptor_from_bgr,
     detect_split_boundaries,
     extract_descriptors_parallel,
@@ -17,6 +15,7 @@ from core.adaptive_split import (
     split_entries_adaptive,
 )
 from core.image_loader import ImageStackLoader
+from tests._support import wait_until
 
 
 def _make_scene_frame(
@@ -103,23 +102,22 @@ def test_adaptive_glitch_guard_ignores_single_corrupt_black_frame_mid_stack():
     assert len(stacks[0]) == 15
 
 
-def test_adaptive_splits_multiple_different_stacks_with_no_or_identical_timestamps():
-    s1 = _make_stack_entries("forest_moss", 12, prefix="a", start_ts=1000.0, step_s=0.0)
-    s2 = _make_stack_entries("dark_crystal", 9, prefix="b", start_ts=1000.0, step_s=0.0)
-    s3 = _make_stack_entries("beetle_white", 14, prefix="c", start_ts=1000.0, step_s=0.0)
-    combined = s1 + s2 + s3
+@pytest.mark.parametrize(
+    ("groups", "step_s", "expected_lengths"),
+    [
+        ([("forest_moss", 12, "a"), ("dark_crystal", 9, "b"), ("beetle_white", 14, "c")], 0.0, [12, 9, 14]),
+        ([("beetle_white", 10, "s1"), ("ant_white", 8, "s2"), ("flower_white", 11, "s3")], 1.0, [10, 8, 11]),
+    ],
+    ids=["identical_timestamps", "same_studio_background"],
+)
+def test_adaptive_splits_multiple_different_stacks(groups, step_s, expected_lengths):
+    combined = []
+    for scene, count, prefix in groups:
+        start_ts = 1000.0 if step_s == 0.0 else None
+        combined.extend(_make_stack_entries(scene, count, prefix=prefix, start_ts=start_ts, step_s=step_s))
 
     stacks, _descs, _sims = split_entries_adaptive(combined)
-    assert [len(stack) for stack in stacks] == [12, 9, 14]
-
-
-def test_adaptive_splits_same_studio_background_subject_switches():
-    # Hard case: three different macro subjects shot on the exact same white background.
-    s1 = _make_stack_entries("beetle_white", 10, prefix="s1")
-    s2 = _make_stack_entries("ant_white", 8, prefix="s2")
-    s3 = _make_stack_entries("flower_white", 11, prefix="s3")
-    stacks, _descs, _sims = split_entries_adaptive(s1 + s2 + s3)
-    assert [len(stack) for stack in stacks] == [10, 8, 11]
+    assert [len(stack) for stack in stacks] == expected_lengths
 
 
 def test_adaptive_handles_small_folders_aspect_change_and_unreadable_files(tmp_path):
@@ -301,25 +299,9 @@ def test_adaptive_locales_present_in_all_12_languages():
 
 def test_batch_dialog_adaptive_default_order_async_preview_and_simplified_ui(qapp, tmp_path):
     pytest.importorskip("PyQt6")
-    from PyQt6.QtCore import QEventLoop, QTimer
     from PyQt6.QtWidgets import QTabWidget
     from dialogs.batch import BatchProcessingDialog
     from locales import trans
-
-    def wait_until(predicate, timeout_ms=10000):
-        loop = QEventLoop()
-
-        def poll():
-            if predicate():
-                loop.quit()
-            else:
-                QTimer.singleShot(15, poll)
-
-        QTimer.singleShot(15, poll)
-        QTimer.singleShot(timeout_ms, loop.quit)
-        loop.exec()
-        qapp.processEvents()
-        assert predicate()
 
     # Build a real two-stack single folder on disk.
     folder = tmp_path / "mixed_stacks"
@@ -380,7 +362,12 @@ def test_batch_dialog_adaptive_default_order_async_preview_and_simplified_ui(qap
         ok, _msg, entries, _names = loader.load_images_with_timestamps(str(folder))
         assert ok and len(entries) == 9
         dialog._apply_single_folder_import(str(folder), entries, "")
-        wait_until(lambda: not dialog._adaptive_busy and len(dialog.single_folder_stacks) == 2)
+        wait_until(
+            lambda: not dialog._adaptive_busy and len(dialog.single_folder_stacks) == 2,
+            timeout=10.0,
+            interval=0.015,
+            qapp=qapp,
+        )
         assert [len(stack) for stack in dialog.single_folder_stacks] == [4, 5]
         assert "4 / 5" in dialog.preview_label.text()
         assert dialog.btn_start.isEnabled()

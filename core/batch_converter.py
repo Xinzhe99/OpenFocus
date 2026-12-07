@@ -1,32 +1,32 @@
 """Source-safe conversion with bounded resource admission and atomic outputs."""
-import os
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import ExitStack
 import errno
 import inspect
-import operator
-from shutil import disk_usage
-from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
-import struct
 from itertools import chain, islice, takewhile
-from contextlib import ExitStack
-from threading import Event
 import math
-
-from threadpoolctl import threadpool_limits
+import operator
+import os
+from pathlib import Path
+from shutil import disk_usage
+import struct
+from threading import Event
 
 import cv2
 import numpy as np
 from PIL import Image
+from threadpoolctl import threadpool_limits
 import tifffile
 
-from core import image_loader
-from utils.image_utils import imwrite_auto, to_display_uint8, export_exif, read_image_exif
-from utils.memory import InsufficientMemoryError, available_memory_bytes
-from core import resource_policy
-from utils.logging_setup import log_operation, log_action
+from core import image_loader, resource_policy
 from locales import trans
+from utils.image_utils import export_exif, imwrite_auto, read_image_exif, to_display_uint8
+from utils.logging_setup import log_action, log_operation
+from utils.memory import InsufficientMemoryError, available_memory_bytes
 
-INPUT_EXTENSIONS = image_loader.RAW_FORMATS | {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.tif', '.tiff', '.bmp', '.webp', '.heic', '.heif'}
+INPUT_EXTENSIONS = image_loader.RAW_FORMATS | {
+    '.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.tif', '.tiff', '.bmp', '.webp', '.heic', '.heif',
+}
 OUTPUT_EXTENSIONS = {'DNG': '.dng', 'JPEG': '.jpg', 'PNG': '.png', 'TIFF': '.tif', 'BMP': '.bmp', 'WebP': '.webp'}
 DEFAULT_OUTPUT_FORMAT = 'PNG'
 OUTPUT_FORMAT_ORDER = ('PNG', 'JPEG', 'TIFF', 'BMP', 'WebP', 'DNG')
@@ -35,13 +35,24 @@ _WINDOWS_DEVICES = {'CON', 'PRN', 'AUX', 'NUL', 'CONIN$', 'CONOUT$'} | {
     prefix + n for prefix in ('COM', 'LPT') for n in '123456789¹²³'}
 
 
+def _is_tiff_suffix(path):
+    return Path(path).suffix.lower() in ('.tif', '.tiff')
+
+
+def _is_multipage_tiff(path):
+    return _is_tiff_suffix(path) and not image_loader._is_dng_tiff(path)
+
+
+def _raw_cfg(raw_settings):
+    from core.raw_develop import RawDevelopSettings, load_raw_develop_settings
+    return raw_settings.normalized() if isinstance(raw_settings, RawDevelopSettings) else load_raw_develop_settings()
+
+
 def same_output_format(source, ext):
     """Compare file formats, including JPEG aliases and DNGs named .tif."""
-    suffix = Path(source).suffix.lower()
-    target = _FORMAT_ALIASES.get(ext.lower(), ext.lower())
-    if suffix in ('.tif', '.tiff') and target in ('.tif', '.dng'):
-        if image_loader._is_dng_tiff(source):
-            suffix = '.dng'
+    suffix, target = Path(source).suffix.lower(), _FORMAT_ALIASES.get(ext.lower(), ext.lower())
+    if suffix in ('.tif', '.tiff') and target in ('.tif', '.dng') and image_loader._is_dng_tiff(source):
+        suffix = '.dng'
     return _FORMAT_ALIASES.get(suffix, suffix) == target
 
 
@@ -65,29 +76,25 @@ def _output_path(source, mode, value):
         if not value or not os.fspath(value).strip():
             raise ValueError(trans.t('converter_required'))
         path = Path(value)
-        if ((path.drive and not path.is_absolute()) or
-                os.fspath(path).upper().startswith(('\\\\.\\', '\\\\?\\GLOBALROOT\\'))):
+        if ((path.drive and not path.is_absolute())
+                or os.fspath(path).upper().startswith(('\\\\.\\', '\\\\?\\GLOBALROOT\\'))):
             raise ValueError(f"{trans.t('batch_path_invalid')} {path}")
-        parts = path.parts[1:] if path.anchor else path.parts
-        for component in parts:
+        for component in (path.parts[1:] if path.anchor else path.parts):
             if component != '..':
                 _validate_component(component)
-        destination = Path(os.path.abspath(path))
-    else:
-        parent = Path(os.path.abspath(source)).parent
-        if mode == 'same':
-            destination = parent
-        elif mode in ('sibling', 'subfolder'):
-            component = os.fspath(value) if value else ('_converted' if mode == 'sibling' else 'OpenFocus_Output')
+        return Path(os.path.abspath(path))
+    parent = Path(os.path.abspath(source)).parent
+    if mode == 'same':
+        return parent
+    if mode in ('sibling', 'subfolder'):
+        component = os.fspath(value) if value else ('_converted' if mode == 'sibling' else 'OpenFocus_Output')
+        _validate_component(component)
+        if mode == 'sibling':
+            component = parent.name + component
             _validate_component(component)
-            if mode == 'sibling':
-                component = parent.name + component
-                _validate_component(component)
-                parent = parent.parent
-            destination = parent / component
-        else:
-            raise ValueError(f"{trans.t('batch_path_invalid')} {mode}")
-    return destination
+            parent = parent.parent
+        return parent / component
+    raise ValueError(f"{trans.t('batch_path_invalid')} {mode}")
 
 
 def _check_output_directory(destination):
@@ -121,7 +128,6 @@ def _target_size(width, height, max_edge, scale):
 
 
 def _unchanged(source, ext, max_edge, scale, cancelled):
-    """Use headers only. A resized TIFF job exports every full-resolution page."""
     if not same_output_format(source, ext):
         return False
     if ext in ('.tif', '.dng'):
@@ -141,9 +147,8 @@ def _unchanged(source, ext, max_edge, scale, cancelled):
                         return False
             return found_page
     with Image.open(source) as header:
-        if Image.registered_extensions().get(ext) != header.format:
-            return False
-        return _target_size(*header.size, max_edge, scale) == header.size
+        return (Image.registered_extensions().get(ext) == header.format
+                and _target_size(*header.size, max_edge, scale) == header.size)
 
 
 def _resize_pixels(pixels, max_edge, scale):
@@ -165,27 +170,21 @@ def _resize_pixels(pixels, max_edge, scale):
 
 
 def _iter_tiff_ifds(tif):
-    """Yield all top-level TIFF IFDs and SubIFDs without decoding pixels."""
     stack = list(reversed(tif.pages))
     while stack:
         ifd = stack.pop()
         yield ifd
-        subpages = getattr(ifd, 'pages', None)
-        if subpages:
+        if (subpages := getattr(ifd, 'pages', None)):
             stack.extend(reversed(subpages))
 
 
 def _probe_raw_dng_header(path) -> tuple[bool, bool]:
-    """Return ``(existing_dng, header_proves_cfa)`` strictly from file headers."""
     suffix = Path(path).suffix.lower()
     if suffix == '.x3f':
         return False, False
     try:
         if suffix == '.raf':
             from utils.linear_dng import _raf_header_identity
-
-            # Native RAF identifies the sensor mosaic outside the TIFF IFDs.
-            # RawPy.raw_type and raw_pattern would unpack it before admission.
             if _raf_header_identity(path) is not None:
                 return False, True
         with tifffile.TiffFile(path) as tif:
@@ -198,11 +197,8 @@ def _probe_raw_dng_header(path) -> tuple[bool, bool]:
                 if photometric == 34892:
                     return False, False
                 tags = getattr(ifd, 'tags', None)
-                samples = int(getattr(ifd, 'samplesperpixel', 1) or 1)
-                if samples == 1 and (
-                    photometric == 32803
-                    or (tags is not None and 33421 in tags)
-                ):
+                if int(getattr(ifd, 'samplesperpixel', 1) or 1) == 1 and (
+                        photometric == 32803 or (tags is not None and 33421 in tags)):
                     has_cfa = True
             return False, has_cfa
     except (OSError, ValueError, tifffile.TiffFileError):
@@ -213,43 +209,32 @@ def estimate_job(path, page=0, ext=None):
     """Read headers only, including the full sensor bounds before RAW unpack."""
     if image_loader.is_raw_source(path):
         compressed = os.path.getsize(path)
-        existing_dng = False
-        is_cfa = False
-        if ext == '.dng':
-            existing_dng, is_cfa = _probe_raw_dng_header(path)
-            if existing_dng:
-                return 64 * 1024**2, compressed + 1024**2
+        existing_dng, is_cfa = _probe_raw_dng_header(path) if ext == '.dng' else (False, False)
+        if existing_dng:
+            return 64 * 1024**2, compressed + 1024**2
         with image_loader.rawpy.RawPy() as raw:
             raw.open_file(os.fspath(path))
             width, height = raw.sizes.raw_width, raw.sizes.raw_height
             if width <= 0 or height <= 0:
                 raise ValueError('Invalid image dimensions.')
             if ext == '.dng' and is_cfa:
-                cdesc = getattr(raw, 'color_desc', None)
-                ncolors = getattr(raw, 'num_colors', None)
-                if cdesc is not None and not cdesc:
-                    is_cfa = False
-                elif ncolors is not None and int(ncolors) not in (1, 3, 4):
+                cdesc, ncolors = getattr(raw, 'color_desc', None), getattr(raw, 'num_colors', None)
+                if (cdesc is not None and not cdesc) or (ncolors is not None and int(ncolors) not in (1, 3, 4)):
                     is_cfa = False
         if ext == '.dng':
             pixels = width * height
             if is_cfa:
-                strip = width * min(height, 128) * 2
-                ram = pixels * 4 + compressed + strip + 96 * 1024**2
-                return ram, pixels * 2 + 4 * 1024**2
+                return pixels * 4 + compressed + width * min(height, 128) * 2 + 96 * 1024**2, pixels * 2 + 4 * 1024**2
             return pixels * 20 + compressed * 2, pixels * 6 + 16 * 1024**2
-    elif Path(path).suffix.lower() in ('.tif', '.tiff'):
+        if ext == '.jpg':
+            return width * height * 32 + compressed * 2, width * height * 16 + 64 * 1024 * 1024
+        return _image_requirements(width, height, compressed)
+    if _is_tiff_suffix(path):
         with tifffile.TiffFile(path) as tif:
             _, entry = next(islice(image_loader.tiff_source_pages(tif), page, None))
-            width, height = entry.imagewidth, entry.imagelength
-            compressed = sum(entry.databytecounts)
             return _tiff_requirements(path, entry)
-    else:
-        width, height = image_loader.source_dimensions(path, page)
-        compressed = os.path.getsize(path)
-    if image_loader.is_raw_source(path) and ext == '.jpg':
-        return width * height * 32 + compressed * 2, width * height * 16 + 64 * 1024 * 1024
-    return _image_requirements(width, height, compressed)
+    width, height = image_loader.source_dimensions(path, page)
+    return _image_requirements(width, height, os.path.getsize(path))
 
 
 def _image_requirements(width, height, compressed):
@@ -259,19 +244,13 @@ def _image_requirements(width, height, compressed):
 
 
 def _tiff_requirements(path, page):
-    """Validate the exact converter layout before any pixel allocation."""
     image_loader.validate_tiff_page(path, page)
-    width, height = int(page.imagewidth), int(page.imagelength)
-    samples = int(page.samplesperpixel)
-    shape = tuple(int(n) for n in page.shape)
-    lzw = page.compression.name == 'LZW'
-    if width <= 0 or height <= 0 or samples not in (1, 3, 4):
-        raise ValueError('Unsupported TIFF page layout or color space.')
+    width, height, samples = int(page.imagewidth), int(page.imagelength), int(page.samplesperpixel)
+    shape, lzw, planar = tuple(int(n) for n in page.shape), page.compression.name == 'LZW', int(page.planarconfig or 1) == 2
     expected = (height, width) if samples == 1 else (height, width, samples)
-    planar = int(page.planarconfig or 1) == 2
-    if shape != expected and not (lzw and planar and shape == (samples, height, width)):
-        raise ValueError('Unsupported TIFF page layout or color space.')
-    if samples == 1 and page.photometric.name not in ('MINISBLACK', 'PALETTE'):
+    if (width <= 0 or height <= 0 or samples not in (1, 3, 4)
+            or (shape != expected and not (lzw and planar and shape == (samples, height, width)))
+            or (samples == 1 and page.photometric.name not in ('MINISBLACK', 'PALETTE'))):
         raise ValueError('Unsupported TIFF page layout or color space.')
     if samples in (3, 4) and page.photometric.name != 'RGB':
         raise ValueError('Unsupported TIFF color space or layout.')
@@ -283,13 +262,12 @@ def _tiff_requirements(path, page):
 
 
 def _estimate_source(path, cancelled, ext=None):
-    """Walk TIFF headers once, checking cancellation before each page estimate."""
     def check_cancel():
         if cancelled():
             raise InterruptedError('Conversion cancelled during source admission')
 
     check_cancel()
-    if Path(path).suffix.lower() in ('.tif', '.tiff'):
+    if _is_tiff_suffix(path):
         with tifffile.TiffFile(path) as tif:
             if not tif.is_dng:
                 count = need_ram = need_disk = 0
@@ -304,8 +282,7 @@ def _estimate_source(path, cancelled, ext=None):
                     if getattr(entry, 'is_reduced', False):
                         continue
                     ram, disk = _tiff_requirements(path, entry)
-                    need_ram, need_disk = max(need_ram, ram), max(need_disk, disk)
-                    count += 1
+                    need_ram, need_disk, count = max(need_ram, ram), max(need_disk, disk), count + 1
                 check_cancel()
                 if not count:
                     raise ValueError('TIFF contains no pages.')
@@ -337,8 +314,7 @@ def _decode_tiff(path, page, physical_page, p):
     if opencv_page:
         encoded = np.memmap(path, dtype=np.uint8, mode='r')
         try:
-            ok, decoded = cv2.imdecodemulti(encoded, cv2.IMREAD_UNCHANGED,
-                                             range=(physical_page, physical_page + 1))
+            ok, decoded = cv2.imdecodemulti(encoded, cv2.IMREAD_UNCHANGED, range=(physical_page, physical_page + 1))
         finally:
             del encoded
         if not ok or len(decoded) != 1:
@@ -364,7 +340,6 @@ def _decode_tiff(path, page, physical_page, p):
 
 def _decode_fallback(header, data):
     if header.format == 'PNG' and len(data) > 24 and data[24] == 16:
-        # Pillow exposes 16-bit RGB(A) as 8-bit. Use the full-depth decoder.
         import imagecodecs
         image = imagecodecs.png_decode(data)
         if image.ndim == 2:
@@ -376,72 +351,46 @@ def _decode_fallback(header, data):
         return np.asarray(header)
     alpha = 'A' in header.getbands() or 'transparency' in header.info
     mode = 'RGBA' if alpha else 'RGB'
-    image = np.asarray(header if header.mode == mode else header.convert(mode))
-    return cv2.cvtColor(image, cv2.COLOR_RGBA2BGRA if alpha else cv2.COLOR_RGB2BGR)
+    return cv2.cvtColor(np.asarray(header if header.mode == mode else header.convert(mode)),
+                        cv2.COLOR_RGBA2BGRA if alpha else cv2.COLOR_RGB2BGR)
 
 
 def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_settings=None):
     ext = Path(path).suffix.lower()
     if tiff_page is not None:
         return _decode_tiff(path, page, *tiff_page)
-    if ext in ('.tif', '.tiff') and not image_loader._is_dng_tiff(path):
+    if _is_multipage_tiff(path):
         with tifffile.TiffFile(path) as tif:
-            physical, entry = next(islice(image_loader.tiff_source_pages(tif), page, None))
-            return _decode_tiff(path, page, physical, entry)
+            return _decode_tiff(path, page, *next(islice(image_loader.tiff_source_pages(tif), page, None)))
     if ext in image_loader.RAW_FORMATS or image_loader._is_dng_tiff(path):
-        from core.raw_develop import (
-            RawDevelopSettings,
-            build_rawpy_postprocess_kwargs,
-            load_raw_develop_settings,
-            open_raw_with_dng_fallback,
-        )
-
-        cfg = (
-            raw_settings.normalized()
-            if isinstance(raw_settings, RawDevelopSettings)
-            else load_raw_develop_settings()
-        )
+        from core.raw_develop import build_rawpy_postprocess_kwargs, open_raw_with_dng_fallback
+        cfg = _raw_cfg(raw_settings)
         with open_raw_with_dng_fallback(path, cfg, rawpy_module=image_loader.rawpy) as (raw, _opened):
-            sizes = getattr(raw, 'sizes', None)
-            width = int(getattr(sizes, 'width', 0) or 0)
-            height = int(getattr(sizes, 'height', 0) or 0)
-            aspect = float(getattr(sizes, 'pixel_aspect', 1.0) or 1.0)
-            if aspect < 1:
-                height = round(height / aspect)
-            elif aspect > 1:
-                width = round(width * aspect)
-            if getattr(sizes, 'flip', 0) in (4, 5, 6, 7):
-                width, height = height, width
-            target = (
-                _target_size(width, height, max_edge, scale)
-                if width > 0 and height > 0 and (max_edge is not None or scale != 1)
-                else None
-            )
-            eff_scale = (
-                min(target[0] / width, target[1] / height)
-                if target is not None and width > 0 and height > 0
-                else float(scale)
-            )
-            half_size = False
+            if (not (sizes := getattr(raw, 'sizes', None))
+                    or (width := int(getattr(sizes, 'width', 0) or 0)) <= 0
+                    or (height := int(getattr(sizes, 'height', 0) or 0)) <= 0):
+                target, eff_scale = None, float(scale)
+            else:
+                aspect = float(getattr(sizes, 'pixel_aspect', 1.0) or 1.0)
+                if aspect < 1:
+                    height = round(height / aspect)
+                elif aspect > 1:
+                    width = round(width * aspect)
+                if getattr(sizes, 'flip', 0) in (4, 5, 6, 7):
+                    width, height = height, width
+                target = _target_size(width, height, max_edge, scale) if (max_edge is not None or scale != 1) else None
+                eff_scale = min(target[0] / width, target[1] / height) if target is not None else float(scale)
             try:
                 half_size = bool(image_loader._raw_half_size(raw, eff_scale))
             except Exception:
                 half_size = False
             cam_wb = getattr(raw, 'camera_whitebalance', None) if cfg.wb_mode == 'custom' else None
-            post_kwargs = build_rawpy_postprocess_kwargs(
-                cfg,
-                bps=16,
-                half_size=half_size,
-                camera_wb=cam_wb,
-                rawpy_module=image_loader.rawpy,
-            )
-            rgb = raw.postprocess(**post_kwargs)
+            rgb = raw.postprocess(**build_rawpy_postprocess_kwargs(
+                cfg, bps=16, half_size=half_size, camera_wb=cam_wb, rawpy_module=image_loader.rawpy))
         if target is not None and (rgb.shape[1], rgb.shape[0]) != target:
             rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
-        if (rgb.ndim == 3 and rgb.shape[2] == 3
-                and rgb.dtype in (np.uint8, np.uint16)
-                and rgb.flags.c_contiguous and rgb.flags.writeable
-                and hasattr(image_loader, '_exchange_red_blue')):
+        if (rgb.ndim == 3 and rgb.shape[2] == 3 and rgb.dtype in (np.uint8, np.uint16)
+                and rgb.flags.c_contiguous and rgb.flags.writeable and hasattr(image_loader, '_exchange_red_blue')):
             image_loader._exchange_red_blue(rgb)
             image = rgb
         else:
@@ -452,8 +401,7 @@ def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_setting
         if heif.premultiplied_alpha:
             raise ValueError('Premultiplied HEIF alpha cannot be preserved safely.')
         width, height = heif.size
-        image = np.ascontiguousarray(np.asarray(heif)[:height, :width])
-        image = image_loader.apply_exif_orientation(path, image)
+        image = image_loader.apply_exif_orientation(path, np.ascontiguousarray(np.asarray(heif)[:height, :width]))
     else:
         with Image.open(path) as header:
             image_loader.validate_pil_header(path, header)
@@ -465,8 +413,7 @@ def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_setting
                 image = cv2.imdecode(data, cv2.IMREAD_UNCHANGED)
                 if image is None:
                     image = _decode_fallback(header, data)
-            transform = image_loader._EXIF_TRANSFORMS.get(orientation)
-            if transform:
+            if (transform := image_loader._EXIF_TRANSFORMS.get(orientation)):
                 image = np.ascontiguousarray(transform(image))
     if image is None:
         raise ValueError('Could not decode image.')
@@ -483,44 +430,26 @@ def _write(path, pixels, source, page, ext, cancelled=None, tiff_page=None, *, r
     if tiff_page is None:
         exif = image_loader._read_exif_bytes(source) if page == 0 else b''
         if is_raw:
-            from core.raw_develop import (
-                RawDevelopSettings,
-                icc_profile_for_output_color,
-                load_raw_develop_settings,
-            )
-
-            cfg = (
-                raw_settings.normalized()
-                if isinstance(raw_settings, RawDevelopSettings)
-                else load_raw_develop_settings()
-            )
-            raw_output_color = cfg.output_color
+            from core.raw_develop import icc_profile_for_output_color
+            raw_output_color = _raw_cfg(raw_settings).output_color
             profile = icc_profile_for_output_color(raw_output_color)
         else:
             profile = image_loader._read_icc_profile(source)
     else:
-        exif = image_loader._tiff_page_exif(tiff_page.parent, tiff_page, source)
-        profile = image_loader._tiff_page_profile(source, tiff_page)
+        exif, profile = image_loader._tiff_page_exif(tiff_page.parent, tiff_page, source), image_loader._tiff_page_profile(source, tiff_page)
     if not exif and page == 0 and Path(source).suffix.lower() in ('.heic', '.heif'):
         try:
             with Image.open(source) as image:
                 exif = image.getexif().tobytes()
         except (OSError, ValueError):
             pass
-    safe = export_exif(exif) if exif else None
-    if safe and is_raw:
+    if (safe := export_exif(exif) if exif else None) and is_raw:
         exif_ifd = safe.get_ifd(0x8769)
-        if raw_output_color == 'srgb':
-            exif_ifd.pop(40961, None)
-        else:
-            exif_ifd[40961] = 0xFFFF
-    exif = safe.tobytes() if safe else b''
-    params = []
-    if ext == '.jpg':
-        params = [cv2.IMWRITE_JPEG_QUALITY, 95]
-        if hasattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR_444'):
-            params += [cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]
-    if not imwrite_auto(path, pixels, params=params, exif=exif, icc_profile=profile,
+        exif_ifd.pop(40961, None) if raw_output_color == 'srgb' else exif_ifd.__setitem__(40961, 0xFFFF)
+    params = [cv2.IMWRITE_JPEG_QUALITY, 95] if ext == '.jpg' else []
+    if ext == '.jpg' and hasattr(cv2, 'IMWRITE_JPEG_SAMPLING_FACTOR_444'):
+        params += [cv2.IMWRITE_JPEG_SAMPLING_FACTOR, cv2.IMWRITE_JPEG_SAMPLING_FACTOR_444]
+    if not imwrite_auto(path, pixels, params=params, exif=safe.tobytes() if safe else b'', icc_profile=profile,
                         stream_tiff=ext == '.tif', should_cancel=cancelled, raise_on_error=True):
         raise OSError('Image encoding or writing failed.')
 
@@ -529,8 +458,7 @@ def convert_one(source, output_dir, ext, page=0, pages=1, cancelled=lambda: Fals
                 max_edge=None, scale=1.0, raw_settings=None, _admitted=False, _tiff_page=None):
     """Write one frame, reserving a unique name without touching existing files."""
     options = _resize_options(ext, max_edge, scale)
-    if (_tiff_page is None and Path(source).suffix.lower() in ('.tif', '.tiff')
-            and not image_loader._is_dng_tiff(source)):
+    if _tiff_page is None and _is_multipage_tiff(source):
         if not _admitted:
             _admit(source, page, output_dir, ext)
         if cancelled():
@@ -554,21 +482,11 @@ def convert_one(source, output_dir, ext, page=0, pages=1, cancelled=lambda: Fals
             raw_resized = False
             if ext == '.dng':
                 pixels = None
+            elif image_loader.is_raw_source(source) and 'max_edge' in inspect.signature(_decode).parameters:
+                pixels = _decode(source, page, _tiff_page, max_edge=max_edge, scale=scale, raw_settings=raw_settings)
+                raw_resized = True
             else:
-                decode_params = inspect.signature(_decode).parameters
-                is_raw = image_loader.is_raw_source(source)
-                if is_raw and 'max_edge' in decode_params:
-                    pixels = _decode(
-                        source,
-                        page,
-                        _tiff_page,
-                        max_edge=max_edge,
-                        scale=scale,
-                        raw_settings=raw_settings,
-                    )
-                    raw_resized = True
-                else:
-                    pixels = _decode(source, page, _tiff_page)
+                pixels = _decode(source, page, _tiff_page)
             if cancelled():
                 raise InterruptedError()
             if pixels is not None and pixels.ndim == 3 and pixels.shape[2] == 4 and ext not in ('.png', '.tif'):
@@ -579,19 +497,17 @@ def convert_one(source, output_dir, ext, page=0, pages=1, cancelled=lambda: Fals
                 pixels = _resize_pixels(pixels, max_edge, scale)
             stem = Path(source).stem + (f'_page_{page + 1:04d}' if pages > 1 else '')
             write_params = inspect.signature(_write).parameters
+
             def write_staged(part):
                 if ext == '.dng':
                     from utils.linear_dng import convert_raw_to_dng
                     convert_raw_to_dng(part, source, should_cancel=cancelled)
-                elif 'raw_settings' in write_params:
-                    _write(part, pixels, source, page, ext, cancelled,
-                           _tiff_page[1] if _tiff_page else None, raw_settings=raw_settings)
                 else:
-                    _write(part, pixels, source, page, ext, cancelled, _tiff_page[1] if _tiff_page else None)
-            destination = publish_unique(os.path.join(output_dir, stem + ext), write_staged,
-                                         start=1, should_cancel=cancelled)
-            log_action('converter.output', source=os.fspath(source), page=page + 1,
-                       output=destination, format=ext)
+                    kw = {'raw_settings': raw_settings} if 'raw_settings' in write_params else {}
+                    _write(part, pixels, source, page, ext, cancelled, _tiff_page[1] if _tiff_page else None, **kw)
+
+            destination = publish_unique(os.path.join(output_dir, stem + ext), write_staged, start=1, should_cancel=cancelled)
+            log_action('converter.output', source=os.fspath(source), page=page + 1, output=destination, format=ext)
             return destination
         except BaseException as exc:
             from core.registration import RegistrationCancelled
@@ -603,7 +519,7 @@ def convert_one(source, output_dir, ext, page=0, pages=1, cancelled=lambda: Fals
 
 
 def page_count(path):
-    if Path(path).suffix.lower() in ('.tif', '.tiff') and not image_loader._is_dng_tiff(path):
+    if _is_multipage_tiff(path):
         with tifffile.TiffFile(path) as tif:
             count = sum(1 for _ in image_loader.tiff_source_pages(tif))
             if not count:
@@ -616,9 +532,9 @@ def _error_text(exc):
     detail = str(exc)
     if isinstance(exc, MemoryError):
         admission = getattr(exc, 'admission', None)
-        unknown = (detail == trans.t('converter_memory_unknown') or
-                   detail == 'Available physical memory could not be determined' or
-                   (isinstance(admission, dict) and admission.get('resource_status') == 'unknown'))
+        unknown = (detail == trans.t('converter_memory_unknown')
+                   or detail == 'Available physical memory could not be determined'
+                   or (isinstance(admission, dict) and admission.get('resource_status') == 'unknown'))
         message = trans.t('converter_memory_unknown' if unknown else 'converter_memory_error')
     elif isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
         message = trans.t('converter_space_error')
@@ -631,26 +547,23 @@ def _convert_source(index, source, directory, ext, count, cancelled, item, **res
     from core.registration import RegistrationCancelled
     record = dict(index=index, source=source, status='active', outputs=[], errors=[], stop_reason=None)
     outputs, errors = record['outputs'], record['errors']
-    def emit(page, status, output=None, error=None):
-        item(dict(index=index, page=page, pages=count, completed=len(outputs),
-                  failed=len(errors), output=output, error=error, status=status))
+    emit = lambda page, status, output=None, error=None: item(dict(
+        index=index, page=page, pages=count, completed=len(outputs),
+        failed=len(errors), output=output, error=error, status=status))
     with log_operation('converter.item', source=source, format=ext, pages=count) as operation:
         try:
             with ExitStack() as stack:
-                tiff = (Path(source).suffix.lower() in ('.tif', '.tiff')
-                        and not image_loader._is_dng_tiff(source))
-                if tiff:
-                    tif = stack.enter_context(tifffile.TiffFile(source))
-                    entries = iter(image_loader.tiff_source_pages(tif))
+                tiff = _is_multipage_tiff(source)
+                entries = iter(image_loader.tiff_source_pages(stack.enter_context(tifffile.TiffFile(source)))) if tiff else None
                 for page in range(count):
                     if cancelled():
                         operation.cancel()
                         break
-                    entry = None
-                    if tiff:
-                        entry = next(entries)
-                        if cancelled():
-                            break
+                    entry = next(entries) if tiff else None
+                    if cancelled():
+                        if tiff:
+                            operation.cancel()
+                        break
                     emit(page + 1, 'running')
                     try:
                         output = convert_one(source, directory, ext, page, count, cancelled,
@@ -671,58 +584,71 @@ def _convert_source(index, source, directory, ext, count, cancelled, item, **res
             errors.append(_error_text(exc))
             operation.fail(exc)
         finished = len(outputs) + len(errors) >= count
-        if len(outputs) == count and not errors:
-            record['status'] = 'success'
-        elif outputs:
-            record['status'] = 'partial'
-        elif errors:
-            record['status'] = 'failed'
-        else:
-            record['status'] = 'cancelled'
+        record['status'] = ('success' if len(outputs) == count and not errors
+                            else 'partial' if outputs else 'failed' if errors else 'cancelled')
         if not finished and cancelled():
             record['stop_reason'] = 'user_cancel'
         return record
 
 
 def _native_worker(threads):
-    # OpenMP limits are thread-local on some runtimes. Set them in each pool
-    # thread too; the owner's context restores process-wide BLAS settings.
     threadpool_limits(limits=threads)
+
+
+def _fail_record(rec, error, finish):
+    rec['status'] = 'failed'
+    rec['errors'].append(error)
+    finish(rec)
+
+
+def _resolve_batch_dest(source, record, output_mode, directory, custom_dir, previous, *, recovery_enabled):
+    if not recovery_enabled:
+        return custom_dir or output_directory(source, output_mode, directory)
+    cur_src = os.path.realpath(source)
+    if previous and os.path.normcase(cur_src) != os.path.normcase(previous[0]):
+        raise ValueError(trans.t('converter_retry_path_changed'))
+    record['recovery_paths'] = [cur_src, None]
+    destination = _output_path(source, output_mode, directory)
+    dest = os.fspath(destination)
+    cur_dst = os.path.realpath(dest)
+    if previous and previous[1]:
+        if os.path.normcase(cur_dst) != os.path.normcase(previous[1]):
+            raise ValueError(trans.t('converter_retry_path_changed'))
+        dest = cur_dst
+    record['recovery_paths'][1] = cur_dst
+    _check_output_directory(destination)
+    if not os.path.isfile(source):
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), source)
+    return dest
 
 
 def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_mode='custom',
                   max_edge=None, scale=1.0, skip_same_format=False, recovery_paths=None):
     """Publish each input independently, optionally skipping unchanged same-format jobs."""
     from core.registration import RegistrationCancelled
-    records = [dict(index=i, source=source, status='pending', outputs=[], errors=[], stop_reason=None)
-               for i, source in enumerate(sources)]
-    stop = Event()
-    scheduler_error = None
-    completed = 0
-    def stopped():
-        return stop.is_set() or cancelled()
+    records = [dict(index=i, source=s, status='pending', outputs=[], errors=[], stop_reason=None)
+               for i, s in enumerate(sources)]
+    stop, scheduler_error, completed = Event(), None, 0
+    stopped = lambda: stop.is_set() or cancelled()
+
     def finish(record):
         nonlocal completed
         if recovery_paths is not None:
-            paths = records[record['index']].get('recovery_paths')
-            previous = recovery_paths[record['index']]
-            if previous and previous[1]:
-                paths = previous
-            record['recovery_paths'] = paths or previous
+            paths, prev = records[record['index']].get('recovery_paths'), recovery_paths[record['index']]
+            record['recovery_paths'] = (prev if prev and prev[1] else paths) or prev
         records[record['index']] = record
         completed += 1
         item(dict(index=record['index'], page=0, pages=0, completed=len(record['outputs']),
                   failed=len(record['errors']), output=None,
                   error=record['errors'][-1] if record['errors'] else None, status=record['status']))
         progress(completed)
+
     with log_operation('converter.batch', files=len(sources), format=ext, output_dir=directory) as operation:
         try:
             with resource_policy.heavy_job(cancelled):
                 if cancelled():
                     raise InterruptedError()
-                options = _resize_options(ext, max_edge, scale)
-                custom_dir = None
-                volumes = {}
+                options, custom_dir, volumes = _resize_options(ext, max_edge, scale), None, {}
                 if output_mode == 'custom' and recovery_paths is None:
                     custom_dir = output_directory(None, 'custom', directory)
                     if not skip_same_format:
@@ -731,55 +657,34 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                 plan = resource_policy.plan_execution(resource_policy.Workload(
                     fixed_bytes=0, per_worker_bytes=1, outer_tasks=max(1, len(sources))))
                 native_threads = plan.native_threads if plan.workers == 1 else 1
-                log_action('converter.resources', plan=plan.describe(), budget=plan.ram_budget,
-                           native_threads=native_threads)
-                previous_threads = cv2.getNumThreads()
-                heif_options = None
-                if any(Path(source).suffix.lower() in ('.heic', '.heif') for source in sources):
+                log_action('converter.resources', plan=plan.describe(), budget=plan.ram_budget, native_threads=native_threads)
+                previous_threads, heif_options = cv2.getNumThreads(), None
+                if any(Path(s).suffix.lower() in ('.heic', '.heif') for s in sources):
                     try:
                         from pillow_heif import options as heif_options
                     except ImportError:
                         pass
-                previous_heif_threads = heif_options.DECODE_THREADS if heif_options is not None else None
+                previous_heif = heif_options.DECODE_THREADS if heif_options is not None else None
                 try:
                     cv2.setNumThreads(native_threads)
                     if heif_options is not None:
                         heif_options.DECODE_THREADS = native_threads
                     with threadpool_limits(limits=native_threads), ThreadPoolExecutor(
-                            max_workers=plan.workers, initializer=_native_worker,
-                            initargs=(native_threads,)) as pool:
-                        pending, active, next_index = None, {}, 0
-                        used_ram = 0
-                        used_disk = {}
+                            max_workers=plan.workers, initializer=_native_worker, initargs=(native_threads,)) as pool:
+                        pending, active, next_index, used_ram, used_disk = None, {}, 0, 0, {}
                         while active or next_index < len(records) or pending is not None:
                             try:
                                 while not stopped() and len(active) < plan.max_in_flight:
                                     if pending is None:
                                         if next_index >= len(records):
                                             break
-                                        index = next_index
-                                        next_index += 1
+                                        index, next_index = next_index, next_index + 1
                                         source = sources[index]
                                         try:
-                                            if recovery_paths is None:
-                                                dest = custom_dir or output_directory(source, output_mode, directory)
-                                            else:
-                                                previous = recovery_paths[index]
-                                                current_source = os.path.realpath(source)
-                                                if previous and os.path.normcase(current_source) != os.path.normcase(previous[0]):
-                                                    raise ValueError(trans.t('converter_retry_path_changed'))
-                                                records[index]['recovery_paths'] = [current_source, None]
-                                                destination = _output_path(source, output_mode, directory)
-                                                dest = os.fspath(destination)
-                                                current_dest = os.path.realpath(dest)
-                                                if previous and previous[1]:
-                                                    if os.path.normcase(current_dest) != os.path.normcase(previous[1]):
-                                                        raise ValueError(trans.t('converter_retry_path_changed'))
-                                                    dest = current_dest
-                                                records[index]['recovery_paths'][1] = current_dest
-                                                _check_output_directory(destination)
-                                                if not os.path.isfile(source):
-                                                    raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), source)
+                                            dest = _resolve_batch_dest(
+                                                source, records[index], output_mode, directory, custom_dir,
+                                                None if recovery_paths is None else recovery_paths[index],
+                                                recovery_enabled=recovery_paths is not None)
                                             if skip_same_format and _unchanged(source, ext, max_edge, scale, stopped):
                                                 if stopped():
                                                     break
@@ -796,10 +701,7 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                                         except (InterruptedError, RegistrationCancelled):
                                             break
                                         except Exception as exc:
-                                            rec = records[index]
-                                            rec['status'] = 'failed'
-                                            rec['errors'].append(_error_text(exc))
-                                            finish(rec)
+                                            _fail_record(records[index], _error_text(exc), finish)
                                             continue
                                     index, source, count, ram, disk, dest, volume = pending
                                     snapshot = resource_policy.probe_memory()
@@ -811,10 +713,7 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                                     except OSError as exc:
                                         if custom_dir:
                                             raise
-                                        rec = records[index]
-                                        rec['status'] = 'failed'
-                                        rec['errors'].append(_error_text(exc))
-                                        finish(rec)
+                                        _fail_record(records[index], _error_text(exc), finish)
                                         pending = None
                                         continue
                                     if ram > free_ram or disk > free_disk:
@@ -823,16 +722,12 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                                         reason = ((trans.t('converter_memory_error') if snapshot.ram_known
                                                    else trans.t('converter_memory_unknown'))
                                                   if ram > free_ram else trans.t('converter_space_error'))
-                                        rec = records[index]
-                                        rec['status'] = 'failed'
-                                        rec['errors'].append(reason)
-                                        finish(rec)
+                                        _fail_record(records[index], reason, finish)
                                         pending = None
                                         continue
                                     if stopped():
                                         break
-                                    future = pool.submit(_convert_source, index, source, dest, ext,
-                                                         count, stopped, item, **options)
+                                    future = pool.submit(_convert_source, index, source, dest, ext, count, stopped, item, **options)
                                     records[index]['status'] = 'active'
                                     active[future] = (index, ram, disk, volume)
                                     used_ram += ram
@@ -866,7 +761,7 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                 finally:
                     cv2.setNumThreads(previous_threads)
                     if heif_options is not None:
-                        heif_options.DECODE_THREADS = previous_heif_threads
+                        heif_options.DECODE_THREADS = previous_heif
         except (InterruptedError, RegistrationCancelled):
             operation.cancel()
         except Exception as exc:
@@ -879,19 +774,15 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                 if scheduler_error:
                     rec['errors'].append(scheduler_error)
                 finish(rec)
-        counts = {status: sum(rec['status'] == status for rec in records)
-                  for status in ('success', 'failed', 'partial', 'cancelled', 'not_started')}
+        counts = {s: sum(rec['status'] == s for rec in records)
+                  for s in ('success', 'failed', 'partial', 'cancelled', 'not_started')}
         if skip_same_format:
             counts['skipped'] = sum(rec['status'] == 'skipped' for rec in records)
-        return dict(items=records, counts=counts, user_cancelled=bool(cancelled()),
-                    scheduler_error=scheduler_error)
+        return dict(items=records, counts=counts, user_cancelled=bool(cancelled()), scheduler_error=scheduler_error)
 
 
 def _raw_preview_pages(tif, should_cancel=None):
-    """Visit bounded TIFF preview/pyramid headers without touching pixel data."""
-    pending = [(iter(tif.pages), 0)]
-    seen = set()
-    visited = 0
+    pending, seen, visited = [(iter(tif.pages), 0)], set(), 0
     while pending and visited < 256:
         if should_cancel is not None and should_cancel():
             raise InterruptedError('Source preview cancelled')
@@ -902,24 +793,15 @@ def _raw_preview_pages(tif, should_cancel=None):
             pending.pop()
             continue
         visited += 1
-        offset = page.offset
-        if offset in seen:
+        if page.offset in seen:
             continue
-        seen.add(offset)
+        seen.add(page.offset)
         yield page
         if depth < 8 and page.pages:
             pending.append((iter(page.pages), depth + 1))
 
 
 def _tiff_tag_integers(tag):
-    """Normalize a TIFF offset/length tag to non-negative integers.
-
-    JPEG interchange tags are vectors per the TIFF specification: tifffile
-    returns a tuple even for the single-value tags common in NEF previews,
-    while other readers may return a scalar. Accept both shapes. A value that
-    is empty, negative, or not a true integer is malformed and must not be
-    turned into a plausible-looking container offset.
-    """
     if tag is None:
         return None
     try:
@@ -935,13 +817,10 @@ def _tiff_tag_integers(tag):
         integers = tuple(operator.index(item) for item in values)
     except TypeError:
         return None
-    if any(integer < 0 for integer in integers):
-        return None
-    return integers
+    return None if any(i < 0 for i in integers) else integers
 
 
 def _embedded_raw_jpegs(path, should_cancel=None):
-    """Yield bounded JPEG ranges in display order, one encoded image at a time."""
     def payload(offset, length):
         if should_cancel is not None and should_cancel():
             raise InterruptedError('Source preview cancelled')
@@ -963,23 +842,16 @@ def _embedded_raw_jpegs(path, should_cancel=None):
         with open(path, 'rb') as stream:
             header = stream.read(92)
         if len(header) == 92 and header.startswith(b'FUJIFILMCCD-RAW'):
-            encoded = payload(*struct.unpack('>II', header[84:92]))
-            if encoded is not None:
+            if (encoded := payload(*struct.unpack('>II', header[84:92]))) is not None:
                 yield encoded
             return
-    # ORF (TIFF layout, non-TIFF magic) and CR3 (ISO boxes) are not TIFF
-    # files to tifffile; their previews are located by bounded header reads.
     from core import raw_container_previews as containers
     try:
         with open(path, 'rb') as stream:
-            signature = stream.read(12)
-            size = os.fstat(stream.fileno()).st_size
-            if signature[:4] in containers.ORF_MAGIC:
-                ranges = containers.orf_jpeg_ranges(stream, size, should_cancel)
-            elif signature[4:12] == b'ftypcrx ':
-                ranges = containers.cr3_jpeg_ranges(stream, size, should_cancel)
-            else:
-                ranges = None
+            signature, size = stream.read(12), os.fstat(stream.fileno()).st_size
+            ranges = (containers.orf_jpeg_ranges(stream, size, should_cancel) if signature[:4] in containers.ORF_MAGIC
+                      else containers.cr3_jpeg_ranges(stream, size, should_cancel) if signature[4:12] == b'ftypcrx '
+                      else None)
     except InterruptedError:
         raise
     except OSError:
@@ -987,10 +859,8 @@ def _embedded_raw_jpegs(path, should_cancel=None):
     if ranges is not None:
         try:
             for offset, length in ranges:
-                encoded = payload(offset, length)
-                if encoded is not None:
+                if (encoded := payload(offset, length)) is not None:
                     yield encoded
-                    encoded = None
         except InterruptedError:
             raise
         except OSError:
@@ -998,28 +868,25 @@ def _embedded_raw_jpegs(path, should_cancel=None):
         return
     try:
         with tifffile.TiffFile(path) as tif:
-            candidates = list(_raw_preview_pages(tif, should_cancel))
-            candidates.sort(key=lambda p: (max(p.imagewidth, p.imagelength) < 768,
-                                          p.imagewidth * p.imagelength if max(p.imagewidth, p.imagelength) >= 768
-                                          else -p.imagewidth * p.imagelength))
+            candidates = sorted(
+                _raw_preview_pages(tif, should_cancel),
+                key=lambda p: (max(p.imagewidth, p.imagelength) < 768,
+                               p.imagewidth * p.imagelength if max(p.imagewidth, p.imagelength) >= 768
+                               else -p.imagewidth * p.imagelength))
             seen = set()
             for page in candidates:
                 ranges = []
-                offsets = _tiff_tag_integers(page.tags.get(513))
-                lengths = _tiff_tag_integers(page.tags.get(514))
+                offsets, lengths = _tiff_tag_integers(page.tags.get(513)), _tiff_tag_integers(page.tags.get(514))
                 if offsets is not None and lengths is not None and len(offsets) == len(lengths):
                     ranges.extend(zip(offsets, lengths))
-                if (page.photometric.name in ('RGB', 'YCBCR')
-                        and page.compression.value in (6, 7) and len(page.dataoffsets) == 1):
+                if page.photometric.name in ('RGB', 'YCBCR') and page.compression.value in (6, 7) and len(page.dataoffsets) == 1:
                     ranges.append((page.dataoffsets[0], page.databytecounts[0]))
                 for offset, length in ranges:
                     if (offset, length) in seen:
                         continue
                     seen.add((offset, length))
-                    encoded = payload(offset, length)
-                    if encoded is not None:
+                    if (encoded := payload(offset, length)) is not None:
                         yield encoded
-                        encoded = None
     except InterruptedError:
         raise
     except (OSError, ValueError, tifffile.TiffFileError):
@@ -1027,23 +894,16 @@ def _embedded_raw_jpegs(path, should_cancel=None):
 
 
 def thumbnail_rgb(path, size=(96, 72)):
-    """Use embedded RAW previews and JPEG decoder scaling; skip giant rasters.
-
-    A missing/unsupported preview is an honest placeholder in the dialog, not
-    an excuse to unpack a full camera sensor or a large TIFF/PNG page.
-    """
+    """Use embedded RAW previews and JPEG decoder scaling; skip giant rasters."""
     def render(image, orientation=None):
         if orientation is None:
             orientation = int(read_image_exif(image).get(274, 1))
-        original_width, original_height = image.width, image.height
-        scratch = 0
+        orig_w, orig_h, scratch = image.width, image.height, 0
         if image.format == 'JPEG':
-            components = len(image.getbands())
-            progressive = bool(image.info.get('progressive') or image.info.get('progression'))
-            if progressive:
-                blocks = ((original_width + 7) // 8) * ((original_height + 7) // 8)
-                scratch = blocks * 64 * components * 2
-            scratch += ((original_width + 15) // 16) * 16 * components * 64 + 1024 * 1024
+            comps = len(image.getbands())
+            if image.info.get('progressive') or image.info.get('progression'):
+                scratch = ((orig_w + 7) // 8) * ((orig_h + 7) // 8) * 64 * comps * 2
+            scratch += ((orig_w + 15) // 16) * 16 * comps * 64 + 1024 * 1024
             image.draft('RGB', size)
         if image.width * image.height > 4_000_000:
             raise ValueError('No bounded image preview is available')
@@ -1058,27 +918,23 @@ def thumbnail_rgb(path, size=(96, 72)):
         return np.ascontiguousarray(transform(pixels) if transform else pixels)
 
     if image_loader.is_raw_source(path):
-        from core.source_frames import _raw_preview, _UnavailablePreview
+        from core.source_frames import _UnavailablePreview, _raw_preview
         with image_loader.rawpy.RawPy() as raw:
             raw.open_file(os.fspath(path))
             flip = raw.sizes.flip
-            orientation = (1, 2, 4, 3, 5, 8, 6, 7)[flip] if flip in range(8) else 1
-            pixels = _raw_preview(raw, orientation, path)
+            pixels = _raw_preview(raw, (1, 2, 4, 3, 5, 8, 6, 7)[flip] if flip in range(8) else 1, path)
         if isinstance(pixels, _UnavailablePreview):
             raise ValueError('No bounded embedded RAW preview is available')
-        pixels = to_display_uint8(pixels)
-        return render(Image.fromarray(cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB)), orientation=1)
-    if Path(path).suffix.lower() in ('.tif', '.tiff'):
+        return render(Image.fromarray(cv2.cvtColor(to_display_uint8(pixels), cv2.COLOR_BGR2RGB)), orientation=1)
+    if _is_tiff_suffix(path):
         with tifffile.TiffFile(path) as tif:
             from core.source_frames import _matching_tiff_previews, _tiff_orientation
             pages = iter(tif.pages)
-            first = next((page for page in pages if not page.is_reduced), None)
+            first = next((p for p in pages if not p.is_reduced), None)
             if first is None:
                 raise ValueError('No full-resolution TIFF page is available')
-            following = takewhile(lambda page: page.is_reduced, pages)
-            candidates = chain((first,), _matching_tiff_previews(first, following, should_cancel=None))
-            small = [p for p in candidates if p.imagewidth * p.imagelength <= 4_000_000
-                     and p.photometric.name in ('RGB', 'MINISBLACK')]
+            candidates = chain((first,), _matching_tiff_previews(first, takewhile(lambda p: p.is_reduced, pages), should_cancel=None))
+            small = [p for p in candidates if p.imagewidth * p.imagelength <= 4_000_000 and p.photometric.name in ('RGB', 'MINISBLACK')]
             if not small:
                 raise ValueError('No bounded TIFF preview is available')
             page = min(small, key=lambda p: p.imagewidth * p.imagelength)

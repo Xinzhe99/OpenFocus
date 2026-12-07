@@ -4,7 +4,9 @@ The dialog's folder list is the batch queue. Dragging a folder used to do
 nothing there (only the main window handled drops), so the documented
 "drag several stack folders" workflow silently required the picker instead.
 """
+from contextlib import contextmanager
 import os
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -76,13 +78,75 @@ def _select_fusion(dialog, method='openfocus_b'):
     assert dialog.fusion_combo.currentData() == method
 
 
-def test_dropped_folder_choice_fits_screen_and_keeps_full_path(qapp):
-    from PyQt6.QtWidgets import QLineEdit
+@pytest.fixture
+def batch_dialog(qapp):
+    from dialogs.batch import BatchProcessingDialog
+
+    dialog = BatchProcessingDialog(None)
+    try:
+        yield dialog
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.fixture
+def host_window(qapp):
+    from PyQt6.QtWidgets import QWidget
+
+    window = QWidget()
+    try:
+        yield window
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+@contextmanager
+def _folder_import_dialog(path):
     from dialogs.batch import FolderImportDialog
 
-    folder = os.path.join('photos', *(['focus-session-with-a-long-name'] * 60), 'frame-set')
-    dialog = FolderImportDialog(folder)
+    dlg = FolderImportDialog(str(path))
     try:
+        yield dlg
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+
+def _drive_typed_path_navigation(qapp, target, trigger, *, dialog_type=None):
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QLineEdit
+
+    seen, errors = [], []
+
+    def navigate():
+        dialog = qapp.activeModalWidget()
+        try:
+            line = dialog.findChild(QLineEdit, "folderPathEdit")
+            line.setText(str(target))
+            QTest.keyClick(line, Qt.Key.Key_Return)
+            seen.append((dialog.isVisible(), dialog.directory().absolutePath()))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            if dialog_type is None or isinstance(dialog, dialog_type):
+                dialog.reject()
+
+    QTimer.singleShot(0, navigate)
+    trigger()
+    assert not errors
+    assert seen[0][0], "Enter should navigate without closing the picker"
+    assert os.path.normcase(os.path.normpath(seen[0][1])) == os.path.normcase(str(target))
+
+
+def test_dropped_folder_choice_fits_screen_and_keeps_full_path(qapp):
+    from PyQt6.QtWidgets import QLineEdit
+
+    folder = os.path.join('photos', *(['focus-session-with-a-long-name'] * 60), 'frame-set')
+    with _folder_import_dialog(folder) as dialog:
         dialog.show()
         qapp.processEvents()
         assert dialog.frameGeometry().width() <= dialog.screen().availableGeometry().width()
@@ -93,104 +157,62 @@ def test_dropped_folder_choice_fits_screen_and_keeps_full_path(qapp):
         dialog.rb_batch.click()
         dialog.ok_button.click()
         assert dialog.result() == dialog.DialogCode.Accepted and not dialog.is_single_stack()
-    finally:
-        dialog.close()
 
 
-def test_drop_queues_every_folder_in_order(qapp, tmp_path):
-    from dialogs.batch import BatchProcessingDialog
-
+def test_drop_queues_every_folder_in_order(qapp, tmp_path, batch_dialog):
     folders = _make_stacks(tmp_path)
-    dialog = BatchProcessingDialog(None)
-    try:
-        enter, _drop = _drop_on(dialog, folders, qapp)
-        assert enter.isAccepted(), "a folder drag must be accepted"
+    enter, _drop = _drop_on(batch_dialog, folders, qapp)
+    assert enter.isAccepted(), "a folder drag must be accepted"
 
-        assert [os.path.basename(p) for p in dialog.folder_paths] == [
-            "stack0", "stack1", "stack2"]
-        assert dialog.folder_list.count() == 3
-        _wait_import(dialog, qapp)
-        assert all(not dialog.folder_list.item(i).icon().isNull()
-                   for i in range(dialog.folder_list.count()))
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    assert [os.path.basename(p) for p in batch_dialog.folder_paths] == [
+        "stack0", "stack1", "stack2"]
+    assert batch_dialog.folder_list.count() == 3
+    _wait_import(batch_dialog, qapp)
+    assert all(not batch_dialog.folder_list.item(i).icon().isNull()
+               for i in range(batch_dialog.folder_list.count()))
 
 
-def test_drop_on_the_list_uses_the_same_queue(qapp, tmp_path):
+def test_drop_on_the_list_uses_the_same_queue(qapp, tmp_path, batch_dialog):
     """The list does not consume drops; the dialog queues them instead."""
-    from dialogs.batch import BatchProcessingDialog
-
     folders = _make_stacks(tmp_path, count=2)
-    dialog = BatchProcessingDialog(None)
-    try:
-        _enter, drop = _drop_on(dialog.folder_list, folders, qapp)
-        assert dialog.folder_paths == [os.path.normpath(p) for p in folders]
-        assert drop.isAccepted()
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    _enter, drop = _drop_on(batch_dialog.folder_list, folders, qapp)
+    assert batch_dialog.folder_paths == [os.path.normpath(p) for p in folders]
+    assert drop.isAccepted()
 
 
-def test_drop_switches_single_folder_mode_to_multiple(qapp, tmp_path):
-    from dialogs.batch import BatchProcessingDialog
-
+def test_drop_switches_single_folder_mode_to_multiple(qapp, tmp_path, batch_dialog):
     folders = _make_stacks(tmp_path, count=2)
-    dialog = BatchProcessingDialog(None)
-    try:
-        dialog.rb_single_folder.setChecked(True)
-        _drop_on(dialog, folders, qapp)
-        assert dialog.rb_multiple_folders.isChecked(), (
-            "dropped stack folders must be processed in multi-folder mode")
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    batch_dialog.rb_single_folder.setChecked(True)
+    _drop_on(batch_dialog, folders, qapp)
+    assert batch_dialog.rb_multiple_folders.isChecked(), (
+        "dropped stack folders must be processed in multi-folder mode")
 
 
-def test_dropped_files_are_not_treated_as_folders(qapp, tmp_path):
-    from dialogs.batch import BatchProcessingDialog
-
+def test_dropped_files_are_not_treated_as_folders(qapp, tmp_path, batch_dialog):
     _make_stacks(tmp_path, count=1)
     loose = os.path.join(str(tmp_path), "loose.png")
     assert cv2.imwrite(loose, np.zeros((16, 16, 3), np.uint8))
-    dialog = BatchProcessingDialog(None)
-    try:
-        mime = _drag([loose])
-        enter = QDragEnterEvent(
-            QPointF(5, 5).toPoint(), Qt.DropAction.CopyAction, mime,
-            Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
-        qapp.sendEvent(dialog, enter)
-        assert not enter.isAccepted(), (
-            "a loose image is not a stack folder; the queue must not gain it")
-        assert dialog.folder_paths == []
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    mime = _drag([loose])
+    enter = QDragEnterEvent(
+        QPointF(5, 5).toPoint(), Qt.DropAction.CopyAction, mime,
+        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    qapp.sendEvent(batch_dialog, enter)
+    assert not enter.isAccepted(), (
+        "a loose image is not a stack folder; the queue must not gain it")
+    assert batch_dialog.folder_paths == []
 
 
-def test_dropping_the_same_folder_twice_keeps_one_row(qapp, tmp_path):
-    from dialogs.batch import BatchProcessingDialog
-
+def test_dropping_the_same_folder_twice_keeps_one_row(qapp, tmp_path, batch_dialog):
     folders = _make_stacks(tmp_path, count=1)
-    dialog = BatchProcessingDialog(None)
-    try:
-        for _ in range(2):
-            _drop_on(dialog, folders, qapp)
-        assert dialog.folder_paths == [os.path.normpath(folders[0])]
-        assert dialog.folder_list.count() == 1
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    for _ in range(2):
+        _drop_on(batch_dialog, folders, qapp)
+    assert batch_dialog.folder_paths == [os.path.normpath(folders[0])]
+    assert batch_dialog.folder_list.count() == 1
 
 
 @pytest.mark.parametrize('enable_first', [False, True])
-def test_grouped_folder_selection_keeps_bounded_previews(qapp, tmp_path, monkeypatch, enable_first):
-    from dialogs.batch import BatchProcessingDialog
+def test_grouped_folder_selection_keeps_bounded_previews(
+        qapp, tmp_path, monkeypatch, batch_dialog, enable_first):
     import core.image_loader as loader
     import core.source_frames as source_frames
 
@@ -198,112 +220,80 @@ def test_grouped_folder_selection_keeps_bounded_previews(qapp, tmp_path, monkeyp
     decoded = []
     original_scan = source_frames.scan_source
     original_decode = loader.decode_image
-    def scan(path, *args, **kwargs):
-        decoded.append(path)
-        return original_scan(path, *args, **kwargs)
-    def decode(path):
-        decoded.append(path)
-        return original_decode(path)
-    monkeypatch.setattr(source_frames, 'scan_source', scan)
-    monkeypatch.setattr(loader, 'decode_image', decode)
-    dialog = BatchProcessingDialog(None)
-    try:
-        _select_fusion(dialog)
-        if enable_first:
-            dialog.chk_grouping.setChecked(True)
-            dialog.group_size_spin.setValue(4)
-        dialog.add_folders_to_list(folders)
-        _wait_import(dialog, qapp)
-        if not enable_first:
-            dialog.chk_grouping.setChecked(True)
-            dialog.group_size_spin.setValue(4)
-        assert len(decoded) == 1
-        assert not dialog.folder_list.item(0).icon().isNull()
-        assert dialog.get_processing_settings()['group_size'] == 4
-        assert dialog.group_overlap_spin.value() == 1
-        dialog.group_size_spin.setValue(2)
-        assert dialog.group_overlap_spin.value() == 0
-        dialog.group_size_spin.setValue(4)
-        assert dialog.group_overlap_spin.value() == 1
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    monkeypatch.setattr(source_frames, 'scan_source',
+                        lambda path, *a, **kw: decoded.append(path) or original_scan(path, *a, **kw))
+    monkeypatch.setattr(loader, 'decode_image',
+                        lambda path: decoded.append(path) or original_decode(path))
+    _select_fusion(batch_dialog)
+    if enable_first:
+        batch_dialog.chk_grouping.setChecked(True)
+        batch_dialog.group_size_spin.setValue(4)
+    batch_dialog.add_folders_to_list(folders)
+    _wait_import(batch_dialog, qapp)
+    if not enable_first:
+        batch_dialog.chk_grouping.setChecked(True)
+        batch_dialog.group_size_spin.setValue(4)
+    assert len(decoded) == 1
+    assert not batch_dialog.folder_list.item(0).icon().isNull()
+    assert batch_dialog.get_processing_settings()['group_size'] == 4
+    assert batch_dialog.group_overlap_spin.value() == 1
+    batch_dialog.group_size_spin.setValue(2)
+    assert batch_dialog.group_overlap_spin.value() == 0
+    batch_dialog.group_size_spin.setValue(4)
+    assert batch_dialog.group_overlap_spin.value() == 1
 
 
-def test_grouped_split_import_is_rejected_before_decoding(qapp, monkeypatch):
-    from dialogs.batch import BatchProcessingDialog
+def test_grouped_split_import_is_rejected_before_decoding(monkeypatch, batch_dialog):
     from PyQt6.QtWidgets import QMessageBox
 
     messages = []
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: messages.append(args))
-    dialog = BatchProcessingDialog(None)
-    try:
-        _select_fusion(dialog)
-        dialog.chk_grouping.setChecked(True)
-        dialog.group_size_spin.setValue(4)
-        assert not dialog._start_import('stack', folder_path='unused')
-        assert messages and not dialog._import_busy
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    _select_fusion(batch_dialog)
+    batch_dialog.chk_grouping.setChecked(True)
+    batch_dialog.group_size_spin.setValue(4)
+    assert not batch_dialog._start_import('stack', folder_path='unused')
+    assert messages and not batch_dialog._import_busy
 
 
-def test_grouping_toggle_preserves_values_and_output_modes(qapp):
-    from dialogs.batch import BatchProcessingDialog
-
-    dialog = BatchProcessingDialog(None)
-    try:
-        _select_fusion(dialog)
-        assert dialog.group_controls.isHidden()
-        assert dialog.get_processing_settings()['group_size'] == 0
-        dialog.chk_grouping.setChecked(True)
-        assert not dialog.group_controls.isHidden()
-        dialog.group_size_spin.setValue(7)
-        dialog.group_overlap_spin.setValue(3)
-        dialog.chk_grouping.setChecked(False)
-        assert dialog.group_controls.isHidden()
-        assert dialog.get_processing_settings()['group_size'] == 0
-        dialog.chk_grouping.setChecked(True)
-        assert dialog.get_processing_settings()['group_size'] == 7
-        assert dialog.group_overlap_spin.value() == 3
-        dialog.rb_custom_folder.setChecked(True)
-        assert dialog.subfolder_controls.isHidden()
-        assert not dialog.custom_folder_controls.isHidden()
-        dialog.rb_same_folder.setChecked(True)
-        assert dialog.custom_folder_controls.isHidden()
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+def test_grouping_toggle_preserves_values_and_output_modes(batch_dialog):
+    _select_fusion(batch_dialog)
+    assert batch_dialog.group_controls.isHidden()
+    assert batch_dialog.get_processing_settings()['group_size'] == 0
+    batch_dialog.chk_grouping.setChecked(True)
+    assert not batch_dialog.group_controls.isHidden()
+    batch_dialog.group_size_spin.setValue(7)
+    batch_dialog.group_overlap_spin.setValue(3)
+    batch_dialog.chk_grouping.setChecked(False)
+    assert batch_dialog.group_controls.isHidden()
+    assert batch_dialog.get_processing_settings()['group_size'] == 0
+    batch_dialog.chk_grouping.setChecked(True)
+    assert batch_dialog.get_processing_settings()['group_size'] == 7
+    assert batch_dialog.group_overlap_spin.value() == 3
+    batch_dialog.rb_custom_folder.setChecked(True)
+    assert batch_dialog.subfolder_controls.isHidden()
+    assert not batch_dialog.custom_folder_controls.isHidden()
+    batch_dialog.rb_same_folder.setChecked(True)
+    assert batch_dialog.custom_folder_controls.isHidden()
 
 
-def test_single_folder_switch_preserves_imported_split_stack(qapp):
-    from dialogs.batch import BatchProcessingDialog
+def test_single_folder_switch_preserves_imported_split_stack(batch_dialog):
     from locales import trans
 
-    dialog = BatchProcessingDialog(None)
-    try:
-        _select_fusion(dialog)
-        images = [('frame.tif', 123)]
-        stacks = [images]
-        dialog.single_folder_images_with_times = images
-        dialog.single_folder_stacks = stacks
-        dialog.single_folder_path_label.setText('selected stack')
-        dialog.preview_label.setText('split preview')
-        dialog.rb_single_folder.setChecked(True)
-        assert not dialog.chk_grouping.isEnabled()
-        assert not dialog.chk_grouping.isChecked()
-        assert dialog.group_note.text() == trans.t('batch_group_split_error')
-        assert dialog.single_folder_images_with_times is images
-        assert dialog.single_folder_stacks is stacks
-        assert dialog.single_folder_path_label.text() == 'selected stack'
-        assert dialog.preview_label.text() == 'split preview'
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    _select_fusion(batch_dialog)
+    images = [('frame.tif', 123)]
+    stacks = [images]
+    batch_dialog.single_folder_images_with_times = images
+    batch_dialog.single_folder_stacks = stacks
+    batch_dialog.single_folder_path_label.setText('selected stack')
+    batch_dialog.preview_label.setText('split preview')
+    batch_dialog.rb_single_folder.setChecked(True)
+    assert not batch_dialog.chk_grouping.isEnabled()
+    assert not batch_dialog.chk_grouping.isChecked()
+    assert batch_dialog.group_note.text() == trans.t('batch_group_split_error')
+    assert batch_dialog.single_folder_images_with_times is images
+    assert batch_dialog.single_folder_stacks is stacks
+    assert batch_dialog.single_folder_path_label.text() == 'selected stack'
+    assert batch_dialog.preview_label.text() == 'split preview'
 
 
 def test_batch_picker_text_uses_current_language(qapp, monkeypatch):
@@ -311,8 +301,7 @@ def test_batch_picker_text_uses_current_language(qapp, monkeypatch):
     from dialogs.batch import BatchProcessingDialog
     from locales import trans
 
-    previous = trans.current_lang
-    trans.current_lang = 'zh'
+    monkeypatch.setattr(trans, 'current_lang', 'zh')
     dialog = BatchProcessingDialog(None)
     titles = []
     try:
@@ -326,22 +315,19 @@ def test_batch_picker_text_uses_current_language(qapp, monkeypatch):
         dialog._apply_single_folder_import(folder, [('frame.tif', 123)], '')
         assert dialog.single_folder_path_label.text() == trans.t('import_folder_display').format('stack')
     finally:
-        trans.current_lang = previous
         dialog.close()
         dialog.deleteLater()
         qapp.processEvents()
 
 
 @pytest.mark.parametrize("cancel_at", [None, "picker", "raw", "scale"])
-def test_open_frames_uses_stack_import_and_honors_cancel(qapp, tmp_path, monkeypatch, cancel_at):
+def test_open_frames_uses_stack_import_and_honors_cancel(tmp_path, monkeypatch, host_window, cancel_at):
     from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QWidget
     from controllers.source_manager import SourceManager
     from utils import settings_store
     from utils.file_dialogs import FileDialog
 
-    window = QWidget()
-    manager = SourceManager(window)
+    manager = SourceManager(host_window)
     paths = [str(tmp_path / "frame10.dng"), str(tmp_path / "frame2.dng")]
     saved, modes, scales, loads, picker = [], [], [], [], []
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
@@ -360,74 +346,43 @@ def test_open_frames_uses_stack_import_and_honors_cancel(qapp, tmp_path, monkeyp
     monkeypatch.setattr(manager, "_ask_load_scale",
                         lambda **kwargs: scales.append(True) or (None if cancel_at == "scale" else 0.5))
     monkeypatch.setattr(manager, "_start_load_worker", lambda **kwargs: loads.append(kwargs))
-    try:
-        manager.prompt_and_load_frames()
-        assert picker[0][2] == str(tmp_path)
-        assert "*.png" in picker[0][3]
-        assert saved == ([] if cancel_at == "picker" else [paths[0]])
-        if cancel_at != "picker":
-            assert modes == [(paths[::-1], False)]
-        assert bool(scales) == (cancel_at in (None, "scale"))
-        if cancel_at is None:
-            assert len(loads) == 1
-            on_success = loads[0].pop("on_success")
-            assert loads == [dict(filepaths=paths[::-1], scale=0.5, append=False,
-                                  linear_raw=True, required_frame_paths=())]
-            assert not getattr(window, "recent_files", [])
-            window.image_source_paths = paths[::-1]
-            on_success()
-            assert window.recent_files == [{"paths": paths[::-1], "linear_raw": True}]
-        else:
-            assert not loads
-    finally:
-        window.close()
-        window.deleteLater()
-        qapp.processEvents()
+    manager.prompt_and_load_frames()
+    assert picker[0][2] == str(tmp_path)
+    assert "*.png" in picker[0][3]
+    assert saved == ([] if cancel_at == "picker" else [paths[0]])
+    if cancel_at != "picker":
+        assert modes == [(paths[::-1], False)]
+    assert bool(scales) == (cancel_at in (None, "scale"))
+    if cancel_at is None:
+        assert len(loads) == 1
+        on_success = loads[0].pop("on_success")
+        assert loads == [dict(filepaths=paths[::-1], scale=0.5, append=False,
+                              linear_raw=True, required_frame_paths=())]
+        assert not getattr(host_window, "recent_files", [])
+        host_window.image_source_paths = paths[::-1]
+        on_success()
+        assert host_window.recent_files == [{"paths": paths[::-1], "linear_raw": True}]
+    else:
+        assert not loads
 
 
-def test_open_frames_picker_navigates_typed_directory(qapp, tmp_path, monkeypatch):
-    from utils import file_dialogs
-    monkeypatch.setattr(file_dialogs, "_use_native_file_dialog", lambda: False)
-    from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QLineEdit, QWidget
+def test_open_frames_picker_navigates_typed_directory(qapp, tmp_path, monkeypatch, host_window):
     from controllers.source_manager import SourceManager
-    from utils import settings_store
+    from utils import file_dialogs, settings_store
 
+    monkeypatch.setattr(file_dialogs, "_use_native_file_dialog", lambda: False)
     target = tmp_path / "image frames"
     target.mkdir()
     monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
-    window = QWidget()
-    manager = SourceManager(window)
-    seen, errors = [], []
-
-    def navigate():
-        dialog = qapp.activeModalWidget()
-        try:
-            line = dialog.findChild(QLineEdit, "folderPathEdit")
-            line.setText(str(target))
-            QTest.keyClick(line, Qt.Key.Key_Return)
-            seen.append((dialog.isVisible(), dialog.directory().absolutePath()))
-        except Exception as exc:
-            errors.append(exc)
-        finally:
-            dialog.reject()
-
-    try:
-        QTimer.singleShot(0, navigate)
-        manager.prompt_and_load_frames()
-        assert not errors
-        assert seen[0][0]
-        assert os.path.normcase(os.path.normpath(seen[0][1])) == os.path.normcase(str(target))
-    finally:
-        window.close()
-        window.deleteLater()
-        qapp.processEvents()
+    manager = SourceManager(host_window)
+    _drive_typed_path_navigation(qapp, target, manager.prompt_and_load_frames)
 
 
 @pytest.mark.parametrize("has_frame", [True, False])
-def test_open_stack_folder_accepts_a_typed_directory(qapp, tmp_path, monkeypatch, has_frame):
+def test_open_stack_folder_accepts_a_typed_directory(
+        qapp, tmp_path, monkeypatch, host_window, has_frame):
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QLabel, QLineEdit, QWidget
+    from PyQt6.QtWidgets import QLabel, QLineEdit
     from PIL import Image
     from controllers.source_manager import SourceManager
     from core.image_loader import ImageStackLoader
@@ -446,10 +401,9 @@ def test_open_stack_folder_accepts_a_typed_directory(qapp, tmp_path, monkeypatch
     saved, loaded, seen, invalid, errors = [], [], [], [], []
     monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
     monkeypatch.setattr(settings_store, "set_last_dialog_dir", saved.append)
-    window = QWidget()
-    manager = SourceManager(window)
-    window.ask_load_scale = False
-    window.load_scale_default = 1.0
+    manager = SourceManager(host_window)
+    host_window.ask_load_scale = False
+    host_window.load_scale_default = 1.0
 
     def load(**kwargs):
         worker = StackLoadWorker(ImageStackLoader(), folder=kwargs["folder"], scale=kwargs["scale"])
@@ -481,99 +435,57 @@ def test_open_stack_folder_accepts_a_typed_directory(qapp, tmp_path, monkeypatch
             if dialog is not None:
                 dialog.reject()
 
-    try:
-        QTimer.singleShot(0, choose)
-        manager.prompt_and_load_stack()
-        assert not errors
-        assert invalid[0][0]
-        assert invalid[0][1] == str(tmp_path / "missing")
-        assert seen[0][0], "Enter should navigate without closing the picker"
-        assert os.path.normcase(os.path.normpath(seen[0][1])) == os.path.normcase(str(target))
-        assert [os.path.normcase(os.path.normpath(path)) for path in saved] == [
-            os.path.normcase(str(target / "child"))
-        ]
-        (ok, message, frames, names), = loaded
-        if has_frame:
-            assert ok and names == ["frame.png"]
-            assert frames[0].shape == (8, 8, 3)
-        else:
-            assert not ok and not names
-            assert message == "No supported image files found in the folder"
-    finally:
-        window.close()
-        window.deleteLater()
-        qapp.processEvents()
+    QTimer.singleShot(0, choose)
+    manager.prompt_and_load_stack()
+    assert not errors
+    assert invalid[0][0]
+    assert invalid[0][1] == str(tmp_path / "missing")
+    assert seen[0][0], "Enter should navigate without closing the picker"
+    assert os.path.normcase(os.path.normpath(seen[0][1])) == os.path.normcase(str(target))
+    assert [os.path.normcase(os.path.normpath(path)) for path in saved] == [
+        os.path.normcase(str(target / "child"))
+    ]
+    (ok, message, frames, names), = loaded
+    if has_frame:
+        assert ok and names == ["frame.png"]
+        assert frames[0].shape == (8, 8, 3)
+    else:
+        assert not ok and not names
+        assert message == "No supported image files found in the folder"
 
 
-def test_batch_folder_picker_navigates_typed_path_on_enter(qapp, tmp_path, monkeypatch):
+def test_batch_folder_picker_navigates_typed_path_on_enter(qapp, tmp_path, monkeypatch, batch_dialog):
     from utils import file_dialogs
-    monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: False)
-    from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QLineEdit
     from utils.file_dialogs import FileDialog
-    from dialogs.batch import BatchProcessingDialog
 
+    monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: False)
     target = tmp_path / "stack 文件夹"
     target.mkdir()
-    batch = BatchProcessingDialog(None)
-    seen, errors = [], []
-
-    def navigate():
-        dialog = qapp.activeModalWidget()
-        try:
-            line = dialog.findChild(QLineEdit, "folderPathEdit")
-            line.setText(str(target))
-            QTest.keyClick(line, Qt.Key.Key_Return)
-            seen.append((dialog.isVisible(), dialog.directory().absolutePath()))
-        except Exception as exc:
-            errors.append(exc)
-        finally:
-            if isinstance(dialog, FileDialog):
-                dialog.reject()
-
-    try:
-        QTimer.singleShot(0, navigate)
-        batch.add_folders()
-        assert not errors
-        assert seen[0][0], "Enter should navigate without closing the picker"
-        assert os.path.normcase(os.path.normpath(seen[0][1])) == os.path.normcase(str(target))
-    finally:
-        batch.close()
-        batch.deleteLater()
-        qapp.processEvents()
+    _drive_typed_path_navigation(qapp, target, batch_dialog.add_folders, dialog_type=FileDialog)
 
 
-def test_batch_fusion_noop_entry_is_no_fusion_not_no_alignment(qapp):
+def test_batch_fusion_noop_entry_is_no_fusion_not_no_alignment(batch_dialog):
     """The fusion dropdown's no-op entry must not read like registration's."""
-    from dialogs.batch import BatchProcessingDialog
     from locales import trans
 
-    dialog = BatchProcessingDialog(None)
-    try:
-        fusion_none = dialog.fusion_combo.findData('none')
-        assert fusion_none >= 0
-        assert dialog.fusion_combo.itemText(fusion_none) == trans.t('radio_no_fusion')
-        assert dialog.fusion_combo.itemData(
-            fusion_none, Qt.ItemDataRole.ToolTipRole) == trans.t('radio_no_fusion_hint')
-        align_none = dialog.align_combo.findData('none')
-        assert align_none >= 0
-        assert dialog.align_combo.itemText(align_none) == trans.t('check_align_none')
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    fusion_none = batch_dialog.fusion_combo.findData('none')
+    assert fusion_none >= 0
+    assert batch_dialog.fusion_combo.itemText(fusion_none) == trans.t('radio_no_fusion')
+    assert batch_dialog.fusion_combo.itemData(
+        fusion_none, Qt.ItemDataRole.ToolTipRole) == trans.t('radio_no_fusion_hint')
+    align_none = batch_dialog.align_combo.findData('none')
+    assert align_none >= 0
+    assert batch_dialog.align_combo.itemText(align_none) == trans.t('check_align_none')
 
 
-def test_batch_sharpen_strength_is_seeded_and_retained(qapp):
-    from PyQt6.QtWidgets import QWidget
+def test_batch_sharpen_strength_is_seeded_and_retained(qapp, host_window):
     from dialogs.batch import BatchProcessingDialog
 
-    parent = QWidget()
-    parent.current_fusion_method = lambda: 'openfocus_a'
-    parent.current_alignment_method = lambda: 'none'
-    parent.sharpen_output = False
-    parent.sharpen_strength = 155
-    dialog = BatchProcessingDialog(parent)
+    host_window.current_fusion_method = lambda: 'openfocus_a'
+    host_window.current_alignment_method = lambda: 'none'
+    host_window.sharpen_output = False
+    host_window.sharpen_strength = 155
+    dialog = BatchProcessingDialog(host_window)
     try:
         spin = dialog.sharpen_strength_spin
         assert not spin.isEnabled() and spin.value() == 155
@@ -590,11 +502,10 @@ def test_batch_sharpen_strength_is_seeded_and_retained(qapp):
         assert runtime['sharpen_strength'] == 125
         dialog.chk_sharpen_output.setChecked(True)
         assert spin.isEnabled() and spin.value() == 125
-        assert parent.sharpen_strength == 155
+        assert host_window.sharpen_strength == 155
     finally:
         dialog.close()
         dialog.deleteLater()
-        parent.deleteLater()
         qapp.processEvents()
 
 
@@ -631,10 +542,10 @@ def test_batch_fusion_only_options_follow_the_selected_method(qapp, monkeypatch)
 
         dialog.chk_reverse_order.setChecked(True)
         index = dialog.fusion_combo.findData('stackmffv2')
+        assert index >= 0
         dialog.fusion_combo.setCurrentIndex(index)
         assert not dialog.chk_reverse_order.isEnabled()
-        assert dialog.chk_reverse_order.toolTip() == trans.t(
-            'chk_reverse_order_locked_hint')
+        assert dialog.chk_reverse_order.toolTip() == trans.t('chk_reverse_order_locked_hint')
         assert dialog.chk_reverse_order.isChecked(), (
             "locking must not overwrite the stored preference")
 
@@ -647,32 +558,23 @@ def test_batch_fusion_only_options_follow_the_selected_method(qapp, monkeypatch)
         qapp.processEvents()
 
 
-def test_batch_exposure_uses_method_choices_and_keeps_drafts(qapp):
-    from types import SimpleNamespace
-    from dialogs.batch import BatchProcessingDialog
-
-    dialog = BatchProcessingDialog(None)
-    dialog.parent_window = SimpleNamespace(
+def test_batch_exposure_uses_method_choices_and_keeps_drafts(batch_dialog):
+    batch_dialog.parent_window = SimpleNamespace(
         brightness_option_for=lambda option, method: method != 'openfocus_a')
-    try:
-        _select_fusion(dialog, 'openfocus_a')
-        assert not dialog.chk_exposure_match.isChecked()
-        assert not dialog.get_processing_settings()['runtime_settings']['exposure_match']
-        _select_fusion(dialog, 'openfocus_b')
-        assert dialog.chk_exposure_match.isChecked()
-        dialog.chk_exposure_match.setChecked(False)
-        _select_fusion(dialog, 'none')
-        _select_fusion(dialog, 'openfocus_a')
-        assert not dialog.chk_exposure_match.isChecked()
-        dialog.chk_exposure_match.setChecked(True)
-        _select_fusion(dialog, 'openfocus_b')
-        assert not dialog.chk_exposure_match.isChecked()
-        _select_fusion(dialog, 'openfocus_a')
-        assert dialog.chk_exposure_match.isChecked()
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    _select_fusion(batch_dialog, 'openfocus_a')
+    assert not batch_dialog.chk_exposure_match.isChecked()
+    assert not batch_dialog.get_processing_settings()['runtime_settings']['exposure_match']
+    _select_fusion(batch_dialog, 'openfocus_b')
+    assert batch_dialog.chk_exposure_match.isChecked()
+    batch_dialog.chk_exposure_match.setChecked(False)
+    _select_fusion(batch_dialog, 'none')
+    _select_fusion(batch_dialog, 'openfocus_a')
+    assert not batch_dialog.chk_exposure_match.isChecked()
+    batch_dialog.chk_exposure_match.setChecked(True)
+    _select_fusion(batch_dialog, 'openfocus_b')
+    assert not batch_dialog.chk_exposure_match.isChecked()
+    _select_fusion(batch_dialog, 'openfocus_a')
+    assert batch_dialog.chk_exposure_match.isChecked()
 
 
 @pytest.mark.parametrize('method,expected', [
@@ -681,79 +583,61 @@ def test_batch_exposure_uses_method_choices_and_keeps_drafts(qapp):
 ])
 @pytest.mark.parametrize('enabled', [False, True])
 @pytest.mark.parametrize('reverse', [False, True])
-def test_batch_freezes_method_base_and_processing_order(qapp, method, expected, enabled, reverse):
-    from dialogs.batch import BatchProcessingDialog
+def test_batch_freezes_method_base_and_processing_order(
+        batch_dialog, method, expected, enabled, reverse):
     from core.workers import BatchWorker
 
-    dialog = BatchProcessingDialog(None)
     if method == 'guided_filter':
-        from types import SimpleNamespace
-        dialog.parent_window = SimpleNamespace(experimental_features=True)
-        dialog._apply_fusion_availability()
-    try:
-        _select_fusion(dialog, method)
-        dialog.chk_base_correct.setChecked(enabled)
-        dialog.chk_reverse_order.setChecked(reverse)
-        settings = dialog.get_processing_settings()
-        worker = BatchWorker([], 'custom', '', settings)
-        assert worker.runtime_settings['base_frame'] == (expected if enabled else 'none')
-        assert worker.runtime_settings['sort_mode'] == ('desc' if reverse else 'asc')
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+        batch_dialog.parent_window = SimpleNamespace(experimental_features=True)
+        batch_dialog._apply_fusion_availability()
+    _select_fusion(batch_dialog, method)
+    batch_dialog.chk_base_correct.setChecked(enabled)
+    batch_dialog.chk_reverse_order.setChecked(reverse)
+    settings = batch_dialog.get_processing_settings()
+    worker = BatchWorker([], 'custom', '', settings)
+    assert worker.runtime_settings['base_frame'] == (expected if enabled else 'none')
+    assert worker.runtime_settings['sort_mode'] == ('desc' if reverse else 'asc')
 
 
-def test_batch_grouping_conflicts_are_visible_before_start(qapp):
-    from dialogs.batch import BatchProcessingDialog
+def test_batch_grouping_conflicts_are_visible_before_start(batch_dialog):
     from locales import trans
 
-    dialog = BatchProcessingDialog(None)
-    try:
-        assert not dialog.chk_grouping.isEnabled()
-        assert dialog.group_note.text() == trans.t('batch_group_output_error')
+    assert not batch_dialog.chk_grouping.isEnabled()
+    assert batch_dialog.group_note.text() == trans.t('batch_group_output_error')
 
-        _select_fusion(dialog)
-        assert dialog.chk_grouping.isEnabled()
-        assert dialog.group_note.isHidden()
+    _select_fusion(batch_dialog)
+    assert batch_dialog.chk_grouping.isEnabled()
+    assert batch_dialog.group_note.isHidden()
 
-        dialog.chk_grouping.setChecked(True)
-        assert dialog.chk_grouping.isChecked()
-        assert not dialog.save_aligned_cb.isEnabled()
-        assert not dialog.save_aligned_cb.isChecked()
-        assert dialog.save_aligned_note.text() == trans.t(
-            'batch_group_output_error')
-        assert not dialog.save_aligned_note.isHidden()
+    batch_dialog.chk_grouping.setChecked(True)
+    assert batch_dialog.chk_grouping.isChecked()
+    assert not batch_dialog.save_aligned_cb.isEnabled()
+    assert not batch_dialog.save_aligned_cb.isChecked()
+    assert batch_dialog.save_aligned_note.text() == trans.t('batch_group_output_error')
+    assert not batch_dialog.save_aligned_note.isHidden()
 
-        dialog.chk_grouping.setChecked(False)
-        assert dialog.save_aligned_cb.isEnabled()
-        dialog.save_aligned_cb.setChecked(True)
-        assert not dialog.chk_grouping.isEnabled()
-        assert dialog.group_note.text() == trans.t('batch_group_output_error')
+    batch_dialog.chk_grouping.setChecked(False)
+    assert batch_dialog.save_aligned_cb.isEnabled()
+    batch_dialog.save_aligned_cb.setChecked(True)
+    assert not batch_dialog.chk_grouping.isEnabled()
+    assert batch_dialog.group_note.text() == trans.t('batch_group_output_error')
 
-        dialog.save_aligned_cb.setChecked(False)
-        assert dialog.chk_grouping.isEnabled()
+    batch_dialog.save_aligned_cb.setChecked(False)
+    assert batch_dialog.chk_grouping.isEnabled()
 
-        dialog.chk_grouping.setChecked(True)
-        dialog.rb_single_folder.setChecked(True)
-        assert not dialog.chk_grouping.isChecked()
-        assert not dialog.chk_grouping.isEnabled()
-        assert dialog.group_note.text() == trans.t('batch_group_split_error')
-        dialog.rb_multiple_folders.setChecked(True)
-        assert dialog.chk_grouping.isEnabled()
-        assert dialog.chk_grouping.isChecked(), (
-            "switching modes must not discard the grouping preference")
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
-
-
+    batch_dialog.chk_grouping.setChecked(True)
+    batch_dialog.rb_single_folder.setChecked(True)
+    assert not batch_dialog.chk_grouping.isChecked()
+    assert not batch_dialog.chk_grouping.isEnabled()
+    assert batch_dialog.group_note.text() == trans.t('batch_group_split_error')
+    batch_dialog.rb_multiple_folders.setChecked(True)
+    assert batch_dialog.chk_grouping.isEnabled()
+    assert batch_dialog.chk_grouping.isChecked(), (
+        "switching modes must not discard the grouping preference")
 
 
 def test_batch_disables_unavailable_methods_without_dropping_selection(
-        qapp, monkeypatch):
-    from PyQt6.QtWidgets import QWidget
+        qapp, monkeypatch, host_window):
     import core.multi_focus_fusion as mff
     import ui.algorithm_combo as algorithm_combo
     from dialogs.batch import BatchProcessingDialog
@@ -761,14 +645,13 @@ def test_batch_disables_unavailable_methods_without_dropping_selection(
 
     monkeypatch.setattr(mff, 'is_ai_fusion_available', lambda: False)
     monkeypatch.setattr(algorithm_combo, '_package_available', lambda _name: False)
-    parent = QWidget()
-    parent.experimental_features = True
-    parent.legacy_features = True
-    parent.current_fusion_method = lambda: 'stackmffv3'
-    parent.current_alignment_method = lambda: 'none'
-    parent.stack_reverse_order = False
-    parent.sharpen_output = False
-    dialog = BatchProcessingDialog(parent)
+    host_window.experimental_features = True
+    host_window.legacy_features = True
+    host_window.current_fusion_method = lambda: 'stackmffv3'
+    host_window.current_alignment_method = lambda: 'none'
+    host_window.stack_reverse_order = False
+    host_window.sharpen_output = False
+    dialog = BatchProcessingDialog(host_window)
     try:
         assert dialog.fusion_combo.currentData() == 'stackmffv3'
         for method in ('stackmff', 'stackmffv2', 'stackmffv3'):
@@ -786,36 +669,27 @@ def test_batch_disables_unavailable_methods_without_dropping_selection(
     finally:
         dialog.close()
         dialog.deleteLater()
-        parent.deleteLater()
         qapp.processEvents()
 
 
-def test_batch_depth_warning_only_appears_for_eight_bit_formats(qapp):
-    from dialogs.batch import BatchProcessingDialog
+def test_batch_depth_warning_only_appears_for_eight_bit_formats(batch_dialog):
     from locales import trans
 
-    dialog = BatchProcessingDialog(None)
-    try:
-        assert dialog.depth_hint.isHidden()
-        assert trans.t('export_depth_hint') in dialog.format_combo.toolTip()
-        for image_format in ('JPG', 'BMP', 'PNG', 'TIFF'):
-            dialog.format_combo.setCurrentText(image_format)
-            assert dialog.depth_hint.isHidden()
-            assert trans.t('export_depth_hint') in dialog.format_combo.toolTip()
-    finally:
-        dialog.close()
-        dialog.deleteLater()
+    assert batch_dialog.depth_hint.isHidden()
+    assert trans.t('export_depth_hint') in batch_dialog.format_combo.toolTip()
+    for image_format in ('JPG', 'BMP', 'PNG', 'TIFF'):
+        batch_dialog.format_combo.setCurrentText(image_format)
+        assert batch_dialog.depth_hint.isHidden()
+        assert trans.t('export_depth_hint') in batch_dialog.format_combo.toolTip()
 
 
-def test_split_preview_tracks_current_reference_paths(qapp, tmp_path):
+def test_split_preview_tracks_current_reference_paths(qapp, tmp_path, host_window):
     from dialogs.batch import BatchProcessingDialog
-    from PyQt6.QtWidgets import QWidget
 
-    parent = QWidget()
-    parent.experimental_features = True
-    parent.current_fusion_method = lambda: 'none'
-    parent.current_alignment_method = lambda: 'none'
-    dialog = BatchProcessingDialog(parent)
+    host_window.experimental_features = True
+    host_window.current_fusion_method = lambda: 'none'
+    host_window.current_alignment_method = lambda: 'none'
+    dialog = BatchProcessingDialog(host_window)
     try:
         paths = [str(tmp_path / name) for name in ('a.png', 'b.png', 'c.png', 'mask.png')]
         dialog.single_folder_images_with_times = [(path, None, float(i), os.path.basename(path))
@@ -832,14 +706,12 @@ def test_split_preview_tracks_current_reference_paths(qapp, tmp_path):
     finally:
         dialog.close()
         dialog.deleteLater()
-        parent.deleteLater()
         qapp.processEvents()
 
 
-def test_cancelled_import_signals_cannot_replace_new_request(qapp, monkeypatch):
+def test_cancelled_import_signals_cannot_replace_new_request(qapp, monkeypatch, batch_dialog):
     from PyQt6.QtCore import QObject, pyqtSignal
     from core import workers
-    from dialogs.batch import BatchProcessingDialog
 
     class ImportWorker(QObject):
         stack_loaded = pyqtSignal(object, object, object)
@@ -848,80 +720,73 @@ def test_cancelled_import_signals_cannot_replace_new_request(qapp, monkeypatch):
 
         def __init__(self, *args, **kwargs):
             super().__init__()
+
         def start(self):
             pass
+
         def cancel(self):
             pass
 
     monkeypatch.setattr(workers, 'BatchImportWorker', ImportWorker)
-    dialog = BatchProcessingDialog(None)
     received = []
-    try:
-        assert dialog._start_import('stack', folder_path='old', on_stack=lambda *args: received.append(args))
-        old = dialog._import_worker
-        old.stack_loaded.disconnect(dialog._on_import_stack_ready)
-        old.stack_loaded.connect(dialog._on_import_stack_ready, Qt.ConnectionType.QueuedConnection)
-        old.finished.disconnect(dialog._on_import_finished)
-        old.finished.connect(dialog._on_import_finished, Qt.ConnectionType.QueuedConnection)
-        old.stack_loaded.emit('old', [], 'error')
-        old.finished.emit()
-        dialog.cancel_imports()
-        assert dialog._start_import('stack', folder_path='new', on_stack=lambda *args: received.append(args))
-        new = dialog._import_worker
-        qapp.processEvents()
-        assert dialog._import_worker is new and dialog._import_busy
-        assert received == []
-        new.stack_loaded.emit('new', ['frame'], '')
-        assert received == [('new', ['frame'], '')]
-        new.finished.emit()
-        assert not dialog._import_busy
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    assert batch_dialog._start_import('stack', folder_path='old', on_stack=lambda *args: received.append(args))
+    old = batch_dialog._import_worker
+    old.stack_loaded.disconnect(batch_dialog._on_import_stack_ready)
+    old.stack_loaded.connect(batch_dialog._on_import_stack_ready, Qt.ConnectionType.QueuedConnection)
+    old.finished.disconnect(batch_dialog._on_import_finished)
+    old.finished.connect(batch_dialog._on_import_finished, Qt.ConnectionType.QueuedConnection)
+    old.stack_loaded.emit('old', [], 'error')
+    old.finished.emit()
+    batch_dialog.cancel_imports()
+    assert batch_dialog._start_import('stack', folder_path='new', on_stack=lambda *args: received.append(args))
+    new = batch_dialog._import_worker
+    qapp.processEvents()
+    assert batch_dialog._import_worker is new and batch_dialog._import_busy
+    assert received == []
+    new.stack_loaded.emit('new', ['frame'], '')
+    assert received == [('new', ['frame'], '')]
+    new.finished.emit()
+    assert not batch_dialog._import_busy
 
 
-def test_folder_thumbnail_queue_survives_active_import(qapp, monkeypatch):
+def test_folder_thumbnail_queue_survives_active_import(monkeypatch, batch_dialog):
     from PyQt6.QtCore import QObject, pyqtSignal
     from core import workers
-    from dialogs.batch import BatchProcessingDialog
 
     requests = []
+
     class ImportWorker(QObject):
         stack_loaded = pyqtSignal(object, object, object)
         folders_loaded = pyqtSignal(object)
         finished = pyqtSignal()
+
         def __init__(self, mode, **kwargs):
             super().__init__()
             requests.append(kwargs['folder_paths'])
+
         def start(self):
             pass
+
         def cancel(self):
             pass
 
     monkeypatch.setattr(workers, 'BatchImportWorker', ImportWorker)
-    dialog = BatchProcessingDialog(None)
-    try:
-        dialog.add_folders_to_list(['first'])
-        first = dialog._import_worker
-        dialog.add_folders_to_list(['second', 'third'])
-        assert requests == [['first']]
-        first.folders_loaded.emit([('first', None)])
-        first.finished.emit()
-        assert requests == [['first'], ['second', 'third']]
-        second = dialog._import_worker
-        second.folders_loaded.emit([('second', None), ('third', None)])
-        second.finished.emit()
-        assert not dialog._import_busy
-        assert dialog.folder_list.item(1).toolTip()
-    finally:
-        dialog.close()
-        dialog.deleteLater()
-        qapp.processEvents()
+    batch_dialog.add_folders_to_list(['first'])
+    first = batch_dialog._import_worker
+    batch_dialog.add_folders_to_list(['second', 'third'])
+    assert requests == [['first']]
+    first.folders_loaded.emit([('first', None)])
+    first.finished.emit()
+    assert requests == [['first'], ['second', 'third']]
+    second = batch_dialog._import_worker
+    second.folders_loaded.emit([('second', None), ('third', None)])
+    second.finished.emit()
+    assert not batch_dialog._import_busy
+    assert batch_dialog.folder_list.item(1).toolTip()
 
 
-def test_native_stack_folder_explains_nested_only_selection(qapp, tmp_path, monkeypatch):
-    from PyQt6.QtWidgets import QMessageBox, QWidget
+def test_native_stack_folder_explains_nested_only_selection(qapp, tmp_path, monkeypatch, host_window):
+    from PyQt6.QtWidgets import QMessageBox
     from controllers.source_manager import SourceManager
     from locales import trans
     from utils import file_dialogs, settings_store
@@ -931,8 +796,7 @@ def test_native_stack_folder_explains_nested_only_selection(qapp, tmp_path, monk
     (child / "frame.png").touch()
     monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
     shown = []
-    window = QWidget()
-    manager = SourceManager(window)
+    manager = SourceManager(host_window)
     monkeypatch.setattr(manager, "load_image_stack", lambda *a, **kw: pytest.fail("nested stack imported"))
 
     def inspect_message():
@@ -942,7 +806,7 @@ def test_native_stack_folder_explains_nested_only_selection(qapp, tmp_path, monk
             dialog.accept()
 
     def select_native(parent, caption, directory, multiple):
-        assert parent is window and caption == trans.t("single_stack_folder_title")
+        assert parent is host_window and caption == trans.t("single_stack_folder_title")
         assert directory == str(tmp_path) and not multiple
         QTimer.singleShot(0, inspect_message)
         return [str(tmp_path)]
@@ -950,14 +814,12 @@ def test_native_stack_folder_explains_nested_only_selection(qapp, tmp_path, monk
     monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: True)
     monkeypatch.setattr(file_dialogs, "_native_folder_paths", select_native)
     manager.prompt_and_load_stack()
-    window.deleteLater()
     assert shown == [(trans.t("single_stack_folder_count").format(count=0),
                       trans.t("single_stack_folder_nested"))]
 
 
 def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, monkeypatch):
     from locales import trans
-    from dialogs.batch import FolderImportDialog
 
     summary_keys = (
         "import_folder_summary_images",
@@ -984,15 +846,11 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
     (direct / "frame_02.png").write_bytes(b"b")
     (direct / "notes.txt").write_text("ignore", encoding="utf-8")
 
-    dlg_direct = FolderImportDialog(str(direct))
-    try:
+    with _folder_import_dialog(direct) as dlg_direct:
         assert dlg_direct.image_count == 2
         assert dlg_direct.subfolder_count == 0
         assert not dlg_direct.summary_label.isHidden()
         assert dlg_direct.summary_label.text() == trans.t("single_stack_folder_count").format(count=2)
-    finally:
-        dlg_direct.close()
-        dlg_direct.deleteLater()
 
     # 2. Mixed images + visible subfolders (ignores hidden dirs)
     mixed = tmp_path / "mixed_stack"
@@ -1003,16 +861,12 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
     (mixed / ".git").mkdir()
 
     monkeypatch.setattr(trans, "current_lang", "en")
-    dlg_mixed = FolderImportDialog(str(mixed))
-    try:
+    with _folder_import_dialog(mixed) as dlg_mixed:
         assert dlg_mixed.image_count == 1
         assert dlg_mixed.subfolder_count == 2
         assert dlg_mixed.summary_label.text() == trans.t("single_stack_folder_count").format(count=1)
         dlg_mixed.rb_batch.setChecked(True)
         assert dlg_mixed.summary_label.text() == "Found 1 images · 2 subfolders"
-    finally:
-        dlg_mixed.close()
-        dlg_mixed.deleteLater()
 
     # 3. Subfolders only (no direct images)
     sub_only = tmp_path / "batch_parent"
@@ -1020,8 +874,7 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
     (sub_only / "specimen_a").mkdir()
 
     monkeypatch.setattr(trans, "current_lang", "zh")
-    dlg_sub = FolderImportDialog(str(sub_only))
-    try:
+    with _folder_import_dialog(sub_only) as dlg_sub:
         assert dlg_sub.image_count == 0
         assert dlg_sub.subfolder_count == 1
         assert dlg_sub.summary_label.text() == (
@@ -1031,24 +884,17 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
         dlg_sub.rb_batch.setChecked(True)
         assert dlg_sub.ok_button.isEnabled()
         assert dlg_sub.summary_label.text() == "当前目录无图片 · 含 1 个子文件夹"
-    finally:
-        dlg_sub.close()
-        dlg_sub.deleteLater()
 
     # 4. Empty folder
     empty_dir = tmp_path / "empty_dir"
     empty_dir.mkdir()
-    dlg_empty = FolderImportDialog(str(empty_dir))
-    try:
+    with _folder_import_dialog(empty_dir) as dlg_empty:
         assert dlg_empty.image_count == 0
         assert dlg_empty.subfolder_count == 0
         assert dlg_empty.summary_label.text() == trans.t("single_stack_folder_count").format(count=0)
         assert dlg_empty.ok_button.isEnabled()
         dlg_empty.rb_batch.setChecked(True)
         assert dlg_empty.summary_label.text() == "当前目录未检测到支持的图片"
-    finally:
-        dlg_empty.close()
-        dlg_empty.deleteLater()
 
 
 def test_open_frames_filters_offer_each_file_type():
@@ -1067,8 +913,7 @@ def test_open_frames_filters_offer_each_file_type():
     ]
 
 
-def test_open_frames_picker_remembers_the_chosen_type(qapp, tmp_path, monkeypatch):
-    from PyQt6.QtWidgets import QWidget
+def test_open_frames_picker_remembers_the_chosen_type(tmp_path, monkeypatch, host_window):
     from controllers import source_manager
     from controllers.source_manager import SourceManager
     from utils import settings_store
@@ -1095,24 +940,19 @@ def test_open_frames_picker_remembers_the_chosen_type(qapp, tmp_path, monkeypatc
         return [str(frame)], jpeg
 
     monkeypatch.setattr(source_manager.FileDialog, "getOpenFileNames", choose)
-    window = QWidget()
-    manager = SourceManager(window)
+    manager = SourceManager(host_window)
     monkeypatch.setattr(manager, "_offer_ome_import", lambda paths: True)
-    try:
-        manager.prompt_and_load_frames()
-        manager.prompt_and_load_frames()
-        assert calls[0][1] == ""
-        assert calls[1][1].startswith("JPEG (")
-        assert calls[1][1] in calls[1][0]
-    finally:
-        window.close()
-        window.deleteLater()
-        qapp.processEvents()
+    manager.prompt_and_load_frames()
+    manager.prompt_and_load_frames()
+    assert calls[0][1] == ""
+    assert calls[1][1].startswith("JPEG (")
+    assert calls[1][1] in calls[1][0]
 
 
-def test_open_video_remembers_filter_across_language_change_and_cancel(qapp, tmp_path, monkeypatch):
+def test_open_video_remembers_filter_across_language_change_and_cancel(
+        qapp, tmp_path, monkeypatch, host_window):
     from PyQt6.QtCore import QSettings
-    from PyQt6.QtWidgets import QFileDialog, QWidget
+    from PyQt6.QtWidgets import QFileDialog
 
     from controllers.source_manager import SourceManager
     from locales import trans
@@ -1126,8 +966,7 @@ def test_open_video_remembers_filter_across_language_change_and_cancel(qapp, tmp
     monkeypatch.setattr(settings_store, "get_settings", lambda: settings)
     monkeypatch.setattr(settings_store, "get_last_dialog_dir", lambda: str(tmp_path))
     monkeypatch.setattr(trans, "current_lang", "en")
-    window = QWidget()
-    manager = SourceManager(window)
+    manager = SourceManager(host_window)
     opened = []
     monkeypatch.setattr(manager, "load_video_stack", opened.append)
     seen = []
@@ -1148,19 +987,15 @@ def test_open_video_remembers_filter_across_language_change_and_cancel(qapp, tmp
         QTimer.singleShot(0, choose)
         manager.prompt_and_load_video()
 
-    try:
-        use_picker(1, accept=True)
-        settings.sync()
-        settings = QSettings(settings_file, QSettings.Format.IniFormat)
-        monkeypatch.setattr(trans, "current_lang", "zh")
-        use_picker(0, accept=False)
-        use_picker(0, accept=True)
-        use_picker(1, accept=False)
-        assert seen[0].startswith("Video Files (")
-        assert seen[1:3] == ["所有文件 (*)", "所有文件 (*)"]
-        assert seen[3].startswith("视频文件 (")
-        assert [os.path.normcase(os.path.normpath(path)) for path in opened] == [
-            os.path.normcase(str(video))] * 2
-    finally:
-        window.deleteLater()
-        qapp.processEvents()
+    use_picker(1, accept=True)
+    settings.sync()
+    settings = QSettings(settings_file, QSettings.Format.IniFormat)
+    monkeypatch.setattr(trans, "current_lang", "zh")
+    use_picker(0, accept=False)
+    use_picker(0, accept=True)
+    use_picker(1, accept=False)
+    assert seen[0].startswith("Video Files (")
+    assert seen[1:3] == ["所有文件 (*)", "所有文件 (*)"]
+    assert seen[3].startswith("视频文件 (")
+    assert [os.path.normcase(os.path.normpath(path)) for path in opened] == [
+        os.path.normcase(str(video))] * 2

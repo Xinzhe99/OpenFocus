@@ -73,17 +73,10 @@ def _probe_with_controlled_capture(path, dimensions):
 
 def test_closing_scale_prompt_cancels_blocked_video_probe(qapp, tmp_path, monkeypatch):
     import threading
-    import time
     from multiprocessing import active_children
-    from PyQt6.QtTest import QTest
     from core import video_import
     from dialogs.settings import DownsampleDialog
-
-    def wait_until(predicate):
-        deadline = time.monotonic() + 20
-        while not predicate() and time.monotonic() < deadline:
-            QTest.qWait(10)
-        assert predicate()
+    from tests._support import wait_until
 
     reaped = threading.Event()
     probe = video_import.probe_video_dimensions
@@ -101,7 +94,7 @@ def test_closing_scale_prompt_cancels_blocked_video_probe(qapp, tmp_path, monkey
     opening = path.with_suffix('.opening')
     dialog = DownsampleDialog(source_video=str(path))
     try:
-        wait_until(lambda: opening.exists() and opening.stat().st_size > 0)
+        wait_until(lambda: opening.exists() and opening.stat().st_size > 0, timeout=20.0, qapp=qapp)
         pid = int(opening.read_text(encoding='ascii'))
     finally:
         dialog.reject()
@@ -110,7 +103,7 @@ def test_closing_scale_prompt_cancels_blocked_video_probe(qapp, tmp_path, monkey
 
     dialog = DownsampleDialog(source_video=str(tmp_path / 'healthy.mp4'))
     try:
-        wait_until(dialog.preset_buttons['4K'].isEnabled)
+        wait_until(dialog.preset_buttons['4K'].isEnabled, timeout=20.0, qapp=qapp)
         dialog.preset_buttons['4K'].click()
         assert dialog.get_scale_factor() == 0.5
         assert '4096 × 2304' in dialog.resolution_label.text()

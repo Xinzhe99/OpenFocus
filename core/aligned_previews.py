@@ -1,12 +1,12 @@
 """Bounded, geometrically registered previews for lazy alignment results."""
 from functools import partial
-
 import cv2
 import numpy as np
 
-from core.source_frames import (PREVIEW_EDGE, PreparedFrame, ProcessedFrame, RetainedFrame, SourceFrame,
-                                _ExposureGain, _crop_pixels, _normalize_frame, _small,
-                                ensure_preview, validate_frame_source)
+from core.source_frames import (
+    PREVIEW_EDGE, PreparedFrame, ProcessedFrame, RetainedFrame, SourceFrame,
+    _ExposureGain, _crop_pixels, _normalize_frame, _small, ensure_preview, validate_frame_source,
+)
 
 
 def _operation(frame):
@@ -15,17 +15,15 @@ def _operation(frame):
 
     if isinstance(frame, (PreparedFrame, RetainedFrame)):
         return 'snapshot', None
-    processor = frame.processor
-    if isinstance(processor, PerspectiveWarp):
-        return 'perspective', processor
-    if isinstance(processor, _ExposureGain):
-        return 'exposure', processor
-    if isinstance(processor, partial) and processor.func is _normalize_frame:
-        return 'normalize', processor
-    if isinstance(processor, partial) and processor.func is apply_alignment:
-        return 'alignment', processor
-    if isinstance(processor, partial) and processor.func is _crop_pixels:
-        return 'crop', processor
+    proc = frame.processor
+    if isinstance(proc, PerspectiveWarp):
+        return 'perspective', proc
+    if isinstance(proc, _ExposureGain):
+        return 'exposure', proc
+    if isinstance(proc, partial):
+        for fn, kind in ((_normalize_frame, 'normalize'), (apply_alignment, 'alignment'), (_crop_pixels, 'crop')):
+            if proc.func is fn:
+                return kind, proc
     return None, None
 
 
@@ -33,33 +31,20 @@ def can_preview(frame, *, is_display=False):
     """Whether all intervening operations can replay this source pixel domain."""
     while isinstance(frame, ProcessedFrame):
         kind, operation = _operation(frame)
-        if kind is None:
-            return False
-        if kind == 'exposure' and not operation.can_preview(is_display, frame.linear_metadata):
+        if kind is None or (kind == 'exposure' and not operation.can_preview(is_display, frame.linear_metadata)):
             return False
         frame = frame.source
     return isinstance(frame, (SourceFrame, np.ndarray))
 
 
 def _pixel_map(shape, preview_shape):
-    sx = shape[1] / preview_shape[1]
-    sy = shape[0] / preview_shape[0]
-    return np.array([[sx, 0., (sx - 1.) / 2.],
-                     [0., sy, (sy - 1.) / 2.], [0., 0., 1.]])
+    sx, sy = shape[1] / preview_shape[1], shape[0] / preview_shape[0]
+    return np.array([[sx, 0., (sx - 1.) / 2.], [0., sy, (sy - 1.) / 2.], [0., 0., 1.]])
 
 
 def registered_preview(frame, should_cancel=None, *, captured_only=False, edge=PREVIEW_EDGE,
                        source_capture=None):
-    """Return registered display pixels and their display-domain flag.
-
-    The reduced image is an approximation of the full warp; native-resolution
-    detail and exports continue to resolve the original processing chain.
-    Unknown processing is never replaced by an unprocessed source preview.
-    With captured_only, use the render's existing pixels even if its originals
-    have since moved. A missing capture stays missing.
-    ``source_capture`` supplies temporary (pixels, is_display) for the source
-    leaf without replacing the render's capture.
-    """
+    """Return registered display pixels and their display-domain flag."""
     if not captured_only:
         validate_frame_source(frame)
     return _registered_preview(frame, should_cancel, captured_only, edge, source_capture)
@@ -78,16 +63,13 @@ def _registered_preview(frame, should_cancel, captured_only, edge, source_captur
             if isinstance(frame, SourceFrame) and not frame.preview_is_available:
                 return None
             is_display = bool(getattr(frame, 'preview_is_display', False))
-        if image is None or not image.size:
-            return None
-        return _small(image, edge), is_display
-
+        return (_small(image, edge), is_display) if (image is not None and image.size) else None
     kind, operation = _operation(frame)
     if kind is None:
         return None
     geometry = kind in ('alignment', 'perspective', 'crop')
-    source = _registered_preview(frame.source, should_cancel, captured_only,
-                                 PREVIEW_EDGE if geometry else edge, source_capture)
+    source = _registered_preview(
+        frame.source, should_cancel, captured_only, PREVIEW_EDGE if geometry else edge, source_capture)
     if source is None or kind in ('snapshot', 'normalize'):
         return source
     image, is_display = source
@@ -115,10 +97,9 @@ def _registered_preview(frame, should_cancel, captured_only, edge, source_captur
         channels = options.get('channels')
         if channels is not None and image.ndim == 3:
             image = image[:, :, :channels]
-    source_map = _pixel_map(frame.source.shape, image.shape)
-    target_map = _pixel_map(frame.shape, out_shape)
-    mapping = np.linalg.inv(source_map) @ inverse @ target_map
-    result = cv2.warpPerspective(image, mapping, (out_shape[1], out_shape[0]),
-                                 flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
-                                 borderMode=cv2.BORDER_CONSTANT)
+    mapping = np.linalg.inv(_pixel_map(frame.source.shape, image.shape)) @ inverse @ _pixel_map(frame.shape, out_shape)
+    result = cv2.warpPerspective(
+        image, mapping, (out_shape[1], out_shape[0]),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_CONSTANT,
+    )
     return result, is_display

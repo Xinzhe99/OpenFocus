@@ -6,16 +6,13 @@ import sys
 
 def depth_cache_revision():
     """Identify the cache warmup for this installation and compiler setup."""
-    program = (Path(sys.executable) if getattr(sys, 'frozen', False)
-               else Path(__file__).with_name('_depth_kernel.py'))
+    program = Path(sys.executable) if getattr(sys, 'frozen', False) else Path(__file__).with_name('_depth_kernel.py')
     try:
         stat = program.stat()
     except OSError:
         return None
-    options = tuple(os.environ.get(key) for key in (
-        'NUMBA_CACHE_DIR', 'NUMBA_CPU_NAME', 'NUMBA_CPU_FEATURES'))
-    return repr((str(program), stat.st_mtime_ns, stat.st_size,
-                 sys.implementation.cache_tag, options))
+    opts = tuple(os.environ.get(k) for k in ('NUMBA_CACHE_DIR', 'NUMBA_CPU_NAME', 'NUMBA_CPU_FEATURES'))
+    return repr((str(program), stat.st_mtime_ns, stat.st_size, sys.implementation.cache_tag, opts))
 
 
 def warm_depth_cache():

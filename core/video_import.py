@@ -10,43 +10,31 @@ import time
 import cv2
 import numpy as np
 
-
 SUPPORTED_VIDEO_FORMATS = frozenset({'.mp4', '.avi', '.mov', '.mkv', '.wmv', '.flv', '.webm'})
-_WRITE_CHUNK_BYTES = 16 * 1024 * 1024
-_SPACE_CHECK_QUANTUM = 64 * 1024 * 1024
+_WRITE_CHUNK_BYTES, _SPACE_CHECK_QUANTUM = 16 * 1024 * 1024, 64 * 1024 * 1024
 _SPAWN = multiprocessing.get_context('spawn')
-
+_FAILURE_EXACT = {
+    'Video file does not exist': 'video_not_found',
+    'Failed to open video file': 'video_open_failed',
+    'No frames could be extracted from the video': 'no_video_frames',
+}
 
 def is_video_file(filepath: str) -> bool:
     """Return True when ``filepath`` carries a supported video extension."""
     return os.path.splitext(os.fspath(filepath))[1].lower() in SUPPORTED_VIDEO_FORMATS
 
-
 def video_failure_outcome(message: str | None) -> str:
     """Map a video import failure message to an allowlisted diagnostic outcome."""
-    text = str(message or '')
-    if text == 'Video file does not exist':
-        return 'video_not_found'
+    if (text := str(message or '')) in _FAILURE_EXACT:
+        return _FAILURE_EXACT[text]
     if text.startswith('Unsupported video format:'):
         return 'unsupported_video_format'
-    if text == 'Failed to open video file':
-        return 'video_open_failed'
-    if text == 'No frames could be extracted from the video':
-        return 'no_video_frames'
-    if text.startswith('Video decoder exited unexpectedly'):
-        return 'video_decoder_exited'
-    return 'video_decode_failed'
-
-
-def _available_disk_bytes(directory: Path) -> int:
-    usage = shutil.disk_usage(directory)
-    reserve = max(1024 ** 3, min(usage.total // 20, 4 * 1024 ** 3))
-    return max(0, usage.free - reserve)
-
+    return 'video_decoder_exited' if text.startswith('Video decoder exited unexpectedly') else 'video_decode_failed'
 
 def _ensure_disk_space(directory: Path, required_bytes: int) -> None:
     try:
-        available = _available_disk_bytes(directory)
+        usage = shutil.disk_usage(directory)
+        available = max(0, usage.free - max(1024 ** 3, min(usage.total // 20, 4 * 1024 ** 3)))
     except OSError as exc:
         from core.frame_storage import ScratchSpaceError
         raise ScratchSpaceError(directory, required_bytes, None, str(exc)) from exc
@@ -54,52 +42,37 @@ def _ensure_disk_space(directory: Path, required_bytes: int) -> None:
         from core.frame_storage import ScratchSpaceError
         raise ScratchSpaceError(directory, required_bytes, available)
 
-
 def _write_frame_bytes(fd: int, frame: np.ndarray) -> int:
     array = frame if frame.flags.c_contiguous else np.ascontiguousarray(frame)
-    nbytes = array.nbytes
-    if not nbytes:
+    if not (nbytes := array.nbytes):
         return 0
     view = memoryview(array).cast('B')
     while view:
-        written = os.write(fd, view[:_WRITE_CHUNK_BYTES])
-        if written <= 0:
+        if (written := os.write(fd, view[:_WRITE_CHUNK_BYTES])) <= 0:
             raise OSError('Frame write made no progress')
         view = view[written:]
     return nbytes
 
-
 def _downscale_video_frame(frame: np.ndarray, scale_factor: float) -> np.ndarray:
     if scale_factor != 1.0 and 0 < scale_factor < 1.0:
-        width = max(1, int(frame.shape[1] * scale_factor))
-        height = max(1, int(frame.shape[0] * scale_factor))
-        return cv2.resize(frame, (width, height), interpolation=cv2.INTER_AREA)
+        return cv2.resize(frame, (max(1, int(frame.shape[1] * scale_factor)),
+                                  max(1, int(frame.shape[0] * scale_factor))), interpolation=cv2.INTER_AREA)
     return frame
 
-
-def _decode_video_file(video_path: str, scale: float, pixels_path: Path,
-                       on_progress=None):
-    """Decode ``video_path`` to raw C-order frames in ``pixels_path``."""
+def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_progress=None):
     video_path = os.fspath(video_path)
     if not os.path.isfile(video_path):
         return False, "Video file does not exist", []
     if not is_video_file(video_path):
-        ext = os.path.splitext(video_path)[1].lower()
-        return False, f"Unsupported video format: {ext}", []
-
+        return False, f"Unsupported video format: {os.path.splitext(video_path)[1].lower()}", []
     cap = cv2.VideoCapture(video_path)
-    layouts = []
-    frame_index = 0
-    verified_bytes = 0
-    written_bytes = 0
-    directory = pixels_path.parent
+    layouts, frame_index, verified_bytes, written_bytes, directory = [], 0, 0, 0, pixels_path.parent
     try:
         if not cap.isOpened():
             return False, "Failed to open video file", []
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         if on_progress is not None:
             on_progress(0, max(0, total_frames))
-
         with pixels_path.open('wb', buffering=0) as stream:
             fd = stream.fileno()
             while True:
@@ -109,9 +82,8 @@ def _decode_video_file(video_path: str, scale: float, pixels_path: Path,
                 scaled = _downscale_video_frame(frame, scale)
                 needed = scaled.nbytes
                 if written_bytes + needed > verified_bytes:
-                    reserve_ahead = max(needed, _SPACE_CHECK_QUANTUM)
-                    if frame_index == 0 and total_frames > 1:
-                        reserve_ahead = max(reserve_ahead, needed * total_frames)
+                    reserve_ahead = max(needed, _SPACE_CHECK_QUANTUM,
+                                        needed * total_frames if frame_index == 0 and total_frames > 1 else 0)
                     try:
                         _ensure_disk_space(directory, reserve_ahead)
                         verified_bytes = written_bytes + reserve_ahead
@@ -125,20 +97,15 @@ def _decode_video_file(video_path: str, scale: float, pixels_path: Path,
                     on_progress(frame_index, max(0, total_frames))
     finally:
         cap.release()
-
     if not frame_index:
         return False, "No frames could be extracted from the video", []
-
-    message = f"Loaded {frame_index} frame(s) from video"
-    if total_frames > 0 and frame_index < total_frames:
-        message += f" (expected: {total_frames})"
+    message = f"Loaded {frame_index} frame(s) from video" + (
+        f" (expected: {total_frames})" if 0 < total_frames and frame_index < total_frames else "")
     if on_progress is not None:
         on_progress(frame_index, frame_index)
     return True, message, layouts
 
-
-def _extract_thumbnail_frame(video_path: str, scale_factor: float = 1.0,
-                             max_edge: int = 60):
+def _extract_thumbnail_frame(video_path: str, scale_factor: float = 1.0, max_edge: int = 60):
     if not os.path.isfile(video_path) or not is_video_file(video_path):
         return None
     cap = cv2.VideoCapture(video_path)
@@ -153,19 +120,26 @@ def _extract_thumbnail_frame(video_path: str, scale_factor: float = 1.0,
     height, width = frame.shape[:2]
     full_edge = max(height, width)
     factor = scale_factor if 0 < scale_factor < 1.0 else 1.0
-    edge = min(max_edge, max(1, round(full_edge * factor)))
-    ratio = min(1.0, edge / full_edge)
-    if ratio < 1.0:
-        frame = cv2.resize(
-            frame,
-            (max(1, round(width * ratio)), max(1, round(height * ratio))),
-            interpolation=cv2.INTER_AREA,
-        )
+    if (ratio := min(1.0, min(max_edge, max(1, round(full_edge * factor))) / full_edge)) < 1.0:
+        frame = cv2.resize(frame, (max(1, round(width * ratio)), max(1, round(height * ratio))),
+                           interpolation=cv2.INTER_AREA)
     return np.ascontiguousarray(frame)
 
+def _reap_process(process, grace: float = 0.0) -> None:
+    if process is None:
+        return
+    try:
+        if process.pid is not None:
+            if grace > 0 and process.is_alive():
+                process.join(timeout=grace)
+            if process.is_alive():
+                process.kill()
+            process.join()
+        process.close()
+    except (OSError, ValueError):
+        pass
 
 def _run_child(target, args, should_cancel, *, on_poll=None):
-    """Return the exit code, or None once a cancelled child has been reaped."""
     if should_cancel():
         return None
     process = _SPAWN.Process(target=target, args=args, name='OpenFocus video', daemon=True)
@@ -179,29 +153,20 @@ def _run_child(target, args, should_cancel, *, on_poll=None):
                 return process.exitcode
         return None
     finally:
-        if process.pid is not None:
-            if process.is_alive():
-                process.kill()
-            process.join()
-        process.close()
+        _reap_process(process)
 
-
-def _decode_video_child(video_path, scale, pixels_path, result_path, progress=None):
-    pixels_path = Path(pixels_path)
-    result_path = Path(result_path)
-    report_progress = None
-    if progress is not None:
-        def report_progress(done, total):
-            progress[1] = max(0, total)
-            progress[0] = done
-
+def _write_decode_result(video_path, scale, pixels_path, result_path, on_progress):
     try:
-        ok, message, layouts = _decode_video_file(video_path, scale, pixels_path, report_progress)
+        ok, message, layouts = _decode_video_file(video_path, scale, Path(pixels_path), on_progress)
     except Exception as exc:
         ok, message, layouts = False, str(exc), []
-    with result_path.open('w', encoding='utf-8') as stream:
+    with Path(result_path).open('w', encoding='utf-8') as stream:
         json.dump((ok, message, layouts if ok else []), stream)
 
+def _decode_video_child(video_path, scale, pixels_path, result_path, progress=None):
+    def report(done, total):
+        progress[1], progress[0] = max(0, total), done
+    _write_decode_result(video_path, scale, pixels_path, result_path, report if progress is not None else None)
 
 def _video_session_child(connection):
     try:
@@ -212,52 +177,35 @@ def _video_session_child(connection):
                 break
             if request is None or request[0] == 'shutdown':
                 break
-            kind = request[0]
-            if kind == 'decode':
+            if request[0] == 'decode':
                 _, video_path, scale, pixels_path, result_path, want_progress = request
                 last_emit = 0.0
 
                 def on_progress(done, total):
                     nonlocal last_emit
-                    now = time.monotonic()
-                    if done == 0 or done == total or now - last_emit >= 0.05:
-                        last_emit = now
+                    if done == 0 or done == total or (now := time.monotonic()) - last_emit >= 0.05:
+                        last_emit = time.monotonic() if done in (0, total) else now
                         connection.send(('progress', int(done), int(total)))
 
-                try:
-                    ok, message, layouts = _decode_video_file(
-                        video_path, scale, Path(pixels_path),
-                        on_progress if want_progress else None,
-                    )
-                except Exception as exc:
-                    ok, message, layouts = False, str(exc), []
-                with Path(result_path).open('w', encoding='utf-8') as stream:
-                    json.dump((ok, message, layouts if ok else []), stream)
+                _write_decode_result(video_path, scale, pixels_path, result_path,
+                                     on_progress if want_progress else None)
                 connection.send(('done',))
-            elif kind == 'thumbnail':
+            elif request[0] == 'thumbnail':
                 _, video_path, scale_factor, max_edge = request
                 try:
                     thumb = _extract_thumbnail_frame(video_path, scale_factor, max_edge)
                 except Exception:
                     thumb = None
-                if thumb is None:
-                    connection.send(('thumbnail', False, b'', (), ''))
-                else:
-                    connection.send(('thumbnail', True, thumb.tobytes(), thumb.shape, thumb.dtype.str))
+                connection.send(('thumbnail', False, b'', (), '') if thumb is None else
+                                ('thumbnail', True, thumb.tobytes(), thumb.shape, thumb.dtype.str))
     finally:
         connection.close()
 
-
 class VideoDecodeSession:
-    """Reusable out-of-process video decoder for batch jobs and thumbnail scans.
-
-    Spawns at most one lightweight child process (importing only OpenCV/NumPy)
-    and kills it immediately if ``should_cancel()`` trips during a blocked read.
-    """
+    """Reusable out-of-process video decoder for batch jobs and thumbnail scans."""
 
     def __init__(self):
-        self._process = None
-        self._conn = None
+        self._process = self._conn = None
 
     def __enter__(self):
         return self
@@ -270,12 +218,8 @@ class VideoDecodeSession:
             return
         self.close()
         parent_conn, child_conn = _SPAWN.Pipe()
-        process = _SPAWN.Process(
-            target=_video_session_child,
-            args=(child_conn,),
-            name='OpenFocus video session',
-            daemon=True,
-        )
+        process = _SPAWN.Process(target=_video_session_child, args=(child_conn,),
+                                 name='OpenFocus video session', daemon=True)
         try:
             process.start()
         except Exception:
@@ -283,75 +227,54 @@ class VideoDecodeSession:
             child_conn.close()
             raise
         child_conn.close()
-        self._process = process
-        self._conn = parent_conn
+        self._process, self._conn = process, parent_conn
 
-    def _kill(self):
-        conn, self._conn = self._conn, None
-        process, self._process = self._process, None
+    def _send(self, payload):
+        self._ensure_started()
+        try:
+            self._conn.send(payload)
+        except (OSError, BrokenPipeError):
+            self._kill()
+            self._ensure_started()
+            self._conn.send(payload)
+
+    def _kill(self, grace: float = 0.0):
+        conn, self._conn, process, self._process = self._conn, None, self._process, None
         if conn is not None:
             try:
                 conn.close()
             except OSError:
                 pass
-        if process is not None:
-            try:
-                if process.pid is not None:
-                    if process.is_alive():
-                        process.kill()
-                    process.join()
-                process.close()
-            except (OSError, ValueError):
-                pass
+        _reap_process(process, grace=grace)
 
     def close(self):
-        conn, self._conn = self._conn, None
-        process, self._process = self._process, None
-        if conn is not None:
+        if self._conn is not None and self._process is not None and self._process.is_alive():
             try:
-                if process is not None and process.is_alive():
-                    conn.send(('shutdown',))
+                self._conn.send(('shutdown',))
             except (OSError, EOFError, BrokenPipeError):
                 pass
-            try:
-                conn.close()
-            except OSError:
-                pass
-        if process is not None:
-            try:
-                if process.pid is not None:
-                    if process.is_alive():
-                        process.join(timeout=0.5)
-                    if process.is_alive():
-                        process.kill()
-                    process.join()
-                process.close()
-            except (OSError, ValueError):
-                pass
+        self._kill(grace=0.5)
 
     def _await_response(self, should_cancel, on_message):
         while not should_cancel():
-            conn = self._conn
-            process = self._process
+            conn, process = self._conn, self._process
             if conn is None or process is None:
                 return False, None
             if conn.poll(0.05):
                 try:
-                    msg = conn.recv()
+                    done, payload = on_message(conn.recv())
                 except (EOFError, OSError):
                     code = process.exitcode
                     self._kill()
                     return False, code
-                done, payload = on_message(msg)
                 if done:
                     return True, payload
             elif not process.is_alive():
                 while conn.poll(0):
                     try:
-                        msg = conn.recv()
+                        done, payload = on_message(conn.recv())
                     except (EOFError, OSError):
                         break
-                    done, payload = on_message(msg)
                     if done:
                         return True, payload
                 code = process.exitcode
@@ -365,19 +288,8 @@ class VideoDecodeSession:
         """Run one decode inside the warm child. Return exit code or None on cancel."""
         if should_cancel():
             return None
-        self._ensure_started()
-        try:
-            self._conn.send((
-                'decode', os.fspath(video_path), float(scale),
-                str(pixels_path), str(result_path), progress_callback is not None,
-            ))
-        except (OSError, BrokenPipeError):
-            self._kill()
-            self._ensure_started()
-            self._conn.send((
-                'decode', os.fspath(video_path), float(scale),
-                str(pixels_path), str(result_path), progress_callback is not None,
-            ))
+        self._send(('decode', os.fspath(video_path), float(scale),
+                    str(pixels_path), str(result_path), progress_callback is not None))
 
         def handle(msg):
             if msg[0] == 'progress' and progress_callback is not None:
@@ -386,67 +298,45 @@ class VideoDecodeSession:
                 except Exception:
                     pass
                 return False, None
-            if msg[0] == 'done':
-                return True, 0
-            return False, None
+            return (True, 0) if msg[0] == 'done' else (False, None)
 
         ok, status = self._await_response(should_cancel, handle)
         if ok is None or should_cancel():
             return None
-        if ok:
-            return 0
-        return status if status not in (None, 0) else 1
+        return 0 if ok else (status if status not in (None, 0) else 1)
 
-    def thumbnail(self, video_path: str, scale_factor: float = 1.0,
-                  should_cancel=None, max_edge: int = 60):
+    def thumbnail(self, video_path: str, scale_factor: float = 1.0, should_cancel=None, max_edge: int = 60):
         """Extract a bounded frame-0 thumbnail from ``video_path``."""
         cancel_fn = should_cancel or (lambda: False)
         if cancel_fn():
             return None
-        self._ensure_started()
-        try:
-            self._conn.send(('thumbnail', os.fspath(video_path), float(scale_factor), int(max_edge)))
-        except (OSError, BrokenPipeError):
-            self._kill()
-            self._ensure_started()
-            self._conn.send(('thumbnail', os.fspath(video_path), float(scale_factor), int(max_edge)))
+        self._send(('thumbnail', os.fspath(video_path), float(scale_factor), int(max_edge)))
 
         def handle(msg):
-            if msg[0] == 'thumbnail':
-                _, ok, raw, shape, dtype_str = msg
-                if not ok:
-                    return True, None
-                arr = np.frombuffer(raw, dtype=np.dtype(dtype_str)).reshape(shape).copy()
-                return True, arr
-            return False, None
+            if msg[0] != 'thumbnail':
+                return False, None
+            _, ok, raw, shape, dtype_str = msg
+            return (True, np.frombuffer(raw, dtype=np.dtype(dtype_str)).reshape(shape).copy()) if ok else (True, None)
 
         ok, thumb = self._await_response(cancel_fn, handle)
         return thumb if ok else None
 
-
-def extract_video_thumbnail(video_path: str, scale_factor: float = 1.0,
-                            should_cancel=None, *, session: VideoDecodeSession = None,
-                            max_edge: int = 60):
+def extract_video_thumbnail(video_path: str, scale_factor: float = 1.0, should_cancel=None, *,
+                            session: VideoDecodeSession = None, max_edge: int = 60):
     """Return a bounded BGR preview of frame 0 of ``video_path``, or None."""
     if session is not None:
         return session.thumbnail(video_path, scale_factor, should_cancel, max_edge=max_edge)
     with VideoDecodeSession() as own_session:
         return own_session.thumbnail(video_path, scale_factor, should_cancel, max_edge=max_edge)
 
-
 def load_video(video_path, scale, should_cancel, progress_callback=None, *, session=None):
     """Return ordered video frames in storage owned by the stack on success."""
     from core import frame_storage, scratch_registry
     from utils.logging_setup import get_logger
-
     logger = get_logger(__name__)
     directory = Path(tempfile.mkdtemp(prefix='openfocus-video-', dir=frame_storage.storage_directory()))
-    pixels_path = directory / 'openfocus-video-frames.bin'
-    result_path = directory / 'openfocus-video-result.json'
-    images = []
-    adopted = False
-    progress = None
-    last_reported = (-1, -1)
+    pixels_path, result_path = directory / 'openfocus-video-frames.bin', directory / 'openfocus-video-result.json'
+    images, adopted, progress, last_reported = [], False, None, (-1, -1)
 
     def poll_progress():
         nonlocal last_reported
@@ -464,19 +354,13 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
         for path in (directory, pixels_path, result_path):
             scratch_registry.register(path)
         if session is not None:
-            code = session.decode(
-                video_path, scale, pixels_path, result_path,
-                should_cancel, progress_callback=progress_callback,
-            )
+            code = session.decode(video_path, scale, pixels_path, result_path,
+                                  should_cancel, progress_callback=progress_callback)
         else:
             if progress_callback is not None:
                 progress = _SPAWN.Array('i', 2, lock=False)
-            code = _run_child(
-                _decode_video_child,
-                (video_path, scale, pixels_path, result_path, progress),
-                should_cancel,
-                on_poll=poll_progress if progress is not None else None,
-            )
+            code = _run_child(_decode_video_child, (video_path, scale, pixels_path, result_path, progress),
+                              should_cancel, on_poll=poll_progress if progress is not None else None)
         if code is None or should_cancel():
             return False, 'CANCELLED', []
         if code != 0:
@@ -486,20 +370,17 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
         result_path.unlink()
         if not ok:
             return False, message, []
-
         offset = 0
         for shape, dtype in layouts:
             if should_cancel():
                 return False, 'CANCELLED', []
-            strides = [0] * len(shape)
-            frame_size = np.dtype(dtype).itemsize
+            strides, frame_size = [0] * len(shape), np.dtype(dtype).itemsize
             for axis in range(len(shape) - 1, -1, -1):
                 strides[axis] = frame_size
                 frame_size *= shape[axis]
-            images.append(frame_storage.open_frame({
-                'path': pixels_path, 'shape': shape, 'dtype': dtype, 'offset': offset,
-                'strides': strides, 'cleanup_directory': directory,
-            }, owned=True))
+            images.append(frame_storage.open_frame({'path': pixels_path, 'shape': shape, 'dtype': dtype,
+                                                    'offset': offset, 'strides': strides,
+                                                    'cleanup_directory': directory}, owned=True))
             offset += frame_size
         if should_cancel():
             return False, 'CANCELLED', []
@@ -517,21 +398,16 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
             except OSError:
                 logger.warning('Could not remove video import scratch', exc_info=True)
 
-
 def _probe_video_child(video_path, dimensions):
     capture = cv2.VideoCapture(video_path)
     try:
         if capture.isOpened():
-            dimensions[0] = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-            dimensions[1] = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            dimensions[0], dimensions[1] = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
     finally:
         capture.release()
-
 
 def probe_video_dimensions(video_path, should_cancel):
     """Inspect video geometry for presets while the scale dialog is open."""
     dimensions = _SPAWN.Array('i', 2, lock=False)
     code = _run_child(_probe_video_child, (video_path, dimensions), should_cancel)
-    if code == 0 and not should_cancel() and all(value > 0 for value in dimensions):
-        return tuple(dimensions)
-    return None
+    return tuple(dimensions) if code == 0 and not should_cancel() and all(v > 0 for v in dimensions) else None

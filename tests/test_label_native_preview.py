@@ -38,6 +38,18 @@ class RegionWorker(QObject):
             self.finished.emit()
 
 
+def _dpr_preview(dpr: float):
+    class Preview(LabelPreview):
+        def devicePixelRatioF(self):
+            return dpr
+
+        def setPixmap(self, pixmap):
+            self._supplied_dpr = pixmap.devicePixelRatioF()
+            super().setPixmap(pixmap)
+
+    return Preview()
+
+
 @pytest.mark.parametrize('dpr', [1.0, 1.25, 2.0])
 def test_native_uses_source_domain_and_rejects_stale_tiles(qapp, monkeypatch, tmp_path, dpr):
     from core import source_previews
@@ -46,13 +58,7 @@ def test_native_uses_source_domain_and_rejects_stale_tiles(qapp, monkeypatch, tm
     preview_pixels = np.full((96, 144, 3), 12, np.uint8)
     source = SourceFrame(str(tmp_path / "source.png"), 0, (8000, 12000, 3),
                          np.dtype("uint8"), preview_pixels, (0, 0))
-    class Preview(LabelPreview):
-        def devicePixelRatioF(self):
-            return dpr
-        def setPixmap(self, pixmap):
-            self._supplied_dpr = pixmap.devicePixelRatioF()
-            super().setPixmap(pixmap)
-    widget = Preview()
+    widget = _dpr_preview(dpr)
     widget.resize(320, 220)
     widget.set_preview(source, {"enabled": False}, 0)
     assert widget._frame is preview_pixels
@@ -84,13 +90,7 @@ def test_large_viewport_requests_tiles_sequentially(qapp, monkeypatch, dpr):
     from core import source_previews
     monkeypatch.setattr(source_previews, "SourceRegionWorker", RegionWorker)
     monkeypatch.setattr(source_previews, "DISPLAY_REGION_MAX_SIDE", 64)
-    class Preview(LabelPreview):
-        def devicePixelRatioF(self):
-            return dpr
-        def setPixmap(self, pixmap):
-            self._supplied_dpr = pixmap.devicePixelRatioF()
-            super().setPixmap(pixmap)
-    widget = Preview()
+    widget = _dpr_preview(dpr)
     widget.resize(280, 190)
     widget.set_preview(np.zeros((400, 500, 3), np.uint8), {"enabled": False}, 0)
     widget.set_zoom_mode("actual")
@@ -120,11 +120,7 @@ def test_large_viewport_requests_tiles_sequentially(qapp, monkeypatch, dpr):
 
 @pytest.mark.parametrize("dpr", [1.0, 1.25, 2.0])
 def test_native_drag_uses_device_pixels(qapp, monkeypatch, dpr):
-    class Preview(LabelPreview):
-        def devicePixelRatioF(self):
-            return dpr
-
-    widget = Preview()
+    widget = _dpr_preview(dpr)
     widget._zoom_mode = "actual"
     widget._pan = (100.0, 100.0)
     widget._drag_start = QPointF(20, 20)

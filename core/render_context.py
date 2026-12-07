@@ -1,38 +1,25 @@
-"""Immutable provenance for a rendered fusion result.
-
-A retouch session must copy pixels from the frames that produced *this*
-result, not from whatever stack happens to be open later.  The render
-pipeline therefore records a `RenderContext` when it publishes an output:
-the frames actually fused (aligned, ROI-cropped, DCT-trimmed), their stable
-identifiers, and the mapping back into the result's pixel coordinates.
-
-Nothing here is UI code and nothing copies a full frame: the context holds
-references to the arrays the render already produced, except crops and trims.
-Those are stored independently (in memory, or as their own mapped file for
-mapped aligned frames) so releasing the full aligned frames really frees
-them while an output that was made from them stays in the history. Masks
-for registration fill are computed on demand by `SourceFrame.valid_mask`
-and cached by the caller, so opening the retouch dialog does not allocate
-one full-size mask per frame.
-"""
+"""Immutable provenance for a rendered fusion result."""
 from __future__ import annotations
 
-import time
-from threading import Lock
-import uuid
 from dataclasses import dataclass, field, fields
+from threading import Lock
+import time
 from typing import TYPE_CHECKING, Iterable, Optional, Sequence, Tuple
+import uuid
 
 if TYPE_CHECKING:
     from utils.sensor_cleanup import DefectRepairReport
-
 
 import cv2
 import numpy as np
 from core.algorithms import alignment_steps
 from core.frame_storage import create_frame, frame_region, is_mapped_frame, store_frame
 from core.source_frames import (
-    SourceFrame as LazySourceFrame, ProcessedFrame, crop_frame, resolve_frame, store_preview,
+    ProcessedFrame,
+    SourceFrame as LazySourceFrame,
+    crop_frame,
+    resolve_frame,
+    store_preview,
     without_retained_pixels,
 )
 
@@ -43,23 +30,15 @@ class _SourceRegion(LazySourceFrame):
     region: tuple = ()
 
     def full_resolution(self, *, should_cancel=None):
-        from core.registration import RegistrationCancelled
-        if should_cancel is not None and should_cancel():
-            raise RegistrationCancelled()
+        _check_cancel(should_cancel)
         x, y, width, height = self.region
         image = resolve_frame(self.source, should_cancel=should_cancel)
-        if should_cancel is not None and should_cancel():
-            raise RegistrationCancelled()
+        _check_cancel(should_cancel)
         return image[y:y + height, x:x + width]
 
 
 def display_image(image):
-    """Bounded display pixels for a lazy frame.
-
-    The GUI generates a missing preview on a worker thread (utils.frame_pixels,
-    which needs Qt); a headless install without PyQt6 builds it directly.
-    Imported here, not at module level, so the CLI's --auto-background and
-    `retouch replay` keep working without PyQt6."""
+    """Bounded display pixels for a lazy frame, working with or without PyQt6."""
     try:
         from utils.frame_pixels import preview_pixels
     except ImportError:
@@ -69,22 +48,17 @@ def display_image(image):
 
 
 def _source_region(image, x, y, width, height):
-    if isinstance(image, ProcessedFrame):
-        width = min(width, image.shape[1] - x)
-        height = min(height, image.shape[0] - y)
-        if width <= 0 or height <= 0:
-            return np.empty((0, 0) + image.shape[2:], dtype=image.dtype)
-        return crop_frame(image, x, y, width, height)
     if not isinstance(image, LazySourceFrame):
         return image[y:y + height, x:x + width]
-    width = min(width, image.shape[1] - x)
-    height = min(height, image.shape[0] - y)
+    width, height = min(width, image.shape[1] - x), min(height, image.shape[0] - y)
     if width <= 0 or height <= 0:
         return np.empty((0, 0) + image.shape[2:], dtype=image.dtype)
+    if isinstance(image, ProcessedFrame):
+        return crop_frame(image, x, y, width, height)
     crop = _sample_source_region(display_image(image), image.shape, x, y, width, height)
     values = {item.name: getattr(image, item.name) for item in fields(LazySourceFrame)}
-    values.update(shape=(height, width) + image.shape[2:],
-                  preview=store_preview(crop), source=image, region=(x, y, width, height))
+    values.update(shape=(height, width) + image.shape[2:], preview=store_preview(crop),
+                  source=image, region=(x, y, width, height))
     return _SourceRegion(**values)
 
 
@@ -92,15 +66,12 @@ def _sample_source_region(preview, source_shape, x, y, width, height):
     sx, sy = preview.shape[1] / source_shape[1], preview.shape[0] / source_shape[0]
     pw, ph = max(1, round(width * sx)), max(1, round(height * sy))
     if sx == sy == 1:
-        crop = preview[y:y + height, x:x + width]
-    else:
-        dx, dy = width * sx / pw, height * sy / ph
-        inverse = np.array([[dx, 0., x * sx + (dx - 1.) / 2.],
-                            [0., dy, y * sy + (dy - 1.) / 2.]])
-        crop = cv2.warpAffine(preview, inverse, (pw, ph),
-                              flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
-                              borderMode=cv2.BORDER_REPLICATE)
-    return crop
+        return preview[y:y + height, x:x + width]
+    dx, dy = width * sx / pw, height * sy / ph
+    inverse = np.array([[dx, 0., x * sx + (dx - 1.) / 2.], [0., dy, y * sy + (dy - 1.) / 2.]])
+    return cv2.warpAffine(preview, inverse, (pw, ph),
+                          flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                          borderMode=cv2.BORDER_REPLICATE)
 
 
 def new_context_id() -> str:
@@ -109,15 +80,7 @@ def new_context_id() -> str:
 
 @dataclass
 class SourceFrame:
-    """One frame as it participated in a render.
-
-    `image` is in the frame's own coordinates.  `offset_x`/`offset_y` place
-    its top-left corner in the result pixel domain (non-zero for an ROI
-    pasted back into a full image).  `aligned` asks consumers to treat
-    border-connected pure-black regions as registration fill rather than
-    sampleable content.
-    """
-
+    """One frame as it participated in a render."""
     frame_id: str
     name: str
     image: np.ndarray
@@ -142,11 +105,8 @@ class SourceFrame:
         return x - self.offset_x, y - self.offset_y
 
     def valid_mask(self, *, should_cancel=None) -> Optional[np.ndarray]:
-        """Boolean mask in frame coordinates, or None when every pixel is
-        sampleable.  Border-connected pure black is registration fill."""
-        if not self.aligned:
-            return None
-        return _alignment_valid_mask(self.image, should_cancel=should_cancel)
+        """Boolean mask in frame coordinates, or None when every pixel is sampleable."""
+        return _alignment_valid_mask(self.image, should_cancel=should_cancel) if self.aligned else None
 
 
 def _check_cancel(should_cancel):
@@ -166,14 +126,7 @@ def _has_black_border(color):
 
 
 def _alignment_valid_mask(image: np.ndarray, *, should_cancel=None) -> Optional[np.ndarray]:
-    """Mark border-connected all-zero regions as invalid.
-
-    A homography warp fills the uncovered border with zeros.  Connected
-    component labelling keeps *interior* black content sampleable: only
-    zero regions that reach the frame border are treated as fill.  Returns
-    None when no border fill exists, which is the common case and avoids
-    allocating a full-size mask.
-    """
+    """Mark border-connected all-zero regions as invalid; keep interior black sampleable."""
     _check_cancel(should_cancel)
     image = resolve_frame(image, should_cancel=should_cancel)
     _check_cancel(should_cancel)
@@ -182,15 +135,13 @@ def _alignment_valid_mask(image: np.ndarray, *, should_cancel=None) -> Optional[
     color = image[..., :3] if image.ndim == 3 else image
     if not _has_black_border(color):
         return None
-
     height, width = color.shape[:2]
     padded = np.empty((height + 2, width + 2), np.uint8)
-    padded[0, :] = padded[-1, :] = 255
-    padded[:, 0] = padded[:, -1] = 255
+    padded[0, :] = padded[-1, :] = padded[:, 0] = padded[:, -1] = 255
     zero = padded[1:-1, 1:-1]
     if (color.ndim == 2 or color.shape[2] == 3) and color.dtype in (np.uint8, np.uint16, np.float32, np.float64):
-        cv2.inRange(color, (0,) * (1 if color.ndim == 2 else 3),
-                    (0,) * (1 if color.ndim == 2 else 3), dst=zero)
+        zeros = (0,) * (1 if color.ndim == 2 else 3)
+        cv2.inRange(color, zeros, zeros, dst=zero)
     else:
         zero[:] = (np.all(color == 0, axis=2) if color.ndim == 3 else color == 0) * 255
     cv2.floodFill(padded, None, (0, 0), 127, flags=8)
@@ -201,7 +152,6 @@ def _alignment_valid_mask(image: np.ndarray, *, should_cancel=None) -> Optional[
 @dataclass(frozen=True)
 class RegistrationDispatch:
     """Devices used by a completed registration step."""
-
     method: str
     estimation: str
     warp: str
@@ -212,7 +162,6 @@ class RegistrationDispatch:
 @dataclass(frozen=True)
 class RegistrationDetails:
     """The original dispatch, and how this result obtained its alignment."""
-
     dispatch: Tuple[RegistrationDispatch, ...] = ()
     reuse: Optional[str] = None
     applied_warp: Optional[str] = None
@@ -221,7 +170,6 @@ class RegistrationDetails:
 @dataclass(frozen=True)
 class FusionDetails:
     """Parameters and spatial domain of a completed fusion dispatch."""
-
     algorithm: str
     input_size: Tuple[int, int]
     parameters: tuple
@@ -271,9 +219,7 @@ def _exact_fill_bounds(frame, crop):
         return None
     if isinstance(frame.source, ProcessedFrame):
         return None
-
-    if (type(processor) is PerspectiveWarp
-            and PerspectiveWarp.__call__ is _ORIGINAL_PERSPECTIVE_CALL
+    if (type(processor) is PerspectiveWarp and PerspectiveWarp.__call__ is _ORIGINAL_PERSPECTIVE_CALL
             and frame.source.dtype in (np.uint8, np.uint16)):
         a, b, tx, c, d, ty, p, q, r = processor.matrix
         if (a != 1 or d != 1 or r != 1 or b != 0 or c != 0 or p != 0 or q != 0
@@ -311,8 +257,7 @@ class RenderAlignmentMask:
         self._domain_shape = None
         for key, frame in self._pending.items():
             _check_cancel(should_cancel)
-            bounds = _exact_fill_bounds(frame, crop)
-            if bounds is not None:
+            if (bounds := _exact_fill_bounds(frame, crop)) is not None:
                 self._fill_bounds[key] = bounds
         if self._pending:
             frame = next(iter(self._pending.values()))
@@ -341,6 +286,10 @@ class RenderAlignmentMask:
         self._mask[top:bottom, right:] = False
         self._intersection = None
 
+    def _mark_failed(self):
+        self._failed = True
+        self._mask = None
+
     def capture(self, frame, pixels):
         key = id(frame)
         if key not in self._pending:
@@ -357,8 +306,7 @@ class RenderAlignmentMask:
                 if bounds is not None and pixels.shape[:2] == self._domain_shape:
                     left, top, right, bottom = bounds
                     inside = pixels[top:bottom, left:right]
-                    color = inside[..., :3] if inside.ndim == 3 else inside
-                    if not _has_black_border(color):
+                    if not _has_black_border(inside[..., :3] if inside.ndim == 3 else inside):
                         self._accumulate_bounds(bounds)
                         return
                 valid = _alignment_valid_mask(pixels, should_cancel=self._should_cancel)
@@ -369,8 +317,7 @@ class RenderAlignmentMask:
                     else:
                         np.logical_and(self._mask, valid, out=self._mask)
             except (OSError, MemoryError):
-                self._failed = True
-                self._mask = None
+                self._mark_failed()
 
     def complete(self):
         """Visit only sources a tiled or cached backend never borrowed whole."""
@@ -380,23 +327,20 @@ class RenderAlignmentMask:
             try:
                 self.capture(frame, resolve_frame(frame, should_cancel=self._should_cancel))
             except (OSError, MemoryError):
-                self._failed = True
-                self._mask = None
+                self._mark_failed()
         _check_cancel(self._should_cancel)
         if not self._failed:
             try:
                 self._apply_bounds()
             except (OSError, MemoryError):
-                self._failed = True
-                self._mask = None
+                self._mark_failed()
         _check_cancel(self._should_cancel)
         if self._mask is not None:
             self._mask.flags.writeable = False
         return self._mask, self._failed
 
 
-def store_rendered_focus(positions, scale, domain_shape, *, crop=None, transparent=None,
-                         should_cancel=None):
+def store_rendered_focus(positions, scale, domain_shape, *, crop=None, transparent=None, should_cancel=None):
     """Normalize merger-owned positions, reusing their mapping when possible."""
     height, width = domain_shape
     x0, y0, x1, y1 = 0, 0, width, height
@@ -405,8 +349,7 @@ def store_rendered_focus(positions, scale, domain_shape, *, crop=None, transpare
     if positions.shape != (y1 - y0, x1 - x0):
         raise ValueError('Merger focus positions do not match the fusion domain')
     x, y, w, h = crop if crop is not None else (0, 0, width, height)
-    left, top = max(x, x0), max(y, y0)
-    right, bottom = min(x + w, x1), min(y + h, y1)
+    left, top, right, bottom = max(x, x0), max(y, y0), min(x + w, x1), min(y + h, y1)
     if right <= left or bottom <= top:
         return None
     valid_rect = left - x, top - y, right - left, bottom - top
@@ -430,7 +373,6 @@ def store_rendered_focus(positions, scale, domain_shape, *, crop=None, transpare
 @dataclass
 class RenderContext:
     """What a result was made from, in result pixel coordinates."""
-
     context_id: str
     algorithm: str
     alignment_steps: Tuple[str, ...]
@@ -482,11 +424,8 @@ class RenderContext:
             return False
         if self.source_revision == revision:
             return True
-        return (
-            content_revision is not None
-            and self.source_content_revision is not None
-            and self.source_content_revision == content_revision
-        )
+        return (content_revision is not None and self.source_content_revision is not None
+                and self.source_content_revision == content_revision)
 
     def matches_registration(self, alignment, parameters, downscale, reverse):
         steps = alignment_steps(alignment)
@@ -497,8 +436,8 @@ class RenderContext:
         from core.workers import _ordered_openfocus_registration
         return (self.parameters.get('registration_parameters') == parameters
                 and self.parameters.get('reg_downscale_width') == downscale
-                and _ordered_openfocus_registration(steps, self.algorithm,
-                    self.parameters.get('sort_mode')) == reverse)
+                and _ordered_openfocus_registration(
+                    steps, self.algorithm, self.parameters.get('sort_mode')) == reverse)
 
     def same_depth_domain(self, other):
         """Both maps must refer to the same registered frame grid and order."""
@@ -516,17 +455,15 @@ class RenderContext:
                 and bool(self.parameters.get('auto_defect_repair')) == bool(
                     other.parameters.get('auto_defect_repair'))
                 and not self.parameters.get('defect_mask_path')
-                and self.matches_registration(other.alignment_steps,
-                    other.parameters.get('registration_parameters'),
+                and self.matches_registration(
+                    other.alignment_steps, other.parameters.get('registration_parameters'),
                     other.parameters.get('reg_downscale_width'),
-                    _ordered_openfocus_registration(other.alignment_steps, other.algorithm,
-                                                     other.parameters.get('sort_mode'))))
+                    _ordered_openfocus_registration(
+                        other.alignment_steps, other.algorithm, other.parameters.get('sort_mode'))))
 
     def matching_depth(self, method, parameters):
         depth = self.rendered_depth
-        if depth is not None and self.algorithm == method and depth.parameters == parameters:
-            return depth
-        return None
+        return depth if depth is not None and self.algorithm == method and depth.parameters == parameters else None
 
 
 def _clamp_roi(roi_rect, shape: Tuple[int, int]) -> Optional[Tuple[int, int, int, int]]:
@@ -545,9 +482,12 @@ def _clamp_roi(roi_rect, shape: Tuple[int, int]) -> Optional[Tuple[int, int, int
 
 
 def _frame_name(names: Sequence[str], index: int) -> str:
-    if 0 <= index < len(names) and names[index]:
-        return str(names[index])
-    return f"frame_{index + 1:04d}"
+    return str(names[index]) if 0 <= index < len(names) and names[index] else f"frame_{index + 1:04d}"
+
+
+def _pad_bytes_tuple(seq: Optional[Sequence[bytes]], count: int) -> Tuple[bytes, ...]:
+    items = tuple(seq or ())
+    return (items + (b"",) * count)[:count]
 
 
 def build_render_context(
@@ -581,25 +521,16 @@ def build_render_context(
     fusion_color=None,
     should_cancel=None,
 ) -> Optional[RenderContext]:
-    """Build the provenance context for one completed fusion.
-
-    `processed_images` are the frames the worker fused (already aligned and
-    ROI-cropped when applicable); `result` is the published image.  Frames
-    are cropped to the result grid from the top-left when the algorithm
-    trims its output (DCT does), and ROI-paste renders keep their offset so
-    pixels outside the ROI remain known-invalid.
-    """
+    """Build the provenance context for one completed fusion."""
     if result is None or not processed_images:
         return None
     frames_in = [without_retained_pixels(image) for image in processed_images]
     if not frames_in or not isinstance(frames_in[0], (np.ndarray, LazySourceFrame, ProcessedFrame)):
         return None
-
     names = list(filenames or [])
     result_h, result_w = result.shape[:2]
     roi = _clamp_roi(roi_rect, frames_in[0].shape[:2])
     paste = roi is not None and roi_mode == "paste"
-
     frames = []
     for index, image in enumerate(frames_in):
         _check_cancel(should_cancel)
@@ -633,67 +564,37 @@ def build_render_context(
                 source = source.copy()
         if fusion_color is not None:
             source = fusion_color.frame(source, index)
-        frames.append(SourceFrame(
-            frame_id=(str(frame_ids[index]) if frame_ids is not None
-                      and index < len(frame_ids)
-                      else f"{index}:{_frame_name(names, index)}"),
-            name=_frame_name(names, index),
-            image=source,
-            offset_x=ox,
-            offset_y=oy,
-            aligned=bool(aligned),
-        ))
+        name = _frame_name(names, index)
+        fid = str(frame_ids[index]) if frame_ids is not None and index < len(frame_ids) else f"{index}:{name}"
+        frames.append(SourceFrame(frame_id=fid, name=name, image=source,
+                                  offset_x=ox, offset_y=oy, aligned=bool(aligned)))
         _check_cancel(should_cancel)
 
-    paths = tuple(str(path) if path else "" for path in (source_paths or ()))
-    frame_exif = tuple(frame_exif or ())
-    if len(frame_exif) < len(frames):
-        frame_exif = frame_exif + (b"",) * (len(frames) - len(frame_exif))
-    elif len(frame_exif) > len(frames):
-        frame_exif = frame_exif[:len(frames)]
-    source_exif = bytes(source_exif or (frame_exif[0] if frame_exif else b""))
-    frame_icc_profiles = tuple(frame_icc_profiles or ())
-    frame_icc_profiles = (frame_icc_profiles + (b'',) * len(frames))[:len(frames)]
+    frame_exif_t = _pad_bytes_tuple(frame_exif, len(frames))
+    source_exif_b = bytes(source_exif or (frame_exif_t[0] if frame_exif_t else b""))
+    frame_icc_t = _pad_bytes_tuple(frame_icc_profiles, len(frames))
     if fusion_color is not None:
         icc_profile = fusion_color.output_profile
-        frame_icc_profiles = (icc_profile,) * len(frames)
-
+        frame_icc_t = (icc_profile,) * len(frames)
     depth = None
     if (rendered_depth is not None and len(frames) == rendered_depth['frame_count']
             and algorithm == rendered_depth['method'] and roi == rendered_depth['roi_rect']):
-        index = rendered_depth['index']
+        idx_arr = rendered_depth['index']
         origin = frames[0].offset_x, frames[0].offset_y
-        if all(frame.image.shape[:2] == index.shape and
-               (frame.offset_x, frame.offset_y) == origin for frame in frames):
-            depth = RenderedDepth(index, rendered_depth['valid_rect'],
-                                  rendered_depth['reverse_order'], rendered_depth['parameters'],
-                                  rendered_depth.get('valid_mask'))
-
+        if all(f.image.shape[:2] == idx_arr.shape and (f.offset_x, f.offset_y) == origin for f in frames):
+            depth = RenderedDepth(idx_arr, rendered_depth['valid_rect'], rendered_depth['reverse_order'],
+                                  rendered_depth['parameters'], rendered_depth.get('valid_mask'))
     return RenderContext(
-        context_id=new_context_id(),
-        algorithm=str(algorithm or "unknown"),
+        context_id=new_context_id(), algorithm=str(algorithm or "unknown"),
         alignment_steps=alignment_steps(alignment_options or ()),
-        width=int(result_w),
-        height=int(result_h),
-        dtype=np.dtype(result.dtype),
-        frames=tuple(frames),
-        roi_rect=roi,
-        roi_mode=roi_mode,
-        parent_output_id=parent_output_id,
-        pixel_size_um=pixel_size_um,
-        source_px_um=source_px_um,
-        source_scale_factor=source_scale_factor,
+        width=int(result_w), height=int(result_h), dtype=np.dtype(result.dtype),
+        frames=tuple(frames), roi_rect=roi, roi_mode=roi_mode, parent_output_id=parent_output_id,
+        pixel_size_um=pixel_size_um, source_px_um=source_px_um, source_scale_factor=source_scale_factor,
         source_indices=tuple(source_indices or range(len(frames))),
-        source_revision=source_revision,
-        source_content_revision=source_content_revision,
-        parameters=dict(parameters or {}),
-        icc_profile=icc_profile,
-        source_exif=source_exif,
-        frame_exif=frame_exif,
-        frame_icc_profiles=frame_icc_profiles,
+        source_revision=source_revision, source_content_revision=source_content_revision,
+        parameters=dict(parameters or {}), icc_profile=icc_profile,
+        source_exif=source_exif_b, frame_exif=frame_exif_t, frame_icc_profiles=frame_icc_t,
         linear_dng_metadata=linear_dng_metadata,
-        source_paths=paths,
-        rendered_depth=depth,
-        fusion_details=fusion_details,
-        registration_details=registration_details,
+        source_paths=tuple(str(p) if p else "" for p in (source_paths or ())),
+        rendered_depth=depth, fusion_details=fusion_details, registration_details=registration_details,
     )

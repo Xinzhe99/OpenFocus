@@ -25,13 +25,10 @@ class _Responses(HTTPErrorProcessor):
 class _Fetch(Thread):
     def __init__(self, url, content_type, limit, timeout):
         super().__init__(name='openfocus-community-fetch', daemon=True)
-        self._url = url
-        self._content_type = content_type
-        self._limit = limit
+        self._url, self._content_type, self._limit = url, content_type, limit
         self.deadline = monotonic() + timeout
         self.cancelled = Event()
-        self.status = None
-        self.data = None
+        self.status = self.data = None
 
     def run(self):
         try:

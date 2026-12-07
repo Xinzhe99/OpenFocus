@@ -1,10 +1,13 @@
 """Tests for Apache 2.0 LICENSE, NOTICE, installer fallback, and optional EULA hook."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import json
 import sys
 from pathlib import Path
+
+from tests._support import write_tree
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -162,8 +165,7 @@ def test_help_menu_opens_the_installed_license_viewer(qapp, tmp_path, monkeypatc
         _destroy_main_window(qapp, window)
 
 
-def test_about_dialog_pure_oss_vs_bundled_eula(qapp, tmp_path, monkeypatch):
-    from PyQt6.QtWidgets import QLabel, QPushButton
+def _record_license_dialogs(monkeypatch):
     from dialogs import about
 
     opened_docs: list[tuple[str, str]] = []
@@ -176,23 +178,35 @@ def test_about_dialog_pure_oss_vs_bundled_eula(qapp, tmp_path, monkeypatch):
             return 0
 
     monkeypatch.setattr(about, "LicenseTextDialog", _RecordingDialog)
+    return about, opened_docs
 
-    oss_dir = tmp_path / "oss"
-    oss_dir.mkdir()
-    (oss_dir / "LICENSE").write_text((ROOT / "LICENSE").read_text(encoding="utf-8"), encoding="utf-8")
-    (oss_dir / "NOTICE").write_text((ROOT / "NOTICE").read_text(encoding="utf-8"), encoding="utf-8")
 
-    dlg_oss = about.AboutDialog(license_search_dirs=[oss_dir])
+@contextmanager
+def _open_widget(qapp, widget):
     try:
+        yield widget
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_about_dialog_pure_oss_vs_bundled_eula(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtWidgets import QLabel, QPushButton
+
+    about, opened_docs = _record_license_dialogs(monkeypatch)
+    lic_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+    notice_text = (ROOT / "NOTICE").read_text(encoding="utf-8")
+
+    oss_dir = write_tree(tmp_path / "oss", {"LICENSE": lic_text, "NOTICE": notice_text})
+    with _open_widget(qapp, about.AboutDialog(license_search_dirs=[oss_dir])) as dlg_oss:
         license_label = dlg_oss.findChild(QLabel, "aboutLicenseLabel")
         eula_btn = dlg_oss.findChild(QPushButton, "aboutEulaButton")
         license_btn = dlg_oss.findChild(QPushButton, "aboutLicenseButton")
         assert license_label is not None
         assert "Apache License, Version 2.0" in license_label.text()
-        assert license_btn is not None
-        assert not license_btn.isHidden()
-        assert eula_btn is not None
-        assert eula_btn.isHidden()
+        assert license_btn is not None and not license_btn.isHidden()
+        assert eula_btn is not None and eula_btn.isHidden()
         assert dlg_oss.eula_section.isHidden()
 
         license_btn.click()
@@ -200,76 +214,41 @@ def test_about_dialog_pure_oss_vs_bundled_eula(qapp, tmp_path, monkeypatch):
         assert opened_docs[0][0] == "Apache License, Version 2.0"
         assert "Version 2.0, January 2004" in opened_docs[0][1]
         assert "Xinzhe Xie / OpenFocus" in opened_docs[0][1]
-    finally:
-        dlg_oss.close()
-        dlg_oss.deleteLater()
-        qapp.processEvents()
 
-    official_dir = tmp_path / "official"
-    official_dir.mkdir()
-    (official_dir / "LICENSE").write_text((ROOT / "LICENSE").read_text(encoding="utf-8"), encoding="utf-8")
-    (official_dir / "NOTICE").write_text((ROOT / "NOTICE").read_text(encoding="utf-8"), encoding="utf-8")
-    (official_dir / "EULA.txt").write_text("Official OpenFocus EULA text", encoding="utf-8")
-
+    official_dir = write_tree(tmp_path / "official", {
+        "LICENSE": lic_text,
+        "NOTICE": notice_text,
+        "EULA.txt": "Official OpenFocus EULA text",
+    })
     opened_docs.clear()
-    dlg_official = about.AboutDialog(license_search_dirs=[official_dir])
-    try:
+    with _open_widget(qapp, about.AboutDialog(license_search_dirs=[official_dir])) as dlg_official:
         eula_btn = dlg_official.findChild(QPushButton, "aboutEulaButton")
-        assert eula_btn is not None
-        assert not eula_btn.isHidden()
+        assert eula_btn is not None and not eula_btn.isHidden()
         assert not dlg_official.eula_section.isHidden()
 
         eula_btn.click()
-        assert len(opened_docs) == 1
-        assert opened_docs[0][0] == "OpenFocus EULA"
-        assert opened_docs[0][1] == "Official OpenFocus EULA text"
-    finally:
-        dlg_official.close()
-        dlg_official.deleteLater()
-        qapp.processEvents()
+        assert opened_docs == [("OpenFocus EULA", "Official OpenFocus EULA text")]
 
 
 def test_contact_dialog_license_bar_hides_eula_in_pure_oss_and_shows_when_bundled(
     qapp, tmp_path, monkeypatch
 ):
     from PyQt6.QtWidgets import QLabel, QPushButton
-    from dialogs import about
 
-    opened_docs: list[tuple[str, str]] = []
+    about, opened_docs = _record_license_dialogs(monkeypatch)
+    min_lic = "Apache License\nVersion 2.0, January 2004\n"
 
-    class _RecordingDialog:
-        def __init__(self, title, text, parent=None):
-            opened_docs.append((title, text))
-
-        def exec(self):
-            return 0
-
-    monkeypatch.setattr(about, "LicenseTextDialog", _RecordingDialog)
-
-    oss_dir = tmp_path / "oss"
-    oss_dir.mkdir()
-    (oss_dir / "LICENSE").write_text("Apache License\nVersion 2.0, January 2004\n", encoding="utf-8")
-
-    contact_oss = about.ContactInfoDialog(license_search_dirs=[oss_dir])
-    try:
+    oss_dir = write_tree(tmp_path / "oss", {"LICENSE": min_lic})
+    with _open_widget(qapp, about.ContactInfoDialog(license_search_dirs=[oss_dir])) as contact_oss:
         label = contact_oss.findChild(QLabel, "aboutLicenseLabel")
         eula_btn = contact_oss.findChild(QPushButton, "aboutEulaButton")
         assert label is not None
         assert "Apache License, Version 2.0" in label.text()
         assert "EULA" not in label.text()
         assert eula_btn is not None and eula_btn.isHidden()
-    finally:
-        contact_oss.close()
-        contact_oss.deleteLater()
-        qapp.processEvents()
 
-    official_dir = tmp_path / "official"
-    official_dir.mkdir()
-    (official_dir / "LICENSE").write_text("Apache License\nVersion 2.0, January 2004\n", encoding="utf-8")
-    (official_dir / "EULA.txt").write_text("Bundled Release EULA", encoding="utf-8")
-
-    contact_official = about.ContactInfoDialog(license_search_dirs=[official_dir])
-    try:
+    official_dir = write_tree(tmp_path / "official", {"LICENSE": min_lic, "EULA.txt": "Bundled Release EULA"})
+    with _open_widget(qapp, about.ContactInfoDialog(license_search_dirs=[official_dir])) as contact_official:
         label = contact_official.findChild(QLabel, "aboutLicenseLabel")
         eula_btn = contact_official.findChild(QPushButton, "aboutEulaButton")
         assert label is not None
@@ -278,7 +257,3 @@ def test_contact_dialog_license_bar_hides_eula_in_pure_oss_and_shows_when_bundle
         assert eula_btn is not None and not eula_btn.isHidden()
         eula_btn.click()
         assert opened_docs == [("OpenFocus EULA", "Bundled Release EULA")]
-    finally:
-        contact_official.close()
-        contact_official.deleteLater()
-        qapp.processEvents()

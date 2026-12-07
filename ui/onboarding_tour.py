@@ -15,17 +15,16 @@ from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
-    QPushButton,
     QTextEdit,
-    QVBoxLayout,
     QWidget,
 )
 
 from locales import trans
+from ui._qt_builders import make_button, make_hbox, make_vbox
+import ui.styles as styles
 from utils.design_tokens import RADIUS, SPACE, WEIGHT, palette
 
 
@@ -48,75 +47,31 @@ class TourStep:
 def _mapped_rect(window: QWidget, widget: Optional[QWidget], *, clamp_to: Optional[QWidget] = None) -> Optional[QRect]:
     if widget is None or sip.isdeleted(widget) or not widget.isVisible():
         return None
-    top_left = widget.mapTo(window, QPoint(0, 0))
-    rect = QRect(top_left, widget.size())
+    rect = QRect(widget.mapTo(window, QPoint(0, 0)), widget.size())
     if clamp_to is not None and not sip.isdeleted(clamp_to) and clamp_to.isVisible():
-        clamp_rect = QRect(clamp_to.mapTo(window, QPoint(0, 0)), clamp_to.size())
-        rect = rect.intersected(clamp_rect)
+        rect = rect.intersected(QRect(clamp_to.mapTo(window, QPoint(0, 0)), clamp_to.size()))
     rect = rect.intersected(window.rect().adjusted(4, 24, -4, -4))
-    if rect.width() < 16 or rect.height() < 16:
-        return None
-    return rect
+    return rect if rect.width() >= 16 and rect.height() >= 16 else None
 
 
 def _resolve_source_target(window: QWidget) -> Optional[QRect]:
-    bar = getattr(window, "source_control_bar", None)
-    rect = _mapped_rect(window, bar)
-    if rect is not None:
-        return rect
-    return _mapped_rect(window, getattr(window, "lbl_source_img", None))
+    return _mapped_rect(window, getattr(window, "source_control_bar", None)) or _mapped_rect(
+        window, getattr(window, "lbl_source_img", None)
+    )
 
 
 def _resolve_algorithms_target(window: QWidget) -> Optional[QRect]:
-    rpc = getattr(window, "right_panel_components", None)
-    if rpc is None:
+    if (rpc := getattr(window, "right_panel_components", None)) is None:
         return None
     scroll = getattr(rpc, "config_scroll", None)
     viewport = scroll.viewport() if scroll is not None else None
     reg_rect = _mapped_rect(window, getattr(rpc, "registration_group", None), clamp_to=viewport)
     method_rect = _mapped_rect(window, getattr(rpc, "method_group", None), clamp_to=viewport)
-    if reg_rect and method_rect:
-        return reg_rect.united(method_rect)
-    return method_rect or reg_rect
+    return reg_rect.united(method_rect) if (reg_rect and method_rect) else (method_rect or reg_rect)
 
 
 def _resolve_render_target(window: QWidget) -> Optional[QRect]:
     return _mapped_rect(window, getattr(window, "btn_render", None))
-
-
-def _resolve_compare_target(window: QWidget) -> Optional[QRect]:
-    if not _has_compare_output(window) or getattr(window, "roi_mode_active", False):
-        return None
-    if getattr(window, "wipe_active", False):
-        canvas = _mapped_rect(window, getattr(window, "wipe_widget", None))
-        if canvas is not None:
-            return canvas
-    return _mapped_rect(window, getattr(window, "btn_wipe", None))
-
-
-def _resolve_output_target(window: QWidget) -> Optional[QRect]:
-    out_list = getattr(window, "output_list", None)
-    if out_list is not None and not sip.isdeleted(out_list):
-        card = out_list.parentWidget()
-        rect = _mapped_rect(window, card if card is not None else out_list)
-        if rect is not None:
-            return rect
-    return None
-
-
-def _try_render_action(tour: "OnboardingTour") -> None:
-    window = tour.window
-    if getattr(window, "_shutting_down", False) or tour._is_rendering():
-        return
-    if not getattr(window, "raw_images", None):
-        source = getattr(window, "source_manager", None)
-        load_demo = getattr(window, "load_demo_stack", None)
-        if getattr(source, "_load_worker", None) is None and callable(load_demo):
-            load_demo()
-        return
-    btn = getattr(window, "btn_render", None)
-    if btn is not None and not sip.isdeleted(btn) and btn.isEnabled():
-        btn.click()
 
 
 def _has_compare_output(window: QWidget) -> bool:
@@ -127,12 +82,38 @@ def _has_compare_output(window: QWidget) -> bool:
     )
 
 
-def _try_toggle_wipe_action(tour: "OnboardingTour") -> None:
-    if not tour.is_active or not _has_compare_output(tour.window):
+def _resolve_compare_target(window: QWidget) -> Optional[QRect]:
+    if not _has_compare_output(window) or getattr(window, "roi_mode_active", False):
+        return None
+    if getattr(window, "wipe_active", False):
+        if (canvas := _mapped_rect(window, getattr(window, "wipe_widget", None))) is not None:
+            return canvas
+    return _mapped_rect(window, getattr(window, "btn_wipe", None))
+
+
+def _resolve_output_target(window: QWidget) -> Optional[QRect]:
+    out_list = getattr(window, "output_list", None)
+    return _mapped_rect(window, out_list.parentWidget() or out_list) if (out_list is not None and not sip.isdeleted(out_list)) else None
+
+
+def _try_render_action(tour: "OnboardingTour") -> None:
+    window = tour.window
+    if getattr(window, "_shutting_down", False) or tour._is_rendering():
         return
-    btn = getattr(tour.window, "btn_wipe", None)
+    if not getattr(window, "raw_images", None):
+        if getattr(getattr(window, "source_manager", None), "_load_worker", None) is None and callable(load_demo := getattr(window, "load_demo_stack", None)):
+            load_demo()
+        return
+    btn = getattr(window, "btn_render", None)
     if btn is not None and not sip.isdeleted(btn) and btn.isEnabled():
         btn.click()
+
+
+def _try_toggle_wipe_action(tour: "OnboardingTour") -> None:
+    if tour.is_active and _has_compare_output(tour.window):
+        btn = getattr(tour.window, "btn_wipe", None)
+        if btn is not None and not sip.isdeleted(btn) and btn.isEnabled():
+            btn.click()
 
 
 class _SpotlightBackdrop(QWidget):
@@ -142,20 +123,13 @@ class _SpotlightBackdrop(QWidget):
         super().__init__(parent)
         self._target_rects: tuple[QRect, ...] = ()
         self._card_rect: Optional[QRect] = None
-        self._theme: str = "dark"
+        self._theme = "dark"
         self.setObjectName("onboardingSpotlightBackdrop")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
 
-    def set_geometry_state(
-        self,
-        *,
-        theme: str,
-        target_rects: tuple[QRect, ...],
-        interaction_rects: tuple[QRect, ...],
-        card_rect: Optional[QRect],
-        allow_click_through: bool,
-    ) -> None:
+    def set_geometry_state(self, *, theme: str, target_rects: tuple[QRect, ...], interaction_rects: tuple[QRect, ...],
+                           card_rect: Optional[QRect], allow_click_through: bool) -> None:
         self._theme = theme
         self._target_rects = target_rects
         self._card_rect = QRect(card_rect) if card_rect is not None else None
@@ -178,29 +152,26 @@ class _SpotlightBackdrop(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         scrim = QColor(15, 23, 42, 128) if self._theme == "light" else QColor(0, 0, 0, 158)
-        t = palette(self._theme)
-        accent = QColor(t["accent"])
+        accent = QColor(palette(self._theme)["accent"])
 
         full_path = QPainterPath()
         full_path.addRect(QRectF(self.rect()))
-        holes = []
+        holes, radius = [], float(RADIUS["md"])
         for rect in self._target_rects:
             hole = QRectF(rect.adjusted(-5, -5, 5, 5))
             holes.append(hole)
-            hole_path = QPainterPath()
-            hole_path.addRoundedRect(hole, float(RADIUS["md"]), float(RADIUS["md"]))
-            full_path = full_path.subtracted(hole_path)
+            hp = QPainterPath()
+            hp.addRoundedRect(hole, radius, radius)
+            full_path = full_path.subtracted(hp)
         painter.fillPath(full_path, scrim)
+        ring, halo = QColor(accent), QColor(accent)
+        ring.setAlpha(235)
+        halo.setAlpha(95)
         for hole in holes:
-            halo = QColor(accent)
-            halo.setAlpha(95)
             painter.setPen(QPen(halo, 4.0))
-            painter.drawRoundedRect(hole.adjusted(-2.0, -2.0, 2.0, 2.0), float(RADIUS["md"] + 2), float(RADIUS["md"] + 2))
-
-            ring = QColor(accent)
-            ring.setAlpha(235)
+            painter.drawRoundedRect(hole.adjusted(-2.0, -2.0, 2.0, 2.0), radius + 2.0, radius + 2.0)
             painter.setPen(QPen(ring, 2.0))
-            painter.drawRoundedRect(hole, float(RADIUS["md"]), float(RADIUS["md"]))
+            painter.drawRoundedRect(hole, radius, radius)
 
         if holes and self._card_rect is not None and not self._card_rect.isEmpty():
             self._paint_connector(painter, QRectF(self._card_rect), holes[0], ring)
@@ -208,17 +179,13 @@ class _SpotlightBackdrop(QWidget):
     @staticmethod
     def _paint_connector(painter: QPainter, card: QRectF, hole: QRectF, color: QColor) -> None:
         if card.right() < hole.left() - 6:
-            p1 = QPoint(int(card.right()) + 2, int(hole.center().y()))
-            p2 = QPoint(int(hole.left()) - 6, int(hole.center().y()))
+            p1, p2 = QPoint(int(card.right()) + 2, int(hole.center().y())), QPoint(int(hole.left()) - 6, int(hole.center().y()))
         elif card.left() > hole.right() + 6:
-            p1 = QPoint(int(card.left()) - 2, int(hole.center().y()))
-            p2 = QPoint(int(hole.right()) + 6, int(hole.center().y()))
+            p1, p2 = QPoint(int(card.left()) - 2, int(hole.center().y())), QPoint(int(hole.right()) + 6, int(hole.center().y()))
         elif card.bottom() < hole.top() - 6:
-            p1 = QPoint(int(hole.center().x()), int(card.bottom()) + 2)
-            p2 = QPoint(int(hole.center().x()), int(hole.top()) - 6)
+            p1, p2 = QPoint(int(hole.center().x()), int(card.bottom()) + 2), QPoint(int(hole.center().x()), int(hole.top()) - 6)
         elif card.top() > hole.bottom() + 6:
-            p1 = QPoint(int(hole.center().x()), int(card.top()) - 2)
-            p2 = QPoint(int(hole.center().x()), int(hole.bottom()) + 6)
+            p1, p2 = QPoint(int(hole.center().x()), int(card.top()) - 2), QPoint(int(hole.center().x()), int(hole.bottom()) + 6)
         else:
             return
         painter.setPen(QPen(color, 2.0))
@@ -233,82 +200,53 @@ class _CoachCard(QFrame):
 
     def __init__(self, parent: QWidget, tour: "OnboardingTour"):
         super().__init__(parent)
-        self._tour = tour
-        self._theme = "dark"
+        self._tour, self._theme = tour, "dark"
         self.setObjectName("onboardingCoachCard")
         self.setFixedWidth(364)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(SPACE["lg"], SPACE["md"], SPACE["lg"], SPACE["md"])
-        root.setSpacing(SPACE["sm"] + 2)
-
-        top_row = QHBoxLayout()
-        top_row.setSpacing(SPACE["sm"])
+        root = make_vbox(self, margins=(SPACE["lg"], SPACE["md"], SPACE["lg"], SPACE["md"]), spacing=SPACE["sm"] + 2)
+        top_row = make_hbox(margins=0, spacing=SPACE["sm"])
         self.lbl_badge = QLabel()
         self.lbl_badge.setObjectName("onboardingStepBadge")
         top_row.addWidget(self.lbl_badge)
         top_row.addStretch()
 
         self._dots: list[QFrame] = []
-        self._dots_layout = QHBoxLayout()
-        self._dots_layout.setSpacing(4)
+        self._dots_layout = make_hbox(margins=0, spacing=4)
         top_row.addLayout(self._dots_layout)
 
-        self.btn_close = QPushButton("×")
-        self.btn_close.setObjectName("onboardingCloseBtn")
+        self.btn_close = make_button("×", self._tour.stop, object_name="onboardingCloseBtn")
         self.btn_close.setFixedSize(22, 22)
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_close.clicked.connect(self._tour.stop)
         top_row.addWidget(self.btn_close)
         root.addLayout(top_row)
 
-        self.lbl_title = QLabel()
-        self.lbl_title.setObjectName("onboardingTitle")
-        self.lbl_title.setWordWrap(True)
-        root.addWidget(self.lbl_title)
+        for attr, obj_name, visible in (
+            ("lbl_title", "onboardingTitle", True), ("lbl_body", "onboardingBody", True),
+            ("lbl_shortcuts", "onboardingShortcuts", False), ("lbl_status", "onboardingHintPill", True),
+        ):
+            lbl = QLabel()
+            lbl.setObjectName(obj_name)
+            lbl.setWordWrap(True)
+            if not visible:
+                lbl.hide()
+            root.addWidget(lbl)
+            setattr(self, attr, lbl)
 
-        self.lbl_body = QLabel()
-        self.lbl_body.setObjectName("onboardingBody")
-        self.lbl_body.setWordWrap(True)
-        root.addWidget(self.lbl_body)
-
-        self.lbl_shortcuts = QLabel()
-        self.lbl_shortcuts.setObjectName("onboardingShortcuts")
-        self.lbl_shortcuts.setWordWrap(True)
-        self.lbl_shortcuts.hide()
-        root.addWidget(self.lbl_shortcuts)
-
-        self.lbl_status = QLabel()
-        self.lbl_status.setObjectName("onboardingHintPill")
-        self.lbl_status.setWordWrap(True)
-        root.addWidget(self.lbl_status)
-
-        self.btn_action = QPushButton()
-        self.btn_action.setObjectName("secondaryButton")
+        self.btn_action = make_button("", self._tour.trigger_step_action, object_name="secondaryButton")
         self.btn_action.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_action.clicked.connect(self._tour.trigger_step_action)
         self.btn_action.hide()
         root.addWidget(self.btn_action, alignment=Qt.AlignmentFlag.AlignLeft)
 
-        footer = QHBoxLayout()
-        footer.setSpacing(SPACE["sm"])
-        self.btn_skip = QPushButton()
-        self.btn_skip.setObjectName("onboardingSkipBtn")
-        self.btn_skip.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_skip.clicked.connect(self._tour.stop)
+        footer = make_hbox(margins=0, spacing=SPACE["sm"])
+        self.btn_skip = make_button("", self._tour.stop, object_name="onboardingSkipBtn")
+        self.btn_prev = make_button("", self._tour.prev_step, object_name="secondaryButton")
+        self.btn_next = make_button("", self._tour.next_step, object_name="primaryButton")
+        for btn in (self.btn_skip, self.btn_prev, self.btn_next):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
         footer.addWidget(self.btn_skip)
         footer.addStretch()
-
-        self.btn_prev = QPushButton()
-        self.btn_prev.setObjectName("secondaryButton")
-        self.btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_prev.clicked.connect(self._tour.prev_step)
         footer.addWidget(self.btn_prev)
-
-        self.btn_next = QPushButton()
-        self.btn_next.setObjectName("primaryButton")
-        self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_next.clicked.connect(self._tour.next_step)
         footer.addWidget(self.btn_next)
         root.addLayout(footer)
 
@@ -323,122 +261,58 @@ class _CoachCard(QFrame):
             self._dots_layout.addWidget(dot)
             self._dots.append(dot)
 
-    def apply_step(
-        self,
-        *,
-        index: int,
-        total: int,
-        title: str,
-        body: str,
-        status_text: str,
-        completed: bool,
-        busy: bool,
-        action_label: Optional[str],
-        shortcuts_text: Optional[str],
-        theme: str,
-    ) -> None:
+    def apply_step(self, *, index: int, total: int, title: str, body: str, status_text: str,
+                   completed: bool, busy: bool, action_label: Optional[str], shortcuts_text: Optional[str], theme: str) -> None:
         self._theme = theme
         self.lbl_badge.setText(trans.t("tour_step_counter").format(current=index + 1, total=total))
         self.lbl_title.setText(title)
         self.lbl_body.setText(body)
-        if shortcuts_text:
-            self.lbl_shortcuts.setText(shortcuts_text)
-            self.lbl_shortcuts.show()
-        else:
-            self.lbl_shortcuts.hide()
-
+        self.lbl_shortcuts.setText(shortcuts_text or "")
+        self.lbl_shortcuts.setVisible(bool(shortcuts_text))
         self.lbl_status.setText(status_text)
         if action_label and not completed and not busy:
             self.btn_action.setText(action_label)
             self.btn_action.show()
         else:
             self.btn_action.hide()
-
         self.btn_skip.setText(trans.t("tour_btn_skip"))
         self.btn_skip.setVisible(index < total - 1)
         self.btn_prev.setText(trans.t("tour_btn_prev"))
         self.btn_prev.setVisible(index > 0)
         self.btn_next.setText(trans.t("tour_btn_finish") if index == total - 1 else trans.t("tour_btn_next"))
-        self._apply_styles(index=index, completed=completed, busy=busy)
+        self._apply_styles(index=index, completed=completed)
         self.adjustSize()
 
-    def _apply_styles(self, *, index: int, completed: bool, busy: bool) -> None:
+    def _apply_styles(self, *, index: int, completed: bool) -> None:
         t = palette(self._theme)
         status_bg = t["successSoft"] if completed else t["accentSoft"]
         status_fg = t["success"] if completed else t["accentSoftText"]
-        self.setStyleSheet(f"""
-            QFrame#onboardingCoachCard {{
-                background-color: {t['surface']};
-                border: 2px solid {t['accent']};
-                border-radius: {RADIUS['md']}px;
-            }}
-            QLabel#onboardingStepBadge {{
-                background-color: {t['accentSoft']};
-                color: {t['accentSoftText']};
-                border-radius: {RADIUS['sm']}px;
-                padding: 2px 8px;
-                font-weight: {WEIGHT['semibold']};
-                font-size: 8.5pt;
-            }}
-            QLabel#onboardingTitle {{
-                color: {t['text']};
-                font-size: 11.5pt;
-                font-weight: {WEIGHT['bold']};
-            }}
-            QLabel#onboardingBody {{
-                color: {t['textMuted']};
-                font-size: 9.5pt;
-            }}
-            QLabel#onboardingShortcuts {{
-                background-color: {t['surfaceSunken']};
-                color: {t['text']};
-                border: 1px solid {t['border']};
-                border-radius: {RADIUS['sm']}px;
-                padding: 8px 10px;
-                font-size: 8.5pt;
-            }}
-            QLabel#onboardingHintPill {{
-                background-color: {status_bg};
-                color: {status_fg};
-                border-radius: {RADIUS['sm']}px;
-                padding: 5px 8px;
-                font-size: 8.5pt;
-                font-weight: {WEIGHT['semibold']};
-            }}
-            QPushButton#onboardingCloseBtn {{
-                background: transparent;
-                color: {t['textMuted']};
-                border: none;
-                border-radius: 11px;
-                font-size: 12pt;
-                font-weight: {WEIGHT['semibold']};
-                padding: 0;
-                min-height: 22px;
-            }}
-            QPushButton#onboardingCloseBtn:hover {{
-                background-color: {t['surfaceHover']};
-                color: {t['text']};
-            }}
-            QPushButton#onboardingSkipBtn {{
-                background: transparent;
-                color: {t['textMuted']};
-                border: none;
-                padding: 4px 6px;
-            }}
-            QPushButton#onboardingSkipBtn:hover {{
-                color: {t['text']};
-            }}
-        """)
+        self.setStyleSheet(styles._rules([
+            ("QFrame#onboardingCoachCard", f"background-color: {t['surface']}; border: 2px solid {t['accent']}; border-radius: {RADIUS['md']}px;"),
+            ("QLabel#onboardingStepBadge", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-radius: {RADIUS['sm']}px; padding: 2px 8px; font-weight: {WEIGHT['semibold']}; font-size: 8.5pt;"),
+            ("QLabel#onboardingTitle", f"color: {t['text']}; font-size: 11.5pt; font-weight: {WEIGHT['bold']};"),
+            ("QLabel#onboardingBody", f"color: {t['textMuted']}; font-size: 9.5pt;"),
+            ("QLabel#onboardingShortcuts", f"background-color: {t['surfaceSunken']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px; padding: 8px 10px; font-size: 8.5pt;"),
+            ("QLabel#onboardingHintPill", f"background-color: {status_bg}; color: {status_fg}; border-radius: {RADIUS['sm']}px; padding: 5px 8px; font-size: 8.5pt; font-weight: {WEIGHT['semibold']};"),
+            ("QPushButton#onboardingCloseBtn", f"background: transparent; color: {t['textMuted']}; border: none; border-radius: 11px; font-size: 12pt; font-weight: {WEIGHT['semibold']}; padding: 0; min-height: 22px;"),
+            ("QPushButton#onboardingCloseBtn:hover", f"background-color: {t['surfaceHover']}; color: {t['text']};"),
+            ("QPushButton#onboardingSkipBtn", f"background: transparent; color: {t['textMuted']}; border: none; padding: 4px 6px;"),
+            ("QPushButton#onboardingSkipBtn:hover", f"color: {t['text']};"),
+        ]))
         for i, dot in enumerate(self._dots):
-            if i == index:
-                dot.setFixedSize(16, 6)
-                dot.setStyleSheet(f"background-color: {t['accent']}; border-radius: 3px; border: none;")
-            elif i < index:
-                dot.setFixedSize(6, 6)
-                dot.setStyleSheet(f"background-color: {t['success']}; border-radius: 3px; border: none;")
-            else:
-                dot.setFixedSize(6, 6)
-                dot.setStyleSheet(f"background-color: {t['borderStrong']}; border-radius: 3px; border: none;")
+            dot.setFixedSize(16 if i == index else 6, 6)
+            dot_color = t["accent"] if i == index else (t["success"] if i < index else t["borderStrong"])
+            dot.setStyleSheet(f"background-color: {dot_color}; border-radius: 3px; border: none;")
+
+
+_STEP_SPECS = (
+    ("source_browse", "tour_step1_title", "tour_step1_body", "tour_step1_hint", "tour_step1_done", _resolve_source_target, True, None, None, None),
+    ("algorithms", "tour_step2_title", "tour_step2_body", "tour_step2_hint", "tour_step2_done", _resolve_algorithms_target, True, None, None, None),
+    ("render", "tour_step3_title", "tour_step3_body", "tour_step3_hint", "tour_step3_done", _resolve_render_target, True, "tour_btn_try_render", _try_render_action, None),
+    ("compare", "tour_step4_title", "tour_step4_body", "tour_step4_hint", "tour_step4_done", _resolve_compare_target, True, "tour_btn_try_compare", _try_toggle_wipe_action, None),
+    ("outputs_tools", "tour_step5_title", "tour_step5_body", "tour_step5_hint", None, _resolve_output_target, True, None, None, None),
+    ("complete", "tour_step6_title", "tour_step6_body", "tour_step6_hint", None, lambda _w: None, False, None, None, "tour_step6_shortcuts"),
+)
 
 
 class OnboardingTour(QObject):
@@ -448,9 +322,7 @@ class OnboardingTour(QObject):
         super().__init__(window)
         self.window = window
         self.steps = self._build_steps()
-        self._index = 0
-        self._active = False
-        self._completed_keys: set[str] = set()
+        self._index, self._active, self._completed_keys = 0, False, set()
         self._backdrop: Optional[_SpotlightBackdrop] = None
         self._card: Optional[_CoachCard] = None
         self._connections: list[tuple[object, object]] = []
@@ -479,62 +351,7 @@ class OnboardingTour(QObject):
 
     @staticmethod
     def _build_steps() -> list[TourStep]:
-        return [
-            TourStep(
-                key="source_browse",
-                title_key="tour_step1_title",
-                body_key="tour_step1_body",
-                hint_key="tour_step1_hint",
-                done_key="tour_step1_done",
-                target_resolver=_resolve_source_target,
-            ),
-            TourStep(
-                key="algorithms",
-                title_key="tour_step2_title",
-                body_key="tour_step2_body",
-                hint_key="tour_step2_hint",
-                done_key="tour_step2_done",
-                target_resolver=_resolve_algorithms_target,
-            ),
-            TourStep(
-                key="render",
-                title_key="tour_step3_title",
-                body_key="tour_step3_body",
-                hint_key="tour_step3_hint",
-                done_key="tour_step3_done",
-                target_resolver=_resolve_render_target,
-                action_label_key="tour_btn_try_render",
-                action_callback=_try_render_action,
-            ),
-            TourStep(
-                key="compare",
-                title_key="tour_step4_title",
-                body_key="tour_step4_body",
-                hint_key="tour_step4_hint",
-                done_key="tour_step4_done",
-                target_resolver=_resolve_compare_target,
-                action_label_key="tour_btn_try_compare",
-                action_callback=_try_toggle_wipe_action,
-            ),
-            TourStep(
-                key="outputs_tools",
-                title_key="tour_step5_title",
-                body_key="tour_step5_body",
-                hint_key="tour_step5_hint",
-                done_key=None,
-                target_resolver=_resolve_output_target,
-            ),
-            TourStep(
-                key="complete",
-                title_key="tour_step6_title",
-                body_key="tour_step6_body",
-                hint_key="tour_step6_hint",
-                done_key=None,
-                target_resolver=lambda _w: None,
-                allow_click_through=False,
-                shortcuts_key="tour_step6_shortcuts",
-            ),
-        ]
+        return [TourStep(*spec) for spec in _STEP_SPECS]
 
     def start(self, step_index: int = 0) -> None:
         if getattr(self.window, "_shutting_down", False) or sip.isdeleted(self.window):
@@ -543,60 +360,48 @@ class OnboardingTour(QObject):
         self._completed_keys.clear()
         self._active = True
         self._index = max(0, min(step_index, len(self.steps) - 1))
-
         self._backdrop = _SpotlightBackdrop(self.window)
         self._card = _CoachCard(self.window, self)
         self._card.set_step_count(len(self.steps))
         QApplication.instance().installEventFilter(self)
         self._connect_signals()
-
-        self._backdrop.show()
-        self._backdrop.raise_()
-        self._card.show()
-        self._card.raise_()
+        for w in (self._backdrop, self._card):
+            w.show()
+            w.raise_()
         self._sync_ui()
+
+    @staticmethod
+    def _dispose_widget(widget: Optional[QWidget]) -> None:
+        if widget is not None:
+            try:
+                widget.hide()
+                widget.deleteLater()
+            except RuntimeError:
+                pass
 
     def stop(self) -> None:
         self._active = False
-        self._ui_timer.stop()
-        self._geometry_timer.stop()
-        self._auto_advance_timer.stop()
+        for timer in (self._ui_timer, self._geometry_timer, self._auto_advance_timer):
+            timer.stop()
         for signal, slot in self._connections:
             try:
                 signal.disconnect(slot)
             except (TypeError, RuntimeError):
                 pass
         self._connections.clear()
-        app = QApplication.instance()
-        if app is not None:
+        if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self)
-        if self._card is not None:
-            try:
-                self._card.hide()
-                self._card.deleteLater()
-            except RuntimeError:
-                pass
-            self._card = None
-        if self._backdrop is not None:
-            try:
-                self._backdrop.hide()
-                self._backdrop.deleteLater()
-            except RuntimeError:
-                pass
-            self._backdrop = None
+        self._dispose_widget(self._card)
+        self._dispose_widget(self._backdrop)
+        self._card, self._backdrop = None, None
 
     def next_step(self) -> None:
-        if not self._active:
-            return
-        if self._index + 1 >= len(self.steps):
-            self.stop()
-            return
-        self.go_to(self._index + 1)
+        if self._active:
+            self.stop() if self._index + 1 >= len(self.steps) else self.go_to(self._index + 1)
 
     def prev_step(self) -> None:
-        if not self._active or self._index <= 0:
-            return
-        self.go_to(self._index - 1)
+        if self._active and self._index > 0:
+            self.go_to(self._index - 1)
 
     def go_to(self, index: int) -> None:
         if not self._active:
@@ -611,13 +416,12 @@ class OnboardingTour(QObject):
         self._sync_ui()
 
     def trigger_step_action(self) -> None:
-        if (not self._active or self._card.btn_action.isHidden()
-                or QApplication.activeModalWidget() is not None
-                or QApplication.activePopupWidget() is not None):
-            return
-        step = self.steps[self._index]
-        if step.action_callback is not None:
-            step.action_callback(self)
+        if (
+            self._active and not self._card.btn_action.isHidden()
+            and QApplication.activeModalWidget() is None and QApplication.activePopupWidget() is None
+            and (cb := self.steps[self._index].action_callback) is not None
+        ):
+            cb(self)
 
     def reapply_theme(self) -> None:
         self._sync_ui()
@@ -629,33 +433,27 @@ class OnboardingTour(QObject):
         return getattr(self.window, "ui_theme", "dark") or "dark"
 
     def _connect(self, obj: object, attr: str, slot: Callable) -> None:
-        signal = getattr(obj, attr, None)
-        if signal is not None:
+        if (signal := getattr(obj, attr, None)) is not None:
             signal.connect(slot)
             self._connections.append((signal, slot))
 
     def _connect_signals(self) -> None:
-        slider = getattr(self.window, "stack_slider", None)
-        self._connect(slider, "actionTriggered", self._on_slider_moved)
-        source_list = getattr(self.window, "file_list", None)
-        if source_list is not None:
-            self._connect(source_list.model(), "modelReset", self._queue_ui_sync)
-            self._connect(source_list.model(), "rowsInserted", self._queue_ui_sync)
-            self._connect(source_list.model(), "rowsRemoved", self._queue_ui_sync)
-        self._connect(getattr(self.window, "combo_fusion", None), "currentIndexChanged", self._on_algorithm_changed)
-        self._connect(getattr(self.window, "combo_align", None), "currentIndexChanged", self._on_algorithm_changed)
-        self._connect(getattr(self.window, "btn_render", None), "clicked", self._queue_ui_sync)
-        self._connect(getattr(self.window, "btn_wipe", None), "toggled", self._queue_ui_sync)
-        manager = getattr(self.window, "render_manager", None)
-        signals = getattr(manager, "signals", None)
-        if signals is not None:
+        for obj, attr, slot in (
+            (getattr(self.window, "stack_slider", None), "actionTriggered", self._on_slider_moved),
+            (getattr(self.window, "combo_fusion", None), "currentIndexChanged", self._on_algorithm_changed),
+            (getattr(self.window, "combo_align", None), "currentIndexChanged", self._on_algorithm_changed),
+            (getattr(self.window, "btn_render", None), "clicked", self._queue_ui_sync),
+            (getattr(self.window, "btn_wipe", None), "toggled", self._queue_ui_sync),
+        ):
+            self._connect(obj, attr, slot)
+        for list_attr in ("file_list", "output_list"):
+            view = getattr(self.window, list_attr, None)
+            if view is not None and not sip.isdeleted(view):
+                for sig_name in ("modelReset", "rowsInserted", "rowsRemoved"):
+                    self._connect(view.model(), sig_name, self._queue_ui_sync)
+        if (signals := getattr(getattr(self.window, "render_manager", None), "signals", None)) is not None:
             self._connect(signals, "render_started", self._on_render_started)
             self._connect(signals, "render_finished", self._on_render_finished)
-        out_list = getattr(self.window, "output_list", None)
-        if out_list is not None and not sip.isdeleted(out_list):
-            self._connect(out_list.model(), "rowsInserted", self._queue_ui_sync)
-            self._connect(out_list.model(), "rowsRemoved", self._queue_ui_sync)
-            self._connect(out_list.model(), "modelReset", self._queue_ui_sync)
 
     def _on_render_started(self) -> None:
         if not self._active:
@@ -668,8 +466,7 @@ class OnboardingTour(QObject):
     def _on_render_finished(self, produced_output: bool) -> None:
         if not self._active:
             return
-        step_key = self.steps[self._index].key
-        if step_key == "render":
+        if self.steps[self._index].key == "render":
             if produced_output:
                 self._completed_keys.add("render")
                 self._auto_advance_timer.start(350)
@@ -693,35 +490,32 @@ class OnboardingTour(QObject):
             self._ui_timer.start(0)
 
     def _is_rendering(self) -> bool:
-        manager = getattr(self.window, "render_manager", None)
-        return bool(getattr(manager, "_render_active", False))
+        return bool(getattr(getattr(self.window, "render_manager", None), "_render_active", False))
 
     def _advance_after_render(self) -> None:
-        if (self._active and self.steps[self._index].key == "render" and not self._is_rendering()
-                and _has_compare_output(self.window)):
+        if self._active and self.steps[self._index].key == "render" and not self._is_rendering() and _has_compare_output(self.window):
             self.next_step()
 
     def eventFilter(self, watched, event):  # noqa: N802
         if not self._active or not isinstance(watched, QWidget):
             return False
         etype = event.type()
-        if etype not in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent, QEvent.Type.Show,
-                         QEvent.Type.Hide, QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.LayoutRequest,
-                         QEvent.Type.EnabledChange, QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
+        if etype not in (
+            QEvent.Type.ShowToParent, QEvent.Type.HideToParent, QEvent.Type.Show, QEvent.Type.Hide,
+            QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.LayoutRequest,
+            QEvent.Type.EnabledChange, QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress,
+        ) or watched.window() is not self.window:
             return False
-        if watched.window() is not self.window:
-            return False
+
         if etype in (QEvent.Type.ShowToParent, QEvent.Type.HideToParent):
-            source = getattr(self.window, "source_manager", None)
-            if watched is getattr(source, "_load_progress_bar", None):
+            if watched is getattr(getattr(self.window, "source_manager", None), "_load_progress_bar", None):
                 self._queue_ui_sync()
         elif etype == QEvent.Type.EnabledChange:
             if watched in (getattr(self.window, "btn_render", None), getattr(self.window, "btn_wipe", None)):
                 self._queue_ui_sync()
-        if etype in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.LayoutRequest,
-                     QEvent.Type.Show, QEvent.Type.Hide):
-            if (watched is not self._backdrop and watched is not self._card
-                    and not self._card.isAncestorOf(watched) and not self._geometry_timer.isActive()):
+
+        if etype in (QEvent.Type.Resize, QEvent.Type.Move, QEvent.Type.LayoutRequest, QEvent.Type.Show, QEvent.Type.Hide):
+            if watched not in (self._backdrop, self._card) and not self._card.isAncestorOf(watched) and not self._geometry_timer.isActive():
                 self._geometry_timer.start(0)
         elif etype in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
             if QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
@@ -737,15 +531,11 @@ class OnboardingTour(QObject):
             focus = self.window.focusWidget()
             if focus is not None and not self._card.isAncestorOf(focus):
                 while focus is not None:
-                    if isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox,
-                                          QAbstractSpinBox, QAbstractSlider, QAbstractItemView, QAbstractButton)):
+                    if isinstance(focus, (QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QAbstractSpinBox, QAbstractSlider, QAbstractItemView, QAbstractButton)):
                         return False
                     focus = focus.parentWidget()
             if etype == QEvent.Type.KeyPress:
-                if key == Qt.Key.Key_Right:
-                    self.next_step()
-                else:
-                    self.prev_step()
+                self.next_step() if key == Qt.Key.Key_Right else self.prev_step()
             event.accept()
             return True
         return False
@@ -760,17 +550,13 @@ class OnboardingTour(QObject):
             self._completed_keys.discard("render")
             self._auto_advance_timer.stop()
         if step.key == "compare":
-            if compare_ready and getattr(self.window, "wipe_active", False):
-                self._completed_keys.add("compare")
-            else:
-                self._completed_keys.discard("compare")
+            self._completed_keys.add("compare") if (compare_ready and getattr(self.window, "wipe_active", False)) else self._completed_keys.discard("compare")
         completed = step.key in self._completed_keys
         render = getattr(self.window, "btn_render", None)
         has_frames = bool(getattr(self.window, "raw_images", None))
-        source = getattr(self.window, "source_manager", None)
-        loading_demo = (step.key == "render" and not has_frames
-                        and getattr(source, "_load_worker", None) is not None)
+        loading_demo = step.key == "render" and not has_frames and getattr(getattr(self.window, "source_manager", None), "_load_worker", None) is not None
         render_locked = step.key == "render" and has_frames and (render is None or not render.isEnabled())
+
         if busy:
             status_text = trans.t("tour_rendering_wait")
         elif loading_demo:
@@ -796,23 +582,14 @@ class OnboardingTour(QObject):
                 action_label = trans.t(step.action_label_key)
 
         self._card.apply_step(
-            index=self._index,
-            total=len(self.steps),
-            title=trans.t(step.title_key),
-            body=trans.t(step.body_key),
-            status_text=status_text,
-            completed=completed,
-            busy=busy,
-            action_label=action_label,
-            shortcuts_text=trans.t(step.shortcuts_key) if step.shortcuts_key else None,
-            theme=self._current_theme(),
+            index=self._index, total=len(self.steps), title=trans.t(step.title_key), body=trans.t(step.body_key),
+            status_text=status_text, completed=completed, busy=busy, action_label=action_label,
+            shortcuts_text=trans.t(step.shortcuts_key) if step.shortcuts_key else None, theme=self._current_theme(),
         )
         self._sync_geometry()
 
     def _sync_geometry(self) -> None:
-        if not self._active or self._backdrop is None or self._card is None:
-            return
-        if sip.isdeleted(self.window) or sip.isdeleted(self._backdrop) or sip.isdeleted(self._card):
+        if not self._active or self._backdrop is None or self._card is None or sip.isdeleted(self.window) or sip.isdeleted(self._backdrop) or sip.isdeleted(self._card):
             return
         wrect = self.window.rect()
         card_width = min(max(1, wrect.width() - 32), max(364, self._card.minimumSizeHint().width()))
@@ -821,69 +598,49 @@ class OnboardingTour(QObject):
             self._card.adjustSize()
         self._backdrop.setGeometry(wrect)
         step = self.steps[self._index]
-        busy = self._is_rendering()
         target_rect = step.target_resolver(self.window)
         target_center = target_rect.center() if target_rect is not None else None
         target_rects = (target_rect,) if target_rect is not None else ()
         if step.key == "compare" and getattr(self.window, "wipe_active", False):
             for name in ("btn_wipe", "wipe_bar"):
-                rect = _mapped_rect(self.window, getattr(self.window, name, None))
-                if rect is not None and rect not in target_rects:
+                if (rect := _mapped_rect(self.window, getattr(self.window, name, None))) is not None and rect not in target_rects:
                     target_rects += (rect,)
                     target_rect = target_rect.united(rect) if target_rect is not None else rect
-        card_pos = self._choose_card_pos(wrect, target_rect, self._card.size(), target_center)
-        self._card.move(card_pos)
-        if busy:
+        self._card.move(self._choose_card_pos(wrect, target_rect, self._card.size(), target_center))
+        if self._is_rendering():
             self._backdrop.hide()
         else:
             interaction_rects = target_rects
-            if step.key == "algorithms":
-                rpc = getattr(self.window, "right_panel_components", None)
-                scroll_rect = _mapped_rect(self.window, getattr(rpc, "config_scroll", None))
-                if scroll_rect is not None:
-                    interaction_rects = (scroll_rect,)
+            if step.key == "algorithms" and (scroll_rect := _mapped_rect(self.window, getattr(getattr(self.window, "right_panel_components", None), "config_scroll", None))) is not None:
+                interaction_rects = (scroll_rect,)
             if not self._backdrop.isVisible():
                 self._backdrop.show()
             self._backdrop.set_geometry_state(
-                theme=self._current_theme(),
-                target_rects=target_rects,
-                interaction_rects=interaction_rects,
-                card_rect=self._card.geometry(),
-                allow_click_through=step.allow_click_through,
+                theme=self._current_theme(), target_rects=target_rects, interaction_rects=interaction_rects,
+                card_rect=self._card.geometry(), allow_click_through=step.allow_click_through,
             )
             self._backdrop.raise_()
         self._card.raise_()
 
     @staticmethod
-    def _choose_card_pos(window_rect: QRect, target_rect: Optional[QRect], card_size,
-                         target_center: Optional[QPoint] = None) -> QPoint:
-        margin = 16
-        top_margin = 38
+    def _choose_card_pos(window_rect: QRect, target_rect: Optional[QRect], card_size, target_center: Optional[QPoint] = None) -> QPoint:
         cw, ch = card_size.width(), card_size.height()
-        bounds = window_rect.adjusted(margin, top_margin, -margin, -margin)
+        bounds = window_rect.adjusted(16, 38, -16, -16)
+        centered = QPoint(bounds.left() + max(0, (bounds.width() - cw) // 2), bounds.top() + max(0, (bounds.height() - ch) // 2))
         if target_rect is None or target_rect.isEmpty():
-            x = bounds.left() + max(0, (bounds.width() - cw) // 2)
-            y = bounds.top() + max(0, (bounds.height() - ch) // 2)
-            return QPoint(x, y)
+            return centered
 
-        gap = 18
-        cy = target_rect.center().y() - ch // 2
-        cx = target_rect.center().x() - cw // 2
-        candidates = [
-            QPoint(target_rect.left() - cw - gap, cy),
-            QPoint(target_rect.right() + gap, cy),
-            QPoint(cx, target_rect.bottom() + gap),
-            QPoint(cx, target_rect.top() - ch - gap),
-        ]
-
-        def clamp(pt: QPoint) -> QPoint:
-            x = max(bounds.left(), min(pt.x(), max(bounds.left(), bounds.right() - cw + 1)))
-            y = max(bounds.top(), min(pt.y(), max(bounds.top(), bounds.bottom() - ch + 1)))
-            return QPoint(x, y)
-
+        gap, cy, cx = 18, target_rect.center().y() - ch // 2, target_rect.center().x() - cw // 2
+        candidates = (
+            QPoint(target_rect.left() - cw - gap, cy), QPoint(target_rect.right() + gap, cy),
+            QPoint(cx, target_rect.bottom() + gap), QPoint(cx, target_rect.top() - ch - gap),
+        )
+        clamp = lambda pt: QPoint(
+            max(bounds.left(), min(pt.x(), max(bounds.left(), bounds.right() - cw + 1))),
+            max(bounds.top(), min(pt.y(), max(bounds.top(), bounds.bottom() - ch + 1))),
+        )
         hole = target_rect.adjusted(-10, -10, 10, 10)
-        best_pt = None
-        best_score = None
+        best_pt, best_score = None, None
         for cand in candidates:
             pt = clamp(cand)
             rect = QRect(pt.x(), pt.y(), cw, ch)
@@ -893,6 +650,5 @@ class OnboardingTour(QObject):
                 return pt
             score = (target_center is not None and rect.contains(target_center), overlap)
             if best_score is None or score < best_score:
-                best_score = score
-                best_pt = pt
-        return best_pt or clamp(QPoint(bounds.left() + (bounds.width() - cw) // 2, bounds.top() + (bounds.height() - ch) // 2))
+                best_score, best_pt = score, pt
+        return best_pt or clamp(centered)

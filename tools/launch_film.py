@@ -1,45 +1,25 @@
-"""Render the OpenFocus launch film entirely in code.
-
-Every frame is drawn with PIL/NumPy (typography, easing, glow, grain) and the
-soundtrack is synthesised from oscillators and filtered noise. Source frames,
-their sharpness-selection fusion, and feature captures are composited in.
-
-Usage: python tools/launch_film.py --stack /path/to/stack [--out launch.mp4] [--preview 120]
-"""
+"""Render the OpenFocus launch film entirely in code."""
 from __future__ import annotations
 
 import argparse
 import math
-import os
+from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import wave
-from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 SHOTS = ROOT / "assets" / "readme"
-
-W, H = 1920, 1080
-FPS = 30
-
-BG = (8, 10, 14)
-INK = (240, 244, 250)
-MUTED = (136, 148, 166)
-DIM = (86, 96, 112)
-ACCENT = (47, 129, 247)
-ACCENT_SOFT = (28, 62, 120)
-GOLD = (227, 179, 65)
-GREEN = (63, 185, 80)
-
-FONT_BOLD = "C:/Windows/Fonts/arialbd.ttf"
-FONT_REG = "C:/Windows/Fonts/arial.ttf"
-FONT_MONO = "C:/Windows/Fonts/consolab.ttf"
-FONT_MONO_R = "C:/Windows/Fonts/consola.ttf"
+W, H, FPS = 1920, 1080, 30
+BG, INK, MUTED = (8, 10, 14), (240, 244, 250), (136, 148, 166)
+ACCENT, GOLD, GREEN = (47, 129, 247), (227, 179, 65), (63, 185, 80)
+FONT_BOLD, FONT_REG = "C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/arial.ttf"
+FONT_MONO, FONT_MONO_R = "C:/Windows/Fonts/consolab.ttf", "C:/Windows/Fonts/consola.ttf"
+_fonts: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
 
 
 def clamp(v, lo=0.0, hi=1.0):
@@ -47,8 +27,7 @@ def clamp(v, lo=0.0, hi=1.0):
 
 
 def ease_out(t):
-    t = clamp(t)
-    return 1 - (1 - t) ** 3
+    return 1 - (1 - clamp(t)) ** 3
 
 
 def ease_in_out(t):
@@ -57,13 +36,11 @@ def ease_in_out(t):
 
 
 def ease_out_expo(t):
-    t = clamp(t)
-    return 1.0 if t >= 1 else 1 - 2 ** (-10 * t)
+    return 1.0 if (t := clamp(t)) >= 1 else 1 - 2 ** (-10 * t)
 
 
 def smooth(t):
-    t = clamp(t)
-    return t * t * (3 - 2 * t)
+    return (t := clamp(t)) * t * (3 - 2 * t)
 
 
 def mix(a, b, t):
@@ -74,21 +51,20 @@ def mixc(c1, c2, t):
     return tuple(int(round(mix(a, b, clamp(t)))) for a, b in zip(c1, c2))
 
 
-_fonts: dict[tuple[str, int], ImageFont.FreeTypeFont] = {}
-
-
 def font(path: str, size: int):
-    key = (path, size)
-    if key not in _fonts:
-        _fonts[key] = ImageFont.truetype(path, size)
-    return _fonts[key]
+    return _fonts.setdefault((path, size), ImageFont.truetype(path, size) if (path, size) not in _fonts else _fonts[(path, size)])
 
 
-def text_tracked(draw, xy, text, fnt, fill, tracking=0.0, anchor_left=True):
-    """Draw text with letter-spacing; returns the advance width."""
+def with_alpha(img: Image.Image, factor: float) -> Image.Image:
+    out = img.copy()
+    out.putalpha(out.getchannel("A").point(lambda v: int(v * factor)))
+    return out
+
+
+def text_tracked(draw, xy, text, fnt, fill, tracking=0.0):
     x, y = xy
     for ch in text:
-        draw.text((x, y), ch, font=fnt, fill=fill, anchor="lm" if not anchor_left else "lm")
+        draw.text((x, y), ch, font=fnt, fill=fill, anchor="lm")
         x += fnt.getlength(ch) + tracking
     return x - xy[0]
 
@@ -97,132 +73,94 @@ def text_width(fnt, text, tracking=0.0):
     return sum(fnt.getlength(c) for c in text) + tracking * max(0, len(text) - 1)
 
 
-def radial_glow(size, color, radius_ratio=0.5, strength=1.0):
-    """A soft circular glow that reaches zero exactly at the image edge.
+def _blank():
+    return Image.new("RGBA", (W, H), (0, 0, 0, 0))
 
-    A plain gaussian leaves ~12% alpha in the corners of its bounding box,
-    which showed up as a visible square behind the logo. The falloff is
-    multiplied by a radial window that is 0 at the border, so the glow can be
-    composited anywhere without a seam.
-    """
+
+def radial_glow(size, color, radius_ratio=0.5, strength=1.0):
     w, h = size
     yy, xx = np.mgrid[0:h, 0:w]
-    cx, cy = w / 2, h / 2
-    r = np.sqrt((xx - cx) ** 2 + (yy - cy) ** 2)
+    r = np.sqrt((xx - w / 2) ** 2 + (yy - h / 2) ** 2)
     sigma = max(1.0, min(w, h) * radius_ratio)
-    a = np.exp(-(r ** 2) / (2 * sigma ** 2)) * strength
-    norm = np.clip(r / (min(w, h) / 2.0), 0, 1)
-    edge = 0.5 * (1.0 + np.cos(np.pi * norm))
-    a = np.clip(a * edge, 0, 1)
-    rgb = np.zeros((h, w, 3), np.uint8)
-    rgb[..., 0], rgb[..., 1], rgb[..., 2] = color
-    alpha = (a * 255).astype(np.uint8)
-    return Image.fromarray(np.dstack([rgb, alpha]), "RGBA")
+    edge = 0.5 * (1.0 + np.cos(np.pi * np.clip(r / (min(w, h) / 2.0), 0, 1)))
+    alpha = (np.clip(np.exp(-(r ** 2) / (2 * sigma ** 2)) * strength * edge, 0, 1) * 255).astype(np.uint8)
+    return Image.fromarray(np.dstack([np.broadcast_to(np.array(color, np.uint8), (h, w, 3)), alpha]), "RGBA")
 
 
-def rounded_panel(size, radius=18, fill=(18, 22, 30, 235), border=(255, 255, 255, 34),
-                  border_w=2):
+def rounded_panel(size, radius=18, fill=(18, 22, 30, 235), border=(255, 255, 255, 34), border_w=2):
     img = Image.new("RGBA", size, (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle([0, 0, size[0] - 1, size[1] - 1], radius=radius, fill=fill,
-                        outline=border, width=border_w)
+    ImageDraw.Draw(img).rounded_rectangle([0, 0, size[0] - 1, size[1] - 1], radius=radius, fill=fill, outline=border, width=border_w)
     return img
+
+
+def frame_card(frame: Image.Image, radius=18) -> Image.Image:
+    card = rounded_panel((frame.width + 8, frame.height + 8), radius, fill=(16, 20, 28, 255), border=(255, 255, 255, 40))
+    card.alpha_composite(frame.convert("RGBA"), (4, 4))
+    return card
 
 
 def vignette(size, strength=0.55):
     w, h = size
     yy, xx = np.mgrid[0:h, 0:w]
-    nx = (xx - w / 2) / (w / 2)
-    ny = (yy - h / 2) / (h / 2)
-    r = np.sqrt(nx ** 2 + ny ** 2) / math.sqrt(2)
-    a = np.clip((r ** 2.2) * strength, 0, 1)
-    rgb = np.zeros((h, w, 3), np.uint8)
-    return Image.fromarray(np.dstack([rgb, (a * 255).astype(np.uint8)]), "RGBA")
+    r = np.sqrt(((xx - w / 2) / (w / 2)) ** 2 + ((yy - h / 2) / (h / 2)) ** 2) / math.sqrt(2)
+    alpha = (np.clip((r ** 2.2) * strength, 0, 1) * 255).astype(np.uint8)
+    return Image.fromarray(np.dstack([np.zeros((h, w, 3), np.uint8), alpha]), "RGBA")
 
 
 def make_grain(size, seed=7, amount=7):
-    rng = np.random.default_rng(seed)
-    n = rng.normal(0, amount, (size[1], size[0], 1)).repeat(3, axis=2)
-    base = np.full((size[1], size[0], 3), 128, np.float32) + n
-    alpha = np.full((size[1], size[0], 1), 26, np.uint8)
-    arr = np.dstack([np.clip(base, 0, 255).astype(np.uint8), alpha])
-    return Image.fromarray(arr, "RGBA")
+    n = np.random.default_rng(seed).normal(0, amount, (size[1], size[0], 1)).repeat(3, axis=2)
+    rgb = np.clip(np.full((size[1], size[0], 3), 128, np.float32) + n, 0, 255).astype(np.uint8)
+    return Image.fromarray(np.dstack([rgb, np.full((size[1], size[0], 1), 26, np.uint8)]), "RGBA")
 
 
 def paste_center(base, img, center):
-    x = int(center[0] - img.width / 2)
-    y = int(center[1] - img.height / 2)
-    base.alpha_composite(img, (x, y))
+    base.alpha_composite(img, (int(center[0] - img.width / 2), int(center[1] - img.height / 2)))
 
 
 def fit(img: Image.Image, box_w: int, box_h: int) -> Image.Image:
     scale = min(box_w / img.width, box_h / img.height)
-    return img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))),
-                      Image.LANCZOS)
+    return img.resize((max(1, int(img.width * scale)), max(1, int(img.height * scale))), Image.LANCZOS)
 
 
 def shadowed(img, blur=26, opacity=150, offset=(0, 18)):
     pad = blur * 2
     canvas = Image.new("RGBA", (img.width + pad * 2, img.height + pad * 2), (0, 0, 0, 0))
     sil = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    sil.paste((0, 0, 0, opacity), (pad + offset[0], pad + offset[1],
-                                   pad + offset[0] + img.width,
-                                   pad + offset[1] + img.height))
+    sil.paste((0, 0, 0, opacity), (pad + offset[0], pad + offset[1], pad + offset[0] + img.width, pad + offset[1] + img.height))
     canvas = Image.alpha_composite(canvas, sil.filter(ImageFilter.GaussianBlur(blur)))
     canvas.alpha_composite(img, (pad, pad))
     return canvas
 
 
 def load_stack_frames(stack, width=1180):
-    paths = sorted(stack.glob("*.jpg"),
-                   key=lambda p: (0, int(p.stem)) if p.stem.isdigit() else (1, p.name))
+    paths = sorted(stack.glob("*.jpg"), key=lambda p: (0, int(p.stem)) if p.stem.isdigit() else (1, p.name))
     if not paths:
         raise ValueError(f"No JPG source frames found in {stack}")
-    frames = []
-    for p in paths:
-        im = Image.open(p).convert("RGB")
-        frames.append(fit(im, width, int(width * 1.4)))
-    return frames
+    return [fit(Image.open(p).convert("RGB"), width, int(width * 1.4)) for p in paths]
 
 
 def sharpen_mask(img: Image.Image) -> np.ndarray:
-    """Local high-frequency energy, used to pick the sharpest source per pixel."""
-    a = np.asarray(img.convert("L"), np.float32)
-    pad = np.pad(a, 2, mode="edge")
-    lap = (-4 * pad[2:-2, 2:-2] + pad[1:-3, 2:-2] + pad[3:-1, 2:-2]
-           + pad[2:-2, 1:-3] + pad[2:-2, 3:-1])
-    k = 9
-    cum = np.cumsum(np.cumsum(np.abs(lap), axis=0), axis=1)
-    cum = np.pad(cum, ((1, 0), (1, 0)))
-    h, w = lap.shape
-    ys = np.arange(h)
-    xs = np.arange(w)
-    y0 = np.clip(ys - k // 2, 0, h)
-    y1 = np.clip(ys + k // 2 + 1, 0, h)
-    x0 = np.clip(xs - k // 2, 0, w)
-    x1 = np.clip(xs + k // 2 + 1, 0, w)
-    s = (cum[np.ix_(y1, x1)] - cum[np.ix_(y0, x1)] - cum[np.ix_(y1, x0)]
-         + cum[np.ix_(y0, x0)])
-    return s / ((y1 - y0)[:, None] * (x1 - x0)[None, :] + 1e-6)
+    pad = np.pad(np.asarray(img.convert("L"), np.float32), 2, mode="edge")
+    lap = -4 * pad[2:-2, 2:-2] + pad[1:-3, 2:-2] + pad[3:-1, 2:-2] + pad[2:-2, 1:-3] + pad[2:-2, 3:-1]
+    k, (h, w) = 9, lap.shape
+    cum = np.pad(np.cumsum(np.cumsum(np.abs(lap), axis=0), axis=1), ((1, 0), (1, 0)))
+    ys, xs = np.arange(h), np.arange(w)
+    y0, y1, x0, x1 = np.clip(ys - k // 2, 0, h), np.clip(ys + k // 2 + 1, 0, h), np.clip(xs - k // 2, 0, w), np.clip(xs + k // 2 + 1, 0, w)
+    return (cum[np.ix_(y1, x1)] - cum[np.ix_(y0, x1)] - cum[np.ix_(y1, x0)] + cum[np.ix_(y0, x0)]) / ((y1 - y0)[:, None] * (x1 - x0)[None, :] + 1e-6)
 
 
 def fuse_stack(frames):
-    """Pick, per pixel, the frame with the most local detail: a real fusion."""
-    energies = np.stack([sharpen_mask(f) for f in frames])
-    pick = energies.argmax(axis=0)
+    pick = np.stack([sharpen_mask(f) for f in frames]).argmax(axis=0)
     stack = np.stack([np.asarray(f.convert("RGB")) for f in frames])
     h, w = pick.shape
-    out = stack[pick, np.arange(h)[:, None], np.arange(w)[None, :]]
-    return Image.fromarray(out.astype(np.uint8))
+    return Image.fromarray(stack[pick, np.arange(h)[:, None], np.arange(w)[None, :]].astype(np.uint8))
 
 
 def load_gif_frames(path, width, limit=None):
     im = Image.open(path)
-    out = []
     n = getattr(im, "n_frames", 1)
-    step = 1
-    if limit and n > limit:
-        step = max(1, n // limit)
+    step = max(1, n // limit) if limit and n > limit else 1
+    out = []
     for i in range(0, n, step):
         im.seek(i)
         out.append(fit(im.convert("RGB"), width, width))
@@ -230,71 +168,47 @@ def load_gif_frames(path, width, limit=None):
 
 
 def synth_audio(duration, path):
-    sr = 48000
-    n = int(duration * sr)
-    t = np.arange(n) / sr
-    left = np.zeros(n, np.float32)
-    right = np.zeros(n, np.float32)
+    sr, n = 48000, int(duration * 48000)
+    left, right = np.zeros(n, np.float32), np.zeros(n, np.float32)
 
     def note(freq, start, length, amp, detune=0.0, shape=0.0):
-        i0, i1 = int(start * sr), min(n, int((start + length) * sr))
-        if i1 <= i0:
+        if (i1 := min(n, int((start + length) * sr))) <= (i0 := int(start * sr)):
             return
         tt = np.arange(i1 - i0) / sr
-        env = np.minimum(1.0, tt / 0.08) * np.exp(-tt / (length * 0.55))
-        env = env * np.clip((length - tt) / 0.25, 0, 1)
-        wave_l = np.sin(2 * np.pi * freq * tt)
-        wave_r = np.sin(2 * np.pi * (freq * (1 + detune)) * tt)
+        env = np.minimum(1.0, tt / 0.08) * np.exp(-tt / (length * 0.55)) * np.clip((length - tt) / 0.25, 0, 1)
+        wl, wr = np.sin(2 * np.pi * freq * tt), np.sin(2 * np.pi * (freq * (1 + detune)) * tt)
         if shape:
-            wave_l = wave_l + shape * np.sin(4 * np.pi * freq * tt) * 0.35
-            wave_r = wave_r + shape * np.sin(4 * np.pi * freq * (1 + detune) * tt) * 0.35
-        left[i0:i1] += amp * env * wave_l
-        right[i0:i1] += amp * env * wave_r
+            wl = wl + shape * np.sin(4 * np.pi * freq * tt) * 0.35
+            wr = wr + shape * np.sin(4 * np.pi * (freq * (1 + detune)) * tt) * 0.35
+        left[i0:i1] += amp * env * wl
+        right[i0:i1] += amp * env * wr
 
-    chords = [
-        (0.0, 4.2, [110.0, 164.81, 220.0, 329.63]),
-        (3.8, 4.4, [110.0, 164.81, 261.63, 329.63]),
-        (7.6, 5.6, [98.0, 146.83, 196.0, 293.66]),
-        (12.6, 6.2, [110.0, 164.81, 246.94, 329.63]),
-        (18.2, 7.4, [87.31, 130.81, 174.61, 261.63]),
-        (25.0, 5.0, [98.0, 146.83, 220.0, 293.66]),
-        (29.4, 4.6, [110.0, 164.81, 246.94, 329.63]),
-        (33.6, 4.0, [146.83, 220.0, 293.66, 440.0]),
-    ]
-    for start, length, freqs in chords:
+    for start, length, freqs in (
+        (0.0, 4.2, [110.0, 164.81, 220.0, 329.63]), (3.8, 4.4, [110.0, 164.81, 261.63, 329.63]),
+        (7.6, 5.6, [98.0, 146.83, 196.0, 293.66]), (12.6, 6.2, [110.0, 164.81, 246.94, 329.63]),
+        (18.2, 7.4, [87.31, 130.81, 174.61, 261.63]), (25.0, 5.0, [98.0, 146.83, 220.0, 293.66]),
+        (29.4, 4.6, [110.0, 164.81, 246.94, 329.63]), (33.6, 4.0, [146.83, 220.0, 293.66, 440.0]),
+    ):
         for k, f in enumerate(freqs):
-            note(f, start, length, 0.075 / (1 + 0.35 * k), detune=0.0022 * (k + 1),
-                 shape=0.5 if k < 2 else 0.0)
-
-    beat = 1.0
-    tt = 0.0
-    while tt < duration - 1:
-        note(55.0, tt, 0.42, 0.10, detune=0.004)
-        tt += beat
-
+            note(f, start, length, 0.075 / (1 + 0.35 * k), detune=0.0022 * (k + 1), shape=0.5 if k < 2 else 0.0)
+    for beat_i in range(int(duration - 1)):
+        note(55.0, float(beat_i), 0.42, 0.10, detune=0.004)
     rng = np.random.default_rng(3)
     for start in (3.4, 7.2, 12.2, 18.0, 24.8, 29.2, 33.4):
-        length = 0.75
-        i0, i1 = int(start * sr), min(n, int((start + length) * sr))
-        if i1 <= i0:
+        if (i1 := min(n, int((start + 0.75) * sr))) <= (i0 := int(start * sr)):
             continue
-        seg = rng.normal(0, 1, i1 - i0).astype(np.float32)
-        alpha = np.linspace(0.55, 0.05, i1 - i0)
-        out = np.empty_like(seg)
-        prev = 0.0
+        seg, alpha = rng.normal(0, 1, i1 - i0).astype(np.float32), np.linspace(0.55, 0.05, i1 - i0)
+        out, prev = np.empty_like(seg), 0.0
         for i in range(seg.size):
-            prev = prev + alpha[i] * (seg[i] - prev)
-            out[i] = prev
+            out[i] = prev = prev + alpha[i] * (seg[i] - prev)
         env = np.exp(-np.arange(i1 - i0) / (0.22 * sr))
         left[i0:i1] += 0.16 * env * out
         right[i0:i1] += 0.16 * env * out[::-1]
-
     for k, f in enumerate((587.33, 880.0, 1174.66)):
         note(f, duration - 3.4, 3.2, 0.045 / (1 + k), detune=0.003, shape=0.2)
 
-    mixdown = np.stack([left, right], axis=1)
-    peak = float(np.max(np.abs(mixdown)) or 1.0)
-    mixdown = mixdown / peak * 0.82
+    stacked = np.stack([left, right], axis=1)
+    mixdown = stacked / (float(np.max(np.abs(stacked))) or 1.0) * 0.82
     fade = int(0.35 * sr)
     mixdown[:fade] *= np.linspace(0, 1, fade)[:, None]
     mixdown[-int(1.2 * sr):] *= np.linspace(1, 0, int(1.2 * sr))[:, None]
@@ -309,258 +223,125 @@ class Film:
     def __init__(self, stack):
         self.stack = load_stack_frames(stack, 1180)
         self.fused = fuse_stack(self.stack)
-        self.logo = Image.open(ROOT / "assets" / "OpenFocus.png").convert("RGBA")
-        self.logo = fit(self.logo, 460, 460)
+        self.logo = fit(Image.open(ROOT / "assets" / "OpenFocus.png").convert("RGBA"), 460, 460)
         self.glow = radial_glow((1900, 1900), (34, 74, 132), 0.34, 0.42)
         self.glow_gold = radial_glow((1900, 1900), (128, 104, 44), 0.30, 0.17)
-        self.vig = vignette((W, H), 0.62)
-        self.grain = [make_grain((W, H), seed=s) for s in (11, 12, 13)]
-        self.compare = load_gif_frames(SHOTS / "method-comparison.gif", 1180, limit=48)
-        self.depth = load_gif_frames(SHOTS / "depth.gif", 760, limit=36)
-        self.retouch = load_gif_frames(SHOTS / "retouch.gif", 900, limit=36)
-        self.batch = load_gif_frames(SHOTS / "batch.gif", 760, limit=30)
-        self.scalebar = load_gif_frames(SHOTS / "overlays.gif", 760, limit=30)
-        self.wipe = load_gif_frames(SHOTS / "wipe.gif", 1100, limit=40)
+        self.vig, self.grain = vignette((W, H), 0.62), [make_grain((W, H), seed=s) for s in (11, 12, 13)]
+        for attr, fname, w, lim in (
+            ("compare", "method-comparison.gif", 1180, 48), ("depth", "depth.gif", 760, 36),
+            ("retouch", "retouch.gif", 900, 36), ("batch", "batch.gif", 760, 30),
+            ("scalebar", "overlays.gif", 760, 30), ("wipe", "wipe.gif", 1100, 40),
+        ):
+            setattr(self, attr, load_gif_frames(SHOTS / fname, w, limit=lim))
 
     def background(self, t):
         base = Image.new("RGBA", (W, H), BG + (255,))
         d = ImageDraw.Draw(base)
         for i in range(3):
-            cx = W * (0.2 + 0.3 * i) + math.sin(t * 0.22 + i) * 120
-            cy = H * (0.3 + 0.2 * i) + math.cos(t * 0.18 + i * 1.7) * 90
-            r = 620 - i * 120
-            a = 10 + 4 * math.sin(t * 0.5 + i)
+            cx, cy, r = W * (0.2 + 0.3 * i) + math.sin(t * 0.22 + i) * 120, H * (0.3 + 0.2 * i) + math.cos(t * 0.18 + i * 1.7) * 90, 620 - i * 120
             d.ellipse([cx - r, cy - r, cx + r, cy + r],
-                      fill=(int(ACCENT[0] * 0.5), int(ACCENT[1] * 0.5), int(ACCENT[2] * 0.6),
-                            max(0, int(a))))
+                      fill=(int(ACCENT[0] * 0.5), int(ACCENT[1] * 0.5), int(ACCENT[2] * 0.6), max(0, int(10 + 4 * math.sin(t * 0.5 + i)))))
         return base.filter(ImageFilter.GaussianBlur(70))
 
-    def caption(self, img, text, sub=None, t_in=1.0, y=None):
-        """Lower-left caption block with an accent rule."""
-        if t_in <= 0:
-            return img
-        d = ImageDraw.Draw(img)
-        x = 150
-        yy = y if y is not None else H - 172
-        f = font(FONT_BOLD, 26)
-        track = 5.0
-        a = int(255 * ease_out(t_in))
-        rule = int(54 * ease_out(t_in))
-        d.rectangle([x, yy - 14, x + rule, yy - 11],
-                    fill=ACCENT + (a,))
-        text_tracked(d, (x + rule + 18, yy - 12), text.upper(), f,
-                     INK + (a,), track)
-        if sub:
-            f2 = font(FONT_REG, 27)
-            d.text((x, yy + 34), sub, font=f2, fill=MUTED + (int(215 * ease_out(t_in)),))
-        return img
-
     def scene_logo(self, lt):
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        g = self.glow.copy()
-        ga = int(255 * mix(0.45, 1.0, ease_out(clamp(lt / 1.4))))
-        g.putalpha(g.getchannel("A").point(lambda v: v * ga // 255))
-        paste_center(img, g, (W / 2, H / 2 - 40))
-        p = ease_out_expo(clamp(lt / 1.5))
+        img, p = _blank(), ease_out_expo(clamp(lt / 1.5))
+        paste_center(img, with_alpha(self.glow, mix(0.45, 1.0, ease_out(clamp(lt / 1.4)))), (W / 2, H / 2 - 40))
         size = mix(0.72, 1.0, p)
-        lg = self.logo.resize((int(self.logo.width * size), int(self.logo.height * size)),
-                              Image.LANCZOS)
-        a = int(255 * ease_out(clamp(lt / 1.1)))
-        lg.putalpha(lg.getchannel("A").point(lambda v: v * a // 255))
-        paste_center(img, lg, (W / 2, H / 2 - 40 - (1 - p) * 40))
-        if lt > 0.55:
-            q = ease_out(clamp((lt - 0.55) / 1.1))
-            f = font(FONT_BOLD, 92)
-            track = mix(26, 3, q)
-            text = "OpenFocus"
-            wdt = text_width(f, text, track)
-            d = ImageDraw.Draw(img)
-            text_tracked(d, (W / 2 - wdt / 2, H / 2 + 168), text, f,
-                         INK + (int(255 * q),), track)
-        if lt > 1.5:
-            q = ease_out(clamp((lt - 1.5) / 1.0))
-            d = ImageDraw.Draw(img)
-            f = font(FONT_REG, 30)
-            line = "OPEN-SOURCE  ·  MULTI-FOCUS  FUSION"
-            wdt = text_width(f, line, 7)
-            text_tracked(d, (W / 2 - wdt / 2, H / 2 + 246), line, f,
-                         MUTED + (int(230 * q),), 7)
+        paste_center(img, with_alpha(self.logo.resize((int(self.logo.width * size), int(self.logo.height * size)), Image.LANCZOS),
+                                     ease_out(clamp(lt / 1.1))), (W / 2, H / 2 - 40 - (1 - p) * 40))
+        d = ImageDraw.Draw(img)
+        for thr, dur, fnt, text, tr, y_off, col, amax in (
+            (0.55, 1.1, font(FONT_BOLD, 92), "OpenFocus", None, 168, INK, 255),
+            (1.5, 1.0, font(FONT_REG, 30), "OPEN-SOURCE  ·  MULTI-FOCUS  FUSION", 7, 246, MUTED, 230),
+        ):
+            if lt > thr:
+                q = ease_out(clamp((lt - thr) / dur))
+                track = mix(26, 3, q) if tr is None else tr
+                text_tracked(d, (W / 2 - text_width(fnt, text, track) / 2, H / 2 + y_off), text, fnt, col + (int(amax * q),), track)
         return img
 
     def scene_tagline(self, lt):
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        img, f, y0 = _blank(), font(FONT_BOLD, 74), H / 2 - 60
         d = ImageDraw.Draw(img)
-        q = ease_out(clamp(lt / 0.9))
-        lines = ["Every focus plane.", "One all-in-focus image."]
-        f1 = font(FONT_BOLD, 74)
-        f2 = font(FONT_BOLD, 74)
-        y0 = H / 2 - 60
-        d.text((W / 2, y0), lines[0], font=f1, fill=INK + (int(255 * q),), anchor="mm")
-        q2 = ease_out(clamp((lt - 0.42) / 0.9))
-        if q2 > 0:
-            d.text((W / 2, y0 + 96), lines[1], font=f2,
-                   fill=mixc(MUTED, GOLD, 0.55) + (int(255 * q2),), anchor="mm")
-        q3 = ease_out(clamp((lt - 0.9) / 0.7))
-        if q3 > 0:
-            half = 210 * q3
-            d.rectangle([W / 2 - half, y0 + 168, W / 2 + half, y0 + 171],
-                        fill=ACCENT + (int(190 * q3),))
+        for delay, text, dy, col in ((0.0, "Every focus plane.", 0, INK), (0.42, "One all-in-focus image.", 96, mixc(MUTED, GOLD, 0.55))):
+            if (q := ease_out(clamp((lt - delay) / 0.9))) > 0:
+                d.text((W / 2, y0 + dy), text, font=f, fill=col + (int(255 * q),), anchor="mm")
+        if (q3 := ease_out(clamp((lt - 0.9) / 0.7))) > 0:
+            d.rectangle([W / 2 - 210 * q3, y0 + 168, W / 2 + 210 * q3, y0 + 171], fill=ACCENT + (int(190 * q3),))
         return img
 
     def scene_stack(self, lt):
-        """Nine real frames sweep, then wipe into the fused result."""
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        panel_w, panel_h = 1120, 760
-        card = rounded_panel((panel_w + 8, panel_h + 8), 20,
-                             fill=(16, 20, 28, 255), border=(255, 255, 255, 40))
-        px, py = W / 2 - (panel_w + 8) / 2, H / 2 - (panel_h + 8) / 2 + 40
-
-        sweep = clamp(lt / 3.4)
-        idx_f = sweep * (len(self.stack) - 1)
+        img, pw, ph = _blank(), 1120, 760
+        px, py, idx_f = W / 2 - (pw + 8) / 2, H / 2 - (ph + 8) / 2 + 40, clamp(lt / 3.4) * (len(self.stack) - 1)
         i0 = int(math.floor(idx_f))
-        i1 = min(len(self.stack) - 1, i0 + 1)
-        blend = idx_f - i0
-        a = self.stack[i0]
-        b = self.stack[i1]
-        frame = Image.blend(a, b, smooth(blend)) if a.size == b.size else a
-
-        wipe = clamp((lt - 3.4) / 2.0)
-        if wipe > 0:
-            fused = self.fused.resize(frame.size, Image.LANCZOS)
+        a, b = self.stack[i0], self.stack[min(len(self.stack) - 1, i0 + 1)]
+        frame = Image.blend(a, b, smooth(idx_f - i0)) if a.size == b.size else a
+        if (wipe := clamp((lt - 3.4) / 2.0)) > 0:
             mask = Image.new("L", frame.size, 0)
-            md = ImageDraw.Draw(mask)
-            edge = int(frame.width * (1 - ease_in_out(wipe)))
-            md.rectangle([edge, 0, frame.width, frame.height], fill=255)
-            frame = Image.composite(fused, frame, mask)
-
-        frame = frame.resize((panel_w, panel_h), Image.LANCZOS)
-        inner = Image.new("RGBA", (panel_w, panel_h), (0, 0, 0, 255))
-        inner.paste(frame, (0, 0))
-        inner = inner.filter(ImageFilter.GaussianBlur(0.3))
-        card.alpha_composite(inner, (4, 4))
-        img.alpha_composite(shadowed(card, 34, 160, (0, 26)), (int(px), int(py)))
-
+            ImageDraw.Draw(mask).rectangle([int(frame.width * (1 - ease_in_out(wipe))), 0, frame.width, frame.height], fill=255)
+            frame = Image.composite(self.fused.resize(frame.size, Image.LANCZOS), frame, mask)
+        inner = frame.resize((pw, ph), Image.LANCZOS).convert("RGBA").filter(ImageFilter.GaussianBlur(0.3))
+        img.alpha_composite(shadowed(frame_card(inner, 20), 34, 160, (0, 26)), (int(px), int(py)))
         d = ImageDraw.Draw(img)
-        f = font(FONT_MONO, 24)
-        if wipe < 0.5:
-            label = f"FRAME {i0 + 1:02d} / 09"
-            col = MUTED
-        else:
-            label = "ALL-IN-FOCUS RESULT"
-            col = mixc(MUTED, GREEN, clamp((wipe - 0.5) * 3))
-        d.text((px + 22, py + panel_h + 34), label, font=f, fill=col + (235,))
-
+        label, col = (f"FRAME {i0 + 1:02d} / 09", MUTED) if wipe < 0.5 else ("ALL-IN-FOCUS RESULT", mixc(MUTED, GREEN, clamp((wipe - 0.5) * 3)))
+        d.text((px + 22, py + ph + 34), label, font=font(FONT_MONO, 24), fill=col + (235,))
         if wipe < 0.35:
-            q = clamp(lt / 3.4)
-            x0 = px + 22
-            span = panel_w - 44
-            d.rectangle([x0, py + panel_h + 74, x0 + span, py + panel_h + 76],
-                        fill=(255, 255, 255, 26))
-            d.rectangle([x0, py + panel_h + 73, x0 + span * q, py + panel_h + 77],
-                        fill=ACCENT + (220,))
-            d.ellipse([x0 + span * q - 6, py + panel_h + 69,
-                       x0 + span * q + 6, py + panel_h + 81],
-                      fill=INK + (240,))
+            q, x0, span = clamp(lt / 3.4), px + 22, pw - 44
+            d.rectangle([x0, py + ph + 74, x0 + span, py + ph + 76], fill=(255, 255, 255, 26))
+            d.rectangle([x0, py + ph + 73, x0 + span * q, py + ph + 77], fill=ACCENT + (220,))
+            d.ellipse([x0 + span * q - 6, py + ph + 69, x0 + span * q + 6, py + ph + 81], fill=INK + (240,))
         return img
 
     def scene_methods(self, lt):
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        q = ease_out(clamp(lt / 0.9))
-        idx = int(clamp(lt / 5.0) * (len(self.compare) - 1))
-        frame = self.compare[idx]
-        frame = fit(frame, 1620, 900)
-        card = rounded_panel((frame.width + 8, frame.height + 8), 18,
-                             fill=(16, 20, 28, 255), border=(255, 255, 255, 40))
-        card.alpha_composite(frame.convert("RGBA"), (4, 4))
+        img, q = _blank(), ease_out(clamp(lt / 0.9))
+        card = frame_card(fit(self.compare[int(clamp(lt / 5.0) * (len(self.compare) - 1))], 1620, 900))
         sc = mix(0.97, 1.0, q)
         card = card.resize((int(card.width * sc), int(card.height * sc)), Image.LANCZOS)
-        if q < 1:
-            card.putalpha(card.getchannel("A").point(lambda v: int(v * q)))
-        paste_center(img, shadowed(card, 32, 150, (0, 24)),
-                     (W / 2, H / 2 + 30))
+        paste_center(img, shadowed(with_alpha(card, q) if q < 1 else card, 32, 150, (0, 24)), (W / 2, H / 2 + 30))
         return img
 
     def scene_features(self, lt, total=7.4):
-        """Three cards cross-slide: depth, retouch, batch."""
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        items = [
-            (self.depth, "DEPTH MAP & 3D", "focus position per pixel"),
-            (self.retouch, "SOURCE-LOCKED RETOUCH", "paint from the frames that made it"),
-            (self.batch, "BATCH PROCESSING", "one folder per stack"),
-        ]
+        img = _blank()
+        items = ((self.depth, "DEPTH MAP & 3D", "focus position per pixel"),
+                 (self.retouch, "SOURCE-LOCKED RETOUCH", "paint from the frames that made it"),
+                 (self.batch, "BATCH PROCESSING", "one folder per stack"))
         per = total / len(items)
         for i, (frames, title, sub) in enumerate(items):
-            start = i * per
-            local = lt - start
-            if local < -0.55 or local > per + 0.6:
+            if (local := lt - i * per) < 0 or local > per + 0.6:
                 continue
-            if local < 0:
+            enter, exit_p = ease_out(clamp(local / 0.65)), ease_in_out(clamp((local - (per - 0.45)) / 0.6))
+            if (alpha := enter * (1 - exit_p)) <= 0.01:
                 continue
-            enter = ease_out(clamp(local / 0.65))
-            exit_p = ease_in_out(clamp((local - (per - 0.45)) / 0.6))
-            alpha = enter * (1 - exit_p)
-            if alpha <= 0.01:
-                continue
-            idx = int(clamp(local / max(0.01, per - 0.5)) * (len(frames) - 1))
-            frame = frames[idx]
-            frame = fit(frame, 880, 620)
-            card = rounded_panel((frame.width + 8, frame.height + 8), 18,
-                                 fill=(16, 20, 28, 255), border=(255, 255, 255, 40))
-            card.alpha_composite(frame.convert("RGBA"), (4, 4))
-            card.putalpha(card.getchannel("A").point(lambda v: int(v * alpha)))
-            dx = (1 - enter) * 90 - exit_p * 90
-            cx = W / 2 + 210 + dx
-            paste_center(img, shadowed(card, 30, 140, (0, 22)), (cx, H / 2 + 40))
-
-            d = ImageDraw.Draw(img)
-            ta = int(255 * alpha)
-            f = font(FONT_BOLD, 40)
-            d.text((150, H / 2 - 60), title, font=f, fill=INK + (ta,))
-            f2 = font(FONT_REG, 28)
-            d.text((150, H / 2 + 2), sub, font=f2, fill=MUTED + (ta,))
-            d.rectangle([150, H / 2 - 104, 150 + 54, H / 2 - 100],
-                        fill=ACCENT + (ta,))
+            card = with_alpha(frame_card(fit(frames[int(clamp(local / max(0.01, per - 0.5)) * (len(frames) - 1))], 880, 620)), alpha)
+            paste_center(img, shadowed(card, 30, 140, (0, 22)), (W / 2 + 210 + (1 - enter - exit_p) * 90, H / 2 + 40))
+            d, ta = ImageDraw.Draw(img), int(255 * alpha)
+            d.text((150, H / 2 - 60), title, font=font(FONT_BOLD, 40), fill=INK + (ta,))
+            d.text((150, H / 2 + 2), sub, font=font(FONT_REG, 28), fill=MUTED + (ta,))
+            d.rectangle([150, H / 2 - 104, 204, H / 2 - 100], fill=ACCENT + (ta,))
         return img
 
     def scene_stats(self, lt):
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        img, f_num, f_lab, span = _blank(), font(FONT_BOLD, 132), font(FONT_BOLD, 21), W - 300
         d = ImageDraw.Draw(img)
-        stats = [("8", "FUSION METHODS"), ("16", "BIT END TO END"),
-                 ("12", "UI LANGUAGES"), ("0", "COST · MIT")]
-        n = len(stats)
-        f_num = font(FONT_BOLD, 132)
-        f_lab = font(FONT_BOLD, 21)
-        span = W - 300
+        stats = (("8", "FUSION METHODS"), ("16", "BIT END TO END"), ("12", "UI LANGUAGES"), ("0", "COST · MIT"))
         for i, (num, lab) in enumerate(stats):
-            start = i * 0.34
-            q = ease_out_expo(clamp((lt - start) / 0.9))
-            if q <= 0:
+            if (q := ease_out_expo(clamp((lt - (start := i * 0.34)) / 0.9))) <= 0:
                 continue
-            cx = 150 + span * (i + 0.5) / n
-            rise = (1 - q) * 44
-            a = int(255 * clamp((lt - start) / 0.5))
-            d.text((cx, H / 2 - 10 + rise), num, font=f_num,
-                   fill=INK + (a,), anchor="mm")
-            lw = text_width(f_lab, lab, 4)
-            text_tracked(d, (cx - lw / 2, H / 2 + 92 + rise), lab, f_lab,
-                         MUTED + (a,), 4)
-            if i < n - 1:
-                d.rectangle([150 + span * (i + 1) / n - 1, H / 2 - 90,
-                             150 + span * (i + 1) / n, H / 2 + 110],
-                            fill=(255, 255, 255, int(26 * q)))
+            cx, rise, a = 150 + span * (i + 0.5) / len(stats), (1 - q) * 44, int(255 * clamp((lt - start) / 0.5))
+            d.text((cx, H / 2 - 10 + rise), num, font=f_num, fill=INK + (a,), anchor="mm")
+            text_tracked(d, (cx - text_width(f_lab, lab, 4) / 2, H / 2 + 92 + rise), lab, f_lab, MUTED + (a,), 4)
+            if i < len(stats) - 1:
+                x_div = 150 + span * (i + 1) / len(stats)
+                d.rectangle([x_div - 1, H / 2 - 90, x_div, H / 2 + 110], fill=(255, 255, 255, int(26 * q)))
         return img
 
     def scene_cli(self, lt):
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        q = ease_out(clamp(lt / 0.7))
-        box_w, box_h = 1180, 460
-        card = rounded_panel((box_w, box_h), 16, fill=(13, 16, 22, 246),
-                             border=(255, 255, 255, 38))
+        img = _blank()
+        card = rounded_panel((1180, 460), 16, fill=(13, 16, 22, 246), border=(255, 255, 255, 38))
         d = ImageDraw.Draw(card)
         for i, col in enumerate(((255, 95, 86), (255, 189, 46), (39, 201, 63))):
             d.ellipse([24 + i * 26, 22, 38 + i * 26, 36], fill=col + (230,))
-
-        lines = [
+        lines = (
             ("$ ", "pip install openfocus", 0.35),
             ("", "Installing collected packages: torch, opencv-python-headless, ...", 1.0),
             ("", "Successfully installed openfocus-1.68.1", 1.75),
@@ -568,134 +349,84 @@ class Film:
             ("", "Aligning 9 frames (ECC) .......... done", 2.95),
             ("", "Fusing 1190x790  tiled 2/2 ....... done  5.7s", 3.3),
             ("", "Wrote fused.tif  (16-bit, 1200x797)", 3.6),
-        ]
-        fm = font(FONT_MONO_R, 25)
-        y = 84
+        )
+        fm, y, caret_x = font(FONT_MONO_R, 25), 84, 44.0
         for prompt, body, start in lines:
-            local = lt - start
-            if local < 0:
+            if (local := lt - start) < 0:
                 break
-            typed = int(local / 0.014)
-            shown = body[: max(0, min(len(body), typed))]
-            x = 44
+            shown, x = body[:max(0, min(len(body), int(local / 0.014)))], 44.0
             if prompt:
                 d.text((x, y), prompt, font=fm, fill=GREEN + (255,))
                 x += fm.getlength(prompt)
-            col = INK if prompt else MUTED
-            d.text((x, y), shown, font=fm, fill=col + (240,))
-            caret_x = x + fm.getlength(shown)
-            y += 46
+            d.text((x, y), shown, font=fm, fill=(INK if prompt else MUTED) + (240,))
+            caret_x, y = x + fm.getlength(shown), y + 46
         if int(lt * 2.2) % 2 == 0 and y > 84:
-            d.rectangle([caret_x + 3, y - 74, caret_x + 15, y - 32],
-                        fill=INK + (200,))
-
-        card.putalpha(card.getchannel("A").point(lambda v: int(v * q)))
-        paste_center(img, shadowed(card, 30, 160, (0, 22)), (W / 2, H / 2 + 10))
+            d.rectangle([caret_x + 3, y - 74, caret_x + 15, y - 32], fill=INK + (200,))
+        paste_center(img, shadowed(with_alpha(card, ease_out(clamp(lt / 0.7))), 30, 160, (0, 22)), (W / 2, H / 2 + 10))
         return img
 
     def scene_end(self, lt):
-        img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        q = ease_out(clamp(lt / 0.9))
-        g = self.glow_gold.copy()
-        ga = int(190 * q)
-        g.putalpha(g.getchannel("A").point(lambda v: v * ga // 255))
-        paste_center(img, g, (W / 2, H / 2 - 20))
-        lg = self.logo.resize((190, 190), Image.LANCZOS)
-        lg.putalpha(lg.getchannel("A").point(lambda v: int(v * q)))
-        paste_center(img, lg, (W / 2, H / 2 - 190))
+        img, q = _blank(), ease_out(clamp(lt / 0.9))
+        paste_center(img, with_alpha(self.glow_gold, 190 * q / 255), (W / 2, H / 2 - 20))
+        paste_center(img, with_alpha(self.logo.resize((190, 190), Image.LANCZOS), q), (W / 2, H / 2 - 190))
         d = ImageDraw.Draw(img)
-        f = font(FONT_BOLD, 68)
-        d.text((W / 2, H / 2 - 40), "OpenFocus", font=f,
-               fill=INK + (int(255 * q),), anchor="mm")
-        q2 = ease_out(clamp((lt - 0.35) / 0.8))
-        if q2 > 0:
-            f2 = font(FONT_REG, 31)
-            d.text((W / 2, H / 2 + 30), "Free. Open source. MIT.",
-                   font=f2, fill=(206, 214, 226) + (int(250 * q2),), anchor="mm")
-        q3 = ease_out(clamp((lt - 0.7) / 0.8))
-        if q3 > 0:
-            f3 = font(FONT_BOLD, 34)
-            d.text((W / 2, H / 2 + 106), "github.com/Xinzhe99/OpenFocus",
-                   font=f3, fill=ACCENT + (int(255 * q3),), anchor="mm")
-        q4 = ease_out(clamp((lt - 1.1) / 0.8))
-        if q4 > 0:
-            f4 = font(FONT_REG, 25)
-            d.text((W / 2, H / 2 + 168),
-                   "Windows 10/11  ·  macOS Apple Silicon  ·  pip install openfocus",
-                   font=f4, fill=(158, 170, 188) + (int(250 * q4),), anchor="mm")
+        for delay, fnt, text, dy, col, amax in (
+            (0.0, font(FONT_BOLD, 68), "OpenFocus", -40, INK, 255),
+            (0.35, font(FONT_REG, 31), "Free. Open source. MIT.", 30, (206, 214, 226), 250),
+            (0.7, font(FONT_BOLD, 34), "github.com/Xinzhe99/OpenFocus", 106, ACCENT, 255),
+            (1.1, font(FONT_REG, 25), "Windows 10/11  ·  macOS Apple Silicon  ·  pip install openfocus", 168, (158, 170, 188), 250),
+        ):
+            if (p := ease_out(clamp((lt - delay) / (0.9 if delay == 0 else 0.8)))) > 0:
+                d.text((W / 2, H / 2 + dy), text, font=fnt, fill=col + (int(amax * p),), anchor="mm")
         return img
 
     def frame(self, t):
         img = self.background(t)
-        scenes = [
-            (0.0, 4.0, self.scene_logo),
-            (3.2, 3.6, self.scene_tagline),
-            (6.2, 6.6, self.scene_stack),
-            (12.2, 6.0, self.scene_methods),
-            (17.8, 7.4, lambda lt: self.scene_features(lt)),
-            (24.8, 4.8, self.scene_stats),
-            (28.2, 6.2, self.scene_cli),
-            (34.0, 4.0, self.scene_end),
-        ]
+        scenes = (
+            (0.0, 4.0, self.scene_logo), (3.2, 3.6, self.scene_tagline), (6.2, 6.6, self.scene_stack),
+            (12.2, 6.0, self.scene_methods), (17.8, 7.4, self.scene_features),
+            (24.8, 4.8, self.scene_stats), (28.2, 6.2, self.scene_cli), (34.0, 4.0, self.scene_end),
+        )
         for start, length, fn in scenes:
-            if start <= t <= start + length:
-                local = t - start
-                layer = fn(local)
-                if layer is None:
-                    continue
-                fade_out = clamp((length - local) / 0.45)
-                if fade_out < 1.0:
-                    layer.putalpha(layer.getchannel("A").point(
-                        lambda v: int(v * fade_out)))
+            if start <= t <= start + length and (layer := fn(local := t - start)) is not None:
+                if (fade_out := clamp((length - local) / 0.45)) < 1.0:
+                    layer = with_alpha(layer, fade_out)
                 img.alpha_composite(layer)
         img.alpha_composite(self.vig)
-        g = self.grain[int(t * FPS) % len(self.grain)]
-        img.alpha_composite(g)
+        img.alpha_composite(self.grain[int(t * FPS) % len(self.grain)])
         return img.convert("RGB")
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stack", required=True, type=Path,
-                    help="directory containing the JPG source stack")
+    ap.add_argument("--stack", required=True, type=Path, help="directory containing the JPG source stack")
     ap.add_argument("--out", default=str(ROOT / "assets" / "launch.mp4"))
-    ap.add_argument("--preview", type=int, default=0,
-                    help="render only N stills for inspection")
+    ap.add_argument("--preview", type=int, default=0, help="render only N stills for inspection")
     args = ap.parse_args()
 
-    film = Film(args.stack)
-    total = 38.0
+    film, total = Film(args.stack), 38.0
     if args.preview:
         out_dir = Path(tempfile.mkdtemp(prefix="of_film_"))
         for i in range(args.preview):
-            t = total * i / max(1, args.preview - 1)
-            film.frame(t).save(out_dir / f"p{i:03d}.png")
+            film.frame(total * i / max(1, args.preview - 1)).save(out_dir / f"p{i:03d}.png")
         print("preview frames:", out_dir)
         return
-
     with tempfile.TemporaryDirectory(prefix="of_film_", ignore_cleanup_errors=True) as directory:
-        out_dir = Path(directory)
-        frames = int(total * FPS)
+        out_dir, frames = Path(directory), int(total * FPS)
         print(f"rendering {frames} frames at {W}x{H}...")
         for i in range(frames):
             film.frame(i / FPS).save(out_dir / f"f{i:05d}.png")
             if i % 90 == 0:
                 print(f"  {i}/{frames}", flush=True)
-
-        audio = out_dir / "score.wav"
-        synth_audio(total, audio)
-
-        ffmpeg = shutil.which("ffmpeg")
-        if ffmpeg is None:
+        synth_audio(total, audio := out_dir / "score.wav")
+        if not (ffmpeg := shutil.which("ffmpeg")):
             raise RuntimeError("ffmpeg must be available on PATH")
-        cmd = [ffmpeg, "-y", "-loglevel", "error",
-               "-framerate", str(FPS), "-i", str(out_dir / "f%05d.png"),
-               "-i", str(audio),
-               "-c:v", "libx264", "-preset", "slow", "-crf", "19",
-               "-pix_fmt", "yuv420p", "-profile:v", "high", "-level", "4.1",
-               "-c:a", "aac", "-b:a", "192k", "-shortest",
-               "-movflags", "+faststart", args.out]
-        subprocess.run(cmd, check=True)
+        subprocess.run([
+            ffmpeg, "-y", "-loglevel", "error", "-framerate", str(FPS), "-i", str(out_dir / "f%05d.png"),
+            "-i", str(audio), "-c:v", "libx264", "-preset", "slow", "-crf", "19", "-pix_fmt", "yuv420p",
+            "-profile:v", "high", "-level", "4.1", "-c:a", "aac", "-b:a", "192k", "-shortest",
+            "-movflags", "+faststart", args.out,
+        ], check=True)
         print("wrote", args.out, Path(args.out).stat().st_size // 1024 // 1024, "MB")
 
 

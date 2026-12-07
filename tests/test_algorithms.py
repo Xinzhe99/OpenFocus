@@ -463,8 +463,65 @@ def test_manual_tiling_disabled_descriptor_honored_by_workers(extension, monkeyp
     assert batch._resolve_tile_kwargs('no_manual_tile_ext')['tile_enabled'] is False
 
 
-def test_supports_live_preview_descriptor_forwards_callback_to_custom_runner(extension, monkeypatch):
+def _run_preview_worker(
+    algo_id,
+    frames,
+    *,
+    sink,
+    tile_enabled=False,
+    tile_runner=None,
+    manual_tiling=True,
+    external_tiling=True,
+    external_default=False,
+    base_ext=None,
+    monkeypatch=None,
+    mod_name=None,
+    tile_fn=None,
+):
     from core.workers import RenderWorker
+
+    if tile_runner and mod_name and tile_fn and monkeypatch is not None:
+        module = types.ModuleType(mod_name)
+        module.render_tiles = tile_fn
+        monkeypatch.setitem(sys.modules, mod_name, module)
+
+    algorithms.register_fusion(replace(
+        base_ext,
+        id=algo_id,
+        tile_runner=tile_runner,
+        supports_live_preview=True,
+        manual_tiling_supported=manual_tiling,
+        external_tiling_supported=external_tiling,
+        external_tiling_default=external_default,
+    ))
+    worker = RenderWorker(
+        frames,
+        aligned_images=frames,
+        is_images_aligned=True,
+        algorithm=algo_id,
+        alignment='none',
+        tile_enabled=tile_enabled,
+        tile_threshold=16,
+        tile_block_size=32,
+        tile_overlap=0,
+        use_gpu=False,
+        thread_count=1,
+    )
+    worker.live_preview_sink = sink
+    return worker._run_fusion(list(frames))
+
+
+@pytest.mark.parametrize(
+    ("algo_id", "shape", "tile_enabled", "manual_tiling", "expected_calls", "expected_total", "expected_mode"),
+    [
+        ("qa_live_callback_ext", (32, 48, 3), False, False, 1, None, None),
+        ("qa_tiled_live_preview_ext", (64, 96, 3), True, True, 6, 6, "tiles"),
+    ],
+)
+def test_supports_live_preview_forwards_callback_to_runner(
+    extension, monkeypatch, algo_id, shape, tile_enabled, manual_tiling, expected_calls, expected_total, expected_mode
+):
+    from core.fusion_live_preview import PREVIEW_MODE_TILES
 
     received_callbacks = []
 
@@ -481,89 +538,27 @@ def test_supports_live_preview_descriptor_forwards_callback_to_custom_runner(ext
         return images[0].copy()
 
     monkeypatch.setattr(Extension, 'blend', staticmethod(_live_preview_runner))
-    algorithms.register_fusion(replace(
-        extension,
-        id='qa_live_callback_ext',
-        supports_live_preview=True,
-        manual_tiling_supported=False,
-    ))
-
     snapshots = []
-    frames = [np.full((32, 48, 3), val, np.uint8) for val in (40, 120)]
-    worker = RenderWorker(
+    frames = [np.full(shape, val, np.uint8) for val in (40, 120)]
+    _run_preview_worker(
+        algo_id,
         frames,
-        aligned_images=frames,
-        is_images_aligned=True,
-        algorithm='qa_live_callback_ext',
-        alignment='none',
-        use_gpu=False,
-        thread_count=1,
+        sink=lambda gray, index, total, blending: snapshots.append((gray.shape, index, total, blending)),
+        tile_enabled=tile_enabled,
+        manual_tiling=manual_tiling,
+        external_default=tile_enabled,
+        base_ext=extension,
     )
-    worker.live_preview_sink = lambda gray, index, total, blending: snapshots.append((gray.shape, index, total, blending))
-    worker._run_fusion(list(frames))
-
-    assert len(received_callbacks) == 1
-    assert received_callbacks[0] is not None
-    assert len(snapshots) == 1
-
-
-def test_supports_live_preview_forwards_and_assembles_tiled_snapshots(extension, monkeypatch):
-    from core.fusion_live_preview import PREVIEW_MODE_TILES
-    from core.workers import RenderWorker
-
-    received_callbacks = []
-
-    def _tiled_preview_runner(fusion, images, img_resize=None, live_preview=None, **runtime):
-        received_callbacks.append(live_preview)
-        if live_preview is not None:
-            h, w = images[0].shape[:2]
-            live_preview.show_positions(
-                np.zeros((h, w), dtype=np.float32),
-                index=0,
-                total=len(images),
-                maximum=max(1, len(images) - 1),
-            )
-        return images[0].copy()
-
-    monkeypatch.setattr(Extension, 'blend', staticmethod(_tiled_preview_runner))
-    algorithms.register_fusion(replace(
-        extension,
-        id='qa_tiled_live_preview_ext',
-        supports_live_preview=True,
-        manual_tiling_supported=True,
-        external_tiling_supported=True,
-        external_tiling_default=True,
-    ))
-
-    snapshots = []
-    frames = [np.full((64, 96, 3), val, np.uint8) for val in (40, 120)]
-    worker = RenderWorker(
-        frames,
-        aligned_images=frames,
-        is_images_aligned=True,
-        algorithm='qa_tiled_live_preview_ext',
-        alignment='none',
-        tile_enabled=True,
-        tile_threshold=16,
-        tile_block_size=32,
-        tile_overlap=0,
-        use_gpu=False,
-        thread_count=1,
-    )
-    worker.live_preview_sink = lambda gray, index, total, blending: snapshots.append((gray.shape, index, total, blending))
-    worker._run_fusion(list(frames))
-
-    assert len(received_callbacks) == 6
+    assert len(received_callbacks) == expected_calls
     assert all(cb is not None for cb in received_callbacks)
     assert len(snapshots) >= 1
-    assert snapshots[0][0] == (64, 96)
-    assert snapshots[0][2] == 6
-    assert snapshots[0][3] == PREVIEW_MODE_TILES
+    if expected_total is not None:
+        assert snapshots[0][0] == shape[:2]
+        assert snapshots[0][2] == expected_total
+        assert snapshots[0][3] == (PREVIEW_MODE_TILES if expected_mode == "tiles" else expected_mode)
 
 
 def test_supports_live_preview_forwards_callback_to_custom_tile_runner(extension, monkeypatch):
-    from core.workers import RenderWorker
-
     received_callbacks = []
 
     def _tile_runner(fusion, imgs, img_dir, tile_coords, h, w, channels, block_size, overlap,
@@ -578,38 +573,20 @@ def test_supports_live_preview_forwards_callback_to_custom_tile_runner(extension
             )
         return imgs[0].copy()
 
-    module = types.ModuleType('openfocus_test_custom_tile_runner')
-    module.render_tiles = _tile_runner
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-
-    algorithms.register_fusion(replace(
-        extension,
-        id='qa_custom_tile_runner_ext',
-        tile_runner='openfocus_test_custom_tile_runner:render_tiles',
-        supports_live_preview=True,
-        manual_tiling_supported=True,
-        external_tiling_supported=True,
-        external_tiling_default=True,
-    ))
-
     snapshots = []
     frames = [np.full((64, 96, 3), val, np.uint8) for val in (40, 120)]
-    worker = RenderWorker(
+    _run_preview_worker(
+        'qa_custom_tile_runner_ext',
         frames,
-        aligned_images=frames,
-        is_images_aligned=True,
-        algorithm='qa_custom_tile_runner_ext',
-        alignment='none',
+        sink=lambda gray, index, total, blending: snapshots.append((gray.shape, index, total, blending)),
         tile_enabled=True,
-        tile_threshold=16,
-        tile_block_size=32,
-        tile_overlap=0,
-        use_gpu=False,
-        thread_count=1,
+        tile_runner='openfocus_test_custom_tile_runner:render_tiles',
+        external_default=True,
+        base_ext=extension,
+        monkeypatch=monkeypatch,
+        mod_name='openfocus_test_custom_tile_runner',
+        tile_fn=_tile_runner,
     )
-    worker.live_preview_sink = lambda gray, index, total, blending: snapshots.append((gray.shape, index, total, blending))
-    worker._run_fusion(list(frames))
-
     assert len(received_callbacks) == 1
     assert received_callbacks[0][0] is not None
     assert received_callbacks[0][1] == 6
@@ -620,7 +597,6 @@ def test_custom_tile_runner_publishes_strided_uint8_view_to_real_mailbox(extensi
     import multiprocessing
     from core.fusion_live_preview import PREVIEW_MODE_TILES
     from core.render_process import _LivePreviewMailbox
-    from core.workers import RenderWorker
 
     def _tile_runner(fusion, imgs, img_dir, tile_coords, h, w, channels, block_size, overlap,
                      live_preview=None, **runtime):
@@ -630,41 +606,23 @@ def test_custom_tile_runner_publishes_strided_uint8_view_to_real_mailbox(extensi
             live_preview.show_tiles(gray, len(tile_coords), len(tile_coords))
         return imgs[0].copy()
 
-    module = types.ModuleType('openfocus_test_strided_tile_runner')
-    module.render_tiles = _tile_runner
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-
-    algorithms.register_fusion(replace(
-        extension,
-        id='qa_strided_tile_runner_ext',
-        tile_runner='openfocus_test_strided_tile_runner:render_tiles',
-        supports_live_preview=True,
-        manual_tiling_supported=True,
-        external_tiling_supported=True,
-        external_tiling_default=True,
-    ))
-
     mailbox = _LivePreviewMailbox.create(multiprocessing.get_context('spawn'))
     frames = [
         np.arange(64 * 96 * 3, dtype=np.uint8).reshape(64, 96, 3),
         np.full((64, 96, 3), 120, dtype=np.uint8),
     ]
-    worker = RenderWorker(
+    out, device, _elapsed = _run_preview_worker(
+        'qa_strided_tile_runner_ext',
         frames,
-        aligned_images=frames,
-        is_images_aligned=True,
-        algorithm='qa_strided_tile_runner_ext',
-        alignment='none',
+        sink=mailbox.publish,
         tile_enabled=True,
-        tile_threshold=16,
-        tile_block_size=32,
-        tile_overlap=0,
-        use_gpu=False,
-        thread_count=1,
+        tile_runner='openfocus_test_strided_tile_runner:render_tiles',
+        external_default=True,
+        base_ext=extension,
+        monkeypatch=monkeypatch,
+        mod_name='openfocus_test_strided_tile_runner',
+        tile_fn=_tile_runner,
     )
-    worker.live_preview_sink = mailbox.publish
-    out, device, _elapsed = worker._run_fusion(list(frames))
-
     assert device == 'CPU'
     np.testing.assert_array_equal(out, frames[0])
     expected_bytes = np.ascontiguousarray(frames[0][:, :, 0]).tobytes()

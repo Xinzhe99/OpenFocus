@@ -1,10 +1,4 @@
-"""Bounded photometric fitting and tile ICC conversion, independent of Qt.
-
-Working colors are normalized BGR/BGRA. ``apply_photometric_tile`` returns
-linear colors when spec.linear is true: blend in that domain, then call
-``linear_to_srgb`` once. Alpha is always copied unchanged. No image loading,
-warping, blending, quantization, or export is performed here.
-"""
+"""Bounded photometric fitting and tile ICC conversion, independent of Qt."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -12,26 +6,20 @@ from functools import lru_cache
 from io import BytesIO
 import math
 from typing import Callable, Iterable, Sequence
-
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import lsqr
 from utils import image_utils
 
-
 Cancel = Callable[[], bool] | None
-
 
 def _cancel(should_cancel: Cancel) -> None:
     if should_cancel is not None and should_cancel():
         raise InterruptedError("Photometric operation cancelled")
 
-
 def _immutable(array: np.ndarray, dtype=np.float64) -> np.ndarray:
-    """Own immutable storage; callers cannot re-enable writeability."""
     result = np.ascontiguousarray(array, dtype=dtype)
     return np.frombuffer(result.tobytes(), dtype=result.dtype).reshape(result.shape)
-
 
 def _integer(value, name: str, minimum: int) -> int:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
@@ -40,23 +28,9 @@ def _integer(value, name: str, minimum: int) -> int:
         raise ValueError(f"{name} must be at least {minimum}")
     return int(value)
 
-
 @dataclass(frozen=True)
 class PhotometricSpec:
-    """All gains, including manual correction, are clipped to [0.5, 2].
-
-    Modes: off disables fitted gains; exposure fits one shared BGR gain;
-    color fits independent constant channel gains; gain_field fits six terms
-    per channel [1,u,v,u*u,u*v,v*v]. Each connected component is anchored to
-    reference_index if present, otherwise its smallest frame index. Isolated
-    frames are their own anchors. Regularization penalizes nonconstant terms.
-
-    vignette_coefficients contains one (k1,k2,k3) per frame, or is empty.
-    Manual correction is 1/(1+k1*r²+k2*r⁴+k3*r⁶), r²=u²+v², in the selected
-    working domain. It operates even in off mode; empty means no correction.
-    Anchoring applies to fitted coefficients, not explicitly requested manual
-    corrections. Coefficients must describe positive attenuation on [0,2].
-    """
+    """Photometric model parameters; gains (including manual) are clipped to [0.5, 2]."""
     mode: str = "off"
     reference_index: int = 0
     linear: bool = False
@@ -94,21 +68,14 @@ class PhotometricSpec:
             critical = [0.0, 2.0]
             derivative = np.trim_zeros(np.array([3 * k3, 2 * k2, k1]), "f")
             if len(derivative) > 1:
-                critical.extend(float(root.real) for root in np.roots(derivative)
-                                if abs(root.imag) < 1e-12 and 0 < root.real < 2)
+                critical.extend(float(r.real) for r in np.roots(derivative) if abs(r.imag) < 1e-12 and 0 < r.real < 2)
             if any(1 + t * (k1 + t * (k2 + t * k3)) <= 0 for t in critical):
                 raise ValueError("Vignetting attenuation must remain positive on the source")
         object.__setattr__(self, "vignette_coefficients", coefficients)
 
-
 @dataclass(frozen=True, eq=False)
 class PhotoObservation:
-    """Owned immutable matched samples. Weights are optional nonnegative N-vectors.
-
-    Samples must already exclude masks and geometric mismatches. Zero weights
-    remove samples. Fitting subsamples deterministically before constructing
-    any sparse system; it never accepts source images.
-    """
+    """Owned immutable matched samples. Weights are optional nonnegative N-vectors."""
     frame_a: int
     frame_b: int
     uv_a: np.ndarray
@@ -123,13 +90,11 @@ class PhotoObservation:
         if self.frame_a == self.frame_b:
             raise ValueError("An overlap must join distinct frames")
         n = None
-        for name, channels, low in (("uv_a", 2, -1), ("uv_b", 2, -1),
-                                    ("colors_a", 3, 0), ("colors_b", 3, 0)):
+        for name, channels, low in (("uv_a", 2, -1), ("uv_b", 2, -1), ("colors_a", 3, 0), ("colors_b", 3, 0)):
             array = np.asarray(getattr(self, name))
             if array.ndim != 2 or array.shape[1] != channels:
                 raise ValueError(f"{name} must be Nx{channels}")
-            if n is None:
-                n = len(array)
+            n = len(array) if n is None else n
             if len(array) != n or not np.all(np.isfinite(array)) or np.any(array < low) or np.any(array > 1):
                 raise ValueError(f"Invalid {name} sample values or count")
             object.__setattr__(self, name, _immutable(array))
@@ -138,7 +103,6 @@ class PhotoObservation:
             if weights.shape != (n,) or not np.all(np.isfinite(weights)) or np.any(weights < 0):
                 raise ValueError("weights must be a finite nonnegative N-vector")
             object.__setattr__(self, "weights", _immutable(weights))
-
 
 def _transfer(values, inverse: bool, preserve_alpha: bool) -> np.ndarray:
     source = np.asarray(values)
@@ -158,20 +122,13 @@ def _transfer(values, inverse: bool, preserve_alpha: bool) -> np.ndarray:
         color[~mask] = np.power((color[~mask] + 0.055) / 1.055, 2.4)
     return result
 
-
 def srgb_to_linear(values, *, preserve_alpha: bool = True) -> np.ndarray:
-    """Decode normalized sRGB; last-channel alpha in BGRA is unchanged.
-
-    Set preserve_alpha=False for arbitrary sample vectors or transfer LUTs.
-    Integer source pixels must first be normalized, or indexed into the LUT.
-    """
+    """Decode normalized sRGB; last-channel alpha in BGRA is unchanged."""
     return _transfer(values, False, preserve_alpha)
-
 
 def linear_to_srgb(values, *, preserve_alpha: bool = True) -> np.ndarray:
     """Encode after linear blending; preserve BGRA alpha and do not quantize."""
     return _transfer(values, True, preserve_alpha)
-
 
 @lru_cache(maxsize=2)
 def srgb_eotf_lut(dtype) -> np.ndarray:
@@ -180,22 +137,19 @@ def srgb_eotf_lut(dtype) -> np.ndarray:
     if dtype not in (np.dtype("uint8"), np.dtype("uint16")):
         raise ValueError("sRGB LUT supports uint8 and uint16")
     maximum = np.iinfo(dtype).max
-    values = np.arange(maximum + 1, dtype=np.float64) / maximum
-    return _immutable(srgb_to_linear(values, preserve_alpha=False), np.float32)
-
+    return _immutable(srgb_to_linear(np.arange(maximum + 1, dtype=np.float64) / maximum,
+                                     preserve_alpha=False), np.float32)
 
 def _basis(uv: np.ndarray) -> np.ndarray:
     u, v = uv[:, 0], uv[:, 1]
     return np.column_stack((np.ones(len(uv)), u, v, u * u, u * v, v * v))
 
-
 def _manual_gain(spec: PhotometricSpec, index: int, x, y):
     if not spec.vignette_coefficients:
         return 1.0
     k1, k2, k3 = spec.vignette_coefficients[index]
-    radius2 = x * x + y * y
-    return 1.0 / (1.0 + radius2 * (k1 + radius2 * (k2 + radius2 * k3)))
-
+    r2 = x * x + y * y
+    return 1.0 / (1.0 + r2 * (k1 + r2 * (k2 + r2 * k3)))
 
 @dataclass(frozen=True, eq=False)
 class PhotometricModel:
@@ -213,16 +167,18 @@ class PhotometricModel:
             raise ValueError("Nonfinite photometric model")
         _validate_spec_frames(self.spec, len(coefficients))
         anchors = tuple(_integer(i, "anchor", 0) for i in self.anchors)
-        if not anchors or len(set(anchors)) != len(anchors) or any(i >= len(coefficients) for i in anchors):
-            raise ValueError("Invalid model anchors")
-        if np.any(coefficients[list(anchors)] != 0):
-            raise ValueError("Anchor coefficients must be exactly zero")
-        if self.spec.mode == "off" and np.any(coefficients != 0):
-            raise ValueError("Off model cannot have fitted gains")
-        if self.spec.mode in {"exposure", "color"} and np.any(coefficients[:, :, 1:] != 0):
-            raise ValueError("Constant gain mode cannot have field coefficients")
-        if self.spec.mode == "exposure" and not np.all(coefficients == coefficients[:, :1, :]):
-            raise ValueError("Exposure gains must be channel independent")
+        for cond, msg in (
+            (not anchors or len(set(anchors)) != len(anchors) or any(i >= len(coefficients) for i in anchors),
+             "Invalid model anchors"),
+            (np.any(coefficients[list(anchors)] != 0), "Anchor coefficients must be exactly zero"),
+            (self.spec.mode == "off" and np.any(coefficients != 0), "Off model cannot have fitted gains"),
+            (self.spec.mode in {"exposure", "color"} and np.any(coefficients[:, :, 1:] != 0),
+             "Constant gain mode cannot have field coefficients"),
+            (self.spec.mode == "exposure" and not np.all(coefficients == coefficients[:, :1, :]),
+             "Exposure gains must be channel independent"),
+        ):
+            if cond:
+                raise ValueError(msg)
         object.__setattr__(self, "coefficients", _immutable(coefficients))
         object.__setattr__(self, "anchors", anchors)
 
@@ -230,26 +186,15 @@ class PhotometricModel:
     def frame_count(self) -> int:
         return len(self.coefficients)
 
-
 def _validate_spec_frames(spec: PhotometricSpec, count: int):
     if spec.reference_index >= count:
         raise ValueError("reference_index is outside frame_count")
     if spec.vignette_coefficients and len(spec.vignette_coefficients) != count:
         raise ValueError("Provide one vignetting triple per frame")
 
-
 def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int,
                       spec: PhotometricSpec, should_cancel: Cancel = None) -> PhotometricModel:
-    """Fit bounded log equations using sparse LSQR and Huber IRLS.
-
-    Caps apply to retained sample pairs, not whole images. Per-overlap selection
-    is evenly spaced, and the total budget is consumed in supplied order.
-    Black samples (any channel <= min_signal in the working domain) and zero
-    weights are excluded. No saturation or scene-content detector is implied.
-    Cancellation is checked between overlaps, IRLS solves, and LSQR chunks.
-    Insufficient rank uses the regularized minimum-norm solution; disconnected
-    and unobserved frames retain exact component anchors.
-    """
+    """Fit bounded log equations using sparse LSQR and Huber IRLS."""
     _cancel(should_cancel)
     count = _integer(frame_count, "frame_count", 1)
     if not isinstance(spec, PhotometricSpec):
@@ -266,8 +211,7 @@ def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int
             i = parent[i]
         return i
 
-    retained = []
-    used = 0
+    retained, used = [], 0
     for observation in observations:
         _cancel(should_cancel)
         if not isinstance(observation, PhotoObservation):
@@ -275,8 +219,7 @@ def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int
         a, b = observation.frame_a, observation.frame_b
         if max(a, b) >= count:
             raise ValueError("Observation frame index is outside frame_count")
-        remaining = spec.max_total_samples - used
-        if remaining <= 0:
+        if (remaining := spec.max_total_samples - used) <= 0:
             break
         n = min(len(observation.colors_a), spec.max_samples_per_observation, remaining)
         if not n:
@@ -291,13 +234,11 @@ def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int
         if not np.any(valid):
             continue
         ca, cb, ua, ub, weight = ca[valid], cb[valid], ua[valid], ub[valid], weight[valid]
-        ga = _manual_gain(spec, a, ua[:, 0], ua[:, 1])
-        gb = _manual_gain(spec, b, ub[:, 0], ub[:, 1])
-        ca = ca * np.asarray(ga)[..., None]
-        cb = cb * np.asarray(gb)[..., None]
+        ca = ca * np.asarray(_manual_gain(spec, a, ua[:, 0], ua[:, 1]))[..., None]
+        cb = cb * np.asarray(_manual_gain(spec, b, ub[:, 0], ub[:, 1]))[..., None]
         if spec.mode == "exposure":
-            luminance = np.array([0.0722, 0.7152, 0.2126])
-            target = (np.log(cb @ luminance) - np.log(ca @ luminance))[:, None]
+            lum = np.array([0.0722, 0.7152, 0.2126])
+            target = (np.log(cb @ lum) - np.log(ca @ lum))[:, None]
         else:
             target = np.log(cb) - np.log(ca)
         retained.append((a, b, _basis(ua), _basis(ub), target, weight))
@@ -306,15 +247,12 @@ def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int
     groups = {}
     for i in range(count):
         groups.setdefault(root(i), []).append(i)
-    anchors = tuple(sorted(spec.reference_index if spec.reference_index in group else min(group)
-                           for group in groups.values()))
+    anchors = tuple(sorted(spec.reference_index if spec.reference_index in g else min(g) for g in groups.values()))
     if not retained:
         return PhotometricModel(spec, coefficients, anchors)
-    terms = 6 if spec.mode == "gain_field" else 1
-    channels = 1 if spec.mode == "exposure" else 3
+    terms, channels = (6 if spec.mode == "gain_field" else 1), (1 if spec.mode == "exposure" else 3)
     free = {i: k for k, i in enumerate(i for i in range(count) if i not in anchors)}
-    rows, columns, data, targets, weights = [], [], [], [], []
-    offset = 0
+    rows, columns, data, targets, weights, offset = [], [], [], [], [], 0
     for a, b, ba, bb, target, weight in retained:
         _cancel(should_cancel)
         n = len(weight)
@@ -329,32 +267,27 @@ def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int
         offset += n
     matrix = sparse.coo_matrix((np.concatenate(data), (np.concatenate(rows), np.concatenate(columns))),
                                shape=(offset, len(free) * terms)).tocsr()
-    target = np.concatenate(targets)
-    base_weights = np.concatenate(weights)
-    regularizer = None
-    if terms > 1 and spec.regularization:
-        penalty = np.tile(np.array([0, 1, 1, 1, 1, 1], dtype=np.float64), len(free))
-        regularizer = sparse.diags(np.sqrt(spec.regularization) * penalty, format="csr")
+    target, base_weights = np.concatenate(targets), np.concatenate(weights)
+    regularizer = (sparse.diags(np.sqrt(spec.regularization)
+                                * np.tile(np.array([0, 1, 1, 1, 1, 1], dtype=np.float64), len(free)), format="csr")
+                   if terms > 1 and spec.regularization else None)
     for channel in range(channels):
-        robust = np.ones(offset)
-        solution = np.zeros(matrix.shape[1])
+        robust, solution = np.ones(offset), np.zeros(matrix.shape[1])
         for iteration in range(spec.robust_iterations + 1):
             _cancel(should_cancel)
             row_scale = np.sqrt(base_weights * robust)
-            system = matrix.multiply(row_scale[:, None]).tocsr()
-            rhs = target[:, channel] * row_scale
+            system, rhs = matrix.multiply(row_scale[:, None]).tocsr(), target[:, channel] * row_scale
             if regularizer is not None:
                 system = sparse.vstack((system, regularizer), format="csr")
                 rhs = np.concatenate((rhs, np.zeros(matrix.shape[1])))
-            solution = np.zeros(matrix.shape[1])
-            remaining_iterations = spec.solver_iterations
-            while remaining_iterations:
+            solution, remaining = np.zeros(matrix.shape[1]), spec.solver_iterations
+            while remaining:
                 _cancel(should_cancel)
-                chunk = min(32, remaining_iterations)
+                chunk = min(32, remaining)
                 result = lsqr(system, rhs - system @ solution, atol=spec.solver_tolerance,
                               btol=spec.solver_tolerance, iter_lim=chunk)
                 solution += result[0]
-                remaining_iterations -= chunk
+                remaining -= chunk
                 if result[1] in (0, 1, 2, 4, 5):
                     break
                 if result[1] in (3, 6):
@@ -367,21 +300,13 @@ def solve_photometric(observations: Iterable[PhotoObservation], frame_count: int
         if not np.all(np.isfinite(solution)):
             raise RuntimeError("Photometric solve produced nonfinite coefficients")
         for index, column in free.items():
-            if channels == 1:
-                coefficients[index, :, :terms] = solution[column * terms:(column + 1) * terms]
-            else:
-                coefficients[index, channel, :terms] = solution[column * terms:(column + 1) * terms]
+            sl = slice(column * terms, (column + 1) * terms)
+            coefficients[index, slice(None) if channels == 1 else channel, :terms] = solution[sl]
     _cancel(should_cancel)
     return PhotometricModel(spec, coefficients, anchors)
 
-
 def apply_photometric_tile(colors, index: int, uv_x, uv_y, model: PhotometricModel) -> np.ndarray:
-    """Return corrected tile; input is normalized floating BGR or BGRA.
-
-    Coordinates broadcast to colors.shape[:-1] and must describe source u,v.
-    Actual combined manual/fitted gain is clipped, not individual coefficients.
-    Color may exceed one after gain, retaining headroom until output encoding.
-    """
+    """Return corrected tile; input is normalized floating BGR or BGRA."""
     index = _integer(index, "index", 0)
     if index >= model.frame_count:
         raise ValueError("Frame index outside model")
@@ -399,32 +324,22 @@ def apply_photometric_tile(colors, index: int, uv_x, uv_y, model: PhotometricMod
     c = model.coefficients[index]
     for k, basis in enumerate((1.0, x, y, x * x, x * y, y * y)):
         log_gain += np.asarray(basis)[..., None] * c[:, k]
-    manual = _manual_gain(model.spec, index, x, y)
-    log_gain += np.log(np.asarray(manual))[..., None]
-    gain = np.exp(np.clip(log_gain, math.log(0.5), math.log(2.0)))
-    result[..., :3] *= gain
+    log_gain += np.log(np.asarray(_manual_gain(model.spec, index, x, y)))[..., None]
+    result[..., :3] *= np.exp(np.clip(log_gain, math.log(0.5), math.log(2.0)))
     return result
-
 
 class UnsupportedICCConversionError(ValueError):
     """Requested profile conversion cannot preserve the supplied tile layout."""
 
-
 @dataclass(frozen=True)
 class ICCPolicy:
-    """Resolved output tag and per-source conversion decision.
-
-    Empty source profiles in an explicitly mixed/sRGB conversion are assumed
-    sRGB. keep_first/drop intentionally do no pixel conversion: the caller has
-    explicitly chosen the metadata consequence. Common tags bypass parsing.
-    """
+    """Resolved output tag and per-source conversion decision."""
     source_profiles: tuple[bytes, ...]
     output_profile: bytes
     convert_frames: tuple[bool, ...]
 
     def __post_init__(self):
-        profiles = tuple(bytes(profile) for profile in self.source_profiles)
-        conversions = tuple(bool(value) for value in self.convert_frames)
+        profiles, conversions = tuple(bytes(p) for p in self.source_profiles), tuple(bool(v) for v in self.convert_frames)
         if not profiles or len(profiles) != len(conversions):
             raise ValueError("ICC policy requires matching source and conversion counts")
         output = bytes(self.output_profile)
@@ -434,15 +349,9 @@ class ICCPolicy:
         object.__setattr__(self, "output_profile", output)
         object.__setattr__(self, "convert_frames", conversions)
 
-
 def resolve_icc_policy(profiles: Sequence[bytes | None], policy: str = "auto") -> ICCPolicy:
-    """auto: common bytes unchanged, empty stays empty, mixed converts to sRGB.
-
-    srgb explicitly tags/converts to sRGB, including all-empty inputs.
-    keep_first copies the first tag; drop emits no tag; both preserve pixels.
-    Profile validation happens only when a tile genuinely needs conversion.
-    """
-    source = tuple(bytes(profile) if profile is not None else b"" for profile in profiles)
+    """Resolve output ICC profile and per-frame conversion flags."""
+    source = tuple(bytes(p) if p is not None else b"" for p in profiles)
     if not source:
         raise ValueError("At least one source profile is required")
     if policy not in {"auto", "srgb", "keep_first", "drop"}:
@@ -454,7 +363,6 @@ def resolve_icc_policy(profiles: Sequence[bytes | None], policy: str = "auto") -
     output = image_utils.srgb_icc_profile()
     return ICCPolicy(source, output, tuple(bool(p) and p != output for p in source))
 
-
 @lru_cache(maxsize=16)
 def _icc_transform(source: bytes, output: bytes):
     from PIL import ImageCms
@@ -465,22 +373,14 @@ def _icc_transform(source: bytes, output: bytes):
     except Exception as error:
         raise UnsupportedICCConversionError(f"Cannot build RGB to RGB ICC transform: {error}") from error
 
-
 def convert_icc_tile(tile, index: int, policy: ICCPolicy, *, layout: str = "BGR",
                      should_cancel: Cancel = None) -> np.ndarray:
-    """Convert one uint8 tile via actual LittleCMS, preserving alpha exactly.
-
-    Supported conversions: BGR/BGRA or RGB/RGBA with RGB-space profiles.
-    No-conversion policy returns a value-identical owned tile in its original
-    layout and dtype. Uint16 and float ICC conversion, gray, CMYK and Lab
-    layouts are explicitly rejected, never routed via uint8 or retagged.
-    """
+    """Convert one uint8 tile via LittleCMS, preserving alpha exactly."""
     _cancel(should_cancel)
     index = _integer(index, "index", 0)
     if index >= len(policy.source_profiles):
         raise ValueError("ICC frame index outside policy")
-    source = np.asarray(tile)
-    channels = {"BGR": 3, "BGRA": 4, "RGB": 3, "RGBA": 4}
+    source, channels = np.asarray(tile), {"BGR": 3, "BGRA": 4, "RGB": 3, "RGBA": 4}
     if layout not in channels:
         raise UnsupportedICCConversionError("Unsupported ICC tile layout")
     if source.ndim != 3 or source.shape[-1] != channels[layout]:
@@ -496,13 +396,10 @@ def convert_icc_tile(tile, index: int, policy: ICCPolicy, *, layout: str = "BGR"
     transform = _icc_transform(policy.source_profiles[index] or image_utils.srgb_icc_profile(), policy.output_profile)
     _cancel(should_cancel)
     try:
-        image = Image.fromarray(np.ascontiguousarray(pixels))
-        converted = np.asarray(ImageCms.applyTransform(image, transform))
+        converted = np.asarray(ImageCms.applyTransform(Image.fromarray(np.ascontiguousarray(pixels)), transform))
     except Exception as error:
         raise UnsupportedICCConversionError(f"ICC tile conversion failed: {error}") from error
     _cancel(should_cancel)
     if layout in {"BGR", "BGRA"}:
         converted = converted[..., ::-1]
-    if alpha is not None:
-        return np.concatenate((converted, alpha[..., None]), axis=-1)
-    return np.array(converted, copy=True)
+    return np.concatenate((converted, alpha[..., None]), axis=-1) if alpha is not None else np.array(converted, copy=True)

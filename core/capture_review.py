@@ -19,13 +19,7 @@ from utils.logging_setup import get_logger
 from utils.platform_utils import configure_native_worker_stack
 
 logger = get_logger(__name__)
-
-_MAX_GROUPS = 4
-_MAX_FRAMES = 96
-_MAX_FINDINGS = 24
-_DECODE_BATCH = 6
-_REVIEW_EDGE = 256
-
+_MAX_GROUPS, _MAX_FRAMES, _MAX_FINDINGS, _DECODE_BATCH, _REVIEW_EDGE = 4, 96, 24, 6, 256
 CaptureFile = tuple[str, str, int, int]
 
 
@@ -109,8 +103,7 @@ def _read_sample(file: CaptureFile, cancelled) -> _Sample | None:
             return None
         frame = frames[0]
         preview = frame.preview
-        pixels = np.fromfile(preview.path, dtype=preview.dtype).reshape(preview.shape)
-        pixels = to_display_uint8(_small(pixels, _REVIEW_EDGE))
+        pixels = to_display_uint8(_small(np.fromfile(preview.path, dtype=preview.dtype).reshape(preview.shape), _REVIEW_EDGE))
         after = os.stat(path)
         if (after.st_size, after.st_mtime_ns) == (size, mtime):
             return _Sample(pixels, frame.native_shape, blake2b(pixels, digest_size=16).digest())
@@ -122,14 +115,10 @@ def _read_sample(file: CaptureFile, cancelled) -> _Sample | None:
 
 
 class _FrameChecks:
-    """Reuse one small preview per file version and one result per adjacent pair."""
-
     def __init__(self):
         self.samples: dict[CaptureFile, _Sample | None] = {}
         self.pairs: dict[tuple[CaptureFile, CaptureFile], str | None] = {}
-        self._orb = None
-        self._matcher = None
-        self._window = None
+        self._orb = self._matcher = self._window = None
 
     def review(self, groups: tuple[_GroupRequest, ...], cancelled) -> tuple[_GroupResult, ...]:
         wanted = {file for group in groups for file in group.files if file is not None}
@@ -147,8 +136,7 @@ class _FrameChecks:
                         break
             if not budget:
                 break
-        results = []
-        pairs = {}
+        results, pairs = [], {}
         for group in groups:
             if cancelled():
                 raise InterruptedError
@@ -159,8 +147,7 @@ class _FrameChecks:
     def _group_result(self, group: _GroupRequest, pairs) -> _GroupResult:
         checked = unavailable = 0
         previous_file = previous = None
-        exact = {}
-        findings = []
+        exact, findings = {}, []
         for file in group.files:
             sample = self.samples.get(file)
             if file in self.samples:
@@ -172,12 +159,8 @@ class _FrameChecks:
             reference = exact.setdefault((sample.native_shape, sample.digest), file)
             kind = 'duplicate' if reference != file else None
             if kind is None and previous is not None:
-                reference = previous_file
-                pair = previous_file, file
-                if pair in self.pairs:
-                    kind = self.pairs[pair]
-                else:
-                    kind = self._compare(previous, sample)
+                reference, pair = previous_file, (previous_file, file)
+                kind = self.pairs[pair] if pair in self.pairs else self._compare(previous, sample)
                 pairs[pair] = kind
             if kind is not None:
                 findings.append(CaptureFinding(group.name, kind, file[0], reference[0]))
@@ -211,16 +194,15 @@ class _FrameChecks:
 
     def _similarity_motion(self, previous: _Sample, current: _Sample) -> bool | None:
         h, w = previous.pixels.shape[:2]
-        src_points, src_vectors = self._features(previous)
-        dst_points, dst_vectors = self._features(current)
-        if src_vectors is None or dst_vectors is None or min(len(src_vectors), len(dst_vectors)) < 12:
+        src_pts, src_vec = self._features(previous)
+        dst_pts, dst_vec = self._features(current)
+        if src_vec is None or dst_vec is None or min(len(src_vec), len(dst_vec)) < 12:
             return None
-        matches = self._matcher.knnMatch(src_vectors, dst_vectors, k=2)
-        good = [pair[0] for pair in matches if len(pair) == 2 and pair[0].distance < 0.75 * pair[1].distance]
+        good = [p[0] for p in self._matcher.knnMatch(src_vec, dst_vec, k=2)
+                if len(p) == 2 and p[0].distance < 0.75 * p[1].distance]
         if len(good) < 12:
             return None
-        src = src_points[[match.queryIdx for match in good]]
-        dst = dst_points[[match.trainIdx for match in good]]
+        src, dst = src_pts[[m.queryIdx for m in good]], dst_pts[[m.trainIdx for m in good]]
         matrix, inliers = cv2.estimateAffinePartial2D(src, dst, ransacReprojThreshold=2.0, maxIters=160)
         if matrix is None or inliers is None:
             return None
@@ -232,42 +214,33 @@ class _FrameChecks:
             return None
         a, b, tx = matrix[0]
         _, _, ty = matrix[1]
-        dx = ((a - 1) * w / 2 + b * h / 2 + tx) / w
-        dy = (-b * w / 2 + (a - 1) * h / 2 + ty) / h
+        dx, dy = ((a - 1) * w / 2 + b * h / 2 + tx) / w, (-b * w / 2 + (a - 1) * h / 2 + ty) / h
         return (math.hypot(dx, dy) >= 0.12 or abs(math.atan2(b, a)) >= math.radians(8)
                 or abs(math.hypot(a, b) - 1) >= 0.1)
 
     def _large_translation(self, previous: _Sample, current: _Sample) -> bool:
-        first = _gray(previous.pixels)
-        second = _gray(current.pixels)
+        first, second = _gray(previous.pixels), _gray(current.pixels)
         h, w = first.shape
         if self._window is None or self._window.shape != first.shape:
             self._window = cv2.createHanningWindow((w, h), cv2.CV_32F)
-        (dx, dy), response = cv2.phaseCorrelate(
-            first.astype(np.float32), second.astype(np.float32), self._window)
-        if (not all(math.isfinite(value) for value in (dx, dy, response)) or response < 0.25
+        (dx, dy), response = cv2.phaseCorrelate(first.astype(np.float32), second.astype(np.float32), self._window)
+        if (not all(math.isfinite(v) for v in (dx, dy, response)) or response < 0.25
                 or math.hypot(dx / w, dy / h) < 0.12 or abs(dx) > w / 2 or abs(dy) > h / 2):
             return False
         x, y = round(dx), round(dy)
-        left, right = max(0, -x), min(w, w - x)
-        top, bottom = max(0, -y), min(h, h - y)
-        source = first[top:bottom, left:right]
-        target = second[top + y:bottom + y, left + x:right + x]
+        left, right, top, bottom = max(0, -x), min(w, w - x), max(0, -y), min(h, h - y)
+        source, target = first[top:bottom, left:right], second[top + y:bottom + y, left + x:right + x]
         if min(cv2.meanStdDev(source)[1].item(), cv2.meanStdDev(target)[1].item()) < 2:
             return False
-        corrected = cv2.matchTemplate(source, target, cv2.TM_CCOEFF_NORMED).item()
-        original = cv2.matchTemplate(first, second, cv2.TM_CCOEFF_NORMED).item()
-        return corrected >= 0.7 and corrected >= original + 0.2
+        return (cv2.matchTemplate(source, target, cv2.TM_CCOEFF_NORMED).item() >= max(
+            0.7, cv2.matchTemplate(first, second, cv2.TM_CCOEFF_NORMED).item() + 0.2))
 
 
 class _ReviewWorker(QThread):
     def __init__(self, checks, groups, parent):
         super().__init__(parent)
         configure_native_worker_stack(self)
-        self.checks = checks
-        self.groups = groups
-        self.results = ()
-        self.cancelled = False
+        self.checks, self.groups, self.results, self.cancelled = checks, groups, (), False
 
     def cancel(self):
         self.cancelled = True
@@ -275,7 +248,6 @@ class _ReviewWorker(QThread):
 
     def run(self):
         from core.frame_storage import scratch_directory
-
         try:
             with scratch_directory(separate=True):
                 self.results = self.checks.review(self.groups, self.isInterruptionRequested)
@@ -292,17 +264,9 @@ class CaptureMonitor(QObject):
 
     def __init__(self, parent):
         super().__init__(parent)
-        self._worker = None
-        self._checks = _FrameChecks()
-        self._pattern = None
-        self._paused = False
-        self._groups = ()
-        self._results = {}
-        self._observed: dict[str, dict[CaptureFile, float]] = {}
-        self._revision = 0
-        self._failed_revision = None
-        self._totals = (0, 0, 0, 0, 0)
-        self._gaps = {}
+        self._worker = self._pattern = self._failed_revision = None
+        self._checks, self._paused, self._groups, self._revision = _FrameChecks(), False, (), 0
+        self._results, self._observed, self._gaps, self._totals = {}, {}, {}, (0, 0, 0, 0, 0)
         self.report = CaptureReport()
 
     @property
@@ -315,10 +279,7 @@ class CaptureMonitor(QObject):
     def reset(self, pattern=None):
         if self._worker is not None:
             self._worker.cancel()
-        self._checks = _FrameChecks()
-        self._pattern = pattern
-        self._paused = False
-        self._groups = ()
+        self._checks, self._pattern, self._paused, self._groups = _FrameChecks(), pattern, False, ()
         self._results.clear()
         self._gaps.clear()
         self._observed.clear()
@@ -339,34 +300,29 @@ class CaptureMonitor(QObject):
             self._worker.wait(timeout_ms)
 
     def update(self, groups: list[CaptureGroup], now: float, settle: float):
-        selected = nlargest(_MAX_GROUPS, groups, key=lambda group: (
-            not group.submitted, max(file[3] for file in group.files)))
-        observations = {}
-        requests = []
-        gaps = {}
+        selected = nlargest(_MAX_GROUPS, groups, key=lambda g: (not g.submitted, max(f[3] for f in g.files)))
+        observations, requests, gaps = {}, [], {}
         unnumbered = selected_count = 0
         for group in selected:
             prior = self._observed.get(group.key, {})
             first_seen = observations[group.key] = {file: prior.get(file, now) for file in group.files}
             if len(group.files) > _MAX_FRAMES:
-                latest = set(nlargest(_MAX_FRAMES, group.files, key=lambda file: (first_seen[file], file[3])))
-                files = [file for file in group.files if file in latest]
+                latest = set(nlargest(_MAX_FRAMES, group.files, key=lambda f: (first_seen[f], f[3])))
+                files = [f for f in group.files if f in latest]
             else:
                 files = group.files
             selected_count += len(files)
-            stable = [file if file[2] > 0 and now - first_seen[file] >= settle else None for file in files]
+            stable = [f if f[2] > 0 and now - first_seen[f] >= settle else None for f in files]
             while stable and stable[-1] is None:
                 stable.pop()
-            start = next((index for index, file in enumerate(stable) if file is not None), len(stable))
+            start = next((i for i, f in enumerate(stable) if f is not None), len(stable))
             requests.append(_GroupRequest(group.key, group.name, tuple(stable[start:])))
             if self._pattern:
-                found = self._numbered_gaps(group, first_seen, now - settle)
-                if found is None:
+                if (found := self._numbered_gaps(group, first_seen, now - settle)) is None:
                     unnumbered += 1
                 else:
                     gaps[group.key] = found
-        self._observed = observations
-        self._gaps = gaps
+        self._observed, self._gaps = observations, gaps
         requests = tuple(requests)
         if requests != self._groups:
             if not requests:
@@ -375,22 +331,16 @@ class CaptureMonitor(QObject):
                 self._checks = _FrameChecks()
             self._groups = requests
             self._revision += 1
-            self._results = {group.key: self._results[group.key] for group in requests
-                             if group.key in self._results and self._results[group.key].request == group}
-        self._totals = (sum(len(group.files) for group in groups), len(groups),
-                        selected_count, len(selected), unnumbered)
+            self._results = {g.key: self._results[g.key] for g in requests
+                             if g.key in self._results and self._results[g.key].request == g}
+        self._totals = (sum(len(g.files) for g in groups), len(groups), selected_count, len(selected), unnumbered)
         self._publish()
         self._dispatch()
 
     def _numbered_gaps(self, group, first_seen, settled_before):
-        steps = set()
-        settled = []
+        steps, settled = set(), []
         for file in group.files:
-            match = self._pattern.fullmatch(file[0])
-            if match is None:
-                return None
-            number = int(match[1])
-            if number in steps:
+            if (match := self._pattern.fullmatch(file[0])) is None or (number := int(match[1])) in steps:
                 return None
             steps.add(number)
             if file[2] > 0 and first_seen[file] <= settled_before:
@@ -399,24 +349,21 @@ class CaptureMonitor(QObject):
             return ()
         low, high = min(settled), max(settled)
         ordered = sorted(number for number in steps if low <= number <= high)
-        return tuple(CaptureFinding(group.name, 'gap', start + 1, end - 1)
-                     for start, end in zip(ordered, ordered[1:]) if end - start > 1)
+        return tuple(CaptureFinding(group.name, 'gap', s + 1, e - 1) for s, e in zip(ordered, ordered[1:]) if e - s > 1)
 
     def _publish(self):
         checked = unavailable = 0
         findings = []
         for group in self._groups:
             findings.extend(self._gaps.get(group.key, ()))
-            result = self._results.get(group.key)
-            if result is not None:
+            if (result := self._results.get(group.key)) is not None:
                 checked += result.checked
                 unavailable += result.unavailable
                 findings.extend(reversed(result.findings))
         report = CaptureReport(
             *self._totals[:4], checked, unavailable, self._totals[4],
             tuple(findings[:_MAX_FINDINGS]), max(0, len(findings) - _MAX_FINDINGS),
-            self._failed_revision == self._revision,
-        )
+            self._failed_revision == self._revision)
         if report != self.report:
             self.report = report
             self.changed.emit(report)
@@ -424,22 +371,20 @@ class CaptureMonitor(QObject):
     def _dispatch(self):
         if self._paused or self._worker is not None or self._failed_revision == self._revision:
             return
-        if any(sum(file is not None for file in group.files) > (result.checked if result else 0)
-               for group in self._groups for result in (self._results.get(group.key),)):
+        if any(sum(f is not None for f in g.files) > (r.checked if r else 0)
+               for g in self._groups for r in (self._results.get(g.key),)):
             self._worker = _ReviewWorker(self._checks, self._groups, parent=self)
             self._worker.finished.connect(self._worker_finished)
             self._worker.start()
 
     @pyqtSlot()
     def _worker_finished(self):
-        worker = self._worker
-        self._worker = None
+        worker, self._worker = self._worker, None
         if worker.checks is self._checks and not worker.cancelled:
             groups = {group.key: group for group in self._groups}
             for result in worker.results:
-                key = result.request.key
-                if groups.get(key) == result.request:
-                    self._results[key] = result
+                if groups.get(result.request.key) == result.request:
+                    self._results[result.request.key] = result
             if not worker.results and self._groups == worker.groups:
                 self._failed_revision = self._revision
             self._publish()

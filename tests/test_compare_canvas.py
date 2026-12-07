@@ -64,6 +64,13 @@ def _wheel(canvas, position, delta, control=False):
     QApplication.processEvents()
 
 
+def _drag(canvas, start, move_to, button=Qt.MouseButton.LeftButton, *, release_to=None):
+    _mouse(canvas, QEvent.Type.MouseButtonPress, start, button, button)
+    _mouse(canvas, QEvent.Type.MouseMove, move_to, Qt.MouseButton.NoButton, button)
+    _mouse(canvas, QEvent.Type.MouseButtonRelease, release_to or move_to,
+           button, Qt.MouseButton.NoButton)
+
+
 def _assert_point(actual, expected):
     assert actual.x() == pytest.approx(expected.x(), abs=1e-8)
     assert actual.y() == pytest.approx(expected.y(), abs=1e-8)
@@ -132,15 +139,9 @@ def test_disabled_region_is_not_draggable_or_painted(host, qapp):
     canvas.set_region_enabled(False)
     assert not canvas.region_enabled()
     # A left drag and a plain wheel only ever changed the hidden square.
-    _mouse(canvas, QEvent.Type.MouseButtonPress,
-           canvas.image_to_widget(QPointF(150, 250)),
-           Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton)
-    _mouse(canvas, QEvent.Type.MouseMove,
-           canvas.image_to_widget(QPointF(350, 250)),
-           Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton)
-    _mouse(canvas, QEvent.Type.MouseButtonRelease,
-           canvas.image_to_widget(QPointF(450, 350)),
-           Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton)
+    _drag(canvas, canvas.image_to_widget(QPointF(150, 250)),
+          canvas.image_to_widget(QPointF(350, 250)),
+          release_to=canvas.image_to_widget(QPointF(450, 350)))
     _wheel(canvas, QPointF(300, 200), 120)
     assert canvas.region() == before
     assert canvas.magnification() == 4
@@ -161,11 +162,7 @@ def test_pan_and_anchored_zoom_share_paint_mapping(host, qapp, button):
     image_point = QPointF(123.25, 201.75)
     original_widget_point = canvas.image_to_widget(image_point)
     start, finish = QPointF(200, 200), QPointF(260, 240)
-    _mouse(canvas, QEvent.Type.MouseButtonPress, start, button, button)
-    _mouse(canvas, QEvent.Type.MouseMove, finish,
-           Qt.MouseButton.NoButton, button)
-    _mouse(canvas, QEvent.Type.MouseButtonRelease, finish,
-           button, Qt.MouseButton.NoButton)
+    _drag(canvas, start, finish, button)
     _assert_point(canvas.image_to_widget(image_point),
                   original_widget_point + finish - start)
     _assert_point(canvas.widget_to_image(canvas.image_to_widget(image_point)),

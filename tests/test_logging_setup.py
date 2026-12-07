@@ -1,5 +1,7 @@
 """Diagnostic behavior: isolation, retained evidence and failure boundaries."""
+from contextlib import contextmanager
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -337,9 +339,8 @@ def test_image_result_fingerprint_matches_c_order_pixels(view):
                        'sha256': hashlib.sha256(image.tobytes(order='C')).hexdigest()}
 
 
-def test_nested_log_operation_marks_duplicate_outer_failure_for_auto_report_skip(log_folder):
-    import logging
-
+@contextmanager
+def _capture_records():
     records = []
 
     class Capture(logging.Handler):
@@ -350,15 +351,20 @@ def test_nested_log_operation_marks_duplicate_outer_failure_for_auto_report_skip
     handler = Capture()
     root.addHandler(handler)
     try:
+        yield records
+    finally:
+        root.removeHandler(handler)
+        handler.close()
+
+
+def test_nested_log_operation_marks_duplicate_outer_failure_for_auto_report_skip(log_folder):
+    with _capture_records() as records:
         with logs.log_operation("stack_load", source="files") as outer:
             try:
                 with logs.log_operation("source_manifest"):
                     raise OSError("disk read failed")
             except OSError:
                 outer.fail()
-    finally:
-        root.removeHandler(handler)
-        handler.close()
 
     failed = [record for record in records if getattr(record, "event", "").endswith(".failed")]
     assert [record.event for record in failed] == ["source_manifest.failed", "stack_load.failed"]
@@ -368,23 +374,9 @@ def test_nested_log_operation_marks_duplicate_outer_failure_for_auto_report_skip
 
 
 def test_operation_fail_attaches_structured_failure_details(log_folder):
-    import logging
-
-    records = []
-
-    class Capture(logging.Handler):
-        def emit(self, record):
-            records.append(record)
-
-    root = logs.get_logger()
-    handler = Capture()
-    root.addHandler(handler)
-    try:
+    with _capture_records() as records:
         with logs.log_operation("stack_load", source="folder") as operation:
             operation.fail(load_outcome="no_supported_files", source="folder")
-    finally:
-        root.removeHandler(handler)
-        handler.close()
 
     failed, = [record for record in records if getattr(record, "event", None) == "stack_load.failed"]
     payload = json.loads(failed.getMessage().split(" ", 1)[1])

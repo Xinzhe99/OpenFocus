@@ -16,7 +16,7 @@ from PyQt6.QtCore import QSettings
 from controllers.render_manager import RenderManager
 from core.image_loader import ImageStackLoader
 from core.render_process import RenderProcessWorker
-from core.workers import RenderWorker, StackLoadWorker
+from core.workers import BatchImportWorker, RenderWorker, StackLoadWorker
 from ui import report_retry
 from utils import logging_setup
 from utils.image_utils import imwrite_auto
@@ -94,37 +94,50 @@ def _make_render_manager(monkeypatch):
     return manager, shown
 
 
+def _run_stack_load(loader, **kwargs):
+    worker = StackLoadWorker(loader, **kwargs)
+    finished = []
+    worker.finished_load.connect(lambda *args: finished.append(args))
+    worker.run()
+    return finished
+
+
+def _assert_report(harness, *, count=1, index=-1, kind=None, outcome=None,
+                   failed_event=None, secret=None):
+    entries = harness.pending()
+    assert len(entries) == count
+    entry = entries[index]
+    bundle = harness.decode(entry)
+    if kind is not None:
+        assert bundle["error.json"]["kind"] == kind
+    if outcome is not None:
+        assert bundle["error.json"]["outcome"] == outcome
+    params = bundle["events.json"][-1]["parameters"]
+    if failed_event is not None:
+        assert params["failed_event"] == failed_event
+    if secret is not None:
+        serialized = json.dumps(entry["metadata"]) + json.dumps(bundle)
+        assert secret not in serialized
+    return entry, bundle, params
+
+
 def test_stack_loader_unsuccessful_outcome_submits_one_report_with_allowlisted_outcome(
         tmp_path, auto_report_harness):
     empty_folder = tmp_path / "private_empty_shoot"
     empty_folder.mkdir()
 
-    loader = ImageStackLoader()
-    worker = StackLoadWorker(loader, folder=str(empty_folder), thread_count=1)
-    finished = []
-    worker.finished_load.connect(lambda *args: finished.append(args))
-    worker.run()
-
+    finished = _run_stack_load(ImageStackLoader(), folder=str(empty_folder), thread_count=1)
     assert len(finished) == 1 and finished[0][0] is False
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
 
-    entry = entries[0]
-    bundle = auto_report_harness.decode(entry)
-    assert bundle["error.json"]["kind"] == "StackLoadError"
-    assert bundle["error.json"]["outcome"] == "no_supported_files"
+    entry, bundle, params = _assert_report(
+        auto_report_harness, kind="StackLoadError", outcome="no_supported_files",
+        failed_event="stack_load.failed", secret="private_empty_shoot",
+    )
     assert bundle["error.json"]["stack_lines"] == []
     assert "no_supported_files" in entry["metadata"]["summary"]
-
-    failure_event = bundle["events.json"][-1]
-    assert failure_event["event"] == "diagnostic_failure"
-    assert failure_event["parameters"]["failed_event"] == "stack_load.failed"
-    assert failure_event["parameters"]["load_outcome"] == "no_supported_files"
-    assert failure_event["parameters"]["source"] == "folder"
-
-    serialized = json.dumps(entry["metadata"]) + json.dumps(bundle)
-    assert "private_empty_shoot" not in serialized
-
+    assert bundle["events.json"][-1]["event"] == "diagnostic_failure"
+    assert params["load_outcome"] == "no_supported_files"
+    assert params["source"] == "folder"
     # Local diagnostics retain the human-readable failure message at WARNING level.
     assert any(
         record.levelno == logging.WARNING and "stack load failed" in record.getMessage()
@@ -140,30 +153,20 @@ def test_stack_loader_partial_decode_submits_one_report_with_partial_outcome(
     broken.write_bytes(b"not a valid image")
 
     loader = ImageStackLoader()
-    worker = StackLoadWorker(loader, filepaths=[str(good), str(broken)], thread_count=1)
-    finished = []
-    worker.finished_load.connect(lambda *args: finished.append(args))
-    worker.run()
-
+    finished = _run_stack_load(loader, filepaths=[str(good), str(broken)], thread_count=1)
     assert len(finished) == 1 and finished[0][0] is True
     assert loader.failed_count == 1
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
 
-    bundle = auto_report_harness.decode(entries[0])
-    assert bundle["error.json"]["kind"] == "StackLoadError"
-    assert bundle["error.json"]["outcome"] == "partial_decode"
-    failure_params = bundle["events.json"][-1]["parameters"]
-    assert failure_params["failed_event"] == "stack_load.failed"
+    _, _, failure_params = _assert_report(
+        auto_report_harness, kind="StackLoadError", outcome="partial_decode",
+        failed_event="stack_load.failed", secret="private_corrupt.png",
+    )
     assert failure_params["load_outcome"] == "partial_decode"
     assert failure_params["failed_count"] == 1
     assert failure_params["source"] == "files"
-    assert "private_corrupt.png" not in json.dumps(bundle) + json.dumps(entries[0]["metadata"])
 
     StackLoadWorker(loader, filepaths=[], thread_count=1).run()
-    entries = auto_report_harness.pending()
-    assert len(entries) == 2
-    retry_params = auto_report_harness.decode(entries[-1])["events.json"][-1]["parameters"]
+    _, _, retry_params = _assert_report(auto_report_harness, count=2)
     assert retry_params["load_outcome"] == "no_file_paths"
     assert "failed_count" not in retry_params
 
@@ -176,30 +179,31 @@ def test_stack_loader_exception_submits_one_report_retaining_sanitized_exception
         raise OSError("cannot read /private/client/stack_001.tif")
 
     monkeypatch.setattr(loader, "load_from_filepaths", boom)
-    worker = StackLoadWorker(loader, filepaths=[str(tmp_path / "a.tif")], thread_count=1)
-    finished = []
-    worker.finished_load.connect(lambda *args: finished.append(args))
-    worker.run()
-
+    finished = _run_stack_load(loader, filepaths=[str(tmp_path / "a.tif")], thread_count=1)
     assert len(finished) == 1 and finished[0][0] is False
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
+    _assert_report(
+        auto_report_harness, kind="OSError", failed_event="stack_load.failed",
+        secret="/private/client/stack_001.tif",
+    )
 
-    bundle = auto_report_harness.decode(entries[0])
-    assert bundle["error.json"]["kind"] == "OSError"
-    assert bundle["events.json"][-1]["parameters"]["failed_event"] == "stack_load.failed"
-    serialized = json.dumps(entries[0]["metadata"]) + json.dumps(bundle)
-    assert "/private/client/stack_001.tif" not in serialized
+
+def _run_process_failure(manager, monkeypatch, frames, *, algorithm, alignment, evidence, message):
+    worker = RenderProcessWorker(frames, algorithm=algorithm, alignment=alignment, use_gpu=False)
+    manager.worker = worker
+    worker.error_signal.connect(manager.on_render_error)
+
+    def fail_isolated():
+        worker._child_error_evidence = evidence
+        raise RuntimeError(message)
+
+    monkeypatch.setattr(worker, "_run_process", fail_isolated)
+    worker.run()
 
 
 def test_render_process_worker_failure_shown_by_ui_submits_one_categorized_report(
         monkeypatch, auto_report_harness):
     manager, shown = _make_render_manager(monkeypatch)
     frames = [np.zeros((16, 16, 3), dtype=np.uint8) for _ in range(2)]
-    worker = RenderProcessWorker(frames, algorithm="dtcwt", alignment="none", use_gpu=False)
-    manager.worker = worker
-    worker.error_signal.connect(manager.on_render_error)
-
     evidence = {
         "error_category": "memory",
         "error_origin": "child_worker",
@@ -210,28 +214,20 @@ def test_render_process_worker_failure_shown_by_ui_submits_one_categorized_repor
             "stack": [{"file": "multi_focus_fusion.py", "line": 101, "function": "fuse"}],
         },
     }
-
-    def fail_isolated():
-        worker._child_error_evidence = evidence
-        raise RuntimeError("private allocation path /Users/alice/secret.tif")
-
-    monkeypatch.setattr(worker, "_run_process", fail_isolated)
-    worker.run()
+    _run_process_failure(
+        manager, monkeypatch, frames, algorithm="dtcwt", alignment="none",
+        evidence=evidence, message="private allocation path /Users/alice/secret.tif",
+    )
 
     assert manager.last_state == "error"
     assert len(shown) == 1
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
-
-    bundle = auto_report_harness.decode(entries[0])
-    assert bundle["error.json"]["kind"] == "MemoryError"
-    params = bundle["events.json"][-1]["parameters"]
+    _, _, params = _assert_report(
+        auto_report_harness, kind="MemoryError", secret="/Users/alice/secret.tif",
+    )
     assert params["error_category"] == "memory"
     assert params["error_origin"] == "child_worker"
     assert params["render_stage"] == "fuse"
     assert params["method"] == "dtcwt"
-    serialized = json.dumps(entries[0]["metadata"]) + json.dumps(bundle)
-    assert "/Users/alice/secret.tif" not in serialized
     assert any(
         record.levelno == logging.WARNING and "render failed:" in record.getMessage()
         for record in auto_report_harness.records
@@ -248,34 +244,26 @@ def test_in_process_render_worker_failure_shown_by_ui_submits_one_report_with_ex
     )
     manager.worker = worker
     worker.error_signal.connect(manager.on_render_error)
-
-    def fail_fusion(*_args, **_kwargs):
-        raise RuntimeError("private backend failure /secret/frame.png")
-
-    monkeypatch.setattr(worker, "_run_fusion", fail_fusion)
+    monkeypatch.setattr(
+        worker, "_run_fusion",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("private backend failure /secret/frame.png")),
+    )
     worker.run()
 
     assert manager.last_state == "error"
     assert len(shown) == 1
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
-
-    bundle = auto_report_harness.decode(entries[0])
-    assert bundle["error.json"]["kind"] == "RuntimeError"
-    assert bundle["events.json"][-1]["parameters"]["failed_event"] == "render.failed"
-    serialized = json.dumps(entries[0]["metadata"]) + json.dumps(bundle)
-    assert "/secret/frame.png" not in serialized
+    _assert_report(
+        auto_report_harness, kind="RuntimeError", failed_event="render.failed",
+        secret="/secret/frame.png",
+    )
 
 
-def test_separate_retry_attempts_each_produce_one_report(
-        tmp_path, monkeypatch, auto_report_harness):
+def test_separate_retry_attempts_each_produce_one_report(tmp_path, auto_report_harness):
     empty_folder = tmp_path / "retry_empty_folder"
     empty_folder.mkdir()
 
     for _ in range(2):
-        loader = ImageStackLoader()
-        worker = StackLoadWorker(loader, folder=str(empty_folder), thread_count=1)
-        worker.run()
+        StackLoadWorker(ImageStackLoader(), folder=str(empty_folder), thread_count=1).run()
 
     entries = auto_report_harness.pending()
     assert len(entries) == 2
@@ -285,38 +273,28 @@ def test_separate_retry_attempts_each_produce_one_report(
         assert bundle["error.json"]["outcome"] == "no_supported_files"
 
 
-def test_separate_render_retry_attempts_each_produce_one_report(
-        monkeypatch, auto_report_harness):
+def test_separate_render_retry_attempts_each_produce_one_report(monkeypatch, auto_report_harness):
     manager, shown = _make_render_manager(monkeypatch)
     frames = [np.zeros((16, 16, 3), dtype=np.uint8) for _ in range(2)]
 
     for stage in ("align", "fuse"):
-        worker = RenderProcessWorker(frames, algorithm="openfocus_b", alignment="ecc", use_gpu=False)
-        manager.worker = worker
-        worker.error_signal.connect(manager.on_render_error)
-        evidence = {
-            "error_category": "runtime",
-            "error_origin": "child_exit",
-            "render_stage": stage,
-            "exit_code": -11,
-        }
-
-        def fail_isolated(ev=evidence, w=worker):
-            w._child_error_evidence = ev
-            raise RuntimeError("worker crashed")
-
-        monkeypatch.setattr(worker, "_run_process", fail_isolated)
-        worker.run()
+        _run_process_failure(
+            manager, monkeypatch, frames, algorithm="openfocus_b", alignment="ecc",
+            evidence={
+                "error_category": "runtime",
+                "error_origin": "child_exit",
+                "render_stage": stage,
+                "exit_code": -11,
+            },
+            message="worker crashed",
+        )
 
     assert len(shown) == 2
     entries = auto_report_harness.pending()
     assert len(entries) == 2
-    stages = [auto_report_harness.decode(entry)["events.json"][-1]["parameters"]["render_stage"]
-              for entry in entries]
-    categories = [auto_report_harness.decode(entry)["events.json"][-1]["parameters"]["error_category"]
-                  for entry in entries]
-    assert stages == ["align", "fuse"]
-    assert categories == ["runtime", "runtime"]
+    params = [auto_report_harness.decode(entry)["events.json"][-1]["parameters"] for entry in entries]
+    assert [p["render_stage"] for p in params] == ["align", "fuse"]
+    assert [p["error_category"] for p in params] == ["runtime", "runtime"]
 
 
 def test_video_import_failure_outcome_submits_one_report_with_allowlisted_outcome(
@@ -327,24 +305,14 @@ def test_video_import_failure_outcome_submits_one_report_with_allowlisted_outcom
         video_import, "load_video",
         lambda *_args, **_kwargs: (False, "Failed to open video file", []),
     )
-    loader = ImageStackLoader()
-    worker = StackLoadWorker(loader, video=str(tmp_path / "private_clip.mp4"))
-    finished = []
-    worker.finished_load.connect(lambda *args: finished.append(args))
-    worker.run()
-
+    finished = _run_stack_load(ImageStackLoader(), video=str(tmp_path / "private_clip.mp4"))
     assert len(finished) == 1 and finished[0][0] is False
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
-
-    bundle = auto_report_harness.decode(entries[0])
-    assert bundle["error.json"]["kind"] == "StackLoadError"
-    assert bundle["error.json"]["outcome"] == "video_open_failed"
-    params = bundle["events.json"][-1]["parameters"]
-    assert params["failed_event"] == "stack_load.failed"
+    _, _, params = _assert_report(
+        auto_report_harness, kind="StackLoadError", outcome="video_open_failed",
+        failed_event="stack_load.failed", secret="private_clip.mp4",
+    )
     assert params["load_outcome"] == "video_open_failed"
     assert params["source"] == "video"
-    assert "private_clip.mp4" not in json.dumps(bundle) + json.dumps(entries[0]["metadata"])
 
 
 def test_stack_loader_nested_operation_exception_submits_one_report(
@@ -358,42 +326,24 @@ def test_stack_loader_nested_operation_exception_submits_one_report(
         raise image_loader.SourceExifTooLarge(str(source), 999999, 1024)
 
     monkeypatch.setattr("core.source_frames.scan_source", fail_scan)
-    loader = ImageStackLoader()
-    worker = StackLoadWorker(loader, filepaths=[str(source)], thread_count=1)
-    finished = []
-    worker.finished_load.connect(lambda *args: finished.append(args))
-    worker.run()
-
+    finished = _run_stack_load(ImageStackLoader(), filepaths=[str(source)], thread_count=1)
     assert len(finished) == 1 and finished[0][0] is False
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
-    assert "private_frame.png" not in json.dumps(entries[0]["metadata"]) + json.dumps(
-        auto_report_harness.decode(entries[0])
-    )
+    _assert_report(auto_report_harness, secret="private_frame.png")
 
 
 def test_batch_import_unsuccessful_outcome_submits_one_report(tmp_path, auto_report_harness):
-    from core.workers import BatchImportWorker
-
     empty_folder = tmp_path / "private_batch_empty"
     empty_folder.mkdir()
-    worker = BatchImportWorker("stack", folder_path=str(empty_folder), thread_count=1)
-    worker.run()
+    BatchImportWorker("stack", folder_path=str(empty_folder), thread_count=1).run()
 
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
-    bundle = auto_report_harness.decode(entries[0])
-    assert bundle["error.json"]["kind"] == "StackLoadError"
-    assert bundle["error.json"]["outcome"] == "no_supported_files"
-    params = bundle["events.json"][-1]["parameters"]
-    assert params["failed_event"] == "batch_import.failed"
+    _, _, params = _assert_report(
+        auto_report_harness, kind="StackLoadError", outcome="no_supported_files",
+        failed_event="batch_import.failed", secret="private_batch_empty",
+    )
     assert params["load_outcome"] == "no_supported_files"
-    assert "private_batch_empty" not in json.dumps(bundle) + json.dumps(entries[0]["metadata"])
 
 
 def test_missing_batch_thumbnail_folder_reports_once_with_original_exception(tmp_path, auto_report_harness):
-    from core.workers import BatchImportWorker
-
     folder = tmp_path / "private_vanished_folder"
     worker = BatchImportWorker("thumbnails", folder_paths=[str(folder)], thread_count=1)
     results = []
@@ -401,22 +351,18 @@ def test_missing_batch_thumbnail_folder_reports_once_with_original_exception(tmp
     worker.run()
 
     assert results == [(str(folder), None)]
-    entries = auto_report_harness.pending()
-    assert len(entries) == 1
-    bundle = auto_report_harness.decode(entries[0])
-    assert bundle["error.json"]["kind"] == "FileNotFoundError"
-    params = bundle["events.json"][-1]["parameters"]
-    assert params["failed_event"] == "batch_import.failed"
+    _, _, params = _assert_report(
+        auto_report_harness, kind="FileNotFoundError", failed_event="batch_import.failed",
+        secret=folder.name,
+    )
     assert params["load_outcome"] == "preview_failed"
     assert params["source"] == "folder"
     assert params["failed_count"] == 1
-    assert folder.name not in json.dumps(bundle) + json.dumps(entries[0]["metadata"])
 
 
 @pytest.mark.parametrize("has_readable_image", [False, True])
-def test_unreadable_batch_thumbnail_reports_only_when_folder_fails(tmp_path, auto_report_harness, has_readable_image):
-    from core.workers import BatchImportWorker
-
+def test_unreadable_batch_thumbnail_reports_only_when_folder_fails(
+        tmp_path, auto_report_harness, has_readable_image):
     folder = tmp_path / "batch_frames"
     folder.mkdir()
     (folder / "01_broken.png").write_bytes(b"not a valid image")
@@ -429,10 +375,8 @@ def test_unreadable_batch_thumbnail_reports_only_when_folder_fails(tmp_path, aut
 
     assert len(results) == 1
     assert (results[0][1] is not None) == has_readable_image
-    entries = auto_report_harness.pending()
     if has_readable_image:
-        assert entries == []
+        assert auto_report_harness.pending() == []
     else:
-        assert len(entries) == 1
-        params = auto_report_harness.decode(entries[0])["events.json"][-1]["parameters"]
+        _, _, params = _assert_report(auto_report_harness)
         assert params["load_outcome"] == "preview_failed"

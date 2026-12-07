@@ -1,10 +1,8 @@
 """Compare a proposed interface text size with the standard size."""
-from PyQt6.QtWidgets import (
-    QDialog, QDialogButtonBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
-    QVBoxLayout,
-)
+from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel
 
 from locales import trans
+from ui._qt_builders import make_group, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.design_tokens import FONT, SPACE, UI_FONT_RANGE, WEIGHT, ui_font_sizes
 from widgets.stepper import StepperSpinBox
@@ -14,13 +12,12 @@ class FontSizeDialog(QDialog):
     def __init__(self, points, parent=None):
         super().__init__(parent)
         self.setWindowTitle(trans.t('menu_ui_font'))
-        root = QVBoxLayout(self)
-        root.setContentsMargins(SPACE['lg'], SPACE['lg'], SPACE['lg'], SPACE['md'])
-        root.setSpacing(SPACE['md'])
+        root = make_vbox(self, margins=(SPACE['lg'], SPACE['lg'], SPACE['lg'], SPACE['md']), spacing=SPACE['md'])
 
         form = QFormLayout()
-        self.size_spin = StepperSpinBox(minimum=UI_FONT_RANGE[0], maximum=UI_FONT_RANGE[1],
-                                       decimals=0, step=1, value=points)
+        self.size_spin = StepperSpinBox(
+            minimum=UI_FONT_RANGE[0], maximum=UI_FONT_RANGE[1], decimals=0, step=1, value=points,
+        )
         self.size_spin.setSuffix(' pt')
         self.size_spin.setKeyboardTracking(True)
         label = QLabel(trans.t('menu_ui_font'))
@@ -28,11 +25,11 @@ class FontSizeDialog(QDialog):
         form.addRow(label, self.size_spin)
         root.addLayout(form)
 
-        previews = QHBoxLayout()
+        previews = make_hbox()
         root.addLayout(previews)
         self._reference, reference = self._preview('ui_font_medium')
-        previews.addWidget(reference, 1)
         self._candidate, candidate = self._preview('label_preview')
+        previews.addWidget(reference, 1)
         previews.addWidget(candidate, 1)
         self._update_samples(self._reference, FONT['body'])
         self._update_samples(self._candidate, points)
@@ -53,14 +50,10 @@ class FontSizeDialog(QDialog):
 
     @staticmethod
     def _preview(title):
-        group = QGroupBox(trans.t(title))
-        layout = QVBoxLayout(group)
-        layout.setSpacing(SPACE['sm'])
-        heading = QLabel(trans.t('group_fusion'))
-        body = QLabel(trans.t('depth_source_current'))
-        caption = QLabel(trans.t('depth_tab_map'))
+        group, layout = make_group(trans.t(title), spacing=SPACE['sm'])
+        heading, body = QLabel(trans.t('group_fusion')), QLabel(trans.t('depth_source_current'))
+        caption, size = QLabel(trans.t('depth_tab_map')), QLabel()
         caption.setObjectName('mutedLabel')
-        size = QLabel()
         size.setObjectName('mutedLabel')
         for label in (size, heading, body, caption):
             label.setWordWrap(True)

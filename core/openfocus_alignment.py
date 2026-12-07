@@ -4,7 +4,7 @@ The wide detector uses float32 evaluation order. Plans retain immutable source
 identities, never decoded frame stacks.
 """
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import copy_context
 from contextlib import closing, nullcontext
@@ -26,6 +26,13 @@ from utils.logging_setup import get_logger
 logger = get_logger(__name__)
 
 _F32 = np.float32
+F32 = np.float32
+_PI_F32 = F32(math.pi)
+_180_F32 = F32(180.0)
+_HALF_F32 = F32(0.5)
+_ONE_F32 = F32(1.0)
+_FLIP = np.uint32(0x80000000)
+_BIG = F32(1.0e6)
 _WEIGHTS = (12, 64, 37, 2)
 _HASH_CHUNK_BYTES = 4 * 1024 * 1024
 _BGR_HASH_CHUNK_BYTES = _HASH_CHUNK_BYTES // 2
@@ -33,13 +40,13 @@ _PARALLEL_PIXEL_THRESHOLD = 512 * 512
 _MAX_ALIGNMENT_WORKERS = 16
 _PARALLEL_BATCH_LOCK = threading.Lock()
 _ALIGNMENT_POOL = None
+_IDENTITY_F8 = (0., 0., 0., 0., 0., 1., 1., 1.)
+ALIGNMENT_PLAN_VERSION = 2
 
 
 def _measure_deferred_alignment():
     reg = sys.modules.get('core.registration')
-    if reg is None:
-        return nullcontext()
-    measure = getattr(reg, 'measure_deferred_alignment', None)
+    measure = getattr(reg, 'measure_deferred_alignment', None) if reg is not None else None
     return measure() if measure is not None else nullcontext()
 
 
@@ -63,15 +70,14 @@ def _alignment_workers(work_items, min_items=_PARALLEL_PIXEL_THRESHOLD):
     if work_items < min_items:
         return 1
     reg = sys.modules.get('core.registration')
-    if reg is not None:
-        var = getattr(reg, '_deferred_warp_threads', None)
-        explicit = var.get() if var is not None else None
-        if explicit is not None:
-            try:
-                value = explicit() if callable(explicit) else explicit
-                return max(1, min(_MAX_ALIGNMENT_WORKERS, int(value)))
-            except Exception:
-                return 1
+    var = getattr(reg, '_deferred_warp_threads', None) if reg is not None else None
+    explicit = var.get() if var is not None else None
+    if explicit is not None:
+        try:
+            value = explicit() if callable(explicit) else explicit
+            return max(1, min(_MAX_ALIGNMENT_WORKERS, int(value)))
+        except Exception:
+            return 1
     return min(_MAX_ALIGNMENT_WORKERS, max(1, os.cpu_count() or 1))
 
 
@@ -81,16 +87,15 @@ def _check_cancel(should_cancel):
         raise RegistrationCancelled()
 
 
-def _run_parallel_ranges(fn, args, ranges, trailing=()):
-    if not _PARALLEL_BATCH_LOCK.acquire(blocking=False):
+def _run_parallel_indexed(workers, run_slice):
+    if workers <= 1 or not _PARALLEL_BATCH_LOCK.acquire(blocking=False):
         return False
     futures = []
     try:
         pool = _alignment_pool()
-        first = next(ranges)
-        for start, stop in ranges:
-            futures.append(pool.submit(fn, *args, start, stop, *trailing))
-        fn(*args, *first, *trailing)
+        for idx in range(1, workers):
+            futures.append(pool.submit(run_slice, idx))
+        run_slice(0)
     except BaseException:
         for future in futures:
             future.cancel()
@@ -103,6 +108,14 @@ def _run_parallel_ranges(fn, args, ranges, trailing=()):
     for future in futures:
         future.result()
     return True
+
+
+def _run_parallel_ranges(fn, args, ranges, trailing=()):
+    bounds = list(ranges)
+    return _run_parallel_indexed(
+        len(bounds),
+        lambda idx: fn(*args, *bounds[idx], *trailing),
+    )
 
 
 def _run_row_bands(rows, band, should_cancel, fn, *args, parallel_pixels=0, workers=None):
@@ -137,6 +150,51 @@ def _run_row_bands(rows, band, should_cancel, fn, *args, parallel_pixels=0, work
     _check_cancel(should_cancel)
 
 
+def _with_direct_tiff_view(source, src_shape, src_dtype, fn, *, y0=None, y1=None):
+    """Map a direct-RGB TIFF temporarily, pass full array or row band to ``fn``, and release views."""
+    with source._open_direct_tiff() as stream:
+        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            rgb_full = np.ndarray(
+                src_shape, dtype=src_dtype, buffer=mm, offset=source._rgb_tiff_offset,
+            )
+            view = rgb_full[y0:y1] if y0 is not None else rgb_full
+            try:
+                return fn(view)
+            finally:
+                del view, rgb_full
+
+
+def _copy_bgr_rev_crop(crop, is_bgr_rev_src, should_cancel, *, workers=None):
+    """Copy a crop into C-contiguous BGR order using native RGB->BGR swap when available."""
+    if (crop.ndim == 3 and crop.shape[2] == 3
+            and is_bgr_rev_src and _native_kernels.available()):
+        h, w = crop.shape[:2]
+        out = np.empty((h, w, 3), dtype=crop.dtype)
+        swap_fn = (_native_kernels.swap_rgb_to_bgr_rows_u8 if crop.dtype == np.uint8
+                   else _native_kernels.swap_rgb_to_bgr_rows_u16)
+        _run_row_bands(
+            h, 128, should_cancel, swap_fn, crop[..., ::-1], out,
+            parallel_pixels=h * w, workers=workers,
+        )
+        return out
+    return np.array(crop, copy=True, order='C')
+
+
+def _swap_bgr_inplace(warped, should_cancel, *, workers=None):
+    """Convert an RGB-warped 3-channel buffer in place to BGR when native kernels exist."""
+    if warped.ndim == 3 and warped.shape[2] == 3:
+        if _native_kernels.available() and warped.dtype in (np.uint8, np.uint16):
+            swap_fn = (_native_kernels.swap_bgr_inplace_rows_u8 if warped.dtype == np.uint8
+                       else _native_kernels.swap_bgr_inplace_rows_u16)
+            _run_row_bands(
+                warped.shape[0], 128, should_cancel, swap_fn, warped,
+                parallel_pixels=warped.shape[0] * warped.shape[1], workers=workers,
+            )
+            return warped
+        return np.ascontiguousarray(warped[..., ::-1])
+    return warped
+
+
 def _geometry(frame, *, internal_float=False):
     shape = tuple(frame.shape)
     dtype = np.dtype(frame.dtype)
@@ -169,13 +227,11 @@ def _hash_pixels(image, should_cancel):
         _check_cancel(should_cancel)
         return digest.hexdigest()
     if image.flags.c_contiguous:
-        if should_cancel is None or image.nbytes <= _HASH_CHUNK_BYTES:
-            digest.update(memoryview(image).cast('B'))
-        else:
-            view = memoryview(image).cast('B')
-            for offset in range(0, len(view), _HASH_CHUNK_BYTES):
-                _check_cancel(should_cancel)
-                digest.update(view[offset:offset + _HASH_CHUNK_BYTES])
+        view = memoryview(image).cast('B')
+        step = len(view) if should_cancel is None else _HASH_CHUNK_BYTES
+        for offset in range(0, len(view), step):
+            _check_cancel(should_cancel)
+            digest.update(view[offset:offset + step])
     elif _is_bgr_rev(image) and image.shape[1] * 3 * image.dtype.itemsize <= _BGR_HASH_CHUNK_BYTES:
         h, w = image.shape[:2]
         band = min(h, _BGR_HASH_CHUNK_BYTES // (w * 3 * image.dtype.itemsize))
@@ -189,10 +245,9 @@ def _hash_pixels(image, should_cancel):
         for start in range(0, h, band):
             _check_cancel(should_cancel)
             stop = min(h, start + band)
-            n = stop - start
-            out = buf[:n]
+            out = buf[:stop - start]
             if swap_fn is not None:
-                swap_fn(src_rgb[start:stop], out, 0, n)
+                swap_fn(src_rgb[start:stop], out, 0, stop - start)
             else:
                 out[...] = image[start:stop]
             digest.update(memoryview(out).cast('B'))
@@ -250,28 +305,23 @@ def _can_use_file_digest(frame, *, allow_mapped_tiff=False):
 def _build_file_source_fingerprint(frame, should_cancel, *, include_context=True):
     """Build a file-backed SourceFingerprint without requiring decoded pixels."""
     path, page, file_stamp = _source_file_identity(frame)
-    shape = tuple(frame.shape)
-    dtype_str = np.dtype(frame.dtype).str
     context = _source_context(frame) if include_context else ''
     from core import frame_resolution_cache
     digest = frame_resolution_cache.file_digest(
         frame, lambda: _file_digest(path, should_cancel))
-    identity = SourceFingerprint(shape, dtype_str, digest, path, page, file_stamp,
-                                 context, digest_kind='file')
+    identity = SourceFingerprint(tuple(frame.shape), np.dtype(frame.dtype).str,
+                                 digest, path, page, file_stamp, context, digest_kind='file')
     identity.validate_file()
     return identity
 
 
 def _build_source_fingerprint(frame, image, should_cancel, *, include_context=True):
     """Build a pixel identity or use encoded bytes for an unmodified file source."""
-    use_file_digest = _can_use_file_digest(frame)
-    if use_file_digest:
+    if _can_use_file_digest(frame):
         return _build_file_source_fingerprint(frame, should_cancel, include_context=True)
     path, page, file_stamp = _source_file_identity(frame)
-    shape = tuple(image.shape)
-    dtype_str = image.dtype.str
     context = _source_context(frame) if include_context else ''
-    identity = SourceFingerprint(shape, dtype_str,
+    identity = SourceFingerprint(tuple(image.shape), image.dtype.str,
                                  _pixel_digest(image, should_cancel, source=frame),
                                  path, page, file_stamp, context)
     identity.validate_file()
@@ -291,29 +341,43 @@ class SourceFingerprint:
     context: str = ''
     digest_kind: str = 'pixel'
 
+    @classmethod
+    def from_dict(cls, source, *, geometry_validator=None):
+        shape, dtype = tuple(source['shape']), np.dtype(source['dtype'])
+        if geometry_validator is not None:
+            from types import SimpleNamespace
+            geometry_validator(SimpleNamespace(shape=shape, dtype=dtype, path=source['path']))
+        digest = source['sha256']
+        if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError('Invalid source digest')
+        return cls(
+            shape, dtype.str, digest, source['path'], int(source['page']),
+            tuple(source['file_stamp']), source.get('context', ''),
+            source.get('digest_kind', 'pixel'),
+        )
+
     def validate_file(self):
         if self.path and self.file_stamp:
             stat = os.stat(self.path)
             if (stat.st_size, stat.st_mtime_ns) != self.file_stamp:
                 raise OSError(f'Source changed since alignment: {self.path}')
 
+    def _matches_descriptor(self, source):
+        return (tuple(source.shape) == self.shape
+                and np.dtype(source.dtype).str == self.dtype
+                and _source_file_identity(source) == (self.path, self.page, self.file_stamp)
+                and (not self.context or _source_context(source) == self.context))
+
     def _validate_file_digest(self, should_cancel, source=None):
         from core import frame_resolution_cache
-
-        def compute():
-            return _file_digest(self.path, should_cancel)
-
-        digest = (compute() if source is None
-                  else frame_resolution_cache.file_digest(source, compute))
+        compute = lambda: _file_digest(self.path, should_cancel)
+        digest = compute() if source is None else frame_resolution_cache.file_digest(source, compute)
         if digest != self.sha256:
             raise ValueError('Alignment source pixels changed')
         self.validate_file()
 
     def _validate_file_descriptor(self, source, should_cancel):
-        if (not _can_use_file_digest(source, allow_mapped_tiff=True) or tuple(source.shape) != self.shape
-                or np.dtype(source.dtype).str != self.dtype
-                or _source_file_identity(source) != (self.path, self.page, self.file_stamp)
-                or (self.context and _source_context(source) != self.context)):
+        if not _can_use_file_digest(source, allow_mapped_tiff=True) or not self._matches_descriptor(source):
             raise ValueError('Alignment source identity changed')
         source.validate_source()
         self._validate_file_digest(should_cancel, source)
@@ -325,10 +389,7 @@ class SourceFingerprint:
         from core.source_frames import is_direct_rgb_tiff
         if not is_direct_rgb_tiff(source_frame):
             return False
-        if (tuple(source_frame.shape) != self.shape
-                or np.dtype(source_frame.dtype).str != self.dtype
-                or _source_file_identity(source_frame) != (self.path, self.page, self.file_stamp)
-                or (self.context and _source_context(source_frame) != self.context)):
+        if not self._matches_descriptor(source_frame):
             raise ValueError('Alignment source identity changed')
         if self.digest_kind == 'file':
             self._validate_file_descriptor(source_frame, should_cancel)
@@ -348,41 +409,49 @@ class SourceFingerprint:
         if self.digest_kind == 'file' and self.path:
             if source is not None:
                 self._validate_file_descriptor(source, should_cancel)
+                return
+            from core.image_loader import decode_image, decode_tiff_page
+            self._validate_file_digest(should_cancel)
+            resource_policy.require_memory(math.prod(self.shape[:2]) * 32 + self.file_stamp[0] * 2)
+            gray = len(self.shape) == 2
+            has_linear = False
+            if self.context:
+                import json
+                try:
+                    has_linear = bool(json.loads(self.context).get('linear_metadata'))
+                except (ValueError, TypeError, AttributeError):
+                    has_linear = False
+            if has_linear:
+                from utils.linear_dng import load_linear_raw
+                disk_pixels, _ = load_linear_raw(self.path)
+            elif os.path.splitext(self.path)[1].lower() in ('.tif', '.tiff'):
+                disk_pixels = decode_tiff_page(self.path, self.page, preserve_grayscale=gray)
             else:
-                from core.image_loader import decode_image, decode_tiff_page
-
-                self._validate_file_digest(should_cancel)
-                resource_policy.require_memory(math.prod(self.shape[:2]) * 32 + self.file_stamp[0] * 2)
-                gray = len(self.shape) == 2
-                has_linear = False
-                if self.context:
-                    import json
-                    try:
-                        has_linear = bool(json.loads(self.context).get('linear_metadata'))
-                    except (ValueError, TypeError, AttributeError):
-                        has_linear = False
-                if has_linear:
-                    from utils.linear_dng import load_linear_raw
-                    disk_pixels, _ = load_linear_raw(self.path)
-                elif os.path.splitext(self.path)[1].lower() in ('.tif', '.tiff'):
-                    disk_pixels = decode_tiff_page(self.path, self.page, preserve_grayscale=gray)
-                else:
-                    disk_pixels = decode_image(self.path, allow_transparent_png=True,
-                                               preserve_grayscale=gray)
-                _check_cancel(should_cancel)
-                if disk_pixels is not None and self.shape[2:] == (4,) and disk_pixels.shape[2:] == (3,):
-                    import cv2
-
-                    disk_pixels = cv2.cvtColor(disk_pixels, cv2.COLOR_BGR2BGRA)
-                if (disk_pixels is None or disk_pixels.shape != self.shape
-                        or disk_pixels.dtype.str != self.dtype
-                        or not _alignment_pixels_equal(image, disk_pixels, should_cancel)):
-                    raise ValueError('Alignment source pixels changed')
-                self.validate_file()
+                disk_pixels = decode_image(self.path, allow_transparent_png=True, preserve_grayscale=gray)
+            _check_cancel(should_cancel)
+            if disk_pixels is not None and self.shape[2:] == (4,) and disk_pixels.shape[2:] == (3,):
+                import cv2
+                disk_pixels = cv2.cvtColor(disk_pixels, cv2.COLOR_BGR2BGRA)
+            if (disk_pixels is None or disk_pixels.shape != self.shape
+                    or disk_pixels.dtype.str != self.dtype
+                    or not _alignment_pixels_equal(image, disk_pixels, should_cancel)):
+                raise ValueError('Alignment source pixels changed')
+            self.validate_file()
             return
         if _pixel_digest(image, should_cancel, source=source) != self.sha256:
             raise ValueError('Alignment source pixels changed')
         self.validate_file()
+
+
+def _first_valid_index(length, predicate):
+    low, high = 0, length
+    while low < high:
+        middle = (low + high) // 2
+        if predicate(middle):
+            low = middle + 1
+        else:
+            high = middle
+    return low
 
 
 @dataclass(frozen=True)
@@ -416,20 +485,10 @@ class TranslationTransform:
         row/column clamp. Pixel darkness is never used to infer validity.
         """
         h, w = self.source.shape[:2]
-        def first_at_least(length, shift, value):
-            low, high = 0, length
-            while low < high:
-                middle = (low + high) // 2
-                if _F32(middle) - _F32(shift) < _F32(value):
-                    low = middle + 1
-                else:
-                    high = middle
-            return low
-
-        left = first_at_least(w, self.dx, 0)
-        right = first_at_least(w, self.dx, w)
-        top = first_at_least(h, self.dy, 0)
-        bottom = first_at_least(h, self.dy, h)
+        left = _first_valid_index(w, lambda m: _F32(m) - _F32(self.dx) < _F32(0))
+        right = _first_valid_index(w, lambda m: _F32(m) - _F32(self.dx) < _F32(w))
+        top = _first_valid_index(h, lambda m: _F32(m) - _F32(self.dy) < _F32(0))
+        bottom = _first_valid_index(h, lambda m: _F32(m) - _F32(self.dy) < _F32(h))
         return (left, top, right, bottom) if left < right and top < bottom else (0, 0, 0, 0)
 
 
@@ -513,15 +572,15 @@ def _alignment_gray16(image, should_cancel, *, spillable: bool = False):
     return gray
 
 
-def translation_resolution_bytes(frame):
-    """New RAM needed by apply_translation, excluding already decoded input.
-
-    Includes a same-dtype output and conservative one-row sampler/hash scratch.
-    Add this to the source descriptor's frame_resolution_bytes in a producer.
-    """
-    shape, dtype = _geometry(frame)
+def _resolution_bytes(frame, geometry_fn):
+    shape, dtype = geometry_fn(frame)
     channels = shape[2] if len(shape) == 3 else 1
     return math.prod(shape) * dtype.itemsize + shape[1] * (channels * 64 + 256)
+
+
+def translation_resolution_bytes(frame):
+    """New RAM needed by apply_translation, excluding already decoded input."""
+    return _resolution_bytes(frame, _geometry)
 
 
 def _decode_bytes(frame):
@@ -538,11 +597,7 @@ def _decode_bytes(frame):
 
 
 def estimate_translation_bytes(sources):
-    """Conservative new RAM bound independent of stack length.
-
-    Two native uint16 gray pyramids, one aligned gray, decoder scratch, and
-    bounded (at most 256 squared pixels) scoring and row conversion scratch.
-    """
+    """Conservative new RAM bound independent of stack length."""
     if not sources:
         raise ValueError('Alignment requires at least one source')
     shape, _ = _geometry(sources[0])
@@ -578,21 +633,20 @@ def _gray16(image, should_cancel, *, spillable: bool = False):
             gray[y] <<= 8
     return gray
 
+
 def _down_half(src, should_cancel):
     """Separable (12,64,37,2)/115, rounded after EACH axis, edge replicated."""
     _check_cancel(should_cancel)
+    h, w = src.shape
+    oh = (h + 1) // 2
+    out = np.empty((oh, (w + 1) // 2), dtype=np.uint16)
     if _native_kernels.available() and src.dtype == np.uint16 and src.ndim == 2:
-        h, w = src.shape
-        oh = (h + 1) // 2
-        out = np.empty((oh, (w + 1) // 2), dtype=np.uint16)
         _run_row_bands(
             oh, 128, should_cancel, _native_kernels.down_half_rows, src, out,
             parallel_pixels=h * w,
         )
         return out
-    h, w = src.shape
     cols = np.arange(0, w, 2)
-    out = np.empty(((h + 1) // 2, (w + 1) // 2), dtype=np.uint16)
     for y in range(0, h, 2):
         _check_cancel(should_cancel)
         vertical = np.zeros(w, np.uint32)
@@ -604,6 +658,7 @@ def _down_half(src, should_cancel):
             value += vertical[np.clip(cols - 1 + i, 0, w - 1)] * weight
         out[y // 2] = (value + 57) // 115
     return out
+
 
 def _pyramid(gray, should_cancel):
     levels = [gray]
@@ -630,18 +685,25 @@ def _axis_samples(coords, length, *, padding=0):
     return lo, hi, frac, invalid
 
 
+def _bilinear_accumulate(plane, iy, jy, ix, jx, gx, fx, gy, fy, invalid, *, floating=False):
+    sdt = np.float64 if floating else np.uint32
+    top = plane[iy, ix].astype(sdt) * gx + plane[iy, jx].astype(sdt) * fx
+    bottom = plane[jy, ix].astype(sdt) * gx + plane[jy, jx].astype(sdt) * fx
+    weighted = top * gy + bottom * fy
+    values = weighted / 65536. if floating else weighted >> 16
+    return np.where(invalid, np.uint32(0), values)
+
+
 def _sample_plane(image, x, y, *, padding=0):
     """Bounded crop sampler; uint32 is sufficient for 65535 * 65536."""
     ix, jx, fx, invalid_x = _axis_samples(x, image.shape[1], padding=padding)
     iy, jy, fy, invalid_y = _axis_samples(y, image.shape[0], padding=padding)
-    gx, gy = np.uint32(256) - fx, np.uint32(256) - fy
-    top = image[iy[:, None], ix].astype(np.uint32) * gx
-    top += image[iy[:, None], jx].astype(np.uint32) * fx
-    bottom = image[jy[:, None], ix].astype(np.uint32) * gx
-    bottom += image[jy[:, None], jx].astype(np.uint32) * fx
-    values = (top * gy[:, None] + bottom * fy[:, None]) >> 16
-    values[invalid_y[:, None] | invalid_x] = 0
-    return values
+    return _bilinear_accumulate(
+        image, iy[:, None], jy[:, None], ix[None, :], jx[None, :],
+        (np.uint32(256) - fx)[None, :], fx[None, :],
+        (np.uint32(256) - fy)[:, None], fy[:, None],
+        invalid_y[:, None] | invalid_x[None, :],
+    )
 
 
 _ORIGINAL_SAMPLE_PLANE = _sample_plane
@@ -714,68 +776,32 @@ def _warp(image, dx, dy, should_cancel):
     _sample_plane(image, np.zeros(1, np.float32), np.zeros(1, np.float32))
     _check_cancel(should_cancel)
     h, w = image.shape[:2]
-    output = np.empty_like(image)
     if (_native_kernels.available() and image.dtype in (np.uint8, np.uint16)
             and image.ndim in (2, 3)):
+        output = np.empty_like(image)
         if _is_bgr_rev(image):
             _run_row_bands(
                 h, 128, should_cancel, _native_kernels.warp_int_rows_bgr_rev,
-                image[..., ::-1], output, _F32(dx), _F32(dy),
-                parallel_pixels=h * w,
+                image[..., ::-1], output, _F32(dx), _F32(dy), parallel_pixels=h * w,
             )
         else:
             _run_row_bands(
                 h, 128, should_cancel, _native_kernels.warp_int_rows,
-                image, output, _F32(dx), _F32(dy),
-                parallel_pixels=h * w,
+                image, output, _F32(dx), _F32(dy), parallel_pixels=h * w,
             )
         return output
-    x = np.arange(w, dtype=np.float32) - _F32(dx)
-    y = np.arange(h, dtype=np.float32) - _F32(dy)
-    ix, jx, fx, invalid_x = _axis_samples(x, w)
-    iy, jy, fy, invalid_y = _axis_samples(y, h)
-    gx, gy = np.uint32(256) - fx, np.uint32(256) - fy
-    invalid = invalid_y[:, None] | invalid_x[None, :]
-    if image.ndim == 2:
-        top = image[iy[:, None], ix[None, :]].astype(np.uint32) * gx[None, :]
-        top += image[iy[:, None], jx[None, :]].astype(np.uint32) * fx[None, :]
-        bottom = image[jy[:, None], ix[None, :]].astype(np.uint32) * gx[None, :]
-        bottom += image[jy[:, None], jx[None, :]].astype(np.uint32) * fx[None, :]
-        values = (top * gy[:, None] + bottom * fy[:, None]) >> 16
-        values[invalid] = 0
-        output[...] = values
-    else:
-        for channel in range(image.shape[2]):
-            plane = image[:, :, channel]
-            top = plane[iy[:, None], ix[None, :]].astype(np.uint32) * gx[None, :]
-            top += plane[iy[:, None], jx[None, :]].astype(np.uint32) * fx[None, :]
-            bottom = plane[jy[:, None], ix[None, :]].astype(np.uint32) * gx[None, :]
-            bottom += plane[jy[:, None], jx[None, :]].astype(np.uint32) * fx[None, :]
-            values = (top * gy[:, None] + bottom * fy[:, None]) >> 16
-            values[invalid] = 0
-            output[:, :, channel] = values
-    _check_cancel(should_cancel)
-    return output
+    return _warp_translation_region_np(image, 0, 0, w, h, h, w, 0, dx, dy, should_cancel)
 
 
 def estimate_translation_plan(sources, *, max_shift_ratio=0.05,
                               should_cancel=None, progress_callback=None):
-    """Estimate once; retain only immutable transforms and source identities.
-
-    Sources are a sized sequence of arrays or resolve_frame descriptors.
-    Reference is source zero; processing order is input order. The previous
-    gray reference is already aligned, so each result directly maps to the
-    anchor. max_shift_ratio bounds that estimate per axis (width*x, height*y).
-    Zero disables estimation and emits identity transforms. Progress is
-    callback(completed_frames, total_frames).
-    """
+    """Estimate once; retain only immutable transforms and source identities."""
     _check_cancel(should_cancel)
     ratio = float(max_shift_ratio)
     if not math.isfinite(ratio) or not 0 <= ratio <= 1:
         raise ValueError('max_shift_ratio must be finite and in [0, 1]')
     needed = estimate_translation_bytes(sources)
-    shape, _ = _geometry(sources[0])
-    h, w = shape[:2]
+    h, w = _geometry(sources[0])[0][:2]
     resource_policy.plan_execution(resource_policy.Workload(
         algorithm='openfocus_translation', frames=len(sources), height=h, width=w,
         fixed_bytes=needed, per_worker_bytes=0, outer_tasks=1), user_threads=1)
@@ -796,8 +822,7 @@ def estimate_translation_plan(sources, *, max_shift_ratio=0.05,
             if abs(pair_x) > w * ratio or abs(pair_y) > h * ratio:
                 raise ValueError(f'Translation for frame {index} exceeds max_shift_ratio: '
                                  f'({pair_x}, {pair_y}) full-resolution pixels')
-        transform = TranslationTransform(index, pair_x, pair_y, pair_x, pair_y, identity)
-        transforms.append(transform)
+        transforms.append(TranslationTransform(index, pair_x, pair_y, pair_x, pair_y, identity))
         previous = _warp(gray, pair_x, pair_y, should_cancel)
         del gray
         if progress_callback is not None:
@@ -807,13 +832,7 @@ def estimate_translation_plan(sources, *, max_shift_ratio=0.05,
 
 
 def apply_translation(image, transform, *, should_cancel=None, source=None):
-    """Validate source identity and apply a reusable full-resolution transform.
-
-    Identity returns the original borrowed array exactly. Other translations
-    allocate one same-shape/dtype output; source pixels are never mutated.
-    Q8.8 truncates interpolation; out-of-bounds is black. The final source row
-    and column use the verified W/H-1.001f clamp, even for integer shifts.
-    """
+    """Validate source identity and apply a reusable full-resolution transform."""
     with _measure_deferred_alignment():
         _check_cancel(should_cancel)
         _geometry(image)
@@ -829,36 +848,39 @@ def apply_translation(image, transform, *, should_cancel=None, source=None):
 _ORIGINAL_APPLY_TRANSLATION = apply_translation
 
 
+def _write_bilinear_planes(output, oy, band, iy_b, jy_b, ix, jx, gx, fx, gy, fy,
+                           invalid, *, floating=False):
+    if band.ndim == 2:
+        output[oy] = _bilinear_accumulate(
+            band, iy_b, jy_b, ix, jx, gx, fx, gy, fy, invalid, floating=floating,
+        )
+    else:
+        for channel in range(band.shape[2]):
+            res = _bilinear_accumulate(
+                band[:, :, channel], iy_b, jy_b, ix, jx, gx, fx, gy, fy,
+                invalid, floating=floating,
+            )
+            if isinstance(oy, slice):
+                output[:, :, channel] = res
+            else:
+                output[oy, :, channel] = res
+
+
 def _warp_translation_region_np(band, x, y, width, height, src_h, src_w, src_y0, dx, dy, should_cancel):
     xs = np.arange(x, x + width, dtype=np.float32) - _F32(dx)
     ys = np.arange(y, y + height, dtype=np.float32) - _F32(dy)
     ix, jx, fx, invalid_x = _axis_samples(xs, src_w)
     iy, jy, fy, invalid_y = _axis_samples(ys, src_h)
-    gx, gy = np.uint32(256) - fx, np.uint32(256) - fy
-    invalid = invalid_y[:, None] | invalid_x[None, :]
     band_h = band.shape[0]
-    iy_b = np.clip(iy - src_y0, 0, max(0, band_h - 1))
-    jy_b = np.clip(jy - src_y0, 0, max(0, band_h - 1))
     out_shape = (height, width) if band.ndim == 2 else (height, width, band.shape[2])
     output = np.empty(out_shape, dtype=band.dtype)
-    if band.ndim == 2:
-        top = band[iy_b[:, None], ix[None, :]].astype(np.uint32) * gx[None, :]
-        top += band[iy_b[:, None], jx[None, :]].astype(np.uint32) * fx[None, :]
-        bottom = band[jy_b[:, None], ix[None, :]].astype(np.uint32) * gx[None, :]
-        bottom += band[jy_b[:, None], jx[None, :]].astype(np.uint32) * fx[None, :]
-        values = (top * gy[:, None] + bottom * fy[:, None]) >> 16
-        values[invalid] = 0
-        output[...] = values
-    else:
-        for channel in range(band.shape[2]):
-            plane = band[:, :, channel]
-            top = plane[iy_b[:, None], ix[None, :]].astype(np.uint32) * gx[None, :]
-            top += plane[iy_b[:, None], jx[None, :]].astype(np.uint32) * fx[None, :]
-            bottom = plane[jy_b[:, None], ix[None, :]].astype(np.uint32) * gx[None, :]
-            bottom += plane[jy_b[:, None], jx[None, :]].astype(np.uint32) * fx[None, :]
-            values = (top * gy[:, None] + bottom * fy[:, None]) >> 16
-            values[invalid] = 0
-            output[:, :, channel] = values
+    _write_bilinear_planes(
+        output, slice(None), band,
+        np.clip(iy - src_y0, 0, max(0, band_h - 1))[:, None],
+        np.clip(jy - src_y0, 0, max(0, band_h - 1))[:, None],
+        ix[None, :], jx[None, :], (np.uint32(256) - fx)[None, :], fx[None, :],
+        (np.uint32(256) - fy)[:, None], fy[:, None], invalid_y[:, None] | invalid_x[None, :],
+    )
     _check_cancel(should_cancel)
     return output
 
@@ -870,23 +892,112 @@ def _validate_direct_rgb_source(fingerprint, source_frame, should_cancel):
     fingerprint.validate_pixels(pixels, should_cancel, source=source_frame)
 
 
-def apply_translation_region(source_or_image, transform, x, y, width, height, *,
-                             channels=None, should_cancel=None):
-    """Compute a single rectangular translation crop bit-identical to apply_translation."""
+def _prepare_region_request(source_or_image, transform, expected_type, x, y, width, height, should_cancel):
     from core.source_frames import is_direct_rgb_tiff
 
     _check_cancel(should_cancel)
-    if not isinstance(transform, TranslationTransform):
-        raise TypeError('transform must be a TranslationTransform')
+    if not isinstance(transform, expected_type):
+        raise TypeError(f'transform must be a {expected_type.__name__}')
     src_h, src_w = transform.source.shape[:2]
     if x < 0 or y < 0 or width < 0 or height < 0 or x + width > src_w or y + height > src_h:
         raise ValueError('Requested region does not fit the frame')
-
     direct_tiff = is_direct_rgb_tiff(source_or_image)
-    image = None
-    if not direct_tiff:
-        image = (source_or_image if isinstance(source_or_image, np.ndarray)
-                 else resolve_frame(source_or_image, should_cancel=should_cancel))
+    image = None if direct_tiff else (
+        source_or_image if isinstance(source_or_image, np.ndarray)
+        else resolve_frame(source_or_image, should_cancel=should_cancel)
+    )
+    return direct_tiff, image
+
+
+def _resolve_region_source(source_or_image, image, direct_tiff, transform, width, height,
+                           channels, should_cancel, *, internal_float=False):
+    if direct_tiff:
+        _validate_direct_rgb_source(transform.source, source_or_image, should_cancel)
+        src_shape = tuple(source_or_image.shape)
+        src_dtype = np.dtype(source_or_image.dtype)
+    else:
+        _geometry(image, internal_float=internal_float)
+        if internal_float:
+            _validate_internal_float(image, should_cancel)
+        src_obj = None if isinstance(source_or_image, np.ndarray) else source_or_image
+        transform.source.validate_pixels(image, should_cancel, source=src_obj)
+        src_shape = tuple(image.shape)
+        src_dtype = np.dtype(image.dtype)
+    out_channels = (src_shape[2] if len(src_shape) == 3 and channels is None
+                    else channels if len(src_shape) == 3 else None)
+    out_shape = (height, width) if out_channels is None else (height, width, out_channels)
+    return src_shape, src_dtype, out_shape
+
+
+def _identity_region_crop(source_or_image, image, direct_tiff, x, y, width, height,
+                          channels, should_cancel):
+    from core.source_frames import _read_direct_rgb_tiff_region
+
+    if direct_tiff:
+        return _read_direct_rgb_tiff_region(
+            source_or_image, x, y, width, height, channels=channels, should_cancel=should_cancel)
+    cropped = image[y:y + height, x:x + width]
+    if channels is not None and cropped.ndim == 3:
+        cropped = cropped[:, :, :channels]
+    return _copy_bgr_rev_crop(cropped, _is_bgr_rev(image), should_cancel)
+
+
+def _dispatch_region_warp(source_or_image, image, direct_tiff, src_shape, src_dtype,
+                          src_y0, src_y1, height, width, kernel_bgr, kernel_std,
+                          kernel_args, np_fn, should_cancel):
+    full_out_shape = (height, width) if len(src_shape) == 2 else (height, width, src_shape[2])
+    src_h, src_w = src_shape[:2]
+    if direct_tiff:
+        def run_band(rgb_band):
+            if _native_kernels.available():
+                output = np.empty(full_out_shape, dtype=src_dtype)
+                _run_row_bands(
+                    height, 128, should_cancel, kernel_bgr,
+                    rgb_band, output, src_h, src_w, src_y0, *kernel_args,
+                    parallel_pixels=height * width,
+                )
+                return output
+            return np_fn(rgb_band[..., ::-1], src_y0)
+
+        return _with_direct_tiff_view(source_or_image, src_shape, src_dtype, run_band, y0=src_y0, y1=src_y1)
+    if _native_kernels.available() and len(src_shape) in (2, 3) and kernel_std is not None:
+        output = np.empty(full_out_shape, dtype=src_dtype)
+        bgr_rev = _is_bgr_rev(image)
+        _run_row_bands(
+            height, 128, should_cancel, kernel_bgr if bgr_rev else kernel_std,
+            image[..., ::-1] if bgr_rev else image, output, src_h, src_w, 0, *kernel_args,
+            parallel_pixels=height * width,
+        )
+        return output
+    return np_fn(image, 0)
+
+
+def _admit_region_bounds(out_shape, src_shape, src_dtype, src_h, src_w, direct_tiff,
+                         width, height, u_lo, u_hi, v_lo, v_hi, pad_bounds, pad_band):
+    if u_hi < -pad_bounds or u_lo >= src_w + pad_bounds or v_hi < -pad_bounds or v_lo >= src_h + pad_bounds:
+        resource_policy.require_memory(math.prod(out_shape) * src_dtype.itemsize)
+        return None
+    src_y0 = max(0, int(math.floor(v_lo)) - pad_band)
+    src_y1 = min(src_h, int(math.ceil(v_hi)) + pad_band + 1)
+    full_ch = src_shape[2] if len(src_shape) == 3 else 1
+    out_bytes = height * width * full_ch * src_dtype.itemsize
+    band_bytes = (src_y1 - src_y0) * src_w * full_ch * src_dtype.itemsize if direct_tiff else 0
+    resource_policy.require_memory(out_bytes + band_bytes)
+    return src_y0, src_y1
+
+
+def _trim_region_channels(output, channels):
+    if channels is not None and output.ndim == 3 and output.shape[2] != channels:
+        return np.array(output[:, :, :channels], copy=True, order='C')
+    return output
+
+
+def apply_translation_region(source_or_image, transform, x, y, width, height, *,
+                             channels=None, should_cancel=None):
+    """Compute a single rectangular translation crop bit-identical to apply_translation."""
+    direct_tiff, image = _prepare_region_request(
+        source_or_image, transform, TranslationTransform, x, y, width, height, should_cancel,
+    )
     with _measure_deferred_alignment():
         return _apply_translation_region_resolved(
             source_or_image, image, direct_tiff, transform, x, y, width, height,
@@ -896,44 +1007,14 @@ def apply_translation_region(source_or_image, transform, x, y, width, height, *,
 
 def _apply_translation_region_resolved(source_or_image, image, direct_tiff, transform,
                                        x, y, width, height, *, channels=None, should_cancel=None):
-    from core.source_frames import _read_direct_rgb_tiff_region
-
     src_h, src_w = transform.source.shape[:2]
-    if direct_tiff:
-        _validate_direct_rgb_source(transform.source, source_or_image, should_cancel)
-        src_shape = tuple(source_or_image.shape)
-        src_dtype = np.dtype(source_or_image.dtype)
-    else:
-        _geometry(image)
-        src_obj = None if isinstance(source_or_image, np.ndarray) else source_or_image
-        transform.source.validate_pixels(image, should_cancel, source=src_obj)
-        src_shape = tuple(image.shape)
-        src_dtype = np.dtype(image.dtype)
-
-    out_channels = (src_shape[2] if len(src_shape) == 3 and channels is None
-                    else channels if len(src_shape) == 3 else None)
-    out_shape = (height, width) if out_channels is None else (height, width, out_channels)
+    src_shape, src_dtype, out_shape = _resolve_region_source(
+        source_or_image, image, direct_tiff, transform, width, height, channels, should_cancel,
+    )
     if height == 0 or width == 0:
         return np.empty(out_shape, dtype=src_dtype)
-
-    if transform.dx == 0.0 and transform.dy == 0.0:
-        if direct_tiff:
-            return _read_direct_rgb_tiff_region(
-                source_or_image, x, y, width, height, channels=channels, should_cancel=should_cancel)
-        cropped = image[y:y + height, x:x + width]
-        if channels is not None and cropped.ndim == 3:
-            cropped = cropped[:, :, :channels]
-        if (cropped.ndim == 3 and cropped.shape[2] == 3
-                and _is_bgr_rev(image) and _native_kernels.available()):
-            out = np.empty(cropped.shape, dtype=src_dtype)
-            swap_fn = (_native_kernels.swap_rgb_to_bgr_rows_u8 if src_dtype == np.uint8
-                       else _native_kernels.swap_rgb_to_bgr_rows_u16)
-            _run_row_bands(
-                height, 128, should_cancel, swap_fn, cropped[..., ::-1], out,
-                parallel_pixels=height * width,
-            )
-            return out
-        return np.array(cropped, copy=True, order='C')
+    if transform.is_identity:
+        return _identity_region_crop(source_or_image, image, direct_tiff, x, y, width, height, channels, should_cancel)
 
     if _sample_plane is not _ORIGINAL_SAMPLE_PLANE and not direct_tiff:
         _sample_plane(image, np.zeros(1, np.float32), np.zeros(1, np.float32))
@@ -943,79 +1024,25 @@ def _apply_translation_region_resolved(source_or_image, image, direct_tiff, tran
     vx1 = float(_F32(x + width - 1) - _F32(transform.dx))
     vy0 = float(_F32(y) - _F32(transform.dy))
     vy1 = float(_F32(y + height - 1) - _F32(transform.dy))
-    if vx1 < 0.0 or vx0 >= src_w or vy1 < 0.0 or vy0 >= src_h:
-        resource_policy.require_memory(math.prod(out_shape) * src_dtype.itemsize)
+    span = _admit_region_bounds(
+        out_shape, src_shape, src_dtype, src_h, src_w, direct_tiff,
+        width, height, vx0, vx1, vy0, vy1, 0.0, 2,
+    )
+    if span is None:
         return np.zeros(out_shape, dtype=src_dtype)
+    src_y0, src_y1 = span
 
-    src_y0 = max(0, int(math.floor(vy0)) - 2)
-    src_y1 = min(src_h, int(math.ceil(vy1)) + 3)
-    full_out_shape = (height, width) if len(src_shape) == 2 else (height, width, src_shape[2])
-    out_bytes = math.prod(full_out_shape) * src_dtype.itemsize
-    band_bytes = ((src_y1 - src_y0) * src_w * (src_shape[2] if len(src_shape) == 3 else 1) * src_dtype.itemsize
-                  if direct_tiff else 0)
-    resource_policy.require_memory(out_bytes + band_bytes)
+    output = _dispatch_region_warp(
+        source_or_image, image, direct_tiff, src_shape, src_dtype, src_y0, src_y1, height, width,
+        _native_kernels.warp_translation_region_int_rows_bgr_rev,
+        _native_kernels.warp_translation_region_int_rows if src_dtype in (np.uint8, np.uint16) else None,
+        (int(x), int(y), _F32(transform.dx), _F32(transform.dy)),
+        lambda band, y0: _warp_translation_region_np(
+            band, x, y, width, height, src_h, src_w, y0, transform.dx, transform.dy, should_cancel),
+        should_cancel,
+    )
+    return _trim_region_channels(output, channels)
 
-    if direct_tiff:
-        output = np.empty(full_out_shape, dtype=src_dtype)
-        with source_or_image._open_direct_tiff() as stream:
-            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                rgb_full = np.ndarray(
-                    src_shape, dtype=src_dtype,
-                    buffer=mm, offset=source_or_image._rgb_tiff_offset,
-                )
-                rgb_band = rgb_full[src_y0:src_y1]
-                try:
-                    if _native_kernels.available():
-                        _run_row_bands(
-                            height, 128, should_cancel,
-                            _native_kernels.warp_translation_region_int_rows_bgr_rev,
-                            rgb_band, output, src_h, src_w, src_y0, int(x), int(y),
-                            _F32(transform.dx), _F32(transform.dy),
-                            parallel_pixels=height * width,
-                        )
-                    else:
-                        output = _warp_translation_region_np(
-                            rgb_band[..., ::-1], x, y, width, height,
-                            src_h, src_w, src_y0, transform.dx, transform.dy, should_cancel,
-                        )
-                finally:
-                    del rgb_band, rgb_full
-    elif (_native_kernels.available() and src_dtype in (np.uint8, np.uint16)
-          and len(src_shape) in (2, 3)):
-        output = np.empty(full_out_shape, dtype=src_dtype)
-        if _is_bgr_rev(image):
-            _run_row_bands(
-                height, 128, should_cancel,
-                _native_kernels.warp_translation_region_int_rows_bgr_rev,
-                image[..., ::-1], output, src_h, src_w, 0, int(x), int(y),
-                _F32(transform.dx), _F32(transform.dy),
-                parallel_pixels=height * width,
-            )
-        else:
-            _run_row_bands(
-                height, 128, should_cancel,
-                _native_kernels.warp_translation_region_int_rows,
-                image, output, src_h, src_w, 0, int(x), int(y),
-                _F32(transform.dx), _F32(transform.dy),
-                parallel_pixels=height * width,
-            )
-    else:
-        output = _warp_translation_region_np(
-            image, x, y, width, height, src_h, src_w, 0, transform.dx, transform.dy, should_cancel)
-
-    if channels is not None and output.ndim == 3 and output.shape[2] != channels:
-        return np.array(output[:, :, :channels], copy=True, order='C')
-    return output
-
-
-F32 = np.float32
-
-_PI_F32 = F32(math.pi)
-_180_F32 = F32(180.0)
-_HALF_F32 = F32(0.5)
-_ONE_F32 = F32(1.0)
-_FLIP = np.uint32(0x80000000)
-_BIG = F32(1.0e6)
 
 def fast_downsize(img, should_cancel=None, *, spillable=False):
     """2x2 mean (sum+2)>>2, ceil dimensions and edge tail."""
@@ -1046,68 +1073,59 @@ def build_pyramid(img, min_dim=16, should_cancel=None, *, spillable=False):
         lev.append(fast_downsize(lev[-1], should_cancel, spillable=spillable))
     return lev
 
-def gpu_params(f8):
-    """Candidate f8 {tx,ty,cx,cy,rot,magx,magy,bright} -> inverse-map fields.
 
-    All float ops f32 in ctor order. Returns dict of f32 arrays broadcastable
-    to the candidate shape.
-    """
+def _rot_trig_f32(rot_vals):
+    rot_bits = rot_vals.view(np.uint32) ^ _FLIP
+    rad = rot_bits.view(np.float32) * _PI_F32 / _180_F32
+    return np.sin(rad).astype(np.float32), np.cos(rad).astype(np.float32)
+
+
+def _div_f32_safe(num, denom):
+    out = np.full(np.broadcast_shapes(num.shape, denom.shape), _BIG, dtype=np.float32)
+    np.divide(num, denom, out=out, where=denom != F32(0.0))
+    return out
+
+
+def gpu_params(f8):
+    """Candidate f8 {tx,ty,cx,cy,rot,magx,magy,bright} -> inverse-map fields."""
     f8 = np.asarray(f8, dtype=np.float32)
     single = f8.ndim == 1
     if single:
         f8 = f8[None, :]
-    rot_bits = f8[..., 4].view(np.uint32) ^ _FLIP
-    rot_flipped = rot_bits.view(np.float32)
-    rad = rot_flipped * _PI_F32 / _180_F32
-    s = np.sin(rad).astype(np.float32)
-    c = np.cos(rad).astype(np.float32)
-    magx = f8[..., 5]
-    magy = f8[..., 6]
-    tx = f8[..., 0]
-    ty = f8[..., 1]
-    cx = f8[..., 2]
-    cy = f8[..., 3]
-
-    def _div(a, m):
-        out = np.full(a.shape, _BIG, dtype=np.float32)
-        np.divide(a, m, out=out, where=m != F32(0.0))
-        return out
-
-    fields = dict(P08=_div(s, magx), P0C=_div(s, magy),
-                  P18=_div(c, magx), P1C=_div(c, magy),
-                  tx=tx, ty=ty, cx=cx, cy=cy)
-    if single:
-        return {k: v[0] for k, v in fields.items()}
-    return fields
+    s, c = _rot_trig_f32(f8[..., 4])
+    magx, magy = f8[..., 5], f8[..., 6]
+    fields = dict(P08=_div_f32_safe(s, magx), P0C=_div_f32_safe(s, magy),
+                  P18=_div_f32_safe(c, magx), P1C=_div_f32_safe(c, magy),
+                  tx=f8[..., 0], ty=f8[..., 1], cx=f8[..., 2], cy=f8[..., 3])
+    return {k: v[0] for k, v in fields.items()} if single else fields
 
 
 def map_coords(uv_fields, xs, ys):
-    """Detector inverse map using float32 operations.
-
-    xs/ys: f32 sample coordinate grids broadcastable against the candidate
-    leading dims. Returns (u, v) f32 arrays of the broadcast shape.
-    """
+    """Detector inverse map using float32 operations."""
     dx_ = xs - uv_fields["cx"][..., None, None]
     dy_ = ys - uv_fields["cy"][..., None, None]
-    v = dy_ * uv_fields["P1C"][..., None, None]
-    v = v - dx_ * uv_fields["P08"][..., None, None]
-    v = v + uv_fields["ty"][..., None, None]
-    u = dx_ * uv_fields["P18"][..., None, None]
-    u = u + dy_ * uv_fields["P0C"][..., None, None]
-    u = u + uv_fields["tx"][..., None, None]
+    v = dy_ * uv_fields["P1C"][..., None, None] - dx_ * uv_fields["P08"][..., None, None] + uv_fields["ty"][..., None, None]
+    u = dx_ * uv_fields["P18"][..., None, None] + dy_ * uv_fields["P0C"][..., None, None] + uv_fields["tx"][..., None, None]
     return u, v
 
-def enumerate_candidates(cfg8, cnts, steps, M, start=0, stop=None):
-    """cfg8: 8 f32 {rng0,rng1,rng2,rng3,rot,magx,magy,bright}.
 
-    Returns (N, f8 (N,8) f32), with dx fastest and rotation slowest.
-    """
+def _centered_coord(count, t, step, base_val, M=None):
+    d = (F32(1 - count) * _HALF_F32 + t) * step
+    if M is not None:
+        d = d * M
+        d = d + d
+    return d + base_val
+
+
+def enumerate_candidates(cfg8, cnts, steps, M, start=0, stop=None):
+    """cfg8: 8 f32 {rng0,rng1,rng2,rng3,rot,magx,magy,bright}. Returns (N, f8 (N,8) f32)."""
     n0, n1, n2, n3 = (int(c) for c in cnts)
     N = n0 * n1 * n2 * n3
     if N <= 0:
         return N, None
     i = np.arange(start, N if stop is None else min(stop, N), dtype=np.int64)
     N = len(i)
+
     def _crem(ii, n):
         q = np.trunc(ii / n).astype(np.int64)
         return ii - q * n
@@ -1125,24 +1143,10 @@ def enumerate_candidates(cfg8, cnts, steps, M, start=0, stop=None):
     out = np.empty((N, 8), dtype=np.float32)
     out[:, 0] = cfg[0]
     out[:, 1] = cfg[1]
-
-    q0 = F32(1 - n0) * _HALF_F32 + t0
-    d = q0 * step0
-    d = d * M
-    d = d + d
-    out[:, 2] = d + cfg[2]
-
-    q1 = F32(1 - n1) * _HALF_F32 + t1
-    d = q1 * step1
-    d = d * M
-    d = d + d
-    out[:, 3] = d + cfg[3]
-
-    q3 = F32(1 - n3) * _HALF_F32 + t3
-    out[:, 4] = q3 * step3 + cfg[4]
-
-    q2 = F32(1 - n2) * _HALF_F32 + t2
-    mag = q2 * step2 + cfg[5]
+    out[:, 2] = _centered_coord(n0, t0, step0, cfg[2], M)
+    out[:, 3] = _centered_coord(n1, t1, step1, cfg[3], M)
+    out[:, 4] = _centered_coord(n3, t3, step3, cfg[4])
+    mag = _centered_coord(n2, t2, step2, cfg[5])
     out[:, 5] = mag
     out[:, 6] = mag
     out[:, 7] = _ONE_F32
@@ -1157,44 +1161,31 @@ def _grid_4d_tables(cfg8, cnts, steps, M):
     n0, n1, n2, n3 = (int(c) for c in cnts)
     cfg = np.asarray(cfg8, dtype=np.float32)
     step0, step1, step2, step3 = (F32(x) for x in steps)
-
-    def _center_table(count, step, base_val):
-        t = np.arange(count, dtype=np.int64).astype(np.float32)
-        q = F32(1 - count) * _HALF_F32 + t
-        d = q * step
-        d = d * M
-        d = d + d
-        return np.ascontiguousarray(d + base_val, dtype=np.float32)
-
-    cx_tab = _center_table(n0, step0, cfg[2])
-    cy_tab = _center_table(n1, step1, cfg[3])
-
-    t2 = np.arange(n2, dtype=np.int64).astype(np.float32)
-    mag_tab = ((F32(1 - n2) * _HALF_F32 + t2) * step2 + cfg[5]).astype(np.float32)
-
-    t3 = np.arange(n3, dtype=np.int64).astype(np.float32)
-    rot_tab = ((F32(1 - n3) * _HALF_F32 + t3) * step3 + cfg[4]).astype(np.float32)
-    rot_bits = rot_tab[:, None].view(np.uint32) ^ _FLIP
-    rad = rot_bits.view(np.float32) * _PI_F32 / _180_F32
-    s_tab = np.sin(rad).astype(np.float32)
-    c_tab = np.cos(rad).astype(np.float32)
+    cx_tab = np.ascontiguousarray(
+        _centered_coord(n0, np.arange(n0, dtype=np.int64).astype(np.float32), step0, cfg[2], M),
+        dtype=np.float32,
+    )
+    cy_tab = np.ascontiguousarray(
+        _centered_coord(n1, np.arange(n1, dtype=np.int64).astype(np.float32), step1, cfg[3], M),
+        dtype=np.float32,
+    )
+    mag_tab = _centered_coord(
+        n2, np.arange(n2, dtype=np.int64).astype(np.float32), step2, cfg[5],
+    ).astype(np.float32)
+    rot_tab = _centered_coord(
+        n3, np.arange(n3, dtype=np.int64).astype(np.float32), step3, cfg[4],
+    ).astype(np.float32)
+    s_tab, c_tab = _rot_trig_f32(rot_tab[:, None])
     mag_row = mag_tab[None, :]
-    p08_tab = np.full((n3, n2), _BIG, dtype=np.float32)
-    p18_tab = np.full((n3, n2), _BIG, dtype=np.float32)
-    np.divide(s_tab, mag_row, out=p08_tab, where=mag_row != F32(0.0))
-    np.divide(c_tab, mag_row, out=p18_tab, where=mag_row != F32(0.0))
-    return cx_tab, cy_tab, np.ascontiguousarray(p08_tab, dtype=np.float32), np.ascontiguousarray(p18_tab, dtype=np.float32)
+    return (
+        cx_tab, cy_tab,
+        np.ascontiguousarray(_div_f32_safe(s_tab, mag_row), dtype=np.float32),
+        np.ascontiguousarray(_div_f32_safe(c_tab, mag_row), dtype=np.float32),
+    )
+
 
 def _score_chunk(img_a, img_b, xs, ys, cand, *, _ref=None):
-    """img_a: ref u16 level; img_b: test u16 level; cand: (C,8) f32.
-
-    Returns per-candidate (sum i64, sumsq i64, cnt i64) with oob pixels
-    excluded (skip semantics), scale = 1.0 -> ref_scaled == ref.
-
-    Candidates whose entire affine u/v bounding box misses the test image
-    are returned as cnt=0 without sampling — identical to the in-kernel
-    skip-everything outcome, at zero cost.
-    """
+    """Score candidate transforms over a uint16 level with oob-skip semantics."""
     fields = gpu_params(cand)
     x_lo, x_hi = np.float32(xs[0]), np.float32(xs[-1])
     y_lo, y_hi = np.float32(ys[0]), np.float32(ys[-1])
@@ -1204,18 +1195,14 @@ def _score_chunk(img_a, img_b, xs, ys, cand, *, _ref=None):
     c_v = (fields["ty"] - fields["cy"] * a_v - fields["cx"] * b_v).astype(np.float32)
 
     def _span(a, b, c):
-        lo = (np.minimum(a * x_lo, a * x_hi) + np.minimum(b * y_lo, b * y_hi)
-              + c).astype(np.float32)
-        hi = (np.maximum(a * x_lo, a * x_hi) + np.maximum(b * y_lo, b * y_hi)
-              + c).astype(np.float32)
+        lo = (np.minimum(a * x_lo, a * x_hi) + np.minimum(b * y_lo, b * y_hi) + c).astype(np.float32)
+        hi = (np.maximum(a * x_lo, a * x_hi) + np.maximum(b * y_lo, b * y_hi) + c).astype(np.float32)
         return lo, hi
 
     u_lo, u_hi = _span(a_u, b_u, c_u)
     v_lo, v_hi = _span(a_v, b_v, c_v)
-    W = np.float32(img_b.shape[1])
-    Hh = np.float32(img_b.shape[0])
-    alive = ((u_hi >= np.float32(0.0)) & (u_lo < W)
-             & (v_hi >= np.float32(0.0)) & (v_lo < Hh))
+    W, Hh = np.float32(img_b.shape[1]), np.float32(img_b.shape[0])
+    alive = (u_hi >= np.float32(0.0)) & (u_lo < W) & (v_hi >= np.float32(0.0)) & (v_lo < Hh)
 
     C = cand.shape[0]
     ssum = np.zeros(C, dtype=np.int64)
@@ -1226,17 +1213,12 @@ def _score_chunk(img_a, img_b, xs, ys, cand, *, _ref=None):
     idx = np.nonzero(alive)[0]
     if (_native_kernels.available() and img_a.dtype == np.uint16
             and img_b.dtype == np.uint16 and img_a.ndim == 2 and img_b.ndim == 2):
-        if _ref is not None:
-            ref = _ref
-        else:
-            xs_i = xs.astype(np.int64)
-            ys_i = ys.astype(np.int64)
-            ref = np.ascontiguousarray(img_a[ys_i[:, None], xs_i[None, :]], dtype=np.uint16)
-        xs_f = np.ascontiguousarray(xs, dtype=np.float32)
-        ys_f = np.ascontiguousarray(ys, dtype=np.float32)
+        ref = _ref if _ref is not None else np.ascontiguousarray(
+            img_a[ys.astype(np.int64)[:, None], xs.astype(np.int64)[None, :]], dtype=np.uint16,
+        )
+        xs_f, ys_f = np.ascontiguousarray(xs, dtype=np.float32), np.ascontiguousarray(ys, dtype=np.float32)
         n_alive = len(idx)
-        work = n_alive * ref.size
-        workers = (_alignment_workers(work, min_items=32_768) if n_alive >= 16 else 1)
+        workers = (_alignment_workers(n_alive * ref.size, min_items=32_768) if n_alive >= 16 else 1)
         workers = min(workers, max(1, n_alive // 8))
         args = (ref, img_b, xs_f, ys_f, fields["P08"], fields["P0C"], fields["P18"], fields["P1C"],
                 fields["tx"], fields["ty"], fields["cx"], fields["cy"], idx)
@@ -1247,17 +1229,13 @@ def _score_chunk(img_a, img_b, xs, ys, cand, *, _ref=None):
         ), output):
             kernel(*args, 0, n_alive, *output)
         return ssum, ssq, cnt
-    u, v = map_coords({k: v[idx] for k, v in fields.items()},
-                      xs[None, :], ys[:, None])
+    u, v = map_coords({k: v[idx] for k, v in fields.items()}, xs[None, :], ys[:, None])
     nyy, nxx = len(ys), len(xs)
-    flat_u = np.ascontiguousarray(u).reshape(-1)
-    flat_v = np.ascontiguousarray(v).reshape(-1)
-    t, oob = _bilinear_points(img_b, flat_u, flat_v)
+    t, oob = _bilinear_points(img_b, np.ascontiguousarray(u).reshape(-1), np.ascontiguousarray(v).reshape(-1))
     t = t.reshape(len(idx), nyy, nxx)
     oob = oob.reshape(len(idx), nyy, nxx)
     ref = img_a[ys.astype(np.int64)[:, None], xs.astype(np.int64)[None, :]].astype(np.int64)
-    d = ref[None, :, :] - t
-    d = np.where(oob, np.int64(0), d)
+    d = np.where(oob, np.int64(0), ref[None, :, :] - t)
     cnt[idx] = (~oob).sum(axis=(1, 2))
     ssum[idx] = d.sum(axis=(1, 2))
     ssq[idx] = (d * d).sum(axis=(1, 2))
@@ -1268,66 +1246,42 @@ _ORIGINAL_SCORE_CHUNK = _score_chunk
 
 
 def _decide(ssum, ssq, cnt):
-    """Select the lowest float-domain variance with at least two samples.
-
-    A single sample has zero variance and would otherwise win spuriously.
-    """
-    cnt_f = cnt.astype(np.float32)
-    denom = np.maximum(cnt_f, _ONE_F32).astype(np.float64)
-    mean_sq = ssq.astype(np.float64) / denom
-    mean_sum = ssum.astype(np.float64) / denom
-    msq_f = mean_sq.astype(np.float32)
-    msu_f = mean_sum.astype(np.float32)
+    """Select the lowest float-domain variance with at least two samples."""
+    denom = np.maximum(cnt.astype(np.float32), _ONE_F32).astype(np.float64)
+    msq_f = (ssq.astype(np.float64) / denom).astype(np.float32)
+    msu_f = (ssum.astype(np.float64) / denom).astype(np.float32)
     var_f = msq_f - msu_f * msu_f
     with np.errstate(invalid="ignore"):
         score = np.sqrt(var_f).astype(np.float32)
     ok = (cnt >= 2) & ~np.isnan(score)
     score = np.where(ok, score, np.float32(np.inf))
     win = int(np.argmin(score))
-    if not np.isfinite(score[win]):
-        return -1, np.float32(np.inf)
-    return win, score[win]
+    return (-1, np.float32(np.inf)) if not np.isfinite(score[win]) else (win, score[win])
+
 
 def _div_rot(coef_eff, half_dim):
     """asin(1/halfDim)*coef*180/pi in double, stored f32."""
-    hd = np.float64(half_dim)
-    d = math.asin(1.0 / hd) * np.float64(coef_eff) * 180.0 / math.pi
-    return F32(d)
+    return F32(math.asin(1.0 / np.float64(half_dim)) * np.float64(coef_eff) * 180.0 / math.pi)
 
 
 def _cnt_step(rng, div, grid_half):
-    """cnt = min((2*trunc(rng/div))|1, (2*gridHalf)|1)|1; step = 2*rng/(cnt-1).
-
-    The counter math is 32-bit, so 2*n wraps like C int."""
-    n = int(np.trunc(F32(rng) / F32(div)))
-    n32 = np.int32(n)
-    two_n = np.int32(n32 * np.int32(2))
-    a = np.int32(two_n | np.int32(1))
+    """cnt = min((2*trunc(rng/div))|1, (2*gridHalf)|1)|1; step = 2*rng/(cnt-1)."""
+    n32 = np.int32(int(np.trunc(F32(rng) / F32(div))))
+    a = np.int32(np.int32(n32 * np.int32(2)) | np.int32(1))
     cap = np.int32((2 * grid_half) | 1)
-    cnt = a if a < cap else cap
-    cnt = int(np.int32(cnt | np.int32(1)))
-    if cnt > 1:
-        step = F32(2.0) * F32(rng) / F32(cnt - 1)
-    else:
-        step = F32(0.0)
+    cnt = int(np.int32((a if a < cap else cap) | np.int32(1)))
+    step = F32(2.0) * F32(rng) / F32(cnt - 1) if cnt > 1 else F32(0.0)
     return cnt, step
 
 
 def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
                   divisor=4, max_rounds=16, verbose=False, tag="", should_cancel=None,
                   *, _div_scale=1.0):
-    """Search a single pyramid level.
-
-    base8 is the initial eight-value candidate; ranges4 contains search ranges.
-
-    Returns (f8 (8,) f32, ranges (4,) f32, rounds). f8 = {tx,ty,cx,cy,rot,
-    magx,magy,bright}.
-    """
+    """Search a single pyramid level."""
     A = np.ascontiguousarray(img_a, dtype=np.uint16)
     B = np.ascontiguousarray(img_b, dtype=np.uint16)
     H, W = A.shape
-    coef = F32(coef)
-    coef_eff = F32(0.2) if coef == F32(1.0) else F32(0.5)
+    coef_eff = F32(0.2) if F32(coef) == F32(1.0) else F32(0.5)
     half_dim = F32(max(W, H) // 2)
     M = half_dim
     inv_scale = 1.0 / max(1.0, float(_div_scale))
@@ -1336,13 +1290,7 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
     div_rot = F32(float(_div_rot(coef_eff, half_dim)) * inv_scale)
     divs = (div_shift, div_shift, div_mag, div_rot)
 
-    x0, y0, x1, y1 = 0, 0, W, H
-    x0 = min(max(x0, 0), W); x1 = min(max(x1, 0), W)
-    y0 = min(max(y0, 0), H); y1 = min(max(y1, 0), H)
-    if x0 > x1: x0 = x1
-    if y0 > y1: y0 = y1
-    area = (x1 - x0) * (y1 - y0)
-
+    area = W * H
     base = np.array(base8, dtype=np.float32)
     rng = [F32(r) for r in ranges4]
     f8 = base.copy()
@@ -1351,11 +1299,8 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
     for rnd in range(max_rounds):
         _check_cancel(should_cancel)
         rounds = rnd + 1
-        cnts, steps = [], []
-        for k in range(4):
-            c, st = _cnt_step(rng[k], divs[k], grid_half)
-            cnts.append(c)
-            steps.append(st)
+        cnts, steps = zip(*(_cnt_step(rng[k], divs[k], grid_half) for k in range(4)))
+        cnts, steps = list(cnts), list(steps)
         N = cnts[0] * cnts[1] * cnts[2] * cnts[3]
         if verbose:
             logger.debug("  [%s] lvl rnd%d: cnt=%s N=%s rng=%s",
@@ -1367,74 +1312,48 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
             raise AlignmentEstimationError('Alignment candidate domain is too large')
         x_step = int(max(1.0, math.sqrt(area / float(divisor))))
         row_step = int(max(1.0, (float(area) / float(divisor)) / float(x_step)))
-        xs = np.arange(x0, x1, x_step, dtype=np.int64)
-        ys = np.arange(y0, y1, row_step, dtype=np.int64)
-        xs_f = xs.astype(np.float32)
-        ys_f = ys.astype(np.float32)
+        xs = np.arange(0, W, x_step, dtype=np.int64)
+        ys = np.arange(0, H, row_step, dtype=np.int64)
+        xs_f, ys_f = xs.astype(np.float32), ys.astype(np.float32)
 
         best_score = np.float32(np.inf)
         winner = None
         samples = len(xs) * len(ys)
-        ref_grid = (np.ascontiguousarray(
-            A[ys_f.astype(np.int64)[:, None], xs_f.astype(np.int64)[None, :]], dtype=np.uint16,
-        ) if _native_kernels.available() else None)
+        ref_grid = (np.ascontiguousarray(A[ys[:, None], xs[None, :]], dtype=np.uint16)
+                    if _native_kernels.available() else None)
         if (_native_kernels.available() and _score_chunk is _ORIGINAL_SCORE_CHUNK
                 and enumerate_candidates is _ORIGINAL_ENUMERATE_CANDIDATES
                 and A.dtype == np.uint16 and B.dtype == np.uint16 and samples > 0
                 and min(cnts) > 0):
             cx_tab, cy_tab, p08_tab, p18_tab = _grid_4d_tables(base, cnts, steps, M)
             n0, n1, n2, n3 = (int(c) for c in cnts)
-            tx0 = F32(base[0])
-            ty0 = F32(base[1])
-            total_workers = _alignment_workers(N * samples, min_items=32_768)
-            total_workers = min(total_workers, max(1, N // 256))
+            total_workers = min(_alignment_workers(N * samples, min_items=32_768), max(1, N // 256))
             slice_limit = N if should_cancel is None else max(1, 1_048_576 // samples)
             wave = min(N, slice_limit * total_workers)
             best_k = -1
             kernel = _native_kernels.score_grid_4d_slice
-            args = (ref_grid, B, xs_f, ys_f, tx0, ty0, cx_tab, cy_tab,
+            args = (ref_grid, B, xs_f, ys_f, F32(base[0]), F32(base[1]), cx_tab, cy_tab,
                     p08_tab, p18_tab, n0, n1, n2, n3)
             out_k = np.empty(total_workers, dtype=np.int64)
             out_sc = np.empty(total_workers, dtype=np.float32)
             for lo in range(0, N, wave):
                 _check_cancel(should_cancel)
-                hi = min(N, lo + wave)
-                span = hi - lo
-                workers = min(total_workers, max(1, span // 256))
-                workers = max(workers, (span + slice_limit - 1) // slice_limit)
-                ran_par = False
-                if workers > 1 and _PARALLEL_BATCH_LOCK.acquire(blocking=False):
-                    futures = []
-                    try:
-                        pool = _alignment_pool()
-                        for s_idx in range(1, workers):
-                            s0 = lo + (span * s_idx) // workers
-                            s1 = lo + (span * (s_idx + 1)) // workers
-                            futures.append(pool.submit(kernel, *args, s0, s1, out_k, out_sc, s_idx))
-                        kernel(*args, lo, lo + span // workers, out_k, out_sc, 0)
-                    except BaseException:
-                        for future in futures:
-                            future.cancel()
-                        raise
-                    finally:
-                        try:
-                            wait(futures)
-                        finally:
-                            _PARALLEL_BATCH_LOCK.release()
-                    for future in futures:
-                        future.result()
-                    ran_par = True
+                span = min(N, lo + wave) - lo
+                workers = max(min(total_workers, max(1, span // 256)), (span + slice_limit - 1) // slice_limit)
+
+                def _run_slice(s_idx):
+                    s0 = lo + (span * s_idx) // workers
+                    s1 = lo + (span * (s_idx + 1)) // workers
+                    kernel(*args, s0, s1, out_k, out_sc, s_idx)
+
+                ran_par = _run_parallel_indexed(workers, _run_slice)
                 for s_idx in range(workers):
                     if not ran_par:
                         _check_cancel(should_cancel)
-                        s0 = lo + (span * s_idx) // workers
-                        s1 = lo + (span * (s_idx + 1)) // workers
-                        kernel(*args, s0, s1, out_k, out_sc, s_idx)
-                    k_cand = int(out_k[s_idx])
-                    sc_cand = out_sc[s_idx]
-                    if k_cand >= 0 and sc_cand < best_score:
-                        best_score = np.float32(sc_cand)
-                        best_k = k_cand
+                        _run_slice(s_idx)
+                    if int(out_k[s_idx]) >= 0 and out_sc[s_idx] < best_score:
+                        best_score = np.float32(out_sc[s_idx])
+                        best_k = int(out_k[s_idx])
             if best_k >= 0:
                 winner = enumerate_candidates(base, cnts, steps, M, best_k, best_k + 1)[1][0].copy()
         else:
@@ -1442,10 +1361,11 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
             for lo in range(0, N, chunk):
                 _check_cancel(should_cancel)
                 _, cand = enumerate_candidates(base, cnts, steps, M, lo, lo + chunk)
-                if _score_chunk is _ORIGINAL_SCORE_CHUNK:
-                    ssum, ssq, cnt = _score_chunk(A, B, xs_f, ys_f, cand, _ref=ref_grid)
-                else:
-                    ssum, ssq, cnt = _score_chunk(A, B, xs_f, ys_f, cand)
+                ssum, ssq, cnt = (
+                    _score_chunk(A, B, xs_f, ys_f, cand, _ref=ref_grid)
+                    if _score_chunk is _ORIGINAL_SCORE_CHUNK
+                    else _score_chunk(A, B, xs_f, ys_f, cand)
+                )
                 win, sc = _decide(ssum, ssq, cnt)
                 if win >= 0 and sc < best_score:
                     winner, best_score = cand[win].copy(), sc
@@ -1459,59 +1379,41 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
     _check_cancel(should_cancel)
     return f8, rng, rounds
 
+
 def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
                     mag_pct=6.0, min_dim=64, divisor=100, grid_half=8,
                     max_rounds=24, verbose=False, should_cancel=None, initial_f8=None,
                     *, _a_pyr=None, _b_pyr=None, _proxy_scale=1.0):
-    """Coarse-to-fine 4D search over the shared pyramid.
-
-    Coarsest level: grid_level_4d with the user percentage ranges (same
-    fraction semantics as the driver). Finer levels: local refinement with a
-    +-1.5 full-res-px-equivalent shift radius (s/maxDim fraction), +-0.5 deg
-    rot, +-1.5% mag. Found {tx,ty,cx,cy} slots are carried to the next finer
-    level scaled by 2 (level px -> coarser level px); rot/mag carry as-is
-    with scale composed multiplicatively and rotation additively.
-
-    Returns (f8 full-res {tx,ty,cx,cy,rot,magx,magy,bright}, rounds_total).
-    """
+    """Coarse-to-fine 4D search over the shared pyramid."""
     if min(ref_u16.shape) < 2:
         raise AlignmentEstimationError("Alignment requires at least two pixels per axis")
     A_pyr = build_pyramid(ref_u16, min_dim, should_cancel) if _a_pyr is None else _a_pyr
     B_pyr = build_pyramid(test_u16, min_dim, should_cancel) if _b_pyr is None else _b_pyr
     n = min(len(A_pyr), len(B_pyr))
-    A_pyr, B_pyr = A_pyr[:n], B_pyr[:n]
     while n > 1 and min(A_pyr[n - 1].shape) < min_dim:
         n -= 1
-        A_pyr, B_pyr = A_pyr[:n], B_pyr[:n]
+    A_pyr, B_pyr = A_pyr[:n], B_pyr[:n]
 
     base = np.array(_IDENTITY_F8 if initial_f8 is None else initial_f8, dtype=np.float32)
     fixed_center = h_pct == 0 and v_pct == 0
     if fixed_center:
-        cx = F32((ref_u16.shape[1] - 1) / 2)
-        cy = F32((ref_u16.shape[0] - 1) / 2)
+        cx, cy = F32((ref_u16.shape[1] - 1) / 2), F32((ref_u16.shape[0] - 1) / 2)
         tx, ty = map_coords(gpu_params(base), cx, cy)
         base[:4] = (tx.item(), ty.item(), cx, cy)
     rounds_total = 0
     for lvl in range(n - 1, -1, -1):
         _check_cancel(should_cancel)
         s = F32(0.5) ** lvl
-        A = A_pyr[lvl]
-        B = B_pyr[lvl]
+        A, B = A_pyr[lvl], B_pyr[lvl]
         base_lvl = base.copy()
-        base_lvl[0] = F32(base[0] * s)
-        base_lvl[1] = F32(base[1] * s)
-        base_lvl[2] = F32(base[2] * s)
-        base_lvl[3] = F32(base[3] * s)
+        base_lvl[:4] = [F32(base[i] * s) for i in range(4)]
         if lvl == n - 1:
             shift_frac = [F32(h_pct) / F32(100.0), F32(v_pct) / F32(100.0)]
         else:
-            proxy_factor = max(1.0, float(_proxy_scale))
-            fine_step = F32(1.5 / (max(float(A_pyr[0].shape[1]),
-                                       float(A_pyr[0].shape[0])) * proxy_factor))
-            shift_frac = [F32(0.0) if h_pct == 0 else fine_step,
-                          F32(0.0) if v_pct == 0 else fine_step]
-        mag_rng = F32(mag_pct) / F32(100.0) * s
-        rot_rng = F32(rot_deg) * s
+            fine_step = F32(1.5 / (max(float(A_pyr[0].shape[1]), float(A_pyr[0].shape[0]))
+                                   * max(1.0, float(_proxy_scale))))
+            shift_frac = [F32(0.0) if h_pct == 0 else fine_step, F32(0.0) if v_pct == 0 else fine_step]
+        mag_rng, rot_rng = F32(mag_pct) / F32(100.0) * s, F32(rot_deg) * s
         rot_cov = float(np.sin(np.radians(float(rot_rng)))) * 0.5
         sfx = 0.0 if fixed_center else max(float(shift_frac[0]), rot_cov)
         sfy = 0.0 if fixed_center else max(float(shift_frac[1]), rot_cov)
@@ -1521,17 +1423,14 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
             radius = F32(F32(max(sfx, sfy)) * F32(max(A.shape) // 2) * F32(2))
             level_grid = max(grid_half, math.ceil(float(radius)))
         div_scale = float(_proxy_scale) if (lvl == 0 and float(_proxy_scale) > 1.0) else 1.0
-        f8, _r, rounds = grid_level_4d(A, B, base_lvl, rng, coef=1.0,
-                                       grid_half=level_grid, divisor=divisor,
-                                       max_rounds=max_rounds, verbose=verbose,
-                                       tag=f"wide{lvl}", should_cancel=should_cancel,
-                                       _div_scale=div_scale)
+        f8, _r, rounds = grid_level_4d(
+            A, B, base_lvl, rng, coef=1.0, grid_half=level_grid, divisor=divisor,
+            max_rounds=max_rounds, verbose=verbose, tag=f"wide{lvl}",
+            should_cancel=should_cancel, _div_scale=div_scale,
+        )
         rounds_total += rounds
         base = f8.copy()
-        base[0] = F32(f8[0] / s)
-        base[1] = F32(f8[1] / s)
-        base[2] = F32(f8[2] / s)
-        base[3] = F32(f8[3] / s)
+        base[:4] = [F32(f8[i] / s) for i in range(4)]
         if verbose:
             logger.debug("  [wide] lvl%d: eff=(%.2f,%.2f) rot=%.3f mag=%.4f",
                          lvl, float(base[0] - base[2]), float(base[1] - base[3]),
@@ -1561,7 +1460,6 @@ def _source_context(frame):
         'linear_metadata', 'scale', 'orientation', 'transforms', 'native_shape')}
     if getattr(frame, 'raw_sensor_shape', ()):
         from core.raw_develop import load_raw_develop_settings
-
         context['raw_develop'] = load_raw_develop_settings().to_dict()
     if not isinstance(frame, np.ndarray) and hasattr(frame, 'source'):
         context['source'] = _source_context(frame.source)
@@ -1572,22 +1470,14 @@ def _bilinear_points(image, u, v):
     """Pointwise sampler, bounded by the caller's row/candidate chunk."""
     ix, jx, fx, invalid_x = _axis_samples(u, image.shape[1])
     iy, jy, fy, invalid_y = _axis_samples(v, image.shape[0])
-    gx, gy = np.uint32(256) - fx, np.uint32(256) - fy
-    floating = image.dtype.kind == 'f'
-    sample_dtype = np.float64 if floating else np.uint32
-    top = image[iy, ix].astype(sample_dtype) * gx + image[iy, jx].astype(sample_dtype) * fx
-    bottom = image[jy, ix].astype(sample_dtype) * gx + image[jy, jx].astype(sample_dtype) * fx
-    weighted = top * gy + bottom * fy
-    value = weighted / 65536. if floating else weighted >> 16
     invalid = invalid_x | invalid_y
-    return np.where(invalid, np.uint32(0), value), invalid
+    return _bilinear_accumulate(
+        image, iy, jy, ix, jx, np.uint32(256) - fx, fx, np.uint32(256) - fy, fy,
+        invalid, floating=(image.dtype.kind == 'f'),
+    ), invalid
 
 
 _ORIGINAL_BILINEAR_POINTS = _bilinear_points
-
-
-_IDENTITY_F8 = (0., 0., 0., 0., 0., 1., 1., 1.)
-ALIGNMENT_PLAN_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -1629,40 +1519,27 @@ class AlignmentTransform:
             return 0, 0, w, h
         fields = gpu_params(self.f8)
         if self.f8[4] == 0:
-            def first_at_least(length, axis, threshold):
-                low, high = 0, length
-                while low < high:
-                    middle = (low + high) // 2
-                    x = np.float32(middle if axis == 0 else 0)
-                    y = np.float32(middle if axis == 1 else 0)
-                    coord = map_coords(fields, x, y)[axis].item()
-                    if coord < threshold:
-                        low = middle + 1
-                    else:
-                        high = middle
-                return low
+            left = _first_valid_index(w, lambda m: map_coords(fields, np.float32(m), np.float32(0))[0].item() < 0)
+            right = _first_valid_index(w, lambda m: map_coords(fields, np.float32(m), np.float32(0))[0].item() < w)
+            top = _first_valid_index(h, lambda m: map_coords(fields, np.float32(0), np.float32(m))[1].item() < 0)
+            bottom = _first_valid_index(h, lambda m: map_coords(fields, np.float32(0), np.float32(m))[1].item() < h)
+            return (left, top, right, bottom) if left < right and top < bottom else (0, 0, 0, 0)
 
-            left = first_at_least(w, 0, 0)
-            right = first_at_least(w, 0, w)
-            top = first_at_least(h, 1, 0)
-            bottom = first_at_least(h, 1, h)
-            return ((left, top, right, bottom) if left < right and top < bottom
-                    else (0, 0, 0, 0))
         def valid(left, top, right, bottom):
             x = np.array([left, right - 1], np.float32)
             y = np.array([top, bottom - 1], np.float32)
             u, v = map_coords(fields, x[None, :], y[:, None])
             return bool(((u >= 0) & (u < w) & (v >= 0) & (v < h)).all())
-        low, high = 0, (min(h, w) - 1) // 2
-        while low < high:
-            inset = (low + high) // 2
-            left, top = min(inset, w // 2), min(inset, h // 2)
-            right, bottom = w - left, h - top
-            if left < right and top < bottom and valid(left, top, right, bottom):
-                high = inset
-            else:
-                low = inset + 1
-        left, top = min(low, w // 2), min(low, h // 2)
+
+        inset = _first_valid_index(
+            (min(h, w) - 1) // 2,
+            lambda ins: not (
+                min(ins, w // 2) < w - min(ins, w // 2)
+                and min(ins, h // 2) < h - min(ins, h // 2)
+                and valid(min(ins, w // 2), min(ins, h // 2), w - min(ins, w // 2), h - min(ins, h // 2))
+            ),
+        )
+        left, top = min(inset, w // 2), min(inset, h // 2)
         return ((left, top, w - left, h - top)
                 if left < w - left and top < h - top and valid(left, top, w - left, h - top)
                 else (0, 0, 0, 0))
@@ -1723,49 +1600,37 @@ class AlignmentPlan:
         _validate_plan_sources(sources, self.transforms, _alignment_geometry, should_cancel)
 
     def to_dict(self):
-        from dataclasses import asdict
         return {'version': ALIGNMENT_PLAN_VERSION, **asdict(self)}
 
     @classmethod
     def from_dict(cls, data):
-        from types import SimpleNamespace
         if data['version'] != ALIGNMENT_PLAN_VERSION:
             raise ValueError('Unsupported alignment plan version')
-        transforms = []
-        for item in data['transforms']:
-            source = item['source']
-            shape, dtype = tuple(source['shape']), np.dtype(source['dtype'])
-            _alignment_geometry(SimpleNamespace(shape=shape, dtype=dtype, path=source['path']))
-            digest = source['sha256']
-            if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-                raise ValueError('Invalid source digest')
-            fingerprint = SourceFingerprint(shape, dtype.str, digest, source['path'],
-                int(source['page']), tuple(source['file_stamp']), source.get('context', ''),
-                source.get('digest_kind', 'pixel'))
-            transforms.append(AlignmentTransform(int(item['source_index']), tuple(item['f8']),
-                tuple(item['pair_f8']), fingerprint, int(item['reference_index']),
-                int(item['rounds']), item['failure']))
+        transforms = tuple(
+            AlignmentTransform(
+                int(item['source_index']), tuple(item['f8']), tuple(item['pair_f8']),
+                SourceFingerprint.from_dict(item['source'], geometry_validator=_alignment_geometry),
+                int(item['reference_index']), int(item['rounds']), item['failure'],
+            )
+            for item in data['transforms']
+        )
         raw_roi = data.get('alignment_roi')
-        roi = tuple(int(v) for v in raw_roi) if raw_roi is not None else None
-        rx = data.get('max_shift_x_ratio')
-        ry = data.get('max_shift_y_ratio')
+        rx, ry = data.get('max_shift_x_ratio'), data.get('max_shift_y_ratio')
         return cls(
-            tuple(transforms), int(data['reference_index']), tuple(data['processing_order']),
+            transforms, int(data['reference_index']), tuple(data['processing_order']),
             float(data['max_shift_ratio']), int(data['estimation_bytes']), data['failure_policy'],
             float(data['rotation']), float(data['magnification']),
             max_shift_x_ratio=None if rx is None else float(rx),
             max_shift_y_ratio=None if ry is None else float(ry),
             auto_crop=bool(data.get('auto_crop', True)),
             interpolation=data.get('interpolation'),
-            alignment_roi=roi,
+            alignment_roi=tuple(int(v) for v in raw_roi) if raw_roi is not None else None,
         )
 
 
 def alignment_resolution_bytes(frame):
     """Warp-only output and row/hash scratch; source decode is charged separately."""
-    shape, dtype = _alignment_geometry(frame)
-    channels = shape[2] if len(shape) == 3 else 1
-    return math.prod(shape) * dtype.itemsize + shape[1] * (channels * 64 + 256)
+    return _resolution_bytes(frame, _alignment_geometry)
 
 
 def _alignment_stack_geometry(sources):
@@ -1821,23 +1686,16 @@ def _warp_alignment(image, f8, should_cancel, *, spillable: bool = False):
               if spillable else np.empty_like(image))
     if (_native_kernels.available() and image.ndim in (2, 3)
             and image.dtype in (np.uint8, np.uint16, np.float32, np.float64)):
-        if _is_bgr_rev(image):
-            _run_row_bands(
-                h, 128, should_cancel, _native_kernels.warp_alignment_int_rows_bgr_rev,
-                image[..., ::-1], output,
-                fields["tx"], fields["ty"], fields["cx"], fields["cy"],
-                fields["P08"], fields["P0C"], fields["P18"], fields["P1C"],
-                parallel_pixels=h * w,
-            )
-        else:
-            kernel = (_native_kernels.warp_alignment_float_rows if image.dtype.kind == 'f'
-                      else _native_kernels.warp_alignment_int_rows)
-            _run_row_bands(
-                h, 128, should_cancel, kernel, image, output,
-                fields["tx"], fields["ty"], fields["cx"], fields["cy"],
-                fields["P08"], fields["P0C"], fields["P18"], fields["P1C"],
-                parallel_pixels=h * w,
-            )
+        bgr_rev = _is_bgr_rev(image)
+        kernel = (_native_kernels.warp_alignment_int_rows_bgr_rev if bgr_rev
+                  else _native_kernels.warp_alignment_float_rows if image.dtype.kind == 'f'
+                  else _native_kernels.warp_alignment_int_rows)
+        _run_row_bands(
+            h, 128, should_cancel, kernel, image[..., ::-1] if bgr_rev else image, output,
+            fields["tx"], fields["ty"], fields["cx"], fields["cy"],
+            fields["P08"], fields["P0C"], fields["P18"], fields["P1C"],
+            parallel_pixels=h * w,
+        )
         return output
     xs = np.arange(w, dtype=np.float32)
     for y in range(h):
@@ -1867,12 +1725,7 @@ def _warp_cv_band(src, dst, m3, flags, start, stop):
 
 
 def _warp_alignment_opencl(source, inverse, x, y, width, height, bgr_rev, should_cancel):
-    """Exact Lanczos4 region warp through the render's shared OpenCL accelerator.
-
-    ``inverse`` is the full-frame inverse map OpenCV would consume with
-    ``WARP_INVERSE_MAP``. Returns None without an accelerator or when the
-    device declines the warp; the caller then keeps its OpenCV path.
-    """
+    """Exact Lanczos4 region warp through the render's shared OpenCL accelerator."""
     from core.registration import _deferred_ecc_gpu
 
     backend = _deferred_ecc_gpu.get()
@@ -1919,8 +1772,7 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
     flags = interpolation_flag(interpolation) | cv2.WARP_INVERSE_MAP
     threads = _warp_thread_budget()
     output = _lanczos_warp.warp(
-        work_src, m3, (width, height), flags,
-        threads=threads, should_cancel=should_cancel,
+        work_src, m3, (width, height), flags, threads=threads, should_cancel=should_cancel,
     )
     if output is None:
         out_shape = (height, width) if work_src.ndim == 2 else (height, width, work_src.shape[2])
@@ -1937,16 +1789,8 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
                 workers=1 if threads <= 1 else threads,
             )
     warped = output[:, :, None] if singleton else output
-    if is_bgr_rev and warped.ndim == 3 and warped.shape[2] == 3:
-        if _native_kernels.available() and warped.dtype in (np.uint8, np.uint16):
-            swap_fn = (_native_kernels.swap_bgr_inplace_rows_u8 if warped.dtype == np.uint8
-                       else _native_kernels.swap_bgr_inplace_rows_u16)
-            _run_row_bands(
-                warped.shape[0], 128, should_cancel, swap_fn, warped,
-                parallel_pixels=warped.shape[0] * warped.shape[1],
-            )
-        else:
-            warped = np.ascontiguousarray(warped[..., ::-1])
+    if is_bgr_rev:
+        warped = _swap_bgr_inplace(warped, should_cancel)
     _check_cancel(should_cancel)
     if backend is not None:
         backend.note_cpu_warp('openfocus')
@@ -1958,19 +1802,23 @@ def _warp_alignment_cv(image, transform, interpolation, should_cancel):
     return _warp_alignment_cv_region(image, transform, 0, 0, w, h, interpolation, should_cancel)
 
 
-def apply_alignment(image, transform, *, should_cancel=None, interpolation=None):
+def _apply_alignment_common(image, transform, should_cancel, interpolation, source=None):
     with _measure_deferred_alignment():
         _check_cancel(should_cancel)
         _alignment_geometry(image)
         _validate_internal_float(image, should_cancel)
         if not isinstance(transform, AlignmentTransform):
             raise TypeError('transform must be an AlignmentTransform')
-        transform.source.validate_pixels(image, should_cancel)
+        transform.source.validate_pixels(image, should_cancel, source=source)
         if not transform.is_identity:
             resource_policy.require_memory(alignment_resolution_bytes(image))
             if interpolation is not None:
                 return _warp_alignment_cv(image, transform, interpolation, should_cancel)
         return _warp_alignment(image, transform.f8, should_cancel)
+
+
+def apply_alignment(image, transform, *, should_cancel=None, interpolation=None):
+    return _apply_alignment_common(image, transform, should_cancel, interpolation)
 
 
 _ORIGINAL_APPLY_ALIGNMENT = apply_alignment
@@ -1978,18 +1826,7 @@ _ORIGINAL_APPLY_ALIGNMENT = apply_alignment
 
 def _apply_alignment_for_source(source_frame, image, transform, should_cancel=None, *, interpolation=None):
     """Apply full alignment using source_frame's render-scope digest if available."""
-    with _measure_deferred_alignment():
-        _check_cancel(should_cancel)
-        _alignment_geometry(image)
-        _validate_internal_float(image, should_cancel)
-        if not isinstance(transform, AlignmentTransform):
-            raise TypeError('transform must be an AlignmentTransform')
-        transform.source.validate_pixels(image, should_cancel, source=source_frame)
-        if not transform.is_identity:
-            resource_policy.require_memory(alignment_resolution_bytes(image))
-            if interpolation is not None:
-                return _warp_alignment_cv(image, transform, interpolation, should_cancel)
-        return _warp_alignment(image, transform.f8, should_cancel)
+    return _apply_alignment_common(image, transform, should_cancel, interpolation, source=source_frame)
 
 
 def _warp_alignment_region_np(band, x, y, width, height, src_h, src_w, src_y0, fields, should_cancel):
@@ -1997,32 +1834,19 @@ def _warp_alignment_region_np(band, x, y, width, height, src_h, src_w, src_y0, f
     output = np.empty(out_shape, dtype=band.dtype)
     xs = np.arange(x, x + width, dtype=np.float32)
     floating = band.dtype.kind == 'f'
-    sample_dtype = np.float64 if floating else np.uint32
     band_h = band.shape[0]
     for oy in range(height):
         _check_cancel(should_cancel)
         u, v = map_coords(fields, xs, np.float32(y + oy))
-        u, v = u.reshape(-1), v.reshape(-1)
-        ix, jx, fx, invalid_x = _axis_samples(u, src_w)
-        iy, jy, fy, invalid_y = _axis_samples(v, src_h)
-        gx, gy = np.uint32(256) - fx, np.uint32(256) - fy
-        iy_b = np.clip(iy - src_y0, 0, max(0, band_h - 1))
-        jy_b = np.clip(jy - src_y0, 0, max(0, band_h - 1))
-        invalid = invalid_x | invalid_y
-        if band.ndim == 2:
-            top = band[iy_b, ix].astype(sample_dtype) * gx + band[iy_b, jx].astype(sample_dtype) * fx
-            bottom = band[jy_b, ix].astype(sample_dtype) * gx + band[jy_b, jx].astype(sample_dtype) * fx
-            weighted = top * gy + bottom * fy
-            value = weighted / 65536. if floating else weighted >> 16
-            output[oy] = np.where(invalid, np.uint32(0), value)
-        else:
-            for channel in range(band.shape[2]):
-                plane = band[:, :, channel]
-                top = plane[iy_b, ix].astype(sample_dtype) * gx + plane[iy_b, jx].astype(sample_dtype) * fx
-                bottom = plane[jy_b, ix].astype(sample_dtype) * gx + plane[jy_b, jx].astype(sample_dtype) * fx
-                weighted = top * gy + bottom * fy
-                value = weighted / 65536. if floating else weighted >> 16
-                output[oy, :, channel] = np.where(invalid, np.uint32(0), value)
+        ix, jx, fx, invalid_x = _axis_samples(u.reshape(-1), src_w)
+        iy, jy, fy, invalid_y = _axis_samples(v.reshape(-1), src_h)
+        _write_bilinear_planes(
+            output, oy, band,
+            np.clip(iy - src_y0, 0, max(0, band_h - 1)),
+            np.clip(jy - src_y0, 0, max(0, band_h - 1)),
+            ix, jx, np.uint32(256) - fx, fx, np.uint32(256) - fy, fy,
+            invalid_x | invalid_y, floating=floating,
+        )
     _check_cancel(should_cancel)
     return output
 
@@ -2030,20 +1854,9 @@ def _warp_alignment_region_np(band, x, y, width, height, src_h, src_w, src_y0, f
 def apply_alignment_region(source_or_image, transform, x, y, width, height, *,
                            channels=None, should_cancel=None, interpolation=None):
     """Compute a single rectangular similarity-warped crop bit-identical to apply_alignment."""
-    from core.source_frames import is_direct_rgb_tiff
-
-    _check_cancel(should_cancel)
-    if not isinstance(transform, AlignmentTransform):
-        raise TypeError('transform must be an AlignmentTransform')
-    src_h, src_w = transform.source.shape[:2]
-    if x < 0 or y < 0 or width < 0 or height < 0 or x + width > src_w or y + height > src_h:
-        raise ValueError('Requested region does not fit the frame')
-
-    direct_tiff = is_direct_rgb_tiff(source_or_image)
-    image = None
-    if not direct_tiff:
-        image = (source_or_image if isinstance(source_or_image, np.ndarray)
-                 else resolve_frame(source_or_image, should_cancel=should_cancel))
+    direct_tiff, image = _prepare_region_request(
+        source_or_image, transform, AlignmentTransform, x, y, width, height, should_cancel,
+    )
     with _measure_deferred_alignment():
         return _apply_alignment_region_resolved(
             source_or_image, image, direct_tiff, transform, x, y, width, height,
@@ -2054,45 +1867,15 @@ def apply_alignment_region(source_or_image, transform, x, y, width, height, *,
 def _apply_alignment_region_resolved(source_or_image, image, direct_tiff, transform,
                                      x, y, width, height, *, channels=None, should_cancel=None,
                                      interpolation=None):
-    from core.source_frames import _read_direct_rgb_tiff_region
-
     src_h, src_w = transform.source.shape[:2]
-    if direct_tiff:
-        _validate_direct_rgb_source(transform.source, source_or_image, should_cancel)
-        src_shape = tuple(source_or_image.shape)
-        src_dtype = np.dtype(source_or_image.dtype)
-    else:
-        _alignment_geometry(image)
-        _validate_internal_float(image, should_cancel)
-        src_obj = None if isinstance(source_or_image, np.ndarray) else source_or_image
-        transform.source.validate_pixels(image, should_cancel, source=src_obj)
-        src_shape = tuple(image.shape)
-        src_dtype = np.dtype(image.dtype)
-
-    out_channels = (src_shape[2] if len(src_shape) == 3 and channels is None
-                    else channels if len(src_shape) == 3 else None)
-    out_shape = (height, width) if out_channels is None else (height, width, out_channels)
+    src_shape, src_dtype, out_shape = _resolve_region_source(
+        source_or_image, image, direct_tiff, transform, width, height, channels,
+        should_cancel, internal_float=True,
+    )
     if height == 0 or width == 0:
         return np.empty(out_shape, dtype=src_dtype)
-
     if transform.is_identity:
-        if direct_tiff:
-            return _read_direct_rgb_tiff_region(
-                source_or_image, x, y, width, height, channels=channels, should_cancel=should_cancel)
-        cropped = image[y:y + height, x:x + width]
-        if channels is not None and cropped.ndim == 3:
-            cropped = cropped[:, :, :channels]
-        if (cropped.ndim == 3 and cropped.shape[2] == 3
-                and _is_bgr_rev(image) and _native_kernels.available()):
-            out = np.empty(cropped.shape, dtype=src_dtype)
-            swap_fn = (_native_kernels.swap_rgb_to_bgr_rows_u8 if src_dtype == np.uint8
-                       else _native_kernels.swap_rgb_to_bgr_rows_u16)
-            _run_row_bands(
-                height, 128, should_cancel, swap_fn, cropped[..., ::-1], out,
-                parallel_pixels=height * width,
-            )
-            return out
-        return np.array(cropped, copy=True, order='C')
+        return _identity_region_crop(source_or_image, image, direct_tiff, x, y, width, height, channels, should_cancel)
 
     if _bilinear_points is not _ORIGINAL_BILINEAR_POINTS and not direct_tiff:
         probe = image if image.ndim == 2 else image[:, :, 0]
@@ -2103,97 +1886,47 @@ def _apply_alignment_region_resolved(source_or_image, image, direct_tiff, transf
     cx_corners = np.array([x, x + width - 1, x + width - 1, x], dtype=np.float32)
     cy_corners = np.array([y, y, y + height - 1, y + height - 1], dtype=np.float32)
     u_c, v_c = map_coords(fields, cx_corners, cy_corners)
-    u_lo, u_hi = float(np.min(u_c)), float(np.max(u_c))
-    v_lo, v_hi = float(np.min(v_c)), float(np.max(v_c))
     pad = (5 if interpolation == 'lanczos' else 4 if interpolation == 'cubic' else 2)
-    if u_hi < -pad or u_lo >= src_w + pad or v_hi < -pad or v_lo >= src_h + pad:
-        resource_policy.require_memory(math.prod(out_shape) * src_dtype.itemsize)
+    span = _admit_region_bounds(
+        out_shape, src_shape, src_dtype, src_h, src_w, direct_tiff,
+        width, height, float(np.min(u_c)), float(np.max(u_c)),
+        float(np.min(v_c)), float(np.max(v_c)), pad, pad,
+    )
+    if span is None:
         return np.zeros(out_shape, dtype=src_dtype)
-
-    src_y0 = max(0, int(math.floor(v_lo)) - pad)
-    src_y1 = min(src_h, int(math.ceil(v_hi)) + pad + 1)
-    full_out_shape = (height, width) if len(src_shape) == 2 else (height, width, src_shape[2])
-    out_bytes = math.prod(full_out_shape) * src_dtype.itemsize
-    band_bytes = ((src_y1 - src_y0) * src_w * (src_shape[2] if len(src_shape) == 3 else 1) * src_dtype.itemsize
-                  if direct_tiff else 0)
-    resource_policy.require_memory(out_bytes + band_bytes)
+    src_y0, src_y1 = span
 
     if interpolation is not None:
         if direct_tiff:
-            with source_or_image._open_direct_tiff() as stream:
-                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                    rgb_full = np.ndarray(
-                        src_shape, dtype=src_dtype,
-                        buffer=mm, offset=source_or_image._rgb_tiff_offset,
-                    )
-                    rgb_band = rgb_full[src_y0:src_y1]
-                    try:
-                        output = _warp_alignment_cv_region(
-                            rgb_band[..., ::-1], transform, x, y, width, height,
-                            interpolation, should_cancel, src_y0=src_y0, bgr_rev=True,
-                        )
-                    finally:
-                        del rgb_band, rgb_full
+            output = _with_direct_tiff_view(
+                source_or_image, src_shape, src_dtype,
+                lambda rgb_band: _warp_alignment_cv_region(
+                    rgb_band[..., ::-1], transform, x, y, width, height,
+                    interpolation, should_cancel, src_y0=src_y0, bgr_rev=True,
+                ),
+                y0=src_y0, y1=src_y1,
+            )
         else:
             output = _warp_alignment_cv_region(
-                image, transform, x, y, width, height,
-                interpolation, should_cancel,
-            )
-    elif direct_tiff:
-        output = np.empty(full_out_shape, dtype=src_dtype)
-        with source_or_image._open_direct_tiff() as stream:
-            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-                rgb_full = np.ndarray(
-                    src_shape, dtype=src_dtype,
-                    buffer=mm, offset=source_or_image._rgb_tiff_offset,
-                )
-                rgb_band = rgb_full[src_y0:src_y1]
-                try:
-                    if _native_kernels.available():
-                        _run_row_bands(
-                            height, 128, should_cancel,
-                            _native_kernels.warp_alignment_region_int_rows_bgr_rev,
-                            rgb_band, output, src_h, src_w, src_y0, int(x), int(y),
-                            fields["tx"], fields["ty"], fields["cx"], fields["cy"],
-                            fields["P08"], fields["P0C"], fields["P18"], fields["P1C"],
-                            parallel_pixels=height * width,
-                        )
-                    else:
-                        output = _warp_alignment_region_np(
-                            rgb_band[..., ::-1], x, y, width, height,
-                            src_h, src_w, src_y0, fields, should_cancel,
-                        )
-                finally:
-                    del rgb_band, rgb_full
-    elif (_native_kernels.available() and len(src_shape) in (2, 3)
-          and src_dtype in (np.uint8, np.uint16, np.float32, np.float64)):
-        output = np.empty(full_out_shape, dtype=src_dtype)
-        if _is_bgr_rev(image):
-            _run_row_bands(
-                height, 128, should_cancel,
-                _native_kernels.warp_alignment_region_int_rows_bgr_rev,
-                image[..., ::-1], output, src_h, src_w, 0, int(x), int(y),
-                fields["tx"], fields["ty"], fields["cx"], fields["cy"],
-                fields["P08"], fields["P0C"], fields["P18"], fields["P1C"],
-                parallel_pixels=height * width,
-            )
-        else:
-            kernel = (_native_kernels.warp_alignment_region_float_rows if src_dtype.kind == 'f'
-                      else _native_kernels.warp_alignment_region_int_rows)
-            _run_row_bands(
-                height, 128, should_cancel, kernel,
-                image, output, src_h, src_w, 0, int(x), int(y),
-                fields["tx"], fields["ty"], fields["cx"], fields["cy"],
-                fields["P08"], fields["P0C"], fields["P18"], fields["P1C"],
-                parallel_pixels=height * width,
+                image, transform, x, y, width, height, interpolation, should_cancel,
             )
     else:
-        output = _warp_alignment_region_np(
-            image, x, y, width, height, src_h, src_w, 0, fields, should_cancel)
+        kernel_std = (
+            (_native_kernels.warp_alignment_region_float_rows if src_dtype.kind == 'f'
+             else _native_kernels.warp_alignment_region_int_rows)
+            if src_dtype in (np.uint8, np.uint16, np.float32, np.float64) else None
+        )
+        output = _dispatch_region_warp(
+            source_or_image, image, direct_tiff, src_shape, src_dtype, src_y0, src_y1, height, width,
+            _native_kernels.warp_alignment_region_int_rows_bgr_rev, kernel_std,
+            (int(x), int(y), fields["tx"], fields["ty"], fields["cx"], fields["cy"],
+             fields["P08"], fields["P0C"], fields["P18"], fields["P1C"]),
+            lambda band, y0: _warp_alignment_region_np(
+                band, x, y, width, height, src_h, src_w, y0, fields, should_cancel),
+            should_cancel,
+        )
 
-    if channels is not None and output.ndim == 3 and output.shape[2] != channels:
-        return np.array(output[:, :, :channels], copy=True, order='C')
-    return output
+    return _trim_region_channels(output, channels)
 
 
 def alignment_valid_mask(transform, *, should_cancel=None):
@@ -2203,8 +1936,7 @@ def alignment_valid_mask(transform, *, should_cancel=None):
     fields = gpu_params(transform.f8)
     if _native_kernels.available():
         _run_row_bands(
-            h, 256, should_cancel, _native_kernels.valid_mask_rows,
-            mask, h, w,
+            h, 256, should_cancel, _native_kernels.valid_mask_rows, mask, h, w,
             fields["tx"], fields["ty"], fields["cx"], fields["cy"],
             fields["P08"], fields["P0C"], fields["P18"], fields["P1C"],
             parallel_pixels=h * w,
@@ -2222,10 +1954,35 @@ def alignment_valid_mask(transform, *, should_cancel=None):
 def _alignment_pixels_equal(first, second, should_cancel):
     for start in range(0, len(first), 128):
         _check_cancel(should_cancel)
-        band = slice(start, start + 128)
-        if not np.array_equal(first[band], second[band]):
+        if not np.array_equal(first[start:start + 128], second[start:start + 128]):
             return False
     return True
+
+
+def _check_finite_range(value, name, hi, *, hi_closed=True, unit=''):
+    v = float(value)
+    if not math.isfinite(v) or v < 0 or (v > hi if hi_closed else v >= hi):
+        bracket = ']' if hi_closed else ')'
+        suffix = f' {unit}' if unit else ''
+        raise ValueError(f'{name} must be finite and in [0, {hi}{bracket}{suffix}')
+    return v
+
+
+def _map_f8_est(f8, dx, dy, sx=1.0, sy=1.0, *, to_full=False):
+    if not dx and not dy and sx == 1.0 and sy == 1.0:
+        return f8
+    if to_full:
+        out = f8.copy()
+        out[0] = F32((float(f8[0]) + dx) * sx)
+        out[1] = F32((float(f8[1]) + dy) * sy)
+        out[2] = F32((float(f8[2]) + dx) * sx)
+        out[3] = F32((float(f8[3]) + dy) * sy)
+        return out
+    return (
+        float(f8[0]) / sx - dx, float(f8[1]) / sy - dy,
+        float(f8[2]) / sx - dx, float(f8[3]) / sy - dy,
+        *(float(v) for v in f8[4:]),
+    )
 
 
 def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
@@ -2234,31 +1991,17 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                             max_shift_x_ratio=None, max_shift_y_ratio=None,
                             max_rotation_deg=None, max_scale_change=None,
                             alignment_roi=None, auto_crop=True, interpolation=None):
-    """Sequential wide search; rotation in degrees, magnification in percent.
-
-    Each estimate matches the current frame to the previous aligned reference
-    and starts from its absolute transform. An interior reference anchors
-    independent chains in both directions.
-    """
+    """Sequential wide search; rotation in degrees, magnification in percent."""
     _check_cancel(should_cancel)
-    ratio = float(max_shift_ratio)
-    if not math.isfinite(ratio) or not 0 <= ratio <= 1:
-        raise ValueError('max_shift_ratio must be finite and in [0, 1]')
-    rx = ratio if max_shift_x_ratio is None else float(max_shift_x_ratio)
-    ry = ratio if max_shift_y_ratio is None else float(max_shift_y_ratio)
-    if not math.isfinite(rx) or not 0 <= rx <= 1:
-        raise ValueError('max_shift_x_ratio must be finite and in [0, 1]')
-    if not math.isfinite(ry) or not 0 <= ry <= 1:
-        raise ValueError('max_shift_y_ratio must be finite and in [0, 1]')
+    ratio = _check_finite_range(max_shift_ratio, 'max_shift_ratio', 1)
+    rx = ratio if max_shift_x_ratio is None else _check_finite_range(max_shift_x_ratio, 'max_shift_x_ratio', 1)
+    ry = ratio if max_shift_y_ratio is None else _check_finite_range(max_shift_y_ratio, 'max_shift_y_ratio', 1)
     if max_rotation_deg is not None:
-        rotation = float(max_rotation_deg)
+        rotation = max_rotation_deg
     if max_scale_change is not None:
         magnification = float(max_scale_change) * 100.0
-    rotation, magnification = float(rotation), float(magnification)
-    if not math.isfinite(rotation) or not 0 <= rotation <= 180:
-        raise ValueError('rotation must be finite and in [0, 180] degrees')
-    if not math.isfinite(magnification) or not 0 <= magnification < 100:
-        raise ValueError('magnification must be finite and in [0, 100) percent')
+    rotation = _check_finite_range(rotation, 'rotation', 180, unit='degrees')
+    magnification = _check_finite_range(magnification, 'magnification', 100, hi_closed=False, unit='percent')
     if failure_policy not in ('fail', 'continue'):
         raise ValueError('Invalid alignment failure policy')
     if interpolation is not None and interpolation not in ('lanczos', 'cubic', 'linear'):
@@ -2275,13 +2018,8 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
 
     from core.raw_proxy import decode_raw_luma_proxy, estimate_raw_proxy_decode_bytes, is_raw_proxy_candidate
     use_raw_proxy = (
-        len(sources) >= 2
-        and min(h, w) >= 256
-        and (roi is None or min(roi[2], roi[3]) >= 128)
-        and all(
-            is_raw_proxy_candidate(frame) and _can_use_file_digest(frame)
-            for frame in sources
-        )
+        len(sources) >= 2 and min(h, w) >= 256 and (roi is None or min(roi[2], roi[3]) >= 128)
+        and all(is_raw_proxy_candidate(frame) and _can_use_file_digest(frame) for frame in sources)
     )
     if use_raw_proxy:
         from core import frame_resolution_cache as _frc
@@ -2291,32 +2029,22 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             use_raw_proxy = False
 
     proxy_ref_full = None
-    proxy_w = (w + 1) // 2
-    proxy_h = (h + 1) // 2
+    proxy_w, proxy_h = (w + 1) // 2, (h + 1) // 2
     scale_x = scale_y = 1.0
     if use_raw_proxy:
-        proxy_ref_full = decode_raw_luma_proxy(
-            sources[ref], None, dtype=np.uint16, should_cancel=should_cancel,
-        )
+        proxy_ref_full = decode_raw_luma_proxy(sources[ref], None, dtype=np.uint16, should_cancel=should_cancel)
         if proxy_ref_full is None or min(proxy_ref_full.shape[:2]) < 64:
             proxy_ref_full = None
             use_raw_proxy = False
         else:
             proxy_h, proxy_w = proxy_ref_full.shape[:2]
-            scale_x = float(w) / float(proxy_w)
-            scale_y = float(h) / float(proxy_h)
+            scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
 
     est_h, est_w = (proxy_h, proxy_w) if use_raw_proxy else (h, w)
     if use_raw_proxy:
-        sensor_pixels = max(
-            (math.prod(frame.raw_sensor_shape) if getattr(frame, 'raw_sensor_shape', ())
-             else est_h * est_w)
-            for frame in sources
-        )
-        proxy_decode = max(
-            (estimate_raw_proxy_decode_bytes(frame, None, is_luma=True) for frame in sources),
-            default=0,
-        )
+        sensor_pixels = max((math.prod(frame.raw_sensor_shape) if getattr(frame, 'raw_sensor_shape', ())
+                             else est_h * est_w) for frame in sources)
+        proxy_decode = max((estimate_raw_proxy_decode_bytes(frame, None, is_luma=True) for frame in sources), default=0)
         decode_peak = max(int(sensor_pixels * 2 + est_h * est_w * 4), proxy_decode)
     else:
         decode_peak = max(_decode_bytes(frame) for frame in sources)
@@ -2342,16 +2070,15 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         ceiling_now = resource_policy.ram_ceiling(snap)
         if ceiling_now <= 0:
             raise
-        plane_cap = resource_policy.frame_ram_budget(snap)
-        min_needed = _alignment_memory(est_h, est_w, decode_peak, plane_cap)
+        min_needed = _alignment_memory(est_h, est_w, decode_peak, resource_policy.frame_ram_budget(snap))
         if min_needed > ceiling_now:
             raise
         plan = resource_policy.plan_execution(resource_policy.Workload(
             algorithm='openfocus_alignment', frames=len(sources), height=est_h, width=est_w,
             fixed_bytes=min_needed, per_worker_bytes=0, outer_tasks=1), user_threads=1)
         low_ram_spill = True
-        log_action('openfocus_alignment_low_ram_degrade',
-                   required_bytes=min_needed, budget_bytes=ceiling_now)
+        log_action('openfocus_alignment_low_ram_degrade', required_bytes=min_needed, budget_bytes=ceiling_now)
+
     host_budget = getattr(plan, 'ram_budget', 0) or 0
     prefetch_workers = 0
     search_threads = nullcontext()
@@ -2359,26 +2086,22 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         align_workers = min(_alignment_workers(est_h * est_w, min_items=1),
                             resource_policy.cpu_capacity(snapshot, resource_policy.PREFERENCE_BALANCED))
         if align_workers > 1:
-            scratch_bytes = max(_HASH_CHUNK_BYTES, est_w * 16)
-            if not use_raw_proxy and any(np.dtype(frame.dtype).kind == 'f' for frame in sources):
-                scratch_bytes = max(2 * _HASH_CHUNK_BYTES, est_w * 512)
-            gray_bytes = est_h * est_w * 2
-            pyramid_bytes = _alignment_pyramid_bytes(est_h, est_w)
-            per_prefetch_bytes = max(decode_peak + gray_bytes + scratch_bytes,
-                                     pyramid_bytes + est_w * 64)
+            scratch_bytes = (max(2 * _HASH_CHUNK_BYTES, est_w * 512)
+                             if not use_raw_proxy and any(np.dtype(f.dtype).kind == 'f' for f in sources)
+                             else max(_HASH_CHUNK_BYTES, est_w * 16))
+            per_prefetch = max(decode_peak + est_h * est_w * 2 + scratch_bytes,
+                               _alignment_pyramid_bytes(est_h, est_w) + est_w * 64)
             cache_growth = 0 if use_raw_proxy else source_cache_growth_bytes(sources)
-            spare = host_budget - needed - cache_growth
             prefetch_workers = max(0, min(4, len(sources) - 1, align_workers // 2,
-                                          spare // per_prefetch_bytes))
+                                          (host_budget - needed - cache_growth) // per_prefetch))
             if prefetch_workers:
                 from core.registration import deferred_warp_threads
-
                 search_threads = deferred_warp_threads(align_workers - prefetch_workers)
+
     has_right_chain = 0 < ref < len(sources) - 1
     order = (ref, *range(ref - 1, -1, -1), *range(ref + 1, len(sources)))
     transforms = [None] * len(sources)
-    previous = anchor = None
-    prev_pyr = anchor_pyr = None
+    previous = anchor = prev_pyr = anchor_pyr = None
     previous_index = ref
 
     if roi is not None:
@@ -2396,18 +2119,11 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     else:
         rx0 = ry0 = rx0_p = ry0_p = 0
         rw_p, rh_p = est_w, est_h
-        h_pct = rx * 100.0
-        v_pct = ry * 100.0
+        h_pct, v_pct = rx * 100.0, ry * 100.0
 
-    def _finish_proxy(frame, proxy_full, cancelled):
-        identity = _build_file_source_fingerprint(frame, cancelled, include_context=True)
-        if roi is not None:
-            gray = np.ascontiguousarray(proxy_full[ry0_p:ry0_p + rh_p, rx0_p:rx0_p + rw_p])
-        else:
-            gray = np.ascontiguousarray(proxy_full)
+    def _finish_source(identity, gray, cancelled):
         pyr = (build_pyramid(gray, 64, cancelled, spillable=False)
-               if (prefetch_workers and active_search and min(gray.shape) >= 2)
-               else None)
+               if (prefetch_workers and active_search and min(gray.shape) >= 2) else None)
         return identity, gray, pyr
 
     def prepare_source(source_index, cancelled):
@@ -2416,28 +2132,22 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         frame = sources[source_index]
         if use_raw_proxy:
             if source_index == ref and proxy_ref_full is not None:
-                proxy_full = proxy_ref_full
-                proxy_ref_full = None
-                return _finish_proxy(frame, proxy_full, cancelled)
-            proxy_full = decode_raw_luma_proxy(
-                frame, proxy_w, dtype=np.uint16, should_cancel=cancelled,
-            )
-            if proxy_full is not None:
+                proxy_full, proxy_ref_full = proxy_ref_full, None
+            else:
+                proxy_full = decode_raw_luma_proxy(frame, proxy_w, dtype=np.uint16, should_cancel=cancelled)
+                if proxy_full is None:
+                    with without_source_cache_growth():
+                        image = resolve_frame(frame, should_cancel=cancelled)
+                    _check_cancel(cancelled)
+                    proxy_full = _alignment_gray16(image, cancelled, spillable=False)
+                    del image
                 if proxy_full.shape[:2] != (proxy_h, proxy_w):
                     import cv2
-
                     proxy_full = cv2.resize(proxy_full, (proxy_w, proxy_h), interpolation=cv2.INTER_AREA)
-                return _finish_proxy(frame, proxy_full, cancelled)
-            with without_source_cache_growth():
-                image = resolve_frame(frame, should_cancel=cancelled)
-            _check_cancel(cancelled)
-            gray_full = _alignment_gray16(image, cancelled, spillable=False)
-            del image
-            import cv2
-
-            resized_full = cv2.resize(gray_full, (proxy_w, proxy_h), interpolation=cv2.INTER_AREA)
-            del gray_full
-            return _finish_proxy(frame, resized_full, cancelled)
+            gray = np.ascontiguousarray(
+                proxy_full[ry0_p:ry0_p + rh_p, rx0_p:rx0_p + rw_p] if roi is not None else proxy_full
+            )
+            return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True), gray, cancelled)
 
         with without_source_cache_growth() if low_ram_spill else nullcontext():
             image = resolve_frame(frame, should_cancel=cancelled)
@@ -2449,16 +2159,10 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             if _has_transparency(image):
                 raise UnsupportedTransparency('Registration of transparent images is unsupported')
         identity = _build_source_fingerprint(frame, image, cancelled, include_context=True)
-        if roi is not None:
-            rx0_i, ry0_i, rw_i, rh_i = roi
-            gray = _alignment_gray16(image[ry0_i:ry0_i + rh_i, rx0_i:rx0_i + rw_i], cancelled, spillable=low_ram_spill)
-        else:
-            gray = _alignment_gray16(image, cancelled, spillable=low_ram_spill)
-        del image
-        pyr = (build_pyramid(gray, 64, cancelled, spillable=False)
-               if (prefetch_workers and active_search and min(gray.shape) >= 2)
-               else None)
-        return identity, gray, pyr
+        region_img = image[ry0:ry0 + roi[3], rx0:rx0 + roi[2]] if roi is not None else image
+        gray = _alignment_gray16(region_img, cancelled, spillable=low_ram_spill)
+        del image, region_img
+        return _finish_source(identity, gray, cancelled)
 
     def iter_prepared():
         if prefetch_workers <= 0:
@@ -2466,10 +2170,9 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                 _check_cancel(should_cancel)
                 yield prepare_source(source_index, should_cancel)
             return
+        from core.registration import deferred_warp_threads
         stop = threading.Event()
-
-        def cancelled():
-            return stop.is_set() or (should_cancel is not None and should_cancel())
+        cancelled = lambda: stop.is_set() or (should_cancel is not None and should_cancel())
 
         def prepare_in_worker(index):
             with deferred_warp_threads(1):
@@ -2501,12 +2204,15 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                 pending.clear()
 
     proxy_scale = max(scale_x, scale_y) if use_raw_proxy else 1.0
+    map_x_off = rx0_p if use_raw_proxy else rx0
+    map_y_off = ry0_p if use_raw_proxy else ry0
+    map_sx = scale_x if use_raw_proxy else 1.0
+    map_sy = scale_y if use_raw_proxy else 1.0
     with search_threads, closing(iter_prepared()) as prepared_stream:
         for done, index in enumerate(order):
             _check_cancel(should_cancel)
             if has_right_chain and index == ref + 1:
-                previous, previous_index = anchor, ref
-                prev_pyr = anchor_pyr
+                previous, previous_index, prev_pyr = anchor, ref, anchor_pyr
                 anchor = anchor_pyr = None
             identity, gray, curr_pyr = next(prepared_stream)
             pair = np.array(_IDENTITY_F8, np.float32)
@@ -2519,43 +2225,15 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                     anchor_pyr = prev_pyr
                 if curr_pyr is None:
                     curr_pyr = build_pyramid(gray, 64, should_cancel, spillable=low_ram_spill)
-                init_f8 = transforms[previous_index].f8
-                if use_raw_proxy:
-                    init_roi = (
-                        init_f8[0] / scale_x - rx0_p, init_f8[1] / scale_y - ry0_p,
-                        init_f8[2] / scale_x - rx0_p, init_f8[3] / scale_y - ry0_p,
-                        *init_f8[4:],
-                    )
-                elif roi is not None:
-                    init_roi = (
-                        init_f8[0] - rx0, init_f8[1] - ry0,
-                        init_f8[2] - rx0, init_f8[3] - ry0,
-                        *init_f8[4:],
-                    )
-                else:
-                    init_roi = init_f8
+                init_roi = _map_f8_est(transforms[previous_index].f8, map_x_off, map_y_off, map_sx, map_sy)
                 try:
                     pair_roi, rounds = align_pair_wide(
                         previous, gray, h_pct=h_pct, v_pct=v_pct,
                         rot_deg=rotation, mag_pct=magnification,
                         should_cancel=should_cancel, initial_f8=init_roi,
-                        _a_pyr=prev_pyr, _b_pyr=curr_pyr,
-                        _proxy_scale=proxy_scale,
+                        _a_pyr=prev_pyr, _b_pyr=curr_pyr, _proxy_scale=proxy_scale,
                     )
-                    if use_raw_proxy:
-                        pair = pair_roi.copy()
-                        pair[0] = F32((float(pair_roi[0]) + rx0_p) * scale_x)
-                        pair[1] = F32((float(pair_roi[1]) + ry0_p) * scale_y)
-                        pair[2] = F32((float(pair_roi[2]) + rx0_p) * scale_x)
-                        pair[3] = F32((float(pair_roi[3]) + ry0_p) * scale_y)
-                    elif roi is not None:
-                        pair = pair_roi.copy()
-                        pair[0] = F32(float(pair[0]) + rx0)
-                        pair[1] = F32(float(pair[1]) + ry0)
-                        pair[2] = F32(float(pair[2]) + rx0)
-                        pair[3] = F32(float(pair[3]) + ry0)
-                    else:
-                        pair = pair_roi
+                    pair = _map_f8_est(pair_roi, map_x_off, map_y_off, map_sx, map_sy, to_full=True)
                 except AlignmentEstimationError as error:
                     if failure_policy == 'fail':
                         failure = RejectedAlignmentFrame('OpenFocus', index, str(error))
@@ -2564,42 +2242,25 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                     failure = str(error)
                     pair = np.array(_IDENTITY_F8, np.float32)
             total = pair.copy()
-            if (not failure and previous_index != ref
-                    and transforms[previous_index].failure):
+            if not failure and previous_index != ref and transforms[previous_index].failure:
                 failure = 'reference alignment fell back'
-            transform = AlignmentTransform(index, tuple(float(v) for v in total),
-                tuple(float(v) for v in pair), identity, previous_index, rounds, failure)
-            transforms[index] = transform
-            if use_raw_proxy:
-                warp_f8 = (
-                    float(total[0]) / scale_x - rx0_p, float(total[1]) / scale_y - ry0_p,
-                    float(total[2]) / scale_x - rx0_p, float(total[3]) / scale_y - ry0_p,
-                    *(float(v) for v in total[4:]),
-                )
-            elif roi is not None:
-                warp_f8 = (
-                    float(total[0]) - rx0, float(total[1]) - ry0,
-                    float(total[2]) - rx0, float(total[3]) - ry0,
-                    *(float(v) for v in total[4:]),
-                )
-            else:
-                warp_f8 = total
+            transforms[index] = AlignmentTransform(
+                index, tuple(float(v) for v in total), tuple(float(v) for v in pair),
+                identity, previous_index, rounds, failure,
+            )
+            warp_f8 = _map_f8_est(total, map_x_off, map_y_off, map_sx, map_sy)
             previous = _warp_alignment(gray, warp_f8, should_cancel, spillable=low_ram_spill)
             prev_pyr = curr_pyr if previous is gray else None
             if index == ref and has_right_chain:
-                anchor = previous
-                anchor_pyr = prev_pyr
+                anchor, anchor_pyr = previous, prev_pyr
             del gray, curr_pyr
             previous_index = index
             if progress_callback is not None:
                 progress_callback(done + 1, len(sources))
     _check_cancel(should_cancel)
     return AlignmentPlan(
-        tuple(transforms), ref, order, ratio, needed, failure_policy,
-        rotation, magnification,
+        tuple(transforms), ref, order, ratio, needed, failure_policy, rotation, magnification,
         max_shift_x_ratio=None if max_shift_x_ratio is None else rx,
         max_shift_y_ratio=None if max_shift_y_ratio is None else ry,
-        auto_crop=bool(auto_crop),
-        interpolation=interpolation,
-        alignment_roi=roi,
+        auto_crop=bool(auto_crop), interpolation=interpolation, alignment_roi=roi,
     )

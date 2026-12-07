@@ -12,11 +12,8 @@ class DesktopAccess(QObject):
     def __init__(self, window):
         super().__init__(window)
         self._window = window
-        self._trial = None
-        self._account_seen = False
-        self._running = False
-        self._dialog = None
-        self._paused_work = None
+        self._trial = self._dialog = self._paused_work = None
+        self._account_seen = self._running = False
         self._timer = QTimer(self, singleShot=True, timerType=Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._check_workspace)
 
@@ -44,8 +41,7 @@ class DesktopAccess(QObject):
         return self._trial_state().remaining_ms() > 0
 
     def _run_dialog(self, *, required: bool) -> int:
-        dialog = AccountDialog(self._window, required=required, trial=self._trial_state())
-        self._dialog = dialog
+        dialog = self._dialog = AccountDialog(self._window, required=required, trial=self._trial_state())
         try:
             return dialog.exec()
         finally:
@@ -56,8 +52,7 @@ class DesktopAccess(QObject):
         while not getattr(self._window, '_shutting_down', False):
             if self._can_enter():
                 return True
-            result = self._run_dialog(required=True)
-            if result != QDialog.DialogCode.Accepted:
+            if self._run_dialog(required=True) != QDialog.DialogCode.Accepted:
                 return self._can_enter()
         return False
 
@@ -91,8 +86,7 @@ class DesktopAccess(QObject):
         return False
 
     def sign_in_message(self) -> str:
-        key = ('account_trial_expired' if self._trial_state().status() is TrialStatus.EXPIRED
-               else 'account_subtitle')
+        key = 'account_trial_expired' if self._trial_state().status() is TrialStatus.EXPIRED else 'account_subtitle'
         return trans.t(key)
 
     def manage_account(self) -> None:

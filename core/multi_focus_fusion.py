@@ -4,50 +4,41 @@ import importlib
 import os
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import replace
-import numpy as np
 from typing import Any, List, Optional, Tuple, Union
+
+import numpy as np
+
+from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from core import frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
+from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
+from core.frame_storage import capture_scratch, create_frame, is_mapped_frame, run_with_scratch, store_frame
+from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
+from core.render_context import FusionDetails
 from utils import memory
 from utils.image_utils import apply_exposure_gain, normalize_fuse_input
 from utils.logging_setup import get_logger, log_action, log_debug
-
-logger = get_logger(__name__)
 from utils.performance_profile import current as _profile
 from utils.sorting import natural_sort_key
-from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
-from core.algorithms import (FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion,
-                             resolve_fusion_parameters, resolve_runner)
-from core.frame_storage import (capture_scratch, create_frame, is_mapped_frame,
-                                run_with_scratch, store_frame)
-from core.render_context import FusionDetails
 
+logger = get_logger(__name__)
 
-_DEFAULT_TILE_ENABLED = True
-_DEFAULT_TILE_BLOCK_SIZE = TILE_BLOCK_SIZE
-_DEFAULT_TILE_OVERLAP = TILE_OVERLAP
-_DEFAULT_TILE_THRESHOLD = TILE_THRESHOLD
-_DEFAULT_AI_BATCH_SIZE = 2
-_PREPARED_CACHE_BYTES = 2 * 1024 ** 3
-_MAX_NEURAL_CHUNK_BYTES = 256 * 1024 ** 2
+_DEFAULT_TILE_ENABLED, _DEFAULT_TILE_BLOCK_SIZE, _DEFAULT_TILE_OVERLAP, _DEFAULT_TILE_THRESHOLD = True, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+_DEFAULT_AI_BATCH_SIZE, _PREPARED_CACHE_BYTES, _MAX_NEURAL_CHUNK_BYTES, _PLANNED_TILE_OVERLAP_FLOOR = 2, 2 * 1024 ** 3, 256 * 1024 ** 2, 128
+_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp', '.tif', '.tiff', '.bmp')
+_OPENFOCUS_FAMILY = frozenset(('openfocus_a', 'openfocus_b', 'openfocus_c'))
+_NATIVE_U16_ALGOS = frozenset(('dct', 'guided_filter', 'gfgfgf', 'dtcwt'))
+
+_STACKMFF_AVAILABLE_CACHE = _NEURAL_DEVICE_KIND = _OPENFOCUS_GPU_NAME = None
 
 
 def set_tile_mode(enabled: bool):
-    """Compatibility helper: set module-level default tile enabled flag.
-
-    This was previously a module-level API in older versions. Prefer using
-    MultiFocusFusion.set_tile_mode or passing tile parameters to fuse_images.
-    """
     global _DEFAULT_TILE_ENABLED
     _DEFAULT_TILE_ENABLED = bool(enabled)
 
 
-def set_tile_params(block_size: Optional[int] = None,
-                    overlap: Optional[int] = None,
-                    threshold: Optional[int] = None):
-    """Compatibility helper: set module-level default tile parameters.
-
-    Passing None leaves the parameter unchanged.
-    """
+def set_tile_params(block_size: Optional[int] = None, overlap: Optional[int] = None, threshold: Optional[int] = None):
     global _DEFAULT_TILE_BLOCK_SIZE, _DEFAULT_TILE_OVERLAP, _DEFAULT_TILE_THRESHOLD
     if block_size is not None:
         _DEFAULT_TILE_BLOCK_SIZE = max(1, int(block_size))
@@ -58,22 +49,11 @@ def set_tile_params(block_size: Optional[int] = None,
 
 
 def get_tile_params() -> dict:
-    return {
-        'tile_enabled': bool(_DEFAULT_TILE_ENABLED),
-        'tile_block_size': int(_DEFAULT_TILE_BLOCK_SIZE),
-        'tile_overlap': int(_DEFAULT_TILE_OVERLAP),
-        'tile_threshold': int(_DEFAULT_TILE_THRESHOLD),
-    }
-
-
-_STACKMFF_AVAILABLE_CACHE = None
-
-
-_NEURAL_DEVICE_KIND = None
+    return {'tile_enabled': bool(_DEFAULT_TILE_ENABLED), 'tile_block_size': int(_DEFAULT_TILE_BLOCK_SIZE),
+            'tile_overlap': int(_DEFAULT_TILE_OVERLAP), 'tile_threshold': int(_DEFAULT_TILE_THRESHOLD)}
 
 
 def is_ai_fusion_available() -> bool:
-    """Whether the compact inference runtime is installed."""
     global _STACKMFF_AVAILABLE_CACHE
     if _STACKMFF_AVAILABLE_CACHE is None:
         try:
@@ -84,41 +64,32 @@ def is_ai_fusion_available() -> bool:
 
 
 def ensure_neural_device_kind():
-    """Return the available ONNX Runtime accelerator, or N/A for CPU."""
     global _NEURAL_DEVICE_KIND
     try:
         from fusion_methods.neural_runtime import resolve_device
         kind = resolve_device(True)
         _NEURAL_DEVICE_KIND = kind if kind != 'CPU' else 'N/A'
     except Exception:
-        from utils.logging_setup import get_logger
         get_logger(__name__).exception('Neural provider detection failed')
         _NEURAL_DEVICE_KIND = 'N/A'
     return _NEURAL_DEVICE_KIND
 
 
 def neural_device_kind():
-    """Cached accelerator provider, or None while probing."""
     from fusion_methods.neural_runtime import cached_device
     kind = cached_device()
     return ('N/A' if kind == 'CPU' else kind) if kind is not None else _NEURAL_DEVICE_KIND
 
-_OPENFOCUS_GPU_NAME = None
-
 
 def openfocus_gpu_available():
-    """Cached OpenCL GPU capability, or None before probing."""
-    name = _OPENFOCUS_GPU_NAME
-    return None if name is None else bool(name)
+    return None if _OPENFOCUS_GPU_NAME is None else bool(_OPENFOCUS_GPU_NAME)
 
 
 def openfocus_gpu_name():
-    """Cached OpenCL name, using the same adapter selection as render jobs."""
     return _OPENFOCUS_GPU_NAME or None
 
 
 def ensure_openfocus_gpu_available():
-    """Probe the OpenFocus OpenCL backend outside the UI thread."""
     global _OPENFOCUS_GPU_NAME
     if _OPENFOCUS_GPU_NAME is None:
         from fusion_methods._openfocus_gpu import probe_device_name
@@ -127,90 +98,90 @@ def ensure_openfocus_gpu_available():
 
 
 def short_render_device_name(report):
-    """Omit backend names when the job report identifies the adapter model."""
     names = []
     for device in report.replace(' / ', ' + ').split(' + '):
         if device.startswith('OpenCL: '):
             device = device.removeprefix('OpenCL: ')
         else:
-            backend, separator, model = device.partition(' (')
-            if separator and model.endswith(')') and backend in (
-                    'DirectML', 'CUDA', 'ROCm', 'OpenVINO GPU', 'CoreML'):
+            backend, sep, model = device.partition(' (')
+            if sep and model.endswith(')') and backend in ('DirectML', 'CUDA', 'ROCm', 'OpenVINO GPU', 'CoreML'):
                 device = model[:-1]
         if device not in names:
             names.append(device)
     return ' + '.join(names)
 
 
-def estimate_peak_bytes(algorithm: str, frames, block_size: int = None,
-                        workers: int = 1, height: int = None, width: int = None) -> int:
-    """Estimate new stage allocations; resident source buffers are not charged twice."""
-    from core.resource_policy import Workload, estimate_working_set
-
-    if not frames:
+def estimate_peak_bytes(algorithm: str, frames, block_size: int = None, workers: int = 1,
+                        height: int = None, width: int = None) -> int:
+    if not frames or getattr(frames[0], "ndim", 0) < 2:
         return 0
-    first = frames[0]
-    if getattr(first, "ndim", 0) < 2:
-        return 0
-    h, w = first.shape[:2]
-    h = int(height) if height is not None else h
-    w = int(width) if width is not None else w
-    spec = get_fusion(algorithm)
-    estimates = {}
+    first, spec, estimates = frames[0], get_fusion(algorithm), {}
+    h = int(height) if height is not None else first.shape[0]
+    w = int(width) if width is not None else first.shape[1]
     if spec.resource_estimator:
         fixed, per_worker = resolve_runner(spec.resource_estimator)(
-            block_size or h, block_size or w,
-            resolve_fusion_parameters(algorithm), len(frames))
+            block_size or h, block_size or w, resolve_fusion_parameters(algorithm), len(frames))
         estimates = {'fixed_bytes': fixed, 'per_worker_bytes': per_worker}
-    workload = Workload(
+    fixed, per_worker = policy.estimate_working_set(policy.Workload(
         algorithm=algorithm, frames=len(frames), height=h, width=w,
         channels=min(3, first.shape[2]) if first.ndim == 3 else 1,
-        itemsize=np.dtype(first.dtype).itemsize, block_size=block_size, **estimates,
-    )
-    fixed, per_worker = estimate_working_set(workload)
+        itemsize=np.dtype(first.dtype).itemsize, block_size=block_size, **estimates))
     return fixed + max(1, int(workers)) * per_worker
 
 
 def memory_budget_bytes() -> int:
-    """Most additional RAM fusion may take, above the desktop reserve."""
-    from core.resource_policy import probe_memory, ram_ceiling
-    return ram_ceiling(probe_memory())
+    return policy.ram_ceiling(policy.probe_memory())
 
 
 memory.configure_opencv_memory()
 
 
-def _stack_footprint_exceeds(frames, tile_threshold: int, height=None, width=None) -> bool:
-    """True when total stack bytes exceed a single threshold-sized frame.
+def _list_dir_images(directory: str) -> List[str]:
+    return [f for f in sorted(os.listdir(directory), key=natural_sort_key) if f.lower().endswith(_IMAGE_EXTS)]
 
-    A deep stack of sub-threshold frames carries more pixels than one big
-    frame; the neural path allocates conv buffers proportional to
-    frames x H x W, so the depth must count toward the tiling decision.
-    """
+
+def _reuse_only_ctx(condition: bool = True):
+    scope = _frc.current() if condition else None
+    return scope.reuse_only() if isinstance(scope, _frc.ScopedCache) else nullcontext()
+
+
+def _root_source_frame(frame):
+    while isinstance(frame, source_frames.ProcessedFrame):
+        frame = frame.source
+    return frame
+
+
+def _raw_proxy_exposure_mean(frame, should_cancel, *, normalize_uint16: bool, match_rgb: bool):
+    from utils.image_utils import _exposure_mean
+    if isinstance(frame, (np.ndarray, source_frames.RetainedFrame, source_frames.PreparedFrame)):
+        return None
+    if (chain := raw_proxy.unwrap_raw_geometry_chain(frame)) is None:
+        return None
+    root_source, ops = chain
+    if (proxy := raw_proxy.decode_raw_rgb_proxy(root_source, 1024, dtype=root_source.dtype, should_cancel=should_cancel)) is None:
+        return None
+    warped = raw_proxy.apply_proxy_geometry_ops(proxy, root_source.shape, ops, should_cancel=should_cancel)
+    del proxy
+    return None if warped is None else _exposure_mean(warped, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+
+
+def _stack_footprint_exceeds(frames, tile_threshold: int, height=None, width=None) -> bool:
     if not frames:
         return False
-    first = frames[0]
-    itemsize = np.dtype(first.dtype).itemsize
+    first, itemsize = frames[0], np.dtype(frames[0].dtype).itemsize
     if first.ndim >= 2:
         h = int(height) if height is not None else first.shape[0]
         w = int(width) if width is not None else first.shape[1]
         bytes_per_frame = itemsize * h * w * int(np.prod(first.shape[2:]))
     else:
         bytes_per_frame = itemsize * int(np.prod(first.shape)) if first.ndim else itemsize
-    total_bytes = len(frames) * bytes_per_frame
-    return total_bytes > (tile_threshold ** 2) * 3
+    return len(frames) * bytes_per_frame > (tile_threshold ** 2) * 3
 
 
 def _tile_axis_starts(length, block, overlap, grid=1):
-    """Align tile origins while covering the last pixel within the admitted block."""
-    grid = max(1, int(grid))
-    if block < grid or (overlap and block - grid < 2 and length > block):
-        grid = 1
-    step = max(1, block - overlap)
-    if grid > 1:
-        step = max(grid, (step // grid) * grid)
-    last = ((length - block + grid - 1) // grid) * grid
-    starts = []
+    grid = 1 if (grid := max(1, int(grid))) and (block < grid or (overlap and block - grid < 2 and length > block)) else grid
+    step = max(grid, ((max(1, block - overlap)) // grid) * grid) if grid > 1 else max(1, block - overlap)
+    last, starts = ((length - block + grid - 1) // grid) * grid, []
     for start in range(0, length, step):
         start = min(start, last)
         if not starts or start != starts[-1]:
@@ -219,69 +190,42 @@ def _tile_axis_starts(length, block, overlap, grid=1):
 
 
 def _effective_tile_overlap(overlap, block):
-    """Overlap the tiler applies between tiles of ``block`` pixels.
-
-    The overlap is at most half a tile. One pixel is applied as none: adjacent
-    tiles would share a single row or column where both feather ramps are
-    zero, leaving those pixels without weight, and a one-pixel band has
-    nothing to blend.
-    """
     overlap = max(0, min(int(overlap), int(block) // 2))
     return 0 if overlap == 1 else overlap
 
 
-_PLANNED_TILE_OVERLAP_FLOOR = 128
-
-
 def _has_lazy_raw_source(frame) -> bool:
-    """Return True when ``frame`` resolves from an uncached RAW ``SourceFrame``."""
-    from core.source_frames import PreparedFrame, ProcessedFrame, RetainedFrame, SourceFrame
-
-    current = frame
-    while isinstance(current, ProcessedFrame):
-        if isinstance(current, (PreparedFrame, RetainedFrame)):
+    cur = frame
+    while isinstance(cur, source_frames.ProcessedFrame):
+        if isinstance(cur, (source_frames.PreparedFrame, source_frames.RetainedFrame)):
             return False
-        current = current.source
-    return (
-        isinstance(current, SourceFrame)
-        and not isinstance(current, (PreparedFrame, RetainedFrame))
-        and bool(current.raw_sensor_shape or current.linear_metadata is not None)
-    )
+        cur = cur.source
+    return (isinstance(cur, source_frames.SourceFrame) and not isinstance(cur, (source_frames.PreparedFrame, source_frames.RetainedFrame))
+            and bool(cur.raw_sensor_shape or cur.linear_metadata is not None))
+
+
+def _uncached_raw_targets(frames, scope, should_cancel):
+    return [(idx, f) for idx, f in enumerate(frames)
+            if not source_frames.frame_has_mapped_pixels(f) and not source_frames.is_direct_rgb_tiff(f)
+            and _has_lazy_raw_source(f) and (scope is None or scope.get(f, should_cancel=should_cancel) is None)]
 
 
 class _SlidingRawPrefetcher:
-    """Bounded sliding-window RAW decode pool for sequential fusion consumers."""
-
     def __init__(self, targets, depth: int, should_cancel, *, omp_workers: int):
-        from core.registration import carry_warp_accelerator
-
-        self._targets = list(targets)
-        self._depth = max(1, int(depth))
-        self._should_cancel = should_cancel
-        self._omp_workers = max(1, int(omp_workers))
-        self._scratch = capture_scratch()
-        self._lock = threading.Lock()
-        self._stop = threading.Event()
+        self._targets, self._depth = list(targets), max(1, int(depth))
+        self._should_cancel, self._omp_workers = should_cancel, max(1, int(omp_workers))
+        self._scratch, self._lock, self._stop = capture_scratch(), threading.Lock(), threading.Event()
         self._pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
-        self._futures: dict[int, concurrent.futures.Future] = {}
-        self._submitted: set[int] = set()
-        self._next_pos = 0
-        self._max_in_flight = 0
+        self._futures, self._submitted, self._next_pos, self._max_in_flight = {}, set(), 0, 0
         self._wrapped_resolve = carry_warp_accelerator(self._decode_one)
 
     def _cancelled(self) -> bool:
-        return self._stop.is_set() or (
-            self._should_cancel is not None and self._should_cancel()
-        )
+        return self._stop.is_set() or (self._should_cancel is not None and self._should_cancel())
 
     def _decode_one(self, orig_frame):
-        from core.raw_proxy import raw_decode_openmp_scope
-        from core.source_frames import resolve_frame
-
         def _run():
-            with raw_decode_openmp_scope(self._omp_workers):
-                return resolve_frame(orig_frame, should_cancel=self._cancelled)
-
+            with raw_proxy.raw_decode_openmp_scope(self._omp_workers):
+                return source_frames.resolve_frame(orig_frame, should_cancel=self._cancelled)
         return run_with_scratch(self._scratch, _run)
 
     def _fill_locked(self) -> None:
@@ -290,48 +234,31 @@ class _SlidingRawPrefetcher:
         while self._next_pos < len(self._targets) and len(self._futures) < self._depth:
             idx, orig_frame = self._targets[self._next_pos]
             self._next_pos += 1
-            if idx in self._submitted:
-                continue
-            self._submitted.add(idx)
-            ctx = contextvars.copy_context()
-            self._futures[idx] = self._pool.submit(
-                ctx.run, self._wrapped_resolve, orig_frame
-            )
-            if len(self._futures) > self._max_in_flight:
-                self._max_in_flight = len(self._futures)
+            if idx not in self._submitted:
+                self._submitted.add(idx)
+                self._futures[idx] = self._pool.submit(contextvars.copy_context().run, self._wrapped_resolve, orig_frame)
+                self._max_in_flight = max(self._max_in_flight, len(self._futures))
 
     def start(self) -> None:
         with self._lock:
-            if self._stop.is_set() or self._pool is not None:
-                return
-            self._pool = concurrent.futures.ThreadPoolExecutor(
-                max_workers=self._depth,
-                thread_name_prefix="raw-prefetch",
-            )
-            self._fill_locked()
-
-    def take(self, idx: int, orig_frame):
-        from core.raw_proxy import raw_decode_openmp_scope
-        from core.registration import _check_cancel
-        from core.source_frames import resolve_frame
-
-        _check_cancel(self._should_cancel)
-        with self._lock:
-            fut = self._futures.pop(idx, None)
-            if fut is None:
-                self._submitted.add(idx)
+            if not self._stop.is_set() and self._pool is None:
+                self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=self._depth, thread_name_prefix="raw-prefetch")
                 self._fill_locked()
 
+    def take(self, idx: int, orig_frame):
+        _check_cancel(self._should_cancel)
+        with self._lock:
+            if (fut := self._futures.pop(idx, None)) is None:
+                self._submitted.add(idx)
+                self._fill_locked()
         if fut is None:
-            with raw_decode_openmp_scope(self._omp_workers):
-                return resolve_frame(orig_frame, should_cancel=self._should_cancel)
-
+            with raw_proxy.raw_decode_openmp_scope(self._omp_workers):
+                return source_frames.resolve_frame(orig_frame, should_cancel=self._should_cancel)
         while not fut.done():
             if self._should_cancel is not None and self._should_cancel():
                 self.close()
                 _check_cancel(self._should_cancel)
             concurrent.futures.wait((fut,), timeout=0.05)
-
         result = fut.result()
         with self._lock:
             self._fill_locked()
@@ -340,9 +267,8 @@ class _SlidingRawPrefetcher:
     def close(self) -> None:
         self._stop.set()
         with self._lock:
-            pending = list(self._futures.values())
+            pending, pool = list(self._futures.values()), self._pool
             self._futures.clear()
-            pool = self._pool
             self._pool = None
         for fut in pending:
             fut.cancel()
@@ -350,338 +276,166 @@ class _SlidingRawPrefetcher:
             pool.shutdown(wait=True, cancel_futures=True)
 
 
-def _prepare_raw_prefetch_sources(
-    frames,
-    should_cancel,
-    *,
-    image_shape: Tuple[int, int],
-    use_gpu: bool,
-    allow_pool: bool = True,
-    requested_thread_count: Optional[int],
-):
-    """Wrap uncached RAW frames with bounded lookahead prefetch + OpenMP scaling."""
-    from core.frame_resolution_cache import current as _current_cache
-    from core.raw_proxy import estimate_raw_full_decode_bytes, raw_decode_openmp_scope
-    from core.resource_policy import ResourceLimitError, require_memory
-    from core.source_frames import (
-        frame_has_mapped_pixels,
-        frame_resolution_bytes,
-        is_direct_rgb_tiff,
-        process_frame,
-        resolve_frame,
-    )
-
-    scope = _current_cache()
-    targets: List[Tuple[int, Any]] = []
-    target_indices: set[int] = set()
-    per_slot = 0
-    decode_workspace = 0
-    for idx, frame in enumerate(frames):
-        if (
-            not frame_has_mapped_pixels(frame)
-            and not is_direct_rgb_tiff(frame)
-            and _has_lazy_raw_source(frame)
-            and (scope is None or scope.get(frame, should_cancel=should_cancel) is None)
-        ):
-            targets.append((idx, frame))
-            target_indices.add(idx)
-            frame_bytes = frame_resolution_bytes(frame, metadata_only=True)
-            per_slot = max(per_slot, frame_bytes)
-            decode_workspace = max(decode_workspace, frame_bytes, estimate_raw_full_decode_bytes(frame))
-
-    if not targets:
+def _prepare_raw_prefetch_sources(frames, should_cancel, *, image_shape: Tuple[int, int],
+                                  use_gpu: bool, allow_pool: bool = True, requested_thread_count: Optional[int]):
+    if not (targets := _uncached_raw_targets(frames, _frc.current(), should_cancel)):
         return frames, None
-
+    target_indices = {idx for idx, _ in targets}
+    per_slot = max(source_frames.frame_resolution_bytes(f, metadata_only=True) for _, f in targets)
+    decode_workspace = max(per_slot, max(raw_proxy.estimate_raw_full_decode_bytes(f) for _, f in targets))
     h, w = image_shape
     if not allow_pool:
-        depth = 1
-        omp_single = 2 if (h * w >= 30_000_000 and use_gpu) else 3 if use_gpu else 4
+        depth, omp_single = 1, (2 if (h * w >= 30_000_000 and use_gpu) else 3 if use_gpu else 4)
     else:
-        max_depth = 2 if (h * w >= 30_000_000 and use_gpu) else 3
-        if requested_thread_count is not None:
-            max_depth = min(max_depth, max(1, int(requested_thread_count)))
-
+        max_depth = min(2 if (h * w >= 30_000_000 and use_gpu) else 3, max(1, int(requested_thread_count))) if requested_thread_count is not None else (2 if (h * w >= 30_000_000 and use_gpu) else 3)
         budget = memory_budget_bytes()
         slot_cost = max(per_slot + decode_workspace, 64 * 1024 * 1024)
-        avail = max(0, budget - min(512 * 1024 * 1024, budget // 4))
-        depth = min(max_depth, len(targets), max(1, avail // slot_cost))
+        depth = min(max_depth, len(targets), max(1, max(0, budget - min(512 * 1024 * 1024, budget // 4)) // slot_cost))
         while depth > 1:
             try:
-                require_memory(depth * max(slot_cost, 1), user_limit=budget)
+                policy.require_memory(depth * max(slot_cost, 1), user_limit=budget)
                 break
-            except ResourceLimitError:
+            except policy.ResourceLimitError:
                 depth -= 1
         omp_single = min(4, max(1, int(requested_thread_count or 4)))
-
-    omp_workers = min(8, depth * 3) if not use_gpu else depth * 2
-    prefetcher = (
-        _SlidingRawPrefetcher(targets, depth, should_cancel, omp_workers=omp_workers)
-        if depth >= 2
-        else None
-    )
-
-    wrapped = []
-    for idx, frame in enumerate(frames):
-        if idx in target_indices:
-            true_bytes = frame_resolution_bytes(frame, metadata_only=True)
-            dummy = np.empty((0,), dtype=frame.dtype)
-
-            def _make_resolver(i=idx, orig=frame):
-                def _run(_unused):
-                    if prefetcher is not None:
-                        return prefetcher.take(i, orig)
-                    with raw_decode_openmp_scope(omp_single):
-                        return resolve_frame(orig, should_cancel=should_cancel)
-
-                return _run
-
-            wrapped.append(
-                process_frame(
-                    dummy,
-                    _make_resolver(),
-                    shape=frame.shape,
-                    should_cancel=should_cancel,
-                    scratch_bytes=true_bytes,
-                    store_source=False,
-                )
-            )
-        else:
-            wrapped.append(frame)
-
+    prefetcher = _SlidingRawPrefetcher(targets, depth, should_cancel, omp_workers=(min(8, depth * 3) if not use_gpu else depth * 2)) if depth >= 2 else None
+    def _make_resolver(i, orig):
+        def _run(_unused):
+            if prefetcher is not None:
+                return prefetcher.take(i, orig)
+            with raw_proxy.raw_decode_openmp_scope(omp_single):
+                return source_frames.resolve_frame(orig, should_cancel=should_cancel)
+        return _run
+    wrapped = [
+        source_frames.process_frame(np.empty((0,), dtype=f.dtype), _make_resolver(idx, f), shape=f.shape,
+                                    should_cancel=should_cancel, scratch_bytes=source_frames.frame_resolution_bytes(f, metadata_only=True),
+                                    store_source=False)
+        if idx in target_indices else f for idx, f in enumerate(frames)]
     return wrapped, prefetcher
 
 
 def _materialize_streaming_stack(frames, should_cancel):
-    """Pre-resolve lazy RAW multi-pass stacks in parallel with bounded OpenMP."""
-    import concurrent.futures
-    from contextlib import nullcontext
-    from core.frame_resolution_cache import ScopedCache, current as _current_cache
-    from core.frame_storage import ScratchSpaceError, capture_scratch, run_with_scratch
-    from core.raw_proxy import raw_decode_openmp_scope
-    from core.registration import _check_cancel, carry_warp_accelerator
-    from core.source_frames import (
-        frame_has_mapped_pixels, frame_resolution_bytes,
-        is_direct_rgb_tiff, resolve_frame, without_source_cache_growth,
-    )
-
-    scope = _current_cache()
-    pending_indices = [
-        idx for idx, frame in enumerate(frames)
-        if not frame_has_mapped_pixels(frame)
-        and not is_direct_rgb_tiff(frame)
-        and _has_lazy_raw_source(frame)
-        and (scope is None or scope.get(frame, should_cancel=should_cancel) is None)
-    ]
-    if not pending_indices:
+    if not (pending := [idx for idx, _ in _uncached_raw_targets(frames, _frc.current(), should_cancel)]):
         return frames
-
-    decode_peak = max((frame_resolution_bytes(frames[i], metadata_only=True) for i in pending_indices), default=0)
-    out_peak = max((int(getattr(frames[i], 'nbytes', 0)) for i in pending_indices), default=0)
-    per_worker = max(1, decode_peak + out_peak)
-    budget = max(per_worker, memory_budget_bytes())
-    workers = max(1, min(4, len(pending_indices), budget // per_worker))
-
-    scratch = capture_scratch()
-    result = list(frames)
-    reuse_ctx = scope.reuse_only() if isinstance(scope, ScopedCache) else nullcontext()
-
+    per_worker = max(1, max((source_frames.frame_resolution_bytes(frames[i], metadata_only=True) for i in pending), default=0)
+                     + max((int(getattr(frames[i], 'nbytes', 0)) for i in pending), default=0))
+    workers = max(1, min(4, len(pending), max(per_worker, memory_budget_bytes()) // per_worker))
+    scratch, result = capture_scratch(), list(frames)
     def _resolve_one(idx: int):
         _check_cancel(should_cancel)
-        with without_source_cache_growth(), raw_decode_openmp_scope(workers):
-            arr = resolve_frame(frames[idx], should_cancel=should_cancel)
+        with source_frames.without_source_cache_growth(), raw_proxy.raw_decode_openmp_scope(workers):
+            arr = source_frames.resolve_frame(frames[idx], should_cancel=should_cancel)
         _check_cancel(should_cancel)
         return store_frame(arr)
-
     work_fn = carry_warp_accelerator(_resolve_one)
     try:
-        with reuse_ctx:
+        with _reuse_only_ctx():
             if workers == 1:
-                for idx in pending_indices:
+                for idx in pending:
                     result[idx] = work_fn(idx)
             else:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-                    futures = {
-                        idx: pool.submit(run_with_scratch, scratch, work_fn, idx)
-                        for idx in pending_indices
-                    }
+                    futures = {idx: pool.submit(run_with_scratch, scratch, work_fn, idx) for idx in pending}
                     try:
-                        for idx in pending_indices:
+                        for idx in pending:
                             _check_cancel(should_cancel)
                             result[idx] = futures[idx].result()
                     finally:
                         for fut in futures.values():
                             fut.cancel()
         return result
-    except ScratchSpaceError:
+    except _fs.ScratchSpaceError:
         log_debug('streaming_stack_materialize_skipped', reason='scratch space exhausted')
         return frames
 
 
 def _planned_tile_overlap(overlap, admitted_block, planned_block):
-    """Keep the overlap-to-tile ratio when the memory plan shrinks the tile.
-
-    A tile halved to fit memory would otherwise keep the overlap chosen for
-    the larger tile, up to half of the new one: every pixel is then computed
-    four times and the tile count roughly doubles. The overlap is never scaled
-    below the floor above, nor raised above the request.
-    """
-    overlap = max(0, int(overlap))
-    admitted_block = int(admitted_block)
-    planned_block = int(planned_block)
+    overlap, admitted_block, planned_block = max(0, int(overlap)), int(admitted_block), int(planned_block)
     if admitted_block <= 0 or planned_block >= admitted_block:
         return overlap
-    scaled = (overlap * planned_block + admitted_block // 2) // admitted_block
-    return max(scaled, min(overlap, _PLANNED_TILE_OVERLAP_FLOOR))
+    return max((overlap * planned_block + admitted_block // 2) // admitted_block, min(overlap, _PLANNED_TILE_OVERLAP_FLOOR))
 
 
-def _ai_effective_tiling(n_frames, block_size, h, w, overlap, batch_pref,
-                         min_tile_edge=1):
-    """Build a spatial grid for the admitted tile size.
-
-    Batch one is the validated execution path on all devices. Larger GPU
-    batches require their own numerical and device-memory qualification.
-    A runner that cannot fuse an edge tile thinner than ``min_tile_edge``
-    gets a full-size last tile ending at the image edge instead.
-    """
+def _ai_effective_tiling(n_frames, block_size, h, w, overlap, batch_pref, min_tile_edge=1):
     from fusion_methods.neural_common import ATTENTION_PAD_ALIGN
     block = max(1, min(int(block_size), int(h), int(w)))
     overlap = _effective_tile_overlap(overlap, block)
-
     def starts(length):
         values = sorted(set(_tile_axis_starts(length, block, overlap, ATTENTION_PAD_ALIGN)))
-        if length - values[-1] < min_tile_edge:
-            values = sorted(set(values[:-1] + [length - block]))
-        return values
+        return sorted(set(values[:-1] + [length - block])) if length - values[-1] < min_tile_edge else values
+    return block, 1, [(x, y, min(x + block, w), min(y + block, h)) for y in starts(int(h)) for x in starts(int(w))]
 
-    ys = starts(int(h))
-    xs = starts(int(w))
-    coords = [(x, y, min(x + block, w), min(y + block, h)) for y in ys for x in xs]
-    return block, 1, coords
+
+def _resolve_model_weights(model_path, default_weights):
+    from utils.weights import weights_path
+    return weights_path(os.path.basename(default_weights)) if (not model_path or model_path == default_weights) else model_path
+
+
+def _normalize_float_frame(frame, should_cancel):
+    if frame.dtype == np.float32:
+        return frame, False
+    out = create_frame(frame.shape, np.float32)
+    for y in range(0, frame.shape[0], 128):
+        _check_cancel(should_cancel)
+        strip = frame[y:y + 128].astype(np.float32)
+        if frame.dtype == np.uint16:
+            strip *= 255.0 / 65535.0
+        out[y:y + 128] = strip
+    return out, True
+
+
+def _crop_dir_frames(img_dir, files, coords, ram_budget, should_cancel, exposure_gains=None, *, store_output=False):
+    crops = []
+    for idx, name in enumerate(files):
+        _check_cancel(should_cancel)
+        path = os.path.join(img_dir, name)
+        image_loader.admit_image_decode(path, user_limit=ram_budget)
+        if (full := image_loader.decode_image(path)) is None:
+            raise RuntimeError(f"Unable to read image: {path if store_output else name}")
+        region = full[coords[1]:coords[3], coords[0]:coords[2]] if coords is not None else full
+        crop = store_frame(region) if store_output else region.copy()
+        del full
+        crops.append(apply_exposure_gain(crop, exposure_gains[idx]) if exposure_gains is not None else crop)
+    return crops
 
 
 class MultiFocusFusion:
-    """
-    多焦点图像融合统一接口类
-    
-    支持的算法:
-    - 'guided_filter': 引导滤波融合
-    - 'dct': 基于DCT方差的一致性融合
-    - 'dtcwt': 双树复小波融合
-    - 'stackmffv3': StackMFF-V3 神经网络融合（软/硬融合）
-    """
-    
+    """多焦点图像融合统一接口类"""
+
+    BASE_CORRECTION_SIGMA = 32.0
+
     @property
     def descriptor(self):
         return get_fusion(self.algorithm)
 
-    def __init__(self, algorithm: str = FUSION_DEFAULT, use_gpu: bool = True,
-                 tile_enabled: bool = True, tile_block_size: int = TILE_BLOCK_SIZE,
-                 tile_overlap: int = TILE_OVERLAP, tile_threshold: int = TILE_THRESHOLD,
-                 ai_batch_size: int = 2,
-                 base_frame: str = "none",
-                 sort_mode: str = "asc",
-                 exposure_match: bool = True,
-                 resource_preference: str = "balanced", fusion_parameters=None, *,
-                 exposure_reference_index: int | None = None,
-                 exposure_match_rgb: bool = False):
-        """
-        初始化融合器
-        
-        Args:
-            algorithm (str): 融合算法名称,可选 'guided_filter', 'dct', 'dtcwt', 'stackmffv3'
-            use_gpu (bool): 是否优先使用GPU加速(OpenCL / CUDA / ROCm / XPU / MPS),默认为True并在不可用时回退CPU
-            ai_batch_size (int): StackMFF V3 批量处理大小，默认为2
-            exposure_match (bool): Match whole-frame exposure before fusion.
-            exposure_reference_index: Zero-based input position before internal
-                sorting. None targets the first frame in processing order.
-            exposure_match_rgb (bool): Match B/G/R means independently for color
-                frames when exposure matching is enabled. Defaults to False.
-        """
+    def __init__(self, algorithm: str = FUSION_DEFAULT, use_gpu: bool = True, tile_enabled: bool = True,
+                 tile_block_size: int = TILE_BLOCK_SIZE, tile_overlap: int = TILE_OVERLAP,
+                 tile_threshold: int = TILE_THRESHOLD, ai_batch_size: int = 2, base_frame: str = "none",
+                 sort_mode: str = "asc", exposure_match: bool = True, resource_preference: str = "balanced",
+                 fusion_parameters=None, *, exposure_reference_index: int | None = None, exposure_match_rgb: bool = False):
         self._ensure_supported_algorithm(algorithm)
-        self.algorithm = algorithm
+        self.algorithm, self.use_gpu = algorithm, bool(use_gpu)
         self.fusion_parameters = resolve_fusion_parameters(algorithm, fusion_parameters)
-        self.fusion_details = None
-        self.use_gpu = bool(use_gpu)
-        self._actual_device = None
-        self._fallback_reasons = ()
-        self._device_lock = threading.Lock()
-        self.tile_enabled = bool(tile_enabled)
-        self.tile_block_size = int(tile_block_size)
-        self.tile_overlap = int(tile_overlap)
-        self.tile_threshold = int(tile_threshold)
+        self.fusion_details = self._actual_device = self.prepared_cache = self.ecc_warp_device = None
+        self._fallback_reasons, self._device_lock, self.registration_warp_devices = (), threading.Lock(), {}
+        self.tile_enabled, self.tile_block_size = bool(tile_enabled), int(tile_block_size)
+        self.tile_overlap, self.tile_threshold = int(tile_overlap), int(tile_threshold)
         self.ai_batch_size = max(1, int(ai_batch_size))
         self.base_frame = base_frame if base_frame in ("none", "last", "first") else "none"
         self.sort_mode = sort_mode if sort_mode in ("asc", "desc", "off") else "asc"
-        self.exposure_match = bool(exposure_match)
-        self.exposure_reference_index = exposure_reference_index
-        self.exposure_match_rgb = bool(exposure_match_rgb)
-        self.retain_aligned_pixels = False
-        self.prepared_cache = None
-        self.ecc_warp_device = None
-        self.registration_warp_devices = {}
-        self.deferred_alignment_seconds = 0.0
-        self.retain_preparation = False
+        self.exposure_match, self.exposure_reference_index = bool(exposure_match), exposure_reference_index
+        self.exposure_match_rgb, self.deferred_alignment_seconds = bool(exposure_match_rgb), 0.0
+        self.retain_aligned_pixels = self.retain_preparation = False
         from core.resource_policy import PREFERENCES
-        self.resource_preference = (resource_preference
-                                    if resource_preference in PREFERENCES
-                                    else "balanced")
+        self.resource_preference = resource_preference if resource_preference in PREFERENCES else "balanced"
         self._validate_environment()
-    
+
     def _ensure_supported_algorithm(self, algorithm: str) -> None:
-        """验证算法是否受支持"""
         get_fusion(algorithm)
 
     def _validate_environment(self):
-        """Validate only the selected descriptor's dependencies."""
         if self.descriptor.environment is not None:
             resolve_runner(self.descriptor.environment)(self)
-
-    def _fuse_gfgfgf(self,
-                     input_source: Union[str, List[np.ndarray]],
-                     img_resize: Optional[Tuple[int, int]] = None,
-                     kernel_size: int = 7,
-                     **kwargs) -> np.ndarray:
-        """
-        GFG-FGF 融合接口
-
-        Args:
-            input_source: 图像源
-            img_resize: 目标尺寸
-            kernel_size: 用于初始均值/模糊滤波的核大小（奇数优先），默认7
-
-        Returns:
-            融合后的图像
-        """
-        try:
-            from fusion_methods.gfg_fgf import gfgfgf_impl
-        except Exception as exc:
-            raise RuntimeError("GFG-FGF fusion requires the gfg_fgf module.") from exc
-
-
-        thread_count = kwargs.get('thread_count', None)
-        return gfgfgf_impl(input_source, img_resize, kernel_size=kernel_size,
-                           thread_count=thread_count,
-                           should_cancel=kwargs.get('should_cancel'),
-                           progress_callback=kwargs.get('progress_callback'),
-                           use_gpu=self.use_gpu,
-                           device_callback=self._record_openfocus_device)
-
-    def _fuse_openfocus_a(self,
-                          input_source: Union[str, List[np.ndarray]],
-                          img_resize: Optional[Tuple[int, int]] = None,
-                          radius: int = 8,
-                          **kwargs) -> np.ndarray:
-        """OpenFocus A: high-frequency energy source selection."""
-        from fusion_methods.openfocus_a import openfocus_a_impl
-        return openfocus_a_impl(input_source, img_resize,
-                                kernel_size=2 * radius + 1,
-                                thread_count=kwargs.get('thread_count', None),
-                                blend_smoothing=kwargs.get('smoothing', 4.),
-                                should_cancel=kwargs.get('should_cancel'),
-                                progress_callback=kwargs.get('progress_callback'),
-                                use_gpu=self.use_gpu,
-                                device_callback=self._record_openfocus_device,
-                                live_preview=kwargs.get('live_preview'))
 
     def _record_openfocus_device(self, device):
         with self._device_lock:
@@ -690,312 +444,170 @@ class MultiFocusFusion:
             elif device not in self._actual_device.split(' / '):
                 self._actual_device += ' / ' + device
 
-    def _fuse_openfocus_b(self,
-                          input_source: Union[str, List[np.ndarray]],
-                          img_resize: Optional[Tuple[int, int]] = None,
-                          radius: int = 8,
-                          **kwargs) -> np.ndarray:
-        """OpenFocus B: depth-guided source blending."""
-        from fusion_methods.openfocus_bc import openfocus_b_impl
-        return openfocus_b_impl(input_source, img_resize,
-                                kernel_size=2 * radius + 1,
-                                thread_count=kwargs.get('thread_count', None),
-                                depth_smoothing=kwargs.get('smoothing', 4.) * .24,
-                                should_cancel=kwargs.get('should_cancel'),
-                                depth_override=kwargs.get('depth_override'),
-                                _depth_override_is_codes=kwargs.get('_depth_override_is_codes', False),
-                                feather=kwargs.get('feather', 3),
-                                progress_callback=kwargs.get('progress_callback'),
-                                use_gpu=self.use_gpu,
-                                device_callback=self._record_openfocus_device,
-                                focus_callback=kwargs.get('focus_callback'),
-                                live_preview=kwargs.get('live_preview'))
-
-    def _fuse_openfocus_c(self,
-                          input_source: Union[str, List[np.ndarray]],
-                          img_resize: Optional[Tuple[int, int]] = None,
-                          **kwargs) -> np.ndarray:
-        """OpenFocus C: multilevel focus-weighted source fusion."""
-        from fusion_methods.openfocus_bc import openfocus_c_impl
-        return openfocus_c_impl(input_source, img_resize,
-                                thread_count=kwargs.get('thread_count', None),
-                                blend_smoothing=kwargs.get('smoothing', 4.) * .6,
-                                should_cancel=kwargs.get('should_cancel'),
-                                progress_callback=kwargs.get('progress_callback'),
-                                use_gpu=self.use_gpu,
-                                device_callback=self._record_openfocus_device,
-                                focus_callback=kwargs.get('focus_callback'),
-                                live_preview=kwargs.get('live_preview'))
-
-    BASE_CORRECTION_SIGMA = 32.0
-
-    def _base_frame_image(self, input_source,
-                          which: Optional[str] = None,
-                          exposure_gains=None, deferred_exposure=False, *,
-                          should_cancel=None) -> Optional[np.ndarray]:
-        """取基底参考帧（末帧/首帧），统一到 float32 0-255 域。"""
-        which = which if which in ("last", "first") else self.base_frame
-        frame = None
-        gain = None
-        if isinstance(input_source, (list, tuple)):
-            if not input_source:
-                return None
-            if which == "last":
-                frame = input_source[-1]
-                gain = exposure_gains[-1] if exposure_gains else None
-            else:
-                frame = input_source[0]
-                gain = exposure_gains[0] if exposure_gains else None
-        elif isinstance(input_source, str) and os.path.isdir(input_source):
-            exts = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp', '.tif', '.tiff', '.bmp')
-            files = [f for f in sorted(os.listdir(input_source), key=natural_sort_key)
-                     if f.lower().endswith(exts)]
-            if not files:
-                return None
-            if which == "last":
-                name = files[-1]
-                gain = exposure_gains[-1] if exposure_gains else None
-            else:
-                name = files[0]
-                gain = exposure_gains[0] if exposure_gains else None
-            from core.image_loader import admit_image_decode, decode_image
-            path = os.path.join(input_source, name)
-            admit_image_decode(path, user_limit=memory_budget_bytes())
-            frame = decode_image(path)
-            if frame is None:
-                return None
-        if frame is None:
-            return None
-        from core.source_frames import resolve_frame
-        frame = resolve_frame(frame, should_cancel=should_cancel)
-        if (deferred_exposure and gain is not None and frame.dtype == np.uint8
-                and not any(item.dtype == np.uint16 for item in input_source)):
-            frame = apply_exposure_gain(frame, gain)
-            gain = None
-        if frame.dtype == np.uint16:
-            out = frame.astype(np.float32) * (255.0 / 65535.0)
-        else:
-            out = frame.astype(np.float32)
-        if gain is not None and (isinstance(input_source, str) or deferred_exposure):
-            out = apply_exposure_gain(out, gain)
+    def _classical_kwargs(self, kwargs, *, with_gpu=True):
+        out = dict(thread_count=kwargs.get('thread_count'), should_cancel=kwargs.get('should_cancel'),
+                   progress_callback=kwargs.get('progress_callback'), device_callback=self._record_openfocus_device)
+        if with_gpu:
+            out['use_gpu'] = self.use_gpu
         return out
 
+    def _neural_kwargs(self, model_path, default_weights, should_cancel, progress_callback, kwargs):
+        return (_resolve_model_weights(model_path, default_weights), self.use_gpu), dict(
+            should_cancel=should_cancel, progress_callback=progress_callback,
+            thread_count=kwargs.get('thread_count'), resource_preference=self.resource_preference,
+            execution_plan=kwargs.get('execution_plan'), tile_plan=kwargs.get('tile_plan'))
+
+    def _fuse_gfgfgf(self, input_source, img_resize=None, kernel_size: int = 7, **kwargs):
+        try:
+            from fusion_methods.gfg_fgf import gfgfgf_impl
+        except Exception as exc:
+            raise RuntimeError("GFG-FGF fusion requires the gfg_fgf module.") from exc
+        return gfgfgf_impl(input_source, img_resize, kernel_size=kernel_size, **self._classical_kwargs(kwargs))
+
+    def _fuse_openfocus_a(self, input_source, img_resize=None, radius: int = 8, **kwargs):
+        from fusion_methods.openfocus_a import openfocus_a_impl
+        return openfocus_a_impl(input_source, img_resize, kernel_size=2 * radius + 1, blend_smoothing=kwargs.get('smoothing', 4.),
+                                live_preview=kwargs.get('live_preview'), **self._classical_kwargs(kwargs))
+
+    def _fuse_openfocus_b(self, input_source, img_resize=None, radius: int = 8, **kwargs):
+        from fusion_methods.openfocus_bc import openfocus_b_impl
+        return openfocus_b_impl(
+            input_source, img_resize, kernel_size=2 * radius + 1, depth_smoothing=kwargs.get('smoothing', 4.) * .24,
+            depth_override=kwargs.get('depth_override'), _depth_override_is_codes=kwargs.get('_depth_override_is_codes', False),
+            feather=kwargs.get('feather', 3), focus_callback=kwargs.get('focus_callback'),
+            live_preview=kwargs.get('live_preview'), **self._classical_kwargs(kwargs))
+
+    def _fuse_openfocus_c(self, input_source, img_resize=None, **kwargs):
+        from fusion_methods.openfocus_bc import openfocus_c_impl
+        return openfocus_c_impl(input_source, img_resize, blend_smoothing=kwargs.get('smoothing', 4.) * .6,
+                                focus_callback=kwargs.get('focus_callback'), live_preview=kwargs.get('live_preview'),
+                                **self._classical_kwargs(kwargs))
+
+    def _base_frame_image(self, input_source, which: Optional[str] = None, exposure_gains=None,
+                          deferred_exposure=False, *, should_cancel=None) -> Optional[np.ndarray]:
+        which = which if which in ("last", "first") else self.base_frame
+        pos, frame, gain = (-1 if which == "last" else 0), None, None
+        if isinstance(input_source, (list, tuple)) and input_source:
+            frame, gain = input_source[pos], (exposure_gains[pos] if exposure_gains else None)
+        elif isinstance(input_source, str) and os.path.isdir(input_source) and (files := _list_dir_images(input_source)):
+            gain, path = (exposure_gains[pos] if exposure_gains else None), os.path.join(input_source, files[pos])
+            image_loader.admit_image_decode(path, user_limit=memory_budget_bytes())
+            frame = image_loader.decode_image(path)
+        if frame is None:
+            return None
+        frame = source_frames.resolve_frame(frame, should_cancel=should_cancel)
+        if deferred_exposure and gain is not None and frame.dtype == np.uint8 and not any(i.dtype == np.uint16 for i in input_source):
+            frame, gain = apply_exposure_gain(frame, gain), None
+        out, _ = _normalize_float_frame(frame, should_cancel)
+        return apply_exposure_gain(out, gain) if gain is not None and (isinstance(input_source, str) or deferred_exposure) else out
+
     def exposure_reference_for(self, frame_count: int) -> int | None:
-        """Return the effective reference position in the supplied input order."""
         if not self.exposure_match or not frame_count:
             return None
-        index = self.exposure_reference_index
-        if index is None:
+        if (index := self.exposure_reference_index) is None:
             return frame_count - 1 if self.descriptor.sort_frames and self.sort_mode == 'desc' else 0
         if not 0 <= index < frame_count:
             raise ValueError('Exposure reference index is outside the input stack')
         return index
 
     def _maybe_sort_input(self, input_source, should_cancel=None):
-        if (self.sort_mode == "off"
-                or not self.descriptor.sort_frames):
+        if self.sort_mode == "off" or not self.descriptor.sort_frames:
             return input_source
-        from fusion_methods.openfocus_ab import (
-            sort_frames_for_openfocus, _collect_images)
+        from fusion_methods.openfocus_ab import _collect_images, sort_frames_for_openfocus
         if isinstance(input_source, (list, tuple)):
-            frames = [f for f in input_source if f is not None]
-            frames, flipped = sort_frames_for_openfocus(frames, self.sort_mode)
+            frames, flipped = sort_frames_for_openfocus([f for f in input_source if f is not None], self.sort_mode)
         elif isinstance(input_source, str) and os.path.isdir(input_source):
-            frames, flipped = sort_frames_for_openfocus(
-                _collect_images(input_source, should_cancel=should_cancel), self.sort_mode)
+            frames, flipped = sort_frames_for_openfocus(_collect_images(input_source, should_cancel=should_cancel), self.sort_mode)
         else:
             return input_source
         if flipped:
             logger.info("stack frames reversed per sort mode 'desc' "
-                        "(OpenFocus family: base reference / depth labels now "
-                        "anchor to the other end).")
+                        "(OpenFocus family: base reference / depth labels now anchor to the other end).")
         return frames
 
-    def _exposure_gains_for_source(self, input_source, should_cancel=None,
-                                   *, normalize_uint16=False, reference_index=0,
-                                   thread_count=None):
-        """Gains for a stack, using parallel RAW proxies or cached/reuse-only strips."""
-        from concurrent.futures import ThreadPoolExecutor
-        from contextlib import nullcontext
-        from core import frame_resolution_cache as _frc, resource_policy as _policy
-        from core.frame_storage import capture_scratch, frame_region, run_with_scratch
-        from core.raw_proxy import (
-            apply_proxy_geometry_ops,
-            decode_raw_rgb_proxy,
-            unwrap_raw_geometry_chain,
-        )
-        from core.registration import RegistrationCancelled
-        from core.source_frames import (
-            PreparedFrame,
-            RetainedFrame,
-            SourceFrame,
-            frame_resolution_bytes,
-            resolve_frame,
-            without_source_cache_growth,
-        )
+    def _exposure_gains_for_source(self, input_source, should_cancel=None, *,
+                                   normalize_uint16=False, reference_index=0, thread_count=None):
         from utils.image_utils import _exposure_gain_for_means, _exposure_mean
-
-        def check_cancel():
-            if should_cancel is not None and should_cancel():
-                raise RegistrationCancelled()
-
-        check_cancel()
-        if isinstance(input_source, str):
+        _check_cancel(should_cancel)
+        if isinstance(input_source, str) or not input_source:
             return []
-        frames = list(input_source)
-        if not frames:
-            return []
-
-        scope = _frc.current()
-        match_rgb = self.exposure_match_rgb
+        frames, scope, match_rgb = list(input_source), _frc.current(), self.exposure_match_rgb
         large_stack = not _frc.within_retention_limit(frames)
-
-        def _measure_frame(frame):
-            check_cancel()
+        def _measure(frame):
+            _check_cancel(should_cancel)
             if isinstance(frame, np.ndarray):
-                return _exposure_mean(
-                    frame, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb,
-                )
-            cached = None
-            if scope is not None:
-                cached = scope.get(frame, should_cancel=should_cancel)
-            if cached is None and isinstance(frame, SourceFrame):
-                cached = frame.cached_pixels()
+                return _exposure_mean(frame, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+            cached = (scope.get(frame, should_cancel=should_cancel) if scope is not None else None) or (
+                frame.cached_pixels() if isinstance(frame, source_frames.SourceFrame) else None)
             if cached is not None:
-                with frame_region(cached) as pixels:
-                    return _exposure_mean(
-                        pixels, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb,
-                    )
-            if not isinstance(frame, (RetainedFrame, PreparedFrame)):
-                chain = unwrap_raw_geometry_chain(frame)
-                if chain is not None:
-                    root_source, ops = chain
-                    proxy = decode_raw_rgb_proxy(
-                        root_source, 1024, dtype=root_source.dtype, should_cancel=should_cancel,
-                    )
-                    if proxy is not None:
-                        warped = apply_proxy_geometry_ops(
-                            proxy, root_source.shape, ops, should_cancel=should_cancel,
-                        )
-                        del proxy
-                        if warped is not None:
-                            return _exposure_mean(
-                                warped, should_cancel,
-                                normalize_uint16=normalize_uint16, match_rgb=match_rgb,
-                            )
-            reuse = (
-                scope.reuse_only()
-                if isinstance(scope, _frc.ScopedCache) and (large_stack or not isinstance(frame, SourceFrame))
-                else nullcontext()
-            )
-            no_growth = without_source_cache_growth() if large_stack else nullcontext()
-            with reuse, no_growth:
-                with frame_region(resolve_frame(frame, should_cancel=should_cancel)) as pixels:
-                    return _exposure_mean(
-                        pixels, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb,
-                    )
-
-        requested_threads = 0
-        if thread_count is not None:
-            try:
-                requested_threads = int(thread_count)
-            except (TypeError, ValueError):
-                requested_threads = 0
-        if len(frames) == 1 or requested_threads == 1:
-            means = [_measure_frame(frame) for frame in frames]
+                with _fs.frame_region(cached) as pixels:
+                    return _exposure_mean(pixels, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+            if (pm := _raw_proxy_exposure_mean(frame, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)) is not None:
+                return pm
+            with _reuse_only_ctx(large_stack or not isinstance(frame, source_frames.SourceFrame)), (
+                    source_frames.without_source_cache_growth() if large_stack else nullcontext()), _fs.frame_region(
+                    source_frames.resolve_frame(frame, should_cancel=should_cancel)) as pixels:
+                return _exposure_mean(pixels, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+        try:
+            req_threads = int(thread_count) if thread_count is not None else 0
+        except (TypeError, ValueError):
+            req_threads = 0
+        workers = 1 if (len(frames) == 1 or req_threads == 1) else min(4, len(frames), max(1, os.cpu_count() or 1))
+        if workers > 1 and req_threads > 0:
+            workers = min(workers, req_threads)
+        if workers > 1:
+            def _worker_bytes(f):
+                if isinstance(f, (np.ndarray, source_frames.RetainedFrame, source_frames.PreparedFrame)) or (
+                        scope is not None and scope.get(f, should_cancel=should_cancel) is not None) or (
+                        isinstance(f, source_frames.SourceFrame) and f.cached_pixels() is not None):
+                    return 0
+                chain = raw_proxy.unwrap_raw_geometry_chain(f)
+                return max(raw_proxy.estimate_raw_proxy_decode_bytes(chain[0], 1024, is_luma=False),
+                           raw_proxy.estimate_raw_full_decode_bytes(chain[0])) if chain is not None else source_frames.frame_resolution_bytes(f)
+            if (wb := max((_worker_bytes(f) for f in frames), default=0)) > 0 and (snap := policy.probe_memory()).ram_known:
+                workers = max(1, min(workers, int(policy.ram_ceiling(snap) // max(1, wb))))
+        if workers <= 1:
+            means = [_measure(f) for f in frames]
         else:
-            cpu_cap = min(4, len(frames), max(1, os.cpu_count() or 1))
-            if requested_threads > 0:
-                cpu_cap = min(cpu_cap, requested_threads)
-            from core.raw_proxy import estimate_raw_full_decode_bytes, estimate_raw_proxy_decode_bytes
-
-            def _exposure_worker_bytes(f):
-                if isinstance(f, (np.ndarray, RetainedFrame, PreparedFrame)):
-                    return 0
-                if (scope is not None and scope.get(f, should_cancel=should_cancel) is not None) or (
-                    isinstance(f, SourceFrame) and f.cached_pixels() is not None
-                ):
-                    return 0
-                chain = unwrap_raw_geometry_chain(f)
-                if chain is not None:
-                    root_source, _ = chain
-                    return max(
-                        estimate_raw_proxy_decode_bytes(root_source, 1024, is_luma=False),
-                        estimate_raw_full_decode_bytes(root_source),
-                    )
-                return frame_resolution_bytes(f)
-
-            worker_bytes = max((_exposure_worker_bytes(f) for f in frames), default=0)
-            workers = cpu_cap
-            if worker_bytes > 0:
-                snap = _policy.probe_memory()
-                if snap.ram_known:
-                    ceiling = _policy.ram_ceiling(snap)
-                    workers = max(1, min(cpu_cap, int(ceiling // max(1, worker_bytes))))
-            if workers <= 1:
-                means = [_measure_frame(frame) for frame in frames]
-            else:
-                scratch = capture_scratch()
-                with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='openfocus-exp') as pool:
-                    futures = [pool.submit(run_with_scratch, scratch, _measure_frame, frame)
-                               for frame in frames]
-                    try:
-                        means = []
-                        for fut in futures:
-                            check_cancel()
-                            means.append(fut.result())
-                    finally:
-                        for fut in futures:
-                            fut.cancel()
+            scratch = capture_scratch()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix='openfocus-exp') as pool:
+                futures = [pool.submit(run_with_scratch, scratch, _measure, f) for f in frames]
+                try:
+                    means = [(_check_cancel(should_cancel), fut.result())[1] for fut in futures]
+                finally:
+                    for fut in futures:
+                        fut.cancel()
         target = means[reference_index]
-        return [_exposure_gain_for_means(mean, target) for mean in means]
+        return [_exposure_gain_for_means(m, target) for m in means]
 
-
-    def _apply_base_correction(self, fused, input_source, exposure_gains=None,
-                               deferred_exposure=False, *, should_cancel=None, thread_count=None):
-        """out += LP(I_base) − LP(out)：细节层不动，基底低频对齐参考帧。
-
-        这是用户显式选择 base_frame='last'/'first' 时的可选后处理，
-        默认 'none' 不做事。参考帧本身要套用与融合输入相同的曝光增益，
-        否则开启 exposure_match 后这一步会把旧的曝光又拉回来。
-        """
+    def _apply_base_correction(self, fused, input_source, exposure_gains=None, deferred_exposure=False, *,
+                               should_cancel=None, thread_count=None):
         if fused is None or self.base_frame == "none":
             return fused
-        from core.registration import _check_cancel
-        from core.resource_policy import require_memory
-        require_memory(fused.size * 4 * 6, user_limit=memory_budget_bytes())
-        which = self.base_frame
-        base = self._base_frame_image(input_source, which, exposure_gains, deferred_exposure,
-                                      should_cancel=should_cancel)
-        if base is None:
-            return fused
         import cv2
+        from utils.memory import scoped_opencv_threads
+        policy.require_memory(fused.size * 24, user_limit=memory_budget_bytes())
+        if (base := self._base_frame_image(input_source, self.base_frame, exposure_gains, deferred_exposure, should_cancel=should_cancel)) is None:
+            return fused
         if self.descriptor.promotes_color:
             from fusion_methods.dct import _ensure_color_image
             base = _ensure_color_image(base)
         elif base.ndim == 3 and fused.ndim == 3:
             base = base[:, :, :fused.shape[2]]
         if base.shape[:2] != fused.shape[:2]:
-            interpolation = getattr(cv2, f'INTER_{self.descriptor.resize_interpolation.upper()}')
             base = cv2.resize(base, (fused.shape[1], fused.shape[0]),
-                              interpolation=interpolation)
-        # OpenCV drops singleton channel axes during GaussianBlur.
+                              interpolation=getattr(cv2, f'INTER_{self.descriptor.resize_interpolation.upper()}'))
         if base.ndim == 3 and base.shape[2] == 1:
             base = base[:, :, 0]
-        out = fused if fused.dtype == np.float32 else fused.astype(np.float32)
-        sigma = float(self.BASE_CORRECTION_SIGMA)
+        out, sigma = (fused if fused.dtype == np.float32 else fused.astype(np.float32)), float(self.BASE_CORRECTION_SIGMA)
         _check_cancel(should_cancel)
-        from utils.memory import scoped_opencv_threads
-
         with scoped_opencv_threads(thread_count or None):
             low_out = cv2.GaussianBlur(out, (0, 0), sigma)
             _check_cancel(should_cancel)
             low_base = cv2.GaussianBlur(base, (0, 0), sigma)
         _check_cancel(should_cancel)
-        if low_base.ndim == 2 and low_out.ndim == 3:
-            low_base = low_base[:, :, None]
-        elif low_base.ndim == 3 and low_out.ndim == 2:
-            low_base = low_base[:, :, 0]
+        low_base = low_base[:, :, None] if low_base.ndim == 2 and low_out.ndim == 3 else (
+            low_base[:, :, 0] if low_base.ndim == 3 and low_out.ndim == 2 else low_base)
         np.subtract(low_base, low_out, out=low_out)
         corrected = low_out.reshape(out.shape)
         np.add(out, corrected, out=corrected)
@@ -1003,160 +615,344 @@ class MultiFocusFusion:
         return corrected.astype(fused.dtype, copy=False)
 
     def _validate_dct_environment(self) -> None:
-        """验证DCT融合依赖"""
         try:
             import cv2  # noqa: F401
-        except ImportError as exc:  # pragma: no cover - env dependency
-            raise RuntimeError(
-                "DCT fusion requires OpenCV. Install it with: pip install opencv-python-headless"
-            ) from exc
-
-        if self.use_gpu and not self.descriptor.opencl:
-            logger.info("DCT fusion currently runs on CPU only; switching to CPU mode.")
-            self.use_gpu = False
+        except ImportError as exc:
+            raise RuntimeError("DCT fusion requires OpenCV. Install it with: pip install opencv-python-headless") from exc
+        self._validate_spatial_environment()
 
     def _validate_transform_environment(self) -> None:
-        """验证变换域融合依赖"""
-        dtcwt_available = False
-
-        dtcwt_spec = importlib.util.find_spec("dtcwt")
-        if dtcwt_spec:
+        if importlib.util.find_spec("dtcwt"):
             importlib.import_module("dtcwt")
-            dtcwt_available = True
-
-        if not dtcwt_available:
-            raise RuntimeError(
-                "DTCWT fusion requires dtcwt, scipy and six. On Python 3.13+ "
-                "install six, then install dtcwt==0.14.0 with --no-deps; "
-                "see the user manual for the upstream NumPy constraint."
-            )
+            return
+        raise RuntimeError(
+            "DTCWT fusion requires dtcwt, scipy and six. On Python 3.13+ "
+            "install six, then install dtcwt==0.14.0 with --no-deps; see the user manual for the upstream NumPy constraint.")
 
     def _validate_spatial_environment(self) -> None:
-        """验证空间域融合依赖"""
         if self.use_gpu and not self.descriptor.opencl:
             logger.info("%s fusion runs on CPU only; switching to CPU mode.", self.descriptor.display_name)
             self.use_gpu = False
 
     def _validate_ai_environment(self) -> None:
-        """Verify the runtime dependency before the job chooses its device."""
-        name = self.descriptor.display_name
         if not is_ai_fusion_available():
-            raise RuntimeError(
-                f"{name} fusion requires ONNX Runtime. Install it with: pip install onnxruntime"
-            )
+            raise RuntimeError(f"{self.descriptor.display_name} fusion requires ONNX Runtime. Install it with: pip install onnxruntime")
 
-    
-    def fuse(self,
-             input_source: Union[str, List[np.ndarray]],
-             img_resize: Optional[Tuple[int, int]] = None,
-             should_cancel=None,
-             progress_callback=None,
-             *, cpu_fallback_callback=None,
-             **kwargs) -> np.ndarray:
+    def fuse(self, input_source: Union[str, List[np.ndarray]], img_resize: Optional[Tuple[int, int]] = None,
+             should_cancel=None, progress_callback=None, *, cpu_fallback_callback=None, **kwargs) -> np.ndarray:
         """Fuse under one cancellable lease, including preparation and publication."""
-        from core.resource_policy import heavy_job
-        from core.registration import (RegistrationCancelled, deferred_alignment_timer,
-                                       deferred_ecc_warp_accelerator)
-        from core.frame_storage import scratch_directory
-        from utils.logging_setup import log_operation, image_result_details
-        from contextlib import nullcontext
-
-        self.fusion_details = None
-        inference = nullcontext()
+        from core.registration import deferred_alignment_timer, deferred_ecc_warp_accelerator
+        from utils.logging_setup import image_result_details, log_operation
+        self.fusion_details, inference = None, nullcontext()
         if self.descriptor.neural:
             from fusion_methods import neural_runtime
             inference = neural_runtime.inference_job(on_cpu_fallback=cpu_fallback_callback)
-        with heavy_job(should_cancel), inference, scratch_directory(), log_operation(
-                'fusion', method=self.algorithm,
-                checkpoint=kwargs.get('model_path') or self.descriptor.weights,
+        with policy.heavy_job(should_cancel), inference, _fs.scratch_directory(), log_operation(
+                'fusion', method=self.algorithm, checkpoint=kwargs.get('model_path') or self.descriptor.weights,
                 use_gpu=self.use_gpu, tile_enabled=self.tile_enabled) as operation:
-            self._actual_device = None
-            self._fallback_reasons = ()
-            self.ecc_warp_device = None
-            self.registration_warp_devices = {}
-            self.deferred_alignment_seconds = 0.0
+            self._actual_device = self.ecc_warp_device = None
+            self._fallback_reasons, self.registration_warp_devices, self.deferred_alignment_seconds = (), {}, 0.0
             try:
                 for attempt in range(2):
                     try:
-                        with (deferred_alignment_timer() as align_timer,
-                              deferred_ecc_warp_accelerator(self.use_gpu) as warp):
-                            result = self._fuse_under_lease(
-                                input_source, img_resize, should_cancel, progress_callback,
-                                ecc_warp=warp, **kwargs)
-                    except MemoryError:
-                        if (attempt or self.algorithm != 'stackmffv4'
-                                or not neural_runtime.reclaim_reused_v4_cuda_worker()):
-                            raise
-                    else:
+                        with deferred_alignment_timer() as align_timer, deferred_ecc_warp_accelerator(self.use_gpu) as warp:
+                            result = self._fuse_under_lease(input_source, img_resize, should_cancel, progress_callback, ecc_warp=warp, **kwargs)
                         break
-                    log_debug('v4_retry_after_releasing_cuda_worker')
-                    neural_runtime.start_inference_job()
+                    except MemoryError:
+                        if attempt or self.algorithm != 'stackmffv4' or not neural_runtime.reclaim_reused_v4_cuda_worker():
+                            raise
+                        log_debug('v4_retry_after_releasing_cuda_worker')
+                        neural_runtime.start_inference_job()
             except RegistrationCancelled:
                 operation.cancel()
                 raise
             self.deferred_alignment_seconds = align_timer.elapsed
             if align_timer.warps:
-                _profile().set('deferred_alignment', seconds=round(align_timer.elapsed, 6),
-                               warps=align_timer.warps)
+                _profile().set('deferred_alignment', seconds=round(align_timer.elapsed, 6), warps=align_timer.warps)
             if warp is not None and warp.gpu_warps:
                 self.ecc_warp_device = ('CPU / ' if warp.cpu_warps else '') + warp.device_name
                 self.registration_warp_devices = warp.devices_by_method
-                _profile().set('ecc_warp', device=self.ecc_warp_device,
-                               accelerated=warp.gpu_warps, cpu=warp.cpu_warps)
-                log_action('deferred_ecc_warp', device=self.ecc_warp_device,
-                           accelerated=warp.gpu_warps, cpu=warp.cpu_warps)
+                _profile().set('ecc_warp', device=self.ecc_warp_device, accelerated=warp.gpu_warps, cpu=warp.cpu_warps)
+                log_action('deferred_ecc_warp', device=self.ecc_warp_device, accelerated=warp.gpu_warps, cpu=warp.cpu_warps)
             cpu_fallback = False
             if self.descriptor.neural:
                 self._actual_device = neural_runtime.actual_device_report()
-                diagnostics = neural_runtime.device_diagnostics()
-                self._fallback_reasons = diagnostics['fallback_reasons']
-                cpu_fallback = diagnostics['fallback_cpu']
+                diag = neural_runtime.device_diagnostics()
+                self._fallback_reasons, cpu_fallback = diag['fallback_reasons'], diag['fallback_cpu']
             if self.fusion_details is not None:
-                self.fusion_details = replace(
-                    self.fusion_details, device=self._actual_device or 'CPU',
-                    cpu_fallback=cpu_fallback, fallback_reasons=self._fallback_reasons)
+                self.fusion_details = replace(self.fusion_details, device=self._actual_device or 'CPU',
+                                              cpu_fallback=cpu_fallback, fallback_reasons=self._fallback_reasons)
             log_action('fusion_result', method=self.algorithm,
                        checkpoint=kwargs.get('model_path') or self.descriptor.weights,
                        device=self._actual_device or 'CPU', **image_result_details(result))
             return result
 
-    def _fuse_under_lease(self, input_source, img_resize, should_cancel,
-                          progress_callback, *, ecc_warp=None, **kwargs):
-        from core import resource_policy as policy
-        from core.registration import RegistrationCancelled
+    def _resolve_lease_input(self, input_source, img_resize, streaming_sources, should_cancel, thread_count):
+        if streaming_sources and isinstance(input_source, str) and os.path.isdir(input_source):
+            input_source = [f for name in _list_dir_images(input_source)
+                            for f in (_check_cancel(should_cancel), source_frames.scan_source(
+                                os.path.join(input_source, name), header_only=True,
+                                should_cancel=lambda: bool(_check_cancel(should_cancel))))[1]]
+        native_neural_tiles = False
+        if isinstance(input_source, str) and os.path.isdir(input_source):
+            if not (names := _list_dir_images(input_source)):
+                raise ValueError(f"No image files found in directory: {input_source}")
+            paths = [os.path.join(input_source, n) for n in names]
+            if headers := source_frames.scratch_source_headers(paths, should_cancel):
+                input_bytes = sum(f.nbytes for f in headers)
+                _fs.select_scratch(input_bytes, paths, preferred_size=input_bytes + _fs.estimate_fusion_space(headers, self.exposure_match))
+            frames = _crop_dir_frames(input_source, names, None, memory_budget_bytes(), should_cancel, store_output=True)
+            return frames, [(f.size, f.dtype) for f in frames], native_neural_tiles
+        if not isinstance(input_source, (list, tuple)) or not len(input_source):
+            raise ValueError("Fusion requires a non-empty image stack or directory")
+        if streaming_sources:
+            input_source, snapshot_bytes = list(input_source), 0
+            if self.descriptor.neural and self.tile_enabled:
+                snapshot_bytes = sum(f.nbytes for f in input_source)
+                prep_bytes = 4 * sum(f.size for f in input_source) if any(f.dtype == np.uint16 for f in input_source) else snapshot_bytes
+                native_neural_tiles = img_resize is None and prep_bytes > _PREPARED_CACHE_BYTES
+                if not native_neural_tiles:
+                    snapshot_bytes += _fs.estimate_fusion_space(input_source, self.exposure_match)
+            elif self.algorithm == 'openfocus_b':
+                snapshot_bytes = sum(f.nbytes for f in input_source) + input_source[0].shape[0] * input_source[0].shape[1] * 48
+            source_frames.select_frame_scratch(
+                input_source,
+                preferred_size=snapshot_bytes if self.descriptor.neural else _fs.estimate_fusion_space(input_source, self.exposure_match) + snapshot_bytes,
+                should_cancel=should_cancel)
+        else:
+            with _profile().stage('materialize'):
+                input_source = source_frames.materialize_frames(
+                    input_source, should_cancel, preferred_staging_bytes=_fs.estimate_fusion_space(input_source, self.exposure_match),
+                    thread_count=thread_count, resource_preference=self.resource_preference)
+        frame_specs = [(f.size, f.dtype) for f in input_source]
+        def validate_alpha(pixels):
+            if image_loader._has_transparency(pixels):
+                raise image_loader.UnsupportedTransparency("Transparent frames require the CLI PNG workflow")
+            return pixels[:, :, :3]
+        for i, frame in enumerate(input_source):
+            _check_cancel(should_cancel)
+            if frame.ndim == 3 and frame.shape[2] == 4:
+                if streaming_sources:
+                    input_source[i] = source_frames.process_frame(frame, validate_alpha, shape=frame.shape[:2] + (3,),
+                                                                  should_cancel=should_cancel, scratch_bytes=0)
+                else:
+                    validate_alpha(frame)
+        return input_source, frame_specs, native_neural_tiles
 
-        def check_cancel():
-            if should_cancel is not None and should_cancel():
-                raise RegistrationCancelled()
+    def _run_full_frame_with_plan(self, spec, input_source, img_resize, first, h, w, count,
+                                  mask_regions, single_pass_native_reuse, streaming_sources,
+                                  should_cancel, progress_callback, live_preview, kwargs):
+        req_threads = kwargs.get('thread_count')
+        if not spec.neural:
+            height, width = max(h, img_resize[1] if img_resize else h), max(w, img_resize[0] if img_resize else w)
+            native_fam, estimates, fixed, per_worker, decode_peak = self.algorithm in _OPENFOCUS_FAMILY, {}, 0, 0, 0
+            if spec.resource_estimator:
+                fixed, per_worker = resolve_runner(spec.resource_estimator)(height, width, kwargs, count)
+                if streaming_sources:
+                    if native_fam and img_resize is None and all(f.dtype in (np.uint8, np.uint16) for f in input_source):
+                        per_worker = min(per_worker, policy.frame_ram_budget(policy.probe_memory()))
+                    decode_peak = max(source_frames.frame_resolution_bytes(f) for f in input_source)
+                    per_worker += decode_peak
+                    if not native_fam:
+                        fixed += source_frames.source_cache_growth_bytes(input_source)
+                estimates = {'fixed_bytes': fixed, 'per_worker_bytes': per_worker}
+            workload_kw = dict(algorithm=self.algorithm, frames=count, height=height, width=width, channels=3,
+                               itemsize=np.dtype(first.dtype).itemsize)
+            try:
+                plan = policy.plan_execution(
+                    policy.Workload(**workload_kw, outer_tasks=count if spec.parallel_frames else 1, **estimates),
+                    preference=self.resource_preference, user_threads=req_threads, ram_budget_override=memory_budget_bytes())
+            except policy.ResourceLimitError:
+                if img_resize is not None or not native_fam or not policy.probe_memory().ram_known:
+                    raise
+                import gc
+                source_frames.SOURCE_CACHE.clear()
+                gc.collect()
+                budget_now = memory_budget_bytes()
+                cap_worker = min(per_worker, min(height, 128) * width * 64)
+                min_worker = max(1, (decode_peak or cap_worker) if streaming_sources else cap_worker)
+                if budget_now <= 0 or fixed + min_worker > budget_now:
+                    raise
+                plan = policy.plan_execution(
+                    policy.Workload(**workload_kw, outer_tasks=1, fixed_bytes=fixed, per_worker_bytes=min_worker),
+                    preference=self.resource_preference, user_threads=1, ram_budget_override=budget_now)
+                log_action('openfocus_low_ram_degrade', algorithm=self.algorithm, required_bytes=fixed + min_worker, budget_bytes=budget_now)
+            kwargs['thread_count'] = plan.native_threads if native_fam else plan.workers
+            if spec.ordered_plan:
+                kwargs['execution_plan'] = plan
+        kwargs.update(should_cancel=should_cancel, progress_callback=progress_callback)
+        if spec.supports_live_preview and live_preview is not None:
+            kwargs['live_preview'] = live_preview
+        run_input, prefetcher = input_source, None
+        if streaming_sources and self.algorithm in ('openfocus_a', 'openfocus_c') and not mask_regions and req_threads != 1:
+            run_input, prefetcher = _prepare_raw_prefetch_sources(
+                input_source, should_cancel, image_shape=(h, w), use_gpu=bool(self.use_gpu), allow_pool=True, requested_thread_count=req_threads)
+        with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('full_frame'):
+            if prefetcher is not None:
+                prefetcher.start()
+            try:
+                return resolve_runner(spec.runner)(self, run_input, img_resize, **kwargs)
+            finally:
+                if prefetcher is not None:
+                    prefetcher.close()
 
-        check_cancel()
-        from core.source_frames import SOURCE_CACHE
-        SOURCE_CACHE.adapt_to_memory()
+    def _apply_lease_exposure(self, input_source, *, native_codes, streaming_sources, deferred_exposure,
+                              native_u16_backend, native_u16_algo, normalize_with_gain, processed_reference,
+                              normalized_owned, single_pass_native_reuse, requested_thread_count, should_cancel):
+        from core.registration import deferred_warp_threads
+        scope_ctx = deferred_warp_threads(policy.native_thread_ceiling(self.resource_preference, requested_thread_count))
+        if native_codes:
+            scope = _frc.current()
+            with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('exposure_gains'), scope_ctx:
+                ref = input_source[processed_reference] if processed_reference is not None and isinstance(input_source, list) else None
+                proxy_target = (_raw_proxy_exposure_mean(ref, should_cancel, normalize_uint16=True, match_rgb=self.exposure_match_rgb)
+                                if ref is not None and (scope is None or scope.get(ref, should_cancel=should_cancel) is None) else None)
+                if proxy_target is not None:
+                    store_src = _frc.within_retention_limit(input_source) and not single_pass_native_reuse
+                    input_source = [
+                        source_frames.process_frame(
+                            f, source_frames._ExposureGain(1.0 if f is ref else None, proxy_target, should_cancel),
+                            store_source=store_src, should_cancel=should_cancel,
+                            scratch_bytes=f.nbytes + source_frames._exposure_workspace_bytes(f))
+                        for f in input_source]
+                else:
+                    input_source = source_frames.match_exposure_frames(
+                        input_source, should_cancel, reference_index=processed_reference, match_rgb=self.exposure_match_rgb)
+            return input_source, None
+        with _profile().stage('exposure_gains'), scope_ctx:
+            gains = self._exposure_gains_for_source(
+                input_source, should_cancel, reference_index=processed_reference,
+                normalize_uint16=deferred_exposure or native_u16_backend or normalize_with_gain, thread_count=requested_thread_count)
+        _check_cancel(should_cancel)
+        if streaming_sources and not deferred_exposure:
+            input_source = source_frames.exposure_frames(
+                input_source, gains, should_cancel, normalize=normalize_with_gain and not (native_u16_algo and all(g == 1.0 for g in gains)))
+            if not self.retain_aligned_pixels:
+                input_source = [replace(f, store_source=False) if type(f) is source_frames.ProcessedFrame else f for f in input_source]
+        elif gains is not None and isinstance(input_source, list) and not deferred_exposure:
+            matched = []
+            for frame, gain in zip(input_source, gains):
+                _check_cancel(should_cancel)
+                if gain == 1.0:
+                    matched.append(frame)
+                    continue
+                adjusted = frame if id(frame) in normalized_owned else create_frame(frame.shape, frame.dtype)
+                for y in range(0, frame.shape[0], 128):
+                    _check_cancel(should_cancel)
+                    adjusted[y:y + 128] = apply_exposure_gain(frame[y:y + 128], gain)
+                matched.append(adjusted)
+            input_source = matched
+        return input_source, gains
+
+    def _snapshot_native_sources(self, input_source, native_sources, preparation_options, spec,
+                                 img_resize, h, w, height, width, count, needs_tiles,
+                                 can_proxy_b_depth, large_native_stack, progress_callback,
+                                 ecc_warp, kwargs, should_cancel):
+        indices = [i for i, f in enumerate(input_source) if isinstance(_root_source_frame(f), source_frames.SourceFrame)]
+        method_b = self.algorithm == 'openfocus_b'
+        required = stage = method_b and self.tile_enabled and needs_tiles and img_resize is None
+        if indices and not required:
+            fixed, worker = resolve_runner(spec.resource_estimator)(max(h, height), max(w, width), kwargs, count)
+            decode, budget = max(source_frames.frame_resolution_bytes(f) for f in input_source), memory_budget_bytes()
+            if img_resize is None and all(f.dtype in (np.uint8, np.uint16) for f in input_source):
+                worker = min(worker, policy.frame_ram_budget(policy.probe_memory()))
+            required = fixed + worker + decode > budget
+            expensive = max(128 * 1024 ** 2, min(budget // 4, FRAME_RAM_BUDGET_BYTES))
+            total_disk = sum(int(getattr(input_source[i], 'nbytes', 0)) for i in indices) if method_b else 0
+            has_disk = (method_b and 32 * 1024 * 1024 <= total_disk <= _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES
+                        and any(isinstance(input_source[i], source_frames.ProcessedFrame) for i in indices)
+                        and _fs.assess_scratch(0, total_disk, 0).get('status') == 'ok')
+            proxy_b = can_proxy_b_depth or (
+                method_b and img_resize is None and h >= 256 and w >= 256 and not self.retain_preparation
+                and all(raw_proxy.unwrap_raw_geometry_chain(f) is not None for f in input_source))
+            stage = required if proxy_b else (required or has_disk or (
+                method_b and decode > expensive and any(source_frames.frame_resolution_bytes(input_source[i]) > expensive for i in indices)))
+        if indices and stage:
+            sources = [input_source[i] for i in indices]
+            try:
+                with (_reuse_only_ctx(large_native_stack or not self.retain_aligned_pixels),
+                      source_frames.without_source_cache_growth(),
+                      _profile().stage('snapshot_openfocus_b' if method_b else 'snapshot_native_sources')):
+                    prepared = source_frames.materialize_for_repeated_access(
+                        sources, should_cancel, thread_count=kwargs.get('thread_count', 0),
+                        resource_preference=self.resource_preference, progress_callback=getattr(progress_callback, 'preparation', None),
+                        required=required, staging_bytes=height * width * 48, parallel_processed=not large_native_stack)
+            except _fs.ScratchSpaceError:
+                if required:
+                    raise
+                log_debug('fusion_b_snapshots_skipped', reason='scratch write failed')
+                prepared = sources
+            if prepared is not sources:
+                if ecc_warp is not None:
+                    ecc_warp.close()
+                input_source = list(input_source)
+                for idx, frame in zip(indices, prepared):
+                    input_source[idx] = frame
+                source_frames.SOURCE_CACHE.clear()
+        if native_sources is not None and all(isinstance(f, source_frames.PreparedFrame) or source_frames.is_direct_rgb_tiff(f) for f in input_source):
+            return input_source, source_frames.NativePreparedCache(input_source, native_sources, preparation_options)
+        return input_source, None
+
+    @staticmethod
+    def _validate_streaming_sources(sources, should_cancel):
+        for frame in sources:
+            _check_cancel(should_cancel)
+            source_frames.validate_frame_source(frame)
+
+    def _lookup_prepared_cache(self, input_source, identity_sources, h, w, img_resize,
+                               processed_reference, tile_raw_exposure, should_cancel):
+        cached, cached_gains, native_sources = self.prepared_cache, None, None
+        options = (self.exposure_match, self.sort_mode, img_resize, processed_reference,
+                   self.exposure_match and self.exposure_match_rgb)
+        if (self.algorithm == 'openfocus_b' and self.retain_preparation
+                and sum(f.nbytes for f in input_source) + h * w <= _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES):
+            native_sources = source_frames.NativePreparedCache.source_identities(identity_sources, should_cancel)
+        reuse_native = isinstance(cached, source_frames.NativePreparedCache) and cached.options == options and cached.matches(native_sources)
+        native_cache = cached if reuse_native else None
+        if isinstance(cached, source_frames.NativePreparedCache):
+            if reuse_native:
+                cached = cached.frames
+                log_action('fusion_b_preparation_reused', frames=len(cached))
+            else:
+                cached = self.prepared_cache = None
+        elif isinstance(cached, source_frames.TileExposureCache) and cached.options == options and (cached.gains is not None) == tile_raw_exposure:
+            cached_gains, cached = cached.gains, cached.frames
+        else:
+            cached = self.prepared_cache = None
+        return cached, cached_gains, native_sources, native_cache, reuse_native, options
+
+    def _resolve_tiling_flag(self, spec, input_source, streaming_sources, height, width, kwargs):
+        if not (self.tile_enabled and spec.external_tiling_supported):
+            return False
+        if spec.tile_decider:
+            device, ctx = 'CPU', {}
+            if spec.neural:
+                from fusion_methods.neural_runtime import resolve_job_device
+                device = resolve_job_device(self.use_gpu, linear_layers=self.algorithm == 'stackmffv4', model_path=kwargs.get('model_path'))
+            if spec.tile_on_memory_pressure and streaming_sources:
+                ctx = {'parameters': kwargs, 'memory_overhead': max(
+                    source_frames.frame_resolution_bytes(f) for f in input_source) + source_frames.source_cache_growth_bytes(input_source)}
+            return resolve_runner(spec.tile_decider)(input_source, self.tile_threshold, height=height, width=width, device=device, **ctx)
+        return max(height, width) > self.tile_threshold if (spec.external_tiling_default or self.tile_threshold != _DEFAULT_TILE_THRESHOLD) else False
+
+    def _fuse_under_lease(self, input_source, img_resize, should_cancel, progress_callback, *, ecc_warp=None, **kwargs):
+        _check_cancel(should_cancel)
+        source_frames.SOURCE_CACHE.adapt_to_memory()
         self._tile_grid = None
-        supplied = kwargs.pop('parameters', None)
-        values = dict(self.fusion_parameters)
+        supplied, values = kwargs.pop('parameters', None), dict(self.fusion_parameters)
         if supplied is not None:
             resolve_fusion_parameters(self.algorithm, supplied)
             values.update(supplied)
-        parameter_keys = {parameter.key for parameter in self.descriptor.parameters}
+        parameter_keys = {p.key for p in self.descriptor.parameters}
         for key in tuple(kwargs):
             if key in parameter_keys:
                 values[key] = kwargs.pop(key)
-        mask_regions = kwargs.pop('mask_regions', ())
-        mask_focus = []
-        focus_callback = kwargs.get('focus_callback')
+        mask_regions, mask_focus, focus_callback = kwargs.pop('mask_regions', ()), [], kwargs.get('focus_callback')
         if mask_regions and focus_callback is not None:
-            def capture_mask_focus(positions, scale):
-                mask_focus[:] = [positions, scale]
-
-            kwargs['focus_callback'] = capture_mask_focus
-        runtime_keys = {'thread_count', 'model_path', 'execution_plan', 'block_size',
-                        'focus_callback', 'live_preview'}
-        unknown = set(kwargs) - runtime_keys
-        if unknown:
+            kwargs['focus_callback'] = lambda positions, scale: mask_focus.__setitem__(slice(None), [positions, scale])
+        if unknown := set(kwargs) - {'thread_count', 'model_path', 'execution_plan', 'block_size', 'focus_callback', 'live_preview'}:
             raise ValueError(f'Unknown fusion parameters: {sorted(unknown)}')
-        live_preview = kwargs.pop('live_preview', None)
-        parameters = resolve_fusion_parameters(self.algorithm, values)
+        live_preview, parameters = kwargs.pop('live_preview', None), resolve_fusion_parameters(self.algorithm, values)
         kwargs.update(parameters)
         is_dct = self.descriptor.runner == get_fusion('dct').runner
         if is_dct:
@@ -1164,931 +960,224 @@ class MultiFocusFusion:
                 raise ValueError("DCT fusion does not support dynamic resizing. Resize images before processing.")
             if 'block_size' in kwargs:
                 kwargs['block_size'] = max(2, int(kwargs['block_size']))
-        native_codes = self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
-        streaming_sources = self.descriptor.streaming_sources
-        native_neural_tiles = False
-        if streaming_sources and isinstance(input_source, str) and os.path.isdir(input_source):
-            from core.source_frames import scan_source
-            exts = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp', '.tif', '.tiff', '.bmp')
-            paths = [os.path.join(input_source, name) for name in
-                     sorted(os.listdir(input_source), key=natural_sort_key)
-                     if name.lower().endswith(exts)]
-            input_source = []
-            for path in paths:
-                check_cancel()
-                input_source.extend(scan_source(path, header_only=True, should_cancel=check_cancel))
-        if isinstance(input_source, str) and os.path.isdir(input_source):
-            exts = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp',
-                    '.tif', '.tiff', '.bmp')
-            names = [f for f in sorted(os.listdir(input_source), key=natural_sort_key)
-                     if f.lower().endswith(exts)]
-            if not names:
-                raise ValueError(f"No image files found in directory: {input_source}")
-            from core.image_loader import admit_image_decode, decode_image
-            from core.frame_storage import estimate_fusion_space, select_scratch
-            from core.source_frames import scratch_source_headers
-
-            paths = [os.path.join(input_source, name) for name in names]
-            headers = scratch_source_headers(paths, should_cancel)
-            input_bytes = sum(frame.nbytes for frame in headers)
-            if headers:
-                staging = estimate_fusion_space(headers, self.exposure_match)
-                select_scratch(input_bytes, paths,
-                               preferred_size=input_bytes + staging)
-            frame_specs = []
-            first = None
-            frames = []
-            for name in names:
-                check_cancel()
-                path = os.path.join(input_source, name)
-                admit_image_decode(path, user_limit=memory_budget_bytes())
-                frame = decode_image(path)
-                if frame is None:
-                    raise RuntimeError(f"Unable to read image: {name}")
-                frame_specs.append((frame.size, frame.dtype))
-                frames.append(store_frame(frame))
-                if first is None:
-                    first = frames[-1]
-            del frame
-            input_source = frames
-            count = len(frames)
-        elif isinstance(input_source, (list, tuple)) and len(input_source):
-            if streaming_sources:
-                input_source = list(input_source)
-                from core.frame_storage import estimate_fusion_space
-                from core.source_frames import select_frame_scratch
-                snapshot_bytes = 0
-                if self.descriptor.neural and self.tile_enabled:
-                    snapshot_bytes = sum(frame.nbytes for frame in input_source)
-                    prepared_bytes = (4 * sum(frame.size for frame in input_source)
-                                      if any(frame.dtype == np.uint16 for frame in input_source)
-                                      else snapshot_bytes)
-                    native_neural_tiles = img_resize is None and prepared_bytes > _PREPARED_CACHE_BYTES
-                    if not native_neural_tiles:
-                        snapshot_bytes += estimate_fusion_space(input_source, self.exposure_match)
-                elif self.algorithm == 'openfocus_b':
-                    snapshot_bytes = (sum(frame.nbytes for frame in input_source)
-                                      + input_source[0].shape[0] * input_source[0].shape[1] * 48)
-                select_frame_scratch(input_source,
-                    preferred_size=snapshot_bytes if self.descriptor.neural else
-                                   estimate_fusion_space(input_source, self.exposure_match) + snapshot_bytes,
-                    should_cancel=should_cancel)
-            else:
-                from core.frame_storage import estimate_fusion_space
-                from core.source_frames import materialize_frames
-                with _profile().stage('materialize'):
-                    input_source = materialize_frames(
-                        input_source, should_cancel,
-                        preferred_staging_bytes=estimate_fusion_space(input_source, self.exposure_match),
-                        thread_count=kwargs.get('thread_count', 0),
-                        resource_preference=self.resource_preference)
-            first = input_source[0]
-            count = len(input_source)
-            frame_specs = [(frame.size, frame.dtype) for frame in input_source]
-            from core.image_loader import _has_transparency, UnsupportedTransparency
-            def validate_alpha(pixels):
-                if _has_transparency(pixels):
-                    raise UnsupportedTransparency("Transparent frames require the CLI PNG workflow")
-                return pixels[:, :, :3]
-
-            for index, frame in enumerate(input_source):
-                check_cancel()
-                if frame.ndim == 3 and frame.shape[2] == 4:
-                    if streaming_sources:
-                        from core.source_frames import process_frame
-                        input_source[index] = process_frame(frame, validate_alpha,
-                                                           shape=frame.shape[:2] + (3,),
-                                                           should_cancel=should_cancel, scratch_bytes=0)
-                    else:
-                        validate_alpha(frame)
-        else:
-            raise ValueError("Fusion requires a non-empty image stack or directory")
-
+        native_codes, spec = self.algorithm in _OPENFOCUS_FAMILY, self.descriptor
+        streaming_sources = spec.streaming_sources
+        input_source, frame_specs, native_neural_tiles = self._resolve_lease_input(
+            input_source, img_resize, streaming_sources, should_cancel, kwargs.get('thread_count', 0))
+        first, count = input_source[0], len(input_source)
         if not self.use_gpu and self.algorithm in ('openfocus_b', 'openfocus_c'):
             from fusion_methods._depth_kernel import prepare_depth_kernel
-            smoothing = kwargs['smoothing']
-            prepare_depth_kernel(guided=smoothing is None or smoothing > 0,
-                                 should_cancel=should_cancel)
-
+            prepare_depth_kernel(guided=kwargs['smoothing'] is None or kwargs['smoothing'] > 0, should_cancel=should_cancel)
         h, w = first.shape[:2]
-        spec = self.descriptor
         exposure_reference = self.exposure_reference_for(count)
-        processed_reference = exposure_reference
-        if exposure_reference is not None and spec.sort_frames and self.sort_mode == 'desc':
-            processed_reference = count - 1 - exposure_reference
-        width, height = ((int(img_resize[0]), int(img_resize[1])) if img_resize
-                         else (w, h))
-        needs_tiles = False
+        processed_reference = (count - 1 - exposure_reference
+                               if exposure_reference is not None and spec.sort_frames and self.sort_mode == 'desc'
+                               else exposure_reference)
+        width, height = (int(img_resize[0]), int(img_resize[1])) if img_resize else (w, h)
         if spec.runner == get_fusion('dtcwt').runner and img_resize is None:
             from fusion_methods.dtcwt import _check_spatial_shapes
             _check_spatial_shapes(input_source)
-        if self.tile_enabled and spec.external_tiling_supported:
-            if spec.tile_decider:
-                device = 'CPU'
-                if spec.neural:
-                    from fusion_methods.neural_runtime import resolve_job_device
-                    device = resolve_job_device(self.use_gpu, linear_layers=self.algorithm == 'stackmffv4',
-                                                model_path=kwargs.get('model_path'))
-                tile_context = {}
-                if spec.tile_on_memory_pressure:
-                    from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
-                    overhead = (max(frame_resolution_bytes(frame) for frame in input_source)
-                                + source_cache_growth_bytes(input_source)) if streaming_sources else 0
-                    tile_context = {'parameters': kwargs, 'memory_overhead': overhead}
-                needs_tiles = resolve_runner(spec.tile_decider)(
-                    input_source, self.tile_threshold, height=height, width=width,
-                    device=device, **tile_context)
-            elif spec.external_tiling_default or self.tile_threshold != _DEFAULT_TILE_THRESHOLD:
-                needs_tiles = max(height, width) > self.tile_threshold
+        needs_tiles = self._resolve_tiling_flag(spec, input_source, streaming_sources, height, width, kwargs)
         identity_sources = input_source
-        resize_for_tiles = (self.tile_enabled and needs_tiles and img_resize is not None
-                            and self.algorithm not in ('openfocus_b', 'openfocus_c'))
-        from core.frame_resolution_cache import NATIVE_PREPARED_FRAME_LIMIT_BYTES
-        from core.source_frames import NativePreparedCache, TileExposureCache
-        has_uint16 = any(frame.dtype == np.uint16 for frame in input_source)
-        native_neural_tiles = native_neural_tiles and needs_tiles
-        tile_raw_exposure = (self.algorithm in ('stackmffv3', 'stackmffv4') and self.exposure_match
-                             and self.tile_enabled and needs_tiles and img_resize is None
-                             and has_uint16)
-        cached_preparation = self.prepared_cache
-        cached_gains = None
-        native_sources = None
-        preparation_options = (self.exposure_match, self.sort_mode, img_resize,
-                               processed_reference, self.exposure_match and self.exposure_match_rgb)
-        if (self.algorithm == 'openfocus_b' and self.retain_preparation
-                and sum(frame.nbytes for frame in input_source) + h * w
-                <= NATIVE_PREPARED_FRAME_LIMIT_BYTES):
-            native_sources = NativePreparedCache.source_identities(identity_sources, should_cancel)
-        reuse_native = (isinstance(cached_preparation, NativePreparedCache)
-                        and cached_preparation.options == preparation_options
-                        and cached_preparation.matches(native_sources))
-        native_cache = cached_preparation if reuse_native else None
-        if isinstance(cached_preparation, NativePreparedCache):
-            if not reuse_native:
-                cached_preparation = self.prepared_cache = None
-            else:
-                cached_preparation = cached_preparation.frames
-                log_action('fusion_b_preparation_reused', frames=len(cached_preparation))
-        elif (isinstance(cached_preparation, TileExposureCache)
-              and cached_preparation.options == preparation_options
-              and (cached_preparation.gains is not None) == tile_raw_exposure):
-            cached_gains = cached_preparation.gains
-            cached_preparation = cached_preparation.frames
-        else:
-            cached_preparation = self.prepared_cache = None
+        tiling = self.tile_enabled and needs_tiles
+        resize_for_tiles = tiling and img_resize is not None and self.algorithm not in ('openfocus_b', 'openfocus_c')
+        has_uint16, native_neural_tiles = any(f.dtype == np.uint16 for f in input_source), (native_neural_tiles and needs_tiles)
+        tile_raw_exposure = self.algorithm in ('stackmffv3', 'stackmffv4') and self.exposure_match and tiling and img_resize is None and has_uint16
+        cached_preparation, cached_gains, native_sources, native_cache, reuse_native, preparation_options = self._lookup_prepared_cache(
+            input_source, identity_sources, h, w, img_resize, processed_reference, tile_raw_exposure, should_cancel)
         deferred_exposure = tile_raw_exposure or (
-            (not streaming_sources or native_neural_tiles) and self.tile_enabled and needs_tiles
-            and isinstance(input_source, list) and not resize_for_tiles
-            and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')))
-        native_u16_algo = (
-            self.algorithm in ('dct', 'guided_filter', 'gfgfgf', 'dtcwt')
-            and img_resize is None
-            and all(frame.dtype in (np.uint8, np.uint16, np.float32)
-                    for frame in input_source)
-        )
+            (not streaming_sources or native_neural_tiles) and tiling and isinstance(input_source, list)
+            and not resize_for_tiles and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')))
+        native_u16_algo = self.algorithm in _NATIVE_U16_ALGOS and img_resize is None and all(f.dtype in (np.uint8, np.uint16, np.float32) for f in input_source)
         native_u16_backend = native_codes or (native_u16_algo and not self.exposure_match)
         normalize_sources = not deferred_exposure and not native_u16_backend and has_uint16
         normalize_with_gain = normalize_sources and streaming_sources and self.exposure_match
-        preparation = 0
-        for frame in input_source:
-            strip_size = min(frame.shape[0], 128) * int(np.prod(frame.shape[1:]))
-            scratch_itemsize = 4
-            if (self.exposure_match and not deferred_exposure and not normalize_sources
-                    and frame.dtype in (np.uint8, np.uint16)):
-                scratch_itemsize += frame.dtype.itemsize
-            preparation = max(preparation, strip_size * scratch_itemsize)
-        policy.require_memory(preparation, user_limit=memory_budget_bytes())
-        check_cancel()
+        policy.require_memory(max((
+            min(f.shape[0], 128) * int(np.prod(f.shape[1:]))
+            * (4 + (f.dtype.itemsize if self.exposure_match and not deferred_exposure and not normalize_sources and f.dtype in (np.uint8, np.uint16) else 0))
+            for f in input_source), default=0), user_limit=memory_budget_bytes())
+        _check_cancel(should_cancel)
         if not reuse_native:
             with _profile().stage('sort'):
                 input_source = self._maybe_sort_input(input_source, should_cancel)
-        reuse_preparation = reuse_native or (
-            cached_preparation is not None and spec.neural and self.tile_enabled
-            and needs_tiles and streaming_sources and (tile_raw_exposure or not native_neural_tiles))
-        before_snapshot = input_source
-        large_native_stack = native_codes and sum(frame.nbytes for frame in input_source) > _PREPARED_CACHE_BYTES
-        if not reuse_preparation and (native_neural_tiles or large_native_stack
-                                      or (streaming_sources and not native_codes)):
-            from core.source_frames import map_native_rgb_tiffs
+        reuse_preparation = reuse_native or (cached_preparation is not None and spec.neural and tiling and streaming_sources and (tile_raw_exposure or not native_neural_tiles))
+        before_snapshot, large_native_stack = input_source, native_codes and sum(f.nbytes for f in input_source) > _PREPARED_CACHE_BYTES
+        if not reuse_preparation and (native_neural_tiles or large_native_stack or (streaming_sources and not native_codes)):
             with _profile().stage('prepare_tile_sources'):
-                input_source = map_native_rgb_tiffs(input_source, should_cancel)
+                input_source = source_frames.map_native_rgb_tiffs(input_source, should_cancel)
         if native_neural_tiles and not reuse_preparation:
-            from contextlib import nullcontext
-            from core.frame_resolution_cache import ScopedCache, current
-            from core.source_frames import frame_has_mapped_pixels, is_direct_rgb_tiff, materialize_for_repeated_access
-            scope = current()
-            already_mapped = all(
-                frame_has_mapped_pixels(frame) or is_direct_rgb_tiff(frame)
-                or (isinstance(scope, ScopedCache) and scope.enabled and not scope.read_only
-                    and scope.get(frame, should_cancel=should_cancel) is not None)
-                for frame in input_source
-            )
-            if not already_mapped:
+            scope = _frc.current()
+            if not all(source_frames.frame_has_mapped_pixels(f) or source_frames.is_direct_rgb_tiff(f)
+                       or (isinstance(scope, _frc.ScopedCache) and scope.enabled and not scope.read_only and scope.get(f, should_cancel=should_cancel) is not None)
+                       for f in input_source):
                 before_snapshot = input_source
-                cache_guard = scope.reuse_only() if isinstance(scope, ScopedCache) else nullcontext()
-                with cache_guard, _profile().stage('snapshot_tile_sources'):
-                    input_source = materialize_for_repeated_access(
+                with _reuse_only_ctx(), _profile().stage('snapshot_tile_sources'):
+                    input_source = source_frames.materialize_for_repeated_access(
                         input_source, should_cancel, thread_count=kwargs.get('thread_count', 0),
-                        resource_preference=self.resource_preference,
-                        progress_callback=getattr(progress_callback, 'preparation', None))
-        if reuse_preparation:
-            from core.source_frames import validate_frame_source
-            for frame in identity_sources:
-                check_cancel()
-                validate_frame_source(frame)
-            input_source = cached_preparation
+                        resource_preference=self.resource_preference, progress_callback=getattr(progress_callback, 'preparation', None))
         normalized_owned = set()
         if reuse_preparation:
-            pass
-        elif normalize_sources and streaming_sources:
-            if not normalize_with_gain:
-                from core.source_frames import normalize_frames
-                input_source = normalize_frames(input_source, should_cancel)
-        elif normalize_sources:
+            self._validate_streaming_sources(identity_sources, should_cancel)
+            input_source = cached_preparation
+        elif normalize_sources and streaming_sources and not normalize_with_gain:
+            input_source = source_frames.normalize_frames(input_source, should_cancel)
+        elif normalize_sources and not streaming_sources:
             normalized_frames = []
             for frame in input_source:
-                check_cancel()
-                if frame.dtype == np.float32:
-                    normalized_frames.append(frame)
-                    continue
-                normalized = create_frame(frame.shape, np.float32)
-                for y in range(0, frame.shape[0], 128):
-                    check_cancel()
-                    strip = frame[y:y + 128].astype(np.float32)
-                    if frame.dtype == np.uint16:
-                        strip *= 255.0 / 65535.0
-                    normalized[y:y + 128] = strip
-                    del strip
-                normalized_frames.append(normalized)
-                normalized_owned.add(id(normalized))
+                _check_cancel(should_cancel)
+                norm, owned = _normalize_float_frame(frame, should_cancel)
+                if owned:
+                    normalized_owned.add(id(norm))
+                normalized_frames.append(norm)
             input_source = normalized_frames
-            del normalized
-        requested_thread_count = kwargs.get('thread_count')
-        can_proxy_b_depth = False
-        if (streaming_sources and self.algorithm == 'openfocus_b'
-                and img_resize is None and min(h, w) >= 256
-                and not self.retain_preparation and not self.retain_aligned_pixels):
-            from core.frame_resolution_cache import current as _current_cache
-            from core.raw_proxy import unwrap_raw_geometry_chain
-            _scope_now = _current_cache()
-            can_proxy_b_depth = all(
-                not isinstance(frame, np.ndarray)
-                and (_scope_now is None or _scope_now.get(frame, should_cancel=should_cancel) is None)
-                and not (hasattr(frame, 'cached_pixels') and frame.cached_pixels() is not None)
-                and unwrap_raw_geometry_chain(frame) is not None
-                for frame in input_source
-            )
-        single_pass_native_reuse = (
-            streaming_sources
-            and not self.retain_aligned_pixels
-            and (self.algorithm in ('openfocus_a', 'openfocus_c') or can_proxy_b_depth)
-        )
-
-        exposure_gains_ = None
-        if reuse_preparation:
-            exposure_gains_ = cached_gains
-        elif self.exposure_match and native_codes:
-            from contextlib import nullcontext
-            from core.frame_resolution_cache import ScopedCache, current, within_retention_limit
-            from core.raw_proxy import (
-                apply_proxy_geometry_ops,
-                decode_raw_rgb_proxy,
-                unwrap_raw_geometry_chain,
-            )
-            from core.registration import deferred_warp_threads
-            from core.source_frames import (
-                PreparedFrame,
-                RetainedFrame,
-                _ExposureGain,
-                _exposure_workspace_bytes,
-                match_exposure_frames,
-                process_frame,
-            )
-            from utils.image_utils import _exposure_mean
-
-            scope = current()
-            reuse_scope = (
-                scope.reuse_only()
-                if (single_pass_native_reuse and isinstance(scope, ScopedCache))
-                else nullcontext()
-            )
-            with reuse_scope, _profile().stage('exposure_gains'), deferred_warp_threads(
-                    policy.native_thread_ceiling(self.resource_preference, kwargs.get('thread_count'))):
-                ref_frame = (
-                    input_source[processed_reference]
-                    if processed_reference is not None and isinstance(input_source, list)
-                    else None
-                )
-                proxy_target = None
-                if (ref_frame is not None and not isinstance(ref_frame, (np.ndarray, RetainedFrame, PreparedFrame))
-                        and (scope is None or scope.get(ref_frame, should_cancel=should_cancel) is None)):
-                    chain = unwrap_raw_geometry_chain(ref_frame)
-                    if chain is not None:
-                        root_source, ops = chain
-                        proxy_rgb = decode_raw_rgb_proxy(
-                            root_source, 1024, dtype=root_source.dtype, should_cancel=should_cancel,
-                        )
-                        if proxy_rgb is not None:
-                            warped_rgb = apply_proxy_geometry_ops(
-                                proxy_rgb, root_source.shape, ops, should_cancel=should_cancel,
-                            )
-                            del proxy_rgb
-                            if warped_rgb is not None:
-                                proxy_target = _exposure_mean(
-                                    warped_rgb, should_cancel,
-                                    normalize_uint16=True,
-                                    match_rgb=self.exposure_match_rgb,
-                                )
-                if proxy_target is not None:
-                    store_sources = within_retention_limit(input_source) and not single_pass_native_reuse
-                    input_source = [
-                        process_frame(
-                            frame,
-                            _ExposureGain(1.0 if frame is ref_frame else None, proxy_target, should_cancel),
-                            store_source=store_sources,
-                            should_cancel=should_cancel,
-                            scratch_bytes=frame.nbytes + _exposure_workspace_bytes(frame),
-                        )
-                        for frame in input_source
-                    ]
-                else:
-                    input_source = match_exposure_frames(
-                        input_source, should_cancel, reference_index=processed_reference,
-                        match_rgb=self.exposure_match_rgb)
-        elif self.exposure_match:
-            from core.registration import deferred_warp_threads
-            with _profile().stage('exposure_gains'), deferred_warp_threads(
-                    policy.native_thread_ceiling(self.resource_preference, kwargs.get('thread_count'))):
-                exposure_gains_ = self._exposure_gains_for_source(
-                    input_source, should_cancel, reference_index=processed_reference,
-                    normalize_uint16=deferred_exposure or native_u16_backend or normalize_with_gain,
-                    thread_count=kwargs.get('thread_count'))
-            check_cancel()
-            if streaming_sources and not deferred_exposure:
-                from dataclasses import replace as _replace_dc
-                from core.source_frames import ProcessedFrame, exposure_frames
-                skip_gain_norm = native_u16_algo and all(g == 1.0 for g in exposure_gains_)
-                input_source = exposure_frames(input_source, exposure_gains_, should_cancel,
-                                               normalize=normalize_with_gain and not skip_gain_norm)
-                if not self.retain_aligned_pixels:
-                    input_source = [
-                        _replace_dc(f, store_source=False) if type(f) is ProcessedFrame else f
-                        for f in input_source
-                    ]
-            elif exposure_gains_ is not None and isinstance(input_source, list) and not deferred_exposure:
-                matched = []
-                for frame, gain in zip(input_source, exposure_gains_):
-                    check_cancel()
-                    if gain == 1.0:
-                        matched.append(frame)
-                        continue
-                    adjusted = (frame if id(frame) in normalized_owned
-                                else create_frame(frame.shape, frame.dtype))
-                    for y in range(0, frame.shape[0], 128):
-                        check_cancel()
-                        adjusted[y:y + 128] = apply_exposure_gain(frame[y:y + 128], gain)
-                    matched.append(adjusted)
-                input_source = matched
-        if (spec.neural and self.tile_enabled and needs_tiles and streaming_sources
-                and not (reuse_preparation or native_neural_tiles)):
-            from core.source_frames import materialize_for_repeated_access
+        req_threads, _scope_now = kwargs.get('thread_count'), _frc.current()
+        can_proxy_b_depth = (
+            streaming_sources and self.algorithm == 'openfocus_b' and img_resize is None and min(h, w) >= 256
+            and not self.retain_preparation and not self.retain_aligned_pixels and all(
+                not isinstance(f, np.ndarray) and (_scope_now is None or _scope_now.get(f, should_cancel=should_cancel) is None)
+                and not (hasattr(f, 'cached_pixels') and f.cached_pixels() is not None)
+                and raw_proxy.unwrap_raw_geometry_chain(f) is not None for f in input_source))
+        single_pass_native_reuse = streaming_sources and not self.retain_aligned_pixels and (self.algorithm in ('openfocus_a', 'openfocus_c') or can_proxy_b_depth)
+        exposure_gains_ = cached_gains if reuse_preparation else None
+        if not reuse_preparation and self.exposure_match:
+            input_source, exposure_gains_ = self._apply_lease_exposure(
+                input_source, native_codes=native_codes, streaming_sources=streaming_sources,
+                deferred_exposure=deferred_exposure, native_u16_backend=native_u16_backend,
+                native_u16_algo=native_u16_algo, normalize_with_gain=normalize_with_gain,
+                processed_reference=processed_reference, normalized_owned=normalized_owned,
+                single_pass_native_reuse=single_pass_native_reuse, requested_thread_count=req_threads, should_cancel=should_cancel)
+        neural_streaming_tiles = spec.neural and tiling and streaming_sources
+        if neural_streaming_tiles and not (reuse_preparation or native_neural_tiles):
             before_snapshot = input_source
-            input_source = materialize_for_repeated_access(
+            input_source = source_frames.materialize_for_repeated_access(
                 input_source, should_cancel, thread_count=kwargs.get('thread_count', 0),
-                resource_preference=self.resource_preference,
-                progress_callback=getattr(progress_callback, 'preparation', None))
-        if (spec.neural and self.tile_enabled and needs_tiles and streaming_sources
-                and not reuse_preparation and getattr(self, 'retain_preparation', False)
-                and sum(frame.nbytes for frame in input_source) <= _PREPARED_CACHE_BYTES):
-            if tile_raw_exposure:
-                from core.source_frames import frame_has_mapped_pixels, is_direct_rgb_tiff
-                if all(frame_has_mapped_pixels(frame) or is_direct_rgb_tiff(frame) for frame in input_source):
-                    self.prepared_cache = TileExposureCache(
-                        input_source, tuple(exposure_gains_), preparation_options)
-            elif not native_neural_tiles and input_source is not before_snapshot:
-                self.prepared_cache = TileExposureCache(input_source, None, preparation_options)
+                resource_preference=self.resource_preference, progress_callback=getattr(progress_callback, 'preparation', None))
+        if (neural_streaming_tiles and not reuse_preparation and getattr(self, 'retain_preparation', False)
+                and sum(f.nbytes for f in input_source) <= _PREPARED_CACHE_BYTES):
+            if tile_raw_exposure and all(source_frames.frame_has_mapped_pixels(f) or source_frames.is_direct_rgb_tiff(f) for f in input_source):
+                self.prepared_cache = source_frames.TileExposureCache(input_source, tuple(exposure_gains_), preparation_options)
+            elif not tile_raw_exposure and not native_neural_tiles and input_source is not before_snapshot:
+                self.prepared_cache = source_frames.TileExposureCache(input_source, None, preparation_options)
         if native_codes and streaming_sources and not reuse_native:
-            from contextlib import nullcontext
-            from core.frame_resolution_cache import ScopedCache, current
-            from core.frame_storage import ScratchSpaceError
-            from core.source_frames import (PreparedFrame, ProcessedFrame, SOURCE_CACHE, SourceFrame,
-                                            frame_resolution_bytes, is_direct_rgb_tiff,
-                                            materialize_for_repeated_access, source_cache_growth_bytes,
-                                            without_source_cache_growth)
-            indices = []
-            for index, frame in enumerate(input_source):
-                original = frame
-                while isinstance(original, ProcessedFrame):
-                    original = original.source
-                if isinstance(original, SourceFrame):
-                    indices.append(index)
-            method_b = self.algorithm == 'openfocus_b'
-            required = stage = method_b and self.tile_enabled and needs_tiles and img_resize is None
-            if indices and not required:
-                fixed, worker = resolve_runner(spec.resource_estimator)(
-                    max(h, height), max(w, width), kwargs, count)
-                decode = max(frame_resolution_bytes(frame) for frame in input_source)
-                budget = memory_budget_bytes()
-                openfocus_native_family = self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
-                if openfocus_native_family:
-                    cache_growth = 0
-                    if (img_resize is None
-                            and all(frame.dtype in (np.uint8, np.uint16) for frame in input_source)):
-                        worker = min(worker, policy.frame_ram_budget(policy.probe_memory()))
-                else:
-                    cache_growth = source_cache_growth_bytes(input_source)
-                required = fixed + worker + decode + cache_growth > budget
-                from core import frame_storage
-                from core.frame_resolution_cache import NATIVE_PREPARED_FRAME_LIMIT_BYTES
-                expensive_decode = max(128 * 1024 ** 2, min(budget // 4, FRAME_RAM_BUDGET_BYTES))
-                total_disk_bytes = (
-                    sum(int(getattr(input_source[index], 'nbytes', 0)) for index in indices)
-                    if method_b else 0
-                )
-                has_processed_disk = (
-                    method_b
-                    and 32 * 1024 * 1024 <= total_disk_bytes <= NATIVE_PREPARED_FRAME_LIMIT_BYTES
-                    and any(isinstance(input_source[index], ProcessedFrame) for index in indices)
-                    and frame_storage.assess_scratch(0, total_disk_bytes, 0).get('status') == 'ok'
-                )
-                snapshot_proxy_b = can_proxy_b_depth
-                if not snapshot_proxy_b and method_b and img_resize is None and h >= 256 and w >= 256 and not self.retain_preparation:
-                    from core.raw_proxy import unwrap_raw_geometry_chain
-                    snapshot_proxy_b = all(
-                        unwrap_raw_geometry_chain(frame) is not None for frame in input_source
-                    )
-                if snapshot_proxy_b:
-                    stage = required
-                else:
-                    stage = required or has_processed_disk or (
-                        method_b and decode > expensive_decode and any(
-                            frame_resolution_bytes(input_source[index]) > expensive_decode
-                            for index in indices
-                        )
-                    )
-            if indices and stage:
-                sources = [input_source[index] for index in indices]
-                scope = current()
-                cache_access = (scope.reuse_only() if isinstance(scope, ScopedCache)
-                                and (large_native_stack or not self.retain_aligned_pixels)
-                                else nullcontext())
-                try:
-                    with (cache_access, without_source_cache_growth(),
-                          _profile().stage('snapshot_openfocus_b' if method_b else 'snapshot_native_sources')):
-                        prepared = materialize_for_repeated_access(
-                            sources, should_cancel, thread_count=kwargs.get('thread_count', 0),
-                            resource_preference=self.resource_preference,
-                            progress_callback=getattr(progress_callback, 'preparation', None),
-                            required=required, staging_bytes=height * width * 48,
-                            parallel_processed=not large_native_stack)
-                except ScratchSpaceError:
-                    if required:
-                        raise
-                    log_debug('fusion_b_snapshots_skipped', reason='scratch write failed')
-                    prepared = sources
-                if prepared is not sources:
-                    if ecc_warp is not None:
-                        ecc_warp.close()
-                    input_source = list(input_source)
-                    for index, frame in zip(indices, prepared):
-                        input_source[index] = frame
-                    SOURCE_CACHE.clear()
-                if native_sources is not None and all(
-                        isinstance(frame, PreparedFrame) or is_direct_rgb_tiff(frame)
-                        for frame in input_source):
-                    native_cache = NativePreparedCache(input_source, native_sources, preparation_options)
-        if (streaming_sources and not native_codes and not spec.neural
-                and not self.retain_aligned_pixels and not mask_regions
-                and min(h, w) >= 256 and requested_thread_count != 1):
+            input_source, native_cache = self._snapshot_native_sources(
+                input_source, native_sources, preparation_options, spec, img_resize, h, w, height, width, count,
+                needs_tiles, can_proxy_b_depth, large_native_stack, progress_callback, ecc_warp, kwargs, should_cancel)
+        if streaming_sources and not native_codes and not spec.neural and not self.retain_aligned_pixels and not mask_regions and min(h, w) >= 256 and req_threads != 1:
             with _profile().stage('prepare_streaming_stack'):
                 input_source = _materialize_streaming_stack(input_source, should_cancel)
         tile_source, tile_resize = input_source, img_resize
         if resize_for_tiles:
             with _profile().stage('resize_sources'):
-                tile_source = self._resize_tile_sources(input_source, img_resize, should_cancel)
-            tile_resize = None
-
-
-        check_cancel()
-        if self.algorithm == 'stackmffv2' and self.tile_enabled and needs_tiles:
+                tile_source, tile_resize = self._resize_tile_sources(input_source, img_resize, should_cancel), None
+        _check_cancel(should_cancel)
+        source_all_uint8 = all(dtype == np.uint8 for _, dtype in frame_specs)
+        if self.algorithm == 'stackmffv2' and tiling:
             result = self._fuse_stackmffv2(
-                tile_source, tile_resize, should_cancel=should_cancel,
-                progress_callback=progress_callback, tile_size=self.tile_block_size,
-                tile_overlap=self.tile_overlap,
-                exposure_gains=exposure_gains_ if deferred_exposure else None,
-                source_all_uint8=all(dtype == np.uint8 for _, dtype in frame_specs),
-                **kwargs)
-        elif (self.tile_enabled and needs_tiles and
-                (tile_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c'))):
+                tile_source, tile_resize, should_cancel=should_cancel, progress_callback=progress_callback,
+                tile_size=self.tile_block_size, tile_overlap=self.tile_overlap,
+                exposure_gains=exposure_gains_ if deferred_exposure else None, source_all_uint8=source_all_uint8, **kwargs)
+        elif tiling and (tile_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')):
             kws = dict(kwargs)
             algorithm_block = kws.pop('block_size', 8 if is_dct else None)
             if spec.depth is None or not spec.depth.render_attached:
                 kws.pop('focus_callback', None)
             with _profile().stage('tiled'):
                 result = self._fuse_tiled(
-                    tile_source, algorithm=self.algorithm, img_resize=tile_resize,
-                    block_size=self.tile_block_size, overlap=self.tile_overlap,
-                    should_cancel=should_cancel, progress_callback=progress_callback,
-                    exposure_gains=exposure_gains_ if deferred_exposure else None,
-                    deferred_exposure=deferred_exposure,
-                    algorithm_block_size=algorithm_block if is_dct else None,
-                    source_all_uint8=all(dtype == np.uint8 for _, dtype in frame_specs),
-                    live_preview=live_preview if spec.supports_live_preview else None,
-                    **kws)
+                    tile_source, algorithm=self.algorithm, img_resize=tile_resize, block_size=self.tile_block_size,
+                    overlap=self.tile_overlap, should_cancel=should_cancel, progress_callback=progress_callback,
+                    exposure_gains=exposure_gains_ if deferred_exposure else None, deferred_exposure=deferred_exposure,
+                    algorithm_block_size=algorithm_block if is_dct else None, source_all_uint8=source_all_uint8,
+                    live_preview=live_preview if spec.supports_live_preview else None, **kws)
         else:
-            check_cancel()
-            if not spec.neural:
-                height = max(h, img_resize[1]) if img_resize else h
-                width = max(w, img_resize[0]) if img_resize else w
-                openfocus_native_family = self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
-                estimates = {}
-                fixed = per_worker = decode_peak = 0
-                if spec.resource_estimator:
-                    fixed, per_worker = resolve_runner(spec.resource_estimator)(height, width, kwargs, count)
-                    if streaming_sources:
-                        from core.source_frames import (frame_resolution_bytes,
-                                                        source_cache_growth_bytes)
-                        if (openfocus_native_family and img_resize is None
-                                and all(frame.dtype in (np.uint8, np.uint16)
-                                        for frame in input_source)):
-                            per_worker = min(per_worker, policy.frame_ram_budget(policy.probe_memory()))
-                        decode_peak = max(frame_resolution_bytes(frame) for frame in input_source)
-                        per_worker += decode_peak
-                        if not openfocus_native_family:
-                            fixed += source_cache_growth_bytes(input_source)
-                    estimates = {'fixed_bytes': fixed, 'per_worker_bytes': per_worker}
-                workload = policy.Workload(
-                    algorithm=self.algorithm, frames=count,
-                    height=height, width=width, channels=3, itemsize=np.dtype(first.dtype).itemsize,
-                    outer_tasks=count if spec.parallel_frames else 1, **estimates,
-                )
-                try:
-                    plan = policy.plan_execution(
-                        workload,
-                        preference=self.resource_preference,
-                        user_threads=kwargs.get('thread_count'),
-                        ram_budget_override=memory_budget_bytes(),
-                    )
-                except policy.ResourceLimitError:
-                    if (img_resize is not None or not openfocus_native_family
-                            or not policy.probe_memory().ram_known):
-                        raise
-                    import gc
-                    from core.source_frames import SOURCE_CACHE
-
-                    SOURCE_CACHE.clear()
-                    gc.collect()
-                    budget_now = memory_budget_bytes()
-                    if budget_now <= 0:
-                        raise
-                    min_fixed = fixed
-                    if streaming_sources:
-                        min_worker = max(1, decode_peak or min(per_worker, min(height, 128) * width * 64))
-                    else:
-                        min_worker = max(1, min(per_worker, min(height, 128) * width * 64))
-                    if min_fixed + min_worker > budget_now:
-                        raise
-                    plan = policy.plan_execution(
-                        policy.Workload(
-                            algorithm=self.algorithm, frames=count,
-                            height=height, width=width, channels=3,
-                            itemsize=np.dtype(first.dtype).itemsize,
-                            outer_tasks=1, fixed_bytes=min_fixed, per_worker_bytes=min_worker,
-                        ),
-                        preference=self.resource_preference,
-                        user_threads=1,
-                        ram_budget_override=budget_now,
-                    )
-                    log_action(
-                        'openfocus_low_ram_degrade', algorithm=self.algorithm,
-                        required_bytes=min_fixed + min_worker, budget_bytes=budget_now,
-                    )
-                kwargs['thread_count'] = (plan.native_threads if openfocus_native_family else plan.workers)
-                if spec.ordered_plan:
-                    kwargs['execution_plan'] = plan
-            kwargs['should_cancel'] = should_cancel
-            kwargs['progress_callback'] = progress_callback
-            if spec.supports_live_preview and live_preview is not None:
-                kwargs['live_preview'] = live_preview
-            from contextlib import nullcontext
-            cache_access = nullcontext()
-            if single_pass_native_reuse:
-                from core.frame_resolution_cache import ScopedCache, current
-                scope = current()
-                if isinstance(scope, ScopedCache):
-                    cache_access = scope.reuse_only()
-            run_input = input_source
-            prefetcher = None
-            if (streaming_sources and self.algorithm in ('openfocus_a', 'openfocus_c')
-                    and not mask_regions and requested_thread_count != 1):
-                run_input, prefetcher = _prepare_raw_prefetch_sources(
-                    input_source,
-                    should_cancel,
-                    image_shape=(h, w),
-                    use_gpu=bool(self.use_gpu),
-                    allow_pool=True,
-                    requested_thread_count=requested_thread_count,
-                )
-            with cache_access, _profile().stage('full_frame'):
-                if prefetcher is not None:
-                    prefetcher.start()
-                try:
-                    result = resolve_runner(spec.runner)(self, run_input, img_resize, **kwargs)
-                finally:
-                    if prefetcher is not None:
-                        prefetcher.close()
-
-        check_cancel()
-        from contextlib import nullcontext as _nullcontext
-        base_cache_access = _nullcontext()
-        if single_pass_native_reuse:
-            from core.frame_resolution_cache import ScopedCache, current
-            scope = current()
-            if isinstance(scope, ScopedCache):
-                base_cache_access = scope.reuse_only()
-        with base_cache_access, _profile().stage('base_correction'):
-            result = self._apply_base_correction(result, input_source, exposure_gains_,
-                                                 deferred_exposure, should_cancel=should_cancel,
-                                                 thread_count=kwargs.get('thread_count'))
+            _check_cancel(should_cancel)
+            result = self._run_full_frame_with_plan(
+                spec, input_source, img_resize, first, h, w, count, mask_regions,
+                single_pass_native_reuse, streaming_sources, should_cancel, progress_callback, live_preview, kwargs)
+        _check_cancel(should_cancel)
+        with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('base_correction'):
+            result = self._apply_base_correction(result, input_source, exposure_gains_, deferred_exposure,
+                                                 should_cancel=should_cancel, thread_count=kwargs.get('thread_count'))
         if mask_regions:
             from core.masked_fusion import compose_masked_fusion
-
             with _profile().stage('fusion_masks', resources=True):
                 result = compose_masked_fusion(
                     self, result, input_source, mask_regions, parameters,
-                    reverse=spec.sort_frames and self.sort_mode == 'desc',
-                    gains=exposure_gains_ if deferred_exposure else None,
-                    focus=mask_focus, focus_callback=focus_callback,
-                    progress_callback=progress_callback, should_cancel=should_cancel,
-                    ecc_warp=ecc_warp, thread_count=kwargs.get('thread_count'),
-                    model_path=kwargs.get('model_path'),
-                    algorithm_block_size=kwargs.get('block_size') if is_dct else None)
-        check_cancel()
+                    reverse=spec.sort_frames and self.sort_mode == 'desc', gains=exposure_gains_ if deferred_exposure else None,
+                    focus=mask_focus, focus_callback=focus_callback, progress_callback=progress_callback,
+                    should_cancel=should_cancel, ecc_warp=ecc_warp, thread_count=kwargs.get('thread_count'),
+                    model_path=kwargs.get('model_path'), algorithm_block_size=kwargs.get('block_size') if is_dct else None)
+        _check_cancel(should_cancel)
         if streaming_sources:
-            from core.source_frames import validate_frame_source
-            for frame in identity_sources:
-                check_cancel()
-                validate_frame_source(frame)
+            self._validate_streaming_sources(identity_sources, should_cancel)
         if native_cache is not None:
             self.prepared_cache = (native_cache if native_cache.matches(
-                NativePreparedCache.source_identities(identity_sources, should_cancel)) else None)
+                source_frames.NativePreparedCache.source_identities(identity_sources, should_cancel)) else None)
         result = result if is_mapped_frame(result) else store_frame(result)
         options = [('exposure_match', self.exposure_match), ('base_frame', self.base_frame)]
         if exposure_reference is not None:
-            options.extend((('exposure_reference_index', exposure_reference),
-                            ('exposure_match_rgb', self.exposure_match_rgb)))
+            options.extend((('exposure_reference_index', exposure_reference), ('exposure_match_rgb', self.exposure_match_rgb)))
         if spec.sort_frames:
             options.append(('reverse_order', self.sort_mode == 'desc'))
-        tile_request = (self.tile_block_size, self.tile_overlap) if self._tile_grid else None
-        self.fusion_details = FusionDetails(
-            self.algorithm, (width, height), tuple(parameters.items()), tuple(options),
-            self._tile_grid, tile_request=tile_request)
+        self.fusion_details = FusionDetails(self.algorithm, (width, height), tuple(parameters.items()), tuple(options),
+                                            self._tile_grid, tile_request=(self.tile_block_size, self.tile_overlap) if self._tile_grid else None)
         return result
-    
-    def _fuse_guided_filter(self, 
-                            input_source: Union[str, List[np.ndarray]], 
-                            img_resize: Optional[Tuple[int, int]] = None,
-                            kernel_size: int = 31,
-                            **kwargs) -> np.ndarray:
-        """
-        引导滤波融合
-        
-        Args:
-            input_source: 图像源
-            img_resize: 目标尺寸
-            kernel_size: 引导滤波中使用的均值滤波核大小 (需为奇数)
-        
-        Returns:
-            融合后的图像
-        """
+
+    def _fuse_guided_filter(self, input_source, img_resize=None, kernel_size: int = 31, **kwargs) -> np.ndarray:
         from fusion_methods.gff import gff_impl
+        return gff_impl(input_source, img_resize, kernel_size=kernel_size, **self._classical_kwargs(kwargs))
 
-        thread_count = kwargs.get('thread_count', None)
-        return gff_impl(
-            input_source,
-            img_resize,
-            kernel_size=kernel_size,
-            thread_count=thread_count,
-            should_cancel=kwargs.get('should_cancel'),
-            progress_callback=kwargs.get('progress_callback'),
-            use_gpu=self.use_gpu,
-            device_callback=self._record_openfocus_device,
-        )
-
-    def _fuse_dct(self,
-                  input_source: Union[str, List[np.ndarray]],
-                  img_resize: Optional[Tuple[int, int]] = None,
-                  block_size: int = 8,
-                  kernel_size: int = 7,
-                  **kwargs) -> np.ndarray:
-        """
-        DCT 方差融合
-
-        Args:
-            input_source: 图像源
-            img_resize: 目标尺寸（当前未支持，若指定则抛出异常）
-            block_size: DCT分块大小
-            kernel_size: 一致性验证中值滤波核大小
-
-        Returns:
-            融合后的图像
-        """
+    def _fuse_dct(self, input_source, img_resize=None, block_size: int = 8, kernel_size: int = 7, **kwargs) -> np.ndarray:
         from fusion_methods.dct import dct_focus_stack_fusion
-
         if img_resize is not None:
             raise ValueError("DCT fusion does not support dynamic resizing. Resize images before processing.")
+        return dct_focus_stack_fusion(input_source, output_path=None, block_size=block_size, kernel_size=kernel_size, **self._classical_kwargs(kwargs))
 
-        return dct_focus_stack_fusion(
-            input_source,
-            output_path=None,
-            block_size=block_size,
-            kernel_size=kernel_size,
-            thread_count=kwargs.get('thread_count'),
-            should_cancel=kwargs.get('should_cancel'),
-            progress_callback=kwargs.get('progress_callback'),
-            use_gpu=self.use_gpu,
-            device_callback=self._record_openfocus_device,
-        )
-    
-    def _fuse_dtcwt(self,
-                    input_source: Union[str, List[np.ndarray]],
-                    img_resize: Optional[Tuple[int, int]] = None,
-                    N: int = 4,
-                    **kwargs) -> np.ndarray:
-        """
-        DTCWT 变换域融合
-        
-        Args:
-            input_source: 图像源
-            img_resize: 目标尺寸
-            N: DTCWT分解层数
-        
-        Returns:
-            融合后的图像
-        """
+    def _fuse_dtcwt(self, input_source, img_resize=None, N: int = 4, **kwargs) -> np.ndarray:
         from fusion_methods.dtcwt import _dtcwt_impl
+        return _dtcwt_impl(input_source, img_resize, N, self.use_gpu, execution_plan=kwargs.get('execution_plan'),
+                           **self._classical_kwargs(kwargs, with_gpu=False))
 
-        return _dtcwt_impl(
-            input_source,
-            img_resize,
-            N,
-            self.use_gpu,
-            thread_count=kwargs.get('thread_count', None),
-            should_cancel=kwargs.get('should_cancel', None),
-            execution_plan=kwargs.get('execution_plan'),
-            progress_callback=kwargs.get('progress_callback'),
-            device_callback=self._record_openfocus_device,
-        )
-    
-    def _fuse_stackmffv4(self,
-                         input_source: Union[str, List[np.ndarray]],
-                         img_resize: Optional[Tuple[int, int]] = None,
-                         model_path: Optional[str] = 'weights/stackmff_v4_flash.onnx',
-                         mode: str = 'soft',
-                         should_cancel=None,
-                         progress_callback=None,
-                         **kwargs) -> np.ndarray:
-        """StackMFF V4 (StreamFocusNet Flash) order-invariant fusion."""
+    def _fuse_stackmffv4(self, input_source, img_resize=None, model_path='weights/stackmff_v4_flash.onnx', mode='soft',
+                         should_cancel=None, progress_callback=None, **kwargs) -> np.ndarray:
         from fusion_methods.stackmffv4 import DEFAULT_WEIGHTS, _stackmffv4_impl
-        from utils.weights import weights_path
+        head, tail = self._neural_kwargs(model_path, DEFAULT_WEIGHTS, should_cancel, progress_callback, kwargs)
+        return _stackmffv4_impl(input_source, img_resize, *head, mode=mode, focus_callback=kwargs.get('focus_callback'), **tail)
 
-        if not model_path or model_path == DEFAULT_WEIGHTS:
-            model_path = weights_path(os.path.basename(DEFAULT_WEIGHTS))
-
-        return _stackmffv4_impl(
-            input_source,
-            img_resize,
-            model_path,
-            self.use_gpu,
-            mode=mode,
-            should_cancel=should_cancel,
-            progress_callback=progress_callback,
-            thread_count=kwargs.get('thread_count'),
-            resource_preference=self.resource_preference,
-            execution_plan=kwargs.get('execution_plan'),
-            focus_callback=kwargs.get('focus_callback'),
-            tile_plan=kwargs.get('tile_plan'),
-        )
-
-    def _fuse_stackmffv3(self,
-                         input_source: Union[str, List[np.ndarray]],
-                         img_resize: Optional[Tuple[int, int]] = None,
-                         model_path: Optional[str] = 'weights/stackmff_v3_final.onnx',
-                         mode: str = 'soft',
-                         should_cancel=None,
-                         progress_callback=None,
-                         *, inference_scale: str = 'single',
-                         **kwargs) -> np.ndarray:
-        """
-        StackMFF-V3 融合
-        
-        Args:
-            input_source: 图像源
-            img_resize: 目标尺寸
-            model_path: 模型权重文件路径
-            mode: 'soft'（概率加权混合）| 'hard'（逐像素取最可能帧）
-            inference_scale: 'single'（默认）| 'dual'（原尺寸和 0.75 倍）
-        
-        Returns:
-            融合后的图像
-        """
+    def _fuse_stackmffv3(self, input_source, img_resize=None, model_path='weights/stackmff_v3_final.onnx', mode='soft',
+                         should_cancel=None, progress_callback=None, *, inference_scale='single', **kwargs) -> np.ndarray:
         from fusion_methods.stackmffv3 import _stackmffv3_impl
-        from utils.weights import weights_path
+        head, tail = self._neural_kwargs(model_path, 'weights/stackmff_v3_final.onnx', should_cancel, progress_callback, kwargs)
+        return _stackmffv3_impl(input_source, img_resize, *head, mode=mode, inference_scale=inference_scale,
+                                focus_callback=kwargs.get('focus_callback'), **tail)
 
-        if not model_path or model_path == 'weights/stackmff_v3_final.onnx':
-            model_path = weights_path('stackmff_v3_final.onnx')
-
-        return _stackmffv3_impl(
-            input_source,
-            img_resize,
-            model_path,
-            self.use_gpu,
-            mode=mode,
-            inference_scale=inference_scale,
-            should_cancel=should_cancel,
-            progress_callback=progress_callback,
-            thread_count=kwargs.get('thread_count'),
-            resource_preference=self.resource_preference,
-            execution_plan=kwargs.get('execution_plan'),
-            focus_callback=kwargs.get('focus_callback'),
-            tile_plan=kwargs.get('tile_plan'),
-        )
-
-    def _fuse_stackmff(self, input_source, img_resize=None,
-                       model_path=None, should_cancel=None,
-                       progress_callback=None, **kwargs):
-        """StackMFF V1: independent attention weights and luma/chroma reconstruction."""
+    def _fuse_stackmff(self, input_source, img_resize=None, model_path=None, should_cancel=None, progress_callback=None, **kwargs):
         from fusion_methods.stackmff_v1 import DEFAULT_WEIGHTS, stackmff_impl
-        from utils.weights import weights_path
+        head, tail = self._neural_kwargs(model_path, DEFAULT_WEIGHTS, should_cancel, progress_callback, kwargs)
+        return stackmff_impl(input_source, img_resize, *head, **tail)
 
-        if not model_path:
-            model_path = weights_path(os.path.basename(DEFAULT_WEIGHTS))
-        return stackmff_impl(
-            input_source, img_resize, model_path, self.use_gpu,
-            should_cancel=should_cancel,
-            progress_callback=progress_callback,
-            thread_count=kwargs.get('thread_count'),
-            resource_preference=self.resource_preference,
-            execution_plan=kwargs.get('execution_plan'),
-            tile_plan=kwargs.get('tile_plan'),
-        )
-
-    def _fuse_stackmffv2(self, input_source, img_resize=None,
-                         model_path=None, should_cancel=None,
-                         progress_callback=None, **kwargs):
-        """StackMFF V2: order-sensitive stack fusion (reference sampling)."""
+    def _fuse_stackmffv2(self, input_source, img_resize=None, model_path=None, should_cancel=None, progress_callback=None, **kwargs):
         from fusion_methods.stackmff_v2 import DEFAULT_WEIGHTS, stackmffv2_impl
-        from utils.weights import weights_path
-
-        if not model_path:
-            model_path = weights_path(os.path.basename(DEFAULT_WEIGHTS))
+        head, tail = self._neural_kwargs(model_path, DEFAULT_WEIGHTS, should_cancel, progress_callback, kwargs)
         return stackmffv2_impl(
-            input_source, img_resize, model_path, self.use_gpu,
-            should_cancel=should_cancel,
-            progress_callback=progress_callback,
-            thread_count=kwargs.get('thread_count'),
-            resource_preference=self.resource_preference,
-            execution_plan=kwargs.get('execution_plan'),
-            tile_size=kwargs.get('tile_size'), tile_overlap=kwargs.get('tile_overlap', self.tile_overlap),
-            exposure_gains=kwargs.get('exposure_gains'),
-            source_all_uint8=kwargs.get('source_all_uint8'),
-            focus_callback=kwargs.get('focus_callback'),
-            tile_grid_callback=self._record_tile_grid,
-        )
+            input_source, img_resize, *head, tile_size=kwargs.get('tile_size'),
+            tile_overlap=kwargs.get('tile_overlap', self.tile_overlap),
+            exposure_gains=kwargs.get('exposure_gains'), source_all_uint8=kwargs.get('source_all_uint8'),
+            focus_callback=kwargs.get('focus_callback'), tile_grid_callback=self._record_tile_grid, **tail)
 
     
     def set_algorithm(self, algorithm: str):
-        """
-        切换融合算法
-        
-        Args:
-            algorithm (str): 新的算法名称 ('guided_filter', 'dct', 'dtcwt', 'stackmffv3')
-        """
         self._ensure_supported_algorithm(algorithm)
-        self.algorithm = algorithm
-        self._actual_device = None
-        self._fallback_reasons = ()
+        self.algorithm, self._actual_device, self._fallback_reasons = algorithm, None, ()
         self.fusion_parameters = resolve_fusion_parameters(algorithm)
         self._validate_environment()
 
     def set_tile_mode(self, enabled: bool):
-        """启用或禁用分块融合（实例级）。"""
         self.tile_enabled = bool(enabled)
 
     def get_tile_mode(self) -> bool:
-        """返回当前实例的分块融合开关。"""
         return bool(self.tile_enabled)
 
     def set_tile_params(self, block_size: Optional[int] = None, overlap: Optional[int] = None, threshold: Optional[int] = None):
-        """设置分块参数。传入 None 表示不更改对应项。
-
-        Args:
-            block_size: 分块大小（像素）
-            overlap: 重叠大小（像素）
-            threshold: 边长阈值（像素）。OpenFocus A/B/C 的默认 2048
-                使用 RAM 预算自动选择整图；其他值额外限制整图边长。
-                DTCWT 始终按变换工作集预算选择，避免不必要的边界接缝。
-        """
         if block_size is not None:
             self.tile_block_size = max(1, int(block_size))
         if overlap is not None:
@@ -2097,153 +1186,65 @@ class MultiFocusFusion:
             self.tile_threshold = max(1, int(threshold))
 
     def get_tile_params(self) -> dict:
-        """返回当前实例的分块参数字典。"""
-        return {
-            'block_size': int(self.tile_block_size),
-            'overlap': int(self.tile_overlap),
-            'threshold': int(self.tile_threshold),
-        }
+        return {'block_size': int(self.tile_block_size), 'overlap': int(self.tile_overlap), 'threshold': int(self.tile_threshold)}
 
-    def _calculate_optimal_thread_count(
-        self,
-        h: int, w: int, channels: int,
-        num_images: int,
-        block_size: int,
-        user_thread_count: int = None,
-        itemsize: int = 1,
-    ) -> int:
-        """
-        根据系统内存和图像属性计算最优线程数（保守策略）。
-
-        统一走 core.resource_policy：内存预算、物理核心上限和“只允许一层
-        并行”的规则集中在那里，避免这里与 AI 预算各算一套。
-        """
-        from core import resource_policy as policy
-        workload = policy.Workload(
-            algorithm=self.algorithm,
-            frames=max(1, int(num_images)),
-            height=int(h), width=int(w),
-            channels=max(1, int(channels)),
-            block_size=max(1, int(block_size)),
-            itemsize=max(1, int(itemsize)),
-        )
-        snapshot = policy.probe_resources()
+    def _calculate_optimal_thread_count(self, h: int, w: int, channels: int, num_images: int,
+                                        block_size: int, user_thread_count: int = None, itemsize: int = 1) -> int:
         plan = policy.plan_execution(
-            workload, snapshot,
-            preference=self.resource_preference,
-            user_threads=user_thread_count,
-            ram_budget_override=memory_budget_bytes(),
-        )
+            policy.Workload(algorithm=self.algorithm, frames=max(1, int(num_images)), height=int(h), width=int(w),
+                            channels=max(1, int(channels)), block_size=max(1, int(block_size)), itemsize=max(1, int(itemsize))),
+            policy.probe_resources(), preference=self.resource_preference,
+            user_threads=user_thread_count, ram_budget_override=memory_budget_bytes())
         for reason in plan.reasons:
             logger.info("resource plan: %s", reason)
         return max(1, int(plan.workers))
 
+    @staticmethod
+    def _axis_weight_ramp(length: int, start_o: int, end_o: int) -> np.ndarray:
+        if length == 1:
+            return np.ones((1,), dtype=np.float32)
+        idx, w = np.arange(length, dtype=np.float32), np.ones((length,), dtype=np.float32)
+        if start_o > 0:
+            w = np.minimum(w, np.clip(idx / float(start_o), 0.0, 1.0))
+        if end_o > 0:
+            w = np.minimum(w, np.clip((length - 1 - idx) / float(end_o), 0.0, 1.0))
+        return w
+
     def _compute_tile_weights(self, x0: int, y0: int, x1: int, y1: int,
-                               fw: int, fh: int, w: int, h: int,
-                               overlap: int) -> np.ndarray:
-        """
-        计算单个tile的羽化权重（可分离的2D权重）。
-
-        Args:
-            x0, y0, x1, y1: tile边界
-            fw, fh: 融合结果tile的宽和高
-            w, h: 原图宽和高
-            overlap: 重叠区域大小
-
-        Returns:
-            2D权重数组 (fh, fw), dtype=np.float32
-        """
-        left_exists = x0 > 0
-        right_exists = x1 < w
-        top_exists = y0 > 0
-        bottom_exists = y1 < h
-
-        left_o = overlap if left_exists else 0
-        right_o = overlap if right_exists else 0
-        top_o = overlap if top_exists else 0
-        bottom_o = overlap if bottom_exists else 0
-
-        left_o = min(left_o, fw - 1) if fw > 1 else 0
-        right_o = min(right_o, fw - 1) if fw > 1 else 0
-        top_o = min(top_o, fh - 1) if fh > 1 else 0
-        bottom_o = min(bottom_o, fh - 1) if fh > 1 else 0
-
-        if fw == 1:
-            wx = np.ones((1,), dtype=np.float32)
-        else:
-            ix = np.arange(fw, dtype=np.float32)
-            wx = np.ones((fw,), dtype=np.float32)
-            if left_o > 0:
-                wx_left = np.clip(ix / float(left_o), 0.0, 1.0)
-                wx = np.minimum(wx, wx_left)
-            if right_o > 0:
-                wx_right = np.clip((fw - 1 - ix) / float(right_o), 0.0, 1.0)
-                wx = np.minimum(wx, wx_right)
-
-        if fh == 1:
-            wy = np.ones((1,), dtype=np.float32)
-        else:
-            iy = np.arange(fh, dtype=np.float32)
-            wy = np.ones((fh,), dtype=np.float32)
-            if top_o > 0:
-                wy_top = np.clip(iy / float(top_o), 0.0, 1.0)
-                wy = np.minimum(wy, wy_top)
-            if bottom_o > 0:
-                wy_bottom = np.clip((fh - 1 - iy) / float(bottom_o), 0.0, 1.0)
-                wy = np.minimum(wy, wy_bottom)
-
+                              fw: int, fh: int, w: int, h: int, overlap: int) -> np.ndarray:
+        clamp = lambda flag, limit: min(overlap if flag else 0, limit - 1) if limit > 1 else 0
+        wx = MultiFocusFusion._axis_weight_ramp(fw, clamp(x0 > 0, fw), clamp(x1 < w, fw))
+        wy = MultiFocusFusion._axis_weight_ramp(fh, clamp(y0 > 0, fh), clamp(y1 < h, fh))
         return np.outer(wy, wx).astype(np.float32)
 
     def _resize_tile_sources(self, frames, target_size, should_cancel):
-        """Prepare each exact full-source resize once in admitted disk storage."""
         import cv2
-        from core.source_frames import (SourceFrame, ProcessedFrame, resolve_frame,
-                                        frame_resolution_bytes, source_cache_growth_bytes)
-        from core.frame_storage import scratch_directory, select_scratch
-        from core.resource_policy import require_memory
-        from core.registration import RegistrationCancelled
         from fusion_methods.dct import _ensure_color_image
-
-        def check_cancel():
-            if should_cancel is not None and should_cancel():
-                raise RegistrationCancelled()
-
-        if self.descriptor.resize_interpolation == 'area':
-            target_size = tuple(map(int, target_size))
-        width, height = map(int, target_size)
+        width, height = target_size = tuple(map(int, target_size))
         interpolation = getattr(cv2, f'INTER_{self.descriptor.resize_interpolation.upper()}')
-        promote = self.descriptor.promotes_color
-        staging_bytes = 0
-        workspace = 0
-        paths = []
+        promote, staging_bytes, workspace, paths = self.descriptor.promotes_color, 0, 0, []
         for frame in frames:
-            check_cancel()
+            _check_cancel(should_cancel)
             channels = 3 if promote else (frame.shape[2] if frame.ndim == 3 else 1)
-            output_bytes = width * height * channels * frame.dtype.itemsize
-            staging_bytes += output_bytes
-            workspace = max(workspace, frame_resolution_bytes(frame)
-                            + frame.nbytes * 4 + output_bytes * 2)
-            source = frame
-            while isinstance(source, ProcessedFrame):
-                source = source.source
-            if isinstance(source, SourceFrame):
-                paths.append(source.path)
-        require_memory(workspace + source_cache_growth_bytes(frames),
-                       user_limit=memory_budget_bytes())
+            out_bytes = width * height * channels * frame.dtype.itemsize
+            staging_bytes += out_bytes
+            workspace = max(workspace, source_frames.frame_resolution_bytes(frame) + frame.nbytes * 4 + out_bytes * 2)
+            if isinstance(src := _root_source_frame(frame), source_frames.SourceFrame):
+                paths.append(src.path)
+        policy.require_memory(workspace + source_frames.source_cache_growth_bytes(frames), user_limit=memory_budget_bytes())
         resized = []
-        with scratch_directory():
-            select_scratch(staging_bytes, paths)
+        with _fs.scratch_directory():
+            _fs.select_scratch(staging_bytes, paths)
             for frame in frames:
-                check_cancel()
-                image = resolve_frame(frame, should_cancel=should_cancel)
+                _check_cancel(should_cancel)
+                image = source_frames.resolve_frame(frame, should_cancel=should_cancel)
                 if self.algorithm == 'guided_filter':
                     image = np.ascontiguousarray(image)
                 if promote:
                     image = _ensure_color_image(image)
-                check_cancel()
-                image = cv2.resize(image, target_size, interpolation=interpolation)
-                resized.append(store_frame(image, prefer_ram=False))
-                check_cancel()
+                _check_cancel(should_cancel)
+                resized.append(store_frame(cv2.resize(image, target_size, interpolation=interpolation), prefer_ram=False))
+                _check_cancel(should_cancel)
                 del image
         return resized
 
@@ -2251,84 +1252,150 @@ class MultiFocusFusion:
         if count > 1:
             self._tile_grid = (block, overlap, count)
 
-    def _fuse_tiled(self,
-                    input_source: Union[List[np.ndarray], str],
-                    algorithm: str,
-                    img_resize: Optional[Tuple[int, int]] = None,
-                    block_size: int = TILE_BLOCK_SIZE,
-                    overlap: int = TILE_OVERLAP,
-                    thread_count: int = None,
-                    should_cancel=None,
-                    progress_callback=None,
-                    exposure_gains=None,
-                    deferred_exposure=False,
-                    source_all_uint8=None,
-                    algorithm_block_size=None,
-                    focus_callback=None,
-                    live_preview=None,
-                    **kwargs) -> np.ndarray:
-        """
-        分块（滑动窗口）融合：当单张图像尺寸过大时调用。
+    def _log_tile_grid_setup(self, algorithm, count, h, w, channels, block_size, overlap, tile_coords,
+                             *, record_grid=True, log_extra=None, profile_extra=None, threads_key=None, threads_val=None):
+        if record_grid:
+            self._record_tile_grid(block_size, overlap, len(tile_coords))
+        log_debug('fusion_tiling', method=algorithm, frames=count, shape=(h, w, channels), block_requested=self.tile_block_size,
+                  block=block_size, overlap_requested=self.tile_overlap, overlap=overlap, tiles=len(tile_coords), **(log_extra or {}))
+        profile = _profile()
+        if profile.enabled:
+            profile.tiling(height=h, width=w, coords=tile_coords, overlap_requested=self.tile_overlap, overlap_effective=overlap,
+                           block_requested=self.tile_block_size, block_effective=block_size, **(profile_extra or {}))
+            if threads_key:
+                profile.set('threads', **{threads_key: threads_val})
+        return profile
 
-        - 将图像切成若干 `block_size` 大小的块，块间以 `overlap` 重叠。
-        - 对每个块调用对应算法的融合函数，最后对重叠区域简单平均融合以消除边界伪影。
-        - 支持多线程并行处理 tile，线程数根据系统内存自动计算（保守策略）。
-        - StackMFF V1/V3 先按内存预算确定网格，再逐块推理。
-        """
-
-        imgs = None
-        img_dir = None
+    @staticmethod
+    def _inspect_tiled_source(input_source):
         if isinstance(input_source, list):
-            imgs = input_source
-            if len(imgs) == 0:
+            if not input_source:
                 raise ValueError("_fuse_tiled requires a non-empty list of numpy arrays as input_source")
-            h, w = imgs[0].shape[:2]
-            channels = imgs[0].shape[2] if imgs[0].ndim == 3 else 1
-            src_dtype = imgs[0].dtype
-            channels = min(channels, 3)
-        elif isinstance(input_source, str):
-            img_dir = input_source
-            from core.image_loader import admit_image_decode, decode_image
+            first = input_source[0]
+            return input_source, None, None, first.shape[0], first.shape[1], min(first.shape[2] if first.ndim == 3 else 1, 3), first.dtype
+        if isinstance(input_source, str):
+            if not (files := _list_dir_images(input_source)):
+                raise ValueError(f"No image files found in directory: {input_source}")
+            first_path = os.path.join(input_source, files[0])
+            image_loader.admit_image_decode(first_path, user_limit=memory_budget_bytes())
+            if (first := image_loader.decode_image(first_path)) is None:
+                raise RuntimeError(f"Unable to read image: {first_path}")
+            h, w, channels, dtype = first.shape[0], first.shape[1], min(first.shape[2] if first.ndim == 3 else 1, 3), first.dtype
+            del first
+            return None, input_source, files, h, w, channels, dtype
+        raise ValueError("_fuse_tiled input_source must be a list of arrays or a directory path string")
 
-            exts = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp', '.tif', '.tiff', '.bmp')
-            files = [f for f in sorted(os.listdir(img_dir), key=natural_sort_key) if f.lower().endswith(exts)]
-            if len(files) == 0:
-                raise ValueError(f"No image files found in directory: {img_dir}")
-            first_path = os.path.join(img_dir, files[0])
-            admit_image_decode(first_path, user_limit=memory_budget_bytes())
-            first_img = decode_image(first_path)
-            if first_img is None:
-                raise RuntimeError(f"Unable to read image: {os.path.join(img_dir, files[0])}")
-            h, w = first_img.shape[:2]
-            channels = first_img.shape[2] if first_img.ndim == 3 else 1
-            channels = min(channels, 3)
-            src_dtype = first_img.dtype
-            del first_img
+    @staticmethod
+    def _alloc_tile_accumulators(h, w, channels, has_focus, hard_pick, should_cancel):
+        acc, weight = create_frame((h, w, channels), np.float32), create_frame((h, w, 1), np.float32)
+        focus = create_frame((h, w), np.float32) if has_focus else None
+        for start in range(0, h, 128):
+            _check_cancel(should_cancel)
+            rows = slice(start, start + 128)
+            acc[rows], weight[rows] = 0, (-1 if hard_pick else 0)
+            if focus is not None:
+                focus[rows] = 0
+        return acc, weight, focus
+
+    @staticmethod
+    def _finalize_tile_accumulator(acc, weight, out_dtype, should_cancel, *, hard_pick=False, focus=None, native_tile=None, channels=3):
+        h, nd, fused = acc.shape[0], (lambda a: a if type(a) is np.ndarray else a.view(np.ndarray)), create_frame(acc.shape, out_dtype)
+        for start in range(0, h, 128):
+            _check_cancel(should_cancel)
+            rows = slice(start, min(h, start + 128))
+            if focus is not None and not hard_pick:
+                denom = weight[rows, :, 0]
+                np.divide(focus[rows], denom, out=focus[rows], where=denom > 0)
+            if native_tile is not None and not hard_pick and acc.dtype == np.float32 and weight.dtype == np.float32 and out_dtype in (np.uint8, np.float32):
+                native_tile.of_tile_finalize(nd(acc), nd(weight), nd(fused), int(start), int(rows.stop))
+            else:
+                if not hard_pick:
+                    row_weight = weight[rows]
+                    row_weight[row_weight == 0] = 1.0
+                    np.divide(acc[rows], row_weight, out=acc[rows])
+                np.clip(acc[rows], 0, 255, out=acc[rows])
+                if out_dtype is np.uint8:
+                    np.rint(acc[rows], out=acc[rows])
+                fused[rows] = acc[rows]
+        return fused[:, :, 0] if channels == 1 else fused
+
+    def _plan_tiled_workers(self, descriptor, algorithm, imgs, h, w, channels, num_images,
+                            block_size, src_dtype, tile_coords, thread_count, kwargs):
+        if imgs is None:
+            return 1
+        if descriptor.resource_estimator:
+            fixed, per_worker = resolve_runner(descriptor.resource_estimator)(min(h, block_size), min(w, block_size), kwargs, num_images)
+            cache_growth = 0
+            if descriptor.streaming_sources and imgs is not None:
+                per_worker += max(source_frames.frame_resolution_bytes(f) for f in imgs)
+                cache_growth = source_frames.source_cache_growth_bytes(imgs)
+            plan = policy.plan_execution(
+                policy.Workload(algorithm=algorithm, frames=num_images, height=h, width=w, channels=channels, block_size=block_size,
+                                itemsize=np.dtype(src_dtype).itemsize, fixed_bytes=cache_growth,
+                                per_worker_bytes=fixed + per_worker, outer_tasks=len(tile_coords)),
+                preference=self.resource_preference, user_threads=thread_count, ram_budget_override=memory_budget_bytes())
+            optimal = max(1, min(int(plan.workers), len(tile_coords)))
         else:
-            raise ValueError("_fuse_tiled input_source must be a list of arrays or a directory path string")
+            optimal = min(self._calculate_optimal_thread_count(
+                h, w, channels, num_images, block_size, thread_count, itemsize=np.dtype(src_dtype).itemsize), len(tile_coords))
+        return 2 if (self.use_gpu and descriptor.opencl and optimal > 2 and ensure_openfocus_gpu_available()) else optimal
 
-        if get_fusion(algorithm).promotes_color:
-            channels = 3
+    def _compute_tiled_b_depth(self, imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains,
+                               deferred_exposure, prepare_tile_frame, thread_count, should_cancel, kwargs):
+        from fusion_methods.openfocus_ab import _collect_images
+        from fusion_methods.openfocus_depth import depth_map
+        policy.require_memory(h * w * channels * 8 + min(h, 128) * w * 256 + 4 * 1024 * 1024, user_limit=memory_budget_bytes())
+        directory_depth = imgs is None
+        if directory_depth:
+            imgs = _collect_images(img_dir, normalize=False, should_cancel=should_cancel)
+            normalize_16bit = any(f.dtype == np.uint16 for f in imgs)
+        match_depth = exposure_gains is not None and (deferred_exposure or directory_depth)
+        depth_images = [prepare_tile_frame(f, exposure_gains[i] if match_depth else None) for i, f in enumerate(imgs)] if (normalize_16bit or match_depth) else imgs
+        depth_threads = policy.cpu_capacity(policy.probe_resources(), self.resource_preference)
+        if thread_count is not None and thread_count > 0:
+            depth_threads = min(depth_threads, thread_count)
+        return imgs, depth_map(
+            depth_images, None, 2 * kwargs.get('radius', 8) + 1, kwargs.get('smoothing', 4.) * .24 * (5.0 / 1.2),
+            should_cancel, thread_count=depth_threads, half_resolution=True, preserve_detail=True,
+            feather=kwargs.get('feather', 3), return_codes=True, use_gpu=self.use_gpu, device_callback=self._record_openfocus_device)
 
-        all_uint8 = (source_all_uint8 if source_all_uint8 is not None else
-                     all(frame.dtype == np.uint8 for frame in imgs)
-                     if imgs is not None else src_dtype == np.uint8)
-        out_dtype = np.uint8 if all_uint8 else np.float32
+    @staticmethod
+    def _update_tile_preview(live_preview, canvas, shape, h, w, x0, y0, fh, fw, tile_gray, done, total):
+        import cv2
+        if canvas is None:
+            from core.fusion_live_preview import preview_shape
+            shape = preview_shape(h, w)
+            canvas = np.zeros(shape, dtype=np.uint8)
+        ph, pw = shape
+        py0, px0 = (y0 * ph) // h, (x0 * pw) // w
+        py1, px1 = max(py0 + 1, min(ph, ((y0 + fh) * ph) // h)), max(px0 + 1, min(pw, ((x0 + fw) * pw) // w))
+        canvas[py0:py1, px0:px1] = tile_gray if tile_gray.shape == (py1 - py0, px1 - px0) else cv2.resize(
+            tile_gray, (px1 - px0, py1 - py0), interpolation=cv2.INTER_NEAREST)
+        live_preview.show_tiles(canvas, done, total, sampled=True)
+        return canvas, shape
 
+    def _fuse_tiled(self, input_source: Union[List[np.ndarray], str], algorithm: str,
+                    img_resize: Optional[Tuple[int, int]] = None, block_size: int = TILE_BLOCK_SIZE,
+                    overlap: int = TILE_OVERLAP, thread_count: int = None, should_cancel=None,
+                    progress_callback=None, exposure_gains=None, deferred_exposure=False,
+                    source_all_uint8=None, algorithm_block_size=None, focus_callback=None,
+                    live_preview=None, **kwargs) -> np.ndarray:
+        imgs, img_dir, files, h, w, channels, src_dtype = self._inspect_tiled_source(input_source)
         descriptor = get_fusion(algorithm)
-        num_images = len(imgs) if imgs is not None else len(files)
+        if descriptor.promotes_color:
+            channels = 3
+        all_uint8 = (source_all_uint8 if source_all_uint8 is not None else
+                     all(f.dtype == np.uint8 for f in imgs) if imgs is not None else src_dtype == np.uint8)
+        out_dtype, num_images = (np.uint8 if all_uint8 else np.float32), (len(imgs) if imgs is not None else len(files))
         if algorithm_block_size is not None:
             kwargs['block_size'] = algorithm_block_size
         if descriptor.tile_on_memory_pressure:
             from core.algorithm_adapters import fit_spatial_tile
-            from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
-            source_overhead = (max(frame_resolution_bytes(frame) for frame in imgs)
-                               + source_cache_growth_bytes(imgs)) if descriptor.streaming_sources and imgs else 0
+            overhead = (max(source_frames.frame_resolution_bytes(f) for f in imgs) + source_frames.source_cache_growth_bytes(imgs)) if descriptor.streaming_sources and imgs else 0
             minimum = min(max(h, w), algorithm_block_size or 1)
-            block_size = max(minimum, min(int(block_size), h, w))
-            admitted = fit_spatial_tile(resolve_runner(descriptor.resource_estimator), kwargs,
-                                        num_images, block_size, memory_budget_bytes() - source_overhead)
-            block_size = max(minimum, admitted)
+            block_size = max(minimum, fit_spatial_tile(
+                resolve_runner(descriptor.resource_estimator), kwargs, num_images,
+                max(minimum, min(int(block_size), h, w)), memory_budget_bytes() - overhead))
         else:
             block_size = max(1, min(int(block_size), h, w))
         overlap = _effective_tile_overlap(overlap, block_size)
@@ -2336,348 +1403,130 @@ class MultiFocusFusion:
             kwargs['focus_callback'] = focus_callback
         if descriptor.tile_runner and live_preview is not None:
             kwargs['live_preview'] = live_preview
+        tile_args = dict(thread_count=thread_count, should_cancel=should_cancel, progress_callback=progress_callback,
+                         out_dtype=out_dtype, exposure_gains=exposure_gains, **kwargs)
         if descriptor.tile_runner in _NEURAL_TILE_RUNNERS:
-            return resolve_runner(descriptor.tile_runner)(
-                self, imgs, img_dir, h, w, channels,
-                block_size, overlap, **kwargs, thread_count=thread_count,
-                should_cancel=should_cancel, progress_callback=progress_callback,
-                out_dtype=out_dtype, exposure_gains=exposure_gains)
-
+            return resolve_runner(descriptor.tile_runner)(self, imgs, img_dir, h, w, channels, block_size, overlap, **tile_args)
         grid = 1
         if descriptor.roi and not descriptor.tile_runner:
-            parameters = {parameter.key: kwargs[parameter.key]
-                          for parameter in descriptor.parameters if parameter.key in kwargs}
-            parameters = resolve_fusion_parameters(algorithm, parameters)
+            params = resolve_fusion_parameters(algorithm, {p.key: kwargs[p.key] for p in descriptor.parameters if p.key in kwargs})
             if algorithm_block_size is not None:
-                parameters['block_size'] = algorithm_block_size
-            _halo, grid = resolve_runner(descriptor.roi)(parameters, w, h)
+                params['block_size'] = algorithm_block_size
+            _halo, grid = resolve_runner(descriptor.roi)(params, w, h)
             if algorithm_block_size is not None and block_size - grid < 2:
                 overlap = 0
-        ys = _tile_axis_starts(h, min(h, block_size), overlap, grid)
-        xs = _tile_axis_starts(w, min(w, block_size), overlap, grid)
         tile_coords = [(x, y, min(x + block_size, w), min(y + block_size, h))
-                       for y in ys for x in xs]
-
+                       for y in _tile_axis_starts(h, min(h, block_size), overlap, grid)
+                       for x in _tile_axis_starts(w, min(w, block_size), overlap, grid)]
         if descriptor.tile_runner:
-            return resolve_runner(descriptor.tile_runner)(
-                self, imgs, img_dir, tile_coords, h, w, channels,
-                block_size, overlap, **kwargs, thread_count=thread_count,
-                should_cancel=should_cancel, progress_callback=progress_callback,
-                out_dtype=out_dtype, exposure_gains=exposure_gains)
-
-        native_codes = algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
-        has_active_gain = (
-            deferred_exposure and exposure_gains is not None
-            and any(g != 1.0 for g in exposure_gains)
-        )
-        native_u16_backend = native_codes or (
-            algorithm in ('dct', 'guided_filter', 'gfgfgf', 'dtcwt')
-            and not has_active_gain
-            and (imgs is None
-                 or all(frame.dtype in (np.uint8, np.uint16, np.float32) for frame in imgs))
-        )
+            return resolve_runner(descriptor.tile_runner)(self, imgs, img_dir, tile_coords, h, w, channels, block_size, overlap, **tile_args)
+        native_codes = algorithm in _OPENFOCUS_FAMILY
+        has_active_gain = deferred_exposure and exposure_gains is not None and any(g != 1.0 for g in exposure_gains)
+        native_u16_backend = native_codes or (algorithm in _NATIVE_U16_ALGOS and not has_active_gain
+                                              and (imgs is None or all(f.dtype in (np.uint8, np.uint16, np.float32) for f in imgs)))
         if native_codes:
-            from fusion_methods._openfocus_execution import (
-                native_execution_scope, serial_execution_scope, _worker_native_limit,
-            )
-        normalize_16bit = (not native_u16_backend and (any(frame.dtype == np.uint16 for frame in imgs)
-                           if imgs is not None else src_dtype == np.uint16))
-
+            from fusion_methods._openfocus_execution import _worker_native_limit, native_execution_scope, serial_execution_scope
+        normalize_16bit = not native_u16_backend and (any(f.dtype == np.uint16 for f in imgs) if imgs is not None else src_dtype == np.uint16)
         def prepare_tile_frame(frame, gain=None):
-            if should_cancel is not None and should_cancel():
-                from core.registration import RegistrationCancelled
-                raise RegistrationCancelled()
-            prepared = frame
-            if normalize_16bit:
-                prepared = normalize_fuse_input([frame])[0][0]
-                if prepared.dtype != np.float32:
-                    prepared = prepared.astype(np.float32)
+            _check_cancel(should_cancel)
+            prepared = _normalize_float_frame(frame, should_cancel)[0] if normalize_16bit else frame
             if gain is not None:
                 prepared = apply_exposure_gain(prepared, gain)
             return frame if prepared is frame else store_frame(prepared)
-
         global_depth = None
         if algorithm == 'openfocus_b':
-            from core import resource_policy as policy
-            from fusion_methods.openfocus_depth import depth_map
-            from fusion_methods.openfocus_ab import _collect_images
-            row_scratch = min(h, 128) * w * 256 + 4 * 1024 * 1024
-            policy.require_memory(h * w * channels * 8 + row_scratch,
-                                  user_limit=memory_budget_bytes())
-            directory_depth = imgs is None
-            if directory_depth:
-                imgs = _collect_images(img_dir, normalize=False, should_cancel=should_cancel)
-                normalize_16bit = any(frame.dtype == np.uint16 for frame in imgs)
-            depth_images = imgs
-            match_depth = exposure_gains is not None and (deferred_exposure or directory_depth)
-            if normalize_16bit or match_depth:
-                depth_images = [prepare_tile_frame(frame,
-                                    exposure_gains[index] if match_depth else None)
-                                for index, frame in enumerate(imgs)]
-            kernel = 2 * kwargs.get('radius', 8) + 1
-            smoothing = kwargs.get('smoothing', 4.) * .24 * (5.0 / 1.2)
-            depth_threads = policy.cpu_capacity(policy.probe_resources(), self.resource_preference)
-            if thread_count is not None and thread_count > 0:
-                depth_threads = min(depth_threads, thread_count)
-            global_depth = depth_map(depth_images, None, kernel, smoothing, should_cancel,
-                                     thread_count=depth_threads, half_resolution=True,
-                                     preserve_detail=True, feather=kwargs.get('feather', 3),
-                                     return_codes=True,
-                                     use_gpu=self.use_gpu,
-                                     device_callback=self._record_openfocus_device)
-            del depth_images
-
-        if get_fusion(algorithm).resource_estimator:
-            from core import resource_policy as policy
-            tile_h = min(h, block_size)
-            tile_w = min(w, block_size)
-            fixed, per_worker = resolve_runner(get_fusion(algorithm).resource_estimator)(
-                tile_h, tile_w, kwargs, num_images)
-            cache_growth = 0
-            if get_fusion(algorithm).streaming_sources and imgs is not None:
-                from core.source_frames import (frame_resolution_bytes,
-                                                source_cache_growth_bytes)
-                per_worker += max(frame_resolution_bytes(frame) for frame in imgs)
-                cache_growth = source_cache_growth_bytes(imgs)
-            plan = policy.plan_execution(
-                policy.Workload(
-                    algorithm=algorithm, frames=num_images, height=h, width=w,
-                    channels=channels, block_size=block_size,
-                    itemsize=np.dtype(src_dtype).itemsize,
-                    fixed_bytes=cache_growth,
-                    per_worker_bytes=fixed + per_worker,
-                    outer_tasks=len(tile_coords)),
-                preference=self.resource_preference,
-                user_threads=thread_count,
-                ram_budget_override=memory_budget_bytes())
-            optimal_threads = max(1, min(int(plan.workers), len(tile_coords)))
-        else:
-            optimal_threads = self._calculate_optimal_thread_count(
-                h, w, channels, num_images, block_size, thread_count,
-                itemsize=np.dtype(src_dtype).itemsize,
-            )
-            optimal_threads = min(optimal_threads, len(tile_coords))
-        if imgs is None:
-            optimal_threads = 1
-        elif (self.use_gpu and descriptor.opencl
-              and optimal_threads > 2 and ensure_openfocus_gpu_available()):
-            optimal_threads = 2
-        acc = create_frame((h, w, channels), np.float32)
-        weight = create_frame((h, w, 1), np.float32)
-        acc[...] = 0
-        weight[...] = 0
-        focus_sum = None
-        if global_depth is None and focus_callback is not None:
-            focus_sum = create_frame((h, w), np.float32)
-            focus_sum[...] = 0
+            imgs, global_depth = self._compute_tiled_b_depth(
+                imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains, deferred_exposure,
+                prepare_tile_frame, thread_count, should_cancel, kwargs)
+        optimal_threads = self._plan_tiled_workers(descriptor, algorithm, imgs, h, w, channels, num_images, block_size, src_dtype, tile_coords, thread_count, kwargs)
+        acc, weight, focus_sum = self._alloc_tile_accumulators(h, w, channels, global_depth is None and focus_callback is not None, False, should_cancel)
         focus_complete = focus_sum is not None
-
         logger.debug("Tiled fusion: %d parallel workers (memory-optimized)", optimal_threads)
         if block_size < max(h, w):
             self._record_tile_grid(block_size, overlap, len(tile_coords))
-        log_debug('fusion_tiling', method=algorithm, frames=num_images, shape=(h, w, channels),
-                  block_requested=self.tile_block_size, block=block_size,
-                  overlap_requested=self.tile_overlap, overlap=overlap,
-                  tiles=len(tile_coords), workers=optimal_threads)
-        profile = _profile()
-        if profile.enabled:
-            profile.tiling(height=h, width=w, coords=tile_coords,
-                           overlap_requested=self.tile_overlap, overlap_effective=overlap,
-                           block_requested=self.tile_block_size, block_effective=block_size)
-            profile.set('threads', tile_workers=optimal_threads)
-
+        profile = self._log_tile_grid_setup(algorithm, num_images, h, w, channels, block_size, overlap, tile_coords,
+                                            record_grid=False, log_extra={'workers': optimal_threads}, threads_key='tile_workers', threads_val=optimal_threads)
         def call_algo(crops, coords, capture_focus, tile_preview=None):
-            algo_kwargs = {k: v for k, v in kwargs.items()
-                           if k not in ('should_cancel', 'progress_callback')}
-            algo_kwargs['thread_count'] = 1
-            algo_kwargs['should_cancel'] = should_cancel
+            algo_kwargs = {k: v for k, v in kwargs.items() if k not in ('should_cancel', 'progress_callback')}
+            algo_kwargs.update(thread_count=1, should_cancel=should_cancel)
             if capture_focus is not None:
                 algo_kwargs['focus_callback'] = capture_focus
             if tile_preview is not None:
                 algo_kwargs['live_preview'] = tile_preview
             if global_depth is not None:
                 x0, y0, x1, y1 = coords
-                algo_kwargs['depth_override'] = global_depth[y0:y1, x0:x1]
-                algo_kwargs['_depth_override_is_codes'] = True
-            if get_fusion(algorithm).ordered_plan:
-                from core.resource_policy import ExecutionPlan
-                algo_kwargs['execution_plan'] = ExecutionPlan(
-                    workers=1, native_threads=1, max_in_flight=1,
-                    ram_budget=0, vram_budget=0,
-                    device_kind='CPU', reasons=('tiled child',))
-            if native_codes:
-                with serial_execution_scope(should_cancel):
-                    return resolve_runner(get_fusion(algorithm).runner)(
-                        self, crops, img_resize, **algo_kwargs)
-            return resolve_runner(get_fusion(algorithm).runner)(self, crops, img_resize, **algo_kwargs)
-
+                algo_kwargs.update(depth_override=global_depth[y0:y1, x0:x1], _depth_override_is_codes=True)
+            if descriptor.ordered_plan:
+                algo_kwargs['execution_plan'] = policy.ExecutionPlan(
+                    workers=1, native_threads=1, max_in_flight=1, ram_budget=0, vram_budget=0, device_kind='CPU', reasons=('tiled child',))
+            with (serial_execution_scope(should_cancel) if native_codes else nullcontext()):
+                return resolve_runner(descriptor.runner)(self, crops, img_resize, **algo_kwargs)
         def _crop_frames(coords):
-            from core.image_loader import admit_image_decode, decode_image
             x0, y0, x1, y1 = coords
-            if imgs is not None:
-                if get_fusion(algorithm).streaming_sources:
-                    from core.source_frames import crop_frame
-                    crops = [crop_frame(img, x0, y0, x1 - x0, y1 - y0,
-                                        channels=3 if img.ndim == 3 and img.shape[2] == 4 else None,
-                                        should_cancel=should_cancel) for img in imgs]
-                else:
-                    crops = [prepare_tile_frame(img[y0:y1, x0:x1],
-                                 exposure_gains[index] if deferred_exposure and exposure_gains is not None else None)
-                             for index, img in enumerate(imgs)]
+            if imgs is None:
+                crops = [prepare_tile_frame(c) for c in _crop_dir_frames(img_dir, files, coords, memory_budget_bytes(), should_cancel, exposure_gains, store_output=True)]
+            elif descriptor.streaming_sources:
+                crops = [source_frames.crop_frame(img, x0, y0, x1 - x0, y1 - y0, channels=3 if img.ndim == 3 and img.shape[2] == 4 else None, should_cancel=should_cancel) for img in imgs]
             else:
-                crops = []
-                for idx, fname in enumerate(files):
-                    _check_cancel()
-                    fp = os.path.join(img_dir, fname)
-                    admit_image_decode(fp, user_limit=memory_budget_bytes())
-                    full = decode_image(fp)
-                    if full is None:
-                        raise RuntimeError(f"Unable to read image: {fp}")
-                    crop = store_frame(full[y0:y1, x0:x1])
-                    crops.append(prepare_tile_frame(crop,
-                                 exposure_gains[idx] if exposure_gains is not None else None))
-                    del full
+                crops = [prepare_tile_frame(img[y0:y1, x0:x1], exposure_gains[i] if deferred_exposure and exposure_gains is not None else None) for i, img in enumerate(imgs)]
             if crops and crops[0].ndim == 3 and crops[0].shape[2] == 4:
                 import cv2
-                converted = []
-                for crop in crops:
-                    _check_cancel()
+                for i, crop in enumerate(crops):
+                    _check_cancel(should_cancel)
                     color = create_frame(crop.shape[:2] + (3,), crop.dtype)
                     cv2.cvtColor(crop, cv2.COLOR_BGRA2BGR, dst=color)
-                    converted.append(color)
-                crops = converted
+                    crops[i] = color
             return crops
-
+        tile_preview_cls = None
+        if live_preview is not None:
+            from core.fusion_live_preview import TileLivePreview as tile_preview_cls
         def process_single_tile(coords):
-            import cv2
-            _check_cancel()
+            _check_cancel(should_cancel)
             x0, y0, x1, y1 = coords
             started = time.perf_counter()
             with profile.stage('tile.crop'):
                 crops = _crop_frames(coords)
-
-            tile_focus = []
-            tile_preview = None
-            if live_preview is not None:
-                from core.fusion_live_preview import TileLivePreview
-                tile_preview = TileLivePreview()
-
-            def capture_focus(positions, scale):
-                tile_focus[:] = [positions, scale]
-
+            tile_focus, tile_preview = [], (tile_preview_cls() if tile_preview_cls is not None else None)
             with profile.stage('tile.fuse'):
-                fused_tile = call_algo(
-                    crops, coords, capture_focus if focus_sum is not None else None,
-                    tile_preview=tile_preview,
-                )
-            tile_gray = tile_preview.latest_gray if tile_preview is not None else None
-            log_debug('fusion_tile', coords=coords,
-                      elapsed_ms=round((time.perf_counter() - started) * 1000, 3))
-            _check_cancel()
-            if fused_tile is None:
-                raise RuntimeError("Fusion returned None for a tile")
-
-            if fused_tile.ndim == 2:
-                fused_tile = fused_tile[:, :, np.newaxis]
+                capture = (lambda pos, scale: tile_focus.__setitem__(slice(None), [pos, scale])) if focus_sum is not None else None
+                fused_tile = call_algo(crops, coords, capture, tile_preview=tile_preview)
+            log_debug('fusion_tile', coords=coords, elapsed_ms=round((time.perf_counter() - started) * 1000, 3))
+            _check_cancel(should_cancel)
+            fused_tile = self._normalize_tile_output(fused_tile, (y1 - y0, x1 - x0))
             fh, fw = fused_tile.shape[:2]
-
-            expect_h = y1 - y0
-            expect_w = x1 - x0
-            if (fh, fw) != (expect_h, expect_w):
-                interp = (cv2.INTER_NEAREST
-                          if fused_tile.shape[2] == 1 else cv2.INTER_LINEAR)
-                fused_tile = cv2.resize(fused_tile, (expect_w, expect_h),
-                                        interpolation=interp)
-                if fused_tile.ndim == 2:
-                    fused_tile = fused_tile[:, :, np.newaxis]
-                fh, fw = fused_tile.shape[:2]
-
-            weight2d = self._compute_tile_weights(x0, y0, x1, y1, fw, fh, w, h, overlap)
-
-            return (x0, y0, fh, fw, fused_tile, weight2d, tile_focus, tile_gray)
-
+            return x0, y0, fh, fw, fused_tile, self._compute_tile_weights(x0, y0, x1, y1, fw, fh, w, h, overlap), tile_focus, (tile_preview.latest_gray if tile_preview is not None else None)
         from collections import deque
         from core._native import load_native
-        from core.registration import RegistrationCancelled, carry_warp_accelerator
-
         native_tile = load_native()
-        if native_tile is not None and not (
-                hasattr(native_tile, 'of_tile_accumulate')
-                and hasattr(native_tile, 'of_tile_finalize')):
+        if native_tile is not None and not (hasattr(native_tile, 'of_tile_accumulate') and hasattr(native_tile, 'of_tile_finalize')):
             native_tile = None
-
-        def _nd(arr):
-            return arr if type(arr) is np.ndarray else arr.view(np.ndarray)
-
-        def _check_cancel():
-            if should_cancel is not None and should_cancel():
-                raise RegistrationCancelled()
-
-        tile_preview_canvas = None
-        tile_preview_shape = None
-
+        tile_preview_canvas = tile_preview_shape = None
+        completed_tiles, total_tiles = 0, len(tile_coords)
         def _reduce(result):
             nonlocal focus_complete, tile_preview_canvas, tile_preview_shape
             x0, y0, fh, fw, fused_tile, weight2d, tile_focus, tile_gray = result
             if focus_sum is not None:
                 if tile_focus and tile_focus[0].shape == weight2d.shape and tile_focus[1] > 0:
-                    positions, scale = tile_focus
-                    focus_sum[y0:y0 + fh, x0:x0 + fw] += positions * (
-                        weight2d * ((num_images - 1) / scale))
+                    focus_sum[y0:y0 + fh, x0:x0 + fw] += tile_focus[0] * (weight2d * ((num_images - 1) / tile_focus[1]))
                 else:
                     focus_complete = False
             if live_preview is not None and tile_gray is not None:
-                import cv2
-                if tile_preview_canvas is None:
-                    from core.fusion_live_preview import preview_shape
-                    tile_preview_shape = preview_shape(h, w)
-                    tile_preview_canvas = np.zeros(tile_preview_shape, dtype=np.uint8)
-                ph, pw = tile_preview_shape
-                py0 = (y0 * ph) // h
-                py1 = max(py0 + 1, min(ph, ((y0 + fh) * ph) // h))
-                px0 = (x0 * pw) // w
-                px1 = max(px0 + 1, min(pw, ((x0 + fw) * pw) // w))
-                th, tw = py1 - py0, px1 - px0
-                patch = tile_gray
-                if patch.shape != (th, tw):
-                    patch = cv2.resize(patch, (tw, th), interpolation=cv2.INTER_NEAREST)
-                tile_preview_canvas[py0:py1, px0:px1] = patch
-                live_preview.show_tiles(
-                    tile_preview_canvas, completed_tiles + 1, total_tiles, sampled=True,
-                )
-            if (native_tile is not None and acc.dtype == np.float32
-                    and weight.dtype == np.float32 and weight2d.dtype == np.float32
-                    and fused_tile.dtype in (np.uint8, np.uint16, np.float32)):
-                native_tile.of_tile_accumulate(
-                    _nd(acc), _nd(weight), _nd(fused_tile), _nd(weight2d),
-                    int(x0), int(y0), max(1, min(4, optimal_threads)))
-            else:
-                acc[y0:y0 + fh, x0:x0 + fw, :channels] += (
-                    fused_tile.astype(np.float32) * weight2d[:, :, np.newaxis])
-                weight[y0:y0 + fh, x0:x0 + fw, 0] += weight2d
-            del fused_tile, weight2d
-
-        completed_tiles = 0
-        total_tiles = len(tile_coords)
-        window = deque()
-        scratch = capture_scratch()
-        next_to_submit = 0
-        process_tile = carry_warp_accelerator(process_single_tile)
-        from contextlib import nullcontext
+                tile_preview_canvas, tile_preview_shape = self._update_tile_preview(
+                    live_preview, tile_preview_canvas, tile_preview_shape, h, w, x0, y0, fh, fw, tile_gray, completed_tiles + 1, total_tiles)
+            self._accumulate_tile_blend(
+                acc, weight, x0, y0, fh, fw, fused_tile, weight2d, channels,
+                native_tile=native_tile, threads=optimal_threads)
+        window, scratch, next_to_submit, process_tile = deque(), capture_scratch(), 0, carry_warp_accelerator(process_single_tile)
         with (native_execution_scope() if native_codes else nullcontext()), \
-                concurrent.futures.ThreadPoolExecutor(
-                    max_workers=optimal_threads,
-                    initializer=_worker_native_limit if native_codes else None) as executor:
+                concurrent.futures.ThreadPoolExecutor(max_workers=optimal_threads, initializer=_worker_native_limit if native_codes else None) as executor:
             while next_to_submit < total_tiles or window:
-                _check_cancel()
-                while (next_to_submit < total_tiles
-                       and len(window) < optimal_threads):
-                    window.append(executor.submit(
-                        run_with_scratch, scratch, process_tile, tile_coords[next_to_submit]))
+                _check_cancel(should_cancel)
+                while next_to_submit < total_tiles and len(window) < optimal_threads:
+                    window.append(executor.submit(run_with_scratch, scratch, process_tile, tile_coords[next_to_submit]))
                     next_to_submit += 1
                 with profile.stage('wait_for_tile'):
                     result = window.popleft().result()
-                _check_cancel()
+                _check_cancel(should_cancel)
                 with profile.stage('accumulate'):
                     _reduce(result)
                 del result
@@ -2687,47 +1536,47 @@ class MultiFocusFusion:
                         progress_callback(completed_tiles, total_tiles)
                     except Exception:
                         pass
-                _check_cancel()
-
-        _check_cancel()
+                _check_cancel(should_cancel)
+        _check_cancel(should_cancel)
         with profile.stage('normalize'):
-            fused = create_frame(acc.shape, out_dtype)
-            for start in range(0, h, 128):
-                _check_cancel()
-                stop = min(h, start + 128)
-                if focus_complete:
-                    target = focus_sum[start:stop]
-                    denom = weight[start:stop, :, 0]
-                    np.divide(target, denom, out=target, where=denom > 0)
-                if (native_tile is not None and acc.dtype == np.float32
-                        and weight.dtype == np.float32 and out_dtype in (np.uint8, np.float32)):
-                    native_tile.of_tile_finalize(_nd(acc), _nd(weight), _nd(fused),
-                                                 int(start), int(stop))
-                else:
-                    rows = slice(start, stop)
-                    row_weight = weight[rows]
-                    row_weight[row_weight == 0] = 1.0
-                    np.divide(acc[rows], row_weight, out=acc[rows])
-                    np.clip(acc[rows], 0, 255, out=acc[rows])
-                    if out_dtype is np.uint8:
-                        np.rint(acc[rows], out=acc[rows])
-                    fused[rows] = acc[rows]
-        _check_cancel()
+            fused = self._finalize_tile_accumulator(acc, weight, out_dtype, should_cancel,
+                                                    focus=focus_sum if focus_complete else None, native_tile=native_tile, channels=channels)
+        _check_cancel(should_cancel)
         if focus_callback is not None:
             if global_depth is not None:
-                scale = (65535 // (num_images - 1)) * (num_images - 1)
-                focus_callback(global_depth, scale)
+                focus_callback(global_depth, (65535 // (num_images - 1)) * (num_images - 1))
             elif focus_complete:
                 focus_callback(focus_sum, num_images - 1)
-
-        if channels == 1:
-            return fused[:, :, 0]
         return fused
 
-    def _fuse_tiled_neural(self, imgs, img_dir, h, w, channels,
-                           block_size, overlap, min_tile_edge=1, /, **kwargs):
-        from fusion_methods.neural_runtime import NeuralTileMemoryError, start_inference_job
+    @staticmethod
+    def _accumulate_tile_blend(acc, weight, x0, y0, fh, fw, fused_tile, weight2d, channels,
+                               *, hard_pick=False, focus=None, tile_focus=None, native_tile=None, threads=1):
+        y1, x1 = y0 + fh, x0 + fw
+        if hard_pick:
+            existing = weight[y0:y1, x0:x1, 0]
+            selected = weight2d > existing
+            np.copyto(acc[y0:y1, x0:x1, :channels], fused_tile, where=selected[:, :, None])
+            if focus is not None and tile_focus is not None:
+                np.copyto(focus[y0:y1, x0:x1], tile_focus, where=selected, casting='unsafe')
+            np.maximum(existing, weight2d, out=existing)
+            return
+        if (native_tile is not None and acc.dtype == np.float32 and weight.dtype == np.float32
+                and weight2d.dtype == np.float32 and fused_tile.dtype in (np.uint8, np.uint16, np.float32)):
+            nd = lambda arr: arr if type(arr) is np.ndarray else arr.view(np.ndarray)
+            native_tile.of_tile_accumulate(nd(acc), nd(weight), nd(fused_tile), nd(weight2d), int(x0), int(y0), max(1, min(4, threads)))
+        else:
+            acc[y0:y1, x0:x1, :channels] += fused_tile.astype(np.float32) * weight2d[:, :, np.newaxis]
+            weight[y0:y1, x0:x1, 0] += weight2d
+        if focus is not None and tile_focus is not None:
+            if tile_focus.dtype == np.float32:
+                np.multiply(tile_focus, weight2d, out=tile_focus)
+                focus[y0:y1, x0:x1] += tile_focus
+            else:
+                focus[y0:y1, x0:x1] += tile_focus * weight2d
 
+    def _fuse_tiled_neural(self, imgs, img_dir, h, w, channels, block_size, overlap, min_tile_edge=1, /, **kwargs):
+        from fusion_methods.neural_runtime import NeuralTileMemoryError, start_inference_job
         requested_block = block_size
         while True:
             try:
@@ -2739,528 +1588,297 @@ class MultiFocusFusion:
                 log_debug('neural_tile_retry', block=block_size, reason=str(exc))
             start_inference_job()
 
-    def _run_neural_tile_grid(self, imgs, img_dir, h, w, channels,
-                           block_size, overlap, min_tile_edge=1, /, *, label,
-                           requested_block, default_weights, mode_normalizer=None,
-                           should_cancel=None, progress_callback=None,
-                           out_dtype=np.uint8, exposure_gains=None,
-                           thread_count=None, focus_callback=None, **kwargs):
-        """Admit and fuse one complete-stack tile at a time."""
-        from core.image_loader import admit_image_decode, decode_image
-        from core.registration import RegistrationCancelled
-        from utils.weights import weights_path
+    @staticmethod
+    def _next_tile_band(tile_coords, pos):
+        band_y0, band_y1 = tile_coords[pos][1], tile_coords[pos][3]
+        band_end, total = pos + 1, len(tile_coords)
+        while band_end < total and tile_coords[band_end][1] == band_y0 and tile_coords[band_end][3] == band_y1:
+            band_end += 1
+        return band_y0, band_y1, band_end
 
-        def check_cancel():
-            if should_cancel is not None and should_cancel():
-                raise RegistrationCancelled()
+    @staticmethod
+    def _normalize_tile_output(fused_tile, target_hw=None):
+        if fused_tile is None:
+            raise RuntimeError("Fusion returned None for a tile")
+        if fused_tile.ndim == 2:
+            fused_tile = fused_tile[:, :, np.newaxis]
+        if target_hw is not None and fused_tile.shape[:2] != target_hw:
+            import cv2
+            interp = cv2.INTER_NEAREST if fused_tile.shape[2] == 1 else cv2.INTER_LINEAR
+            fused_tile = cv2.resize(fused_tile, (target_hw[1], target_hw[0]), interpolation=interp)
+            if fused_tile.ndim == 2:
+                fused_tile = fused_tile[:, :, np.newaxis]
+        return fused_tile
 
-        files = None
-        if img_dir is not None:
-            exts = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp',
-                    '.tif', '.tiff', '.bmp')
-            files = [f for f in sorted(os.listdir(img_dir), key=natural_sort_key)
-                     if f.lower().endswith(exts)]
-        count = len(imgs) if imgs is not None else len(files)
+    def _stage_direct_rgb_chunks(self, imgs, tile_coords, total, count, w, block_size, tile_plan,
+                                 normalize_stack, exposure_gains, profile, should_cancel, consume_tile, consume_chunk):
+        from fusion_methods.neural_common import StackMFFKernelUnavailable, load_stackmff_kernels, plan_rgb_staging
+        from fusion_methods.neural_runtime import run_neural_tasks
+        has_u16, has_u8 = any(f.dtype == np.uint16 for f in imgs), any(f.dtype == np.uint8 for f in imgs)
+        row_tiles = next((i for i, c in enumerate(tile_coords) if c[1] != tile_coords[0][1]), total)
+        io_workers, tile_pixels = min(max(1, int(tile_plan.native_threads or 1)), 4, count), block_size * block_size
+        worker_bytes = block_size * w * 3 * (2 * has_u16 + has_u8) + (tile_pixels * 3 * 5 if not normalize_stack and exposure_gains is not None else 0)
+        kernels, max_k = plan_rgb_staging(tile_plan, row_tiles, count * tile_pixels * 3 * (4 if normalize_stack else 1), io_workers * worker_bytes, _MAX_NEURAL_CHUNK_BYTES)
+        if kernels is None:
+            return 0
+        max_tile_h = max(y1 - y0 for _, y0, _, y1 in tile_coords)
+        worker_bufs = {dt: [np.empty((max_tile_h, w, 3), dtype=dt) if flag else None for _ in range(io_workers)] for dt, flag in ((np.uint16, has_u16), (np.uint8, has_u8))}
+        pos = 0
+        while pos < total and kernels is not None:
+            _check_cancel(should_cancel)
+            band_y0, band_y1, band_end = self._next_tile_band(tile_coords, pos)
+            band_h = band_y1 - band_y0
+            for chunk_start in range(pos, band_end, max_k):
+                _check_cancel(should_cancel)
+                chunk_end = min(band_end, chunk_start + max_k)
+                if chunk_end == chunk_start + 1:
+                    consume_tile(chunk_start, tile_coords[chunk_start])
+                    pos = chunk_end
+                    continue
+                if load_stackmff_kernels() is None:
+                    kernels = None
+                    break
+                chunk_coords = tile_coords[chunk_start:chunk_end]
+                chunk_crops = [[None] * count for _ in chunk_coords]
+                with profile.stage('resolve_region'):
+                    def _stage_color_worker(wid):
+                        for idx in range(wid, count, io_workers):
+                            _check_cancel(should_cancel)
+                            frame = imgs[idx]
+                            gain = exposure_gains[idx] if exposure_gains is not None else 1.0
+                            rgb_gain, is_u16 = isinstance(gain, tuple), frame.dtype == np.uint16
+                            band = source_frames.read_rgb_tiff_rows(
+                                frame, band_y0, band_y1, worker_bufs[np.uint16 if is_u16 else np.uint8][wid], should_cancel=should_cancel)
+                            pack_f32 = kernels.pack_rgb_u16_to_bgr_f32 if is_u16 else kernels.pack_rgb_u8_to_bgr_f32
+                            for k_i, (tx0, _, tx1, _) in enumerate(chunk_coords):
+                                tw = tx1 - tx0
+                                if is_u16 or normalize_stack:
+                                    dst = np.empty((band_h, tw, 3), dtype=np.float32)
+                                    pack_f32(band, 0, tx0, band_h, tw, dst, 1.0 if rgb_gain else gain)
+                                    if rgb_gain:
+                                        apply_exposure_gain(dst, gain, copy=False)
+                                else:
+                                    dst = np.empty((band_h, tw, 3), dtype=np.uint8)
+                                    kernels.pack_rgb_u8_to_bgr_u8(band, 0, tx0, band_h, tw, dst)
+                                    if gain != 1.0:
+                                        dst = apply_exposure_gain(dst, gain)
+                                chunk_crops[k_i][idx] = dst
+                    try:
+                        run_neural_tasks(io_workers, range(io_workers), _stage_color_worker) if io_workers > 1 else _stage_color_worker(0)
+                    except StackMFFKernelUnavailable:
+                        kernels = None
+                if kernels is None:
+                    del chunk_crops
+                    break
+                consume_chunk(chunk_start, chunk_coords, chunk_crops)
+                pos = chunk_end
+        return pos
+
+    def _stage_borrowed_band_chunks(self, imgs, tile_coords, total, count, tile_plan, normalize_stack,
+                                    exposure_gains, profile, should_cancel, consume_tile, consume_chunk):
+        from fusion_methods.neural_common import copy_tile_colors
+        pos, band_budget = 0, min(_MAX_NEURAL_CHUNK_BYTES, max(1, tile_plan.ram_budget // 2))
+        while pos < total:
+            _check_cancel(should_cancel)
+            band_y0, band_y1, band_end = self._next_tile_band(tile_coords, pos)
+            band_h, item_bytes = band_y1 - band_y0, (4 if normalize_stack else 1)
+            chunk_end, chunk_x0, chunk_x1 = pos + 1, tile_coords[pos][0], tile_coords[pos][2]
+            while chunk_end < band_end:
+                tx0, _, tx1, _ = tile_coords[chunk_end]
+                nx0, nx1 = min(chunk_x0, tx0), max(chunk_x1, tx1)
+                if count * band_h * (nx1 - nx0) * 3 * item_bytes > band_budget:
+                    break
+                chunk_x0, chunk_x1, chunk_end = nx0, nx1, chunk_end + 1
+            if chunk_end - pos <= 1:
+                consume_tile(pos, tile_coords[pos])
+                pos += 1
+                continue
+            chunk_coords = tile_coords[pos:chunk_end]
+            chunk_crops, band_region, expected = [[None] * count for _ in chunk_coords], np.s_[band_y0:band_y1, chunk_x0:chunk_x1], (band_h, chunk_x1 - chunk_x0)
+            with profile.stage('resolve_region'):
+                for idx, frame in enumerate(imgs):
+                    _check_cancel(should_cancel)
+                    gain = exposure_gains[idx] if exposure_gains is not None else 1.0
+                    with source_frames.borrow_frame_region(frame, band_region, should_cancel=should_cancel) as band_pixels:
+                        if band_pixels.shape[:2] != expected:
+                            raise ValueError('All frames must have the same dimensions')
+                        for k_i, (tx0, _, tx1, _) in enumerate(chunk_coords):
+                            chunk_crops[k_i][idx] = copy_tile_colors(band_pixels[:, tx0 - chunk_x0 : tx1 - chunk_x0], normalize_stack, gain)
+            consume_chunk(pos, chunk_coords, chunk_crops)
+            pos = chunk_end
+        return pos
+
+    def _run_neural_tile_grid(self, imgs, img_dir, h, w, channels, block_size, overlap, min_tile_edge=1,
+                              /, *, label, requested_block, default_weights, mode_normalizer=None,
+                              should_cancel=None, progress_callback=None, out_dtype=np.uint8,
+                              exposure_gains=None, thread_count=None, focus_callback=None, **kwargs):
         from core.models.attention_workspace import v4_cuda_target_block
-        from core.resource_policy import plan_neural_tiles, require_memory
-        from fusion_methods.neural_runtime import (apply_inference_budget,
-                                                   estimate_inference_bytes,
-                                                   estimate_linear_inference_bytes,
-                                                   estimate_linear_device_bytes,
-                                                   resolve_job_device)
-        from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, copy_tile_colors
-        profile = _profile()
-        linear_layers = self.algorithm == 'stackmffv4'
+        from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, copy_tile_colors, tile_sources
+        from fusion_methods.neural_runtime import (apply_inference_budget, estimate_inference_bytes,
+                                                   estimate_linear_device_bytes, estimate_linear_inference_bytes, resolve_job_device)
+        from utils.weights import weights_path
+        files = _list_dir_images(img_dir) if img_dir is not None else None
+        count, profile, linear_layers = (len(imgs) if imgs is not None else len(files)), _profile(), self.algorithm == 'stackmffv4'
         model_path = kwargs.get('model_path') or weights_path(os.path.basename(default_weights))
-        requested_device = resolve_job_device(self.use_gpu, linear_layers=linear_layers,
-                                              model_path=model_path)
+        requested_device = resolve_job_device(self.use_gpu, linear_layers=linear_layers, model_path=model_path)
         if linear_layers:
-            block_size = v4_cuda_target_block(block_size, h, w, requested_device)
-            requested_block = block_size
+            block_size = requested_block = v4_cuda_target_block(block_size, h, w, requested_device)
         if mode_normalizer is not None:
-            kwargs['mode'] = mode_normalizer(
-                kwargs.get('mode', self.fusion_parameters.get('mode', 'soft')))
+            kwargs['mode'] = mode_normalizer(kwargs.get('mode', self.fusion_parameters.get('mode', 'soft')))
         hard_pick = self.algorithm in ('stackmffv3', 'stackmffv4') and kwargs.get('mode') == 'hard'
-        inference_estimator = estimate_linear_inference_bytes if linear_layers else estimate_inference_bytes
-        device_estimator = estimate_linear_device_bytes if linear_layers else None
-
         resident_output = h * w * (channels + 1 + (focus_callback is not None)) * 4
         remaining_output = h * w * channels * np.dtype(out_dtype).itemsize + min(h, 128) * w
-        check_cancel()
-        require_memory(resident_output + remaining_output)
-        acc = create_frame((h, w, channels), np.float32)
-        weight = create_frame((h, w, 1), np.float32)
-        focus = create_frame((h, w), np.float32) if focus_callback is not None else None
-        for start in range(0, h, 128):
-            check_cancel()
-            rows = slice(start, start + 128)
-            acc[rows] = 0
-            weight[rows] = -1 if hard_pick else 0
-            if focus is not None:
-                focus[rows] = 0
-
-        from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
-        source_resolution = max(map(frame_resolution_bytes, imgs), default=0) if imgs is not None else 0
-        source_cache = source_cache_growth_bytes(imgs) if imgs is not None else 0
+        _check_cancel(should_cancel)
+        policy.require_memory(resident_output + remaining_output)
+        acc, weight, focus = self._alloc_tile_accumulators(h, w, channels, focus_callback is not None, hard_pick, should_cancel)
+        source_resolution = max(map(source_frames.frame_resolution_bytes, imgs), default=0) if imgs is not None else 0
+        source_cache = source_frames.source_cache_growth_bytes(imgs) if imgs is not None else 0
         streamed_crops = imgs is not None and source_resolution == 0
-        check_cancel()
+        _check_cancel(should_cancel)
         with profile.stage('plan_neural_tiles'):
-            block_size, tile_plan = plan_neural_tiles(
+            block_size, tile_plan = policy.plan_neural_tiles(
                 count, h, w, channels, block_size, requested_device,
-                inference_estimator, directory=imgs is None,
-                itemsize=(max(frame.dtype.itemsize for frame in imgs)
-                          if imgs is not None else np.dtype(out_dtype).itemsize),
+                estimate_linear_inference_bytes if linear_layers else estimate_inference_bytes, directory=imgs is None,
+                itemsize=(max(f.dtype.itemsize for f in imgs) if imgs is not None else np.dtype(out_dtype).itemsize),
                 source_resolution_bytes=source_resolution, source_cache_bytes=source_cache,
-                output_bytes=remaining_output, resident_output_bytes=resident_output,
-                streamed_crops=streamed_crops,
-                estimate_device=device_estimator,
+                output_bytes=remaining_output, resident_output_bytes=resident_output, streamed_crops=streamed_crops,
+                estimate_device=estimate_linear_device_bytes if linear_layers else None,
                 preference=self.resource_preference, user_threads=thread_count)
         minimum = min(requested_block, max(ATTENTION_PAD_ALIGN, min_tile_edge))
-        retry_block = (max(minimum, (block_size * 3 // 4 // ATTENTION_PAD_ALIGN) * ATTENTION_PAD_ALIGN)
-                       if block_size > minimum else None)
-        apply_inference_budget(tile_plan, retry_block=retry_block)
-        planned_block = block_size
-        overlap = _planned_tile_overlap(overlap, requested_block, planned_block)
-        block_size, _, tile_coords = _ai_effective_tiling(
-            count, block_size, h, w, overlap, self.ai_batch_size, min_tile_edge)
+        apply_inference_budget(tile_plan, retry_block=(
+            max(minimum, (block_size * 3 // 4 // ATTENTION_PAD_ALIGN) * ATTENTION_PAD_ALIGN) if block_size > minimum else None))
+        planned_block, overlap = block_size, _planned_tile_overlap(overlap, requested_block, block_size)
+        block_size, _, tile_coords = _ai_effective_tiling(count, block_size, h, w, overlap, self.ai_batch_size, min_tile_edge)
         overlap = _effective_tile_overlap(overlap, block_size)
-        self._record_tile_grid(block_size, overlap, len(tile_coords))
-        log_debug('fusion_tiling', method=self.algorithm, frames=count, shape=(h, w, channels),
-                  block_requested=self.tile_block_size, block_after_image_clamp=requested_block,
-                  block_after_memory_plan=planned_block, block=block_size,
-                  overlap_requested=self.tile_overlap, overlap=overlap,
-                  tiles=len(tile_coords), native_threads=tile_plan.native_threads,
-                  device=tile_plan.device_kind)
+        self._log_tile_grid_setup(
+            self.algorithm, count, h, w, channels, block_size, overlap, tile_coords,
+            log_extra={'block_after_image_clamp': requested_block, 'block_after_memory_plan': planned_block,
+                       'native_threads': tile_plan.native_threads, 'device': tile_plan.device_kind},
+            profile_extra={'block_after_image_clamp': requested_block, 'block_after_memory_plan': planned_block, 'pad_alignment': ATTENTION_PAD_ALIGN})
         if profile.enabled:
             profile.add('threads', 'plan_neural_tiles', tile_plan.native_threads)
             profile.add('threads', 'plan_attention_inference', tile_plan.native_threads)
-            profile.tiling(height=h, width=w, coords=tile_coords,
-                           overlap_requested=self.tile_overlap, overlap_effective=overlap,
-                           block_requested=self.tile_block_size,
-                           block_after_image_clamp=requested_block,
-                           block_after_memory_plan=planned_block, block_effective=block_size,
-                           pad_alignment=ATTENTION_PAD_ALIGN)
-        if imgs is not None:
-            from core.source_frames import borrow_frame_region
-            from fusion_methods.neural_common import copy_tile_colors, tile_sources
-            normalize_stack = any(frame.dtype == np.uint16 for frame in imgs)
-
+        normalize_stack, tile_focus, total = (imgs is not None and any(f.dtype == np.uint16 for f in imgs)), None, len(tile_coords)
         def crop_frames(coords):
-            check_cancel()
+            _check_cancel(should_cancel)
             x0, y0, x1, y1 = coords
-            if imgs is not None:
-                crops = []
-                region = np.s_[y0:y1, x0:x1]
-                for index, frame in enumerate(imgs):
-                    check_cancel()
-                    with borrow_frame_region(frame, region, should_cancel=should_cancel) as pixels:
-                        if pixels.shape[:2] != (y1 - y0, x1 - x0):
-                            raise ValueError('All frames must have the same dimensions')
-                        gain = exposure_gains[index] if exposure_gains is not None else 1.0
-                        crops.append(copy_tile_colors(pixels, normalize_stack, gain))
-                    del pixels
-                return crops
-            crops = []
-            for index, name in enumerate(files):
-                check_cancel()
-                path = os.path.join(img_dir, name)
-                admit_image_decode(path, user_limit=tile_plan.ram_budget)
-                full = decode_image(path)
-                if full is None:
-                    raise RuntimeError(f"Unable to read image: {name}")
-                crop = full[y0:y1, x0:x1].copy()
-                del full
-                if exposure_gains is not None:
-                    crop = apply_exposure_gain(crop, exposure_gains[index])
-                crops.append(crop)
-            return normalize_fuse_input(crops)[0]
-
-        check_cancel()
-        if focus is not None:
-            tile_focus = None
-            def capture(positions, _scale):
-                nonlocal tile_focus
-                tile_focus = positions
-        total = len(tile_coords)
+            if imgs is None:
+                return normalize_fuse_input(_crop_dir_frames(img_dir, files, coords, tile_plan.ram_budget, should_cancel, exposure_gains))[0]
+            crops, region = [], np.s_[y0:y1, x0:x1]
+            for idx, frame in enumerate(imgs):
+                _check_cancel(should_cancel)
+                with source_frames.borrow_frame_region(frame, region, should_cancel=should_cancel) as pixels:
+                    if pixels.shape[:2] != (y1 - y0, x1 - x0):
+                        raise ValueError('All frames must have the same dimensions')
+                    crops.append(copy_tile_colors(pixels, normalize_stack, exposure_gains[idx] if exposure_gains is not None else 1.0))
+            return crops
+        _check_cancel(should_cancel)
+        def capture(positions, _scale):
+            nonlocal tile_focus
+            tile_focus = positions
         logger.info("%s tiled fusion: %d tiles, one per call (%s)", label, total, tile_plan.device_kind)
         if progress_callback is not None:
             progress_callback(0, total)
-
         def _consume_tile(tile_idx, coords, crops=None):
             nonlocal tile_focus
-            tile_started = time.perf_counter()
-            x0, y0, x1, y1 = coords
+            tile_started, (x0, y0, x1, y1) = time.perf_counter(), coords
             with profile.tile(tile_idx, coords, count):
                 if crops is None and streamed_crops:
-                    crops = tile_sources(imgs, coords, exposure_gains=exposure_gains,
-                                         should_cancel=should_cancel)
+                    crops = tile_sources(imgs, coords, exposure_gains=exposure_gains, should_cancel=should_cancel)
                 elif crops is None:
                     with profile.stage('resolve_region'):
                         crops = crop_frames(coords)
-                runner_parameters = dict(kwargs)
-                runner_parameters.update(model_path=model_path,
-                    should_cancel=should_cancel, tile_plan=tile_plan)
+                runner_params = dict(kwargs, model_path=model_path, should_cancel=should_cancel, tile_plan=tile_plan)
                 if focus is not None:
-                    runner_parameters['focus_callback'] = capture
+                    runner_params['focus_callback'] = capture
                 with profile.stage('runner'):
-                    fused_tile = resolve_runner(self.descriptor.runner)(
-                        self, crops, None, **runner_parameters)
-                check_cancel()
-                if fused_tile is None:
-                    raise RuntimeError("Fusion returned None for a tile")
-                if fused_tile.ndim == 2:
-                    fused_tile = fused_tile[:, :, np.newaxis]
+                    fused_tile = self._normalize_tile_output(resolve_runner(self.descriptor.runner)(self, crops, None, **runner_params))
+                _check_cancel(should_cancel)
                 fh, fw = fused_tile.shape[:2]
                 with profile.stage('accumulate'):
-                    weight2d = self._compute_tile_weights(
-                        x0, y0, x1, y1, fw, fh, w, h, overlap)
+                    weight2d = self._compute_tile_weights(x0, y0, x1, y1, fw, fh, w, h, overlap)
                     if focus is not None and (tile_focus is None or tile_focus.shape != (fh, fw)):
                         raise RuntimeError('Fusion returned no matching focus positions for a tile')
-                    if hard_pick:
-                        existing = weight[y0:y1, x0:x1, 0]
-                        selected = weight2d > existing
-                        np.copyto(acc[y0:y1, x0:x1], fused_tile,
-                                  where=selected[:, :, None])
-                        if focus is not None:
-                            np.copyto(focus[y0:y1, x0:x1], tile_focus, where=selected, casting='unsafe')
-                        np.maximum(existing, weight2d, out=existing)
-                    else:
-                        acc[y0:y1, x0:x1] += fused_tile.astype(np.float32) * weight2d[:, :, None]
-                        weight[y0:y1, x0:x1, 0] += weight2d
-                        if focus is not None:
-                            np.multiply(tile_focus, weight2d, out=tile_focus)
-                            focus[y0:y1, x0:x1] += tile_focus
-                del fused_tile, weight2d
-                if focus is not None:
-                    tile_focus = None
-            log_debug('fusion_tile', index=tile_idx, tiles=total, coords=coords,
-                      elapsed_ms=round((time.perf_counter() - tile_started) * 1000, 3))
-            check_cancel()
+                    self._accumulate_tile_blend(acc, weight, x0, y0, fh, fw, fused_tile, weight2d, channels,
+                                                hard_pick=hard_pick, focus=focus, tile_focus=tile_focus)
+                tile_focus = None
+            log_debug('fusion_tile', index=tile_idx, tiles=total, coords=coords, elapsed_ms=round((time.perf_counter() - tile_started) * 1000, 3))
+            _check_cancel(should_cancel)
             if progress_callback is not None:
                 progress_callback(tile_idx + 1, total)
-            check_cancel()
-
-        from core.source_frames import is_direct_rgb_tiff, read_rgb_tiff_rows
-        from fusion_methods.neural_common import (
-            StackMFFKernelUnavailable, load_stackmff_kernels, plan_rgb_staging,
-        )
-        kernels = None
-        use_direct_chunked = (
-            imgs is not None
-            and total > 1
-            and all(is_direct_rgb_tiff(frame) and frame.ndim == 3 and frame.shape[2] == 3
-                    for frame in imgs)
-            and all(0 <= y0 < y1 <= h and 0 <= x0 < x1 <= w for x0, y0, x1, y1 in tile_coords)
-        )
-        if use_direct_chunked:
-            for frame in imgs:
-                if frame.shape[:2] != (h, w):
-                    raise ValueError('All frames must have the same dimensions')
-            has_u16 = any(frame.dtype == np.uint16 for frame in imgs)
-            has_u8 = any(frame.dtype == np.uint8 for frame in imgs)
-            row_tiles = next((i for i, coords in enumerate(tile_coords)
-                              if coords[1] != tile_coords[0][1]), total)
-            io_workers = min(max(1, int(tile_plan.native_threads or 1)), 4, count)
-            tile_pixels = block_size * block_size
-            one_tile_bytes = count * tile_pixels * 3 * (4 if normalize_stack else 1)
-            worker_bytes = block_size * w * 3 * (2 * has_u16 + has_u8)
-            if not normalize_stack and exposure_gains is not None:
-                worker_bytes += tile_pixels * 3 * 5
-            kernels, max_k = plan_rgb_staging(tile_plan, row_tiles, one_tile_bytes,
-                                              io_workers * worker_bytes, _MAX_NEURAL_CHUNK_BYTES)
+            _check_cancel(should_cancel)
+        def _consume_chunk(start_idx, chunk_coords, chunk_crops):
+            for k_i, coords in enumerate(chunk_coords):
+                _check_cancel(should_cancel)
+                crops, chunk_crops[k_i] = chunk_crops[k_i], None
+                _consume_tile(start_idx + k_i, coords, crops)
         pos = 0
-        if kernels is not None:
-            max_tile_h = max(y1 - y0 for _, y0, _, y1 in tile_coords)
-            worker_u16 = [np.empty((max_tile_h, w, 3), dtype=np.uint16) if has_u16 else None
-                          for _ in range(io_workers)]
-            worker_u8 = [np.empty((max_tile_h, w, 3), dtype=np.uint8) if has_u8 else None
-                         for _ in range(io_workers)]
-            while pos < total and kernels is not None:
-                check_cancel()
-                band_y0, band_y1 = tile_coords[pos][1], tile_coords[pos][3]
-                band_end = pos + 1
-                while band_end < total and tile_coords[band_end][1] == band_y0 and tile_coords[band_end][3] == band_y1:
-                    band_end += 1
-                band_h = band_y1 - band_y0
-                for chunk_start in range(pos, band_end, max_k):
-                    check_cancel()
-                    chunk_end = min(band_end, chunk_start + max_k)
-                    if chunk_end == chunk_start + 1:
-                        _consume_tile(chunk_start, tile_coords[chunk_start])
-                        pos = chunk_end
-                        continue
-                    if load_stackmff_kernels() is None:
-                        kernels = None
-                        break
-                    chunk_coords = tile_coords[chunk_start:chunk_end]
-                    k_count = len(chunk_coords)
-                    chunk_crops = [[None] * count for _ in range(k_count)]
-                    with profile.stage('resolve_region'):
-                        def _stage_color_worker(wid):
-                            b_u16 = worker_u16[wid]
-                            b_u8 = worker_u8[wid]
-                            for idx in range(wid, count, io_workers):
-                                check_cancel()
-                                frame = imgs[idx]
-                                gain = exposure_gains[idx] if exposure_gains is not None else 1.0
-                                rgb_gain = isinstance(gain, tuple)
-                                scalar_gain = 1.0 if rgb_gain else gain
-                                if frame.dtype == np.uint16:
-                                    band = read_rgb_tiff_rows(frame, band_y0, band_y1, b_u16, should_cancel=should_cancel)
-                                    for k_i, (tx0, _, tx1, _) in enumerate(chunk_coords):
-                                        tw = tx1 - tx0
-                                        dst = np.empty((band_h, tw, 3), dtype=np.float32)
-                                        kernels.pack_rgb_u16_to_bgr_f32(band, 0, tx0, band_h, tw, dst, scalar_gain)
-                                        if rgb_gain:
-                                            apply_exposure_gain(dst, gain, copy=False)
-                                        chunk_crops[k_i][idx] = dst
-                                else:
-                                    band = read_rgb_tiff_rows(frame, band_y0, band_y1, b_u8, should_cancel=should_cancel)
-                                    for k_i, (tx0, _, tx1, _) in enumerate(chunk_coords):
-                                        tw = tx1 - tx0
-                                        if normalize_stack:
-                                            dst = np.empty((band_h, tw, 3), dtype=np.float32)
-                                            kernels.pack_rgb_u8_to_bgr_f32(band, 0, tx0, band_h, tw, dst, scalar_gain)
-                                            if rgb_gain:
-                                                apply_exposure_gain(dst, gain, copy=False)
-                                        else:
-                                            dst = np.empty((band_h, tw, 3), dtype=np.uint8)
-                                            kernels.pack_rgb_u8_to_bgr_u8(band, 0, tx0, band_h, tw, dst)
-                                            if gain != 1.0:
-                                                dst = apply_exposure_gain(dst, gain)
-                                        chunk_crops[k_i][idx] = dst
-
-                        try:
-                            if io_workers > 1:
-                                from fusion_methods.neural_runtime import run_neural_tasks
-                                run_neural_tasks(io_workers, range(io_workers), _stage_color_worker)
-                            else:
-                                _stage_color_worker(0)
-                        except StackMFFKernelUnavailable:
-                            kernels = None
-                    if kernels is None:
-                        del chunk_crops
-                        break
-                    for k_i, coords in enumerate(chunk_coords):
-                        check_cancel()
-                        crops = chunk_crops[k_i]
-                        chunk_crops[k_i] = None
-                        _consume_tile(chunk_start + k_i, coords, crops)
-                        del crops
-                    pos = chunk_end
-            del worker_u16, worker_u8
+        if (imgs is not None and total > 1
+                and all(source_frames.is_direct_rgb_tiff(f) and f.ndim == 3 and f.shape[2] == 3 for f in imgs)
+                and all(0 <= y0 < y1 <= h and 0 <= x0 < x1 <= w for x0, y0, x1, y1 in tile_coords)):
+            if any(f.shape[:2] != (h, w) for f in imgs):
+                raise ValueError('All frames must have the same dimensions')
+            pos = self._stage_direct_rgb_chunks(imgs, tile_coords, total, count, w, block_size, tile_plan,
+                                                  normalize_stack, exposure_gains, profile, should_cancel, _consume_tile, _consume_chunk)
         if (pos < total and imgs is not None and total - pos > 1 and _MAX_NEURAL_CHUNK_BYTES > 1
-                and self.algorithm != 'stackmff'
-                and any(not isinstance(frame, np.ndarray) for frame in imgs)):
-            band_budget = min(_MAX_NEURAL_CHUNK_BYTES, max(1, tile_plan.ram_budget // 2))
-            while pos < total:
-                check_cancel()
-                band_y0, band_y1 = tile_coords[pos][1], tile_coords[pos][3]
-                band_end = pos + 1
-                while (band_end < total
-                       and tile_coords[band_end][1] == band_y0
-                       and tile_coords[band_end][3] == band_y1):
-                    band_end += 1
-                if band_end - pos <= 1:
-                    _consume_tile(pos, tile_coords[pos])
-                    pos += 1
-                    continue
-                band_h = band_y1 - band_y0
-                item_bytes = 4 if normalize_stack else 1
-                chunk_end = pos + 1
-                chunk_x0 = tile_coords[pos][0]
-                chunk_x1 = tile_coords[pos][2]
-                while chunk_end < band_end:
-                    tx0, _, tx1, _ = tile_coords[chunk_end]
-                    next_x0 = min(chunk_x0, tx0)
-                    next_x1 = max(chunk_x1, tx1)
-                    est_bytes = count * band_h * (next_x1 - next_x0) * 3 * item_bytes
-                    if est_bytes > band_budget:
-                        break
-                    chunk_x0, chunk_x1 = next_x0, next_x1
-                    chunk_end += 1
-                if chunk_end - pos <= 1:
-                    _consume_tile(pos, tile_coords[pos])
-                    pos += 1
-                    continue
-                chunk_coords = tile_coords[pos:chunk_end]
-                k_count = len(chunk_coords)
-                chunk_crops: List[Optional[List[Any]]] = [[None] * count for _ in range(k_count)]
-                band_region = np.s_[band_y0:band_y1, chunk_x0:chunk_x1]
-                expected_band_shape = (band_h, chunk_x1 - chunk_x0)
-                with profile.stage('resolve_region'):
-                    for idx, frame in enumerate(imgs):
-                        check_cancel()
-                        gain = exposure_gains[idx] if exposure_gains is not None else 1.0
-                        with borrow_frame_region(frame, band_region, should_cancel=should_cancel) as band_pixels:
-                            if band_pixels.shape[:2] != expected_band_shape:
-                                raise ValueError('All frames must have the same dimensions')
-                            for k_i, (tx0, _, tx1, _) in enumerate(chunk_coords):
-                                tile_row = chunk_crops[k_i]
-                                assert tile_row is not None
-                                tile_row[idx] = copy_tile_colors(
-                                    band_pixels[:, tx0 - chunk_x0 : tx1 - chunk_x0],
-                                    normalize_stack, gain,
-                                )
-                        del band_pixels
-                for k_i, coords in enumerate(chunk_coords):
-                    check_cancel()
-                    crops = chunk_crops[k_i]
-                    chunk_crops[k_i] = None
-                    _consume_tile(pos + k_i, coords, crops)
-                    del crops
-                pos = chunk_end
+                and self.algorithm != 'stackmff' and any(not isinstance(f, np.ndarray) for f in imgs)):
+            pos = self._stage_borrowed_band_chunks(imgs, tile_coords, total, count, tile_plan, normalize_stack,
+                                                     exposure_gains, profile, should_cancel, _consume_tile, _consume_chunk)
         for index in range(pos, total):
-            check_cancel()
+            _check_cancel(should_cancel)
             _consume_tile(index, tile_coords[index])
-
         with profile.stage('normalize'):
-            fused = create_frame(acc.shape, out_dtype)
-            for start in range(0, h, 128):
-                check_cancel()
-                rows = slice(start, min(h, start + 128))
-                if not hard_pick:
-                    row_weight = weight[rows]
-                    row_weight[row_weight == 0] = 1.0
-                    np.divide(acc[rows], row_weight, out=acc[rows])
-                    if focus is not None:
-                        np.divide(focus[rows], row_weight[:, :, 0], out=focus[rows])
-                np.clip(acc[rows], 0, 255, out=acc[rows])
-                if out_dtype is np.uint8:
-                    np.rint(acc[rows], out=acc[rows])
-                fused[rows] = acc[rows]
-        check_cancel()
+            fused = self._finalize_tile_accumulator(acc, weight, out_dtype, should_cancel, hard_pick=hard_pick, focus=focus, channels=channels)
+        _check_cancel(should_cancel)
         if focus is not None:
             focus_callback(focus, count - 1)
-        return fused[:, :, 0] if channels == 1 else fused
+        return fused
 
-    def _fuse_tiled_stackmffv4(self, imgs, img_dir, h, w,
-                               channels, block_size, overlap, **kwargs):
-        """StackMFF V4 tiles: single-scale probability blend/pick, one inference per tile."""
+    def _fuse_tiled_stackmffv4(self, imgs, img_dir, h, w, channels, block_size, overlap, **kwargs):
         from fusion_methods.stackmffv4 import DEFAULT_WEIGHTS, normalize_mode
+        return self._fuse_tiled_neural(imgs, img_dir, h, w, channels, block_size, overlap, label="StackMFF V4",
+                                       default_weights=self.descriptor.weights or DEFAULT_WEIGHTS, mode_normalizer=normalize_mode, **kwargs)
 
-        return self._fuse_tiled_neural(
-            imgs, img_dir, h, w, channels, block_size, overlap,
-            label="StackMFF V4",
-            default_weights=self.descriptor.weights or DEFAULT_WEIGHTS,
-            mode_normalizer=normalize_mode, **kwargs)
-
-    def _fuse_tiled_ai_batched(self, imgs, img_dir, h, w,
-                               channels, block_size, overlap, **kwargs):
-        """StackMFF V3 tiles: probability blend/pick, one inference per tile."""
+    def _fuse_tiled_ai_batched(self, imgs, img_dir, h, w, channels, block_size, overlap, **kwargs):
         from fusion_methods.stackmffv3 import normalize_mode
+        return self._fuse_tiled_neural(imgs, img_dir, h, w, channels, block_size, overlap, label="StackMFF V3",
+                                       default_weights=self.descriptor.weights or 'weights/stackmff_v3_final.onnx', mode_normalizer=normalize_mode, **kwargs)
 
-        return self._fuse_tiled_neural(
-            imgs, img_dir, h, w, channels, block_size, overlap,
-            label="StackMFF V3",
-            default_weights=self.descriptor.weights or 'weights/stackmff_v3_final.onnx',
-            mode_normalizer=normalize_mode, **kwargs)
-
-    def _fuse_tiled_stackmff(self, imgs, img_dir, h, w,
-                             channels, block_size, overlap, **kwargs):
-        """StackMFF (V1) tiles: whole-stack attention per semantic tile."""
-        return self._fuse_tiled_neural(
-            imgs, img_dir, h, w, channels, block_size, overlap, 2,
-            label="StackMFF",
-            default_weights=self.descriptor.weights or 'weights/stackmff_final.onnx',
-            **kwargs)
+    def _fuse_tiled_stackmff(self, imgs, img_dir, h, w, channels, block_size, overlap, **kwargs):
+        return self._fuse_tiled_neural(imgs, img_dir, h, w, channels, block_size, overlap, 2, label="StackMFF",
+                                       default_weights=self.descriptor.weights or 'weights/stackmff_final.onnx', **kwargs)
 
     def set_device(self, use_gpu: bool):
-        """
-        切换计算设备
-
-        Args:
-            use_gpu (bool): 是否使用GPU
-        """
-        self.use_gpu = bool(use_gpu)
-        self._actual_device = None
+        self.use_gpu, self._actual_device = bool(use_gpu), None
         self._validate_environment()
-    
-    def get_info(self) -> dict:
-        """
-        获取当前融合器信息
 
-        Returns:
-            dict: 包含算法名称、设备类型等信息
-        """
+    def get_info(self) -> dict:
         if self.descriptor.neural:
             from fusion_methods import neural_runtime
-            kind = neural_runtime.cached_device() if self.use_gpu else 'CPU'
-            device_name = self._actual_device or neural_runtime.display_name(kind or 'N/A')
-        elif self.descriptor.opencl:
-            device_name = self._actual_device or 'CPU'
+            device_name = self._actual_device or neural_runtime.display_name((neural_runtime.cached_device() if self.use_gpu else 'CPU') or 'N/A')
         else:
-            device_name = 'CPU'
-        info = {
-            'algorithm': self.algorithm,
-            'use_gpu': self.use_gpu,
-            'device': device_name
-        }
+            device_name = (self._actual_device or 'CPU') if self.descriptor.opencl else 'CPU'
+        info = {'algorithm': self.algorithm, 'use_gpu': self.use_gpu, 'device': device_name}
         if self.descriptor.neural:
-            info['mode'] = self.fusion_parameters.get('mode', 'soft')
-            info['fallback_reasons'] = self._fallback_reasons
+            info.update(mode=self.fusion_parameters.get('mode', 'soft'), fallback_reasons=self._fallback_reasons)
         return info
-    
+
     def __repr__(self) -> str:
-        """字符串表示"""
-        return (f"MultiFocusFusion(algorithm='{self.algorithm}', "
-                f"use_gpu={self.use_gpu})")
+        return f"MultiFocusFusion(algorithm='{self.algorithm}', use_gpu={self.use_gpu})"
 
 
-def fuse_images(input_source: Union[str, List[np.ndarray]],
-                algorithm: str = FUSION_DEFAULT,
-                use_gpu: bool = True,
-                img_resize: Optional[Tuple[int, int]] = None,
-                tile_enabled: Optional[bool] = None,
-                tile_block_size: Optional[int] = None,
-                tile_overlap: Optional[int] = None,
-                tile_threshold: Optional[int] = None,
-                ai_batch_size: Optional[int] = None,
-                mode: str | None = None,
-                **kwargs) -> np.ndarray:
-    """
-    便捷函数:一次性完成图像融合
-    
-    Args:
-        input_source: 图像源(目录路径或图像列表)
-            algorithm: 融合算法 ('guided_filter', 'dct', 'dtcwt', 'stackmffv3')
-        use_gpu: 是否优先使用GPU加速（不可用时自动回退CPU，默认True）
-        img_resize: 目标尺寸
-        ai_batch_size: StackMFF V3 批量处理大小（默认2）
-        mode: StackMFF V3 输出模式，'soft'（概率加权，默认）或 'hard'（argmax）
-        inference_scale: StackMFF V3 推理尺度，'single'（默认）或 'dual'（原尺寸和 0.75 倍）
-        **kwargs: 算法特定参数
-    
-    Returns:
-        融合后的图像
-    
-    示例:
-        # 使用DCT算法
-        result = fuse_images(image_list, algorithm='dct', block_size=8, kernel_size=7)
-        
-        # 使用DTCWT算法
-        result = fuse_images('./images', algorithm='dtcwt', use_gpu=False, N=4)
-        
-        # 使用StackMFF-V3算法（mode='hard' 逐像素取最可能帧）
-        result = fuse_images(image_list, algorithm='stackmffv3', use_gpu=False,
-                           model_path='./weights/stackmff_v3_final.onnx',
-                           mode='soft')
-    """
-    te = _DEFAULT_TILE_ENABLED if tile_enabled is None else bool(tile_enabled)
-    tbs = _DEFAULT_TILE_BLOCK_SIZE if tile_block_size is None else int(tile_block_size)
-    to = _DEFAULT_TILE_OVERLAP if tile_overlap is None else int(tile_overlap)
-    tt = _DEFAULT_TILE_THRESHOLD if tile_threshold is None else int(tile_threshold)
-    sbs = _DEFAULT_AI_BATCH_SIZE if ai_batch_size is None else int(ai_batch_size)
-
-    fusion = MultiFocusFusion(
-        algorithm=algorithm,
-        use_gpu=use_gpu,
-        tile_enabled=te,
-        tile_block_size=tbs,
-        tile_overlap=to,
-        tile_threshold=tt,
-        ai_batch_size=sbs,
+def fuse_images(input_source: Union[str, List[np.ndarray]], algorithm: str = FUSION_DEFAULT, use_gpu: bool = True,
+                img_resize: Optional[Tuple[int, int]] = None, tile_enabled: Optional[bool] = None,
+                tile_block_size: Optional[int] = None, tile_overlap: Optional[int] = None,
+                tile_threshold: Optional[int] = None, ai_batch_size: Optional[int] = None,
+                mode: str | None = None, **kwargs) -> np.ndarray:
+    """One-shot multi-focus image fusion helper."""
+    return MultiFocusFusion(
+        algorithm=algorithm, use_gpu=use_gpu,
+        tile_enabled=_DEFAULT_TILE_ENABLED if tile_enabled is None else bool(tile_enabled),
+        tile_block_size=_DEFAULT_TILE_BLOCK_SIZE if tile_block_size is None else int(tile_block_size),
+        tile_overlap=_DEFAULT_TILE_OVERLAP if tile_overlap is None else int(tile_overlap),
+        tile_threshold=_DEFAULT_TILE_THRESHOLD if tile_threshold is None else int(tile_threshold),
+        ai_batch_size=_DEFAULT_AI_BATCH_SIZE if ai_batch_size is None else int(ai_batch_size),
         fusion_parameters={'mode': mode} if mode is not None else None,
-    )
-
-    return fusion.fuse(input_source, img_resize=img_resize, **kwargs)
+    ).fuse(input_source, img_resize=img_resize, **kwargs)

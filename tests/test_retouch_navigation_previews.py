@@ -15,6 +15,13 @@ def _forbid_decode(*args, **kwargs):
     pytest.fail('Retouch preparation requested original pixels')
 
 
+def _prepare_without_decode(monkeypatch, result, context):
+    monkeypatch.setattr(sources, 'scan_source', _forbid_decode)
+    for frame_type in (sources.SourceFrame, sources.ProcessedFrame):
+        monkeypatch.setattr(frame_type, 'full_resolution', _forbid_decode)
+    return retouch.prepare_retouch_document(result, context)
+
+
 def test_exif_oriented_jpeg_keeps_upright_colors(tmp_path, monkeypatch):
     path = tmp_path / 'portrait.jpg'
     rgb = np.zeros((48, 80, 3), np.uint8)
@@ -27,9 +34,7 @@ def test_exif_oriented_jpeg_keeps_upright_colors(tmp_path, monkeypatch):
         expected = np.asarray(ImageOps.exif_transpose(image))[:, :, ::-1]
     source, = sources.scan_source(path)
     context = build_render_context([source], expected)
-    monkeypatch.setattr(sources.SourceFrame, 'full_resolution', _forbid_decode)
-    monkeypatch.setattr(sources, 'scan_source', _forbid_decode)
-    doc = retouch.prepare_retouch_document(expected, context)
+    doc = _prepare_without_decode(monkeypatch, expected, context)
     np.testing.assert_array_equal(doc.source_navigation_previews[0], expected)
     assert doc.source_navigation_previews[0].dtype == np.uint8
 
@@ -44,9 +49,7 @@ def test_linear_capture_is_developed_once_after_exposure(tmp_path, monkeypatch):
                                 pixels, (0, 0), linear_metadata=metadata)
     matched = sources.exposure_frames(sources.normalize_frames([frame]), [2.])
     context = build_render_context(matched, pixels, linear_dng_metadata=metadata)
-    monkeypatch.setattr(sources.SourceFrame, 'full_resolution', _forbid_decode)
-    monkeypatch.setattr(sources.ProcessedFrame, 'full_resolution', _forbid_decode)
-    doc = retouch.prepare_retouch_document(pixels, context)
+    doc = _prepare_without_decode(monkeypatch, pixels, context)
     expected = to_display_uint8(develop_linear(pixels * 2, metadata))
     np.testing.assert_array_equal(doc.source_navigation_previews[0], expected)
     np.testing.assert_array_equal(doc.source_previews[0], expected)
@@ -68,8 +71,7 @@ def test_ecc_and_measured_exposure_capture_matches_render_roi(monkeypatch):
     roi = (19, 23, 80, 75)
     result = np.zeros_like(native[0])
     context = build_render_context(matched, result, roi_rect=roi, roi_mode='paste', aligned=True)
-    monkeypatch.setattr(sources.ProcessedFrame, 'full_resolution', _forbid_decode)
-    doc = retouch.prepare_retouch_document(result, context)
+    doc = _prepare_without_decode(monkeypatch, result, context)
     for index, image in enumerate(native):
         assert (doc.frames[index].offset_x, doc.frames[index].offset_y) == roi[:2]
         np.testing.assert_array_equal(doc.source_navigation_previews[index], image[23:98, 19:99])
@@ -81,10 +83,9 @@ def test_scaled_capture_samples_fractional_roi_and_preserves_display_domain(tmp_
     pixels = np.stack([xx * 5, yy * 10, 200 - xx * 5], axis=2).astype(np.uint8)
     frame = sources.SourceFrame(str(tmp_path / 'capture.dng'), 0, (200, 400, 3), np.dtype('uint16'),
                                 pixels, (0, 0), preview_is_display=True)
-    monkeypatch.setattr(sources.SourceFrame, 'full_resolution', _forbid_decode)
     result = np.zeros((40, 80, 3), np.uint16)
     context = build_render_context([frame], result, roi_rect=(15, 35, 80, 40), roi_mode='crop')
-    doc = retouch.prepare_retouch_document(result, context)
+    doc = _prepare_without_decode(monkeypatch, result, context)
     preview, = doc.source_navigation_previews
     assert preview.shape == (4, 8, 3)
     np.testing.assert_allclose(preview[0, 0], (7.5, 35, 192.5), atol=0.5)
@@ -100,10 +101,7 @@ def test_unknown_processing_missing_pixels_and_linear_display_exposure_are_unava
               replace(frame, preview_is_available=False), sources.exposure_frames([frame], [2.0])[0]]
     result = np.zeros(frame.shape, np.uint16)
     context = build_render_context(frames, result)
-    monkeypatch.setattr(sources, 'scan_source', _forbid_decode)
-    monkeypatch.setattr(sources.SourceFrame, 'full_resolution', _forbid_decode)
-    monkeypatch.setattr(sources.ProcessedFrame, 'full_resolution', _forbid_decode)
-    doc = retouch.prepare_retouch_document(result, context)
+    doc = _prepare_without_decode(monkeypatch, result, context)
     assert doc.source_navigation_previews == [None] * 4
     assert [icon is not None for icon in doc.source_previews] == [True, False, True, True]
     assert all(icon.dtype == np.uint8 for icon in doc.source_previews if icon is not None)

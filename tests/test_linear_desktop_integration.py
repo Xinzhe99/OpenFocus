@@ -16,6 +16,15 @@ def _metadata(model="Camera", neutral=(0.5, 1.0, 0.7)):
                               (0.0, 0.0, 1.0)), neutral, "Maker", model)
 
 
+def _export_manager(monkeypatch=None, *, labels=False):
+    manager = OutputManager(SimpleNamespace(
+        export_manager=SimpleNamespace(_safe_export_path=lambda *args: None)))
+    if monkeypatch is not None:
+        monkeypatch.setattr(manager, "_annotation_state",
+                            lambda *args: {"labels": labels, "scale": None})
+    return manager
+
+
 def test_linear_stack_load_is_atomic_and_checks_calibration(monkeypatch):
     from core import source_frames
     import utils.linear_dng as linear
@@ -210,9 +219,7 @@ def test_annotated_dng_develops_to_display_color(monkeypatch, tmp_path):
     metadata = _metadata(neutral=(0.5, 1.0, 0.7))
     record = OutputRecord.create(image, "result", context=SimpleNamespace(
         linear_dng_metadata=metadata, source_paths=()))
-    window = SimpleNamespace(export_manager=SimpleNamespace(_safe_export_path=lambda *args: None))
-    manager = OutputManager(window)
-    monkeypatch.setattr(manager, "_annotation_state", lambda *args: {"labels": True, "scale": None})
+    manager = _export_manager(monkeypatch, labels=True)
     def annotate(target, img, index, **kwargs):
         result = img.copy()
         result[32:64, 32:64] = (12000, 20000, 26000)
@@ -241,10 +248,7 @@ def test_complex_dng_rejects_annotations_without_modifying_output(tmp_path, monk
     metadata = replace(_metadata(), profile_tags=((50936, 's', 7, 'profile'),))
     record = OutputRecord.create(image, 'result', context=SimpleNamespace(
         linear_dng_metadata=metadata, source_paths=()))
-    manager = OutputManager(SimpleNamespace(export_manager=SimpleNamespace(
-        _safe_export_path=lambda *args: None)))
-    monkeypatch.setattr(manager, '_annotation_state',
-                        lambda *args: {'labels': True, 'scale': None})
+    manager = _export_manager(monkeypatch, labels=True)
     target = tmp_path / 'existing.dng'
     target.write_bytes(b'previous')
     with pytest.raises(ValueError, match=trans.t('linear_dng_complex_annotations')):
@@ -259,8 +263,7 @@ def test_annotated_dng_rejects_unrepresentable_color(monkeypatch, tmp_path):
                                  (0.5, 1., 0.7), 'Maker', 'Camera')
     record = OutputRecord.create(image, 'result', context=SimpleNamespace(
         linear_dng_metadata=metadata, source_paths=()))
-    manager = OutputManager(SimpleNamespace(export_manager=SimpleNamespace(_safe_export_path=lambda *args: None)))
-    monkeypatch.setattr(manager, '_annotation_state', lambda *args: {'labels': True, 'scale': None})
+    manager = _export_manager(monkeypatch, labels=True)
     def annotate(target, img, index, **kwargs):
         result = img.copy()
         result[1, 1] = (0, 65535, 0)
@@ -345,8 +348,7 @@ def test_dng_export_keeps_the_records_result_calibration(tmp_path):
     context = build_render_context([image], image, pixel_size_um=0.65,
                                    linear_dng_metadata=metadata)
     record = OutputRecord.create(image, 'result', context=context)
-    manager = OutputManager(SimpleNamespace(
-        export_manager=SimpleNamespace(_safe_export_path=lambda *args: None)))
+    manager = _export_manager()
     labels = SimpleNamespace(
         applicable_labels=lambda *args, **kwargs: [],
         prepare_bgr_image=lambda target, pixels, index, **kwargs: pixels)

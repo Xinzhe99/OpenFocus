@@ -1,5 +1,4 @@
 """Plan and decode full-resolution planes of single-file OME-TIFF images."""
-
 from dataclasses import dataclass
 from itertools import product
 import json
@@ -12,7 +11,6 @@ import numpy as np
 import tifffile
 
 from core.filename_template import sanitize_filename_component
-
 
 OME_SIDECAR_SUFFIX = '.ome.json'
 OME_TIFF_SUFFIXES = frozenset({'.tif', '.tiff', '.tf2', '.tf8', '.btf'})
@@ -117,18 +115,12 @@ class OmeGroup:
                                       ('Y', y_scale, 'X' if transposed else 'Y')):
             if original in size:
                 output_size[axis] = size[original].scaled(1.0 / scale).as_dict()
-        elapsed = self.delta_time(z)
-        increment = self.series.time_increment
+        elapsed, increment = self.delta_time(z), self.series.time_increment
         return {
-            'version': 1,
-            'source_file': os.path.basename(self.series.source),
-            'series_index': self.series.index,
-            'series_name': self.series.name,
-            'time_index': self.time_index,
-            'channel_index': self.channel_index,
-            'channel_name': self.channel_name,
-            'z_count': self.series.depth,
-            'z_index': z,
+            'version': 1, 'source_file': os.path.basename(self.series.source),
+            'series_index': self.series.index, 'series_name': self.series.name,
+            'time_index': self.time_index, 'channel_index': self.channel_index,
+            'channel_name': self.channel_name, 'z_count': self.series.depth, 'z_index': z,
             'acquisition_date': self.series.acquisition_date or None,
             'delta_time': elapsed.as_dict() if elapsed is not None else None,
             'time_increment': increment.as_dict() if increment is not None else None,
@@ -160,13 +152,18 @@ def _quantity(element, key, default_unit, *, positive=False):
     return Quantity(value, element.get(f'{key}Unit', default_unit))
 
 
+def _check_cancel(should_cancel):
+    if should_cancel is not None and should_cancel():
+        from core.registration import RegistrationCancelled
+        raise RegistrationCancelled()
+
+
 def _plane_mapping(pixels, ns, strides, sizes, page_count, root_uuid, filename, should_cancel):
     expected = sizes['T'] * sizes['C'] * sizes['Z']
     if expected > page_count:
         raise ValueError(f'OME series requires {expected} TIFF pages, but the file contains {page_count}')
     blocks = pixels.findall(f'{ns}TiffData')
-    mapped = None
-    used = set()
+    mapped, used = None, set()
     for block in blocks:
         _check_cancel(should_cancel)
         uuid = block.find(f'{ns}UUID')
@@ -179,7 +176,8 @@ def _plane_mapping(pixels, ns, strides, sizes, page_count, root_uuid, filename, 
         start = sum(strides[axis] * index for axis, index in first.items())
         first_ifd = int(block.get('IFD', 0))
         count = block.get('PlaneCount', block.get('NumPlanes'))
-        count = int(count) if count is not None else (1 if 'IFD' in block.attrib else min(page_count, expected - start))
+        count = int(count) if count is not None else (
+            1 if 'IFD' in block.attrib else min(page_count, expected - start))
         if first_ifd < 0 or count < 1 or count + first_ifd > page_count or count + start > expected:
             raise ValueError('OME TiffData points outside the TIFF page range')
         if len(blocks) == 1 and start == 0 and count == expected:
@@ -209,8 +207,7 @@ def inspect_ome_tiff(path, should_cancel=None):
         annotations = root.find(f'{ns}StructuredAnnotations')
         if annotations is not None and any(item.get('Namespace', '').endswith('modulo') for item in annotations):
             raise ValueError('OME modulo dimensions are unsupported')
-        page_count = len(tif.pages)
-        series = []
+        page_count, series = len(tif.pages), []
         for index, image in enumerate(root.findall(f'{ns}Image')):
             _check_cancel(should_cancel)
             pixels = image.find(f'{ns}Pixels')
@@ -225,7 +222,7 @@ def inspect_ome_tiff(path, should_cancel=None):
             channel_elements = pixels.findall(f'{ns}Channel')
             samples = int(channel_elements[0].get('SamplesPerPixel', 1)) if channel_elements else 1
             if (samples not in (1, 3) or sizes['C'] % samples or
-                    any(int(channel.get('SamplesPerPixel', 1)) != samples for channel in channel_elements)):
+                    any(int(ch.get('SamplesPerPixel', 1)) != samples for ch in channel_elements)):
                 raise ValueError('OME planes must contain either one grayscale or three RGB samples')
             sizes['C'] //= samples
             if len(channel_elements) != sizes['C']:
@@ -233,8 +230,7 @@ def inspect_ome_tiff(path, should_cancel=None):
             dtype = {'uint8': np.dtype('uint8'), 'uint16': np.dtype('uint16')}.get(pixels.get('Type'))
             if dtype is None:
                 raise ValueError(f"Unsupported OME pixel type: {pixels.get('Type')}")
-            strides = {}
-            step = 1
+            strides, step = {}, 1
             for axis in order[2:]:
                 strides[axis] = step
                 step *= sizes[axis]
@@ -254,21 +250,15 @@ def inspect_ome_tiff(path, should_cancel=None):
             regular_stack = (sizes['T'] == sizes['C'] == 1 and len(mapping) == page_count
                              and os.path.splitext(path)[1].lower() in ('.tif', '.tiff')
                              and (mapping == range(page_count) or (isinstance(mapping, tuple)
-                                  and all(index == page for index, page in enumerate(mapping)))))
+                                  and all(idx == page for idx, page in enumerate(mapping)))))
             series.append(OmeSeries(
                 path, index, image.get('Name', ''), sizes['X'], sizes['Y'], sizes['T'],
-                tuple(channel.get('Name', '') for channel in channel_elements), sizes['Z'],
+                tuple(ch.get('Name', '') for ch in channel_elements), sizes['Z'],
                 samples, dtype, mapping, strides, physical, image.findtext(f'{ns}AcquisitionDate', ''),
                 _quantity(pixels, 'TimeIncrement', 's'), plane_times, regular_stack))
         if not series:
             raise ValueError('The OME file does not contain image series with local TIFF planes')
         return tuple(series)
-
-
-def _check_cancel(should_cancel):
-    if should_cancel is not None and should_cancel():
-        from core.registration import RegistrationCancelled
-        raise RegistrationCancelled()
 
 
 def load_ome_group(tif, group, scale_factor, should_cancel=None):
@@ -278,11 +268,9 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None):
                                    _stored_tiff_layout, _tiff_page_profile)
     from core.resource_policy import require_memory
 
-    series = group.series
-    frames = []
+    series, frames = group.series, []
     profile = None if series.samples == 3 else b''
-    orientation = None
-    group_name = group.name
+    orientation, group_name = None, group.name
     for z, index in enumerate(group.indices()):
         _check_cancel(should_cancel)
         page = tif.pages[index]
@@ -291,7 +279,7 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None):
                 (page.imagewidth, page.imagelength) != (series.width, series.height) or
                 int(page.photometric) not in ((0, 1) if series.samples == 1 else (2,))):
             raise ValueError(f'TIFF page {index + 1} does not match its OME plane metadata')
-        if any(offset + size > tif.filehandle.size for offset, size in zip(page.dataoffsets, page.databytecounts)):
+        if any(o + s > tif.filehandle.size for o, s in zip(page.dataoffsets, page.databytecounts)):
             raise ValueError(f'TIFF page {index + 1} is truncated')
         tag = page.tags.get('Orientation')
         current_orientation = int(tag.value) if tag is not None else 1
@@ -302,12 +290,11 @@ def load_ome_group(tif, group, scale_factor, should_cancel=None):
         if layout is not None:
             require_memory(page.nbytes * 2)
         else:
-            largest_segment = max(page.databytecounts, default=0)
-            encoded_buffer = min(sum(page.databytecounts), _TIFF_SEGMENT_BUFFER + largest_segment)
-            decoded_segment = page.nbytes
-            if page.is_tiled:
-                decoded_segment = page.tilewidth * page.tilelength * series.samples * series.dtype.itemsize
-            require_memory(page.nbytes * 2 + decoded_segment + encoded_buffer * 2)
+            largest_seg = max(page.databytecounts, default=0)
+            encoded_buf = min(sum(page.databytecounts), _TIFF_SEGMENT_BUFFER + largest_seg)
+            decoded_seg = (page.tilewidth * page.tilelength * series.samples * series.dtype.itemsize
+                           if page.is_tiled else page.nbytes)
+            require_memory(page.nbytes * 2 + decoded_seg + encoded_buf * 2)
         image = _read_stored_tiff_page(tif.filehandle, layout) if layout is not None else None
         if image is None:
             try:
@@ -362,10 +349,10 @@ def _ome_image_description(image, metadata):
     annotations = ElementTree.SubElement(root, 'StructuredAnnotations')
     annotation = ElementTree.SubElement(annotations, 'MapAnnotation', ID='Annotation:0',
                                         Namespace=_OME_ANNOTATION_NAMESPACE)
-    value = ElementTree.SubElement(annotation, 'Value')
-    ElementTree.SubElement(value, 'M', K='group').text = json.dumps(metadata, ensure_ascii=True)
-    xml = ElementTree.tostring(root, encoding='ascii', xml_declaration=False)
-    return b'<?xml version="1.0" encoding="UTF-8"?>' + xml
+    ElementTree.SubElement(ElementTree.SubElement(annotation, 'Value'), 'M', K='group').text = (
+        json.dumps(metadata, ensure_ascii=True))
+    return b'<?xml version="1.0" encoding="UTF-8"?>' + ElementTree.tostring(
+        root, encoding='ascii', xml_declaration=False)
 
 
 def write_ome_image(path, image, metadata, icc_profile=b''):

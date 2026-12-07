@@ -1,20 +1,10 @@
-"""Progress bars for work whose size is not known yet.
-
-Qt's busy mode (range 0..0) animates a half-width chunk that scrolls and
-wraps around the bar. Under the application stylesheet it jumps around
-whenever a worker keeps the GUI thread from repainting smoothly, so OpenFocus
-shows unknown work as a still, empty bar and lets the text beside it say what
-is happening.
-"""
-
+"""Progress bars for work whose size is not known yet."""
 from PyQt6.QtWidgets import QProgressBar, QProgressDialog
 
 
 def _bar(widget) -> QProgressBar:
-    if isinstance(widget, QProgressDialog):
-        # The dialog's own reset() hides it; reset only its bar.
-        return widget.findChild(QProgressBar)
-    return widget
+    # The dialog's own reset() hides it; reset only its bar.
+    return widget.findChild(QProgressBar) if isinstance(widget, QProgressDialog) else widget
 
 
 def show_waiting(widget) -> None:

@@ -27,6 +27,22 @@ from core.html_3d_export import (
 from core.stereo_3d_export import LightingSettings, RENDER_MODES
 
 
+def _extract_data(html_text: str) -> dict:
+    m = re.search(r"const DATA = (\{.*?\});", html_text)
+    assert m is not None
+    return json.loads(m.group(1).replace("<\\/", "</"))
+
+
+def _assert_valid_js(html_text: str) -> None:
+    node_exe = shutil.which("node")
+    if node_exe is None:
+        return
+    m = re.search(r"<script>\n(.*?)\n</script>", html_text, re.DOTALL)
+    assert m is not None
+    res = subprocess.run([node_exe, "--check", "-"], input=m.group(1), text=True, capture_output=True, timeout=10)
+    assert res.returncode == 0, f"Generated JS syntax error:\n{res.stderr}"
+
+
 def _surface(h: int = 120, w: int = 160, with_nans: bool = False):
     yy, xx = np.linspace(-1.0, 1.0, h, dtype=np.float32), np.linspace(-1.0, 1.0, w, dtype=np.float32)
     gx, gy = np.meshgrid(xx, yy)
@@ -105,20 +121,7 @@ def test_build_html_3d_viewer_offline_xss_safe_and_valid_js():
     assert "<\\/script>" in html_text
     assert "data:image/png;base64," in html_text
     assert "data:image/webp;base64," in html_text
-
-    # Validate generated inline JS syntax with Node when present in PATH.
-    node_exe = shutil.which("node")
-    if node_exe is not None:
-        m = re.search(r"<script>\n(.*?)\n</script>", html_text, re.DOTALL)
-        assert m is not None
-        res = subprocess.run(
-            [node_exe, "--check", "-"],
-            input=m.group(1),
-            text=True,
-            capture_output=True,
-            timeout=10,
-        )
-        assert res.returncode == 0, f"Generated JS syntax error:\n{res.stderr}"
+    _assert_valid_js(html_text)
 
 
 @pytest.mark.parametrize("mode", RENDER_MODES)
@@ -133,9 +136,7 @@ def test_html_3d_supports_all_modes_motions_and_no_texture(mode, motion):
         theme="auto",
     )
     html_text, _ = build_html_3d_viewer(z, None, options=opts)
-    m = re.search(r"const DATA = (\{.*?\});", html_text)
-    assert m is not None
-    payload = json.loads(m.group(1).replace("<\\/", "</"))
+    payload = _extract_data(html_text)
     assert payload["hasTexture"] is False
     expected_mode = "shaded_clay" if mode in ("textured", "textured_wireframe") else mode
     assert payload["mode"] == expected_mode
@@ -340,22 +341,13 @@ def test_html_3d_viewer_defaults_to_app_language_and_embeds_12_lang_switcher(qap
         dlg.deleteLater()
 
     html_text, _ = build_html_3d_viewer(z, tex, options=Html3DOptions(max_grid_size=64, language="ja_JP"))
-    assert '<html lang="ja">' in html_text
-    assert 'id="selLang"' in html_text
-    m = re.search(r"const DATA = (\{.*?\});", html_text)
-    assert m is not None
-    payload = json.loads(m.group(1).replace("<\\/", "</"))
+    assert '<html lang="ja">' in html_text and 'id="selLang"' in html_text
+    payload = _extract_data(html_text)
     assert payload["lang"] == "ja"
     assert set(payload["langNames"]) == set(SUPPORTED_VIEWER_LANGS)
     assert set(payload["i18n"]) == set(SUPPORTED_VIEWER_LANGS)
     assert payload["i18n"]["zh"]["surfSec"] == HTML_3D_VIEWER_I18N["zh"]["surfSec"]
-
-    node_exe = shutil.which("node")
-    if node_exe is not None:
-        ms = re.search(r"<script>\n(.*?)\n</script>", html_text, re.DOTALL)
-        assert ms is not None
-        res = subprocess.run([node_exe, "--check", "-"], input=ms.group(1), text=True, capture_output=True, timeout=10)
-        assert res.returncode == 0, res.stderr
+    _assert_valid_js(html_text)
 
 
 def test_html_3d_estimate_supports_cancellation_independent_caching_and_help(qapp, monkeypatch):

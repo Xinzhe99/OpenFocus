@@ -10,11 +10,9 @@ from constants import (
 )
 from utils.export_paths import valid_output_prefix
 
-
 PROFILE_VERSION = 1
 MAX_PROFILE_BYTES = 256 * 1024
-REG_WIDTH_MIN = 64
-REG_WIDTH_MAX = 8192
+REG_WIDTH_MIN, REG_WIDTH_MAX = 64, 8192
 
 
 def _int_in(minimum, maximum):
@@ -22,11 +20,7 @@ def _int_in(minimum, maximum):
 
 
 def _float_in(minimum, maximum):
-    return lambda value: (
-        isinstance(value, (int, float))
-        and type(value) is not bool
-        and minimum <= value <= maximum
-    )
+    return lambda value: isinstance(value, (int, float)) and type(value) is not bool and minimum <= value <= maximum
 
 
 def _bool(value):
@@ -66,8 +60,7 @@ PORTABLE_FIELDS = {
 class ProfileError(ValueError):
     def __init__(self, key, **details):
         super().__init__(key)
-        self.key = key
-        self.details = details
+        self.key, self.details = key, details
 
 
 def _validated_fields(fields):
@@ -112,11 +105,9 @@ def _read_profile(path):
         raise ProfileError('settings_profile_invalid') from exc
     if not isinstance(document, dict):
         raise ProfileError('settings_profile_invalid')
-    version = document.get('version')
-    if type(version) is not int or version != PROFILE_VERSION:
+    if type(document.get('version')) is not int or document['version'] != PROFILE_VERSION:
         raise ProfileError('settings_profile_version')
-    fields = document.get('settings')
-    if not isinstance(fields, dict):
+    if not isinstance(fields := document.get('settings'), dict):
         raise ProfileError('settings_profile_invalid')
     return _validated_fields(fields)
 
@@ -142,10 +133,7 @@ class ProfileSignals(QObject):
 class ProfileIO(QRunnable):
     def __init__(self, signals, request, path, snapshot):
         super().__init__()
-        self.signals = signals
-        self.request = request
-        self.path = path
-        self.snapshot = snapshot
+        self.signals, self.request, self.path, self.snapshot = signals, request, path, snapshot
 
     def run(self):
         result = error = None
@@ -157,7 +145,5 @@ class ProfileIO(QRunnable):
         except ProfileError as exc:
             error = ProfileError(exc.key, **exc.details)
         except OSError:
-            key = ('settings_profile_read_error' if self.snapshot is None
-                   else 'settings_profile_write_error')
-            error = ProfileError(key)
+            error = ProfileError('settings_profile_read_error' if self.snapshot is None else 'settings_profile_write_error')
         self.signals.finished.emit(self.request, result, error)

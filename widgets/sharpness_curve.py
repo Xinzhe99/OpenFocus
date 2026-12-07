@@ -1,8 +1,4 @@
-"""Sharpness curve widget: per-frame focus quality drawn above the source slider.
-
-Displays a normalized Laplacian-variance curve over the frame stack so users
-can spot out-of-focus or duplicated frames at a glance and jump to them.
-"""
+"""Sharpness curve widget: per-frame Laplacian-variance curve above the source slider."""
 import csv
 import html
 import os
@@ -33,22 +29,18 @@ class SharpnessCurveWidget(QWidget):
         self._values: List[float] = []
         self._rows: List[int] = []
         self._sources: list[tuple[str, str]] | None = None
-        self._peak = 1.0
-        self._threshold_percent = round(OUTLIER_RATIO * 100)
-        self._current = -1
+        self._peak, self._threshold_percent, self._current, self._tooltip_base = 1.0, round(OUTLIER_RATIO * 100), -1, ""
         self.setMinimumHeight(34)
         self.setMaximumHeight(44)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
         self.setToolTip("")
-        self._tooltip_base = ""
 
     def set_tooltip_base(self, text: str) -> None:
         self._tooltip_base = text
         self.setToolTip(text)
 
-    def set_data(self, values: List[float], *, rows: List[int] | None = None,
-                 sources: list[tuple[str, str]] | None = None) -> None:
+    def set_data(self, values: List[float], *, rows: List[int] | None = None, sources: list[tuple[str, str]] | None = None) -> None:
         self._values = [max(0.0, float(v)) for v in values]
         self._rows = list(range(len(values))) if rows is None else rows
         self._sources = sources
@@ -63,11 +55,8 @@ class SharpnessCurveWidget(QWidget):
         self.update()
 
     def clear(self) -> None:
-        self._values = []
-        self._rows = []
-        self._sources = None
-        self._peak = 1.0
-        self._current = -1
+        self._values, self._rows, self._sources = [], [], None
+        self._peak, self._current = 1.0, -1
         self.setToolTip(self._tooltip_base)
         self.setVisible(False)
         self.update()
@@ -79,23 +68,21 @@ class SharpnessCurveWidget(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton and len(self._values) >= 2:
             self.frame_clicked.emit(self._rows[self._index_from_x(event.position().x())])
-            event.accept()
-        else:
-            super().mousePressEvent(event)
+            return event.accept()
+        super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._values:
-            index = self._index_from_x(event.position().x())
-            row = self._rows[index] + 1
-            value = self._values[index]
-            text = trans.t("sharpness_point").format(row=row, score=format(value, ".8g"))
-            if self._sources is not None and self._sources[index][0]:
-                text += "\n" + self._sources[index][0]
+            idx = self._index_from_x(event.position().x())
+            value = self._values[idx]
+            lines = [trans.t("sharpness_point").format(row=self._rows[idx] + 1, score=format(value, ".8g"))]
+            if self._sources is not None and self._sources[idx][0]:
+                lines.append(self._sources[idx][0])
             if value < self._cutoff():
-                text += "\n" + trans.t("sharpness_below_threshold")
+                lines.append(trans.t("sharpness_below_threshold"))
             if self._tooltip_base:
-                text += "\n" + self._tooltip_base
-            self.setToolTip("<qt>" + html.escape(text).replace("\n", "<br>") + "</qt>")
+                lines.append(self._tooltip_base)
+            self.setToolTip("<qt>" + html.escape("\n".join(lines)).replace("\n", "<br>") + "</qt>")
         super().mouseMoveEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
@@ -103,16 +90,13 @@ class SharpnessCurveWidget(QWidget):
         super().leaveEvent(event)
 
     def _cutoff(self) -> float:
-        if len(self._values) < 4:
-            return 0.0
-        return self._peak * (self._threshold_percent / 100)
+        return 0.0 if len(self._values) < 4 else self._peak * (self._threshold_percent / 100)
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         if len(self._values) < 2:
             return
         menu = QMenu(self)
-        threshold = menu.addAction(trans.t("sharpness_threshold_action"))
-        export = menu.addAction(trans.t("sharpness_export_csv"))
+        threshold, export = menu.addAction(trans.t("sharpness_threshold_action")), menu.addAction(trans.t("sharpness_export_csv"))
         action = menu.exec(event.globalPos())
         menu.deleteLater()
         if action is threshold:
@@ -135,33 +119,24 @@ class SharpnessCurveWidget(QWidget):
         cutoff, percent = self._cutoff(), self._threshold_percent
         default_dir = get_last_dialog_dir() or os.path.expanduser("~")
         path, _ = FileDialog.getSaveFileName(
-            self, trans.t("sharpness_export_csv"), os.path.join(default_dir, "sharpness.csv"),
-            trans.t("sharpness_csv_filter"),
+            self, trans.t("sharpness_export_csv"), os.path.join(default_dir, "sharpness.csv"), trans.t("sharpness_csv_filter"),
         )
         if not path:
             return
         from utils.feature_telemetry import record_feature_event
 
-        started = time.perf_counter()
-        target_path = os.path.abspath(path)
-        target_dir = os.path.dirname(target_path) or "."
-        tmp_path = None
+        started, target_path, tmp_path = time.perf_counter(), os.path.abspath(path), None
         try:
             with tempfile.NamedTemporaryFile(
-                mode="w",
-                newline="",
-                encoding="utf-8-sig",
-                dir=target_dir,
-                prefix=".openfocus-sharpness-",
-                suffix=".tmp",
-                delete=False,
+                mode="w", newline="", encoding="utf-8-sig", dir=os.path.dirname(target_path) or ".",
+                prefix=".openfocus-sharpness-", suffix=".tmp", delete=False,
             ) as stream:
                 tmp_path = stream.name
                 writer = csv.writer(stream)
                 writer.writerow(("source_row", "source_filename", "source_frame_id",
                                  "sharpness_score", "threshold_percent", "marked_below_threshold"))
-                for index, (row, value) in enumerate(zip(rows, values)):
-                    name, frame_id = sources[index] if sources is not None else ("", "")
+                for idx, (row, value) in enumerate(zip(rows, values)):
+                    name, frame_id = sources[idx] if sources is not None else ("", "")
                     writer.writerow((row + 1, name, frame_id, value, percent, int(value < cutoff)))
             apply_destination_mode(tmp_path, target_path)
             os.replace(tmp_path, target_path)
@@ -177,16 +152,13 @@ class SharpnessCurveWidget(QWidget):
             return
         record_feature_event(feature="sharpness_curve", outcome="success", source="gui")
         set_last_dialog_dir(target_path)
-        elapsed_ms = (time.perf_counter() - started) * 1000.0
-        report_export_saved(self.window(), (target_path,), elapsed_ms=elapsed_ms)
+        report_export_saved(self.window(), (target_path,), elapsed_ms=(time.perf_counter() - started) * 1000.0)
 
     def _theme_colors(self):
-        """Read paint colors from the applied theme, independent of the OS."""
         from ui.styles import tokens
 
         t = tokens()
-        return (QColor(t['curveLine']), QColor(t['controlBorder']),
-                QColor(t['accent']), QColor(t['accentSoftText']))
+        return QColor(t["curveLine"]), QColor(t["controlBorder"]), QColor(t["accent"]), QColor(t["accentSoftText"])
 
     def paintEvent(self, event) -> None:  # noqa: N802
         from ui.styles import tokens
@@ -194,37 +166,25 @@ class SharpnessCurveWidget(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w, h = self.width(), self.height()
-
         line, axis, text, marker = self._theme_colors()
-        marker_fill = QColor(tokens()['surface'])
-
         painter.setPen(QPen(axis, 1))
         painter.drawLine(QPointF(0, h - 4), QPointF(w, h - 4))
-
-        n = len(self._values)
-        if n < 2:
+        if (n := len(self._values)) < 2:
             return
-        cutoff = self._cutoff()
-
-        flagged = []
-        poly = QPolygonF()
+        cutoff, flagged, poly = self._cutoff(), [], QPolygonF()
         for i, v in enumerate(self._values):
-            x = i / (n - 1) * (w - 2) + 1
-            y = (h - 8) * (1.0 - v / self._peak) + 4
-            poly.append(QPointF(x, y))
+            pt = QPointF(i / (n - 1) * (w - 2) + 1, (h - 8) * (1.0 - v / self._peak) + 4)
+            poly.append(pt)
             if v < cutoff:
-                flagged.append((x, y))
-
+                flagged.append(pt)
         painter.setPen(QPen(line, 1.6))
         painter.drawPolyline(poly)
-
         if flagged:
             painter.setPen(QPen(marker, 1.5))
-            painter.setBrush(marker_fill)
-            for x, y in flagged:
-                painter.drawEllipse(QPointF(x, y), 2.8, 2.8)
+            painter.setBrush(QColor(tokens()["surface"]))
+            for pt in flagged:
+                painter.drawEllipse(pt, 2.8, 2.8)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-
         if 0 <= self._current < n:
             x = self._current / (n - 1) * (w - 2) + 1
             painter.setPen(QPen(text, 1))

@@ -1,11 +1,7 @@
-"""Interactive RAW Develop Parameters dialog with live RAW preview.
-
-Allows tuning White Balance, Highlight Recovery, Demosaic Algorithm,
-Exposure EV, Auto-Bright, Output Color Space, and optional External DNG
-Converter CLI path with non-blocking latest-wins preview rendering.
-"""
+"""Interactive RAW Develop Parameters dialog with live RAW preview."""
 from __future__ import annotations
 
+from contextlib import ExitStack
 import os
 import time
 from typing import Optional, Sequence
@@ -14,59 +10,30 @@ import numpy as np
 from PyQt6.QtCore import QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QImage, QPixmap
 from PyQt6.QtWidgets import (
-    QCheckBox,
-    QComboBox,
-    QDialog,
-    QFormLayout,
-    QFrame,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QLineEdit,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QSlider,
-    QSplitter,
-    QVBoxLayout,
-    QWidget,
+    QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGroupBox, QLabel,
+    QLineEdit, QScrollArea, QSizePolicy, QSlider, QSplitter, QWidget,
 )
 
 from core.image_loader import RAW_FORMATS, is_raw_source
-from ui.context_help import register_help_target
 from core.raw_develop import (
-    DEMOSAIC_ALGORITHMS,
-    EXPOSURE_EV_MAX,
-    EXPOSURE_EV_MIN,
-    HIGHLIGHT_MODES,
-    OUTPUT_COLOR_SPACES,
-    WB_MODES,
-    WB_SHIFT_MAX,
-    WB_SHIFT_MIN,
-    RawDevelopSettings,
-    clear_raw_develop_region_cache,
-    detect_external_dng_converter,
-    has_cached_raw_develop_preview,
-    has_cached_raw_develop_region,
-    load_raw_develop_settings,
-    render_raw_develop_preview,
-    render_raw_develop_region,
-    save_raw_develop_settings,
+    DEMOSAIC_ALGORITHMS, EXPOSURE_EV_MAX, EXPOSURE_EV_MIN, HIGHLIGHT_MODES,
+    OUTPUT_COLOR_SPACES, WB_MODES, WB_SHIFT_MAX, WB_SHIFT_MIN,
+    RawDevelopSettings, clear_raw_develop_region_cache, detect_external_dng_converter,
+    has_cached_raw_develop_preview, has_cached_raw_develop_region, load_raw_develop_settings,
+    render_raw_develop_preview, render_raw_develop_region, save_raw_develop_settings,
     validate_dng_converter_path,
 )
 from locales import trans
 from ui import styles
+from ui._qt_builders import make_button, make_hbox, make_vbox
+from ui.context_help import register_help_target
 from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 from utils.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
-
-# Keep detached workers alive until finished so closing the dialog mid-decode
-# never destroys a running QThread.
 _ORPHAN_PREVIEW_WORKERS: set[QThread] = set()
-_ACTUAL_PATCH_EDGE = 320
-_PAN_RANGE = 1000
+_ACTUAL_PATCH_EDGE, _PAN_RANGE = 320, 1000
 
 
 def _orphan_preview_worker(worker: Optional[QThread]) -> None:
@@ -92,24 +59,11 @@ class _RawPreviewWorker(QThread):
     fullDecodeStarted = pyqtSignal(int)
     previewFailed = pyqtSignal(int, str)
 
-    def __init__(
-        self,
-        generation: int,
-        sample_path: str,
-        settings: RawDevelopSettings,
-        max_side: int = 720,
-        *,
-        position=None,
-        linear_frame=None,
-        parent=None,
-    ):
+    def __init__(self, generation: int, sample_path: str, settings: RawDevelopSettings, max_side: int = 720,
+                 *, position=None, linear_frame=None, parent=None):
         super().__init__(parent)
-        self.generation = int(generation)
-        self.sample_path = sample_path
-        self.settings = settings.normalized()
-        self.max_side = int(max_side)
-        self.position = position
-        self.linear_frame = linear_frame
+        self.generation, self.sample_path, self.settings = int(generation), sample_path, settings.normalized()
+        self.max_side, self.position, self.linear_frame = int(max_side), position, linear_frame
 
     def run(self) -> None:
         started = time.perf_counter()
@@ -129,8 +83,7 @@ class _RawPreviewWorker(QThread):
                 )
                 region = origin, full_size
             if not self.isInterruptionRequested():
-                elapsed_ms = (time.perf_counter() - started) * 1000.0
-                self.previewReady.emit(self.generation, bgr, elapsed_ms, region)
+                self.previewReady.emit(self.generation, bgr, (time.perf_counter() - started) * 1000.0, region)
         except Exception as exc:
             if not self.isInterruptionRequested():
                 self.previewFailed.emit(self.generation, str(exc))
@@ -143,28 +96,21 @@ def _bgr_to_qpixmap(bgr: np.ndarray) -> QPixmap:
     if rgb.dtype != np.uint8:
         rgb = (rgb >> 8).astype(np.uint8) if rgb.dtype == np.uint16 else np.clip(rgb, 0, 255).astype(np.uint8)
     h, w, _ = rgb.shape
-    image = QImage(rgb.data, w, h, w * 3, QImage.Format.Format_RGB888).copy()
-    return QPixmap.fromImage(image)
+    return QPixmap.fromImage(QImage(rgb.data, w, h, w * 3, QImage.Format.Format_RGB888).copy())
 
 
 def _discover_workspace_raw_paths(window) -> list[str]:
     if window is None:
         return []
-    paths = getattr(window, "image_source_paths", None) or []
-    result: list[str] = []
-    for path in paths:
-        if isinstance(path, str) and path and os.path.isfile(path) and is_raw_source(path):
-            result.append(path)
-    return result
+    return [p for p in (getattr(window, "image_source_paths", None) or ())
+            if isinstance(p, str) and p and os.path.isfile(p) and is_raw_source(p)]
 
 
 def _resolve_dialog_theme(window, explicit_theme: Optional[str]) -> str:
     if explicit_theme in PALETTES:
         return explicit_theme
-    if window is not None:
-        resolved = getattr(window, "ui_theme", None) or getattr(window, "theme_mode", None)
-        if resolved in PALETTES:
-            return resolved
+    if window is not None and (resolved := getattr(window, "ui_theme", None) or getattr(window, "theme_mode", None)) in PALETTES:
+        return resolved
     return "light"
 
 
@@ -173,54 +119,26 @@ class RawDevelopDialog(QDialog):
 
     settingsApplied = pyqtSignal(object)
 
-    def __init__(
-        self,
-        parent=None,
-        *,
-        sample_paths: Optional[Sequence[str]] = None,
-        initial_settings: Optional[RawDevelopSettings] = None,
-        qsettings=None,
-        theme: Optional[str] = None,
-        preview_max_side: int = 720,
-    ):
+    def __init__(self, parent=None, *, sample_paths: Optional[Sequence[str]] = None,
+                 initial_settings: Optional[RawDevelopSettings] = None, qsettings=None,
+                 theme: Optional[str] = None, preview_max_side: int = 720):
         super().__init__(parent)
-        self._window = parent
-        self._qsettings = qsettings
+        self._window, self._qsettings = parent, qsettings
         self._preview_max_side = max(128, int(preview_max_side))
         self._theme = _resolve_dialog_theme(parent, theme)
-
-        self._raw_paths: list[str] = []
-        if sample_paths is not None:
-            self._raw_paths = [
-                os.fspath(p) for p in sample_paths if p and os.path.isfile(os.fspath(p))
-            ]
-        else:
-            self._raw_paths = _discover_workspace_raw_paths(parent)
-
-        self._sample_path: str = ""
+        self._raw_paths = ([os.fspath(p) for p in sample_paths if p and os.path.isfile(os.fspath(p))]
+                           if sample_paths is not None else _discover_workspace_raw_paths(parent))
+        self._sample_path = ""
         if self._raw_paths:
             idx = getattr(parent, "current_img_index", 0) if parent is not None else 0
-            if isinstance(idx, int) and 0 <= idx < len(self._raw_paths):
-                self._sample_path = self._raw_paths[idx]
-            else:
-                self._sample_path = self._raw_paths[0]
+            self._sample_path = self._raw_paths[idx] if isinstance(idx, int) and 0 <= idx < len(self._raw_paths) else self._raw_paths[0]
 
-        loaded = (
-            initial_settings.normalized()
-            if isinstance(initial_settings, RawDevelopSettings)
-            else load_raw_develop_settings(qsettings)
-        )
-        self._initial_settings: RawDevelopSettings = loaded
-        self.applied_settings: Optional[RawDevelopSettings] = None
-
-        self._preview_generation = 0
-        self._preview_worker: Optional[_RawPreviewWorker] = None
-        self._pending_preview = None
-        self._current_pixmap: Optional[QPixmap] = None
-        self._last_elapsed_ms: Optional[float] = None
-        self._last_preview_shape: Optional[tuple[int, int]] = None
+        loaded = (initial_settings.normalized() if isinstance(initial_settings, RawDevelopSettings)
+                  else load_raw_develop_settings(qsettings))
+        self._initial_settings, self.applied_settings = loaded, None
+        self._preview_generation, self._preview_worker = 0, None
+        self._pending_preview = self._current_pixmap = self._last_elapsed_ms = self._last_preview_shape = None
         self._closing = False
-
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.timeout.connect(self._dispatch_preview)
@@ -240,22 +158,12 @@ class RawDevelopDialog(QDialog):
         self._sync_preview_mode()
         self._update_summary_bar()
         self._update_dng_status()
-
-        if self.chk_actual_pixels.isEnabled():
-            self.schedule_preview(immediate=True)
-        else:
-            self._show_empty_preview()
+        self.schedule_preview(immediate=True) if self.chk_actual_pixels.isEnabled() else self._show_empty_preview()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
-
+        root = make_vbox(self, margins=0, spacing=0)
         body = QWidget(self)
-        body_lay = QHBoxLayout(body)
-        body_lay.setContentsMargins(SPACE["lg"], SPACE["lg"], SPACE["lg"], SPACE["md"])
-        body_lay.setSpacing(SPACE["md"])
-
+        body_lay = make_hbox(body, margins=(SPACE["lg"], SPACE["lg"], SPACE["lg"], SPACE["md"]), spacing=SPACE["md"])
         self.splitter = QSplitter(Qt.Orientation.Horizontal, body)
         self.splitter.setChildrenCollapsible(False)
 
@@ -264,49 +172,38 @@ class RawDevelopDialog(QDialog):
         preview_card.setObjectName("rawPreviewCard")
         preview_card.setToolTip(trans.t("raw_develop_jpeg_bypass"))
         register_help_target(preview_card, "raw_preview")
-        preview_lay = QVBoxLayout(preview_card)
-        preview_lay.setContentsMargins(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["md"])
-        preview_lay.setSpacing(SPACE["sm"])
+        preview_lay = make_vbox(preview_card, margins=SPACE["md"], spacing=SPACE["sm"])
 
-        preview_header = QHBoxLayout()
-        preview_header.setSpacing(SPACE["sm"])
-
+        preview_header = make_hbox(spacing=SPACE["sm"])
         self.lbl_preview_title = QLabel(trans.t("raw_develop_preview_heading"), preview_card)
         self.lbl_preview_title.setObjectName("rawPreviewTitle")
-        preview_header.addWidget(self.lbl_preview_title)
-
         self.combo_sample = QComboBox(preview_card)
         self.combo_sample.setProperty("controlId", "combo_raw_sample")
         self.combo_sample.setToolTip(trans.t("raw_develop_jpeg_bypass"))
         self.combo_sample.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_sample.currentIndexChanged.connect(self._on_sample_changed)
+        self.btn_choose_sample = make_button(trans.t("raw_develop_choose_sample"), self._browse_sample_raw,
+                                             control_id="btn_raw_choose_sample", parent=preview_card)
+        preview_header.addWidget(self.lbl_preview_title)
         preview_header.addWidget(self.combo_sample, 1)
-
-        self.btn_choose_sample = QPushButton(trans.t("raw_develop_choose_sample"), preview_card)
-        self.btn_choose_sample.setProperty("controlId", "btn_raw_choose_sample")
-        self.btn_choose_sample.clicked.connect(self._browse_sample_raw)
         preview_header.addWidget(self.btn_choose_sample)
-
         preview_lay.addLayout(preview_header)
-        self._preview_layout = preview_lay
-        self._preview_header = preview_header
-        mode_row = QHBoxLayout()
+        self._preview_layout, self._preview_header = preview_lay, preview_header
+
+        mode_row = make_hbox()
         self.chk_actual_pixels = QCheckBox(trans.t("raw_develop_actual_pixels"), preview_card)
         self.chk_actual_pixels.setProperty("controlId", "chk_raw_actual_pixels")
         self.chk_actual_pixels.toggled.connect(self._on_preview_mode_changed)
+        self.btn_cancel_preview = make_button(trans.t("cancel"), self._cancel_actual_preview, enabled=False,
+                                              control_id="btn_raw_cancel_preview", parent=preview_card)
         mode_row.addWidget(self.chk_actual_pixels)
         mode_row.addStretch(1)
-        self.btn_cancel_preview = QPushButton(trans.t("cancel"), preview_card)
-        self.btn_cancel_preview.setProperty("controlId", "btn_raw_cancel_preview")
-        self.btn_cancel_preview.setEnabled(False)
-        self.btn_cancel_preview.clicked.connect(self._cancel_actual_preview)
         mode_row.addWidget(self.btn_cancel_preview)
         preview_lay.addLayout(mode_row)
 
         self.actual_controls = QWidget(preview_card)
-        actual_layout = QVBoxLayout(self.actual_controls)
-        actual_layout.setContentsMargins(0, 0, 0, 0)
-        pan_row = QHBoxLayout()
+        actual_layout = make_vbox(self.actual_controls, margins=0)
+        pan_row = make_hbox()
         self.slider_actual_x = QSlider(Qt.Orientation.Horizontal, self.actual_controls)
         self.slider_actual_y = QSlider(Qt.Orientation.Horizontal, self.actual_controls)
         for slider, axis in ((self.slider_actual_x, "x"), (self.slider_actual_y, "y")):
@@ -328,9 +225,7 @@ class RawDevelopDialog(QDialog):
 
         self.preview_stage = QFrame(preview_card)
         self.preview_stage.setObjectName("rawPreviewStage")
-        stage_lay = QVBoxLayout(self.preview_stage)
-        stage_lay.setContentsMargins(SPACE["sm"], SPACE["sm"], SPACE["sm"], SPACE["sm"])
-
+        stage_lay = make_vbox(self.preview_stage, margins=SPACE["sm"])
         self.lbl_preview = QLabel(self.preview_stage)
         self.lbl_preview.setObjectName("rawPreviewCanvas")
         self.lbl_preview.setProperty("controlId", "lbl_raw_preview")
@@ -339,45 +234,30 @@ class RawDevelopDialog(QDialog):
         self.lbl_preview.setMinimumSize(400, 360)
         self.lbl_preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         stage_lay.addWidget(self.lbl_preview, 1)
-
         preview_lay.addWidget(self.preview_stage, 1)
 
-        footer_row = QHBoxLayout()
-        footer_row.setSpacing(SPACE["sm"])
-
+        footer_row = make_hbox(spacing=SPACE["sm"])
         self.lbl_preview_summary = QLabel("", preview_card)
         self.lbl_preview_summary.setObjectName("mutedLabel")
         self.lbl_preview_summary.setProperty("controlId", "lbl_raw_preview_summary")
         self.lbl_preview_summary.setMinimumWidth(0)
         self.lbl_preview_summary.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        footer_row.addWidget(self.lbl_preview_summary, 1)
-
         self.lbl_preview_status = QLabel("", preview_card)
         self.lbl_preview_status.setObjectName("rawStatusBadge")
         self.lbl_preview_status.setProperty("controlId", "lbl_raw_preview_status")
+        footer_row.addWidget(self.lbl_preview_summary, 1)
         footer_row.addWidget(self.lbl_preview_status)
-
         preview_lay.addLayout(footer_row)
 
-        scroll = QScrollArea(self.splitter)
+        scroll = self._controls_scroll = QScrollArea(self.splitter)
         scroll.setObjectName("rawControlsScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._controls_scroll = scroll
-
         controls_container = QWidget()
-        controls_lay = QVBoxLayout(controls_container)
-        controls_lay.setContentsMargins(0, 0, SPACE["sm"], 0)
-        controls_lay.setSpacing(SPACE["sm"])
-
-        controls_lay.addWidget(self._build_wb_card())
-        controls_lay.addWidget(self._build_highlight_card())
-        controls_lay.addWidget(self._build_demosaic_card())
-        controls_lay.addWidget(self._build_tone_color_card())
-        controls_lay.addWidget(self._build_dng_converter_card())
+        controls_lay = make_vbox(controls_container, margins=(0, 0, SPACE["sm"], 0), spacing=SPACE["sm"])
+        self._build_controls_cards(controls_lay)
         controls_lay.addStretch(1)
-
         scroll.setWidget(controls_container)
 
         self.splitter.addWidget(preview_card)
@@ -385,7 +265,6 @@ class RawDevelopDialog(QDialog):
         self.splitter.setStretchFactor(0, 5)
         self.splitter.setStretchFactor(1, 4)
         self.splitter.setSizes([600, 480])
-
         body_lay.addWidget(self.splitter, 1)
         root.addWidget(body, 1)
 
@@ -398,35 +277,23 @@ class RawDevelopDialog(QDialog):
 
         button_bar = QWidget(self)
         button_bar.setObjectName("dialogButtonBar")
-        bar_lay = QHBoxLayout(button_bar)
-        bar_lay.setContentsMargins(SPACE["lg"], SPACE["sm"], SPACE["lg"], SPACE["sm"])
-        bar_lay.setSpacing(SPACE["sm"])
-
-        self.btn_reset = QPushButton(trans.t("raw_develop_reset_defaults"), button_bar)
-        self.btn_reset.setObjectName("secondaryButton")
-        self.btn_reset.setProperty("controlId", "btn_raw_reset")
-        self.btn_reset.clicked.connect(self._reset_defaults)
-        bar_lay.addWidget(self.btn_reset)
-
-        bar_lay.addStretch(1)
-
-        self.btn_cancel = QPushButton(trans.t("btn_cancel"), button_bar)
-        self.btn_cancel.setObjectName("secondaryButton")
-        self.btn_cancel.setProperty("controlId", "btn_raw_cancel")
-        self.btn_cancel.clicked.connect(self.reject)
-        bar_lay.addWidget(self.btn_cancel)
-
-        self.btn_apply = QPushButton(trans.t("raw_develop_apply"), button_bar)
-        self.btn_apply.setObjectName("primaryButton")
-        self.btn_apply.setProperty("controlId", "btn_raw_apply")
+        bar_lay = make_hbox(button_bar, margins=(SPACE["lg"], SPACE["sm"], SPACE["lg"], SPACE["sm"]), spacing=SPACE["sm"])
+        self.btn_reset = make_button(trans.t("raw_develop_reset_defaults"), self._reset_defaults,
+                                     object_name="secondaryButton", control_id="btn_raw_reset", parent=button_bar)
+        self.btn_cancel = make_button(trans.t("btn_cancel"), self.reject,
+                                      object_name="secondaryButton", control_id="btn_raw_cancel", parent=button_bar)
+        self.btn_apply = make_button(trans.t("raw_develop_apply"), self._apply,
+                                     object_name="primaryButton", control_id="btn_raw_apply", parent=button_bar)
         self.btn_apply.setDefault(True)
-        self.btn_apply.clicked.connect(self._apply)
+        bar_lay.addWidget(self.btn_reset)
+        bar_lay.addStretch(1)
+        bar_lay.addWidget(self.btn_cancel)
         bar_lay.addWidget(self.btn_apply)
-
         root.addWidget(button_bar)
 
-    def _make_card(self, title_key: str) -> tuple[QGroupBox, QFormLayout]:
+    def _make_card(self, title_key: str, help_topic: str) -> tuple[QGroupBox, QFormLayout]:
         group = QGroupBox(trans.t(title_key).replace("&", "&&"))
+        register_help_target(group, help_topic)
         form = QFormLayout(group)
         form.setContentsMargins(SPACE["sm"], SPACE["sm"], SPACE["sm"], SPACE["sm"])
         form.setHorizontalSpacing(SPACE["sm"])
@@ -435,329 +302,193 @@ class RawDevelopDialog(QDialog):
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         return group, form
 
-    def _build_wb_card(self) -> QGroupBox:
-        card, form = self._make_card("raw_develop_group_wb")
-        register_help_target(card, "raw_wb_exposure")
+    def _add_combo(self, card, form, label_key, control_id, options, prefix, slot, *, tooltip_key=None) -> QComboBox:
+        combo = QComboBox(card)
+        combo.setProperty("controlId", control_id)
+        combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        if tooltip_key:
+            combo.setToolTip(trans.t(tooltip_key))
+        for item in options:
+            combo.addItem(trans.t(f"{prefix}_{item}"), item)
+        combo.currentIndexChanged.connect(slot)
+        form.addRow(trans.t(label_key), combo)
+        return combo
 
-        self.combo_wb_mode = QComboBox(card)
-        self.combo_wb_mode.setProperty("controlId", "combo_raw_wb_mode")
-        self.combo_wb_mode.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        for mode in WB_MODES:
-            self.combo_wb_mode.addItem(trans.t(f"raw_develop_wb_{mode}"), mode)
-        self.combo_wb_mode.currentIndexChanged.connect(self._on_wb_mode_changed)
-        form.addRow(trans.t("raw_develop_wb_mode"), self.combo_wb_mode)
+    def _make_slider_row(self, parent: QWidget, minimum: int, maximum: int, control_id: str) -> tuple[QWidget, QSlider, QLabel]:
+        row = QWidget(parent)
+        lay = make_hbox(row, margins=0, spacing=SPACE["sm"])
+        slider = QSlider(Qt.Orientation.Horizontal, row)
+        slider.setRange(minimum, maximum)
+        slider.setSingleStep(5)
+        slider.setPageStep(20)
+        slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        slider.setProperty("controlId", control_id)
+        slider.valueChanged.connect(self._on_slider_param_changed)
+        readout = QLabel("0.00", row)
+        readout.setObjectName("rawValueLabel")
+        readout.setMinimumWidth(56)
+        readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(slider, 1)
+        lay.addWidget(readout)
+        return row, slider, readout
 
-        temp_row, self.slider_wb_temp, self.lbl_wb_temp_val = self._make_slider_row(
-            card,
-            minimum=int(round(WB_SHIFT_MIN * 100)),
-            maximum=int(round(WB_SHIFT_MAX * 100)),
-            step=5,
-            control_id="slider_raw_wb_temp",
-            on_change=self._on_slider_param_changed,
-        )
-        self.lbl_wb_temp_label = QLabel(trans.t("raw_develop_wb_temp"), card)
-        form.addRow(self.lbl_wb_temp_label, temp_row)
+    def _build_controls_cards(self, controls_lay) -> None:
+        wb_card, wb_form = self._make_card("raw_develop_group_wb", "raw_wb_exposure")
+        self.combo_wb_mode = self._add_combo(wb_card, wb_form, "raw_develop_wb_mode", "combo_raw_wb_mode",
+                                             WB_MODES, "raw_develop_wb", self._on_wb_mode_changed)
+        wb_min, wb_max = int(round(WB_SHIFT_MIN * 100)), int(round(WB_SHIFT_MAX * 100))
+        for label_key, lbl_attr, s_attr, val_attr, cid in (
+            ("raw_develop_wb_temp", "lbl_wb_temp_label", "slider_wb_temp", "lbl_wb_temp_val", "slider_raw_wb_temp"),
+            ("raw_develop_wb_tint", "lbl_wb_tint_label", "slider_wb_tint", "lbl_wb_tint_val", "slider_raw_wb_tint"),
+        ):
+            row, slider, readout = self._make_slider_row(wb_card, wb_min, wb_max, cid)
+            lbl = QLabel(trans.t(label_key), wb_card)
+            setattr(self, lbl_attr, lbl)
+            setattr(self, s_attr, slider)
+            setattr(self, val_attr, readout)
+            wb_form.addRow(lbl, row)
+        controls_lay.addWidget(wb_card)
 
-        tint_row, self.slider_wb_tint, self.lbl_wb_tint_val = self._make_slider_row(
-            card,
-            minimum=int(round(WB_SHIFT_MIN * 100)),
-            maximum=int(round(WB_SHIFT_MAX * 100)),
-            step=5,
-            control_id="slider_raw_wb_tint",
-            on_change=self._on_slider_param_changed,
-        )
-        self.lbl_wb_tint_label = QLabel(trans.t("raw_develop_wb_tint"), card)
-        form.addRow(self.lbl_wb_tint_label, tint_row)
+        for title_key, topic, attr, label_key, cid, opts, prefix, tip in (
+            ("raw_develop_group_highlight", "raw_wb_exposure", "combo_highlight", "raw_develop_highlight_mode",
+             "combo_raw_highlight", HIGHLIGHT_MODES, "raw_develop_hl", "raw_develop_highlight_hint"),
+            ("raw_develop_group_demosaic", "raw_demosaic_color", "combo_demosaic", "raw_develop_demosaic_algo",
+             "combo_raw_demosaic", DEMOSAIC_ALGORITHMS, "raw_develop_demosaic", None),
+        ):
+            card, form = self._make_card(title_key, topic)
+            setattr(self, attr, self._add_combo(card, form, label_key, cid, opts, prefix, self._on_discrete_param_changed, tooltip_key=tip))
+            controls_lay.addWidget(card)
 
-        return card
-
-    def _build_highlight_card(self) -> QGroupBox:
-        card, form = self._make_card("raw_develop_group_highlight")
-        register_help_target(card, "raw_wb_exposure")
-
-        self.combo_highlight = QComboBox(card)
-        self.combo_highlight.setProperty("controlId", "combo_raw_highlight")
-        self.combo_highlight.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.combo_highlight.setToolTip(trans.t("raw_develop_highlight_hint"))
-        for mode in HIGHLIGHT_MODES:
-            self.combo_highlight.addItem(trans.t(f"raw_develop_hl_{mode}"), mode)
-        self.combo_highlight.currentIndexChanged.connect(self._on_discrete_param_changed)
-        form.addRow(trans.t("raw_develop_highlight_mode"), self.combo_highlight)
-        return card
-
-    def _build_demosaic_card(self) -> QGroupBox:
-        card, form = self._make_card("raw_develop_group_demosaic")
-        register_help_target(card, "raw_demosaic_color")
-
-        self.combo_demosaic = QComboBox(card)
-        self.combo_demosaic.setProperty("controlId", "combo_raw_demosaic")
-        self.combo_demosaic.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        for algo in DEMOSAIC_ALGORITHMS:
-            self.combo_demosaic.addItem(trans.t(f"raw_develop_demosaic_{algo}"), algo)
-        self.combo_demosaic.currentIndexChanged.connect(self._on_discrete_param_changed)
-        form.addRow(trans.t("raw_develop_demosaic_algo"), self.combo_demosaic)
-        return card
-
-    def _build_tone_color_card(self) -> QGroupBox:
-        card, form = self._make_card("raw_develop_group_tone")
-        register_help_target(card, "raw_wb_exposure")
-
+        tone_card, tone_form = self._make_card("raw_develop_group_tone", "raw_wb_exposure")
         exp_row, self.slider_exposure, self.lbl_exposure_val = self._make_slider_row(
-            card,
-            minimum=int(round(EXPOSURE_EV_MIN * 100)),
-            maximum=int(round(EXPOSURE_EV_MAX * 100)),
-            step=5,
-            control_id="slider_raw_exposure",
-            on_change=self._on_slider_param_changed,
+            tone_card, int(round(EXPOSURE_EV_MIN * 100)), int(round(EXPOSURE_EV_MAX * 100)), "slider_raw_exposure",
         )
-        form.addRow(trans.t("raw_develop_exposure_ev"), exp_row)
-
-        self.combo_output_color = QComboBox(card)
-        self.combo_output_color.setProperty("controlId", "combo_raw_output_color")
-        self.combo_output_color.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        for space in OUTPUT_COLOR_SPACES:
-            self.combo_output_color.addItem(trans.t(f"raw_develop_color_{space}"), space)
-        self.combo_output_color.currentIndexChanged.connect(self._on_discrete_param_changed)
+        tone_form.addRow(trans.t("raw_develop_exposure_ev"), exp_row)
+        self.combo_output_color = self._add_combo(tone_card, tone_form, "raw_develop_output_color", "combo_raw_output_color",
+                                                  OUTPUT_COLOR_SPACES, "raw_develop_color", self._on_discrete_param_changed)
         register_help_target(self.combo_output_color, "raw_demosaic_color")
-        form.addRow(trans.t("raw_develop_output_color"), self.combo_output_color)
-
-        self.chk_auto_bright = QCheckBox(trans.t("raw_develop_auto_bright"), card)
+        self.chk_auto_bright = QCheckBox(trans.t("raw_develop_auto_bright"), tone_card)
         self.chk_auto_bright.setProperty("controlId", "chk_raw_auto_bright")
         self.chk_auto_bright.setToolTip(trans.t("raw_develop_auto_bright_hint"))
         self.chk_auto_bright.toggled.connect(self._on_discrete_param_changed)
-        form.addRow(self.chk_auto_bright)
-        return card
+        tone_form.addRow(self.chk_auto_bright)
+        controls_lay.addWidget(tone_card)
 
-    def _build_dng_converter_card(self) -> QGroupBox:
-        card, form = self._make_card("raw_develop_group_dng")
-        register_help_target(card, "adv_raw_decode")
+        dng_card, dng_form = self._make_card("raw_develop_group_dng", "adv_raw_decode")
         dng_hint = trans.t("raw_develop_dng_hint")
-
-        self.edit_dng_path = QLineEdit(card)
+        self.edit_dng_path = QLineEdit(dng_card)
         self.edit_dng_path.setProperty("controlId", "edit_raw_dng_path")
         self.edit_dng_path.setPlaceholderText(trans.t("raw_develop_dng_placeholder"))
         self.edit_dng_path.setToolTip(dng_hint)
         self.edit_dng_path.textChanged.connect(self._update_dng_status)
         self.edit_dng_path.textChanged.connect(self._schedule_actual_preview)
-        form.addRow(trans.t("raw_develop_dng_path"), self.edit_dng_path)
-
-        btn_row = QWidget(card)
-        btn_lay = QHBoxLayout(btn_row)
-        btn_lay.setContentsMargins(0, 0, 0, 0)
-        btn_lay.setSpacing(SPACE["sm"])
-
-        self.btn_browse_dng = QPushButton(trans.t("raw_develop_dng_browse"), btn_row)
-        self.btn_browse_dng.setProperty("controlId", "btn_raw_dng_browse")
-        self.btn_browse_dng.setToolTip(dng_hint)
-        self.btn_browse_dng.clicked.connect(self._browse_dng_converter)
+        dng_form.addRow(trans.t("raw_develop_dng_path"), self.edit_dng_path)
+        btn_row = QWidget(dng_card)
+        btn_lay = make_hbox(btn_row, margins=0, spacing=SPACE["sm"])
+        self.btn_browse_dng = make_button(trans.t("raw_develop_dng_browse"), self._browse_dng_converter,
+                                          tooltip=dng_hint, control_id="btn_raw_dng_browse", parent=btn_row)
+        self.btn_detect_dng = make_button(trans.t("raw_develop_dng_detect"), self._auto_detect_dng_converter,
+                                          tooltip=dng_hint, control_id="btn_raw_dng_detect", parent=btn_row)
         btn_lay.addWidget(self.btn_browse_dng)
-
-        self.btn_detect_dng = QPushButton(trans.t("raw_develop_dng_detect"), btn_row)
-        self.btn_detect_dng.setProperty("controlId", "btn_raw_dng_detect")
-        self.btn_detect_dng.setToolTip(dng_hint)
-        self.btn_detect_dng.clicked.connect(self._auto_detect_dng_converter)
         btn_lay.addWidget(self.btn_detect_dng)
-
         btn_lay.addStretch(1)
-        form.addRow("", btn_row)
-
-        self.lbl_dng_status = QLabel("", card)
+        dng_form.addRow("", btn_row)
+        self.lbl_dng_status = QLabel("", dng_card)
         self.lbl_dng_status.setObjectName("mutedLabel")
         self.lbl_dng_status.setProperty("controlId", "lbl_raw_dng_status")
         self.lbl_dng_status.setWordWrap(True)
-        form.addRow(self.lbl_dng_status)
-        return card
-
-    def _make_slider_row(
-        self,
-        parent: QWidget,
-        *,
-        minimum: int,
-        maximum: int,
-        step: int,
-        control_id: str,
-        on_change,
-    ) -> tuple[QWidget, QSlider, QLabel]:
-        row = QWidget(parent)
-        lay = QHBoxLayout(row)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(SPACE["sm"])
-
-        slider = QSlider(Qt.Orientation.Horizontal, row)
-        slider.setRange(minimum, maximum)
-        slider.setSingleStep(step)
-        slider.setPageStep(step * 4)
-        slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        slider.setProperty("controlId", control_id)
-        slider.valueChanged.connect(on_change)
-        lay.addWidget(slider, 1)
-
-        readout = QLabel("0.00", row)
-        readout.setObjectName("rawValueLabel")
-        readout.setMinimumWidth(56)
-        readout.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        lay.addWidget(readout)
-        return row, slider, readout
+        dng_form.addRow(self.lbl_dng_status)
+        controls_lay.addWidget(dng_card)
 
     def apply_theme(self, theme: str) -> None:
         """Apply OpenFocus Light, Dark, or Gray design tokens to this dialog."""
-        resolved = theme if theme in PALETTES else "light"
-        self._theme = resolved
-        t = palette(resolved)
-        r = RADIUS
-        points = styles.CURRENT_FONT_SIZE
-        f = ui_font_sizes(points)
-        w = WEIGHT
+        resolved = self._theme = theme if theme in PALETTES else "light"
+        t, r, points = palette(resolved), RADIUS, styles.CURRENT_FONT_SIZE
+        f, w = ui_font_sizes(points), WEIGHT
         extra = f"""
-QFrame#rawPreviewCard {{
-    background-color: {t['surface']};
-    border: 1px solid {t['border']};
-    border-radius: {r['md']}px;
-}}
-QFrame#rawPreviewStage {{
-    background-color: {t['canvas']};
-    border: 1px solid {t['border']};
-    border-radius: {r['sm']}px;
-}}
-QLabel#rawPreviewTitle {{
-    color: {t['text']};
-    font-size: {f['subtitle']}pt;
-    font-weight: {w['semibold']};
-}}
-QLabel#rawPreviewCanvas {{
-    background: transparent;
-    color: {t['canvasText']};
-    font-size: {f['body']}pt;
-}}
-QLabel#rawValueLabel {{
-    color: {t['text']};
-    font-weight: {w['medium']};
-}}
-QLabel#rawStatusBadge {{
-    background-color: {t['accentSoft']};
-    color: {t['accentSoftText']};
-    border-radius: {r['xs']}px;
-    padding: 2px 8px;
-    font-size: {f['caption']}pt;
-    font-weight: {w['medium']};
-}}
-QLabel#rawStatusBadge[state="error"] {{
-    background-color: {t['dangerSoft']};
-    color: {t['danger']};
-}}
-QLabel#rawStatusBadge[state="idle"] {{
-    background-color: {t['surfaceSunken']};
-    color: {t['textMuted']};
-}}
+QFrame#rawPreviewCard {{ background-color: {t['surface']}; border: 1px solid {t['border']}; border-radius: {r['md']}px; }}
+QFrame#rawPreviewStage {{ background-color: {t['canvas']}; border: 1px solid {t['border']}; border-radius: {r['sm']}px; }}
+QLabel#rawPreviewTitle {{ color: {t['text']}; font-size: {f['subtitle']}pt; font-weight: {w['semibold']}; }}
+QLabel#rawPreviewCanvas {{ background: transparent; color: {t['canvasText']}; font-size: {f['body']}pt; }}
+QLabel#rawValueLabel {{ color: {t['text']}; font-weight: {w['medium']}; }}
+QLabel#rawStatusBadge {{ background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-radius: {r['xs']}px;
+    padding: 2px 8px; font-size: {f['caption']}pt; font-weight: {w['medium']}; }}
+QLabel#rawStatusBadge[state="error"] {{ background-color: {t['dangerSoft']}; color: {t['danger']}; }}
+QLabel#rawStatusBadge[state="idle"] {{ background-color: {t['surfaceSunken']}; color: {t['textMuted']}; }}
 """
         self.setStyleSheet(styles.build_stylesheet(resolved, font_size=points) + extra)
-        enlarged = points > FONT['body']
+        enlarged = points > FONT["body"]
         controls_width = 450
         if enlarged:
             self._preview_layout.insertWidget(0, self.lbl_preview_title)
-            controls_width = max(
-                controls_width,
-                self._controls_scroll.widget().minimumSizeHint().width()
-                + self._controls_scroll.verticalScrollBar().sizeHint().width(),
-            )
+            controls_width = max(controls_width, self._controls_scroll.widget().minimumSizeHint().width()
+                                 + self._controls_scroll.verticalScrollBar().sizeHint().width())
         else:
             self._preview_header.insertWidget(0, self.lbl_preview_title)
         self._controls_scroll.setMinimumWidth(controls_width)
         self.lbl_preview_summary.setWordWrap(enlarged)
-        summary_policy = QSizePolicy(
-            QSizePolicy.Policy.Ignored,
-            QSizePolicy.Policy.Preferred if enlarged else QSizePolicy.Policy.Fixed,
-        )
-        summary_policy.setHeightForWidth(enlarged)
-        self.lbl_preview_summary.setSizePolicy(summary_policy)
+        policy = QSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred if enlarged else QSizePolicy.Policy.Fixed)
+        policy.setHeightForWidth(enlarged)
+        self.lbl_preview_summary.setSizePolicy(policy)
 
     def current_settings(self) -> RawDevelopSettings:
         """Collect current widget values into a normalized ``RawDevelopSettings``."""
         return RawDevelopSettings(
             wb_mode=str(self.combo_wb_mode.currentData() or "camera"),
-            wb_temp_shift=self.slider_wb_temp.value() / 100.0,
-            wb_tint_shift=self.slider_wb_tint.value() / 100.0,
+            wb_temp_shift=self.slider_wb_temp.value() / 100.0, wb_tint_shift=self.slider_wb_tint.value() / 100.0,
             highlight_mode=str(self.combo_highlight.currentData() or "clip"),
             demosaic=str(self.combo_demosaic.currentData() or "ahd"),
-            exposure_ev=self.slider_exposure.value() / 100.0,
-            auto_bright=self.chk_auto_bright.isChecked(),
+            exposure_ev=self.slider_exposure.value() / 100.0, auto_bright=self.chk_auto_bright.isChecked(),
             output_color=str(self.combo_output_color.currentData() or "srgb"),
             external_dng_converter_path=self.edit_dng_path.text().strip(),
         ).normalized()
 
     def _apply_settings_to_controls(self, cfg: RawDevelopSettings) -> None:
         norm = cfg.normalized()
-        blockers = [
-            QSignalBlocker(self.combo_wb_mode),
-            QSignalBlocker(self.slider_wb_temp),
-            QSignalBlocker(self.slider_wb_tint),
-            QSignalBlocker(self.combo_highlight),
-            QSignalBlocker(self.combo_demosaic),
-            QSignalBlocker(self.slider_exposure),
-            QSignalBlocker(self.combo_output_color),
-            QSignalBlocker(self.chk_auto_bright),
-            QSignalBlocker(self.edit_dng_path),
-        ]
-        try:
-            self.combo_wb_mode.setCurrentIndex(max(0, self.combo_wb_mode.findData(norm.wb_mode)))
+        controls = (self.combo_wb_mode, self.slider_wb_temp, self.slider_wb_tint, self.combo_highlight,
+                    self.combo_demosaic, self.slider_exposure, self.combo_output_color, self.chk_auto_bright, self.edit_dng_path)
+        with ExitStack() as stack:
+            for ctrl in controls:
+                stack.enter_context(QSignalBlocker(ctrl))
+            for combo, val in ((self.combo_wb_mode, norm.wb_mode), (self.combo_highlight, norm.highlight_mode),
+                               (self.combo_demosaic, norm.demosaic), (self.combo_output_color, norm.output_color)):
+                combo.setCurrentIndex(max(0, combo.findData(val)))
             self.slider_wb_temp.setValue(int(round(norm.wb_temp_shift * 100)))
             self.slider_wb_tint.setValue(int(round(norm.wb_tint_shift * 100)))
-            self.combo_highlight.setCurrentIndex(max(0, self.combo_highlight.findData(norm.highlight_mode)))
-            self.combo_demosaic.setCurrentIndex(max(0, self.combo_demosaic.findData(norm.demosaic)))
             self.slider_exposure.setValue(int(round(norm.exposure_ev * 100)))
-            self.combo_output_color.setCurrentIndex(max(0, self.combo_output_color.findData(norm.output_color)))
             self.chk_auto_bright.setChecked(bool(norm.auto_bright))
             self.edit_dng_path.setText(norm.external_dng_converter_path)
-        finally:
-            del blockers
         self._sync_wb_sliders_enabled()
         self._update_value_readouts()
 
     def _sync_wb_sliders_enabled(self) -> None:
         is_custom = self.combo_wb_mode.currentData() == "custom"
-        for widget in (
-            self.lbl_wb_temp_label,
-            self.slider_wb_temp,
-            self.lbl_wb_temp_val,
-            self.lbl_wb_tint_label,
-            self.slider_wb_tint,
-            self.lbl_wb_tint_val,
-        ):
+        for widget in (self.lbl_wb_temp_label, self.slider_wb_temp, self.lbl_wb_temp_val,
+                       self.lbl_wb_tint_label, self.slider_wb_tint, self.lbl_wb_tint_val):
             widget.setEnabled(is_custom)
 
     def _update_value_readouts(self) -> None:
-        temp = self.slider_wb_temp.value() / 100.0
-        tint = self.slider_wb_tint.value() / 100.0
-        ev = self.slider_exposure.value() / 100.0
-        self.lbl_wb_temp_val.setText(f"{temp:+.2f}")
-        self.lbl_wb_tint_val.setText(f"{tint:+.2f}")
-        self.lbl_exposure_val.setText(f"{ev:+.2f} EV")
+        self.lbl_wb_temp_val.setText(f"{self.slider_wb_temp.value() / 100.0:+.2f}")
+        self.lbl_wb_tint_val.setText(f"{self.slider_wb_tint.value() / 100.0:+.2f}")
+        self.lbl_exposure_val.setText(f"{self.slider_exposure.value() / 100.0:+.2f} EV")
 
     def _update_summary_bar(self) -> None:
         cfg = self.current_settings()
-        parts = [
-            self.combo_wb_mode.currentText(),
-            self.combo_highlight.currentText(),
-            cfg.demosaic.upper(),
-            f"{cfg.exposure_ev:+.2f} EV",
-            self.combo_output_color.currentText(),
-        ]
+        parts = [self.combo_wb_mode.currentText(), self.combo_highlight.currentText(), cfg.demosaic.upper(),
+                 f"{cfg.exposure_ev:+.2f} EV", self.combo_output_color.currentText()]
         if self._last_preview_shape is not None and self._last_elapsed_ms is not None:
-            w, h = self._last_preview_shape
-            parts.append(f"{w}×{h} ({self._last_elapsed_ms:.0f} ms)")
+            parts.append(f"{self._last_preview_shape[0]}×{self._last_preview_shape[1]} ({self._last_elapsed_ms:.0f} ms)")
         self.lbl_preview_summary.setText("  ·  ".join(parts))
 
     def _set_status_badge(self, text: str, state: str = "active") -> None:
         self.lbl_preview_status.setText(text)
         self.lbl_preview_status.setProperty("state", state)
-        style = self.lbl_preview_status.style()
-        if style is not None:
+        if (style := self.lbl_preview_status.style()) is not None:
             style.unpolish(self.lbl_preview_status)
             style.polish(self.lbl_preview_status)
 
     def _refresh_sample_selector(self) -> None:
-        blocker = QSignalBlocker(self.combo_sample)
-        try:
+        with QSignalBlocker(self.combo_sample):
             self.combo_sample.clear()
             if not self._raw_paths:
                 self.combo_sample.addItem(trans.t("raw_develop_no_sample"), "")
@@ -766,10 +497,7 @@ QLabel#rawStatusBadge[state="idle"] {{
                 self.combo_sample.setEnabled(True)
                 for path in self._raw_paths:
                     self.combo_sample.addItem(os.path.basename(path), path)
-                idx = self.combo_sample.findData(self._sample_path)
-                self.combo_sample.setCurrentIndex(max(0, idx))
-        finally:
-            del blocker
+                self.combo_sample.setCurrentIndex(max(0, self.combo_sample.findData(self._sample_path)))
 
     def set_sample_path(self, path: str) -> None:
         """Select a RAW file for live preview and immediately schedule decoding."""
@@ -787,11 +515,7 @@ QLabel#rawStatusBadge[state="idle"] {{
         self._sample_path = cleaned
         self._refresh_sample_selector()
         self._sync_preview_mode()
-        if self.chk_actual_pixels.isEnabled():
-            self.schedule_preview(immediate=True)
-        else:
-            self._invalidate_preview()
-            self._show_empty_preview()
+        self.schedule_preview(immediate=True) if self.chk_actual_pixels.isEnabled() else (self._invalidate_preview(), self._show_empty_preview())
 
     def _on_sample_changed(self, _index: int) -> None:
         self.set_sample_path(str(self.combo_sample.currentData() or ""))
@@ -818,24 +542,19 @@ QLabel#rawStatusBadge[state="idle"] {{
 
     def _linear_sample_frame(self):
         from core.source_frames import ProcessedFrame, SourceFrame
-
         sample = os.path.normcase(os.path.abspath(self._sample_path))
         for frame in getattr(self._window, "raw_images", ()) or ():
             while isinstance(frame, ProcessedFrame):
                 frame = frame.source
-            if (isinstance(frame, SourceFrame) and frame.linear_metadata is not None
-                    and os.path.normcase(os.path.abspath(frame.path)) == sample):
+            if isinstance(frame, SourceFrame) and frame.linear_metadata is not None and os.path.normcase(os.path.abspath(frame.path)) == sample:
                 return frame
         return None
 
     def _browse_sample_raw(self) -> None:
         patterns = " ".join(f"*{ext}" for ext in sorted(RAW_FORMATS))
-        start_dir = os.path.dirname(self._sample_path) if self._sample_path else ""
         chosen, _flt = FileDialog.getOpenFileName(
-            self,
-            trans.t("raw_develop_choose_sample"),
-            start_dir,
-            f"RAW ({patterns});;All Files (*)",
+            self, trans.t("raw_develop_choose_sample"),
+            os.path.dirname(self._sample_path) if self._sample_path else "", f"RAW ({patterns});;All Files (*)",
         )
         if chosen:
             self.set_sample_path(chosen)
@@ -862,16 +581,13 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._closing or not self.chk_actual_pixels.isEnabled():
             return
         self._invalidate_preview()
-        cfg = self.current_settings()
-        actual = self._actual_pixels_selected()
+        cfg, actual = self.current_settings(), self._actual_pixels_selected()
         position = frame = None
         cached_region = False
         if actual:
             position = (self.slider_actual_x.value() / _PAN_RANGE, self.slider_actual_y.value() / _PAN_RANGE)
             frame = self._linear_sample_frame()
-            cached_region = has_cached_raw_develop_region(
-                self._sample_path, cfg, linear=frame is not None,
-            )
+            cached_region = has_cached_raw_develop_region(self._sample_path, cfg, linear=frame is not None)
             if not cached_region:
                 self._clear_preview_pixels()
                 self.lbl_actual_info.clear()
@@ -880,29 +596,23 @@ QLabel#rawStatusBadge[state="idle"] {{
         self._set_status_badge(trans.t("raw_develop_preview_rendering"), "active")
         if immediate or cached_region:
             self._dispatch_preview()
-        elif not actual and has_cached_raw_develop_preview(
-            self._sample_path, cfg, max_side=self._preview_max_side,
-        ):
+        elif not actual and has_cached_raw_develop_preview(self._sample_path, cfg, max_side=self._preview_max_side):
             self._preview_timer.start(16)
         else:
             self._preview_timer.start(120)
 
     def _dispatch_preview(self) -> None:
-        if self._closing or self._pending_preview is None:
-            return
-        if self._preview_worker is not None:
+        if self._closing or self._pending_preview is None or self._preview_worker is not None:
             return
         gen, sample_path, cfg, position, frame = self._pending_preview
         self._pending_preview = None
-        worker = _RawPreviewWorker(
-            gen, sample_path, cfg, max_side=self._preview_max_side, position=position,
-            linear_frame=frame, parent=self,
+        worker = self._preview_worker = _RawPreviewWorker(
+            gen, sample_path, cfg, max_side=self._preview_max_side, position=position, linear_frame=frame, parent=self,
         )
         worker.fullDecodeStarted.connect(self._on_full_decode_started)
         worker.previewReady.connect(self._on_preview_ready)
         worker.previewFailed.connect(self._on_preview_failed)
         worker.finished.connect(self._on_worker_finished)
-        self._preview_worker = worker
         worker.start()
 
     def _on_full_decode_started(self, generation: int) -> None:
@@ -913,33 +623,26 @@ QLabel#rawStatusBadge[state="idle"] {{
         if self._closing or generation != self._preview_generation:
             return
         self.btn_cancel_preview.setEnabled(False)
-        pixmap = _bgr_to_qpixmap(bgr)
-        if pixmap.isNull():
+        if (pixmap := _bgr_to_qpixmap(bgr)).isNull():
             self._set_status_badge(trans.t("raw_develop_preview_failed"), "error")
             return
-        self._current_pixmap = pixmap
-        self._last_preview_shape = (int(bgr.shape[1]), int(bgr.shape[0]))
-        self._last_elapsed_ms = float(elapsed_ms)
+        self._current_pixmap, self._last_preview_shape, self._last_elapsed_ms = pixmap, (int(bgr.shape[1]), int(bgr.shape[0])), float(elapsed_ms)
         if region is not None:
             (x, y), (width, height) = region
-            w, h = self._last_preview_shape
             self.lbl_actual_info.setText(trans.t("raw_develop_actual_bounds").format(
-                w=w, h=h, x=x, y=y, width=width, height=height,
+                w=self._last_preview_shape[0], h=self._last_preview_shape[1], x=x, y=y, width=width, height=height,
             ))
         self._render_scaled_pixmap()
         self._set_status_badge(trans.t("raw_develop_preview_ready"), "active")
         self._update_summary_bar()
 
     def _on_preview_failed(self, generation: int, error: str) -> None:
-        if self._closing or generation != self._preview_generation:
-            return
-        self.btn_cancel_preview.setEnabled(False)
-        self.lbl_actual_info.clear()
-        self._clear_preview_pixels()
-        self.lbl_preview.setText(
-            trans.t("raw_develop_preview_error").format(error=error)
-        )
-        self._set_status_badge(trans.t("raw_develop_preview_failed"), "error")
+        if not self._closing and generation == self._preview_generation:
+            self.btn_cancel_preview.setEnabled(False)
+            self.lbl_actual_info.clear()
+            self._clear_preview_pixels()
+            self.lbl_preview.setText(trans.t("raw_develop_preview_error").format(error=error))
+            self._set_status_badge(trans.t("raw_develop_preview_failed"), "error")
 
     def _on_worker_finished(self) -> None:
         worker = self.sender()
@@ -964,17 +667,14 @@ QLabel#rawStatusBadge[state="idle"] {{
         self._set_status_badge(trans.t("raw_develop_actual_cancelled"), "idle")
 
     def _clear_preview_pixels(self) -> None:
-        self._current_pixmap = None
-        self._last_preview_shape = None
-        self._last_elapsed_ms = None
+        self._current_pixmap = self._last_preview_shape = self._last_elapsed_ms = None
         self.lbl_preview.clear()
         self._update_summary_bar()
 
     def _show_empty_preview(self) -> None:
         self._clear_preview_pixels()
         jpeg = self._sample_path.lower().endswith((".jpg", ".jpeg", ".jpe"))
-        key = "raw_develop_jpeg_bypass" if jpeg else "raw_develop_empty_preview"
-        self.lbl_preview.setText(trans.t(key))
+        self.lbl_preview.setText(trans.t("raw_develop_jpeg_bypass" if jpeg else "raw_develop_empty_preview"))
         self._set_status_badge(trans.t("raw_develop_no_sample"), "idle")
 
     def _render_scaled_pixmap(self) -> None:
@@ -985,14 +685,10 @@ QLabel#rawStatusBadge[state="idle"] {{
             self.lbl_preview.setPixmap(self._current_pixmap)
             return
         target = self.lbl_preview.contentsRect().size()
-        if target.width() <= 4 or target.height() <= 4:
-            return
-        scaled = self._current_pixmap.scaled(
-            target,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        self.lbl_preview.setPixmap(scaled)
+        if target.width() > 4 and target.height() > 4:
+            self.lbl_preview.setPixmap(self._current_pixmap.scaled(
+                target, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation,
+            ))
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
@@ -1000,32 +696,23 @@ QLabel#rawStatusBadge[state="idle"] {{
 
     def _browse_dng_converter(self) -> None:
         current = self.edit_dng_path.text().strip()
-        start_dir = os.path.dirname(current) if current else ""
         flt = "Executable (*.exe);;All Files (*)" if os.name == "nt" else "All Files (*)"
-        chosen, _ = FileDialog.getOpenFileName(
-            self, trans.t("raw_develop_dng_browse_title"), start_dir, flt
-        )
+        chosen, _ = FileDialog.getOpenFileName(self, trans.t("raw_develop_dng_browse_title"), os.path.dirname(current) if current else "", flt)
         if chosen:
             self.edit_dng_path.setText(chosen)
 
     def _auto_detect_dng_converter(self) -> None:
-        detected = detect_external_dng_converter()
-        if detected:
+        if detected := detect_external_dng_converter():
             self.edit_dng_path.setText(detected)
             self.lbl_dng_status.setText(trans.t("raw_develop_dng_detected").format(path=detected))
         else:
             self.lbl_dng_status.setText(trans.t("raw_develop_dng_not_found"))
 
     def _update_dng_status(self, *_args) -> None:
-        path = self.edit_dng_path.text().strip()
-        if not path:
+        if not (path := self.edit_dng_path.text().strip()):
             self.lbl_dng_status.setText(trans.t("raw_develop_dng_optional_status"))
             return
-        ok, info = validate_dng_converter_path(path)
-        if ok:
-            self.lbl_dng_status.setText(trans.t("raw_develop_dng_valid"))
-        else:
-            self.lbl_dng_status.setText(trans.t("raw_develop_dng_invalid"))
+        self.lbl_dng_status.setText(trans.t("raw_develop_dng_valid" if validate_dng_converter_path(path)[0] else "raw_develop_dng_invalid"))
 
     def _reset_defaults(self) -> None:
         self.lbl_error.hide()
@@ -1038,10 +725,8 @@ QLabel#rawStatusBadge[state="idle"] {{
 
     @staticmethod
     def _clear_compare_roi_cache() -> None:
-        """Invalidate Compare ROI crops when RAW Develop settings change."""
         try:
             from core.compare_worker import clear_roi_crop_cache
-
             clear_roi_crop_cache()
         except Exception:
             logger.debug("Failed to clear Compare ROI crop cache", exc_info=True)
@@ -1054,11 +739,8 @@ QLabel#rawStatusBadge[state="idle"] {{
             _fingerprint, _operation, _small, store_preview,
         )
 
-        saved = settings.normalized() if isinstance(settings, RawDevelopSettings) else load_raw_develop_settings(
-            getattr(self, "_qsettings", None)
-        )
+        saved = settings.normalized() if isinstance(settings, RawDevelopSettings) else load_raw_develop_settings(getattr(self, "_qsettings", None))
         RawDevelopDialog._clear_compare_roi_cache()
-
         SOURCE_CACHE.clear()
         PREVIEW_CACHE.clear()
 
@@ -1066,31 +748,22 @@ QLabel#rawStatusBadge[state="idle"] {{
             cursor = item
             while isinstance(cursor, ProcessedFrame):
                 cursor = cursor.source
-            if isinstance(cursor, SourceFrame) and is_raw_source(cursor.path):
-                return cursor
-            return None
+            return cursor if isinstance(cursor, SourceFrame) and is_raw_source(cursor.path) else None
 
-        raw_images = getattr(window, "raw_images", None)
-        active_cursors: set[int] = set()
+        raw_images, active_cursors = getattr(window, "raw_images", None), set()
         if isinstance(raw_images, (list, tuple)) and raw_images:
             try:
                 cur_idx = int(getattr(window, "current_display_index", 0) or 0)
             except (TypeError, ValueError):
                 cur_idx = 0
-            cur_idx = max(0, min(len(raw_images) - 1, cur_idx))
-            active = _unwrap_raw_frame(raw_images[cur_idx])
-            if active is not None:
+            if (active := _unwrap_raw_frame(raw_images[max(0, min(len(raw_images) - 1, cur_idx))])) is not None:
                 active_cursors.add(id(active))
 
         seen_frames: set[int] = set()
         with override_raw_develop_settings(saved):
             for attr in ("raw_images", "base_images"):
-                frames = getattr(window, attr, None)
-                if not isinstance(frames, (list, tuple)):
-                    continue
-                for item in frames:
-                    cursor = _unwrap_raw_frame(item)
-                    if cursor is None or id(cursor) in seen_frames:
+                for item in (getattr(window, attr, None) if isinstance(getattr(window, attr, None), (list, tuple)) else ()):
+                    if (cursor := _unwrap_raw_frame(item)) is None or id(cursor) in seen_frames:
                         continue
                     seen_frames.add(id(cursor))
                     if not active_cursors and attr == "base_images" and len(seen_frames) == 1:
@@ -1105,10 +778,8 @@ QLabel#rawStatusBadge[state="idle"] {{
                         if cursor.linear_metadata is not None:
                             from core.image_loader import linear_raw_metadata_matches
                             from utils.linear_dng import develop_linear, load_linear_raw
-
                             native_shape = getattr(cursor, "native_shape", None) or cursor.shape
-                            scale = min(float(getattr(cursor, "scale", 1.0)), PREVIEW_EDGE / max(native_shape))
-                            lin_img, lin_meta = load_linear_raw(cursor.path, scale_factor=scale)
+                            lin_img, lin_meta = load_linear_raw(cursor.path, scale_factor=min(float(getattr(cursor, "scale", 1.0)), PREVIEW_EDGE / max(native_shape)))
                             if not linear_raw_metadata_matches(lin_meta, cursor.linear_metadata):
                                 raise ValueError(f"Camera calibration changed: {cursor.path}")
                             developed = _small(develop_linear(_small(lin_img), lin_meta, develop_settings=saved))
@@ -1116,48 +787,33 @@ QLabel#rawStatusBadge[state="idle"] {{
                             developed = render_raw_develop_preview(cursor.path, saved, max_side=PREVIEW_EDGE)
                         if developed is not None:
                             developed = _small(developed)
-                            for operation in getattr(cursor, "transforms", ()):
-                                if operation["operation"] == "resize":
-                                    factor = min(
-                                        1.0,
-                                        PREVIEW_EDGE / max(operation["width"], operation["height"]),
-                                    )
-                                    operation = dict(
-                                        operation,
-                                        width=max(1, round(operation["width"] * factor)),
-                                        height=max(1, round(operation["height"] * factor)),
-                                    )
-                                developed = _small(_operation(developed, operation))
+                            for op in getattr(cursor, "transforms", ()):
+                                if op["operation"] == "resize":
+                                    factor = min(1.0, PREVIEW_EDGE / max(op["width"], op["height"]))
+                                    op = dict(op, width=max(1, round(op["width"] * factor)), height=max(1, round(op["height"] * factor)))
+                                developed = _small(_operation(developed, op))
                     except Exception:
                         logger.debug("RAW apply preview refresh fell back to clear", exc_info=True)
                         developed = None
                     cursor._set_raw_develop_preview(None if developed is None else store_preview(developed))
 
         for cache_attr in ("_bounded_source_previews", "_bounded_source_scores"):
-            cache_obj = getattr(window, cache_attr, None)
-            if isinstance(cache_obj, dict):
+            if isinstance(cache_obj := getattr(window, cache_attr, None), dict):
                 cache_obj.clear()
-        if hasattr(window, "_bounded_source_preview_bytes"):
-            window._bounded_source_preview_bytes = 0
-        if hasattr(window, "_source_pixmap_lru") and isinstance(window._source_pixmap_lru, list):
-            window._source_pixmap_lru.clear()
-        if hasattr(window, "_source_display_key"):
-            window._source_display_key = None
-        raw_images = getattr(window, "raw_images", None)
+        for attr, val in (("_bounded_source_preview_bytes", 0), ("_source_display_key", None)):
+            if hasattr(window, attr):
+                setattr(window, attr, val)
+        if isinstance(lru := getattr(window, "_source_pixmap_lru", None), list):
+            lru.clear()
         if isinstance(raw_images, list) and hasattr(window, "stack_images"):
             window.stack_images = [None] * len(raw_images)
         if hasattr(window, "source_revision"):
             window.source_revision = int(getattr(window, "source_revision", 0) or 0) + 1
-
         if raw_images:
-            tm = getattr(window, "transform_manager", None)
-            reload_fn = getattr(tm, "reload_image_stack", None)
-            if callable(reload_fn):
+            if callable(reload_fn := getattr(getattr(window, "transform_manager", None), "reload_image_stack", None)):
                 reload_fn(initial_index=getattr(window, "current_display_index", 0))
-            else:
-                update_view = getattr(window, "update_source_view", None)
-                if callable(update_view):
-                    update_view(max(0, int(getattr(window, "current_display_index", 0) or 0)))
+            elif callable(update_view := getattr(window, "update_source_view", None)):
+                update_view(max(0, int(getattr(window, "current_display_index", 0) or 0)))
 
     def _apply(self) -> None:
         cfg = self.current_settings()
@@ -1185,8 +841,7 @@ QLabel#rawStatusBadge[state="idle"] {{
         self._closing = True
         self._invalidate_preview()
         clear_raw_develop_region_cache()
-        worker = self._preview_worker
-        self._preview_worker = None
+        worker, self._preview_worker = self._preview_worker, None
         if worker is not None:
             worker.finished.disconnect(self._on_worker_finished)
             _orphan_preview_worker(worker)

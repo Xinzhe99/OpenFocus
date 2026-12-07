@@ -55,18 +55,20 @@ from core.developer_options import (
 from core.gallery_state import GalleryStateStore, apply_config_snapshot, apply_profile_snapshot
 from dialogs.advanced_settings import AdvancedSettingsDialog
 from locales import _DEVELOPER_OPTIONS_KEYS, trans
+from tests._support import wait_until
 from utils.account_client import AccountClient as _RealAccountClient
 from utils.gallery_client import HttpResponse
 
 
-def _wait_until(predicate, timeout: float = 3.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        QApplication.processEvents()
-        if predicate():
-            return
-        QTest.qWait(10)
-    assert predicate()
+def _make_grant(prefix: str = "ofdev_keep...", label: str = "Dev", expires_at: str = "2099-01-01T00:00:00Z"):
+    return DeveloperGrant(
+        key_prefix=prefix,
+        label=label,
+        features=[FEATURE_COMMUNITY],
+        verified_at="2026-11-27T08:00:00Z",
+        expires_at=expires_at,
+        server_validated=True,
+    )
 
 
 @pytest.fixture
@@ -304,14 +306,7 @@ def test_verify_developer_key_remote_outcomes():
 
 
 def test_background_revalidation_revokes_on_explicit_reject_and_keeps_offline(sandbox_settings):
-    grant = DeveloperGrant(
-        key_prefix="ofdev_keep...",
-        label="Dev",
-        features=[FEATURE_COMMUNITY],
-        verified_at="2026-11-27T00:00:00Z",
-        expires_at="2099-01-01T00:00:00Z",
-        server_validated=True,
-    )
+    grant = _make_grant("ofdev_keep...", "Dev")
     save_developer_grant(grant, key="ofdev_keep_secret", settings=sandbox_settings)
     set_developer_feature_enabled(FEATURE_COMMUNITY, True, settings=sandbox_settings)
     assert is_community_enabled(settings=sandbox_settings) is True
@@ -499,7 +494,7 @@ def test_developer_options_dialog_async_unlock_enable_and_lock_live(
         # Invalid key -> async rejection, stays locked.
         dialog.edit_dev_key.setText("ofdev_wrong_key")
         dialog.btn_dev_verify.click()
-        _wait_until(lambda: not dialog._dev_verifying)
+        wait_until(lambda: not dialog._dev_verifying, timeout=3.0, qapp=qapp)
         assert verify_threads[-1] != main_tid
         assert dialog.chk_dev_community.isEnabled() is False
         assert dialog.lbl_dev_feedback.isVisible() is True
@@ -508,7 +503,7 @@ def test_developer_options_dialog_async_unlock_enable_and_lock_live(
         # Valid key -> async unlock on worker thread, clears input, enables switch.
         dialog.edit_dev_key.setText("ofdev_valid_community_key")
         dialog.btn_dev_verify.click()
-        _wait_until(lambda: not dialog._dev_verifying and dialog.chk_dev_community.isEnabled())
+        wait_until(lambda: not dialog._dev_verifying and dialog.chk_dev_community.isEnabled(), timeout=3.0, qapp=qapp)
         assert verify_threads[-1] != main_tid
         assert dialog.edit_dev_key.text() == ""
         assert dialog.btn_dev_lock.isEnabled() is True
@@ -585,13 +580,7 @@ def test_startup_background_revalidation_revokes_live_on_main_window(
 ):
     window, settings, _remote_calls = default_locked_window
     save_developer_grant(
-        DeveloperGrant(
-            key_prefix="ofdev_rv...",
-            label="Revoked Later",
-            features=[FEATURE_COMMUNITY],
-            verified_at="2026-11-27T00:00:00Z",
-            server_validated=True,
-        ),
+        _make_grant("ofdev_rv...", "Revoked Later", expires_at=None),
         key="ofdev_rv_secret",
         settings=settings,
     )
@@ -613,7 +602,7 @@ def test_startup_background_revalidation_revokes_live_on_main_window(
 
     monkeypatch.setattr(dev_opts, "revalidate_saved_developer_grant", _fake_revalidate)
     window._start_developer_grant_revalidation()
-    _wait_until(lambda: not window.ui_objs["menu_gallery"].menuAction().isVisible())
+    wait_until(lambda: not window.ui_objs["menu_gallery"].menuAction().isVisible(), timeout=3.0, qapp=qapp)
     assert window.ui_objs["menu_account"].menuAction().isVisible() is False
     assert window.ui_objs["action_account"].isVisible() is True
     assert window.gallery_controller.state_store._poll_timer.isActive() is False
@@ -623,15 +612,9 @@ def test_developer_grant_revalidation_runs_token_refresh_off_ui_thread(
     default_locked_window, qapp, monkeypatch
 ):
     window, settings, _remote_calls = default_locked_window
-    _wait_until(lambda: getattr(window, "_account_load_job", None) is None)
+    wait_until(lambda: getattr(window, "_account_load_job", None) is None, timeout=3.0, qapp=qapp)
     save_developer_grant(
-        DeveloperGrant(
-            key_prefix="ofdev_bg...",
-            label="Async Revalidation",
-            features=[FEATURE_COMMUNITY],
-            verified_at="2026-11-27T00:00:00Z",
-            server_validated=True,
-        ),
+        _make_grant("ofdev_bg...", "Async Revalidation", expires_at=None),
         key="ofdev_bg_secret",
         settings=settings,
     )
@@ -715,7 +698,7 @@ def test_developer_grant_revalidation_runs_token_refresh_off_ui_thread(
         release_refresh.set()
 
     assert revalidate_done.wait(5)
-    _wait_until(lambda: len(revalidate_calls) == 1)
+    wait_until(lambda: len(revalidate_calls) == 1, timeout=3.0, qapp=qapp)
     assert revalidate_calls[0][0] != ui_tid
     assert revalidate_calls[0][1] == "refreshed-token"
     assert store.value is not None and store.value["token"] == "refreshed-token"

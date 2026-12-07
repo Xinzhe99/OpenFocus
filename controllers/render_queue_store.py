@@ -1,6 +1,7 @@
 """Persist pending render recipes and reopen their file-backed inputs on demand."""
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass, replace
 import json
 import math
@@ -58,6 +59,19 @@ class _SourceIssue(Exception):
         self.issue = (code, path)
 
 
+def _require(cond: bool, msg: str) -> None:
+    if not cond:
+        raise ValueError(msg)
+
+
+def _is_ints(seq, lengths=None) -> bool:
+    return isinstance(seq, list) and (lengths is None or len(seq) in lengths) and all(type(v) is int for v in seq)
+
+
+def _is_num(val) -> bool:
+    return type(val) in (int, float) and math.isfinite(val)
+
+
 def capture_source(window, indices, options):
     """Capture descriptors only. The queue worker handles all disk access."""
     from core.source_frames import SourceFrame
@@ -69,12 +83,7 @@ def capture_source(window, indices, options):
         get_roi = getattr(lbl, 'get_roi_rect', None)
         rect = get_roi() if callable(get_roi) else None
         if rect is not None and 'roi_rect' not in options:
-            options['roi_rect'] = (
-                float(rect.x()),
-                float(rect.y()),
-                float(rect.width()),
-                float(rect.height()),
-            )
+            options['roi_rect'] = (float(rect.x()), float(rect.y()), float(rect.width()), float(rect.height()))
         return None
     try:
         json.dumps(options, allow_nan=False)
@@ -88,15 +97,14 @@ def capture_source(window, indices, options):
                 or any(op['operation'] not in ('rotate', 'flip', 'resize') for op in frame.transforms)):
             return None
         name = names[index] if index < len(names) else f'frame_{index + 1}'
-        frames.append(FrameReference(frame.path, frame.page, name, frame.scale,
-                                     frame.transforms, frame.fingerprint))
+        frames.append(FrameReference(frame.path, frame.page, name, frame.scale, frame.transforms, frame.fingerprint))
     mask_path = options.get('defect_mask_path')
-    mask = (FrameReference(os.path.abspath(mask_path), 0, '', 1.0, (), ())
-            if mask_path else None)
-    return QueueSource(tuple(frames), window.current_scale_factor,
-                       getattr(window, 'source_px_um', None), effective_px_um(window),
-                       getattr(window, 'linear_dng_metadata', None) is not None,
-                       getattr(window, 'project_path', None), mask)
+    mask = FrameReference(os.path.abspath(mask_path), 0, '', 1.0, (), ()) if mask_path else None
+    return QueueSource(
+        tuple(frames), window.current_scale_factor, getattr(window, 'source_px_um', None),
+        effective_px_um(window), getattr(window, 'linear_dng_metadata', None) is not None,
+        getattr(window, 'project_path', None), mask,
+    )
 
 
 def _file_identity(path):
@@ -105,9 +113,10 @@ def _file_identity(path):
     info = os.stat(path)
     if not stat.S_ISREG(info.st_mode):
         raise OSError(path)
+    stamp = (info.st_size, info.st_mtime_ns)
     if getattr(info, 'st_file_attributes', 0) & 0x00441000:
-        return (info.st_size, info.st_mtime_ns), None
-    return (info.st_size, info.st_mtime_ns), _file_generation_at(path)
+        return stamp, None
+    return stamp, _file_generation_at(path)
 
 
 def _identity_for(path, identities):
@@ -122,28 +131,26 @@ def _identity_for(path, identities):
     return identity
 
 
+def _references(source):
+    yield from source.frames
+    if source.mask is not None:
+        yield source.mask
+
+
 def _verify_source(source, identities, *, accept_changes=False, stamps=None):
     if source is None:
         raise _SourceIssue('unavailable', '')
     changed = None
     for ref in _references(source):
         stamp, generation = _identity_for(ref.path, identities)
-        expected_stamp, expected_generation = ref.fingerprint, ref.generation
-        if stamps is not None and expected_generation is None:
-            expected_stamp, expected_generation = stamps.get(
-                (ref.path, expected_stamp), (expected_stamp or stamp, None))
-        if (expected_stamp != stamp
-                or (expected_generation is not None and expected_generation != generation)):
+        exp_stamp, exp_gen = ref.fingerprint, ref.generation
+        if stamps is not None and exp_gen is None:
+            exp_stamp, exp_gen = stamps.get((ref.path, exp_stamp), (exp_stamp or stamp, None))
+        if exp_stamp != stamp or (exp_gen is not None and exp_gen != generation):
             if not accept_changes:
                 changed = changed or ref.path
     if changed:
         raise _SourceIssue('changed', changed)
-
-
-def _references(source):
-    yield from source.frames
-    if source.mask is not None:
-        yield source.mask
 
 
 def _verified_source(source, identities):
@@ -151,13 +158,14 @@ def _verified_source(source, identities):
         stamp, generation = _identity_for(ref.path, identities)
         return replace(ref, fingerprint=stamp, generation=generation)
 
-    return replace(source, frames=tuple(update(ref) for ref in source.frames),
-                   mask=update(source.mask) if source.mask else None)
+    return replace(
+        source,
+        frames=tuple(update(ref) for ref in source.frames),
+        mask=update(source.mask) if source.mask else None,
+    )
 
 
 def _resolve_source(source, *, accept_changes, stamps=None):
-    from collections import defaultdict
-
     from core.image_loader import linear_raw_metadata_matches
     from core.source_frames import scan_source, transform_frame
 
@@ -176,21 +184,20 @@ def _resolve_source(source, *, accept_changes, stamps=None):
                 pages = containers[key]
                 page = next(iter(pages)) if len(pages) == 1 else frozenset(pages)
                 file_exifs, file_profiles = [], []
-                descriptors = scan_source(ref.path, ref.scale, linear=source.linear,
-                                          header_only=True, page_index=page,
-                                          metadata_out=file_exifs, profiles_out=file_profiles)
+                descriptors = scan_source(
+                    ref.path, ref.scale, linear=source.linear, header_only=True,
+                    page_index=page, metadata_out=file_exifs, profiles_out=file_profiles,
+                )
                 scanned[key] = {
-                    frame.page: (frame, file_exifs[i][0] if i < len(file_exifs) else b'',
-                                 file_profiles[i] if i < len(file_profiles) else b'')
-                    for i, frame in enumerate(descriptors)
+                    f.page: (f, file_exifs[i][0] if i < len(file_exifs) else b'',
+                             file_profiles[i] if i < len(file_profiles) else b'')
+                    for i, f in enumerate(descriptors)
                 }
             frame, exif, profile = scanned[key][ref.page]
-            for operation in ref.transforms:
-                frame = transform_frame(frame, operation['operation'], **{
-                    name: value for name, value in operation.items() if name != 'operation'})
+            for op in ref.transforms:
+                frame = transform_frame(frame, op['operation'], **{k: v for k, v in op.items() if k != 'operation'})
             if source.linear and (frame.linear_metadata is None or (
-                    frames and not linear_raw_metadata_matches(frames[0].linear_metadata,
-                                                               frame.linear_metadata))):
+                    frames and not linear_raw_metadata_matches(frames[0].linear_metadata, frame.linear_metadata))):
                 raise ValueError('Incompatible linear RAW calibration')
         except (OSError, KeyError, RuntimeError, ValueError) as exc:
             _logger.info('Unable to reopen queued frame %s: %s', ref.path, exc)
@@ -201,14 +208,13 @@ def _resolve_source(source, *, accept_changes, stamps=None):
         exifs.append(exif)
         profiles.append(profile)
     _verify_source(accepted, {})
-    return accepted, ResolvedQueueSource(tuple(frames), tuple(names), tuple(paths),
-                                         tuple(exifs), tuple(profiles), frames[0].linear_metadata)
+    return accepted, ResolvedQueueSource(
+        tuple(frames), tuple(names), tuple(paths), tuple(exifs), tuple(profiles), frames[0].linear_metadata)
 
 
 def _record_source(source, reference_index):
     if source is None:
         return None
-
     return {
         'frames': [reference_index(ref) for ref in source.frames],
         'scale': source.scale, 'source_px_um': source.source_px_um,
@@ -218,17 +224,16 @@ def _record_source(source, reference_index):
 
 
 def _read_reference(row):
-    if not isinstance(row, list) or len(row) != 7:
-        raise ValueError('Invalid queue frame reference')
+    _require(isinstance(row, list) and len(row) == 7, 'Invalid queue frame reference')
     path, page, name, scale, transforms, stamp, generation = row
-    if (not isinstance(path, str) or not os.path.isabs(path) or '\x00' in path
-            or type(page) is not int or page < 0 or not isinstance(name, str)
-            or type(scale) not in (float, int) or not 0 < scale <= 1
-            or not isinstance(transforms, list) or not isinstance(stamp, list)
-            or len(stamp) not in (0, 2) or any(type(value) is not int for value in stamp)
-            or (generation is not None and (not isinstance(generation, list)
-                or len(generation) != 5 or any(type(value) is not int for value in generation)))):
-        raise ValueError('Invalid queue frame reference')
+    _require(
+        isinstance(path, str) and os.path.isabs(path) and '\x00' not in path
+        and type(page) is int and page >= 0 and isinstance(name, str)
+        and type(scale) in (float, int) and 0 < scale <= 1
+        and isinstance(transforms, list) and _is_ints(stamp, (0, 2))
+        and (generation is None or _is_ints(generation, (5,))),
+        'Invalid queue frame reference',
+    )
     for op in transforms:
         kind = op['operation']
         if kind in ('rotate', 'flip'):
@@ -236,11 +241,13 @@ def _read_reference(row):
             if set(op) == {'operation', 'code'} and type(op['code']) is int and op['code'] in codes:
                 continue
         if (kind == 'resize' and set(op) == {'operation', 'width', 'height'}
-                and all(type(op[key]) is int and op[key] > 0 for key in ('width', 'height'))):
+                and all(type(op[k]) is int and op[k] > 0 for k in ('width', 'height'))):
             continue
         raise ValueError('Unsupported queue frame transform')
-    return FrameReference(path, page, name, scale, tuple(transforms), tuple(stamp),
-                          tuple(generation) if generation is not None else None)
+    return FrameReference(
+        path, page, name, scale, tuple(transforms), tuple(stamp),
+        tuple(generation) if generation is not None else None,
+    )
 
 
 def _read_source(raw, count, references):
@@ -248,25 +255,25 @@ def _read_source(raw, count, references):
         return None
 
     def reference(index, *, is_mask=False):
-        if type(index) is not int or not 0 <= index < len(references):
-            raise ValueError('Invalid queue source index')
+        _require(type(index) is int and 0 <= index < len(references), 'Invalid queue source index')
         ref = references[index]
-        if ref is None or (not ref.fingerprint and not is_mask):
-            raise ValueError('Invalid queue source reference')
+        _require(ref is not None and (bool(ref.fingerprint) or is_mask), 'Invalid queue source reference')
         return ref
 
-    if (not isinstance(raw, dict) or not isinstance(raw['frames'], list)
-            or len(raw['frames']) != count or type(raw['linear']) is not bool
-            or type(raw['scale']) not in (float, int) or not 0 < raw['scale'] <= 1
-            or (raw['project'] is not None and not isinstance(raw['project'], str))):
-        raise ValueError('Invalid queue source')
+    _require(
+        isinstance(raw, dict) and isinstance(raw['frames'], list) and len(raw['frames']) == count
+        and type(raw['linear']) is bool and type(raw['scale']) in (float, int) and 0 < raw['scale'] <= 1
+        and (raw['project'] is None or isinstance(raw['project'], str)),
+        'Invalid queue source',
+    )
     for key in ('source_px_um', 'pixel_size_um'):
-        value = raw[key]
-        if value is not None and (type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
-            raise ValueError('Invalid queue pixel size')
-    return QueueSource(tuple(reference(ref) for ref in raw['frames']), raw['scale'],
-                       raw['source_px_um'], raw['pixel_size_um'], raw['linear'], raw['project'],
-                       reference(raw['mask'], is_mask=True) if raw['mask'] is not None else None)
+        val = raw[key]
+        _require(val is None or (_is_num(val) and val > 0), 'Invalid queue pixel size')
+    return QueueSource(
+        tuple(reference(ref) for ref in raw['frames']), raw['scale'],
+        raw['source_px_um'], raw['pixel_size_um'], raw['linear'], raw['project'],
+        reference(raw['mask'], is_mask=True) if raw['mask'] is not None else None,
+    )
 
 
 def _job_record(item):
@@ -279,19 +286,16 @@ def _job_record(item):
 
 
 def _read_job(raw, references):
-    if not isinstance(raw, dict):
-        raise ValueError('Invalid queue job')
-    indices = raw['indices']
-    method, alignment = raw['method'], raw['align_method']
-    count = raw['frame_count']
-    if (not isinstance(indices, list) or type(count) is not int or count != len(indices)
-            or count < (1 if alignment == CROP_ONLY_ALIGNMENT else 2)
-            or any(type(index) is not int or index < 0 for index in indices)
-            or any(not isinstance(raw[key], dict) for key in ('method_params', 'align_params', 'options'))
-            or any(not isinstance(raw[key], str) for key in ('id', 'label', 'method', 'align_method'))
-            or not raw['id'] or type(raw['created_at']) not in (int, float)
-            or not math.isfinite(raw['created_at'])):
-        raise ValueError('Invalid queue job')
+    _require(isinstance(raw, dict), 'Invalid queue job')
+    indices, method, alignment, count = raw['indices'], raw['method'], raw['align_method'], raw['frame_count']
+    _require(
+        _is_ints(indices) and type(count) is int and count == len(indices)
+        and count >= (1 if alignment == CROP_ONLY_ALIGNMENT else 2) and all(i >= 0 for i in indices)
+        and all(isinstance(raw[k], dict) for k in ('method_params', 'align_params', 'options'))
+        and all(isinstance(raw[k], str) for k in ('id', 'label', 'method', 'align_method'))
+        and bool(raw['id']) and _is_num(raw['created_at']),
+        'Invalid queue job',
+    )
     if method != 'none':
         resolve_fusion_parameters(method, raw['method_params'])
     if alignment != CROP_ONLY_ALIGNMENT:
@@ -299,34 +303,27 @@ def _read_job(raw, references):
     options = dict(raw['options'])
     if 'substack_plan' in options:
         from core.substack_utils import read_substack_plan
-
-        if method == 'none' or alignment == CROP_ONLY_ALIGNMENT:
-            raise ValueError('Queued substacks require a fusion method')
+        _require(method != 'none' and alignment != CROP_ONLY_ALIGNMENT, 'Queued substacks require a fusion method')
         options['substack_plan'] = read_substack_plan(options['substack_plan'], count)
     if 'fusion_masks' in options:
         from core.fusion_masks import validate_mask_strokes
-
-        options['fusion_masks'] = {int(row): validate_mask_strokes(strokes)
-                                   for row, strokes in options['fusion_masks'].items()}
+        options['fusion_masks'] = {int(r): validate_mask_strokes(s) for r, s in options['fusion_masks'].items()}
     if options.get('alignment_roi') is not None:
-        options['alignment_roi'] = tuple(options['alignment_roi'])
-        if (len(options['alignment_roi']) != 4
-                or any(type(value) is not int for value in options['alignment_roi'])):
-            raise ValueError('Invalid queue alignment area')
-    strength = options.get('sharpen_strength', 100)
-    if type(strength) not in (int, float) or not math.isfinite(strength):
-        raise ValueError('Invalid queue sharpening strength')
+        roi = tuple(options['alignment_roi'])
+        _require(len(roi) == 4 and all(type(v) is int for v in roi), 'Invalid queue alignment area')
+        options['alignment_roi'] = roi
+    _require(_is_num(options.get('sharpen_strength', 100)), 'Invalid queue sharpening strength')
     if 'raw_develop' in options:
         from core.raw_develop import RawDevelopSettings
-
         settings = RawDevelopSettings(**options['raw_develop'])
-        if settings != settings.normalized():
-            raise ValueError('Invalid queued RAW development settings')
-    return RenderQueueItem(job_id=raw['id'], label=raw['label'], method=method, align_method=alignment,
-                           method_params=raw['method_params'], align_params=raw['align_params'],
-                           frame_indices=tuple(indices), frame_count=count, options=options,
-                           created_at=raw['created_at'], source_reference=_read_source(raw['source'], count, references),
-                           restored=True)
+        _require(settings == settings.normalized(), 'Invalid queued RAW development settings')
+    return RenderQueueItem(
+        job_id=raw['id'], label=raw['label'], method=method, align_method=alignment,
+        method_params=raw['method_params'], align_params=raw['align_params'],
+        frame_indices=tuple(indices), frame_count=count, options=options,
+        created_at=raw['created_at'], source_reference=_read_source(raw['source'], count, references),
+        restored=True,
+    )
 
 
 def _write_pending(path, items, stamps):
@@ -335,16 +332,13 @@ def _write_pending(path, items, stamps):
         return {}
     from utils.project_file import atomic_json_write
 
-    live_stamps = {}
-    references = []
-    reference_indices = {}
+    live_stamps, references, reference_indices = {}, [], {}
 
     def reference_index(ref):
         key = (ref.path, ref.page, ref.name, ref.scale, tuple(tuple(op.items()) for op in ref.transforms),
                ref.fingerprint, ref.generation)
-        index = reference_indices.get(key)
-        if index is not None:
-            return index
+        if key in reference_indices:
+            return reference_indices[key]
         fingerprint, generation = ref.fingerprint, ref.generation
         if generation is None:
             stamp_key = (ref.path, fingerprint)
@@ -370,12 +364,10 @@ def _write_pending(path, items, stamps):
             continue
         record = _job_record(item)
         try:
-            json.dumps(record['options'], allow_nan=False)
-            json.dumps(record['method_params'], allow_nan=False)
-            json.dumps(record['align_params'], allow_nan=False)
+            for key in ('options', 'method_params', 'align_params'):
+                json.dumps(record[key], allow_nan=False)
         except (TypeError, ValueError):
-            _logger.warning('Skipping non-serializable queued job %s (%s) from persistence',
-                            item.job_id, item.label)
+            _logger.warning('Skipping non-serializable queued job %s (%s) from persistence', item.job_id, item.label)
             continue
         record['source'] = _record_source(item.source_reference, reference_index)
         records.append(record)
@@ -397,8 +389,7 @@ def _incompatible_record(raw, references):
     source = raw.get('source')
     if isinstance(source, dict) and isinstance(source.get('frames'), list):
         indices = (*source['frames'], source.get('mask'))
-        record['references'] = {str(index): references[index] for index in indices
-                                if type(index) is int and 0 <= index < len(references)}
+        record['references'] = {str(i): references[i] for i in indices if type(i) is int and 0 <= i < len(references)}
     return record
 
 
@@ -412,10 +403,12 @@ def _load_pending(path):
             document = json.load(stream, parse_constant=_reject_constant)
     except FileNotFoundError:
         return []
-    if (not isinstance(document, dict) or type(document.get('version')) is not int
-            or document['version'] != _VERSION or not isinstance(document.get('references'), list)
-            or not isinstance(document.get('jobs'), list)):
-        raise ValueError('Unsupported queue snapshot')
+    _require(
+        isinstance(document, dict) and type(document.get('version')) is int
+        and document['version'] == _VERSION and isinstance(document.get('references'), list)
+        and isinstance(document.get('jobs'), list),
+        'Unsupported queue snapshot',
+    )
     raw_references = document['references']
     references = []
     for entry in raw_references:
@@ -423,17 +416,17 @@ def _load_pending(path):
             references.append(_read_reference(entry))
         except (KeyError, TypeError, ValueError):
             references.append(None)
-    items = []
-    identities = {}
-    ids = {_STORAGE_ERROR_ID}
+    items, identities, ids = [], {}, {_STORAGE_ERROR_ID}
     for raw in document['jobs']:
         try:
             item = _read_job(raw, references)
         except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
             record = _incompatible_record(raw, raw_references)
             label = record.get('label')
-            item = RenderQueueItem(label=label if isinstance(label, str) else '', restored=True,
-                                   source_issue=('incompatible', ''), incompatible_record=record)
+            item = RenderQueueItem(
+                label=label if isinstance(label, str) else '', restored=True,
+                source_issue=('incompatible', ''), incompatible_record=record,
+            )
             if isinstance(record.get('id'), str) and record['id']:
                 item.job_id = record['id']
         if item.job_id in ids:
@@ -459,12 +452,9 @@ class RenderQueueStore(QObject):
         self.queue = queue
         self.path = path
         self.restoring = True
-        self.write_error = False
-        self._dirty = False
-        self._writing = False
+        self.write_error = self._dirty = self._writing = self.closed = False
         self._input_job = None
         self._stamps = {}
-        self.closed = False
         self._save_timer = QTimer(self, singleShot=True)
         self._save_timer.timeout.connect(self.flush)
         queue.restoring = True
@@ -486,19 +476,26 @@ class RenderQueueStore(QObject):
     def retry_save(self):
         self.write_error = False
 
-    def _start_storage(self, operation, *args):
+    def _spawn(self, name, sig, fn):
         def run():
+            args = fn()
+            if not self.closed and not sip.isdeleted(self):
+                try:
+                    sig.emit(*args)
+                except RuntimeError:
+                    pass
+
+        Thread(target=run, name=name, daemon=True).start()
+
+    def _start_storage(self, operation, *args):
+        def fn():
             try:
                 result, error = operation(*args), None
             except Exception as exc:
                 result, error = None, exc
-            if not self.closed and not sip.isdeleted(self):
-                try:
-                    self._storage_finished.emit(result, error)
-                except RuntimeError:
-                    pass
+            return result, error
 
-        Thread(target=run, name='render-queue-storage', daemon=True).start()
+        self._spawn('render-queue-storage', self._storage_finished, fn)
 
     def _pending_changed(self):
         self._dirty = True
@@ -506,13 +503,10 @@ class RenderQueueStore(QObject):
         self._save_timer.start(0)
 
     def flush(self):
-        """Start an outstanding write and report whether closing must wait."""
-        if self._writing:
+        if self._writing or self.restoring:
             return True
         if not self._dirty or self.write_error:
             return False
-        if self.restoring:
-            return True
         if not self.blocked_storage:
             self._dirty = False
             self._writing = True
@@ -534,8 +528,7 @@ class RenderQueueStore(QObject):
             self._writing = False
             if error is not None:
                 _logger.warning('Unable to save the render queue: %s', error)
-                self._dirty = True
-                self.write_error = True
+                self._dirty = self.write_error = True
                 self.queue.queue_changed.emit()
             else:
                 self._stamps = result
@@ -565,7 +558,7 @@ class RenderQueueStore(QObject):
         job_id, source = item.job_id, item.source_reference
         stamps = None if item.restored else self._stamps
 
-        def run():
+        def fn():
             try:
                 result, issue = _resolve_source(source, accept_changes=reconfirm, stamps=stamps), None
             except _SourceIssue as exc:
@@ -573,13 +566,9 @@ class RenderQueueStore(QObject):
             except Exception:
                 _logger.exception('Unable to prepare queued render inputs')
                 result, issue = None, ('unreadable', '')
-            if not self.closed and not sip.isdeleted(self):
-                try:
-                    self._input_finished.emit(job_id, reconfirm, result, issue)
-                except RuntimeError:
-                    pass
+            return job_id, reconfirm, result, issue
 
-        Thread(target=run, name='render-queue-source', daemon=True).start()
+        self._spawn('render-queue-source', self._input_finished, fn)
 
     def _input_done(self, job_id, reconfirm, result, issue):
         if self.closed:

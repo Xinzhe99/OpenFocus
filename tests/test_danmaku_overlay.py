@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from PyQt6.QtCore import QPointF, Qt
 from PyQt6.QtGui import QMouseEvent
 from PyQt6.QtTest import QTest
 
+from tests._support import FakeClock
 from widgets.danmaku_overlay import (
     DANMAKU_COOLDOWN_SEC,
     DANMAKU_MAX_CHARS,
@@ -32,15 +34,11 @@ class _StubComment:
     viewer_vote: int = 0
 
 
-class _FakeClock:
-    def __init__(self, start: float = 100.0) -> None:
-        self.now = float(start)
-
-    def __call__(self) -> float:
-        return self.now
-
-    def advance(self, seconds: float) -> None:
-        self.now += float(seconds)
+def _mouse_event(overlay, ev_type, pos, button=Qt.MouseButton.NoButton):
+    buttons = button if ev_type == QMouseEvent.Type.MouseButtonPress else Qt.MouseButton.NoButton
+    return QMouseEvent(
+        ev_type, pos, overlay.mapToGlobal(pos), button, buttons, Qt.KeyboardModifier.NoModifier,
+    )
 
 
 def test_danmaku_settings_normalization_and_serialization():
@@ -139,15 +137,7 @@ def test_hover_pauses_only_hovered_bullet_and_click_opens_popover(qapp):
 
     # Hover over b1 -> pauses b1 only
     hover_pos = QPointF(b1.x + 12.0, b1.y + 10.0)
-    move_ev = QMouseEvent(
-        QMouseEvent.Type.MouseMove,
-        hover_pos,
-        hover_pos,
-        Qt.MouseButton.NoButton,
-        Qt.MouseButton.NoButton,
-        Qt.KeyboardModifier.NoModifier,
-    )
-    overlay.mouseMoveEvent(move_ev)
+    overlay.mouseMoveEvent(_mouse_event(overlay, QMouseEvent.Type.MouseMove, hover_pos))
     assert b1.hovered is True
     assert b2.hovered is False
 
@@ -214,7 +204,7 @@ def test_hover_pauses_only_hovered_bullet_and_click_opens_popover(qapp):
 
 
 def test_composer_50_char_limit_and_10s_cooldown(qapp):
-    clock = _FakeClock(start=1000.0)
+    clock = FakeClock(1000.0)
     overlay = DanmakuOverlay(clock=clock)
     overlay.resize(640, 360)
     overlay.show()
@@ -382,7 +372,6 @@ def test_short_canvas_queues_comments_instead_of_overlapping_lanes(qapp):
 
 
 def test_danmaku_translation_modes_hover_tooltip_and_popover(qapp):
-    from PyQt6.QtGui import QMouseEvent
     from locales import trans
 
     raw = DanmakuSettings(translation_mode="unknown_mode").normalized()
@@ -440,14 +429,7 @@ def test_danmaku_translation_modes_hover_tooltip_and_popover(qapp):
         b_foreign = bullets["c_foreign"]
         b_foreign.x = 60.0
         hover_pt = QPointF(b_foreign.x + 12.0, b_foreign.y + b_foreign.height / 2.0)
-        move_ev = QMouseEvent(
-            QMouseEvent.Type.MouseMove,
-            hover_pt,
-            overlay.mapToGlobal(hover_pt),
-            Qt.MouseButton.NoButton,
-            Qt.MouseButton.NoButton,
-            Qt.KeyboardModifier.NoModifier,
-        )
+        move_ev = _mouse_event(overlay, QMouseEvent.Type.MouseMove, hover_pt)
         overlay.mouseMoveEvent(move_ev)
         assert "Incredible compound eye detail!" in overlay.toolTip()
 
@@ -460,26 +442,10 @@ def test_danmaku_translation_modes_hover_tooltip_and_popover(qapp):
         overlay.comments_drawer_requested.connect(lambda: drawer_requests.append(True))
 
         up_center = actions["upvote"].center()
-        overlay.mouseMoveEvent(
-            QMouseEvent(
-                QMouseEvent.Type.MouseMove,
-                up_center,
-                overlay.mapToGlobal(up_center),
-                Qt.MouseButton.NoButton,
-                Qt.MouseButton.NoButton,
-                Qt.KeyboardModifier.NoModifier,
-            )
-        )
+        overlay.mouseMoveEvent(_mouse_event(overlay, QMouseEvent.Type.MouseMove, up_center))
         assert overlay._hovered_action == "upvote"
         overlay.mousePressEvent(
-            QMouseEvent(
-                QMouseEvent.Type.MouseButtonPress,
-                up_center,
-                overlay.mapToGlobal(up_center),
-                Qt.MouseButton.LeftButton,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-            )
+            _mouse_event(overlay, QMouseEvent.Type.MouseButtonPress, up_center, Qt.MouseButton.LeftButton)
         )
         assert votes_direct == [("c_foreign", 1)]
         assert b_foreign.upvotes == 3
@@ -487,27 +453,13 @@ def test_danmaku_translation_modes_hover_tooltip_and_popover(qapp):
 
         cmt_center = overlay._inline_action_rects(b_foreign)["comment"].center()
         overlay.mousePressEvent(
-            QMouseEvent(
-                QMouseEvent.Type.MouseButtonPress,
-                cmt_center,
-                overlay.mapToGlobal(cmt_center),
-                Qt.MouseButton.LeftButton,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-            )
+            _mouse_event(overlay, QMouseEvent.Type.MouseButtonPress, cmt_center, Qt.MouseButton.LeftButton)
         )
         assert drawer_requests == [True]
 
         rep_center = overlay._inline_action_rects(b_foreign)["report"].center()
         overlay.mousePressEvent(
-            QMouseEvent(
-                QMouseEvent.Type.MouseButtonPress,
-                rep_center,
-                overlay.mapToGlobal(rep_center),
-                Qt.MouseButton.LeftButton,
-                Qt.MouseButton.LeftButton,
-                Qt.KeyboardModifier.NoModifier,
-            )
+            _mouse_event(overlay, QMouseEvent.Type.MouseButtonPress, rep_center, Qt.MouseButton.LeftButton)
         )
         assert overlay.popover.isVisible() is True
         assert overlay.popover.report_panel.isVisible() is True
@@ -521,16 +473,7 @@ def test_danmaku_translation_modes_hover_tooltip_and_popover(qapp):
         assert overlay.popover.lbl_original.isVisible() is True
         assert "Incredible compound eye detail!" in overlay.popover.lbl_original.text()
 
-        empty_pt = QPointF(5.0, 5.0)
-        leave_move = QMouseEvent(
-            QMouseEvent.Type.MouseMove,
-            empty_pt,
-            overlay.mapToGlobal(empty_pt),
-            Qt.MouseButton.NoButton,
-            Qt.MouseButton.NoButton,
-            Qt.KeyboardModifier.NoModifier,
-        )
-        overlay.mouseMoveEvent(leave_move)
+        overlay.mouseMoveEvent(_mouse_event(overlay, QMouseEvent.Type.MouseMove, QPointF(5.0, 5.0)))
         assert overlay.toolTip() == ""
 
         # A locale change dismisses the pinned preview and its hover tooltip.
@@ -580,8 +523,7 @@ def test_danmaku_translation_modes_hover_tooltip_and_popover(qapp):
 
 
 def test_danmaku_sent_toast_and_forced_own_spawn(qapp):
-    clock_now = [1.0]
-    overlay = DanmakuOverlay(settings=DanmakuSettings(density="low"), clock=lambda: clock_now[0])
+    overlay = DanmakuOverlay(settings=DanmakuSettings(density="low"), clock=FakeClock(1.0))
     overlay.resize(640, 360)
     overlay.show()
     # Fill both lanes of low density
@@ -670,11 +612,7 @@ def test_danmaku_dirty_rect_idle_skip_busy_throttle_and_lru_cache(qapp):
     cursor_calls: list[Any] = []
     orig_set_cursor = overlay.setCursor
     overlay.setCursor = lambda c: (cursor_calls.append(c), orig_set_cursor(c))  # type: ignore[method-assign]
-    pt = QPointF(b1.x + 8.0, b1.y + 8.0)
-    ev = QMouseEvent(
-        QMouseEvent.Type.MouseMove, pt, pt,
-        Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
-    )
+    ev = _mouse_event(overlay, QMouseEvent.Type.MouseMove, QPointF(b1.x + 8.0, b1.y + 8.0))
     overlay.mouseMoveEvent(ev)
     overlay.mouseMoveEvent(ev)
     assert len(cursor_calls) == 1

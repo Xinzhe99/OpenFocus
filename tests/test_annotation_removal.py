@@ -141,46 +141,27 @@ def _remove(window, where):
     OpenFocus.remove_scale_bar(window, where)
 
 
-def test_remove_scale_bar_from_everywhere_disables_it():
+@pytest.mark.parametrize(
+    ("enabled", "initial_target", "where", "expected_enabled", "expected_target", "expect_undo"),
+    [
+        (True, "all", "all", False, "all", True),
+        (True, "all", "source", True, "registered,output", True),
+        (True, "all", "output", True, "source", True),
+        (True, "output", "output", False, "output", True),
+        (True, "output", "source", True, "output", False),
+        (False, "all", "all", False, "all", False),
+    ],
+)
+def test_remove_scale_bar_scope_and_noop(
+    enabled, initial_target, where, expected_enabled, expected_target, expect_undo
+):
     window = _ScaleWindow()
-    _remove(window, "all")
-    assert window.scale_bar_enabled is False
-    assert window.scale_bar_target == "all"
-
-
-def test_remove_scale_bar_from_one_canvas_narrows_the_scope():
-    window = _ScaleWindow()
-    _remove(window, "source")
-    assert window.scale_bar_enabled is True
-    assert window.scale_bar_target == "registered,output"
-
-    window.scale_bar_target = "all"
-    _remove(window, "output")
-    assert window.scale_bar_target == "source"
-
-
-def test_removing_the_last_canvas_turns_the_bar_off():
-    window = _ScaleWindow()
-    window.scale_bar_target = "output"
-    _remove(window, "output")
-    assert window.scale_bar_enabled is False
-
-
-def test_removing_from_a_canvas_without_the_bar_changes_nothing():
-    window = _ScaleWindow()
-    window.scale_bar_target = "output"
-    _remove(window, "source")
-    assert window.scale_bar_enabled is True
-    assert window.scale_bar_target == "output"
-    assert not window.undo_states
-
-
-def test_remove_scale_bar_without_a_bar_is_a_noop():
-    window = _ScaleWindow()
-    window.scale_bar_enabled = False
-    _remove(window, "all")
-    assert window.scale_bar_enabled is False
-    assert not window.undo_states
+    window.scale_bar_enabled = enabled
+    window.scale_bar_target = initial_target
+    _remove(window, where)
+    assert window.scale_bar_enabled is expected_enabled
+    assert window.scale_bar_target == expected_target
+    assert bool(window.undo_states) is expect_undo
 
 
 def test_historical_output_bar_can_be_removed_after_source_bar_is_disabled():

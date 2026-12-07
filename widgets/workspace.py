@@ -1,14 +1,6 @@
 """Fit two-pane workspace dialogs to the screen, controls, and fullscreen mode."""
 from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
-from PyQt6.QtWidgets import (
-    QDialog,
-    QPushButton,
-    QScrollArea,
-    QSplitter,
-    QStyle,
-    QTabWidget,
-    QWidget,
-)
+from PyQt6.QtWidgets import QDialog, QPushButton, QScrollArea, QSplitter, QStyle, QTabWidget, QWidget
 
 from locales import trans
 
@@ -18,19 +10,12 @@ def _pane_width(pane):
     if isinstance(pane, QScrollArea):
         content = pane.widget()
         content.ensurePolished()
-        content_width = max(content.minimumWidth(), content.minimumSizeHint().width())
-        return max(
-            pane.minimumWidth(),
-            content_width + pane.verticalScrollBar().sizeHint().width() + 2 * pane.frameWidth(),
-        )
+        cw = max(content.minimumWidth(), content.minimumSizeHint().width())
+        return max(pane.minimumWidth(), cw + pane.verticalScrollBar().sizeHint().width() + 2 * pane.frameWidth())
     if isinstance(pane, QTabWidget):
         pages = max(_pane_width(pane.widget(i)) for i in range(pane.count()))
         frame = pane.style().pixelMetric(QStyle.PixelMetric.PM_DefaultFrameWidth, None, pane)
-        return max(
-            pane.minimumSizeHint().width(),
-            pane.tabBar().sizeHint().width(),
-            pages + 2 * frame,
-        )
+        return max(pane.minimumSizeHint().width(), pane.tabBar().sizeHint().width(), pages + 2 * frame)
     return max(pane.minimumWidth(), pane.minimumSizeHint().width())
 
 
@@ -39,18 +24,10 @@ class _WorkspaceWindowController(QObject):
 
     def __init__(self, window: QWidget):
         super().__init__(window)
-        self._window = window
-        self._was_maximized = False
-        self._normal_geometry = None
-        self._buttons: list[QPushButton] = []
-        self._callbacks: list = []
-
+        self._window, self._was_maximized, self._normal_geometry = window, False, None
+        self._buttons, self._callbacks = [], []
         flags = window.windowFlags()
-        wanted = (
-            flags
-            | Qt.WindowType.WindowMaximizeButtonHint
-            | Qt.WindowType.WindowMinimizeButtonHint
-        )
+        wanted = flags | Qt.WindowType.WindowMaximizeButtonHint | Qt.WindowType.WindowMinimizeButtonHint
         if flags != wanted:
             was_visible = window.isVisible()
             window.setWindowFlags(wanted)
@@ -73,8 +50,7 @@ class _WorkspaceWindowController(QObject):
         self.sync_buttons()
 
     def sync_buttons(self) -> None:
-        key = "compare_exit_fullscreen" if self._window.isFullScreen() else "compare_fullscreen"
-        text = trans.t(key)
+        text = trans.t("compare_exit_fullscreen" if self._window.isFullScreen() else "compare_fullscreen")
         for button in self._buttons:
             button.setText(text)
 
@@ -87,25 +63,16 @@ class _WorkspaceWindowController(QObject):
         self.set_fullscreen(not self._window.isFullScreen())
 
     def set_fullscreen(self, enabled: bool) -> None:
-        """Toggle fullscreen while preserving normal/maximized window geometry."""
-        enabled = bool(enabled)
-        window = self._window
-        if enabled:
-            if not window.isFullScreen():
-                self._was_maximized = window.isMaximized()
-                self._normal_geometry = (
-                    window.normalGeometry() if self._was_maximized else window.geometry()
-                )
-                window.showFullScreen()
-        elif window.isFullScreen():
-            if self._was_maximized:
-                window.showMaximized()
-            else:
-                window.showNormal()
-                if self._normal_geometry is not None and self._normal_geometry.isValid():
-                    window.setGeometry(self._normal_geometry)
-            self._normal_geometry = None
-            self._was_maximized = False
+        enabled, window = bool(enabled), self._window
+        if enabled and not window.isFullScreen():
+            self._was_maximized = window.isMaximized()
+            self._normal_geometry = window.normalGeometry() if self._was_maximized else window.geometry()
+            window.showFullScreen()
+        elif not enabled and window.isFullScreen():
+            window.showMaximized() if self._was_maximized else window.showNormal()
+            if not self._was_maximized and self._normal_geometry is not None and self._normal_geometry.isValid():
+                window.setGeometry(self._normal_geometry)
+            self._normal_geometry, self._was_maximized = None, False
         self.sync_buttons()
         QTimer.singleShot(0, self._notify_state_changed)
 
@@ -113,23 +80,21 @@ class _WorkspaceWindowController(QObject):
         if watched is self._window:
             etype = event.type()
             if etype == QEvent.Type.KeyPress:
-                key = event.key()
-                if key == Qt.Key.Key_F11:
+                if event.key() == Qt.Key.Key_F11:
                     self.toggle_fullscreen()
-                    event.accept()
-                    return True
-                if key == Qt.Key.Key_Escape and self._window.isFullScreen():
+                elif event.key() == Qt.Key.Key_Escape and self._window.isFullScreen():
                     self.set_fullscreen(False)
-                    event.accept()
-                    return True
-            elif etype == QEvent.Type.WindowStateChange:
+                else:
+                    return super().eventFilter(watched, event)
+                event.accept()
+                return True
+            if etype == QEvent.Type.WindowStateChange:
                 self.sync_buttons()
                 QTimer.singleShot(0, self._notify_state_changed)
         return super().eventFilter(watched, event)
 
 
 def enable_workspace_window(window: QWidget, *, on_state_changed=None) -> _WorkspaceWindowController:
-    """Attach shared maximize/minimize + F11 fullscreen support to a workspace dialog."""
     ctl = getattr(window, "_workspace_window_ctl", None)
     if ctl is None:
         ctl = _WorkspaceWindowController(window)
@@ -138,10 +103,7 @@ def enable_workspace_window(window: QWidget, *, on_state_changed=None) -> _Works
     return ctl
 
 
-def bind_fullscreen_button(
-    window: QWidget, button: QPushButton, *, on_state_changed=None
-) -> _WorkspaceWindowController:
-    """Bind a secondary button to toggle dialog fullscreen state and sync its label."""
+def bind_fullscreen_button(window: QWidget, button: QPushButton, *, on_state_changed=None) -> _WorkspaceWindowController:
     ctl = enable_workspace_window(window, on_state_changed=on_state_changed)
     ctl.bind_button(button)
     return ctl
@@ -153,32 +115,26 @@ class WorkspaceSplitter(QSplitter):
     def __init__(self):
         super().__init__(Qt.Orientation.Horizontal)
         self.setChildrenCollapsible(False)
-        self._horizontal_sizes = None
-        self._preferred_pane_width = 0
-        self._user_moved = False
+        self._horizontal_sizes, self._preferred_pane_width, self._user_moved = None, 0, False
         self._reflow_timer = QTimer(self, singleShot=True, interval=0)
         self._reflow_timer.timeout.connect(self._reflow)
         self.splitterMoved.connect(lambda _pos, _idx: setattr(self, "_user_moved", True))
 
+    def _stretch(self, index: int) -> int:
+        return max(0, self.widget(index).sizePolicy().horizontalStretch())
+
     def _initial_horizontal_sizes(self, pane_width: int, left: int, right: int) -> list[int]:
-        """Distribute initial width so stretch-heavy preview panes keep the focus."""
-        s0 = max(0, self.widget(0).sizePolicy().horizontalStretch())
-        s1 = max(0, self.widget(1).sizePolicy().horizontalStretch())
-        if s0 > 0 and s1 == 0:
-            inspector_cap = max(right, min(380, int(pane_width * 0.34)))
-            right_w = min(inspector_cap, max(right, pane_width - left))
-            left_w = max(left, pane_width - right_w)
-            return [left_w, max(right, pane_width - left_w)]
-        if s0 == 0 and s1 > 0:
-            inspector_cap = max(left, min(380, int(pane_width * 0.36)))
-            left_w = min(inspector_cap, max(left, pane_width - right))
-            right_w = max(right, pane_width - left_w)
-            return [max(left, pane_width - right_w), right_w]
+        s0, s1 = self._stretch(0), self._stretch(1)
+        if (s0 > 0) != (s1 > 0):
+            ratio, fixed, flex = (0.34, right, left) if s0 > 0 else (0.36, left, right)
+            fixed_w = min(max(fixed, min(380, int(pane_width * ratio))), max(fixed, pane_width - flex))
+            flex_w = max(flex, pane_width - fixed_w)
+            sizes = [flex_w, max(fixed, pane_width - flex_w)]
+            return sizes if s0 > 0 else [sizes[1], sizes[0]]
         extra = max(0, (pane_width - left - right) // 2)
         return [left + extra, right + extra]
 
     def fit_dialog(self, width, height):
-        """Set the initial size in the owner's logical screen coordinates."""
         dialog = self.window()
         enable_workspace_window(dialog)
         parent = dialog.parentWidget()
@@ -190,9 +146,8 @@ class WorkspaceSplitter(QSplitter):
         side_margins = margins.left() + margins.right()
         self._preferred_pane_width = width - side_margins - handle
         if screen is not None:
-            available = screen.availableGeometry()
-            width = min(width, available.width() - 24)
-            height = min(height, available.height() - 48)
+            avail = screen.availableGeometry()
+            width, height = min(width, avail.width() - 24), min(height, avail.height() - 48)
         pane_width = width - side_margins - handle
         self._horizontal_sizes = self._initial_horizontal_sizes(pane_width, left, right)
         if pane_width < min(left + right, self._preferred_pane_width):
@@ -227,9 +182,7 @@ class WorkspaceSplitter(QSplitter):
         self._reflow()
 
     def _reflow(self):
-        if self.count() != 2 or not self.isVisible():
-            return
-        if not self.widget(0).isVisible() or not self.widget(1).isVisible():
+        if self.count() != 2 or not self.isVisible() or not self.widget(0).isVisible() or not self.widget(1).isVisible():
             return
         width = self.width() - self.handleWidth()
         left, right = (_pane_width(self.widget(i)) for i in range(2))
@@ -237,22 +190,17 @@ class WorkspaceSplitter(QSplitter):
         horizontal = width >= min(minimum_width, self._preferred_pane_width or minimum_width)
         direction = Qt.Orientation.Horizontal if horizontal else Qt.Orientation.Vertical
         changed = direction != self.orientation()
-        if changed and not horizontal:
-            self._horizontal_sizes = self.sizes()
         if changed:
+            if not horizontal:
+                self._horizontal_sizes = self.sizes()
             self.setOrientation(direction)
         if horizontal:
-            s0 = max(0, self.widget(0).sizePolicy().horizontalStretch())
-            s1 = max(0, self.widget(1).sizePolicy().horizontalStretch())
             if changed:
-                if not self._user_moved and s0 != s1:
+                if not self._user_moved and self._stretch(0) != self._stretch(1):
                     self._horizontal_sizes = self._initial_horizontal_sizes(width, left, right)
                 self.setSizes(self._horizontal_sizes)
-            if width >= minimum_width:
-                first = self.sizes()[0]
-                usable = min(max(left, first), width - right)
-                if first != usable:
-                    self.setSizes([usable, width - usable])
+            if width >= minimum_width and (first := self.sizes()[0]) != (usable := min(max(left, first), width - right)):
+                self.setSizes([usable, width - usable])
         elif changed:
             half_height = (self.height() - self.handleWidth()) // 2
             self.setSizes([half_height, half_height])

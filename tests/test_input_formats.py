@@ -64,6 +64,14 @@ def _write_cmyk(path, profile=None):
     Image.fromarray(_cmyk_pixels(), 'CMYK').save(path, quality=100, **options)
 
 
+def _assert_rejected(exc_type, match, *readers, path_check=None):
+    for read in readers:
+        with pytest.raises(exc_type, match=match) as error:
+            read()
+        if path_check is not None:
+            assert str(path_check) in str(error.value)
+
+
 @pytest.mark.parametrize('dtype,maximum', [(np.float32, 1), (np.float32, 65535),
                                          (np.int32, 65535)])
 def test_unsupported_tiff_depth_rejected_before_pixel_decode(tmp_path, monkeypatch, dtype, maximum):
@@ -148,11 +156,13 @@ def test_cmyk_incompatible_profiles_fail_in_header_and_decode(tmp_path, profile,
     else:
         tifffile.imwrite(path, _cmyk_pixels(), photometric='separated',
                          extratags=[(34675, 'B', len(profile), profile, False)])
-    for read in (lambda: scan_source(path, header_only=True),
-                 lambda: decode_image(str(path)), lambda: _read_icc_profile(str(path))):
-        with pytest.raises(UnsupportedColorSpace, match='CMYK ICC') as error:
-            read()
-        assert str(path) in str(error.value)
+    _assert_rejected(
+        UnsupportedColorSpace, 'CMYK ICC',
+        lambda: scan_source(path, header_only=True),
+        lambda: decode_image(str(path)),
+        lambda: _read_icc_profile(str(path)),
+        path_check=path,
+    )
 
 
 @pytest.mark.parametrize('extension', ['.jpg', '.tif'])
@@ -217,9 +227,8 @@ def test_cmyk_tiff_unsupported_layouts_are_explicit(tmp_path, layout):
     else:
         options['extratags'] = [(332, 'H', 1, 2, False)]
     tifffile.imwrite(path, pixels, photometric='separated', **options)
-    for read in (lambda: scan_source(path, header_only=True), lambda: decode_image(str(path))):
-        with pytest.raises(UnsupportedColorSpace, match='CMYK TIFF layout'):
-            read()
+    _assert_rejected(UnsupportedColorSpace, 'CMYK TIFF layout',
+                     lambda: scan_source(path, header_only=True), lambda: decode_image(str(path)))
 
 
 def test_unsupported_cmyk_tiff_compression_rejected_from_header(tmp_path):
@@ -229,10 +238,9 @@ def test_unsupported_cmyk_tiff_compression_rejected_from_header(tmp_path):
     # no pixel decoder should run against the deliberately mismatched payload.
     with tifffile.TiffFile(path, mode='r+') as tif:
         tif.pages[0].tags['Compression'].overwrite(7)
-    for read in (lambda: scan_source(path, header_only=True), lambda: decode_image(str(path))):
-        with pytest.raises(UnsupportedColorSpace, match='CMYK TIFF compression') as error:
-            read()
-        assert str(path) in str(error.value)
+    _assert_rejected(UnsupportedColorSpace, 'CMYK TIFF compression',
+                     lambda: scan_source(path, header_only=True), lambda: decode_image(str(path)),
+                     path_check=path)
 
 
 @pytest.mark.parametrize('extension', ['.png', '.tif'])
@@ -332,9 +340,8 @@ def test_transparent_tiff_rejection_is_preserved(tmp_path):
     rgba = np.full((9, 13, 4), 255, np.uint8)
     rgba[0, 0, 3] = 0
     tifffile.imwrite(path, rgba, photometric='rgb', extrasamples='unassalpha')
-    for read in (lambda: scan_source(path, header_only=True), lambda: decode_image(str(path))):
-        with pytest.raises(UnsupportedTransparency):
-            read()
+    _assert_rejected(UnsupportedTransparency, None,
+                     lambda: scan_source(path, header_only=True), lambda: decode_image(str(path)))
 
 
 def test_raw_dispatch_bypasses_display_depth_gate(tmp_path, monkeypatch):

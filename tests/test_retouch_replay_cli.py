@@ -12,6 +12,14 @@ from utils.image_utils import imwrite_auto
 from utils.retouch import RetouchDocument
 
 
+def _save_replay_inputs(doc, checkpoint, **images):
+    doc.save_checkpoint(checkpoint)
+    paths = [checkpoint.parent / f"{name.replace('_', '-')}.png" for name in images]
+    for path, image in zip(paths, images.values()):
+        assert cv2.imwrite(str(path), image)
+    return paths
+
+
 @pytest.fixture(params=[np.uint8, np.uint16])
 def replay_case(tmp_path, request):
     dtype = request.param
@@ -34,10 +42,7 @@ def replay_case(tmp_path, request):
     assert doc.end_stroke() == "committed"
     assert doc.undo()  # the saved cursor must exclude the second stroke
     checkpoint = tmp_path / "edits.json"
-    doc.save_checkpoint(str(checkpoint))
-    paths = [tmp_path / name for name in ("base.png", "first.png", "second.png")]
-    for path, image in zip(paths, (base, first, second)):
-        assert cv2.imwrite(str(path), image)
+    paths = _save_replay_inputs(doc, checkpoint, base=base, first=first, second=second)
     return checkpoint, paths, doc.result().copy()
 
 
@@ -172,10 +177,7 @@ def exact_archive_case(tmp_path, monkeypatch, request):
     assert doc.adjust_tones(0.1, 0) == 'committed'
     assert doc.undo()
     checkpoint = tmp_path / 'exact.ofretouch'
-    doc.save_checkpoint(checkpoint)
-    paths = [tmp_path / name for name in ('exact-base.png', 'near.png', 'far.png')]
-    for path, image in zip(paths, (base, first, second)):
-        assert cv2.imwrite(str(path), image)
+    paths = _save_replay_inputs(doc, checkpoint, exact_base=base, near=first, far=second)
     def forbidden(*args, **kwargs):
         pytest.fail('exact archive replay recomputed the background')
     monkeypatch.setattr('core.background_fill.replace_background', forbidden)
@@ -229,10 +231,7 @@ def test_replay_extended_tones(tmp_path, dtype):
     assert doc.adjust_tones(.1, -.1, highlights=.8, shadows=-.6,
                             saturation=.5, temperature=-.7) == 'committed'
     checkpoint = tmp_path / 'tones.json'
-    doc.save_checkpoint(checkpoint)
-    paths = [tmp_path / 'base.png', tmp_path / 'source.png']
-    assert cv2.imwrite(str(paths[0]), base)
-    assert cv2.imwrite(str(paths[1]), source)
+    paths = _save_replay_inputs(doc, checkpoint, base=base, source=source)
     output = tmp_path / 'tones.tif'
     assert _replay(checkpoint, paths, output) == 0
     np.testing.assert_array_equal(cv2.imread(str(output), cv2.IMREAD_UNCHANGED), doc.working)

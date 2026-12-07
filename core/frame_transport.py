@@ -12,9 +12,24 @@ import numpy as np
 from core import frame_storage as storage
 from core.source_frames import PreviewPixels
 
-
 _SHM_MIN_BYTES = 256 * 1024
 _SHM_MAX_BYTES = 512 * 1024 * 1024
+_SOURCE_REQUEST_KIND = 'render_source_request'
+LEGACY_SOURCE_REQUEST_ERROR = f'Unknown render transfer type: {_SOURCE_REQUEST_KIND}'
+
+
+def _close_shm(shm, *, unlink=False):
+    try:
+        shm.close()
+    except Exception:
+        pass
+    if unlink and os.name != 'nt':
+        try:
+            shm.unlink()
+        except FileNotFoundError:
+            pass
+        except Exception:
+            pass
 
 
 def estimate_request_spill(frames):
@@ -35,13 +50,7 @@ def estimate_request_spill(frames):
 
 
 def _try_shm_encode(array: np.ndarray, *, existing_bytes: int = 0, on_shared_memory=None):
-    """Copy an unmapped array into a POSIX/Windows SharedMemory block when RAM permits.
-
-    Enforces cumulative SharedMemory bounds across all buffers held by one encoder
-    so multi-array transfers spill cleanly to disk instead of exhausting RAM.
-    Returns ``(SharedMemory, metadata)`` on success, or ``None`` to fall back to
-    disk-backed ``store_frame(..., prefer_ram=False)``.
-    """
+    """Copy an unmapped array into SharedMemory when RAM permits, else return None."""
     nbytes = int(array.nbytes)
     total_bytes = int(existing_bytes) + nbytes
     if nbytes < _SHM_MIN_BYTES or total_bytes > _SHM_MAX_BYTES or array.dtype.hasobject:
@@ -49,10 +58,7 @@ def _try_shm_encode(array: np.ndarray, *, existing_bytes: int = 0, on_shared_mem
     try:
         from core import resource_policy as policy
         snapshot = policy.probe_memory()
-        if not snapshot.ram_known:
-            return None
-        ceiling = policy.ram_ceiling(snapshot)
-        if ceiling < total_bytes * 2:
+        if not snapshot.ram_known or policy.ram_ceiling(snapshot) < total_bytes * 2:
             return None
     except Exception:
         return None
@@ -62,8 +68,7 @@ def _try_shm_encode(array: np.ndarray, *, existing_bytes: int = 0, on_shared_mem
         if on_shared_memory is not None and os.name != 'nt':
             on_shared_memory(shm.name)
         if sys.platform.startswith('linux'):
-            # ftruncate alone leaves /dev/shm pages unallocated. Reserve them
-            # before touching the mapping so a full tmpfs falls back to disk.
+            # Reserve /dev/shm blocks before touching the mapping so a full tmpfs falls back to disk.
             os.posix_fallocate(shm._fd, 0, nbytes)
         dst = np.ndarray(array.shape, dtype=array.dtype, buffer=shm.buf)
         try:
@@ -73,14 +78,7 @@ def _try_shm_encode(array: np.ndarray, *, existing_bytes: int = 0, on_shared_mem
         return shm, (shm.name, array.shape, array.dtype)
     except Exception:
         if shm is not None:
-            try:
-                shm.close()
-            except Exception:
-                pass
-            try:
-                shm.unlink()
-            except Exception:
-                pass
+            _close_shm(shm, unlink=True)
         return None
 
 
@@ -114,14 +112,7 @@ def _shm_decode(data) -> np.ndarray:
             del view
         return result
     finally:
-        try:
-            shm.close()
-        except Exception:
-            pass
-
-
-_SOURCE_REQUEST_KIND = 'render_source_request'
-LEGACY_SOURCE_REQUEST_ERROR = f'Unknown render transfer type: {_SOURCE_REQUEST_KIND}'
+        _close_shm(shm)
 
 
 def wrap_source_request(payload, revision):
@@ -167,21 +158,9 @@ class FrameEncoder:
         """Release any SharedMemory handles and borrowed array references held by this encoder."""
         self._keep.clear()
         self._memo.clear()
-        handles = self._shm_handles
-        self._shm_handles = []
-        self._shm_bytes = 0
+        handles, self._shm_handles, self._shm_bytes = self._shm_handles, [], 0
         for shm in handles:
-            try:
-                shm.close()
-            except Exception:
-                pass
-            if unlink and os.name != 'nt':
-                try:
-                    shm.unlink()
-                except FileNotFoundError:
-                    pass
-                except Exception:
-                    pass
+            _close_shm(shm, unlink=unlink)
 
     def __enter__(self):
         return self
@@ -224,18 +203,16 @@ class FrameEncoder:
             if description is None:
                 if value.size == 0:
                     return ('value', index, 'empty', (value.dtype, value.shape))
-                shm_encoded = None
-                if self._allow_shared_memory:
-                    shm_encoded = _try_shm_encode(
-                        value, existing_bytes=self._shm_bytes,
-                        on_shared_memory=self._on_shared_memory,
-                    )
+                shm_encoded = (
+                    _try_shm_encode(value, existing_bytes=self._shm_bytes,
+                                    on_shared_memory=self._on_shared_memory)
+                    if self._allow_shared_memory else None
+                )
                 if shm_encoded is not None:
                     shm, shm_data = shm_encoded
                     self._shm_handles.append(shm)
                     self._shm_bytes += int(value.nbytes)
-                    kind, data = 'shm', shm_data
-                    return ('value', index, kind, data)
+                    return ('value', index, 'shm', shm_data)
                 mapped = storage.store_frame(value, prefer_ram=False)
                 self._keep.append(mapped)
                 description = storage.describe_frame(mapped)
@@ -255,14 +232,12 @@ class FrameEncoder:
         elif is_dataclass(value) and not isinstance(value, type):
             kind, data = 'record', (
                 _reference(type(value)),
-                [(field.name, self._field(field.name, getattr(value, field.name)))
-                 for field in fields(value) if field.init])
+                [(f.name, self._field(f.name, getattr(value, f.name))) for f in fields(value) if f.init])
         elif isinstance(value, dict):
-            kind, data = 'dict', [(self.encode(key), self._field(key, item))
-                                  for key, item in value.items()]
+            kind, data = 'dict', [(self.encode(key), self._field(key, item)) for key, item in value.items()]
         elif isinstance(value, (list, tuple)):
-            kind, data = ('tuple' if isinstance(value, tuple) else 'list'), [
-                self.encode(item) for item in value]
+            kind = 'tuple' if isinstance(value, tuple) else 'list'
+            data = [self.encode(item) for item in value]
         else:
             from PyQt6.QtCore import QRect, QRectF
             if isinstance(value, (QRect, QRectF)):
@@ -290,7 +265,6 @@ class FrameDecoder:
         return storage.owns_temp_file(path)
 
     def _directory(self, path):
-        import os
         directory = os.path.dirname(path)
         return directory if directory in self.owned_directories else None
 

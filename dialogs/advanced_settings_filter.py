@@ -28,9 +28,9 @@ class _Row:
     def __init__(self, widgets):
         self.widgets = tuple(widgets)
         self.text = search_text(' '.join(_row_text(self.widgets)))
-        self.available = next((widget._settings_filter_available for widget in self.widgets
-                               if hasattr(widget, '_settings_filter_available')), None)
-        self.base_visibility = tuple(not widget.isHidden() for widget in self.widgets)
+        self.available = next((w._settings_filter_available for w in self.widgets
+                               if hasattr(w, '_settings_filter_available')), None)
+        self.base_visibility = tuple(not w.isHidden() for w in self.widgets)
 
     def filter(self, query, inherited):
         text = f'{inherited} {self.text}'
@@ -43,8 +43,7 @@ class _Row:
 
 class _Group:
     def __init__(self, layout, heading=None, disclosure=None):
-        self.heading = heading or disclosure
-        self.disclosure = disclosure
+        self.heading, self.disclosure = heading or disclosure, disclosure
         self.was_open = disclosure.isChecked() if disclosure is not None else False
         self.rows = tuple(_rows(layout))
 
@@ -57,23 +56,21 @@ class _Group:
         if self.heading is not None:
             self.heading.setVisible(matches or not query)
         if self.disclosure is not None:
-            enabled = self.disclosure.isEnabled()
-            self.disclosure.setChecked(enabled and (matches if query else self.was_open))
+            self.disclosure.setChecked(self.disclosure.isEnabled() and (matches if query else self.was_open))
         return matches
 
 
 def _rows(layout):
     if isinstance(layout, QFormLayout):
         for row in range(layout.rowCount()):
-            yield _Row(widget for role in QFormLayout.ItemRole
+            yield _Row(w for role in QFormLayout.ItemRole
                        if (item := layout.itemAt(row, role)) is not None
-                       for widget in _widgets(item))
+                       for w in _widgets(item))
         return
     if isinstance(layout, QGridLayout):
         rows = {}
         for index in range(layout.count()):
-            row = layout.getItemPosition(index)[0]
-            rows.setdefault(row, []).extend(_widgets(layout.itemAt(index)))
+            rows.setdefault(layout.getItemPosition(index)[0], []).extend(_widgets(layout.itemAt(index)))
         for widgets in rows.values():
             yield _Row(widgets)
         return
@@ -84,18 +81,15 @@ def _rows(layout):
         if widget is not None and hasattr(widget, '_settings_filter_content'):
             yield _Group(widget._settings_filter_content.layout(), disclosure=widget)
             index += 2
-            continue
-        if widget is not None and hasattr(widget, '_settings_filter_section'):
+        elif widget is not None and hasattr(widget, '_settings_filter_section'):
             yield _Group(widget._settings_filter_section, heading=widget)
             index += 2
-            continue
-        if widget is not None and widget.property('settingsFilterLiveStatus'):
+        elif widget is not None and widget.property('settingsFilterLiveStatus'):
             index += 1
-            continue
-        widgets = tuple(_widgets(item))
-        if widgets:
-            yield _Row(widgets)
-        index += 1
+        else:
+            if (widgets := tuple(_widgets(item))):
+                yield _Row(widgets)
+            index += 1
 
 
 class SettingsFilter:

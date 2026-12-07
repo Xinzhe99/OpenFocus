@@ -14,6 +14,19 @@ from core.source_frames import process_frame
 from fusion_methods import dct
 
 
+_DCT_OPTS = dict(algorithm='dct', exposure_match=False, base_frame='none', sort_mode='off', tile_enabled=False)
+
+
+def _require_gpu(monkeypatch=None):
+    from fusion_methods import _openfocus_gpu
+    if not _openfocus_gpu.gpu_available():
+        pytest.skip('No OpenCL GPU is available')
+    if monkeypatch is not None:
+        monkeypatch.setattr(_openfocus_gpu, '_free_vram',
+                            lambda device: (int(device.global_mem_size),) * 2)
+    return _openfocus_gpu
+
+
 def _stack(dtype, channels, shape=(65, 67), count=4, seed=2029):
     rng = np.random.default_rng(seed)
     full_shape = shape if channels == 1 else shape + (channels,)
@@ -119,18 +132,11 @@ def test_dct_cpu_numba_unavailable_fallback_bit_exact(monkeypatch):
 ])
 def test_dct_gpu_matches_cpu_and_reports_device(
         dtype, channels, block_size, kernel_size, monkeypatch):
-    from fusion_methods import _openfocus_gpu
-    if not _openfocus_gpu.gpu_available():
-        pytest.skip('No OpenCL GPU is available')
-    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
-                        lambda device: (int(device.global_mem_size),
-                                        int(device.global_mem_size)))
+    _require_gpu(monkeypatch)
     frames = _stack(dtype, channels, shape=(65, 67))
     lazy = [process_frame(frame, lambda image: image.copy()) for frame in frames]
-    options = dict(algorithm='dct', exposure_match=False,
-                   base_frame='none', sort_mode='off', tile_enabled=False)
-    cpu = MultiFocusFusion(use_gpu=False, **options)
-    gpu = MultiFocusFusion(use_gpu=True, **options)
+    cpu = MultiFocusFusion(use_gpu=False, **_DCT_OPTS)
+    gpu = MultiFocusFusion(use_gpu=True, **_DCT_OPTS)
     expected = cpu.fuse(lazy, thread_count=1, block_size=block_size, kernel_size=kernel_size)
     actual = gpu.fuse(lazy, thread_count=1, block_size=block_size, kernel_size=kernel_size)
     assert cpu.get_info()['device'] == 'CPU'
@@ -143,18 +149,11 @@ def test_dct_gpu_matches_cpu_and_reports_device(
 
 
 def test_dct_gpu_flat_deep_tiny_mismatched_and_tiled(monkeypatch, tmp_path):
-    from fusion_methods import _openfocus_gpu
-    if not _openfocus_gpu.gpu_available():
-        pytest.skip('No OpenCL GPU is available')
-    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
-                        lambda device: (int(device.global_mem_size),
-                                        int(device.global_mem_size)))
-    options = dict(algorithm='dct', exposure_match=False,
-                   base_frame='none', sort_mode='off', tile_enabled=False)
+    _require_gpu(monkeypatch)
 
     # Flat tie frames pick frame 0
     flat = [np.full((33, 39, 3), v, np.uint8) for v in (32, 96, 160)]
-    actual_flat = MultiFocusFusion(use_gpu=True, **options).fuse(flat, thread_count=1)
+    actual_flat = MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(flat, thread_count=1)
     np.testing.assert_array_equal(actual_flat, flat[0])
 
     # Deep stack (>255 frames) selects sharp frame 259
@@ -162,13 +161,13 @@ def test_dct_gpu_flat_deep_tiny_mismatched_and_tiled(monkeypatch, tmp_path):
     tex = np.random.default_rng(259).integers(32, 225, deep_flat.shape[:2], dtype=np.uint8)
     sharp = np.repeat(tex[:, :, None], 3, axis=2)
     deep_frames = [deep_flat] * 259 + [sharp]
-    actual_deep = MultiFocusFusion(use_gpu=True, **options).fuse(deep_frames, kernel_size=1, thread_count=1)
+    actual_deep = MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(deep_frames, kernel_size=1, thread_count=1)
     np.testing.assert_array_equal(actual_deep, sharp)
 
     # Sub-8px frames padded cleanly via MultiFocusFusion
     tiny = _stack(np.uint8, 3, shape=(5, 6), count=3)
-    expected_tiny = MultiFocusFusion(use_gpu=False, **options).fuse(tiny, thread_count=1)
-    gpu_tiny = MultiFocusFusion(use_gpu=True, **options)
+    expected_tiny = MultiFocusFusion(use_gpu=False, **_DCT_OPTS).fuse(tiny, thread_count=1)
+    gpu_tiny = MultiFocusFusion(use_gpu=True, **_DCT_OPTS)
     actual_tiny = gpu_tiny.fuse(tiny, thread_count=1)
     assert gpu_tiny.get_info()['device'].startswith('OpenCL: ')
     np.testing.assert_array_equal(actual_tiny, expected_tiny)
@@ -200,12 +199,7 @@ def test_dct_gpu_flat_deep_tiny_mismatched_and_tiled(monkeypatch, tmp_path):
 
 
 def test_dct_gpu_resizes_native_16bit_samples_before_normalizing(monkeypatch):
-    from fusion_methods import _openfocus_gpu
-
-    if not _openfocus_gpu.gpu_available():
-        pytest.skip('No OpenCL GPU is available')
-    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
-                        lambda device: (int(device.global_mem_size),) * 2)
+    _require_gpu(monkeypatch)
     rng = np.random.default_rng(131)
     frames = [np.full((65, 67, 3), 32768, np.uint16),
               rng.integers(0, 65536, (32, 35, 3), dtype=np.uint16)]
@@ -233,9 +227,7 @@ def test_dct_missing_opencl_falls_back(monkeypatch):
     import builtins
 
     frames = _stack(np.uint8, 3, shape=(33, 39))
-    options = dict(algorithm='dct', exposure_match=False,
-                   base_frame='none', sort_mode='off')
-    expected = MultiFocusFusion(use_gpu=False, **options).fuse(frames, thread_count=1)
+    expected = MultiFocusFusion(use_gpu=False, **_DCT_OPTS).fuse(frames, thread_count=1)
     original_import = builtins.__import__
 
     def without_opencl(name, *args, **kwargs):
@@ -244,7 +236,7 @@ def test_dct_missing_opencl_falls_back(monkeypatch):
         return original_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, '__import__', without_opencl)
-    fusion = MultiFocusFusion(use_gpu=True, **options)
+    fusion = MultiFocusFusion(use_gpu=True, **_DCT_OPTS)
     actual = fusion.fuse(frames, thread_count=1)
     assert fusion.get_info()['device'] == 'CPU'
     np.testing.assert_array_equal(actual, expected)
@@ -264,13 +256,11 @@ def test_dct_device_failure_falls_back_with_monotonic_progress(monkeypatch):
         raise DeviceError('device lost')
 
     frames = _stack(np.uint8, 3, shape=(33, 39))
-    options = dict(algorithm='dct', exposure_match=False,
-                   base_frame='none', sort_mode='off')
-    expected = MultiFocusFusion(use_gpu=False, **options).fuse(frames, thread_count=1)
+    expected = MultiFocusFusion(use_gpu=False, **_DCT_OPTS).fuse(frames, thread_count=1)
     monkeypatch.setattr(_openfocus_gpu_dct.GpuDct, '__init__', initialize)
     monkeypatch.setattr(_openfocus_gpu_dct.GpuDct, '_fuse_locked', fail)
     progress = []
-    fusion = MultiFocusFusion(use_gpu=True, **options)
+    fusion = MultiFocusFusion(use_gpu=True, **_DCT_OPTS)
     actual = fusion.fuse(frames, thread_count=1,
                          progress_callback=lambda current, total: progress.append(current))
     assert progress == sorted(progress)
@@ -294,18 +284,14 @@ def test_dct_program_cache_reuse_and_invalidation(monkeypatch):
 
 
 def test_dct_unknown_gpu_memory_falls_back(monkeypatch):
-    from fusion_methods import _openfocus_gpu
-    if not _openfocus_gpu.gpu_available():
-        pytest.skip('No OpenCL GPU is available')
+    _openfocus_gpu = _require_gpu()
     device = _openfocus_gpu._device(__import__('pyopencl'))
     if device.host_unified_memory:
         pytest.skip('Discrete GPU required')
     monkeypatch.setattr(_openfocus_gpu, '_free_vram', lambda device: None)
     frames = _stack(np.uint8, 3, shape=(33, 39))
-    options = dict(algorithm='dct', exposure_match=False,
-                   base_frame='none', sort_mode='off')
-    expected = MultiFocusFusion(use_gpu=False, **options).fuse(frames, thread_count=1)
-    fusion = MultiFocusFusion(use_gpu=True, **options)
+    expected = MultiFocusFusion(use_gpu=False, **_DCT_OPTS).fuse(frames, thread_count=1)
+    fusion = MultiFocusFusion(use_gpu=True, **_DCT_OPTS)
     actual = fusion.fuse(frames, thread_count=1)
     assert fusion.get_info()['device'] == 'CPU'
     np.testing.assert_array_equal(actual, expected)
@@ -367,12 +353,8 @@ def test_dct_gpu_admits_one_scaled_ecc_source_under_job_cap(
 def test_dct_gpu_lazy_ecc_matches_cpu_without_source_cache_growth(
         tmp_path, monkeypatch, disk_reuse, exposure_match):
     from core import frame_resolution_cache, frame_storage, registration, resource_policy, source_frames
-    from fusion_methods import _openfocus_gpu
 
-    if not _openfocus_gpu.gpu_available():
-        pytest.skip('No OpenCL GPU is available')
-    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
-                        lambda device: (int(device.global_mem_size),) * 2)
+    _require_gpu(monkeypatch)
     cache = source_frames.FrameCache()
     monkeypatch.setattr(source_frames, 'SOURCE_CACHE', cache)
     eager, lazy = [], []
@@ -389,13 +371,12 @@ def test_dct_gpu_lazy_ecc_matches_cpu_without_source_cache_growth(
         eager.append(warp(pixels))
         lazy.append(process_frame(source, warp))
 
-    options = dict(algorithm='dct', exposure_match=exposure_match,
-                   base_frame='none', sort_mode='off', tile_enabled=False)
-    expected = MultiFocusFusion(use_gpu=False, **options).fuse(eager, thread_count=1)
+    opts = {**_DCT_OPTS, 'exposure_match': exposure_match}
+    expected = MultiFocusFusion(use_gpu=False, **opts).fuse(eager, thread_count=1)
     disk = (frame_resolution_cache.ResolutionCache(3 * sum(frame.nbytes for frame in lazy))
             if disk_reuse else None)
     use_cache = frame_resolution_cache.active(disk) if disk is not None else nullcontext()
-    gpu = MultiFocusFusion(use_gpu=True, **options)
+    gpu = MultiFocusFusion(use_gpu=True, **opts)
     ram_usage = []
     mib = 1024 ** 2
     envelope = resource_policy.ProcessBudget(64 * mib, 96 * mib, 2 * mib)
@@ -419,15 +400,8 @@ def test_dct_gpu_lazy_ecc_matches_cpu_without_source_cache_growth(
 
 
 def test_dct_gpu_cancellation_and_callback_errors(monkeypatch):
-    from fusion_methods import _openfocus_gpu
-    if not _openfocus_gpu.gpu_available():
-        pytest.skip('No OpenCL GPU is available')
-    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
-                        lambda device: (int(device.global_mem_size),
-                                        int(device.global_mem_size)))
+    _require_gpu(monkeypatch)
     frames = _stack(np.uint8, 3, shape=(33, 39), count=3)
-    options = dict(algorithm='dct', exposure_match=False,
-                   base_frame='none', sort_mode='off', tile_enabled=False)
 
     cancelled = False
 
@@ -437,7 +411,7 @@ def test_dct_gpu_cancellation_and_callback_errors(monkeypatch):
             cancelled = True
 
     with pytest.raises(RegistrationCancelled):
-        MultiFocusFusion(use_gpu=True, **options).fuse(
+        MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(
             frames, thread_count=1, progress_callback=progress_cancel,
             should_cancel=lambda: cancelled)
 
@@ -449,31 +423,24 @@ def test_dct_gpu_cancellation_and_callback_errors(monkeypatch):
             raise ProgressError('progress failed')
 
     with pytest.raises(ProgressError, match='progress failed'):
-        MultiFocusFusion(use_gpu=True, **options).fuse(
+        MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(
             frames, thread_count=1, progress_callback=progress_fail)
 
     def cancel_fail():
         raise RuntimeError('cancel failed')
 
     with pytest.raises(RuntimeError, match='cancel failed'):
-        MultiFocusFusion(use_gpu=True, **options).fuse(
+        MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(
             frames, thread_count=1, should_cancel=cancel_fail)
 
 
 @pytest.mark.parametrize('bad_val', [np.nan, 500.0])
 def test_dct_non_finite_or_unbounded_float_falls_back_to_cpu(monkeypatch, bad_val):
-    from fusion_methods import _openfocus_gpu
-    if not _openfocus_gpu.gpu_available():
-        pytest.skip('No OpenCL GPU is available')
-    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
-                        lambda device: (int(device.global_mem_size),
-                                        int(device.global_mem_size)))
+    _require_gpu(monkeypatch)
     frames = _stack(np.float32, 3, shape=(33, 39), count=3)
     frames[1][5, 5, 0] = bad_val
-    options = dict(algorithm='dct', exposure_match=False,
-                   base_frame='none', sort_mode='off', tile_enabled=False)
-    expected = MultiFocusFusion(use_gpu=False, **options).fuse(frames, thread_count=1)
-    gpu = MultiFocusFusion(use_gpu=True, **options)
+    expected = MultiFocusFusion(use_gpu=False, **_DCT_OPTS).fuse(frames, thread_count=1)
+    gpu = MultiFocusFusion(use_gpu=True, **_DCT_OPTS)
     actual = gpu.fuse(frames, thread_count=1)
     assert gpu.get_info()['device'] == 'CPU'
     np.testing.assert_array_equal(actual, expected)
@@ -509,13 +476,12 @@ def test_dct_drains_queue_on_error_and_cancel(monkeypatch):
         return fail
 
     frames = _stack(np.uint8, 3, shape=(33, 39))
-    options = dict(algorithm='dct', exposure_match=False, base_frame='none', sort_mode='off')
-    expected = MultiFocusFusion(use_gpu=False, **options).fuse(frames, thread_count=1)
+    expected = MultiFocusFusion(use_gpu=False, **_DCT_OPTS).fuse(frames, thread_count=1)
     monkeypatch.setattr(_openfocus_gpu_dct.GpuDct, '__init__', initialize)
 
     monkeypatch.setattr(_openfocus_gpu_dct.GpuDct, '_fuse_locked', make_fail(DeviceError('lost')))
     monkeypatch.setattr(_openfocus_gpu_dct, '_PROGRAM_CACHE', ('stale',))
-    actual = MultiFocusFusion(use_gpu=True, **options).fuse(frames, thread_count=1)
+    actual = MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(frames, thread_count=1)
     assert drained == [True]
     assert _openfocus_gpu_dct._PROGRAM_CACHE is None
     np.testing.assert_array_equal(actual, expected)
@@ -523,7 +489,7 @@ def test_dct_drains_queue_on_error_and_cancel(monkeypatch):
     drained.clear()
     monkeypatch.setattr(_openfocus_gpu_dct.GpuDct, '_fuse_locked', make_fail(RegistrationCancelled('stop')))
     with pytest.raises(RegistrationCancelled):
-        MultiFocusFusion(use_gpu=True, **options).fuse(frames, thread_count=1)
+        MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(frames, thread_count=1)
     assert drained == [True]
 
 
@@ -535,7 +501,7 @@ def test_dct_kernels_fused_bgr_and_median_match_reference():
     for h, w in ((17, 19), (64, 72), (131, 97)):
         bgr = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        for bs in (4, 8):
+        for bs in (4, 8, 16, 17, 32):
             mh = (h + bs - 1) // bs
             mw = (w + bs - 1) // bs
             var_bgr = np.empty((mh, mw), dtype=np.float32)
@@ -556,11 +522,7 @@ def test_dct_kernels_fused_bgr_and_median_match_reference():
 @pytest.mark.parametrize('ksize', [1, 3, 5, 7, 9])
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
 def test_dct_gpu_device_median_matches_cpu_across_kernel_sizes(monkeypatch, ksize, dtype):
-    from fusion_methods import _openfocus_gpu
-    if not _openfocus_gpu.gpu_available():
-        pytest.skip('No OpenCL GPU is available')
-    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
-                        lambda device: (int(device.global_mem_size),) * 2)
+    _require_gpu(monkeypatch)
     frames = _stack(dtype, 3, shape=(73, 85), count=4)
     expected = dct.dct_focus_stack_fusion(frames, kernel_size=ksize, thread_count=2)
     used = []
