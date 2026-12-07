@@ -56,7 +56,7 @@
 ## 📢 お知らせ
 
 > [!NOTE]
-> **OpenFocus 2.1.3+** では、OpenCL/ネイティブ高速化 OpenFocus A/B/C、ライブプレビュー、3DサーフェスおよびインタラクティブHTML5深度書き出し、フレーム別除外マスク、スタック動画書き出し、OME-TIFF・顕微鏡スキャン結合、モニターICCカラー管理、darktable CLI 連携、オンデマンド2Kデモスタックに対応しました。[ダウンロード](https://openfocus.top/#download) · [変更履歴](../../CHANGELOG.md)
+> **OpenFocus 2.1.4** では、OpenCL/ネイティブ高速化 OpenFocus A/B/C、ライブプレビュー、3DサーフェスおよびインタラクティブHTML5深度書き出し、フレーム別除外マスク、スタック動画書き出し、OME-TIFF・顕微鏡スキャン結合、モニターICCカラー管理、darktable CLI 連携、オンデマンド2Kデモスタックに対応しました。[ダウンロード](https://openfocus.top/#download) · [変更履歴](../../CHANGELOG.md)
 
 📸 OpenFocus で作成した画像を公開される際は、差し支えなければ以下の表記をご検討ください（任意）：
 

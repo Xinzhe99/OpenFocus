@@ -56,7 +56,7 @@
 ## 📢 最新动态
 
 > [!NOTE]
-> **OpenFocus 2.1.3+** 带来 GPU 加速的 OpenFocus A/B/C 融合、交互式实时预览、3D 曲面与交互式 HTML5 深度导出、逐帧融合排除蒙版、堆栈视频导出、OME-TIFF 与标定显微扫描拼接、显示器 ICC 色彩管理、darktable CLI 联动以及按需下载的 2K 示例图像栈。[官网下载](https://openfocus.top/#download) · [更新日志](../../CHANGELOG.md)
+> **OpenFocus 2.1.4** 带来 GPU 加速的 OpenFocus A/B/C 融合、交互式实时预览、3D 曲面与交互式 HTML5 深度导出、逐帧融合排除蒙版、堆栈视频导出、OME-TIFF 与标定显微扫描拼接、显示器 ICC 色彩管理、darktable CLI 联动以及按需下载的 2K 示例图像栈。[官网下载](https://openfocus.top/#download) · [更新日志](../../CHANGELOG.md)
 
 📸 如果使用 OpenFocus 生成的图片对外发布，欢迎注明：
 
