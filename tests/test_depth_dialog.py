@@ -2479,7 +2479,10 @@ def test_depth_dialog_fullscreen_maximize_stretch_and_lighting_disclosure(depth_
     assert not dialog.isFullScreen()
 
 
-def test_depth_calibration_lru_cap_and_source_fingerprint_avoids_stat(depth_dialog, qapp, monkeypatch, tmp_path):
+def test_depth_calibration_lru_cap_and_source_fingerprint_avoids_stat(depth_dialog, monkeypatch, tmp_path):
+    import os
+
+    from core.source_frames import scan_source
     from dialogs import depthmap
 
     settings = depth_dialog.settings
@@ -2490,32 +2493,34 @@ def test_depth_calibration_lru_cap_and_source_fingerprint_avoids_stat(depth_dial
     assert loaded[0][0] == "hash-013"
     assert loaded[-1][0] == "hash-044"
 
-    # SourceFrame-like objects carrying .fingerprint must avoid synchronous os.stat() calls.
-    class _StampedFrame:
-        def __init__(self, arr, fp):
-            self.shape = arr.shape
-            self.dtype = arr.dtype
-            self.fingerprint = fp
-            self._arr = arr
-
-        def __array__(self, dtype=None):
-            return self._arr if dtype is None else self._arr.astype(dtype)
-
     frames = _synthetic_thirds(32, 48)
-    paths = [str(tmp_path / f"f{i}.tif") for i in range(len(frames))]
-    stamped = [_StampedFrame(f, (1000 + i, 2000 + i)) for i, f in enumerate(frames)]
+    paths = [tmp_path / f"f{i}.tif" for i in range(len(frames))]
+    for path, frame in zip(paths, frames):
+        cv2.imencode('.tif', frame)[1].tofile(path)
+    source_paths = [str(path) for path in paths]
+    sources = [scan_source(path, header_only=True)[0] for path in paths]
+    stamped, _ = depth_dialog(frames=frames, base_images=sources, image_source_paths=source_paths)
+    unstamped, _ = depth_dialog(frames=frames, image_source_paths=source_paths)
+    expected = unstamped._calibration_source_key()
+    assert isinstance(expected, str) and len(expected) == 64
+
     stat_calls = []
-    orig_stat = depthmap.os.stat
+    watched_paths = {os.path.normcase(path) for path in source_paths}
+    original_stat = os.stat
 
     def spy_stat(path, *args, **kwargs):
-        if str(path) in paths:
+        if os.path.normcase(str(path)) in watched_paths:
             stat_calls.append(path)
-        return orig_stat(path, *args, **kwargs)
+        return original_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(depthmap.os, "stat", spy_stat)
-    dlg, _ = depth_dialog(frames=frames, image_source_paths=paths)
-    dlg.window_main.base_images = stamped
-    dlg._calibration_keys.clear()
-    key = dlg._calibration_source_key()
-    assert isinstance(key, str) and len(key) == 64
+    with monkeypatch.context() as patch:
+        patch.setattr(os, 'stat', spy_stat)
+        assert stamped._calibration_source_key() == expected
     assert stat_calls == []
+
+    with paths[0].open('ab') as stream:
+        stream.write(b'changed source')
+    sources[0] = scan_source(paths[0], header_only=True)[0]
+    refreshed = stamped._calibration_source_key()
+    assert refreshed == unstamped._calibration_source_key()
+    assert refreshed != expected

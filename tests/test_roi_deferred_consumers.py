@@ -6,8 +6,9 @@ import numpy as np
 import pytest
 
 pytest.importorskip('PyQt6')
-from PyQt6.QtCore import QRectF
-from PyQt6.QtWidgets import QLabel, QWidget
+from PyQt6.QtCore import QRectF, Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QLabel, QSlider, QWidget
 
 from core import source_frames, workers
 from utils.linear_dng import LinearDNGMetadata, develop_linear
@@ -239,6 +240,7 @@ def _roi_window(frames, metadata=None):
             self.lbl_result_img = MagnifierLabel(parent=self)
             self.lbl_result_info = QLabel(self)
             self.result_control_bar = QWidget(self)
+            self.result_slider = QSlider(Qt.Orientation.Horizontal, self.result_control_bar)
 
     return ROIWindow()
 
@@ -331,8 +333,6 @@ def test_main_roi_rapid_selection_coalesces_across_frame_generations(qapp, monke
 @pytest.mark.parametrize('key_name', ['Key_Delete', 'Key_Backspace'])
 @pytest.mark.parametrize('redraw', [False, True])
 def test_roi_preview_delivery_preserves_live_delete_or_redraw(qapp, key_name, redraw):
-    from PyQt6.QtCore import QEvent, Qt
-    from PyQt6.QtGui import QKeyEvent
     frames, entered, release, _resolved = _held_previews(2)
     window = _roi_window(frames)
     label = window.lbl_result_img
@@ -343,8 +343,7 @@ def test_roi_preview_delivery_preserves_live_delete_or_redraw(qapp, key_name, re
     try:
         window._display_roi_aligned_image(0)
         _until(qapp, entered.is_set)
-        label.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, getattr(Qt.Key, key_name),
-                                      Qt.KeyboardModifier.NoModifier))
+        QTest.keyClick(label, getattr(Qt.Key, key_name))
         assert label.get_roi_rect() is None
         if redraw:
             label.set_roi_rect(replacement_rect)

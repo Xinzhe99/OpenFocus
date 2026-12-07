@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from concurrent.futures import Future
-import logging
 from threading import Event
 
 from PyQt6 import sip
@@ -28,11 +27,12 @@ from core.html_animation_export import (
 )
 from locales import trans
 from ui.context_help import register_help_target
+from utils.logging_setup import get_logger
 from utils.settings_store import get_settings
 from widgets.stepper import StepperSpinBox
 
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 _DEFAULT_ESTIMATOR = estimate_html_animation_size
 
 

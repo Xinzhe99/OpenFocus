@@ -1136,7 +1136,7 @@ def test_gallery_download_paths_honor_permission_and_preserve_existing_files(int
 # ---------------------------------------------------------------------------
 
 def test_magnifier_label_context_menu_single_emit_and_pan_roi_suppression(qapp):
-    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtCore import QEvent, QPointF, QRectF
     from PyQt6.QtGui import QContextMenuEvent, QMouseEvent
     from widgets.magnifier_label import MagnifierLabel
 
@@ -1144,22 +1144,22 @@ def test_magnifier_label_context_menu_single_emit_and_pan_roi_suppression(qapp):
     label.resize(200, 150)
     label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     label.set_display_pixmap(_make_pixmap(size=(200, 150)))
-    label.show()
-    qapp.processEvents()
 
     emitted = []
     label.customContextMenuRequested.connect(lambda pt: emitted.append((pt.x(), pt.y())))
 
-    def _mouse_ev(ev_type, pos):
-        pt = QPointF(float(pos.x()), float(pos.y()))
-        return QMouseEvent(
-            ev_type,
-            pt,
+    def _send_right_mouse(event_type, pos):
+        right = Qt.MouseButton.RightButton
+        no_button = Qt.MouseButton.NoButton
+        event = QMouseEvent(
+            event_type,
+            QPointF(pos),
             QPointF(label.mapToGlobal(pos)),
-            Qt.MouseButton.RightButton,
-            Qt.MouseButton.RightButton if ev_type != QEvent.Type.MouseButtonRelease else Qt.MouseButton.NoButton,
+            no_button if event_type == QEvent.Type.MouseMove else right,
+            no_button if event_type == QEvent.Type.MouseButtonRelease else right,
             Qt.KeyboardModifier.NoModifier,
         )
+        QApplication.sendEvent(label, event)
 
     def _send_mouse_ctx(pos):
         ctx = QContextMenuEvent(
@@ -1172,36 +1172,38 @@ def test_magnifier_label_context_menu_single_emit_and_pan_roi_suppression(qapp):
     try:
         # 1. Plain right-click + trailing platform QContextMenuEvent(Reason.Mouse): emits ONCE.
         p0 = QPoint(60, 60)
-        label.mousePressEvent(_mouse_ev(QEvent.Type.MouseButtonPress, p0))
-        label.mouseReleaseEvent(_mouse_ev(QEvent.Type.MouseButtonRelease, p0))
+        _send_right_mouse(QEvent.Type.MouseButtonPress, p0)
+        _send_right_mouse(QEvent.Type.MouseButtonRelease, p0)
         _send_mouse_ctx(p0)
-        assert len(emitted) == 1
+        assert emitted == [(60, 60)]
 
-        # 2. Right-drag pan (>4px) + trailing QContextMenuEvent(Reason.Mouse): emits ZERO times.
+        # A drag that returns to its starting point still suppresses the menu.
         emitted.clear()
         p1 = QPoint(90, 80)
-        label.mousePressEvent(_mouse_ev(QEvent.Type.MouseButtonPress, p0))
-        label.mouseMoveEvent(_mouse_ev(QEvent.Type.MouseMove, p1))
-        label.mouseReleaseEvent(_mouse_ev(QEvent.Type.MouseButtonRelease, p1))
-        _send_mouse_ctx(p1)
+        _send_right_mouse(QEvent.Type.MouseButtonPress, p0)
+        _send_right_mouse(QEvent.Type.MouseMove, p1)
+        _send_right_mouse(QEvent.Type.MouseMove, p0)
+        _send_right_mouse(QEvent.Type.MouseButtonRelease, p0)
+        _send_mouse_ctx(p0)
         assert emitted == []
 
-        # 3. ROI mode right-click exit + trailing QContextMenuEvent(Reason.Mouse): emits ZERO times.
-        emitted.clear()
+        # A right-click outside the selected ROI exits without opening a menu.
         roi_exited = []
         label.roiModeExitRequested.connect(lambda: roi_exited.append(True))
         label.roi_mode = True
-        label.mousePressEvent(_mouse_ev(QEvent.Type.MouseButtonPress, p0))
-        label.mouseReleaseEvent(_mouse_ev(QEvent.Type.MouseButtonRelease, p0))
+        label.set_roi_rect(QRectF(100, 90, 40, 30))
+        _send_right_mouse(QEvent.Type.MouseButtonPress, p0)
+        _send_right_mouse(QEvent.Type.MouseButtonRelease, p0)
         _send_mouse_ctx(p0)
         assert roi_exited == [True]
+        assert label.get_roi_rect() is None
         assert emitted == []
 
         # 4. Direct synthetic QContextMenuEvent (openfocus ctl path): emits ONCE.
         label.roi_mode = False
         emitted.clear()
         _send_mouse_ctx(p0)
-        assert len(emitted) == 1
+        assert emitted == [(60, 60)]
     finally:
         label.close()
         label.deleteLater()

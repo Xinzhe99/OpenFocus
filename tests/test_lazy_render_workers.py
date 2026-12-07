@@ -45,7 +45,7 @@ def test_desktop_render_reports_strict_alignment_rejections(alignment, reason, n
     shape = (1, 8, 3) if alignment == 'openfocus' else (40, 40, 3)
     images = [np.full(shape, value, np.uint8) for value in (0, 230)]
     worker = workers.RenderWorker(images, algorithm='guided_filter' if need_fusion else None,
-        alignment=alignment, need_fusion=need_fusion, registration_parameters={'failure_policy': 'continue'},
+        alignment=alignment, need_fusion=need_fusion, registration_parameters={'failure_policy': 'fail'},
         thread_count=1, use_gpu=False)
     results, errors = _capture(worker)
     stages = []

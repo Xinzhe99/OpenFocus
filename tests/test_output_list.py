@@ -1,4 +1,5 @@
 """Drag exports retain the color profile of each selected output."""
+import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -156,13 +157,16 @@ def test_output_history_rename_and_move_preserve_record_identity(qapp, tmp_path,
 
         def commit_name(text, key=Qt.Key.Key_Return):
             qapp.processEvents()
-            editor = next(child for child in widget.findChildren(QLineEdit) if child.isVisible())
+            editors = [child for child in widget.findChildren(QLineEdit) if child.isVisible()]
+            assert len(editors) == 1
+            editor = editors[0]
             editor.setText(text)
             QTest.keyClick(editor, key)
             qapp.processEvents()
 
         def rename(text, key=Qt.Key.Key_Return):
-            QTest.keyClick(widget, Qt.Key.Key_F2)
+            edit_key = Qt.Key.Key_Return if sys.platform == 'darwin' else Qt.Key.Key_F2
+            QTest.keyClick(widget, edit_key)
             commit_name(text, key)
 
         rename('  Preferred result  ')

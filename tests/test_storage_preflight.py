@@ -591,6 +591,38 @@ def test_delayed_storage_preflight_rejects_stale_or_cancelled_request(
     assert manager.last_state == ('cancelled' if change == 'cancel' else 'discarded')
 
 
+def test_queued_preflight_completion_is_discarded_when_window_is_destroyed(qapp, monkeypatch, tmp_path):
+    from controllers import render_manager
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+    from tests.test_substacks_and_stack_outputs import _load_substack_files, _set_combo_by_data
+
+    probes = []
+    monkeypatch.setattr(frame_storage, 'automatic_preflight_may_block', lambda: True)
+    monkeypatch.setattr(render_manager._StorageProbe, 'start', lambda probe, estimate: probes.append(probe))
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    manager = window.render_manager
+    completions = []
+    try:
+        _load_substack_files(window, tmp_path / 'sources', 4)
+        _set_combo_by_data(window.combo_fusion, 'openfocus_b')
+        _set_combo_by_data(window.combo_align, 'none')
+        assert manager.start_render(interactive=False, confirmed=True) == 'preflight'
+        manager.set_storage_completion(completions.append)
+        probe, = probes
+        delete_later = window.deleteLater
+
+        def complete_before_deletion():
+            probe.completed.emit(_assessment('ok'))
+            delete_later()
+
+        # Queue the result after close() drains shutdown work, but before DeferredDelete.
+        monkeypatch.setattr(window, 'deleteLater', complete_before_deletion)
+    finally:
+        _destroy_main_window(qapp, window, shutdown_timeout=5)
+    assert completions == ['cancelled']
+    assert manager.last_storage_assessment is None
+
+
 def test_cpu_confirmation_is_not_repeated_after_storage_preflight(window, fake_worker, monkeypatch, qapp):
     from controllers import render_manager
 

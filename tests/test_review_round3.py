@@ -5,58 +5,63 @@ the code rather than by a user report.
 """
 import os
 
+import cv2
 import numpy as np
 import pytest
 
+from tests.test_depth_dialog import (
+    _click_and_finish, _output_context, _ramp, _select, _wait, depth_dialog as depth_dialog,
+)
 from tests.test_depth_map import _synthetic_thirds
+from utils.file_dialogs import FileDialog
 
 
 class TestDepthOverlayBitDepth:
     """A 16-bit fusion result blended as if it were 0-255 went pure white."""
 
-    def _overlay(self, base, qapp):
-        # DepthMapDialog uses its first argument both as the Qt parent and as
-        # the main window, so the stub has to be a real QWidget.
-        from PyQt6.QtWidgets import QWidget
-        from dialogs.depthmap import DepthMapDialog
+    def _check_overlay(self, depth_dialog, qapp, monkeypatch, tmp_path, colors, dtype):
+        from PyQt6.QtGui import QImage
+        from core import depth_map
 
-        class _Window(QWidget):
-            use_gpu = False
-            slider_smooth = None
+        frames = _synthetic_thirds(32, 48)
+        base = np.full(frames[0].shape, colors, dtype=dtype)
+        dialog, _ = depth_dialog(frames=frames, output=base, context=_output_context(frames, base))
+        monkeypatch.setattr(depth_map, 'compute_focus_index', _ramp)
+        _select(dialog.map_combo, 'gray')
+        dialog.gamma_spin.setValue(1)
+        dialog.invert_chk.setChecked(False)
+        dialog.smooth_spin.setValue(0)
+        _click_and_finish(qapp, dialog)
+        assert dialog.overlay_chk.isEnabled()
+        dialog.overlay_chk.setChecked(True)
+        dialog.opacity_spin.setValue(0.5)
+        _wait(qapp, lambda: dialog._visual_ready_revision == dialog._visual_revision)
 
-            def __init__(self, result):
-                super().__init__()
-                self.raw_images = _synthetic_thirds()
-                self.fusion_result = result
+        target = tmp_path / 'overlay.png'
+        monkeypatch.setattr(FileDialog, 'getSaveFileName', lambda *a, **k: (str(target), ''))
+        assert dialog.btn_save_color.isEnabled()
+        dialog.btn_save_color.click()
+        _wait(qapp, lambda: dialog._export_worker is None)
+        exported = cv2.imdecode(np.fromfile(target, np.uint8), cv2.IMREAD_UNCHANGED)
 
-        window = _Window(base)
-        dialog = DepthMapDialog(window)
-        try:
-            dialog._index01 = np.linspace(0, 1, 240 * 320, dtype=np.float32).reshape(240, 320)
-            dialog.overlay_chk.setChecked(True)
-            dialog.opacity_spin.setValue(50)
-            return dialog._colorized_full()
-        finally:
-            # Explicit teardown: a live QDialog (or its parent) outliving the
-            # session QApplication crashes the interpreter at exit.
-            dialog.close()
-            dialog.deleteLater()
-            window.deleteLater()
-            qapp.processEvents()
+        # Both native textures represent the same 8-bit display values.
+        display = np.array([1, 117, 255], dtype=np.float32)
+        ramp = (_ramp(frames, 'dct') * 255).astype(np.uint8)
+        expected = ((display + ramp[..., None]) * 0.5).astype(np.uint8)
+        assert exported.dtype == np.uint8
+        np.testing.assert_array_equal(exported, expected)
 
-    def test_uint16_result_is_scaled_not_clipped(self, qapp):
-        base = np.full((240, 320, 3), 30000, np.uint16)
-        out = self._overlay(base, qapp)
-        assert out.dtype == np.uint8
-        # 30000/257 = 116 -> blended with the colour map at 50% stays mid-range;
-        # the old code clipped 30000 to 255 and produced an all-white image.
-        assert out.mean() < 200, "16-bit overlay blew out to white"
+        preview = dialog.preview_lbl.pixmap().toImage().convertToFormat(QImage.Format.Format_BGR888)
+        assert (preview.height(), preview.width()) == expected.shape[:2]
+        pixels = np.frombuffer(preview.constBits().asstring(preview.sizeInBytes()), dtype=np.uint8)
+        rows = pixels.reshape(preview.height(), preview.bytesPerLine())
+        np.testing.assert_array_equal(rows[:, :preview.width() * 3].reshape(expected.shape), expected)
 
-    def test_uint8_result_unchanged(self, qapp):
-        base = np.full((240, 320, 3), 120, np.uint8)
-        out = self._overlay(base, qapp)
-        assert out.dtype == np.uint8
-        assert 0 < out.mean() < 255
+    def test_uint16_result_is_scaled_not_clipped(self, depth_dialog, qapp, monkeypatch, tmp_path):
+        self._check_overlay(depth_dialog, qapp, monkeypatch, tmp_path, [200, 30000, 65535], np.uint16)
+
+    def test_uint8_result_unchanged(self, depth_dialog, qapp, monkeypatch, tmp_path):
+        self._check_overlay(depth_dialog, qapp, monkeypatch, tmp_path, [1, 117, 255], np.uint8)
 
 
 class TestScaleBarCalibration:

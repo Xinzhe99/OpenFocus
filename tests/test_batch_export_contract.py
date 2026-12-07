@@ -326,23 +326,28 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
     initial_results, final_buttons, competing_dialogs = [], [], []
     errors = []
     first_output = output / 'capture_first.png'
+    exec_message = QMessageBox.exec
+
+    def exec_and_dismiss_busy_warning(dialog):
+        if dialog.windowTitle() == trans.t('batch_running_title'):
+            competing_dialogs.append((dialog.icon(), dialog.text(), dialog.informativeText()))
+            QTimer.singleShot(0, dialog.accept)
+        return exec_message(dialog)
+
+    monkeypatch.setattr(QMessageBox, 'exec', exec_and_dismiss_busy_warning)
 
     def interact():
         dialog = qapp.activeModalWidget()
         if isinstance(dialog, QMessageBox):
             buttons = {button.text(): button for button in dialog.buttons()}
             if dialog.windowTitle() == trans.t('batch_error_title') or (
-                not initial_results and dialog.windowTitle() != trans.t('batch_running_title')
-                and not first_output.exists()
+                not initial_results and not first_output.exists()
             ):
                 errors.append(dialog.informativeText())
                 dialog.accept()
                 loop.quit()
                 return
-            if dialog.windowTitle() == trans.t('batch_running_title'):
-                competing_dialogs.append(dialog.windowTitle())
-                dialog.accept()
-            elif not initial_results:
+            if not initial_results:
                 initial_results.append((manager.last_results, first_output.read_bytes(), buttons.keys()))
                 damaged.write_bytes(repaired)
                 removed.rmdir()
@@ -350,12 +355,10 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
                 settings['runtime_settings']['thread_count'] = 3
                 window.use_gpu = True
                 poll.stop()
-                QTimer.singleShot(0, poll.start)
                 manager.start_batch_processing(paths, 'custom', str(output), settings)
+                poll.start()
                 retry = buttons.get(trans.t('batch_retry_failed'))
                 (retry or dialog.button(QMessageBox.StandardButton.Ok)).click()
-                if retry:
-                    retry.click()
             else:
                 final_buttons.append((dialog.windowTitle(), set(buttons)))
                 dialog.button(QMessageBox.StandardButton.Ok).click()
@@ -387,7 +390,8 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
         loop.exec()
         assert not errors, errors
         assert deadline.isActive(), (processed, initial_results, final_buttons, manager.last_error)
-        assert competing_dialogs == [trans.t('batch_running_title')]
+        assert competing_dialogs == [(QMessageBox.Icon.Warning, trans.t('batch_running_text'),
+                                      trans.t('batch_running_info'))]
         initial, original_content, initial_buttons = initial_results[0]
         assert (initial['counts']['success'], initial['counts']['failed']) == (1, 2)
         assert trans.t('batch_retry_failed') in initial_buttons

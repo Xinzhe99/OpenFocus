@@ -511,7 +511,12 @@ def test_workspace_uses_only_explicit_planar_placements(qapp, monkeypatch):
     parent = QWidget()
     dialog = mosaic.MosaicDialog(parent)
     calls = []
-    monkeypatch.setattr(dialog, '_run', lambda operation, *_: operation(None, None))
+
+    def run_alignment(operation, status, success, *, telemetry_feature):
+        assert telemetry_feature == 'stitch'
+        operation(None, None)
+
+    monkeypatch.setattr(dialog, '_run', run_alignment)
     monkeypatch.setattr(mosaic, 'auto_align', lambda *_, **options: calls.append(options))
     try:
         frames = [make_frame(str(i), np.zeros((32, 40, 3), np.uint8)) for i in range(4)]
@@ -594,7 +599,12 @@ def test_suffixless_mosaic_name_uses_the_selected_filter(qapp, tmp_path, monkeyp
     dialog = MosaicDialog(parent)
     try:
         dialog._append_frames([make_frame('a', np.zeros((20, 40, 3), np.uint8))])
-        monkeypatch.setattr(dialog, '_run', lambda operation, *_: started.append(operation))
+
+        def capture_export(operation, status, success, *, telemetry_feature):
+            assert telemetry_feature == 'stitch'
+            started.append(operation)
+
+        monkeypatch.setattr(dialog, '_run', capture_export)
         dialog._save()
         assert len(started) == 1
         written = []
@@ -726,21 +736,23 @@ def test_real_export_committed_before_cancel_reports_success(qapp, tmp_path, mon
     from contextlib import nullcontext
     from PyQt6.QtWidgets import QWidget
     from dialogs import mosaic
+    from utils import feature_telemetry
 
     path = tmp_path / 'saved.png'
     parent = QWidget()
     dialog = mosaic.MosaicDialog(parent)
-    operations, results, cancelled = [], [], []
+    results, cancelled, events = [], [], []
     monkeypatch.setattr(mosaic, 'heavy_job', lambda *_: nullcontext())
     monkeypatch.setattr(mosaic, 'remember_image_save', lambda *_: None)
     monkeypatch.setattr(mosaic.FileDialog, 'getSaveFileName',
                         lambda *_: (str(path), 'PNG image (*.png)'))
-    monkeypatch.setattr(dialog, '_run', lambda operation, status, complete: operations.append((operation, complete)))
+    monkeypatch.setattr(mosaic._Worker, 'start', lambda self: None)
+    monkeypatch.setattr(feature_telemetry, 'is_feature_telemetry_enabled', lambda: True)
+    monkeypatch.setattr(feature_telemetry, 'record_feature_event', lambda **event: events.append(event))
     try:
         dialog._append_frames([make_frame('source', np.full((8, 8, 3), 100, np.uint8))])
         dialog._save()
-        operation, complete = operations[0]
-        worker = mosaic._Worker(operation)
+        worker = dialog.worker
         writer = mosaic.imwrite_auto
         def write_then_cancel(*args, **kwargs):
             success = writer(*args, **kwargs)
@@ -750,11 +762,14 @@ def test_real_export_committed_before_cancel_reports_success(qapp, tmp_path, mon
         worker.result.connect(results.append)
         worker.cancelled.connect(lambda: cancelled.append(True))
         worker.run()
+        worker.finished.emit()
         assert path.exists()
         assert cv2.imread(str(path)) is not None
         assert not cancelled and len(results) == 1
-        complete(results[0])
         assert str(path) in dialog.status.text()
+        assert [(event['feature'], event['outcome'], event['source']) for event in events] == [
+            ('stitch', 'success', 'gui'),
+        ]
     finally:
         dialog.close()
         parent.close()
