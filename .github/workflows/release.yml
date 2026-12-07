@@ -546,7 +546,7 @@ jobs:
           retention-days: 7
 
   release:
-    name: Publish GitHub Release
+    name: ${{ needs.prepare.outputs.tag == 'v2.1.5' && 'Verify GitHub release draft' || 'Publish GitHub Release' }}
     needs: [prepare, release-tests, build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     # Tags only: a workflow_dispatch run on a branch uploads downloadable
@@ -689,25 +689,18 @@ jobs:
               exit 1
             fi
           done
-          if [ "$tag" = v2.1.4 ]; then
-            for platform in windows-x64 macos-arm64 linux-x86_64; do
-              name="OpenFocus-${tag}-${platform}-from-v2.1.3.ofdelta.zip"
-              if [ ! -s "release/$name" ]; then
-                echo "::error::Missing or empty v2.1.3 update delta: $name"
-                exit 1
-              fi
-            done
-          fi
           python tools/release_archives.py verify-stage \
             --manifest "$manifest" --dir release
           echo "Release files (parts and whole assets):"
           find release -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
           ls -lh release/
 
-      - name: Verify and publish release
+      - name: Stage and verify release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
-        run: python -m tools.publish_release --directory release --notes release_notes.md
+        run: >-
+          python -m tools.publish_release --directory release --notes release_notes.md
+          ${{ needs.prepare.outputs.tag == 'v2.1.5' && '--keep-draft' || '' }}

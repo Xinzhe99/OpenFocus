@@ -56,7 +56,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.4** brings GPU-accelerated OpenFocus A/B/C fusion, interactive Live Preview, 3D surface and HTML5 depth export, per-frame exclusion masks, stack video export, OME-TIFF & calibrated microscope scan stitching, monitor ICC color management, darktable CLI integration, and an on-demand 2K demo stack. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
+> **OpenFocus 2.1.5** adds desktop service announcements and in-app confirmation of updated account terms, fixes repeated crash report prompts, and offers an incremental update for eligible OpenFocus 2.1.4 installations on Windows x64, macOS Apple Silicon, and Linux x86-64. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
 
 📸 If you publish images created with OpenFocus, please consider adding a note such as:
 
