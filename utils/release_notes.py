@@ -9,6 +9,80 @@ import re
 LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl")
 
 RELEASE_NOTES = {
+    "2.1.4": {
+        "en": """- Unchecked source frames are left out of the preview, sharpness curve and stack exports. Use Match Frame Sizes (Crop Only) to center-crop frames to common dimensions without registration.
+- Export stack videos from the desktop or CLI. Choose frame stride, target duration, holds, repeats and output size. The desktop shows which codecs your encoder supports.
+- Restore render queues and substack plans after restarting. Retry failed batch and Watch Folder jobs. Retouch adds an undo memory budget, checkpoint previews and configurable depth overlays.
+- Inspect developed RAW pixels at 1:1. Rotate and pan the 3D depth surface, preview stereo exports and save meshes as binary STL.
+- Load the new 2K demo stack on demand. The photographs are credited to ©悦悦GAKU.
+- Interrupted update downloads can resume. Eligible OpenFocus 2.1.3 builds on Windows x64, macOS Apple Silicon and Linux x86-64 can use a smaller in-app update.""",
+        "zh": """- 取消勾选的源帧会从预览、清晰度曲线和堆栈导出中移除。使用配准下拉菜单中的「统一画幅（仅裁切）」可将图像居中裁切到相同尺寸，无需配准。
+- 桌面端与 CLI 均可导出堆栈视频，支持抽帧步长、目标时长、首尾定格、循环次数和输出尺寸。桌面端会显示当前编码器支持的格式。
+- 重启后可恢复渲染队列和子堆栈计划，也可重试批处理和监控文件夹中的失败任务。修图支持设置撤销内存预算、查看检查点详情和调整深度叠加样式。
+- RAW 显影支持 1:1 检查显影后的像素。3D 深度曲面支持旋转和平移，可预览立体图像并将网格保存为二进制 STL。
+- 新的 2K 示例图像栈按需下载，照片署名为 ©悦悦GAKU。
+- 更新下载中断后可续传。Windows x64、Apple 芯片 Mac 和 Linux x86-64 上符合条件的 OpenFocus 2.1.3 可在应用内使用体积更小的增量更新。""",
+        "ja": """- チェックを外したソース画像はプレビュー、鮮鋭度グラフ、スタックの書き出しから除外されます。切り抜きのみのモードで、位置合わせをせずに中央を同じサイズに切り抜けます。
+- デスクトップと CLI でスタックを動画に書き出せます。フレーム間隔、目標時間、先頭と末尾の停止時間、繰り返し、出力サイズを設定できます。デスクトップには利用できるコーデックが表示されます。
+- 再起動後にレンダーキューとサブスタックの計画を復元し、失敗した一括処理や監視フォルダーの処理を再試行できます。レタッチでは取り消し履歴のメモリ上限、チェックポイントの詳細、深度オーバーレイを設定できます。
+- 現像済み RAW を 1:1 で確認できます。3D 深度サーフェスの回転や移動、ステレオ書き出しのプレビュー、バイナリ STL の保存に対応しました。
+- 新しい 2K デモスタックを必要なときにダウンロードできます。写真は ©悦悦GAKU です。
+- 中断した更新を再開できます。対応する Windows x64、Apple シリコン搭載 Mac、Linux x86-64 の OpenFocus 2.1.3 では、アプリ内から小さい差分更新を利用できます。""",
+        "es": """- Los fotogramas desmarcados se excluyen de la vista previa, la curva de nitidez y la exportación de pilas. El modo de solo recorte centra todos los fotogramas al mismo tamaño sin alinearlos.
+- Exporta pilas a vídeo desde la aplicación o la CLI. Ajusta el intervalo entre fotogramas, la duración, las pausas, las repeticiones y el tamaño. La aplicación muestra los códecs disponibles.
+- Recupera la cola de renderizado y los planes de subpilas al reiniciar. Reintenta los trabajos fallidos de lotes o carpetas vigiladas. El retoque ofrece un límite de memoria para deshacer, detalles de los puntos de control y una superposición de profundidad configurable.
+- Inspecciona el RAW revelado a 1:1. Gira y desplaza la superficie 3D, previsualiza la exportación estéreo y guarda mallas como STL binario.
+- Descarga bajo demanda la nueva pila de demostración 2K, con fotografías de ©悦悦GAKU.
+- Las descargas de actualizaciones interrumpidas se pueden reanudar. Las instalaciones compatibles de OpenFocus 2.1.3 en Windows x64, macOS con Apple Silicon y Linux x86-64 pueden usar una actualización incremental desde la aplicación.""",
+        "de": """- Abgewählte Quellbilder entfallen in Vorschau, Schärfekurve und Stapelexport. Der Modus zum reinen Zuschneiden bringt die Bilder ohne Ausrichtung mittig auf dieselbe Größe.
+- Exportieren Sie Stapel am Desktop oder per CLI als Video. Stellen Sie Bildintervall, Zieldauer, Standzeiten, Wiederholungen und Ausgabegröße ein. Die Desktop-App zeigt verfügbare Codecs an.
+- Stellen Sie Renderwarteschlangen und Teilstapelpläne nach einem Neustart wieder her. Fehlgeschlagene Stapelaufträge und Aufgaben aus überwachten Ordnern sind erneut ausführbar. Die Retusche bietet ein Speicherbudget für Rückgängig, Details zu Checkpoints und anpassbare Tiefenüberlagerungen.
+- Prüfen Sie entwickelte RAW-Pixel in 1:1. Drehen und verschieben Sie die 3D-Tiefenfläche, prüfen Sie Stereoexporte in der Vorschau und speichern Sie Netze als binäre STL-Dateien.
+- Laden Sie den neuen 2K-Demostapel bei Bedarf herunter. Die Fotos stammen von ©悦悦GAKU.
+- Unterbrochene Update-Downloads lassen sich fortsetzen. Geeignete OpenFocus-2.1.3-Installationen für Windows x64, macOS mit Apple-Chip und Linux x86-64 können kleinere Updates direkt in der App laden.""",
+        "fr": """- Les images décochées sont exclues de l’aperçu, de la courbe de netteté et des exports de pile. Le mode recadrage seul centre les images aux mêmes dimensions sans alignement.
+- Exportez une pile en vidéo depuis l’application ou la CLI. Réglez le pas entre les images, la durée cible, les pauses, le nombre de répétitions et la taille de sortie. L’application affiche les codecs disponibles.
+- Retrouvez la file de rendu et les plans de sous-piles après redémarrage. Relancez les tâches par lot ou les dossiers surveillés en échec. La retouche propose un budget mémoire pour l’annulation, les détails des points de reprise et un calque de profondeur réglable.
+- Inspectez les pixels RAW développés à l’échelle 1:1. Faites pivoter et glisser la surface 3D, prévisualisez les exports stéréo et enregistrez les maillages en STL binaire.
+- Téléchargez à la demande la nouvelle pile de démonstration 2K, photographiée par ©悦悦GAKU.
+- Les téléchargements de mise à jour interrompus peuvent reprendre. Les versions compatibles d’OpenFocus 2.1.3 pour Windows x64, macOS avec puce Apple et Linux x86-64 peuvent utiliser une mise à jour incrémentielle dans l’application.""",
+        "ru": """- Кадры со снятым флажком исключаются из предпросмотра, графика резкости и экспорта стека. Режим обрезки по центру приводит кадры к общему размеру без выравнивания.
+- Экспортируйте стеки в видео из приложения или CLI. Настраивайте шаг кадров, длительность, паузы, повторы и размер. В приложении видны доступные кодеки.
+- После перезапуска восстанавливаются очередь рендеринга и планы подстеков. Неудачные задания пакетной обработки и наблюдения за папками можно повторить. Для ретуши доступны лимит памяти истории отмены, просмотр контрольных точек и настройки слоя глубины.
+- Просматривайте проявленные RAW в масштабе 1:1. Вращайте и перемещайте 3D-поверхность, проверяйте стереоэкспорт перед сохранением и записывайте сетки в двоичный STL.
+- Новый демонстрационный стек 2K загружается по запросу. Автор фотографий — ©悦悦GAKU.
+- Прерванную загрузку обновления можно продолжить. Поддерживаемые сборки OpenFocus 2.1.3 для Windows x64, Mac с чипом Apple и Linux x86-64 могут загрузить компактное обновление из приложения.""",
+        "ko": """- 체크를 해제한 원본 프레임은 미리보기, 선명도 곡선, 스택 내보내기에서 제외됩니다. 자르기 전용 모드는 정합 없이 중앙을 같은 크기로 자릅니다.
+- 데스크톱과 CLI에서 스택을 동영상으로 내보낼 수 있습니다. 프레임 간격, 목표 재생 시간, 정지 시간, 반복 횟수, 출력 크기를 설정할 수 있습니다. 데스크톱에 사용 가능한 코덱이 표시됩니다.
+- 다시 시작한 뒤 렌더링 대기열과 하위 스택 계획을 복원하고, 실패한 일괄 처리와 폴더 감시 작업을 다시 실행할 수 있습니다. 리터치에 실행 취소 메모리 한도, 체크포인트 상세 보기, 깊이 오버레이 설정이 추가되었습니다.
+- 현상된 RAW 픽셀을 1:1로 확인할 수 있습니다. 3D 깊이 표면을 회전하고 이동하거나 스테레오 결과를 미리 보고 메시를 바이너리 STL로 저장할 수 있습니다.
+- 새로운 2K 데모 스택은 필요할 때 다운로드합니다. 사진은 ©悦悦GAKU 제공입니다.
+- 중단된 업데이트 다운로드를 재개할 수 있습니다. Windows x64, Apple Silicon Mac, Linux x86-64의 지원되는 OpenFocus 2.1.3은 앱에서 더 작은 증분 업데이트를 사용할 수 있습니다.""",
+        "pt": """- Quadros desmarcados são excluídos da prévia, da curva de nitidez e das exportações da pilha. O modo de recorte central deixa os quadros com o mesmo tamanho sem alinhá-los.
+- Exporte pilhas para vídeo pelo aplicativo ou pela CLI. Ajuste o intervalo entre quadros, a duração, as pausas, as repetições e o tamanho. O aplicativo mostra os codecs disponíveis.
+- Recupere filas de renderização e planos de subpilhas ao reiniciar. Repita os trabalhos que falharam em lotes ou pastas monitoradas. O retoque inclui limite de memória para desfazer, detalhes de pontos de restauração e sobreposição de profundidade ajustável.
+- Inspecione os pixels RAW revelados em 1:1. Gire e desloque a superfície 3D, visualize as exportações estéreo e salve malhas em STL binário.
+- Baixe sob demanda a nova pilha de demonstração 2K, com fotos de ©悦悦GAKU.
+- Downloads de atualização interrompidos podem continuar. Instalações compatíveis do OpenFocus 2.1.3 no Windows x64, macOS com Apple Silicon e Linux x86-64 podem usar uma atualização incremental pelo aplicativo.""",
+        "it": """- I fotogrammi deselezionati vengono esclusi dall’anteprima, dalla curva di nitidezza e dalle esportazioni dello stack. La modalità di solo ritaglio centra i fotogrammi e li porta alle stesse dimensioni senza allinearli.
+- Esporta gli stack video dall’applicazione o dalla CLI. Imposta il passo dei fotogrammi, la durata, le pause, le ripetizioni e la dimensione. L’applicazione mostra i codec disponibili.
+- Ripristina la coda di rendering e i piani dei sottostack al riavvio. Riprova i lavori non riusciti nelle elaborazioni in serie e nelle cartelle monitorate. Il ritocco offre un limite di memoria per l’annullamento, dettagli dei punti di ripristino e una sovrapposizione della profondità regolabile.
+- Esamina i pixel RAW sviluppati in scala 1:1. Ruota e sposta la superficie 3D, controlla le anteprime stereo e salva le mesh in STL binario.
+- Scarica su richiesta il nuovo stack dimostrativo 2K, con fotografie di ©悦悦GAKU.
+- I download interrotti possono riprendere. Le installazioni compatibili di OpenFocus 2.1.3 su Windows x64, macOS con Apple Silicon e Linux x86-64 possono usare un aggiornamento incrementale nell’applicazione.""",
+        "nl": """- Uitgevinkte bronbeelden blijven buiten de voorvertoning, scherptecurve en stapelexport. Snijd beelden gecentreerd bij tot dezelfde afmetingen zonder ze uit te lijnen.
+- Exporteer stapels als video vanuit de app of CLI. Stel het beeldinterval, de duur, pauzes, herhalingen en afmetingen in. De app toont de beschikbare codecs.
+- Herstel renderwachtrijen en plannen voor deelstapels na een herstart. Probeer mislukte batch- en bewakingstaken opnieuw. Retouche biedt een geheugenlimiet voor ongedaan maken, details van herstelpunten en een instelbare dieptelaag.
+- Bekijk ontwikkelde RAW-pixels op 1:1. Draai en verschuif het 3D-diepteoppervlak, bekijk stereo-export vooraf en sla mazen op als binaire STL.
+- Download de nieuwe 2K-demostapel wanneer je die nodig hebt. De foto’s zijn van ©悦悦GAKU.
+- Onderbroken updatedownloads kunnen worden hervat. Geschikte installaties van OpenFocus 2.1.3 op Windows x64, macOS met Apple Silicon en Linux x86-64 kunnen een kleinere update via de app downloaden.""",
+        "pl": """- Odznaczone klatki są pomijane w podglądzie, na wykresie ostrości i w eksporcie stosu. Tryb samego kadrowania przycina obrazy od środka do wspólnych wymiarów bez wyrównywania.
+- Eksportuj stos jako film z aplikacji lub CLI. Ustaw odstęp klatek, czas trwania, pauzy, liczbę powtórzeń i rozmiar. Aplikacja pokazuje dostępne kodeki.
+- Przywracaj kolejkę renderowania i plany podstosów po restarcie. Ponawiaj nieudane zadania wsadowe i zadania w obserwowanych folderach. Retusz pozwala ustawić limit pamięci dla cofania, sprawdzić punkty przywracania i dostosować nakładkę głębi.
+- Oglądaj wywołane pliki RAW w skali 1:1. Obracaj i przesuwaj powierzchnię 3D, sprawdzaj podgląd stereo i zapisuj siatki w binarnym formacie STL.
+- Pobierz na żądanie nowy stos demonstracyjny 2K ze zdjęciami ©悦悦GAKU.
+- Przerwane pobieranie aktualizacji można wznowić. Obsługiwane instalacje OpenFocus 2.1.3 na Windows x64, macOS z układem Apple Silicon i Linux x86-64 mogą pobrać mniejszą aktualizację z aplikacji.""",
+    },
     "2.1.3": {
         "en": """- Export input or registered image stacks as video from File → Save Stack.
 - Drag across the source list to select frames, use a selected checkbox or Space to toggle their inclusion in rendering, and use Ctrl+Drag to reorder. Labels can use timestamps from filenames. You can also copy source paths or reveal the files.

@@ -689,11 +689,11 @@ jobs:
               exit 1
             fi
           done
-          if [ "$tag" = v2.1.2 ]; then
+          if [ "$tag" = v2.1.4 ]; then
             for platform in windows-x64 macos-arm64 linux-x86_64; do
-              name="OpenFocus-${tag}-${platform}-from-v2.1.1.ofdelta.zip"
+              name="OpenFocus-${tag}-${platform}-from-v2.1.3.ofdelta.zip"
               if [ ! -s "release/$name" ]; then
-                echo "::error::Missing or empty v2.1.1 update delta: $name"
+                echo "::error::Missing or empty v2.1.3 update delta: $name"
                 exit 1
               fi
             done

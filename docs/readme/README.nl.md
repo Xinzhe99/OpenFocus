@@ -56,7 +56,7 @@
 ## 📢 Nieuws
 
 > [!NOTE]
-> **OpenFocus 2.1.3+** biedt GPU-versnelde OpenFocus A/B/C-fusie, interactieve Live Preview, 3D-oppervlak en HTML5-diepte-export, uitsluitingsmaskers per frame, stapelvideo-export, OME-TIFF & gekalibreerde microscoop-stitching, ICC-kleurbeheer, darktable CLI-integratie en de 2K-demostapel op aanvraag. [Downloaden](https://openfocus.top/#download) · [Changelog](../../CHANGELOG.md)
+> **OpenFocus 2.1.4** biedt GPU-versnelde OpenFocus A/B/C-fusie, interactieve Live Preview, 3D-oppervlak en HTML5-diepte-export, uitsluitingsmaskers per frame, stapelvideo-export, OME-TIFF & gekalibreerde microscoop-stitching, ICC-kleurbeheer, darktable CLI-integratie en de 2K-demostapel op aanvraag. [Downloaden](https://openfocus.top/#download) · [Changelog](../../CHANGELOG.md)
 
 📸 Als je beelden publiceert die met OpenFocus zijn gemaakt, stellen we een vermelding zoals deze erg op prijs (optioneel):
 

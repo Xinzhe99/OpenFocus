@@ -56,7 +56,7 @@
 ## 📢 Novità
 
 > [!NOTE]
-> **OpenFocus 2.1.3+** introduce OpenFocus A/B/C accelerato da GPU, Live Preview interattivo, esportazione di profondità 3D e HTML5, maschere di esclusione per fotogramma, esportazione video dello stack, OME-TIFF e stitching calibrato da microscopio, gestione colore ICC, integrazione CLI darktable e stack demo 2K su richiesta. [Scarica](https://openfocus.top/#download) · [Changelog](../../CHANGELOG.md)
+> **OpenFocus 2.1.4** introduce OpenFocus A/B/C accelerato da GPU, Live Preview interattivo, esportazione di profondità 3D e HTML5, maschere di esclusione per fotogramma, esportazione video dello stack, OME-TIFF e stitching calibrato da microscopio, gestione colore ICC, integrazione CLI darktable e stack demo 2K su richiesta. [Scarica](https://openfocus.top/#download) · [Changelog](../../CHANGELOG.md)
 
 📸 Se pubblichi immagini create con OpenFocus, considera di aggiungere una nota come:
 

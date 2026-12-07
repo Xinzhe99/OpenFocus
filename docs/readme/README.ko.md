@@ -56,7 +56,7 @@
 ## 📢 새 소식
 
 > [!NOTE]
-> **OpenFocus 2.1.3+**는 GPU 가속 OpenFocus A/B/C, 인터랙티브 라이브 미리보기, 3D 표면 및 HTML5 깊이 내보내기, 프레임별 제외 마스크, 스택 비디오 내보내기, OME-TIFF·현미경 스캔 스티칭, 모니터 ICC 색상 관리, darktable CLI 연동, 온디맨드 2K 데모 스택을 제공합니다. [다운로드](https://openfocus.top/#download) · [변경 기록](../../CHANGELOG.md)
+> **OpenFocus 2.1.4**는 GPU 가속 OpenFocus A/B/C, 인터랙티브 라이브 미리보기, 3D 표면 및 HTML5 깊이 내보내기, 프레임별 제외 마스크, 스택 비디오 내보내기, OME-TIFF·현미경 스캔 스티칭, 모니터 ICC 색상 관리, darktable CLI 연동, 온디맨드 2K 데모 스택을 제공합니다. [다운로드](https://openfocus.top/#download) · [변경 기록](../../CHANGELOG.md)
 
 📸 OpenFocus로 만든 이미지를 공개할 때 아래와 같이 출처를 남겨주시면 감사하겠습니다(선택 사항):
 

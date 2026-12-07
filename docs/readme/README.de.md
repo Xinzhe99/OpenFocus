@@ -56,7 +56,7 @@
 ## 📢 Neuigkeiten
 
 > [!NOTE]
-> **OpenFocus 2.1.3+** bringt GPU-beschleunigtes OpenFocus A/B/C, interaktive Live-Vorschau, 3D-Oberflächen & interaktiven HTML5-Tiefenexport, bildweise Ausschlussmasken, Stapel-Videoexport, OME-TIFF & kalibriertes Scan-Stitching, Monitor-ICC-Farbmanagement, darktable-CLI-Integration und einen 2K-Demostapel auf Abruf. [Download](https://openfocus.top/#download) · [Änderungsprotokoll](../../CHANGELOG.md)
+> **OpenFocus 2.1.4** bringt GPU-beschleunigtes OpenFocus A/B/C, interaktive Live-Vorschau, 3D-Oberflächen & interaktiven HTML5-Tiefenexport, bildweise Ausschlussmasken, Stapel-Videoexport, OME-TIFF & kalibriertes Scan-Stitching, Monitor-ICC-Farbmanagement, darktable-CLI-Integration und einen 2K-Demostapel auf Abruf. [Download](https://openfocus.top/#download) · [Änderungsprotokoll](../../CHANGELOG.md)
 
 📸 Wenn du mit OpenFocus erstellte Bilder veröffentlichst, freuen wir uns (optional) über diesen Hinweis:
 

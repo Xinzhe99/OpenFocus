@@ -56,7 +56,7 @@
 ## 📢 Aktualności
 
 > [!NOTE]
-> **OpenFocus 2.1.3+** wprowadza akcelerację GPU dla OpenFocus A/B/C, interaktywny Live Preview, eksport głębi 3D i HTML5, maski wykluczeń na klatkę, eksport wideo stosu, OME-TIFF i kalibrowane zszywanie mikroskopowe, zarządzanie kolorem ICC, integrację darktable CLI oraz stos demo 2K na żądanie. [Pobierz](https://openfocus.top/#download) · [Lista zmian](../../CHANGELOG.md)
+> **OpenFocus 2.1.4** wprowadza akcelerację GPU dla OpenFocus A/B/C, interaktywny Live Preview, eksport głębi 3D i HTML5, maski wykluczeń na klatkę, eksport wideo stosu, OME-TIFF i kalibrowane zszywanie mikroskopowe, zarządzanie kolorem ICC, integrację darktable CLI oraz stos demo 2K na żądanie. [Pobierz](https://openfocus.top/#download) · [Lista zmian](../../CHANGELOG.md)
 
 📸 Publikując obrazy utworzone w OpenFocus, rozważ dodanie adnotacji (opcjonalnie):
 
