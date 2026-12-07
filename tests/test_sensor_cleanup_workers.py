@@ -167,7 +167,7 @@ def test_gui_render_passes_included_sources_and_reports_orientation(qapp, tmp_pa
     window.image_source_paths = paths
     manager, _ = _patched_render_manager(monkeypatch, window)
     manager.start_render()
-    assert manager.worker.kwargs['source_paths'] == paths
+    assert list(manager.worker.kwargs['source_paths']) == paths
     worker = RenderWorker(*manager.worker.args, **manager.worker.kwargs)
     errors = []
     worker.error_signal.connect(errors.append)

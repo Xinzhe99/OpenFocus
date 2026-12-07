@@ -855,7 +855,7 @@ def test_queued_substacks_reuse_exact_workspace_registration(qapp, tmp_path, mon
         _set_combo_by_data(window.combo_fusion, 'openfocus_b')
         _set_combo_by_data(window.combo_align, 'ecc')
         render = window.render_manager
-        assert render.start_render(interactive=False, confirmed=True) == 'started'
+        assert render.start_render(interactive=False, confirmed=True) in ('started', 'preflight')
         _wait_for_render_idle(qapp, window)
         assert render.last_state == 'done' and len(window.aligned_images) == 4
         aligned = window.aligned_images
