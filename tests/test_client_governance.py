@@ -77,6 +77,7 @@ class Desktop(QMainWindow):
 def desktop(qapp, tmp_path, monkeypatch):
     settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
     monkeypatch.setattr(governance, 'get_settings', lambda: settings)
+    monkeypatch.setattr(governance, 'app_display_version', lambda: '2.1.4')
     previous = trans.current_lang
     trans.set_language('en')
     window = Desktop()
