@@ -142,7 +142,28 @@ class _PackDialog(QDialog):
         super().reject()
 
 
-class AcceleratorBanner(QWidget):
+class InlineBanner(QWidget):
+    def __init__(self, parent):
+        super().__init__(parent)
+        row = make_hbox(self, margins=(8, 2, 8, 2))
+        self.label = _plain_label(self)
+        self.action_button = make_button('', parent=self, object_name='secondaryButton')
+        self.dismiss_button = make_button('', parent=self, object_name='secondaryButton')
+        row.addWidget(self.label, 1)
+        row.addWidget(self.action_button)
+        row.addWidget(self.dismiss_button)
+        self.hide()
+
+    def set_message(self, text, *, action='', dismiss=''):
+        self.label.setText(text)
+        self.action_button.setText(action)
+        self.action_button.setVisible(bool(action))
+        self.dismiss_button.setText(dismiss)
+        self.dismiss_button.setVisible(bool(dismiss))
+        self.setVisible(bool(text))
+
+
+class AcceleratorBanner(InlineBanner):
     installed = pyqtSignal()
 
     def __init__(self, parent):
@@ -150,14 +171,8 @@ class AcceleratorBanner(QWidget):
         self.status = self.job = self.dialog = self._progress = None
         self.error = ''
         self.cancelled = self.offer = False
-        row = make_hbox(self, margins=(8, 2, 8, 2))
-        self.label = _plain_label(self)
-        self.configure = make_button('', self.open_settings, parent=self)
-        self.dismiss = make_button('', self.hide, parent=self)
-        row.addWidget(self.label, 1)
-        row.addWidget(self.configure)
-        row.addWidget(self.dismiss)
-        self.hide()
+        self.action_button.clicked.connect(self.open_settings)
+        self.dismiss_button.clicked.connect(self.hide)
 
     def check_at_startup(self):
         if self.window().isVisible() and self.dialog is None:
@@ -252,8 +267,8 @@ class AcceleratorBanner(QWidget):
         return True
 
     def retranslate(self):
-        self.configure.setText(trans.t('ai_pack_title'))
-        self.dismiss.setText(trans.t('report_not_now'))
+        self.action_button.setText(trans.t('ai_pack_title'))
+        self.dismiss_button.setText(trans.t('report_not_now'))
         status, engines = self.status, ''
         if status and status.supported:
             from fusion_methods.neural_runtime import display_name

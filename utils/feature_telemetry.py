@@ -667,6 +667,7 @@ class FeatureTelemetry:
         self._flush_threshold = max(1, int(flush_threshold))
         self._max_buffer_keys = max(1, int(max_buffer_keys))
         self._enabled, self._explicit_enabled = enabled, enabled is not None
+        self._remote_enabled = True
         self._platform_provider = platform_provider or detect_platform
         self._version_provider = version_provider or normalize_app_version
         self._clock = clock or time.monotonic
@@ -677,17 +678,22 @@ class FeatureTelemetry:
         self._active_cancel: threading.Event | None = None
         self._generation, self._cooldown_until = 0, 0.0
 
+    def _can_collect_locked(self) -> bool:
+        return bool(self._enabled and self._remote_enabled and not self._closed)
+
     def is_enabled(self) -> bool:
         if _env_telemetry_disabled():
             return False
         with self._lock:
+            if not self._remote_enabled or self._closed:
+                return False
             if self._enabled is not None:
-                return self._enabled
+                return self._can_collect_locked()
         resolved = _read_enabled_from_ini_candidates()
         with self._lock:
             if self._enabled is None:
                 self._enabled = resolved
-            return self._enabled
+            return self._can_collect_locked()
 
     def _invalidate_active_locked(self) -> tuple[threading.Timer | None, threading.Event | None]:
         self._generation += 1
@@ -713,17 +719,30 @@ class FeatureTelemetry:
                 self._state_cond.notify_all()
         _cancel_handles(timer_to_cancel, active_cancel)
 
+    def set_remote_telemetry_enabled(self, enabled: bool) -> None:
+        """Apply the server gate without modifying the user's local preference."""
+        with self._lock:
+            if self._remote_enabled == enabled:
+                return
+            self._remote_enabled = enabled
+            if enabled:
+                return
+            timer_to_cancel, active_cancel = self._invalidate_active_locked()
+        _cancel_handles(timer_to_cancel, active_cancel)
+
     def _refresh_headless_enabled(self) -> bool:
         if _env_telemetry_disabled():
             return False
         with self._lock:
+            if not self._remote_enabled:
+                return False
             if self._explicit_enabled:
                 return bool(self._enabled)
         fresh = _read_enabled_from_ini_candidates()
         if not fresh:
             with self._lock:
                 if self._explicit_enabled:
-                    return bool(self._enabled)
+                    return bool(self._enabled and self._remote_enabled)
                 self._enabled = False
                 timer_to_cancel, active_cancel = self._invalidate_active_locked()
             _cancel_handles(timer_to_cancel, active_cancel)
@@ -731,7 +750,7 @@ class FeatureTelemetry:
         with self._lock:
             if not self._explicit_enabled:
                 self._enabled = True
-            return bool(self._enabled)
+            return bool(self._enabled and self._remote_enabled)
 
     def clear(self) -> None:
         with self._lock:
@@ -741,6 +760,7 @@ class FeatureTelemetry:
     def reset(self, *, enabled: bool | None = None) -> None:
         with self._lock:
             self._closed, self._enabled, self._explicit_enabled = False, enabled, enabled is not None
+            self._remote_enabled = True
             self._cooldown_until, self._flush_thread, self._flush_thread_started = 0.0, None, False
             timer_to_cancel, active_cancel = self._invalidate_active_locked()
             self._active_cancel = None
@@ -750,7 +770,7 @@ class FeatureTelemetry:
         if _env_telemetry_disabled():
             return False
         with self._lock:
-            return bool(self._enabled and not self._closed and self._buffer)
+            return self._can_collect_locked() and bool(self._buffer)
 
     def pending_count(self) -> int:
         with self._lock:
@@ -768,7 +788,7 @@ class FeatureTelemetry:
         return max(0.0, self._cooldown_until - self._clock()) if self._cooldown_until > 0.0 else 0.0
 
     def _arm_timer_locked(self) -> None:
-        if self._closed or self._timer is not None or not self._enabled or _env_telemetry_disabled():
+        if self._timer is not None or not self._can_collect_locked() or _env_telemetry_disabled():
             return
         timer = threading.Timer(max(self._flush_interval, self._cooldown_remaining_locked()), self._on_timer)
         timer.daemon, timer.name = True, "feature-telemetry-timer"
@@ -781,7 +801,7 @@ class FeatureTelemetry:
     def _on_timer(self) -> None:
         with self._lock:
             self._timer = None
-            if self._closed or not self._enabled or not self._buffer or _env_telemetry_disabled():
+            if not self._can_collect_locked() or not self._buffer or _env_telemetry_disabled():
                 return
             if self._cooldown_remaining_locked() > 0.0:
                 self._arm_timer_locked()
@@ -807,7 +827,7 @@ class FeatureTelemetry:
         )
         should_flush = False
         with self._lock:
-            if self._closed or not self._enabled:
+            if not self._can_collect_locked():
                 return False
             chunk = 0
             key = self._agg_key(event, chunk)
@@ -861,7 +881,11 @@ class FeatureTelemetry:
                     or (deadline is not None and self._clock() >= deadline) or not self._refresh_headless_enabled()):
                 return False
             with self._lock:
-                return bool(self._enabled and self._generation == generation and self._cooldown_remaining_locked() <= 0.0)
+                return (
+                    bool(self._enabled and self._remote_enabled)
+                    and self._generation == generation
+                    and self._cooldown_remaining_locked() <= 0.0
+                )
 
         all_ok = True
         for batch in batches:
@@ -887,7 +911,7 @@ class FeatureTelemetry:
         if not self._refresh_headless_enabled():
             return None
         with self._lock:
-            if self._closed or not self._enabled or not self._buffer:
+            if not self._can_collect_locked() or not self._buffer:
                 return None
             if self._cooldown_remaining_locked() > 0.0:
                 self._arm_timer_locked()
@@ -913,9 +937,11 @@ class FeatureTelemetry:
                             self._flush_thread, self._flush_thread_started = None, False
                             if self._active_cancel is cancel_event:
                                 self._active_cancel = None
-                            if self._buffer and self._enabled and not self._closed:
-                                continue_flush = (sent and len(self._buffer) >= self._flush_threshold
-                                                  and self._cooldown_remaining_locked() <= 0.0)
+                            if self._buffer and self._can_collect_locked():
+                                continue_flush = (
+                                    sent and len(self._buffer) >= self._flush_threshold
+                                    and self._cooldown_remaining_locked() <= 0.0
+                                )
                                 if not continue_flush:
                                     self._arm_timer_locked()
                             self._state_cond.notify_all()
@@ -953,9 +979,11 @@ class FeatureTelemetry:
                 with self._lock:
                     active = self._flush_thread
                     active_pending = active is not None and (not self._flush_thread_started or active.is_alive())
-                    has_more = bool(self._buffer and self._enabled and not self._closed
-                                    and self._cooldown_remaining_locked() <= 0.0)
-                return False if active_pending else (not has_more)
+                    has_more = (
+                        bool(self._buffer) and self._can_collect_locked()
+                        and self._cooldown_remaining_locked() <= 0.0
+                    )
+                return not (active_pending or has_more)
             first = False
             thread = self.flush_async()
             if thread is None:
@@ -964,12 +992,14 @@ class FeatureTelemetry:
             if thread is None:
                 return True
             with self._lock:
-                while (self._flush_thread is thread and not self._flush_thread_started
-                       and not self._closed and self._enabled and not _env_telemetry_disabled()):
+                while (
+                    self._flush_thread is thread and not self._flush_thread_started
+                    and self._can_collect_locked() and not _env_telemetry_disabled()
+                ):
                     if (remaining := deadline - time.monotonic()) <= 0.0:
                         return False
                     self._state_cond.wait(timeout=remaining)
-                if self._closed or not self._enabled or _env_telemetry_disabled():
+                if not self._can_collect_locked() or _env_telemetry_disabled():
                     return True
                 should_join = self._flush_thread is thread and self._flush_thread_started
             if not should_join:
@@ -989,8 +1019,10 @@ class FeatureTelemetry:
             self._closed = True
             timer_to_cancel, self._timer = self._timer, None
             active_thread, prior_cancel = self._flush_thread, self._active_cancel
-            can_flush = (headless_ok and self._enabled and not _env_telemetry_disabled()
-                         and self._cooldown_remaining_locked() <= 0.0 and bool(self._buffer))
+            can_flush = (
+                headless_ok and self._enabled and self._remote_enabled and not _env_telemetry_disabled()
+                and self._cooldown_remaining_locked() <= 0.0 and bool(self._buffer)
+            )
             if can_flush:
                 self._generation += 1
                 events, shutdown_gen = self._drain_locked()
@@ -1050,6 +1082,11 @@ def get_feature_telemetry() -> FeatureTelemetry:
             if _SINGLETON is None:
                 _SINGLETON = FeatureTelemetry()
     return _SINGLETON
+
+
+def set_remote_telemetry_enabled(enabled: bool) -> None:
+    """Apply the server's feature telemetry gate for the current process."""
+    get_feature_telemetry().set_remote_telemetry_enabled(enabled)
 
 
 def is_feature_telemetry_enabled() -> bool:
