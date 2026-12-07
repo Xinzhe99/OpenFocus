@@ -7,6 +7,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [2.1.5] - 2026-12-08
 
+### Added
+- The desktop app shows service announcements and release recommendations.
+  Signed-in users can review and accept updated terms when the service requires it.
+
 ### Changed
 - Eligible OpenFocus 2.1.4 installations can use an incremental in-app update
   on Windows x64, macOS Apple Silicon, and Linux x86-64. OpenFocus downloads
