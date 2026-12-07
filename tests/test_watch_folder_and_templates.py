@@ -854,6 +854,7 @@ def test_watch_expected_frames_reloads_without_starting(qapp, tmp_path, monkeypa
         dialog.btn_pause.click()
     finally:
         dialog.close()
+        dialog.engine.shutdown()
 
     reopened = watch_folder.WatchFolderDialog()
     original_language = trans.current_lang
@@ -874,6 +875,7 @@ def test_watch_expected_frames_reloads_without_starting(qapp, tmp_path, monkeypa
     finally:
         trans.set_language(original_language)
         reopened.close()
+        reopened.engine.shutdown()
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='NTFS hidden attributes')
