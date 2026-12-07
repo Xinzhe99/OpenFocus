@@ -13,10 +13,12 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtCore import Qt, QThread
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
     QProgressBar,
+    QSlider,
     QWidget,
 )
 
@@ -93,6 +95,7 @@ def test_add_batch_outputs_and_export_records_collapse_into_single_worker_run(qa
     window.fusion_results = []
     window.fusion_result = None
     window.result_control_bar = QWidget(window)
+    window.result_slider = QSlider(window)
     window.lbl_result_img = SimpleNamespace(clear=lambda: None, setText=lambda _t: None,
                                             set_display_pixmap=lambda _p: None)
     window.lbl_result_info = SimpleNamespace(setText=lambda _t: None)
@@ -162,9 +165,9 @@ def test_aligned_stack_click_uses_loading_title_not_retouch(qapp, tmp_path, monk
     window.fusion_results = []
     window.fusion_result = None
     window.registration_results = []
-    from PyQt6.QtWidgets import QSlider
     window.result_slider = QSlider(window)
     window.result_control_bar = QWidget(window)
+    window.lbl_result_info = QLabel(window)
     manager = OutputManager(window)
     window.output_manager = manager
     monkeypatch.setattr(manager, "show_registration_result", lambda _idx: None)
@@ -331,7 +334,10 @@ def test_drag_cleanup_waits_for_native_handoff(qapp, tmp_path, monkeypatch, butt
     monkeypatch.setattr(output_list_mod, 'QDrag', Drag)
     if button_released:
         buttons = iter((Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton))
-        monkeypatch.setattr(output_list_mod, 'QApplication', SimpleNamespace(mouseButtons=lambda: next(buttons)))
+        monkeypatch.setattr(output_list_mod, 'QApplication', SimpleNamespace(
+            mouseButtons=lambda: next(buttons),
+            keyboardModifiers=lambda: Qt.KeyboardModifier.NoModifier,
+        ))
     widget.startDrag(Qt.DropAction.CopyAction)
     assert not path.exists()
 

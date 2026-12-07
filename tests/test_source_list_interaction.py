@@ -869,7 +869,7 @@ def test_real_window_1000_frames_swipe_select_and_batch_check_performance(contro
     frame = np.zeros((16, 16, 3), dtype=np.uint8)
     window.raw_images = [frame] * count
     window.base_images = [frame] * count
-    window.stack_images = [frame] * count
+    window.stack_images = [None] * count
     window.image_filenames = list(names)
     window.image_source_paths = [f"/stack/{n}" for n in names]
     window.image_source_exifs = [b""] * count

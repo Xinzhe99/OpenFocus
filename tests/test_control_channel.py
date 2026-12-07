@@ -143,17 +143,16 @@ def _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=None):
     return window
 
 
-def _destroy_main_window(qapp, window, *, shutdown_timeout=None):
+def _destroy_main_window(qapp, window, *, shutdown_timeout=5.0):
     """Close and actually delete the C++ window, as the fixtures do."""
     from PyQt6 import sip
     from PyQt6.QtCore import QCoreApplication, QEvent
 
     window._force_quit = True
     window.close()
-    if shutdown_timeout is not None:
-        assert wait_until(lambda: getattr(window, '_shutdown_complete', False), timeout=shutdown_timeout), (
-            'OpenFocus did not finish shutting down its workers'
-        )
+    assert wait_until(lambda: getattr(window, '_shutdown_complete', False), timeout=shutdown_timeout), (
+        'OpenFocus did not finish shutting down its workers'
+    )
     window.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     qapp.processEvents()

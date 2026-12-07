@@ -70,6 +70,24 @@ def host(qapp):
     return window
 
 
+@pytest.fixture
+def export_window(qapp):
+    from PyQt6.QtCore import QCoreApplication, QEvent
+
+    window = host(qapp)
+    yield window
+    window._shutting_down = True
+    manager = window.output_manager
+    manager.cancel_stack_thumbnails()
+    worker = manager._stack_thumbnail_worker
+    if worker is not None:
+        assert worker.wait(5000), 'Stack thumbnail did not finish'
+        qapp.processEvents()
+    window.close()
+    window.deleteLater()
+    QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
 def make_stack(path, names=('img1.png', 'img2.png'), dtype=np.uint16):
     path.mkdir(parents=True)
     for index, name in enumerate(names):
@@ -289,6 +307,7 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
 
     from controllers.batch_manager import BatchManager
     from locales import trans
+    from tests.test_control_channel import wait_until
 
     window = QWidget()
     window.render_complete_sound = False
@@ -327,59 +346,68 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
     errors = []
     first_output = output / 'capture_first.png'
     exec_message = QMessageBox.exec
+    active_message = None
 
-    def exec_and_dismiss_busy_warning(dialog):
-        if dialog.windowTitle() == trans.t('batch_running_title'):
+    def respond(dialog, title):
+        if title == trans.t('batch_running_title'):
             competing_dialogs.append((dialog.icon(), dialog.text(), dialog.informativeText()))
-            QTimer.singleShot(0, dialog.accept)
-        return exec_message(dialog)
+            dialog.accept()
+            return
+        buttons = {button.text(): button for button in dialog.buttons()}
+        if title == trans.t('batch_error_title') or (not initial_results and not first_output.exists()):
+            errors.append(dialog.informativeText())
+            dialog.accept()
+            loop.quit()
+            return
+        if not initial_results:
+            initial_results.append((manager.last_results, first_output.read_bytes(), buttons.keys()))
+            damaged.write_bytes(repaired)
+            removed.rmdir()
+            settings['format'] = 'jpg'
+            settings['runtime_settings']['thread_count'] = 3
+            window.use_gpu = True
+            manager.start_batch_processing(paths, 'custom', str(output), settings)
+            retry = buttons.get(trans.t('batch_retry_failed'))
+            (retry or dialog.button(QMessageBox.StandardButton.Ok)).click()
+        else:
+            final_buttons.append((title, set(buttons)))
+            dialog.button(QMessageBox.StandardButton.Ok).click()
 
-    monkeypatch.setattr(QMessageBox, 'exec', exec_and_dismiss_busy_warning)
+    def exec_and_respond(dialog):
+        nonlocal active_message
+        previous_message, active_message = active_message, dialog
+        response_timer = QTimer(dialog)
+        response_timer.setSingleShot(True)
+        title = dialog.windowTitle()
+        response_timer.timeout.connect(lambda: respond(dialog, title))
+        response_timer.start(0)
+        try:
+            return exec_message(dialog)
+        finally:
+            response_timer.stop()
+            active_message = previous_message
 
-    def interact():
-        dialog = qapp.activeModalWidget()
-        if isinstance(dialog, QMessageBox):
-            buttons = {button.text(): button for button in dialog.buttons()}
-            if dialog.windowTitle() == trans.t('batch_error_title') or (
-                not initial_results and not first_output.exists()
-            ):
-                errors.append(dialog.informativeText())
-                dialog.accept()
-                loop.quit()
-                return
-            if not initial_results:
-                initial_results.append((manager.last_results, first_output.read_bytes(), buttons.keys()))
-                damaged.write_bytes(repaired)
-                removed.rmdir()
-                settings['format'] = 'jpg'
-                settings['runtime_settings']['thread_count'] = 3
-                window.use_gpu = True
-                poll.stop()
-                manager.start_batch_processing(paths, 'custom', str(output), settings)
-                poll.start()
-                retry = buttons.get(trans.t('batch_retry_failed'))
-                (retry or dialog.button(QMessageBox.StandardButton.Ok)).click()
-            else:
-                final_buttons.append((dialog.windowTitle(), set(buttons)))
-                dialog.button(QMessageBox.StandardButton.Ok).click()
-        elif entered.is_set() and not release.is_set():
+    monkeypatch.setattr(QMessageBox, 'exec', exec_and_respond)
+
+    def advance():
+        if entered.is_set() and not release.is_set():
             manager._progress_dialog._cancel_btn.click()
             release.set()
-        elif final_buttons and manager._thread is None:
+        elif final_buttons and manager._thread is None and not manager._finishing_batch:
             loop.quit()
 
     poll.setInterval(10)
-    poll.timeout.connect(interact)
+    poll.timeout.connect(advance)
     deadline = QTimer()
     deadline.setSingleShot(True)
 
     def abort():
         poll.stop()
         release.set()
+        window._shutting_down = True
         manager._cancel_running_batch()
-        dialog = qapp.activeModalWidget()
-        if isinstance(dialog, QMessageBox):
-            dialog.reject()
+        if active_message is not None:
+            active_message.reject()
         loop.quit()
 
     deadline.timeout.connect(abort)
@@ -413,8 +441,12 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
         poll.stop()
         deadline.stop()
         release.set()
+        window._shutting_down = True
         manager._teardown_worker()
+        assert wait_until(lambda: manager._thread is None), 'Batch worker did not finish'
         window.close()
+        window.deleteLater()
+        qapp.processEvents()
 
 
 def test_explicit_encoding_and_duplicate_stems_do_not_overwrite(qapp, tmp_path):
@@ -541,8 +573,8 @@ def test_batch_dialog_applies_the_workspace_exposure_reference(qapp, tmp_path):
         window.close()
 
 
-def test_aligned_publication_is_memory_only_and_exports_once(qapp, tmp_path):
-    window = host(qapp)
+def test_aligned_publication_is_memory_only_and_exports_once(export_window, tmp_path):
+    window = export_window
     window.current_folder_path = str(tmp_path)
     frames = [np.full((10, 12, 3), 2000, np.uint16)] * 2
     publish_aligned_stack(window, frames, filenames=['original.tif', 'original.png'])
@@ -556,9 +588,9 @@ def test_aligned_publication_is_memory_only_and_exports_once(qapp, tmp_path):
     assert _read_image_any(str(Path(directory) / 'original.tiff')).dtype == np.uint16
 
 
-def test_save_as_freezes_output_identity_before_dialog(qapp, tmp_path, monkeypatch):
+def test_save_as_freezes_output_identity_before_dialog(export_window, tmp_path, monkeypatch):
     import controllers.output_manager as module
-    window = host(qapp)
+    window = export_window
     a = OutputRecord.create(np.full((8, 8, 3), 1200, np.uint16), 'A')
     b = OutputRecord.create(np.full((8, 8, 3), 3400, np.uint16), 'B')
     item_a = window.output_manager._insert_output(a.image, a.label, a)
@@ -575,9 +607,9 @@ def test_save_as_freezes_output_identity_before_dialog(qapp, tmp_path, monkeypat
     assert a.exported and not b.exported
 
 
-def test_export_records_keeps_folder_artifact_and_baked_pixels(qapp, tmp_path, monkeypatch):
+def test_export_records_keeps_folder_artifact_and_baked_pixels(export_window, tmp_path, monkeypatch):
     import controllers.output_manager as module
-    window = host(qapp)
+    window = export_window
     image = np.full((8, 8, 3), 80, np.uint8)
     record = OutputRecord.create(image, 'historical name', kind='batch', exported=True)
     record.annotations_baked = True
