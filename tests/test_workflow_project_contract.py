@@ -223,17 +223,24 @@ def test_project_roundtrips_per_method_parameters(tmp_path):
     }
 
 
-def test_project_with_permissive_alignment_reopens_strictly(tmp_path):
+@pytest.mark.parametrize(('saved_policy', 'expected_policy'), [
+    ('continue', 'continue'), ('fail', 'fail'), (None, 'fail'),
+])
+def test_project_restores_alignment_failure_policy(tmp_path, saved_policy, expected_policy):
     from main import OpenFocus
     paths = _make_stack(str(tmp_path / 'source'), 2)
     state = project_file._collect_state(_window(paths, str(tmp_path)))
-    state['settings']['registration_parameters']['openfocus'].update(
-        failure_policy='continue', reference_frame=2)
+    registration = state['settings']['registration_parameters']['openfocus']
+    registration['reference_frame'] = 2
+    if saved_policy is None:
+        registration.pop('failure_policy')
+    else:
+        registration['failure_policy'] = saved_policy
     restored = _window(paths, str(tmp_path))
     restored.registration_parameters_for = OpenFocus.registration_parameters_for.__get__(restored)
     project_file._apply_after_load(restored, state)
     parameters = restored.registration_parameters_for('openfocus')
-    assert parameters['failure_policy'] == 'fail' and parameters['reference_frame'] == 2
+    assert parameters['failure_policy'] == expected_policy and parameters['reference_frame'] == 2
     assert project_file._collect_state(restored)['settings']['registration_parameters']['openfocus'] == parameters
 
 

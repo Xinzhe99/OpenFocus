@@ -158,12 +158,13 @@ def test_desktop_render_rejects_permissive_memory_cache():
 
 
 @pytest.mark.parametrize('group_size', [0, 2])
-def test_desktop_batch_reports_rejected_source_without_output(tmp_path, group_size):
+@pytest.mark.parametrize('failure_policy', ['fail', 'continue'])
+def test_desktop_batch_honors_alignment_failure_policy(tmp_path, group_size, failure_policy):
     folder = tmp_path / 'input'
     folder.mkdir()
     for name in ('first.png', 'second.png'):
         assert cv2.imwrite(str(folder / name), np.zeros((40, 40, 3), np.uint8))
-    settings = {'alignment': 'both', 'registration_parameters': {'failure_policy': 'continue'},
+    settings = {'alignment': 'both', 'registration_parameters': {'failure_policy': failure_policy},
                 'fusion_method': 'guided_filter', 'format': 'png', 'group_size': group_size}
     worker = workers.BatchWorker([str(folder)], 'same', str(folder), settings,
                                  thread_count=1, use_gpu=False)
@@ -171,6 +172,12 @@ def test_desktop_batch_reports_rejected_source_without_output(tmp_path, group_si
     worker.finished.connect(results.append)
     worker.run()
     task, = results[0]['tasks']
+    if failure_policy == 'continue':
+        assert task['status'] == 'success'
+        output, = results[0]['outputs']
+        assert task['artifacts'] == [output]
+        np.testing.assert_array_equal(cv2.imread(output, cv2.IMREAD_UNCHANGED), 0)
+        return
     assert task['status'] == 'failed' and task['artifacts'] == []
     assert 'frame 2: insufficient features' in task['error'] and 'second.png' in task['error']
     assert results[0]['outputs'] == []
