@@ -279,7 +279,8 @@ def focus_measures(G, sigma=None, *, cancelled=None, use_gpu=True, progress=None
             try:
                 E = _fs.create_frame(G.shape, G.dtype)
             except _fs.ScratchSpaceError as exc:
-                log.info('Background focus using CPU bands: %s', exc)
+                # The exception traceback holds this frame and its mapped stack.
+                log.info('Background focus using CPU bands: %s', str(exc))
                 _notify(resource_notice, 'cpu_focus')
         else:
             E = np.empty(G.shape, dtype=G.dtype)
@@ -1296,7 +1297,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, pres
                     resource_preference=resource_preference, required=True, parallel_processed=prepare_workers > 1,
                     progress_callback=None if advance is None else lambda done, total: advance(0.5 * done / total))
             except _fs.ScratchSpaceError as exc:
-                log.info('Background reading aligned sources on demand: %s', exc)
+                log.info('Background reading aligned sources on demand: %s', str(exc))
                 _notify(resource_notice, 'source_on_demand')
     G, frame_medians, valid_ends = _build_gray_stack(
         frames, H, W, near_end, known_far, disk_backed, gpu_focus, prepare_workers,

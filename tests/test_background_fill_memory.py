@@ -209,7 +209,7 @@ def preservation_scene():
 
 @pytest.mark.parametrize("energy_scratch_fails", [False, True])
 def test_deep_stack_keeps_pixels_and_diagnostics_with_disk_backed_focus(
-    preservation_scene, tmp_path, monkeypatch, energy_scratch_fails,
+    preservation_scene, tmp_path, monkeypatch, caplog, energy_scratch_fails,
 ):
     from core import frame_storage
     from core.resource_policy import ProcessBudget, process_budget
@@ -239,12 +239,16 @@ def test_deep_stack_keeps_pixels_and_diagnostics_with_disk_backed_focus(
 
         monkeypatch.setattr(frame_storage, "create_frame", create_with_room_for_one_table)
         expected_notices.append("cpu_focus")
+    caplog.set_level(logging.INFO, logger=bf.log.name)
     with process_budget(ProcessBudget(comfortable_ram=limit, maximum_ram=limit)):
         with frame_storage.scratch_directory(separate=True, explicit_directory=str(tmp_path)):
             actual = bf.replace_background(frames, fused, resource_notice=notices.append)
     assert notices == expected_notices
     _assert_same_result(actual, expected)
     assert not list(tmp_path.glob("openfocus-frame-*.bin"))
+    if energy_scratch_fails:
+        assert any(message.startswith("Background focus using CPU bands: ") and str(tmp_path) in message
+                   for message in caplog.messages)
 
 
 @pytest.mark.parametrize("mode", ["disk", "on_demand", "cpu_fallback", "memory_error"])

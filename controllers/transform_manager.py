@@ -326,7 +326,8 @@ class TransformManager:
                 small = (cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))),
                                     interpolation=cv2.INTER_AREA) if scale < 1.0 else img)
                 gray = small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-                score = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+                deviation = cv2.meanStdDev(cv2.Laplacian(gray, cv2.CV_64F))[1].item()
+                score = deviation * deviation
                 if cacheable:
                     scores[preview] = score
                 values.append(score)

@@ -232,7 +232,7 @@ def _validate_tiles(tiles_list):
 
 
 def _stage_gray(frames, should_cancel, *, threads=1):
-    return common.stage_planes(frames, PAD_ALIGN, should_cancel, threads=threads)
+    return common.stage_planes(frames, PAD_ALIGN, should_cancel, threads=threads, pad_luma=True)
 
 
 def _prepare_inference(frames, model_path, use_gpu, thread_count=None,

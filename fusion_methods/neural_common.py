@@ -369,13 +369,33 @@ def write_luma_plane_fast(raw, dst_plane, normalize_stack, *, ph=0, pw=0,
             _pad_plane_2d(dst_plane, h, wp, ph, 0, pad_mode)
             return
 
+        if not (ph or pw) and (normalize_stack or raw.dtype in (np.uint8, np.float32)):
+            needs_buffer = normalize_stack and raw.dtype != np.float32
+            band_rows = min(h, max(1, (256 * 1024) // max(1, w * 12)))
+
+            def _fill_unpadded(y0, y1, bh, s_arr):
+                band = raw[y0:y1]
+                if not needs_buffer:
+                    return band
+                buf = s_arr[:bh]
+                if raw.dtype == np.uint16:
+                    np.multiply(band, _U16_TO_F32, out=buf, dtype=np.float32)
+                else:
+                    buf[:] = band
+                return buf
+
+            _run_3ch_luma_bands(h, w, 0, band_rows, pad_mode, workers, use_band_threads,
+                                 should_cancel, dst_plane, scratch, np.float32, needs_buffer,
+                                 _fill_unpadded)
+            return
+
     work = working_frame(raw, normalize_stack)
     if ph or pw:
         work = np.pad(work, ((0, ph), (0, pw)) + ((0, 0),) * (work.ndim - 2), mode=pad_mode)
     write_luma_plane(work, dst_plane)
 
 
-def stage_planes(frames, align, should_cancel=None, *, threads=1):
+def stage_planes(frames, align, should_cancel=None, *, threads=1, pad_luma=False):
     """Stage a padded image grid as float32 luma at 0-1."""
     from core.source_frames import resolve_frame
 
@@ -387,28 +407,36 @@ def stage_planes(frames, align, should_cancel=None, *, threads=1):
     normalize_stack = any(frame.dtype == np.uint16 for frame in frames)
     workers = clamp_threads(threads)
     kernels = load_stackmff_kernels()
-    need_scratch = bool(pw) or (kernels is not None and any(
-        f.dtype == np.uint16 or (f.dtype == np.uint8 and normalize_stack) for f in frames))
-    band_rows = min(h, max(1, (256 * 1024) // max(1, wp * 12)))
+    # V3/V4 convert at the logical width: padding BGR first can move pixels
+    # from OpenCV's scalar tail into its SIMD loop and change float rounding.
+    stage_ph, stage_pw = (0, 0) if pad_luma else (ph, pw)
+    stage_w = w + stage_pw
+    need_scratch = bool(stage_pw) or (normalize_stack and (kernels is not None or pad_luma))
+    band_rows = min(h, max(1, (256 * 1024) // max(1, stage_w * 12)))
+
+    def _stage_frame(raw, dst, threads, scratch):
+        write_luma_plane_fast(
+            raw, dst[:h + stage_ph, :stage_w], normalize_stack,
+            ph=stage_ph, pw=stage_pw, pad_mode=mode, threads=threads,
+            should_cancel=should_cancel, kernels=kernels, scratch=scratch)
+        if pad_luma:
+            _pad_plane_2d(dst, h, w, ph, pw, mode)
+
     layer_workers = min(workers, max(1, (len(frames) * h * w) // 4194304)) if h * w >= 32768 else 1
     if layer_workers > 1 and len(frames) >= 4 and all(isinstance(f, np.ndarray) for f in frames):
         def _stage_range(rng):
-            scratch = np.empty((band_rows, wp, 3), dtype=np.float32) if need_scratch else None
+            scratch = np.empty((band_rows, stage_w, 3), dtype=np.float32) if need_scratch else None
             for idx in range(rng[0], rng[1]):
                 cancel(should_cancel)
-                write_luma_plane_fast(
-                    frames[idx], batch[0, idx], normalize_stack, ph=ph, pw=pw, pad_mode=mode,
-                    threads=1, should_cancel=should_cancel, kernels=kernels, scratch=scratch)
+                _stage_frame(frames[idx], batch[0, idx], 1, scratch)
 
         run_neural_ranges(layer_workers, len(frames), _stage_range)
     else:
-        scratch = np.empty((band_rows, wp, 3), dtype=np.float32) if need_scratch else None
+        scratch = np.empty((band_rows, stage_w, 3), dtype=np.float32) if need_scratch else None
         for index, frame in enumerate(frames):
             cancel(should_cancel)
             raw = resolve_frame(frame, should_cancel=should_cancel)
-            write_luma_plane_fast(
-                raw, batch[0, index], normalize_stack, ph=ph, pw=pw, pad_mode=mode,
-                threads=workers, should_cancel=should_cancel, kernels=kernels, scratch=scratch)
+            _stage_frame(raw, batch[0, index], workers, scratch)
             del raw
     cancel(should_cancel)
     return batch
