@@ -49,6 +49,7 @@ _FALLBACK_DEVICE_DOMAIN = b"OpenFocus/account/windows-device-id/v1\0"
 _GUID_PATTERN = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})",
                            re.IGNORECASE | re.ASCII)
 _LEGACY_DEVICE_PATTERN = re.compile(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]")
+_TERMS_VERSION_PATTERN = re.compile(r"[A-Za-z0-9._~-]{1,128}")
 _MAX_RESPONSE = 1024 * 1024
 _MAX_ERROR_RESPONSE = 16 * 1024
 _EMAIL_POLL_INTERVAL = 2
@@ -151,6 +152,21 @@ def _valid_session(value):
             and 0 < expiry < 10**20 and math.isfinite(expiry)
             and isinstance(user, dict) and isinstance(user.get('id'), str)
             and bool(user['id']) and len(user['id']) <= 512)
+
+
+def _valid_terms_version(value):
+    return isinstance(value, str) and _TERMS_VERSION_PATTERN.fullmatch(value) is not None
+
+
+def _accepted_terms_version(terms):
+    if not isinstance(terms, dict):
+        return None
+    accepted_at = terms.get("accepted_at")
+    if (not isinstance(accepted_at, (int, float)) or isinstance(accepted_at, bool)
+            or not 0 < accepted_at < 10**20):
+        return None
+    version = terms.get("version")
+    return version if _valid_terms_version(version) else None
 
 
 def _valid_device_id(value):
@@ -662,6 +678,7 @@ class AccountClient:
                 pass
         self._condition = threading.Condition(threading.RLock())
         self._generation = 0
+        self._account_generation = 0
         self._login_epoch = 0
         self._refreshing = False
         self._last_refresh_error = None
@@ -711,16 +728,25 @@ class AccountClient:
             raise AccountError("invalid_response")
         return result
 
-    def _replace(self, session):
+    def _replace(self, session, *, renewing=False):
         if not _valid_session(session) or session["expires_at"] <= self._clock():
             raise AccountError("invalid_response")
+        if renewing:
+            if session["user"]["id"] != self._session["user"]["id"]:
+                raise AccountError("invalid_response")
+            # Token rotation can omit acceptance metadata for the same account.
+            if "terms" in self._session and "terms" not in session:
+                session = {**session, "terms": self._session["terms"]}
         self.store.save(session)
         self._session = copy.deepcopy(session)
         self._generation += 1
+        if not renewing:
+            self._account_generation += 1
 
     def _invalidate_session(self):
         self._session = None
         self._generation += 1
+        self._account_generation += 1
         self._logout_cleanup_pending = True
         self._condition.notify_all()
 
@@ -1074,17 +1100,7 @@ class AccountClient:
         """Return explicitly recorded acceptance metadata, if supplied by the service."""
         with self._condition:
             terms = self._session.get("terms") if self._session else None
-            if not isinstance(terms, dict):
-                return None
-            accepted_at = terms.get("accepted_at")
-            if (not isinstance(accepted_at, (int, float)) or isinstance(accepted_at, bool)
-                    or not 0 < accepted_at < 10**20 or not math.isfinite(accepted_at)):
-                return None
-            version = terms.get("version")
-            if (not isinstance(version, str) or not 1 <= len(version) <= 128
-                    or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~-" for c in version)):
-                return None
-            return version
+            return _accepted_terms_version(terms)
 
     def current_user(self):
         """Return a detached local user snapshot, without a network request."""
@@ -1148,7 +1164,7 @@ class AccountClient:
             with self._condition:
                 if generation != self._generation:
                     return False
-                self._replace(session)
+                self._replace(session, renewing=True)
                 return True
         except AccountError as exc:
             with self._condition:
@@ -1174,8 +1190,11 @@ class AccountClient:
             if not self._session or self._session["token"] != token:
                 return None
             generation = self._generation
+        return self._authorized_call(method, path, token, generation)
+
+    def _authorized_call(self, method, path, token, generation, *, body=None):
         try:
-            return self._call(method, path, token=token)
+            return self._call(method, path, body=body, token=token)
         except AccountError as exc:
             if exc.status in (401, 403):
                 with self._condition:
@@ -1199,12 +1218,12 @@ class AccountClient:
                 raise
         version = result.get("version")
         url = result.get("url")
-        if (not isinstance(version, str) or not 1 <= len(version) <= 128
-                or any(c not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~-" for c in version)
+        if (not _valid_terms_version(version)
                 or not isinstance(url, str) or not 1 <= len(url) <= 2048
                 or any(ord(c) <= 32 or ord(c) == 127 for c in url)
                 or not isinstance(result.get("draft"), bool)
-                or not isinstance(result.get("required"), bool)):
+                or not isinstance(result.get("required"), bool)
+                or not isinstance(result.get("reconsent_required", False), bool)):
             raise AccountError("invalid_response")
         try:
             parsed = urllib.parse.urlsplit(url)
@@ -1214,6 +1233,40 @@ class AccountClient:
                 raise AccountError("invalid_response")
         except ValueError:
             raise AccountError("invalid_response") from None
+        return result
+
+    def accept_terms(self, version, *, expected_user_id=None) -> dict:
+        """Record explicitly confirmed terms for the active account from a worker."""
+        if not _valid_terms_version(version):
+            raise ValueError("Invalid terms version")
+        with self._condition:
+            if self._session is None or self._logout_in_progress:
+                raise AccountError("not_signed_in")
+            owner = self._session["user"]["id"]
+            if expected_user_id is not None and owner != expected_user_id:
+                raise AccountError("cancelled")
+            account_generation = self._account_generation
+
+        token = self.token(expected_owner=owner)
+        with self._condition:
+            if (account_generation != self._account_generation or self._logout_in_progress
+                    or token is None or self._session["token"] != token):
+                raise AccountError("cancelled")
+            generation = self._generation
+        result = self._authorized_call("POST", "/v1/terms/accept", token, generation,
+                                       body={"terms_version": version})
+
+        with self._condition:
+            if account_generation != self._account_generation or self._logout_in_progress:
+                raise AccountError("cancelled")
+            terms = result.get("terms")
+            if (result.get("ok") is not True or _accepted_terms_version(terms) != version
+                    or terms.get("current_version") != version or terms.get("up_to_date") is not True):
+                raise AccountError("invalid_response")
+            confirmed = {key: terms[key] for key in ("version", "accepted_at", "current_version", "up_to_date")}
+            updated = {**self._session, "terms": confirmed}
+            self.store.save(updated)
+            self._session = updated
         return result
 
     def me(self):
