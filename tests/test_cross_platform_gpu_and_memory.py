@@ -32,15 +32,17 @@ def _ample_snapshot():
     )
 
 
-def test_macos_memory_uses_c_size_t_page_size_and_stat64_fallback(monkeypatch):
-    class FakeFn:
-        def __init__(self, fn):
-            self._fn = fn
-            self.argtypes = None
-            self.restype = None
+class _FakeFn:
+    def __init__(self, fn):
+        self._fn = fn
+        self.argtypes = None
+        self.restype = None
 
-        def __call__(self, *args):
-            return self._fn(*args)
+    def __call__(self, *args):
+        return self._fn(*args)
+
+
+def test_macos_memory_uses_c_size_t_page_size_and_stat64_fallback(monkeypatch):
 
     total_bytes = 16 * 1024**3
     page_bytes = 16384
@@ -82,12 +84,12 @@ def test_macos_memory_uses_c_size_t_page_size_and_stat64_fallback(monkeypatch):
         return 0
 
     libc = SimpleNamespace(
-        sysctlbyname=FakeFn(fake_sysctl),
-        mach_host_self=FakeFn(lambda: state['host']),
-        host_page_size=FakeFn(fake_host_page_size),
-        host_statistics64=FakeFn(fake_stat64),
-        host_statistics=FakeFn(fake_stat32),
-        mach_port_deallocate=FakeFn(lambda task, host: released.append((task, host)) or 0),
+        sysctlbyname=_FakeFn(fake_sysctl),
+        mach_host_self=_FakeFn(lambda: state['host']),
+        host_page_size=_FakeFn(fake_host_page_size),
+        host_statistics64=_FakeFn(fake_stat64),
+        host_statistics=_FakeFn(fake_stat32),
+        mach_port_deallocate=_FakeFn(lambda task, host: released.append((task, host)) or 0),
     )
 
     monkeypatch.setattr(ctypes, "CDLL", lambda _name: libc)
@@ -121,14 +123,6 @@ def test_macos_memory_uses_c_size_t_page_size_and_stat64_fallback(monkeypatch):
 
 
 def test_macos_physical_cores_declares_argtypes(monkeypatch):
-    class FakeFn:
-        def __init__(self, fn):
-            self._fn = fn
-            self.argtypes = None
-            self.restype = None
-
-        def __call__(self, *args):
-            return self._fn(*args)
     size_written = 4
 
     def fake_sysctl(name, oldp, oldlenp, _newp, _newlen):
@@ -140,7 +134,7 @@ def test_macos_physical_cores_declares_argtypes(monkeypatch):
         count[0] = size_written
         return 0
 
-    libc = SimpleNamespace(sysctlbyname=FakeFn(fake_sysctl))
+    libc = SimpleNamespace(sysctlbyname=_FakeFn(fake_sysctl))
     monkeypatch.setattr(ctypes, "CDLL", lambda _name: libc)
     assert platform_utils._macos_physical_cores() == 10
     assert libc.sysctlbyname.argtypes is not None

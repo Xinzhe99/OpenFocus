@@ -1,8 +1,8 @@
 """Local desktop trial state. Account sessions remain in the account store."""
-import os
-import time
 from enum import Enum
+import os
 from pathlib import Path
+import time
 
 from PyQt6.QtCore import QIODevice, QLockFile, QSaveFile
 
@@ -58,9 +58,7 @@ class DesktopTrial:
 
     @staticmethod
     def _deadline(record: int | TrialStatus) -> int:
-        if isinstance(record, int):
-            return _steady_ms() + (record + _DURATION_MS - _wall_ms())
-        return 0
+        return _steady_ms() + (record + _DURATION_MS - _wall_ms()) if isinstance(record, int) else 0
 
     def _replace(self, replacement: int | TrialStatus, *, expected=None) -> int | TrialStatus:
         self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -94,10 +92,8 @@ class DesktopTrial:
         started = self._record
         if not isinstance(started, int):
             return 0
-        elapsed = _wall_ms() - started
-        if elapsed >= 0:
-            remaining = min(_DURATION_MS - elapsed, self._steady_deadline - _steady_ms())
-            if remaining > 0:
+        if (elapsed := _wall_ms() - started) >= 0:
+            if (remaining := min(_DURATION_MS - elapsed, self._steady_deadline - _steady_ms())) > 0:
                 return remaining
         self._record = TrialStatus.EXPIRED
         try:

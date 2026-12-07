@@ -4,23 +4,28 @@ from __future__ import annotations
 from dataclasses import replace
 import math
 
-from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QPointF, QRectF, QSignalBlocker, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QPainter, QPen, QTransform
 from PyQt6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDialogButtonBox,
-    QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+    QGraphicsScene, QGraphicsView, QLabel, QMessageBox,
     QSpinBox, QSplitter, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QWidget,
 )
 
-from core.mosaic_control import MosaicControlPoint
 from core.mosaic import measure_camera_control_points
+from core.mosaic_control import MosaicControlPoint
 from locales import trans
 import ui.styles as styles
+from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.design_tokens import palette
 from utils.image_utils import cv2_to_pixmap
 from widgets.stepper import StepperSpinBox
+
+
+def _format_coords(point) -> str:
+    return ", ".join(format(v, ".6f").rstrip("0").rstrip(".") for v in point)
 
 
 class _SourcePreview(QGraphicsView):
@@ -66,8 +71,7 @@ class _SourcePreview(QGraphicsView):
 
     def wheelEvent(self, event):
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
-        scale = self.transform().m11() * factor
-        if 1e-8 < scale < 1000:
+        if 1e-8 < self.transform().m11() * factor < 1000:
             self.scale(factor, factor)
             self._zoomed = True
         event.accept()
@@ -77,8 +81,7 @@ class _SourcePreview(QGraphicsView):
         height, width = self._native_shape
         if not (-0.5 <= point.x() < width - 0.5 and -0.5 <= point.y() < height - 0.5):
             return None
-        return (min(width - 1.0, max(0.0, point.x())),
-                min(height - 1.0, max(0.0, point.y())))
+        return (min(width - 1.0, max(0.0, point.x())), min(height - 1.0, max(0.0, point.y())))
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -99,7 +102,7 @@ class _SourcePreview(QGraphicsView):
         radius = 5.0 / scale
         pal = palette(styles.CURRENT_THEME)
         for point, selected, enabled, label in self._markers:
-            color = QColor(pal['accent'] if selected else pal['success'] if enabled else pal['textFaint'])
+            color = QColor(pal["accent"] if selected else pal["success"] if enabled else pal["textFaint"])
             pen = QPen(color, 2 if selected else 1)
             pen.setCosmetic(True)
             painter.setPen(pen)
@@ -120,17 +123,16 @@ class _PointDelegate(QStyledItemDelegate):
         self.frames = frames
 
     def createEditor(self, parent, option, index):
-        if index.column() in (1, 2):
+        col = index.column()
+        if col in (1, 2):
             editor = QSpinBox(parent)
             editor.setRange(0, max(0, len(self.frames) - 1))
             return editor
-        if index.column() in (3, 4):
+        if col in (3, 4):
             editor = QWidget(parent)
-            layout = QHBoxLayout(editor)
-            layout.setContentsMargins(0, 0, 0, 0)
+            layout = make_hbox(editor, margins=0)
             editor.coordinates = []
-            frame_column = 1 if index.column() == 3 else 2
-            frame_index = int(index.siblingAtColumn(frame_column).data(Qt.ItemDataRole.EditRole))
+            frame_index = int(index.siblingAtColumn(1 if col == 3 else 2).data(Qt.ItemDataRole.EditRole))
             height, width = self.frames[frame_index].image.shape[:2]
             for maximum in (width - 1, height - 1):
                 spin = StepperSpinBox(editor)
@@ -143,23 +145,24 @@ class _PointDelegate(QStyledItemDelegate):
         return super().createEditor(parent, option, index)
 
     def setEditorData(self, editor, index):
-        if index.column() in (1, 2):
+        col = index.column()
+        if col in (1, 2):
             editor.setValue(int(index.data(Qt.ItemDataRole.EditRole)))
-        elif index.column() in (3, 4):
-            values = index.data(Qt.ItemDataRole.UserRole)
-            for spin, value in zip(editor.coordinates, values):
+        elif col in (3, 4):
+            for spin, value in zip(editor.coordinates, index.data(Qt.ItemDataRole.UserRole)):
                 spin.setValue(value)
         else:
             super().setEditorData(editor, index)
 
     def setModelData(self, editor, model, index):
-        if index.column() in (1, 2):
+        col = index.column()
+        if col in (1, 2):
             editor.interpretText()
             model.setData(index, editor.value(), Qt.ItemDataRole.EditRole)
-        elif index.column() in (3, 4):
+        elif col in (3, 4):
             for spin in editor.coordinates:
                 spin.interpretText()
-            model.setData(index, ', '.join(format(spin.value(), '.6f').rstrip('0').rstrip('.') for spin in editor.coordinates), Qt.ItemDataRole.EditRole)
+            model.setData(index, _format_coords(s.value() for s in editor.coordinates), Qt.ItemDataRole.EditRole)
         else:
             super().setModelData(editor, model, index)
 
@@ -191,33 +194,34 @@ class MosaicControlPointsDialog(QDialog):
         self._pending = [None, None]
         self._buttons = []
         self.resize(1000, 760)
-        outer = QVBoxLayout(self)
-        self.hint = QLabel()
-        self.hint.setWordWrap(True)
+
+        outer = make_vbox(self)
+        self.hint = QLabel(wordWrap=True)
         outer.addWidget(self.hint)
-        choices = QHBoxLayout()
+
+        choices = make_hbox()
         self.image_a, self.image_b = QComboBox(), QComboBox()
         self.label_a, self.label_b = QLabel(), QLabel()
         for label, combo in ((self.label_a, self.image_a), (self.label_b, self.image_b)):
             choices.addWidget(label)
             choices.addWidget(combo, 1)
             for index, frame in enumerate(self.frames):
-                combo.addItem(f'{index}: {frame.name}', index)
+                combo.addItem(f"{index}: {frame.name}", index)
         if len(self.frames) > 1:
             self.image_b.setCurrentIndex(1)
         outer.addLayout(choices)
+
         previews = QSplitter(Qt.Orientation.Horizontal)
         self.preview_a, self.preview_b = _SourcePreview(), _SourcePreview()
-        previews.addWidget(self.preview_a)
-        previews.addWidget(self.preview_b)
+        for side, (combo, preview) in enumerate(self._sides()):
+            combo.currentIndexChanged.connect(self._load_previews)
+            preview.pointClicked.connect(lambda pt, s=side: self._clicked(s, pt))
+            previews.addWidget(preview)
         outer.addWidget(previews, 2)
-        self.image_a.currentIndexChanged.connect(self._load_previews)
-        self.image_b.currentIndexChanged.connect(self._load_previews)
-        self.preview_a.pointClicked.connect(lambda point: self._clicked(0, point))
-        self.preview_b.pointClicked.connect(lambda point: self._clicked(1, point))
-        self.add_pair = QPushButton()
-        self.add_pair.clicked.connect(self._add_pair)
+
+        self.add_pair = make_button("", self._add_pair, auto_default=False)
         outer.addWidget(self.add_pair)
+
         self.table = QTableWidget(0, 7)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -225,40 +229,44 @@ class MosaicControlPointsDialog(QDialog):
         self.table.itemChanged.connect(self._item_changed)
         self.table.itemSelectionChanged.connect(self._selection_changed)
         outer.addWidget(self.table, 2)
-        row = QHBoxLayout()
-        self.delete_selected = self._button(row, 'mosaic_cp_delete', self._delete_selected)
-        self.delete_worst = self._button(row, 'mosaic_cp_worst', self._delete_worst)
-        self.delete_nonadjacent = self._button(row, 'mosaic_cp_nonadjacent', self._delete_nonadjacent)
-        self.optimize = self._button(row, 'mosaic_optimize', self._optimize)
+
+        row = make_hbox()
+        self.delete_selected = self._button(row, "mosaic_cp_delete", self._delete_selected)
+        self.delete_worst = self._button(row, "mosaic_cp_worst", self._delete_worst)
+        self.delete_nonadjacent = self._button(row, "mosaic_cp_nonadjacent", self._delete_nonadjacent)
+        self.optimize = self._button(row, "mosaic_optimize", self._optimize)
         outer.addLayout(row)
-        self.qa_label = QLabel()
-        self.qa_label.setWordWrap(True)
+
+        self.qa_label = QLabel(wordWrap=True)
         outer.addWidget(self.qa_label)
         self.dialog_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         self.dialog_buttons.rejected.connect(self.reject)
         outer.addWidget(self.dialog_buttons)
+
         register_help_target(self, "mosaic_control_points")
         trans.languageChanged.connect(self._retranslate)
         self._retranslate()
         self._load_previews()
         self._refresh_table()
 
+    def _sides(self):
+        return (self.image_a, self.preview_a), (self.image_b, self.preview_b)
+
     def _button(self, row, key, callback):
-        button = QPushButton()
-        button.setAutoDefault(False)
-        button.clicked.connect(callback)
+        button = make_button("", callback, auto_default=False)
         self._buttons.append((button, key))
         row.addWidget(button)
         return button
 
     def _retranslate(self):
-        self.setWindowTitle(trans.t('mosaic_control_points'))
-        self.hint.setText(trans.t('mosaic_cp_click_hint'))
-        self.label_a.setText(trans.t('mosaic_cp_a'))
-        self.label_b.setText(trans.t('mosaic_cp_b'))
-        self.add_pair.setText(trans.t('mosaic_cp_add'))
-        self.add_pair.setAutoDefault(False)
-        self.table.setHorizontalHeaderLabels([trans.t(key) for key in ('mosaic_cp_active', 'mosaic_cp_a', 'mosaic_cp_b', 'mosaic_cp_point_a', 'mosaic_cp_point_b', 'mosaic_cp_source', 'mosaic_cp_residual')])
+        self.setWindowTitle(trans.t("mosaic_control_points"))
+        self.hint.setText(trans.t("mosaic_cp_click_hint"))
+        self.label_a.setText(trans.t("mosaic_cp_a"))
+        self.label_b.setText(trans.t("mosaic_cp_b"))
+        self.add_pair.setText(trans.t("mosaic_cp_add"))
+        headers = ("mosaic_cp_active", "mosaic_cp_a", "mosaic_cp_b", "mosaic_cp_point_a",
+                   "mosaic_cp_point_b", "mosaic_cp_source", "mosaic_cp_residual")
+        self.table.setHorizontalHeaderLabels([trans.t(k) for k in headers])
         for button, key in self._buttons:
             button.setText(trans.t(key))
         self._refresh_qa()
@@ -267,9 +275,8 @@ class MosaicControlPointsDialog(QDialog):
 
     def _load_previews(self, *_):
         self._pending = [None, None]
-        for combo, preview in ((self.image_a, self.preview_a), (self.image_b, self.preview_b)):
-            index = combo.currentIndex()
-            if index >= 0:
+        for combo, preview in self._sides():
+            if (index := combo.currentIndex()) >= 0:
                 frame = self.frames[index]
                 preview.set_preview(frame.preview, frame.image.shape[:2])
         self._markers()
@@ -278,15 +285,15 @@ class MosaicControlPointsDialog(QDialog):
     def _clicked(self, side, point):
         if self._busy:
             return
-        frame_index = (self.image_a, self.image_b)[side].currentIndex()
-        preview = (self.preview_a, self.preview_b)[side]
-        candidates = []
-        for index, cp in enumerate(self.points):
-            for source, coordinate in ((cp.frame_a, cp.point_a), (cp.frame_b, cp.point_b)):
-                if source == frame_index:
-                    distance = math.hypot(point[0] - coordinate[0], point[1] - coordinate[1]) * abs(preview.transform().m11())
-                    if distance <= 7:
-                        candidates.append((distance, index))
+        combo, preview = self._sides()[side]
+        frame_index = combo.currentIndex()
+        scale = abs(preview.transform().m11())
+        candidates = [
+            (math.hypot(point[0] - coord[0], point[1] - coord[1]) * scale, index)
+            for index, cp in enumerate(self.points)
+            for src, coord in ((cp.frame_a, cp.point_a), (cp.frame_b, cp.point_b))
+            if src == frame_index and math.hypot(point[0] - coord[0], point[1] - coord[1]) * scale <= 7
+        ]
         if candidates:
             self.table.selectRow(min(candidates)[1])
             return
@@ -300,7 +307,7 @@ class MosaicControlPointsDialog(QDialog):
         a, b = self.image_a.currentIndex(), self.image_b.currentIndex()
         if a < 0 or b < 0 or a == b:
             return
-        cp = MosaicControlPoint(a, b, self._pending[0], self._pending[1], source='manual', weight=2.0)
+        cp = MosaicControlPoint(a, b, self._pending[0], self._pending[1], source="manual", weight=2.0)
         self._pending = [None, None]
         self._publish(self.points + (cp,))
         self.table.selectRow(len(self.points) - 1)
@@ -315,27 +322,26 @@ class MosaicControlPointsDialog(QDialog):
         if selected:
             cp = self.points[selected[0]]
             if (self.image_a.currentIndex(), self.image_b.currentIndex()) != (cp.frame_a, cp.frame_b):
-                self.image_a.blockSignals(True)
-                self.image_b.blockSignals(True)
-                self.image_a.setCurrentIndex(cp.frame_a)
-                self.image_b.setCurrentIndex(cp.frame_b)
-                self.image_a.blockSignals(False)
-                self.image_b.blockSignals(False)
+                with QSignalBlocker(self.image_a), QSignalBlocker(self.image_b):
+                    self.image_a.setCurrentIndex(cp.frame_a)
+                    self.image_b.setCurrentIndex(cp.frame_b)
                 self._load_previews()
         self._markers()
         self._controls()
         self.selectionChanged.emit(selected)
 
     def _markers(self):
-        selected = set(self._selected_rows()) if hasattr(self, 'table') else set()
-        for side, (combo, preview) in enumerate(((self.image_a, self.preview_a), (self.image_b, self.preview_b))):
-            markers = []
-            for index, cp in enumerate(self.points):
-                for frame_index, point in ((cp.frame_a, cp.point_a), (cp.frame_b, cp.point_b)):
-                    if frame_index == combo.currentIndex():
-                        markers.append((point, index in selected, cp.enabled, index + 1))
+        selected = set(self._selected_rows()) if hasattr(self, "table") else set()
+        for side, (combo, preview) in enumerate(self._sides()):
+            current = combo.currentIndex()
+            markers = [
+                (pt, idx in selected, cp.enabled, idx + 1)
+                for idx, cp in enumerate(self.points)
+                for frame_idx, pt in ((cp.frame_a, cp.point_a), (cp.frame_b, cp.point_b))
+                if frame_idx == current
+            ]
             if self._pending[side] is not None:
-                markers.append((self._pending[side], True, True, '+'))
+                markers.append((self._pending[side], True, True, "+"))
             preview.set_markers(markers)
 
     def _residual(self, cp):
@@ -347,56 +353,57 @@ class MosaicControlPointsDialog(QDialog):
             except ValueError:
                 return math.inf
         locations = []
-        for index, point in ((cp.frame_a, cp.point_a), (cp.frame_b, cp.point_b)):
-            matrix = self.transforms[index]
-            x, y = point
-            denominator = matrix[2, 0] * x + matrix[2, 1] * y + matrix[2, 2]
-            if denominator == 0:
+        for index, (x, y) in ((cp.frame_a, cp.point_a), (cp.frame_b, cp.point_b)):
+            m = self.transforms[index]
+            denom = m[2, 0] * x + m[2, 1] * y + m[2, 2]
+            if denom == 0:
                 return math.inf
-            locations.append(((matrix[0, 0] * x + matrix[0, 1] * y + matrix[0, 2]) / denominator,
-                              (matrix[1, 0] * x + matrix[1, 1] * y + matrix[1, 2]) / denominator))
+            locations.append(((m[0, 0] * x + m[0, 1] * y + m[0, 2]) / denom,
+                              (m[1, 0] * x + m[1, 1] * y + m[1, 2]) / denom))
         return math.hypot(locations[0][0] - locations[1][0], locations[0][1] - locations[1][1])
 
     def _refresh_table(self):
         selected = self._selected_rows()
         self._refreshing = True
-        self.table.blockSignals(True)
-        try:
-            self.table.setRowCount(len(self.points))
-            if self._qa is None:
-                if self.cameras:
-                    try:
-                        self._qa = measure_camera_control_points(self.cameras, self.points)
-                    except ValueError:
-                        self._qa = None
-                self._residuals = (tuple(self._qa.residuals) if self._qa is not None
-                                   else tuple(self._residual(cp) for cp in self.points))
-            for row, cp in enumerate(self.points):
-                enabled = QTableWidgetItem()
-                enabled.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsUserCheckable)
-                enabled.setCheckState(Qt.CheckState.Checked if cp.enabled else Qt.CheckState.Unchecked)
-                self.table.setItem(row, 0, enabled)
-                for column, value in ((1, cp.frame_a), (2, cp.frame_b)):
-                    item = QTableWidgetItem()
-                    item.setData(Qt.ItemDataRole.EditRole, value)
-                    self.table.setItem(row, column, item)
-                for column, point in ((3, cp.point_a), (4, cp.point_b)):
-                    item = QTableWidgetItem(', '.join(format(value, '.6f').rstrip('0').rstrip('.') for value in point))
-                    item.setData(Qt.ItemDataRole.UserRole, point)
-                    self.table.setItem(row, column, item)
-                source_key = 'mosaic_cp_auto' if cp.source == 'auto' else 'mosaic_cp_manual'
-                for column, text in ((5, trans.t(source_key)), (6, format(self._residuals[row], '.3f'))):
-                    item = QTableWidgetItem(text)
-                    item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
-                    self.table.setItem(row, column, item)
-            self.table.clearSelection()
-            for row in selected:
-                if row < len(self.points):
-                    for column in range(self.table.columnCount()):
-                        self.table.item(row, column).setSelected(True)
-        finally:
-            self.table.blockSignals(False)
-            self._refreshing = False
+        with QSignalBlocker(self.table):
+            try:
+                self.table.setRowCount(len(self.points))
+                if self._qa is None:
+                    if self.cameras:
+                        try:
+                            self._qa = measure_camera_control_points(self.cameras, self.points)
+                        except ValueError:
+                            self._qa = None
+                    self._residuals = (
+                        tuple(self._qa.residuals) if self._qa is not None
+                        else tuple(self._residual(cp) for cp in self.points)
+                    )
+                readonly = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+                for row, cp in enumerate(self.points):
+                    enabled = QTableWidgetItem()
+                    enabled.setFlags(readonly | Qt.ItemFlag.ItemIsUserCheckable)
+                    enabled.setCheckState(Qt.CheckState.Checked if cp.enabled else Qt.CheckState.Unchecked)
+                    self.table.setItem(row, 0, enabled)
+                    for col, val in ((1, cp.frame_a), (2, cp.frame_b)):
+                        item = QTableWidgetItem()
+                        item.setData(Qt.ItemDataRole.EditRole, val)
+                        self.table.setItem(row, col, item)
+                    for col, pt in ((3, cp.point_a), (4, cp.point_b)):
+                        item = QTableWidgetItem(_format_coords(pt))
+                        item.setData(Qt.ItemDataRole.UserRole, pt)
+                        self.table.setItem(row, col, item)
+                    src = trans.t("mosaic_cp_auto" if cp.source == "auto" else "mosaic_cp_manual")
+                    for col, text in ((5, src), (6, format(self._residuals[row], ".3f"))):
+                        item = QTableWidgetItem(text)
+                        item.setFlags(readonly)
+                        self.table.setItem(row, col, item)
+                self.table.clearSelection()
+                for row in selected:
+                    if row < len(self.points):
+                        for col in range(self.table.columnCount()):
+                            self.table.item(row, col).setSelected(True)
+            finally:
+                self._refreshing = False
         self._markers()
         self._controls()
         self._refresh_qa()
@@ -407,29 +414,32 @@ class MosaicControlPointsDialog(QDialog):
         if self._busy:
             self._refresh_table()
             return
-        row, column = item.row(), item.column()
+        row, col = item.row(), item.column()
         cp = self.points[row]
         try:
-            if column == 0:
+            if col == 0:
                 cp = replace(cp, enabled=item.checkState() == Qt.CheckState.Checked)
-            elif column in (1, 2):
+            elif col in (1, 2):
                 index = int(item.text())
                 if not 0 <= index < len(self.frames):
-                    raise ValueError(trans.t('mosaic_cp_frame_outside').format(
-                        index=index, last=len(self.frames) - 1))
-                cp = replace(cp, **{('frame_a' if column == 1 else 'frame_b'): index})
-            elif column in (3, 4):
-                cp = replace(cp, **{('point_a' if column == 3 else 'point_b'): tuple(float(value.strip()) for value in item.text().split(','))})
+                    raise ValueError(trans.t("mosaic_cp_frame_outside").format(
+                        index=index, last=len(self.frames) - 1,
+                    ))
+                cp = replace(cp, **{"frame_a" if col == 1 else "frame_b": index})
+            elif col in (3, 4):
+                pts = tuple(float(v.strip()) for v in item.text().split(","))
+                cp = replace(cp, **{"point_a" if col == 3 else "point_b": pts})
             else:
                 return
-            for index, point in ((cp.frame_a, cp.point_a), (cp.frame_b, cp.point_b)):
+            for index, pt in ((cp.frame_a, cp.point_a), (cp.frame_b, cp.point_b)):
                 height, width = self.frames[index].image.shape[:2]
-                if not (0 <= point[0] <= width - 1 and 0 <= point[1] <= height - 1):
-                    raise ValueError(trans.t('mosaic_cp_point_outside').format(
-                        frame=index, x=point[0], y=point[1], width=width, height=height))
+                if not (0 <= pt[0] <= width - 1 and 0 <= pt[1] <= height - 1):
+                    raise ValueError(trans.t("mosaic_cp_point_outside").format(
+                        frame=index, x=pt[0], y=pt[1], width=width, height=height,
+                    ))
         except (ValueError, IndexError) as error:
             self._refresh_table()
-            QMessageBox.warning(self, trans.t('mosaic_control_points'), trans.t('mosaic_error').format(error=str(error)))
+            QMessageBox.warning(self, trans.t("mosaic_control_points"), trans.t("mosaic_error").format(error=str(error)))
             return
         points = list(self.points)
         points[row] = cp
@@ -442,44 +452,47 @@ class MosaicControlPointsDialog(QDialog):
         self.pointsChanged.emit(self.points)
         self.selectionChanged.emit(self._selected_rows())
 
-    def _delete_selected(self):
+    def _delete_where(self, drop_indices):
         if not self._busy:
-            rows = set(self._selected_rows())
             self.table.clearSelection()
-            self._publish(tuple(cp for index, cp in enumerate(self.points) if index not in rows))
+            self._publish(tuple(cp for i, cp in enumerate(self.points) if i not in drop_indices))
+
+    def _delete_selected(self):
+        self._delete_where(set(self._selected_rows()))
 
     def _delete_worst(self):
         if not self._busy and self.points:
-            candidates = [index for index, cp in enumerate(self.points) if cp.enabled and not math.isnan(self._residuals[index])]
+            candidates = [i for i, cp in enumerate(self.points) if cp.enabled and not math.isnan(self._residuals[i])]
             count = max(1, math.ceil(len(candidates) / 10)) if candidates else 0
-            rows = set(sorted(candidates, key=lambda index: self._residuals[index], reverse=True)[:count])
-            self.table.clearSelection()
-            self._publish(tuple(cp for index, cp in enumerate(self.points) if index not in rows))
+            self._delete_where(set(sorted(candidates, key=lambda i: self._residuals[i], reverse=True)[:count]))
 
     def _delete_nonadjacent(self):
-        if not self._busy:
-            self.table.clearSelection()
-            self._publish(tuple(cp for cp in self.points if abs(cp.frame_a - cp.frame_b) <= 1))
+        self._delete_where({i for i, cp in enumerate(self.points) if abs(cp.frame_a - cp.frame_b) > 1})
 
     def _optimize(self):
         if not self._busy:
             self.optimizeRequested.emit(self.points)
 
     def _controls(self):
-        if not hasattr(self, 'table'):
+        if not hasattr(self, "table"):
             return
-        self.add_pair.setEnabled(not self._busy and None not in self._pending and self.image_a.currentIndex() != self.image_b.currentIndex())
-        self.delete_selected.setEnabled(not self._busy and bool(self._selected_rows()))
-        self.delete_worst.setEnabled(not self._busy and any(cp.enabled for cp in self.points))
-        self.delete_nonadjacent.setEnabled(not self._busy and any(abs(cp.frame_a - cp.frame_b) > 1 for cp in self.points))
-        self.optimize.setEnabled(not self._busy and len(self.frames) >= 2)
+        idle = not self._busy
+        self.add_pair.setEnabled(idle and None not in self._pending and self.image_a.currentIndex() != self.image_b.currentIndex())
+        self.delete_selected.setEnabled(idle and bool(self._selected_rows()))
+        self.delete_worst.setEnabled(idle and any(cp.enabled for cp in self.points))
+        self.delete_nonadjacent.setEnabled(idle and any(abs(cp.frame_a - cp.frame_b) > 1 for cp in self.points))
+        self.optimize.setEnabled(idle and len(self.frames) >= 2)
 
     def _refresh_qa(self):
         if self._qa is None:
-            self.qa_label.setText(trans.t('mosaic_qa'))
+            self.qa_label.setText(trans.t("mosaic_qa"))
         else:
-            self.qa_label.setText(trans.t('mosaic_qa_status').format(points=self._qa.cp_count,
-                weak=sum(pair.weak for pair in self._qa.pairs), disconnected=len(self._qa.disconnected_indices), residual=self._qa.residual_p95))
+            self.qa_label.setText(trans.t("mosaic_qa_status").format(
+                points=self._qa.cp_count,
+                weak=sum(pair.weak for pair in self._qa.pairs),
+                disconnected=len(self._qa.disconnected_indices),
+                residual=self._qa.residual_p95,
+            ))
 
     def set_result(self, transforms, qa, control_points=None, *, cameras=None):
         if control_points is not None:
@@ -490,7 +503,7 @@ class MosaicControlPointsDialog(QDialog):
         self._qa = qa
         self._residuals = tuple(qa.residuals) if qa is not None else ()
         if qa is not None and len(self._residuals) != len(self.points):
-            raise ValueError('Alignment residuals must match the current control points')
+            raise ValueError("Alignment residuals must match the current control points")
         self._refresh_table()
 
     def set_busy(self, busy):

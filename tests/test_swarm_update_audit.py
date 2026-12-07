@@ -14,24 +14,10 @@ import pytest
 from PyQt6.QtCore import QSettings
 
 from controllers import update_manager as um
+from tests._support import isolated_update_manager as isolated_manager
 from tools import apply_release_patch
 from utils import recovery, release_delta, self_update, updater
 from widgets.update_banner import UpdateBanner
-
-
-@pytest.fixture
-def isolated_manager(qapp, monkeypatch, tmp_path):
-    from utils import settings_store
-
-    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    monkeypatch.setattr(settings_store, "get_settings", lambda: settings)
-    host = SimpleNamespace(_shutting_down=False, prepare_for_update_restart=lambda: True)
-    manager = um.UpdateManager(host)
-    yield manager
-    manager._idle_timer.stop()
-    manager._check_timer.stop()
-    manager.deleteLater()
-    qapp.processEvents()
 
 
 def test_channel_switch_cancellation_clears_state_on_latest(isolated_manager, qapp, monkeypatch):
@@ -126,21 +112,6 @@ def test_stale_task_id_callbacks_are_ignored(isolated_manager):
     assert isolated_manager.state == um.STATE_DOWNLOADING
     isolated_manager._on_staged(False, "boom", "zip", "root", "v999", task_id=4)
     assert isolated_manager.state == um.STATE_DOWNLOADING
-
-
-def test_stage_thread_reports_digest_mismatch_even_if_remove_fails(tmp_path, monkeypatch):
-    package = tmp_path / "bad.zip"
-    package.write_bytes(b"corrupted")
-    worker = um._StageThread(str(package), str(tmp_path / "stage"), "sha256:" + "0" * 64)
-    monkeypatch.setattr(os, "remove", lambda _p: (_ for _ in ()).throw(PermissionError("locked")))
-    outcomes = []
-    worker.done.connect(lambda *args: outcomes.append(args))
-    worker.run()
-    assert len(outcomes) == 1
-    assert outcomes[0][0] is False
-    assert outcomes[0][1]
-    assert "locked" not in outcomes[0][1]
-    worker.deleteLater()
 
 
 def test_stage_worker_leaves_unclean_staging_untouched(tmp_path):

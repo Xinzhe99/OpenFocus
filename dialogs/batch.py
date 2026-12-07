@@ -1,65 +1,143 @@
 """Batch processing dialogs."""
 
+import logging
 import os
-from typing import Optional, Tuple
-from PyQt6.QtCore import Qt, QSize, QSignalBlocker, QThread, pyqtSignal
-from PyQt6.QtGui import QFont, QIcon, QTextOption, QShortcut, QKeySequence
-from utils.file_dialogs import FileDialog
+import tempfile
+from typing import Any, Optional, Tuple
+
+from PyQt6.QtCore import QSignalBlocker, QSize, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
+import PyQt6.QtWidgets as _qt_widgets
 from PyQt6.QtWidgets import (
-    QDialog,
-    QVBoxLayout,
-    QHBoxLayout,
-    QAbstractItemView,
-    QGridLayout,
-    QSizePolicy,
-    QScrollArea,
-    QFrame,
-    QWidget,
-    QLabel,
-    QGroupBox,
-    QSpinBox,
-    QSlider,
-    QTextEdit,
-    QPushButton,
-    QListWidget,
-    QListWidgetItem,
-    QMessageBox,
-    QComboBox,
-    QLineEdit,
-    QRadioButton,
-    QSplitter,
-    QTabWidget,
-    QCheckBox,
-    QTreeWidget,
-    QTreeWidgetItem,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QLabel, QLineEdit,
+    QListView, QListWidget, QListWidgetItem, QRadioButton, QScrollArea,
+    QSizePolicy, QSlider, QSpinBox, QSplitter, QTabWidget, QTreeWidget,
+    QTreeWidgetItem, QWidget,
 )
-from ui.styles import PRIMARY_BLUE, _ARROW_DOWN_DARK
-from core.algorithms import (alignment_steps, default_base_frame, fusion_algorithms, get_fusion,
-    registration_parameter_specs, registration_algorithms, resolve_fusion_parameters,
-    desktop_registration_parameters)
+
+from core.algorithms import (
+    alignment_steps, default_base_frame, desktop_registration_parameters,
+    fusion_algorithms, get_fusion, registration_algorithms,
+    registration_parameter_specs, resolve_fusion_parameters,
+)
 from core.video_import import SUPPORTED_VIDEO_FORMATS, is_video_file
-from ui.algorithm_parameters import AlgorithmParameterPanel
-from ui.algorithm_combo import apply_method_availability, selected_item_enabled
-from ui.context_help import register_help_target
 from locales import trans
+from ui._qt_builders import button_bar, labeled_row, make_button, make_group, make_hbox, make_vbox
+from ui.algorithm_combo import apply_method_availability, fill_fusion_combo, selected_item_enabled
+from ui.algorithm_parameters import AlgorithmParameterPanel
+from ui.context_help import register_help_target
+from ui.sensor_cleanup import SensorCleanupControls
+from utils.file_dialogs import FileDialog
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH
+from utils.settings_store import get_settings
+from utils.logging_setup import get_logger
 from widgets.stepper import StepperSpinBox
 from widgets.workspace import WorkspaceSplitter
+
+_logger = get_logger(__name__)
+BATCH_PICK_DIR_KEY = "batch/last_pick_dir"
+_TRACKED_IMPORT_WORKERS: set = set()
+_SPLIT_METHODS: tuple[tuple[str, str], ...] = (
+    ('batch_split_adaptive', 'adaptive'), ('batch_split_fixed', 'count'),
+    ('batch_split_time', 'time_threshold'), ('batch_split_exposure', 'exposure'),
+)
+_SPLIT_PARAM_SPECS: dict[str, tuple[str, int, float, float, float, float, str]] = {
+    'count': ('batch_images_per_stack', 0, 1, 2, 1000, 5, 'batch_unit_images'),
+    'time_threshold': ('batch_time_threshold', 0, 1, 1, 3600, 5, 'batch_unit_seconds'),
+    'exposure': ('batch_ev_step', 2, 0.33, 0.10, 3.00, 0.33, 'batch_unit_ev'),
+}
+_SCALE_BAR_ATTRS: tuple[tuple[str, str, Any], ...] = (
+    ("position", "scale_bar_position", "bottom-right"), ("color", "scale_bar_color", "auto"),
+    ("font_family", "scale_bar_font_family", ""), ("font_size", "scale_bar_font_size", 0),
+    ("font_bold", "scale_bar_font_bold", False), ("text_align", "scale_bar_text_align", "auto"),
+    ("custom_x", "scale_bar_custom_x", None), ("custom_y", "scale_bar_custom_y", None),
+    ("target", "scale_bar_target", "all"),
+)
+_CONTROL_IDS: tuple[str, ...] = (
+    "rb_multiple_folders", "rb_single_folder", "rb_ome_tiff", "split_method_combo",
+    "btn_add_ome", "btn_remove_ome", "ome_list", "btn_add_folder", "btn_add_videos",
+    "btn_add_single_folder", "folder_list", "format_combo", "rb_subfolder", "subfolder_name",
+    "rb_same_folder", "rb_custom_folder", "custom_folder_path", "fusion_combo", "align_combo",
+    "chk_reverse_order", "chk_exposure_match", "chk_base_correct", "chk_grouping",
+    "chk_sharpen_output", "sharpen_strength_spin", "group_size_spin", "group_overlap_spin", "btn_start",
+)
 
 
 def _is_batch_source(path: str) -> bool:
     return bool(path) and (os.path.isdir(path) or (os.path.isfile(path) and is_video_file(path)))
 
 
-BATCH_PICK_DIR_KEY = "batch/last_pick_dir"
+def _save_last_pick_dir(path: str) -> None:
+    if path:
+        get_settings().setValue(BATCH_PICK_DIR_KEY, os.path.dirname(os.path.abspath(path)))
 
-# Import workers still running when their dialog is destroyed. Dropping the
-# last reference to a running QThread aborts the process ("QThread: Destroyed
-# while thread is still running"), and waiting on the GUI thread would freeze
-# the window. Track them here until they finish on their own; the cleanup
-# connection belongs to the worker, not the dialog, so it still runs after the
-# dialog is gone.
-_TRACKED_IMPORT_WORKERS: set = set()
+
+def _set_checked_silent(widget, checked: bool) -> None:
+    if widget.isChecked() != (checked := bool(checked)):
+        with QSignalBlocker(widget):
+            widget.setChecked(checked)
+
+
+def _write_error(target: str) -> str:
+    return f"{trans.t('msg_save_failed_info_write')}\n{target}"
+
+
+def _lbl(text: str = "", *, obj: Optional[str] = "mutedLabel", wrap: bool = False, visible: bool = True, tip_key: Optional[str] = None) -> QLabel:
+    lbl = QLabel(text)
+    if obj:
+        lbl.setObjectName(obj)
+    if wrap:
+        lbl.setWordWrap(True)
+    if tip_key:
+        lbl.setToolTip(trans.t(tip_key))
+    if not visible:
+        lbl.hide()
+    return lbl
+
+
+def _make_checkable(cls, text_key: str, slot=None, *, checked: bool = False, tooltip_key: str | None = None):
+    w = cls(trans.t(text_key))
+    if checked:
+        w.setChecked(True)
+    if tooltip_key:
+        w.setToolTip(trans.t(tooltip_key))
+    if slot is not None:
+        w.toggled.connect(slot)
+    return w
+
+
+def _make_spin(lo: int, hi: int, val: int, *, suffix: str = "", slot=None, tooltip_key: str | None = None) -> QSpinBox:
+    spin = QSpinBox()
+    spin.setRange(lo, hi)
+    spin.setKeyboardTracking(False)
+    spin.setValue(val)
+    if suffix:
+        spin.setSuffix(suffix)
+    if tooltip_key:
+        spin.setToolTip(trans.t(tooltip_key))
+    if slot is not None:
+        spin.valueChanged.connect(slot)
+    return spin
+
+
+def _pct_slider(lo: int, hi: int, val: int, *, step: int = 1, page: int = 10, width: Optional[int] = None, tip_key: Optional[str] = None) -> tuple[QSlider, QLabel]:
+    slider = QSlider(Qt.Orientation.Horizontal)
+    slider.setRange(lo, hi)
+    slider.setSingleStep(step)
+    slider.setPageStep(page)
+    slider.setValue(val)
+    if width is not None:
+        slider.setFixedWidth(width)
+    if tip_key:
+        slider.setToolTip(trans.t(tip_key))
+    val_lbl = QLabel(f"{val}%")
+    slider.valueChanged.connect(lambda v: val_lbl.setText(f"{v}%"))
+    return slider, val_lbl
+
+
+def _add_all(layout, *widgets) -> None:
+    for w in widgets:
+        layout.addWidget(w)
 
 
 def _track_import_worker(worker) -> None:
@@ -67,12 +145,6 @@ def _track_import_worker(worker) -> None:
 
     def release(w=worker):
         _TRACKED_IMPORT_WORKERS.discard(w)
-        # The worker thread queues one finished delivery per receiver and can
-        # be preempted between them, so this can run before the dialog's
-        # handler is even queued. Deleting the worker now would leave that
-        # handler with no sender and the dialog busy for good. The thread is
-        # already finishing, so this wait is brief; afterwards every finished
-        # delivery is queued ahead of the deletion.
         if isinstance(w, QThread):
             w.wait()
         w.deleteLater()
@@ -89,7 +161,6 @@ class _OmePreviewWorker(QThread):
 
     def run(self):
         from core.ome_tiff import inspect_ome_tiff
-
         for path in self.paths:
             if self.isInterruptionRequested():
                 return
@@ -102,598 +173,56 @@ class _OmePreviewWorker(QThread):
                 self.inspected.emit(path, series, '')
 
 
-def _section_rule(text: str) -> QLabel:
-    """A short heading that separates sections inside one group box.
-
-    Batch's groups held six unrelated controls each with no visual hierarchy,
-    so the dialog read as one flat list. Sub-headings cost one line and make
-    the categories (method / parameters / options) obvious.
-    """
-    lbl = QLabel(text)
-    lbl.setObjectName("sectionRule")
-    f = lbl.font()
-    f.setBold(True)
-    lbl.setFont(f)
-    return lbl
-
-
 class BatchProcessingDialog(QDialog):
     """批处理设置对话框"""
-    
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(trans.t('batch_title'))
-        
-        self._folder_paths = []
-        self.folder_thumbnails = []
-        self.single_folder_stacks = []
-        self.single_folder_images_with_times = []
-        self._ome_paths = []
-        self._ome_series = {}
+        self._folder_paths, self.folder_thumbnails = [], []
+        self.single_folder_stacks, self.single_folder_images_with_times = [], []
+        self._ome_paths, self._ome_series = [], {}
         self._ome_preview_worker = None
-        self._ome_focused = False
-        self._ome_format_active = False
-        self._ome_format = 'TIFF'
+        self._ome_focused = self._ome_format_active = False
+        self._ome_format, self._folder_format = 'TIFF', 'PNG'
         self.ome_open_as_regular = False
-
         self.parent_window = parent
         self.load_scale_factor = float(getattr(parent, 'current_scale_factor', 1.0))
         self._runtime_settings = {
-            key: getattr(parent, key, default) for key, default in (
-                ('reg_downscale_width', None), ('tile_enabled', True),
-                ('tile_block_size', None), ('tile_overlap', None),
-                ('tile_threshold', None), ('thread_count', 4),
-                ('resource_preference', 'balanced'),
-                ('ai_batch_size', 2), ('use_gpu', True), ('exposure_match_rgb', False))}
-        self._import_worker = None
-        self._import_generation = 0
-        self._import_busy = False
-        self._import_mode = None
-        self._import_callbacks = {}
-        self._pending_thumbnails = []
-        self._invalid_thumbnail_paths = set()
-        self._applied_thumbnail_paths = set()
-        self._active_thumbnail_paths = ()
-        self._thumbnail_done = 0
-        self._adaptive_worker = None
-        self._adaptive_generation = 0
-        self._adaptive_busy = False
+            k: getattr(parent, k, d)
+            for k, d in (
+                ('reg_downscale_width', None), ('tile_enabled', True), ('tile_block_size', None),
+                ('tile_overlap', None), ('tile_threshold', None), ('thread_count', 4),
+                ('resource_preference', 'balanced'), ('ai_batch_size', 2), ('use_gpu', True),
+                ('exposure_match_rgb', False),
+            )
+        }
+        self._import_worker = self._import_mode = self._adaptive_worker = self._last_split_method = None
+        self._import_generation = self._thumbnail_done = self._adaptive_generation = 0
+        self._import_busy = self._adaptive_busy = False
+        self._import_callbacks, self._adaptive_descriptor_cache = {}, {}
+        self._pending_thumbnails, self._active_thumbnail_paths = [], ()
+        self._invalid_thumbnail_paths, self._applied_thumbnail_paths = set(), set()
         self._adaptive_progress = (0, 0)
-        self._adaptive_descriptor_cache = {}
-        self._last_split_method = None
-
-        
         self.init_ui()
-    
-    def init_ui(self):
-        """初始化UI"""
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
 
-        split = WorkspaceSplitter()
-        outer.addWidget(split, 1)
+    def _add_checkables(self, layout, cls, specs) -> None:
+        for attr, key, slot, checked, tip in specs:
+            w = _make_checkable(cls, key, slot, checked=checked, tooltip_key=tip)
+            setattr(self, attr, w)
+            layout.addWidget(w)
 
-        sources = QWidget()
-        layout = QVBoxLayout(sources)
-        layout.setContentsMargins(14, 10, 10, 10)
-        source_scroll = self._settings_page(sources)
-        split.addWidget(source_scroll)
-
-        settings_tabs = QTabWidget()
-        split.addWidget(settings_tabs)
-        split.setStretchFactor(0, 1)
-        split.setStretchFactor(1, 1)
-
-        self.import_mode_group = QGroupBox(trans.t('batch_import_mode'))
-        import_mode_layout = QVBoxLayout(self.import_mode_group)
-        import_mode_layout.setSpacing(6)
-
-        self.rb_multiple_folders = QRadioButton(trans.t('batch_mode_multi'))
-        self.rb_multiple_folders.setChecked(True)
-        self.rb_multiple_folders.toggled.connect(self._on_import_mode_selected)
-        import_mode_layout.addWidget(self.rb_multiple_folders)
-
-        self.rb_single_folder = QRadioButton(trans.t('batch_mode_single'))
-        self.rb_single_folder.toggled.connect(self._on_import_mode_selected)
-        import_mode_layout.addWidget(self.rb_single_folder)
-        self.rb_ome_tiff = QRadioButton(trans.t('batch_ome_mode'))
-        self.rb_ome_tiff.toggled.connect(self._on_import_mode_selected)
-        self.rb_ome_tiff.setToolTip(trans.t('batch_ome_grouping_hint'))
-        register_help_target(self.rb_ome_tiff, 'batch_ome')
-        import_mode_layout.addWidget(self.rb_ome_tiff)
-        self.import_mode_group.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                             QSizePolicy.Policy.Maximum)
-
-        layout.addWidget(self.import_mode_group)
-
-        self.folder_group = QGroupBox(trans.t('batch_stack_folders'))
-        folder_layout = QVBoxLayout(self.folder_group)
-        
-        add_row = QHBoxLayout()
-        self.path_input = QLineEdit()
-        self.path_input.setPlaceholderText(trans.t('batch_path_placeholder'))
-        self.path_input.setClearButtonEnabled(True)
-        self.path_input.returnPressed.connect(self.add_path_from_field)
-        add_row.addWidget(self.path_input, 1)
-        add_folder_btn = QPushButton(trans.t('batch_btn_add'))
-        add_folder_btn.clicked.connect(self.add_folders)
-        self.btn_add_folder = add_folder_btn
-        add_row.addWidget(add_folder_btn)
-        add_videos_btn = QPushButton(trans.t('batch_btn_add_videos'))
-        add_videos_btn.clicked.connect(self.add_videos)
-        self.btn_add_videos = add_videos_btn
-        add_row.addWidget(add_videos_btn)
-        folder_layout.addLayout(add_row)
-        
-        self.folder_list = QListWidget()
-        self.folder_list.setSelectionMode(
-            QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.folder_list.setIconSize(QSize(60, 60))
-        # Dropping folders anywhere on this dialog queues them as stacks. The
-        # list deliberately does NOT accept drops: an accepting widget would
-        # consume them (QListWidget handles drag events internally), while a
-        # non-accepting one lets Qt bubble them up to the dialog's handler.
-        self.folder_list.setAcceptDrops(False)
-        self.setAcceptDrops(True)
-        self._folder_list_placeholder = QLabel(trans.t('batch_no_folders'))
-        self._folder_list_placeholder.setAlignment(
-            Qt.AlignmentFlag.AlignCenter)
-        self._folder_list_placeholder.setWordWrap(True)
-        self._folder_list_placeholder.setObjectName("mutedLabel")
-        self._folder_list_placeholder.setContentsMargins(12, 12, 12, 12)
-        folder_layout.addWidget(self.folder_list)
-        folder_layout.addWidget(self._folder_list_placeholder)
-        self._update_folder_placeholder()
-        
-        self.remove_folder_btn = QPushButton(trans.t('batch_btn_remove'))
-        self.remove_folder_btn.clicked.connect(self.remove_selected_folders)
-        self.remove_folder_btn.setEnabled(False)
-        self._remove_shortcuts = []
-        for key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
-            shortcut = QShortcut(QKeySequence(key), self.folder_list)
-            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            shortcut.activated.connect(self.remove_folder_btn.click)
-            self._remove_shortcuts.append(shortcut)
-        self.folder_list.itemSelectionChanged.connect(
-            lambda: self.remove_folder_btn.setEnabled(
-                bool(self.folder_list.selectedItems())))
-        self._thumbnail_status_label = QLabel("")
-        self._thumbnail_status_label.setObjectName("mutedLabel")
-        self._thumbnail_status_label.hide()
-        remove_row = QHBoxLayout()
-        remove_row.addWidget(self._thumbnail_status_label)
-        remove_row.addStretch()
-        remove_row.addWidget(self.remove_folder_btn)
-        folder_layout.addLayout(remove_row)
-        
-        layout.addWidget(self.folder_group, 1)
-
-        self.single_folder_group = QGroupBox(trans.t('batch_single_split_settings'))
-        self.single_folder_group.setVisible(False)
-        single_folder_layout = QVBoxLayout(self.single_folder_group)
-
-        self.single_folder_path_label = QLabel(trans.t('batch_folder_none'))
-        self.single_folder_path_label.setObjectName("mutedLabel")
-        self.single_folder_path_label.setWordWrap(True)
-        single_folder_layout.addWidget(self.single_folder_path_label)
-
-        split_method_layout = QHBoxLayout()
-        split_method_layout.addWidget(QLabel(trans.t('batch_split_method')))
-        self.split_method_combo = QComboBox()
-        self.split_method_combo.addItem(trans.t('batch_split_adaptive'), 'adaptive')
-        self.split_method_combo.addItem(trans.t('batch_split_fixed'), 'count')
-        self.split_method_combo.addItem(trans.t('batch_split_time'), 'time_threshold')
-        self.split_method_combo.addItem(trans.t('batch_split_exposure'), 'exposure')
-        self.split_method_combo.setCurrentIndex(0)
-        self.split_method_combo.setToolTip(trans.t('batch_adaptive_hint'))
-        self.split_method_combo.currentIndexChanged.connect(self.on_split_method_changed)
-        split_method_layout.addWidget(self.split_method_combo, 1)
-        single_folder_layout.addLayout(split_method_layout)
-
-        self.adaptive_hint_label = QLabel(trans.t('batch_adaptive_hint'))
-        self.adaptive_hint_label.setObjectName("mutedLabel")
-        self.adaptive_hint_label.setWordWrap(True)
-        self.adaptive_hint_label.hide()
-        single_folder_layout.addWidget(self.adaptive_hint_label)
-
-        self.param_row_widget = QWidget()
-        param_layout = QHBoxLayout(self.param_row_widget)
-        param_layout.setContentsMargins(0, 0, 0, 0)
-        self.param_label = QLabel(trans.t('batch_images_per_stack'))
-        param_layout.addWidget(self.param_label)
-
-        self.param_spinbox = StepperSpinBox(minimum=2, maximum=1000,
-                                            decimals=0, step=1, value=5)
-        self.param_spinbox.setRange(2, 1000)
-        self.param_spinbox.setValue(5)
-        
-        self.param_spinbox.valueChanged.connect(self.update_single_folder_preview)
-        param_layout.addWidget(self.param_spinbox)
-
-        self.param_unit_label = QLabel(trans.t('batch_unit_images'))
-        param_layout.addWidget(self.param_unit_label)
-        param_layout.addStretch()
-        single_folder_layout.addWidget(self.param_row_widget)
-
-        self.preview_label = QLabel(trans.t('batch_preview_default'))
-        self.preview_label.setObjectName("mutedLabel")
-        self.preview_label.setWordWrap(True)
-        single_folder_layout.addWidget(self.preview_label)
-
-        self._stack_import_status_label = QLabel("")
-        self._stack_import_status_label.setObjectName("mutedLabel")
-        self._stack_import_status_label.hide()
-        single_folder_layout.addWidget(self._stack_import_status_label)
-
-        add_single_folder_btn = QPushButton(trans.t('batch_btn_select_split'))
-        add_single_folder_btn.clicked.connect(self.add_single_folder)
-        self.btn_add_single_folder = add_single_folder_btn
-        single_folder_layout.addWidget(add_single_folder_btn)
-
-        layout.addWidget(self.single_folder_group)
-        self.ome_group = QGroupBox(trans.t('batch_ome_sources'))
-        self.ome_group.hide()
-        self.ome_group.setToolTip(trans.t('batch_ome_grouping_hint'))
-        register_help_target(self.ome_group, 'batch_ome')
-        ome_layout = QVBoxLayout(self.ome_group)
-        self.ome_summary = QLabel(trans.t('batch_ome_empty'))
-        self.ome_summary.setObjectName('mutedLabel')
-        self.ome_summary.setWordWrap(True)
-        ome_layout.addWidget(self.ome_summary)
-        self.ome_list = QTreeWidget()
-        self.ome_list.setHeaderLabels((trans.t('batch_ome_source_column'),
-                                       trans.t('batch_ome_group_column')))
-        self.ome_list.setColumnWidth(0, 175)
-        self.ome_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.ome_list.setUniformRowHeights(True)
-        self.ome_list.setAcceptDrops(False)
-        self.ome_list.setMinimumHeight(155)
-        ome_layout.addWidget(self.ome_list)
-        ome_buttons = QHBoxLayout()
-        self.btn_add_ome = QPushButton(trans.t('batch_ome_add'))
-        self.btn_add_ome.clicked.connect(self._pick_ome_tiffs)
-        ome_buttons.addWidget(self.btn_add_ome)
-        self.btn_remove_ome = QPushButton(trans.t('batch_btn_remove'))
-        self.btn_remove_ome.setEnabled(False)
-        self.btn_remove_ome.clicked.connect(self._remove_ome_sources)
-        self.ome_list.itemSelectionChanged.connect(self._update_ome_controls)
-        ome_buttons.addWidget(self.btn_remove_ome)
-        ome_buttons.addStretch()
-        ome_layout.addLayout(ome_buttons)
-        self.ome_regular_btn = QPushButton(trans.t('batch_ome_open_regular'))
-        self.ome_regular_btn.setToolTip(trans.t('batch_ome_open_regular_hint'))
-        self.ome_regular_btn.clicked.connect(self._open_ome_as_regular)
-        self.ome_regular_btn.hide()
-        ome_layout.addWidget(self.ome_regular_btn, alignment=Qt.AlignmentFlag.AlignLeft)
-        layout.addWidget(self.ome_group, 1)
-        layout.addStretch()
-        
-        output_group = QWidget()
-        output_layout = QVBoxLayout(output_group)
-        output_layout.setContentsMargins(10, 10, 10, 10)
-        output_layout.setSpacing(12)
-
-        format_card = QGroupBox(trans.t('batch_output_format'))
-        format_card_layout = QVBoxLayout(format_card)
-        format_card_layout.setSpacing(8)
-
-        format_row = QHBoxLayout()
-        format_row.addWidget(QLabel(trans.t('batch_format_label')))
-        self.format_combo = QComboBox()
-        self.format_combo.addItems(["JPG", "PNG", "BMP", "TIFF", "DNG"])
-        self.format_combo.setCurrentText('PNG')
-        self.format_combo.setToolTip(trans.t('export_depth_hint'))
-        self.format_combo.currentTextChanged.connect(self.on_format_changed)
-        format_row.addWidget(self.format_combo)
-        register_help_target(self.split_method_combo, "batch_split")
-        register_help_target(self.single_folder_group, "batch_split")
-        register_help_target(self.folder_group, "batch_folders")
-        register_help_target(self.format_combo, "batch_output_format")
-        register_help_target(format_card, "batch_output_format")
-
-        self.quality_label = QLabel(trans.t('batch_quality_label'))
-        self.quality_slider = QSlider(Qt.Orientation.Horizontal)
-        self.quality_slider.setRange(0, 100)
-        self.quality_slider.setValue(100)
-        self.quality_slider.setFixedWidth(150)
-        self.quality_value_label = QLabel("100%")
-        self.quality_value_label.setFixedWidth(40)
-        self.quality_slider.valueChanged.connect(
-            lambda v: self.quality_value_label.setText(f"{v}%"))
-        self.quality_layout = QHBoxLayout()
-        self.quality_layout.addWidget(self.quality_label)
-        self.quality_layout.addWidget(self.quality_slider)
-        self.quality_layout.addWidget(self.quality_value_label)
-        self.quality_layout.addStretch()
-        format_row.addLayout(self.quality_layout)
-        format_row.addStretch()
-        format_card_layout.addLayout(format_row)
-        self.depth_hint = QLabel(trans.t('export_depth_hint'))
-        self.depth_hint.setObjectName("mutedLabel")
-        self.depth_hint.setWordWrap(True)
-        self.depth_hint.hide()
-        format_card_layout.addWidget(self.depth_hint)
-        self.quality_label.setVisible(False)
-        self.quality_slider.setVisible(False)
-        self.quality_value_label.setVisible(False)
-        output_layout.addWidget(format_card)
-
-        location_card = QGroupBox(trans.t('batch_output_location'))
-        location_layout = QVBoxLayout(location_card)
-        location_layout.setSpacing(8)
-
-        self.rb_subfolder = QRadioButton(trans.t('batch_out_subfolder'))
-        self.rb_subfolder.setChecked(True)
-        self.rb_subfolder.toggled.connect(self.on_output_option_changed)
-        location_layout.addWidget(self.rb_subfolder)
-
-        self.subfolder_controls = QWidget()
-        subfolder_layout = QHBoxLayout(self.subfolder_controls)
-        subfolder_layout.setContentsMargins(20, 0, 0, 0)
-        subfolder_layout.addWidget(QLabel(trans.t('batch_subfolder_name')))
-        self.subfolder_name = QLineEdit("OpenFocus_Output")
-        subfolder_layout.addWidget(self.subfolder_name)
-        location_layout.addWidget(self.subfolder_controls)
-
-        self.rb_same_folder = QRadioButton(trans.t('batch_out_same'))
-        self.rb_same_folder.toggled.connect(self.on_output_option_changed)
-        location_layout.addWidget(self.rb_same_folder)
-
-        self.rb_custom_folder = QRadioButton(trans.t('batch_out_custom'))
-        self.rb_custom_folder.toggled.connect(self.on_output_option_changed)
-        location_layout.addWidget(self.rb_custom_folder)
-
-        self.custom_folder_controls = QWidget()
-        custom_folder_layout = QHBoxLayout(self.custom_folder_controls)
-        custom_folder_layout.setContentsMargins(20, 0, 0, 0)
-        self.custom_folder_path = QLineEdit()
-        custom_folder_layout.addWidget(self.custom_folder_path)
-        browse_btn = QPushButton(trans.t('batch_btn_browse'))
-        browse_btn.clicked.connect(self.browse_output_folder)
-        self.browse_btn = browse_btn
-        custom_folder_layout.addWidget(browse_btn)
-        location_layout.addWidget(self.custom_folder_controls)
-        self.custom_folder_controls.hide()
-
-        self._save_aligned_pref = False
-        self.save_aligned_cb = QCheckBox(trans.t('batch_save_aligned'))
-        self.save_aligned_cb.setChecked(False)
-        self.save_aligned_cb.setToolTip(trans.t('batch_save_aligned_hint'))
-        self.save_aligned_cb.toggled.connect(self._remember_save_aligned)
-        location_layout.addWidget(self.save_aligned_cb)
-        self.save_aligned_note = QLabel()
-        self.save_aligned_note.setObjectName("mutedLabel")
-        self.save_aligned_note.setWordWrap(True)
-        self.save_aligned_note.hide()
-        location_layout.addWidget(self.save_aligned_note)
-        output_layout.addWidget(location_card)
-
-        self.options_group = QWidget()
-        options_layout = QVBoxLayout(self.options_group)
-        options_layout.setContentsMargins(10, 10, 10, 10)
-        options_layout.setSpacing(10)
-
-        method_card = QGroupBox(trans.t('batch_section_method'))
-        method_card_layout = QVBoxLayout(method_card)
-        method_card_layout.setSpacing(10)
-
-        method_row = QHBoxLayout()
-        method_row.addWidget(QLabel(trans.t('group_fusion')))
-        self.fusion_combo = QComboBox()
-        from ui.algorithm_combo import fill_fusion_combo
-        fill_fusion_combo(self.fusion_combo, none_label="radio_no_fusion",
-                          none_hint="radio_no_fusion_hint", window=self.parent_window)
-        if self.fusion_combo.currentData() is None:
-            self.fusion_combo.setCurrentIndex(
-                self.fusion_combo.findData('none'))
-        method_row.addWidget(self.fusion_combo, 1)
-        method_card_layout.addLayout(method_row)
-
-        align_row = QHBoxLayout()
-        align_row.addWidget(QLabel(trans.t('group_registration')))
-        self.align_combo = QComboBox()
-        self._fill_method_combo(self.align_combo, registration_algorithms())
-        align_row.addWidget(self.align_combo, 1)
-        method_card_layout.addLayout(align_row)
-        register_help_target(method_card, "batch_methods")
-        register_help_target(self.fusion_combo, "batch_methods")
-        register_help_target(self.align_combo, "batch_methods")
-        register_help_target(location_card, "batch_output_format")
-        register_help_target(self.save_aligned_cb, "batch_output_format")
-        options_layout.addWidget(method_card)
-
-        self.params_rule = _section_rule(trans.t('batch_section_params'))
-        options_layout.addWidget(self.params_rule)
-
-        self._fusion_drafts = {}
-        self._exposure_drafts = {}
-        self._registration_drafts = {}
-        self._editing_method = None
-        self._editing_alignment = None
-        self.fusion_parameter_panel = AlgorithmParameterPanel(self)
-        self.registration_parameter_panel = AlgorithmParameterPanel(self)
-        options_layout.addWidget(self.fusion_parameter_panel)
-        options_layout.addWidget(self.registration_parameter_panel)
-
-        self._hidden_legacy_controls = QWidget(self)
-        self._hidden_legacy_controls.hide()
-        legacy_layout = QVBoxLayout(self._hidden_legacy_controls)
-
-        self.downscale_label = QLabel(trans.t('batch_downscale'))
-        self.downscale_label.setToolTip(trans.t('batch_downscale_hint'))
-        self.downscale_slider = QSlider(Qt.Orientation.Horizontal)
-        self.downscale_slider.setToolTip(trans.t('batch_downscale_hint'))
-        self.downscale_slider.setRange(20, 100)
-        self.downscale_slider.setSingleStep(5)
-        self.downscale_slider.setPageStep(10)
-        self.downscale_slider.setValue(100)
-        self.downscale_value = QLabel("100%")
-        self.downscale_slider.valueChanged.connect(
-            lambda v: self.downscale_value.setText(f"{v}%"))
-        legacy_layout.addWidget(self.downscale_label)
-        legacy_layout.addWidget(self.downscale_slider)
-        legacy_layout.addWidget(self.downscale_value)
-
-        self._grouping_pref = False
-        self.chk_grouping = QCheckBox(trans.t('batch_group_enable'))
-        self.chk_grouping.setToolTip(trans.t('batch_group_hint'))
-        register_help_target(self.chk_grouping, "batch_grouping")
-        legacy_layout.addWidget(self.chk_grouping)
-        self.group_controls = QWidget()
-        group_row = QHBoxLayout(self.group_controls)
-        group_row.setContentsMargins(0, 0, 0, 0)
-        group_label = QLabel(trans.t('batch_group_size'))
-        group_label.setToolTip(trans.t('batch_group_hint'))
-        group_row.addWidget(group_label)
-        self.group_size_spin = QSpinBox()
-        self.group_size_spin.setRange(2, 9999)
-        self.group_size_spin.setKeyboardTracking(False)
-        self.group_size_spin.setValue(4)
-        self.group_size_spin.setToolTip(trans.t('batch_group_hint'))
-        group_row.addWidget(self.group_size_spin)
-        group_row.addWidget(QLabel(trans.t('batch_group_overlap')))
-        self.group_overlap_spin = QSpinBox()
-        self.group_overlap_spin.setRange(0, 2)
-        self.group_overlap_spin.setKeyboardTracking(False)
-        self._group_overlap_preference = 1
-        self.group_overlap_spin.setValue(1)
-        self.group_overlap_spin.valueChanged.connect(
-            lambda value: setattr(self, '_group_overlap_preference', value))
-        group_row.addWidget(self.group_overlap_spin)
-        group_row.addStretch()
-        legacy_layout.addWidget(self.group_controls)
-        self.group_controls.hide()
-        self.group_note = QLabel()
-        self.group_note.setObjectName("mutedLabel")
-        self.group_note.setWordWrap(True)
-        self.group_note.hide()
-        legacy_layout.addWidget(self.group_note)
-        self.chk_grouping.toggled.connect(self._grouping_changed)
-        self.group_size_spin.valueChanged.connect(self._group_size_changed)
-
-        self.flat_field_group = QWidget()
-        flat_row = QHBoxLayout(self.flat_field_group)
-        flat_row.setContentsMargins(0, 0, 0, 0)
-        flat_label = QLabel(f"{trans.t('dust_from_file')} ({trans.t('development_label')})")
-        flat_label.setToolTip(trans.t('development_unavailable_hint'))
-        flat_row.addWidget(flat_label)
-        self.flat_field_group.setEnabled(False)
-        legacy_layout.addWidget(self.flat_field_group)
-
-        from ui.sensor_cleanup import SensorCleanupControls
-        self.sensor_cleanup = SensorCleanupControls('', False, show_scope=False)
-        legacy_layout.addWidget(self.sensor_cleanup)
-        self.sensor_cleanup.path.textChanged.connect(lambda: self.update_single_folder_preview())
-        self.finished.connect(lambda _result: self.sensor_cleanup.stop_inspection())
-
-        advanced = QWidget()
-        advanced_layout = QVBoxLayout(advanced)
-        advanced_layout.setContentsMargins(10, 10, 10, 10)
-        advanced_layout.setSpacing(12)
-        self.fusion_parameter_panel.valuesChanged.connect(self._remember_fusion_parameters)
-        self.registration_parameter_panel.valuesChanged.connect(self._remember_registration_parameters)
-
-        order_card = QGroupBox(trans.t('batch_options_order_brightness'))
-        order_layout = QVBoxLayout(order_card)
-        order_layout.setSpacing(8)
-
-        self.chk_reverse_order = QCheckBox(trans.t('chk_reverse_order'))
-        self.chk_reverse_order.setToolTip(trans.t('chk_reverse_order_hint'))
-        order_layout.addWidget(self.chk_reverse_order)
-
-        self.chk_exposure_match = QCheckBox(trans.t('chk_exposure_match'))
-        self.chk_exposure_match.setChecked(True)
-        self.chk_exposure_match.setToolTip(trans.t('chk_exposure_match_hint'))
-        order_layout.addWidget(self.chk_exposure_match)
-
-        self.chk_base_correct = QCheckBox(trans.t('chk_base_correct'))
-        self.chk_base_correct.setToolTip(trans.t('chk_base_correct_hint'))
-        order_layout.addWidget(self.chk_base_correct)
-        advanced_layout.addWidget(order_card)
-
-        postprocess_card = QGroupBox(trans.t('batch_options_postprocess'))
-        postprocess_layout = QVBoxLayout(postprocess_card)
-        postprocess_layout.setSpacing(8)
-
-        self.chk_sharpen_output = QCheckBox(trans.t('chk_sharpen_output'))
-        self.chk_sharpen_output.setToolTip(trans.t('chk_sharpen_output_hint'))
-        postprocess_layout.addWidget(self.chk_sharpen_output)
-        self.sharpen_strength_spin = QSpinBox()
-        self.sharpen_strength_spin.setRange(0, MAX_SHARPEN_STRENGTH)
-        self.sharpen_strength_spin.setValue(DEFAULT_SHARPEN_STRENGTH)
-        self.sharpen_strength_spin.setSuffix('%')
-        self.sharpen_strength_spin.setKeyboardTracking(False)
-        strength_label = QLabel(trans.t('render_sharpen_strength'))
-        strength_label.setBuddy(self.sharpen_strength_spin)
-        self.sharpen_strength_row = QWidget()
-        strength_row = QHBoxLayout(self.sharpen_strength_row)
-        strength_row.setContentsMargins(20, 0, 0, 0)
-        strength_row.addWidget(strength_label)
-        strength_row.addWidget(self.sharpen_strength_spin)
-        strength_row.addStretch()
-        postprocess_layout.addWidget(self.sharpen_strength_row)
-        self.chk_sharpen_output.toggled.connect(self._sync_sharpen_strength)
-        advanced_layout.addWidget(postprocess_card)
-
-        last_dir = self._last_pick_dir()
-        if last_dir:
-            self.path_input.setText(last_dir)
-        self._apply_fusion_availability()
-        self._seed_from_parent()
-        self.fusion_combo.currentIndexChanged.connect(self._sync_method_controls)
-        self.align_combo.currentIndexChanged.connect(self._sync_registration_controls)
-        self._fusion_has_specs = False
-        self._registration_has_specs = False
-        self._sync_registration_controls()
-        self._sync_method_controls()
-
-        settings_tabs.addTab(self._settings_page(self.options_group), trans.t('batch_section_method'))
-        settings_tabs.addTab(self._settings_page(output_group), trans.t('batch_output_group'))
-        settings_tabs.addTab(self._settings_page(advanced), trans.t('batch_section_options'))
-        button_layout = QHBoxLayout()
-        button_layout.addStretch()
-        
-        start_btn = QPushButton(trans.t('batch_btn_start'))
-        start_btn.setObjectName("primaryButton")
-        start_btn.clicked.connect(self.start_batch_processing)
-        self.btn_start = start_btn
-        button_layout.addWidget(start_btn)
-        
-        cancel_btn = QPushButton(trans.t('batch_btn_cancel'))
-        cancel_btn.clicked.connect(self.reject)
-        button_layout.addWidget(cancel_btn)
-        
-        button_bar = QWidget()
-        button_bar.setLayout(button_layout)
-        button_layout.setContentsMargins(14, 8, 14, 10)
-        button_bar.setObjectName("dialogButtonBar")
-        # A plain QWidget ignores background rules from the stylesheet unless
-        # it is told to paint a styled background; without this the bar stayed
-        # transparent and the scrolled content showed through it.
-        button_bar.setAttribute(
-            Qt.WidgetAttribute.WA_StyledBackground, True)
-        button_bar.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                 QSizePolicy.Policy.Fixed)
-        outer.addWidget(button_bar, 0)
-        
-        self.on_format_changed(self.format_combo.currentText())
-        self._sync_split_method_controls()
-
-        for _control in ("rb_multiple_folders", "rb_single_folder", "rb_ome_tiff",
-                         "split_method_combo", "btn_add_ome", "btn_remove_ome", "ome_list",
-                         "btn_add_folder", "btn_add_videos", "btn_add_single_folder",
-                         "folder_list", "format_combo", "rb_subfolder",
-                         "subfolder_name", "rb_same_folder",
-                         "rb_custom_folder", "custom_folder_path",
-                         "fusion_combo", "align_combo", "chk_reverse_order",
-                         "chk_exposure_match", "chk_base_correct", "chk_grouping",
-                         "chk_sharpen_output", "sharpen_strength_spin",
-                         "group_size_spin", "group_overlap_spin", "btn_start"):
-            _widget = getattr(self, _control, None)
-            if _widget is not None:
-                _widget.setProperty("controlId", _control)
-        split.fit_dialog(960, 620)
+    @staticmethod
+    def _indented_row(parent_layout, *widgets, visible: bool = True, stretch: bool = False) -> QWidget:
+        row_w = QWidget()
+        row = make_hbox(row_w, margins=(20, 0, 0, 0))
+        _add_all(row, *widgets)
+        if stretch:
+            row.addStretch()
+        if not visible:
+            row_w.hide()
+        parent_layout.addWidget(row_w)
+        return row_w
 
     @staticmethod
     def _settings_page(content):
@@ -701,74 +230,301 @@ class BatchProcessingDialog(QDialog):
         page.setFrameShape(QFrame.Shape.NoFrame)
         page.setWidgetResizable(True)
         host = QWidget()
-        layout = QVBoxLayout(host)
-        layout.setContentsMargins(0, 0, 4, 0)
+        layout = make_vbox(host, margins=(0, 0, 4, 0))
         layout.addWidget(content)
         layout.addStretch()
         page.setWidget(host)
         return page
 
+    def init_ui(self):
+        """初始化UI"""
+        outer = make_vbox(self, margins=0, spacing=0)
+        split = WorkspaceSplitter()
+        outer.addWidget(split, 1)
+        sources = QWidget()
+        layout = make_vbox(sources, margins=(14, 10, 10, 10))
+        split.addWidget(self._settings_page(sources))
+        settings_tabs = QTabWidget()
+        split.addWidget(settings_tabs)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 1)
 
+        # Left-hand source selection panes
+        self.import_mode_group, mode_lay = make_group(trans.t('batch_import_mode'), spacing=6)
+        self._add_checkables(mode_lay, QRadioButton, (
+            ('rb_multiple_folders', 'batch_mode_multi', self._on_import_mode_selected, True, None),
+            ('rb_single_folder', 'batch_mode_single', self._on_import_mode_selected, False, None),
+            ('rb_ome_tiff', 'batch_ome_mode', self._on_import_mode_selected, False, 'batch_ome_grouping_hint'),
+        ))
+        self.import_mode_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        layout.addWidget(self.import_mode_group)
+
+        self.folder_group, folder_lay = make_group(trans.t('batch_stack_folders'))
+        self.path_input = QLineEdit()
+        self.path_input.setPlaceholderText(trans.t('batch_path_placeholder'))
+        self.path_input.setClearButtonEnabled(True)
+        self.path_input.returnPressed.connect(self.add_path_from_field)
+        self.btn_add_folder = make_button(trans.t('batch_btn_add'), self.add_folders)
+        self.btn_add_videos = make_button(trans.t('batch_btn_add_videos'), self.add_videos)
+        add_row = make_hbox()
+        add_row.addWidget(self.path_input, 1)
+        _add_all(add_row, self.btn_add_folder, self.btn_add_videos)
+        folder_lay.addLayout(add_row)
+        self.folder_list = QListWidget()
+        self.folder_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.folder_list.setIconSize(QSize(60, 60))
+        self.folder_list.setAcceptDrops(False)
+        self.setAcceptDrops(True)
+        self._folder_list_placeholder = _lbl(trans.t('batch_no_folders'), wrap=True)
+        self._folder_list_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._folder_list_placeholder.setContentsMargins(12, 12, 12, 12)
+        _add_all(folder_lay, self.folder_list, self._folder_list_placeholder)
+        self._update_folder_placeholder()
+        self.remove_folder_btn = make_button(trans.t('batch_btn_remove'), self.remove_selected_folders, enabled=False)
+        self._remove_shortcuts = [QShortcut(QKeySequence(k), self.folder_list) for k in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)]
+        for sc in self._remove_shortcuts:
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc.activated.connect(self.remove_folder_btn.click)
+        self.folder_list.itemSelectionChanged.connect(lambda: self.remove_folder_btn.setEnabled(bool(self.folder_list.selectedItems())))
+        self._thumbnail_status_label = _lbl(visible=False)
+        remove_row = make_hbox()
+        remove_row.addWidget(self._thumbnail_status_label)
+        remove_row.addStretch()
+        remove_row.addWidget(self.remove_folder_btn)
+        folder_lay.addLayout(remove_row)
+
+        self.single_folder_group, single_lay = make_group(trans.t('batch_single_split_settings'))
+        self.single_folder_group.setVisible(False)
+        self.single_folder_path_label = _lbl(trans.t('batch_folder_none'), wrap=True)
+        single_lay.addWidget(self.single_folder_path_label)
+        self.split_method_combo = QComboBox()
+        for label_key, mode_id in _SPLIT_METHODS:
+            self.split_method_combo.addItem(trans.t(label_key), mode_id)
+        self.split_method_combo.setToolTip(trans.t('batch_adaptive_hint'))
+        self.split_method_combo.currentIndexChanged.connect(self.on_split_method_changed)
+        split_row, _ = labeled_row(trans.t('batch_split_method'), self.split_method_combo)
+        single_lay.addLayout(split_row)
+        self.adaptive_hint_label = _lbl(trans.t('batch_adaptive_hint'), wrap=True, visible=False)
+        self.param_row_widget = QWidget()
+        param_lay = make_hbox(self.param_row_widget, margins=0)
+        self.param_label = QLabel(trans.t('batch_images_per_stack'))
+        self.param_spinbox = StepperSpinBox(minimum=2, maximum=1000, decimals=0, step=1, value=5)
+        self.param_spinbox.setRange(2, 1000)
+        self.param_spinbox.setValue(5)
+        self.param_spinbox.valueChanged.connect(self.update_single_folder_preview)
+        self.param_unit_label = QLabel(trans.t('batch_unit_images'))
+        _add_all(param_lay, self.param_label, self.param_spinbox, self.param_unit_label)
+        param_lay.addStretch()
+        self.preview_label = _lbl(trans.t('batch_preview_default'), wrap=True)
+        self._stack_import_status_label = _lbl(visible=False)
+        self.btn_add_single_folder = make_button(trans.t('batch_btn_select_split'), self.add_single_folder)
+        _add_all(single_lay, self.adaptive_hint_label, self.param_row_widget, self.preview_label, self._stack_import_status_label, self.btn_add_single_folder)
+
+        self.ome_group, ome_lay = make_group(trans.t('batch_ome_sources'))
+        self.ome_group.hide()
+        self.ome_group.setToolTip(trans.t('batch_ome_grouping_hint'))
+        self.ome_summary = _lbl(trans.t('batch_ome_empty'), wrap=True)
+        self.ome_list = QTreeWidget()
+        self.ome_list.setHeaderLabels((trans.t('batch_ome_source_column'), trans.t('batch_ome_group_column')))
+        self.ome_list.setColumnWidth(0, 175)
+        self.ome_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.ome_list.setUniformRowHeights(True)
+        self.ome_list.setAcceptDrops(False)
+        self.ome_list.setMinimumHeight(155)
+        self.ome_list.itemSelectionChanged.connect(self._update_ome_controls)
+        ome_btns, (self.btn_add_ome, self.btn_remove_ome) = button_bar(
+            ((trans.t('batch_ome_add'), self._pick_ome_tiffs), (trans.t('batch_btn_remove'), self._remove_ome_sources, {"enabled": False})),
+            stretch_before=False, stretch_after=True,
+        )
+        self.ome_regular_btn = make_button(trans.t('batch_ome_open_regular'), self._open_ome_as_regular, tooltip=trans.t('batch_ome_open_regular_hint'))
+        self.ome_regular_btn.hide()
+        _add_all(ome_lay, self.ome_summary, self.ome_list)
+        ome_lay.addLayout(ome_btns)
+        ome_lay.addWidget(self.ome_regular_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.folder_group, 1)
+        layout.addWidget(self.single_folder_group)
+        layout.addWidget(self.ome_group, 1)
+        layout.addStretch()
+
+        # Right-hand tabs: Method, Output, Advanced
+        output_group = QWidget()
+        output_lay = make_vbox(output_group, margins=10, spacing=12)
+        format_card, fmt_card_lay = make_group(trans.t('batch_output_format'), spacing=8)
+        self.format_combo = QComboBox()
+        self.format_combo.addItems(["JPG", "PNG", "BMP", "TIFF", "DNG"])
+        self.format_combo.setCurrentText('PNG')
+        self.format_combo.setToolTip(trans.t('export_depth_hint'))
+        self.format_combo.currentTextChanged.connect(self.on_format_changed)
+        self.quality_label = QLabel(trans.t('batch_quality_label'))
+        self.quality_slider, self.quality_value_label = _pct_slider(0, 100, 100, width=150)
+        self.quality_value_label.setFixedWidth(40)
+        self.quality_layout = make_hbox()
+        for w in (self.quality_label, self.quality_slider, self.quality_value_label):
+            self.quality_layout.addWidget(w)
+            w.setVisible(False)
+        self.quality_layout.addStretch()
+        fmt_row = make_hbox()
+        _add_all(fmt_row, QLabel(trans.t('batch_format_label')), self.format_combo)
+        fmt_row.addLayout(self.quality_layout)
+        fmt_row.addStretch()
+        fmt_card_lay.addLayout(fmt_row)
+        self.depth_hint = _lbl(trans.t('export_depth_hint'), wrap=True, visible=False)
+        fmt_card_lay.addWidget(self.depth_hint)
+
+        location_card, loc_lay = make_group(trans.t('batch_output_location'), spacing=8)
+        self.rb_subfolder = _make_checkable(QRadioButton, 'batch_out_subfolder', self.on_output_option_changed, checked=True)
+        loc_lay.addWidget(self.rb_subfolder)
+        self.subfolder_name = QLineEdit("OpenFocus_Output")
+        self.subfolder_controls = self._indented_row(loc_lay, QLabel(trans.t('batch_subfolder_name')), self.subfolder_name)
+        self._add_checkables(loc_lay, QRadioButton, (
+            ('rb_same_folder', 'batch_out_same', self.on_output_option_changed, False, None),
+            ('rb_custom_folder', 'batch_out_custom', self.on_output_option_changed, False, None),
+        ))
+        self.custom_folder_path = QLineEdit()
+        self.browse_btn = make_button(trans.t('batch_btn_browse'), self.browse_output_folder)
+        self.custom_folder_controls = self._indented_row(loc_lay, self.custom_folder_path, self.browse_btn, visible=False)
+        self._save_aligned_pref = False
+        self.save_aligned_cb = _make_checkable(QCheckBox, 'batch_save_aligned', self._remember_save_aligned, tooltip_key='batch_save_aligned_hint')
+        self.save_aligned_note = _lbl(wrap=True, visible=False)
+        _add_all(loc_lay, self.save_aligned_cb, self.save_aligned_note)
+        _add_all(output_lay, format_card, location_card)
+
+        self.options_group = QWidget()
+        opts_lay = make_vbox(self.options_group, margins=10, spacing=10)
+        method_card, m_lay = make_group(trans.t('batch_section_method'), spacing=10)
+        self.fusion_combo = QComboBox()
+        fill_fusion_combo(self.fusion_combo, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint", window=self.parent_window)
+        if self.fusion_combo.currentData() is None:
+            self.fusion_combo.setCurrentIndex(self.fusion_combo.findData('none'))
+        self.align_combo = QComboBox()
+        self._fill_method_combo(self.align_combo, registration_algorithms())
+        for key, combo in (('group_fusion', self.fusion_combo), ('group_registration', self.align_combo)):
+            r, _ = labeled_row(trans.t(key), combo)
+            m_lay.addLayout(r)
+        self.params_rule = _lbl(trans.t('batch_section_params'), obj="sectionRule")
+        f = self.params_rule.font()
+        f.setBold(True)
+        self.params_rule.setFont(f)
+        self._fusion_drafts, self._exposure_drafts, self._registration_drafts = {}, {}, {}
+        self._editing_method = self._editing_alignment = None
+        self.fusion_parameter_panel = AlgorithmParameterPanel(self)
+        self.registration_parameter_panel = AlgorithmParameterPanel(self)
+        _add_all(opts_lay, method_card, self.params_rule, self.fusion_parameter_panel, self.registration_parameter_panel)
+        self._build_legacy_controls()
+
+        advanced = QWidget()
+        adv_lay = make_vbox(advanced, margins=10, spacing=12)
+        self.fusion_parameter_panel.valuesChanged.connect(lambda v: self._fusion_drafts.__setitem__(self._editing_method, dict(v)))
+        self.registration_parameter_panel.valuesChanged.connect(lambda v: self._registration_drafts.__setitem__(self._editing_alignment, dict(v)))
+        order_card, order_lay = make_group(trans.t('batch_options_order_brightness'), spacing=8)
+        self._add_checkables(order_lay, QCheckBox, (
+            ('chk_reverse_order', 'chk_reverse_order', None, False, 'chk_reverse_order_hint'),
+            ('chk_exposure_match', 'chk_exposure_match', None, True, 'chk_exposure_match_hint'),
+            ('chk_base_correct', 'chk_base_correct', None, False, 'chk_base_correct_hint'),
+        ))
+        post_card, post_lay = make_group(trans.t('batch_options_postprocess'), spacing=8)
+        self.chk_sharpen_output = _make_checkable(QCheckBox, 'chk_sharpen_output', self._sync_sharpen_strength, tooltip_key='chk_sharpen_output_hint')
+        post_lay.addWidget(self.chk_sharpen_output)
+        self.sharpen_strength_spin = _make_spin(0, MAX_SHARPEN_STRENGTH, DEFAULT_SHARPEN_STRENGTH, suffix='%')
+        strength_label = QLabel(trans.t('render_sharpen_strength'))
+        strength_label.setBuddy(self.sharpen_strength_spin)
+        self.sharpen_strength_row = self._indented_row(post_lay, strength_label, self.sharpen_strength_spin, stretch=True)
+        _add_all(adv_lay, order_card, post_card)
+
+        if last_dir := self._last_pick_dir():
+            self.path_input.setText(last_dir)
+        self._apply_fusion_availability()
+        self._seed_from_parent()
+        self.fusion_combo.currentIndexChanged.connect(self._sync_method_controls)
+        self.align_combo.currentIndexChanged.connect(self._sync_registration_controls)
+        self._fusion_has_specs = self._registration_has_specs = False
+        self._sync_registration_controls()
+        self._sync_method_controls()
+        for widget, key in ((self.options_group, 'batch_section_method'), (output_group, 'batch_output_group'), (advanced, 'batch_section_options')):
+            settings_tabs.addTab(self._settings_page(widget), trans.t(key))
+
+        btn_lay, (self.btn_start, _cancel_btn) = button_bar(
+            ((trans.t('batch_btn_start'), self.start_batch_processing, {"object_name": "primaryButton"}), (trans.t('batch_btn_cancel'), self.reject)),
+            margins=(14, 8, 14, 10),
+        )
+        bar_w = QWidget()
+        bar_w.setLayout(btn_lay)
+        bar_w.setObjectName("dialogButtonBar")
+        bar_w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        bar_w.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        outer.addWidget(bar_w, 0)
+        self.on_format_changed(self.format_combo.currentText())
+        self._sync_split_method_controls()
+        for widget, topic in (
+            (self.rb_ome_tiff, 'batch_ome'), (self.ome_group, 'batch_ome'),
+            (self.split_method_combo, "batch_split"), (self.single_folder_group, "batch_split"),
+            (self.folder_group, "batch_folders"), (self.format_combo, "batch_output_format"),
+            (format_card, "batch_output_format"), (location_card, "batch_output_format"),
+            (self.save_aligned_cb, "batch_output_format"), (method_card, "batch_methods"),
+            (self.fusion_combo, "batch_methods"), (self.align_combo, "batch_methods"), (self.chk_grouping, "batch_grouping"),
+        ):
+            register_help_target(widget, topic)
+        for cid in _CONTROL_IDS:
+            if (w := getattr(self, cid, None)) is not None:
+                w.setProperty("controlId", cid)
+        split.fit_dialog(960, 620)
+
+    def _build_legacy_controls(self) -> None:
+        self._hidden_legacy_controls = QWidget(self)
+        self._hidden_legacy_controls.hide()
+        leg_lay = make_vbox(self._hidden_legacy_controls)
+        self.downscale_label = _lbl(trans.t('batch_downscale'), obj=None, tip_key='batch_downscale_hint')
+        self.downscale_slider, self.downscale_value = _pct_slider(20, 100, 100, step=5, page=10, tip_key='batch_downscale_hint')
+        self._grouping_pref, self._group_overlap_preference = False, 1
+        self.chk_grouping = _make_checkable(QCheckBox, 'batch_group_enable', self._grouping_changed, tooltip_key='batch_group_hint')
+        self.group_controls = QWidget()
+        grp_row = make_hbox(self.group_controls, margins=0)
+        grp_lbl = _lbl(trans.t('batch_group_size'), obj=None, tip_key='batch_group_hint')
+        self.group_size_spin = _make_spin(2, 9999, 4, slot=self._group_size_changed, tooltip_key='batch_group_hint')
+        self.group_overlap_spin = _make_spin(0, 2, 1, slot=lambda v: setattr(self, '_group_overlap_preference', v))
+        _add_all(grp_row, grp_lbl, self.group_size_spin, QLabel(trans.t('batch_group_overlap')), self.group_overlap_spin)
+        grp_row.addStretch()
+        self.group_controls.hide()
+        self.group_note = _lbl(wrap=True, visible=False)
+        self.flat_field_group = QWidget()
+        make_hbox(self.flat_field_group, margins=0).addWidget(_lbl(f"{trans.t('dust_from_file')} ({trans.t('development_label')})", obj=None, tip_key='development_unavailable_hint'))
+        self.flat_field_group.setEnabled(False)
+        self.sensor_cleanup = SensorCleanupControls('', False, show_scope=False)
+        self.sensor_cleanup.path.textChanged.connect(lambda: self.update_single_folder_preview())
+        self.finished.connect(lambda _res: self.sensor_cleanup.stop_inspection())
+        _add_all(leg_lay, self.downscale_label, self.downscale_slider, self.downscale_value, self.chk_grouping, self.group_controls, self.group_note, self.flat_field_group, self.sensor_cleanup)
+
+    # ------------------------------------------------------------------
+    # Drag & drop and folder/video picking
+    # ------------------------------------------------------------------
     def _fit_folder_list(self) -> None:
-        """Show up to six complete rows, even for paths that scroll sideways."""
         queue = self.folder_list
-        rows = min(queue.count(), 6)
-        if rows:
-            item_height = sum(queue.sizeHintForRow(row) for row in range(rows))
-            chrome = 2 * queue.frameWidth() + queue.horizontalScrollBar().sizeHint().height()
-            queue.setFixedHeight(item_height + chrome)
-
+        if rows := min(queue.count(), 6):
+            queue.setFixedHeight(sum(queue.sizeHintForRow(r) for r in range(rows)) + 2 * queue.frameWidth() + queue.horizontalScrollBar().sizeHint().height())
 
     def _update_folder_placeholder(self) -> None:
-        """Show the empty-state hint only while the list has no rows."""
-        placeholder = getattr(self, "_folder_list_placeholder", None)
-        if placeholder is None:
+        if (placeholder := getattr(self, "_folder_list_placeholder", None)) is None:
             return
         empty = self.folder_list.count() == 0
         placeholder.setVisible(empty)
         self.folder_list.setVisible(not empty)
         self._fit_folder_list()
 
-    def _drop_drag_enter(self, event) -> None:
-        """Accept a drag that carries at least one local directory."""
-        if self._dragged_folders(event):
-            event.acceptProposedAction()
-        else:
-            event.ignore()
-
     def dragEnterEvent(self, event) -> None:
-        self._drop_drag_enter(event)
+        event.acceptProposedAction() if self._dragged_folders(event) else event.ignore()
 
-    def dragMoveEvent(self, event) -> None:
-        self._drop_drag_enter(event)
+    dragMoveEvent = dragEnterEvent
 
     def dropEvent(self, event) -> None:
         self._drop_event(event)
 
     @staticmethod
     def _dragged_folders(event) -> list:
-        """Local directories and video files in a drag, in drop order.
-
-        Loose still image files are ignored here on purpose: the queue holds
-        stacks (folders or videos), and silently turning loose images into a
-        stack would make the list mean two different things.
-        """
         mime = event.mimeData()
-        if mime is None or not mime.hasUrls():
-            return []
-        folders = []
-        for url in mime.urls():
-            path = url.toLocalFile()
-            if _is_batch_source(path):
-                folders.append(os.path.normpath(path))
-        return folders
+        return [os.path.normpath(p) for url in mime.urls() if _is_batch_source(p := url.toLocalFile())] if (mime is not None and mime.hasUrls()) else []
 
     def _drop_event(self, event) -> None:
-        if self._ome_focused:
-            event.ignore()
-            return
-        folders = self._dragged_folders(event)
-        if not folders:
+        if self._ome_focused or not (folders := self._dragged_folders(event)):
             event.ignore()
             return
         event.acceptProposedAction()
@@ -778,159 +534,98 @@ class BatchProcessingDialog(QDialog):
         self.add_folders_to_list(folders)
 
     def showEvent(self, event):
-        """Warm the import worker module before the first drop or pick.
-
-        Importing core.workers pulls in the fusion pipeline (~0.6 s). Doing it
-        here, while the dialog is appearing, keeps the first folder drop from
-        stalling on module import; the work itself is still on the worker.
-        """
         super().showEvent(event)
         if not getattr(self, "_import_module_ready", False):
             self._import_module_ready = True
-            from PyQt6.QtCore import QTimer
             QTimer.singleShot(0, self._warm_import_module)
 
     @staticmethod
     def _warm_import_module() -> None:
         try:
             from core.workers import BatchImportWorker  # noqa: F401
-        except Exception:
-            pass
+        except Exception as exc:
+            _logger.debug("BatchImportWorker warm import skipped: %s", exc)
 
     def add_path_from_field(self) -> None:
-        """Add whatever path was typed, expanding env vars and quotes.
-
-        Several paths at once are accepted (separated by ';'): pasting a list
-        from a script or Explorer's address bar is common.
-        """
-        raw = self.path_input.text().strip()
-        if not raw:
+        if not (raw := self.path_input.text().strip()):
             return
         added, rejected = 0, []
         for chunk in raw.replace('\n', ';').split(';'):
-            candidate = chunk.strip().strip('"').strip("'")
-            if not candidate:
+            if not (candidate := chunk.strip().strip('"').strip("'")):
                 continue
             expanded = os.path.expandvars(os.path.expanduser(candidate))
             if _is_batch_source(expanded):
-                expanded = os.path.normpath(expanded)
-                if expanded not in self.folder_paths:
-                    self.add_folder_to_list(expanded)
+                if (norm := os.path.normpath(expanded)) not in self.folder_paths:
+                    self.add_folder_to_list(norm)
                     added += 1
             else:
                 rejected.append(candidate)
         if added:
             self.path_input.clear()
-            from utils.settings_store import get_settings
-            get_settings().setValue(BATCH_PICK_DIR_KEY,
-                                    os.path.dirname(os.path.abspath(self.folder_paths[-1])))
+            _save_last_pick_dir(self.folder_paths[-1])
         if rejected:
             self.path_input.setText("; ".join(rejected))
             self.path_input.setToolTip(trans.t('batch_path_invalid'))
 
     def add_folders(self):
-        """Pick one or more stack folders."""
-        dialog = FileDialog.for_directories(
-            self, trans.t('batch_pick_title'), self._last_pick_dir(), multiple=True)
+        dialog = FileDialog.for_directories(self, trans.t('batch_pick_title'), self._last_pick_dir(), multiple=True)
         self._fit_picker_sidebar(dialog)
-
-        if dialog.exec():
-            selected_dirs = dialog.selectedFiles()
-            selected_dirs = [d for d in selected_dirs if os.path.isdir(d)]
-
-            self.add_folders_to_list(selected_dirs)
-
-            if selected_dirs:
-                from utils.settings_store import get_settings
-                get_settings().setValue(BATCH_PICK_DIR_KEY,
-                                        os.path.dirname(selected_dirs[-1]))
+        if dialog.exec() and (selected := [d for d in dialog.selectedFiles() if os.path.isdir(d)]):
+            self.add_folders_to_list(selected)
+            _save_last_pick_dir(selected[-1])
 
     def add_videos(self):
-        """Pick one or more video files to process as focus stacks."""
-        video_exts = " ".join(f"*{ext}" for ext in sorted(SUPPORTED_VIDEO_FORMATS))
-        selected_videos, _ = FileDialog.getOpenFileNames(
-            self,
-            trans.t('batch_pick_videos_title'),
-            self._last_pick_dir(),
-            f"Video Files ({video_exts});;All Files (*)",
-        )
-        selected_videos = [
-            os.path.normpath(path) for path in selected_videos
-            if os.path.isfile(path) and is_video_file(path)
-        ]
-        if not selected_videos:
-            return
-        self.add_folders_to_list(selected_videos)
-        from utils.settings_store import get_settings
-        get_settings().setValue(
-            BATCH_PICK_DIR_KEY,
-            os.path.dirname(os.path.abspath(selected_videos[-1])),
-        )
-
+        exts = " ".join(f"*{ext}" for ext in sorted(SUPPORTED_VIDEO_FORMATS))
+        selected, _ = FileDialog.getOpenFileNames(self, trans.t('batch_pick_videos_title'), self._last_pick_dir(), f"Video Files ({exts});;All Files (*)")
+        if videos := [os.path.normpath(p) for p in selected if os.path.isfile(p) and is_video_file(p)]:
+            self.add_folders_to_list(videos)
+            _save_last_pick_dir(videos[-1])
 
     def _fit_picker_sidebar(self, dialog) -> None:
-        """Give the place list just enough width for its longest label."""
-        from PyQt6.QtWidgets import QSplitter, QListView
-
         splitter = dialog.findChild(QSplitter) if hasattr(dialog, "findChild") else None
-        if splitter is None or splitter.count() < 2:
+        if splitter is None or splitter.count() < 2 or not isinstance(sidebar := splitter.widget(0), QListView) or sidebar.model() is None:
             return
-        sidebar = splitter.widget(0)
-        if not isinstance(sidebar, QListView) or sidebar.model() is None:
-            return
-        metrics = sidebar.fontMetrics()
-        widest = 0
-        model = sidebar.model()
-        for row in range(model.rowCount()):
-            text = model.index(row, 0).data() or ""
-            widest = max(widest, metrics.horizontalAdvance(str(text)))
-        width = max(120, min(230, widest + 58))
+        metrics, model = sidebar.fontMetrics(), sidebar.model()
+        width = max(120, min(230, max((metrics.horizontalAdvance(str(model.index(r, 0).data() or "")) for r in range(model.rowCount())), default=0) + 58))
         sidebar.setMaximumWidth(width)
-        sizes = splitter.sizes()
-        if len(sizes) >= 2 and sizes[0] != width:
-            sizes[0] = width
-            sizes[1] = max(1, sum(sizes) - width)
-            splitter.setSizes(sizes)
+        if len(sizes := splitter.sizes()) >= 2 and sizes[0] != width:
+            splitter.setSizes([width, max(1, sum(sizes) - width), *sizes[2:]])
 
+    # ------------------------------------------------------------------
+    # OME-TIFF preview
+    # ------------------------------------------------------------------
     def preload_ome_tiffs(self, paths, scale_factor=1.0, *, focused=False) -> None:
-        """Open the OME workflow and preview metadata without decoding images."""
-        self.load_scale_factor = scale_factor
-        self._ome_focused = focused
+        self.load_scale_factor, self._ome_focused = scale_factor, focused
         if focused:
             self.setWindowTitle(trans.t('batch_ome_title'))
-            self.import_mode_group.hide()
-            self.btn_add_ome.hide()
-            self.btn_remove_ome.hide()
+            for w in (self.import_mode_group, self.btn_add_ome, self.btn_remove_ome):
+                w.hide()
         self.rb_ome_tiff.setChecked(True)
         self._add_ome_sources(paths)
 
     def _pick_ome_tiffs(self) -> None:
-        paths, _ = FileDialog.getOpenFileNames(
-            self, trans.t('batch_ome_add'), self._last_pick_dir(), trans.t('batch_ome_filter'))
+        paths, _ = FileDialog.getOpenFileNames(self, trans.t('batch_ome_add'), self._last_pick_dir(), trans.t('batch_ome_filter'))
         if paths:
-            from utils.settings_store import get_settings
-            get_settings().setValue(BATCH_PICK_DIR_KEY, os.path.dirname(paths[-1]))
+            _save_last_pick_dir(paths[-1])
             self._add_ome_sources(paths)
 
     def _add_ome_sources(self, paths) -> None:
         if self._ome_preview_worker is not None:
             return
-        identities = {os.path.normcase(os.path.realpath(path)) for path in self._ome_paths}
+        identities = {os.path.normcase(os.path.realpath(p)) for p in self._ome_paths}
         pending = []
         for path in paths:
-            full_path = os.path.abspath(os.fspath(path))
-            identity = os.path.normcase(os.path.realpath(full_path))
-            if identity in identities:
+            full = os.path.abspath(os.fspath(path))
+            if (ident := os.path.normcase(os.path.realpath(full))) in identities:
                 continue
-            identities.add(identity)
-            pending.append(full_path)
-            self._ome_paths.append(full_path)
-            row = QTreeWidgetItem((os.path.basename(full_path), trans.t('batch_ome_reading')))
-            row.setToolTip(0, full_path)
+            identities.add(ident)
+            pending.append(full)
+            self._ome_paths.append(full)
+            row = QTreeWidgetItem((os.path.basename(full), trans.t('batch_ome_reading')))
+            row.setToolTip(0, full)
             self.ome_list.addTopLevelItem(row)
         if pending:
-            worker = _OmePreviewWorker(pending)
-            self._ome_preview_worker = worker
+            worker = self._ome_preview_worker = _OmePreviewWorker(pending)
             worker.inspected.connect(self._on_ome_metadata)
             worker.finished.connect(self._on_ome_preview_finished)
             _track_import_worker(worker)
@@ -947,26 +642,19 @@ class BatchProcessingDialog(QDialog):
             row.setToolTip(1, error)
             row.addChild(QTreeWidgetItem((error,)))
         else:
-            row.setText(1, trans.t('batch_ome_summary').format(
-                files=1, series=len(series), groups=sum(item.group_count for item in series)))
+            row.setText(1, trans.t('batch_ome_summary').format(files=1, series=len(series), groups=sum(i.group_count for i in series)))
             for item in series:
-                name = item.name or trans.t('batch_ome_series').format(index=item.index + 1)
-                detail = trans.t('batch_ome_series_detail').format(
-                    times=item.times, channels=len(item.channels), depth=item.depth)
-                series_row = QTreeWidgetItem((name, detail))
-                row.addChild(series_row)
-                values = [trans.t('batch_ome_calibration').format(axis=axis, **quantity.as_dict())
-                          for axis, quantity in item.physical_sizes.items()]
+                s_row = QTreeWidgetItem((item.name or trans.t('batch_ome_series').format(index=item.index + 1), trans.t('batch_ome_series_detail').format(times=item.times, channels=len(item.channels), depth=item.depth)))
+                row.addChild(s_row)
+                vals = [trans.t('batch_ome_calibration').format(axis=ax, **q.as_dict()) for ax, q in item.physical_sizes.items()]
                 if item.time_increment is not None:
-                    values.append(trans.t('batch_ome_interval').format(**item.time_increment.as_dict()))
-                if values:
-                    series_row.addChild(QTreeWidgetItem(('', ' · '.join(values))))
-                names = ', '.join(name or trans.t('batch_ome_channel').format(index=index + 1)
-                                  for index, name in enumerate(item.channels))
-                series_row.addChild(QTreeWidgetItem((trans.t('batch_ome_group_column'), names)))
-                example = next(item.groups()).name
-                series_row.addChild(QTreeWidgetItem((trans.t('batch_ome_example'), example)))
-                series_row.setExpanded(len(series) == 1)
+                    vals.append(trans.t('batch_ome_interval').format(**item.time_increment.as_dict()))
+                if vals:
+                    s_row.addChild(QTreeWidgetItem(('', ' · '.join(vals))))
+                names = ', '.join(ch or trans.t('batch_ome_channel').format(index=idx + 1) for idx, ch in enumerate(item.channels))
+                s_row.addChild(QTreeWidgetItem((trans.t('batch_ome_group_column'), names)))
+                s_row.addChild(QTreeWidgetItem((trans.t('batch_ome_example'), next(item.groups()).name)))
+                s_row.setExpanded(len(series) == 1)
         row.setExpanded(True)
 
     def _on_ome_preview_finished(self) -> None:
@@ -983,20 +671,15 @@ class BatchProcessingDialog(QDialog):
                 item = item.parent()
             rows.add(self.ome_list.indexOfTopLevelItem(item))
         for index in sorted(rows, reverse=True):
-            path = self._ome_paths.pop(index)
-            self._ome_series.pop(path)
+            self._ome_series.pop(self._ome_paths.pop(index))
             self.ome_list.takeTopLevelItem(index)
         self._update_ome_controls()
 
     def _ome_ready(self):
-        return (self._ome_preview_worker is None and bool(self._ome_paths)
-                and all(self._ome_series.get(path) for path in self._ome_paths))
+        return self._ome_preview_worker is None and bool(self._ome_paths) and all(self._ome_series.get(p) for p in self._ome_paths)
 
     def _can_open_ome_as_regular(self):
-        if not self._ome_focused or not self._ome_ready() or len(self._ome_paths) != 1:
-            return False
-        series = self._ome_series[self._ome_paths[0]]
-        return len(series) == 1 and series[0].regular_stack
+        return self._ome_focused and self._ome_ready() and len(self._ome_paths) == 1 and len(s := self._ome_series[self._ome_paths[0]]) == 1 and s[0].regular_stack
 
     def _open_ome_as_regular(self) -> None:
         if self._can_open_ome_as_regular():
@@ -1016,62 +699,41 @@ class BatchProcessingDialog(QDialog):
             summary = trans.t('batch_ome_empty')
         else:
             series = [item for items in self._ome_series.values() for item in items]
-            summary = trans.t('batch_ome_summary').format(
-                files=len(self._ome_paths), series=len(series), groups=sum(item.group_count for item in series))
+            summary = trans.t('batch_ome_summary').format(files=len(self._ome_paths), series=len(series), groups=sum(i.group_count for i in series))
         self.ome_summary.setText(summary)
 
     def _last_pick_dir(self) -> str:
-        from utils.settings_store import get_settings
-        value = str(get_settings().value(BATCH_PICK_DIR_KEY, "") or "")
-        return value if value and os.path.isdir(value) else ""
+        val = str(get_settings().value(BATCH_PICK_DIR_KEY, "") or "")
+        return val if val and os.path.isdir(val) else ""
 
-    def _start_import(self, mode: str, on_thumbnails=None, on_stack=None,
-                      folder_paths=None, folder_path=None,
-                      sort_by: str = 'filename', scale_factor=None) -> bool:
+    # ------------------------------------------------------------------
+    # Import & thumbnail workers
+    # ------------------------------------------------------------------
+    def _start_import(self, mode: str, on_thumbnails=None, on_stack=None, folder_paths=None, folder_path=None, sort_by: str = 'filename', scale_factor=None) -> bool:
         if mode == 'stack' and self.chk_grouping.isChecked():
-            QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_group_split_error'))
-            return False
+            return bool(self._warn(trans.t('batch_group_split_error')))
         if self._import_busy:
-            if mode == 'stack' and self._import_mode == 'thumbnails':
-                unfinished = [path for path in self._active_thumbnail_paths
-                              if path in self._folder_paths
-                              and path not in self._invalid_thumbnail_paths
-                              and path not in self._applied_thumbnail_paths]
-                pending = unfinished + self._pending_thumbnails
-                self.cancel_imports()
-                self._pending_thumbnails = pending
-            else:
+            if not (mode == 'stack' and self._import_mode == 'thumbnails'):
                 return False
+            pending = [p for p in self._active_thumbnail_paths if p in self._folder_paths and p not in self._invalid_thumbnail_paths and p not in self._applied_thumbnail_paths] + self._pending_thumbnails
+            self.cancel_imports()
+            self._pending_thumbnails = pending
         from core.workers import BatchImportWorker
         self._import_generation += 1
+        mask_path = self.sensor_cleanup.path.text().strip()
         worker = BatchImportWorker(
-            mode,
-            folder_paths=folder_paths,
-            folder_path=folder_path,
-            scale_factor=(self.load_scale_factor if scale_factor is None
-                          else scale_factor),
-            sort_by=sort_by,
-            exclude_paths=([self.sensor_cleanup.path.text().strip()]
-                           if mode == 'thumbnails' and self.sensor_cleanup.path.text().strip() else []),
+            mode, folder_paths=folder_paths, folder_path=folder_path,
+            scale_factor=self.load_scale_factor if scale_factor is None else scale_factor,
+            sort_by=sort_by, exclude_paths=[mask_path] if mode == 'thumbnails' and mask_path else [],
             thread_count=self._runtime_settings.get('thread_count', 0),
-            resource_preference=self._runtime_settings.get(
-                'resource_preference', 'balanced'),
+            resource_preference=self._runtime_settings.get('resource_preference', 'balanced'),
         )
         worker.import_generation = self._import_generation
-        self._import_worker = worker
-        self._import_busy = True
-        self._import_mode = mode
-        self._applied_thumbnail_paths = set()
-        self._active_thumbnail_paths = tuple(folder_paths or ()) if mode == 'thumbnails' else ()
-        self._thumbnail_done = 0
-        self._import_callbacks = {'thumbnails': on_thumbnails,
-                                  'stack': on_stack}
+        self._import_worker, self._import_busy, self._import_mode = worker, True, mode
+        self._applied_thumbnail_paths, self._active_thumbnail_paths = set(), (tuple(folder_paths or ()) if mode == 'thumbnails' else ())
+        self._thumbnail_done, self._import_callbacks = 0, {'thumbnails': on_thumbnails, 'stack': on_stack}
         _track_import_worker(worker)
         self._set_import_busy(True)
-
-        # Bound methods of this QObject, not lambdas: Qt disconnects them
-        # automatically when the dialog is destroyed, so a worker finishing
-        # after the dialog closed cannot call into a deleted window.
         if mode == 'stack':
             worker.stack_loaded.connect(self._on_import_stack_ready)
         else:
@@ -1084,8 +746,7 @@ class BatchProcessingDialog(QDialog):
 
     def _active_import_sender(self):
         worker = self.sender()
-        return (worker is not None and worker is self._import_worker and
-                getattr(worker, 'import_generation', None) == self._import_generation)
+        return worker is not None and worker is self._import_worker and getattr(worker, 'import_generation', None) == self._import_generation
 
     def _on_import_folder_ready(self, folder_path, image) -> None:
         if not self._active_import_sender() or folder_path in self._applied_thumbnail_paths:
@@ -1093,267 +754,152 @@ class BatchProcessingDialog(QDialog):
         self._applied_thumbnail_paths.add(folder_path)
         self._thumbnail_done += 1
         self._update_import_status_labels()
-        callback = self._import_callbacks.get('thumbnails')
-        if callback is not None and folder_path not in self._invalid_thumbnail_paths:
-            callback([(folder_path, image)])
+        if (cb := self._import_callbacks.get('thumbnails')) is not None and folder_path not in self._invalid_thumbnail_paths:
+            cb([(folder_path, image)])
 
     def _on_import_folders_ready(self, results) -> None:
-        if not self._active_import_sender():
-            return
-        callback = self._import_callbacks.pop('thumbnails', None)
-        if callback is not None:
-            remaining = [
-                (path, image) for path, image in results
-                if path not in self._invalid_thumbnail_paths
-                and path not in self._applied_thumbnail_paths
-            ]
-            if remaining:
-                self._applied_thumbnail_paths.update(path for path, _ in remaining)
-                callback(remaining)
+        if self._active_import_sender() and (cb := self._import_callbacks.pop('thumbnails', None)) is not None:
+            if remaining := [(p, img) for p, img in results if p not in self._invalid_thumbnail_paths and p not in self._applied_thumbnail_paths]:
+                self._applied_thumbnail_paths.update(p for p, _ in remaining)
+                cb(remaining)
 
     def _on_import_stack_ready(self, folder, entries, message) -> None:
-        if not self._active_import_sender():
-            return
-        callback = self._import_callbacks.pop('stack', None)
-        if callback is not None:
-            callback(folder, entries, message)
+        if self._active_import_sender() and (cb := self._import_callbacks.pop('stack', None)) is not None:
+            cb(folder, entries, message)
 
     def _on_import_finished(self) -> None:
-        if not self._active_import_sender():
-            return
-        self._import_worker = None
-        self._import_callbacks = {}
-        self._import_busy = False
-        self._import_mode = None
+        if self._active_import_sender():
+            self._reset_import_state()
+            self._pump_folder_thumbnails()
+            self._set_import_busy(self._import_busy)
+
+    def _reset_import_state(self) -> None:
+        self._import_worker = self._import_mode = None
+        self._import_callbacks, self._import_busy = {}, False
         self._invalid_thumbnail_paths.clear()
         self._applied_thumbnail_paths.clear()
-        self._active_thumbnail_paths = ()
-        self._thumbnail_done = 0
-        self._pump_folder_thumbnails()
-        self._set_import_busy(self._import_busy)
+        self._active_thumbnail_paths, self._thumbnail_done = (), 0
 
     def _update_import_status_labels(self) -> None:
-        thumb_label = getattr(self, '_thumbnail_status_label', None)
-        if thumb_label is not None:
+        if (tl := getattr(self, '_thumbnail_status_label', None)) is not None:
             if self._import_busy and self._import_mode == 'thumbnails' and self._active_thumbnail_paths:
                 total = len(self._active_thumbnail_paths)
-                done = min(self._thumbnail_done, total)
-                thumb_label.setText(trans.t('batch_loading_thumbnails').format(done=done, total=total))
-                thumb_label.show()
+                tl.setText(trans.t('batch_loading_thumbnails').format(done=min(self._thumbnail_done, total), total=total))
+                tl.show()
             else:
-                thumb_label.clear()
-                thumb_label.hide()
-        stack_label = getattr(self, '_stack_import_status_label', None)
-        if stack_label is not None:
+                tl.clear()
+                tl.hide()
+        if (sl := getattr(self, '_stack_import_status_label', None)) is not None:
             if self._import_busy and self._import_mode == 'stack':
-                stack_label.setText(trans.t('msg_loading_stack'))
-                stack_label.show()
+                sl.setText(trans.t('msg_loading_stack'))
+                sl.show()
             elif self._adaptive_busy:
-                done, total = self._adaptive_progress
-                stack_label.setText(
-                    trans.t('batch_preview_adaptive_analyzing').format(done=done, total=total)
-                )
-                stack_label.show()
+                sl.setText(trans.t('batch_preview_adaptive_analyzing').format(done=self._adaptive_progress[0], total=self._adaptive_progress[1]))
+                sl.show()
             else:
-                stack_label.clear()
-                stack_label.hide()
+                sl.clear()
+                sl.hide()
 
     def _set_import_busy(self, busy: bool) -> None:
-        """Disable only actions that require a single-folder stack scan."""
         stack_import_busy = bool(busy and self._import_mode == 'stack')
         stack_busy = bool(stack_import_busy or self._adaptive_busy)
         if hasattr(self, 'chk_grouping'):
             self._sync_option_states()
-        btn_start = getattr(self, "btn_start", None)
-        if btn_start is not None:
-            if self.get_import_mode() == 'ome_tiff':
-                self._update_ome_controls()
-            else:
-                btn_start.setEnabled(not stack_busy)
-        btn_single = getattr(self, "btn_add_single_folder", None)
-        if btn_single is not None:
+        if (btn_start := getattr(self, "btn_start", None)) is not None:
+            self._update_ome_controls() if self.get_import_mode() == 'ome_tiff' else btn_start.setEnabled(not stack_busy)
+        if (btn_single := getattr(self, "btn_add_single_folder", None)) is not None:
             btn_single.setEnabled(not stack_import_busy)
         self._update_import_status_labels()
 
     def _cancel_adaptive_split(self) -> None:
-        """Stop any live adaptive split preview worker and drop late signals."""
         worker = self._adaptive_worker
         self._adaptive_generation += 1
-        self._adaptive_worker = None
-        self._adaptive_busy = False
-        self._adaptive_progress = (0, 0)
+        self._adaptive_worker, self._adaptive_busy, self._adaptive_progress = None, False, (0, 0)
         if worker is not None:
             worker.cancel()
         self._set_import_busy(self._import_busy)
 
     def cancel_imports(self) -> None:
-        """Ask the live import to stop and drop its result."""
         worker = self._import_worker
         self._import_generation += 1
-        self._import_busy = False
-        self._import_mode = None
-        self._import_worker = None
-        self._import_callbacks = {}
+        self._reset_import_state()
         self._pending_thumbnails.clear()
-        self._invalid_thumbnail_paths.clear()
-        self._applied_thumbnail_paths.clear()
-        self._active_thumbnail_paths = ()
-        self._thumbnail_done = 0
         self._cancel_adaptive_split()
         if worker is not None:
             worker.cancel()
 
-    def done(self, result):
-        self._cancel_ome_preview()
-        self.cancel_imports()
-        super().done(result)
-
-    def closeEvent(self, event):
-        self._cancel_ome_preview()
-        self.cancel_imports()
-        super().closeEvent(event)
-
-    def reject(self):
-        self._cancel_ome_preview()
-        self.cancel_imports()
-        super().reject()
-
-    def _cancel_ome_preview(self) -> None:
+    def _stop_workers(self) -> None:
         if self._ome_preview_worker is not None:
             self._ome_preview_worker.requestInterruption()
             self._ome_preview_worker = None
+        self.cancel_imports()
+
+    def done(self, result):
+        self._stop_workers()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._stop_workers()
+        super().closeEvent(event)
+
+    def reject(self):
+        self._stop_workers()
+        super().reject()
 
     def accept(self):
         if (self._import_busy and self._import_mode == 'stack') or self._adaptive_busy:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.information(self, trans.t('batch_title'),
-                                    trans.t('batch_import_in_progress'))
+            _qt_widgets.QMessageBox.information(self, trans.t('batch_title'), trans.t('batch_import_in_progress'))
             return
         if self.get_import_mode() == 'ome_tiff' and not self._ome_ready():
             return
         self.cancel_imports()
         super().accept()
 
-    def _append_folder_row(self, folder_path: str) -> None:
-        """Show the folder or video item immediately; its icon arrives with the worker."""
-        norm = os.path.normpath(folder_path)
-        item = QListWidgetItem(
-            f"{os.path.basename(norm)}\n{folder_path}")
-        self.folder_list.addItem(item)
-        self.folder_thumbnails.append(None)
-        self._update_folder_placeholder()
-
     def add_folders_to_list(self, folder_paths) -> None:
-        """Register folders now, decode their thumbnails in the background.
-
-        The paths and rows are recorded synchronously so the rest of the
-        dialog (validation, Start) sees the selection immediately; only the
-        preview icon depends on the worker.
-        """
-        for folder_path in folder_paths:
-            if folder_path in self._folder_paths:
-                continue
-            self._folder_paths.append(folder_path)
-            self._append_folder_row(folder_path)
-            self._pending_thumbnails.append(folder_path)
+        for fp in folder_paths:
+            if fp not in self._folder_paths:
+                self._folder_paths.append(fp)
+                self.folder_list.addItem(QListWidgetItem(f"{os.path.basename(os.path.normpath(fp))}\n{fp}"))
+                self.folder_thumbnails.append(None)
+                self._update_folder_placeholder()
+                self._pending_thumbnails.append(fp)
         self._pump_folder_thumbnails()
 
     def _pump_folder_thumbnails(self):
         if self._import_busy:
             return
-        pending = [path for path in self._pending_thumbnails if path in self._folder_paths]
+        pending = [p for p in self._pending_thumbnails if p in self._folder_paths]
         self._pending_thumbnails.clear()
         if pending:
-            self._start_import('thumbnails', folder_paths=pending,
-                               on_thumbnails=self._apply_thumbnails)
+            self._start_import('thumbnails', folder_paths=pending, on_thumbnails=self._apply_thumbnails)
 
     def _apply_thumbnails(self, results) -> None:
-        """Attach decoded first frames to the rows that already exist."""
         from core.image_loader import ImageStackLoader
         loader = ImageStackLoader()
         for folder_path, first in results:
             if folder_path not in self._folder_paths:
                 continue
+            idx = self._folder_paths.index(folder_path)
+            item = self.folder_list.item(idx)
             if first is None:
-                item = self.folder_list.item(self._folder_paths.index(folder_path))
                 if item is not None:
                     item.setToolTip(trans.t('converter_no_preview'))
                 continue
-            index = self._folder_paths.index(folder_path)
-            thumbnail = loader.create_thumbnails([first], thumb_size=60)[0]
-            if index < len(self.folder_thumbnails):
-                self.folder_thumbnails[index] = thumbnail
-            item = self.folder_list.item(index)
+            thumb = loader.create_thumbnails([first], thumb_size=60)[0]
+            if idx < len(self.folder_thumbnails):
+                self.folder_thumbnails[idx] = thumb
             if item is not None:
-                item.setIcon(QIcon(thumbnail))
+                item.setIcon(QIcon(thumb))
         self._fit_folder_list()
 
     def add_folder_to_list(self, folder_path: str) -> None:
-        """添加文件夹到批处理列表（用于拖入场景）"""
-        if folder_path in self._folder_paths:
-            return
-        self.add_folders_to_list([folder_path])
+        if folder_path not in self._folder_paths:
+            self.add_folders_to_list([folder_path])
 
-    def add_single_folder_to_list(self, folder_list):
-        """添加单个文件夹到列表"""
-        
-        folder_path = FileDialog.getExistingDirectory(
-            self, "Select Image Stack Folder", ""
-        )
-        
-        if folder_path and folder_path not in [folder_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(folder_list.count())]:
-            folder_name = os.path.basename(folder_path)
-            item = QListWidgetItem(f"{folder_name}\n{folder_path}")
-            item.setData(Qt.ItemDataRole.UserRole, folder_path)
-            folder_list.addItem(item)
-    
-    def add_multiple_folders_to_list(self, folder_list):
-        """添加多个文件夹到列表"""
-        
-        first_time = True
-        while True:
-            if first_time:
-                folder_path = FileDialog.getExistingDirectory(
-                    self, "Select Image Stack Folders (click Cancel when done)", ""
-                )
-                first_time = False
-            else:
-                folder_path = FileDialog.getExistingDirectory(
-                    self, "Select Another Folder or click Cancel when done", ""
-                )
-            
-            if folder_path and folder_path not in [folder_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(folder_list.count())]:
-                folder_name = os.path.basename(folder_path)
-                item = QListWidgetItem(f"{folder_name}\n{folder_path}")
-                item.setData(Qt.ItemDataRole.UserRole, folder_path)
-                folder_list.addItem(item)
-            else:
-                break
-            
-            reply = QMessageBox.question(
-                self, "Continue?", 
-                "Do you want to add more folders?", 
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-            )
-            if reply == QMessageBox.StandardButton.No:
-                break
-    
-    def remove_selected_from_list(self, folder_list):
-        """从列表中移除选中的文件夹"""
-        selected_items = folder_list.selectedItems()
-        for item in selected_items:
-            row = folder_list.row(item)
-            folder_list.takeItem(row)
-    
     def remove_selected_folders(self):
-        """移除选中的文件夹"""
-        selected_items = self.folder_list.selectedItems()
-        if not selected_items:
+        if not (selected := self.folder_list.selectedItems()):
             return
-        
-        rows = sorted((self.folder_list.row(it) for it in selected_items),
-                      reverse=True)
-        for row in rows:
+        for row in sorted((self.folder_list.row(it) for it in selected), reverse=True):
             self.folder_list.takeItem(row)
             path = self._folder_paths.pop(row)
             self._pending_thumbnails = [p for p in self._pending_thumbnails if p != path]
@@ -1363,24 +909,24 @@ class BatchProcessingDialog(QDialog):
                 self.folder_thumbnails.pop(row)
         self._update_folder_placeholder()
 
+    # ------------------------------------------------------------------
+    # Mode & format switching
+    # ------------------------------------------------------------------
     def on_output_option_changed(self):
-        """输出选项改变时的处理"""
         self.subfolder_controls.setVisible(self.rb_subfolder.isChecked())
         self.custom_folder_controls.setVisible(self.rb_custom_folder.isChecked())
-    
+
     def _on_import_mode_selected(self, checked):
         if checked:
             self.on_import_mode_changed()
 
     def on_import_mode_changed(self):
-        """导入模式改变时的处理"""
         mode = self.get_import_mode()
         ome = mode == 'ome_tiff'
         self.folder_group.setVisible(mode == 'multiple_folders')
         self.single_folder_group.setVisible(mode == 'single_folder')
         self.ome_group.setVisible(ome)
-        dng_item = self.format_combo.model().item(self.format_combo.findText('DNG'))
-        dng_item.setEnabled(not ome)
+        self.format_combo.model().item(self.format_combo.findText('DNG')).setEnabled(not ome)
         if ome != self._ome_format_active:
             if ome:
                 self._folder_format = self.format_combo.currentText()
@@ -1391,113 +937,75 @@ class BatchProcessingDialog(QDialog):
             self._ome_format_active = ome
         self.btn_start.setText(trans.t('batch_ome_start') if ome else trans.t('batch_btn_start'))
         self._set_import_busy(self._import_busy)
-    
+
     def _current_split_method(self) -> str:
-        """Return the active single-folder split method id."""
         data = self.split_method_combo.currentData()
         if data in ('adaptive', 'count', 'time_threshold', 'exposure'):
             return data
-        index = self.split_method_combo.currentIndex()
-        return ('adaptive', 'count', 'time_threshold', 'exposure')[min(max(index, 0), 3)]
+        return ('adaptive', 'count', 'time_threshold', 'exposure')[min(max(self.split_method_combo.currentIndex(), 0), 3)]
 
     def _sync_split_method_controls(self) -> None:
-        """Show only the controls relevant to the selected split method."""
         method = self._current_split_method()
-        is_adaptive = (method == 'adaptive')
-        self.param_row_widget.setVisible(not is_adaptive)
+        self.param_row_widget.setVisible(method != 'adaptive')
         self.adaptive_hint_label.hide()
         if method != self._last_split_method:
-            with QSignalBlocker(self.param_spinbox):
-                if method == 'count':
-                    self.param_label.setText(trans.t('batch_images_per_stack'))
-                    self.param_spinbox.setDecimals(0)
-                    self.param_spinbox.setSingleStep(1)
-                    self.param_spinbox.setRange(2, 1000)
-                    self.param_spinbox.setValue(5)
-                    self.param_unit_label.setText(trans.t('batch_unit_images'))
-                elif method == 'time_threshold':
-                    self.param_label.setText(trans.t('batch_time_threshold'))
-                    self.param_spinbox.setDecimals(0)
-                    self.param_spinbox.setSingleStep(1)
-                    self.param_spinbox.setRange(1, 3600)
-                    self.param_spinbox.setValue(5)
-                    self.param_unit_label.setText(trans.t('batch_unit_seconds'))
-                elif method == 'exposure':
-                    self.param_label.setText(trans.t('batch_ev_step'))
-                    self.param_spinbox.setDecimals(2)
-                    self.param_spinbox.setSingleStep(0.33)
-                    self.param_spinbox.setRange(0.10, 3.00)
-                    self.param_spinbox.setValue(0.33)
-                    self.param_unit_label.setText(trans.t('batch_unit_ev'))
+            if (spec := _SPLIT_PARAM_SPECS.get(method)) is not None:
+                lbl_key, dec, step, lo, hi, val, unit_key = spec
+                with QSignalBlocker(self.param_spinbox):
+                    self.param_label.setText(trans.t(lbl_key))
+                    self.param_spinbox.setDecimals(dec)
+                    self.param_spinbox.setSingleStep(step)
+                    self.param_spinbox.setRange(lo, hi)
+                    self.param_spinbox.setValue(val)
+                    self.param_unit_label.setText(trans.t(unit_key))
             self._last_split_method = method
 
     def on_split_method_changed(self, _index=None):
-        """分割方式改变时的处理"""
         self._sync_split_method_controls()
         self.update_single_folder_preview()
 
     def on_format_changed(self, format_text):
-        """格式改变时的处理 - 控制质量滑块显示"""
         is_jpg = format_text.upper() == "JPG"
-        self.quality_label.setVisible(is_jpg)
-        self.quality_slider.setVisible(is_jpg)
-        self.quality_value_label.setVisible(is_jpg)
+        for w in (self.quality_label, self.quality_slider, self.quality_value_label):
+            w.setVisible(is_jpg)
         self.depth_hint.hide()
 
+    # ------------------------------------------------------------------
+    # Single-folder split preview & adaptive split worker
+    # ------------------------------------------------------------------
     def _effective_single_folder_entries(self):
         from utils.path_identity import same_path
         mask = self.sensor_cleanup.path.text().strip()
-        return [entry for entry in self.single_folder_images_with_times
-                if not mask or not same_path(entry[0], mask)]
+        return [e for e in self.single_folder_images_with_times if not mask or not same_path(e[0], mask)]
 
     @staticmethod
     def _adaptive_entry_key(entry) -> tuple:
-        path = entry[0] if len(entry) > 0 else ""
-        frame = entry[1] if len(entry) > 1 else None
+        path, frame = (entry[0] if len(entry) > 0 else ""), (entry[1] if len(entry) > 1 else None)
         export_name = entry[3] if len(entry) > 3 else path
-        page = getattr(frame, 'page', None)
-        return (os.path.normcase(os.path.normpath(str(path))), export_name, page, id(frame) if frame is not None else 0)
+        return (os.path.normcase(os.path.normpath(str(path))), export_name, getattr(frame, 'page', None), id(frame) if frame is not None else 0)
 
     @staticmethod
     def _format_adaptive_preview(total_images: int, stacks: list) -> str:
-        group_count = len(stacks)
-        if group_count <= 1:
+        if (group_count := len(stacks)) <= 1:
             return trans.t('batch_preview_fmt_adaptive').format(total_images, group_count)
-        sizes = [str(len(stack)) for stack in stacks]
-        if len(sizes) > 6:
-            summary = " / ".join(sizes[:5]) + " / …"
-        else:
-            summary = " / ".join(sizes)
+        sizes = [str(len(s)) for s in stacks]
+        summary = (" / ".join(sizes[:5]) + " / …") if len(sizes) > 6 else " / ".join(sizes)
         return trans.t('batch_preview_fmt_adaptive_groups').format(total_images, group_count, summary)
 
     def _active_adaptive_sender(self) -> bool:
         worker = self.sender()
-        return (
-            worker is not None
-            and worker is self._adaptive_worker
-            and getattr(worker, 'adaptive_generation', None) == self._adaptive_generation
-        )
+        return worker is not None and worker is self._adaptive_worker and getattr(worker, 'adaptive_generation', None) == self._adaptive_generation
 
     def _start_adaptive_split(self, entries: list) -> None:
         from core.workers import AdaptiveSplitWorker
-
         self._cancel_adaptive_split()
         self._adaptive_generation += 1
-        worker = AdaptiveSplitWorker(
-            entries,
-            thread_count=self._runtime_settings.get('thread_count', 0),
-        )
-        worker.adaptive_generation = self._adaptive_generation
-        worker.adaptive_entries = list(entries)
-        self._adaptive_worker = worker
-        self._adaptive_busy = True
-        self._adaptive_progress = (0, len(entries))
+        worker = AdaptiveSplitWorker(entries, thread_count=self._runtime_settings.get('thread_count', 0))
+        worker.adaptive_generation, worker.adaptive_entries = self._adaptive_generation, list(entries)
+        self._adaptive_worker, self._adaptive_busy, self._adaptive_progress = worker, True, (0, len(entries))
         self.single_folder_stacks = []
-        self.preview_label.setText(
-            trans.t('batch_preview_adaptive_analyzing').format(done=0, total=len(entries))
-        )
+        self.preview_label.setText(trans.t('batch_preview_adaptive_analyzing').format(done=0, total=len(entries)))
         self._set_import_busy(self._import_busy)
-
         worker.progress.connect(self._on_adaptive_progress)
         worker.split_ready.connect(self._on_adaptive_split_ready)
         worker.failed.connect(self._on_adaptive_split_failed)
@@ -1509,141 +1017,101 @@ class BatchProcessingDialog(QDialog):
         if not self._active_adaptive_sender():
             return
         self._adaptive_progress = (done, total)
-        self.preview_label.setText(
-            trans.t('batch_preview_adaptive_analyzing').format(done=done, total=total)
-        )
+        self.preview_label.setText(trans.t('batch_preview_adaptive_analyzing').format(done=done, total=total))
         self._update_import_status_labels()
 
-    def _clear_adaptive_busy(self) -> None:
-        self._adaptive_busy = False
-        self._adaptive_progress = (0, 0)
+    def _finish_adaptive_split(self, entries, stacks) -> None:
+        self.single_folder_stacks = list(stacks or [])
+        self.preview_label.setText(self._format_adaptive_preview(len(entries), self.single_folder_stacks))
+        self._adaptive_busy, self._adaptive_progress = False, (0, 0)
         self._set_import_busy(self._import_busy)
 
     def _on_adaptive_split_ready(self, stacks, descriptors) -> None:
         if not self._active_adaptive_sender():
             return
-        worker = self._adaptive_worker
-        entries = getattr(worker, 'adaptive_entries', ())
+        entries = getattr(self._adaptive_worker, 'adaptive_entries', ())
         if descriptors is not None and len(descriptors) == len(entries):
             for entry, desc in zip(entries, descriptors):
                 self._adaptive_descriptor_cache[self._adaptive_entry_key(entry)] = desc
-        self.single_folder_stacks = list(stacks or [])
-        self.preview_label.setText(self._format_adaptive_preview(len(entries), self.single_folder_stacks))
-        self._clear_adaptive_busy()
+        self._finish_adaptive_split(entries, stacks)
 
     def _on_adaptive_split_failed(self, _message: str) -> None:
-        if not self._active_adaptive_sender():
-            return
-        worker = self._adaptive_worker
-        entries = list(getattr(worker, 'adaptive_entries', ()))
-        self.single_folder_stacks = [entries] if entries else []
-        self.preview_label.setText(self._format_adaptive_preview(len(entries), self.single_folder_stacks))
-        self._clear_adaptive_busy()
+        if self._active_adaptive_sender():
+            entries = list(getattr(self._adaptive_worker, 'adaptive_entries', ()))
+            self._finish_adaptive_split(entries, [entries] if entries else [])
 
     def _on_adaptive_split_finished(self) -> None:
-        if not self._active_adaptive_sender():
-            return
-        self._adaptive_worker = None
-        self._clear_adaptive_busy()
+        if self._active_adaptive_sender():
+            self._adaptive_worker, self._adaptive_busy, self._adaptive_progress = None, False, (0, 0)
+            self._set_import_busy(self._import_busy)
 
     def update_single_folder_preview(self):
-        """更新单文件夹预览"""
         self._cancel_adaptive_split()
         if not self.single_folder_images_with_times:
             self.single_folder_stacks = []
             self.preview_label.setText(trans.t('batch_preview_no_folder'))
             return
-        
         split_method = self._current_split_method()
         from core.image_loader import ImageStackLoader
-        loader = ImageStackLoader()
         from utils.sorting import natural_sort_key
-        entries = self._effective_single_folder_entries()
-        if split_method == 'time_threshold':
-            entries.sort(key=lambda item: (
-                item[2] is None, item[2] or 0,
-                natural_sort_key(item[3] if len(item) > 3 else item[0]),
-            ))
-        else:
-            entries.sort(key=lambda item: natural_sort_key(item[3] if len(item) > 3 else item[0]))
-
+        loader, entries = ImageStackLoader(), self._effective_single_folder_entries()
+        entries.sort(
+            key=(lambda i: (i[2] is None, i[2] or 0, natural_sort_key(i[3] if len(i) > 3 else i[0])))
+            if split_method == 'time_threshold'
+            else (lambda i: natural_sort_key(i[3] if len(i) > 3 else i[0]))
+        )
         if split_method == 'adaptive':
             if len(entries) <= 1:
                 self.single_folder_stacks = [entries] if entries else []
                 self.preview_label.setText(self._format_adaptive_preview(len(entries), self.single_folder_stacks))
                 return
-            keys = [self._adaptive_entry_key(entry) for entry in entries]
-            if all(key in self._adaptive_descriptor_cache for key in keys):
+            keys = [self._adaptive_entry_key(e) for e in entries]
+            if all(k in self._adaptive_descriptor_cache for k in keys):
                 from core.adaptive_split import split_entries_adaptive
-                cached = [self._adaptive_descriptor_cache[key] for key in keys]
-                stacks, _descs, _sims = split_entries_adaptive(entries, descriptors=cached)
+                stacks, _d, _s = split_entries_adaptive(entries, descriptors=[self._adaptive_descriptor_cache[k] for k in keys])
                 self.single_folder_stacks = stacks
                 self.preview_label.setText(self._format_adaptive_preview(len(entries), stacks))
                 return
             self._start_adaptive_split(entries)
             return
-
         if split_method == 'count':
-            param_value = int(self.param_spinbox.value())
-            stacks = loader.split_by_count(entries, param_value)
-            self.preview_label.setText(trans.t('batch_preview_fmt_count').format(len(entries), len(stacks), param_value))
+            p = int(self.param_spinbox.value())
+            stacks, label = loader.split_by_count(entries, p), trans.t('batch_preview_fmt_count').format(len(entries), 0, p)
+            label = trans.t('batch_preview_fmt_count').format(len(entries), len(stacks), p)
         elif split_method == 'time_threshold':
-            param_value = float(self.param_spinbox.value())
-            stacks = loader.split_by_time_threshold(entries, param_value)
-            self.preview_label.setText(trans.t('batch_preview_fmt_time').format(len(entries), len(stacks), param_value))
+            p = float(self.param_spinbox.value())
+            stacks = loader.split_by_time_threshold(entries, p)
+            label = trans.t('batch_preview_fmt_time').format(len(entries), len(stacks), p)
         else:
             from core.exposure_split import read_exposure_infos, split_by_exposure
-            ev_step = float(self.param_spinbox.value())
-            paths = tuple(item[0] for item in entries)
+            ev_step, paths = float(self.param_spinbox.value()), tuple(i[0] for i in entries)
             cache = getattr(self, '_exposure_info_cache', None)
             if cache is None or cache[0] != paths:
-                cache = (paths, read_exposure_infos(paths))
-                self._exposure_info_cache = cache
+                cache = self._exposure_info_cache = (paths, read_exposure_infos(paths))
             stacks = split_by_exposure(entries, ev_step=ev_step, exposure_map=cache[1])
-            self.preview_label.setText(
-                trans.t('batch_preview_fmt_exposure').format(len(entries), len(stacks), f"{ev_step:g}")
-            )
+            label = trans.t('batch_preview_fmt_exposure').format(len(entries), len(stacks), f"{ev_step:g}")
+        self.preview_label.setText(label)
         self.single_folder_stacks = stacks
-    
+
     def add_single_folder(self):
-        """添加单个文件夹（自动分割）"""
-
-        folder_path = FileDialog.getExistingDirectory(
-            self, trans.t('batch_btn_select_split'), ""
-        )
-
-        if not folder_path:
-            return
-
-        self._start_import(
-            'stack', folder_path=folder_path,
-            on_stack=self._apply_single_folder_import)
-        return
+        if fp := FileDialog.getExistingDirectory(self, trans.t('batch_btn_select_split'), ""):
+            self._start_import('stack', folder_path=fp, on_stack=self._apply_single_folder_import)
 
     def _apply_single_folder_import(self, folder_path, entries, message):
-        """Show a decoded split preview, or report why it could not load."""
         if not entries:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(
-                self,
-                trans.t("msg_load_failed"),
-                trans.t("msg_load_images_failed_text").format(message=message),
-            )
+            _qt_widgets.QMessageBox.warning(self, trans.t("msg_load_failed"), trans.t("msg_load_images_failed_text").format(message=message))
             return
         self._adaptive_descriptor_cache.clear()
-        self.single_folder_images_with_times = entries
-        self.single_folder_folder_path = folder_path
-
-        folder_name = os.path.basename(folder_path)
-        self.single_folder_path_label.setText(trans.t('import_folder_display').format(folder_name))
+        self.single_folder_images_with_times, self.single_folder_folder_path = entries, folder_path
+        self.single_folder_path_label.setText(trans.t('import_folder_display').format(os.path.basename(folder_path)))
         self.single_folder_path_label.setToolTip(folder_path)
-
         self.update_single_folder_preview()
 
-    
+    # ------------------------------------------------------------------
+    # Accessors & method/option synchronization
+    # ------------------------------------------------------------------
     @property
     def folder_paths(self):
-        """Paths consumed by the existing batch launch handoff."""
         return self._ome_paths if self.rb_ome_tiff.isChecked() else self._folder_paths
 
     @folder_paths.setter
@@ -1651,48 +1119,25 @@ class BatchProcessingDialog(QDialog):
         self._folder_paths = paths
 
     def get_import_mode(self):
-        """获取导入模式"""
-        if self.rb_ome_tiff.isChecked():
-            return 'ome_tiff'
-        if self.rb_single_folder.isChecked():
-            return "single_folder"
-        return "multiple_folders"
-    
+        return 'ome_tiff' if self.rb_ome_tiff.isChecked() else ("single_folder" if self.rb_single_folder.isChecked() else "multiple_folders")
+
     def get_split_settings(self):
-        """获取分割设置"""
         if not self.rb_single_folder.isChecked():
             return None, None
-        
-        split_method = self._current_split_method()
-        if split_method == 'adaptive':
+        if (method := self._current_split_method()) == 'adaptive':
             return 'adaptive', None
-        param_value = self.param_spinbox.value()
-        if split_method == 'count':
-            return 'count', int(param_value)
-        if split_method == 'time_threshold':
-            return 'time_threshold', float(param_value)
-        return 'exposure', float(param_value)
-    
+        val = self.param_spinbox.value()
+        return (method, int(val)) if method == 'count' else (method, float(val))
 
     def browse_output_folder(self):
-        """浏览输出文件夹"""
-        
-        folder_path = FileDialog.getExistingDirectory(
-            self, trans.t('batch_out_custom'), ""
-        )
-        
-        if folder_path:
-            self.custom_folder_path.setText(folder_path)
-    
+        if fp := FileDialog.getExistingDirectory(self, trans.t('batch_out_custom'), ""):
+            self.custom_folder_path.setText(fp)
+
     def get_output_settings(self):
-        """获取输出设置"""
         if self.rb_subfolder.isChecked():
             return "subfolder", self.subfolder_name.text()
-        elif self.rb_same_folder.isChecked():
-            return "same", None
-        else:
-            return "custom", self.custom_folder_path.text()
-    
+        return ("same", None) if self.rb_same_folder.isChecked() else ("custom", self.custom_folder_path.text())
+
     def _fill_method_combo(self, combo, specs, allow_none=False):
         combo.clear()
         if allow_none:
@@ -1700,73 +1145,48 @@ class BatchProcessingDialog(QDialog):
         for spec in specs:
             combo.addItem(trans.t(spec.label_key), spec.id)
             if spec.hint_key:
-                combo.setItemData(combo.count() - 1, trans.t(spec.hint_key),
-                                  Qt.ItemDataRole.ToolTipRole)
+                combo.setItemData(combo.count() - 1, trans.t(spec.hint_key), Qt.ItemDataRole.ToolTipRole)
 
     def _seed_from_parent(self):
-        window = self.parent_window
-        if window is None:
+        if (window := self.parent_window) is None:
             return
-        method = window.current_fusion_method()
+        method, alignment = window.current_fusion_method(), window.current_alignment_method()
         if method != 'none':
             get_fusion(method)
-        alignment = window.current_alignment_method()
         alignment_steps(alignment)
         self.fusion_combo.setCurrentIndex(self.fusion_combo.findData(method))
         self.align_combo.setCurrentIndex(self.align_combo.findData(alignment))
         self.chk_reverse_order.setChecked(bool(getattr(window, 'stack_reverse_order', False)))
         self.chk_sharpen_output.setChecked(bool(getattr(window, 'sharpen_output', False)))
-        self.sharpen_strength_spin.setValue(
-            getattr(window, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
-        getter = getattr(window, 'brightness_option_for', None)
-        if callable(getter):
-            method = self.fusion_combo.currentData()
-            if method != 'none':
-                self.chk_exposure_match.setChecked(bool(getter('exposure_match', method)))
-            self.chk_base_correct.setChecked(bool(getter('base_correct', method)))
+        self.sharpen_strength_spin.setValue(getattr(window, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
+        if callable(getter := getattr(window, 'brightness_option_for', None)):
+            if (cur := self.fusion_combo.currentData()) != 'none':
+                self.chk_exposure_match.setChecked(bool(getter('exposure_match', cur)))
+            self.chk_base_correct.setChecked(bool(getter('base_correct', cur)))
 
     def _apply_fusion_availability(self) -> None:
         from core.multi_focus_fusion import is_ai_fusion_available
-
-        apply_method_availability(self.fusion_combo, fusion_algorithms(), self.parent_window,
-                                  ai_available=bool(is_ai_fusion_available()))
-        apply_method_availability(self.align_combo, registration_algorithms(), self.parent_window,
-                                  alignment=True)
+        apply_method_availability(self.fusion_combo, fusion_algorithms(), self.parent_window, ai_available=bool(is_ai_fusion_available()))
+        apply_method_availability(self.align_combo, registration_algorithms(), self.parent_window, alignment=True)
 
     def _method_lock_reason(self):
         self._apply_fusion_availability()
-        for combo in (self.fusion_combo, self.align_combo):
-            if not selected_item_enabled(combo):
-                return combo.currentData(Qt.ItemDataRole.ToolTipRole) or trans.t('msg_error')
-        return ''
-
-    def _remember_fusion_parameters(self, values):
-        self._fusion_drafts[self._editing_method] = dict(values)
-
-    def _remember_registration_parameters(self, values):
-        self._registration_drafts[self._editing_alignment] = dict(values)
+        return next((c.currentData(Qt.ItemDataRole.ToolTipRole) or trans.t('msg_error') for c in (self.fusion_combo, self.align_combo) if not selected_item_enabled(c)), '')
 
     def _sync_registration_controls(self):
-        method = self.align_combo.currentData()
-        if method is None:
+        if (method := self.align_combo.currentData()) is None:
             return
         if method not in self._registration_drafts:
             getter = getattr(self.parent_window, 'registration_parameters_for', None)
-            self._registration_drafts[method] = (getter(method) if callable(getter)
-                else desktop_registration_parameters(method))
+            self._registration_drafts[method] = getter(method) if callable(getter) else desktop_registration_parameters(method)
         self._editing_alignment = method
-        specs = registration_parameter_specs(method)
         self.registration_parameter_panel.set_parameters(
-            specs, self._registration_drafts[method],
-            visible_parameters=('failure_policy',) if method == 'openfocus' else None)
+            registration_parameter_specs(method), self._registration_drafts[method],
+            visible_parameters=('failure_policy',) if method == 'openfocus' else None,
+        )
         self._registration_has_specs = bool(self.registration_parameter_panel.editors)
         self.registration_parameter_panel.setVisible(self._registration_has_specs)
-        self._sync_parameters_heading()
-
-    def _sync_parameters_heading(self) -> None:
-        """One heading covers both panels; hide it only when both are empty."""
-        self.params_rule.setVisible(
-            self._fusion_has_specs or self._registration_has_specs)
+        self.params_rule.setVisible(self._fusion_has_specs or self._registration_has_specs)
 
     def _grouping_changed(self, enabled):
         if self.chk_grouping.isEnabled():
@@ -1780,36 +1200,14 @@ class BatchProcessingDialog(QDialog):
             self.group_overlap_spin.setValue(min(self._group_overlap_preference, maximum))
 
     def _remember_save_aligned(self, checked: bool) -> None:
-        """Track the user's own choice, ignoring programmatic forcing."""
         if self.save_aligned_cb.isEnabled():
             self._save_aligned_pref = bool(checked)
         self._sync_option_states()
 
-    def _set_save_aligned_checked(self, checked: bool) -> None:
-        checked = bool(checked)
-        if self.save_aligned_cb.isChecked() == checked:
-            return
-        with QSignalBlocker(self.save_aligned_cb):
-            self.save_aligned_cb.setChecked(checked)
-
-    def _set_grouping_checked(self, checked: bool) -> None:
-        checked = bool(checked)
-        if self.chk_grouping.isChecked() == checked:
-            return
-        with QSignalBlocker(self.chk_grouping):
-            self.chk_grouping.setChecked(checked)
-
     def _sync_option_states(self) -> None:
-        """Reflect the incompatibilities instead of only failing at Start.
-
-        Grouping needs multi-folder input plus a fusion step and cannot share
-        the run with the aligned-stack copy; alignment-only output has no
-        fusion step, so fusion options have no consumer.
-        """
         method = self.fusion_combo.currentData()
         fusion_off = method in (None, 'none')
         spec = None if fusion_off else get_fusion(method)
-
         if self.rb_ome_tiff.isChecked():
             grouping_reason = trans.t('batch_ome_grouping_hint')
         elif not self.rb_multiple_folders.isChecked():
@@ -1818,361 +1216,235 @@ class BatchProcessingDialog(QDialog):
             grouping_reason = trans.t('batch_group_output_error')
         else:
             grouping_reason = ''
-
         stack_busy = bool(self._import_busy and self._import_mode == 'stack')
         if grouping_reason:
             if self.chk_grouping.isChecked():
                 self._grouping_pref = True
-            self._set_grouping_checked(False)
-        elif (not stack_busy and self._grouping_pref
-              and not self.chk_grouping.isChecked()):
-            self._set_grouping_checked(True)
-
+            _set_checked_silent(self.chk_grouping, False)
+        elif not stack_busy and self._grouping_pref and not self.chk_grouping.isChecked():
+            _set_checked_silent(self.chk_grouping, True)
         grouping_on = self.chk_grouping.isChecked()
         self.chk_grouping.setEnabled(not grouping_reason and not stack_busy)
         self.group_controls.setVisible(grouping_on)
         self.group_controls.setEnabled(not stack_busy)
-        self.chk_grouping.setToolTip(
-            grouping_reason or trans.t('batch_group_hint'))
+        self.chk_grouping.setToolTip(grouping_reason or trans.t('batch_group_hint'))
         self.group_note.setText(grouping_reason)
         self.group_note.setVisible(bool(grouping_reason) and not self.rb_ome_tiff.isChecked())
 
-        align_only = method == 'none'
-        if align_only:
-            self.save_aligned_cb.setEnabled(False)
-            self._set_save_aligned_checked(True)
-            self.save_aligned_cb.setToolTip(trans.t('batch_save_aligned_forced'))
-            self.save_aligned_note.setVisible(False)
+        if method == 'none':
+            sa_en, sa_chk, sa_tip, note_vis = False, True, trans.t('batch_save_aligned_forced'), False
         elif grouping_on:
-            self.save_aligned_cb.setEnabled(False)
-            self._set_save_aligned_checked(False)
-            self.save_aligned_cb.setToolTip(
-                trans.t('batch_group_output_error'))
-            self.save_aligned_note.setText(
-                trans.t('batch_group_output_error'))
-            self.save_aligned_note.setVisible(True)
+            sa_en, sa_chk, sa_tip, note_vis = False, False, trans.t('batch_group_output_error'), True
         else:
-            self.save_aligned_cb.setEnabled(True)
-            self._set_save_aligned_checked(self._save_aligned_pref)
-            self.save_aligned_cb.setToolTip(trans.t('batch_save_aligned_hint'))
-            self.save_aligned_note.setVisible(False)
+            sa_en, sa_chk, sa_tip, note_vis = True, self._save_aligned_pref, trans.t('batch_save_aligned_hint'), False
+        self.save_aligned_cb.setEnabled(sa_en)
+        _set_checked_silent(self.save_aligned_cb, sa_chk)
+        self.save_aligned_cb.setToolTip(sa_tip)
+        if note_vis:
+            self.save_aligned_note.setText(sa_tip)
+        self.save_aligned_note.setVisible(note_vis)
 
         fusion_only_hint = trans.t('radio_no_fusion_hint')
-        for box, hint_key in (
-                (self.chk_exposure_match, 'chk_exposure_match_hint'),
-                (self.chk_base_correct, 'chk_base_correct_hint'),
-                (self.chk_sharpen_output, 'chk_sharpen_output_hint')):
-            box.setEnabled(not fusion_off)
-            box.setToolTip(fusion_only_hint if fusion_off
-                           else trans.t(hint_key))
+        for box, hint_key in (('chk_exposure_match', 'chk_exposure_match_hint'), ('chk_base_correct', 'chk_base_correct_hint'), ('chk_sharpen_output', 'chk_sharpen_output_hint')):
+            w = getattr(self, box)
+            w.setEnabled(not fusion_off)
+            w.setToolTip(fusion_only_hint if fusion_off else trans.t(hint_key))
         self._sync_sharpen_strength()
         locked = bool(spec is not None and spec.order_sensitive)
         self.chk_reverse_order.setEnabled(not fusion_off and not locked)
-        if fusion_off:
-            self.chk_reverse_order.setToolTip(fusion_only_hint)
-        elif locked:
-            self.chk_reverse_order.setToolTip(
-                trans.t('chk_reverse_order_locked_hint'))
-        else:
-            self.chk_reverse_order.setToolTip(
-                trans.t('chk_reverse_order_hint'))
+        self.chk_reverse_order.setToolTip(fusion_only_hint if fusion_off else trans.t('chk_reverse_order_locked_hint' if locked else 'chk_reverse_order_hint'))
 
     def _sync_sharpen_strength(self) -> None:
-        self.sharpen_strength_row.setEnabled(
-            self.chk_sharpen_output.isEnabled() and self.chk_sharpen_output.isChecked())
+        self.sharpen_strength_row.setEnabled(self.chk_sharpen_output.isEnabled() and self.chk_sharpen_output.isChecked())
 
     def _sync_method_controls(self) -> None:
-        method = self.fusion_combo.currentData()
-        previous = self._editing_method
+        method, previous = self.fusion_combo.currentData(), self._editing_method
         if previous not in (None, 'none'):
             self._exposure_drafts[previous] = self.chk_exposure_match.isChecked()
         if method not in (None, 'none'):
             if method not in self._exposure_drafts:
                 getter = getattr(self.parent_window, 'brightness_option_for', None)
-                self._exposure_drafts[method] = (bool(getter('exposure_match', method))
-                    if callable(getter) else get_fusion(method).default_exposure_match)
+                self._exposure_drafts[method] = bool(getter('exposure_match', method)) if callable(getter) else get_fusion(method).default_exposure_match
             self.chk_exposure_match.setChecked(self._exposure_drafts[method])
         self._editing_method = method
         specs = () if method in (None, 'none') else get_fusion(method).parameters
         if method not in self._fusion_drafts:
             getter = getattr(self.parent_window, 'fusion_parameters_for', None)
-            self._fusion_drafts[method] = (getter(method) if callable(getter) and specs
-                else resolve_fusion_parameters(method) if specs else {})
+            self._fusion_drafts[method] = getter(method) if callable(getter) and specs else (resolve_fusion_parameters(method) if specs else {})
         self.fusion_parameter_panel.set_parameters(specs, self._fusion_drafts[method])
         self.fusion_parameter_panel.setVisible(bool(specs))
         self._fusion_has_specs = bool(specs)
-        self._sync_parameters_heading()
+        self.params_rule.setVisible(self._fusion_has_specs or self._registration_has_specs)
         self._sync_option_states()
 
+    # ------------------------------------------------------------------
+    # Settings collection & validation
+    # ------------------------------------------------------------------
     def get_processing_settings(self):
-        """获取处理设置"""
-        reason = self._method_lock_reason()
-        if reason:
+        if reason := self._method_lock_reason():
             raise ValueError(reason)
-        format_str = self.format_combo.currentText().lower()
-        
-        fusion_method = self.fusion_combo.currentData() or "none"
-        fusion_params = self.fusion_parameter_panel.values()
-        runtime = dict(self._runtime_settings)
-        runtime['base_frame'] = default_base_frame(fusion_method, self.chk_base_correct.isChecked())
-        runtime['exposure_match'] = self.chk_exposure_match.isChecked()
-        runtime['exposure_reference_index'] = getattr(self.parent_window, 'exposure_reference_index', None)
-        runtime['sharpen_output'] = self.chk_sharpen_output.isChecked()
-        runtime['sharpen_strength'] = self.sharpen_strength_spin.value()
-        runtime['sort_mode'] = 'desc' if self.chk_reverse_order.isChecked() else 'asc'
-
-        align_method = self.align_combo.currentData() or "none"
-        reg_methods = list(alignment_steps(align_method))
-        ratio = int(self.downscale_slider.value())
-
-        jpg_quality = 100
-        if format_str == "jpg":
-            jpg_quality = self.quality_slider.value()
-        
+        format_str, fusion_method, align_method = self.format_combo.currentText().lower(), (self.fusion_combo.currentData() or "none"), (self.align_combo.currentData() or "none")
+        runtime = {
+            **self._runtime_settings,
+            'base_frame': default_base_frame(fusion_method, self.chk_base_correct.isChecked()),
+            'exposure_match': self.chk_exposure_match.isChecked(),
+            'exposure_reference_index': getattr(self.parent_window, 'exposure_reference_index', None),
+            'sharpen_output': self.chk_sharpen_output.isChecked(),
+            'sharpen_strength': self.sharpen_strength_spin.value(),
+            'sort_mode': 'desc' if self.chk_reverse_order.isChecked() else 'asc',
+        }
         scale_cfg = None
         if self.parent_window and getattr(self.parent_window, "scale_bar_enabled", False):
             manual = float(getattr(self.parent_window, "scale_um_per_px_manual", 0.0) or 0.0)
-            scale_cfg = {
-                "manual_px_um": manual if manual > 0 else None,
-                "position": getattr(self.parent_window, "scale_bar_position", "bottom-right"),
-                "color": getattr(self.parent_window, "scale_bar_color", "auto"),
-                'font_family': getattr(self.parent_window, 'scale_bar_font_family', ''),
-                'font_size': getattr(self.parent_window, 'scale_bar_font_size', 0),
-                'font_bold': getattr(self.parent_window, 'scale_bar_font_bold', False),
-                'text_align': getattr(self.parent_window, 'scale_bar_text_align', 'auto'),
-                'custom_x': getattr(self.parent_window, 'scale_bar_custom_x', None),
-                'custom_y': getattr(self.parent_window, 'scale_bar_custom_y', None),
-                'target': getattr(self.parent_window, 'scale_bar_target', 'all'),
-            }
-
-        if fusion_method == "none":
-            save_aligned = True
-        else:
-            save_aligned = self.save_aligned_cb.isChecked()
-
+            scale_cfg = {"manual_px_um": manual if manual > 0 else None, **{k: getattr(self.parent_window, a, d) for k, a, d in _SCALE_BAR_ATTRS}}
         from utils import watermark
-        wm_settings = (watermark.settings_from_window(self.parent_window)
-                       if self.parent_window is not None else None)
-
         return {
-            "format": format_str,
-            "jpg_quality": jpg_quality,
-            "fusion_method": fusion_method,
-            "fusion_params": fusion_params,
-            "reg_methods": reg_methods,
-            'alignment': align_method,
+            "format": format_str, "jpg_quality": self.quality_slider.value() if format_str == "jpg" else 100,
+            "fusion_method": fusion_method, "fusion_params": self.fusion_parameter_panel.values(),
+            "reg_methods": list(alignment_steps(align_method)), 'alignment': align_method,
             'registration_parameters': self.registration_parameter_panel.values(),
-            "reg_scale_percent": ratio,
+            "reg_scale_percent": int(self.downscale_slider.value()),
             'group_size': self.group_size_spin.value() if self.chk_grouping.isChecked() else 0,
             'group_overlap': self.group_overlap_spin.value(),
-            "save_aligned": save_aligned,
-            "scale_bar": scale_cfg,
-            'strip_exif': bool(getattr(self.parent_window, 'strip_exif_on_export', False)),
-            "watermark": wm_settings,
+            "save_aligned": True if fusion_method == "none" else self.save_aligned_cb.isChecked(),
+            "scale_bar": scale_cfg, 'strip_exif': bool(getattr(self.parent_window, 'strip_exif_on_export', False)),
+            "watermark": watermark.settings_from_window(self.parent_window) if self.parent_window is not None else None,
             'defect_mask_path': self.sensor_cleanup.path.text().strip(),
-            'sensor_denoise': self.sensor_cleanup.denoise.isChecked(),
-            'load_scale_factor': self.load_scale_factor,
+            'sensor_denoise': self.sensor_cleanup.denoise.isChecked(), 'load_scale_factor': self.load_scale_factor,
             'runtime_settings': runtime,
             'output_filename_template': str(getattr(self.parent_window, 'output_filename_template', '') or ''),
             'output_name_prefix': str(getattr(self.parent_window, 'output_name_prefix', '') or ''),
-            'frozen_stacks': [list(stack) for stack in self.single_folder_stacks],
+            'frozen_stacks': [list(s) for s in self.single_folder_stacks],
         }
 
     def preload_single_folder(self, folder_path: str, scale_factor: float = 1.0) -> None:
-        """
-        预加载单个文件夹（用于拖入场景）
-        自动切换到单文件夹模式、加载文件夹、默认选择自适应（自动）分割
-        """
         self.rb_single_folder.setChecked(True)
         self.on_import_mode_changed()
-
-        adaptive_idx = self.split_method_combo.findData('adaptive')
-        self.split_method_combo.setCurrentIndex(adaptive_idx if adaptive_idx >= 0 else 0)
+        idx = self.split_method_combo.findData('adaptive')
+        self.split_method_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self._sync_split_method_controls()
-
         self.load_scale_factor = scale_factor
-        self._start_import(
-            'stack', folder_path=folder_path, scale_factor=scale_factor,
-            on_stack=self._apply_single_folder_import)
+        self._start_import('stack', folder_path=folder_path, scale_factor=scale_factor, on_stack=self._apply_single_folder_import)
 
     def preload_multiple_folders(self, folder_paths: list[str], scale_factor: float = 1.0) -> None:
-        """预加载多个文件夹（用于拖入场景）
-
-        Args:
-            folder_paths: 文件夹路径列表
-            scale_factor: 缩放因子（统一应用到所有文件夹）
-        """
         self.rb_multiple_folders.setChecked(True)
         self.on_import_mode_changed()
         self.load_scale_factor = scale_factor
         self.add_folders_to_list(folder_paths)
 
-    def start_batch_processing(self):
-        """开始批处理"""
-        from PyQt6.QtWidgets import QMessageBox
-        reason = self._method_lock_reason()
-        if reason:
-            QMessageBox.warning(self, trans.t('msg_error'), reason)
-            return
-        sensor_error = self.sensor_cleanup.validate()
-        if sensor_error:
-            QMessageBox.warning(self, trans.t('msg_error'), sensor_error)
-            return
+    def _warn(self, msg: str, title_key: str = 'msg_error') -> None:
+        _qt_widgets.QMessageBox.warning(self, trans.t(title_key), msg)
 
-        import_mode = self.get_import_mode()
-        split_method, split_param = self.get_split_settings()
+    def start_batch_processing(self):
+        if reason := self._method_lock_reason():
+            self._warn(reason)
+            return
+        if sensor_error := self.sensor_cleanup.validate():
+            self._warn(sensor_error)
+            return
+        import_mode, (split_method, _) = self.get_import_mode(), self.get_split_settings()
         group_size = self.group_size_spin.value() if self.chk_grouping.isChecked() else 0
         if group_size:
-            if import_mode != 'multiple_folders':
-                QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_group_split_error'))
-                return
-            if group_size < 2 or self.group_overlap_spin.value() > group_size - 2:
-                QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_group_range_error'))
-                return
-            if self.fusion_combo.currentData() in (None, 'none') or self.save_aligned_cb.isChecked():
-                QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_group_output_error'))
-                return
-
+            for cond, key in (
+                (import_mode != 'multiple_folders', 'batch_group_split_error'),
+                (group_size < 2 or self.group_overlap_spin.value() > group_size - 2, 'batch_group_range_error'),
+                (self.fusion_combo.currentData() in (None, 'none') or self.save_aligned_cb.isChecked(), 'batch_group_output_error'),
+            ):
+                if cond:
+                    self._warn(trans.t(key))
+                    return
         if import_mode == "multiple_folders":
             if not self.folder_paths:
-                QMessageBox.warning(self, trans.t("msg_no_folders_title"), trans.t("msg_no_folders_text"))
+                self._warn(trans.t("msg_no_folders_text"), "msg_no_folders_title")
                 return
-            has_videos = any(os.path.isfile(path) and is_video_file(path) for path in self.folder_paths)
-            if has_videos:
-                if group_size:
-                    QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_video_group_error'))
-                    return
-                if self.format_combo.currentText().upper() == 'DNG':
-                    QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_video_dng_error'))
-                    return
-                if self.sensor_cleanup.path.text().strip():
-                    QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_video_defect_mask_error'))
-                    return
+            if any(os.path.isfile(p) and is_video_file(p) for p in self.folder_paths):
+                for cond, key in (
+                    (group_size, 'batch_video_group_error'),
+                    (self.format_combo.currentText().upper() == 'DNG', 'batch_video_dng_error'),
+                    (self.sensor_cleanup.path.text().strip(), 'batch_video_defect_mask_error'),
+                ):
+                    if cond:
+                        self._warn(trans.t(key))
+                        return
         elif import_mode == 'ome_tiff':
             if not self._ome_ready():
-                return
+                return None
             if self.format_combo.currentText().upper() == 'DNG':
-                QMessageBox.warning(self, trans.t('msg_error'), trans.t('batch_ome_format_error'))
+                self._warn(trans.t('batch_ome_format_error'))
                 return
-        else:
-            if not self.single_folder_images_with_times:
-                QMessageBox.warning(self, trans.t("msg_no_folder_title"), trans.t("msg_no_folder_text"))
-                return
-
-        output_type, output_path = self.get_output_settings()
-        problem = self._validate_output_target(output_type, output_path)
-        if problem:
-            QMessageBox.warning(self, trans.t("msg_error"), problem)
+        elif not self.single_folder_images_with_times:
+            self._warn(trans.t("msg_no_folder_text"), "msg_no_folder_title")
             return
-
+        if problem := self._validate_output_target(*self.get_output_settings()):
+            self._warn(problem)
+            return
         if import_mode == 'single_folder':
-            if self._adaptive_busy:
-                QMessageBox.information(self, trans.t('batch_title'),
-                                        trans.t('batch_import_in_progress'))
-                return
-            if split_method != 'adaptive' or not self.single_folder_stacks:
+            if not self._adaptive_busy and (split_method != 'adaptive' or not self.single_folder_stacks):
                 self.update_single_folder_preview()
-                if self._adaptive_busy:
-                    QMessageBox.information(self, trans.t('batch_title'),
-                                            trans.t('batch_import_in_progress'))
-                    return
+            if self._adaptive_busy:
+                _qt_widgets.QMessageBox.information(self, trans.t('batch_title'), trans.t('batch_import_in_progress'))
+                return
             entries = self._effective_single_folder_entries()
             if not entries or not self.single_folder_stacks:
-                QMessageBox.warning(self, trans.t('msg_no_folder_title'), trans.t('msg_no_folder_text'))
+                self._warn(trans.t('msg_no_folder_text'), 'msg_no_folder_title')
                 return
             if split_method == 'time_threshold':
                 from core.image_loader import ImageStackLoader
-                missing = ImageStackLoader.missing_timestamps(entries)
-                if missing:
-                    QMessageBox.warning(self, trans.t('msg_error'),
-                                        trans.t('batch_missing_times').format(n=missing))
+                if missing := ImageStackLoader.missing_timestamps(entries):
+                    self._warn(trans.t('batch_missing_times').format(n=missing))
                     return
-            if (self.fusion_combo.currentData() or 'none') != 'none' and any(
-                    len(stack) < 2 for stack in self.single_folder_stacks):
-                QMessageBox.warning(self, trans.t('msg_error'),
-                                    trans.t('depth_need_two_frames').format(n=1))
+            if (self.fusion_combo.currentData() or 'none') != 'none' and any(len(s) < 2 for s in self.single_folder_stacks):
+                self._warn(trans.t('depth_need_two_frames').format(n=1))
                 return
-
         self.accept()
+        return None
 
     def _source_output_folders(self) -> list:
-        """Folders the results are written into for the 'same'/'subfolder' modes."""
-        if self.get_import_mode() == "single_folder":
+        mode = self.get_import_mode()
+        if mode == "single_folder":
             return [getattr(self, "single_folder_folder_path", "") or ""]
-        if self.get_import_mode() == 'ome_tiff':
-            return list(dict.fromkeys(os.path.dirname(path) for path in self._ome_paths))
-        return list(dict.fromkeys(
-            os.path.dirname(os.path.abspath(path)) if os.path.isfile(path) else path
-            for path in self.folder_paths
-        ))
+        if mode == 'ome_tiff':
+            return list(dict.fromkeys(os.path.dirname(p) for p in self._ome_paths))
+        return list(dict.fromkeys(os.path.dirname(os.path.abspath(p)) if os.path.isfile(p) else p for p in self.folder_paths))
 
     def _validate_output_target(self, output_type: str, output_path: str):
-        """Return a message when the batch cannot write its results, else None.
-
-        Checked before the dialog closes: an unwritable or missing target used
-        to fail deep inside the worker loop, one opaque error per folder.
-        """
-        if output_type == "custom":
-            target = (output_path or "").strip()
-            if not target:
-                return trans.t("msg_no_folder_text")
-            if os.path.exists(target) and not os.path.isdir(target):
-                return f"{trans.t('msg_save_failed_info_write')}\n{target}"
-            probe = target if os.path.isdir(target) else os.path.dirname(os.path.abspath(target))
-            if not _is_writable_dir(probe):
-                return f"{trans.t('msg_save_failed_info_write')}\n{target}"
-            return self._existing_result_input(output_type, output_path)
-
-        if output_type == "subfolder" and not (output_path or "").strip():
+        if output_type in ("custom", "subfolder") and not (target := (output_path or "").strip()):
             return trans.t("msg_no_folder_text")
-
+        if output_type == "custom":
+            if (os.path.exists(target) and not os.path.isdir(target)) or not _is_writable_dir(target if os.path.isdir(target) else os.path.dirname(os.path.abspath(target))):
+                return _write_error(target)
+            return self._existing_result_input(output_type, output_path)
         from utils.export_paths import resolve_output_subfolder
         for folder in self._source_output_folders():
             if not os.path.isdir(folder):
-                return f"{trans.t('msg_save_failed_info_write')}\n{folder}"
-            if output_type == 'subfolder':
-                try:
-                    target = resolve_output_subfolder(folder, output_path)
-                except ValueError:
-                    target = os.path.realpath(os.path.join(folder, output_path))
-                    return f"{trans.t('msg_save_failed_info_write')}\n{target}"
-            else:
-                target = folder
-            if os.path.exists(target) and not os.path.isdir(target):
-                return f"{trans.t('msg_save_failed_info_write')}\n{target}"
-            if not _is_writable_dir(target if os.path.isdir(target) else folder):
-                return f"{trans.t('msg_save_failed_info_write')}\n{target}"
+                return _write_error(folder)
+            try:
+                resolved = resolve_output_subfolder(folder, output_path) if output_type == 'subfolder' else folder
+            except ValueError:
+                return _write_error(os.path.realpath(os.path.join(folder, output_path)))
+            if (os.path.exists(resolved) and not os.path.isdir(resolved)) or not _is_writable_dir(resolved if os.path.isdir(resolved) else folder):
+                return _write_error(resolved)
         return self._existing_result_input(output_type, output_path)
 
     def _existing_result_input(self, output_type: str, output_path):
-        """Message when an earlier fused result would be loaded as a frame, else None."""
         if self.get_import_mode() == 'ome_tiff' or (self.fusion_combo.currentData() or 'none') == 'none':
             return None
         from utils.export_paths import batch_result_among_inputs
-        split = self.get_import_mode() == 'single_folder'
-        window = getattr(self, 'parent_window', None)
+        split, window = self.get_import_mode() == 'single_folder', getattr(self, 'parent_window', None)
         try:
             existing = batch_result_among_inputs(
-                () if split else self.folder_paths,
-                [[entry[0] for entry in stack] for stack in self.single_folder_stacks] if split else None,
+                () if split else self.folder_paths, [[e[0] for e in s] for s in self.single_folder_stacks] if split else None,
                 output_type, output_path, self.format_combo.currentText(),
                 exclude_paths=(self.sensor_cleanup.path.text().strip(),),
                 prefix=str(getattr(window, 'output_name_prefix', '') or ''),
-                template=str(getattr(window, 'output_filename_template', '') or ''))
+                template=str(getattr(window, 'output_filename_template', '') or ''),
+            )
         except OSError as exc:
             return str(exc)
         return trans.t('batch_result_is_input').format(path=existing) if existing else None
 
 
 def _is_writable_dir(path: str) -> bool:
-    """True when files can actually be created in `path`.
-
-    os.access(W_OK) lies on Windows (it ignores the read-only attribute of
-    directories and reports ACL-permitted writes that still fail), so probe
-    with a real temporary file.
-    """
-    import tempfile
-
     if not path or not os.path.isdir(path):
         return False
     try:
@@ -2182,135 +1454,73 @@ def _is_writable_dir(path: str) -> bool:
         return False
 
 
-def _inspect_folder_import_counts(
-    folder_path: str, excluded_path: str = ""
-) -> Optional[Tuple[int, int]]:
-    """Return immediate supported image count and visible subfolder count for ``folder_path``."""
+def _inspect_folder_import_counts(folder_path: str, excluded_path: str = "") -> Optional[Tuple[int, int]]:
     if not folder_path or not os.path.isdir(folder_path):
         return None
     from core.image_loader import ImageStackLoader
     from utils.path_identity import same_path
-
-    loader = ImageStackLoader()
-    files = []
-    subfolders = 0
+    loader, files, subfolders = ImageStackLoader(), [], 0
     try:
         with os.scandir(folder_path) as entries:
             for entry in entries:
                 if entry.is_file():
-                    if (
-                        os.path.splitext(entry.name)[1].lower() in loader.SUPPORTED_FORMATS
-                        and not (excluded_path and same_path(entry.path, excluded_path))
-                    ):
+                    if os.path.splitext(entry.name)[1].lower() in loader.SUPPORTED_FORMATS and not (excluded_path and same_path(entry.path, excluded_path)):
                         files.append((entry.name, entry.path))
                 elif entry.is_dir() and not entry.name.startswith("."):
                     subfolders += 1
     except OSError:
         return None
-    image_count = len(loader._drop_derived_aligned_copies(files))
-    return image_count, subfolders
+    return len(loader._drop_derived_aligned_copies(files)), subfolders
 
 
 class FolderImportDialog(QDialog):
     """文件夹导入选择对话框 - 让用户选择是单组图像栈还是多组图像栈"""
 
-    def __init__(
-        self,
-        folder_path: str,
-        parent=None,
-        *,
-        image_count: Optional[int] = None,
-        subfolder_count: Optional[int] = None,
-    ):
+    def __init__(self, folder_path: str, parent=None, *, image_count: Optional[int] = None, subfolder_count: Optional[int] = None):
         super().__init__(parent)
-        self.folder_path = folder_path
-        self.parent_window = parent
+        self.folder_path, self.parent_window = folder_path, parent
         self.setWindowTitle(trans.t('import_folder_title'))
-        layout = QVBoxLayout(self)
-
-        layout.addWidget(QLabel(trans.t('import_choice_label')))
+        layout = make_vbox(self)
         path = QLineEdit(folder_path)
         path.setReadOnly(True)
         path.setToolTip(folder_path)
         path.setAccessibleName(trans.t('import_folder_display').format(os.path.basename(folder_path)))
-        layout.addWidget(path)
-
-        if image_count is None:
-            excluded = getattr(parent, "defect_mask_path", "") or ""
-            counts = _inspect_folder_import_counts(folder_path, excluded_path=excluded)
-            if counts is not None:
-                image_count, scanned_subfolders = counts
-                if subfolder_count is None:
-                    subfolder_count = scanned_subfolders
-        self.image_count = image_count
-        self.subfolder_count = subfolder_count
-
-        self.summary_label = QLabel()
-        self.summary_label.setObjectName("mutedLabel")
-        self.summary_label.setWordWrap(True)
-        layout.addWidget(self.summary_label)
-
+        if image_count is None and (counts := _inspect_folder_import_counts(folder_path, excluded_path=getattr(parent, "defect_mask_path", "") or "")) is not None:
+            image_count, scanned_subfolders = counts
+            if subfolder_count is None:
+                subfolder_count = scanned_subfolders
+        self.image_count, self.subfolder_count = image_count, subfolder_count
+        self.summary_label = _lbl(wrap=True)
         self.rb_single = QRadioButton(trans.t('import_option_single'))
         self.rb_single.setChecked(True)
         self.rb_single.setFocus()
-        layout.addWidget(self.rb_single)
-
         self.rb_batch = QRadioButton(trans.t('import_option_batch'))
-        layout.addWidget(self.rb_batch)
-
-        btn_layout = QHBoxLayout()
-        btn_layout.addStretch()
-
-        self.ok_button = QPushButton(trans.t('btn_ok'))
-        self.ok_button.setObjectName("primaryButton")
+        btn_layout, (self.ok_button, self.cancel_button) = button_bar(((trans.t('btn_ok'), self.accept, {"object_name": "primaryButton"}), (trans.t('btn_cancel'), self.reject)))
         self.ok_button.setDefault(True)
-        self.ok_button.clicked.connect(self.accept)
-        btn_layout.addWidget(self.ok_button)
-
-        self.cancel_button = QPushButton(trans.t('btn_cancel'))
-        self.cancel_button.clicked.connect(self.reject)
-        btn_layout.addWidget(self.cancel_button)
-
+        _add_all(layout, QLabel(trans.t('import_choice_label')), path, self.summary_label, self.rb_single, self.rb_batch)
         layout.addLayout(btn_layout)
         self.rb_single.toggled.connect(self._update_summary)
         self._update_summary()
 
     def _update_summary(self):
-        single = self.is_single_stack()
-        nested_only = single and self.image_count == 0 and bool(self.subfolder_count)
+        single, img, sub = self.is_single_stack(), self.image_count, self.subfolder_count or 0
+        nested_only = single and img == 0 and bool(sub)
         self.ok_button.setEnabled(not nested_only)
-        if single and self.image_count is not None:
-            text = trans.t("single_stack_folder_count").format(count=self.image_count)
-            if nested_only:
-                text += "\n" + trans.t("single_stack_folder_nested")
-            self.summary_label.setText(text)
-            return
-        if self.image_count is None:
+        if single and img is not None:
+            text = trans.t("single_stack_folder_count").format(count=img)
+            self.summary_label.setText(f"{text}\n{trans.t('single_stack_folder_nested')}" if nested_only else text)
+        elif img is None:
             self.summary_label.hide()
-        elif self.image_count > 0 and (self.subfolder_count or 0) > 0:
-            self.summary_label.setText(
-                trans.t('import_folder_summary_images_and_subfolders').format(
-                    images=self.image_count,
-                    subfolders=self.subfolder_count,
-                )
-            )
-        elif self.image_count > 0:
-            self.summary_label.setText(
-                trans.t('import_folder_summary_images').format(images=self.image_count)
-            )
-        elif (self.subfolder_count or 0) > 0:
-            self.summary_label.setText(
-                trans.t('import_folder_summary_subfolders_only').format(
-                    subfolders=self.subfolder_count,
-                )
-            )
+        elif img > 0 and sub > 0:
+            self.summary_label.setText(trans.t('import_folder_summary_images_and_subfolders').format(images=img, subfolders=sub))
+        elif img > 0:
+            self.summary_label.setText(trans.t('import_folder_summary_images').format(images=img))
         else:
-            self.summary_label.setText(trans.t('import_folder_summary_empty'))
+            self.summary_label.setText(trans.t('import_folder_summary_subfolders_only').format(subfolders=sub) if sub > 0 else trans.t('import_folder_summary_empty'))
 
     def accept(self):
         if self.ok_button.isEnabled():
             super().accept()
 
     def is_single_stack(self) -> bool:
-        """返回 True 表示单组图像栈，False 表示多组图像栈（批处理）"""
         return self.rb_single.isChecked()

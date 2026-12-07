@@ -36,6 +36,11 @@ def _synthetic_thirds(h=240, w=320):
     return [f0, f1, f2]
 
 
+def _skip_if_missing_dtcwt(method):
+    if method in ("dtcwt", "_measure_dtcwt"):
+        pytest.importorskip("dtcwt")
+
+
 @pytest.mark.skipif(importlib.util.find_spec("dtcwt") is None,
                     reason="dtcwt backend not installed")
 def test_dtcwt_depth_first_in_fresh_process():
@@ -58,8 +63,7 @@ class TestComputeFocusIndex:
                                         "dtcwt", "openfocus_b",
                                         "openfocus_c"])
     def test_thirds_identified(self, method):
-        if method == 'dtcwt':
-            pytest.importorskip('dtcwt')
+        _skip_if_missing_dtcwt(method)
         idx = compute_focus_index(_synthetic_thirds(), method)
         assert idx.shape == (240, 320)
         assert idx.dtype == np.float32
@@ -86,15 +90,11 @@ class TestComputeFocusIndex:
         depth = compute_focus_index([flat, sharp], "openfocus_b")
         np.testing.assert_array_equal(depth, np.ones(shape, np.float32))
 
-    def test_weighted_average_methods_rejected(self):
-        """加权平均类融合没有逐像素决策——不提供深度图（v1.44 设计收敛）。"""
-        for method in ("guided_filter", "openfocus_a"):
-            with pytest.raises(ValueError):
-                compute_focus_index(_synthetic_thirds(), method)
-
-    def test_unsupported_method_raises(self):
+    @pytest.mark.parametrize("method", ["guided_filter", "openfocus_a", "hdr"])
+    def test_rejected_methods(self, method):
+        """加权平均类融合及不支持的方法不提供深度图。"""
         with pytest.raises(ValueError):
-            compute_focus_index(_synthetic_thirds(), "hdr")
+            compute_focus_index(_synthetic_thirds(), method)
 
     def test_single_frame_rejected(self):
         with pytest.raises(ValueError):
@@ -134,66 +134,50 @@ class TestSmoothIndexMap:
 
 
 class TestColormaps:
-    def test_builtin_choices_nonempty(self):
+    def test_builtin_and_lut_lookup(self):
         ids = [c for c, _ in builtin_choices()]
         assert "turbo" in ids or "jet" in ids  # old cv2 fallback
-
-    def test_lut_shape_and_reversed(self):
         lut = get_lut("viridis")
         assert lut.shape == (256, 3) and lut.dtype == np.uint8
         assert not np.array_equal(get_lut("jet"), get_lut("jet_r"))
-
-    def test_gray_luts(self):
         assert get_lut("gray")[0].tolist() == [0, 0, 0]
         assert get_lut("gray")[255].tolist() == [255, 255, 255]
         assert get_lut("gray_r")[0].tolist() == [255, 255, 255]
-
-    def test_unknown_colormap_raises(self):
         with pytest.raises(ValueError):
             get_lut("does_not_exist")
 
-    def test_stops_interpolation(self):
+    def test_stops_and_custom_scheme(self):
         lut = build_lut_from_stops([(0.0, "#0000FF"), (1.0, "#FF0000")])
         assert lut[0].tolist() == [255, 0, 0]      # BGR
         assert lut[255].tolist() == [0, 0, 255]
-        mid = lut[128]
-        assert abs(int(mid[0]) - int(mid[2])) < 8  # roughly purple midpoint
+        assert abs(int(lut[128][0]) - int(lut[128][2])) < 8  # roughly purple midpoint
 
-    def test_single_stop_fill(self):
-        lut = build_lut_from_stops([(0.5, "#123456")])
-        assert (lut == np.array([0x56, 0x34, 0x12], np.uint8)).all()
+        single = build_lut_from_stops([(0.5, "#123456")])
+        assert (single == np.array([0x56, 0x34, 0x12], np.uint8)).all()
 
-    def test_colorize_properties(self):
-        idx = np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16)
-        img = colorize(idx, "turbo")
+        custom = colorize(np.array([[0.0, 1.0]], np.float32), "custom:x",
+                          custom_stops=[(0, "#00FF00"), (1, "#FF00FF")])
+        assert custom[0, 0].tolist() == [0, 255, 0]
+        assert custom[0, 1].tolist() == [255, 0, 255]
+
+    def test_colorize_modes_gamma_and_clipping(self):
+        ramp = np.linspace(0, 1, 256, dtype=np.float32).reshape(16, 16)
+        img = colorize(ramp, "turbo")
         assert img.shape == (16, 16, 3) and img.dtype == np.uint8
         assert not np.array_equal(img[0, 0], img[-1, -1])
 
-    def test_colorize_invert_flips(self):
-        idx = np.zeros((4, 4), np.float32)
-        a = colorize(idx, "turbo")[0, 0].tolist()
-        b = colorize(idx, "turbo", invert=True)[0, 0].tolist()
-        assert a == get_lut("turbo")[0].tolist()
-        assert b == get_lut("turbo")[255].tolist()
+        zeros = np.zeros((4, 4), np.float32)
+        assert colorize(zeros, "turbo")[0, 0].tolist() == get_lut("turbo")[0].tolist()
+        assert colorize(zeros, "turbo", invert=True)[0, 0].tolist() == get_lut("turbo")[255].tolist()
 
-    def test_colorize_gamma(self):
-        idx = np.full((4, 4), 0.25, np.float32)
-        bright = colorize(idx, "gray", gamma=0.5)[0, 0]
-        dark = colorize(idx, "gray", gamma=2.0)[0, 0]
-        assert bright[0] > dark[0]
-        assert bright[0] == 127  # 0.25^(1/0.5)=0.5
+        quarter = np.full((4, 4), 0.25, np.float32)
+        bright = colorize(quarter, "gray", gamma=0.5)[0, 0]
+        dark = colorize(quarter, "gray", gamma=2.0)[0, 0]
+        assert bright[0] > dark[0] and bright[0] == 127  # 0.25^(1/0.5)=0.5
 
-    def test_colorize_clip_out_of_range(self):
-        idx = np.array([[2.0, -1.0]], np.float32)
-        img = colorize(idx, "gray")
-        assert img[0, 0].tolist() == [255, 255, 255]
-        assert img[0, 1].tolist() == [0, 0, 0]
-
-    def test_custom_scheme_colorize(self):
-        idx = np.array([[0.0, 1.0]], np.float32)
-        img = colorize(idx, "custom:x", custom_stops=[(0, "#00FF00"), (1, "#FF00FF")])
-        assert img[0, 0].tolist() == [0, 255, 0]
-        assert img[0, 1].tolist() == [255, 0, 255]
+        clipped = colorize(np.array([[2.0, -1.0]], np.float32), "gray")
+        assert clipped[0, 0].tolist() == [255, 255, 255]
+        assert clipped[0, 1].tolist() == [0, 0, 0]
 
 
 class TestRawQuantization:
@@ -704,8 +688,7 @@ def test_render_focus_intersects_transparency_with_a_full_frame_roi():
 
 @pytest.mark.parametrize("method", ["dct", "gfgfgf", "dtcwt", "openfocus_c"])
 def test_streaming_depth_methods_skip_full_stack_materialization(monkeypatch, method):
-    if method == "dtcwt":
-        pytest.importorskip("dtcwt")
+    _skip_if_missing_dtcwt(method)
     from core import source_frames
 
     frames = _synthetic_thirds(64, 96)
@@ -723,8 +706,7 @@ def test_streaming_depth_methods_skip_full_stack_materialization(monkeypatch, me
 @pytest.mark.parametrize("method", ["dct", "gfgfgf", "dtcwt"])
 @pytest.mark.parametrize("first_16bit", [False, True])
 def test_mixed_and_parallel_depth_match_serial_reference(method, first_16bit):
-    if method == "dtcwt":
-        pytest.importorskip("dtcwt")
+    _skip_if_missing_dtcwt(method)
     frames = _synthetic_thirds(65, 97)
     mixed = [frame.astype(np.uint16) * np.uint16(257) if ((i == 0) == first_16bit) else frame
              for i, frame in enumerate(frames)]
@@ -828,8 +810,7 @@ def test_dtcwt_depth_preserves_near_tied_wavelet_energy():
 
 @pytest.mark.parametrize("method", ["dct", "gfgfgf", "dtcwt"])
 def test_16bit_streaming_depth_stays_below_full_stack_conversion_memory(method):
-    if method == "dtcwt":
-        pytest.importorskip("dtcwt")
+    _skip_if_missing_dtcwt(method)
     import tracemalloc
 
     rng = np.random.default_rng(19)
@@ -856,8 +837,7 @@ def test_16bit_streaming_depth_stays_below_full_stack_conversion_memory(method):
 def test_depth_admission_is_stack_independent_for_streaming_methods(monkeypatch, method):
     from core import depth_map, resource_policy
 
-    if method == "dtcwt":
-        pytest.importorskip("dtcwt")
+    _skip_if_missing_dtcwt(method)
     recorded = []
     real_plan = resource_policy.plan_execution
 
@@ -879,8 +859,7 @@ def test_depth_admission_is_stack_independent_for_streaming_methods(monkeypatch,
 
 @pytest.mark.parametrize("runner_name", ["_measure_dct", "_measure_gfgfgf", "_measure_dtcwt"])
 def test_parallel_depth_runners_cancel_promptly(runner_name):
-    if runner_name == "_measure_dtcwt":
-        pytest.importorskip("dtcwt")
+    _skip_if_missing_dtcwt(runner_name)
     from core import depth_map
 
     frames = _synthetic_thirds(64, 80) * 4

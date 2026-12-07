@@ -14,39 +14,46 @@ from core.multi_focus_fusion import MultiFocusFusion
 from tests.test_algorithms import extension
 
 
+def _make_16bit_step_stack(size=300, d1=4000, d2=7000):
+    ramp = np.linspace(10000, 55000, size, dtype=np.float32)
+    grad = np.broadcast_to(ramp[None, :, None], (size, size, 3)).astype(np.uint16)
+    f1, f2 = grad.copy(), grad.copy()
+    half = size // 2
+    f1[:half] += d1
+    f2[half:] += d2
+    return f1, f2
+
+
 class TestDisplayConversion:
-    def test_uint16_scales_by_257(self):
-        img = np.array([0, 257, 32768, 65535], np.uint16)
-        out = to_display_uint8(img)
-        assert out.tolist() == [0, 1, 128, 255]
-
-    def test_uint8_passthrough(self):
-        img = np.array([5, 200], np.uint8)
-        out = to_display_uint8(img)
-        assert out.dtype == np.uint8 and np.array_equal(out, img)
-
-    def test_float01_clipped(self):
-        img = np.array([-0.5, 0.25, 1.7], np.float32)
-        out = to_display_uint8(img)
-        assert out.tolist() == [0, 64, 255]
+    @pytest.mark.parametrize(
+        ("arr", "expected", "exact_dtype"),
+        [
+            (np.array([0, 257, 32768, 65535], np.uint16), [0, 1, 128, 255], np.uint8),
+            (np.array([5, 200], np.uint8), [5, 200], np.uint8),
+            (np.array([-0.5, 0.25, 1.7], np.float32), [0, 64, 255], np.uint8),
+        ],
+    )
+    def test_to_display_uint8(self, arr, expected, exact_dtype):
+        out = to_display_uint8(arr)
+        assert out.dtype == exact_dtype
+        assert out.tolist() == expected
 
 
 class TestImwriteAuto:
-    def test_uint16_png_stays_16bit(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("ext", "expected_dtype", "expected_val", "tol"),
+        [
+            ("png", np.uint16, 40000, 64),
+            ("jpg", np.uint8, 157, 4),
+        ],
+    )
+    def test_uint16_roundtrip_or_jpg_fallback(self, tmp_path, ext, expected_dtype, expected_val, tol):
         img = np.full((10, 10, 3), 40000, np.uint16)
-        p = str(tmp_path / "out.png")
+        p = str(tmp_path / f"out.{ext}")
         assert imwrite_auto(p, img)
         back = cv2.imread(p, cv2.IMREAD_UNCHANGED)
-        assert back.dtype == np.uint16
-        assert abs(int(back[5, 5, 0]) - 40000) <= 64
-
-    def test_uint16_jpg_falls_back_to_8bit(self, tmp_path):
-        img = np.full((10, 10, 3), 40000, np.uint16)
-        p = str(tmp_path / "out.jpg")
-        assert imwrite_auto(p, img)
-        back = cv2.imread(p, cv2.IMREAD_UNCHANGED)
-        assert back.dtype == np.uint8
-        assert abs(int(back[5, 5, 0]) - 157) <= 4  # 40000/257
+        assert back.dtype == expected_dtype
+        assert abs(int(back[5, 5, 0]) - expected_val) <= tol
 
     def test_large_camera_tiff_cancels_without_rejecting_classic_size(self, tmp_path):
         from PIL import Image
@@ -131,12 +138,7 @@ class TestFuseBitDepth:
         The back-ends used to be handed 0-1 floats while every one of them
         divides by 255 itself, so each 16-bit render came out near-black.
         """
-        ramp = np.linspace(10000, 55000, 300, dtype=np.float32)
-        grad = np.broadcast_to(ramp[None, :, None], (300, 300, 3)).copy()
-        f1 = grad.astype(np.uint16)
-        f1[:150] += 4000
-        f2 = grad.astype(np.uint16)
-        f2[150:] += 7000
+        f1, f2 = _make_16bit_step_stack(300, 4000, 7000)
 
         norm, is16 = normalize_fuse_input([f1, f2])
         fusion = MultiFocusFusion(algorithm=algorithm, tile_enabled=tile_enabled,
@@ -163,11 +165,7 @@ class TestFuseBitDepth:
         from core.workers import RenderWorker
 
 
-        ramp = np.linspace(10000, 55000, 300, dtype=np.float32)
-        grad = np.broadcast_to(ramp[None, :, None], (300, 300, 3)).astype(np.uint16)
-        f1, f2 = grad.copy(), grad.copy()
-        f1[:150] += 3000
-        f2[150:] += 5000
+        f1, f2 = _make_16bit_step_stack(300, 3000, 5000)
 
         worker = RenderWorker(
             raw_images=[f1, f2], aligned_images=[], is_images_aligned=False,
@@ -214,15 +212,21 @@ class TestAlignCache:
         assert loaded is not None and len(loaded) == 3
         assert np.array_equal(loaded[0], frames[0])
 
-    def test_signature_invalidates_on_options(self, stack_dir):
+    @pytest.mark.parametrize(
+        ("save_first", "load_opts", "load_scale"),
+        [
+            (False, ('homography',), 1.0),
+            (True, ('ecc',), 1.0),
+            (True, ('homography',), 0.5),
+        ],
+        ids=["missing", "options_mismatch", "scale_mismatch"],
+    )
+    def test_cache_miss_and_invalidation(self, stack_dir, save_first, load_opts, load_scale):
         names = self.names(stack_dir)
-        align_cache.save_aligned(stack_dir, names, [np.zeros((8, 8, 3), np.uint8)] * 3,
-                                 ('homography',), 1024, 1.0)
-        assert align_cache.load_aligned(stack_dir, names, ('ecc',), 1024, 1.0) is None
-
-    def test_missing_cache_returns_none(self, stack_dir):
-        assert align_cache.load_aligned(stack_dir, self.names(stack_dir),
-                                        ('homography',), 1024) is None
+        if save_first:
+            align_cache.save_aligned(stack_dir, names, [np.zeros((8, 8, 3), np.uint8)] * 3,
+                                     ('homography',), 1024, 1.0)
+        assert align_cache.load_aligned(stack_dir, names, load_opts, 1024, load_scale) is None
 
     def test_stale_signature_after_file_change(self, stack_dir):
         names = self.names(stack_dir)
@@ -231,12 +235,6 @@ class TestAlignCache:
         # Touch one source file (size change -> new signature)
         cv2.imwrite(os.path.join(stack_dir, "f0.png"), np.full((16, 16, 3), 7, np.uint8))
         assert align_cache.load_aligned(stack_dir, names, ('homography',), 1024, 1.0) is None
-
-    def test_signature_invalidates_on_scale(self, stack_dir):
-        names = self.names(stack_dir)
-        align_cache.save_aligned(stack_dir, names, [np.zeros((8, 8, 3), np.uint8)] * 3,
-                                 ('homography',), 1024, 1.0)
-        assert align_cache.load_aligned(stack_dir, names, ('homography',), 1024, 0.5) is None
 
     def test_signature_carries_a_format_version(self, stack_dir):
         """A cache written by an older alignment build must not be reused.
@@ -264,34 +262,39 @@ class TestAlignCacheIsNotOnTheGuiThread:
         """Extensions without streaming source support retain the array cache."""
         return extension
 
-    def _worker(self, tmp_path, frames, request, parameters=None):
-        from core.workers import RenderWorker
-        worker = RenderWorker(
-            frames, algorithm='extension', alignment='homography', need_fusion=True,
-            registration_parameters=parameters, use_gpu=False, disk_cache=request,
-        )
-        return worker
-
-    def test_worker_loads_a_cache_hit(self, tmp_path):
+    @pytest.fixture()
+    def disk_stack(self, tmp_path):
         folder = tmp_path / "stack"
         folder.mkdir()
         frames = []
         for i in range(3):
-            frame = np.full((8, 8, 3), i * 40, np.uint8)
+            frame = np.full((8, 8, 3), i * 20, np.uint8)
             frames.append(frame)
             cv2.imwrite(str(folder / f"f{i}.png"), frame)
-        names = sorted(os.listdir(folder))
-        aligned = [np.full((8, 8, 3), 9, np.uint8) for _ in names]
-        writer = self._worker(tmp_path, frames, {
-            "mode": "save", "folder": str(folder), "filenames": names,
-            "align_options": ('homography',), "downscale_width": 1024,
-        })
-        writer._save_cached_alignment(aligned)
+        return str(folder), sorted(os.listdir(folder)), frames
 
-        worker = self._worker(tmp_path, frames, {
-            "mode": "load", "folder": str(folder), "filenames": names,
-            "align_options": ('homography',), "downscale_width": 1024,
-        })
+    def _request(self, folder, names, mode="load"):
+        return {
+            "mode": mode,
+            "folder": folder,
+            "filenames": names,
+            "align_options": ('homography',),
+            "downscale_width": 1024,
+        }
+
+    def _worker(self, frames, request, parameters=None):
+        from core.workers import RenderWorker
+        return RenderWorker(
+            frames, algorithm='extension', alignment='homography', need_fusion=True,
+            registration_parameters=parameters, use_gpu=False, disk_cache=request,
+        )
+
+    def test_worker_loads_a_cache_hit(self, disk_stack):
+        folder, names, frames = disk_stack
+        aligned = [np.full((8, 8, 3), 9, np.uint8) for _ in names]
+        self._worker(frames, self._request(folder, names, "save"))._save_cached_alignment(aligned)
+
+        worker = self._worker(frames, self._request(folder, names, "load"))
         loaded = worker._load_cached_alignment()
         assert worker.registration_details.reuse == 'disk_pixels'
         assert worker.registration_details.dispatch == ()
@@ -300,63 +303,33 @@ class TestAlignCacheIsNotOnTheGuiThread:
 
     def test_worker_ignores_a_missing_cache(self, tmp_path):
         frames = [np.zeros((8, 8, 3), np.uint8) for _ in range(2)]
-        worker = self._worker(tmp_path, frames, {
+        worker = self._worker(frames, {
             "mode": "load", "folder": str(tmp_path / "absent"),
             "filenames": ["a.png", "b.png"], "align_options": ('homography',),
         })
         assert worker._load_cached_alignment() is None
 
-    def test_no_request_means_no_io(self, tmp_path):
+    def test_no_request_means_no_io(self):
         frames = [np.zeros((8, 8, 3), np.uint8) for _ in range(2)]
-        worker = self._worker(tmp_path, frames, None)
-        assert worker._load_cached_alignment() is None
+        assert self._worker(frames, None)._load_cached_alignment() is None
 
-    def test_worker_writes_only_when_asked(self, tmp_path):
-        folder = tmp_path / "stack"
-        folder.mkdir()
-        frames = []
-        for i in range(2):
-            frame = np.full((8, 8, 3), i * 10, np.uint8)
-            frames.append(frame)
-            cv2.imwrite(str(folder / f"f{i}.png"), frame)
-        names = sorted(os.listdir(folder))
-
-        # mode="load" must never write.
-        loader = self._worker(tmp_path, frames, {
-            "mode": "load", "folder": str(folder), "filenames": names,
-            "align_options": ('homography',), "downscale_width": 1024,
-        })
+    def test_worker_writes_only_when_asked(self, disk_stack):
+        folder, names, frames = disk_stack
+        loader = self._worker(frames, self._request(folder, names, "load"))
         loader._save_cached_alignment(frames)
         assert loader._load_cached_alignment() is None
 
-        saver = self._worker(tmp_path, frames, {
-            "mode": "save", "folder": str(folder), "filenames": names,
-            "align_options": ('homography',), "downscale_width": 1024,
-        })
+        saver = self._worker(frames, self._request(folder, names, "save"))
         saver._save_cached_alignment(frames)
         saved = loader._load_cached_alignment()
         assert saved is not None and np.array_equal(saved[0], frames[0])
 
-    def test_reused_flag_distinguishes_load_from_compute(self, tmp_path, monkeypatch):
+    def test_reused_flag_distinguishes_load_from_compute(self, disk_stack, monkeypatch):
         """A cache hit must be reportable as a hit, not as a fresh alignment."""
-        folder = tmp_path / "stack"
-        folder.mkdir()
-        frames = []
-        for i in range(2):
-            frame = np.full((8, 8, 3), i * 20, np.uint8)
-            frames.append(frame)
-            cv2.imwrite(str(folder / f"f{i}.png"), frame)
-        names = sorted(os.listdir(folder))
-        saver = self._worker(tmp_path, frames, {
-            "mode": "save", "folder": str(folder), "filenames": names,
-            "align_options": ('homography',), "downscale_width": 1024,
-        })
-        saver._save_cached_alignment(frames)
+        folder, names, frames = disk_stack
+        self._worker(frames, self._request(folder, names, "save"))._save_cached_alignment(frames)
 
-        worker = self._worker(tmp_path, frames, {
-            "mode": "load", "folder": str(folder), "filenames": names,
-            "align_options": ('homography',), "downscale_width": 1024,
-        })
+        worker = self._worker(frames, self._request(folder, names, "load"))
         assert worker.alignment_reused is False
         monkeypatch.setattr(worker, '_run_registration', lambda *args, **kwargs:
                             pytest.fail('registration ran despite a valid cache'))
@@ -364,49 +337,27 @@ class TestAlignCacheIsNotOnTheGuiThread:
         assert worker.alignment_reused is True
         assert worker.alignment_computed is False
 
-    def test_worker_cache_rejects_changed_parameters_and_decoded_pixels(self, tmp_path):
-        folder = tmp_path / 'stack'
-        folder.mkdir()
-        frames = [np.full((8, 8, 3), i * 20, np.uint8) for i in range(2)]
-        for i, frame in enumerate(frames):
-            cv2.imwrite(str(folder / f'f{i}.png'), frame)
-        names = sorted(os.listdir(folder))
-        request = {'folder': str(folder), 'filenames': names,
-                   'align_options': ('homography',), 'downscale_width': 1024}
+    def test_worker_cache_rejects_changed_parameters_and_decoded_pixels(self, disk_stack):
+        folder, names, frames = disk_stack
         permissive = {'failure_policy': 'continue'}
-        old = self._worker(tmp_path, frames, {**request, 'mode': 'save'}, permissive)
-        old._save_cached_alignment(frames)
-        restored = self._worker(tmp_path, frames, {**request, 'mode': 'load'}, permissive)
-        assert restored._load_cached_alignment() is not None
-        strict = self._worker(tmp_path, frames, {**request, 'mode': 'load'})
-        assert strict._load_cached_alignment() is None
-        saver = self._worker(tmp_path, frames, {**request, 'mode': 'save'})
-        saver._save_cached_alignment(frames)
+        self._worker(frames, self._request(folder, names, 'save'), permissive)._save_cached_alignment(frames)
+        assert self._worker(frames, self._request(folder, names, 'load'), permissive)._load_cached_alignment() is not None
+        assert self._worker(frames, self._request(folder, names, 'load'))._load_cached_alignment() is None
 
-        same = self._worker(tmp_path, frames, {**request, 'mode': 'load'})
-        assert same._load_cached_alignment() is not None
+        self._worker(frames, self._request(folder, names, 'save'))._save_cached_alignment(frames)
+        assert self._worker(frames, self._request(folder, names, 'load'))._load_cached_alignment() is not None
         changed_frames = [frame.copy() for frame in frames]
         changed_frames[0][0, 0, 0] = 1
-        changed_pixels = self._worker(tmp_path, changed_frames, {**request, 'mode': 'load'})
-        assert changed_pixels._load_cached_alignment() is None
+        assert self._worker(changed_frames, self._request(folder, names, 'load'))._load_cached_alignment() is None
 
-    def test_a_failed_write_never_fails_the_render(self, tmp_path, monkeypatch):
-        folder = tmp_path / "stack"
-        folder.mkdir()
-        frames = [np.zeros((8, 8, 3), np.uint8) for _ in range(2)]
-        for i, frame in enumerate(frames):
-            cv2.imwrite(str(folder / f"f{i}.png"), frame)
-        names = sorted(os.listdir(folder))
+    def test_a_failed_write_never_fails_the_render(self, disk_stack, monkeypatch):
+        folder, names, frames = disk_stack
 
         def boom(*args, **kwargs):
             raise OSError("disk full")
 
         monkeypatch.setattr(align_cache, "save_aligned", boom)
-        worker = self._worker(tmp_path, frames, {
-            "mode": "save", "folder": str(folder), "filenames": names,
-            "align_options": ('homography',), "downscale_width": 1024,
-        })
-        worker._save_cached_alignment(frames)  # must not raise
+        self._worker(frames, self._request(folder, names, "save"))._save_cached_alignment(frames)  # must not raise
 
 
 class TestBatchWorkerBitDepth:
@@ -421,11 +372,7 @@ class TestBatchWorkerBitDepth:
 
         folder = tmp_path / "stack"
         folder.mkdir()
-        ramp = np.linspace(10000, 55000, 120, dtype=np.float32)
-        grad = np.broadcast_to(ramp[None, :, None], (120, 120, 3)).astype(np.uint16)
-        f1, f2 = grad.copy(), grad.copy()
-        f1[:60] += 3000
-        f2[60:] += 5000
+        f1, f2 = _make_16bit_step_stack(120, 3000, 5000)
         assert cv2.imwrite(str(folder / "f1.png"), f1)
         assert cv2.imwrite(str(folder / "f2.png"), f2)
 

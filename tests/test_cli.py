@@ -3,9 +3,11 @@ import os
 import subprocess
 import sys
 
-import pytest
-import numpy as np
 import cv2
+import numpy as np
+import pytest
+
+from tests._support import write_stack_images
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MAIN = os.path.join(PROJECT_ROOT, "main.py")
@@ -129,19 +131,14 @@ def test_help_exits_zero(tmp_path):
     assert "--input" in r.stdout
 
 
-def test_usage_error_exit_code(tmp_path):
-    r = run_cli("--input", "x", "--output", str(tmp_path / "y.txt"))
-    assert r.returncode == 2
-
-
-def test_missing_input_exit_code(tmp_path):
-    r = run_cli("--input", str(tmp_path / "nope"), "--output", str(tmp_path / "y.png"))
-    assert r.returncode == 1
-
-
-def test_bad_downscale_exit_code(tmp_path):
-    r = run_cli("--downscale", "0", "--input", "x", "--output", str(tmp_path / "y.png"))
-    assert r.returncode == 2
+@pytest.mark.parametrize(("argv_fn", "expected"), [
+    (lambda d: ("--input", "x", "--output", str(d / "y.txt")), 2),
+    (lambda d: ("--input", str(d / "nope"), "--output", str(d / "y.png")), 1),
+    (lambda d: ("--downscale", "0", "--input", "x", "--output", str(d / "y.png")), 2),
+    (lambda d: ("--input", str(d / "nofolder"), "--output-dir", str(d / "out")), 2),
+])
+def test_cli_error_exit_codes(tmp_path, argv_fn, expected):
+    assert run_cli(*argv_fn(tmp_path)).returncode == expected
 
 
 def test_cli_defaults_to_openfocus_b_and_requires_experimental_opt_in(tmp_path):
@@ -195,13 +192,7 @@ def test_cli_defaults_to_openfocus_b_and_requires_experimental_opt_in(tmp_path):
 
 def test_full_pipeline_synthetic_stack(tmp_path):
     stack = tmp_path / "stack"
-    stack.mkdir()
-    xx, yy = np.meshgrid(np.arange(160), np.arange(120))
-    pattern = ((np.sin(xx / 5.0) * np.sin(yy / 5.0) + 1) / 2 * 255).astype(np.uint8)
-    blurred = cv2.GaussianBlur(pattern, (31, 31), 0)
-    for i, frame in enumerate((pattern, blurred)):
-        bgr = frame[..., None].repeat(3, axis=2)
-        cv2.imwrite(str(stack / f"frame_{i:02d}.png"), bgr)
+    write_stack_images(stack, count=2, shape=(120, 160))
 
     out = tmp_path / "out" / "fused.png"
     r = run_cli("--input", str(stack), "--output", str(out),
@@ -211,22 +202,14 @@ def test_full_pipeline_synthetic_stack(tmp_path):
 
 
 def _write_stack(folder, n=3):
-    import numpy as np, cv2
-    xx, yy = np.meshgrid(np.arange(140), np.arange(110))
-    pattern = ((np.sin(xx / 6.0) * np.sin(yy / 6.0) + 1) / 2 * 255).astype(np.uint8)
-    for i in range(n):
-        shifted = np.roll(pattern, i * 2, axis=1)
-        cv2.imwrite(str(folder / f"f{i}.png"), shifted[..., None].repeat(3, axis=2))
+    write_stack_images(folder, count=n, shape=(110, 140), prefix="f")
 
 
 def test_batch_output_dir(tmp_path):
-    import numpy as np
     stacks = tmp_path / "stacks"
     out = tmp_path / "out"
     for name in ("stackA", "stackB"):
-        d = stacks / name
-        d.mkdir(parents=True)
-        _write_stack(d)
+        _write_stack(stacks / name)
 
     r = run_cli("--input", str(stacks / "stackA"), str(stacks / "stackB"),
                 "--output-dir", str(out), "--experimental", "--method", "guided_filter",
@@ -337,10 +320,6 @@ def test_grouped_cli_batch_processes_each_folder(tmp_path):
         image = cv2.imread(str(output / name), cv2.IMREAD_UNCHANGED)
         assert image is not None and image.dtype == np.uint8
 
-def test_batch_no_folders_exit_code(tmp_path):
-    r = run_cli("--input", str(tmp_path / "nofolder"), "--output-dir", str(tmp_path / "out"))
-    assert r.returncode == 2
-
 
 # --- file:// URI normalisation ------------------------------------------------
 
@@ -367,18 +346,15 @@ def test_windows_file_uri_has_no_phantom_leading_slash():
     assert PlatformFileHandler.normalize("file:///C:/Users/me/My%20Stacks/f0.png") == r"C:/Users/me/My Stacks/f0.png"
 
 
-def test_posix_uris_and_mac_triple_slash():
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("file:///Users/me/stack/f0.png", "/Users/me/stack/f0.png"),
+    ("///Users/me/stack/f0.png", "/Users/me/stack/f0.png"),
+    (r"C:\stacks\100%\f0.png", r"C:\stacks\100%\f0.png"),
+    ("/stacks/100%/f0.png", "/stacks/100%/f0.png"),
+    ("", ""),
+])
+def test_uri_and_plain_path_normalization(raw, expected):
+    """URIs strip scheme/quoting while plain paths preserve literal '%'."""
     from core.app import PlatformFileHandler
 
-    assert PlatformFileHandler.normalize("file:///Users/me/stack/f0.png") == "/Users/me/stack/f0.png"
-    assert PlatformFileHandler.normalize("///Users/me/stack/f0.png") == "/Users/me/stack/f0.png"
-
-
-def test_plain_paths_keep_a_literal_percent():
-    """Command-line arguments are paths, not URIs: unquoting them corrupts
-    folders really named '100%'."""
-    from core.app import PlatformFileHandler
-
-    assert PlatformFileHandler.normalize(r"C:\stacks\100%\f0.png") == r"C:\stacks\100%\f0.png"
-    assert PlatformFileHandler.normalize("/stacks/100%/f0.png") == "/stacks/100%/f0.png"
-    assert PlatformFileHandler.normalize("") == ""
+    assert PlatformFileHandler.normalize(raw) == expected

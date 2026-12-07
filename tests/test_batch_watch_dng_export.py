@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import os
-from types import SimpleNamespace
 
 import numpy as np
-import pytest
 import tifffile
 
 from core.watch_folder import StackCandidate, WatchFolderConfig, _default_render_stack
@@ -34,6 +32,45 @@ def _linear_frames(count: int = 2) -> list[np.ndarray]:
     ]
 
 
+def _install_fake_linear_loader(monkeypatch, frames, meta, *, px_size_um=2.5):
+    def fake_load_linear(self, filepaths, scale_factor=1.0, **_kwargs):
+        self.images = list(frames[: len(filepaths)])
+        self.image_paths = list(filepaths)
+        self.source_exif = b""
+        self.source_icc_profile = b""
+        self.px_size_um = px_size_um
+        self.failed_count = 0
+        self.linear_dng_metadata = meta
+        return True, f"Loaded {len(filepaths)}", list(frames[: len(filepaths)]), [
+            os.path.basename(p) for p in filepaths
+        ]
+
+    monkeypatch.setattr("core.image_loader.ImageStackLoader.load_linear_raw_stack", fake_load_linear)
+
+
+def _run_dng_batch(folder_paths, out_dir, *, settings=None, **kwargs):
+    processing_settings = {
+        "format": "dng",
+        "fusion_method": "openfocus_a",
+        "alignment": "none",
+        "save_aligned": False,
+    }
+    if settings:
+        processing_settings.update(settings)
+    worker = BatchWorker(
+        folder_paths=[str(p) for p in folder_paths],
+        output_type="custom",
+        output_path=str(out_dir),
+        processing_settings=processing_settings,
+        **kwargs,
+    )
+    results = []
+    worker.finished.connect(results.append)
+    worker.run()
+    assert len(results) == 1
+    return results[0]
+
+
 def test_batch_and_watch_dialogs_expose_dng_format(qapp):
     batch_dlg = BatchProcessingDialog()
     watch_dlg = WatchFolderDialog()
@@ -60,41 +97,10 @@ def test_batch_worker_multiple_and_split_dng_export(tmp_path, monkeypatch):
     p2 = src_dir / "IMG_0002.dng"
     p1.write_bytes(b"RAW1")
     p2.write_bytes(b"RAW2")
-    out_dir = tmp_path / "out_multi"
     frames = _linear_frames(2)
-    meta = _camera_meta()
+    _install_fake_linear_loader(monkeypatch, frames, _camera_meta(), px_size_um=2.5)
 
-    def fake_load_linear(self, filepaths, scale_factor=1.0, **_kwargs):
-        self.images = list(frames[: len(filepaths)])
-        self.image_paths = list(filepaths)
-        self.source_exif = b""
-        self.source_icc_profile = b""
-        self.px_size_um = 2.5
-        self.failed_count = 0
-        self.linear_dng_metadata = meta
-        return True, f"Loaded {len(filepaths)}", list(frames[: len(filepaths)]), [
-            os.path.basename(p) for p in filepaths
-        ]
-
-    monkeypatch.setattr("core.image_loader.ImageStackLoader.load_linear_raw_stack", fake_load_linear)
-
-    worker = BatchWorker(
-        folder_paths=[str(src_dir)],
-        output_type="custom",
-        output_path=str(out_dir),
-        processing_settings={
-            "format": "dng",
-            "fusion_method": "openfocus_a",
-            "alignment": "none",
-            "save_aligned": False,
-        },
-        import_mode="multiple_folders",
-    )
-    results = []
-    worker.finished.connect(results.append)
-    worker.run()
-    assert len(results) == 1
-    payload = results[0]
+    payload = _run_dng_batch([src_dir], tmp_path / "out_multi", import_mode="multiple_folders")
     assert payload["counts"]["success"] == 1
     assert len(payload["outputs"]) == 1
     assert payload["outputs"][0].lower().endswith(".dng")
@@ -103,18 +109,10 @@ def test_batch_worker_multiple_and_split_dng_export(tmp_path, monkeypatch):
 
     # Single-folder split mode preloads display frames first; BatchWorker must
     # upgrade those split entries to camera-linear RAW before writing DNG.
-    split_out = tmp_path / "out_split"
     preview_u8 = (frames[0] >> 8).astype(np.uint8)
-    split_worker = BatchWorker(
-        folder_paths=[],
-        output_type="custom",
-        output_path=str(split_out),
-        processing_settings={
-            "format": "dng",
-            "fusion_method": "openfocus_a",
-            "alignment": "none",
-            "save_aligned": False,
-        },
+    split_payload = _run_dng_batch(
+        [],
+        tmp_path / "out_split",
         import_mode="single_folder",
         split_method="count",
         split_param=2,
@@ -123,11 +121,6 @@ def test_batch_worker_multiple_and_split_dng_export(tmp_path, monkeypatch):
             (str(p2), preview_u8.copy(), 2.0, "IMG_0002.dng"),
         ],
     )
-    split_results = []
-    split_worker.finished.connect(split_results.append)
-    split_worker.run()
-    assert len(split_results) == 1
-    split_payload = split_results[0]
     assert split_payload["counts"]["success"] == 1
     assert split_payload["outputs"][0].lower().endswith(".dng")
     with tifffile.TiffFile(split_payload["outputs"][0]) as tif:
@@ -141,37 +134,18 @@ def test_batch_worker_dng_rejects_non_raw_and_grouped(tmp_path):
     tifffile.imwrite(str(png_dir / "a.tif"), img)
     tifffile.imwrite(str(png_dir / "b.tif"), img)
 
-    worker = BatchWorker(
-        folder_paths=[str(png_dir)],
-        output_type="custom",
-        output_path=str(tmp_path / "out_err"),
-        processing_settings={"format": "dng", "fusion_method": "openfocus_a", "alignment": "none"},
-        import_mode="multiple_folders",
-    )
-    results = []
-    worker.finished.connect(results.append)
-    worker.run()
-    assert results[0]["counts"]["failed"] == 1
-    assert not results[0]["outputs"]
+    err_payload = _run_dng_batch([png_dir], tmp_path / "out_err", import_mode="multiple_folders")
+    assert err_payload["counts"]["failed"] == 1
+    assert not err_payload["outputs"]
 
-    grouped = BatchWorker(
-        folder_paths=[str(png_dir)],
-        output_type="custom",
-        output_path=str(tmp_path / "out_grp"),
-        processing_settings={
-            "format": "dng",
-            "fusion_method": "openfocus_a",
-            "alignment": "none",
-            "group_size": 2,
-            "group_overlap": 0,
-        },
+    grp_payload = _run_dng_batch(
+        [png_dir],
+        tmp_path / "out_grp",
+        settings={"group_size": 2, "group_overlap": 0},
         import_mode="multiple_folders",
     )
-    grp_results = []
-    grouped.finished.connect(grp_results.append)
-    grouped.run()
-    assert grp_results[0]["counts"]["failed"] == 1
-    assert "DNG" in grp_results[0]["failed"][0]
+    assert grp_payload["counts"]["failed"] == 1
+    assert "DNG" in grp_payload["failed"][0]
 
 
 def test_watch_folder_render_stack_exports_linear_dng(tmp_path, monkeypatch):
@@ -181,21 +155,7 @@ def test_watch_folder_render_stack_exports_linear_dng(tmp_path, monkeypatch):
     p2 = src_dir / "f2.dng"
     p1.write_bytes(b"RAW1")
     p2.write_bytes(b"RAW2")
-    out_dir = tmp_path / "watch_out"
-    frames = _linear_frames(2)
-    meta = _camera_meta()
-
-    def fake_load_linear(self, filepaths, scale_factor=1.0, **_kwargs):
-        self.images = list(frames)
-        self.image_paths = list(filepaths)
-        self.source_exif = b""
-        self.source_icc_profile = b""
-        self.px_size_um = 1.5
-        self.failed_count = 0
-        self.linear_dng_metadata = meta
-        return True, "ok", list(frames), ["f1.dng", "f2.dng"]
-
-    monkeypatch.setattr("core.image_loader.ImageStackLoader.load_linear_raw_stack", fake_load_linear)
+    _install_fake_linear_loader(monkeypatch, _linear_frames(2), _camera_meta(), px_size_um=1.5)
 
     candidate = StackCandidate(
         stack_id="stack_01",
@@ -206,7 +166,7 @@ def test_watch_folder_render_stack_exports_linear_dng(tmp_path, monkeypatch):
     )
     cfg = WatchFolderConfig(
         watch_dir=str(tmp_path / "watch"),
-        output_dir=str(out_dir),
+        output_dir=str(tmp_path / "watch_out"),
         fusion_method="openfocus_a",
         alignment_method="none",
         output_format="dng",

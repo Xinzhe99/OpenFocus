@@ -124,30 +124,23 @@ def test_sweep_unknown_file_picker_cancels(sweep):
     assert sweep.calls == [("dialog.file", {"index": 1, "cancel": True})]
 
 
-@pytest.mark.parametrize("key", ["action_retouch", "standalone_retouch_action"])
-def test_sweep_accepts_retouch_continuation(sweep, key, monkeypatch):
-    window = {"index": 0, "class": "RetouchDialog", "title": "Retouch", "active": True, "root": "dialog"}
-    windows = iter([[window], [], []])
+@pytest.mark.parametrize("key,sequence", [
+    ("action_retouch", [{"index": 0, "class": "RetouchDialog", "title": "Retouch", "active": True, "root": "dialog"}]),
+    ("standalone_retouch_action", [{"index": 0, "class": "RetouchDialog", "title": "Retouch", "active": True, "root": "dialog"}]),
+    ("standalone_retouch_action", [
+        {"index": 0, "class": "_PixelProgress", "title": "Loading", "active": True, "root": "dialog"},
+        {"index": 0, "class": "_PixelProgress", "title": "Loading", "active": True, "root": "dialog"},
+        {"index": 0, "class": "RetouchDialog", "title": "Retouch", "active": True, "root": "dialog"},
+    ]),
+])
+def test_sweep_accepts_retouch_continuation(sweep, key, sequence, monkeypatch):
+    windows = iter([[win] for win in sequence] + [[], []])
     sweep.windows = lambda: next(windows)
     monkeypatch.setattr(agent_action_sweep.time, "sleep", lambda _: None)
     seen = ["QFileDialog:Open"]
     assert sweep.settle(key, seen) == []
     assert seen[-1] == "RetouchDialog:Retouch"
     assert sweep.calls == [("dialog.reject", {"index": 0})]
-
-
-def test_sweep_waits_for_progress_before_retouch(sweep, monkeypatch):
-    progress = {'index': 0, 'class': '_PixelProgress', 'title': 'Loading',
-                'active': True, 'root': 'dialog'}
-    retouch = {'index': 0, 'class': 'RetouchDialog', 'title': 'Retouch',
-               'active': True, 'root': 'dialog'}
-    windows = iter([[progress], [progress], [retouch], [], []])
-    sweep.windows = lambda: next(windows)
-    monkeypatch.setattr(agent_action_sweep.time, 'sleep', lambda _: None)
-    seen = ['QFileDialog:Open']
-    assert sweep.settle('standalone_retouch_action', seen) == []
-    assert seen[-1] == 'RetouchDialog:Retouch'
-    assert sweep.calls == [('dialog.reject', {'index': 0})]
 
 
 def test_sweep_reports_progress_that_never_closes(sweep, monkeypatch):

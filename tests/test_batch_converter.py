@@ -1,11 +1,15 @@
 from pathlib import Path
+import struct
+from threading import Event, Lock
+from types import SimpleNamespace
+import zlib
 
 import cv2
 import numpy as np
 import pytest
 import tifffile
-from PIL import Image
-from test_input_formats import cmyk_profile, _cmyk_pixels
+from PIL import Image, ImageCms, PngImagePlugin
+from test_input_formats import _cmyk_pixels, cmyk_profile
 
 from core import batch_converter as converter
 
@@ -28,6 +32,36 @@ def _successful_record(index, source):
     return dict(index=index, source=source, status='success', outputs=['output'],
                 errors=[], stop_reason=None)
 
+
+def _imread_unchanged(path):
+    return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+
+
+def _run_batch(sources, directory, ext='.png', *, cancelled=None, on_event=None,
+               on_progress=None, **kwargs):
+    return converter.convert_batch(
+        [str(s) for s in sources],
+        str(directory),
+        ext,
+        cancelled or (lambda: False),
+        on_event or (lambda *_a: None),
+        on_progress or (lambda *_a: None),
+        **kwargs,
+    )
+
+
+def _stub_plan(monkeypatch, *, workers=1, native_threads=1, max_in_flight=1, ram_budget=1024**3):
+    plan = SimpleNamespace(
+        workers=workers,
+        native_threads=native_threads,
+        max_in_flight=max_in_flight,
+        ram_budget=ram_budget,
+        describe=lambda: 'test',
+    )
+    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k: plan)
+    return plan
+
+
 def test_unicode_conflicts_and_16bit(tmp_path):
     source = tmp_path / '花.png'
     original = np.array([[0, 1000, 65535], [25, 20000, 45000]], dtype=np.uint16)
@@ -36,8 +70,7 @@ def test_unicode_conflicts_and_16bit(tmp_path):
     result = converter.convert_one(str(source), str(tmp_path), '.png')
     assert result.endswith('花_1.png')
     assert source.read_bytes() == before
-    actual = cv2.imdecode(np.fromfile(result, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-    np.testing.assert_array_equal(actual, original)
+    np.testing.assert_array_equal(_imread_unchanged(result), original)
     second = converter.convert_one(str(source), str(tmp_path), '.png')
     assert second.endswith('花_2.png')
 
@@ -85,7 +118,7 @@ def test_high_depth_heif_to_png_retains_16bit(tmp_path):
     except (RuntimeError, OSError) as exc:
         pytest.skip(f'HEIF encoder unavailable: {exc}')
     output = converter.convert_one(str(source), str(tmp_path), '.png')
-    decoded = cv2.imdecode(np.fromfile(output, np.uint8), cv2.IMREAD_UNCHANGED)
+    decoded = _imread_unchanged(output)
     assert decoded.dtype == np.uint16 and decoded.shape == pixels.shape
     assert np.any(decoded % 257)
 
@@ -129,8 +162,7 @@ def test_jpeg_writer_failure_reaches_source_row(tmp_path, monkeypatch):
 
     monkeypatch.setattr(image_utils, '_encode_mapped_jpeg', disk_full)
     events = []
-    result = converter.convert_batch([str(source)], str(destination), '.jpg', lambda: False,
-                                     events.append, lambda _: None)
+    result = _run_batch([source], destination, '.jpg', on_event=events.append)
     _assert_batch(result, failed=1)
     error, = result['items'][0]['errors']
     assert 'JPEG scratch disk full' in error and converter.trans.t('converter_space_error') in error
@@ -186,7 +218,7 @@ def test_dialog_starts_without_main_window(qapp, clean_converter_format):
 
 @pytest.fixture
 def converter_dialog(qapp, monkeypatch, clean_converter_format):
-    from dialogs.batch_converter import BatchConverterDialog, ThumbnailWorker, ConverterWorker
+    from dialogs.batch_converter import BatchConverterDialog, ConverterWorker, ThumbnailWorker
     monkeypatch.setattr(ThumbnailWorker, 'start', lambda self: None)
     monkeypatch.setattr(ConverterWorker, 'start', lambda self: None)
     dialog = BatchConverterDialog()
@@ -219,32 +251,21 @@ def test_converter_remembers_explicit_format_and_recovers_from_a_bad_value(
         qapp, clean_converter_format):
     from dialogs.batch_converter import BatchConverterDialog
     from utils.settings_store import CONVERTER_FORMAT_KEY
-    first = BatchConverterDialog()
-    try:
-        first.format.setCurrentText('JPEG')
-    finally:
-        first.close()
-    second = BatchConverterDialog()
-    try:
-        assert second.format.currentText() == 'JPEG'
-        second.format.setCurrentText('DNG')
-    finally:
-        second.close()
-    third = BatchConverterDialog()
-    try:
-        assert third.format.currentText() == 'DNG'
-    finally:
-        third.close()
+    for initial, expected in (('JPEG', None), ('DNG', 'JPEG'), (None, 'DNG')):
+        dlg = BatchConverterDialog()
+        try:
+            if expected is not None:
+                assert dlg.format.currentText() == expected
+            if initial is not None:
+                dlg.format.setCurrentText(initial)
+        finally:
+            dlg.close()
     clean_converter_format.setValue(CONVERTER_FORMAT_KEY, 'JPEG2000')
     fallback = BatchConverterDialog()
     try:
         assert fallback.format.currentText() == 'PNG'
     finally:
         fallback.close()
-
-
-
-
 
 
 def _converter_drop(qapp, target, urls):
@@ -267,7 +288,6 @@ def _converter_drop(qapp, target, urls):
 @pytest.mark.parametrize('target', ['dialog', 'viewport'])
 def test_converter_real_drop_expands_folders_orders_and_reports_skips(
         qapp, converter_dialog, tmp_path, target):
-    from pathlib import Path
     from PyQt6.QtCore import QUrl
     from locales import trans
     folder = tmp_path / 'images'
@@ -601,7 +621,7 @@ def test_converter_reopens_and_retries_only_failed_rows(qapp, tmp_path, monkeypa
 
 
 def test_converter_identifies_tiff_off_gui_thread(qapp, tmp_path, monkeypatch, clean_converter_format):
-    from threading import Event, get_ident
+    from threading import get_ident
     from time import monotonic
     from PyQt6.QtTest import QSignalSpy
     from dialogs.batch_converter import BatchConverterDialog
@@ -732,8 +752,7 @@ def test_raw_development_uses_srgb_and_embeds_profile(tmp_path):
     loaded = converter.image_loader._read_raw(str(source))
     np.testing.assert_array_equal(loaded, expected[..., ::-1])
     result = converter.convert_one(str(source), str(tmp_path), '.png')
-    actual = cv2.imdecode(np.fromfile(result, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-    np.testing.assert_array_equal(actual, expected[..., ::-1])
+    np.testing.assert_array_equal(_imread_unchanged(result), expected[..., ::-1])
     with Image.open(result) as output:
         assert output.info['icc_profile'] == srgb_icc_profile()
     assert converter.image_loader.common_icc_profile([str(source)]) == srgb_icc_profile()
@@ -750,8 +769,7 @@ def test_lzw_tiff_pages_and_per_page_admission(tmp_path, monkeypatch):
     assert converter.page_count(str(source)) == 2
     for page, expected in enumerate((first, second)):
         result = converter.convert_one(str(source), str(tmp_path), '.png', page, 2)
-        actual = cv2.imdecode(np.fromfile(result, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-        np.testing.assert_array_equal(actual, expected)
+        np.testing.assert_array_equal(_imread_unchanged(result), expected)
 
 
 @pytest.mark.parametrize('orientation', [1, 6])
@@ -768,7 +786,7 @@ def test_16bit_planar_lzw_pages_preserve_pixels(tmp_path, orientation):
                       extratags=[(274, 'H', 1, orientation, False)])
     for page, pixels in enumerate(pages):
         result = converter.convert_one(str(source), str(tmp_path), '.png', page, 2)
-        actual = cv2.imdecode(np.fromfile(result, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+        actual = _imread_unchanged(result)
         expected = pixels[..., ::-1]
         if orientation == 6:
             expected = np.rot90(expected, -1)
@@ -777,7 +795,6 @@ def test_16bit_planar_lzw_pages_preserve_pixels(tmp_path, orientation):
 
 
 def test_jpeg_writer_preserves_safe_exif_and_icc(tmp_path):
-    from PIL import ImageCms
     from utils.image_utils import imwrite_auto
     exif = Image.Exif()
     exif[271] = 'Camera'
@@ -806,8 +823,7 @@ def test_lzw_tiff_orientation(tmp_path):
     exif[274] = 6
     Image.fromarray(pixels).save(source, compression='tiff_lzw', exif=exif)
     result = converter.convert_one(str(source), str(tmp_path), '.png')
-    actual = cv2.imdecode(np.fromfile(result, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-    np.testing.assert_array_equal(actual, np.rot90(pixels, -1))
+    np.testing.assert_array_equal(_imread_unchanged(result), np.rot90(pixels, -1))
 
 
 def test_parallel_output_reservations_never_collide(tmp_path):
@@ -833,8 +849,6 @@ def test_dng_rejects_developed_input_without_creating_output(tmp_path):
 
 
 def test_cancelled_batch_keeps_completed_page_and_reports_unstarted(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from threading import Event
     source = tmp_path / 'pages.tif'
     with tifffile.TiffWriter(source) as tif:
         for value in (1000, 2000, 3000):
@@ -850,13 +864,11 @@ def test_cancelled_batch_keeps_completed_page_and_reports_unstarted(tmp_path, mo
         return output
 
     monkeypatch.setattr(converter, 'convert_one', convert)
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k:
-                        SimpleNamespace(workers=1, native_threads=1, max_in_flight=1,
-                                        ram_budget=1024**3, describe=lambda: 'test'))
+    _stub_plan(monkeypatch)
     monkeypatch.setattr(converter.resource_policy, 'ram_budget', lambda *a: 1024**3)
     events, progress = [], []
-    result = converter.convert_batch([str(source), str(remaining)], str(tmp_path), '.png',
-                                     cancelled.is_set, events.append, progress.append)
+    result = _run_batch([source, remaining], tmp_path, '.png',
+                        cancelled=cancelled.is_set, on_event=events.append, on_progress=progress.append)
     _assert_batch(result, partial=1, not_started=1)
     assert result['user_cancelled']
     assert (tmp_path / 'pages_page_0001.png').is_file()
@@ -869,12 +881,9 @@ def test_cancelled_batch_keeps_completed_page_and_reports_unstarted(tmp_path, mo
 
 def test_job_memory_reservation_bounds_parallel_admission(tmp_path, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from threading import Event, Lock
-    from types import SimpleNamespace
     entered, release = Event(), Event()
     calls, lock = [], Lock()
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k:
-                        SimpleNamespace(workers=3, max_in_flight=3, ram_budget=150, describe=lambda: 'test'))
+    _stub_plan(monkeypatch, workers=3, max_in_flight=3, ram_budget=150)
     monkeypatch.setattr(converter.resource_policy, 'ram_budget', lambda *a: 150)
     monkeypatch.setattr(converter, 'page_count', lambda *a: 1)
     monkeypatch.setattr(converter, 'estimate_job', lambda *a: (100, 1))
@@ -900,10 +909,6 @@ def test_job_memory_reservation_bounds_parallel_admission(tmp_path, monkeypatch)
 
 
 def test_thumbnail_refuses_large_raster_before_loading(tmp_path, monkeypatch):
-    import struct
-    import zlib
-    from PIL import PngImagePlugin
-
     source = tmp_path / 'large-header-small-idat.png'
     Image.new('RGB', (1, 1), 'red').save(source)
     encoded = bytearray(source.read_bytes())
@@ -926,17 +931,19 @@ def test_thumbnail_refuses_large_raster_before_loading(tmp_path, monkeypatch):
 
 
 def test_large_raw_without_preview_never_unpacks_sensor(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     class RawHeader:
         sizes = SimpleNamespace(raw_width=100000, raw_height=100000,
                                 width=100000, height=100000, flip=0)
+
         def open_file(self, stream):
             pass
+
         def extract_thumb(self):
             pytest.fail('Unbounded LibRaw bitmap thumbnail decode')
+
         def __enter__(self):
             return self
+
         def __exit__(self, *args):
             pass
 
@@ -948,55 +955,45 @@ def test_large_raw_without_preview_never_unpacks_sensor(tmp_path, monkeypatch):
         converter.thumbnail_rgb(str(source))
 
 
-def test_thumbnail_stale_completion_cannot_modify_readded_row(qapp, tmp_path, monkeypatch):
+def test_thumbnail_stale_completion_cannot_modify_readded_row(qapp, converter_dialog, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtGui import QImage
-    from dialogs.batch_converter import BatchConverterDialog, ThumbnailWorker
-    monkeypatch.setattr(ThumbnailWorker, 'start', lambda self: None)
     source = str(tmp_path / 'photo.png')
     (tmp_path / 'photo.png').touch()
-    dialog = BatchConverterDialog()
-    try:
-        dialog._append([source])
-        old_token = dialog.list.item(0).data(Qt.ItemDataRole.UserRole)
-        dialog.list.item(0).setSelected(True)
-        dialog._remove()
-        dialog._append([source])
-        item = dialog.list.item(0)
-        assert item.data(Qt.ItemDataRole.UserRole) != old_token
-        before = item.icon().cacheKey()
-        image = QImage(20, 20, QImage.Format.Format_RGB888)
-        image.fill(Qt.GlobalColor.red)
-        dialog._thumbnail_ready(old_token, image, 'old failure', '.dng')
-        assert item.icon().cacheKey() == before and 'old failure' not in item.toolTip()
-        assert item.sizeHint().height() == 88
-        assert dialog.list.iconSize().width() == 96
-    finally:
-        dialog.close()
+    dialog = converter_dialog
+    dialog._append([source])
+    old_token = dialog.list.item(0).data(Qt.ItemDataRole.UserRole)
+    dialog.list.item(0).setSelected(True)
+    dialog._remove()
+    dialog._append([source])
+    item = dialog.list.item(0)
+    assert item.data(Qt.ItemDataRole.UserRole) != old_token
+    before = item.icon().cacheKey()
+    image = QImage(20, 20, QImage.Format.Format_RGB888)
+    image.fill(Qt.GlobalColor.red)
+    dialog._thumbnail_ready(old_token, image, 'old failure', '.dng')
+    assert item.icon().cacheKey() == before and 'old failure' not in item.toolTip()
+    assert item.sizeHint().height() == 88
+    assert dialog.list.iconSize().width() == 96
 
 
-def test_thumbnail_queue_is_bounded_and_delete_is_disabled_while_busy(qapp, tmp_path, monkeypatch):
-    from dialogs.batch_converter import BatchConverterDialog, ThumbnailWorker, ConverterWorker
-    monkeypatch.setattr(ThumbnailWorker, 'start', lambda self: None)
-    monkeypatch.setattr(ConverterWorker, 'start', lambda self: None)
-    dialog = BatchConverterDialog()
-    try:
-        sources = [tmp_path / f'{index}.png' for index in range(100)]
-        for source in sources:
-            source.touch()
-        dialog._append(sources)
-        assert len(dialog.thumbnail_worker._queue) == ThumbnailWorker.capacity
-        dialog.format.setCurrentText('JPEG')
-        dialog._start()
-        assert not dialog.delete_shortcut.isEnabled()
-        assert not dialog.add_files.isEnabled()
-        monkeypatch.setattr(ConverterWorker, 'isRunning', lambda self: True)
-        dialog.list.item(0).setSelected(True)
-        dialog._remove()
-        assert len(dialog.sources) == 100
-    finally:
-        dialog.worker = None
-        dialog.close()
+def test_thumbnail_queue_is_bounded_and_delete_is_disabled_while_busy(
+        converter_dialog, tmp_path, monkeypatch):
+    from dialogs.batch_converter import ConverterWorker, ThumbnailWorker
+    dialog = converter_dialog
+    sources = [tmp_path / f'{index}.png' for index in range(100)]
+    for source in sources:
+        source.touch()
+    dialog._append(sources)
+    assert len(dialog.thumbnail_worker._queue) == ThumbnailWorker.capacity
+    dialog.format.setCurrentText('JPEG')
+    dialog._start()
+    assert not dialog.delete_shortcut.isEnabled()
+    assert not dialog.add_files.isEnabled()
+    monkeypatch.setattr(ConverterWorker, 'isRunning', lambda self: True)
+    dialog.list.item(0).setSelected(True)
+    dialog._remove()
+    assert len(dialog.sources) == 100
 
 
 def test_thumbnail_queue_keeps_fifo_order_after_mixed_removal(qapp, converter_dialog, tmp_path):
@@ -1048,7 +1045,6 @@ def test_thumbnail_queue_keeps_fifo_order_after_mixed_removal(qapp, converter_di
 
 
 def test_multipage_partial_failure_retains_successful_pages(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     source = tmp_path / 'partial.tif'
     with tifffile.TiffWriter(source) as tif:
         for value in (1000, 2000, 3000):
@@ -1061,12 +1057,10 @@ def test_multipage_partial_failure_retains_successful_pages(tmp_path, monkeypatc
         return decode(path, page, *args, **kwargs)
 
     monkeypatch.setattr(converter, '_decode', fail_middle)
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k:
-                        SimpleNamespace(workers=2, max_in_flight=2, ram_budget=1024**3, describe=lambda: 'test'))
+    _stub_plan(monkeypatch, workers=2, max_in_flight=2)
     monkeypatch.setattr(converter.resource_policy, 'ram_budget', lambda *a: 1024**3)
     events = []
-    result = converter.convert_batch([str(source)], str(tmp_path), '.png', lambda: False,
-                                     events.append, lambda *a: None)
+    result = _run_batch([source], tmp_path, '.png', on_event=events.append)
     _assert_batch(result, partial=1)
     assert (tmp_path / 'partial_page_0001.png').is_file()
     assert not (tmp_path / 'partial_page_0002.png').exists()
@@ -1077,12 +1071,9 @@ def test_multipage_partial_failure_retains_successful_pages(tmp_path, monkeypatc
 
 def test_batch_restores_global_native_codec_threads_after_failure(tmp_path, monkeypatch):
     import sys
-    from types import SimpleNamespace
     options = SimpleNamespace(DECODE_THREADS=7)
     monkeypatch.setitem(sys.modules, 'pillow_heif', SimpleNamespace(options=options))
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k:
-                        SimpleNamespace(workers=1, native_threads=3, max_in_flight=1,
-                                        ram_budget=1024**3, describe=lambda: 'test'))
+    _stub_plan(monkeypatch, native_threads=3)
     monkeypatch.setattr(converter.resource_policy, 'ram_budget', lambda *a: 1024**3)
     monkeypatch.setattr(converter, 'page_count', lambda *a: 1)
     monkeypatch.setattr(converter, 'estimate_job', lambda *a: (100, 1))
@@ -1094,19 +1085,17 @@ def test_batch_restores_global_native_codec_threads_after_failure(tmp_path, monk
         raise ValueError('codec failed')
 
     monkeypatch.setattr(converter, '_convert_source', failed_job)
-    result = converter.convert_batch(['image.heic'], str(tmp_path), '.png', lambda: False,
-                                     lambda *a: None, lambda *a: None)
+    result = _run_batch(['image.heic'], tmp_path, '.png')
     _assert_batch(result, failed=1)
     assert options.DECODE_THREADS == 7
     assert converter.cv2.getNumThreads() == original_cv
 
 
-def test_converter_close_waits_for_worker_and_keeps_controls_disabled(qapp, tmp_path, monkeypatch):
+def test_converter_close_waits_for_worker_and_keeps_controls_disabled(
+        converter_dialog, tmp_path, monkeypatch):
     from PyQt6.QtGui import QCloseEvent
-    from dialogs.batch_converter import BatchConverterDialog, ThumbnailWorker, ConverterWorker
-    monkeypatch.setattr(ThumbnailWorker, 'start', lambda self: None)
-    monkeypatch.setattr(ConverterWorker, 'start', lambda self: None)
-    dialog = BatchConverterDialog()
+    from dialogs.batch_converter import ConverterWorker
+    dialog = converter_dialog
     (tmp_path / 'input.png').touch()
     dialog._append([str(tmp_path / 'input.png')])
     dialog.format.setCurrentText('TIFF')
@@ -1115,17 +1104,13 @@ def test_converter_close_waits_for_worker_and_keeps_controls_disabled(qapp, tmp_
     running = [True]
     monkeypatch.setattr(ConverterWorker, 'isRunning', lambda self: running[0])
     monkeypatch.setattr(ConverterWorker, 'requestInterruption', lambda self: interrupted.append(True))
-    try:
-        event = QCloseEvent()
-        dialog.closeEvent(event)
-        assert not event.isAccepted() and dialog._close_pending and interrupted
-        assert not dialog.add_folder.isEnabled() and not dialog.delete_shortcut.isEnabled()
-        running[0] = False
-        dialog._finished()
-        assert not dialog.start.isEnabled() and not dialog.delete_shortcut.isEnabled()
-    finally:
-        dialog.worker = None
-        dialog.close()
+    event = QCloseEvent()
+    dialog.closeEvent(event)
+    assert not event.isAccepted() and dialog._close_pending and interrupted
+    assert not dialog.add_folder.isEnabled() and not dialog.delete_shortcut.isEnabled()
+    running[0] = False
+    dialog._finished()
+    assert not dialog.start.isEnabled() and not dialog.delete_shortcut.isEnabled()
 
 
 def test_progressive_thumbnail_admits_original_dct_scratch_before_decode(tmp_path, monkeypatch):
@@ -1178,8 +1163,6 @@ def test_small_progressive_preview_preserves_geometry_for_admission(tmp_path, mo
 
 
 def test_tiff_preflight_visits_headers_once_and_stops_before_next_page(tmp_path, monkeypatch):
-    from threading import Event
-    from types import SimpleNamespace
     cancelled = Event()
     opened, headers = [], []
 
@@ -1221,7 +1204,6 @@ def test_tiff_preflight_visits_headers_once_and_stops_before_next_page(tmp_path,
 
 
 def test_tiff_preflight_uses_one_open_for_all_page_budgets(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     entries = [SimpleNamespace(imagewidth=8, imagelength=9, databytecounts=(20,)),
                SimpleNamespace(imagewidth=80, imagelength=90, databytecounts=(200,))]
     opened = []
@@ -1251,11 +1233,8 @@ def test_tiff_preflight_uses_one_open_for_all_page_budgets(tmp_path, monkeypatch
 
 
 def test_cancelled_preflight_drains_active_job_without_reporting_failure(tmp_path, monkeypatch):
-    from threading import Event
-    from types import SimpleNamespace
     cancelled, estimated, events = Event(), [], []
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k:
-                        SimpleNamespace(workers=2, max_in_flight=2, ram_budget=150, describe=lambda: 'test'))
+    _stub_plan(monkeypatch, workers=2, max_in_flight=2, ram_budget=150)
     monkeypatch.setattr(converter.resource_policy, 'ram_budget', lambda *a: 150)
 
     def estimate(source, should_cancel, ext=None):
@@ -1271,8 +1250,8 @@ def test_cancelled_preflight_drains_active_job_without_reporting_failure(tmp_pat
 
     monkeypatch.setattr(converter, '_estimate_source', estimate)
     monkeypatch.setattr(converter, '_convert_source', complete_active)
-    result = converter.convert_batch(['first', 'second', 'third'], str(tmp_path), '.png',
-                                     cancelled.is_set, events.append, lambda *a: None)
+    result = _run_batch(['first', 'second', 'third'], tmp_path, '.png',
+                        cancelled=cancelled.is_set, on_event=events.append)
     _assert_batch(result, success=1, not_started=2)
     assert result['user_cancelled']
     assert estimated == ['first', 'second']
@@ -1280,10 +1259,6 @@ def test_cancelled_preflight_drains_active_job_without_reporting_failure(tmp_pat
 
 
 def test_png_thumbnail_reads_exif_after_idat_before_pixel_admission(tmp_path, monkeypatch):
-    import struct
-    import zlib
-    from PIL import PngImagePlugin
-
     source = tmp_path / 'trailing-orientation.png'
     original = np.arange(4 * 8 * 3, dtype=np.uint8).reshape(4, 8, 3)
     Image.fromarray(original).save(source)
@@ -1346,7 +1321,6 @@ def test_existing_dng_copy_fits_small_budget_without_sensor_unpack(tmp_path, mon
 
     class HeaderOnly:
         def __enter__(self):
-            from types import SimpleNamespace
             self.raw = real_rawpy()
             self.sizes = SimpleNamespace(raw_width=24000, raw_height=18000)
             return self
@@ -1397,8 +1371,7 @@ def test_batch_creates_unicode_parents_and_does_not_repeat_page_admission(tmp_pa
     directory = tmp_path / '新建' / '输出'
     monkeypatch.setattr(converter, '_admit', lambda *a: pytest.fail('batch re-admitted its reserved page'))
     events, progress = [], []
-    result = converter.convert_batch([str(source)], str(directory), '.jpg', lambda: False,
-                                     events.append, progress.append)
+    result = _run_batch([source], directory, '.jpg', on_event=events.append, on_progress=progress.append)
     _assert_batch(result, success=1)
     assert progress[-1] == 1
     assert source.read_bytes() == original
@@ -1411,12 +1384,10 @@ def test_batch_reports_output_directory_creation_error(tmp_path, monkeypatch):
     Image.new('RGB', (8, 8)).save(source)
     before = source.read_bytes()
     directory = tmp_path / 'denied' / 'output'
-    def deny(*args, **kwargs):
-        raise PermissionError('directory access denied')
-    monkeypatch.setattr(converter.os, 'makedirs', deny)
+    monkeypatch.setattr(converter.os, 'makedirs',
+                        lambda *a, **kw: (_ for _ in ()).throw(PermissionError('directory access denied')))
     events = []
-    result = converter.convert_batch([str(source)], str(directory), '.jpg', lambda: False,
-                                     events.append, lambda n: None)
+    result = _run_batch([source], directory, '.jpg', on_event=events.append)
     _assert_batch(result, not_started=1)
     assert 'directory access denied' in result['scheduler_error']
     assert result['items'][0]['stop_reason'] == 'scheduler_error'
@@ -1435,10 +1406,7 @@ def test_retry_rejects_redirected_output_after_blocked_target(tmp_path):
     other.mkdir()
 
     def run(previous):
-        result = converter.convert_batch([str(source)], str(target), '.jpg', lambda: False,
-                                         lambda event: None, lambda count: None,
-                                         recovery_paths=[previous])
-        return result['items'][0]
+        return _run_batch([source], target, '.jpg', recovery_paths=[previous])['items'][0]
 
     first = run(None)
     assert first['status'] == 'failed' and target.read_bytes() == b'blocked'
@@ -1465,40 +1433,39 @@ def test_retry_rejects_redirected_output_after_blocked_target(tmp_path):
 
 
 def test_batch_admits_one_job_above_comfortable_budget_only_up_to_ceiling(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    plan = SimpleNamespace(workers=1, native_threads=1, max_in_flight=1,
-                           ram_budget=100, describe=lambda: 'test')
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k: plan)
+    _stub_plan(monkeypatch, ram_budget=100)
     monkeypatch.setattr(converter.resource_policy, 'ram_ceiling', lambda *a: 150)
     monkeypatch.setattr(converter, '_estimate_source', lambda *a: (1, 125, 1))
     calls = []
     monkeypatch.setattr(converter, '_convert_source',
                         lambda index, source, *a: (calls.append(source) or _successful_record(index, source)))
-    result = converter.convert_batch(['one'], str(tmp_path), '.jpg', lambda: False,
-                                     lambda *a: None, lambda *a: None)
+    result = _run_batch(['one'], tmp_path, '.jpg')
     _assert_batch(result, success=1)
     assert calls == ['one']
     monkeypatch.setattr(converter.resource_policy, 'ram_ceiling', lambda *a: 124)
     events = []
-    result = converter.convert_batch(['two'], str(tmp_path), '.jpg', lambda: False,
-                                     events.append, lambda *a: None)
+    result = _run_batch(['two'], tmp_path, '.jpg', on_event=events.append)
     _assert_batch(result, failed=1)
     assert calls == ['one']
     assert converter.trans.t('converter_memory_error') in str(result['items'][0]['errors'])
 
 
 def test_raw_jpeg_estimate_uses_sensor_bounds_with_headroom(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     source = tmp_path / 'sensor.raf'
     source.write_bytes(b'raw')
+
     class Header:
         sizes = SimpleNamespace(raw_width=1000, raw_height=800)
+
         def __enter__(self):
             return self
+
         def __exit__(self, *args):
             pass
+
         def open_file(self, path):
             pass
+
     monkeypatch.setattr(converter.image_loader.rawpy, 'RawPy', Header)
     jpeg_ram, _ = converter.estimate_job(source, ext='.jpg')
     png_ram, _ = converter.estimate_job(source, ext='.png')
@@ -1508,8 +1475,7 @@ def test_raw_jpeg_estimate_uses_sensor_bounds_with_headroom(tmp_path, monkeypatc
 
 def test_cancelled_batch_does_not_create_output_directory(tmp_path):
     directory = tmp_path / 'not-created'
-    result = converter.convert_batch(['source'], str(directory), '.jpg', lambda: True,
-                                     lambda *a: None, lambda *a: None)
+    result = _run_batch(['source'], directory, '.jpg', cancelled=lambda: True)
     _assert_batch(result, not_started=1)
     assert result['user_cancelled']
     assert not directory.exists()
@@ -1521,8 +1487,7 @@ def test_batch_preserves_existing_output_and_same_directory_source(tmp_path):
     original = source.read_bytes()
     existing = tmp_path / 'photo.jpg'
     existing.write_bytes(b'existing output')
-    result = converter.convert_batch([str(source)], str(tmp_path), '.jpg', lambda: False,
-                                     lambda *a: None, lambda *a: None)
+    result = _run_batch([source], tmp_path, '.jpg')
     _assert_batch(result, success=1)
     assert source.read_bytes() == original
     assert existing.read_bytes() == b'existing output'
@@ -1531,48 +1496,37 @@ def test_batch_preserves_existing_output_and_same_directory_source(tmp_path):
 
 
 def test_batch_reports_unknown_memory_instead_of_claiming_shortage(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    plan = SimpleNamespace(workers=1, native_threads=1, max_in_flight=1,
-                           ram_budget=100, describe=lambda: 'test')
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k: plan)
+    _stub_plan(monkeypatch, ram_budget=100)
     monkeypatch.setattr(converter.resource_policy, 'probe_memory',
                         lambda: converter.resource_policy.ResourceSnapshot(available_ram=0, total_ram=0))
     monkeypatch.setattr(converter, '_estimate_source', lambda *a: (1, 10, 1))
     events = []
-    result = converter.convert_batch(['source'], str(tmp_path), '.jpg', lambda: False,
-                                     events.append, lambda *a: None)
+    result = _run_batch(['source'], tmp_path, '.jpg', on_event=events.append)
     _assert_batch(result, failed=1)
     assert converter.trans.t('converter_memory_unknown') in str(result['items'][0]['errors'])
 
 
-def test_single_page_admission_uses_localized_resource_errors(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+@pytest.mark.parametrize('avail_mem, disk_free, exc_type, key', [
+    (0, 1000, MemoryError, 'converter_memory_unknown'),
+    (100, 1000, MemoryError, 'converter_memory_error'),
+    (1000, 99, OSError, 'converter_space_error'),
+])
+def test_single_page_admission_uses_localized_resource_errors(
+        tmp_path, monkeypatch, avail_mem, disk_free, exc_type, key):
     monkeypatch.setattr(converter, 'estimate_job', lambda *a: (100, 100))
-    monkeypatch.setattr(converter, 'available_memory_bytes', lambda: 0)
-    with pytest.raises(MemoryError) as error:
+    monkeypatch.setattr(converter, 'available_memory_bytes', lambda: avail_mem)
+    monkeypatch.setattr(converter, 'disk_usage', lambda *a: SimpleNamespace(free=disk_free))
+    with pytest.raises(exc_type) as error:
         converter._admit('source', 0, str(tmp_path), '.jpg')
-    assert str(error.value) == converter.trans.t('converter_memory_unknown')
-    monkeypatch.setattr(converter, 'available_memory_bytes', lambda: 100)
-    with pytest.raises(MemoryError) as error:
-        converter._admit('source', 0, str(tmp_path), '.jpg')
-    assert str(error.value) == converter.trans.t('converter_memory_error')
-    monkeypatch.setattr(converter, 'available_memory_bytes', lambda: 1000)
-    monkeypatch.setattr(converter, 'disk_usage', lambda *a: SimpleNamespace(free=99))
-    with pytest.raises(OSError) as error:
-        converter._admit('source', 0, str(tmp_path), '.jpg')
-    assert str(error.value) == converter.trans.t('converter_space_error')
+    assert str(error.value) == converter.trans.t(key)
 
 
 def test_scheduler_failure_preserves_committed_output(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     sources = [tmp_path / 'first.png', tmp_path / 'second.png']
     for source in sources:
         Image.new('RGB', (8, 8), 'red').save(source)
     output_dir = tmp_path / 'output'
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k:
-                        SimpleNamespace(workers=1, native_threads=1, max_in_flight=1,
-                                        ram_budget=1024**3, describe=lambda: 'test'))
+    _stub_plan(monkeypatch)
     disk_usage = converter.disk_usage
     calls = []
 
@@ -1584,8 +1538,7 @@ def test_scheduler_failure_preserves_committed_output(tmp_path, monkeypatch):
 
     monkeypatch.setattr(converter, 'disk_usage', fail_second_probe)
     events, progress = [], []
-    result = converter.convert_batch([str(p) for p in sources], str(output_dir), '.jpg',
-                                     lambda: False, events.append, progress.append)
+    result = _run_batch(sources, output_dir, '.jpg', on_event=events.append, on_progress=progress.append)
     _assert_batch(result, success=1, not_started=1)
     assert calls == [str(output_dir), str(output_dir)]
     assert not result['user_cancelled']
@@ -1599,8 +1552,6 @@ def test_scheduler_failure_preserves_committed_output(tmp_path, monkeypatch):
 
 
 def test_last_page_committed_before_cancel_is_success(tmp_path, monkeypatch):
-    from threading import Event
-
     source = tmp_path / 'single.png'
     Image.new('RGB', (8, 8), 'blue').save(source)
     cancelled = Event()
@@ -1612,8 +1563,7 @@ def test_last_page_committed_before_cancel_is_success(tmp_path, monkeypatch):
         return output
 
     monkeypatch.setattr(converter, 'convert_one', convert)
-    result = converter.convert_batch([str(source)], str(tmp_path), '.jpg',
-                                     cancelled.is_set, lambda event: None, lambda n: None)
+    result = _run_batch([source], tmp_path, '.jpg', cancelled=cancelled.is_set)
     _assert_batch(result, success=1)
     assert result['user_cancelled']
     assert Path(result['items'][0]['outputs'][0]).is_file()
@@ -1695,13 +1645,8 @@ def test_page_progress_events_are_incremental_and_keep_all_outputs(tmp_path, mon
 
 
 def test_scheduler_failure_drains_active_items_and_preserves_partial_output(tmp_path, monkeypatch):
-    from threading import Event
-    from types import SimpleNamespace
-
     started = [Event(), Event()]
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k:
-                        SimpleNamespace(workers=2, native_threads=1, max_in_flight=3,
-                                        ram_budget=1024**3, describe=lambda: 'test'))
+    _stub_plan(monkeypatch, workers=2, max_in_flight=3)
     monkeypatch.setattr(converter, '_estimate_source', lambda *a: (2, 1, 1))
     disk_usage = converter.disk_usage
     calls = []
@@ -1728,8 +1673,7 @@ def test_scheduler_failure_drains_active_items_and_preserves_partial_output(tmp_
     monkeypatch.setattr(converter, 'disk_usage', fail_third_probe)
     monkeypatch.setattr(converter, '_convert_source', active)
     progress = []
-    result = converter.convert_batch(['first', 'second', 'third'], str(tmp_path), '.png',
-                                     lambda: False, lambda event: None, progress.append)
+    result = _run_batch(['first', 'second', 'third'], tmp_path, '.png', on_progress=progress.append)
     _assert_batch(result, partial=1, failed=1, not_started=1)
     assert not result['user_cancelled']
     assert 'volume disconnected' in result['scheduler_error']
@@ -1745,8 +1689,7 @@ def test_cmyk_jpeg_without_profile_matches_existing_color_conversion(tmp_path):
     with Image.open(source) as image:
         expected = converter.image_loader.cmyk_to_bgr(image, str(source), b'')
     destination = converter.convert_one(str(source), str(tmp_path), '.png')
-    actual = cv2.imdecode(np.fromfile(destination, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(_imread_unchanged(destination), expected)
 
 
 @pytest.mark.parametrize('pages', [4, 8])
@@ -1764,20 +1707,17 @@ def test_tiff_conversion_visits_source_pages_linearly(tmp_path, monkeypatch, pag
             yield entry
 
     monkeypatch.setattr(converter.image_loader, 'tiff_source_pages', counted)
-    result = converter.convert_batch([str(source)], str(tmp_path), '.png', lambda: False,
-                                     lambda event: None, lambda n: None)
+    result = _run_batch([source], tmp_path, '.png')
     _assert_batch(result, success=1)
     assert len(visits) <= 3 * pages
     assert len(result['items'][0]['outputs']) == pages
     for index, output in enumerate(result['items'][0]['outputs']):
-        actual = cv2.imdecode(np.fromfile(output, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
-        np.testing.assert_array_equal(actual, np.full((8, 8), index * 100, np.uint16))
+        np.testing.assert_array_equal(_imread_unchanged(output), np.full((8, 8), index * 100, np.uint16))
 
 
 @pytest.mark.parametrize('extension', ['.png', '.tif'])
 def test_profiled_cmyk_jpeg_conversion_preserves_color_and_orientation(tmp_path, extension, cmyk_profile):
     from io import BytesIO
-    from PIL import ImageCms
     from utils.image_utils import srgb_icc_profile
 
     profile = cmyk_profile
@@ -1835,8 +1775,7 @@ def test_batch_tiff_reduced_page_preserves_physical_page_metadata(tmp_path):
             tags = [(274, 'H', 1, orientation, False), (271, 's', 0, camera, False),
                     (34675, 'B', len(profile), profile, False)]
             writer.write(pixels, photometric='rgb', subfiletype=int(reduced), extratags=tags)
-    result = converter.convert_batch([str(source)], str(tmp_path / 'out'), '.tif',
-                                     lambda: False, lambda event: None, lambda n: None)
+    result = _run_batch([source], tmp_path / 'out', '.tif')
     _assert_batch(result, success=1)
     outputs = result['items'][0]['outputs']
     assert len(outputs) == 2
@@ -1852,14 +1791,10 @@ def test_batch_tiff_reduced_page_preserves_physical_page_metadata(tmp_path):
 
 
 def test_queued_progress_survives_cancel_and_exposes_complete_details(qapp, tmp_path, monkeypatch):
-    from threading import Event
-    from types import SimpleNamespace
-    from dialogs.batch_converter import BatchConverterDialog, ThumbnailWorker, QMessageBox
+    from dialogs.batch_converter import BatchConverterDialog, QMessageBox, ThumbnailWorker
 
     monkeypatch.setattr(ThumbnailWorker, 'start', lambda self: None)
-    monkeypatch.setattr(converter.resource_policy, 'plan_execution', lambda *a, **k:
-                        SimpleNamespace(workers=1, native_threads=1, max_in_flight=1,
-                                        ram_budget=1024**3, describe=lambda: 'test'))
+    _stub_plan(monkeypatch)
     monkeypatch.setattr(converter, '_estimate_source', lambda *a: (100, 1, 1))
     reached, release = Event(), Event()
     paths = []

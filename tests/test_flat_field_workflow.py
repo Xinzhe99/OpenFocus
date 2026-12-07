@@ -72,9 +72,19 @@ def test_project_rejects_changed_scale(tmp_path):
                                       'sha256': digest, 'sigma': 4.0, 'scale': 1.0}], .5)
 
 
+def _run_batch(sources, out_dir, settings, **kwargs):
+    from core.workers import BatchWorker
+
+    worker = BatchWorker(sources, 'custom', str(out_dir), settings, **kwargs)
+    outcome = {}
+    worker.finished.connect(outcome.update)
+    worker.run()
+    return worker, outcome
+
+
 def test_batch_corrects_before_registration_and_reports_missing(qapp, tmp_path, monkeypatch):
     from core.registration import ImageRegistration
-    from core.workers import BatchWorker
+
     white_path, white = _reference(tmp_path)
     source = tmp_path / 'stack'
     source.mkdir()
@@ -82,33 +92,20 @@ def test_batch_corrects_before_registration_and_reports_missing(qapp, tmp_path, 
     for i in range(2):
         assert cv2.imwrite(str(source / f'{i}.png'), original)
     seen = []
-    def register(self, images, **kwargs):
-        seen.append(images[0].copy())
-        return images
-    monkeypatch.setattr(ImageRegistration, 'process', register)
+    monkeypatch.setattr(ImageRegistration, 'process', lambda self, images, **kwargs: seen.append(images[0].copy()) or images)
     settings = {'format': 'png', 'fusion_method': 'none', 'alignment': 'ecc',
                 'flat_field_path': str(white_path), 'runtime_settings': {}}
-    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings,
-                         use_gpu=False, thread_count=1)
-    outcome = {}
-    worker.finished.connect(outcome.update)
-    worker.run()
+    _, outcome = _run_batch([str(source)], tmp_path / 'out', settings, use_gpu=False, thread_count=1)
     assert outcome['success'] == 1
     np.testing.assert_array_equal(seen[0], apply_flat_field(original, compute_flat_field(white)))
     settings['flat_field_path'] = str(tmp_path / 'missing.png')
-    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'missing_out'), settings,
-                         use_gpu=False, thread_count=1)
-    failed = {}
-    worker.finished.connect(failed.update)
-    worker.run()
-    assert failed['counts']['failed'] == 1
-    assert 'missing.png' in str(failed)
-
+    _, failed = _run_batch([str(source)], tmp_path / 'missing_out', settings, use_gpu=False, thread_count=1)
+    assert failed['counts']['failed'] == 1 and 'missing.png' in str(failed)
 
 
 def test_split_batch_uses_same_flat_field(qapp, tmp_path, monkeypatch):
     from core.registration import ImageRegistration
-    from core.workers import BatchWorker
+
     path, white = _reference(tmp_path)
     source = tmp_path / 'stack'
     source.mkdir()
@@ -118,18 +115,13 @@ def test_split_batch_uses_same_flat_field(qapp, tmp_path, monkeypatch):
         assert cv2.imwrite(str(name), original)
     entries = [(str(name), original.copy(), None) for name in names]
     seen = []
-    def register(self, images, **kwargs):
-        seen.append(images[0].copy())
-        return images
-    monkeypatch.setattr(ImageRegistration, 'process', register)
-    settings = {'format': 'png', 'fusion_method': 'none', 'alignment': 'ecc',
-                'flat_field_path': str(path)}
-    worker = BatchWorker([], 'custom', str(tmp_path / 'out'), settings,
-                         import_mode='single_folder', split_method='count', split_param=2,
-                         single_folder_images_with_times=entries, use_gpu=False)
-    outcome = {}
-    worker.finished.connect(outcome.update)
-    worker.run()
+    monkeypatch.setattr(ImageRegistration, 'process', lambda self, images, **kwargs: seen.append(images[0].copy()) or images)
+    settings = {'format': 'png', 'fusion_method': 'none', 'alignment': 'ecc', 'flat_field_path': str(path)}
+    _, outcome = _run_batch(
+        [], tmp_path / 'out', settings,
+        import_mode='single_folder', split_method='count', split_param=2,
+        single_folder_images_with_times=entries, use_gpu=False,
+    )
     assert outcome['success'] == 1
     np.testing.assert_array_equal(seen[0], apply_flat_field(original, compute_flat_field(white)))
     np.testing.assert_array_equal(entries[0][1], original)
@@ -138,34 +130,34 @@ def test_split_batch_uses_same_flat_field(qapp, tmp_path, monkeypatch):
 def test_batch_cancels_between_corrected_frames(qapp, tmp_path, monkeypatch):
     import utils.dust_map as dust_map
     from core.workers import BatchWorker
+
     path, white = _reference(tmp_path)
     source = tmp_path / 'stack'
     source.mkdir()
     for i in range(2):
         assert cv2.imwrite(str(source / f'{i}.png'), white)
-    settings = {'format': 'png', 'fusion_method': 'none', 'alignment': 'none',
-                'flat_field_path': str(path)}
-    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings,
-                         use_gpu=False)
+    settings = {'format': 'png', 'fusion_method': 'none', 'alignment': 'none', 'flat_field_path': str(path)}
+    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings, use_gpu=False)
     original_apply = dust_map.apply_flat_field
     calls = []
+
     def apply_and_cancel(frame, gain):
         calls.append(1)
         result = original_apply(frame, gain)
         worker.cancel()
         return result
+
     monkeypatch.setattr(dust_map, 'apply_flat_field', apply_and_cancel)
     outcome = {}
     worker.finished.connect(outcome.update)
     worker.run()
-    assert len(calls) == 1
-    assert outcome['counts']['cancelled'] == 1
-    assert not outcome['outputs']
+    assert len(calls) == 1 and outcome['counts']['cancelled'] == 1 and not outcome['outputs']
 
 
 @pytest.mark.parametrize('grouped', [False, True])
 def test_batch_excludes_white_reference_from_folder(qapp, tmp_path, monkeypatch, grouped):
     from core.workers import BatchWorker
+
     source = tmp_path / 'stack'
     source.mkdir()
     white_path, white = _reference(source)
@@ -175,26 +167,19 @@ def test_batch_excludes_white_reference_from_folder(qapp, tmp_path, monkeypatch,
                 'flat_field_path': str(white_path), 'group_size': 2 if grouped else 0}
     worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings, use_gpu=False)
     counts = []
-    def fuse(fusion, method, images, params):
-        counts.append(len(images))
-        return images[0]
-    monkeypatch.setattr(worker, '_fuse_one_stack', fuse)
+    monkeypatch.setattr(worker, '_fuse_one_stack', lambda f, m, images, p: counts.append(len(images)) or images[0])
     outcome = {}
     worker.finished.connect(outcome.update)
     worker.run()
-    assert outcome['success'] == 1
-    assert counts == [2]
+    assert outcome['success'] == 1 and counts == [2]
     (source / '1.png').unlink()
-    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out2'), settings, use_gpu=False)
-    outcome = {}
-    worker.finished.connect(outcome.update)
-    worker.run()
-    assert outcome['counts']['failed'] == 1
+    _, failed = _run_batch([str(source)], tmp_path / 'out2', settings, use_gpu=False)
+    assert failed['counts']['failed'] == 1
 
 
 def test_batch_rejects_transparency_before_flat_field(qapp, tmp_path, monkeypatch):
-    from core.workers import BatchWorker
     import utils.dust_map as dust_map
+
     white, _ = _reference(tmp_path)
     source = tmp_path / 'stack'
     source.mkdir()
@@ -202,17 +187,16 @@ def test_batch_rejects_transparency_before_flat_field(qapp, tmp_path, monkeypatc
     frame[:5, :, 3] = 0
     for i in range(2):
         assert cv2.imwrite(str(source / f'{i}.png'), frame)
-    def forbidden(*args, **kwargs):
-        pytest.fail('flat-field reference decoded before rejecting transparency')
-    monkeypatch.setattr(dust_map, 'load_flat_field_reference', forbidden)
-    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'),
-                         {'format': 'png', 'fusion_method': 'dct', 'alignment': 'none',
-                          'flat_field_path': str(white)}, use_gpu=False)
-    outcome = {}
-    worker.finished.connect(outcome.update)
-    worker.run()
-    assert outcome['counts']['failed'] == 1
-    assert 'transparent' in str(outcome).lower()
+    monkeypatch.setattr(
+        dust_map, 'load_flat_field_reference',
+        lambda *a, **k: pytest.fail('flat-field reference decoded before rejecting transparency'),
+    )
+    _, outcome = _run_batch(
+        [str(source)], tmp_path / 'out',
+        {'format': 'png', 'fusion_method': 'dct', 'alignment': 'none', 'flat_field_path': str(white)},
+        use_gpu=False,
+    )
+    assert outcome['counts']['failed'] == 1 and 'transparent' in str(outcome).lower()
 
 
 def test_grouped_reference_admits_before_decode_and_cancels_after(tmp_path, monkeypatch):

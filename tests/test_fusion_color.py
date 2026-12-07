@@ -60,7 +60,8 @@ def test_desktop_mixed_rgb16_render_publishes_working_icc(qapp, monkeypatch, tmp
     from PIL import Image
     from controllers.output_manager import OutputRecord
     from core.source_frames import resolve_frame
-    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+    from tests._support import wait_until
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
 
     srgb, p3 = srgb_icc_profile(), _p3()
     base = np.random.default_rng(334).integers(16000, 39000, (80, 112, 3), dtype=np.uint16)
@@ -72,14 +73,14 @@ def test_desktop_mixed_rgb16_render_publishes_working_icc(qapp, monkeypatch, tmp
     try:
         win.source_manager._start_load_worker(filepaths=[str(p) for p in source_paths], scale=1.0,
                                               non_interactive=True)
-        assert wait_until(lambda: win.source_manager._load_worker is None and len(win.raw_images) == 2,
-                          timeout=18)
+        wait_until(lambda: win.source_manager._load_worker is None and len(win.raw_images) == 2,
+                   timeout=18, qapp=qapp)
         win.set_alignment_method('none')
         win.set_fusion_method('openfocus_b')
         win.set_exposure_match(False)
         manager = win.render_manager
         assert manager.start_render(interactive=False, confirmed=True) in ('started', 'preflight')
-        assert wait_until(lambda: manager.last_state in ('done', 'error'), timeout=35)
+        assert wait_until(lambda: manager.last_state in ('done', 'error'), timeout=35, qapp=qapp)
         assert manager.last_state == 'done', manager.last_error
         record = win.output_manager.record_for_item(win.output_list.item(0))
         assert record.image.dtype == np.uint16
@@ -96,7 +97,7 @@ def test_desktop_mixed_rgb16_render_publishes_working_icc(qapp, monkeypatch, tmp
         original.icc_profile = srgb
         assert manager.start_stack_outputs([record, original], interactive=False,
                                            confirmed=True) in ('started', 'preflight')
-        assert wait_until(lambda: win.output_list.count() == 2 or manager.last_state == 'error', timeout=35)
+        assert wait_until(lambda: win.output_list.count() == 2 or manager.last_state == 'error', timeout=35, qapp=qapp)
         assert manager.last_state == 'done', manager.last_error
         restacked = win.output_manager.record_for_row(0)
         assert restacked.icc_profile == record.icc_profile

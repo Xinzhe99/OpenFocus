@@ -33,6 +33,13 @@ def read_make(path):
         return image.getexif().get(271)
 
 
+def _load_split(source, count):
+    loader = ImageStackLoader()
+    ok, message, entries, _names = loader.load_images_with_timestamps(str(source))
+    assert ok, message
+    return entries, loader.split_by_count(entries, count)
+
+
 def run_batch(folders, output_type, output_path=None, *, method='guided_filter',
               save_aligned=False, image_format='png', **options):
     settings = {'format': image_format, 'fusion_method': method, 'reg_methods': [],
@@ -87,12 +94,10 @@ def test_split_same_folder_rerun_refuses_the_earlier_result(qapp, tmp_path):
     source = make_stack(tmp_path / 'stack')
 
     def split_run():
-        loader = ImageStackLoader()
-        ok, _message, entries, _names = loader.load_images_with_timestamps(str(source))
-        assert ok
+        entries, frozen = _load_split(source, 5)
         return run_batch([], 'same', import_mode='single_folder',
                          single_folder_images_with_times=entries,
-                         settings={'frozen_stacks': loader.split_by_count(entries, 5)})
+                         settings={'frozen_stacks': frozen})
 
     _worker, first = split_run()
     assert first.get('counts', {}).get('success') == 1, first
@@ -231,14 +236,12 @@ def test_batch_dialog_refuses_an_earlier_split_result(qapp, tmp_path):
     from dialogs.batch import BatchProcessingDialog
     source = make_stack(tmp_path / 'stack')
     _write_frame(source / 'stack_001.png', 10, 'Earlier')
-    loader = ImageStackLoader()
-    ok, _message, entries, _names = loader.load_images_with_timestamps(str(source))
-    assert ok and len(entries) == 3
-    stub = _dialog_stub(stacks=loader.split_by_count(entries, 5))
+    entries, frozen = _load_split(source, 5)
+    assert len(entries) == 3
+    stub = _dialog_stub(stacks=frozen)
     problem = BatchProcessingDialog._validate_output_target(stub, 'same', None)
     assert problem and str(source / 'stack_001.png') in problem
-    assert BatchProcessingDialog._validate_output_target(
-        stub, 'subfolder', 'results') is None
+    assert BatchProcessingDialog._validate_output_target(stub, 'subfolder', 'results') is None
 
 
 def test_batch_aligned_frames_keep_their_own_exif(qapp, tmp_path):
@@ -253,13 +256,11 @@ def test_batch_aligned_frames_keep_their_own_exif(qapp, tmp_path):
 
 def test_split_batch_aligned_frames_keep_their_own_exif(qapp, tmp_path):
     source = make_stack(tmp_path / 'stack')
-    loader = ImageStackLoader()
-    ok, _message, entries, _names = loader.load_images_with_timestamps(str(source))
-    assert ok
+    entries, frozen = _load_split(source, 5)
     _worker, result = run_batch([], 'custom', str(tmp_path / 'out'), method='none',
                                 image_format='jpg', import_mode='single_folder',
                                 single_folder_images_with_times=entries,
-                                settings={'frozen_stacks': loader.split_by_count(entries, 5)})
+                                settings={'frozen_stacks': frozen})
     assert result.get('counts', {}).get('success') == 1, result
     [aligned] = result['aligned_stacks']
     assert [read_make(path) for path in aligned['files']] == ['CameraOne', 'CameraTwo']
@@ -277,13 +278,11 @@ def test_split_tiff_batch_exports_only_the_metadata_of_each_page(qapp, tmp_path)
             tags = [(271, 's', 0, make, False)] if make else []
             volume.write(pixels, photometric='rgb', metadata=None, extratags=tags)
 
-    loader = ImageStackLoader()
-    ok, message, entries, _names = loader.load_images_with_timestamps(str(source))
-    assert ok, message
+    entries, frozen = _load_split(source, 2)
     _worker, result = run_batch([], 'custom', str(tmp_path / 'out'),
                                 save_aligned=True, image_format='jpg', import_mode='single_folder',
                                 single_folder_images_with_times=entries,
-                                settings={'frozen_stacks': loader.split_by_count(entries, 2)})
+                                settings={'frozen_stacks': frozen})
     assert result.get('counts', {}).get('success') == 2, result
     assert [read_make(path) for artifact in result['aligned_stacks'] for path in artifact['files']] == makes
     assert [read_make(path) for path in result['outputs']] == ['CameraOne', None]

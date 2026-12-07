@@ -28,8 +28,9 @@ def window(qapp, monkeypatch, tmp_path):
 @pytest.mark.parametrize('explicit', [False, True])
 def test_stored_legacy_method_migrates_only_without_explicit_preference(qapp, tmp_path, monkeypatch, explicit):
     from main import OpenFocus
+    from tests._support import wait_until
+    from tests.test_control_channel import _destroy_main_window
     from utils import recovery, settings_store
-    from tests.test_control_channel import _destroy_main_window, wait_until
 
     settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
     settings.setValue('ui/first_run_done', True)
@@ -40,7 +41,7 @@ def test_stored_legacy_method_migrates_only_without_explicit_preference(qapp, tm
     monkeypatch.setattr(recovery, '_base_dir', lambda: str(tmp_path / 'recovery'))
     instance = OpenFocus()
     try:
-        assert wait_until(lambda: instance._account_load_job is None)
+        assert wait_until(lambda: instance._account_load_job is None, qapp=qapp)
         assert instance.legacy_features == (not explicit)
         assert (instance.combo_fusion.findData('stackmffv2') >= 0) == (not explicit)
         assert settings.value('ui/legacy_features', type=bool) == (not explicit)

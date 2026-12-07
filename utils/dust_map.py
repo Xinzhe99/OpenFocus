@@ -1,22 +1,4 @@
-"""Flat-field (dust map) correction.
-
-Microscopy stacks — and any stack shot through fixed optics — carry a
-multiplicative gain field: dust specks on the sensor/lens cast soft dark
-spots and the optics vignette the corners. Both are static across the
-stack and multiply every frame identically.
-
-One defocused shot of a blank/white area records exactly that gain field.
-``compute_flat_field`` extracts it (low-pass, normalized to unit mean so
-the overall exposure is untouched); ``apply_flat_field`` divides it out of
-every frame. Dust and vignetting disappear together.
-
-Correction MUST happen before registration: dust lives in sensor
-coordinates, while alignment warps the content — dividing after the warp
-would smear the dust pattern along with the image.
-
-All functions accept uint8 / uint16 / float frames in either the 0-255 or
-0-65535 domain and preserve the input dtype.
-"""
+"""Flat-field (dust map) correction before registration for uint8/uint16/float frames."""
 from typing import List, Sequence
 import hashlib
 import os
@@ -76,8 +58,6 @@ def grouped_flat_field_gain(path, *, scale=1.0, should_cancel=None):
     """Admit reference decoding before allocating its encoded and pixel buffers."""
     from core.grouped_fusion import _header
     from core.registration import RegistrationCancelled
-    
-
     if should_cancel and should_cancel():
         raise RegistrationCancelled()
     _header(path)
@@ -89,15 +69,8 @@ def grouped_flat_field_gain(path, *, scale=1.0, should_cancel=None):
     return compute_flat_field(white)
 
 
-def compute_flat_field(white: np.ndarray, sigma: float = DEFAULT_SIGMA
-                       ) -> np.ndarray:
-    """Extract the normalized gain field from a defocused white shot.
-
-    Returns float32 (h, w, 1) — broadcastable over BGR frames. The mean is
-    normalized to 1.0 so applying it does not change overall exposure;
-    gains are clipped to [0.5, 2.0] so dead pixels / a black border cannot
-    amplify noise by orders of magnitude.
-    """
+def compute_flat_field(white: np.ndarray, sigma: float = DEFAULT_SIGMA) -> np.ndarray:
+    """Extract normalized float32 (h, w, 1) gain field from a defocused white shot."""
     f = np.asarray(white)
     if f.size == 0:
         raise ValueError("The white-field image is empty")
@@ -107,70 +80,56 @@ def compute_flat_field(white: np.ndarray, sigma: float = DEFAULT_SIGMA
         raise ValueError("The white-field image must be HxW or HxWxC")
     from core.resource_policy import require_memory
     require_memory(6 * f.size * np.dtype(np.float32).itemsize)
-    f = f.astype(np.float32)
-    low = cv2.GaussianBlur(f, (0, 0), float(sigma))
-    # cv2 会把 (h,w,1) 压回 (h,w)，统一回 3 维
+    low = cv2.GaussianBlur(f.astype(np.float32), (0, 0), float(sigma))
     if low.ndim == 2:
         low = low[:, :, None]
     mean = float(low.mean())
     if mean < 1.0:
         raise ValueError(
             "The white-field image is too dark to be a flat-field reference "
-            f"(mean low-pass value {mean:.2f}); use a defocused shot of a "
-            "blank/white area")
-    gain = low / mean
-    return np.clip(gain, GAIN_MIN, GAIN_MAX).astype(np.float32)
+            f"(mean low-pass value {mean:.2f}); use a defocused shot of a blank/white area")
+    return np.clip(low / mean, GAIN_MIN, GAIN_MAX).astype(np.float32)
 
 
 def apply_flat_field(frame: np.ndarray, gain: np.ndarray) -> np.ndarray:
     """Divide the gain field out of one frame, preserving dtype/domain."""
     f = np.asarray(frame)
-    if f.ndim == 2:
+    squeeze = f.ndim == 2
+    if squeeze:
         f = f[:, :, None]
-        squeeze = True
-    else:
-        squeeze = False
     if f.shape[:2] != gain.shape[:2]:
         raise ValueError(
             f"Flat-field shape {gain.shape[:2]} does not match the frame "
-            f"{f.shape[:2]} — the white-field shot must share the stack's "
-            "resolution")
+            f"{f.shape[:2]} — the white-field shot must share the stack's resolution")
     from core.resource_policy import require_memory
     pixels = f.shape[0] * f.shape[1]
-    channels = 3 if f.shape[2] == 4 else f.shape[2]
-    samples = pixels * channels
-    float_bytes = samples * 4
+    samples = pixels * (3 if f.shape[2] == 4 else f.shape[2])
     work_bytes = samples * np.result_type(np.float32, gain.dtype).itemsize
     output_bytes = samples * (f.dtype.itemsize if f.dtype in (np.uint8, np.uint16) else 4)
     extra = 0
     if f.shape[2] == 1 and gain.ndim == 3 and gain.shape[2] > 1:
-        extra += pixels * np.result_type(gain.dtype, np.float64 if gain.dtype.kind in 'biu' else gain.dtype).itemsize
+        extra += pixels * np.result_type(
+            gain.dtype, np.float64 if gain.dtype.kind in 'biu' else gain.dtype).itemsize
     if f.shape[2] == 4:
-        extra += pixels * f.dtype.itemsize + output_bytes + pixels * f.dtype.itemsize
-    require_memory(max(float_bytes + work_bytes, 3 * work_bytes,
-                       2 * work_bytes + output_bytes) + extra)
+        extra += 2 * pixels * f.dtype.itemsize + output_bytes
+    require_memory(max(samples * 4 + work_bytes, 3 * work_bytes, 2 * work_bytes + output_bytes) + extra)
     if f.shape[2] == 1 and gain.ndim == 3 and gain.shape[2] > 1:
         gain = gain.mean(axis=2, keepdims=True)
     alpha = f[:, :, 3].copy() if f.shape[2] == 4 else None
     if alpha is not None and gain.ndim == 3 and gain.shape[2] == 4:
         gain = gain[:, :, :3]
-    color = f[:, :, :3] if alpha is not None else f
-    out = color.astype(np.float32) / gain
-    if frame.dtype == np.uint8:
-        out = np.clip(np.rint(out), 0, 255).astype(np.uint8)
-    elif frame.dtype == np.uint16:
-        out = np.clip(np.rint(out), 0, 65535).astype(np.uint16)
+    out = (f[:, :, :3] if alpha is not None else f).astype(np.float32) / gain
+    if frame.dtype in (np.uint8, np.uint16):
+        out = np.clip(np.rint(out), 0, 255 if frame.dtype == np.uint8 else 65535).astype(frame.dtype)
     else:
-        hi = 255.0 if float(f.max()) <= 255.0 else 65535.0
-        out = np.clip(out, 0, hi).astype(np.float32)
+        out = np.clip(out, 0, 255.0 if float(f.max()) <= 255.0 else 65535.0).astype(np.float32)
     if alpha is not None:
         out = np.dstack((out, alpha))
     return out[:, :, 0] if squeeze else out
 
 
-def apply_flat_field_stack(frames: Sequence[np.ndarray], gain: np.ndarray
-                           ) -> List[np.ndarray]:
+def apply_flat_field_stack(frames: Sequence[np.ndarray], gain: np.ndarray) -> List[np.ndarray]:
     """Apply to every frame (dust is static — one gain field for the stack)."""
-    from core.source_frames import resolve_frame
     from core.frame_storage import store_frame
+    from core.source_frames import resolve_frame
     return [store_frame(apply_flat_field(resolve_frame(frame), gain)) for frame in frames]

@@ -1,14 +1,4 @@
-"""Label model: a set of independently editable captions.
-
-The old model held exactly two configurations (input stack, registered stack)
-and "Add Label" overwrote whichever one matched the chosen target, so there
-was no way to keep a source caption and add a second one, and no way to edit
-or delete a single caption. A label now has a stable id, an explicit target
-(input / registered / output) and its own enabled flag.
-
-Persistence and rendering consume this model; the UI must not read the raw
-config dictionaries.
-"""
+"""Label model: a set of independently editable captions."""
 from __future__ import annotations
 
 import copy
@@ -19,20 +9,13 @@ from typing import Iterable, List, Optional
 from utils.validators import LabelConfig, parse_label_range
 
 TARGETS = ("input", "registered", "output")
-_TARGET_ALIASES = {
-    "input": "input",
-    "registered": "registered",
-    "output": "output",
-    "result": "output",
-    "fusion": "output",
-}
+_TARGET_ALIASES = {"input": "input", "registered": "registered", "output": "output", "result": "output", "fusion": "output"}
 _TARGET_STACK = {"input": 0, "registered": 1, "output": 1}
 
 
 def normalize_target(value) -> str:
     """Map a stored/legacy target onto one of TARGETS."""
-    text = str(value or "").strip().lower()
-    return _TARGET_ALIASES.get(text, "registered")
+    return _TARGET_ALIASES.get(str(value or "").strip().lower(), "registered")
 
 
 @dataclass
@@ -70,23 +53,17 @@ class Label:
         parsed = parse_label_range(self.config.range)
         if not parsed.valid:
             return self.config.range or ""
-        if parsed.all_frames:
-            return "all"
-        return self.config.range
+        return "all" if parsed.all_frames else self.config.range
 
     def copy(self) -> "Label":
-        clone = Label(copy.deepcopy(self.config), self.label_id)
-        return clone
+        return Label(copy.deepcopy(self.config), self.label_id)
 
     def to_dict(self) -> dict:
-        data = dict(vars(self.config))
-        data["label_id"] = self.label_id
-        data["target"] = self.config.target
-        data["enabled"] = self.enabled
-        data["extract_time_from_filename"] = bool(
-            getattr(self.config, "extract_time_from_filename", True)
-        )
-        return data
+        return {
+            **vars(self.config),
+            "label_id": self.label_id, "target": self.config.target, "enabled": self.enabled,
+            "extract_time_from_filename": bool(getattr(self.config, "extract_time_from_filename", True)),
+        }
 
     @classmethod
     def from_dict(cls, data: dict) -> "Label":
@@ -97,8 +74,7 @@ class Label:
             cfg.format = cfg.text
         cfg.text = ""
         if "target" not in data:
-            legacy = int(data.get("target_stack", 1) or 0)
-            cfg.target = "input" if legacy == 0 else "registered"
+            cfg.target = "input" if int(data.get("target_stack", 1) or 0) == 0 else "registered"
         label = cls(cfg, str(data.get("label_id") or ""))
         label.enabled = bool(data.get("enabled", True))
         return label
@@ -120,15 +96,11 @@ class LabelSet:
         return list(self._labels)
 
     def get(self, label_id: str) -> Optional[Label]:
-        for label in self._labels:
-            if label.label_id == label_id:
-                return label
-        return None
+        return next((lbl for lbl in self._labels if lbl.label_id == label_id), None)
 
     def for_target(self, target: str) -> List[Label]:
         wanted = normalize_target(target)
-        return [label for label in self._labels
-                if label.enabled and label.target == wanted]
+        return [lbl for lbl in self._labels if lbl.enabled and lbl.target == wanted]
 
     def any_enabled(self, target: str) -> bool:
         return bool(self.for_target(target))
@@ -138,44 +110,40 @@ class LabelSet:
         return label
 
     def replace(self, label: Label) -> None:
-        for index, existing in enumerate(self._labels):
+        for i, existing in enumerate(self._labels):
             if existing.label_id == label.label_id:
-                self._labels[index] = label
+                self._labels[i] = label
                 return
         self._labels.append(label)
 
     def remove(self, label_id: str) -> bool:
-        for index, existing in enumerate(self._labels):
+        for i, existing in enumerate(self._labels):
             if existing.label_id == label_id:
-                del self._labels[index]
+                del self._labels[i]
                 return True
         return False
 
     def set_enabled(self, target: str, enabled: bool) -> None:
-        for label in self._labels:
-            if label.target == normalize_target(target):
-                label.enabled = bool(enabled)
+        wanted = normalize_target(target)
+        for lbl in self._labels:
+            if lbl.target == wanted:
+                lbl.enabled = bool(enabled)
 
     def remove_target(self, target: str) -> int:
         wanted = normalize_target(target)
         before = len(self._labels)
-        self._labels = [label for label in self._labels
-                         if label.target != wanted]
+        self._labels = [lbl for lbl in self._labels if lbl.target != wanted]
         return before - len(self._labels)
 
     def clear(self) -> None:
         self._labels.clear()
 
     def to_dict(self) -> List[dict]:
-        return [label.to_dict() for label in self._labels]
+        return [lbl.to_dict() for lbl in self._labels]
 
     @classmethod
     def from_dict(cls, data) -> "LabelSet":
-        labels = []
-        for item in data or []:
-            if isinstance(item, dict):
-                labels.append(Label.from_dict(item))
-        return cls(labels)
+        return cls(Label.from_dict(item) for item in (data or []) if isinstance(item, dict))
 
     def copy(self) -> "LabelSet":
-        return LabelSet([label.copy() for label in self._labels])
+        return LabelSet(lbl.copy() for lbl in self._labels)

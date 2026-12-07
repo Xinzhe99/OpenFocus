@@ -122,7 +122,7 @@ def test_docs_do_not_advertise_extras():
     assert not stale, f"docs still advertise removed extras: {stale}"
 
 
-def test_frozen_resource_manifest_covers_runtime_files():
+def test_frozen_resource_manifest_covers_runtime_files(monkeypatch):
     manifest_path = ROOT / 'packaging/runtime_resources.json'
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     assert manifest['version'] == 1
@@ -132,11 +132,16 @@ def test_frozen_resource_manifest_covers_runtime_files():
                  if path.is_file()}
         assert paths, pattern
         included.update(paths)
+    languages = ('de', 'en', 'es', 'fr', 'it', 'ja', 'ko', 'nl', 'pl', 'pt', 'ru', 'zh')
+    catalogs = {
+        *(f'locales/catalog/{pack}/{lang}.json' for pack in ('base', 'gallery') for lang in languages),
+        *(f'locales/catalog/{name}.json' for name in ('cli_messages', 'context_help', 'features',
+                                                    'html_viewer')),
+    }
     expected = {
         'LICENSE', 'packaging/runtime_resources.json', 'docs/THIRD_PARTY_NOTICES.md',
         'assets/OpenFocus.ico', 'assets/OpenFocus.png',
-        *(f'docs/USER_MANUAL_{lang}.md' for lang in
-          ('DE', 'EN', 'ES', 'FR', 'IT', 'JA', 'KO', 'NL', 'PL', 'PT', 'RU', 'ZH')),
+        *(f'docs/USER_MANUAL_{lang.upper()}.md' for lang in languages),
         *(f'weights/{model}.onnx' for model in
           ('stackmff_final', 'stackmff_v2_final', 'stackmff_v3_final')),
         *(f'weights/{model}.pth' for model in
@@ -146,7 +151,11 @@ def test_frozen_resource_manifest_covers_runtime_files():
         'core/__init__.py', 'core/models/__init__.py', 'core/models/stackmff_v3/model_io.py',
         *(f'core/models/stackmff_v{version}/network.py' for version in (1, 2, 3)),
     }
-    assert expected <= included
+    assert expected | catalogs <= included
+    _stub_pyinstaller(monkeypatch)
+    data_files = runpy.run_path(str(HOOKS / 'hook-utils.py'))['datas']
+    bundled_paths = {(Path(destination) / Path(source).name).as_posix() for source, destination in data_files}
+    assert catalogs <= bundled_paths
     assert not any(path.startswith('assets/demo_stack/') for path in included)
     assert {path.relative_to(ROOT).as_posix() for path in (ROOT / 'assets').glob('*.svg')} <= included
     assert {'assets/launch.mp4', 'assets/readme/**', 'assets/Examples/**',

@@ -35,8 +35,4 @@ def native_info() -> dict[str, Any]:
     mod = load_native()
     if mod is None:
         return {"available": False}
-    return {
-        "available": True,
-        "abi_version": int(mod.abi_version()),
-        "compiler": str(mod.compiler_info()),
-    }
+    return {"available": True, "abi_version": int(mod.abi_version()), "compiler": str(mod.compiler_info())}

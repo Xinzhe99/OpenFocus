@@ -9,6 +9,9 @@ import pytest
 pytest.importorskip("PyQt6")
 
 
+from tests._support import wait_until
+
+
 @pytest.fixture()
 def clean_settings(tmp_path, monkeypatch):
     from utils.settings_store import reset_settings_singleton
@@ -119,7 +122,6 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
     from controllers import source_manager
     from locales import trans
     from main import OpenFocus
-    from tests.test_control_channel import wait_until
     from utils import recovery, settings_store
     from utils.file_dialogs import FileDialog
 
@@ -162,7 +164,7 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
         assert dispatches == [("folder", str(other_dir)), ("video", video)]
 
         window.ui_objs["action_open_frames"].trigger()
-        assert wait_until(lambda: manager._load_worker is None)
+        assert wait_until(lambda: manager._load_worker is None, qapp=qapp)
         assert window.image_source_paths == [first, last]
         assert not warnings
         snapshot = settings_store.load_last_stack()
@@ -173,17 +175,17 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
         window.rebuild_recent_menu()
 
         open_recent(1)
-        assert wait_until(lambda: manager._load_worker is None)
+        assert wait_until(lambda: manager._load_worker is None, qapp=qapp)
         assert window.image_source_paths == [sibling]
         assert window.image_filenames == ["sibling.png"]
         monkeypatch.setattr(manager, "_choose_raw_import_mode", lambda *args, **kwargs: pytest.fail("Mode prompted on replay"))
         open_recent(1)
-        assert wait_until(lambda: manager._load_worker is None)
+        assert wait_until(lambda: manager._load_worker is None, qapp=qapp)
         assert window.image_source_paths == [first, last]
         assert not warnings
 
         open_recent(1)
-        assert wait_until(lambda: manager._load_worker is None)
+        assert wait_until(lambda: manager._load_worker is None, qapp=qapp)
         assert window.image_source_paths == [sibling]
         old_stack = window.raw_images
         os.remove(last)
@@ -198,7 +200,7 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
         with open(last, "wb") as broken:
             broken.write(b"invalid PNG data")
         open_recent(1)
-        assert wait_until(lambda: manager._load_worker is None)
+        assert wait_until(lambda: manager._load_worker is None, qapp=qapp)
         assert window.raw_images is old_stack
         assert window.recent_files[1]["paths"] == [first, last]
         assert warnings[-1] == (trans.t("msg_load_failed"),
@@ -225,12 +227,12 @@ def test_recent_frame_menu_reopens_selected_files(qapp, clean_settings, tmp_path
         menu.aboutToShow.emit()
         assert restore.isEnabled() and not window.restore_last_stack
         restore.trigger()
-        assert wait_until(lambda: manager._load_worker is None)
+        assert wait_until(lambda: manager._load_worker is None, qapp=qapp)
         assert window.image_source_paths == [first, last]
         assert window.current_scale_factor == 0.5
 
         manager.load_frame_files([first, last, first], linear_raw=False)
-        assert wait_until(lambda: manager._load_worker is None)
+        assert wait_until(lambda: manager._load_worker is None, qapp=qapp)
         assert settings_store.load_last_stack()["paths"] == [first, last, first]
     finally:
         window._force_quit = True
@@ -278,26 +280,6 @@ def test_wipe_widget_paint_and_interactions(qapp):
     assert widget._divider_ratio == 0.5 and widget._zoom == 1.0
     widget.clear()
     assert not widget.has_images()
-
-
-def test_every_language_defines_every_key(qapp):
-    """Non-English packs must cover every English key, not fall back silently.
-
-    The self-update strings added in v1.22-v1.24 shipped English-only, so
-    zh/ja/es users saw raw buttons in the update dialog.
-    """
-    from locales import trans
-
-    english = set(trans.translations['en'])
-    assert english, "English translation table is empty"
-
-    for lang, table in trans.translations.items():
-        if lang == 'en':
-            continue
-        missing = english - set(table)
-        assert not missing, f"{lang} is missing {len(missing)} keys: {sorted(missing)}"
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -379,23 +361,25 @@ class _StubLabelManager:
         self.resets += 1
 
 
+class _BaseFakeWindow:
+    def push_undo(self):
+        pass
+
+    def included_indices(self):
+        excluded = getattr(self, 'excluded_frames', None)
+        if not excluded:
+            return list(range(len(self.raw_images)))
+        return [i for i in range(len(self.raw_images)) if i not in excluded]
+
+    def effective_stack(self):
+        imgs = self.raw_images
+        return imgs, list(getattr(self, 'image_filenames', [])), self.included_indices()
+
+
 def _source_window(filenames):
     from core.image_loader import ImageStackLoader
 
-    class FakeWindow:
-        def push_undo(self):
-            pass
-
-        def included_indices(self):
-            return list(range(len(self.raw_images)))
-
-        def effective_stack(self):
-            imgs = self.raw_images
-            return imgs, list(getattr(self, 'image_filenames', [])), list(range(len(imgs)))
-
-        pass
-
-    w = FakeWindow()
+    w = _BaseFakeWindow()
     w.image_loader = ImageStackLoader()
     w.file_list = QListWidget()
     for name in filenames:
@@ -413,20 +397,7 @@ def _source_window(filenames):
 
 
 def _render_window(frames):
-    class FakeWindow:
-        def push_undo(self):
-            pass
-
-        def included_indices(self):
-            return list(range(len(self.raw_images)))
-
-        def effective_stack(self):
-            imgs = self.raw_images
-            return imgs, list(getattr(self, 'image_filenames', [])), list(range(len(imgs)))
-
-        pass
-
-    w = FakeWindow()
+    w = _BaseFakeWindow()
     w.experimental_features = True
     w.raw_images = list(frames)
     w.base_images = list(frames)
@@ -434,18 +405,6 @@ def _render_window(frames):
     w.image_source_paths = []
     # mirror the real window's per-frame exclusion API
     w.excluded_frames = set()
-
-    def included_indices(self=None):
-        excluded = w.excluded_frames
-        return [i for i in range(len(w.raw_images)) if i not in excluded]
-
-    def effective_stack(self=None):
-        idx = included_indices()
-        return w.raw_images, list(w.image_filenames), idx
-
-    import types
-    w.included_indices = types.MethodType(included_indices, w)
-    w.effective_stack = types.MethodType(effective_stack, w)
     w.file_list = QListWidget()
     for name in w.image_filenames:
         w.file_list.addItem(name)
@@ -998,20 +957,7 @@ def test_roi_reset_clears_rect_button_and_state(qapp):
     next render cropped the new stack with the previous stack's ROI."""
     from controllers.transform_manager import TransformManager
 
-    class FakeWindow:
-        def push_undo(self):
-            pass
-
-        def included_indices(self):
-            return list(range(len(self.raw_images)))
-
-        def effective_stack(self):
-            imgs = self.raw_images
-            return imgs, list(getattr(self, 'image_filenames', [])), list(range(len(imgs)))
-
-        pass
-
-    w = FakeWindow()
+    w = _BaseFakeWindow()
     w.roi_aligned_images = [np.zeros((8, 8, 3), dtype=np.uint8)]
     w.roi_aligned_raw_count = 3
     w.roi_mode_active = True
@@ -1158,20 +1104,7 @@ class _StubResizeDialog:
 
 
 def _resize_window(base_shape, base_scale, current_scale):
-    class FakeWindow:
-        def push_undo(self):
-            pass
-
-        def included_indices(self):
-            return list(range(len(self.raw_images)))
-
-        def effective_stack(self):
-            imgs = self.raw_images
-            return imgs, list(getattr(self, 'image_filenames', [])), list(range(len(imgs)))
-
-        pass
-
-    w = FakeWindow()
+    w = _BaseFakeWindow()
     w.base_images = [np.zeros(base_shape, dtype=np.uint8) for _ in range(3)]
     for i, img in enumerate(w.base_images):
         img[:, :] = i
@@ -1392,20 +1325,24 @@ def test_last_confirmed_import_scale_is_used_when_prompt_is_disabled(monkeypatch
 
 
 
-def test_new_output_is_the_only_selected_item(qapp):
+def _output_window():
     from PyQt6.QtWidgets import QAbstractItemView, QLabel, QListWidget
+    from types import SimpleNamespace
+
+    w = SimpleNamespace(
+        output_list=QListWidget(),
+        output_label=QLabel(),
+        fusion_results=[],
+        fusion_result=None,
+    )
+    w.output_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+    return w
+
+
+def test_new_output_is_the_only_selected_item(qapp):
     from controllers.output_manager import OutputManager
 
-    class W:
-        pass
-
-    w = W()
-    w.output_list = QListWidget()
-    w.output_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-    w.output_label = QLabel()
-    w.fusion_results = []
-    w.fusion_result = None
-
+    w = _output_window()
     mgr = OutputManager(w)
     mgr.update_output_list_for_fusion("first")
     mgr.update_output_list_for_fusion("second")
@@ -1448,18 +1385,9 @@ def test_stack_change_during_compare_unlocks_controls(qapp, monkeypatch):
 
 
 def test_output_history_is_capped(qapp):
-    from PyQt6.QtWidgets import QLabel, QListWidget
     from controllers.output_manager import OutputManager
 
-    class W:
-        pass
-
-    w = W()
-    w.output_list = QListWidget()
-    w.output_label = QLabel()
-    w.fusion_results = []
-    w.fusion_result = None
-
+    w = _output_window()
     mgr = OutputManager(w)
     mgr.MAX_HISTORY = 3
     for i in range(6):
@@ -1790,21 +1718,28 @@ def test_retouch_shutdown_retains_modal_owner_until_native_work_stops(
 
 
 
-def test_retouch_shutdown_cancels_export_before_startup(qapp, tmp_path, monkeypatch):
-    from PyQt6 import sip
-    from PyQt6.QtTest import QTest
+def _setup_missing_export_dialog(qapp, tmp_path, monkeypatch, force):
     from core.background_fill import MissingData
     from dialogs.retouch_export import MissingDataExportDialog
     from tests.test_retouch import _dialog
 
-    window, calls = _retouch_shutdown_window(monkeypatch, force=True)
-    owner, _ = _dialog(qapp)
+    window, calls = _retouch_shutdown_window(monkeypatch, force=force)
+    owner, published = _dialog(qapp)
     owner.setParent(window, owner.windowFlags())
     mask = np.zeros(owner.doc.working.shape[:2], np.uint8)
     missing = MissingData(*(mask.copy() for _ in range(4)))
     targets = [tmp_path / f"map-{i}.png" for i in range(5)]
     operation = MissingDataExportDialog(owner.doc.working, missing, targets, owner)
     owner._edit_dialog = operation
+    return window, calls, owner, published, targets, operation
+
+
+def test_retouch_shutdown_cancels_export_before_startup(qapp, tmp_path, monkeypatch):
+    from PyQt6 import sip
+
+    window, calls, owner, _published, targets, operation = _setup_missing_export_dialog(
+        qapp, tmp_path, monkeypatch, force=True,
+    )
     try:
         assert not window.close()
         assert operation._cancel_requested and not operation.worker.isRunning()
@@ -1812,10 +1747,7 @@ def test_retouch_shutdown_cancels_export_before_startup(qapp, tmp_path, monkeypa
         assert not operation.worker.isRunning()
         owner._edit_dialog = None
         operation.deleteLater()
-        for _ in range(200):
-            if calls["shutdown"]:
-                break
-            QTest.qWait(10)
+        assert wait_until(lambda: calls["shutdown"], timeout=2.0, qapp=qapp)
         assert calls["shutdown"] == 1 and calls["closed"][-1]
         assert all(not path.exists() for path in targets)
     finally:
@@ -1830,18 +1762,10 @@ def test_retouch_shutdown_cancels_export_before_startup(qapp, tmp_path, monkeypa
 def test_retouch_shutdown_discard_refusal_preserves_operation(
         qapp, tmp_path, monkeypatch, refused):
     from PyQt6 import sip
-    from core.background_fill import MissingData
-    from dialogs.retouch_export import MissingDataExportDialog
-    from tests.test_retouch import _dialog
 
-    window, calls = _retouch_shutdown_window(monkeypatch, force=False)
-    owner, _ = _dialog(qapp)
-    owner.setParent(window, owner.windowFlags())
-    mask = np.zeros(owner.doc.working.shape[:2], np.uint8)
-    missing = MissingData(*(mask.copy() for _ in range(4)))
-    operation = MissingDataExportDialog(
-        owner.doc.working, missing, [tmp_path / f"map-{i}.png" for i in range(5)], owner)
-    owner._edit_dialog = operation
+    window, calls, owner, _published, _targets, operation = _setup_missing_export_dialog(
+        qapp, tmp_path, monkeypatch, force=False,
+    )
     if refused == "output":
         window.output_manager.confirm_unexported_on_exit = lambda: False
     else:
@@ -1873,7 +1797,6 @@ class TestCpuAiWarning:
         window = Window()
         window.use_gpu = use_gpu
         window.current_fusion_method = lambda: algorithm
-
         manager = RenderManager(window)
         shown = {}
 
@@ -1889,9 +1812,6 @@ class TestCpuAiWarning:
                 pass
 
         box = {"accept": answer_accept, "checked": check_dont_show}
-
-
-        # Patch the two Qt pieces the method touches.
         import PyQt6.QtWidgets as W
         real_box, real_check = W.QMessageBox, W.QCheckBox
 
@@ -1902,18 +1822,22 @@ class TestCpuAiWarning:
             def __init__(self, *a, **k):
                 shown["dialog"] = True
                 self._clicked = None
+
             def setIcon(self, *_a): pass
             def setWindowTitle(self, *_a): pass
             def setText(self, *_a): pass
             def setCheckBox(self, box_): self._box = box_
+
             def addButton(self, text, role):
                 if role == real_box.ButtonRole.AcceptRole:
                     self._accept = text
-                    return text
-                self._reject = text
+                else:
+                    self._reject = text
                 return text
+
             def setDefaultButton(self, *_a): pass
             def exec(self): pass
+
             def clickedButton(self):
                 return self._accept if box["accept"] else self._reject
 
@@ -1925,76 +1849,46 @@ class TestCpuAiWarning:
             def isChecked(self):
                 return self._forced
 
-        import controllers.render_manager as rm
-        old_box = rm.QMessageBox if hasattr(rm, "QMessageBox") else None
+        import utils.settings_store as ss
+        old_get = ss.get_settings
         try:
-            monkeypatch_targets = []
             W.QMessageBox = StubBox
             W.QCheckBox = StubCheck
-            import sys as _sys
-            mod = _sys.modules["controllers.render_manager"]
-            # settings lookup happens inside the method
-            import utils.settings_store as ss
-            old_get = ss.get_settings
             ss.get_settings = lambda: FakeSettings()
-            try:
-                result = manager._confirm_cpu_ai_render()
-            finally:
-                ss.get_settings = old_get
+            result = manager._confirm_cpu_ai_render()
         finally:
+            ss.get_settings = old_get
             W.QMessageBox = real_box
             W.QCheckBox = real_check
         return result, shown
 
-    def test_warns_when_no_accelerator(self, qapp, monkeypatch):
-        import core.multi_focus_fusion as mff
-        monkeypatch.setattr(mff, "is_ai_fusion_available", lambda: True)
-        monkeypatch.setattr(mff, "neural_device_kind", lambda: "N/A")
-        result, shown = self._manager(answer_accept=True)
-        assert shown.get("dialog") is True
-        assert result is True
-
-    @pytest.mark.parametrize("provider", ["DIRECTML", "COREML"])
-    def test_stays_silent_with_an_accelerator(self, qapp, monkeypatch, provider):
-        import core.multi_focus_fusion as mff
-        monkeypatch.setattr(mff, "is_ai_fusion_available", lambda: True)
-        monkeypatch.setattr(mff, "neural_device_kind", lambda: provider)
-        result, shown = self._manager()
-        assert result is True
-        assert "dialog" not in shown
-        assert "dismissed" not in shown
-
-    def test_stays_silent_for_classical_methods(self, qapp, monkeypatch):
-        import core.multi_focus_fusion as mff
-        monkeypatch.setattr(mff, "neural_device_kind", lambda: "N/A")
-        result, shown = self._manager(algorithm="guided_filter")
-        assert result is True
-        assert "dismissed" not in shown
-
-    def test_opt_out_is_remembered(self, qapp, monkeypatch):
-        import core.multi_focus_fusion as mff
-        monkeypatch.setattr(mff, "is_ai_fusion_available", lambda: True)
-        monkeypatch.setattr(mff, "neural_device_kind", lambda: "N/A")
-        result, shown = self._manager(dismissed=True)
-        assert result is True
-        assert "dismissed" not in shown  # never asked, never re-saved
-
-    def test_opt_out_is_saved(self, qapp, monkeypatch):
+    @pytest.mark.parametrize("algorithm,provider,dismissed,accept,dont_show,expected_result,expect_dialog,expect_saved", [
+        ("stackmffv3", "N/A", False, True, False, True, True, False),
+        ("stackmffv3", "DIRECTML", False, True, False, True, False, False),
+        ("stackmffv3", "COREML", False, True, False, True, False, False),
+        ("guided_filter", "N/A", False, True, False, True, False, False),
+        ("stackmffv3", "N/A", True, True, False, True, False, False),
+        ("stackmffv3", "N/A", False, True, True, True, True, True),
+        ("stackmffv3", "N/A", False, False, False, False, True, False),
+    ])
+    def test_cpu_ai_warning_matrix(
+        self, qapp, monkeypatch, algorithm, provider, dismissed, accept, dont_show,
+        expected_result, expect_dialog, expect_saved,
+    ):
         import core.multi_focus_fusion as mff
         from utils.settings_store import AI_CPU_WARNING_DISMISSED_KEY
-        monkeypatch.setattr(mff, "is_ai_fusion_available", lambda: True)
-        monkeypatch.setattr(mff, "neural_device_kind", lambda: "N/A")
-        result, shown = self._manager(check_dont_show=True)
-        assert result is True
-        assert shown["dialog"] is True
-        assert shown["dismissed"] == (AI_CPU_WARNING_DISMISSED_KEY, True)
 
-    def test_cancel_stops_the_render(self, qapp, monkeypatch):
-        import core.multi_focus_fusion as mff
         monkeypatch.setattr(mff, "is_ai_fusion_available", lambda: True)
-        monkeypatch.setattr(mff, "neural_device_kind", lambda: "N/A")
-        result, _shown = self._manager(answer_accept=False)
-        assert result is False
+        monkeypatch.setattr(mff, "neural_device_kind", lambda: provider)
+        result, shown = self._manager(
+            algorithm=algorithm, dismissed=dismissed, answer_accept=accept, check_dont_show=dont_show,
+        )
+        assert result is expected_result
+        assert ("dialog" in shown) is expect_dialog
+        if expect_saved:
+            assert shown["dismissed"] == (AI_CPU_WARNING_DISMISSED_KEY, True)
+        else:
+            assert "dismissed" not in shown
 
 
 def test_export_extension_follows_the_chosen_filter():

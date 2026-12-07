@@ -54,13 +54,17 @@ class Sensor:
         pass
 
 
+def _patch_sensor(context, sensor):
+    context.setattr(rawpy, 'RawPy', lambda: sensor)
+    context.setattr(linear_dng, '_camera_identity', lambda *args: ('Nikon', 'Nikon Synthetic'))
+
+
 def export_sensor(tmp_path, monkeypatch, sensor):
     source = tmp_path / '传感器.nef'
     source.write_bytes(b'synthetic camera container')
     output = tmp_path / '标准.dng'
     with monkeypatch.context() as context:
-        context.setattr(rawpy, 'RawPy', lambda: sensor)
-        context.setattr(linear_dng, '_camera_identity', lambda *args: ('Nikon', 'Nikon Synthetic'))
+        _patch_sensor(context, sensor)
         linear_dng.convert_raw_to_dng(output, source)
     return output
 
@@ -119,8 +123,7 @@ def test_unknown_calibration_fails_without_touching_source(tmp_path, monkeypatch
     source = tmp_path / 'camera.nef'
     source.write_bytes(b'keep input')
     with monkeypatch.context() as context:
-        context.setattr(rawpy, 'RawPy', lambda: sensor)
-        context.setattr(linear_dng, '_camera_identity', lambda *args: ('Nikon', 'Nikon Synthetic'))
+        _patch_sensor(context, sensor)
         with pytest.raises(ValueError, match=error):
             linear_dng.convert_raw_to_dng(tmp_path / 'out.dng', source)
     assert source.read_bytes() == b'keep input'
@@ -153,8 +156,7 @@ def test_cfa_strip_cancellation_removes_unpublished_outputs(tmp_path, monkeypatc
     sensor = Sensor(XTRANS)
     source = tmp_path / 'original.nef'
     source.write_bytes(b'keep source')
-    monkeypatch.setattr(rawpy, 'RawPy', lambda: sensor)
-    monkeypatch.setattr(linear_dng, '_camera_identity', lambda *a: ('Nikon', 'Nikon Synthetic'))
+    _patch_sensor(monkeypatch, sensor)
     monkeypatch.setattr(batch_converter, 'available_memory_bytes', lambda: 8 * 1024**3)
     checks = 0
     writing_sensor = False

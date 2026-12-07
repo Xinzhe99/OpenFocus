@@ -5,6 +5,11 @@ import pytest
 from utils import memory
 
 
+def _mock_8gb_ram(monkeypatch, policy):
+    monkeypatch.setattr(policy, 'probe_resources', lambda: policy.ResourceSnapshot(
+        available_ram=8 * 1024 ** 3, total_ram=8 * 1024 ** 3))
+
+
 def test_memory_readings_are_real():
     """The readings must be actual numbers, not the old hard-coded fallback.
 
@@ -119,8 +124,7 @@ def test_exposure_match_admits_actual_matched_dtype(monkeypatch, dtype, count):
     # for two float32 strips must suffice regardless of source/stack bytes;
     # the backend receives its own separate admission after preparation.
     budget = frames[0].size * np.dtype(np.float32).itemsize * 2
-    monkeypatch.setattr(policy, "probe_resources", lambda: policy.ResourceSnapshot(
-        available_ram=8 * 1024 ** 3, total_ram=8 * 1024 ** 3))
+    _mock_8gb_ram(monkeypatch, policy)
     limits = iter((budget, 8 * 1024 ** 3))
     monkeypatch.setattr(mff, "memory_budget_bytes", lambda: next(limits, 8 * 1024 ** 3))
     fusion = mff.MultiFocusFusion("dct", exposure_match=True, tile_enabled=False)
@@ -136,8 +140,7 @@ def test_exposure_match_refuses_larger_mixed_frames_before_copy(monkeypatch):
 
     frames = [np.full((10, 10, 3), 10, np.uint8),
               np.full((40, 50, 3), 20, np.float64)]
-    monkeypatch.setattr(policy, "probe_resources", lambda: policy.ResourceSnapshot(
-        available_ram=8 * 1024 ** 3, total_ram=8 * 1024 ** 3))
+    _mock_8gb_ram(monkeypatch, policy)
     monkeypatch.setattr(mff, "memory_budget_bytes", lambda: 10_000)
     fusion = mff.MultiFocusFusion("dct", exposure_match=True)
     def unexpected_gain(*args, **kwargs):
@@ -213,8 +216,7 @@ def test_exposure_strip_is_admitted_before_conversion(monkeypatch, tmp_path, dty
     # This is below the storage of even one float32 statistics strip. The
     # mapped source is already resident and must not be charged again.
     strip_bytes = 128 * frame.shape[1] * 3 * np.dtype(np.float32).itemsize
-    monkeypatch.setattr(policy, 'probe_resources', lambda: policy.ResourceSnapshot(
-        available_ram=8 * 1024 ** 3, total_ram=8 * 1024 ** 3))
+    _mock_8gb_ram(monkeypatch, policy)
     monkeypatch.setattr(mff, 'memory_budget_bytes', lambda: strip_bytes - 1)
     fusion = mff.MultiFocusFusion('guided_filter', exposure_match=True,
                                   tile_threshold=1, tile_block_size=64, tile_overlap=16)
@@ -237,8 +239,7 @@ def test_directory_exposure_match_admits_mixed_bit_depths(monkeypatch, tmp_path)
     size = 40 * 50 * 3
     # Directory source reserve plus serial scratch and actual matched dtypes.
     budget = size * (3 * 4 + 8 + 1 + 2 + 2)
-    monkeypatch.setattr(policy, "probe_resources", lambda: policy.ResourceSnapshot(
-        available_ram=8 * 1024 ** 3, total_ram=8 * 1024 ** 3))
+    _mock_8gb_ram(monkeypatch, policy)
     limits = iter((budget, 8 * 1024 ** 3))
     monkeypatch.setattr(mff, "memory_budget_bytes", lambda: next(limits, 8 * 1024 ** 3))
     fusion = mff.MultiFocusFusion("dct", exposure_match=True, tile_enabled=False)

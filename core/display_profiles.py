@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from pathlib import Path
 import os
+from pathlib import Path
 import sys
 
 _MAX_PROFILE_BYTES = 16 << 20
@@ -12,14 +12,15 @@ _PROFILE_REFRESH_MS = 3000
 _profiles = {}
 _observer = None
 
+def _bind_ctype(lib, specs):
+    for name, argtypes, restype in specs:
+        fn = getattr(lib, name)
+        fn.argtypes, fn.restype = argtypes, restype
 
 def _window_handle(widget):
     if widget is None:
         return None
-    if hasattr(widget, 'windowHandle'):
-        return widget.window().windowHandle()
-    return widget
-
+    return widget.window().windowHandle() if hasattr(widget, 'windowHandle') else widget
 
 def _screen_for(widget):
     window = _window_handle(widget)
@@ -27,10 +28,8 @@ def _screen_for(widget):
         return window.screen()
     return widget.screen() if hasattr(widget, 'screen') else None
 
-
 def _read_screen_profile(screen):
     from PyQt6.QtGui import QGuiApplication
-
     platform = QGuiApplication.platformName()
     try:
         if sys.platform == 'win32' and platform == 'windows':
@@ -47,22 +46,18 @@ def _read_screen_profile(screen):
         return profile
     return b''
 
-
 def _cache_profile(screen, profile):
     _profiles[screen] = profile
     if len(_profiles) > _MAX_CACHED_SCREENS:
         del _profiles[next(iter(_profiles))]
 
-
 def display_profile_for(widget) -> bytes:
     """Return the active QScreen's ICC bytes. Call from the Qt GUI thread."""
-    screen = _screen_for(widget)
-    if screen is None:
+    if (screen := _screen_for(widget)) is None:
         return b''
     if screen not in _profiles:
         _cache_profile(screen, _read_screen_profile(screen))
     return _profiles[screen]
-
 
 def invalidate_display_profiles(*_):
     """Recheck current monitor profiles on the next lookup or watcher update."""
@@ -71,26 +66,18 @@ def invalidate_display_profiles(*_):
     if _observer is not None:
         _observer.schedule_refresh()
 
-
 def watch_display_profile(widget, on_changed):
-    """Call ``on_changed()`` when the window's effective monitor profile changes.
-
-    Register after the top-level QWindow exists. Re-registering replaces the
-    callback for that window. Callbacks run on the GUI thread.
-    """
+    """Call ``on_changed()`` when the window's effective monitor profile changes."""
     global _observer
     window = _window_handle(widget)
     if window is None:
         return
     from PyQt6.QtGui import QGuiApplication
-
-    app = QGuiApplication.instance()
-    if app is None:
+    if (app := QGuiApplication.instance()) is None:
         return
     if _observer is None:
         _observer = _create_observer(app)
     _observer.watch(window, on_changed)
-
 
 def _create_observer(app):
     from PyQt6.QtCore import QObject, QTimer, Qt
@@ -98,8 +85,7 @@ def _create_observer(app):
     class Observer(QObject):
         def __init__(self):
             super().__init__(app)
-            self.windows = {}
-            self.screens = set()
+            self.windows, self.screens = {}, set()
             self.refresh = QTimer(self, singleShot=True)
             self.refresh.timeout.connect(self.check_windows)
             self.poll = QTimer(self, interval=_PROFILE_REFRESH_MS)
@@ -137,11 +123,9 @@ def _create_observer(app):
                 window.destroyed.connect(lambda: self.unwatch(window))
                 self.windows[window] = (display_profile_for(window), callback)
             else:
-                previous, _ = self.windows[window]
-                self.windows[window] = (previous, callback)
+                self.windows[window] = (self.windows[window][0], callback)
                 self.schedule_refresh()
-            if (app.applicationState() == Qt.ApplicationState.ApplicationActive
-                    and not self.poll.isActive()):
+            if app.applicationState() == Qt.ApplicationState.ApplicationActive and not self.poll.isActive():
                 self.poll.start()
 
         def unwatch(self, window):
@@ -154,23 +138,18 @@ def _create_observer(app):
 
         def check_windows(self):
             for window, (previous, callback) in tuple(self.windows.items()):
-                if window not in self.windows:
-                    continue
-                profile = display_profile_for(window)
-                if profile != previous:
+                if window in self.windows and (profile := display_profile_for(window)) != previous:
                     self.windows[window] = (profile, callback)
                     callback()
 
         def poll_profiles(self):
             screens = {window.screen() for window in self.windows if window.isVisible()}
             for screen in screens - {None}:
-                profile = _read_screen_profile(screen)
-                if profile != _profiles.get(screen):
+                if (profile := _read_screen_profile(screen)) != _profiles.get(screen):
                     _cache_profile(screen, profile)
             self.check_windows()
 
     return Observer()
-
 
 @lru_cache(maxsize=16)
 def _read_profile_file(path, size, modified_ns, changed_ns):
@@ -178,7 +157,6 @@ def _read_profile_file(path, size, modified_ns, changed_ns):
         return b''
     with path.open('rb') as stream:
         return stream.read(_MAX_PROFILE_BYTES + 1)
-
 
 @lru_cache(maxsize=1)
 def _windows_functions():
@@ -189,36 +167,29 @@ def _windows_functions():
         _fields_ = [('size', wt.DWORD), ('monitor', wt.RECT), ('work', wt.RECT),
                     ('flags', wt.DWORD), ('device', wt.WCHAR * 32)]
 
-    user = ct.WinDLL('user32')
-    gdi = ct.WinDLL('gdi32')
-    user.MonitorFromPoint.argtypes = (wt.POINT, wt.DWORD)
-    user.MonitorFromPoint.restype = wt.HMONITOR
-    user.GetMonitorInfoW.argtypes = (wt.HMONITOR, ct.POINTER(MonitorInfo))
-    user.GetMonitorInfoW.restype = wt.BOOL
-    gdi.CreateDCW.argtypes = (wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ct.c_void_p)
-    gdi.CreateDCW.restype = wt.HDC
-    gdi.GetICMProfileW.argtypes = (wt.HDC, ct.POINTER(wt.DWORD), wt.LPWSTR)
-    gdi.GetICMProfileW.restype = wt.BOOL
-    gdi.DeleteDC.argtypes = (wt.HDC,)
-    gdi.DeleteDC.restype = wt.BOOL
+    user, gdi = ct.WinDLL('user32'), ct.WinDLL('gdi32')
+    _bind_ctype(user, (
+        ('MonitorFromPoint', (wt.POINT, wt.DWORD), wt.HMONITOR),
+        ('GetMonitorInfoW', (wt.HMONITOR, ct.POINTER(MonitorInfo)), wt.BOOL),
+    ))
+    _bind_ctype(gdi, (
+        ('CreateDCW', (wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ct.c_void_p), wt.HDC),
+        ('GetICMProfileW', (wt.HDC, ct.POINTER(wt.DWORD), wt.LPWSTR), wt.BOOL),
+        ('DeleteDC', (wt.HDC,), wt.BOOL),
+    ))
     return user, gdi, MonitorInfo
-
 
 def _windows_profile(screen):
     import ctypes as ct
     from ctypes import wintypes as wt
-
     user, gdi, monitor_info = _windows_functions()
-    # QScreen names can be friendly model names. Qt preserves native screen
-    # origins across mixed DPI, so use the origin instead of the scaled center.
     origin = screen.geometry().topLeft()
     monitor = user.MonitorFromPoint(wt.POINT(origin.x(), origin.y()), 0)
     info = monitor_info()
     info.size = ct.sizeof(info)
     if not monitor or not user.GetMonitorInfoW(monitor, ct.byref(info)):
         return b''
-    dc = gdi.CreateDCW(info.device, None, None, None)
-    if not dc:
+    if not (dc := gdi.CreateDCW(info.device, None, None, None)):
         return b''
     try:
         length = wt.DWORD(260)
@@ -235,7 +206,6 @@ def _windows_profile(screen):
     st = path.stat()
     return _read_profile_file(path, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
 
-
 @lru_cache(maxsize=1)
 def _mac_functions():
     import ctypes as ct
@@ -245,96 +215,74 @@ def _mac_functions():
 
     graphics = ct.CDLL('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics')
     foundation = ct.CDLL('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation')
-    color = ct.c_void_p
-    integer = ct.c_uint32
-    graphics.CGGetDisplaysWithRect.argtypes = (Rect, integer, ct.POINTER(integer), ct.POINTER(integer))
-    graphics.CGGetDisplaysWithRect.restype = ct.c_int32
-    graphics.CGDisplayCopyColorSpace.argtypes = (integer,)
-    graphics.CGDisplayCopyColorSpace.restype = color
-    graphics.CGColorSpaceCopyICCData.argtypes = (color,)
-    graphics.CGColorSpaceCopyICCData.restype = color
-    foundation.CFDataGetLength.argtypes = (color,)
-    foundation.CFDataGetLength.restype = ct.c_long
-    foundation.CFDataGetBytePtr.argtypes = (color,)
-    foundation.CFDataGetBytePtr.restype = color
-    foundation.CFRelease.argtypes = (color,)
-    foundation.CFRelease.restype = None
+    color, integer = ct.c_void_p, ct.c_uint32
+    _bind_ctype(graphics, (
+        ('CGGetDisplaysWithRect', (Rect, integer, ct.POINTER(integer), ct.POINTER(integer)), ct.c_int32),
+        ('CGDisplayCopyColorSpace', (integer,), color),
+        ('CGColorSpaceCopyICCData', (color,), color),
+    ))
+    _bind_ctype(foundation, (
+        ('CFDataGetLength', (color,), ct.c_long),
+        ('CFDataGetBytePtr', (color,), color),
+        ('CFRelease', (color,), None),
+    ))
     return graphics, foundation, Rect
-
 
 def _mac_profile(screen):
     import ctypes as ct
-
     graphics, foundation, rect_type = _mac_functions()
     point = screen.geometry().center()
-    rect = rect_type(point.x(), point.y(), 1, 1)
-    display = ct.c_uint32()
-    count = ct.c_uint32()
-    if graphics.CGGetDisplaysWithRect(rect, 1, ct.byref(display), ct.byref(count)) or count.value != 1:
+    display, count = ct.c_uint32(), ct.c_uint32()
+    if (graphics.CGGetDisplaysWithRect(rect_type(point.x(), point.y(), 1, 1), 1,
+                                       ct.byref(display), ct.byref(count)) or count.value != 1):
         return b''
-    space = graphics.CGDisplayCopyColorSpace(display)
-    if not space:
+    if not (space := graphics.CGDisplayCopyColorSpace(display)):
         return b''
     try:
-        data = graphics.CGColorSpaceCopyICCData(space)
-        if not data:
+        if not (data := graphics.CGColorSpaceCopyICCData(space)):
             return b''
         try:
             length = foundation.CFDataGetLength(data)
-            if not 128 <= length <= _MAX_PROFILE_BYTES:
-                return b''
-            return ct.string_at(foundation.CFDataGetBytePtr(data), length)
+            return ct.string_at(foundation.CFDataGetBytePtr(data), length) if 128 <= length <= _MAX_PROFILE_BYTES else b''
         finally:
             foundation.CFRelease(data)
     finally:
         foundation.CFRelease(space)
 
-
 @lru_cache(maxsize=1)
 def _x11_functions():
     import ctypes as ct
-
-    xlib = ct.CDLL('libX11.so.6')
-    display = ct.c_void_p
-    xid = ct.c_ulong
-    xlib.XOpenDisplay.argtypes = (ct.c_char_p,)
-    xlib.XOpenDisplay.restype = display
-    xlib.XCloseDisplay.argtypes = (display,)
-    xlib.XCloseDisplay.restype = ct.c_int
-    xlib.XDefaultRootWindow.argtypes = (display,)
-    xlib.XDefaultRootWindow.restype = xid
-    xlib.XInternAtom.argtypes = (display, ct.c_char_p, ct.c_int)
-    xlib.XInternAtom.restype = xid
-    xlib.XGetWindowProperty.argtypes = (
-        display, xid, xid, ct.c_long, ct.c_long, ct.c_int, xid,
-        ct.POINTER(xid), ct.POINTER(ct.c_int), ct.POINTER(ct.c_ulong),
-        ct.POINTER(ct.c_ulong), ct.POINTER(ct.c_void_p),
-    )
-    xlib.XGetWindowProperty.restype = ct.c_int
-    xlib.XFree.argtypes = (ct.c_void_p,)
-    xlib.XFree.restype = ct.c_int
 
     class XineramaScreen(ct.Structure):
         _fields_ = [('number', ct.c_int), ('x', ct.c_short), ('y', ct.c_short),
                     ('width', ct.c_short), ('height', ct.c_short)]
 
+    xlib = ct.CDLL('libX11.so.6')
+    display, xid = ct.c_void_p, ct.c_ulong
+    _bind_ctype(xlib, (
+        ('XOpenDisplay', (ct.c_char_p,), display),
+        ('XCloseDisplay', (display,), ct.c_int),
+        ('XDefaultRootWindow', (display,), xid),
+        ('XInternAtom', (display, ct.c_char_p, ct.c_int), xid),
+        ('XGetWindowProperty', (display, xid, xid, ct.c_long, ct.c_long, ct.c_int, xid,
+                                ct.POINTER(xid), ct.POINTER(ct.c_int), ct.POINTER(ct.c_ulong),
+                                ct.POINTER(ct.c_ulong), ct.POINTER(ct.c_void_p)), ct.c_int),
+        ('XFree', (ct.c_void_p,), ct.c_int),
+    ))
     try:
         xinerama = ct.CDLL('libXinerama.so.1')
     except OSError:
         xinerama = None
     else:
-        xinerama.XineramaQueryScreens.argtypes = (display, ct.POINTER(ct.c_int))
-        xinerama.XineramaQueryScreens.restype = ct.POINTER(XineramaScreen)
+        _bind_ctype(xinerama, (('XineramaQueryScreens', (display, ct.POINTER(ct.c_int)),
+                                ct.POINTER(XineramaScreen)),))
     return xlib, xinerama
-
 
 def _x11_profile(screen):
     import ctypes as ct
     from PyQt6.QtGui import QGuiApplication
-
     xlib, xinerama = _x11_functions()
-    display = xlib.XOpenDisplay(None)
-    if not display:
+    if not (display := xlib.XOpenDisplay(None)):
         return b''
     try:
         name = b'_ICC_PROFILE'
@@ -342,32 +290,25 @@ def _x11_profile(screen):
             if xinerama is None:
                 return b''
             count = ct.c_int()
-            monitors = xinerama.XineramaQueryScreens(display, ct.byref(count))
-            if not monitors:
+            if not (monitors := xinerama.XineramaQueryScreens(display, ct.byref(count))):
                 return b''
             try:
                 origin = screen.geometry().topLeft()
-                matching = [monitor.number for monitor in monitors[:count.value]
-                            if (monitor.x, monitor.y) == (origin.x(), origin.y())]
+                matching = [m.number for m in monitors[:count.value] if (m.x, m.y) == (origin.x(), origin.y())]
             finally:
                 xlib.XFree(monitors)
             if len(matching) != 1:
                 return b''
             if matching[0]:
                 name += b'_' + str(matching[0]).encode('ascii')
-        atom = xlib.XInternAtom(display, name, 1)
-        if not atom:
+        if not (atom := xlib.XInternAtom(display, name, 1)):
             return b''
-        actual = ct.c_ulong()
-        fmt = ct.c_int()
-        count = ct.c_ulong()
-        remaining = ct.c_ulong()
-        data = ct.c_void_p()
+        actual, fmt, count, remaining, data = (
+            ct.c_ulong(), ct.c_int(), ct.c_ulong(), ct.c_ulong(), ct.c_void_p())
         try:
             status = xlib.XGetWindowProperty(
                 display, xlib.XDefaultRootWindow(display), atom, 0, _MAX_PROFILE_BYTES // 4,
-                0, 6, ct.byref(actual), ct.byref(fmt), ct.byref(count), ct.byref(remaining), ct.byref(data),
-            )
+                0, 6, ct.byref(actual), ct.byref(fmt), ct.byref(count), ct.byref(remaining), ct.byref(data))
             if status == 0 and actual.value == 6 and fmt.value == 8 and not remaining.value and data:
                 return ct.string_at(data, count.value)
             return b''

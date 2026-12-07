@@ -1,5 +1,4 @@
 """Isolated native inference worker. The desktop never imports its GPU libraries."""
-from contextlib import nullcontext
 import hashlib
 import io
 import json
@@ -12,9 +11,7 @@ import stat
 import sys
 import warnings
 
-
 ROOT = Path(__file__).resolve().parents[1]
-
 if __name__ == '__main__':
     sys.path.append(str(ROOT))
 
@@ -39,7 +36,6 @@ _TORCH_EXPORTS = {
 
 def _load_torch_model(digest, device, *, bounded_workspace=False):
     import torch
-
     from core.models.stackmff_v1.network import StackMFF
     from core.models.stackmff_v2.network import StackMFF_V2
     from core.models.stackmff_v3.model_io import load_checkpoint, load_variant_checkpoint
@@ -57,40 +53,32 @@ def _load_torch_model(digest, device, *, bounded_workspace=False):
         ckpt = torch.load(source, map_location='cpu', weights_only=True)
         model = StreamFocusNet(**ckpt['model_args'])
         model.load_state_dict(ckpt['model'])
-        mixed_precision = bounded_workspace and str(device).startswith('cuda')
-        dtype = torch.float16 if mixed_precision else torch.float32
+        mixed = bounded_workspace and str(device).startswith('cuda')
+        dtype = torch.float16 if mixed else torch.float32
         model = model.to(device=device, dtype=dtype).eval()
 
         def _predict_v4(x, *, out=None):
-            if mixed_precision:
+            if mixed:
                 try:
                     free_b, total_bytes = torch.cuda.mem_get_info(0)
-                    reclaimable = max(0, torch.cuda.memory_reserved(0) - torch.cuda.memory_allocated(0))
-                    free_bytes = free_b + reclaimable
+                    free_bytes = free_b + max(0, torch.cuda.memory_reserved(0) - torch.cuda.memory_allocated(0))
                 except Exception:
                     free_bytes = total_bytes = None
                 chunk_size, cache_mode = _choose_v4_cuda_strategy(
-                    x.shape[1], x.shape[2], x.shape[3], len(model.cross_layers),
-                    free_bytes, total_bytes=total_bytes,
-                )
+                    x.shape[1], x.shape[2], x.shape[3], len(model.cross_layers), free_bytes, total_bytes=total_bytes)
             else:
                 chunk_size, cache_mode = V4_TORCH_CHUNK_SIZE, 'none'
-            if x.shape[1] > chunk_size or (mixed_precision and x.shape[1] > V4_TORCH_CHUNK_SIZE):
+            if x.shape[1] > chunk_size or (mixed and x.shape[1] > V4_TORCH_CHUNK_SIZE):
                 return model.stream_logits(
-                    x, chunk_size=chunk_size, out=out,
-                    cache_features=cache_mode, track_minmax=mixed_precision,
-                )
+                    x, chunk_size=chunk_size, out=out, cache_features=cache_mode, track_minmax=mixed)
             logits = model.forward_logits(x.to(device=device, dtype=dtype))
-            if mixed_precision:
+            if mixed:
                 lo, hi = torch.aminmax(logits)
                 if not (math.isfinite(float(lo.item())) and math.isfinite(float(hi.item()))):
                     raise ValueError('GPU inference returned non-finite logits')
-            if out is not None:
-                return out.copy_(logits)
-            return logits.to(device=x.device, dtype=torch.float32)
+            return out.copy_(logits) if out is not None else logits.to(device=x.device, dtype=torch.float32)
 
-        _predict_v4.host_io = mixed_precision
-        _predict_v4.validated_on_device = mixed_precision
+        _predict_v4.host_io = _predict_v4.validated_on_device = mixed
         _predict_v4.v4_model = model
         return _predict_v4
     if name == 'stackmff_final.pth':
@@ -132,30 +120,21 @@ class InferenceWorker:
         is_apple = sys.platform == 'darwin' and platform.machine() == 'arm64'
         if is_apple:
             os.environ['PYTORCH_ENABLE_MPS_FALLBACK'] = '0'
-        import numpy
-        import torch
-
-        self.torch = torch
-        self.numpy = numpy
+        import numpy, torch
+        self.torch, self.numpy = torch, numpy
         if is_apple:
             if not torch.backends.mps.is_available():
                 raise RuntimeError('Apple Silicon MPS is unavailable')
             torch.set_warn_always(True)
-            warnings.filterwarnings('error', message=r'The operator .*MPS backend.*run on the CPU.*',
-                                    category=UserWarning)
-            self.torch_device = 'mps'
-            self.device = 'Apple Silicon GPU'
-            self.backends = ['TORCH_MPS']
+            warnings.filterwarnings('error', message=r'The operator .*MPS backend.*run on the CPU.*', category=UserWarning)
+            self.torch_device, self.device, self.backends = 'mps', 'Apple Silicon GPU', ['TORCH_MPS']
         else:
             if (sys.platform not in ('win32', 'linux') or not torch.version.cuda
                     or torch.version.hip or not torch.cuda.is_available()):
                 raise RuntimeError('NVIDIA CUDA is unavailable')
             torch.cuda.set_device(0)
-            torch.backends.cuda.matmul.allow_tf32 = False
-            torch.backends.cudnn.allow_tf32 = False
-            self.torch_device = 'cuda:0'
-            self.device = torch.cuda.get_device_name(0)
-            self.backends = ['TORCH_CUDA']
+            torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+            self.torch_device, self.device, self.backends = 'cuda:0', torch.cuda.get_device_name(0), ['TORCH_CUDA']
         if torch.ones(1, device=self.torch_device, dtype=torch.float32).add_(1).item() != 2:
             raise RuntimeError('GPU startup operation returned an incorrect result')
         self.trt = None
@@ -166,8 +145,7 @@ class InferenceWorker:
                 self.backends.insert(0, 'TENSORRT')
             except Exception as exc:
                 print(f'TensorRT unavailable: {exc}', file=sys.stderr, flush=True)
-        self.active_key = None
-        self.sessions = {}
+        self.active_key, self.sessions = None, {}
 
     def probe_models(self):
         """Execute the released checkpoints before accepting a Unix pack install."""
@@ -189,10 +167,7 @@ class InferenceWorker:
     def clear(self):
         self.sessions.clear()
         self.active_key = None
-        if self.torch_device == 'mps':
-            self.torch.mps.empty_cache()
-        else:
-            self.torch.cuda.empty_cache()
+        (self.torch.mps if self.torch_device == 'mps' else self.torch.cuda).empty_cache()
 
     def _select(self, backend, model, shape, cache):
         graph = model.read_bytes()
@@ -214,9 +189,8 @@ class InferenceWorker:
             if backend != 'TENSORRT':
                 predict = _load_torch_model(digest, self.torch_device, bounded_workspace=True)
             else:
-                verified = digest in _TORCH_EXPORTS
-                load_reference = (lambda: _load_torch_model(digest, self.torch_device)) if verified else None
-                predict = self.trt.load(graph, digest, shape, cache, reference=load_reference)
+                load_ref = (lambda: _load_torch_model(digest, self.torch_device)) if digest in _TORCH_EXPORTS else None
+                predict = self.trt.load(graph, digest, shape, cache, reference=load_ref)
         self.sessions[scale] = predict
         return predict
 
@@ -230,13 +204,10 @@ class InferenceWorker:
             raise ValueError('Unsupported worker operation or unavailable backend')
         if op == 'run':
             shape = tuple(request['shape'])
-            if (len(shape) != 4 or shape[0] != 1 or
-                    any(type(n) is not int or n <= 0 for n in shape)):
+            if len(shape) != 4 or shape[0] != 1 or any(type(n) is not int or n <= 0 for n in shape):
                 raise ValueError('Expected a positive [1, layers, height, width] shape')
-            model = _absolute_path(request['model'])
-            cache = _absolute_path(request['cache'])
             with self._region(request, 4 * math.prod(shape)) as region:
-                predict = self._select(backend, model, shape, cache)
+                predict = self._select(backend, _absolute_path(request['model']), shape, _absolute_path(request['cache']))
                 with self.torch.inference_mode():
                     self._predict_into(region, shape, predict)
             return {'ok': True, 'backend': backend}
@@ -246,42 +217,27 @@ class InferenceWorker:
 
     def _run_fuse_v4(self, request, backend):
         shape = tuple(request['shape'])
-        if (len(shape) != 4 or any(type(n) is not int or n <= 0 for n in shape)
-                or shape[3] not in (1, 3)):
+        if len(shape) != 4 or any(type(n) is not int or n <= 0 for n in shape) or shape[3] not in (1, 3):
             raise ValueError('Expected a positive [layers, height, width, channels] shape')
-        n, h, w, c = shape
-        dtype_map = {
-            'uint8': self.numpy.uint8,
-            'uint16': self.numpy.uint16,
-            'float32': self.numpy.float32,
-        }
-        np_dtype = dtype_map.get(request.get('dtype'))
+        _, h, w, c = shape
+        np_dtype = {'uint8': self.numpy.uint8, 'uint16': self.numpy.uint16, 'float32': self.numpy.float32}.get(request.get('dtype'))
         if np_dtype is None:
             raise ValueError('Unsupported V4 input dtype')
         mode = str(request.get('mode') or 'soft')
         if mode not in ('soft', 'hard'):
             raise ValueError('Unsupported V4 fusion mode')
-        sigma = float(request.get('sigma', 0.5))
-        bgr = bool(request.get('bgr', True))
-        want_focus = bool(request.get('want_focus', False))
-        model = _absolute_path(request['model'])
-        cache = _absolute_path(request['cache'])
-        in_bytes = math.prod(shape) * self.numpy.dtype(np_dtype).itemsize
-        out_elems = h * w * (c + int(want_focus))
-        with self._region(request, in_bytes) as in_region, \
-                self._region(request, 4 * out_elems, mapping_key='out_mapping', tensor_key='out_tensor') as out_region:
-            predict = self._select(backend, model, None, cache)
-            v4_model = getattr(predict, 'v4_model', None)
-            if v4_model is None:
+        sigma, bgr, want_focus = float(request.get('sigma', 0.5)), bool(request.get('bgr', True)), bool(request.get('want_focus', False))
+        in_bytes, out_elems = math.prod(shape) * self.numpy.dtype(np_dtype).itemsize, h * w * (c + int(want_focus))
+        with self._region(request, in_bytes) as in_reg, self._region(
+                request, 4 * out_elems, mapping_key='out_mapping', tensor_key='out_tensor') as out_reg:
+            predict = self._select(backend, _absolute_path(request['model']), None, _absolute_path(request['cache']))
+            if (v4_model := getattr(predict, 'v4_model', None)) is None:
                 raise ValueError('Selected checkpoint does not support V4 direct fusion')
             with self.torch.inference_mode():
-                frames_np = self.numpy.ndarray(shape, np_dtype, buffer=in_region)
-                frames_t = self.torch.from_numpy(frames_np)
                 fused, focus = v4_model.stream_fuse_v4(
-                    frames_t, mode=mode, sigma=sigma, bgr=bgr,
-                    want_focus=want_focus,
-                )
-            out_np = self.numpy.ndarray((out_elems,), self.numpy.float32, buffer=out_region)
+                    self.torch.from_numpy(self.numpy.ndarray(shape, np_dtype, buffer=in_reg)),
+                    mode=mode, sigma=sigma, bgr=bgr, want_focus=want_focus)
+            out_np = self.numpy.ndarray((out_elems,), self.numpy.float32, buffer=out_reg)
             fused_count = h * w * c
             self.numpy.copyto(out_np[:fused_count].reshape((h, w, c)), fused.numpy())
             if want_focus:
@@ -292,39 +248,30 @@ class InferenceWorker:
 
     def _predict_into(self, region, shape, predict):
         # numpy.ndarray (unlike frombuffer) doesn't hold an exported memoryview.
-        # The mmap remains open until the synchronous D2H copy has completed.
         shared = self.torch.from_numpy(self.numpy.ndarray(shape, self.numpy.float32, buffer=region))
         if getattr(predict, 'host_io', False):
-            x = shared
-            y = predict(x, out=shared)
+            x, y = shared, predict(shared, out=shared)
         else:
             x = shared.to(self.torch_device)
             y = predict(x)
-        if getattr(predict, 'validated_on_device', False):
-            if y.device != x.device or y.dtype != self.torch.float32 or tuple(y.shape) != shape:
-                raise ValueError(f'Expected float32 logits on {x.device} with the input shape; '
-                                 f'got {y.dtype} on {y.device} with shape {tuple(y.shape)}')
-        else:
-            self._validate_logits(y, x.device, shape)
+        self._validate_logits(y, x.device, shape, check_finite=not getattr(predict, 'validated_on_device', False))
         if y is not shared:
             shared.copy_(y, non_blocking=False)
 
-    def _validate_logits(self, y, device, shape):
+    def _validate_logits(self, y, device, shape, *, check_finite=True):
         if y.device != device or y.dtype != self.torch.float32 or tuple(y.shape) != shape:
             raise ValueError(f'Expected float32 logits on {device} with the input shape; '
                              f'got {y.dtype} on {y.device} with shape {tuple(y.shape)}')
-        low, high = self.torch.aminmax(y)
-        if not (math.isfinite(low.item()) and math.isfinite(high.item())):
-            raise ValueError('GPU inference returned non-finite logits')
+        if check_finite:
+            low, high = self.torch.aminmax(y)
+            if not (math.isfinite(low.item()) and math.isfinite(high.item())):
+                raise ValueError('GPU inference returned non-finite logits')
 
 
 def main():
     with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as output:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-
-        def reply(payload):
-            print(json.dumps(payload, ensure_ascii=True), file=output, flush=True)
-
+        reply = lambda payload: print(json.dumps(payload, ensure_ascii=True), file=output, flush=True)
         try:
             worker = InferenceWorker(enable_tensorrt=sys.argv[1:] != ['--torch-cuda'])
             if sys.argv[1:] == ['--probe']:

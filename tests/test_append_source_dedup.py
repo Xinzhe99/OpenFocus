@@ -11,7 +11,8 @@ from PyQt6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent
 from PyQt6.QtWidgets import QApplication
 
-from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+from tests._support import wait_until
+from tests.test_control_channel import _destroy_main_window, _new_main_window
 
 
 @pytest.fixture
@@ -35,7 +36,7 @@ def append_window(qapp, tmp_path, monkeypatch):
         _destroy_main_window(qapp, window)
 
 
-def _drop(window, paths):
+def _drop(window, paths, qapp):
     mime = QMimeData()
     mime.setUrls([QUrl.fromLocalFile(str(path)) for path in paths])
     args = (Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton,
@@ -46,7 +47,20 @@ def _drop(window, paths):
     drop = QDropEvent(QPointF(10, 10), *args)
     QApplication.sendEvent(window, drop)
     assert drop.isAccepted()
-    assert wait_until(lambda: getattr(window.source_manager, "_load_worker", None) is None)
+    wait_until(lambda: getattr(window.source_manager, "_load_worker", None) is None, qapp=qapp)
+
+
+def _spy_header_scans(monkeypatch, source_frames):
+    scanned = []
+    scan_source = source_frames.scan_source
+
+    def scan(path, *args, **kwargs):
+        if kwargs.get("header_only"):
+            scanned.append(Path(path).name)
+        return scan_source(path, *args, **kwargs)
+
+    monkeypatch.setattr(source_frames, "scan_source", scan)
+    return scanned
 
 
 def _write_tiff(path):
@@ -55,7 +69,7 @@ def _write_tiff(path):
             writer.write(np.full((48, 64), value, np.uint8), photometric="minisblack")
 
 
-def test_qt_drop_deduplicates_sources_before_decode(append_window, tmp_path, monkeypatch):
+def test_qt_drop_deduplicates_sources_before_decode(append_window, qapp, tmp_path, monkeypatch):
     from core import source_frames
 
     window = append_window
@@ -72,29 +86,22 @@ def test_qt_drop_deduplicates_sources_before_decode(append_window, tmp_path, mon
     ignored.touch()
     corrupt.write_bytes(b"bad image")
 
-    scanned = []
+    scanned = _spy_header_scans(monkeypatch, source_frames)
     prepare = []
-    scan_source = source_frames.scan_source
     ask_scale = window.source_manager._ask_load_scale
-
-    def scan(path, *args, **kwargs):
-        if kwargs.get("header_only"):
-            scanned.append(Path(path).name)
-        return scan_source(path, *args, **kwargs)
 
     def scale(**kwargs):
         prepare.append([Path(path).name for path in kwargs["paths"]])
         return ask_scale(**kwargs)
 
-    monkeypatch.setattr(source_frames, "scan_source", scan)
     monkeypatch.setattr(window.source_manager, "_ask_load_scale", scale)
 
-    _drop(window, [first, alias, first])
+    _drop(window, [first, alias, first], qapp)
     assert window.image_filenames == ["first.png"]
     assert window.statusBar().currentMessage() == "Duplicate sources skipped: 2"
     original = window.raw_images[0]
 
-    _drop(window, [alias, last, ignored, container, corrupt, last, container])
+    _drop(window, [alias, last, ignored, container, corrupt, last, container], qapp)
     assert window.image_filenames == ["first.png", "last.png", "pages_page_001.tif", "pages_page_002.tif"]
     assert window.raw_images[0] is original
     assert window.raw_images[-2].page == 0
@@ -111,7 +118,7 @@ def test_qt_drop_deduplicates_sources_before_decode(append_window, tmp_path, mon
     revision = window.source_revision
     worker_generation = window.source_manager._load_generation
     equivalent = str(first.parent) + "/./" + first.name
-    _drop(window, [equivalent, alias, container, ignored])
+    _drop(window, [equivalent, alias, container, ignored], qapp)
     assert window.raw_images is stack
     assert window.source_revision == revision
     assert window.source_manager._load_generation == worker_generation
@@ -119,7 +126,7 @@ def test_qt_drop_deduplicates_sources_before_decode(append_window, tmp_path, mon
     assert "Duplicate sources skipped: 3" in window.statusBar().currentMessage()
     assert "Skipped 1 dropped" in window.statusBar().currentMessage()
 
-    _drop(window, [first, container])
+    _drop(window, [first, container], qapp)
     assert window.raw_images is stack
     assert window.source_manager._load_generation == worker_generation
     assert window.statusBar().currentMessage() == "Duplicate sources skipped: 2"
@@ -127,13 +134,13 @@ def test_qt_drop_deduplicates_sources_before_decode(append_window, tmp_path, mon
 
 @pytest.mark.parametrize("crash_restore", [False, True])
 def test_project_replays_explicit_duplicate_pages_then_append_skips_container(
-        append_window, tmp_path, crash_restore):
+        append_window, qapp, tmp_path, crash_restore):
     from utils.project_file import apply_project, save_project, validate_project
 
     window = append_window
     container = tmp_path / "container.tiff"
     _write_tiff(container)
-    _drop(window, [container])
+    _drop(window, [container], qapp)
     project = tmp_path / "pages.ofproj"
     ok, error = save_project(window, str(project))
     assert ok, error
@@ -148,7 +155,7 @@ def test_project_replays_explicit_duplicate_pages_then_append_skips_container(
         apply_project(window, state, crash_restore=True)
     else:
         window._load_project_path(str(project))
-    assert wait_until(lambda: window.source_manager._load_worker is None)
+    wait_until(lambda: window.source_manager._load_worker is None, qapp=qapp)
     stack = window.raw_images
     assert [frame.page for frame in stack] == [1, 0, 1]
     assert list(map(Path, window.image_source_paths)) == [container] * 3
@@ -159,7 +166,7 @@ def test_project_replays_explicit_duplicate_pages_then_append_skips_container(
     assert window.statusBar().currentMessage() == "Duplicate sources skipped: 1"
 
 
-def test_folder_append_skips_existing_sources_and_keeps_natural_order(append_window, tmp_path, monkeypatch):
+def test_folder_append_skips_existing_sources_and_keeps_natural_order(append_window, qapp, tmp_path, monkeypatch):
     from core import source_frames
 
     window = append_window
@@ -169,22 +176,14 @@ def test_folder_append_skips_existing_sources_and_keeps_natural_order(append_win
     alias = folder / "alias.png"
     assert cv2.imwrite(str(first), np.zeros((48, 64, 3), np.uint8))
     os.link(first, alias)
-    _drop(window, [first])
+    _drop(window, [first], qapp)
     original_stack = window.raw_images
     original_loader_images = window.image_loader.images
     revision = window.source_revision
 
-    scans = []
-    scan_source = source_frames.scan_source
-
-    def scan(path, *args, **kwargs):
-        if kwargs.get("header_only"):
-            scans.append(Path(path).name)
-        return scan_source(path, *args, **kwargs)
-
-    monkeypatch.setattr(source_frames, "scan_source", scan)
+    scans = _spy_header_scans(monkeypatch, source_frames)
     window.source_manager.load_image_stack(str(folder), append=True)
-    assert wait_until(lambda: window.source_manager._load_worker is None)
+    wait_until(lambda: window.source_manager._load_worker is None, qapp=qapp)
     assert window.raw_images is original_stack
     assert window.image_loader.images is original_loader_images
     assert window.source_revision == revision
@@ -194,14 +193,14 @@ def test_folder_append_skips_existing_sources_and_keeps_natural_order(append_win
     for name in ("frame10.png", "frame2.png"):
         (folder / name).write_bytes(first.read_bytes())
     window.source_manager.load_image_stack(str(folder), append=True)
-    assert wait_until(lambda: window.source_manager._load_worker is None)
+    wait_until(lambda: window.source_manager._load_worker is None, qapp=qapp)
     assert window.image_filenames == ["original.png", "frame2.png", "frame10.png"]
     assert window.raw_images[0] is original_stack[0]
     assert Counter(scans) == Counter(["frame2.png", "frame10.png"])
     assert window.statusBar().currentMessage() == "Duplicate sources skipped: 1"
 
 
-def test_video_drop_reuses_existing_container_identity(append_window, tmp_path):
+def test_video_drop_reuses_existing_container_identity(append_window, qapp, tmp_path):
     window = append_window
     video = tmp_path / "video.avi"
     writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 5, (64, 48))
@@ -213,13 +212,13 @@ def test_video_drop_reuses_existing_container_identity(append_window, tmp_path):
     finally:
         writer.release()
 
-    _drop(window, [video])
+    _drop(window, [video], qapp)
     assert window.image_filenames == ["video_frame_0000.png", "video_frame_0001.png"]
     stack = window.raw_images
     worker_generation = window.source_manager._load_generation
     alias = tmp_path / "video-alias.avi"
     os.link(video, alias)
-    _drop(window, [alias])
+    _drop(window, [alias], qapp)
     assert window.raw_images is stack
     assert window.source_manager._load_generation == worker_generation
     assert window.statusBar().currentMessage() == "Duplicate sources skipped: 1"

@@ -1,10 +1,4 @@
-"""Windows Explorer's out-of-process IDropTarget verb.
-
-The shell supplies one IDataObject for the entire selection.  A temporary
-request file carries the selection to the GUI without the CreateProcess command
-line length limit; the GUI removes it after reading it.
-"""
-
+"""Windows Explorer's out-of-process IDropTarget verb."""
 import ctypes
 from ctypes import wintypes
 import json
@@ -14,7 +8,6 @@ import sys
 import tempfile
 import time
 import uuid
-
 
 CLSID = "{08A1D5C2-DB59-4A62-AC2B-ED9E960A986E}"
 
@@ -35,10 +28,7 @@ def run_drop_target():
     ole = ctypes.OleDLL("ole32")
     shell = ctypes.WinDLL("shell32", use_last_error=True)
     user = ctypes.WinDLL("user32", use_last_error=True)
-    callback = ctypes.WINFUNCTYPE
-    hresult = ctypes.c_long
-    ptr = ctypes.c_void_p
-    ulong = wintypes.ULONG
+    callback, hresult, ptr, ulong = ctypes.WINFUNCTYPE, ctypes.c_long, ctypes.c_void_p, wintypes.ULONG
 
     class GUID(ctypes.Structure):
         _fields_ = [("data", ctypes.c_ubyte * 16)]
@@ -51,12 +41,14 @@ def run_drop_target():
         _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
 
     class FORMATETC(ctypes.Structure):
-        _fields_ = [("cfFormat", wintypes.WORD), ("ptd", ptr),
-                    ("dwAspect", wintypes.DWORD), ("lindex", wintypes.LONG),
-                    ("tymed", wintypes.DWORD)]
+        _fields_ = [("cfFormat", wintypes.WORD), ("ptd", ptr), ("dwAspect", wintypes.DWORD),
+                    ("lindex", wintypes.LONG), ("tymed", wintypes.DWORD)]
 
     class STGMEDIUM(ctypes.Structure):
         _fields_ = [("tymed", wintypes.DWORD), ("handle", ptr), ("release", ptr)]
+
+    class Object(ctypes.Structure):
+        _fields_ = [("vtable", ctypes.POINTER(ptr))]
 
     ole.CoInitializeEx.argtypes = [ptr, wintypes.DWORD]
     ole.CoUninitialize.restype = None
@@ -67,8 +59,7 @@ def run_drop_target():
     ole.ReleaseStgMedium.restype = None
     shell.DragQueryFileW.argtypes = [ptr, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
     shell.DragQueryFileW.restype = wintypes.UINT
-    user.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), ptr, wintypes.UINT,
-                                  wintypes.UINT, wintypes.UINT]
+    user.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), ptr, wintypes.UINT, wintypes.UINT, wintypes.UINT]
     user.MessageBoxW.argtypes = [ptr, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.UINT]
 
     iid_unknown = uuid.UUID("00000000-0000-0000-C000-000000000046").bytes_le
@@ -97,9 +88,6 @@ def run_drop_target():
     DragLeave = callback(hresult, ptr)
     Drop = callback(hresult, ptr, ptr, wintypes.DWORD, POINTL, ctypes.POINTER(wintypes.DWORD))
 
-    class Object(ctypes.Structure):
-        _fields_ = [("vtable", ctypes.POINTER(ptr))]
-
     def ref(index, delta):
         references[index] += delta
         return references[index]
@@ -116,10 +104,8 @@ def run_drop_target():
         request = None
         try:
             vtable = ctypes.cast(data, ctypes.POINTER(ctypes.POINTER(ptr))).contents
-            get_data = callback(hresult, ptr, ctypes.POINTER(FORMATETC),
-                                ctypes.POINTER(STGMEDIUM))(vtable[3])
-            fmt = FORMATETC(15, None, 1, -1, 1)
-            medium = STGMEDIUM()
+            get_data = callback(hresult, ptr, ctypes.POINTER(FORMATETC), ctypes.POINTER(STGMEDIUM))(vtable[3])
+            fmt, medium = FORMATETC(15, None, 1, -1, 1), STGMEDIUM()
             if get_data(data, ctypes.byref(fmt), ctypes.byref(medium)) < 0:
                 raise OSError("Explorer did not provide filesystem paths")
             try:
@@ -143,8 +129,7 @@ def run_drop_target():
                           else [sys.executable, os.path.abspath(sys.argv[0])])
             environment = os.environ.copy()
             environment["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-            subprocess.Popen(executable + ["--shell-import", request], close_fds=True,
-                             env=environment)
+            subprocess.Popen(executable + ["--shell-import", request], close_fds=True, env=environment)
             effect[0] &= 1
             return 0
         except Exception as exc:
@@ -159,32 +144,28 @@ def run_drop_target():
         finally:
             finished[0] = True
 
-    drop_callbacks = [
-        Query(lambda this, iid, result: query(this, iid, result, (iid_unknown, iid_drop), target, 1)),
-        Ref(lambda this: ref(1, 1)), Ref(lambda this: ref(1, -1)),
-        DragEnter(enter), DragOver(over), DragLeave(lambda this: 0), Drop(drop),
-    ]
-    drop_table = (ptr * len(drop_callbacks))(*(ctypes.cast(fn, ptr).value for fn in drop_callbacks))
-    target = Object(drop_table)
-
     def create(this, outer, iid, result):
         if outer:
             result[0] = None
             return class_noaggregation
         return query(this, iid, result, (iid_unknown, iid_drop), target, 1)
 
+    drop_callbacks = [
+        Query(lambda this, iid, result: query(this, iid, result, (iid_unknown, iid_drop), target, 1)),
+        Ref(lambda this: ref(1, 1)), Ref(lambda this: ref(1, -1)),
+        DragEnter(enter), DragOver(over), DragLeave(lambda this: 0), Drop(drop),
+    ]
+    target = Object((ptr * len(drop_callbacks))(*(ctypes.cast(fn, ptr).value for fn in drop_callbacks)))
     factory_callbacks = [
         Query(lambda this, iid, result: query(this, iid, result, (iid_unknown, iid_factory), factory, 0)),
         Ref(lambda this: ref(0, 1)), Ref(lambda this: ref(0, -1)),
         Create(create), Lock(lambda this, lock: 0),
     ]
-    factory_table = (ptr * len(factory_callbacks))(*(ctypes.cast(fn, ptr).value for fn in factory_callbacks))
-    factory = Object(factory_table)
+    factory = Object((ptr * len(factory_callbacks))(*(ctypes.cast(fn, ptr).value for fn in factory_callbacks)))
     cookie = wintypes.DWORD()
     ole.CoInitializeEx(None, 2)
     try:
-        ole.CoRegisterClassObject(ctypes.byref(GUID.parse(CLSID)), ctypes.byref(factory),
-                                  4, 0, ctypes.byref(cookie))
+        ole.CoRegisterClassObject(ctypes.byref(GUID.parse(CLSID)), ctypes.byref(factory), 4, 0, ctypes.byref(cookie))
         deadline = time.monotonic() + 60
         message = wintypes.MSG()
         while not finished[0] and time.monotonic() < deadline:

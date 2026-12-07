@@ -57,10 +57,7 @@ def test_request_identity_prevents_cross_request_pixel_reuse(stack, change):
                 'effective_params': {'max_shift_ratio': 0.08, 'failure_policy': 'continue', 'reference_frame': 1},
                 'source_revision': 1, 'frame_ids': [0, 1, 2], 'dtype': '<u2'}
     _save(stack, identity=identity)
-    loaded = _load(stack, identity=dict(reversed(list(identity.items()))))
-    assert loaded is not None
-    for expected, actual in zip(stack[2], loaded):
-        np.testing.assert_array_equal(actual, expected)
+    _assert_frames_equal(_load(stack, identity=dict(reversed(list(identity.items())))), stack[2])
     assert _load(stack, identity={**identity, **change}) is None
 
 
@@ -79,10 +76,7 @@ def test_cancelled_encoding_preserves_previous_complete_generation(stack, monkey
     replacement = (stack[0], stack[1], [np.zeros_like(image) for image in stack[2]])
     with pytest.raises(RegistrationCancelled):
         _save(replacement, should_cancel=cancelled.is_set)
-    loaded = _load(stack)
-    assert loaded is not None
-    for expected, actual in zip(previous, loaded):
-        np.testing.assert_array_equal(actual, expected)
+    _assert_frames_equal(_load(stack), previous)
     assert not list(Path(align_cache.cache_dir()).glob('.pending-*'))
 
 
@@ -97,10 +91,7 @@ def test_failed_manifest_replace_preserves_previous_generation(stack, monkeypatc
 
     monkeypatch.setattr(align_cache.os, 'replace', fail_manifest)
     _save((stack[0], stack[1], [np.zeros_like(image) for image in stack[2]]))
-    loaded = _load(stack)
-    assert loaded is not None
-    for expected, actual in zip(stack[2], loaded):
-        np.testing.assert_array_equal(actual, expected)
+    _assert_frames_equal(_load(stack), stack[2])
 
 
 def test_cancelled_decode_never_returns_a_partial_stack(stack, monkeypatch):
@@ -179,10 +170,7 @@ def test_source_mutation_during_encoding_does_not_commit_stale_pixels(stack, mon
     assert _load(stack) is None
     source.write_bytes(contents)
     os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
-    loaded = _load(stack)
-    assert loaded is not None
-    for expected, actual in zip(stack[2], loaded):
-        np.testing.assert_array_equal(actual, expected)
+    _assert_frames_equal(_load(stack), stack[2])
 
 
 @pytest.fixture
@@ -203,6 +191,24 @@ def _load_plan(stack, revision):
     folder, names, images, _ = stack
     return align_cache.load_alignment_plan(folder, names, images,
                                            identity={'revision': revision})
+
+
+def _assert_frames_equal(actual, expected):
+    assert actual is not None
+    for act, exp in zip(actual, expected):
+        np.testing.assert_array_equal(act, exp)
+
+
+def _write_dummy_plan_manifest(directory: Path):
+    directory.mkdir(parents=True, exist_ok=True)
+    manifest = directory / 'meta.json'
+    manifest.write_text(json.dumps({
+        'version': align_cache.PLAN_CACHE_VERSION,
+        'signature': directory.name,
+        'backend': 'openfocus-wide4d-v3',
+        'count': 1,
+    }), encoding='utf-8')
+    return manifest
 
 
 def _plan_path(stack, revision):
@@ -360,10 +366,7 @@ def test_prune_skips_plan_manifest_symlink(plan_stack, tmp_path):
     plans = _plan_path(plan_stack, 1).parent.parent
     directory = plans / ('c' * 32)
     directory.mkdir()
-    outside = tmp_path / 'outside.json'
-    outside.write_text(json.dumps({'version': align_cache.PLAN_CACHE_VERSION,
-        'signature': directory.name, 'backend': 'openfocus-wide4d-v3', 'count': 1}),
-        encoding='utf-8')
+    outside = _write_dummy_plan_manifest(tmp_path / 'outside')
     try:
         (directory / 'meta.json').symlink_to(outside)
     except OSError:
@@ -378,12 +381,7 @@ def test_prune_skips_symlinked_plans_root(stack, tmp_path):
     root = Path(align_cache.cache_dir())
     root.mkdir(parents=True)
     outside = tmp_path / 'external-plans'
-    directory = outside / ('d' * 32)
-    directory.mkdir(parents=True)
-    manifest = directory / 'meta.json'
-    manifest.write_text(json.dumps({'version': align_cache.PLAN_CACHE_VERSION,
-        'signature': directory.name, 'backend': 'openfocus-wide4d-v3', 'count': 1}),
-        encoding='utf-8')
+    manifest = _write_dummy_plan_manifest(outside / ('d' * 32))
     try:
         (root / 'plans').symlink_to(outside, target_is_directory=True)
     except OSError:

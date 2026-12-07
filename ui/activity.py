@@ -3,26 +3,37 @@ import re
 import weakref
 
 from PyQt6 import sip
-
 from PyQt6.QtCore import QEvent, QObject, QTimer, Qt
 from PyQt6.QtGui import QAction
-from PyQt6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractSlider,
-                             QAbstractSpinBox, QApplication, QComboBox, QLineEdit,
-                             QMenu, QMenuBar, QSpinBox, QDoubleSpinBox, QTabBar, QWidget)
+from PyQt6.QtWidgets import (
+    QAbstractButton, QAbstractItemView, QAbstractSlider, QAbstractSpinBox, QApplication,
+    QComboBox, QDoubleSpinBox, QLineEdit, QMenu, QMenuBar, QSpinBox, QTabBar,
+)
 
 from utils.logging_setup import log_action
 
 _NAME = re.compile(r'^[A-Za-z_][A-Za-z_0-9]*$')
-_INPUT_EVENTS = frozenset((QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
-                           QEvent.Type.MouseButtonDblClick, QEvent.Type.KeyPress,
-                           QEvent.Type.KeyRelease, QEvent.Type.Shortcut,
-                           QEvent.Type.Wheel))
+_INPUT_EVENTS = frozenset((
+    QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
+    QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Shortcut, QEvent.Type.Wheel,
+))
 _MOUSE_MOVE = QEvent.Type.MouseMove
 _FILTERED_EVENTS = _INPUT_EVENTS | frozenset((_MOUSE_MOVE,))
-_CANVAS_GESTURE_EVENTS = frozenset((QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
-                                    QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel))
-_CANVAS_MODULES = frozenset(('widgets.magnifier_label', 'widgets.wipe_compare',
-                            'widgets.compare_canvas', 'widgets.depth_surface'))
+_CANVAS_GESTURE_EVENTS = frozenset((
+    QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+    QEvent.Type.MouseButtonRelease, QEvent.Type.Wheel,
+))
+_CANVAS_MODULES = frozenset((
+    'widgets.magnifier_label', 'widgets.wipe_compare',
+    'widgets.compare_canvas', 'widgets.depth_surface',
+))
+_BUCKET_NAMES = ('actions', 'menu_actions', 'buttons', 'tabs', 'combos', 'views')
+_ARM_RULES = (
+    (QAbstractButton, (QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Shortcut), 'buttons'),
+    (QTabBar, (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.KeyPress), 'tabs'),
+    (QComboBox, None, 'combos'),
+    (QAbstractItemView, (QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick), 'views'),
+)
 
 
 def _is_canvas(widget):
@@ -32,9 +43,7 @@ def _is_canvas(widget):
 
 
 def _identifier(obj):
-    """Use code-owned attribute names or structural positions, never widget text."""
-    parts = []
-    current = obj
+    parts, current = [], obj
     while current is not None:
         parent = current.parent()
         if parent is None:
@@ -47,15 +56,14 @@ def _identifier(obj):
                 break
             if key == 'ui_objs' and isinstance(value, dict):
                 for item_key, item in value.items():
-                    if (item is current and isinstance(item_key, str)
-                            and _NAME.fullmatch(item_key)):
-                        name = key + '.' + item_key
+                    if item is current and isinstance(item_key, str) and _NAME.fullmatch(item_key):
+                        name = f'{key}.{item_key}'
                         break
             if name:
                 break
         if name is None:
-            siblings = [child for child in parent.children() if type(child) is type(current)]
-            name = type(current).__name__ + str(siblings.index(current))
+            siblings = [c for c in parent.children() if type(c) is type(current)]
+            name = f'{type(current).__name__}{siblings.index(current)}'
         parts.append(name)
         current = parent
         if isinstance(current, QApplication):
@@ -76,9 +84,7 @@ class _ActivityLogger(QObject):
         self._pressed = set()
         self._armed_by_level = {}
         self._app_thread = QApplication.instance().thread()
-        self._disarm_timer = QTimer(self)
-        self._disarm_timer.setSingleShot(True)
-        self._disarm_timer.setInterval(0)
+        self._disarm_timer = QTimer(self, singleShot=True, interval=0)
         self._disarm_timer.timeout.connect(self._clear_armed)
         self._gestures = weakref.WeakKeyDictionary()
         self._identifier_cache = weakref.WeakKeyDictionary()
@@ -97,30 +103,19 @@ class _ActivityLogger(QObject):
     def _level_buckets(self, level: int):
         buckets = self._armed_by_level.get(level)
         if buckets is None:
-            buckets = {
-                'actions': set(),
-                'menu_actions': set(),
-                'buttons': set(),
-                'tabs': set(),
-                'combos': set(),
-                'views': set(),
-            }
+            buckets = {name: set() for name in _BUCKET_NAMES}
             self._armed_by_level[level] = buckets
         return buckets
 
     def _arm(self, bucket_name: str, obj):
-        level = self._app_thread.loopLevel()
-        self._level_buckets(level)[bucket_name].add(obj)
+        self._level_buckets(self._app_thread.loopLevel())[bucket_name].add(obj)
         self._disarm_timer.start()
 
     def _consume_armed(self, bucket_name: str, obj) -> bool:
         for level in sorted(self._armed_by_level, reverse=True):
             bucket = self._armed_by_level[level][bucket_name]
             if obj in bucket:
-                if bucket_name == 'menu_actions':
-                    bucket.clear()
-                else:
-                    bucket.discard(obj)
+                bucket.clear() if bucket_name == 'menu_actions' else bucket.discard(obj)
                 return True
         return False
 
@@ -128,10 +123,9 @@ class _ActivityLogger(QObject):
         if force:
             self._armed_by_level.clear()
             return
-        current_level = self._app_thread.loopLevel()
-        for level in list(self._armed_by_level):
-            if level >= current_level:
-                self._armed_by_level.pop(level, None)
+        cur = self._app_thread.loopLevel()
+        for level in [lv for lv in self._armed_by_level if lv >= cur]:
+            self._armed_by_level.pop(level, None)
 
     def _cached_identifier(self, widget):
         try:
@@ -158,40 +152,31 @@ class _ActivityLogger(QObject):
             return
         extra = None
         if isinstance(obj, QAction):
-            signal = obj.triggered
-            handler = lambda checked=False, action=obj: self._action(action, checked)
+            signal, handler = obj.triggered, lambda checked=False, a=obj: self._triggered(a, checked, 'actions', 'menu_actions')
         elif isinstance(obj, QAbstractButton):
-            signal = obj.clicked
-            handler = lambda checked=False, button=obj: self._button(button, checked)
+            signal, handler = obj.clicked, lambda checked=False, b=obj: self._triggered(b, checked, 'buttons')
         elif isinstance(obj, QComboBox):
-            signal = obj.activated
-            handler = lambda index, combo=obj: self._combo(combo, index)
+            signal, handler = obj.activated, lambda idx, c=obj: self._combo(c, idx)
         elif isinstance(obj, (QSpinBox, QDoubleSpinBox)):
-            signal = obj.editingFinished
-            handler = lambda spin=obj: self._spin_finished(spin)
+            signal, handler = obj.editingFinished, lambda s=obj: self._range_finished(s, self._spin_start)
         elif (isinstance(obj, QLineEdit) and obj.echoMode() == QLineEdit.EchoMode.Normal
               and not isinstance(obj.parent(), QAbstractSpinBox)):
-            signal = obj.editingFinished
-            handler = lambda edit=obj: self._text_finished(edit)
-            extra_handler = lambda _text, edit=obj: self._text_dirty.add(edit)
+            signal, handler = obj.editingFinished, lambda e=obj: self._text_finished(e)
+            extra_handler = lambda _t, e=obj: self._text_dirty.add(e)
             obj.textEdited.connect(extra_handler)
             extra = (obj.textEdited, extra_handler)
         elif isinstance(obj, QAbstractItemView):
-            signal = obj.clicked
-            handler = lambda index, view=obj: self._item_clicked(view, index)
+            signal, handler = obj.clicked, lambda idx, v=obj: self._item_clicked(v, idx)
         elif isinstance(obj, QTabBar):
-            signal = obj.currentChanged
-            handler = lambda index, tabs=obj: self._tab_changed(tabs, index)
+            signal, handler = obj.currentChanged, lambda idx, t=obj: self._tab_changed(t, idx)
         elif isinstance(obj, QAbstractSlider):
-            signal = obj.sliderReleased
-            handler = lambda slider=obj: self._slider_finished(slider)
+            signal, handler = obj.sliderReleased, lambda s=obj: self._range_finished(s, self._slider_start)
         else:
             return
         logger_ref = weakref.ref(self)
 
-        def destroyed(_object=None):
-            logger = logger_ref()
-            if logger is not None:
+        def destroyed(_obj=None):
+            if (logger := logger_ref()) is not None:
                 logger._forget(obj)
 
         signal.connect(handler)
@@ -201,12 +186,10 @@ class _ActivityLogger(QObject):
 
     def _forget(self, obj):
         self._connections.pop(obj, None)
-        self._connected.discard(obj)
-        self._spin_start.pop(obj, None)
-        self._slider_start.pop(obj, None)
-        self._prelogged.discard(obj)
-        self._text_dirty.discard(obj)
-        self._pressed.discard(obj)
+        for store in (self._spin_start, self._slider_start):
+            store.pop(obj, None)
+        for s in (self._connected, self._prelogged, self._text_dirty, self._pressed):
+            s.discard(obj)
         for buckets in self._armed_by_level.values():
             for bucket in buckets.values():
                 bucket.discard(obj)
@@ -214,8 +197,7 @@ class _ActivityLogger(QObject):
     def stop(self):
         self._disarm_timer.stop()
         self._clear_armed(force=True)
-        app = QApplication.instance()
-        if app is not None:
+        if (app := QApplication.instance()) is not None:
             app.removeEventFilter(self)
         for obj, (signal, handler, destroyed, extra) in tuple(self._connections.items()):
             if sip.isdeleted(obj):
@@ -227,15 +209,9 @@ class _ActivityLogger(QObject):
                 obj.destroyed.disconnect(destroyed)
             except (TypeError, RuntimeError):
                 pass
-        self._connections.clear()
-        self._connected.clear()
-        self._spin_start.clear()
-        self._slider_start.clear()
-        self._text_dirty.clear()
-        self._prelogged.clear()
-        self._pressed.clear()
-        self._gestures.clear()
-        self._identifier_cache.clear()
+        for name in ('_connections', '_connected', '_spin_start', '_slider_start',
+                     '_text_dirty', '_prelogged', '_pressed', '_gestures', '_identifier_cache'):
+            getattr(self, name).clear()
 
     def _text_finished(self, edit):
         if edit in self._text_dirty:
@@ -250,39 +226,28 @@ class _ActivityLogger(QObject):
         if self._input_depth or self._consume_armed('tabs', tabs):
             self._record(tabs, index=int(index))
 
-    def _action(self, action, checked):
-        if action in self._prelogged:
-            self._prelogged.discard(action)
-        elif (self._input_depth or self._consume_armed('actions', action)
-              or self._consume_armed('menu_actions', action)):
-            self._record(action, **({'value': bool(checked)} if action.isCheckable() else {}))
-
-    def _button(self, button, checked):
-        if button in self._prelogged:
-            self._prelogged.discard(button)
-        elif self._input_depth or self._consume_armed('buttons', button):
-            self._record(button, **({'value': bool(checked)} if button.isCheckable() else {}))
+    def _triggered(self, obj, checked, *buckets):
+        if obj in self._prelogged:
+            self._prelogged.discard(obj)
+        elif self._input_depth or any(self._consume_armed(b, obj) for b in buckets):
+            self._record(obj, **({'value': bool(checked)} if obj.isCheckable() else {}))
 
     def _combo(self, combo, index):
         if self._input_depth or self._consume_armed('combos', combo):
             self._record(combo, index=int(index))
 
-    def _spin_finished(self, spin):
-        start = self._spin_start.pop(spin, None)
-        if start is not None and spin.value() != start:
-            self._record(spin, value=spin.value())
-
-    def _slider_finished(self, slider):
-        start = self._slider_start.pop(slider, None)
-        if start is not None and slider.value() != start:
-            self._record(slider, value=slider.value())
+    def _range_finished(self, widget, store):
+        start = store.pop(widget, None)
+        if start is not None and widget.value() != start:
+            self._record(widget, value=widget.value())
 
     def _finish_slider_later(self, slider):
-        reference = weakref.ref(slider)
+        ref = weakref.ref(slider)
+
         def finish():
-            widget = reference()
-            if widget is not None and not sip.isdeleted(widget):
-                self._slider_finished(widget)
+            if (widget := ref()) is not None and not sip.isdeleted(widget):
+                self._range_finished(widget, self._slider_start)
+
         QTimer.singleShot(0, finish)
 
     def _canvas_event(self, widget, event):
@@ -290,25 +255,29 @@ class _ActivityLogger(QObject):
         if kind == QEvent.Type.Wheel:
             angle, pixel = event.angleDelta(), event.pixelDelta()
             log_action('ui.gesture', control=self._cached_identifier(widget), action='scroll',
-                       angle_dx=angle.x(), angle_dy=angle.y(),
-                       pixel_dx=pixel.x(), pixel_dy=pixel.y())
+                       angle_dx=angle.x(), angle_dy=angle.y(), pixel_dx=pixel.x(), pixel_dy=pixel.y())
             return
+        point = event.position().toPoint()
         if kind == QEvent.Type.MouseButtonPress:
-            point = event.position().toPoint()
             self._gestures[widget] = []
             log_action('ui.gesture', control=self._cached_identifier(widget), action='press',
                        button=event.button().value, points=[[point.x(), point.y()]])
         elif kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease) and widget in self._gestures:
-            point = event.position().toPoint()
             points = self._gestures[widget]
             points.append([point.x(), point.y()])
             if len(points) >= 128 or kind == QEvent.Type.MouseButtonRelease:
                 log_action('ui.gesture', control=self._cached_identifier(widget),
-                           action='release' if kind == QEvent.Type.MouseButtonRelease else 'move',
-                           points=points)
+                           action='release' if kind == QEvent.Type.MouseButtonRelease else 'move', points=points)
                 self._gestures[widget] = []
             if kind == QEvent.Type.MouseButtonRelease:
                 self._gestures.pop(widget, None)
+
+    def _record_toggle(self, obj, exclusive: bool):
+        self._connect(obj)
+        self._prelogged.add(obj)
+        checked = obj.isChecked()
+        value = checked if checked and exclusive else not checked
+        self._record(obj, **({'value': value} if obj.isCheckable() else {}))
 
     def eventFilter(self, obj, event):
         kind = event.type()
@@ -330,8 +299,7 @@ class _ActivityLogger(QObject):
             for action in obj.actions():
                 self._connect(action)
             if kind == QEvent.Type.KeyPress:
-                active = obj.activeAction()
-                if active is not None:
+                if (active := obj.activeAction()) is not None:
                     self._connect(active)
                     self._arm('actions', active)
                 for action in obj.actions():
@@ -340,12 +308,8 @@ class _ActivityLogger(QObject):
         if isinstance(obj, QMenu) and kind == QEvent.Type.MouseButtonRelease:
             action = obj.actionAt(event.position().toPoint())
             if action is not None and action.isEnabled() and not action.isSeparator() and action.menu() is None:
-                self._connect(action)
-                self._prelogged.add(action)
-                checked = action.isChecked()
                 group = action.actionGroup()
-                value = checked if checked and group is not None and group.isExclusive() else not checked
-                self._record(action, **({'value': value} if action.isCheckable() else {}))
+                self._record_toggle(action, group is not None and group.isExclusive())
         if isinstance(obj, QAbstractButton):
             if kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
                 self._pressed.add(obj)
@@ -358,35 +322,22 @@ class _ActivityLogger(QObject):
                 except RuntimeError:
                     hit = obj.rect().contains(pos)
                 if pressed and obj.isEnabled() and hit:
-                    self._connect(obj)
-                    self._prelogged.add(obj)
-                    value = obj.isChecked() if obj.isChecked() and obj.autoExclusive() else not obj.isChecked()
-                    self._record(obj, **({'value': value} if obj.isCheckable() else {}))
+                    self._record_toggle(obj, obj.autoExclusive())
         current = obj
         while current is not None:
             self._connect(current)
-            if isinstance(current, QAbstractButton) and kind in (
-                    QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Shortcut):
-                self._arm('buttons', current)
-            elif isinstance(current, QTabBar) and kind in (
-                    QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.KeyPress):
-                self._arm('tabs', current)
-            elif isinstance(current, QComboBox):
-                self._arm('combos', current)
-            elif isinstance(current, QAbstractItemView) and kind in (
-                    QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick):
-                self._arm('views', current)
+            for cls, kinds, bucket in _ARM_RULES:
+                if isinstance(current, cls) and (kinds is None or kind in kinds):
+                    self._arm(bucket, current)
+                    break
             if isinstance(current, (QSpinBox, QDoubleSpinBox)):
                 if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
                     self._spin_start.setdefault(current, current.value())
                 break
             if isinstance(current, QAbstractSlider):
-                if kind == QEvent.Type.MouseButtonPress:
+                if kind in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress):
                     self._slider_start.setdefault(current, current.value())
-                elif kind == QEvent.Type.MouseButtonRelease:
-                    self._finish_slider_later(current)
-                elif kind == QEvent.Type.KeyPress:
-                    self._slider_start.setdefault(current, current.value())
+                if kind in (QEvent.Type.MouseButtonRelease, QEvent.Type.KeyPress):
                     self._finish_slider_later(current)
                 break
             current = current.parent()

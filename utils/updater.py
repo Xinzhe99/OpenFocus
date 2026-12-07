@@ -1,19 +1,18 @@
-"""Release update checker backed by the OpenFocus download mirror.
-
-Runs network calls on daemon threads and reports back through callbacks so
-the caller (UI) can decide how to present progress and results.
-"""
+"""Release update checker backed by the OpenFocus download mirror."""
+from contextlib import suppress
+from dataclasses import dataclass
+import hashlib
+from http.client import HTTPException
 import json
 import os
 import re
 import sys
 import threading
+from typing import Callable, Optional, Tuple
 import urllib.error
 import urllib.request
-from contextlib import suppress
-from dataclasses import dataclass
-from http.client import HTTPException
-from typing import Callable, Optional, Tuple
+
+from utils._http_client import read_bounded
 from utils.release_notes import LANGUAGES, RELEASE_NOTES, localized_bodies
 from utils.tls import open_url
 
@@ -22,18 +21,18 @@ RELEASES_PAGE_URL = "https://openfocus.top/#download"
 RELEASE_DOWNLOAD_URL = "https://openfocus.top/download/releases"
 SHA256_DIGEST_RE = re.compile(r"sha256:[0-9a-fA-F]{64}")
 _ASSET_SUFFIXES = {
-    "windows-setup": "setup.exe",
-    "windows-zip": "windows-x64.zip",
-    "macos-dmg": "macos.dmg",
-    "macos-zip": "macos-arm64.zip",
-    "linux-desktop": "linux-x86_64.tar.gz",
+    "windows-setup": "setup.exe", "windows-zip": "windows-x64.zip",
+    "macos-dmg": "macos.dmg", "macos-zip": "macos-arm64.zip", "linux-desktop": "linux-x86_64.tar.gz",
 }
-_PACKAGE_KINDS = {"windows-x64": "windows-zip", "macos-arm64": "macos-zip",
-                  "linux-x86_64": "linux-desktop"}
+_PACKAGE_KINDS = {"windows-x64": "windows-zip", "macos-arm64": "macos-zip", "linux-x86_64": "linux-desktop"}
 _INSTALLER_KINDS = {"windows-x64": "windows-setup", "macos-arm64": "macos-dmg"}
 _OFFICIAL_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?")
 REQUEST_TIMEOUT_S = 10
 _MAX_RELEASE_NOTES = 31
+_MAX_API_BYTES = 4 * 1024 * 1024
+_STRONG_ETAG = re.compile(r'"[\x21\x23-\x7e\x80-\xff]*"')
+_CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})", re.IGNORECASE)
+_MAX_PART_METADATA = 16 * 1024
 
 
 @dataclass(frozen=True)
@@ -75,7 +74,6 @@ def select_delta_asset(deltas, *, target_tag: str, current_version: str,
                        full_size: int, full_digest: str) -> Optional[DeltaOffer]:
     """Accept at most one exact-base patch from the version-pinned mirror."""
     from utils.release_delta import delta_name, platform_key
-
     platform = platform_key()
     if not platform or not isinstance(current_version, str) or not isinstance(target_tag, str):
         return None
@@ -100,127 +98,110 @@ def select_delta_asset(deltas, *, target_tag: str, current_version: str,
 
 
 def parse_version(tag: str) -> Optional[Tuple[int, ...]]:
-    """Return numeric components for a stable or beta version."""
     if not isinstance(tag, str):
         return None
     match = re.fullmatch(r"[vV]?([0-9]+(?:\.[0-9]+)*)(?:-beta\.([1-9][0-9]*))?", tag.strip())
-    return tuple(map(int, match.group(1).split('.'))) if match else None
+    return tuple(map(int, match.group(1).split("."))) if match else None
 
 
 def _beta_number(tag: str) -> Optional[int]:
     match = re.search(r"-beta\.([1-9][0-9]*)$", tag.strip())
     return int(match.group(1)) if match else None
 
+
 def is_beta(tag: str) -> bool:
-    """Recognize both actual beta tags and legacy numeric aliases."""
     return isinstance(tag, str) and bool(
-        re.search(r"-beta\.[1-9][0-9]*$", tag)
-        or re.search(r"\.999999999\.[1-9][0-9]*$", tag))
+        re.search(r"-beta\.[1-9][0-9]*$", tag) or re.search(r"\.999999999\.[1-9][0-9]*$", tag))
 
 
 def is_newer(latest_tag: str, current_version: str) -> bool:
-    latest = parse_version(latest_tag)
-    current = parse_version(current_version)
+    latest, current = parse_version(latest_tag), parse_version(current_version)
     if latest is None or current is None:
         return False
     width = max(len(latest), len(current))
-    latest += (0,) * (width - len(latest))
-    current += (0,) * (width - len(current))
+    latest, current = latest + (0,) * (width - len(latest)), current + (0,) * (width - len(current))
     if latest != current:
         return latest > current
     latest_beta, current_beta = _beta_number(latest_tag), _beta_number(current_version)
-    if current_beta is None:
-        return False
-    return latest_beta is None or latest_beta > current_beta
+    return False if current_beta is None else (latest_beta is None or latest_beta > current_beta)
 
 
 def _release_tags(release: dict) -> Optional[Tuple[str, str]]:
-    """Validate the legacy asset tag and its optional actual beta tag."""
     if not isinstance(release, dict):
         return None
     tag = release.get("tag")
     if not isinstance(tag, str) or not re.fullmatch(r"v[0-9]+(?:\.[0-9]+)*", tag):
         return None
     if "actual_tag" not in release:
-        if any(int(part) == 999999999 for part in tag[1:].split('.')):
-            return None
-        return tag, tag
+        return None if any(int(p) == 999999999 for p in tag[1:].split(".")) else (tag, tag)
     actual = release["actual_tag"]
     if not isinstance(actual, str):
         return None
     match = re.fullmatch(r"(v[0-9]+(?:\.[0-9]+)*)-beta\.([1-9][0-9]*)", actual)
-    if not match or tag != f"{match.group(1)}.999999999.{match.group(2)}":
-        return None
-    if any(int(part) == 999999999 for part in match.group(1)[1:].split('.')):
+    if (not match or tag != f"{match.group(1)}.999999999.{match.group(2)}"
+            or any(int(p) == 999999999 for p in match.group(1)[1:].split("."))):
         return None
     return tag, actual
 
 
 def _mirror_asset(release: dict, kind: str) -> Optional[dict]:
-    """Select a version-pinned mirror asset; never use remote URLs in metadata."""
-    tags = _release_tags(release)
-    if tags is None:
+    if (tags := _release_tags(release)) is None:
         return None
     tag, actual_tag = tags
-    suffix = _ASSET_SUFFIXES.get(kind)
-    assets = release.get("assets")
+    suffix, assets = _ASSET_SUFFIXES.get(kind), release.get("assets")
     asset = assets.get(kind) if isinstance(assets, dict) else None
     if not suffix or not isinstance(asset, dict):
         return None
-    name = f"OpenFocus-{tag}-{suffix}"
-    size = asset.get("size")
-    if asset.get("name") != name or type(size) is not int or size <= 0:
+    name, size, digest = f"OpenFocus-{tag}-{suffix}", asset.get("size"), asset.get("digest")
+    if (asset.get("name") != name or type(size) is not int or size <= 0
+            or not isinstance(digest, str) or not SHA256_DIGEST_RE.fullmatch(digest)):
         return None
-    digest = asset.get("digest")
-    if not isinstance(digest, str) or not SHA256_DIGEST_RE.fullmatch(digest):
-        return None
-    return {"name": name, "url": f"{RELEASE_DOWNLOAD_URL}/{actual_tag}/{kind}",
-            "size": size, "digest": digest}
+    return {"name": name, "url": f"{RELEASE_DOWNLOAD_URL}/{actual_tag}/{kind}", "size": size, "digest": digest}
 
 
 def find_portable_zip_asset(release: dict) -> Optional[dict]:
-    """Platform archive used by the in-app one-click update flow."""
     return _mirror_asset(release, platform_asset_kinds()[0])
 
 
 def find_installer_asset(release: dict) -> Optional[dict]:
-    """Pick the installer for this platform from mirrored release metadata."""
     return _mirror_asset(release, platform_asset_kinds()[1])
 
 
-def fetch_latest_release(include_beta: bool = False, *, current_version: str = "") -> Tuple[bool, str, str, Optional[dict], Optional[dict], list]:
-    """Return the selected release, platform assets, and notes."""
-    channel = "beta" if include_beta else "stable"
-    data = _api_get(f"{RELEASES_API_URL}?channel={channel}")
-    tags = _release_tags(data)
-    if tags is None:
+def fetch_latest_release(include_beta: bool = False, *,
+                         current_version: str = "") -> Tuple[bool, str, str, Optional[dict], Optional[dict], list]:
+    data = _api_get(f"{RELEASES_API_URL}?channel={'beta' if include_beta else 'stable'}")
+    if (tags := _release_tags(data)) is None:
         raise ValueError("Invalid update metadata")
     _, tag = tags
     if not include_beta and (is_beta(tag) or is_beta(data.get("tag", ""))):
         raise ValueError("Beta update returned for stable channel")
-    releases = data.get("releases")
-    if not isinstance(releases, list):
-        releases = []
+    releases = data.get("releases") if isinstance(data.get("releases"), list) else []
     if not include_beta:
-        releases = [item for item in releases if isinstance(item, dict)
-                    and not is_beta(item.get("tag_name", ""))]
+        releases = [item for item in releases if isinstance(item, dict) and not is_beta(item.get("tag_name", ""))]
     package = find_portable_zip_asset(data)
     if package and current_version:
         package["delta"] = select_delta_asset(
             data.get("deltas"), target_tag=tag, current_version=current_version,
-            full_size=package["size"], full_digest=package["digest"])
+            full_size=package["size"], full_digest=package["digest"],
+        )
     return True, tag, RELEASES_PAGE_URL, find_installer_asset(data), package, releases
 
 
-def _md_to_plain(md: str) -> str:
-    """Tiny markdown -> plain text for the update dialog's rich label.
+_MD_RULES = (
+    (re.compile(r"^\s{0,3}#{1,6}\s*"), ""),
+    (re.compile(r"`{1,3}([^`]*)`{1,3}"), r"\1"),
+    (re.compile(r"\[([^\]]+)\]\((https?://[^\s)]+)\)"), r"\1 (\2)"),
+    (re.compile(r"\*\*([^*]+)\*\*"), r"\1"),
+    (re.compile(r"__([^_]+)__"), r"\1"),
+    (re.compile(r"(?<!\w)\*([^*\n]+)\*(?!\w)"), r"\1"),
+    (re.compile(r"^\s*[-*+]\s+"), "• "),
+    (re.compile(r"^\s*\d+\.\s+"), lambda m: m.group().strip()),
+    (re.compile(r"^\s*>\s?"), ""),
+)
 
-    Release notes are markdown; QLabel(setText) would show the raw source.
-    This is not a full renderer: headings/lists/inline code/table pipes are
-    neutralized, line breaks and indentation kept.
-    """
-    out = []
-    in_code = False
+
+def _md_to_plain(md: str) -> str:
+    out, in_code = [], False
     for line in (md or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if line.strip().startswith("```"):
             in_code = not in_code
@@ -228,36 +209,18 @@ def _md_to_plain(md: str) -> str:
         if in_code:
             out.append("    " + line.strip())
             continue
-        line = re.sub(r"^\s{0,3}#{1,6}\s*", "", line)
-        line = re.sub(r"`{1,3}([^`]*)`{1,3}", r"\1", line)
-        line = re.sub(r"\[([^\]]+)\]\((https?://[^\s)]+)\)", r"\1 (\2)", line)
-        line = re.sub(r"\*\*([^*]+)\*\*", r"\1", line)
-        line = re.sub(r"__([^_]+)__", r"\1", line)
-        line = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", line)
-        line = re.sub(r"^\s*[-*+]\s+", "• ", line)
-        line = re.sub(r"^\s*\d+\.\s+", lambda m: m.group().strip(), line)
-        line = re.sub(r"^\s*>\s?", "", line)
-        line = line.replace("|", " ")
-        line = re.sub(r" {2,}", "  ", line)
-        out.append(line)
+        for pat, repl in _MD_RULES:
+            line = pat.sub(repl, line)
+        out.append(re.sub(r" {2,}", "  ", line.replace("|", " ")))
     text = "\n".join(out).strip()
     return text if text else (md or "").strip()
 
 
-_MAX_API_BYTES = 4 * 1024 * 1024
-
-
 def _api_get(url: str, timeout: int = REQUEST_TIMEOUT_S) -> Optional[dict]:
-    req = urllib.request.Request(
-        url,
-        headers={"Accept": "application/json", "User-Agent": "OpenFocus"},
-    )
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "OpenFocus"})
     with open_url(urllib.request.urlopen, req, timeout=timeout) as resp:
-        raw = resp.read(_MAX_API_BYTES + 1)
-        if len(raw) > _MAX_API_BYTES:
-            raise ValueError("Invalid update metadata")
-        data = json.loads(raw.decode("utf-8"))
-        if not isinstance(data, dict):
+        raw = read_bounded(resp, _MAX_API_BYTES)
+        if raw is None or not isinstance(data := json.loads(raw.decode("utf-8")), dict):
             raise ValueError("Invalid update metadata")
         return data
 
@@ -276,80 +239,64 @@ def _note_key(tag: str) -> tuple:
 
 def release_note_entries(current_version: str, latest_tag: str, releases,
                          max_releases: int = _MAX_RELEASE_NOTES) -> list:
-    """Keep bounded, sorted language-neutral notes for later UI selection.
-
-    The mirror may contain explicit ``body_i18n`` dictionaries or GitHub
-    language blocks. Bundled translations cover the current shipped release
-    even when an older mirror still has only its English GitHub body.
-    """
     if not parse_version(latest_tag) or max_releases <= 0:
         return []
-    candidates = {}
-    bundled_by_version = {_note_version(version): bodies
-                          for version, bodies in RELEASE_NOTES.items()}
+    candidates, bundled_by_version = {}, {_note_version(v): bodies for v, bodies in RELEASE_NOTES.items()}
+    in_window = lambda ver: not ((parse_version(current_version) and not is_newer(ver, current_version))
+                                 or is_newer(ver, latest_tag))
     for item in releases if isinstance(releases, list) else []:
         if not isinstance(item, dict):
             continue
         tag = item.get("tag_name")
         if not isinstance(tag, str) or not re.fullmatch(r"[vV]?[0-9]+(?:\.[0-9]+)*(?:-beta\.[1-9][0-9]*)?", tag):
             continue
-        alias = re.fullmatch(r"(v[0-9]+(?:\.[0-9]+)*)\.999999999\.([1-9][0-9]*)", tag)
-        if alias:
+        if alias := re.fullmatch(r"(v[0-9]+(?:\.[0-9]+)*)\.999999999\.([1-9][0-9]*)", tag):
             actual = f"{alias.group(1)}-beta.{alias.group(2)}"
             if _release_tags({"tag": tag, "actual_tag": actual}) is None:
                 continue
             tag = actual
-        if ((parse_version(current_version) and not is_newer(tag, current_version))
-                or is_newer(tag, latest_tag)):
+        if not in_window(tag):
             continue
-        body = item.get("body", "")
-        body = body if isinstance(body, str) else ""
+        body = item.get("body", "") if isinstance(item.get("body", ""), str) else ""
         translations = localized_bodies(body)
-        supplied = item.get("body_i18n")
-        if isinstance(supplied, dict):
-            translations.update({lang: text.strip() for lang, text in supplied.items()
-                                 if lang in LANGUAGES and isinstance(text, str)
-                                 and text.strip()})
+        if isinstance(supplied := item.get("body_i18n"), dict):
+            translations.update({
+                lang: text.strip() for lang, text in supplied.items()
+                if lang in LANGUAGES and isinstance(text, str) and text.strip()
+            })
         bundled = bundled_by_version.get(_note_version(tag), {}) if _beta_number(tag) is None else {}
         translations = {**bundled, **translations}
         if localized_bodies(body):
             body = translations.get("en", "")
-        entry = {"tag_name": tag, "body": body.strip()[:12000],
-                 "body_i18n": {lang: text[:12000]
-                               for lang, text in translations.items()}}
-        key = _note_key(tag)
+        entry = {
+            "tag_name": tag, "body": body.strip()[:12000],
+            "body_i18n": {lang: text[:12000] for lang, text in translations.items()},
+        }
         if entry["body"] or entry["body_i18n"]:
-            candidates.setdefault(key, entry)
+            candidates.setdefault(_note_key(tag), entry)
     for version, translations in RELEASE_NOTES.items():
-        if ((parse_version(current_version) and not is_newer(version, current_version))
-                or is_newer(version, latest_tag)):
-            continue
-        key = _note_key(version)
-        candidates.setdefault(key, {"tag_name": "v" + version, "body": "",
-                                    "body_i18n": dict(translations)})
-    return [candidates[key] for key in sorted(candidates, reverse=True)
-            if candidates[key]["body"] or candidates[key]["body_i18n"]][:max_releases]
+        if in_window(version):
+            candidates.setdefault(_note_key(version), {
+                "tag_name": "v" + version, "body": "", "body_i18n": dict(translations),
+            })
+    return [candidates[k] for k in sorted(candidates, reverse=True)
+            if candidates[k]["body"] or candidates[k]["body_i18n"]][:max_releases]
 
 
 def format_release_notes(current_version: str, latest_tag: str, releases,
                          language: str = "en", max_releases: int = _MAX_RELEASE_NOTES) -> str:
-    """Render retained release data without network access or Qt imports."""
-    language = str(language).lower().replace("-", "_").split("_")[0]
+    lang = str(language).lower().replace("-", "_").split("_")[0]
     blocks = []
     for item in release_note_entries(current_version, latest_tag, releases, max_releases):
         bodies = item["body_i18n"]
-        body = bodies.get(language) or bodies.get("en") or item["body"]
-        if body:
-            source = "https://github.com/Xinzhe99/OpenFocus/releases/tag/v" + item["tag_name"].lstrip("vV")
-            blocks.append(item["tag_name"].lstrip("vV") + "\n" + source
-                          + "\n\n" + _md_to_plain(body))
+        if body := (bodies.get(lang) or bodies.get("en") or item["body"]):
+            ver = item["tag_name"].lstrip("vV")
+            blocks.append(f"{ver}\nhttps://github.com/Xinzhe99/OpenFocus/releases/tag/v{ver}\n\n{_md_to_plain(body)}")
     return "\n\n".join(blocks)
 
 
-def fetch_release_notes(current_version: str, latest_tag: str,
-                        max_releases: int = _MAX_RELEASE_NOTES, timeout: int = 3,
-                        releases=None, language: str = "en") -> str:
-    """Fetch if necessary, then select actual text in the requested language."""
+def fetch_release_notes(current_version: str, latest_tag: str, max_releases: int = _MAX_RELEASE_NOTES,
+                        timeout: int = 3, releases=None, language: str = "en") -> str:
     if not parse_version(latest_tag) or max_releases <= 0:
         return ""
     if releases is None:
@@ -358,8 +305,7 @@ def fetch_release_notes(current_version: str, latest_tag: str,
         except Exception:
             return ""
         releases = data.get("releases", []) if isinstance(data, dict) else []
-    return format_release_notes(current_version, latest_tag, releases,
-                                language, max_releases)
+    return format_release_notes(current_version, latest_tag, releases, language, max_releases)
 
 
 class DownloadCancelled(Exception):
@@ -368,11 +314,6 @@ class DownloadCancelled(Exception):
 
 class DownloadIntegrityError(ValueError):
     """The response bytes or metadata do not match the release asset."""
-
-
-_STRONG_ETAG = re.compile(r'"[\x21\x23-\x7e\x80-\xff]*"')
-_CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})", re.IGNORECASE)
-_MAX_PART_METADATA = 16 * 1024
 
 
 def _download_length(raw: Optional[str]) -> Optional[int]:
@@ -417,8 +358,7 @@ def _matching_download_range(response, offset, size, etag, response_url):
             and headers.get("Content-Encoding", "identity").strip().lower() == "identity")
 
 
-def _write_download_response(response, paths, offset, expected_size, identity,
-                             on_progress, check_cancelled):
+def _write_download_response(response, paths, offset, expected_size, identity, on_progress, check_cancelled):
     part_path, metadata_path = paths
     length = _download_length(response.headers.get("Content-Length"))
     metadata = ""
@@ -436,9 +376,7 @@ def _write_download_response(response, paths, offset, expected_size, identity,
             if len(metadata) > _MAX_PART_METADATA:
                 metadata = ""
 
-    done = offset
-    total = expected_size or length or 0
-    resumable = bool(offset or metadata)
+    done, total, resumable = offset, expected_size or length or 0, bool(offset or metadata)
     with open(part_path, "ab" if offset else "wb") as output:
         if metadata:
             with open(metadata_path, "w", encoding="utf-8") as metadata_file:
@@ -460,26 +398,13 @@ def _write_download_response(response, paths, offset, expected_size, identity,
                     on_progress(done, total)
 
 
-def download_to_file(url: str, dest_path: str,
-                     on_progress: Callable[[int, int], None] = None,
+def download_to_file(url: str, dest_path: str, on_progress: Callable[[int, int], None] = None,
                      should_cancel: Callable[[], bool] = None, *,
                      expected_size: int = 0, expected_digest: str = "") -> bool:
-    """Stream a download to dest_path on the CALLING thread (blocking).
-
-    Intended to run inside a QThread. on_progress(received, total) fires
-    after every chunk in this thread — wrap it in a signal before touching
-    any UI. Raises on network/IO errors.
-
-    Cancellation discards the partial. A transfer interrupted by the network
-    can be resumed on the next call if its release size, SHA-256, URL and
-    strong HTTP validator are still applicable. Integrity checks run before
-    publication, including on a resumed download.
-    """
     part_path = dest_path + ".part"
     metadata_path = part_path + ".json"
-    identity = None
-    if expected_size > 0 and SHA256_DIGEST_RE.fullmatch(expected_digest or ""):
-        identity = {"url": url, "size": expected_size, "digest": expected_digest.lower()}
+    identity = ({"url": url, "size": expected_size, "digest": expected_digest.lower()}
+                if expected_size > 0 and SHA256_DIGEST_RE.fullmatch(expected_digest or "") else None)
 
     def check_cancelled():
         if should_cancel is not None and should_cancel():
@@ -514,7 +439,8 @@ def download_to_file(url: str, dest_path: str,
                             response, offset, expected_size, etag, response_url)):
                         done, total, resumable, read_error = _write_download_response(
                             response, (part_path, metadata_path), offset if status == 206 else 0,
-                            expected_size, identity, on_progress, check_cancelled)
+                            expected_size, identity, on_progress, check_cancelled,
+                        )
                         break
                     if not offset:
                         raise DownloadIntegrityError("Installer size does not match release metadata")
@@ -530,13 +456,8 @@ def download_to_file(url: str, dest_path: str,
             if expected_size and not keep_partial:
                 raise DownloadIntegrityError("Installer size does not match release metadata")
             raise RuntimeError(f"download truncated: {done} of {total} bytes")
-        if expected_digest:
-            try:
-                verified = verify_file_digest(part_path, expected_digest, should_cancel)
-            except DownloadCancelled as exc:
-                raise DownloadCancelled("download cancelled") from exc
-            if verified is not True:
-                raise DownloadIntegrityError("Installer SHA-256 does not match release metadata")
+        if expected_digest and verify_file_digest(part_path, expected_digest, should_cancel) is not True:
+            raise DownloadIntegrityError("Installer SHA-256 does not match release metadata")
         check_cancelled()
         with suppress(FileNotFoundError):
             os.unlink(metadata_path)
@@ -549,98 +470,50 @@ def download_to_file(url: str, dest_path: str,
     return True
 
 
-def verify_file_digest(path: str, digest: str,
-                       should_cancel: Callable[[], bool] = None) -> Optional[bool]:
-    """Check a downloaded file against its published digest ("sha256:<hex>").
-
-    Returns True/False on a definite result, None when no usable digest was
-    published (older releases) — callers skip verification then rather than
-    blocking the update.
-    """
-    import hashlib
-    import re
-    digest = str(digest or "").strip()
-    if not digest:
+def verify_file_digest(path: str, digest: str, should_cancel: Callable[[], bool] = None) -> Optional[bool]:
+    match = re.match(r"^(?:sha256[:=])?([0-9a-fA-F]{64})$", str(digest or "").strip())
+    if not match:
         return None
-    m = re.match(r"^sha256[:=]?([0-9a-fA-F]{64})$", digest)
-    bare = re.match(r"^([0-9a-fA-F]{64})$", digest)
-    if m:
-        expected = m.group(1).lower()
-    elif bare:
-        expected = bare.group(1).lower()
-    else:
-        return None
-    h = hashlib.sha256()
+    expected, h = match.group(1).lower(), hashlib.sha256()
     with open(path, "rb") as f:
-        while True:
+        while chunk := f.read(1024 * 1024):
             if should_cancel is not None and should_cancel():
                 raise DownloadCancelled("verification cancelled")
-            chunk = f.read(1024 * 1024)
-            if not chunk:
-                break
             h.update(chunk)
     return h.hexdigest() == expected
 
 
 def download_verified_installer(url: str, dest_path: str, *, digest: str, size: int,
                                 on_progress=None, should_cancel=None) -> None:
-    """Publish the installer only after both release integrity checks pass."""
-    if (type(size) is not int or size <= 0 or not isinstance(digest, str)
-            or not SHA256_DIGEST_RE.fullmatch(digest)):
+    if type(size) is not int or size <= 0 or not isinstance(digest, str) or not SHA256_DIGEST_RE.fullmatch(digest):
         raise ValueError("Installer verification metadata is missing or invalid")
-    download_to_file(url, dest_path, on_progress, should_cancel,
-                     expected_size=size, expected_digest=digest)
+    download_to_file(url, dest_path, on_progress, should_cancel, expected_size=size, expected_digest=digest)
 
 
-def download_async(url: str, dest_path: str,
-                   on_progress: Callable[[int, int], None],
+def download_async(url: str, dest_path: str, on_progress: Callable[[int, int], None],
                    on_done: Callable[[bool, str], None]) -> None:
-    """Daemon-thread wrapper kept for non-UI callers.
-
-    UI code must prefer download_to_file inside a QThread: the callbacks
-    here run on the worker thread and may not touch widgets.
-    """
-
     def worker():
         try:
             download_to_file(url, dest_path, on_progress)
             on_done(True, dest_path)
         except Exception as exc:
             on_done(False, str(exc))
-
     threading.Thread(target=worker, daemon=True, name="update-download").start()
 
 
 def check_async(current_version: str, on_result: Callable[..., None], quiet: bool = False,
                 include_beta: bool = False, *, with_offer: bool = False) -> None:
-    """Check for updates off-thread.
-
-    on_result receives (state, tag, download_url) where state is:
-      - "update": a newer release exists (tag holds the new version)
-      - "latest": the current version is the newest
-      - "error":  the check could not be completed (offline, API failure)
-
-    With quiet=True the "latest" and "error" states are not reported (used
-    for the automatic startup check, which must stay silent unless there is
-    something to install).
-
-    For an update the callback also receives the mirror package and installer
-    URLs, the package SHA-256 digest, and language-neutral release-note entries.
-    With with_offer=True it also receives the immutable package and installer offers.
-    """
-
     def worker():
         try:
             options = {"current_version": current_version} if with_offer else {}
             ok, tag, url, asset, portable_zip, releases = fetch_latest_release(include_beta, **options)
             if not ok:
                 raise ValueError("Invalid update metadata")
-            setup_url = (asset or {}).get("url", "")
-            zip_url = (portable_zip or {}).get("url", "")
+            setup_url, zip_url = (asset or {}).get("url", ""), (portable_zip or {}).get("url", "")
             zip_digest = (portable_zip or {}).get("digest", "")
-            if ok and is_newer(tag, current_version):
-                notes = release_note_entries(current_version, tag, releases)
-                args = ("update", tag, url, zip_url, setup_url, zip_digest, notes)
+            if is_newer(tag, current_version):
+                args = ("update", tag, url, zip_url, setup_url, zip_digest,
+                        release_note_entries(current_version, tag, releases))
                 if with_offer:
                     offer = UpdateOffer(tag, zip_url, zip_digest, portable_zip.get("size", 0),
                                         portable_zip.get("delta")) if portable_zip else None
@@ -653,5 +526,4 @@ def check_async(current_version: str, on_result: Callable[..., None], quiet: boo
         except Exception:
             if not quiet:
                 on_result("error", "", RELEASES_PAGE_URL)
-
     threading.Thread(target=worker, daemon=True, name="update-check").start()

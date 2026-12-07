@@ -86,11 +86,16 @@ def test_checkpoint_roundtrip_undo_redo_and_branch(tmp_path, dtype):
     np.testing.assert_array_equal(original_again.working, current)
 
 
-def test_changed_source_and_cancel_never_modify_current_document(tmp_path):
-    source = document(np.uint16)
-    stroke(source, 'source', 0, [(10, 10), (20, 20)])
+def _edited_checkpoint(tmp_path, dtype):
+    doc = document(dtype)
+    stroke(doc, 'source', 0, [(10, 10), (20, 20)])
     path = tmp_path / 'history.ofretouch'
-    source.save_checkpoint(path)
+    doc.save_checkpoint(path)
+    return doc, path
+
+
+def test_changed_source_and_cancel_never_modify_current_document(tmp_path):
+    _, path = _edited_checkpoint(tmp_path, np.uint16)
     target = document(np.uint16)
     stroke(target, 'source', 1, [(5, 5), (6, 6)])
     before = target.working.copy()
@@ -106,10 +111,7 @@ def test_changed_source_and_cancel_never_modify_current_document(tmp_path):
 
 
 def test_geometry_and_malformed_operation_are_rejected_without_edits(tmp_path):
-    source = document(np.uint8)
-    stroke(source, 'source', 0, [(10, 10), (20, 20)])
-    path = tmp_path / 'history.ofretouch'
-    source.save_checkpoint(path)
+    _, path = _edited_checkpoint(tmp_path, np.uint8)
     target = document(np.uint8)
     target.frames[0].offset_x = 1
     with pytest.raises(ValueError):
@@ -250,10 +252,7 @@ def test_save_rejects_history_that_does_not_match_replay(tmp_path):
 def test_low_memory_preserves_checkpoint_and_current_edits(tmp_path, monkeypatch):
     from core import resource_policy
 
-    doc = document(np.uint16)
-    stroke(doc, 'source', 0, [(10, 10), (20, 20)])
-    path = tmp_path / 'history.ofretouch'
-    doc.save_checkpoint(path)
+    doc, path = _edited_checkpoint(tmp_path, np.uint16)
     saved = path.read_bytes()
     before = doc.working.copy()
     snapshot = resource_policy.ResourceSnapshot(
@@ -272,16 +271,20 @@ def test_low_memory_preserves_checkpoint_and_current_edits(tmp_path, monkeypatch
     assert doc.can_undo
 
 
-def test_legacy_empty_stroke_retains_its_history_through_migration(tmp_path):
+def _legacy_record(doc, operation):
     from utils.retouch_checkpoint import provenance
 
+    return {'version': 1, **provenance(doc), 'operations': [operation],
+            'cursor': 1, 'undo_count': 1, 'redo_count': 0,
+            'max_strokes': 100, 'max_bytes': doc.history.max_bytes}
+
+
+def test_legacy_empty_stroke_retains_its_history_through_migration(tmp_path):
     doc = document(np.uint16)
     operation = {'type': 'stroke', 'frame': 0, 'tool': 'restore',
                  'diameter': 9, 'hardness': 0.6, 'opacity': 0.7,
                  'exposure': 0.5, 'points': [[10, 10], [12, 12]]}
-    record = {'version': 1, **provenance(doc), 'operations': [operation],
-              'cursor': 1, 'undo_count': 1, 'redo_count': 0,
-              'max_strokes': 100, 'max_bytes': doc.history.max_bytes}
+    record = _legacy_record(doc, operation)
     path = tmp_path / 'legacy-empty.ofretouch'
     path.write_text(json.dumps(record), encoding='utf-8')
     doc.load_checkpoint(path)
@@ -378,13 +381,9 @@ def test_extended_tones_undo_replay_and_cancel(tmp_path):
 
 
 def test_legacy_tone_checkpoint_and_invalid_new_fields(tmp_path):
-    from utils.retouch_checkpoint import provenance
-
     doc = document(np.uint8)
     operation = {'type': 'tones', 'exposure': .3, 'contrast': -.2}
-    record = {'version': 1, **provenance(doc), 'operations': [operation],
-              'cursor': 1, 'undo_count': 1, 'redo_count': 0,
-              'max_strokes': 100, 'max_bytes': doc.history.max_bytes}
+    record = _legacy_record(doc, operation)
     path = tmp_path / 'legacy.json'
     path.write_text(json.dumps(record), encoding='utf-8')
     doc.load_checkpoint(path)

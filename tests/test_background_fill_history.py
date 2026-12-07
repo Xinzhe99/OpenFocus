@@ -1,11 +1,16 @@
 """Background diagnostics and exact checkpoint replay through document consumers."""
 import gc
+import io
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
+import threading
+import warnings
 import weakref
+import zipfile
 
 import cv2
 import numpy as np
@@ -13,7 +18,10 @@ import pytest
 
 from core.background_fill import BackgroundFillResult, MissingData, missing_data_overlay
 from core.render_context import build_render_context
+from core.resource_policy import ResourceLimitError
+from tests.test_background_fill import _scene
 import utils.retouch as retouch
+import utils.retouch_checkpoint as checkpoints
 
 
 def _document(base=None, frames=None, **limits):
@@ -63,6 +71,27 @@ def _assert_state(left, right):
             np.testing.assert_array_equal(expected, actual)
 
 
+def _save_and_reload(doc, path, base=None, frames=None):
+    doc.save_checkpoint(path)
+    fresh = _document(base, frames)
+    fresh.load_checkpoint(path)
+    _assert_state(doc, fresh)
+    return fresh
+
+
+def _save_soft_checkpoint(tmp_path, name):
+    source = _document()
+    assert source.auto_background('soft') == 'committed'
+    path = tmp_path / name
+    source.save_checkpoint(path)
+    return source, path, path.read_bytes()
+
+
+def _assert_clean_abort(target, pixels, fill):
+    np.testing.assert_array_equal(target.working, pixels)
+    assert target.background_fill is fill and target.can_undo
+
+
 def test_noop_maps_export_and_checkpoint_without_dirty_or_undo(tmp_path, controlled_background):
     doc = _document()
     assert doc.auto_background() == 'empty'
@@ -72,11 +101,7 @@ def test_noop_maps_export_and_checkpoint_without_dirty_or_undo(tmp_path, control
     assert fill is not None
     overlay = missing_data_overlay(doc.working, fill.missing)
     assert overlay.shape == doc.working.shape and not np.array_equal(overlay, doc.working)
-    path = tmp_path / 'analysis.ofretouch'
-    doc.save_checkpoint(path)
-    fresh = _document()
-    fresh.load_checkpoint(path)
-    _assert_state(doc, fresh)
+    fresh = _save_and_reload(doc, tmp_path / 'analysis.ofretouch')
     assert doc.adjust_tones(0.2, 0) == 'committed'
     assert doc.undo()
     assert fresh.adjust_tones(0.2, 0) == 'committed'
@@ -93,11 +118,7 @@ def test_noop_analysis_follows_undo_redo_restore_and_replaced_branch(tmp_path, c
     assert doc.undo()
     for expected, actual in zip(no_op_maps, _maps(doc)):
         np.testing.assert_array_equal(expected, actual)
-    path = tmp_path / 'with-redo.ofretouch'
-    doc.save_checkpoint(path)
-    fresh = _document()
-    fresh.load_checkpoint(path)
-    _assert_state(doc, fresh)
+    fresh = _save_and_reload(doc, tmp_path / 'with-redo.ofretouch')
     assert doc.redo() and fresh.redo()
     _assert_state(doc, fresh)
     assert fresh.restore_all() and fresh.background_fill is None
@@ -107,11 +128,7 @@ def test_noop_analysis_follows_undo_redo_restore_and_replaced_branch(tmp_path, c
     assert not fresh.can_redo
     for expected, actual in zip(no_op_maps, _maps(fresh)):
         np.testing.assert_array_equal(expected, actual)
-    branch = tmp_path / 'branch.ofretouch'
-    fresh.save_checkpoint(branch)
-    again = _document()
-    again.load_checkpoint(branch)
-    _assert_state(fresh, again)
+    again = _save_and_reload(fresh, tmp_path / 'branch.ofretouch')
     assert again.undo() and fresh.undo()
     _assert_state(fresh, again)
 
@@ -129,11 +146,7 @@ def test_tiny_history_releases_unreachable_maps_but_preserves_baseline(tmp_path,
     assert references[-2]() is not None and references[-1]() is not None
     assert doc.undo() and not doc.can_undo
     np.testing.assert_array_equal(doc.background_fill.missing.background, references[-2]())
-    path = tmp_path / 'evicted.ofretouch'
-    doc.save_checkpoint(path)
-    fresh = _document()
-    fresh.load_checkpoint(path)
-    _assert_state(doc, fresh)
+    fresh = _save_and_reload(doc, tmp_path / 'evicted.ofretouch')
     assert doc.redo() and fresh.redo()
     _assert_state(doc, fresh)
 
@@ -144,16 +157,15 @@ def test_insufficient_diagnostic_budget_rejects_atomically(controlled_background
     pixels, fill = doc.working.copy(), doc.background_fill
     # The changed image's before/after maps alone cannot share this budget.
     assert doc.auto_background('sharp') == 'oversize'
-    np.testing.assert_array_equal(doc.working, pixels)
-    assert doc.background_fill is fill and doc.can_undo and not doc.can_redo
+    _assert_clean_abort(doc, pixels, fill)
+    assert not doc.can_redo
     assert doc.undo()
     np.testing.assert_array_equal(doc.working, doc.base)
     assert not doc.is_dirty and doc.background_fill is None
     small = _document(max_bytes=64 * 64 * 3)
     assert small.auto_background() == 'oversize'
     assert not small.is_dirty and not small.can_undo and small.background_fill is None
-    high_depth = _document(np.full((64, 64, 3), 80, np.uint16),
-                           max_bytes=64 * 64 * 4)
+    high_depth = _document(np.full((64, 64, 3), 80, np.uint16), max_bytes=64 * 64 * 4)
     assert high_depth.auto_background() == 'empty'
     assert high_depth.background_fill is not None
     assert not high_depth.is_dirty and not high_depth.can_undo
@@ -173,16 +185,13 @@ def test_cancelled_application_preserves_pixels_maps_and_redo(controlled_backgro
 
 
 def test_mask_memory_rejection_precedes_materialization(monkeypatch):
-    from core.resource_policy import ResourceLimitError
     doc = _document()
     for frame in doc.frames:
         frame.aligned = True
-        def forbidden():
-            pytest.fail('validity mask was allocated before resource admission')
-        monkeypatch.setattr(frame, 'valid_mask', forbidden)
-    def reject(required):
-        raise ResourceLimitError('bounded test budget')
-    monkeypatch.setattr('core.resource_policy.require_memory', reject)
+        monkeypatch.setattr(frame, 'valid_mask',
+                            lambda: pytest.fail('validity mask was allocated before resource admission'))
+    monkeypatch.setattr('core.resource_policy.require_memory',
+                        lambda _required: (_ for _ in ()).throw(ResourceLimitError('bounded test budget')))
     with pytest.raises(ResourceLimitError):
         doc.auto_background()
     assert not doc.is_dirty and not doc.can_undo and doc.background_fill is None
@@ -190,27 +199,7 @@ def test_mask_memory_rejection_precedes_materialization(monkeypatch):
 
 @pytest.fixture(scope='module')
 def native_scene():
-    rng = np.random.default_rng(719)
-    height, width = 256, 320
-    yy, xx = np.mgrid[:height, :width]
-    disc = ((xx - width * 0.45) ** 2 + (yy - height * 0.5) ** 2 < 57 ** 2).astype(np.float32)
-    subject = np.clip(150 + 60 * rng.standard_normal((height, width, 3)), 0, 255).astype(np.float32)
-    subject[..., 0] *= 0.6
-    background = cv2.GaussianBlur(rng.standard_normal((height, width, 3)).astype(np.float32), (0, 0), 1.2)
-    background = np.clip(90 + 140 * background, 0, 255)
-    frames, energies = [], []
-    for index in range(5):
-        subject_sigma = 0.3 + 1.4 * abs(index - 1)
-        mask = cv2.GaussianBlur(disc, (0, 0), subject_sigma)[..., None]
-        sharp = cv2.GaussianBlur(subject, (0, 0), subject_sigma)
-        soft = cv2.GaussianBlur(background, (0, 0), 4 + 1.2 * (4 - index))
-        frame = sharp * mask + soft * (1 - mask) + rng.normal(0, 2, subject.shape)
-        frames.append(np.clip(frame, 0, 255).astype(np.uint8))
-        gray = cv2.cvtColor(frame.astype(np.float32), cv2.COLOR_BGR2GRAY)
-        lap = cv2.Laplacian(gray, cv2.CV_32F)
-        energies.append(cv2.GaussianBlur(lap * lap, (0, 0), 4))
-    best = np.argmax(np.stack(energies), axis=0)
-    fused = np.take_along_axis(np.stack(frames), best[None, ..., None], axis=0)[0]
+    frames, fused, _ = _scene(subject_radius=57, height=256, width=320, count=5, k_subject=1, seed=719)
     return frames, fused
 
 
@@ -312,18 +301,18 @@ def test_save_rejects_history_mismatch_even_when_final_pixels_match(
     pixels, fill = doc.working.copy(), doc.background_fill
     path = tmp_path / 'existing.ofretouch'
     path.write_bytes(b'existing checkpoint')
-    import utils.retouch_checkpoint as checkpoints
     write_payload = checkpoints._write_payload
+
     def altered_history(archive, name, array, cancelled):
         if name.startswith('undo/1/'):
             array = array + 1
         return write_payload(archive, name, array, cancelled)
+
     monkeypatch.setattr(checkpoints, '_write_payload', altered_history)
     with pytest.raises(ValueError, match='history does not match'):
         doc.save_checkpoint(path)
     assert path.read_bytes() == b'existing checkpoint'
-    np.testing.assert_array_equal(doc.working, pixels)
-    assert doc.background_fill is fill and doc.can_undo
+    _assert_clean_abort(doc, pixels, fill)
 
 
 def test_background_checkpoint_rejects_changed_source_transactionally(
@@ -338,13 +327,11 @@ def test_background_checkpoint_rejects_changed_source_transactionally(
     target.frames[0].image[0, 0, 0] += 1
     with pytest.raises(ValueError, match='sources or source geometry'):
         target.load_checkpoint(path)
-    np.testing.assert_array_equal(target.working, pixels)
-    assert target.background_fill is fill and target.can_undo
+    _assert_clean_abort(target, pixels, fill)
 
 
 def _legacy_record(doc, operations, cursor, undo_count, redo_count):
-    from utils.retouch_checkpoint import provenance
-    return {'version': 1, **provenance(doc), 'operations': operations,
+    return {'version': 1, **checkpoints.provenance(doc), 'operations': operations,
             'cursor': cursor, 'undo_count': undo_count, 'redo_count': redo_count,
             'max_strokes': 100, 'max_bytes': 64 * 64 * 3}
 
@@ -378,12 +365,12 @@ def test_legacy_stacked_replay_rejects_missing_source_transactionally(
 
     with pytest.raises(ValueError, match='Stacked image required'):
         target.load_checkpoint(path)
-    np.testing.assert_array_equal(target.working, pixels)
-    assert target.history is history and target.background_fill is fill
+    _assert_clean_abort(target, pixels, fill)
+    assert target.history is history
     assert target._operations == operations and target._cursor == cursor
     assert target._background_analyses is analyses and target._background_fills is fills
     assert target.stacked_image is original_stacked
-    assert target.can_undo and target.can_redo
+    assert target.can_redo
 
 
 @pytest.mark.parametrize('source', ['missing', 'wrong_shape'])
@@ -426,11 +413,7 @@ def test_legacy_tile_only_background_checkpoint_preserves_reachable_history(
     np.testing.assert_array_equal(target.working, np.full_like(target.base, 100))
     np.testing.assert_array_equal(target.background_fill.missing.background,
                                   np.full(target.base.shape[:2], 100, np.uint8))
-    migrated = tmp_path / 'migrated.ofretouch'
-    target.save_checkpoint(migrated)
-    fresh = _document()
-    fresh.load_checkpoint(migrated)
-    _assert_state(target, fresh)
+    fresh = _save_and_reload(target, tmp_path / 'migrated.ofretouch')
     assert target.redo() and fresh.redo()
     _assert_state(target, fresh)
     np.testing.assert_array_equal(fresh.working, np.full_like(fresh.base, 140))
@@ -439,8 +422,7 @@ def test_legacy_tile_only_background_checkpoint_preserves_reachable_history(
 
 def test_legacy_nonbackground_checkpoint_keeps_original_budget_and_history(tmp_path):
     target = _document()
-    record = _legacy_record(target, [{'type': 'tones', 'exposure': 0.2, 'contrast': 0}],
-                            1, 1, 0)
+    record = _legacy_record(target, [{'type': 'tones', 'exposure': 0.2, 'contrast': 0}], 1, 1, 0)
     path = tmp_path / 'legacy-tones.ofretouch'
     path.write_text(json.dumps(record), encoding='utf-8')
     target.load_checkpoint(path)
@@ -454,7 +436,6 @@ def test_legacy_nonbackground_checkpoint_keeps_original_budget_and_history(tmp_p
 
 def test_legacy_diagnostic_memory_rejection_is_transactional(
         tmp_path, monkeypatch, controlled_background):
-    from core.resource_policy import ResourceLimitError
     target = _document()
     record = _legacy_record(target, [
         {'type': 'auto_background', 'preset': 'soft', 'clean': True},
@@ -464,20 +445,18 @@ def test_legacy_diagnostic_memory_rejection_is_transactional(
     path.write_text(json.dumps(record), encoding='utf-8')
     assert target.auto_background('sharp') == 'committed'
     pixels, fill = target.working.copy(), target.background_fill
-    from utils.retouch_checkpoint import _aligned_mask_bytes
-    pixels_count = target.height * target.width
-    admission_limit = pixels_count * 4 + _aligned_mask_bytes(target)
+    admission_limit = target.height * target.width * 4 + checkpoints._aligned_mask_bytes(target)
+
     def admission(required, snapshot=None):
         if required > admission_limit:
             raise ResourceLimitError('legacy diagnostic budget cannot be admitted')
-    def forbidden(*args, **kwargs):
-        pytest.fail('background replay started before migration memory admission')
+
     monkeypatch.setattr('core.resource_policy.require_memory', admission)
-    monkeypatch.setattr('core.background_fill.replace_background', forbidden)
+    monkeypatch.setattr('core.background_fill.replace_background',
+                        lambda *a, **kw: pytest.fail('background replay started before migration memory admission'))
     with pytest.raises(ResourceLimitError):
         target.load_checkpoint(path)
-    np.testing.assert_array_equal(target.working, pixels)
-    assert target.background_fill is fill and target.can_undo
+    _assert_clean_abort(target, pixels, fill)
 
 
 @pytest.mark.parametrize('damage', [
@@ -486,10 +465,6 @@ def test_legacy_diagnostic_memory_rejection_is_transactional(
 ])
 def test_exact_archive_rejects_malformed_payloads_transactionally(
         tmp_path, monkeypatch, controlled_background, damage):
-    import io
-    import struct
-    import warnings
-    import zipfile
     source = _document()
     assert source.auto_background('soft') == 'committed'
     assert source.auto_background('sharp') == 'committed'
@@ -532,21 +507,18 @@ def test_exact_archive_rejects_malformed_payloads_transactionally(
     assert target.auto_background('soft') == 'committed'
     pixels, fill = target.working.copy(), target.background_fill
     if damage != 'checksum':
-        def forbidden(*args, **kwargs):
-            pytest.fail('a malformed snapshot allocated a payload array')
-        monkeypatch.setattr(np, 'empty', forbidden)
+        monkeypatch.setattr(np, 'empty',
+                            lambda *a, **kw: pytest.fail('a malformed snapshot allocated a payload array'))
     with pytest.raises(ValueError):
         target.load_checkpoint(path)
-    np.testing.assert_array_equal(target.working, pixels)
-    assert target.background_fill is fill and target.can_undo and not target.can_redo
+    _assert_clean_abort(target, pixels, fill)
+    assert not target.can_redo
     assert not (tmp_path.parent / 'outside.npy').exists()
 
 
 @pytest.mark.parametrize('operation', ['save', 'load'])
 def test_exact_archive_cancellation_after_payload_io_is_transactional(
         tmp_path, monkeypatch, controlled_background, operation):
-    import threading
-    import utils.retouch_checkpoint as checkpoints
     source = _document()
     assert source.auto_background('soft') == 'committed'
     assert source.auto_background('sharp') == 'committed'
@@ -559,24 +531,28 @@ def test_exact_archive_cancellation_after_payload_io_is_transactional(
     pixels, fill = target.working.copy(), target.background_fill
     if operation == 'save':
         write = checkpoints._write_payload
+
         def interrupted(*args, **kwargs):
             digest = write(*args, **kwargs)
             cancelled.set()
             return digest
+
         monkeypatch.setattr(checkpoints, '_write_payload', interrupted)
         with pytest.raises(ValueError, match='cancelled'):
             target.save_checkpoint(path, cancelled.is_set)
     else:
         read = checkpoints._read_payload
+
         def interrupted(*args, **kwargs):
             read(*args, **kwargs)
             cancelled.set()
+
         monkeypatch.setattr(checkpoints, '_read_payload', interrupted)
         with pytest.raises(ValueError, match='cancelled'):
             target.load_checkpoint(path, cancelled.is_set)
     assert path.read_bytes() == original
-    np.testing.assert_array_equal(target.working, pixels)
-    assert target.background_fill is fill and target.can_undo and not target.can_redo
+    _assert_clean_abort(target, pixels, fill)
+    assert not target.can_redo
 
 
 def test_exact_archive_load_and_save_never_recompute_background(
@@ -585,14 +561,9 @@ def test_exact_archive_load_and_save_never_recompute_background(
     assert doc.auto_background('soft') == 'committed'
     assert doc.auto_background('sharp') == 'committed'
     assert doc.undo()
-    def forbidden(*args, **kwargs):
-        pytest.fail('an exact checkpoint recomputed background pixels')
-    monkeypatch.setattr('core.background_fill.replace_background', forbidden)
-    path = tmp_path / 'no-recomputation.ofretouch'
-    doc.save_checkpoint(path)
-    fresh = _document()
-    fresh.load_checkpoint(path)
-    _assert_state(doc, fresh)
+    monkeypatch.setattr('core.background_fill.replace_background',
+                        lambda *a, **kw: pytest.fail('an exact checkpoint recomputed background pixels'))
+    fresh = _save_and_reload(doc, tmp_path / 'no-recomputation.ofretouch')
     while doc.can_redo:
         assert doc.redo() and fresh.redo()
         _assert_state(doc, fresh)
@@ -600,37 +571,24 @@ def test_exact_archive_load_and_save_never_recompute_background(
 
 def test_archive_rejects_dishonest_directory_count_before_eager_parsing(
         tmp_path, monkeypatch, controlled_background):
-    import struct
-    import zipfile
-    source = _document()
-    assert source.auto_background('soft') == 'committed'
-    path = tmp_path / 'directory-count.ofretouch'
-    source.save_checkpoint(path)
-    data = bytearray(path.read_bytes())
+    _, path, raw = _save_soft_checkpoint(tmp_path, 'directory-count.ofretouch')
+    data = bytearray(raw)
     end = data.rfind(b'PK\x05\x06')
     assert end >= 0
     struct.pack_into('<HH', data, end + 8, 1, 1)
     path.write_bytes(data)
     target = _document()
-    def forbidden(*args, **kwargs):
-        pytest.fail('ZipFile eagerly parsed an unvalidated member count')
-    monkeypatch.setattr(zipfile, 'ZipFile', forbidden)
+    monkeypatch.setattr(zipfile, 'ZipFile',
+                        lambda *a, **kw: pytest.fail('ZipFile eagerly parsed an unvalidated member count'))
     with pytest.raises(ValueError, match='member count'):
         target.load_checkpoint(path)
     assert not target.is_dirty and not target.can_undo and target.background_fill is None
 
 
-def test_archive_admits_zip64_without_classic_sentinels(
-        tmp_path, controlled_background):
-    import struct
-    source = _document()
-    assert source.auto_background('soft') == 'committed'
-    path = tmp_path / 'zip64-without-sentinels.ofretouch'
-    source.save_checkpoint(path)
-    data = path.read_bytes()
+def test_archive_admits_zip64_without_classic_sentinels(tmp_path, controlled_background):
+    source, path, data = _save_soft_checkpoint(tmp_path, 'zip64-without-sentinels.ofretouch')
     end = data.rfind(b'PK\x05\x06')
-    fields = struct.unpack('<4s4H2LH', data[end:end + 22])
-    count, size, offset = fields[4:7]
+    count, size, offset = struct.unpack('<4s4H2LH', data[end:end + 22])[4:7]
     record = struct.pack('<4sQ2H2L4Q', b'PK\x06\x06', 44, 45, 45,
                          0, 0, count, count, size, offset)
     locator = struct.pack('<4sLQL', b'PK\x06\x07', 0, end, 1)
@@ -642,17 +600,9 @@ def test_archive_admits_zip64_without_classic_sentinels(
 
 def test_archive_rejects_hidden_zip64_directory_before_eager_parsing(
         tmp_path, monkeypatch, controlled_background):
-    import struct
-    import zipfile
-    import utils.retouch_checkpoint as checkpoints
-    source = _document()
-    assert source.auto_background('soft') == 'committed'
-    path = tmp_path / 'hidden-zip64.ofretouch'
-    source.save_checkpoint(path)
-    data = path.read_bytes()
+    _, path, data = _save_soft_checkpoint(tmp_path, 'hidden-zip64.ofretouch')
     end = data.rfind(b'PK\x05\x06')
-    fields = struct.unpack('<4s4H2LH', data[end:end + 22])
-    count, size, offset = fields[4:7]
+    count, size, offset = struct.unpack('<4s4H2LH', data[end:end + 22])[4:7]
     # The classic directory is one entry whose comment hides a ZIP64 record.
     # ZipFile follows that record even though no classic field is a sentinel.
     classic_entry = bytearray(46)
@@ -666,9 +616,8 @@ def test_archive_rejects_hidden_zip64_directory_before_eager_parsing(
     path.write_bytes(data[:end] + classic_entry + record + locator + classic_end)
     monkeypatch.setattr(checkpoints, 'MAX_ARCHIVE_MEMBERS', count)
     target = _document()
-    def forbidden(*args, **kwargs):
-        pytest.fail('ZipFile parsed a hidden ZIP64 directory before admission')
-    monkeypatch.setattr(zipfile, 'ZipFile', forbidden)
+    monkeypatch.setattr(zipfile, 'ZipFile',
+                        lambda *a, **kw: pytest.fail('ZipFile parsed a hidden ZIP64 directory before admission'))
     with pytest.raises(ValueError, match='directory exceeds its limits'):
         target.load_checkpoint(path)
     assert not target.is_dirty and not target.can_undo and target.background_fill is None

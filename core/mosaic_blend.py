@@ -1,8 +1,4 @@
-"""Streaming tile Laplacian blending; inputs are normalized, unassociated BGR.
-
-Callers supply global-phase-aligned halo tiles. Each iterator item is
-(colors, opacity, seam_weight). Only one source pyramid is retained at a time.
-"""
+"""Streaming tile Laplacian blending; inputs are normalized, unassociated BGR."""
 import itertools
 import math
 
@@ -15,8 +11,7 @@ def _cancel(callback):
         raise InterruptedError('Mosaic blending cancelled')
 
 
-def expanded_tile(x, y, width, height, canvas_width, canvas_height, *,
-                  levels=5, band=64, halo=None):
+def expanded_tile(x, y, width, height, canvas_width, canvas_height, *, levels=5, band=64, halo=None):
     """Return expanded local bounds and valid crop, aligned to canvas phase zero."""
     if not 1 <= levels <= 7:
         raise ValueError('Pyramid levels must be between one and seven')
@@ -55,12 +50,7 @@ def _pyramids(colors, alpha, weight, levels, cancel):
 
 
 def blend_tiles(samples, *, shape, mode='multiband', levels=5, should_cancel=None):
-    """Return (float32 BGR, opacity), preserving single-source pixel values.
-
-    No source-image count factor appears in the live pyramid buffers. The
-    caller admits this workspace and supplies only sources intersecting a tile.
-    A masked source contributes neither pixel color nor output opacity.
-    """
+    """Return (float32 BGR, opacity), preserving single-source pixel values."""
     if mode not in ('multiband', 'feather', 'hard'):
         raise ValueError('Unknown mosaic blend mode')
     if not 1 <= levels <= 7:
@@ -105,20 +95,19 @@ def blend_tiles(samples, *, shape, mode='multiband', levels=5, should_cancel=Non
             selected = (alpha > 0) & (score > best)
             result[selected] = colors[selected]
             best[selected] = score[selected]
-            continue
-        if mode == 'feather':
+        elif mode == 'feather':
             effective = weight * alpha
             result += colors * effective[:, :, None]
             total += effective
-            continue
-        laplacian, weights = _pyramids(colors, alpha, weight, levels, should_cancel)
-        if not numerator:
-            numerator = [np.zeros_like(layer) for layer in laplacian]
-            denominator = [np.zeros_like(layer) for layer in weights]
-        for level, (layer, wgt) in enumerate(zip(laplacian, weights)):
-            numerator[level] += layer * wgt[:, :, None]
-            denominator[level] += wgt
-        del laplacian, weights
+        else:
+            laplacian, weights = _pyramids(colors, alpha, weight, levels, should_cancel)
+            if not numerator:
+                numerator = [np.zeros_like(layer) for layer in laplacian]
+                denominator = [np.zeros_like(layer) for layer in weights]
+            for level, (layer, wgt) in enumerate(zip(laplacian, weights)):
+                numerator[level] += layer * wgt[:, :, None]
+                denominator[level] += wgt
+            del laplacian, weights
     missing = (total <= 1e-12 if mode == 'feather' else
                best <= 0 if mode == 'hard' else denominator[0] <= 1e-12)
     if mode == 'feather':
@@ -131,13 +120,9 @@ def blend_tiles(samples, *, shape, mode='multiband', levels=5, should_cancel=Non
             den = denominator[level][:, :, None]
             np.divide(layer, den, out=layer, where=den > 1e-12)
             layer[den[:, :, 0] <= 1e-12] = 0
-            if result is None:
-                result = layer
-            else:
-                result = cv2.pyrUp(result, dstsize=(layer.shape[1], layer.shape[0])) + layer
+            result = layer if result is None else cv2.pyrUp(result, dstsize=(layer.shape[1], layer.shape[0])) + layer
     repair = (fallback_weight > 0) & missing
-    np.divide(fallback, fallback_weight[:, :, None], out=fallback,
-              where=fallback_weight[:, :, None] > 0)
+    np.divide(fallback, fallback_weight[:, :, None], out=fallback, where=fallback_weight[:, :, None] > 0)
     result[repair] = fallback[repair]
     unchanged = (contributors > 0) & consistent
     result[unchanged] = reference[unchanged]

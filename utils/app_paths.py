@@ -8,19 +8,17 @@ _PORTABLE_MARKER = "OpenFocus.portable"
 _WINDOWS_PREVIEW_DIR = "OpenFocus Preview"
 
 
-def is_portable_mode() -> bool:
-    """True when a writable portable install has a marker beside the executable.
+def _portable_base_dir() -> str:
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    Source checkouts look for the marker in the project root. A marker inside
-    a read-only installation falls back to the user profile.
-    """
+
+def is_portable_mode() -> bool:
+    """True when a writable portable install has a marker beside the executable."""
     try:
-        if getattr(sys, "frozen", False):
-            base = os.path.dirname(sys.executable)
-        else:
-            base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        marker = os.path.join(base, _PORTABLE_MARKER)
-        if os.path.isfile(marker):
+        base = _portable_base_dir()
+        if os.path.isfile(os.path.join(base, _PORTABLE_MARKER)):
             data_dir = os.path.join(base, "OpenFocusData")
             os.makedirs(data_dir, exist_ok=True)
             probe = os.path.join(data_dir, ".write_test")
@@ -38,11 +36,7 @@ def is_portable_mode() -> bool:
 
 def portable_data_dir() -> str:
     """Directory holding portable user data (created on demand)."""
-    if getattr(sys, "frozen", False):
-        base = os.path.dirname(sys.executable)
-    else:
-        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    d = os.path.join(base, "OpenFocusData")
+    d = os.path.join(_portable_base_dir(), "OpenFocusData")
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -55,8 +49,7 @@ def shared_account_device_dir() -> Path | None:
     """Return the per-user Windows device root, independent of the session profile."""
     if sys.platform != "win32":
         return None
-    local = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
-    return local / "OpenFocus"
+    return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "OpenFocus"
 
 
 def legacy_windows_account_dirs(profile: Path, shared_dir: Path) -> Iterator[Path]:
@@ -66,8 +59,7 @@ def legacy_windows_account_dirs(profile: Path, shared_dir: Path) -> Iterator[Pat
     if roaming != profile:
         yield roaming
     try:
-        previews = sorted((shared_dir.parent / _WINDOWS_PREVIEW_DIR).iterdir(),
-                          key=lambda path: path.name.casefold())
+        previews = sorted((shared_dir.parent / _WINDOWS_PREVIEW_DIR).iterdir(), key=lambda p: p.name.casefold())
     except OSError:
         return
     for preview in previews:
@@ -81,13 +73,8 @@ def legacy_windows_account_dirs(profile: Path, shared_dir: Path) -> Iterator[Pat
 
 
 def user_data_dir() -> Path:
-    """Application data root, with an explicit override for isolated processes.
-
-    Without the override, settings retain their normal QSettings location and
-    recovery stays beside settings.
-    """
-    override = os.environ.get("OPENFOCUS_DATA_DIR")
-    if override:
+    """Application data root, with an explicit override for isolated processes."""
+    if override := os.environ.get("OPENFOCUS_DATA_DIR"):
         return Path(override).expanduser().absolute()
     if is_portable_mode():
         return Path(portable_data_dir())
@@ -95,20 +82,19 @@ def user_data_dir() -> Path:
         return _windows_roaming_data_dir()
     if sys.platform == "darwin":
         return Path.home() / "Library" / "Application Support" / "OpenFocus"
-    base = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
-    return base / "OpenFocus"
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "OpenFocus"
 
 
 def user_cache_dir() -> Path:
     """Per-user cache root for OpenFocus (data that may be deleted at any time)."""
-    if sys.platform == "win32":
-        base = Path(os.environ.get("LOCALAPPDATA") or "")
-        if not base.is_absolute():
-            base = Path.home() / "AppData" / "Local"
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Caches"
-    else:
-        base = Path(os.environ.get("XDG_CACHE_HOME") or "")
-        if not base.is_absolute():
-            base = Path.home() / ".cache"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "OpenFocus"
+    env_var, fallback = (
+        ("LOCALAPPDATA", Path("AppData") / "Local")
+        if sys.platform == "win32"
+        else ("XDG_CACHE_HOME", Path(".cache"))
+    )
+    base = Path(os.environ.get(env_var) or "")
+    if not base.is_absolute():
+        base = Path.home() / fallback
     return base / "OpenFocus"

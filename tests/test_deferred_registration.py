@@ -41,6 +41,44 @@ def _original(frame):
     return frame
 
 
+def _forbidden(message):
+    def fail(*_args, **_kwargs):
+        raise AssertionError(message)
+    return fail
+
+
+def _run_worker(worker):
+    published = []
+    worker.finished_signal.connect(lambda *args: published.append(args))
+    worker._run_admitted()
+    return published
+
+
+def _stub_registration(monkeypatch, workers_mod, seen):
+    class Registration:
+        def __init__(self, **kwargs):
+            pass
+
+        def process(self, images, **kwargs):
+            seen.extend(int(image[0, 0]) for image in images)
+            return images
+
+    monkeypatch.setattr(workers_mod, 'ImageRegistration', Registration)
+
+
+def _mock_tbb_threads(monkeypatch):
+    settings = []
+    monkeypatch.setattr(cv2, 'currentParallelFramework', lambda: 'TBB', raising=False)
+    monkeypatch.setattr(cv2, 'getNumThreads', lambda: 1)
+    monkeypatch.setattr(cv2, 'setNumThreads', settings.append)
+    return settings
+
+
+class _DummySource:
+    def validate_pixels(self, image, should_cancel):
+        pass
+
+
 def test_preview_and_roi_alignment_identity_tracks_effective_registration_order():
     from controllers.render_manager import RenderManager
     frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
@@ -70,7 +108,7 @@ def test_render_registration_direction_preserves_source_order(
     frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
     worker = workers.RenderWorker(frames, algorithm=algorithm, alignment=alignment,
                                   sort_mode=sort_mode, thread_count=1)
-    seen, published = [], []
+    seen = []
     def register(images, should_cancel=None):
         seen.extend(int(image[0, 0]) for image in images)
         return images, 0.0
@@ -83,8 +121,7 @@ def test_render_registration_direction_preserves_source_order(
         return images[0], 'CPU', 0.0
     monkeypatch.setattr(worker, '_run_registration', register)
     monkeypatch.setattr(worker, '_run_fusion', fuse)
-    worker.finished_signal.connect(lambda *args: published.append(args))
-    worker._run_admitted()
+    published = _run_worker(worker)
     assert seen == expected
     assert [int(image[0, 0]) for image in published[0][0]] == [0, 1, 2]
 
@@ -105,9 +142,7 @@ def test_openfocus_alignment_reuse_requires_matching_direction(
                         lambda images, **kwargs: ([image + 10 for image in images], 0.0))
     monkeypatch.setattr(worker, '_run_fusion',
                         lambda images, **kwargs: (images[0], 'CPU', 0.0))
-    published = []
-    worker.finished_signal.connect(lambda *args: published.append(args))
-    worker._run_admitted()
+    published = _run_worker(worker)
     assert [int(image[0, 0]) for image in published[0][0]] == [
         expected_start, expected_start + 1, expected_start + 2]
 
@@ -115,19 +150,13 @@ def test_openfocus_alignment_reuse_requires_matching_direction(
 def test_reverse_roi_registration_keeps_source_indices(qapp, monkeypatch):
     from core import workers
     frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
-    seen, published = [], []
-    class Registration:
-        def __init__(self, **kwargs):
-            pass
-        def process(self, images, **kwargs):
-            seen.extend(int(image[0, 0]) for image in images)
-            return images
-    monkeypatch.setattr(workers, 'ImageRegistration', Registration)
-    worker = workers.ROIAlignmentWorker(frames, alignment='openfocus', reverse_registration=True)
-    worker.finished_signal.connect(lambda images, elapsed: published.append(images))
-    worker._run_admitted()
+    seen = []
+    _stub_registration(monkeypatch, workers, seen)
+    published = _run_worker(
+        workers.ROIAlignmentWorker(frames, alignment='openfocus', reverse_registration=True)
+    )
     assert seen == [2, 1, 0]
-    assert [int(image[0, 0]) for image in published[0]] == [0, 1, 2]
+    assert [int(image[0, 0]) for image in published[0][0]] == [0, 1, 2]
 
 
 def test_reverse_registration_failure_names_original_frame(qapp):
@@ -184,10 +213,7 @@ def test_reverse_registration_roi_paste_uses_original_base_index(qapp, monkeypat
     monkeypatch.setattr(worker, '_run_registration', lambda images, **kwargs: (images, 0.0))
     monkeypatch.setattr(worker, '_run_fusion', lambda images, **kwargs: (
         np.full(images[0].shape, 200, np.uint8), 'CPU', 0.0))
-    published = []
-    worker.finished_signal.connect(lambda *args: published.append(args))
-    worker._run_admitted()
-    result = published[0][1]
+    result = _run_worker(worker)[0][1]
     assert result[0, 0] == 0
     assert np.all(result[2:5, 2:5] == 200)
 
@@ -259,13 +285,7 @@ def test_batch_reverse_registration_keeps_export_names(qapp, tmp_path, monkeypat
     }, use_gpu=False, thread_count=1, exposure_match=False, tile_enabled=False,
         runtime_settings={'sort_mode': 'desc'})
     seen = []
-    class Registration:
-        def __init__(self, **kwargs):
-            pass
-        def process(self, images, **kwargs):
-            seen.extend(int(image[0, 0]) for image in images)
-            return images
-    monkeypatch.setattr(workers, 'ImageRegistration', Registration)
+    _stub_registration(monkeypatch, workers, seen)
     def fuse(fusion, method, images, params):
         assert fusion.sort_mode == 'desc'
         assert [int(image[0, 0]) for image in images] == [0, 50, 100]
@@ -334,9 +354,7 @@ def test_real_deferred_pixels_equal_eager_in_source_order(
     for image, pixels in zip(oracle, expected):
         np.testing.assert_array_equal(image, pixels)
 
-    def forbidden(*args, **kwargs):
-        raise AssertionError('Deferred registration staged a full source/output stack')
-
+    forbidden = _forbidden('Deferred registration staged a full source/output stack')
     monkeypatch.setattr(source_frames, 'materialize_frames', forbidden)
     monkeypatch.setattr(registration, 'store_frame', forbidden)
     deferred_crops = []
@@ -440,8 +458,7 @@ def test_cli_native_fusion_consumes_deferred_registration(tmp_path, monkeypatch,
     args = cli.build_parser().parse_args(['-i', sources[0].path, sources[1].path,
         '-o', str(tmp_path / 'fused.png'), '-m', method, '--align', alignment,
         '--threads', '1', '--cpu', '--no-exposure-match', '--no-tile-enabled'])
-    def forbidden(*args, **kwargs):
-        raise AssertionError('Native registration/fusion staged all sources')
+    forbidden = _forbidden('Native registration/fusion staged all sources')
     monkeypatch.setattr(source_frames, 'materialize_frames', forbidden)
     monkeypatch.setattr(registration, 'store_frame', forbidden)
     result = cli._fuse_stack_admitted(sources, args)
@@ -455,16 +472,13 @@ def test_cli_native_fusion_consumes_deferred_registration(tmp_path, monkeypatch,
 def test_gui_native_fusion_retains_deferred_sources(qapp, tmp_path, monkeypatch, alignment):
     from core import workers
     sources = _sources(tmp_path, _pixels(np.uint8, 1)[:2])
-    def forbidden(*args, **kwargs):
-        raise AssertionError('GUI registration/fusion staged all sources')
+    forbidden = _forbidden('GUI registration/fusion staged all sources')
     monkeypatch.setattr(source_frames, 'materialize_frames', forbidden)
     monkeypatch.setattr(workers, 'materialize_frames', forbidden)
     monkeypatch.setattr(registration, 'store_frame', forbidden)
-    worker = workers.RenderWorker(sources, algorithm='openfocus_a', alignment=alignment,
-        tile_enabled=False, thread_count=1, exposure_match=False, use_gpu=False)
-    result = []
-    worker.finished_signal.connect(lambda *args: result.append(args))
-    worker._run_admitted()
+    result = _run_worker(workers.RenderWorker(
+        sources, algorithm='openfocus_a', alignment=alignment,
+        tile_enabled=False, thread_count=1, exposure_match=False, use_gpu=False))
     assert len(result) == 1 and result[0][1].dtype == np.uint8
     assert [_original(frame) for frame in result[0][0]] == sources
     assert all(isinstance(frame, source_frames.ProcessedFrame) for frame in result[0][0])
@@ -546,8 +560,7 @@ def test_gui_deferred_cache_cold_warm_fuses_identical_pixels(qapp, tmp_path, mon
     sources = _sources(tmp_path, _pixels(np.uint16, 3)[:2])
     request = dict(mode='load', save=True, folder=str(tmp_path),
                    filenames=['source-0.png', 'source-1.png'], identity={'source_revision': 4})
-    def forbidden(*args, **kwargs):
-        raise AssertionError('Deferred GUI cache decoded/encoded a full aligned stack')
+    forbidden = _forbidden('Deferred GUI cache decoded/encoded a full aligned stack')
     monkeypatch.setattr(workers, 'materialize_frames', forbidden)
     monkeypatch.setattr(source_frames, 'materialize_frames', forbidden)
     monkeypatch.setattr(align_cache, 'load_aligned', forbidden)
@@ -556,9 +569,7 @@ def test_gui_deferred_cache_cold_warm_fuses_identical_pixels(qapp, tmp_path, mon
     def render():
         worker = workers.RenderWorker(sources, algorithm='openfocus_a', alignment=alignment,
             tile_enabled=False, thread_count=1, exposure_match=False, use_gpu=False, disk_cache=request)
-        results = []
-        worker.finished_signal.connect(lambda *args: results.append(args))
-        worker._run_admitted()
+        results = _run_worker(worker)
         assert len(results) == 1
         assert [_original(frame) for frame in results[0][0]] == sources
         return worker, results[0][1]
@@ -579,8 +590,7 @@ def test_comparison_alignment_and_native_render_keep_source_descriptors(qapp, tm
     shared = {'thread_count': 1, 'use_gpu': False, 'exposure_match': False, 'tile_enabled': False}
     expected, _ = compare_worker.PreviewWorker(eager, ['openfocus_a'], {}, shared, None,
                                               roi_only=False)._fuse('openfocus_a')
-    def forbidden(*args, **kwargs):
-        raise AssertionError('Comparison materialized deferred registration')
+    forbidden = _forbidden('Comparison materialized deferred registration')
     monkeypatch.setattr(compare_worker, 'materialize_frames', forbidden)
     monkeypatch.setattr(source_frames, 'materialize_frames', forbidden)
     frames = compare_worker.align_frames(sources, alignment, shared, lambda: False)
@@ -599,8 +609,7 @@ def test_batch_native_fusion_keeps_registration_sources(qapp, tmp_path, monkeypa
     worker = workers.BatchWorker([], 'custom', str(output), {
         'alignment': alignment, 'fusion_method': 'openfocus_a', 'format': 'png',
     }, use_gpu=False, thread_count=1, exposure_match=False, tile_enabled=False)
-    def forbidden(*args, **kwargs):
-        raise AssertionError('Batch staged sources before registration/fusion')
+    forbidden = _forbidden('Batch staged sources before registration/fusion')
     monkeypatch.setattr(workers, 'materialize_frames', forbidden)
     monkeypatch.setattr(source_frames, 'materialize_frames', forbidden)
     monkeypatch.setattr(registration, 'store_frame', forbidden)
@@ -808,23 +817,16 @@ def test_ecc_reuses_repeated_ordered_pairs_without_changing_trajectory(tmp_path,
 
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
 def test_lent_warp_keeps_pixels_and_restores_thread_state(monkeypatch, dtype):
-    class Source:
-        def validate_pixels(self, image, should_cancel):
-            pass
-
     image = _pixels(dtype, 3)[0]
     matrix = np.array([[1, .01, .25], [.005, 1, -.4], [.0001, -.0002, 1]], np.float32)
-    warp = registration.PerspectiveWarp(Source(), tuple(matrix.flat), matrix.dtype.str,
+    warp = registration.PerspectiveWarp(_DummySource(), tuple(matrix.flat), matrix.dtype.str,
                                         (image.shape[1], image.shape[0]))
     expected = warp(image)
-    settings = []
     # The cv2 path's thread handling is what this covers; 16-bit RGB would otherwise
     # take the native Lanczos4 kernel, which leaves cv2's thread count alone.
     from core import _lanczos_warp
     monkeypatch.setattr(_lanczos_warp, 'warp', lambda *args, **kwargs: None)
-    monkeypatch.setattr(cv2, 'currentParallelFramework', lambda: 'TBB', raising=False)
-    monkeypatch.setattr(cv2, 'getNumThreads', lambda: 1)
-    monkeypatch.setattr(cv2, 'setNumThreads', settings.append)
+    settings = _mock_tbb_threads(monkeypatch)
     with registration.deferred_warp_threads(2):
         actual = warp(image)
     np.testing.assert_array_equal(actual, expected)
@@ -832,19 +834,12 @@ def test_lent_warp_keeps_pixels_and_restores_thread_state(monkeypatch, dtype):
 
 
 def test_lent_warp_restores_thread_state_after_error(monkeypatch):
-    class Source:
-        def validate_pixels(self, image, should_cancel):
-            pass
-
-    settings = []
-    monkeypatch.setattr(cv2, 'currentParallelFramework', lambda: 'TBB', raising=False)
-    monkeypatch.setattr(cv2, 'getNumThreads', lambda: 1)
-    monkeypatch.setattr(cv2, 'setNumThreads', settings.append)
+    settings = _mock_tbb_threads(monkeypatch)
     def fail(*args, **kwargs):
         raise RuntimeError('warp failed')
     monkeypatch.setattr(cv2, 'warpPerspective', fail)
     matrix = np.array([[1, 0, .25], [0, 1, 0], [0, 0, 1]])
-    warp = registration.PerspectiveWarp(Source(), tuple(matrix.flat), '<f8', (4, 4))
+    warp = registration.PerspectiveWarp(_DummySource(), tuple(matrix.flat), '<f8', (4, 4))
     with registration.deferred_warp_threads(2), pytest.raises(RuntimeError, match='warp failed'):
         warp(np.zeros((4, 4), np.uint8))
     assert settings == [2, 0]

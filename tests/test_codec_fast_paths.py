@@ -14,6 +14,7 @@ from core import image_loader, resource_policy
 from core._native import load_native
 from core.image_loader import UnsupportedTransparency, decode_image
 from core.source_frames import FrameCache
+from tests._support import make_textured_frame
 from utils import image_utils
 from utils.image_utils import (
     SourceExifTooLarge,
@@ -24,6 +25,17 @@ from utils.image_utils import (
     read_image_exif,
     srgb_icc_profile,
 )
+
+
+def _sample_exif(make: str) -> Image.Exif:
+    exif = Image.Exif()
+    exif[271] = make
+    return exif
+
+
+def _mock_resources(monkeypatch, snapshot):
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda kind='CPU': snapshot)
 
 
 def _make_png_after_idat_exif(png_bytes: bytes, tiff_exif: bytes) -> bytes:
@@ -207,11 +219,8 @@ def test_png_color_key_preserves_opencv_transparency(tmp_path):
 
 @pytest.mark.parametrize('with_meta', [False, True])
 def test_fast_webp_single_pass_and_metadata_roundtrip(tmp_path, with_meta):
-    rng = np.random.default_rng(404)
-    bgr = rng.integers(0, 256, (64, 80, 3), dtype=np.uint8)
-    exif = Image.Exif()
-    exif[271] = 'OpenFocusWebP'
-    exif_bytes = exif.tobytes() if with_meta else b''
+    bgr = make_textured_frame((64, 80, 3), np.uint8, seed=404)
+    exif_bytes = _sample_exif('OpenFocusWebP').tobytes() if with_meta else b''
     profile = srgb_icc_profile() if with_meta else b''
 
     for idx, params in enumerate([[], get_imwrite_params('.webp')]):
@@ -232,13 +241,10 @@ def test_fast_webp_single_pass_and_metadata_roundtrip(tmp_path, with_meta):
 
 
 def test_fast_jpeg_and_streamed_png_roundtrip(tmp_path, monkeypatch):
-    rng = np.random.default_rng(505)
-    bgr8 = rng.integers(0, 256, (72, 96, 3), dtype=np.uint8)
-    bgr16 = rng.integers(0, 65536, (72, 96, 3), dtype=np.uint16)
-    gray16 = rng.integers(0, 65536, (72, 96), dtype=np.uint16)
-    exif = Image.Exif()
-    exif[271] = 'OpenFocusSave'
-    exif_bytes = exif.tobytes()
+    bgr8 = make_textured_frame((72, 96, 3), np.uint8, seed=505)
+    bgr16 = make_textured_frame((72, 96, 3), np.uint16, seed=506)
+    gray16 = make_textured_frame((72, 96), np.uint16, seed=507)
+    exif_bytes = _sample_exif('OpenFocusSave').tobytes()
     profile = srgb_icc_profile()
 
     # Streamed PNG (forced bounded via should_cancel) across u8, u16 RGB, u16 Gray
@@ -272,8 +278,7 @@ def test_fast_jpeg_and_streamed_png_roundtrip(tmp_path, monkeypatch):
     tight = resource_policy.ResourceSnapshot(
         available_ram=tight_avail, total_ram=4 * 1024 ** 3, physical_cores=4, logical_cpus=8,
     )
-    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: tight)
-    monkeypatch.setattr(resource_policy, 'probe_resources', lambda kind='CPU': tight)
+    _mock_resources(monkeypatch, tight)
     p_tight = tmp_path / 'tight.jpg'
     assert imwrite_auto(str(p_tight), bgr8, get_imwrite_params('.jpg'),
                         exif=exif_bytes, icc_profile=profile, should_cancel=lambda: False)
@@ -282,12 +287,11 @@ def test_fast_jpeg_and_streamed_png_roundtrip(tmp_path, monkeypatch):
 
 def test_png_skips_fast_encode_when_only_streamed_working_set_fits(tmp_path, monkeypatch):
     imagecodecs = pytest.importorskip('imagecodecs')
-    pixels = np.random.default_rng(506).integers(0, 256, (1024, 1024, 3), np.uint8)
+    pixels = make_textured_frame((1024, 1024, 3), np.uint8, seed=506)
     snapshot = resource_policy.ResourceSnapshot(
         available_ram=512 * 1024 ** 2, total_ram=4 * 1024 ** 3,
     )
-    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
-    monkeypatch.setattr(resource_policy, 'probe_resources', lambda kind='CPU': snapshot)
+    _mock_resources(monkeypatch, snapshot)
     # This fits the previous estimate, which counted only the RGB conversion
     # and one output buffer beyond the fixed scratch allowance.
     monkeypatch.setattr(resource_policy, 'ram_budget', lambda snapshot: 24 * 1024 ** 2)

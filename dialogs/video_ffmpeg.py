@@ -9,12 +9,11 @@ from typing import Callable
 from zipfile import BadZipFile
 
 from PyQt6.QtCore import QThread, pyqtSignal
-from PyQt6.QtWidgets import (
-    QDialog, QDialogButtonBox, QLabel, QMessageBox, QProgressBar, QVBoxLayout,
-)
+from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QMessageBox, QProgressBar
 
 from locales import trans
 from locales.video_ffmpeg_i18n import TEXT
+from ui._qt_builders import make_vbox
 from utils.file_dialogs import FileDialog
 from utils.video_ffmpeg import FFmpegInstallCancelled, available_wheel, configure_ffmpeg, install_ffmpeg
 
@@ -49,16 +48,15 @@ class _SetupProgress(QDialog):
         self._text = text
         self.setWindowTitle(text('title'))
         self.setMinimumWidth(340)
-        layout = QVBoxLayout(self)
+        layout = make_vbox(self)
         self._status = QLabel(text('downloading' if selected is None else 'verifying'))
         self._progress = QProgressBar()
         self._progress.setRange(0, 100 if selected is None else 0)
         self._progress.setValue(0)
         self._buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Cancel)
-        layout.addWidget(self._status)
-        layout.addWidget(self._progress)
-        layout.addWidget(self._buttons)
         self._buttons.rejected.connect(self.reject)
+        for widget in (self._status, self._progress, self._buttons):
+            layout.addWidget(widget)
         self.worker = _SetupWorker(selected, self)
         self.worker.finished.connect(self.accept)
         self.worker.progress.connect(self._update_progress)
@@ -85,12 +83,10 @@ def choose_video_ffmpeg(parent) -> bool:
     dialog.setWindowTitle(text('title'))
     dialog.setText(text('prompt' if wheel else 'select_prompt'))
     choose = dialog.addButton(text('choose'), QMessageBox.ButtonRole.ActionRole)
-    install = None
-    if wheel:
-        label = text('install').format(size=round(wheel.download_size / 1_000_000))
-        install = dialog.addButton(label, QMessageBox.ButtonRole.ActionRole)
-    cancel = dialog.addButton(QMessageBox.StandardButton.Cancel)
-    dialog.setDefaultButton(cancel)
+    install = (dialog.addButton(text('install').format(size=round(wheel.download_size / 1_000_000)),
+                                QMessageBox.ButtonRole.ActionRole)
+               if wheel else None)
+    dialog.setDefaultButton(dialog.addButton(QMessageBox.StandardButton.Cancel))
     dialog.exec()
     clicked = dialog.clickedButton()
     if clicked is choose:

@@ -27,7 +27,7 @@ def test_running_instance_keeps_reply_readable_until_client_disconnects(qapp):
     from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
     from core.app import _serve_instance_request
-    from tests.test_control_channel import wait_until
+    from tests._support import wait_until
 
     name = f'of-startup-{uuid4().hex}'
     server = QLocalServer()
@@ -51,12 +51,12 @@ def test_running_instance_keeps_reply_readable_until_client_disconnects(qapp):
         client.connectToServer(server.fullServerName())
         assert client.waitForConnected(1000)
         client.write(b'["frame.png"]\n')
-        assert wait_until(client.canReadLine)
+        assert wait_until(client.canReadLine, qapp=qapp)
         assert requests == ['["frame.png"]\n']
         assert client.state() == QLocalSocket.LocalSocketState.ConnectedState
         assert bytes(client.readLine()) == b'OK\n'
         client.disconnectFromServer()
-        assert wait_until(lambda: sip.isdeleted(connections[0]))
+        assert wait_until(lambda: sip.isdeleted(connections[0]), qapp=qapp)
     finally:
         client.abort()
         server.close()

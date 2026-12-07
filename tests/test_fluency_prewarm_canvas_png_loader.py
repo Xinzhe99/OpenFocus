@@ -15,6 +15,7 @@ import pytest
 from core.image_loader import ImageStackLoader
 import core.resource_policy as resource_policy
 from core import render_process, source_frames
+from tests._support import wait_until
 from utils.image_utils import imwrite_auto, srgb_icc_profile
 from widgets.magnifier_label import MagnifierLabel
 
@@ -121,9 +122,7 @@ def test_magnifier_label_reuses_ping_pong_backing_buffers_and_refines(qapp):
 
     # Loaded CI runners can deliver the refinement timer late.
     lbl._is_panning = False
-    deadline = time.monotonic() + 3.0
-    while lbl._interactive_transform and time.monotonic() < deadline:
-        QTest.qWait(10)
+    wait_until(lambda: not lbl._interactive_transform, timeout=3.0, qapp=qapp)
     assert lbl._interactive_transform is False
 
 

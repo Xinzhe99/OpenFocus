@@ -9,13 +9,11 @@ def log_effective_fusion(fusion, images, **context):
             'tile_enabled', 'tile_block_size', 'tile_overlap', 'tile_threshold',
             'ai_batch_size', 'base_frame', 'sort_mode', 'exposure_match', 'exposure_match_rgb')
     settings = {key: getattr(fusion, key, None) for key in keys}
-    sources = [{'index': index, 'shape': tuple(frame.shape) if getattr(frame, 'shape', None) is not None else None,
-                'dtype': str(frame.dtype) if getattr(frame, 'dtype', None) is not None else None}
-               for index, frame in enumerate(images)]
-    algorithm = settings['algorithm']
+    sources = [{'index': i, 'shape': tuple(f.shape) if getattr(f, 'shape', None) is not None else None,
+                'dtype': str(f.dtype) if getattr(f, 'dtype', None) is not None else None}
+               for i, f in enumerate(images)]
     order = list(range(len(sources)))
-    if algorithm and get_fusion(algorithm).sort_frames and settings['sort_mode'] == 'desc':
+    if settings['algorithm'] and get_fusion(settings['algorithm']).sort_frames and settings['sort_mode'] == 'desc':
         order.reverse()
-    reference = fusion.exposure_reference_for(len(sources))
     log_action('fusion.effective', settings=settings, sources=sources, fusion_order=order,
-               exposure_reference_index=reference, **context)
+               exposure_reference_index=fusion.exposure_reference_for(len(sources)), **context)

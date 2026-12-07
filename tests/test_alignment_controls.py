@@ -1,6 +1,5 @@
 """Comprehensive tests for Alignment Detection Area, Geometric Controls, and Show Aligned Preview."""
 import json
-from time import monotonic
 
 import cv2
 import numpy as np
@@ -16,6 +15,17 @@ from core.registration import (
     validate_transform_bounds,
 )
 from core.registration_errors import RejectedAlignmentFrame
+from tests._support import wait_until
+from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+
+@pytest.fixture
+def main_window(qapp, tmp_path, monkeypatch):
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        yield window
+    finally:
+        _destroy_main_window(qapp, window)
 
 
 def _textured_base(h=224, w=224, seed=42):
@@ -229,23 +239,29 @@ def test_max_shift_ratio_backward_compatibility():
     assert reg.parameters["max_shift_y_ratio"] == pytest.approx(0.08)
 
 
-def test_validate_transform_bounds_checks_each_constraint_independently():
-    h, w = 200, 200
-    t_x = np.array([[1, 0, 20.0], [0, 1, 0.0], [0, 0, 1]], dtype=np.float64)
-    assert validate_transform_bounds(t_x, (h, w), max_shift_x_ratio=0.05, max_shift_y_ratio=0.20) == "horizontal shift outside limits"
-    assert validate_transform_bounds(t_x, (h, w), max_shift_x_ratio=0.15, max_shift_y_ratio=0.01) is None
-
-    t_y = np.array([[1, 0, 0.0], [0, 1, -24.0], [0, 0, 1]], dtype=np.float64)
-    assert validate_transform_bounds(t_y, (h, w), max_shift_x_ratio=0.20, max_shift_y_ratio=0.05) == "vertical shift outside limits"
-    assert validate_transform_bounds(t_y, (h, w), max_shift_x_ratio=0.01, max_shift_y_ratio=0.15) is None
-
-    rot_mat = np.vstack([cv2.getRotationMatrix2D((100.0, 100.0), 8.0, 1.0), [0, 0, 1]])
-    assert validate_transform_bounds(rot_mat, (h, w), max_rotation_deg=3.0) == "rotation outside limits"
-    assert validate_transform_bounds(rot_mat, (h, w), max_rotation_deg=10.0) is None
-
-    scale_mat = np.vstack([cv2.getRotationMatrix2D((100.0, 100.0), 0.0, 1.12), [0, 0, 1]])
-    assert validate_transform_bounds(scale_mat, (h, w), max_scale_change=0.05) == "scale change outside limits"
-    assert validate_transform_bounds(scale_mat, (h, w), max_scale_change=0.20) is None
+@pytest.mark.parametrize(
+    ("matrix", "kwargs", "expected"),
+    [
+        (np.array([[1, 0, 20.0], [0, 1, 0.0], [0, 0, 1]], dtype=np.float64),
+         {"max_shift_x_ratio": 0.05, "max_shift_y_ratio": 0.20}, "horizontal shift outside limits"),
+        (np.array([[1, 0, 20.0], [0, 1, 0.0], [0, 0, 1]], dtype=np.float64),
+         {"max_shift_x_ratio": 0.15, "max_shift_y_ratio": 0.01}, None),
+        (np.array([[1, 0, 0.0], [0, 1, -24.0], [0, 0, 1]], dtype=np.float64),
+         {"max_shift_x_ratio": 0.20, "max_shift_y_ratio": 0.05}, "vertical shift outside limits"),
+        (np.array([[1, 0, 0.0], [0, 1, -24.0], [0, 0, 1]], dtype=np.float64),
+         {"max_shift_x_ratio": 0.01, "max_shift_y_ratio": 0.15}, None),
+        (np.vstack([cv2.getRotationMatrix2D((100.0, 100.0), 8.0, 1.0), [0, 0, 1]]),
+         {"max_rotation_deg": 3.0}, "rotation outside limits"),
+        (np.vstack([cv2.getRotationMatrix2D((100.0, 100.0), 8.0, 1.0), [0, 0, 1]]),
+         {"max_rotation_deg": 10.0}, None),
+        (np.vstack([cv2.getRotationMatrix2D((100.0, 100.0), 0.0, 1.12), [0, 0, 1]]),
+         {"max_scale_change": 0.05}, "scale change outside limits"),
+        (np.vstack([cv2.getRotationMatrix2D((100.0, 100.0), 0.0, 1.12), [0, 0, 1]]),
+         {"max_scale_change": 0.20}, None),
+    ],
+)
+def test_validate_transform_bounds_checks_each_constraint_independently(matrix, kwargs, expected):
+    assert validate_transform_bounds(matrix, (200, 200), **kwargs) == expected
 
 
 @pytest.mark.parametrize("method", ["ecc", "homography"])
@@ -287,38 +303,28 @@ def test_independent_xy_shift_limits_enforced_in_aligners(method):
 
 
 @pytest.mark.parametrize("method", ["ecc", "homography"])
-def test_rotation_and_scale_limits_enforced(method):
+@pytest.mark.parametrize(
+    ("warp_kwargs", "param_key", "bad_limit", "good_limit", "match"),
+    [
+        ({"angle_deg": 6.0}, "max_rotation_deg", 2.0, 10.0, "rotation"),
+        ({"scale": 1.08}, "max_scale_change", 0.02, 0.15, "scale"),
+    ],
+)
+def test_rotation_and_scale_limits_enforced(method, warp_kwargs, param_key, bad_limit, good_limit, match):
     base = _textured_base(220, 220, seed=19)
-    rotated = _warp_synthetic(base, angle_deg=6.0)
-    scaled = _warp_synthetic(base, scale=1.08)
-
-    with pytest.raises(RejectedAlignmentFrame, match="rotation"):
+    frames = [base, _warp_synthetic(base, **warp_kwargs)]
+    with pytest.raises(RejectedAlignmentFrame, match=match):
         ImageRegistration(
             method=method,
-            parameters={"max_rotation_deg": 2.0, "failure_policy": "fail"},
+            parameters={param_key: bad_limit, "failure_policy": "fail"},
             accelerate_ecc=False,
-        ).process([base, rotated], thread_count=1)
-
-    ok_rot = ImageRegistration(
+        ).process(frames, thread_count=1)
+    ok = ImageRegistration(
         method=method,
-        parameters={"max_rotation_deg": 10.0, "failure_policy": "fail"},
+        parameters={param_key: good_limit, "failure_policy": "fail"},
         accelerate_ecc=False,
-    ).process([base, rotated], thread_count=1)
-    assert len(ok_rot) == 2
-
-    with pytest.raises(RejectedAlignmentFrame, match="scale"):
-        ImageRegistration(
-            method=method,
-            parameters={"max_scale_change": 0.02, "failure_policy": "fail"},
-            accelerate_ecc=False,
-        ).process([base, scaled], thread_count=1)
-
-    ok_scale = ImageRegistration(
-        method=method,
-        parameters={"max_scale_change": 0.15, "failure_policy": "fail"},
-        accelerate_ecc=False,
-    ).process([base, scaled], thread_count=1)
-    assert len(ok_scale) == 2
+    ).process(frames, thread_count=1)
+    assert len(ok) == 2
 
 
 def test_openfocus_independent_xy_shift_bounds():
@@ -420,118 +426,107 @@ def test_invalid_interpolation_raises():
 # 5. #13 Show Aligned Preview, #14 Canvas Overlay, & #15 UI Panel
 # ---------------------------------------------------------------------------
 
-def _wait_until(qapp, predicate, timeout=15.0):
-    from PyQt6.QtTest import QTest
-    deadline = monotonic() + timeout
-    while not predicate():
-        assert monotonic() < deadline, "Timed out waiting for async UI state"
-        QTest.qWait(15)
-    qapp.processEvents()
-
-
-def test_ui_registration_panel_alignment_area_and_show_aligned(qapp, tmp_path, monkeypatch):
+def test_ui_registration_panel_alignment_area_and_show_aligned(qapp, main_window):
     pytest.importorskip("PyQt6")
     from PyQt6.QtCore import QRectF
     from PyQt6.QtWidgets import QCheckBox, QComboBox
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
     from utils.image_utils import cv2_to_pixmap
 
-    window = _new_main_window(qapp, tmp_path, monkeypatch)
-    try:
-        # 1. Default collapsed state is clean; disclosure expands all #15 controls
-        panel = window.registration_parameter_panel
-        assert not panel.disclosure.isHidden()
-        assert panel.isHidden()
-        assert not window.btn_show_aligned.isEnabled()
-        assert not window.btn_align_area.isEnabled()
+    window = main_window
+    # 1. Default collapsed state is clean; disclosure expands all #15 controls
+    panel = window.registration_parameter_panel
+    assert not panel.disclosure.isHidden()
+    assert panel.isHidden()
+    assert not window.btn_show_aligned.isEnabled()
+    assert not window.btn_align_area.isEnabled()
 
-        panel.disclosure.click()
-        qapp.processEvents()
-        assert not panel.isHidden()
-        for key in (
-            "max_shift_x_ratio",
-            "max_shift_y_ratio",
-            "max_rotation_deg",
-            "max_scale_change",
-            "auto_crop",
-            "interpolation",
-        ):
-            assert key in panel.editors, f"Missing registration editor: {key}"
-        assert isinstance(panel.editors["auto_crop"], QCheckBox)
-        assert isinstance(panel.editors["interpolation"], QComboBox)
-        assert panel.editors["auto_crop"].isChecked() is True
-        assert panel.editors["interpolation"].currentData() == "lanczos"
+    panel.disclosure.click()
+    qapp.processEvents()
+    assert not panel.isHidden()
+    for key in (
+        "max_shift_x_ratio",
+        "max_shift_y_ratio",
+        "max_rotation_deg",
+        "max_scale_change",
+        "auto_crop",
+        "interpolation",
+    ):
+        assert key in panel.editors, f"Missing registration editor: {key}"
+    assert isinstance(panel.editors["auto_crop"], QCheckBox)
+    assert isinstance(panel.editors["interpolation"], QComboBox)
+    assert panel.editors["auto_crop"].isChecked() is True
+    assert panel.editors["interpolation"].currentData() == "lanczos"
 
-        # 2. Load a shifted 2-frame stack
-        base = _textured_base(180, 180, seed=12)
-        shifted = _warp_synthetic(base, dx=8.0, dy=-5.0)
-        window.raw_images = [base, shifted]
-        window.base_images = [base.copy(), shifted.copy()]
-        window.stack_images = [cv2_to_pixmap(base), cv2_to_pixmap(shifted)]
-        window.image_filenames = ["frame_01.png", "frame_02.png"]
-        window.excluded_frames = set()
-        window.stack_slider.setRange(0, 1)
-        window.stack_slider.setEnabled(True)
-        window.source_control_bar.setVisible(True)
-        window.update_loaded_status()
-        window.update_source_view(1)
-        qapp.processEvents()
+    # 2. Load a shifted 2-frame stack
+    base = _textured_base(180, 180, seed=12)
+    shifted = _warp_synthetic(base, dx=8.0, dy=-5.0)
+    window.raw_images = [base, shifted]
+    window.base_images = [base.copy(), shifted.copy()]
+    window.stack_images = [cv2_to_pixmap(base), cv2_to_pixmap(shifted)]
+    window.image_filenames = ["frame_01.png", "frame_02.png"]
+    window.excluded_frames = set()
+    window.stack_slider.setRange(0, 1)
+    window.stack_slider.setEnabled(True)
+    window.source_control_bar.setVisible(True)
+    window.update_loaded_status()
+    window.update_source_view(1)
+    qapp.processEvents()
 
-        assert window.btn_show_aligned.isEnabled()
-        assert window.btn_align_area.isEnabled()
+    assert window.btn_show_aligned.isEnabled()
+    assert window.btn_align_area.isEnabled()
 
-        # 3. Set & clear Alignment Detection Area (#14)
-        window.toggle_alignment_area_mode(True)
-        assert window.lbl_source_img.align_roi_mode is True
-        assert window.btn_align_area.isChecked()
-        assert window.btn_reg_align_area.isChecked()
+    # 3. Set & clear Alignment Detection Area (#14)
+    window.toggle_alignment_area_mode(True)
+    assert window.lbl_source_img.align_roi_mode is True
+    assert window.btn_align_area.isChecked()
+    assert window.btn_reg_align_area.isChecked()
 
-        window._on_alignment_roi_changed(QRectF(30, 30, 120, 120))
-        assert window.alignment_roi == (30, 30, 120, 120)
-        assert window.lbl_source_img.get_align_roi_rect() == QRectF(30, 30, 120, 120)
-        assert window.btn_clear_align_area.isVisibleTo(window) or not window.btn_clear_align_area.isHidden()
-        assert window.btn_reg_clear_align_area.isEnabled()
+    window._on_alignment_roi_changed(QRectF(30, 30, 120, 120))
+    assert window.alignment_roi == (30, 30, 120, 120)
+    assert window.lbl_source_img.get_align_roi_rect() == QRectF(30, 30, 120, 120)
+    assert window.btn_clear_align_area.isVisibleTo(window) or not window.btn_clear_align_area.isHidden()
+    assert window.btn_reg_clear_align_area.isEnabled()
 
-        # 4. Toggle Show Aligned ON without cached alignment -> async proxy worker runs
-        window.btn_show_aligned.setChecked(True)
-        _wait_until(
-            qapp,
-            lambda: (
-                window._aligned_preview_cache is not None
-                and window._aligned_preview_worker is None
-            ),
-        )
-        assert window._show_aligned_active is True
-        assert window._aligned_preview_cache is not None
-        _, proxy_frames, _ = window._aligned_preview_cache
-        assert len(proxy_frames) == 2
+    # 4. Toggle Show Aligned ON without cached alignment -> async proxy worker runs
+    window.btn_show_aligned.setChecked(True)
+    wait_until(
+        lambda: (
+            window._aligned_preview_cache is not None
+            and window._aligned_preview_worker is None
+        ),
+        timeout=15.0,
+        interval=0.015,
+        qapp=qapp,
+    )
+    assert window._show_aligned_active is True
+    assert window._aligned_preview_cache is not None
+    _, proxy_frames, _ = window._aligned_preview_cache
+    assert len(proxy_frames) == 2
 
-        # Scrub slider and verify aligned preview pixmap is served
-        window.update_source_view(1)
-        pix_aligned = window._get_aligned_source_pixmap(1)
-        assert pix_aligned is not None and not pix_aligned.isNull()
+    # Scrub slider and verify aligned preview pixmap is served
+    window.update_source_view(1)
+    pix_aligned = window._get_aligned_source_pixmap(1)
+    assert pix_aligned is not None and not pix_aligned.isNull()
 
-        # 5. Cached full-res alignment reuse -> instant path without launching worker
-        window.aligned_images = [base.copy(), base.copy()]
-        window.is_images_aligned = True
-        window.alignment_request_key = window.render_manager._alignment_key([0, 1])
-        window._aligned_preview_cache = None
-        window._aligned_preview_pixmaps = {}
-        window.btn_show_aligned.setChecked(False)
-        qapp.processEvents()
-        window.btn_show_aligned.setChecked(True)
-        qapp.processEvents()
-        assert window._aligned_preview_worker is None
-        pix_cached = window._get_aligned_source_pixmap(1)
-        assert pix_cached is not None and not pix_cached.isNull()
+    # 5. Cached full-res alignment reuse -> instant path without launching worker
+    window.aligned_images = [base.copy(), base.copy()]
+    window.is_images_aligned = True
+    window.alignment_request_key = window.render_manager._alignment_key([0, 1])
+    window._aligned_preview_cache = None
+    window._aligned_preview_pixmaps = {}
+    window.btn_show_aligned.setChecked(False)
+    qapp.processEvents()
+    window.btn_show_aligned.setChecked(True)
+    qapp.processEvents()
+    assert window._aligned_preview_worker is None
+    pix_cached = window._get_aligned_source_pixmap(1)
+    assert pix_cached is not None and not pix_cached.isNull()
 
-        # 6. Clear Alignment Area invalidates cleanly
-        window.clear_alignment_roi()
-        assert window.alignment_roi is None
-        assert window.lbl_source_img.get_align_roi_rect() is None
-        assert not window.btn_reg_clear_align_area.isEnabled()
-    finally:
-        _destroy_main_window(qapp, window)
+    # 6. Clear Alignment Area invalidates cleanly
+    window.clear_alignment_roi()
+    assert window.alignment_roi is None
+    assert window.lbl_source_img.get_align_roi_rect() is None
+    assert not window.btn_reg_clear_align_area.isEnabled()
 
 
 def test_alignment_control_translations_complete_in_all_12_languages():
@@ -544,25 +539,20 @@ def test_alignment_control_translations_complete_in_all_12_languages():
             assert table.get(key), f"{code}: missing {key}"
 
 
-def test_aligned_preview_pixmap_handles_raw_ndarray_without_name_error(qapp, tmp_path, monkeypatch):
-    import numpy as np
+def test_aligned_preview_pixmap_handles_raw_ndarray_without_name_error(main_window, monkeypatch):
     from main import OpenFocus
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
 
-    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
-    try:
-        frame = np.full((32, 48, 3), 90, dtype=np.uint8)
-        window.raw_images = [frame.copy(), frame.copy()]
-        window.image_filenames = ["a.png", "b.png"]
-        window.aligned_images = [frame.copy(), frame.copy()]
-        window.is_images_aligned = True
-        window.alignment_request_key = window.render_manager._alignment_key([0, 1])
-        window._aligned_preview_pixmaps = {}
-        monkeypatch.setattr("core.aligned_previews.can_preview", lambda _f: False)
-        pix = OpenFocus._get_aligned_source_pixmap(window, 1)
-        assert pix is not None and not pix.isNull()
-    finally:
-        _destroy_main_window(qapp, window)
+    window = main_window
+    frame = np.full((32, 48, 3), 90, dtype=np.uint8)
+    window.raw_images = [frame.copy(), frame.copy()]
+    window.image_filenames = ["a.png", "b.png"]
+    window.aligned_images = [frame.copy(), frame.copy()]
+    window.is_images_aligned = True
+    window.alignment_request_key = window.render_manager._alignment_key([0, 1])
+    window._aligned_preview_pixmaps = {}
+    monkeypatch.setattr("core.aligned_previews.can_preview", lambda _f: False)
+    pix = OpenFocus._get_aligned_source_pixmap(window, 1)
+    assert pix is not None and not pix.isNull()
 
 
 def test_alignment_area_button_uses_panel_toggle_consistent_theme(qapp):
@@ -764,38 +754,34 @@ def test_openfocus_plan_cache_distinguishes_parity_parameters(tmp_path, monkeypa
         assert align_cache.load_alignment_plan(str(tmp_path), names, sources, identity=changed) is None
 
 
-def test_advanced_openfocus_panel_shows_parity_controls(qapp, tmp_path, monkeypatch):
+def test_advanced_openfocus_panel_shows_parity_controls(main_window):
     pytest.importorskip("PyQt6")
     from PyQt6.QtWidgets import QCheckBox, QComboBox
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
 
-    window = _new_main_window(qapp, tmp_path, monkeypatch)
-    try:
-        window.experimental_features = True
-        dialog = AdvancedSettingsDialog(window)
-        panel = dialog.openfocus_registration_panel
-        for key in (
-            "max_shift_x_ratio",
-            "max_shift_y_ratio",
-            "rotation",
-            "magnification",
-            "auto_crop",
-            "interpolation",
-            "reference_frame",
-            "failure_policy",
-        ):
-            assert key in panel.editors, f"Missing OpenFocus editor: {key}"
-        assert isinstance(panel.editors["auto_crop"], QCheckBox)
-        assert isinstance(panel.editors["interpolation"], QComboBox)
-        assert panel.editors["auto_crop"].isChecked() is True
-        assert panel.editors["interpolation"].currentData() == "lanczos"
-        assert panel.editors["max_shift_x_ratio"].value() == pytest.approx(0.03)
-        assert panel.editors["max_shift_y_ratio"].value() == pytest.approx(0.03)
-        assert panel.editors['failure_policy'].currentData() == 'fail'
-        dialog.reject()
-    finally:
-        _destroy_main_window(qapp, window)
+    window = main_window
+    window.experimental_features = True
+    dialog = AdvancedSettingsDialog(window)
+    panel = dialog.openfocus_registration_panel
+    for key in (
+        "max_shift_x_ratio",
+        "max_shift_y_ratio",
+        "rotation",
+        "magnification",
+        "auto_crop",
+        "interpolation",
+        "reference_frame",
+        "failure_policy",
+    ):
+        assert key in panel.editors, f"Missing OpenFocus editor: {key}"
+    assert isinstance(panel.editors["auto_crop"], QCheckBox)
+    assert isinstance(panel.editors["interpolation"], QComboBox)
+    assert panel.editors["auto_crop"].isChecked() is True
+    assert panel.editors["interpolation"].currentData() == "lanczos"
+    assert panel.editors["max_shift_x_ratio"].value() == pytest.approx(0.03)
+    assert panel.editors["max_shift_y_ratio"].value() == pytest.approx(0.03)
+    assert panel.editors['failure_policy'].currentData() == 'fail'
+    dialog.reject()
 
 
 @pytest.mark.parametrize("roi,expected", [
@@ -814,3 +800,29 @@ def test_window_alignment_area_keeps_only_the_part_on_the_image(qapp, roi, expec
     main.OpenFocus.set_alignment_roi(window, roi)
     assert window.alignment_roi == expected
     assert bool(cleared) == (expected is None)
+
+
+def test_alignment_report_retained_after_failure_and_cleared_on_cancel(monkeypatch):
+    from types import SimpleNamespace
+    from controllers.render_manager import RenderManager
+    from locales import trans
+
+    window = SimpleNamespace(statusBar=lambda: SimpleNamespace(showMessage=lambda *args: None))
+    manager = RenderManager(window)
+    shown = []
+    monkeypatch.setattr('controllers.render_manager.show_message_box',
+                        lambda window, title, message, details, icon: shown.append(details))
+    manager._restore_ui_controls = lambda: None
+    manager._dispose_worker = lambda: None
+    manager._hide_progress_bar = lambda: None
+    manager._render_context = {'filenames': ['bad.tif'], 'included': [4]}
+    manager.worker = SimpleNamespace(alignment_report=[
+        {'frame_index': 0, 'method': 'ecc', 'status': 'failed', 'reason': 'ECC failed to converge'}])
+    manager.on_render_error('alignment failed')
+    assert manager.alignment_diagnostics[0][0]['status'] == 'failed'
+    assert manager.alignment_diagnostics[1:] == (['bad.tif'], [4])
+    assert len(shown) == 1 and 'bad.tif' in shown[0] and '5' in shown[0]
+    assert trans.t('alignment_reason_ecc_failed') in shown[0]
+    assert 'bad.tif' not in manager.last_error
+    manager.on_render_error('CANCELLED: render cancelled')
+    assert not manager.alignment_diagnostics[0]

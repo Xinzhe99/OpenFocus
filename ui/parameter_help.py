@@ -3,9 +3,10 @@ from html import escape
 
 from PyQt6.QtCore import QUrl
 from PyQt6.QtGui import QTextDocument
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton
+from PyQt6.QtWidgets import QLabel
 
 from locales import trans
+from ui._qt_builders import make_button, make_hbox
 from ui.context_help import register_help_target
 from ui.context_help_diagrams import render_help_diagram
 from ui.styles import help_button_style
@@ -26,10 +27,8 @@ def _show_help(button, label, kind, description_keys):
     dialog = HelpDialog(label.text(), '', button.window())
     browser = dialog.text_browser
     image_url = QUrl('parameter-help.png')
-    browser.document().addResource(QTextDocument.ResourceType.ImageResource.value, image_url,
-                                   _illustration(kind, theme))
-    browser.setHtml(f'<p align="center"><img src="{image_url.toString()}" alt="{escape(label.text())}"></p>'
-                    f'{description}')
+    browser.document().addResource(QTextDocument.ResourceType.ImageResource.value, image_url, _illustration(kind, theme))
+    browser.setHtml(f'<p align="center"><img src="{image_url.toString()}" alt="{escape(label.text())}"></p>{description}')
     dialog.exec()
     dialog.deleteLater()
 
@@ -42,17 +41,15 @@ def set_help_caption(button, label):
 
 def create_help_button(parent, label, kind, *description_keys, size=26):
     """Create a keyboard-accessible help button bound to *label* and *kind*."""
-    button = QPushButton('?', parent)
-    button.setObjectName('helpButton')
+    button = make_button('?', lambda: _show_help(button, label, kind, description_keys),
+                         object_name='helpButton', parent=parent)
     button.setProperty('parameterHelp', kind)
     register_help_target(button, kind)
     if hasattr(label, 'setProperty'):
         register_help_target(label, kind)
     button.setFixedSize(size, size)
     button.setStyleSheet(help_button_style())
-    caption = label.text() if hasattr(label, 'text') else str(label)
-    set_help_caption(button, caption)
-    button.clicked.connect(lambda: _show_help(button, label, kind, description_keys))
+    set_help_caption(button, label.text() if hasattr(label, 'text') else str(label))
     return button
 
 
@@ -64,8 +61,7 @@ def add_help_row(form, label, editor, kind, *description_keys):
     register_help_target(label, kind)
     register_help_target(editor, kind)
     button = create_help_button(form.parentWidget(), label, kind, *description_keys)
-    field = QHBoxLayout()
-    field.setSpacing(6)
+    field = make_hbox(spacing=6)
     field.addWidget(editor, 1)
     field.addWidget(button)
     form.addRow(label, field)

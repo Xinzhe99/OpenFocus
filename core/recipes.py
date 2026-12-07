@@ -1,8 +1,4 @@
-"""Versioned, portable headless processing recipes.
-
-Paths in a recipe are relative to the recipe file.  The processing engine and
-algorithm parameter validation are shared with the command-line interface.
-"""
+"""Versioned, portable headless processing recipes."""
 import json
 import math
 import ntpath
@@ -13,18 +9,14 @@ from core.algorithms import CROP_ONLY_ALIGNMENT
 from utils.output_sharpen import validate_sharpen_strength
 
 VERSION = 2
-
 _FIELDS = (
-    "native_raw", "native_batch_format",
-    "method", "align", "base_frame", "exposure_match", "sort", "dust_map",
-    "exposure_reference_frame",
-    "defect_mask_path", "sensor_denoise", "auto_defect_repair", "exposure_match_rgb",
-    "threads", "resource_preference", "batch_size", "cpu", "downscale",
-    "tile_size", "tile_enabled", "tile_overlap", "tile_threshold",
-    "scale_bar", "scale_um", "depth_map", "depth_colormap", "sharpen_output",
-    "sharpen_strength",
-    "group_size", "group_overlap", "frame_order",
-    "auto_background", "background_mode", "keep_soft_parts", "save_stacked", "missing_data_map",
+    "native_raw", "native_batch_format", "method", "align", "base_frame", "exposure_match", "sort",
+    "dust_map", "exposure_reference_frame", "defect_mask_path", "sensor_denoise",
+    "auto_defect_repair", "exposure_match_rgb", "threads", "resource_preference", "batch_size",
+    "cpu", "downscale", "tile_size", "tile_enabled", "tile_overlap", "tile_threshold",
+    "scale_bar", "scale_um", "depth_map", "depth_colormap", "sharpen_output", "sharpen_strength",
+    "group_size", "group_overlap", "frame_order", "auto_background", "background_mode",
+    "keep_soft_parts", "save_stacked", "missing_data_map",
 )
 _WATERMARK_NUMERIC_FIELDS = ("watermark_opacity", "watermark_size", "watermark_angle")
 _WATERMARK_FIELDS = (
@@ -32,9 +24,15 @@ _WATERMARK_FIELDS = (
     "watermark_copyright", "watermark_font",
 )
 _PATH_FIELDS = {"dust_map", "depth_map", "defect_mask_path", "save_stacked", "missing_data_map"}
-_INTEGER_LIMITS = {"threads": 0, "batch_size": 1, "downscale": 1, "tile_size": 64,
-                   "tile_overlap": 0, "tile_threshold": 1,
-                   "group_size": 0, "group_overlap": 0, "exposure_reference_frame": 1}
+_INTEGER_LIMITS = {
+    "threads": 0, "batch_size": 1, "downscale": 1, "tile_size": 64, "tile_overlap": 0,
+    "tile_threshold": 1, "group_size": 0, "group_overlap": 0, "exposure_reference_frame": 1,
+}
+_NULLABLE_INTS = frozenset(("downscale", "tile_size", "tile_overlap", "tile_threshold", "exposure_reference_frame"))
+_BOOL_FIELDS = frozenset((
+    "cpu", "scale_bar", "exposure_match", "tile_enabled", "sharpen_output",
+    "sensor_denoise", "auto_defect_repair", "exposure_match_rgb", "keep_soft_parts", "native_raw",
+))
 
 
 def _mask_fingerprint(path):
@@ -79,8 +77,7 @@ def _upgrade_recipe(recipe):
         }
         supplied = options.get('fusion_parameters', {})
         if method in defaults and isinstance(supplied, dict):
-            options['fusion_parameters'] = migrate_openfocus_parameters(
-                method, {**defaults[method], **supplied})
+            options['fusion_parameters'] = migrate_openfocus_parameters(method, {**defaults[method], **supplied})
             recipe['options'] = options
     if 'project_settings' in recipe:
         recipe['project_settings'] = validate_template_settings(recipe['project_settings'], old_parameters=True)
@@ -89,14 +86,12 @@ def _upgrade_recipe(recipe):
 
 
 def validate_recipe(recipe, recipe_path):
-    """Validate a recipe and return CLI arguments with absolute paths.
+    """Validate a recipe and return CLI arguments with absolute paths."""
+    from core.cli import VALID_FORMATS, _list_folder_images, _resolve_algorithm_arguments, _result_outputs, _validate_execution_args, build_parser
+    from core.image_loader import ImageStackLoader
+    from utils.path_identity import same_path
 
-    Raises ValueError for an invalid schema or processing setting. This does
-    not read input pixels; use run_recipe(..., dry_run=True) to check inputs.
-    """
-    from core.cli import build_parser, _resolve_algorithm_arguments, _validate_execution_args, VALID_FORMATS
     recipe = _upgrade_recipe(recipe)
-
     _object(recipe, "recipe", {"version", "input", "output", "output_dir", "options", "project_settings"})
     if type(recipe.get("version")) is not int or recipe["version"] != VERSION:
         raise ValueError("unsupported recipe version")
@@ -117,16 +112,13 @@ def validate_recipe(recipe, recipe_path):
         if os.path.isdir(source):
             try:
                 root = os.path.normcase(os.path.realpath(source))
-                destination = os.path.normcase(os.path.realpath(output))
-                inside = os.path.commonpath([root, destination]) == root
+                inside = os.path.commonpath([root, os.path.normcase(os.path.realpath(output))]) == root
             except ValueError:
                 inside = False
             if inside:
                 raise ValueError('Recipe output must be outside input folders; choose a separate output location')
-        else:
-            from utils.path_identity import same_path
-            if output_key == 'output' and same_path(source, output):
-                raise ValueError('Recipe output would overwrite an explicitly selected source')
+        elif output_key == 'output' and same_path(source, output):
+            raise ValueError('Recipe output would overwrite an explicitly selected source')
     options = recipe.get("options", {})
     _object(options, "options", (*_FIELDS, *_WATERMARK_FIELDS, "fusion_parameters",
                                   "registration_parameters", "defect_mask_sha256"))
@@ -146,8 +138,7 @@ def validate_recipe(recipe, recipe_path):
                 argv.extend((flag, param + "=" + json.dumps(setting, allow_nan=False)))
             continue
         if key in _INTEGER_LIMITS:
-            if value is None and key in ("downscale", "tile_size", "tile_overlap", "tile_threshold",
-                                        "exposure_reference_frame"):
+            if value is None and key in _NULLABLE_INTS:
                 continue
             if type(value) is not int or value < _INTEGER_LIMITS[key]:
                 raise ValueError(f"invalid {key}")
@@ -161,20 +152,16 @@ def validate_recipe(recipe, recipe_path):
         elif key in _WATERMARK_NUMERIC_FIELDS:
             if type(value) not in (int, float):
                 raise ValueError(f"{key} must be a number")
-        elif key == "auto_background" and value is None:
+        elif key in ("auto_background", "native_batch_format") and value is None:
             continue
-        elif key == "native_batch_format" and value is None:
-            continue
-        elif key in ("cpu", "scale_bar", "exposure_match", "tile_enabled", "sharpen_output",
-                     "sensor_denoise", "auto_defect_repair", "exposure_match_rgb",
-                     "keep_soft_parts", "native_raw"):
+        elif key in _BOOL_FIELDS:
             if type(value) is not bool:
                 raise ValueError(f"{key} must be boolean")
+            flag = key.replace("_", "-")
             if key in ("exposure_match", "tile_enabled"):
-                flag = key.replace("_", "-")
                 argv.append("--" + ("" if value else "no-") + flag)
             elif value:
-                argv.append("--" + key.replace("_", "-"))
+                argv.append("--" + flag)
             continue
         elif key in ("depth_map", "save_stacked", "missing_data_map"):
             if value is None or value is False:
@@ -194,32 +181,24 @@ def validate_recipe(recipe, recipe_path):
         if actions[key].choices is not None and value not in actions[key].choices:
             raise ValueError(f"invalid {key}: {value!r}")
         flag = "--" + key.replace("_", "-")
-        if key in _WATERMARK_FIELDS:
-            argv.append(f"{flag}={value}")
-        else:
-            argv.extend((flag, str(value)))
+        argv.append(f"{flag}={value}") if key in _WATERMARK_FIELDS else argv.extend((flag, str(value)))
     if "frame_order" not in options:
         argv.extend(("--frame-order", "name"))
-    mask = options.get("defect_mask_path")
-    fingerprint = options.get("defect_mask_sha256")
+    mask, fingerprint = options.get("defect_mask_path"), options.get("defect_mask_sha256")
     if mask:
         if (not isinstance(fingerprint, str) or len(fingerprint) != 64
                 or any(char not in "0123456789abcdef" for char in fingerprint)):
             raise ValueError("defect_mask_sha256 must be a lowercase SHA-256 fingerprint")
-    elif fingerprint is not None:
-        raise ValueError("defect_mask_sha256 requires defect_mask_path")
-    if mask:
-        from utils.path_identity import same_path
         mask = _relative(mask, base)
         if output_key == "output" and same_path(mask, output):
             raise ValueError("recipe output would overwrite the defect mask")
         depth = options.get("depth_map")
         if isinstance(depth, str) and same_path(mask, _relative(depth, base)):
             raise ValueError("depth_map would overwrite the defect mask")
-        if depth is True and output_key == "output":
-            depth_output = os.path.splitext(output)[0] + "_depth.png"
-            if same_path(mask, depth_output):
-                raise ValueError("depth_map would overwrite the defect mask")
+        if depth is True and output_key == "output" and same_path(mask, os.path.splitext(output)[0] + "_depth.png"):
+            raise ValueError("depth_map would overwrite the defect mask")
+    elif fingerprint is not None:
+        raise ValueError("defect_mask_sha256 requires defect_mask_path")
     args = parser.parse_args(argv)
     _validate_execution_args(args)
     formats = (".dng", ".tif", ".tiff", ".png") if args.native_raw else VALID_FORMATS
@@ -227,12 +206,7 @@ def validate_recipe(recipe, recipe_path):
         raise ValueError("unsupported output extension")
     if args.native_batch_format and (not args.native_raw or not args.output_dir):
         raise ValueError("native_batch_format requires native_raw and output_dir")
-    from core.cli import _list_folder_images, _result_outputs
-    from core.image_loader import ImageStackLoader
-    from utils.path_identity import same_path
-
-    sources = [args.dust_map, args.defect_mask_path]
-    destinations = []
+    sources, destinations = [args.dust_map, args.defect_mask_path], []
     for source in paths:
         if os.path.isdir(source):
             sources.extend(_list_folder_images(source, ImageStackLoader))
@@ -277,7 +251,9 @@ def load_recipe(path):
             result[key] = value
         return result
     with open(path, encoding="utf-8") as stream:
-        recipe = _upgrade_recipe(json.load(stream, object_pairs_hook=pairs, parse_constant=lambda x: (_ for _ in ()).throw(ValueError(f"invalid number: {x}"))))
+        recipe = _upgrade_recipe(json.load(
+            stream, object_pairs_hook=pairs,
+            parse_constant=lambda x: (_ for _ in ()).throw(ValueError(f"invalid number: {x}"))))
     validate_recipe(recipe, path)
     return recipe
 
@@ -296,10 +272,7 @@ def save_recipe(path, recipe):
 
 
 def run_recipe(path, *, dry_run=False, experimental=False, legacy=False):
-    """Execute a saved recipe using the CLI pipeline; return its exit code.
-
-    A dry run checks the input stack and writes no result files.
-    """
+    """Execute a saved recipe using the CLI pipeline; return its exit code."""
     from core.cli import run_cli
     recipe = load_recipe(path)
     argv = validate_recipe(recipe, path)
@@ -325,9 +298,8 @@ def capture_recipe(path, argv):
 
 
 def _capture_recipe_data(path, argv):
-    from core.cli import build_parser, _resolve_algorithm_arguments
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    from core.cli import _resolve_algorithm_arguments, build_parser
+    args = build_parser().parse_args(argv)
     if (args.dry_run or args.resume or args.json or args.json_progress or args.config
             or args.alignment_report or args.suggest_duplicates):
         raise ValueError("transient CLI controls cannot be saved in a recipe")
@@ -335,17 +307,18 @@ def _capture_recipe_data(path, argv):
         raise ValueError("exactly one of --output and --output-dir is required")
     _resolve_algorithm_arguments(args)
     base = os.path.dirname(os.path.abspath(os.fspath(path)))
+
     def relative(value):
         try:
             return os.path.relpath(os.path.abspath(value), base).replace(os.sep, "/")
         except ValueError as exc:
             raise ValueError("recipe and referenced paths must be on the same drive") from exc
+
     options = {key: getattr(args, key) for key in _FIELDS}
     if args.exposure_reference_frame is None:
         options.pop("exposure_reference_frame")
     for key in _WATERMARK_FIELDS:
-        value = getattr(args, key)
-        if value is not None:
+        if (value := getattr(args, key)) is not None:
             options[key] = value
     if args.defect_mask_path:
         options["defect_mask_sha256"] = _mask_fingerprint(args.defect_mask_path)
@@ -354,10 +327,9 @@ def _capture_recipe_data(path, argv):
             options[key] = relative(options[key])
     options["fusion_parameters"] = args._fusion_parameters
     options["registration_parameters"] = args._registration_parameters
-    result = {"version": VERSION, "input": [relative(p) for p in args.input],
-              "options": options}
     key = "output" if args.output else "output_dir"
-    result[key] = relative(getattr(args, key))
+    result = {"version": VERSION, "input": [relative(p) for p in args.input],
+              "options": options, key: relative(getattr(args, key))}
     validate_recipe(result, path)
     return result
 
@@ -371,19 +343,15 @@ def _project_exposure_reference_frame(state, inputs, batch_output):
 
     if batch_output and len(inputs) != 1:
         return None
-    settings = state['settings']
+    settings, sources, frames = state['settings'], state['sources'], state.get('frame_order')
     reference = settings['exposure_reference_index']
-    sources = state['sources']
-    frames = state.get('frame_order')
     if frames is None and reference >= len(sources):
         return None
     selected = frames[reference] if frames is not None else {'source': reference}
     path, page = sources[selected['source']], selected.get('page')
     if not os.path.isfile(path):
         return None
-    reference_paths = PathIdentitySet((path,))
-    mask_path = settings.get('defect_mask_path')
-    preceding = 0
+    reference_paths, mask_path, preceding = PathIdentitySet((path,)), settings.get('defect_mask_path'), 0
     for entry in inputs:
         paths = _list_folder_images(entry, ImageStackLoader) if os.path.isdir(entry) else (entry,)
         for source in paths:
@@ -395,29 +363,22 @@ def _project_exposure_reference_frame(state, inputs, batch_output):
                 if page is None:
                     return preceding + 1 if count_frames(source) == 1 else None
                 try:
-                    frames = scan_source(source, header_only=True)
+                    scanned = scan_source(source, header_only=True)
                 except (OSError, ValueError, ImportError):
                     return None
-                return next((preceding + i for i, frame in enumerate(frames, 1)
-                             if frame.page == page), None)
+                return next((preceding + i for i, frame in enumerate(scanned, 1) if frame.page == page), None)
             preceding += count_frames(source)
     return None
 
 
 def capture_project_recipe(path, project_path, argv):
-    """Capture a project's processing settings with explicitly selected inputs.
-
-    ``argv`` contains only --input and --output or --output-dir. The CLI uses
-    its own execution controls; the full GUI processing snapshot is retained
-    separately for restoring to a loaded stack in the desktop application.
-    """
+    """Capture a project's processing settings with explicitly selected inputs."""
     import argparse
-    from utils.project_file import validate_project, template_from_state
     from utils.path_identity import same_path
+    from utils.project_file import template_from_state, validate_project
 
     if same_path(path, project_path):
         raise ValueError("Recipe destination must differ from the source project")
-
     parser = argparse.ArgumentParser(prog="openfocus recipe create --project")
     parser.add_argument("--input", "-i", required=True, nargs="+")
     outputs = parser.add_mutually_exclusive_group(required=True)
@@ -439,14 +400,15 @@ def capture_project_recipe(path, project_path, argv):
     brightness = settings.get("brightness_by_method", {})
     base = brightness.get("base_correct", {}).get(method, settings.get("base_frame_correct", False))
     exposure = brightness.get("exposure_match", {}).get(method, settings.get("exposure_match", True))
-    processing = ["--input", *args.input,
-                  "--output" if args.output else "--output-dir", args.output or args.output_dir,
-                  "--method", method, "--align", alignment,
-                  "--base-frame", ("first" if method in ("openfocus_a", "openfocus_b", "openfocus_c")
-                                   else "last") if base else "none",
-                  "--sort", "desc" if settings.get("stack_reverse_order", False) else "asc",
-                  "--exposure-match" if exposure else "--no-exposure-match",
-                  "--frame-order", "name"]
+    processing = [
+        "--input", *args.input,
+        "--output" if args.output else "--output-dir", args.output or args.output_dir,
+        "--method", method, "--align", alignment,
+        "--base-frame", ("first" if method in ("openfocus_a", "openfocus_b", "openfocus_c") else "last") if base else "none",
+        "--sort", "desc" if settings.get("stack_reverse_order", False) else "asc",
+        "--exposure-match" if exposure else "--no-exposure-match",
+        "--frame-order", "name",
+    ]
     for key in ("auto_defect_repair", "exposure_match_rgb"):
         if settings.get(key, False):
             processing.append("--" + key.replace("_", "-"))
@@ -460,8 +422,7 @@ def capture_project_recipe(path, project_path, argv):
             warnings.warn(f'Project exposure reference was omitted because {reason}.', stacklevel=2)
     if project_settings.get("sensor_denoise", False):
         processing.append("--sensor-denoise")
-    mask = project_settings.get("defect_mask_path")
-    if mask:
+    if mask := project_settings.get("defect_mask_path"):
         if _mask_fingerprint(mask) != project_settings.get("defect_mask_sha256"):
             raise ValueError("project defect mask fingerprint does not match")
         processing.extend(("--defect-mask-path", mask))

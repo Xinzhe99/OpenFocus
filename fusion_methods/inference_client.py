@@ -1,41 +1,24 @@
 """Cancellable transport for the optional accelerator interpreter."""
-import json
-import mmap
-import os
-import queue
-import subprocess
-import threading
-import time
-import uuid
-
+import json, mmap, os, queue, subprocess, threading, time, uuid
 import numpy as np
-
 from core.inference_process import spawn
 from fusion_methods.neural_common import cancel
 from utils.logging_setup import get_logger
 
-_LOG = get_logger(__name__)
-_SHUTDOWN_TIMEOUT = 3
-
+_LOG, _SHUTDOWN_TIMEOUT = get_logger(__name__), 3
 
 class WorkerError(RuntimeError):
     """A native engine rejected the current request."""
 
-
 class WorkerLost(WorkerError):
     """The process or its protocol can no longer be used."""
 
-
 class Worker:
-    start_timeout = 60
-    run_timeout = 300
+    start_timeout, run_timeout = 60, 300
 
     def __init__(self, command, should_cancel):
-        self.process = spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL)
-        self.replies = queue.Queue()
-        self.requests = queue.Queue()
-        self._closed = False
+        self.process = spawn(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.replies, self.requests, self._closed = queue.Queue(), queue.Queue(), False
         self.reader = threading.Thread(target=self._read, daemon=True, name='neural-worker-replies')
         try:
             self.reader.start()
@@ -44,8 +27,7 @@ class Worker:
             if reply.get('ready') is not True or not isinstance(engines, list):
                 raise WorkerLost(str(reply.get('error', 'Invalid worker startup response')))
             self.backends = tuple(k for k in engines if k in ('TORCH_CUDA', 'TENSORRT', 'TORCH_MPS'))
-            self.device = str(reply.get('device') or '')
-            self.ops = frozenset(reply.get('ops') or ('run',))
+            self.device, self.ops = str(reply.get('device') or ''), frozenset(reply.get('ops') or ('run',))
         except BaseException:
             self.close(force=True)
             raise
@@ -53,14 +35,10 @@ class Worker:
     def _read(self):
         try:
             for line in iter(lambda: self.process.stdout.readline(65537), b''):
-                if len(line) > 65536:
-                    break
-                reply = json.loads(line)
-                if not isinstance(reply, dict):
+                if len(line) > 65536 or not isinstance(reply := json.loads(line), dict):
                     break
                 self.replies.put(reply)
-                request = self.requests.get()
-                if request is None:
+                if (request := self.requests.get()) is None:
                     break
                 self.process.stdin.write(json.dumps(request).encode('ascii') + b'\n')
                 self.process.stdin.flush()
@@ -75,8 +53,7 @@ class Worker:
         deadline = time.monotonic() + timeout
         while True:
             cancel(should_cancel)
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if (remaining := deadline - time.monotonic()) <= 0:
                 raise WorkerLost('Accelerator worker timed out')
             try:
                 reply = self.replies.get(timeout=min(remaining, 0.05))
@@ -95,13 +72,10 @@ class Worker:
             require_memory(size, probe_memory())
             name = 'Local\\OpenFocus-' + uuid.uuid4().hex
             region = mmap.mmap(-1, size, tagname=name, access=mmap.ACCESS_WRITE)
-            mapped = np.ndarray(shape, dtype, buffer=region)
-            storage = {mapping_key: name}
-        else:
-            from core.frame_storage import create_frame
-            mapped = create_frame(shape, dtype)
-            storage = {tensor_key: os.path.abspath(mapped.filename)}
-        return mapped, storage
+            return np.ndarray(shape, dtype, buffer=region), {mapping_key: name}
+        from core.frame_storage import create_frame
+        mapped = create_frame(shape, dtype)
+        return mapped, {tensor_key: os.path.abspath(mapped.filename)}
 
     def _call_backend(self, backend, request, should_cancel):
         try:
@@ -125,18 +99,14 @@ class Worker:
         mapped, storage = self._allocate_region(planes.shape, np.float32)
         np.copyto(mapped, planes)
         cancel(should_cancel)
-        request = {'op': 'run', 'backend': backend, 'model': model,
-                   **storage, 'shape': list(planes.shape),
-                   'cache': os.path.abspath(cache)}
-        self._call_backend(backend, request, should_cancel)
+        self._call_backend(backend, {'op': 'run', 'backend': backend, 'model': model, **storage,
+                                     'shape': list(planes.shape), 'cache': os.path.abspath(cache)}, should_cancel)
         return mapped
 
     def fuse_v4(self, backend, model, frames_array=None, cache=None, *, mode='soft', sigma=0.5,
-                bgr=True, want_focus=False, should_cancel=None,
-                shape=None, dtype=None, fill_fn=None):
+                bgr=True, want_focus=False, should_cancel=None, shape=None, dtype=None, fill_fn=None):
         if frames_array is not None:
-            shape = frames_array.shape
-            dtype = frames_array.dtype
+            shape, dtype = frames_array.shape, frames_array.dtype
         np_dtype = np.dtype(dtype)
         n, h, w, c = (int(v) for v in shape)
         mapped_in, in_storage = self._allocate_region((n, h, w, c), np_dtype)
@@ -144,25 +114,14 @@ class Worker:
             fill_fn(mapped_in)
         else:
             np.copyto(mapped_in, frames_array)
-        out_elems = h * w * (c + int(bool(want_focus)))
         mapped_out, out_storage = self._allocate_region(
-            (out_elems,), np.float32, mapping_key='out_mapping', tensor_key='out_tensor')
+            (h * w * (c + int(bool(want_focus))),), np.float32, mapping_key='out_mapping', tensor_key='out_tensor')
         cancel(should_cancel)
-        request = {
-            'op': 'fuse_v4',
-            'backend': backend,
-            'model': model,
-            'dtype': np_dtype.name,
-            'shape': [n, h, w, c],
-            'mode': str(mode),
-            'sigma': float(sigma),
-            'bgr': bool(bgr),
-            'want_focus': bool(want_focus),
-            **in_storage,
-            **out_storage,
-            'cache': os.path.abspath(cache),
-        }
-        self._call_backend(backend, request, should_cancel)
+        self._call_backend(backend, {
+            'op': 'fuse_v4', 'backend': backend, 'model': model, 'dtype': np_dtype.name, 'shape': [n, h, w, c],
+            'mode': str(mode), 'sigma': float(sigma), 'bgr': bool(bgr), 'want_focus': bool(want_focus),
+            **in_storage, **out_storage, 'cache': os.path.abspath(cache),
+        }, should_cancel)
         fused_count = h * w * c
         fused = mapped_out[:fused_count].reshape((h, w, c)).copy()
         focus = mapped_out[fused_count:].reshape((h, w)).copy() if want_focus else None
@@ -181,8 +140,7 @@ class Worker:
     def close(self, *, force=False):
         if self._closed:
             return
-        self._closed = True
-        process = self.process
+        self._closed, process = True, self.process
         self.requests.put(None)
         try:
             if not force:

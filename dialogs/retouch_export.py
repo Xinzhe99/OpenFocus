@@ -5,9 +5,10 @@ import os
 import tempfile
 
 from PyQt6.QtCore import QThread, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QDialog, QHBoxLayout, QLabel, QProgressBar, QPushButton, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QLabel, QProgressBar
 
 from locales import trans
+from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.file_modes import apply_destination_mode
 
@@ -17,11 +18,8 @@ class _MissingDataExportWorker(QThread):
 
     def __init__(self, image, missing, targets, parent=None):
         super().__init__(parent)
-        self.image = image
-        self.missing = missing
-        self.targets = tuple(targets)
-        self.error = None
-        self.warning = None
+        self.image, self.missing, self.targets = image, missing, tuple(targets)
+        self.error = self.warning = None
         self.status = "cancelled"
 
     def run(self):
@@ -31,8 +29,7 @@ class _MissingDataExportWorker(QThread):
         from utils.image_utils import imwrite_auto
 
         records = []
-        preserve_recovery = False
-        committed = False
+        preserve_recovery = committed = False
         try:
             with heavy_job(self.isInterruptionRequested):
                 require_memory(self.image.shape[0] * self.image.shape[1] * 96 + 1024 * 1024)
@@ -42,11 +39,11 @@ class _MissingDataExportWorker(QThread):
                     if self.isInterruptionRequested():
                         return
                     directory = os.path.dirname(os.path.abspath(target))
-                    descriptor, temporary = tempfile.mkstemp(
-                        prefix=".openfocus-map-", suffix=".png", dir=directory)
-                    os.close(descriptor)
-                    records.append(dict(temporary=temporary, target=target, backup=None,
-                                        existed=False, moved=False, published=False))
+                    fd, temporary = tempfile.mkstemp(prefix=".openfocus-map-", suffix=".png", dir=directory)
+                    os.close(fd)
+                    records.append(dict(
+                        temporary=temporary, target=target, backup=None, existed=False, moved=False, published=False,
+                    ))
                     if not imwrite_auto(temporary, pixels):
                         raise OSError(target)
                     self.progressed.emit(index + 1)
@@ -56,11 +53,11 @@ class _MissingDataExportWorker(QThread):
                     record["existed"] = os.path.lexists(target)
                     if record["existed"] and not os.path.isfile(target):
                         raise OSError(f"Unsupported export target: {target}")
-                    directory = os.path.dirname(os.path.abspath(target))
-                    descriptor, backup = tempfile.mkstemp(
-                        prefix=".openfocus-map-backup-", dir=directory)
+                    fd, backup = tempfile.mkstemp(
+                        prefix=".openfocus-map-backup-", dir=os.path.dirname(os.path.abspath(target)),
+                    )
                     record["backup"] = backup
-                    os.close(descriptor)
+                    os.close(fd)
                 if self.isInterruptionRequested():
                     return
                 try:
@@ -69,8 +66,8 @@ class _MissingDataExportWorker(QThread):
                             os.replace(record["target"], record["backup"])
                             record["moved"] = True
                     for record in records:
-                        reference = record["backup"] if record["moved"] else record["target"]
-                        apply_destination_mode(record["temporary"], reference)
+                        ref = record["backup"] if record["moved"] else record["target"]
+                        apply_destination_mode(record["temporary"], ref)
                         os.replace(record["temporary"], record["target"])
                         record["published"] = True
                 except Exception as exc:
@@ -83,24 +80,20 @@ class _MissingDataExportWorker(QThread):
                                 os.replace(record["backup"], record["target"])
                                 record["moved"] = False
                         except Exception as recovery_exc:
-                            recovery_errors.append(
-                                f"{record['target']} (backup {record['backup']}): {recovery_exc}")
+                            recovery_errors.append(f"{record['target']} (backup {record['backup']}): {recovery_exc}")
                     if recovery_errors:
                         preserve_recovery = True
-                        self.error = RuntimeError(
-                            f"{exc}; recovery failed: {'; '.join(recovery_errors)}")
+                        self.error = RuntimeError(f"{exc}; recovery failed: {'; '.join(recovery_errors)}")
                         self.error.__cause__ = exc
                     else:
                         self.error = exc
                     self.status = "failed"
                     return
-                committed = True
-                self.status = "saved"
+                committed, self.status = True, "saved"
         except RegistrationCancelled:
             pass
         except Exception as exc:
-            self.error = exc
-            self.status = "failed"
+            self.error, self.status = exc, "failed"
         finally:
             cleanup_errors = []
             if not preserve_recovery:
@@ -114,16 +107,14 @@ class _MissingDataExportWorker(QThread):
                         except OSError as exc:
                             cleanup_errors.append(f"{path}: {exc}")
             if cleanup_errors:
-                message = "; ".join(cleanup_errors)
+                msg = "; ".join(cleanup_errors)
                 if committed:
-                    self.warning = message
+                    self.warning = msg
                 elif self.error is None:
-                    self.error = OSError(message)
-                    self.status = "failed"
+                    self.error, self.status = OSError(msg), "failed"
                 else:
-                    self.error = RuntimeError(f"{self.error}; cleanup failed: {message}")
-            self.image = None
-            self.missing = None
+                    self.error = RuntimeError(f"{self.error}; cleanup failed: {msg}")
+            self.image = self.missing = None
 
 
 class MissingDataExportDialog(QDialog):
@@ -134,8 +125,9 @@ class MissingDataExportDialog(QDialog):
         self.setWindowTitle(trans.t("retouch_missing_save"))
         self.setModal(True)
         self._cancel_requested = False
-        layout = QVBoxLayout(self)
-        row = QHBoxLayout()
+
+        layout = make_vbox(self)
+        row = make_hbox()
         self.progress = QProgressBar()
         self.progress.setRange(0, len(targets))
         self.progress.setTextVisible(False)
@@ -143,17 +135,18 @@ class MissingDataExportDialog(QDialog):
         row.addWidget(self.progress, 1)
         row.addWidget(self.count)
         layout.addLayout(row)
-        self.cancel_button = QPushButton(trans.t("btn_cancel"))
-        self.cancel_button.setProperty("controlId", "retouch_map_export_cancel")
-        self.cancel_button.clicked.connect(self.reject)
+
+        self.cancel_button = make_button(
+            trans.t("btn_cancel"), self.reject, control_id="retouch_map_export_cancel",
+        )
         layout.addWidget(self.cancel_button)
         register_help_target(self, "retouch_export")
+
         self.worker = _MissingDataExportWorker(image, missing, targets, self)
         self.worker.progressed.connect(self._progress)
         self.worker.finished.connect(self._finished)
         self.resize(400, self.sizeHint().height())
-        self._start_timer = QTimer(self)
-        self._start_timer.setSingleShot(True)
+        self._start_timer = QTimer(self, singleShot=True)
         self._start_timer.timeout.connect(self._start)
         self._start_timer.start(0)
 

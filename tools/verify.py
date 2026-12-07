@@ -1,16 +1,4 @@
-"""Low-token deterministic verification entrypoint for OpenFocus.
-
-Wraps static guardrails, changed-file pytest mapping, headless PyPI/CLI smoke,
-offscreen/native GUI checks, and full suite orchestration behind isolated scratch
-directories under ``.tmp/verify/``.
-
-Usage:
-    python tools/verify.py arch [--json]
-    python tools/verify.py fast [--changed | --paths ...] [--base REF] [--json]
-    python tools/verify.py headless [--json]
-    python tools/verify.py gui [--screenshots] [--themes dark,light] [--json]
-    python tools/verify.py full [--json]
-"""
+"""Low-token deterministic verification entrypoint for OpenFocus."""
 from __future__ import annotations
 
 import argparse
@@ -51,18 +39,9 @@ _EXPLICIT_TEST_MAP: dict[str, tuple[str, ...]] = {
     "tools/verify.py": ("tests/test_verify_cli.py",),
     "docs/FEATURE_MAP.md": ("tests/test_architecture.py",),
 }
-
 _FALLBACK_FAST_TESTS = ("tests/test_architecture.py", "tests/test_cli.py")
-_STATIC_TESTS = (
-    "tests/test_architecture.py",
-    "tests/test_locale_duplicate_keys.py",
-    "tests/test_packaging_contract.py",
-)
-_GUI_SMOKE_TESTS = (
-    "tests/test_arch_weeds_cleanup.py",
-    "tests/test_gui_lifecycle.py",
-    "tests/test_ui_themes.py",
-)
+_STATIC_TESTS = ("tests/test_architecture.py", "tests/test_locale_duplicate_keys.py", "tests/test_packaging_contract.py")
+_GUI_SMOKE_TESTS = ("tests/test_arch_weeds_cleanup.py", "tests/test_gui_lifecycle.py", "tests/test_ui_themes.py")
 
 
 class StepSummaryDict(TypedDict):
@@ -93,38 +72,21 @@ class StepResult:
     tail: str
 
     def to_dict(self) -> StepSummaryDict:
-        return {
-            "name": self.name,
-            "exit_code": self.exit_code,
-            "elapsed_s": round(self.elapsed_s, 3),
-            "log_path": self.log_path,
-            "tail": self.tail if self.exit_code else "",
-        }
+        return {"name": self.name, "exit_code": self.exit_code, "elapsed_s": round(self.elapsed_s, 3),
+                "log_path": self.log_path, "tail": self.tail if self.exit_code else ""}
 
 
-def build_isolated_env(
-    run_dir: Path,
-    base_env: dict[str, str] | None = None,
-    *,
-    offscreen: bool = False,
-    temp_dir: Path | None = None,
-) -> dict[str, str]:
+def build_isolated_env(run_dir: Path, base_env: dict[str, str] | None = None, *,
+                       offscreen: bool = False, temp_dir: Path | None = None) -> dict[str, str]:
     """Redirect profile, logs, and pip cache into *run_dir* and temp dirs into *temp_dir*."""
     env = dict(os.environ if base_env is None else base_env)
     tmp_dir = (run_dir / "tmp") if temp_dir is None else temp_dir
-    data_dir = run_dir / "data"
-    log_dir = run_dir / "logs"
-    cache_dir = run_dir / "cache"
+    data_dir, log_dir, cache_dir = run_dir / "data", run_dir / "logs", run_dir / "cache"
     for d in (tmp_dir, data_dir, log_dir, cache_dir):
         d.mkdir(parents=True, exist_ok=True)
     tmp_str = str(tmp_dir)
-    env["TEMP"] = tmp_str
-    env["TMP"] = tmp_str
-    env["TMPDIR"] = tmp_str
-    env["OPENFOCUS_DATA_DIR"] = str(data_dir)
-    env["OPENFOCUS_LOG_DIR"] = str(log_dir)
-    env["PIP_CACHE_DIR"] = str(cache_dir)
-    env["PYTHONIOENCODING"] = "utf-8"
+    env.update(TEMP=tmp_str, TMP=tmp_str, TMPDIR=tmp_str, OPENFOCUS_DATA_DIR=str(data_dir),
+               OPENFOCUS_LOG_DIR=str(log_dir), PIP_CACHE_DIR=str(cache_dir), PYTHONIOENCODING="utf-8")
     if offscreen:
         env["QT_QPA_PLATFORM"] = "offscreen"
     return env
@@ -139,9 +101,7 @@ def create_run_dir(root: Path, profile: str) -> Path:
 
 def map_changed_files_to_tests(changed_paths: list[str], root: Path = REPO_ROOT) -> list[str]:
     """Map changed repository paths to targeted pytest files without duplicating work."""
-    tests_dir = root / "tests"
-    selected: list[str] = []
-    seen: set[str] = set()
+    tests_dir, selected, seen = root / "tests", [], set()
 
     def add(rel: str) -> None:
         if rel not in seen and (root / rel).is_file():
@@ -149,10 +109,7 @@ def map_changed_files_to_tests(changed_paths: list[str], root: Path = REPO_ROOT)
             selected.append(rel)
 
     for raw_path in changed_paths:
-        rel = Path(raw_path).as_posix()
-        while rel.startswith("./"):
-            rel = rel[2:]
-        if not rel:
+        if not (rel := Path(raw_path).as_posix().lstrip("./")):
             continue
         if rel.startswith("tests/") and rel.endswith(".py") and Path(rel).name.startswith("test_"):
             add(rel)
@@ -163,7 +120,6 @@ def map_changed_files_to_tests(changed_paths: list[str], root: Path = REPO_ROOT)
         if stem and len(stem) >= 3 and tests_dir.is_dir():
             for cand in sorted(tests_dir.glob(f"test_*{stem}*.py")):
                 add(cand.relative_to(root).as_posix())
-
     if not selected:
         for fallback in _FALLBACK_FAST_TESTS:
             add(fallback)
@@ -171,11 +127,11 @@ def map_changed_files_to_tests(changed_paths: list[str], root: Path = REPO_ROOT)
 
 
 def _rmtree_force(path: Path) -> None:
-    """Remove *path* recursively, clearing read-only attributes (e.g. git pack/object files on Windows)."""
+    """Remove *path* recursively, clearing read-only attributes on Windows."""
     if not path.exists() and not path.is_symlink():
         return
 
-    def _on_rm_error(func, target: str, _exc_info) -> None:
+    def _on_rm_error(func: Any, target: str, _exc_info: Any) -> None:
         target_path = Path(target)
         for candidate in (target_path.parent, target_path):
             try:
@@ -192,14 +148,8 @@ def _rmtree_force(path: Path) -> None:
 
 def _resolve_base_commit(root: Path, base: str) -> tuple[str | None, str]:
     try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
+        proc = subprocess.run(["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"],
+                              cwd=root, capture_output=True, text=True, encoding="utf-8", errors="replace")
     except OSError as exc:
         return None, str(exc)
     if proc.returncode == 0 and proc.stdout.strip():
@@ -209,9 +159,7 @@ def _resolve_base_commit(root: Path, base: str) -> tuple[str | None, str]:
 
 
 def _git_changed_files(root: Path, base: str, base_sha: str | None = None) -> list[str]:
-    resolved_base = base_sha
-    if resolved_base is None:
-        resolved_base, _ = _resolve_base_commit(root, base)
+    resolved_base = base_sha if base_sha is not None else _resolve_base_commit(root, base)[0]
     cmds: list[list[str]] = []
     if resolved_base is not None:
         cmds.append(["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", resolved_base, "--"])
@@ -224,121 +172,78 @@ def _git_changed_files(root: Path, base: str, base_sha: str | None = None) -> li
         except (subprocess.CalledProcessError, OSError):
             continue
         for raw in out.split(b"\x00"):
-            if not raw:
-                continue
-            rel = raw.decode("utf-8", errors="surrogateescape")
-            if rel not in seen:
+            if raw and (rel := raw.decode("utf-8", errors="surrogateescape")) not in seen:
                 seen.add(rel)
                 paths.append(rel)
     return paths
 
 
 def _tail_lines(text: str, count: int = 12) -> str:
-    lines = [ln for ln in text.splitlines() if ln.strip()]
-    return "\n".join(lines[-count:])
+    return "\n".join([ln for ln in text.splitlines() if ln.strip()][-count:])
+
+
+def _write_step(name: str, cmd: list[str], exit_code: int, combined: str, run_dir: Path, started: float) -> StepResult:
+    log_file = run_dir / f"{name}.log"
+    log_file.write_text(combined, encoding="utf-8", errors="replace")
+    return StepResult(name=name, command=cmd, exit_code=exit_code, elapsed_s=time.perf_counter() - started,
+                      log_path=str(log_file), tail=_tail_lines(combined))
+
+
+def _fail_step(name: str, cmd: list[str], msg: str, run_dir: Path, started: float) -> StepResult:
+    return _write_step(name, cmd, 1, msg, run_dir, started)
 
 
 def _run_step(name: str, cmd: list[str], *, root: Path, env: dict[str, str], run_dir: Path) -> StepResult:
     t0 = time.perf_counter()
-    log_file = run_dir / f"{name}.log"
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=root,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        exit_code = proc.returncode
-        combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+        proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        return _write_step(name, cmd, proc.returncode,
+                           (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else ""), run_dir, t0)
     except OSError as exc:
-        exit_code = 127
-        combined = f"Failed to execute {cmd[0] if cmd else name}: {exc}\n"
-    elapsed_s = time.perf_counter() - t0
-    log_file.write_text(combined, encoding="utf-8", errors="replace")
-    return StepResult(
-        name=name,
-        command=cmd,
-        exit_code=exit_code,
-        elapsed_s=elapsed_s,
-        log_path=str(log_file),
-        tail=_tail_lines(combined),
-    )
+        return _write_step(name, cmd, 127, f"Failed to execute {cmd[0] if cmd else name}: {exc}\n", run_dir, t0)
 
 
-def _ruff_cmd(python_exe: str) -> list[str]:
-    sibling = Path(python_exe).with_name("ruff.exe" if os.name == "nt" else "ruff")
+def _tool_cmd(python_exe: str, tool: str, args: list[str]) -> list[str]:
+    sibling = Path(python_exe).with_name(f"{tool}.exe" if os.name == "nt" else tool)
     if sibling.is_file():
-        return [str(sibling), "check", "."]
-    which_ruff = shutil.which("ruff")
-    if which_ruff:
-        return [which_ruff, "check", "."]
-    return [python_exe, "-m", "ruff", "check", "."]
-
-
-def _mypy_cmd(python_exe: str, config_path: Path, cache_dir: Path) -> list[str]:
-    base_args = ["--config-file", str(config_path), "--cache-dir", str(cache_dir)]
-    sibling = Path(python_exe).with_name("mypy.exe" if os.name == "nt" else "mypy")
-    if sibling.is_file():
-        return [str(sibling), *base_args]
-    which_mypy = shutil.which("mypy")
-    if which_mypy:
-        return [which_mypy, *base_args]
-    return [python_exe, "-m", "mypy", *base_args]
-
-
-def _load_toml(path: Path) -> dict[str, Any] | None:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if sys.version_info >= (3, 11):
-        import tomllib
-
-        return tomllib.loads(text)
-    try:
-        import tomli
-
-        return tomli.loads(text)
-    except ModuleNotFoundError:
-        return None
+        return [str(sibling), *args]
+    if which_bin := shutil.which(tool):
+        return [which_bin, *args]
+    return [python_exe, "-m", tool, *args]
 
 
 def _has_mypy_config(root: Path) -> Path | None:
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return None
+    text = pyproject.read_text(encoding="utf-8", errors="replace")
+    data: dict[str, Any] | None = None
     try:
-        data = _load_toml(pyproject)
+        if sys.version_info >= (3, 11):
+            import tomllib
+            data = tomllib.loads(text)
+        else:
+            try:
+                import tomli
+                data = tomli.loads(text)
+            except ModuleNotFoundError:
+                pass
     except ValueError:
         return pyproject
     if data is not None:
         tool = data.get("tool")
         return pyproject if isinstance(tool, dict) and "mypy" in tool else None
-    text = pyproject.read_text(encoding="utf-8", errors="replace")
-    if re.search(r"^\s*\[\s*tool\s*\.\s*mypy\s*\](?:\s*#.*)?$", text, re.MULTILINE):
-        return pyproject
-    return None
+    return pyproject if re.search(r"^\s*\[\s*tool\s*\.\s*mypy\s*\](?:\s*#.*)?$", text, re.MULTILINE) else None
 
 
 def _extract_base_baseline(root: Path, base_sha: str, run_dir: Path) -> tuple[Path | None, str | None]:
     try:
-        exists_proc = subprocess.run(
-            ["git", "cat-file", "-e", f"{base_sha}:tools/arch_baseline.json"],
-            cwd=root,
-            capture_output=True,
-        )
+        if subprocess.run(["git", "cat-file", "-e", f"{base_sha}:tools/arch_baseline.json"],
+                          cwd=root, capture_output=True).returncode != 0:
+            return None, None
+        proc = subprocess.run(["git", "show", f"{base_sha}:tools/arch_baseline.json"], cwd=root, capture_output=True)
     except OSError as exc:
         return None, f"Failed to inspect tools/arch_baseline.json at {base_sha}: {exc}"
-    if exists_proc.returncode != 0:
-        return None, None
-    try:
-        proc = subprocess.run(
-            ["git", "show", f"{base_sha}:tools/arch_baseline.json"],
-            cwd=root,
-            capture_output=True,
-        )
-    except OSError as exc:
-        return None, f"Failed to read tools/arch_baseline.json from {base_sha}: {exc}"
     if proc.returncode != 0 or not proc.stdout.strip():
         err_text = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
         return None, err_text or f"git show exited with code {proc.returncode} for {base_sha}:tools/arch_baseline.json"
@@ -348,49 +253,27 @@ def _extract_base_baseline(root: Path, base_sha: str, run_dir: Path) -> tuple[Pa
 
 
 def _run_arch_steps(root: Path, env: dict[str, str], run_dir: Path, base: str) -> tuple[list[StepResult], str | None]:
-    t_resolve = time.perf_counter()
+    t0 = time.perf_counter()
     base_sha, err = _resolve_base_commit(root, base)
     if base_sha is None:
-        cmd = ["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"]
-        msg = f"Cannot resolve --base '{base}' to a git commit:\n{err}\n"
-        log_file = run_dir / "git_base.log"
-        log_file.write_text(msg, encoding="utf-8", errors="replace")
-        return [StepResult(
-            name="git_base",
-            command=cmd,
-            exit_code=1,
-            elapsed_s=time.perf_counter() - t_resolve,
-            log_path=str(log_file),
-            tail=_tail_lines(msg),
-        )], None
-
-    t_baseline = time.perf_counter()
+        return [_fail_step("git_base", ["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"],
+                           f"Cannot resolve --base '{base}' to a git commit:\n{err}\n", run_dir, t0)], None
+    t1 = time.perf_counter()
     base_baseline, baseline_err = _extract_base_baseline(root, base_sha, run_dir)
     if baseline_err is not None:
-        cmd = ["git", "show", f"{base_sha}:tools/arch_baseline.json"]
-        log_file = run_dir / "arch_ratchet.log"
-        log_file.write_text(baseline_err + "\n", encoding="utf-8", errors="replace")
-        return [StepResult(
-            name="arch_ratchet",
-            command=cmd,
-            exit_code=1,
-            elapsed_s=time.perf_counter() - t_baseline,
-            log_path=str(log_file),
-            tail=_tail_lines(baseline_err),
-        )], base_sha
+        return [_fail_step("arch_ratchet", ["git", "show", f"{base_sha}:tools/arch_baseline.json"],
+                           baseline_err + "\n", run_dir, t1)], base_sha
 
     py = sys.executable
     arch_script = root / "tools" / "check_arch.py"
     if not arch_script.is_file():
         arch_script = REPO_ROOT / "tools" / "check_arch.py"
-
     steps_spec: list[tuple[str, list[str]]] = [
         ("git_whitespace", ["git", "-c", "core.whitespace=trailing-space,space-before-tab,cr-at-eol", "diff", "--check", base_sha, "--"]),
-        ("ruff", _ruff_cmd(py)),
+        ("ruff", _tool_cmd(py, "ruff", ["check", "."])),
     ]
-    mypy_cfg = _has_mypy_config(root)
-    if mypy_cfg is not None:
-        steps_spec.append(("mypy", _mypy_cmd(py, mypy_cfg, run_dir / "mypy_cache")))
+    if (mypy_cfg := _has_mypy_config(root)) is not None:
+        steps_spec.append(("mypy", _tool_cmd(py, "mypy", ["--config-file", str(mypy_cfg), "--cache-dir", str(run_dir / "mypy_cache")])))
     if base_baseline is not None:
         steps_spec.append(("arch", [py, str(arch_script), "--root", str(root), "--baseline", str(base_baseline)]))
         steps_spec.append(("arch_ratchet", [py, str(arch_script), "--root", str(root), "--check-baseline-ratchet", str(base_baseline)]))
@@ -402,8 +285,7 @@ def _run_arch_steps(root: Path, env: dict[str, str], run_dir: Path, base: str) -
     ])
     results: list[StepResult] = []
     for name, cmd in steps_spec:
-        res = _run_step(name, cmd, root=root, env=env, run_dir=run_dir)
-        results.append(res)
+        results.append(res := _run_step(name, cmd, root=root, env=env, run_dir=run_dir))
         if res.exit_code != 0:
             break
     return results, base_sha
@@ -411,29 +293,16 @@ def _run_arch_steps(root: Path, env: dict[str, str], run_dir: Path, base: str) -
 
 def _run_headless_probe(root: Path, env: dict[str, str], run_dir: Path) -> StepResult:
     code = """
-import importlib.abc
+import importlib.abc, sys, tempfile
 from pathlib import Path
-import sys
-import tempfile
-
 class _BlockGuiAndTorch(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        top = fullname.split('.')[0]
-        if top in ('PyQt6', 'PySide6', 'PyQt5', 'torch', 'torchvision'):
+        if fullname.split('.')[0] in ('PyQt6', 'PySide6', 'PyQt5', 'torch', 'torchvision'):
             raise ModuleNotFoundError('blocked in headless verification: ' + fullname)
-        return None
-
 sys.meta_path.insert(0, _BlockGuiAndTorch())
-
-import numpy as np
-import core.algorithms
-import core.cli
-import locales
-import utils.app_paths
-import utils.sensor_cleanup
+import numpy as np, core.algorithms, core.cli, locales, utils.app_paths, utils.sensor_cleanup
 from utils.image_utils import imread_unicode, imwrite_auto
 from fusion_methods.openfocus_ab import _require_fusion_frames
-
 msg = locales.trans.get('msg_render_need_images_text')
 assert isinstance(msg, str) and msg
 try:
@@ -442,45 +311,25 @@ except ValueError as exc:
     assert str(exc) == msg
 else:
     raise AssertionError('Expected ValueError for single frame')
-
 with tempfile.TemporaryDirectory(prefix='of-headless-') as td:
-    base = Path(td)
-    src_dir = base / '源图栈'
-    src_dir.mkdir(parents=True, exist_ok=True)
-    img0 = np.full((48, 64, 3), 8000, dtype=np.uint16)
-    img0[12:36, 16:48, 0] = 52000
-    img1 = np.full((48, 64, 3), 12000, dtype=np.uint16)
-    img1[12:36, 16:48, 2] = 48000
-    assert imwrite_auto(str(src_dir / '帧-0.tif'), img0)
-    assert imwrite_auto(str(src_dir / '帧-1.tif'), img1)
-
+    base = Path(td); src_dir = base / '源图栈'; src_dir.mkdir(parents=True, exist_ok=True)
+    img0 = np.full((48, 64, 3), 8000, dtype=np.uint16); img0[12:36, 16:48, 0] = 52000
+    img1 = np.full((48, 64, 3), 12000, dtype=np.uint16); img1[12:36, 16:48, 2] = 48000
+    assert imwrite_auto(str(src_dir / '帧-0.tif'), img0) and imwrite_auto(str(src_dir / '帧-1.tif'), img1)
     out_path = base / '融合结果.tif'
-    rc = core.cli.run_cli([
-        '-i', str(src_dir), '-o', str(out_path),
-        '--method', 'openfocus_b', '--cpu', '--threads', '1',
-        '--no-exposure-match', '--base-frame', 'none',
-    ])
+    rc = core.cli.run_cli(['-i', str(src_dir), '-o', str(out_path), '--method', 'openfocus_b', '--cpu', '--threads', '1', '--no-exposure-match', '--base-frame', 'none'])
     assert rc == 0, f'CLI returned {rc}'
     fused = imread_unicode(out_path)
     assert fused is not None and fused.shape == (48, 64, 3) and fused.dtype == np.uint16
 print('HEADLESS_VERIFY_OK')
 """
-    headless_env = dict(env)
-    headless_env["PYTHONPATH"] = str(root)
-    return _run_step("headless_smoke", [sys.executable, "-c", code], root=root, env=headless_env, run_dir=run_dir)
+    return _run_step("headless_smoke", [sys.executable, "-c", code], root=root,
+                     env={**env, "PYTHONPATH": str(root)}, run_dir=run_dir)
 
 
-def run_profile(
-    profile: str,
-    *,
-    root: Path = REPO_ROOT,
-    base: str = "HEAD",
-    paths: list[str] | None = None,
-    changed: bool = False,
-    screenshots: bool = False,
-    themes: list[str] | None = None,
-    keep_artifacts: bool = False,
-) -> ProfileSummaryDict:
+def run_profile(profile: str, *, root: Path = REPO_ROOT, base: str = "HEAD", paths: list[str] | None = None,
+                changed: bool = False, screenshots: bool = False, themes: list[str] | None = None,
+                keep_artifacts: bool = False) -> ProfileSummaryDict:
     root = root.resolve()
     run_dir = create_run_dir(root, profile)
     scratch_tmp = Path(tempfile.mkdtemp(prefix=f"openfocus-verify-{profile}-"))
@@ -490,55 +339,45 @@ def run_profile(
     artifacts: list[str] = []
 
     try:
-        if profile == "arch":
-            steps, _ = _run_arch_steps(root, env, run_dir, base)
-        elif profile == "fast":
-            steps, base_sha = _run_arch_steps(root, env, run_dir, base)
-            if all(s.exit_code == 0 for s in steps):
-                target_inputs = list(paths or [])
-                if changed or not target_inputs:
-                    target_inputs.extend(_git_changed_files(root, base, base_sha=base_sha))
-                test_files = map_changed_files_to_tests(target_inputs, root=root)
-                steps.append(_run_step("targeted_pytest", [sys.executable, "-m", "pytest", "-q", *test_files], root=root, env=env, run_dir=run_dir))
-        elif profile == "headless":
-            steps, _ = _run_arch_steps(root, env, run_dir, base)
-            if all(s.exit_code == 0 for s in steps):
-                steps.append(_run_headless_probe(root, env, run_dir))
-        elif profile == "gui":
-            steps.append(_run_step("gui_pytest", [sys.executable, "-m", "pytest", "-q", *_GUI_SMOKE_TESTS], root=root, env=env, run_dir=run_dir))
+        if profile == "gui":
+            steps.append(_run_step("gui_pytest", [sys.executable, "-m", "pytest", "-q", *_GUI_SMOKE_TESTS],
+                                   root=root, env=env, run_dir=run_dir))
             if screenshots and steps[-1].exit_code == 0:
                 native_env = build_isolated_env(run_dir, offscreen=False, temp_dir=scratch_tmp)
                 for theme in (themes or ["dark", "light"]):
                     out_dir = run_dir / f"ui_{theme}"
-                    res = _run_step(f"ui_audit_{theme}", [sys.executable, "tools/ui_audit.py", "--theme", theme, "--out", str(out_dir)], root=root, env=native_env, run_dir=run_dir)
-                    steps.append(res)
+                    steps.append(_run_step(f"ui_audit_{theme}",
+                                           [sys.executable, "tools/ui_audit.py", "--theme", theme, "--out", str(out_dir)],
+                                           root=root, env=native_env, run_dir=run_dir))
                     if out_dir.is_dir():
                         artifacts.extend(str(p) for p in sorted(out_dir.glob("*.png")))
-        elif profile == "full":
-            steps, _ = _run_arch_steps(root, env, run_dir, base)
-            if all(s.exit_code == 0 for s in steps):
-                steps.append(_run_step("parallel_tests", [sys.executable, "tools/parallel_tests.py"], root=root, env=env, run_dir=run_dir))
+        else:
+            steps, base_sha = _run_arch_steps(root, env, run_dir, base)
+            if profile != "arch" and all(s.exit_code == 0 for s in steps):
+                if profile == "fast":
+                    targets = list(paths or [])
+                    if changed or not targets:
+                        targets.extend(_git_changed_files(root, base, base_sha=base_sha))
+                    test_files = map_changed_files_to_tests(targets, root=root)
+                    steps.append(_run_step("targeted_pytest", [sys.executable, "-m", "pytest", "-q", *test_files],
+                                           root=root, env=env, run_dir=run_dir))
+                elif profile == "headless":
+                    steps.append(_run_headless_probe(root, env, run_dir))
+                elif profile == "full":
+                    steps.append(_run_step("parallel_tests", [sys.executable, "tools/parallel_tests.py"],
+                                           root=root, env=env, run_dir=run_dir))
     finally:
         _rmtree_force(scratch_tmp)
 
     failed = [s for s in steps if s.exit_code != 0]
     exit_code = failed[0].exit_code if failed else 0
-    elapsed_s = round(time.perf_counter() - t0, 3)
-
     preserved_dir = str(run_dir)
     if exit_code == 0 and not keep_artifacts and not artifacts:
         _rmtree_force(run_dir)
         preserved_dir = ""
-
-    return {
-        "profile": profile,
-        "status": "pass" if exit_code == 0 else "fail",
-        "exit_code": exit_code,
-        "elapsed_s": elapsed_s,
-        "run_dir": preserved_dir,
-        "steps": [s.to_dict() for s in steps],
-        "artifacts": artifacts,
-    }
+    return {"profile": profile, "status": "pass" if exit_code == 0 else "fail", "exit_code": exit_code,
+            "elapsed_s": round(time.perf_counter() - t0, 3), "run_dir": preserved_dir,
+            "steps": [s.to_dict() for s in steps], "artifacts": artifacts}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -555,17 +394,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     theme_list = [t.strip() for t in args.themes.split(",") if t.strip()]
-    summary = run_profile(
-        args.profile,
-        root=args.root,
-        base=args.base,
-        paths=args.paths,
-        changed=args.changed,
-        screenshots=args.screenshots,
-        themes=theme_list,
-        keep_artifacts=args.keep_artifacts,
-    )
-
+    summary = run_profile(args.profile, root=args.root, base=args.base, paths=args.paths, changed=args.changed,
+                          screenshots=args.screenshots, themes=theme_list, keep_artifacts=args.keep_artifacts)
     if args.as_json:
         print(json.dumps(summary, indent=2))
     else:
@@ -575,14 +405,12 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {tag:10s} {step['name']} ({step['elapsed_s']:.2f}s)")
             if step["exit_code"] != 0:
                 print(f"    log: {step['log_path']}")
-                if step["tail"]:
-                    for line in step["tail"].splitlines()[-8:]:
-                        print(f"      {line}")
+                for line in step["tail"].splitlines()[-8:]:
+                    print(f"      {line}")
         if summary["artifacts"]:
             print(f"  artifacts ({len(summary['artifacts'])} PNGs): {Path(summary['artifacts'][0]).parent}")
         if summary["run_dir"]:
             print(f"  preserved run_dir: {summary['run_dir']}")
-
     return int(summary["exit_code"])
 
 

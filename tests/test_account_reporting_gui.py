@@ -5,16 +5,39 @@ from threading import Event
 
 import pytest
 from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QDialog, QPushButton, QWidget
 
+from dialogs.account import AccountDialog
+from locales import trans
+from tests._support import FakeClock, wait_until
+from tests.test_control_channel import _destroy_main_window, _new_main_window
+import utils.account_client as account_module
+
 
 def _wait(qapp, predicate):
-    deadline = time.monotonic() + 5
-    while not predicate():
-        assert time.monotonic() < deadline
-        QTest.qWait(5)
+    wait_until(predicate, timeout=5.0, interval=0.005, qapp=qapp)
     qapp.processEvents()
+
+
+@pytest.fixture
+def main_window(qapp, tmp_path, monkeypatch):
+    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    try:
+        yield window
+    finally:
+        _destroy_main_window(qapp, window)
+
+
+@pytest.fixture
+def account_window(qapp, settings):
+    window = QWidget()
+    window._account_client = _Account()
+    try:
+        yield window
+    finally:
+        window.deleteLater()
 
 
 @pytest.fixture
@@ -65,35 +88,25 @@ class _Account:
 
 
 @pytest.mark.parametrize('operation', ['email', 'github', 'google', 'browser'])
-def test_sign_in_reports_cleanup_failure_without_losing_session(qapp, settings, monkeypatch, operation):
+def test_sign_in_reports_cleanup_failure_without_losing_session(qapp, account_window, monkeypatch, operation):
     from dialogs import account as account_dialog
-    from locales import trans
     from utils.report_client import ReportError
 
-    def fail_cleanup(window, version):
-        raise ReportError('private storage detail')
-    monkeypatch.setattr(account_dialog, 'enable_disclosed_reports', fail_cleanup)
-    window = QWidget()
-    window._account_client = _Account()
-    window._account_client.user = {'id': 'owner'}
-    dialog = account_dialog.AccountDialog(window)
+    monkeypatch.setattr(account_dialog, 'enable_disclosed_reports', lambda *_a: (_ for _ in ()).throw(ReportError('private storage detail')))
+    account_window._account_client.user = {'id': 'owner'}
+    dialog = account_dialog.AccountDialog(account_window)
     try:
         dialog._operation = operation
-        dialog._finished((window._account_client.user, '2026-11-11'), None)
-        assert window._account_client.is_signed_in()
+        dialog._finished((account_window._account_client.user, '2026-11-11'), None)
+        assert account_window._account_client.is_signed_in()
         assert dialog.status.text() == trans.t('report_cleanup_failed')
         assert 'private storage detail' not in dialog.status.text()
     finally:
         dialog.reject()
-        window.deleteLater()
 
 
-def test_account_menu_and_dialog_follow_sign_in_and_sign_out(qapp, tmp_path, monkeypatch):
-    from dialogs.account import AccountDialog
-    from locales import trans
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
-
-    window = _new_main_window(qapp, tmp_path, monkeypatch)
+def test_account_menu_and_dialog_follow_sign_in_and_sign_out(qapp, main_window):
+    window = main_window
     _wait(qapp, lambda: getattr(window, '_account_load_job', None) is None)
     client = window._account_client = _Account()
     dialog = AccountDialog(window)
@@ -124,12 +137,9 @@ def test_account_menu_and_dialog_follow_sign_in_and_sign_out(qapp, tmp_path, mon
         assert dialog.form.isVisible() and not dialog.center_button.isVisible()
     finally:
         dialog.reject()
-        _destroy_main_window(qapp, window)
 
 
-def test_logout_storage_failure_shows_retry(qapp, settings):
-    from dialogs.account import AccountDialog
-    from locales import trans
+def test_logout_storage_failure_shows_retry(qapp, account_window):
     from utils.account_client import AccountClient, AccountError
 
     class Store:
@@ -148,33 +158,28 @@ def test_logout_storage_failure_shows_retry(qapp, settings):
         calls.append((url, token))
         return {'ok': True}
     store = Store()
-    window = QWidget()
-    window._account_client = AccountClient(store=store, request=request)
-    dialog = AccountDialog(window)
+    account_window._account_client = AccountClient(store=store, request=request)
+    dialog = AccountDialog(account_window)
     try:
         dialog.show()
         dialog.logout_button.click()
         _wait(qapp, lambda: dialog._job is None)
-        assert window._account_client.logout_cleanup_pending
+        assert account_window._account_client.logout_cleanup_pending
         assert dialog.status.text() == trans.t('account_cleanup_pending')
         assert dialog.logout_button.isVisible() and not dialog.form.isVisible()
         assert len(calls) == 1 and calls[0][1] == 'secret'
         store.fail = False
         dialog.logout_button.click()
         _wait(qapp, lambda: dialog._job is None)
-        assert not window._account_client.logout_cleanup_pending
+        assert not account_window._account_client.logout_cleanup_pending
         assert dialog.status.text() == trans.t('account_signed_out')
         assert store.value is None and len(calls) == 1
     finally:
         dialog.reject()
-        window.deleteLater()
 
 
-def test_browser_sign_in_requires_user_action_and_logout_stays_signed_out(qapp, tmp_path, monkeypatch):
-    from dialogs.account import AccountDialog
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
-
-    window = _new_main_window(qapp, tmp_path, monkeypatch)
+def test_browser_sign_in_requires_user_action_and_logout_stays_signed_out(qapp, main_window):
+    window = main_window
     _wait(qapp, lambda: getattr(window, '_account_load_job', None) is None)
     client = window._account_client = _Account()
     dialog = AccountDialog(window)
@@ -192,22 +197,18 @@ def test_browser_sign_in_requires_user_action_and_logout_stays_signed_out(qapp, 
         assert not client.is_signed_in()
     finally:
         dialog.reject()
-        _destroy_main_window(qapp, window)
 
 
-def test_closing_account_dialog_does_not_cancel_opening_web_center(qapp, settings):
-    from dialogs.account import AccountDialog
-
+def test_closing_account_dialog_does_not_cancel_opening_web_center(qapp, account_window):
     started, release = Event(), Event()
     class Delayed(_Account):
         def open_web_handoff(self, *, cancel, **kwargs):
             started.set()
             assert release.wait(5)
             return not cancel.is_set()
-    window = QWidget()
-    client = window._account_client = Delayed()
+    client = account_window._account_client = Delayed()
     client.user = {'id': 'owner', 'email': 'user@example.test'}
-    dialog = AccountDialog(window)
+    dialog = AccountDialog(account_window)
     try:
         dialog.center_button.click()
         assert started.wait(5)
@@ -217,16 +218,13 @@ def test_closing_account_dialog_does_not_cancel_opening_web_center(qapp, setting
         assert not dialog._cancel.is_set()
     finally:
         release.set()
-        window.deleteLater()
 
 
 @pytest.mark.parametrize('version', ['2026-11-08', None])
-def test_browser_sign_in_with_old_terms_does_not_enable_reports(qapp, tmp_path, monkeypatch, version):
-    from dialogs.account import AccountDialog
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
+def test_browser_sign_in_with_old_terms_does_not_enable_reports(qapp, main_window, version):
     from utils.settings_store import get_settings
 
-    window = _new_main_window(qapp, tmp_path, monkeypatch)
+    window = main_window
     _wait(qapp, lambda: getattr(window, '_account_load_job', None) is None)
     client = window._account_client = _Account()
     client.accepted_terms_version = lambda: version
@@ -238,14 +236,9 @@ def test_browser_sign_in_with_old_terms_does_not_enable_reports(qapp, tmp_path, 
         assert not get_settings().value('reports/auto_send', False, type=bool)
     finally:
         dialog.reject()
-        _destroy_main_window(qapp, window)
 
 
 def test_account_dialog_shares_pending_session_restore(qapp, tmp_path, monkeypatch):
-    from dialogs.account import AccountDialog
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
-    import utils.account_client as account_module
-
     entered, release = Event(), Event()
     client = _Account()
     client.user = {'id': 'owner', 'email': 'saved@example.test'}
@@ -274,14 +267,11 @@ def test_account_dialog_shares_pending_session_restore(qapp, tmp_path, monkeypat
         _destroy_main_window(qapp, window)
 
 
-def test_account_requires_consent_without_opening_links_and_defaults_reporting(qapp, settings, monkeypatch):
-    from dialogs.account import AccountDialog
-    from PyQt6.QtGui import QDesktopServices
+def test_account_requires_consent_without_opening_links_and_defaults_reporting(qapp, account_window, settings, monkeypatch):
     opened = []
     monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: opened.append(url.toString()) or True)
-    window = QWidget()
-    client = window._account_client = _Account()
-    dialog = AccountDialog(window)
+    client = account_window._account_client
+    dialog = AccountDialog(account_window)
     try:
         assert not dialog.terms.isChecked()
         dialog.github_button.click()
@@ -293,20 +283,16 @@ def test_account_requires_consent_without_opening_links_and_defaults_reporting(q
         assert client.calls[1][0:2] == ('github', '2026-11-11')
         assert not opened
         assert settings.value('reports/auto_send', type=bool)
-        assert window.auto_error_reports
+        assert account_window.auto_error_reports
     finally:
         dialog.reject()
-        window.deleteLater()
 
 
-def test_agreement_links_are_optional_and_open_independently(qapp, settings, monkeypatch):
-    from dialogs.account import AccountDialog
-    from PyQt6.QtGui import QDesktopServices
+def test_agreement_links_are_optional_and_open_independently(qapp, account_window, monkeypatch):
     opened = []
     monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: opened.append(url.toString()) or True)
-    window = QWidget()
-    client = window._account_client = _Account()
-    dialog = AccountDialog(window)
+    client = account_window._account_client
+    dialog = AccountDialog(account_window)
     try:
         dialog.agreement.linkActivated.emit('terms')
         dialog.agreement.linkActivated.emit('privacy')
@@ -315,56 +301,44 @@ def test_agreement_links_are_optional_and_open_independently(qapp, settings, mon
         assert not client.calls and not dialog.terms.isChecked()
     finally:
         dialog.reject()
-        window.deleteLater()
 
 
-def test_sign_in_preserves_existing_reporting_opt_out(qapp, settings):
-    from dialogs.account import AccountDialog
+def test_sign_in_preserves_existing_reporting_opt_out(qapp, account_window, settings):
     settings.setValue('reports/auto_send', False)
-    window = QWidget()
-    window.auto_error_reports = False
-    window._account_client = _Account()
-    dialog = AccountDialog(window)
+    account_window.auto_error_reports = False
+    dialog = AccountDialog(account_window)
     try:
         dialog.terms.setChecked(True)
         dialog.github_button.click()
         _wait(qapp, lambda: dialog._job is None)
         assert not settings.value('reports/auto_send', type=bool)
-        assert not window.auto_error_reports
+        assert not account_window.auto_error_reports
     finally:
         dialog.reject()
-        window.deleteLater()
 
 
 @pytest.mark.parametrize('version', ['2026-11-08', 'unversioned'])
-def test_old_or_unknown_terms_do_not_enable_automatic_reports(qapp, settings, version):
-    from dialogs.account import AccountDialog
-
+def test_old_or_unknown_terms_do_not_enable_automatic_reports(qapp, account_window, settings, version):
     class PreviousTerms(_Account):
         def terms(self):
             return {'version': version, 'url': 'https://account.openfocus.top/terms',
                     'draft': True, 'required': False}
 
-    window = QWidget()
-    window._account_client = PreviousTerms()
-    dialog = AccountDialog(window)
+    account_window._account_client = PreviousTerms()
+    dialog = AccountDialog(account_window)
     try:
         dialog.terms.setChecked(True)
         dialog.github_button.click()
         _wait(qapp, lambda: dialog._job is None)
-        assert window._account_client.is_signed_in()
+        assert account_window._account_client.is_signed_in()
         assert not settings.value('reports/auto_send', False, type=bool)
     finally:
         dialog.reject()
-        window.deleteLater()
 
 
 @pytest.mark.parametrize('cancelled', [False, True])
-def test_email_button_retries_browser_launch_and_polls_for_remote_approval(qapp, settings, monkeypatch, cancelled):
-    from dialogs.account import AccountDialog
-    from locales import trans
+def test_email_button_retries_browser_launch_and_polls_for_remote_approval(qapp, account_window, monkeypatch, cancelled):
     from tests.test_account_client import EMAIL_FLOW, EMAIL_PREPARED, MemoryStore, session
-    from utils import account_client as account
 
     entered, release = Event(), Event()
     calls, opened = [], []
@@ -394,11 +368,10 @@ def test_email_button_retries_browser_launch_and_polls_for_remote_approval(qapp,
         assert endpoint == 'exchange' and body['code'] == 'remote-code'
         return session()
 
-    monkeypatch.setattr(account.webbrowser, 'open', open_browser)
+    monkeypatch.setattr(account_module.webbrowser, 'open', open_browser)
     store = MemoryStore()
-    window = QWidget()
-    window._account_client = account.AccountClient(store=store, request=request)
-    dialog = AccountDialog(window)
+    account_window._account_client = account_module.AccountClient(store=store, request=request)
+    dialog = AccountDialog(account_window)
     try:
         dialog.email.setText(' user@example.test ')
         dialog.email_button.click()
@@ -421,13 +394,12 @@ def test_email_button_retries_browser_launch_and_polls_for_remote_approval(qapp,
         _wait(qapp, lambda: dialog._job is None)
         assert calls == ['terms', 'prepare', 'cancel', 'terms', 'prepare', 'poll',
                          'cancel' if cancelled else 'exchange']
-        assert window._account_client.is_signed_in() is not cancelled
+        assert account_window._account_client.is_signed_in() is not cancelled
         assert store.load() == (None if cancelled else session())
     finally:
         release.set()
         _wait(qapp, lambda: dialog._job is None)
         dialog.reject()
-        window.deleteLater()
 
 
 @pytest.mark.parametrize(('first', 'second'), [
@@ -657,8 +629,8 @@ def test_startup_sign_in_diagnostics_retry_anonymously_after_accepting_terms(
     assert entry['metadata']['source'] == 'auto'
     assert entry['metadata']['build_channel'] == 'release'
 
-    now = [1000]
-    monkeypatch.setattr(reporting, 'ReportClient', lambda location: ReportClient(location, clock=lambda: now[0]))
+    now = FakeClock(1000)
+    monkeypatch.setattr(reporting, 'ReportClient', lambda location: ReportClient(location, clock=now))
     assert reporting.retry_reports(offline_account, include_auto=False) == 0
     assert queue.pending_count == 1
     assert not server.requests
@@ -684,7 +656,7 @@ def test_startup_sign_in_diagnostics_retry_anonymously_after_accepting_terms(
 
     assert reporting.retry_reports(account, include_auto=True, account_only_auto=True) == 0
     assert len(server.requests) == 1
-    now[0] += 60
+    now.advance(60)
     assert reporting.retry_reports(account, include_auto=True, account_only_auto=True) == 1
     assert queue.pending_count == 0
     post, put = [request for request, _ in server.requests[1:]]
@@ -748,9 +720,8 @@ def test_revoking_automatic_reporting_removes_staged_sign_in_report(qapp, settin
 
 
 @pytest.mark.parametrize('language,operation', [('en', 'github'), ('zh', 'browser')])
-def test_device_limit_offers_account_devices_recovery(qapp, settings, monkeypatch, language, operation):
-    from dialogs.account import AccountDialog, QDesktopServices
-    from locales import trans
+def test_device_limit_offers_account_devices_recovery(qapp, account_window, monkeypatch, language, operation):
+    from dialogs.account import QDesktopServices
     from utils.account_client import AccountError
 
     class FullAccount(_Account):
@@ -769,9 +740,8 @@ def test_device_limit_offers_account_devices_recovery(qapp, settings, monkeypatc
     opened = []
     monkeypatch.setattr(trans, 'current_lang', language)
     monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: opened.append(url.toString()) or True)
-    window = QWidget()
-    client = window._account_client = FullAccount()
-    dialog = AccountDialog(window)
+    client = account_window._account_client = FullAccount()
+    dialog = AccountDialog(account_window)
     try:
         dialog.show()
         recovery = dialog.findChild(QPushButton, 'accountManageDevices')
@@ -795,11 +765,10 @@ def test_device_limit_offers_account_devices_recovery(qapp, settings, monkeypatc
         assert client.is_signed_in() and recovery.isHidden()
     finally:
         dialog.reject()
-        window.deleteLater()
 
 
-def test_switch_to_browser_while_terms_are_loading(qapp, settings):
-    from dialogs.account import AccountDialog, _ACTIVE_JOBS
+def test_switch_to_browser_while_terms_are_loading(qapp, account_window):
+    from dialogs.account import _ACTIVE_JOBS
     entered, release = Event(), Event()
 
     class Delayed(_Account):
@@ -808,9 +777,8 @@ def test_switch_to_browser_while_terms_are_loading(qapp, settings):
             assert release.wait(5)
             return super().terms()
 
-    window = QWidget()
-    client = window._account_client = Delayed()
-    dialog = AccountDialog(window)
+    client = account_window._account_client = Delayed()
+    dialog = AccountDialog(account_window)
     try:
         dialog.terms.setChecked(True)
         dialog.github_button.click()
@@ -826,12 +794,9 @@ def test_switch_to_browser_while_terms_are_loading(qapp, settings):
     finally:
         release.set()
         dialog.reject()
-        window.deleteLater()
 
 
-def test_skip_while_sign_in_loads_terms_does_not_start_login(qapp, settings, monkeypatch):
-    from dialogs.account import AccountDialog
-    from PyQt6.QtGui import QDesktopServices
+def test_skip_while_sign_in_loads_terms_does_not_start_login(qapp, account_window, settings, monkeypatch):
     entered, release = Event(), Event()
     opened = []
     class Delayed(_Account):
@@ -840,9 +805,8 @@ def test_skip_while_sign_in_loads_terms_does_not_start_login(qapp, settings, mon
             assert release.wait(5)
             return super().terms()
     monkeypatch.setattr(QDesktopServices, 'openUrl', lambda url: opened.append(url) or True)
-    window = QWidget()
-    window._account_client = Delayed()
-    dialog = AccountDialog(window)
+    account_window._account_client = Delayed()
+    dialog = AccountDialog(account_window)
     try:
         dialog.terms.setChecked(True)
         dialog.github_button.click()
@@ -851,11 +815,10 @@ def test_skip_while_sign_in_loads_terms_does_not_start_login(qapp, settings, mon
         release.set()
         _wait(qapp, lambda: dialog._job is None)
         assert not opened
-        assert window._account_client.calls == ['terms']
+        assert account_window._account_client.calls == ['terms']
         assert not settings.contains('reports/auto_send')
     finally:
         release.set()
-        window.deleteLater()
 
 
 def test_manual_report_requires_review_and_send(qapp, settings, monkeypatch):
@@ -1050,9 +1013,6 @@ def test_startup_account_load_verifies_me_async_clears_on_401_with_community_off
         qapp, tmp_path, monkeypatch):
     import threading
     from core.developer_options import is_community_enabled
-    from locales import trans
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
-    import utils.account_client as account_module
 
     session_path = tmp_path / 'account-session'
     store = account_module.TokenStore(path=session_path)
@@ -1113,7 +1073,6 @@ def test_startup_account_load_preserves_session_on_transient_me_errors(
         qapp, tmp_path, monkeypatch, transient_error):
     import threading
     from tests.test_control_channel import _destroy_main_window, _new_main_window
-    import utils.account_client as account_module
 
     session_path = tmp_path / 'account-session'
     saved = {
@@ -1219,8 +1178,6 @@ def _install_restored_account(tmp_path, monkeypatch, request, *, before_restore=
 def test_delayed_revocation_preserves_fresh_sign_in(qapp, tmp_path, monkeypatch, during_exchange):
     from concurrent.futures import ThreadPoolExecutor
     from tests.test_account_client import DummyListener
-    from tests.test_control_channel import _destroy_main_window, _new_main_window
-    import utils.account_client as account_module
 
     me_waiting, me_release = Event(), Event()
     exchange_waiting, exchange_release = Event(), Event()

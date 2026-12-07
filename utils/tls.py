@@ -11,45 +11,32 @@ _STDLIB_URLOPEN = urllib.request.urlopen
 _ORIG_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
 _SSL_CONTEXT_LOCK = threading.Lock()
 _SSL_CONTEXT_CACHE: dict[tuple[str, str, str, str], ssl.SSLContext] = {}
-
 _SYSTEM_CA_FILES = (
-    "/etc/ssl/cert.pem",
-    "/etc/ssl/certs/ca-certificates.crt",
-    "/etc/pki/tls/certs/ca-bundle.crt",
-    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
 )
 
 
 def ca_bundle_path() -> Optional[str]:
     """Return an explicit CA PEM bundle path (env override, certifi, then OS fallbacks)."""
     for env_var in ("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
-        env_path = os.environ.get(env_var)
-        if env_path and os.path.isfile(env_path):
+        if (env_path := os.environ.get(env_var)) and os.path.isfile(env_path):
             return env_path
     try:
         import certifi
-        path = certifi.where()
-        if path and os.path.isfile(path):
+        if (path := certifi.where()) and os.path.isfile(path):
             return path
     except Exception:
         pass
-    for candidate in _SYSTEM_CA_FILES:
-        if os.path.isfile(candidate):
-            return candidate
-    return None
+    return next((c for c in _SYSTEM_CA_FILES if os.path.isfile(c)), None)
 
 
 def _has_explicit_env_ca() -> bool:
-    cert_file = os.environ.get("SSL_CERT_FILE")
-    cert_dir = os.environ.get("SSL_CERT_DIR")
-    return bool(
-        (cert_file and os.path.isfile(cert_file))
-        or (cert_dir and os.path.isdir(cert_dir))
-    )
+    cf, cd = os.environ.get("SSL_CERT_FILE"), os.environ.get("SSL_CERT_DIR")
+    return bool((cf and os.path.isfile(cf)) or (cd and os.path.isdir(cd)))
 
 
 def clear_ssl_context_cache() -> None:
-    """Clear cached SSLContext instances (intended for tests)."""
     with _SSL_CONTEXT_LOCK:
         _SSL_CONTEXT_CACHE.clear()
 
@@ -57,28 +44,19 @@ def clear_ssl_context_cache() -> None:
 def create_ssl_context() -> ssl.SSLContext:
     """Build (or reuse cached) default TLS context backed by bundled CA roots."""
     use_cache = ssl.create_default_context is _ORIG_CREATE_DEFAULT_CONTEXT
-    env_key = (
-        os.environ.get("SSL_CERT_FILE") or "",
-        os.environ.get("SSL_CERT_DIR") or "",
-        os.environ.get("REQUESTS_CA_BUNDLE") or "",
-        os.environ.get("CURL_CA_BUNDLE") or "",
-    )
+    env_key = tuple(os.environ.get(k) or "" for k in (
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"))
     if use_cache:
         with _SSL_CONTEXT_LOCK:
-            cached = _SSL_CONTEXT_CACHE.get(env_key)
-            if cached is not None:
+            if (cached := _SSL_CONTEXT_CACHE.get(env_key)) is not None:
                 return cached
-
     ctx = ssl.create_default_context()
-    if not _has_explicit_env_ca():
-        bundle = ca_bundle_path()
-        if bundle:
-            try:
-                ctx.load_verify_locations(cafile=bundle)
-            except (OSError, ssl.SSLError):
-                if ctx.cert_store_stats().get("x509_ca", 0) == 0:
-                    raise
-
+    if not _has_explicit_env_ca() and (bundle := ca_bundle_path()):
+        try:
+            ctx.load_verify_locations(cafile=bundle)
+        except (OSError, ssl.SSLError):
+            if ctx.cert_store_stats().get("x509_ca", 0) == 0:
+                raise
     if use_cache:
         with _SSL_CONTEXT_LOCK:
             if len(_SSL_CONTEXT_CACHE) >= 16:
@@ -91,10 +69,7 @@ def _is_supported_http_proxy(value: str) -> bool:
     stripped = value.strip()
     if not stripped:
         return False
-    if "://" in stripped:
-        scheme = stripped.split("://", 1)[0].strip().lower()
-        return scheme in ("http", "https")
-    return True
+    return stripped.split("://", 1)[0].strip().lower() in ("http", "https") if "://" in stripped else True
 
 
 def _proxy_routes(proxies: dict) -> dict:
@@ -118,18 +93,14 @@ class _HTTPProxyHandler(urllib.request.ProxyHandler):
 
 
 def proxy_handler(proxies=None) -> urllib.request.ProxyHandler:
-    """Route HTTP(S) requests through configured proxies or reject unsupported routes."""
-    raw = urllib.request.getproxies() if proxies is None else proxies
-    return _HTTPProxyHandler(_proxy_routes(raw))
+    return _HTTPProxyHandler(_proxy_routes(urllib.request.getproxies() if proxies is None else proxies))
 
 
 def https_handler() -> urllib.request.HTTPSHandler:
-    """Return an urllib HTTPSHandler using OpenFocus's verified TLS context."""
     return urllib.request.HTTPSHandler(context=create_ssl_context())
 
 
 def https_handlers() -> tuple:
-    """Return the desktop proxy and verified HTTPS handlers for urllib build_opener."""
     return (proxy_handler(), https_handler())
 
 
@@ -138,11 +109,9 @@ def open_url(opener_fn, request, *, timeout):
     if opener_fn is _STDLIB_URLOPEN:
         raw = urllib.request.getproxies()
         routes = _proxy_routes(raw)
-        if ("all" in raw or "socks" in raw or any(
-                not isinstance(value, str) or not _is_supported_http_proxy(value)
-                for value in routes.values())):
-            return urllib.request.build_opener(_HTTPProxyHandler(routes), https_handler()).open(
-                request, timeout=timeout)
+        if ("all" in raw or "socks" in raw
+                or any(not isinstance(v, str) or not _is_supported_http_proxy(v) for v in routes.values())):
+            return urllib.request.build_opener(_HTTPProxyHandler(routes), https_handler()).open(request, timeout=timeout)
         return opener_fn(request, timeout=timeout, context=create_ssl_context())
     return opener_fn(request, timeout=timeout)
 
@@ -150,14 +119,12 @@ def open_url(opener_fn, request, *, timeout):
 def classify_network_error(exc: BaseException) -> str:
     """Map a network/HTTP client exception to a safe allowlisted category string."""
     reason = getattr(exc, "reason", exc)
-    if isinstance(reason, ssl.SSLError) or isinstance(exc, ssl.SSLError):
-        return "tls"
-    if isinstance(reason, (TimeoutError, socket.timeout)) or isinstance(exc, (TimeoutError, socket.timeout)):
-        return "timeout"
-    if isinstance(reason, socket.gaierror):
-        return "dns"
-    if isinstance(reason, ConnectionError) or isinstance(exc, ConnectionError):
-        return "connection"
+    for typ, name in (
+        (ssl.SSLError, "tls"), ((TimeoutError, socket.timeout), "timeout"),
+        (socket.gaierror, "dns"), (ConnectionError, "connection"),
+    ):
+        if isinstance(reason, typ) or (typ is not socket.gaierror and isinstance(exc, typ)):
+            return name
     if isinstance(exc, HTTPException):
         return "http_protocol"
     if isinstance(reason, OSError) or isinstance(exc, OSError):

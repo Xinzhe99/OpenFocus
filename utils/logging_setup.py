@@ -178,11 +178,7 @@ def set_log_level(level) -> int:
 
 
 def setup_logging(log_dir=None, level=None) -> Path:
-    """Install one owned handler; repeated calls never duplicate log records.
-
-    OPENFOCUS_LOG_DIR and OPENFOCUS_LOG_LEVEL override the defaults for support
-    and development. An unwritable directory must not prevent image processing.
-    """
+    """Install one owned rotating handler without duplicating log records."""
     global _handler, _directory, _session_started, _runtime_level, _propagate_before_setup
     with _lock:
         directory = Path(log_dir) if log_dir is not None else logs_dir()
@@ -197,8 +193,7 @@ def setup_logging(log_dir=None, level=None) -> Path:
         try:
             directory.mkdir(parents=True, exist_ok=True)
             handler = logging.handlers.RotatingFileHandler(
-                session_log_path(), maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT,
-                encoding="utf-8")
+                session_log_path(), maxBytes=MAX_BYTES, backupCount=BACKUP_COUNT, encoding="utf-8")
         except OSError:
             return directory
         handler.addFilter(_ContextFilter())
@@ -216,11 +211,7 @@ def setup_logging(log_dir=None, level=None) -> Path:
 
 
 def shutdown_logging() -> None:
-    """Close only OpenFocus's handler; leave embedding/test handlers intact.
-
-    Propagation returns to its state before setup_logging, so records from
-    ``openfocus.*`` loggers reach embedding and test handlers again.
-    """
+    """Close only OpenFocus's handler and restore propagation."""
     global _handler, _directory, _session_started, _runtime_level, _propagate_before_setup
     with _lock:
         if _handler is not None:
@@ -230,13 +221,11 @@ def shutdown_logging() -> None:
         if _propagate_before_setup is not None:
             _logger.propagate = _propagate_before_setup
             _propagate_before_setup = None
-        _directory = None
-        _session_started = False
-        _runtime_level = None
+        _directory, _session_started, _runtime_level = None, False, None
 
 
 def get_logger(name: str = "openfocus") -> logging.Logger:
-    """Use module names without escaping the application's logger namespace."""
+    """Return a logger under the ``openfocus`` namespace."""
     if name != "openfocus" and not name.startswith("openfocus."):
         name = f"openfocus.{name}"
     return logging.getLogger(name)
@@ -254,22 +243,16 @@ def _event(event, details, *, level=logging.INFO, exc_info=None, extra=None):
                     "operation_id": context.operation_id if context else "-"}
     if extra:
         record_extra.update(extra)
-    _logger.log(level, "event=%s %s", event, payload, exc_info=exc_info,
-                extra=record_extra)
+    _logger.log(level, "event=%s %s", event, payload, exc_info=exc_info, extra=record_extra)
 
 
 def log_action(event: str, **details) -> None:
-    """Record a user action as unambiguous, escaped JSON fields."""
+    """Record a user action as escaped JSON fields."""
     _event(event, details)
 
 
 def log_debug(event: str, **details) -> None:
-    """Record a diagnostic event only when DEBUG detail is on.
-
-    For decisions and measurements that explain a result (a plan, a chosen
-    directory, one tile's time), never per pixel or per progress tick. When
-    building ``details`` is itself costly, test ``debug_enabled()`` first.
-    """
+    """Record a diagnostic event only when DEBUG detail is enabled."""
     if _logger.isEnabledFor(logging.DEBUG):
         _event(event, details, level=logging.DEBUG)
 
@@ -281,9 +264,8 @@ def log_session_start() -> None:
         if _session_started or _handler is None:
             return
         _session_started = True
-        log_action("session.started", version=app_display_version(),
-                   python=sys.version.split()[0], platform=sys.platform,
-                   frozen=bool(getattr(sys, "frozen", False)),
+        log_action("session.started", version=app_display_version(), python=sys.version.split()[0],
+                   platform=sys.platform, frozen=bool(getattr(sys, "frozen", False)),
                    log_level=logging.getLevelName(_logger.level))
 
 
@@ -293,41 +275,32 @@ def frame_details(images) -> dict:
         count = len(images) if images is not None else 0
     except TypeError:
         return {"frame_count": None}
-    details = {"frame_count": count}
+    details: dict = {"frame_count": count}
     if not count:
         return details
     first = images[0]
-    shape = getattr(first, "shape", None)
-    dtype = getattr(first, "dtype", None)
+    shape, dtype = getattr(first, "shape", None), getattr(first, "dtype", None)
     details.update(first_shape=tuple(shape) if shape is not None else None,
                    first_dtype=str(dtype) if dtype is not None else None)
-    shapes = {}
-    total_bytes = 0
-    sizes_known = True
+    shapes: dict = {}
+    total_bytes, sizes_known = 0, True
     for frame in images:
-        shape = getattr(frame, "shape", None)
-        dtype = getattr(frame, "dtype", None)
-        key = (tuple(shape) if shape is not None else None,
-               str(dtype) if dtype is not None else None)
+        s, d = getattr(frame, "shape", None), getattr(frame, "dtype", None)
+        key = (tuple(s) if s is not None else None, str(d) if d is not None else None)
         shapes[key] = shapes.get(key, 0) + 1
         size = getattr(frame, "nbytes", None)
         if isinstance(size, int) and size >= 0:
             total_bytes += size
         else:
             sizes_known = False
-    details["frame_shapes"] = [{"shape": shape, "dtype": dtype, "count": count}
-                               for (shape, dtype), count in shapes.items()]
+    details["frame_shapes"] = [{"shape": s, "dtype": d, "count": n} for (s, d), n in shapes.items()]
     if sizes_known:
         details["total_bytes"] = total_bytes
     return details
 
 
 def image_result_details(image) -> dict:
-    """Fingerprint final pixels without allocating a second full image.
-
-    Non-contiguous views are consumed in C row order using at most one row's
-    temporary buffer. This is for local result diagnostics, never telemetry.
-    """
+    """Fingerprint final pixels in C row order without allocating a full copy."""
     digest = hashlib.sha256()
     if image.flags.c_contiguous:
         digest.update(memoryview(image).cast("B"))
@@ -335,8 +308,7 @@ def image_result_details(image) -> dict:
         import numpy as np
         for row in image:
             digest.update(memoryview(np.ascontiguousarray(row)).cast("B"))
-    return {"shape": tuple(image.shape), "dtype": str(image.dtype),
-            "sha256": digest.hexdigest()}
+    return {"shape": tuple(image.shape), "dtype": str(image.dtype), "sha256": digest.hexdigest()}
 
 
 class _Operation:
@@ -359,8 +331,7 @@ class _Operation:
         self.status = "failed"
         if details:
             self.details.update(details)
-        info = ((type(error), error, error.__traceback__) if error is not None
-                else sys.exc_info())
+        info = (type(error), error, error.__traceback__) if error is not None else sys.exc_info()
         if info[0] is not None:
             self.exc_info = info
 
@@ -385,12 +356,7 @@ class _Operation:
 
 @contextmanager
 def log_operation(name: str, *, cancel_on=(), **details):
-    """Correlate nested task logs; record one terminal outcome and elapsed time.
-
-    Catching an error inside the scope requires operation.fail() in the except
-    block. Use cancel_on for the operation's cooperative cancellation exceptions.
-    These choices preserve processing, signals and exception propagation.
-    """
+    """Correlate nested task logs; record one terminal outcome and elapsed time."""
     parent = _context.get()
     operation = _Operation(name, parent=parent)
     token = _context.set(operation)
@@ -420,13 +386,10 @@ def log_operation(name: str, *, cancel_on=(), **details):
                     extra["report_event_details"] = dict(operation.details)
                 if operation._already_reported_by_child():
                     extra["report_skip_auto"] = True
-                if not extra:
-                    extra = None
-            _event(f"{name}.{operation.status}",
-                   terminal_details,
+                extra = extra or None
+            _event(f"{name}.{operation.status}", terminal_details,
                    level=logging.ERROR if operation.status == "failed" else logging.INFO,
-                   exc_info=operation.exc_info,
-                   extra=extra)
+                   exc_info=operation.exc_info, extra=extra)
             if operation.status == "failed" and parent is not None:
                 parent._note_child_failure(
                     operation.exc_info[1] if operation.exc_info is not None else None)
@@ -445,12 +408,12 @@ def _flush():
 
 def all_log_files():
     """Current/retained session logs, native crash reports and legacy logs."""
-    directory = logs_dir()
     try:
         files = []
-        with os.scandir(directory) as entries:
+        with os.scandir(logs_dir()) as entries:
             for entry in entries:
-                if (_SESSION_FILE.fullmatch(entry.name) or re.fullmatch(r"openfocus\.log(?:\.\d+)?", entry.name)) and entry.is_file():
+                if ((_SESSION_FILE.fullmatch(entry.name)
+                     or re.fullmatch(r"openfocus\.log(?:\.\d+)?", entry.name)) and entry.is_file()):
                     try:
                         files.append((entry.stat().st_mtime, Path(entry.path)))
                     except OSError:
@@ -470,9 +433,7 @@ def read_log_tail(path: Path, max_bytes: int) -> str:
     """Return a bounded, chronological tail for a specific process log."""
     if max_bytes <= 0:
         return ""
-    parts = []
-    remaining = max_bytes
-    trimmed = False
+    parts, remaining, trimmed = [], max_bytes, False
     for candidate in (path, *(Path(f"{path}.{i}") for i in range(1, BACKUP_COUNT + 1))):
         try:
             with candidate.open("rb") as stream:
@@ -491,11 +452,9 @@ def read_log_tail(path: Path, max_bytes: int) -> str:
     return prefix + b"".join(reversed(parts)).decode("utf-8", errors="replace")
 
 
-def export_feedback_package(dest_path, description: str = "",
-                            include_all_logs: bool = True) -> Path:
+def export_feedback_package(dest_path, description: str = "", include_all_logs: bool = True) -> Path:
     """Atomically export bounded diagnostics, tolerating vanished old logs."""
     from utils.diagnostics import crash_log_path, system_facts
-
     dest = Path(dest_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with log_operation("feedback.export", path=str(dest), include_all_logs=include_all_logs):
@@ -506,12 +465,11 @@ def export_feedback_package(dest_path, description: str = "",
         try:
             with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
                 archive.writestr("description.txt", (description or "")[:60_000])
-                archive.writestr("system.txt", "\n".join(f"{key}: {value}" for key, value in facts.items()) + "\n")
+                archive.writestr("system.txt", "\n".join(f"{k}: {v}" for k, v in facts.items()) + "\n")
                 archive.writestr("session_log.txt", session_log_excerpt(200_000))
                 paths = all_log_files() if include_all_logs else []
-                crash = crash_log_path()
-                if crash is not None:
-                    paths = [crash, *(path for path in paths if path != crash)]
+                if (crash := crash_log_path()) is not None:
+                    paths = [crash, *(p for p in paths if p != crash)]
                 index = [
                     f"OpenFocus {app_display_version()}; session {session_id()}",
                     "Read session_log.txt for the current session, then logs/ for retained history.",
@@ -522,13 +480,12 @@ def export_feedback_package(dest_path, description: str = "",
                     f"Log tails: at most {MAX_BYTES} bytes each, {FEEDBACK_MAX_LOG_BYTES} bytes total, {FEEDBACK_MAX_LOG_FILES} files.",
                     "",
                 ]
-                remaining = FEEDBACK_MAX_LOG_BYTES
-                included = 0
+                remaining, included = FEEDBACK_MAX_LOG_BYTES, 0
                 if len(paths) > FEEDBACK_MAX_LOG_FILES:
                     index.append(f"Omitted {len(paths) - FEEDBACK_MAX_LOG_FILES} older log files (file limit).")
-                for position, path in enumerate(paths[:FEEDBACK_MAX_LOG_FILES]):
+                for pos, path in enumerate(paths[:FEEDBACK_MAX_LOG_FILES]):
                     if remaining <= 0:
-                        index.append(f"Omitted {min(len(paths), FEEDBACK_MAX_LOG_FILES) - position} log files (byte limit).")
+                        index.append(f"Omitted {min(len(paths), FEEDBACK_MAX_LOG_FILES) - pos} log files (byte limit).")
                         break
                     try:
                         with path.open("rb") as stream:
@@ -542,12 +499,11 @@ def export_feedback_package(dest_path, description: str = "",
                     archive.writestr(f"logs/{path.name}", data)
                     remaining -= len(data)
                     included += 1
-                    index.append(f"{path.name}: {len(data)} of {size} bytes" +
-                                 (" (older bytes trimmed)" if len(data) < size else ""))
+                    trim_note = " (older bytes trimmed)" if len(data) < size else ""
+                    index.append(f"{path.name}: {len(data)} of {size} bytes{trim_note}")
                 archive.writestr("diagnostic_index.txt", "\n".join(index) + "\n")
             os.replace(temporary, dest)
-            log_action("feedback.exported", log_files=included,
-                       log_bytes=FEEDBACK_MAX_LOG_BYTES - remaining)
+            log_action("feedback.exported", log_files=included, log_bytes=FEEDBACK_MAX_LOG_BYTES - remaining)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)

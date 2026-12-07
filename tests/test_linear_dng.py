@@ -1,5 +1,10 @@
 """Behavioral tests for camera-linear decoding and DNG interchange."""
 
+import os
+from pathlib import Path
+import time
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import rawpy
@@ -506,6 +511,18 @@ def test_invalid_raw_identity_offsets_do_not_escape_file(tmp_path):
     assert linear_dng._camera_identity(path) == ('OpenFocus', 'Linear RAW')
 
 
+def _raf_header(model: bytes = b'FinePix S5000', pad: bytes = b'\x00',
+                offset: int | None = None, length: int | None = None) -> bytearray:
+    header = bytearray(92)
+    header[:16] = b'FUJIFILMCCD-RAW '
+    header[28:60] = model.ljust(32, pad)
+    if offset is not None:
+        header[84:88] = offset.to_bytes(4, 'big')
+    if length is not None:
+        header[88:92] = length.to_bytes(4, 'big')
+    return header
+
+
 def test_raf_preview_identity_is_bounded(tmp_path, monkeypatch):
     from io import BytesIO
     from PIL import Image
@@ -516,11 +533,7 @@ def test_raf_preview_identity_is_bounded(tmp_path, monkeypatch):
     output = BytesIO()
     Image.new('RGB', (8, 8)).save(output, format='JPEG', exif=exif)
     jpeg = output.getvalue()
-    header = bytearray(92)
-    header[:16] = b'FUJIFILMCCD-RAW '
-    header[28:60] = b'Header Model'.ljust(32, b'\x00')
-    header[84:88] = (92).to_bytes(4, 'big')
-    header[88:92] = len(jpeg).to_bytes(4, 'big')
+    header = _raf_header(b'Header Model', offset=92, length=len(jpeg))
     path = tmp_path / 'test.raf'
     path.write_bytes(header + jpeg)
     reservations = []
@@ -543,11 +556,8 @@ def test_raf_preview_identity_is_bounded(tmp_path, monkeypatch):
 
 
 def test_raf_header_identity_fallback_and_preview_precedence(tmp_path, monkeypatch):
-    header = bytearray(92)
-    header[:16] = b'FUJIFILMCCD-RAW '
-    header[28:60] = b'FinePix S5000'.ljust(32, b'\x00')
     path = tmp_path / 'camera.raf'
-    path.write_bytes(header)
+    path.write_bytes(_raf_header())
     assert linear_dng._camera_identity(path) == ('FUJIFILM', 'FinePix S5000')
     monkeypatch.setattr(linear_dng, '_raf_preview_identity',
                         lambda path: ('FUJIFILM', 'Precise EXIF model'))
@@ -557,19 +567,14 @@ def test_raf_header_identity_fallback_and_preview_precedence(tmp_path, monkeypat
 @pytest.mark.parametrize('field', [b'', b'   ', b'\xffinvalid', b'bad\x01model',
                                    b'model\x00junk', b'---'])
 def test_raf_header_identity_rejects_invalid_model(tmp_path, field):
-    header = bytearray(92)
-    header[:16] = b'FUJIFILMCCD-RAW '
-    header[28:60] = field.ljust(32, b'\x00')
     path = tmp_path / 'invalid.raf'
-    path.write_bytes(header)
+    path.write_bytes(_raf_header(field))
     assert linear_dng._raf_header_identity(path) is None
     assert linear_dng._camera_identity(path) == ('OpenFocus', 'Linear RAW')
 
 
 def test_raf_header_identity_requires_complete_header_and_magic(tmp_path):
-    header = bytearray(92)
-    header[:16] = b'FUJIFILMCCD-RAW '
-    header[28:60] = b'FinePix S5000'.ljust(32, b' ')
+    header = _raf_header(pad=b' ')
     path = tmp_path / 'camera.raf'
     path.write_bytes(header[:60])
     assert linear_dng._raf_header_identity(path) is None
@@ -810,3 +815,115 @@ def test_dng_unsupported_opcode_is_rejected_before_libraw(tmp_path, monkeypatch)
     monkeypatch.setattr(linear_dng.rawpy, 'imread', forbidden)
     with pytest.raises(ValueError, match='opcode list'):
         linear_dng.load_linear_raw(source)
+
+
+_CALIB_MATRIX = np.array([[0.9, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.1, 0.2, 0.6], [0, 0, 0]], np.float32)
+_CALIB_WB = [2.25, 1.0, 1.5, 0.0]
+
+
+@pytest.fixture
+def calibration_reads(monkeypatch):
+    from core import image_loader
+
+    reads = []
+
+    class HeaderRaw:
+        sizes = SimpleNamespace(width=80, height=60, raw_width=80, raw_height=60,
+                                pixel_aspect=1.0, flip=0)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def open_file(self, path):
+            self.path = Path(path)
+            self.generation = self.path.read_bytes()[0]
+
+        @property
+        def rgb_xyz_matrix(self):
+            reads.append(self.path)
+            matrix = _CALIB_MATRIX.copy()
+            matrix[0, 0] += self.generation / 100
+            return matrix
+
+        @property
+        def camera_whitebalance(self):
+            return [_CALIB_WB[0] + self.generation / 100, *_CALIB_WB[1:]]
+
+    monkeypatch.setattr(rawpy, 'RawPy', HeaderRaw)
+    monkeypatch.setattr(image_loader, 'is_raw_source', lambda _path: True)
+    monkeypatch.setattr('utils.linear_dng._camera_identity', lambda *_args: ('OM Digital Solutions', 'OM-1'))
+    return reads
+
+
+def _scan_linear_header(path):
+    from core import source_frames
+    return source_frames.scan_source(path, linear=True, header_only=True)[0]
+
+
+def test_reopening_unchanged_frames_reuses_each_files_verified_calibration(
+        tmp_path, calibration_reads):
+    first, second = tmp_path / 'first.orf', tmp_path / 'second.orf'
+    first.write_bytes(b'A-header')
+    second.write_bytes(b'B-header')
+
+    initial = [_scan_linear_header(path).linear_metadata for path in (first, second)]
+    assert initial[0].camera_model == initial[1].camera_model
+    assert initial[0].color_matrix != initial[1].color_matrix
+    assert initial[0].as_shot_neutral != initial[1].as_shot_neutral
+    assert [_scan_linear_header(path).linear_metadata for path in (first, second)] == initial
+    assert calibration_reads == [first, second]
+
+
+@pytest.mark.parametrize('replace_file', [False, True])
+def test_calibration_is_refreshed_after_same_size_change_with_original_mtime(
+        tmp_path, calibration_reads, replace_file):
+    frame = tmp_path / 'frame.orf'
+    frame.write_bytes(b'A-header')
+    old = frame.stat()
+    original = _scan_linear_header(frame)
+    time.sleep(0.05)
+
+    target = tmp_path / 'replacement.orf' if replace_file else frame
+    target.write_bytes(b'B-header')
+    os.utime(target, ns=(old.st_atime_ns, old.st_mtime_ns))
+    if replace_file:
+        target.replace(frame)
+    updated = _scan_linear_header(frame)
+
+    assert updated.fingerprint == original.fingerprint
+    assert updated.linear_metadata != original.linear_metadata
+    assert _scan_linear_header(frame).linear_metadata == updated.linear_metadata
+    assert calibration_reads == [frame, frame]
+
+
+def test_raw_calibration_without_file_generation_uses_authoritative_reader(
+        tmp_path, calibration_reads, monkeypatch):
+    from core import source_frames
+
+    frame = tmp_path / 'uncached.orf'
+    frame.write_bytes(b'A-header')
+    monkeypatch.setattr(source_frames, '_raw_file_generation', lambda _path: None)
+    assert _scan_linear_header(frame).linear_metadata == _scan_linear_header(frame).linear_metadata
+    assert calibration_reads == [frame, frame]
+
+
+def test_raw_calibration_cache_matches_pixel_resolution(tmp_path, calibration_reads, monkeypatch):
+    from core import source_frames
+
+    path = tmp_path / 'frame.orf'
+    path.write_bytes(b'B-header')
+    first = _scan_linear_header(path)
+    reopened = _scan_linear_header(path)
+    pixels = np.full(first.shape, 32000, np.uint16)
+
+    def decode(path, **_kwargs):
+        with rawpy.RawPy() as raw:
+            raw.open_file(path)
+            return pixels, linear_dng._camera_raw_calibration(path, raw)
+
+    monkeypatch.setattr(linear_dng, 'load_linear_raw', decode)
+    np.testing.assert_array_equal(source_frames.resolve_frame(reopened), pixels)
+    assert calibration_reads == [path, path]

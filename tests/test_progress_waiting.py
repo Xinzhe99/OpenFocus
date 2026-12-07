@@ -10,8 +10,7 @@ def test_waiting_bar_is_still_empty_and_textless(qapp):
     bar.setRange(0, 10)
     bar.setValue(4)
     show_waiting(bar)
-    assert bar.maximum() != 0          # never Qt's animated busy mode
-    assert is_waiting(bar) and bar.text() == ""
+    assert bar.maximum() != 0 and is_waiting(bar) and bar.text() == ""
     bar.setRange(0, 5)
     bar.setValue(2)
     assert not is_waiting(bar) and bar.value() == 2

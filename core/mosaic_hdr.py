@@ -1,25 +1,11 @@
-"""Bounded, tile-only HDR preparation; no I/O or production integration.
-
-The sample project motivates exposure_target=.5 and exposure_sigma=.2;
-these are not claims about another application's defaults or pixel equivalence.
-Inputs are aligned encoded BGR. Fusion operates in encoded space; Debevec estimates log radiance
-and applies luminance Reinhard followed by the sRGB encoding transfer.
-
-The caller supplies tile halos and a common pyramid phase (tile origins divisible
-by 2**(levels-1)), then crops the halo. A conservative halo is 8*2**(levels-1)
-pixels. Image borders use OpenCV REFLECT_101. There is no image loading, geometric
-alignment, deghosting, response fitting from full images, or automatic exposure
-normalization. Calibration and rendering must use the same camera encoding.
-"""
+"""Bounded, tile-only HDR preparation; no I/O or production integration."""
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
-
 import cv2
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import LinearOperator, lsmr
 from scipy.special import logsumexp
-
 
 Cancel = Optional[Callable[[], bool]]
 _KNOTS = np.linspace(0.0, 1.0, 256)
@@ -40,13 +26,7 @@ def _times(values: Sequence[float]) -> tuple:
 
 @dataclass(frozen=True, slots=True)
 class HDRSpec:
-    """Mode parameters; fusion controls affect fusion, tone controls affect Debevec.
-
-    Off returns the opacity-weighted encoded average. Output opacity in every
-    mode is the coverage union 1-product(1-alpha), with straight BGR output.
-    levels includes the original resolution; tiny tiles stop at a 1x1 level.
-    Debevec requires one time per image and an explicit ResponseModel.
-    """
+    """Mode parameters; fusion controls affect fusion, tone controls affect Debevec."""
 
     mode: str = "off"
     exposure_times: tuple = ()
@@ -64,15 +44,15 @@ class HDRSpec:
             raise ValueError("unsupported HDR mode")
         object.__setattr__(self, "exposure_times", _times(self.exposure_times))
         for name in ("contrast_weight", "saturation_weight", "exposure_weight"):
-            value = float(getattr(self, name))
-            if not np.isfinite(value) or value < 0:
+            val = float(getattr(self, name))
+            if not np.isfinite(val) or val < 0:
                 raise ValueError(f"{name} must be finite and nonnegative")
-            object.__setattr__(self, name, value)
+            object.__setattr__(self, name, val)
         for name in ("exposure_sigma", "tone_key", "tone_white"):
-            value = float(getattr(self, name))
-            if not np.isfinite(value) or value <= 0:
+            val = float(getattr(self, name))
+            if not np.isfinite(val) or val <= 0:
                 raise ValueError(f"{name} must be positive and finite")
-            object.__setattr__(self, name, value)
+            object.__setattr__(self, name, val)
         target = float(self.exposure_target)
         if not np.isfinite(target) or not 0 <= target <= 1:
             raise ValueError("exposure_target must be in [0, 1]")
@@ -84,13 +64,7 @@ class HDRSpec:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ResponseModel:
-    """256 log-exposure knots per BGR channel, at z=k/255.
-
-    log_response has shape (256, 3). It is copied onto immutable bytes storage:
-    neither the constructor input nor setflags(write=True) can mutate a model.
-    fit_response anchors knot 128 to zero. A caller may supply independently
-    calibrated knots with its own explicit radiance scale.
-    """
+    """256 log-exposure knots per BGR channel, at z=k/255, stored on immutable bytes."""
 
     log_response: np.ndarray
 
@@ -98,47 +72,43 @@ class ResponseModel:
         values = np.asarray(self.log_response, dtype=np.float64)
         if values.shape != (256, 3) or not np.isfinite(values).all():
             raise ValueError("log_response must be finite with shape (256, 3)")
-        owned = np.frombuffer(values.tobytes(order="C"), dtype=np.float64).reshape(256, 3)
-        object.__setattr__(self, "log_response", owned)
+        object.__setattr__(self, "log_response",
+                           np.frombuffer(values.tobytes(order="C"), dtype=np.float64).reshape(256, 3))
 
 
 def _fit_channel(values: np.ndarray, times: np.ndarray, smoothness: float, should_cancel: Cancel) -> np.ndarray:
     weights = 1.0 - np.abs(2.0 * values - 1.0)
     informative = weights > 0
     keep = informative.any(axis=0)
-    values = values[:, keep]
-    weights = weights[:, keep]
-    informative = informative[:, keep]
+    values, weights, informative = values[:, keep], weights[:, keep], informative[:, keep]
     if not values.shape[1]:
         raise ValueError("response calibration has no unclipped observations")
     low = np.min(np.where(informative, values, np.inf), axis=0)
     high = np.max(np.where(informative, values, -np.inf), axis=0)
     if not np.any(high - low > 1e-6):
         raise ValueError("response calibration is rank deficient: no matched exposure variation")
-
-    rows, cols, data, rhs = [], [], [], []
-    row = 0
+    rows, cols, data, rhs, row = [], [], [], [], 0
     for exposure in range(values.shape[0]):
         _cancel(should_cancel)
+        log_t = np.log(times[exposure])
         for pixel in range(values.shape[1]):
-            weight = weights[exposure, pixel]
-            if weight <= 0:
+            if (w := weights[exposure, pixel]) <= 0:
                 continue
-            position = values[exposure, pixel] * 255.0
-            knot = min(int(position), 254)
-            fraction = position - knot
+            pos = values[exposure, pixel] * 255.0
+            knot = min(int(pos), 254)
+            frac = pos - knot
             rows.extend((row, row, row))
             cols.extend((knot, knot + 1, 256 + pixel))
-            data.extend((weight * (1.0 - fraction), weight * fraction, -weight))
-            rhs.append(weight * np.log(times[exposure]))
+            data.extend((w * (1.0 - frac), w * frac, -w))
+            rhs.append(w * log_t)
             row += 1
     for knot in range(1, 255):
         if knot % 32 == 0:
             _cancel(should_cancel)
-        weight = smoothness * (1.0 - abs(2.0 * knot / 255.0 - 1.0))
+        w = smoothness * (1.0 - abs(2.0 * knot / 255.0 - 1.0))
         rows.extend((row, row, row))
         cols.extend((knot - 1, knot, knot + 1))
-        data.extend((weight, -2.0 * weight, weight))
+        data.extend((w, -2.0 * w, w))
         rhs.append(0.0)
         row += 1
     rows.append(row)
@@ -146,35 +116,17 @@ def _fit_channel(values: np.ndarray, times: np.ndarray, smoothness: float, shoul
     data.append(1.0)
     rhs.append(0.0)
     matrix = sparse.coo_matrix((data, (rows, cols)), shape=(row + 1, 256 + values.shape[1])).tocsr()
-
-    def multiply(vector):
-        _cancel(should_cancel)
-        return matrix @ vector
-
-    def transpose_multiply(vector):
-        _cancel(should_cancel)
-        return matrix.T @ vector
-
-    operator = LinearOperator(matrix.shape, matvec=multiply, rmatvec=transpose_multiply, dtype=np.float64)
-    result = lsmr(operator, np.asarray(rhs), atol=1e-10, btol=1e-10,
-                  conlim=1e12, maxiter=32 * matrix.shape[1])
+    op = LinearOperator(matrix.shape, matvec=lambda v: (_cancel(should_cancel), matrix @ v)[1],
+                        rmatvec=lambda v: (_cancel(should_cancel), matrix.T @ v)[1], dtype=np.float64)
+    result = lsmr(op, np.asarray(rhs), atol=1e-10, btol=1e-10, conlim=1e12, maxiter=32 * matrix.shape[1])
     if result[1] not in (0, 1, 2, 4, 5) or not np.isfinite(result[0]).all():
         raise ValueError("response calibration sparse least squares did not converge")
-    response = result[0][:256]
-    return response - response[128]
+    return result[0][:256] - result[0][128]
 
 
 def fit_response(samples, exposure_times, *, smoothness: float = 20.0,
                  should_cancel: Cancel = None) -> ResponseModel:
-    """Fit Debevec's weighted sparse log-response equations independently in BGR.
-
-    samples is normalized encoded [exposures, matched_pixels, 3]. At most 256
-    evenly spaced matched pixel indices, including both ends, enter the fit.
-    Input validation is chunked; fitting retains only those bounded observations.
-    Endpoint observations have triangular weight zero. Each channel must have
-    at least one matched pixel with distinct, unclipped exposure measurements;
-    otherwise the response slope is unidentifiable and ValueError is raised.
-    """
+    """Fit Debevec's weighted sparse log-response equations independently in BGR."""
     _cancel(should_cancel)
     values = np.asarray(samples)
     if values.ndim != 3 or values.shape[2] != 3 or values.shape[0] < 2 or values.shape[1] < 1:
@@ -207,45 +159,39 @@ def _inputs(images, alpha, should_cancel: Cancel):
     source = tuple(images)
     if not source:
         raise ValueError("at least one image tile is required")
-    if alpha is None:
-        masks = (None,) * len(source)
-    else:
-        masks = tuple(alpha)
-        if len(masks) != len(source):
-            raise ValueError("alpha must contain one opacity tile per image")
-    normalized, opacities = [], []
-    shape = None
+    masks = (None,) * len(source) if alpha is None else tuple(alpha)
+    if len(masks) != len(source):
+        raise ValueError("alpha must contain one opacity tile per image")
+    normalized, opacities, shape = [], [], None
     for image, opacity in zip(source, masks):
         _cancel(should_cancel)
-        value = np.asarray(image)
-        if value.ndim != 3 or value.shape[2] != 3 or min(value.shape[:2]) < 1:
+        val = np.asarray(image)
+        if val.ndim != 3 or val.shape[2] != 3 or min(val.shape[:2]) < 1:
             raise ValueError("image tiles must have nonempty shape (H, W, 3)")
         if shape is None:
-            shape = value.shape
-        elif value.shape != shape:
+            shape = val.shape
+        elif val.shape != shape:
             raise ValueError("image tiles must have the same shape")
-        if value.dtype == np.uint8:
-            value = value.astype(np.float32) / np.float32(255.0)
-        elif value.dtype == np.uint16:
-            value = value.astype(np.float32) / np.float32(65535.0)
-        elif value.dtype.kind == "f":
-            if not np.isfinite(value).all() or np.any(value < 0) or np.any(value > 1):
+        if val.dtype in (np.uint8, np.uint16):
+            val = val.astype(np.float32) / np.float32(255.0 if val.dtype == np.uint8 else 65535.0)
+        elif val.dtype.kind == "f":
+            if not np.isfinite(val).all() or np.any(val < 0) or np.any(val > 1):
                 raise ValueError("float images must be finite normalized values in [0, 1]")
-            value = np.array(value, dtype=np.float32, copy=True)
+            val = np.array(val, dtype=np.float32, copy=True)
         else:
             raise ValueError("image dtype must be uint8, uint16, or normalized float")
         if opacity is None:
-            coverage = np.ones(value.shape[:2], dtype=np.float32)
+            cov = np.ones(val.shape[:2], dtype=np.float32)
         else:
-            coverage = np.asarray(opacity)
-            if coverage.shape != value.shape[:2] or coverage.dtype.kind not in "fiub":
+            cov = np.asarray(opacity)
+            if cov.shape != val.shape[:2] or cov.dtype.kind not in "fiub":
                 raise ValueError("opacity must be numeric with shape (H, W)")
-            if not np.isfinite(coverage).all() or np.any(coverage < 0) or np.any(coverage > 1):
+            if not np.isfinite(cov).all() or np.any(cov < 0) or np.any(cov > 1):
                 raise ValueError("opacity must be finite in [0, 1]")
-            coverage = np.array(coverage, dtype=np.float32, copy=True)
-        value[coverage <= 0] = 0.0
-        normalized.append(value)
-        opacities.append(coverage)
+            cov = np.array(cov, dtype=np.float32, copy=True)
+        val[cov <= 0] = 0.0
+        normalized.append(val)
+        opacities.append(cov)
     return normalized, opacities
 
 
@@ -265,100 +211,81 @@ def _fusion(images, alpha, spec: HDRSpec, should_cancel: Cancel):
     sums = [np.zeros((*size, 3), dtype=np.float32) for size in shapes]
     totals = [np.zeros(size, dtype=np.float32) for size in shapes]
     cross = np.array([[0, 1, 0], [1, 0, 1], [0, 1, 0]], dtype=np.float32)
-    base_weights = []
-    base_total = np.zeros(shape, dtype=np.float64)
-    for image, coverage in zip(images, alpha):
+    base_weights, base_total = [], np.zeros(shape, dtype=np.float64)
+    for image, cov in zip(images, alpha):
         _cancel(should_cancel)
         gray = image @ _LUMA.astype(np.float32)
-        neighbor_sum = cv2.filter2D(gray * coverage, -1, cross, borderType=cv2.BORDER_REFLECT_101)
-        neighbor_coverage = cv2.filter2D(coverage, -1, cross, borderType=cv2.BORDER_REFLECT_101)
-        neighbor_mean = np.divide(neighbor_sum, neighbor_coverage, out=gray.copy(), where=neighbor_coverage > 0)
-        contrast = np.abs(neighbor_mean - gray)
-        saturation = np.std(image, axis=2, dtype=np.float64)
-        log_quality = np.zeros(shape, dtype=np.float64)
+        n_sum = cv2.filter2D(gray * cov, -1, cross, borderType=cv2.BORDER_REFLECT_101)
+        n_cov = cv2.filter2D(cov, -1, cross, borderType=cv2.BORDER_REFLECT_101)
+        contrast = np.abs(np.divide(n_sum, n_cov, out=gray.copy(), where=n_cov > 0) - gray)
+        saturation, log_q = np.std(image, axis=2, dtype=np.float64), np.zeros(shape, dtype=np.float64)
         with np.errstate(over="ignore", divide="ignore"):
             if spec.contrast_weight:
-                log_quality += spec.contrast_weight * np.log(np.maximum(contrast, 1e-30))
+                log_q += spec.contrast_weight * np.log(np.maximum(contrast, 1e-30))
             if spec.saturation_weight:
-                log_quality += spec.saturation_weight * np.log(np.maximum(saturation, 1e-30))
+                log_q += spec.saturation_weight * np.log(np.maximum(saturation, 1e-30))
             if spec.exposure_weight:
-                distance = (image.astype(np.float64) - spec.exposure_target) / spec.exposure_sigma
-                log_quality -= spec.exposure_weight * np.sum(distance * distance, axis=2) / 2.0
-        weights = np.exp(np.logaddexp(log_quality, np.log(1e-12))) * coverage
-        base_weights.append(weights)
-        base_total += weights
-    for image, coverage, raw_weight in zip(images, alpha, base_weights):
+                dist = (image.astype(np.float64) - spec.exposure_target) / spec.exposure_sigma
+                log_q -= spec.exposure_weight * np.sum(dist * dist, axis=2) / 2.0
+        w = np.exp(np.logaddexp(log_q, np.log(1e-12))) * cov
+        base_weights.append(w)
+        base_total += w
+    for image, cov, raw_w in zip(images, alpha, base_weights):
         _cancel(should_cancel)
-        weights = np.divide(raw_weight, base_total, out=np.zeros(shape, dtype=np.float32), where=base_total > 0)
-        colors = [image]
-        masks = [coverage]
-        weight_levels = [weights]
-        for level in range(1, len(shapes)):
+        colors, masks = [image], [cov]
+        w_levels = [np.divide(raw_w, base_total, out=np.zeros(shape, dtype=np.float32), where=base_total > 0)]
+        for _ in range(1, len(shapes)):
             _cancel(should_cancel)
-            mask = _down(masks[-1])
-            premultiplied = _down(colors[-1] * masks[-1][..., None])
-            color = np.divide(premultiplied, mask[..., None], out=np.zeros_like(premultiplied), where=mask[..., None] > 0)
-            colors.append(color)
+            mask, pre = _down(masks[-1]), _down(colors[-1] * masks[-1][..., None])
+            colors.append(np.divide(pre, mask[..., None], out=np.zeros_like(pre), where=mask[..., None] > 0))
             masks.append(mask)
-            weight_levels.append(_down(weight_levels[-1]))
-        for level in range(len(shapes)):
+            w_levels.append(_down(w_levels[-1]))
+        for lvl in range(len(shapes)):
             _cancel(should_cancel)
-            laplacian = colors[level]
-            if level + 1 < len(shapes):
-                laplacian = laplacian - _up(colors[level + 1], shapes[level])
-            sums[level] += laplacian * weight_levels[level][..., None]
-            totals[level] += weight_levels[level]
+            lap = colors[lvl] if lvl + 1 >= len(shapes) else colors[lvl] - _up(colors[lvl + 1], shapes[lvl])
+            sums[lvl] += lap * w_levels[lvl][..., None]
+            totals[lvl] += w_levels[lvl]
     blended = []
-    for level in range(len(shapes)):
+    for lvl in range(len(shapes)):
         _cancel(should_cancel)
-        blended.append(np.divide(sums[level], totals[level][..., None], out=np.zeros_like(sums[level]), where=totals[level][..., None] > 0))
+        blended.append(np.divide(sums[lvl], totals[lvl][..., None],
+                                 out=np.zeros_like(sums[lvl]), where=totals[lvl][..., None] > 0))
     result = blended[-1]
-    for level in range(len(shapes) - 2, -1, -1):
+    for lvl in range(len(shapes) - 2, -1, -1):
         _cancel(should_cancel)
-        result = _up(result, shapes[level]) + blended[level]
+        result = _up(result, shapes[lvl]) + blended[lvl]
     return np.clip(result, 0.0, 1.0)
 
 
 def _debevec(images, alpha, spec: HDRSpec, response: ResponseModel, should_cancel: Cancel):
     shape = images[0].shape
-    weighted = np.zeros(shape, dtype=np.float64)
-    weights = np.zeros(shape, dtype=np.float64)
-    endpoint_sum = np.zeros(shape, dtype=np.float64)
-    endpoint_weight = np.zeros(shape[:2], dtype=np.float64)
-    for image, coverage, time in zip(images, alpha, spec.exposure_times):
+    weighted, weights = np.zeros(shape, dtype=np.float64), np.zeros(shape, dtype=np.float64)
+    endpoint_sum, endpoint_weight = np.zeros(shape, dtype=np.float64), np.zeros(shape[:2], dtype=np.float64)
+    for image, cov, t in zip(images, alpha, spec.exposure_times):
         _cancel(should_cancel)
-        weight = (1.0 - np.abs(2.0 * image.astype(np.float64) - 1.0)) * coverage[..., None]
-        log_exposure = np.empty(shape, dtype=np.float64)
-        for channel in range(3):
+        w = (1.0 - np.abs(2.0 * image.astype(np.float64) - 1.0)) * cov[..., None]
+        log_exp, log_t = np.empty(shape, dtype=np.float64), np.log(t)
+        for ch in range(3):
             _cancel(should_cancel)
-            log_exposure[..., channel] = np.interp(image[..., channel], _KNOTS, response.log_response[:, channel]) - np.log(time)
-        weighted += weight * log_exposure
-        weights += weight
-        endpoint_sum += coverage[..., None] * log_exposure
-        endpoint_weight += coverage
-    log_radiance = np.divide(endpoint_sum, endpoint_weight[..., None], out=np.zeros_like(endpoint_sum), where=endpoint_weight[..., None] > 0)
-    np.divide(weighted, weights, out=log_radiance, where=weights > 0)
+            log_exp[..., ch] = np.interp(image[..., ch], _KNOTS, response.log_response[:, ch]) - log_t
+        weighted += w * log_exp
+        weights += w
+        endpoint_sum += cov[..., None] * log_exp
+        endpoint_weight += cov
+    log_rad = np.divide(endpoint_sum, endpoint_weight[..., None],
+                        out=np.zeros_like(endpoint_sum), where=endpoint_weight[..., None] > 0)
+    np.divide(weighted, weights, out=log_rad, where=weights > 0)
     _cancel(should_cancel)
-    log_luminance = logsumexp(log_radiance + np.log(_LUMA), axis=2)
     log_key = np.log(spec.tone_key)
-    scaled_luminance = log_luminance + log_key
-    log_scale = log_key + np.logaddexp(0.0, scaled_luminance - 2.0 * np.log(spec.tone_white)) - np.logaddexp(0.0, scaled_luminance)
-    linear = np.exp(np.minimum(log_radiance + log_scale[..., None], 0.0))
-    encoded = np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055)
-    return encoded.astype(np.float32)
+    scaled_lum = logsumexp(log_rad + np.log(_LUMA), axis=2) + log_key
+    log_scale = (log_key + np.logaddexp(0.0, scaled_lum - 2.0 * np.log(spec.tone_white))
+                 - np.logaddexp(0.0, scaled_lum))
+    linear = np.exp(np.minimum(log_rad + log_scale[..., None], 0.0))
+    return np.where(linear <= 0.0031308, 12.92 * linear, 1.055 * np.power(linear, 1.0 / 2.4) - 0.055).astype(np.float32)
 
 
-def merge_hdr_tile(images, spec: HDRSpec, *, alpha=None, response=None,
-                   should_cancel: Cancel = None):
-    """Return (straight normalized encoded BGR float32, union opacity float32).
-
-    images is a nonempty sequence of same-size uint8/uint16/normalized-float
-    tiles. alpha, when present, is a sequence of fractional HxW opacities.
-    Excluded pixels are removed before all filtering and radiance estimates.
-    No-valid-coverage pixels return exactly zero color and opacity. Input arrays
-    (including strided/read-only arrays) are never modified. Cancellation raises
-    InterruptedError, including during response solves and pyramid loops.
-    """
+def merge_hdr_tile(images, spec: HDRSpec, *, alpha=None, response=None, should_cancel: Cancel = None):
+    """Return (straight normalized encoded BGR float32, union opacity float32)."""
     _cancel(should_cancel)
     if not isinstance(spec, HDRSpec):
         raise TypeError("spec must be HDRSpec")
@@ -375,8 +302,7 @@ def merge_hdr_tile(images, spec: HDRSpec, *, alpha=None, response=None,
         _cancel(should_cancel)
         opacity += (1.0 - opacity) * mask
     if spec.mode == "off":
-        total = np.zeros_like(opacity)
-        result = np.zeros_like(images[0])
+        total, result = np.zeros_like(opacity), np.zeros_like(images[0])
         for image, mask in zip(images, coverage):
             _cancel(should_cancel)
             result += image * mask[..., None]

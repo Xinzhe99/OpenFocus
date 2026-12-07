@@ -1,19 +1,12 @@
-"""Global low-resolution content seams; caller owns warping and pixel storage.
-
-LowSample colors are normalized BGR, alpha includes source masks. Labels contain
-source index + 1, zero is uncovered. No per-source canvas weights are retained.
-"""
+"""Global low-resolution content seams; caller owns warping and pixel storage."""
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 import math
-
 import cv2
 import numpy as np
-
 from core.frame_storage import frame_region
 
 _LABEL_BLOCK_PIXELS = 131072
-
 
 def _label_blocks(shape):
     width = min(shape[1], _LABEL_BLOCK_PIXELS)
@@ -24,18 +17,15 @@ def _label_blocks(shape):
         for x in range(0, shape[1], width):
             yield np.s_[y:min(y + height, shape[0]), x:min(x + width, shape[1])]
 
-
 def _clear_labels(labels, cancel):
     for key in _label_blocks(labels.shape):
         _cancel(cancel)
         with frame_region(labels, key, write=True) as block:
             block.fill(0)
 
-
 def _cancel(callback):
     if callback is not None and callback():
         raise InterruptedError('Mosaic seam planning cancelled')
-
 
 @dataclass(frozen=True)
 class SeamSpec:
@@ -55,7 +45,6 @@ class SeamSpec:
         if self.cost not in ('color', 'color_gradient'):
             raise ValueError('Unknown seam cost')
 
-
 @dataclass(frozen=True)
 class LowSample:
     index: int
@@ -69,20 +58,16 @@ class LowSample:
         h, w = self.alpha.shape
         return x, y, x + w, y + h
 
-
 def _intersection(first, second):
     a, b = first.box, second.box
-    x0, y0 = max(a[0], b[0]), max(a[1], b[1])
-    x1, y1 = min(a[2], b[2]), min(a[3], b[3])
+    x0, y0, x1, y1 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
     if x1 <= x0 or y1 <= y0:
         return None
     sa = np.s_[y0 - a[1]:y1 - a[1], x0 - a[0]:x1 - a[0]]
     sb = np.s_[y0 - b[1]:y1 - b[1], x0 - b[0]:x1 - b[0]]
     return (x0, y0, x1, y1), sa, sb
 
-
 def _path(cost, cancel):
-    """Three-neighbor DP with rolling costs and one-byte traceback storage."""
     h, w = cost.shape
     previous = cost[0].copy()
     back = np.zeros((h, w), np.int8)
@@ -104,59 +89,41 @@ def _path(cost, cancel):
         path[y - 1] = np.clip(path[y] + back[y, path[y]], 0, w - 1)
     return path
 
-
 def _child_side(first, second, sa, sb, common, spec, cancel):
     a, b = first.colors[sa], second.colors[sb]
-    ga = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY)
-    gb = cv2.cvtColor(b, cv2.COLOR_BGR2GRAY)
     cost = np.mean(np.abs(a - b), axis=2)
     if spec.cost == 'color_gradient':
-        gradient = np.abs(cv2.Sobel(ga, cv2.CV_32F, 1, 0)
-                          - cv2.Sobel(gb, cv2.CV_32F, 1, 0))
-        gradient += np.abs(cv2.Sobel(ga, cv2.CV_32F, 0, 1)
-                           - cv2.Sobel(gb, cv2.CV_32F, 0, 1))
+        ga, gb = cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), cv2.cvtColor(b, cv2.COLOR_BGR2GRAY)
+        gradient = (np.abs(cv2.Sobel(ga, cv2.CV_32F, 1, 0) - cv2.Sobel(gb, cv2.CV_32F, 1, 0))
+                    + np.abs(cv2.Sobel(ga, cv2.CV_32F, 0, 1) - cv2.Sobel(gb, cv2.CV_32F, 0, 1)))
         cost += gradient * 0.125
-    distance = cv2.distanceTransform(common.astype(np.uint8), cv2.DIST_L2, 5)
-    cost += 0.5 / (distance + 1.0)
+    cost += 0.5 / (cv2.distanceTransform(common.astype(np.uint8), cv2.DIST_L2, 5) + 1.0)
     cost[~common] = np.inf
     h, w = common.shape
     ca = ((first.box[0] + first.box[2]) / 2, (first.box[1] + first.box[3]) / 2)
     cb = ((second.box[0] + second.box[2]) / 2, (second.box[1] + second.box[3]) / 2)
-    horizontal = abs(cb[0] - ca[0]) >= abs(cb[1] - ca[1])
-    if horizontal:
-        path = _path(cost, cancel)
-        side = np.arange(w)[None, :] >= path[:, None]
+    if abs(cb[0] - ca[0]) >= abs(cb[1] - ca[1]):
+        side = np.arange(w)[None, :] >= _path(cost, cancel)[:, None]
         return side if cb[0] >= ca[0] else ~side
-    path = _path(cost.T, cancel)
-    side = np.arange(h)[:, None] >= path[None, :]
+    side = np.arange(h)[:, None] >= _path(cost.T, cancel)[None, :]
     return side if cb[1] >= ca[1] else ~side
 
-
-def build_labels(samples, shape, spec=SeamSpec(), *, allocate=None,
-                 should_cancel=None):
-    """Solve one global label canvas from already corrected, cropped low warps.
-
-    ``shape`` is (low_height, low_width). ``allocate(shape,dtype)`` may create a
-    disk mapping; scratch is bounded by the largest low-resolution overlap.
-    Explicit graphcut requests fail visibly if that OpenCV binding is absent.
-    """
+def build_labels(samples, shape, spec=SeamSpec(), *, allocate=None, should_cancel=None):
+    """Solve one global label canvas from already corrected, cropped low warps."""
     _cancel(should_cancel)
     samples = tuple(samples)
     if len(samples) > 65535 or len({s.index for s in samples}) != len(samples):
         raise ValueError('Seam samples need unique indices below 65535')
-    labels = (np.empty(shape, np.uint16) if allocate is None
-              else allocate(shape, np.uint16))
+    labels = np.empty(shape, np.uint16) if allocate is None else allocate(shape, np.uint16)
     _clear_labels(labels, should_cancel)
     for sample in samples:
         _cancel(should_cancel)
         x0, y0, x1, y1 = sample.box
-        if (not 0 <= sample.index < 65535 or x0 < 0 or y0 < 0
-                or x1 > shape[1] or y1 > shape[0]
+        if (not 0 <= sample.index < 65535 or x0 < 0 or y0 < 0 or x1 > shape[1] or y1 > shape[0]
                 or sample.colors.shape != (*sample.alpha.shape, 3)):
             raise ValueError('Invalid low-resolution seam sample')
-        with frame_region(labels, np.s_[y0:y1, x0:x1], write=True) as region:
-            with frame_region(sample.alpha) as alpha:
-                region[(alpha > 0) & (region == 0)] = sample.index + 1
+        with frame_region(labels, np.s_[y0:y1, x0:x1], write=True) as region, frame_region(sample.alpha) as alpha:
+            region[(alpha > 0) & (region == 0)] = sample.index + 1
     active = []
     for sample in samples:
         if sample.alpha.size:
@@ -166,8 +133,7 @@ def build_labels(samples, shape, spec=SeamSpec(), *, allocate=None,
     if spec.mode == 'feather' or len(active) <= 1:
         return labels
     if spec.mode == 'graphcut':
-        detail = getattr(cv2, 'detail', None)
-        factory = getattr(detail, 'GraphCutSeamFinder', None)
+        factory = getattr(getattr(cv2, 'detail', None), 'GraphCutSeamFinder', None)
         if factory is None:
             raise ValueError('This OpenCV build has no graph-cut seam finder')
         finder = factory('COST_COLOR' if spec.cost == 'color' else 'COST_COLOR_GRAD')
@@ -182,9 +148,8 @@ def build_labels(samples, shape, spec=SeamSpec(), *, allocate=None,
             mask = mask.get() if hasattr(mask, 'get') else np.asarray(mask)
             x0, y0, x1, y1 = sample.box
             _cancel(should_cancel)
-            with frame_region(labels, np.s_[y0:y1, x0:x1], write=True) as region:
-                with frame_region(sample.alpha) as alpha:
-                    region[(mask > 0) & (alpha > 0)] = sample.index + 1
+            with frame_region(labels, np.s_[y0:y1, x0:x1], write=True) as region, frame_region(sample.alpha) as alpha:
+                region[(mask > 0) & (alpha > 0)] = sample.index + 1
         return labels
     edges = []
     for i, first in enumerate(active):
@@ -244,20 +209,13 @@ def build_labels(samples, shape, spec=SeamSpec(), *, allocate=None,
                                 sa, sb, common, spec, should_cancel)
         x0, y0, x1, y1 = box
         with frame_region(labels, np.s_[y0:y1, x0:x1], write=True) as region:
-            update = common & ((region == first.index + 1) | (region == second.index + 1)
-                               | (region == 0))
+            update = common & ((region == first.index + 1) | (region == second.index + 1) | (region == 0))
             region[update] = np.where(child[update], second.index + 1, first.index + 1)
     _cancel(should_cancel)
     return labels
 
-
-def label_weight(labels, index, *, origin, scale, x, y, width, height, band,
-                 pixel_step=1.0):
-    """Sample one source's seam weight using absolute full-resolution centers.
-
-    Distance transforms include the transition neighborhood, independently of
-    render tile boundaries. Resampling uses global coordinates, never resize.
-    """
+def label_weight(labels, index, *, origin, scale, x, y, width, height, band, pixel_step=1.0):
+    """Sample one source's seam weight using absolute full-resolution centers."""
     if not math.isfinite(pixel_step) or pixel_step <= 0:
         raise ValueError('Seam sampling step must be positive')
     px = x + np.arange(width, dtype=np.float64) * pixel_step
@@ -265,11 +223,10 @@ def label_weight(labels, index, *, origin, scale, x, y, width, height, band,
     if band == 0:
         xs = np.floor((px - origin[0]) / scale).astype(np.int64)
         ys = np.floor((py - origin[1]) / scale).astype(np.int64)
-        valid_x = (xs >= 0) & (xs < labels.shape[1])
-        valid_y = (ys >= 0) & (ys < labels.shape[0])
         selected = labels[np.clip(ys, 0, labels.shape[0] - 1)[:, None],
                           np.clip(xs, 0, labels.shape[1] - 1)[None, :]] == index + 1
-        return (selected & valid_y[:, None] & valid_x[None, :]).astype(np.float32)
+        return (selected & ((ys >= 0) & (ys < labels.shape[0]))[:, None]
+                & ((xs >= 0) & (xs < labels.shape[1]))[None, :]).astype(np.float32)
     radius = int(math.ceil(band / scale)) + 3
     lx0 = max(0, int(math.floor((x - origin[0]) / scale)) - radius)
     ly0 = max(0, int(math.floor((y - origin[1]) / scale)) - radius)

@@ -14,6 +14,7 @@ from core.render_context import RenderedDepth, build_render_context
 from dialogs.retouch import RetouchDialog
 from locales import trans
 from locales._retouch_macro import RETOUCH_MACRO_TRANSLATIONS
+from tests.test_retouch import _wait_for_source
 from ui.styles import get_theme_style
 from utils.retouch import RetouchDocument
 
@@ -24,12 +25,18 @@ def _context(frames, result, **kwargs):
         algorithm="openfocus_b", **kwargs)
 
 
-def _wait_for_source(qapp, dialog):
-    for _ in range(500):
-        if dialog._source_ready and not dialog._source_loading:
-            return
-        QTest.qWait(10)
-    raise AssertionError("Retouch source did not become ready")
+def _checkpoint_document(base, source=None):
+    context = _context([base.copy() if source is None else source], base)
+    doc = RetouchDocument(base.copy(), context)
+    doc.initialize_checkpoint()
+    return doc
+
+
+def _check_checkpoint(path, doc, base, source=None):
+    doc.save_checkpoint(path)
+    replayed = _checkpoint_document(base, source)
+    replayed.load_checkpoint(path)
+    np.testing.assert_array_equal(replayed.working, doc.working)
 
 
 def _open_dialog(qapp, frames, result, *, rendered_depth=None):
@@ -83,8 +90,7 @@ def test_color_tolerance_16bit_and_checkpoint_roundtrip(tmp_path, dtype):
     base[28:36, :] = lo
     source = np.full((64, 64, 3), src_val, dtype=dtype)
 
-    doc = RetouchDocument(base.copy(), _context([source], base))
-    doc.initialize_checkpoint()
+    doc = _checkpoint_document(base, source)
     doc.set_brush(diameter=20, hardness=1.0, opacity=1.0)
     doc.set_color_tolerance(20)
     assert doc.begin_stroke(32, 24)
@@ -93,12 +99,7 @@ def test_color_tolerance_16bit_and_checkpoint_roundtrip(tmp_path, dtype):
     assert np.all(doc.working[24, 32] == src_val)
     assert np.all(doc.working[32, 32] == lo)
 
-    path = tmp_path / "tol.ofretouch"
-    doc.save_checkpoint(path)
-    replayed = RetouchDocument(base.copy(), _context([source], base))
-    replayed.initialize_checkpoint()
-    replayed.load_checkpoint(path)
-    np.testing.assert_array_equal(replayed.working, doc.working)
+    _check_checkpoint(tmp_path / "tol.ofretouch", doc, base, source)
 
 
 def test_color_tolerance_dab_is_fast_enough_for_60fps():
@@ -127,8 +128,7 @@ def test_clone_area_tracks_offset_undo_redo_and_checkpoint(tmp_path):
     # Distinctive colored marker block around (20, 20)
     base[15:26, 15:26] = (30, 180, 240)
     base[20, 20] = (255, 10, 200)
-    doc = RetouchDocument(base.copy(), _context([base.copy()], base))
-    doc.initialize_checkpoint()
+    doc = _checkpoint_document(base)
 
     assert doc.set_tool("clone")
     assert doc.set_clone_mode("area")
@@ -154,12 +154,7 @@ def test_clone_area_tracks_offset_undo_redo_and_checkpoint(tmp_path):
     assert doc.redo()
     np.testing.assert_array_equal(doc.working, painted)
 
-    path = tmp_path / "clone_area.ofretouch"
-    doc.save_checkpoint(path)
-    replayed = RetouchDocument(base.copy(), _context([base.copy()], base))
-    replayed.initialize_checkpoint()
-    replayed.load_checkpoint(path)
-    np.testing.assert_array_equal(replayed.working, painted)
+    _check_checkpoint(tmp_path / "clone_area.ofretouch", doc, base)
 
 
 def test_clone_pattern_tiles_around_origin_without_drifting_off_subject(tmp_path):
@@ -170,8 +165,7 @@ def test_clone_pattern_tiles_around_origin_without_drifting_off_subject(tmp_path
     base[12:36, 12:36, 1] = 190
     base[12:36, 12:36, 2] = 210
 
-    doc = RetouchDocument(base.copy(), _context([base.copy()], base))
-    doc.initialize_checkpoint()
+    doc = _checkpoint_document(base)
     assert doc.set_tool("clone")
     assert doc.set_clone_mode("pattern")
     assert doc.set_clone_origin(24, 24)
@@ -196,12 +190,7 @@ def test_clone_pattern_tiles_around_origin_without_drifting_off_subject(tmp_path
     assert doc.redo()
     np.testing.assert_array_equal(doc.working, painted)
 
-    path = tmp_path / "clone_pattern.ofretouch"
-    doc.save_checkpoint(path)
-    replayed = RetouchDocument(base.copy(), _context([base.copy()], base))
-    replayed.initialize_checkpoint()
-    replayed.load_checkpoint(path)
-    np.testing.assert_array_equal(replayed.working, painted)
+    _check_checkpoint(tmp_path / "clone_pattern.ofretouch", doc, base)
 
 
 # ---------------------------------------------------------------------------
@@ -288,8 +277,7 @@ def test_source_brush_manual_and_auto_brightness_compensation(tmp_path):
     # Auto match brightness: source=100, target=150 -> gain=1.5 -> painted=150
     # Add a slight blue tint on source so auto brightness matches luminance while keeping hue!
     tinted_src = np.full((64, 64, 3), (120, 100, 80), dtype=np.uint8)
-    doc_auto = RetouchDocument(base.copy(), _context([tinted_src], base))
-    doc_auto.initialize_checkpoint()
+    doc_auto = _checkpoint_document(base, tinted_src)
     doc_auto.set_brush(diameter=16, hardness=1.0, opacity=1.0)
     assert doc_auto.set_brush_auto_brightness(True)
     assert doc_auto.begin_stroke(32, 32)
@@ -300,13 +288,7 @@ def test_source_brush_manual_and_auto_brightness_compensation(tmp_path):
     # Hue relationship preserved (B > G > R)
     assert painted[0] > painted[1] > painted[2]
 
-    # Checkpoint roundtrip preserves auto brightness gain
-    path = tmp_path / "auto_br.ofretouch"
-    doc_auto.save_checkpoint(path)
-    replayed = RetouchDocument(base.copy(), _context([tinted_src], base))
-    replayed.initialize_checkpoint()
-    replayed.load_checkpoint(path)
-    np.testing.assert_array_equal(replayed.working, doc_auto.working)
+    _check_checkpoint(tmp_path / "auto_br.ofretouch", doc_auto, base, tinted_src)
 
 
 def test_source_local_offset_and_auto_align_patch(tmp_path):
@@ -320,8 +302,7 @@ def test_source_local_offset_and_auto_align_patch(tmp_path):
     # Mark a distinct pixel in source at (58, 68) which shifts to (64, 64)
     source[68, 58] = (10, 250, 30)
 
-    doc = RetouchDocument(target.copy(), _context([source], target))
-    doc.initialize_checkpoint()
+    doc = _checkpoint_document(target, source)
     dx, dy, resp = doc.auto_align_patch(64, 64, window_size=96)
     assert abs(dx - 6) <= 1 and abs(dy - (-4)) <= 1
     assert resp > 0.2
@@ -334,12 +315,7 @@ def test_source_local_offset_and_auto_align_patch(tmp_path):
     assert doc.end_stroke() == "committed"
     assert tuple(doc.working[64, 64]) == (10, 250, 30)
 
-    path = tmp_path / "offset.ofretouch"
-    doc.save_checkpoint(path)
-    replayed = RetouchDocument(target.copy(), _context([source], target))
-    replayed.initialize_checkpoint()
-    replayed.load_checkpoint(path)
-    np.testing.assert_array_equal(replayed.working, doc.working)
+    _check_checkpoint(tmp_path / "offset.ofretouch", doc, target, source)
 
 
 # ---------------------------------------------------------------------------

@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import sys
 
+import pytest
+
 from core.algorithms import (
     DepthSpec,
     FusionAlgorithm,
@@ -22,6 +24,12 @@ def _write(root: Path, rel: str, text: str) -> None:
     target = root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text.lstrip("\n"), encoding="utf-8")
+
+
+def _check_worker(tmp_path: Path, code: str) -> list:
+    _write(tmp_path, "controllers/worker.py", code)
+    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
+    return [v for v in violations if v.rule_id == "OF-CONC-002"]
 
 
 def test_repository_architecture_passes():
@@ -873,122 +881,123 @@ def test_of_log_001_catches_aliased_openfocus_get_logger_factory(tmp_path):
     assert not any(v.rule_id == "OF-LOG-001" for v in violations)
 
 
-def test_of_conc_002_catches_class_annotated_thread_attr_and_reassigned_local(tmp_path):
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QThread\n\n"
-        "class Controller:\n"
-        "    process: QThread\n\n"
-        "    def __init__(self, task: QThread):\n"
-        "        self.process = task\n\n"
-        "    def stop(self):\n"
-        "        self.process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "self.process.terminate" in v.summary for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess\n\n"
-        "class Controller:\n"
-        "    process: QProcess\n\n"
-        "    def __init__(self, task: QProcess):\n"
-        "        self.process = task\n\n"
-        "    def stop(self):\n"
-        "        self.process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop():\n"
-        "    process = QThread()\n"
-        "    process.terminate()\n"
-        "    process = QProcess()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop():\n"
-        "    process = QProcess()\n"
-        "    process.terminate()\n"
-        "    process = QProcess()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-
-def test_of_conc_002_tracks_try_except_bindings_and_cross_method_rebind(tmp_path):
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop():\n"
-        "    try:\n"
-        "        process = QThread()\n"
-        "        raise ValueError('failed')\n"
-        "    except ValueError:\n"
-        "        process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop():\n"
-        "    try:\n"
-        "        process = QProcess()\n"
-        "        raise ValueError('failed')\n"
-        "    except ValueError:\n"
-        "        process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "class Controller:\n"
-        "    def __init__(self):\n"
-        "        self.process = QThread()\n\n"
-        "    def switch_backend(self):\n"
-        "        self.process.terminate()\n"
-        "        self.process = QProcess()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "self.process.terminate" in v.summary for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "class Controller:\n"
-        "    def __init__(self):\n"
-        "        self.process = QProcess()\n\n"
-        "    def switch_backend(self):\n"
-        "        self.process.terminate()\n"
-        "        self.process = QProcess()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+@pytest.mark.parametrize(
+    ("code", "expect_violation", "expected_symbol"),
+    [
+        (
+            "from PyQt6.QtCore import QThread\n\n"
+            "class Controller:\n"
+            "    process: QThread\n\n"
+            "    def __init__(self, task: QThread):\n"
+            "        self.process = task\n\n"
+            "    def stop(self):\n"
+            "        self.process.terminate()\n",
+            True,
+            "self.process.terminate",
+        ),
+        (
+            "from PyQt6.QtCore import QProcess\n\n"
+            "class Controller:\n"
+            "    process: QProcess\n\n"
+            "    def __init__(self, task: QProcess):\n"
+            "        self.process = task\n\n"
+            "    def stop(self):\n"
+            "        self.process.terminate()\n",
+            False,
+            "",
+        ),
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop():\n"
+            "    process = QThread()\n"
+            "    process.terminate()\n"
+            "    process = QProcess()\n",
+            True,
+            "process.terminate",
+        ),
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop():\n"
+            "    process = QProcess()\n"
+            "    process.terminate()\n"
+            "    process = QProcess()\n",
+            False,
+            "",
+        ),
+    ],
+)
+def test_of_conc_002_catches_class_annotated_thread_attr_and_reassigned_local(
+    tmp_path, code, expect_violation, expected_symbol
+):
+    conc2 = _check_worker(tmp_path, code)
+    if expect_violation:
+        assert any(expected_symbol in v.summary for v in conc2)
+    else:
+        assert not conc2
 
 
-def test_of_conc_002_allows_rebind_to_qprocess_on_all_exit_paths(tmp_path):
-    _write(
-        tmp_path,
-        "controllers/worker.py",
+@pytest.mark.parametrize(
+    ("code", "expect_violation", "expected_symbol"),
+    [
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop():\n"
+            "    try:\n"
+            "        process = QThread()\n"
+            "        raise ValueError('failed')\n"
+            "    except ValueError:\n"
+            "        process.terminate()\n",
+            True,
+            "process.terminate",
+        ),
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop():\n"
+            "    try:\n"
+            "        process = QProcess()\n"
+            "        raise ValueError('failed')\n"
+            "    except ValueError:\n"
+            "        process.terminate()\n",
+            False,
+            "",
+        ),
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "class Controller:\n"
+            "    def __init__(self):\n"
+            "        self.process = QThread()\n\n"
+            "    def switch_backend(self):\n"
+            "        self.process.terminate()\n"
+            "        self.process = QProcess()\n",
+            True,
+            "self.process.terminate",
+        ),
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "class Controller:\n"
+            "    def __init__(self):\n"
+            "        self.process = QProcess()\n\n"
+            "    def switch_backend(self):\n"
+            "        self.process.terminate()\n"
+            "        self.process = QProcess()\n",
+            False,
+            "",
+        ),
+    ],
+)
+def test_of_conc_002_tracks_try_except_bindings_and_cross_method_rebind(
+    tmp_path, code, expect_violation, expected_symbol
+):
+    conc2 = _check_worker(tmp_path, code)
+    if expect_violation:
+        assert any(expected_symbol in v.summary for v in conc2)
+    else:
+        assert not conc2
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
         "from PyQt6.QtCore import QProcess, QThread\n\n"
         "def stop(process: QThread, prepare):\n"
         "    try:\n"
@@ -997,13 +1006,6 @@ def test_of_conc_002_allows_rebind_to_qprocess_on_all_exit_paths(tmp_path):
         "    except RuntimeError:\n"
         "        process = QProcess()\n"
         "    process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
         "from PyQt6.QtCore import QProcess, QThread\n\n"
         "class Controller:\n"
         "    def __init__(self, thread: QThread):\n"
@@ -1012,117 +1014,116 @@ def test_of_conc_002_allows_rebind_to_qprocess_on_all_exit_paths(tmp_path):
         "        self.process = QProcess()\n\n"
         "    def stop(self):\n"
         "        self.process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+    ],
+)
+def test_of_conc_002_allows_rebind_to_qprocess_on_all_exit_paths(tmp_path, code):
+    assert not _check_worker(tmp_path, code)
 
 
-def test_of_conc_002_models_finally_after_early_returns(tmp_path):
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop(prepare):\n"
-        "    process = QProcess()\n"
-        "    try:\n"
-        "        prepare()\n"
-        "    except RuntimeError:\n"
-        "        process = QThread()\n"
-        "        return\n"
-        "    finally:\n"
-        "        process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+@pytest.mark.parametrize(
+    ("code", "expect_violation"),
+    [
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop(prepare):\n"
+            "    process = QProcess()\n"
+            "    try:\n"
+            "        prepare()\n"
+            "    except RuntimeError:\n"
+            "        process = QThread()\n"
+            "        return\n"
+            "    finally:\n"
+            "        process.terminate()\n",
+            True,
+        ),
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop(prepare):\n"
+            "    process = QProcess()\n"
+            "    try:\n"
+            "        prepare()\n"
+            "    except RuntimeError:\n"
+            "        process = QProcess()\n"
+            "        return\n"
+            "    finally:\n"
+            "        process.terminate()\n",
+            False,
+        ),
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "class Controller:\n"
+            "    def __init__(self, thread: QThread):\n"
+            "        try:\n"
+            "            self.process = thread\n"
+            "            return\n"
+            "        finally:\n"
+            "            self.process.wait()\n"
+            "            self.process = QProcess()\n\n"
+            "    def stop(self):\n"
+            "        self.process.terminate()\n",
+            False,
+        ),
+    ],
+)
+def test_of_conc_002_models_finally_after_early_returns(tmp_path, code, expect_violation):
+    conc2 = _check_worker(tmp_path, code)
+    if expect_violation:
+        assert any("process.terminate" in v.summary for v in conc2)
+    else:
+        assert not conc2
 
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop(prepare):\n"
-        "    process = QProcess()\n"
-        "    try:\n"
-        "        prepare()\n"
-        "    except RuntimeError:\n"
-        "        process = QProcess()\n"
-        "        return\n"
-        "    finally:\n"
-        "        process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
 
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "class Controller:\n"
-        "    def __init__(self, thread: QThread):\n"
-        "        try:\n"
-        "            self.process = thread\n"
-        "            return\n"
-        "        finally:\n"
-        "            self.process.wait()\n"
-        "            self.process = QProcess()\n\n"
-        "    def stop(self):\n"
-        "        self.process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-
-def test_of_conc_002_preserves_bindings_across_suppressed_with_raise_and_nested_raise(tmp_path):
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from contextlib import suppress\n"
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop(use_replacement):\n"
-        "    process = QProcess()\n"
-        "    try:\n"
-        "        if use_replacement:\n"
-        "            with suppress(RuntimeError):\n"
-        "                process = QThread()\n"
-        "                raise RuntimeError('startup failed')\n"
-        "    finally:\n"
-        "        process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from contextlib import suppress\n"
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop(use_replacement):\n"
-        "    process = QProcess()\n"
-        "    try:\n"
-        "        if use_replacement:\n"
-        "            with suppress(RuntimeError):\n"
-        "                process = QProcess()\n"
-        "                raise RuntimeError('startup failed')\n"
-        "    finally:\n"
-        "        process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        "from PyQt6.QtCore import QProcess, QThread\n\n"
-        "def stop(use_replacement):\n"
-        "    process = QProcess()\n"
-        "    try:\n"
-        "        if use_replacement:\n"
-        "            process = QThread()\n"
-        "            raise RuntimeError('startup failed')\n"
-        "    finally:\n"
-        "        process.terminate()\n",
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+@pytest.mark.parametrize(
+    ("code", "expect_violation"),
+    [
+        (
+            "from contextlib import suppress\n"
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop(use_replacement):\n"
+            "    process = QProcess()\n"
+            "    try:\n"
+            "        if use_replacement:\n"
+            "            with suppress(RuntimeError):\n"
+            "                process = QThread()\n"
+            "                raise RuntimeError('startup failed')\n"
+            "    finally:\n"
+            "        process.terminate()\n",
+            True,
+        ),
+        (
+            "from contextlib import suppress\n"
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop(use_replacement):\n"
+            "    process = QProcess()\n"
+            "    try:\n"
+            "        if use_replacement:\n"
+            "            with suppress(RuntimeError):\n"
+            "                process = QProcess()\n"
+            "                raise RuntimeError('startup failed')\n"
+            "    finally:\n"
+            "        process.terminate()\n",
+            False,
+        ),
+        (
+            "from PyQt6.QtCore import QProcess, QThread\n\n"
+            "def stop(use_replacement):\n"
+            "    process = QProcess()\n"
+            "    try:\n"
+            "        if use_replacement:\n"
+            "            process = QThread()\n"
+            "            raise RuntimeError('startup failed')\n"
+            "    finally:\n"
+            "        process.terminate()\n",
+            True,
+        ),
+    ],
+)
+def test_of_conc_002_preserves_bindings_across_suppressed_with_raise_and_nested_raise(tmp_path, code, expect_violation):
+    conc2 = _check_worker(tmp_path, code)
+    if expect_violation:
+        assert any("process.terminate" in v.summary for v in conc2)
+    else:
+        assert not conc2
 
 
 def test_of_conc_002_routes_nested_raise_through_inner_finally(tmp_path):
@@ -1144,16 +1145,19 @@ def test_of_conc_002_routes_nested_raise_through_inner_finally(tmp_path):
         "        process.terminate()\n"
     )
 
-    _write(tmp_path, "controllers/worker.py", template.format(before="QThread", after="QProcess"))
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-    _write(tmp_path, "controllers/worker.py", template.format(before="QProcess", after="QThread"))
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+    assert not _check_worker(tmp_path, template.format(before="QThread", after="QProcess"))
+    assert any("process.terminate" in v.summary for v in _check_worker(tmp_path, template.format(before="QProcess", after="QThread")))
 
 
-def test_of_conc_002_propagates_unmatched_exception_past_inner_handler(tmp_path):
+@pytest.mark.parametrize(
+    ("worker", "handled", "expect_violation"),
+    [
+        ("QThread", "ValueError", True),
+        ("QProcess", "ValueError", False),
+        ("QThread", "RuntimeError", False),
+    ],
+)
+def test_of_conc_002_propagates_unmatched_exception_past_inner_handler(tmp_path, worker, handled, expect_violation):
     template = (
         "from PyQt6.QtCore import QProcess, QThread\n\n"
         "def stop():\n"
@@ -1170,17 +1174,11 @@ def test_of_conc_002_propagates_unmatched_exception_past_inner_handler(tmp_path)
         "        process.terminate()\n"
     )
 
-    _write(tmp_path, "controllers/worker.py", template.format(worker="QThread", handled="ValueError"))
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
-
-    _write(tmp_path, "controllers/worker.py", template.format(worker="QProcess", handled="ValueError"))
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-    _write(tmp_path, "controllers/worker.py", template.format(worker="QThread", handled="RuntimeError"))
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+    conc2 = _check_worker(tmp_path, template.format(worker=worker, handled=handled))
+    if expect_violation:
+        assert any("process.terminate" in v.summary for v in conc2)
+    else:
+        assert not conc2
 
 
 def test_of_conc_002_matches_builtin_exception_hierarchy_and_oserror_errno(tmp_path):
@@ -1201,13 +1199,9 @@ def test_of_conc_002_matches_builtin_exception_hierarchy_and_oserror_errno(tmp_p
         "        process.terminate()\n"
     )
 
-    _write(
-        tmp_path,
-        "controllers/worker.py",
-        template.format(exception="BaseExceptionGroup('cancel', [KeyboardInterrupt()])", caught="Exception"),
-    )
-    _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-    assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
+    assert any("process.terminate" in v.summary for v in _check_worker(
+        tmp_path, template.format(exception="BaseExceptionGroup('cancel', [KeyboardInterrupt()])", caught="Exception")
+    ))
 
     for exc_expr, caught in (
         ("ExceptionGroup('failure', [RuntimeError()])", "Exception"),
@@ -1215,31 +1209,18 @@ def test_of_conc_002_matches_builtin_exception_hierarchy_and_oserror_errno(tmp_p
         ("OSError(errno.ENOENT, 'missing')", "FileNotFoundError"),
         ("FileNotFoundError('missing')", "OSError"),
     ):
-        _write(tmp_path, "controllers/worker.py", template.format(exception=exc_expr, caught=caught))
-        _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-        assert not any(v.rule_id == "OF-CONC-002" for v in violations), f"unexpected violation for {exc_expr} / {caught}"
+        assert not _check_worker(tmp_path, template.format(exception=exc_expr, caught=caught)), (
+            f"unexpected violation for {exc_expr} / {caught}"
+        )
 
     if sys.platform == "win32":
-        _write(
-            tmp_path,
-            "controllers/worker.py",
-            template.format(exception="OSError(errno.EACCES, 'missing', 'image.dng', 2)", caught="FileNotFoundError"),
-        )
-        _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-        assert not any(v.rule_id == "OF-CONC-002" for v in violations)
-
-        _write(
-            tmp_path,
-            "controllers/worker.py",
-            template.format(exception="OSError(errno.EACCES, 'missing', 'image.dng', 2)", caught="PermissionError"),
-        )
-        _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-        assert any(v.rule_id == "OF-CONC-002" and "process.terminate" in v.summary for v in violations)
-
-        _write(
-            tmp_path,
-            "controllers/worker.py",
-            template.format(exception="OSError(errno.EACCES, 'denied')", caught="PermissionError"),
-        )
-        _, violations = check_arch.run_check(tmp_path, baseline_path=tmp_path / "missing.json")
-        assert not any(v.rule_id == "OF-CONC-002" for v in violations)
+        for exc_expr, caught, expect_violation in (
+            ("OSError(errno.EACCES, 'missing', 'image.dng', 2)", "FileNotFoundError", False),
+            ("OSError(errno.EACCES, 'missing', 'image.dng', 2)", "PermissionError", True),
+            ("OSError(errno.EACCES, 'denied')", "PermissionError", False),
+        ):
+            conc2 = _check_worker(tmp_path, template.format(exception=exc_expr, caught=caught))
+            if expect_violation:
+                assert any("process.terminate" in v.summary for v in conc2)
+            else:
+                assert not conc2

@@ -7,6 +7,7 @@ from PyQt6.QtWidgets import QDialog, QHBoxLayout, QListView, QListWidget
 from dialogs._community_download import CommunityDownloads
 from dialogs._community_layout import add_published_qr, community_body, community_card, community_label
 from locales import trans
+from ui._qt_builders import make_hbox
 from utils.account_client import BASE_URL
 
 
@@ -20,14 +21,11 @@ class SupportUsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(trans.t('support_title'))
         requests = CommunityDownloads(self)
-        _, body = community_body(self, trans.t('support_heading'), trans.t('support_message'),
-                                 width=610, height=552)
-        self._codes = QHBoxLayout()
-        self._codes.setSpacing(body.spacing())
+        _, body = community_body(self, trans.t('support_heading'), trans.t('support_message'), width=610, height=552)
+        self._codes = make_hbox(spacing=body.spacing())
         for title, slot in ((trans.t('support_alipay'), 'alipay'), ('PayPal', 'paypal')):
             card, column = community_card()
-            load_qr = add_published_qr(self, column, requests, title, slot, 228)
-            load_qr()
+            add_published_qr(self, column, requests, title, slot, 228)()
             self._codes.addWidget(card, 1)
         body.addLayout(self._codes)
 
@@ -77,4 +75,3 @@ class SupportUsDialog(QDialog):
             self._names.item(row).setToolTip(name)
         self._names.setFixedHeight(36 if len(names) <= 3 else 108)
         self._names.show()
-

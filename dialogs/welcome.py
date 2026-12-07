@@ -2,26 +2,24 @@
 from PyQt6 import sip
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
-    QBoxLayout,
-    QCheckBox,
-    QComboBox,
-    QDialog,
-    QFormLayout,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QScrollArea,
-    QStyle,
-    QToolButton,
-    QVBoxLayout,
-    QWidget,
+    QBoxLayout, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QLabel,
+    QScrollArea, QStyle, QToolButton, QWidget,
 )
 
 from locales import trans
 from ui import styles
+from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
 from utils.design_tokens import PALETTES, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 from utils.settings_store import DEFAULT_THEME
+
+
+def _plain_label(text: str, *, object_name: str | None = None) -> QLabel:
+    lbl = QLabel(text)
+    lbl.setWordWrap(True)
+    lbl.setTextFormat(Qt.TextFormat.PlainText)
+    if object_name:
+        lbl.setObjectName(object_name)
+    return lbl
 
 
 class WelcomeDialog(QDialog):
@@ -33,69 +31,46 @@ class WelcomeDialog(QDialog):
         self._step_descs: list[QLabel] = []
         self.setWindowTitle(trans.t('welcome_title'))
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(*(SPACE['xl'],) * 4)
-        root.setSpacing(SPACE['md'])
+        root = make_vbox(self, margins=SPACE['xl'], spacing=SPACE['md'])
         self._scroll = QScrollArea()
         self._scroll.setFrameShape(QFrame.Shape.NoFrame)
         self._scroll.setWidgetResizable(True)
         content = QWidget()
-        layout = QVBoxLayout(content)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(SPACE['md'])
+        layout = make_vbox(content, margins=0, spacing=SPACE['md'])
         self._scroll.setWidget(content)
         root.addWidget(self._scroll, 1)
 
-        heading = QLabel(trans.t('welcome_heading'))
-        heading.setWordWrap(True)
-        heading.setTextFormat(Qt.TextFormat.PlainText)
-        title_size = ui_font_sizes(styles.CURRENT_FONT_SIZE)['title']
-        heading.setStyleSheet(f"font-size: {title_size}pt; font-weight: {WEIGHT['bold']};")
+        heading = _plain_label(trans.t('welcome_heading'))
+        heading.setStyleSheet(
+            f"font-size: {ui_font_sizes(styles.CURRENT_FONT_SIZE)['title']}pt; font-weight: {WEIGHT['bold']};"
+        )
         layout.addWidget(heading)
+        layout.addWidget(_plain_label(trans.t('welcome_body')))
 
-        body = QLabel(trans.t('welcome_body'))
-        body.setWordWrap(True)
-        body.setTextFormat(Qt.TextFormat.PlainText)
-        layout.addWidget(body)
-
-        steps_row = QHBoxLayout()
-        steps_row.setSpacing(SPACE['sm'])
-        self._steps_row = steps_row
+        self._steps_row = make_hbox(spacing=SPACE['sm'])
         for idx in range(1, 4):
-            card = QFrame()
-            card.setObjectName("welcomeStepCard")
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(SPACE['md'], SPACE['sm'] + 2, SPACE['md'], SPACE['sm'] + 2)
-            cl.setSpacing(SPACE['xs'])
-
-            stitle = QLabel(trans.t(f'welcome_step{idx}_title'))
-            stitle.setWordWrap(True)
-            stitle.setTextFormat(Qt.TextFormat.PlainText)
+            card, cl = make_card("welcomeStepCard", margins=(SPACE['md'], SPACE['sm'] + 2, SPACE['md'], SPACE['sm'] + 2), spacing=SPACE['xs'])
+            stitle = _plain_label(trans.t(f'welcome_step{idx}_title'), object_name='welcomeStepTitle')
+            sdesc = _plain_label(trans.t(f'welcome_step{idx}_desc'), object_name='welcomeStepDesc')
             cl.addWidget(stitle)
-
-            sdesc = QLabel(trans.t(f'welcome_step{idx}_desc'))
-            sdesc.setWordWrap(True)
-            sdesc.setTextFormat(Qt.TextFormat.PlainText)
             cl.addWidget(sdesc)
             cl.addStretch()
-
             self._step_frames.append(card)
             self._step_titles.append(stitle)
             self._step_descs.append(sdesc)
-            steps_row.addWidget(card, 1)
-        layout.addLayout(steps_row)
+            self._steps_row.addWidget(card, 1)
+        layout.addLayout(self._steps_row)
 
         self._settings_button = QToolButton()
         self._settings_button.setText(trans.t('menu_settings'))
         self._settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self._settings_button.setCheckable(True)
         self._settings_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._settings_button.setArrowType(Qt.ArrowType.RightArrow)
         layout.addWidget(self._settings_button, alignment=Qt.AlignmentFlag.AlignLeft)
 
         self._preferences = QWidget()
-        preferences = QVBoxLayout(self._preferences)
-        preferences.setContentsMargins(0, 0, 0, 0)
-        preferences.setSpacing(SPACE['sm'])
+        preferences = make_vbox(self._preferences, margins=0, spacing=SPACE['sm'])
         theme_row = QFormLayout()
         theme_row.setContentsMargins(0, 0, 0, 0)
         theme_row.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
@@ -104,8 +79,7 @@ class WelcomeDialog(QDialog):
         theme = QComboBox()
         for code in (*PALETTES, 'system'):
             theme.addItem(trans.t(f'theme_{code}'), code)
-        current = getattr(main_window, 'theme_mode', DEFAULT_THEME)
-        theme.setCurrentIndex(theme.findData(current))
+        theme.setCurrentIndex(theme.findData(getattr(main_window, 'theme_mode', DEFAULT_THEME)))
         theme.setEnabled(main_window is not None)
         if main_window is not None:
             theme.currentIndexChanged.connect(self._on_theme_selected)
@@ -129,37 +103,28 @@ class WelcomeDialog(QDialog):
         preferences.addWidget(hint)
         layout.addWidget(self._preferences)
 
-        row = QHBoxLayout()
-        row.setSpacing(SPACE['sm'])
-        self._action_row = row
-        self.btn_load_demo = QPushButton(trans.t('btn_load_demo'))
-        self.btn_load_demo.setObjectName("secondaryButton")
-        self.btn_load_demo.setEnabled(callable(getattr(main_window, 'load_demo_stack', None)))
-        self.btn_load_demo.setToolTip(trans.t('btn_load_demo_hint'))
-        self.btn_load_demo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_load_demo.clicked.connect(self._load_demo)
-        row.addWidget(self.btn_load_demo)
-
-        row.addStretch()
-
-        self.btn_get_started = QPushButton(trans.t('btn_get_started'))
-        self.btn_get_started.setObjectName("secondaryButton")
-        self.btn_get_started.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_get_started.clicked.connect(self.accept)
-        row.addWidget(self.btn_get_started)
-
-        self.btn_start_tour = QPushButton(trans.t('btn_start_guided_tour'))
-        self.btn_start_tour.setObjectName("primaryButton")
-        self.btn_start_tour.setEnabled(callable(getattr(main_window, 'start_guided_tour', None)))
-        self.btn_start_tour.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_start_tour.clicked.connect(self._start_guided_tour)
-        row.addWidget(self.btn_start_tour)
-        root.addLayout(row)
+        self._action_row = make_hbox(spacing=SPACE['sm'])
+        self.btn_load_demo = make_button(
+            trans.t('btn_load_demo'), self._load_demo, object_name='secondaryButton',
+            tooltip=trans.t('btn_load_demo_hint'),
+            enabled=callable(getattr(main_window, 'load_demo_stack', None)),
+        )
+        self.btn_get_started = make_button(trans.t('btn_get_started'), self.accept, object_name='secondaryButton')
+        self.btn_start_tour = make_button(
+            trans.t('btn_start_guided_tour'), self._start_guided_tour, object_name='primaryButton',
+            enabled=callable(getattr(main_window, 'start_guided_tour', None)),
+        )
+        for btn in (self.btn_load_demo, self.btn_get_started, self.btn_start_tour):
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._action_row.addWidget(self.btn_load_demo)
+        self._action_row.addStretch()
+        self._action_row.addWidget(self.btn_get_started)
+        self._action_row.addWidget(self.btn_start_tour)
+        root.addLayout(self._action_row)
 
         self._apply_card_theme()
         self._settings_button.toggled.connect(self._show_preferences)
         self._preferences.hide()
-        self._settings_button.setArrowType(Qt.ArrowType.RightArrow)
         self._fit(560)
         default_button = self.btn_start_tour if self.btn_start_tour.isEnabled() else self.btn_get_started
         default_button.setDefault(True)
@@ -172,19 +137,13 @@ class WelcomeDialog(QDialog):
             self._fit(self.width())
 
     def _apply_card_theme(self) -> None:
-        theme = getattr(self._main_window, 'ui_theme', styles.CURRENT_THEME)
-        t = palette(theme)
-        for card in self._step_frames:
-            card.setStyleSheet(
-                f"QFrame#welcomeStepCard {{ background-color: {t['surfaceSunken']}; "
-                f"border: 1px solid {t['border']}; border-radius: {RADIUS['md']}px; }}"
-            )
-        for stitle in self._step_titles:
-            stitle.setStyleSheet(
-                f"color: {t['text']}; font-weight: {WEIGHT['semibold']}; background: transparent;"
-            )
-        for sdesc in self._step_descs:
-            sdesc.setStyleSheet(f"color: {t['textMuted']}; background: transparent;")
+        t = palette(getattr(self._main_window, 'ui_theme', styles.CURRENT_THEME))
+        self._scroll.widget().setStyleSheet(
+            f"QFrame#welcomeStepCard {{ background-color: {t['surfaceSunken']}; "
+            f"border: 1px solid {t['border']}; border-radius: {RADIUS['md']}px; }}"
+            f"QLabel#welcomeStepTitle {{ color: {t['text']}; font-weight: {WEIGHT['semibold']}; background: transparent; }}"
+            f"QLabel#welcomeStepDesc {{ color: {t['textMuted']}; background: transparent; }}"
+        )
 
     def _load_demo(self) -> None:
         self._finish_and_run(getattr(self._main_window, 'load_demo_stack', None))
@@ -227,18 +186,14 @@ class WelcomeDialog(QDialog):
         content_width = max(1, width - margins.left() - margins.right())
 
         buttons = (self.btn_load_demo, self.btn_get_started, self.btn_start_tour)
-        actions_width = sum(button.sizeHint().width() for button in buttons) + 2 * SPACE['sm']
-        card_width = max(144, *(card.minimumSizeHint().width() for card in self._step_frames))
+        actions_width = sum(b.sizeHint().width() for b in buttons) + 2 * SPACE['sm']
+        card_width = max(144, *(c.minimumSizeHint().width() for c in self._step_frames))
         steps_width = len(self._step_frames) * card_width + 2 * SPACE['sm']
         direction = QBoxLayout.Direction
-        self._action_row.setDirection(
-            direction.LeftToRight if actions_width <= content_width else direction.TopToBottom)
-        self._steps_row.setDirection(
-            direction.LeftToRight if steps_width <= content_width else direction.TopToBottom)
+        self._action_row.setDirection(direction.LeftToRight if actions_width <= content_width else direction.TopToBottom)
+        self._steps_row.setDirection(direction.LeftToRight if steps_width <= content_width else direction.TopToBottom)
 
-        content = self._scroll.widget()
-        content_height = content.layout().totalHeightForWidth(content_width)
-        fixed_height = (margins.top() + margins.bottom() + root.spacing()
-                        + self._action_row.sizeHint().height())
+        content_height = self._scroll.widget().layout().totalHeightForWidth(content_width)
+        fixed_height = margins.top() + margins.bottom() + root.spacing() + self._action_row.sizeHint().height()
         self.resize(width, min(max_height, content_height + fixed_height))
         root.activate()

@@ -1,31 +1,108 @@
 """Requests must not publish stale pixels or outlive their dialog."""
+from contextlib import contextmanager
+from copy import deepcopy
 from threading import Event
-from time import monotonic
 
+import cv2
 import numpy as np
 import pytest
 from PyQt6 import sip
-from PyQt6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QWheelEvent
+from PyQt6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QPointF, QSettings, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QKeyEvent, QShortcut, QWheelEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLabel, QWidget
+from PyQt6.QtWidgets import QApplication, QComboBox, QLabel, QListWidget, QListWidgetItem, QWidget
 
 from conftest import make_two_focus_stack
-from core.algorithms import get_fusion
-from core.compare_worker import PreviewWorker
+from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputManager, OutputRecord
+from core.algorithms import get_fusion, resolve_fusion_parameters
+from core.compare_worker import AlignmentWorker, PreviewWorker
+from core.render_context import RenderedDepth, build_render_context
+from core.source_frames import SourceFrame, crop_frame, process_frame, resolve_frame, scan_source
 from dialogs.compare import CompareDialog
+from locales import trans
+from tests._support import make_textured_frame, wait_until
 
 
 def _until(qapp, predicate, timeout=10):
-    deadline = monotonic() + timeout
-    while not predicate() and monotonic() < deadline:
-        QTest.qWait(10)
-    assert predicate(), "comparison did not reach the expected state"
+    return wait_until(predicate, timeout=timeout, interval=0.01, qapp=qapp,
+                      message="comparison did not reach the expected state")
+
+
+def _finished(dialog):
+    return (dialog._worker is None and not dialog._source_preview_workers
+            and not dialog._display_workers and not dialog._preview_timer.isActive())
+
+
+def _close_compare(qapp, instance, host=None):
+    if not sip.isdeleted(instance):
+        instance.reject()
+    _until(qapp, lambda: not instance._has_workers())
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    if host is not None:
+        host.close()
+        host.deleteLater()
+    qapp.processEvents()
+
+
+def _make_workspace_host(
+    *,
+    alignment="none",
+    fusion_method="openfocus_a",
+    stack_shape=(160, 560),
+    experimental=True,
+    exposure_match=False,
+    with_output_manager=True,
+):
+    host = QWidget()
+    host.experimental_features = experimental
+    host.legacy_features = True
+    host.raw_images = make_two_focus_stack(stack_shape)
+    host.source_revision = 5
+    host.current_fusion_method = lambda: fusion_method
+    host.current_alignment_method = lambda: alignment
+    host.brightness_option_for = lambda option, _m: exposure_match and option == "exposure_match"
+    host.registration_parameters_for = lambda m: ({"failure_policy": "fail"} if m != "none" else {})
+    host.reg_downscale_width = 1024
+    host.sharpen_output = False
+    host.stack_reverse_order = False
+    host.tile_enabled = False
+    host.thread_count = 1
+    if with_output_manager:
+        host.output_list = QListWidget(host)
+        host.output_manager = OutputManager(host)
+    return host
+
+
+@contextmanager
+def _open_compare(qapp, host, *, stop_timer=True, show=True):
+    instance = CompareDialog(host)
+    if show:
+        instance.show()
+    if stop_timer:
+        instance._preview_timer.stop()
+    if show:
+        qapp.processEvents()
+    try:
+        yield instance
+    finally:
+        _close_compare(qapp, instance, host)
+
+
+def _hold_preview_fuse(monkeypatch):
+    entered, release = Event(), Event()
+    original = PreviewWorker._fuse
+
+    def held_fusion(worker, method):
+        entered.set()
+        assert release.wait(5), "test did not release native work"
+        return original(worker, method)
+
+    monkeypatch.setattr(PreviewWorker, "_fuse", held_fusion)
+    return entered, release
 
 
 @pytest.fixture(autouse=True)
 def _isolated_compare_preferences(qapp, tmp_path, monkeypatch):
-    from PyQt6.QtCore import QSettings
     from dialogs import compare
 
     settings = QSettings(str(tmp_path / "compare.ini"), QSettings.Format.IniFormat)
@@ -35,32 +112,9 @@ def _isolated_compare_preferences(qapp, tmp_path, monkeypatch):
 
 @pytest.fixture
 def dialog(qapp):
-    window = QWidget()
-    window.experimental_features = True
-    window.legacy_features = True
-    window.raw_images = make_two_focus_stack((160, 560))
-    window.current_fusion_method = lambda: "openfocus_a"
-    window.current_alignment_method = lambda: "none"
-    window.brightness_option_for = lambda *_: False
-    window.tile_enabled = False
-    window.thread_count = 1
-    instance = CompareDialog(window)
-    instance.show()
-    instance._preview_timer.stop()
-    qapp.processEvents()
-    yield instance
-    if not sip.isdeleted(instance):
-        instance.reject()
-    _until(qapp, lambda: not instance._has_workers())
-    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    window.close()
-    window.deleteLater()
-    qapp.processEvents()
-
-
-def _finished(dialog):
-    return (dialog._worker is None and not dialog._source_preview_workers and not dialog._display_workers
-            and not dialog._preview_timer.isActive())
+    host = _make_workspace_host(with_output_manager=False)
+    with _open_compare(qapp, host) as instance:
+        yield instance
 
 
 
@@ -218,17 +272,8 @@ def test_queued_old_roi_cannot_reappear_after_selection_changes(dialog, qapp):
     assert dialog._results["openfocus_a"]['bounds'] == dialog.ref_canvas.region()
 
 
-def test_full_fusion_continues_when_only_inspection_region_moves(
-        dialog, qapp, monkeypatch):
-    entered, release = Event(), Event()
-    original = PreviewWorker._fuse
-
-    def held_fusion(worker, method):
-        entered.set()
-        assert release.wait(5), "test did not release native work"
-        return original(worker, method)
-
-    monkeypatch.setattr(PreviewWorker, "_fuse", held_fusion)
+def test_full_fusion_continues_when_only_inspection_region_moves(dialog, qapp, monkeypatch):
+    entered, release = _hold_preview_fuse(monkeypatch)
     assert dialog.mode_combo.currentData() is False
     dialog._preview_timer.stop()
     dialog._start_request()
@@ -241,13 +286,13 @@ def test_full_fusion_continues_when_only_inspection_region_moves(
     finally:
         release.set()
     _until(qapp, lambda: _finished(dialog))
-    assert dialog._results["openfocus_a"]['bounds'] == (0, 0, 560, 160)
+    assert dialog._results["openfocus_a"]["bounds"] == (0, 0, 560, 160)
     assert dialog._canvases["openfocus_a"].has_region()
-    result = dialog._results["openfocus_a"]['image']
+    result = dialog._results["openfocus_a"]["image"]
     dialog.ref_canvas.set_region_centre(QPointF(470, 80))
     qapp.processEvents()
     _until(qapp, lambda: _finished(dialog))
-    assert dialog._results["openfocus_a"]['image'] is result
+    assert dialog._results["openfocus_a"]["image"] is result
     assert dialog._canvases["openfocus_a"].has_region()
 
 
@@ -257,21 +302,13 @@ def test_roi_keeps_previous_pixels_until_new_coverage_or_parameter_edit(dialog, 
     dialog._preview_timer.stop()
     dialog._start_request()
     _until(qapp, lambda: _finished(dialog))
-    method = 'openfocus_a'
+    method = "openfocus_a"
     canvas = dialog._canvases[method]
     old_pixmap = canvas._pixmap
     assert old_pixmap is not None and canvas.has_region()
     dialog._select_method(method)
     assert dialog.btn_adopt_params.isEnabled()
-    entered, release = Event(), Event()
-    original = PreviewWorker._fuse
-
-    def hold_fusion(worker, method):
-        entered.set()
-        assert release.wait(5)
-        return original(worker, method)
-
-    monkeypatch.setattr(PreviewWorker, '_fuse', hold_fusion)
+    entered, release = _hold_preview_fuse(monkeypatch)
     try:
         dialog.ref_canvas.set_region_centre(QPointF(100, 80))
         assert canvas._pixmap is old_pixmap and canvas._pending and not canvas.has_region()
@@ -281,27 +318,18 @@ def test_roi_keeps_previous_pixels_until_new_coverage_or_parameter_edit(dialog, 
         dialog.ref_canvas.set_region_centre(QPointF(450, 80))
         assert not worker._should_cancel()
         assert canvas._pixmap is old_pixmap and canvas._pending
-        dialog.param_widgets[method]['radius'].setValue(9)
+        dialog.param_widgets[method]["radius"].setValue(9)
         assert worker._should_cancel()
         assert canvas._pixmap is None and not dialog.btn_adopt_params.isEnabled()
     finally:
         release.set()
     _until(qapp, lambda: _finished(dialog))
     assert canvas.has_region()
-    assert dialog._results[method]['bounds'] == dialog.ref_canvas.region()
+    assert dialog._results[method]["bounds"] == dialog.ref_canvas.region()
 
 
-def test_close_waits_for_native_work_without_publishing(
-        dialog, qapp, monkeypatch):
-    entered, release = Event(), Event()
-    original = PreviewWorker._fuse
-
-    def held_fusion(worker, method):
-        entered.set()
-        assert release.wait(5), "test did not release native work"
-        return original(worker, method)
-
-    monkeypatch.setattr(PreviewWorker, "_fuse", held_fusion)
+def test_close_waits_for_native_work_without_publishing(dialog, qapp, monkeypatch):
+    entered, release = _hold_preview_fuse(monkeypatch)
     dialog._start_request()
     worker = dialog._worker
     try:
@@ -323,17 +351,8 @@ def test_close_waits_for_native_work_without_publishing(
     assert sip.isdeleted(dialog)
 
 
-def test_cancel_leaves_no_stale_fusing_status_or_pending_render(
-        dialog, qapp, monkeypatch):
-    entered, release = Event(), Event()
-    original = PreviewWorker._fuse
-
-    def held_fusion(worker, method):
-        entered.set()
-        assert release.wait(5), "test did not release native work"
-        return original(worker, method)
-
-    monkeypatch.setattr(PreviewWorker, "_fuse", held_fusion)
+def test_cancel_leaves_no_stale_fusing_status_or_pending_render(dialog, qapp, monkeypatch):
+    entered, release = _hold_preview_fuse(monkeypatch)
     dialog._start_request()
     try:
         assert entered.wait(5)
@@ -341,7 +360,6 @@ def test_cancel_leaves_no_stale_fusing_status_or_pending_render(
     finally:
         release.set()
     _until(qapp, lambda: _finished(dialog))
-    from locales import trans
     canvas = dialog._canvases["openfocus_a"]
     assert canvas._status != trans.t("render_stage_fuse")
     assert not canvas.has_region()
@@ -351,9 +369,6 @@ def test_cancel_leaves_no_stale_fusing_status_or_pending_render(
 
 
 def test_fullscreen_toggle_restores_window_and_escape_exits_first(dialog, qapp):
-    from PyQt6.QtGui import QShortcut
-    from PyQt6.QtWidgets import QDialog
-    from locales import trans
 
     assert dialog.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
     assert "F11" in {s.key().toString() for s in dialog.findChildren(QShortcut)}
@@ -426,61 +441,41 @@ def test_resizing_all_previews_reuses_full_results(dialog, qapp):
         assert dialog._results[method]['image'] is image
 
 
-@pytest.mark.parametrize('roi_mode', [None, 'crop', 'paste'])
+@pytest.mark.parametrize("roi_mode", [None, "crop", "paste"])
 def test_comparison_uses_saved_render_until_settings_change(qapp, roi_mode):
-    import numpy as np
-    from PyQt6.QtWidgets import QListWidget, QListWidgetItem
-    from controllers.output_manager import OutputManager, OutputRecord, OUTPUT_RECORD_ROLE
-    from core.algorithms import resolve_fusion_parameters
-    from core.render_context import build_render_context
-
-    host = QWidget()
-    host.experimental_features = True
-    host.raw_images = make_two_focus_stack((160, 560))
+    host = _make_workspace_host()
     host.source_revision = 8
-    host.current_fusion_method = lambda: 'openfocus_a'
-    host.current_alignment_method = lambda: 'none'
-    host.brightness_option_for = lambda *_: False
-    host.thread_count = 1
-    host.output_list = QListWidget(host)
-    host.output_manager = OutputManager(host)
-    saved = resolve_fusion_parameters('openfocus_a', {'radius': 11})
+    saved = resolve_fusion_parameters("openfocus_a", {"radius": 11})
     roi = (160, 0, 240, 160) if roi_mode is not None else None
-    shape = (160, 240, 3) if roi_mode == 'crop' else (160, 560, 3)
+    shape = (160, 240, 3) if roi_mode == "crop" else (160, 560, 3)
     output = np.zeros(shape, dtype=np.uint8)
-    region = output if roi_mode != 'paste' else output[:, 160:400]
+    region = output if roi_mode != "paste" else output[:, 160:400]
     region[:] = (0, 207, 30)
     for revision in (7, 8):
         pixels = output if revision == 8 else np.zeros_like(output)
-        context = build_render_context(host.raw_images, pixels, algorithm='openfocus_a',
-            source_revision=revision, roi_rect=roi, roi_mode=roi_mode,
-            parameters={'fusion_parameters': saved})
-        record = OutputRecord.create(pixels, f'Saved {revision}', context=context)
-        item = QListWidgetItem(record.label, host.output_list)
-        item.setData(OUTPUT_RECORD_ROLE, record)
+        context = build_render_context(
+            host.raw_images, pixels, algorithm="openfocus_a", source_revision=revision,
+            roi_rect=roi, roi_mode=roi_mode, parameters={"fusion_parameters": saved},
+        )
+        record = OutputRecord.create(pixels, f"Saved {revision}", context=context)
+        QListWidgetItem(record.label, host.output_list).setData(OUTPUT_RECORD_ROLE, record)
 
-    dialog = CompareDialog(host)
-    try:
-        dialog.show()
+    with _open_compare(qapp, host, stop_timer=False) as dialog:
         dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(roi is not None))
         _until(qapp, lambda: _finished(dialog))
-        canvas = dialog._canvases['openfocus_a']
+        canvas = dialog._canvases["openfocus_a"]
         assert canvas.has_region()
         assert canvas._pixmap.toImage().pixelColor(0, 0).green() == 207
-        assert dialog.param_widgets['openfocus_a']['radius'].value() == 11
-        assert 'Saved 8' in dialog._card_status['openfocus_a'].text()
+        assert dialog.param_widgets["openfocus_a"]["radius"].value() == 11
+        assert "Saved 8" in dialog._card_status["openfocus_a"].text()
 
         if roi is not None:
             dialog.ref_canvas.set_region_centre(QPointF(80, 80))
         else:
-            dialog.param_widgets['openfocus_a']['radius'].setValue(13)
+            dialog.param_widgets["openfocus_a"]["radius"].setValue(13)
         _until(qapp, lambda: _finished(dialog))
         assert canvas.has_region()
-        assert 'Saved 8' not in dialog._card_status['openfocus_a'].text()
-    finally:
-        dialog.reject()
-        _until(qapp, lambda: not dialog._has_workers())
-        host.deleteLater()
+        assert "Saved 8" not in dialog._card_status["openfocus_a"].text()
 
 
 def test_saved_ecc_grid_and_crop_stay_live_during_another_fusion(qapp, monkeypatch):
@@ -572,35 +567,16 @@ def test_saved_ecc_grid_and_crop_stay_live_during_another_fusion(qapp, monkeypat
 
 def test_excluded_frames_are_not_compared(qapp):
     """The comparison must fuse the same frames a real render would."""
-    window = QWidget()
-    window.raw_images = make_two_focus_stack((120, 400)) + [
-        make_two_focus_stack((120, 400))[0]]
+    window = _make_workspace_host(stack_shape=(120, 400), with_output_manager=False)
+    window.raw_images = window.raw_images + [window.raw_images[0]]
     window.image_filenames = ["a.png", "b.png", "c.png"]
     window.excluded_frames = {1}
-    window.current_fusion_method = lambda: "openfocus_a"
-    window.current_alignment_method = lambda: "none"
-    window.brightness_option_for = lambda *_: False
-    window.tile_enabled = False
-    window.thread_count = 1
-    window.effective_stack = lambda: (
-        [window.raw_images[i] for i in (0, 2)],
-        ["a.png", "c.png"], [0, 2])
-
-    instance = CompareDialog(window)
-    try:
-        instance._preview_timer.stop()
+    window.effective_stack = lambda: ([window.raw_images[i] for i in (0, 2)], ["a.png", "c.png"], [0, 2])
+    with _open_compare(qapp, window, show=False) as instance:
         assert len(instance._raw_frames) == 2
         assert instance._source_names == ["a.png", "c.png"]
         summary = instance.source_summary.text()
         assert "2" in summary and "3" in summary, summary
-    finally:
-        if not sip.isdeleted(instance):
-            instance.reject()
-        _until(qapp, lambda: instance._worker is None and not instance._source_preview_workers
-               and not instance._display_workers)
-        window.close()
-        window.deleteLater()
-        qapp.processEvents()
 
 
 def test_view_mode_does_not_recompute(dialog, qapp):
@@ -620,22 +596,12 @@ def test_view_mode_does_not_recompute(dialog, qapp):
 
 @pytest.mark.parametrize("included", [0, 1])
 def test_comparison_requires_two_effective_frames(qapp, included):
-    window = QWidget()
-    window.raw_images = make_two_focus_stack((40, 60))
-    window.effective_stack = lambda: (window.raw_images[:included],
-                                       ["a"][:included], list(range(included)))
-    window.current_fusion_method = lambda: "dct"
-    instance = CompareDialog(window)
-    try:
-        instance._preview_timer.stop()
+    window = _make_workspace_host(fusion_method="dct", stack_shape=(40, 60), with_output_manager=False)
+    window.effective_stack = lambda: (window.raw_images[:included], ["a"][:included], list(range(included)))
+    with _open_compare(qapp, window, show=False) as instance:
         instance._start_request()
         assert instance._worker is None
         assert not instance.btn_run.isEnabled()
-    finally:
-        if not sip.isdeleted(instance):
-            instance.reject()
-        _until(qapp, lambda: instance._worker is None and not instance._source_preview_workers
-               and not instance._display_workers)
 
 
 def test_full_comparison_keeps_inspection_selection_interactive(dialog, qapp):
@@ -696,49 +662,25 @@ def test_method_checkboxes_follow_the_shared_family_groups(dialog):
     ]
 
 
-def test_unavailable_methods_stay_visible_with_a_reason(
-        qapp, monkeypatch):
+def test_unavailable_methods_stay_visible_with_a_reason(qapp, monkeypatch):
     import core.multi_focus_fusion as mff
     import ui.algorithm_combo as algorithm_combo
-    from locales import trans
 
     monkeypatch.setattr(mff, "is_ai_fusion_available", lambda: False)
-    monkeypatch.setattr(algorithm_combo, '_package_available', lambda _name: False)
-    window = QWidget()
-    window.experimental_features = True
-    window.legacy_features = True
-    window.raw_images = make_two_focus_stack((160, 560))
-    window.current_fusion_method = lambda: "stackmffv3"
-    window.current_alignment_method = lambda: "none"
-    window.brightness_option_for = lambda *_: False
-    window.tile_enabled = False
-    window.thread_count = 1
-    instance = CompareDialog(window)
-    try:
-        instance._preview_timer.stop()
+    monkeypatch.setattr(algorithm_combo, "_package_available", lambda _name: False)
+    window = _make_workspace_host(fusion_method="stackmffv3", with_output_manager=False)
+    with _open_compare(qapp, window, show=False) as instance:
         for method in ("stackmffv4", "stackmffv3", "stackmffv2", "stackmff"):
             box = instance._checks[method]
-            assert not box.isHidden()
-            assert not box.isEnabled()
+            assert not box.isHidden() and not box.isEnabled()
             assert trans.t(get_fusion(method).hint_key) in box.toolTip()
             assert trans.t("msg_stackmff_unavailable_text") in box.toolTip()
-        # The inherited unavailable method is not silently replaced: nothing
-        # is selected, so no comparison starts behind the user's back.
         assert not instance._checks["stackmffv3"].isChecked()
         assert not any(box.isChecked() for box in instance._checks.values())
-        assert instance.status_label.text() == trans.t(
-            "msg_stackmff_unavailable_text")
+        assert instance.status_label.text() == trans.t("msg_stackmff_unavailable_text")
         assert instance._checks["openfocus_a"].isEnabled()
-        assert not instance._checks['dtcwt'].isEnabled()
-        assert trans.t('env_dtcwt_unavailable') in instance._checks['dtcwt'].toolTip()
-    finally:
-        if not sip.isdeleted(instance):
-            instance.reject()
-        _until(qapp, lambda: instance._worker is None and not instance._source_preview_workers
-               and not instance._display_workers)
-        window.close()
-        window.deleteLater()
-        qapp.processEvents()
+        assert not instance._checks["dtcwt"].isEnabled()
+        assert trans.t("env_dtcwt_unavailable") in instance._checks["dtcwt"].toolTip()
 
 
 def test_uncomputed_candidate_cannot_adopt_parameters(dialog):
@@ -1385,74 +1327,8 @@ def test_native_frame_switch_and_shutdown_wait_for_retirement(dialog, tmp_path, 
     assert sip.isdeleted(dialog)
 
 
-def _make_workspace_host(qapp, *, alignment='ecc', fusion_method='openfocus_a',
-                         stack_shape=(160, 560), experimental=False):
-    from PyQt6.QtWidgets import QListWidget
-    from controllers.output_manager import OutputManager
-
-    host = QWidget()
-    host.experimental_features = experimental
-    host.raw_images = make_two_focus_stack(stack_shape)
-    host.source_revision = 5
-    host.current_fusion_method = lambda: fusion_method
-    host.current_alignment_method = lambda: alignment
-    host.brightness_option_for = lambda option, _m: option == 'exposure_match'
-    host.registration_parameters_for = lambda m: ({'failure_policy': 'fail'} if m != 'none' else {})
-    host.reg_downscale_width = 1024
-    host.sharpen_output = False
-    host.stack_reverse_order = False
-    host.tile_enabled = False
-    host.thread_count = 1
-    host.output_list = QListWidget(host)
-    host.output_manager = OutputManager(host)
-    return host
-
-
-def _add_workspace_fusion(host, method, label, image, *, aligned_frames=None,
-                          alignment_options=('ecc',), extra_params=None,
-                          clear_frames=False):
-    from PyQt6.QtWidgets import QListWidgetItem
-    from controllers.output_manager import OutputRecord, OUTPUT_RECORD_ROLE
-    from core.algorithms import resolve_fusion_parameters
-    from core.render_context import build_render_context
-
-    params = resolve_fusion_parameters(method)
-    if extra_params:
-        params.update(extra_params)
-    frames_in = aligned_frames if aligned_frames is not None else host.raw_images
-    reg_params = ({'failure_policy': 'fail'} if alignment_options else {})
-    context_params = {
-        **params,
-        'registration_parameters': reg_params,
-        'reg_downscale_width': getattr(host, 'reg_downscale_width', 1024),
-        'exposure_match': True,
-        'base_correct': False,
-        'base_frame': 'none',
-        'sharpen_output': False,
-        'sharpen_strength': 100,
-        'sort_mode': 'asc',
-    }
-    context = build_render_context(
-        frames_in, image, algorithm=method,
-        alignment_options=alignment_options,
-        aligned=bool(alignment_options),
-        source_revision=host.source_revision,
-        parameters=context_params,
-    )
-    if clear_frames:
-        context.frames = ()
-    record = OutputRecord.create(image, label, context=context)
-    QListWidgetItem(label, host.output_list).setData(OUTPUT_RECORD_ROLE, record)
-    return record
-
-
 def test_openfocus_abc_workspace_outputs_reuse_immediately_without_workers(qapp, monkeypatch):
-    import numpy as np
-    from core.compare_worker import AlignmentWorker
-    from core.source_frames import process_frame
-    from dialogs import compare
-
-    host = _make_workspace_host(qapp, alignment='ecc', fusion_method='openfocus_a')
+    host = _make_workspace_host(alignment='ecc', fusion_method='openfocus_a', experimental=False, exposure_match=True)
     # Use ProcessedFrame descriptors like streaming OpenFocus A/B/C renders do so
     # _show_frame(0) exercises the asynchronous BoundedPreviewWorker path.
     processed = [process_frame(f, lambda img: img) for f in host.raw_images]
@@ -1477,9 +1353,7 @@ def test_openfocus_abc_workspace_outputs_reuse_immediately_without_workers(qapp,
     monkeypatch.setattr(PreviewWorker, 'start',
                         lambda self, *a, **kw: (worker_starts.append(('preview', self.methods)), orig_preview(self, *a, **kw)))
 
-    dialog = CompareDialog(host)
-    try:
-        dialog.show()
+    with _open_compare(qapp, host, stop_timer=False) as dialog:
         _until(qapp, lambda: _finished(dialog) and all(
             dialog._canvases[m].can_show_full() for m in colors))
         # Give any queued reference-preview completion callback time to fire.
@@ -1543,21 +1417,36 @@ def test_openfocus_abc_workspace_outputs_reuse_immediately_without_workers(qapp,
         QTest.mouseClick(dialog.inspect_button, Qt.MouseButton.LeftButton)
         assert card.isVisible() and card.is_selected()
         assert detail._pixmap is None
-    finally:
-        if not sip.isdeleted(dialog):
-            dialog.reject()
-        _until(qapp, lambda: not dialog._has_workers())
-        host.deleteLater()
+
+
+def _add_workspace_fusion(host, method, label, image, *, aligned_frames=None,
+                          alignment_options=('ecc',), extra_params=None,
+                          clear_frames=False):
+    params = resolve_fusion_parameters(method)
+    if extra_params:
+        params.update(extra_params)
+    frames_in = aligned_frames if aligned_frames is not None else host.raw_images
+    reg_params = ({'failure_policy': 'fail'} if alignment_options else {})
+    context_params = {
+        **params,
+        'registration_parameters': reg_params,
+        'reg_downscale_width': getattr(host, 'reg_downscale_width', 1024),
+        'exposure_match': True, 'base_correct': False, 'base_frame': 'none',
+        'sharpen_output': False, 'sharpen_strength': 100, 'sort_mode': 'asc',
+    }
+    context = build_render_context(
+        frames_in, image, algorithm=method, alignment_options=alignment_options,
+        aligned=bool(alignment_options), source_revision=host.source_revision, parameters=context_params,
+    )
+    if clear_frames:
+        context.frames = ()
+    record = OutputRecord.create(image, label, context=context)
+    QListWidgetItem(label, host.output_list).setData(OUTPUT_RECORD_ROLE, record)
+    return record
 
 
 def test_workspace_reuse_handles_empty_frames_dropdown_mismatch_and_mode_switching(qapp, monkeypatch):
-    import numpy as np
-    from core.compare_worker import AlignmentWorker
-    from dialogs import compare
-
-    # Main window dropdown is 'ecc', while workspace outputs were fused with 'none'
-    # and streaming retained no context.frames.
-    host = _make_workspace_host(qapp, alignment='ecc', fusion_method='openfocus_b')
+    host = _make_workspace_host(alignment='ecc', fusion_method='openfocus_b', experimental=False, exposure_match=True)
     colors = {
         'openfocus_a': (5, 110, 15),
         'openfocus_b': (5, 165, 25),
@@ -1576,9 +1465,7 @@ def test_workspace_reuse_handles_empty_frames_dropdown_mismatch_and_mode_switchi
     monkeypatch.setattr(PreviewWorker, 'start',
                         lambda self, *a, **kw: worker_starts.append(('preview', self.methods)))
 
-    dialog = CompareDialog(host)
-    try:
-        dialog.show()
+    with _open_compare(qapp, host, stop_timer=False) as dialog:
         _until(qapp, lambda: _finished(dialog) and all(
             dialog._canvases[m].can_show_full() for m in colors))
         assert worker_starts == []
@@ -1615,17 +1502,10 @@ def test_workspace_reuse_handles_empty_frames_dropdown_mismatch_and_mode_switchi
             dialog._canvases[m].can_show_full() for m in colors))
         QTest.qWait(250)
         assert worker_starts == []
-    finally:
-        if not sip.isdeleted(dialog):
-            dialog.reject()
-        _until(qapp, lambda: not dialog._has_workers())
-        host.deleteLater()
 
 
 def test_workspace_reuse_computes_only_edited_or_added_method_and_aligns_lazily(qapp, monkeypatch):
-    import numpy as np
-
-    host = _make_workspace_host(qapp, alignment='ecc', fusion_method='openfocus_a', experimental=True)
+    host = _make_workspace_host(alignment='ecc', fusion_method='openfocus_a', experimental=True, exposure_match=True)
     saved_images = {}
     for method, green in (('openfocus_a', 101), ('openfocus_b', 151), ('openfocus_c', 201)):
         img = np.full((160, 560, 3), (0, green, 0), dtype=np.uint8)
@@ -1649,9 +1529,7 @@ def test_workspace_reuse_computes_only_edited_or_added_method_and_aligns_lazily(
                             fuse_calls.append(method)
                             or (np.full((160, 560, 3), (0, 250, 0), dtype=np.uint8), (0, 0, 560, 160))))
 
-    dialog = CompareDialog(host)
-    try:
-        dialog.show()
+    with _open_compare(qapp, host, stop_timer=False) as dialog:
         _until(qapp, lambda: _finished(dialog) and all(
             dialog._canvases[m].can_show_full() for m in saved_images))
         assert align_calls == []
@@ -1675,22 +1553,11 @@ def test_workspace_reuse_computes_only_edited_or_added_method_and_aligns_lazily(
         assert dialog._results['openfocus_a']['image'] is edited_a
         assert dialog._results['openfocus_b']['image'] is saved_images['openfocus_b']
         assert dialog._results['openfocus_c']['image'] is saved_images['openfocus_c']
-    finally:
-        if not sip.isdeleted(dialog):
-            dialog.reject()
-        _until(qapp, lambda: not dialog._has_workers())
-        host.deleteLater()
 
 
 @pytest.mark.parametrize('method', ['dct', 'openfocus_b'])
 def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, monkeypatch, method):
-    import numpy as np
-    from PyQt6.QtCore import QEvent
-    from PyQt6.QtGui import QKeyEvent
-    from core.algorithms import resolve_fusion_parameters
-    from core.render_context import RenderedDepth
-
-    host = _make_workspace_host(qapp, alignment='none', fusion_method=method)
+    host = _make_workspace_host(alignment='none', fusion_method=method, experimental=False, exposure_match=True)
     expected = np.full((160, 560, 3), 210, dtype=np.uint8)
     saved = _add_workspace_fusion(
         host, method, f'Workspace {method}', expected, alignment_options=(),
@@ -1705,9 +1572,7 @@ def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, mo
     records = []
     host.output_manager.publish_compare_output = records.append
 
-    dialog = CompareDialog(host)
-    try:
-        dialog.show()
+    with _open_compare(qapp, host, stop_timer=False) as dialog:
         dialog.view_combo.setCurrentIndex(dialog.view_combo.findData("full"))
         dialog.run_comparison()
         _until(qapp, lambda: _finished(dialog) and dialog._canvases[method].can_show_full())
@@ -1743,19 +1608,10 @@ def test_reused_workspace_output_enables_adopt_output_in_full_mode_only(qapp, mo
             assert retained.parameters == saved.context.rendered_depth.parameters
         else:
             assert retained is None
-    finally:
-        if not sip.isdeleted(dialog):
-            dialog.reject()
-        _until(qapp, lambda: not dialog._has_workers())
-        host.deleteLater()
 
 
 def test_checkbox_toggle_back_preserves_workspace_reuse_and_combo_width(qapp, monkeypatch):
-    import numpy as np
-    from PyQt6.QtWidgets import QComboBox
-    from core.compare_worker import AlignmentWorker
-
-    host = _make_workspace_host(qapp, alignment='ecc', fusion_method='openfocus_b')
+    host = _make_workspace_host(alignment='ecc', fusion_method='openfocus_b', experimental=False, exposure_match=True)
     host.source_content_revision = 42
     saved = np.full((160, 560, 3), (15, 190, 25), dtype=np.uint8)
     # Emulate adding workspace result before a frame checkbox toggle bumped source_revision.
@@ -1771,9 +1627,7 @@ def test_checkbox_toggle_back_preserves_workspace_reuse_and_combo_width(qapp, mo
     monkeypatch.setattr(AlignmentWorker, 'start', lambda self, *a, **kw: worker_starts.append('align'))
     monkeypatch.setattr(PreviewWorker, 'start', lambda self, *a, **kw: worker_starts.append(('preview', self.methods)))
 
-    dialog = CompareDialog(host)
-    try:
-        dialog.show()
+    with _open_compare(qapp, host, stop_timer=False) as dialog:
         _until(qapp, lambda: _finished(dialog) and dialog._canvases['openfocus_b'].can_show_full())
         assert worker_starts == []
         assert dialog._results['openfocus_b']['record'] is record
@@ -1791,11 +1645,6 @@ def test_checkbox_toggle_back_preserves_workspace_reuse_and_combo_width(qapp, mo
             list(range(len(host.raw_images))),
             content_revision=host.source_content_revision,
         )
-    finally:
-        if not sip.isdeleted(dialog):
-            dialog.reject()
-        _until(qapp, lambda: not dialog._has_workers())
-        host.deleteLater()
 
 
 def test_compare_frame_preview_cache_reuses_and_invalidates(dialog, qapp, monkeypatch):

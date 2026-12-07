@@ -2,33 +2,47 @@
 import atexit
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import lru_cache
-import json
 import hashlib
+import json
 import os
 import sys
-import types
 import tempfile
-import uuid
 import threading
 import time
 import traceback
+import types
+import uuid
 
 import cv2
 import numpy as np
 
-from core.models.attention_workspace import (V4_ONNX_SHA256, V4_ONNX_SIZE,
-                                             released_attention_workspace_bytes,
-                                             v4_torch_workspace_bytes)
-
+from core.models.attention_workspace import (
+    V4_ONNX_SHA256, V4_ONNX_SIZE, released_attention_workspace_bytes, v4_torch_workspace_bytes,
+)
 from utils.logging_setup import get_logger, log_action
 from utils.performance_profile import current as _profile
 
 _LOG = get_logger(__name__)
 _LOCK = threading.RLock()
 _NEURAL_POOL_LOCK = threading.Lock()
+_IN_NEURAL_WORKER = threading.local()
+
+_PROVIDER = {
+    'CPU': 'CPUExecutionProvider', 'DIRECTML': 'DmlExecutionProvider',
+    'CUDA': 'CUDAExecutionProvider', 'ROCM': 'ROCMExecutionProvider',
+    'OPENVINO': 'OpenVINOExecutionProvider', 'COREML': 'CoreMLExecutionProvider',
+}
+_ORT_ORDER = ('CUDA', 'ROCM', 'DIRECTML', 'OPENVINO', 'COREML')
+_NVIDIA_NATIVE = ('TENSORRT', 'TORCH_CUDA')
+_NATIVE_ORDER = (*_NVIDIA_NATIVE, 'TORCH_MPS')
+_NATIVE_TORCH = ('TORCH_CUDA', 'TORCH_MPS')
+VRAM_GATED_KINDS = ('DIRECTML', 'CUDA', 'ROCM', 'OPENVINO', 'TENSORRT', 'TORCH_CUDA')
+UNIFIED_MEMORY_KINDS = ('COREML', 'TORCH_MPS')
+OPERATOR_PROFILE_ENV = 'OPENFOCUS_ORT_OPERATOR_PROFILE'
+OPERATOR_PROFILE_DIR_ENV = 'OPENFOCUS_ORT_PROFILE_DIR'
 
 
 @dataclass
@@ -68,55 +82,39 @@ class RuntimeState:
     neural_pool_workers: int = 0
     generation: int = 0
 
+    def _clear_job_state(self) -> None:
+        for container in (self.failed_shapes, self.failed_v4_fuse_shapes,
+                          self.fallback_reasons, self.job_devices):
+            container.clear()
+        for attr in ('job_pack', 'worker_failure', 'job_ram_limit', 'job_vram_limit',
+                     'job_retry_block', 'actual_device', 'job_accelerator', 'actual_checkpoint'):
+            setattr(self, attr, None)
+        self.fallback_cpu = False
+
     def reset(self) -> None:
         """Atomically reset all mutable runtime state and retire active workers and pools."""
         with _LOCK:
             self.generation += 1
-            worker = self.worker
-            self.worker = None
-            idle = self.idle_v4_cuda
-            self.idle_v4_cuda = None
-            self.pack = None
-            self.job_pack = None
-            self.worker_cuda_tile = None
-            self.borrowed_v4_cuda = False
-            self.v4_cuda_cancel = None
-            self.job_ram_limit = None
-            self.job_vram_limit = None
-            self.job_retry_block = None
-            self.worker_failure = None
-            self.sessions.clear()
+            worker, idle = self.worker, self.idle_v4_cuda
             traced_items = list(self.traced.items())
+            self.sessions.clear()
             self.traced.clear()
-            self.failed_shapes.clear()
-            self.failed_v4_fuse_shapes.clear()
-            self.fallback_reasons.clear()
-            self.job_devices.clear()
-            self.device = None
+            self._clear_job_state()
+            for attr in ('pack', 'worker', 'worker_cuda_tile', 'idle_v4_cuda',
+                         'v4_cuda_cancel', 'device', 'cpu_fallback_callback', 'unadmitted'):
+                setattr(self, attr, None)
+            self.borrowed_v4_cuda = False
             self.directml_adapter_index = 0
             self.adapter_name = ''
-            self.actual_device = None
-            self.job_accelerator = None
-            self.fallback_cpu = False
-            self.cpu_fallback_callback = None
-            self.actual_checkpoint = None
-            self.available_providers = ()
-            self.hardware_adapters = ()
-            self.probe_errors = ()
-            self.unadmitted = None
+            self.available_providers = self.hardware_adapters = self.probe_errors = ()
             with _NEURAL_POOL_LOCK:
                 pool = self.neural_pool
                 self.neural_pool = None
                 self.neural_pool_workers = 0
         for key, session in traced_items:
             _finish_traced_session(key, session)
-        if worker is not None:
-            close_fn = getattr(worker, 'close', None)
-            if callable(close_fn):
-                close_fn()
-        if idle is not None:
-            idle_worker = idle[0] if isinstance(idle, (tuple, list)) and idle else idle
-            close_fn = getattr(idle_worker, 'close', None)
+        for target in (worker, idle[0] if isinstance(idle, (tuple, list)) and idle else idle):
+            close_fn = getattr(target, 'close', None)
             if callable(close_fn):
                 close_fn()
         if pool is not None:
@@ -135,16 +133,6 @@ def reset_runtime_state() -> None:
     """Atomically reset all mutable neural runtime state."""
     _STATE.reset()
 
-_PROVIDER = {'CPU': 'CPUExecutionProvider', 'DIRECTML': 'DmlExecutionProvider',
-             'CUDA': 'CUDAExecutionProvider', 'ROCM': 'ROCMExecutionProvider',
-             'OPENVINO': 'OpenVINOExecutionProvider', 'COREML': 'CoreMLExecutionProvider'}
-_ORT_ORDER = ('CUDA', 'ROCM', 'DIRECTML', 'OPENVINO', 'COREML')
-_NVIDIA_NATIVE = ('TENSORRT', 'TORCH_CUDA')
-_NATIVE_ORDER = (*_NVIDIA_NATIVE, 'TORCH_MPS')
-_NATIVE_TORCH = ('TORCH_CUDA', 'TORCH_MPS')
-VRAM_GATED_KINDS = ('DIRECTML', 'CUDA', 'ROCM', 'OPENVINO', 'TENSORRT', 'TORCH_CUDA')
-UNIFIED_MEMORY_KINDS = ('COREML', 'TORCH_MPS')
-
 
 def native_startup_bytes(kind):
     return 512 * 1024**2 if kind in _NATIVE_ORDER else 0
@@ -152,14 +140,16 @@ def native_startup_bytes(kind):
 
 def device_diagnostics():
     """Cached hardware, provider capability and job execution; never probes."""
-    return {'hardware': _STATE.hardware_adapters, 'providers': _STATE.available_providers,
-            'ort_selected': _STATE.device,
-            'selected': cached_device(), 'adapter': _adapter_name(cached_device()),
-            'eligible_native': _STATE.pack[0] if _STATE.pack else (),
-            'actual_devices': tuple(_STATE.job_devices), 'fallback_reasons': tuple(_STATE.fallback_reasons),
-            'actual': _STATE.actual_device, 'checkpoint': _STATE.actual_checkpoint,
-            'fallback_cpu': _STATE.fallback_cpu, 'probe_errors': _STATE.probe_errors,
-            'unadmitted': _STATE.unadmitted}
+    sel = cached_device()
+    return {
+        'hardware': _STATE.hardware_adapters, 'providers': _STATE.available_providers,
+        'ort_selected': _STATE.device, 'selected': sel, 'adapter': _adapter_name(sel),
+        'eligible_native': _STATE.pack[0] if _STATE.pack else (),
+        'actual_devices': tuple(_STATE.job_devices), 'fallback_reasons': tuple(_STATE.fallback_reasons),
+        'actual': _STATE.actual_device, 'checkpoint': _STATE.actual_checkpoint,
+        'fallback_cpu': _STATE.fallback_cpu, 'probe_errors': _STATE.probe_errors,
+        'unadmitted': _STATE.unadmitted,
+    }
 
 
 def unadmitted_accelerator():
@@ -168,28 +158,16 @@ def unadmitted_accelerator():
 
 
 def admitted_kind(kind):
-    """The device AI jobs will actually run on: CPU for an unadmitted accelerator.
-
-    A provider that passes the probe but whose free memory cannot be read is
-    sent to CPU by every job, so it must not be shown as ready.
-    """
-    if kind is not None and kind == _STATE.unadmitted:
-        return 'CPU'
-    return kind
+    """The device AI jobs will actually run on: CPU for an unadmitted accelerator."""
+    return 'CPU' if (kind is not None and kind == _STATE.unadmitted) else kind
 
 
 def _vram_snapshot(kind):
-    """Probe kind's free memory; None when the probe itself fails.
-
-    Provider selection and every job read it the same way, so a probe error
-    means unknown memory (CPU) in both places instead of failing the job.
-    """
     from core.resource_policy import probe_resources
     try:
         return probe_resources(kind)
     except Exception:
-        _LOG.warning('%s memory probe failed; treating free memory as unknown',
-                     kind, exc_info=True)
+        _LOG.warning('%s memory probe failed; treating free memory as unknown', kind, exc_info=True)
         return None
 
 
@@ -202,7 +180,6 @@ def _memory_unreadable(kind):
 
 
 def _record_admission(kind, snapshot):
-    """Keep the reported admission tied to the latest probe a job acted on."""
     with _LOCK:
         if _vram_unknown(snapshot):
             _STATE.unadmitted = kind
@@ -251,16 +228,13 @@ def reclaim_reused_v4_cuda_worker():
 
 def _v4_cuda_has_commit_headroom(snapshot, device_bytes):
     from core.resource_policy import RESERVE_BYTES
-
     headroom = snapshot.commit_headroom
-    return (headroom is None
-            or headroom >= device_bytes + native_startup_bytes('TORCH_CUDA') + RESERVE_BYTES)
+    return headroom is None or headroom >= device_bytes + native_startup_bytes('TORCH_CUDA') + RESERVE_BYTES
 
 
 def _refresh_idle_v4_cuda(block_size, *, prewarming=False):
     from constants import TILE_BLOCK_SIZE
     from core.resource_policy import ram_ceiling, vram_budget
-
     block_size = TILE_BLOCK_SIZE if block_size is None else int(block_size)
     engines = refresh_accelerator_pack()
     if _STATE.idle_v4_cuda is None and not prewarming:
@@ -286,23 +260,19 @@ def _refresh_idle_v4_cuda(block_size, *, prewarming=False):
 
 def _worker_command_for_device(pack, device):
     command = pack[1]
-    if device == 'TORCH_CUDA' and 'TENSORRT' in pack[0]:
-        return (*command, '--torch-cuda')
-    return command
+    return (*command, '--torch-cuda') if (device == 'TORCH_CUDA' and 'TENSORRT' in pack[0]) else command
 
 
 def prewarm_v4_cuda_worker(should_cancel) -> bool:
     """Start the managed CUDA interpreter while the desktop is idle."""
     from constants import TILE_BLOCK_SIZE
     from fusion_methods.inference_client import Worker, WorkerLost
-
     if not _refresh_idle_v4_cuda(TILE_BLOCK_SIZE, prewarming=True):
         return False
     with _LOCK:
         if _STATE.idle_v4_cuda is not None:
             return True
-        gen = _STATE.generation
-        pack = _STATE.pack
+        gen, pack = _STATE.generation, _STATE.pack
     if not pack or not pack[1] or 'TORCH_CUDA' not in pack[0]:
         return False
     try:
@@ -337,8 +307,7 @@ def reuse_v4_cuda_worker(should_cancel, block_size):
 
 def _checkout_v4_cuda_worker():
     with _LOCK:
-        gen = _STATE.generation
-        idle = _STATE.idle_v4_cuda
+        gen, idle = _STATE.generation, _STATE.idle_v4_cuda
     if idle is None:
         return
     worker, pack = idle
@@ -349,8 +318,7 @@ def _checkout_v4_cuda_worker():
             return
         _STATE.idle_v4_cuda = None
         if alive and _STATE.worker is None:
-            _STATE.worker, _STATE.job_pack = worker, pack
-            _STATE.borrowed_v4_cuda = True
+            _STATE.worker, _STATE.job_pack, _STATE.borrowed_v4_cuda = worker, pack, True
         else:
             stale_worker = worker
     if stale_worker is not None:
@@ -360,13 +328,10 @@ def _checkout_v4_cuda_worker():
 def _park_v4_cuda_worker():
     from core.resource_policy import probe_memory
     from fusion_methods.inference_client import WorkerLost
-
     with _LOCK:
-        gen = _STATE.generation
-        worker = _STATE.worker
-        cancel_fn = _STATE.v4_cuda_cancel
-        tile = _STATE.worker_cuda_tile
-        job_pack = _STATE.job_pack
+        gen, worker, cancel_fn, tile, job_pack = (
+            _STATE.generation, _STATE.worker, _STATE.v4_cuda_cancel,
+            _STATE.worker_cuda_tile, _STATE.job_pack)
     if worker is None or cancel_fn is None or not tile or not _is_v4_checkpoint(tile[0]):
         return
     try:
@@ -374,9 +339,7 @@ def _park_v4_cuda_worker():
     except (OSError, WorkerLost):
         _LOG.debug('Could not retain the StackMFF V4 CUDA worker', exc_info=True)
         return
-    _, shape = tile
-    device_bytes = estimate_linear_device_bytes(*shape, 'TORCH_CUDA')
-    if not _v4_cuda_has_commit_headroom(probe_memory(), device_bytes):
+    if not _v4_cuda_has_commit_headroom(probe_memory(), estimate_linear_device_bytes(*tile[1], 'TORCH_CUDA')):
         return
     replaced_idle = None
     with _LOCK:
@@ -384,8 +347,7 @@ def _park_v4_cuda_worker():
             return
         replaced_idle = _STATE.idle_v4_cuda
         _STATE.idle_v4_cuda = worker, job_pack
-        _STATE.worker = None
-        _STATE.worker_cuda_tile = None
+        _STATE.worker = _STATE.worker_cuda_tile = None
         _STATE.borrowed_v4_cuda = False
     if replaced_idle is not None and replaced_idle[0] is not worker:
         replaced_idle[0].close()
@@ -415,18 +377,9 @@ def inference_job(owned=True, *, on_cpu_fallback=None):
 def start_inference_job():
     """Reset actual-device reporting and fallback for a new serialized job."""
     from fusion_methods.neural_common import reset_stackmff_kernels
-
     reset_stackmff_kernels()
     finish_inference_job()
-    _STATE.job_pack = _STATE.worker_failure = None
-    _STATE.job_ram_limit = _STATE.job_vram_limit = None
-    _STATE.job_retry_block = None
-    _STATE.failed_shapes.clear()
-    _STATE.failed_v4_fuse_shapes.clear()
-    _STATE.fallback_reasons.clear()
-    _STATE.job_devices.clear()
-    _STATE.actual_device = _STATE.job_accelerator = _STATE.actual_checkpoint = None
-    _STATE.fallback_cpu = False
+    _STATE._clear_job_state()
 
 
 def actual_device():
@@ -437,7 +390,7 @@ def actual_device():
 def actual_device_report():
     """Name the device used by this job, retaining successful GPU work on fallback."""
     if len(_STATE.job_devices) > 1:
-        return ' + '.join(display_name(kind) for kind in sorted(_STATE.job_devices, key=lambda k: k != 'CPU'))
+        return ' + '.join(display_name(k) for k in sorted(_STATE.job_devices, key=lambda k: k != 'CPU'))
     if _STATE.actual_device == 'CPU' and _STATE.job_accelerator is not None:
         return 'CPU + ' + display_name(_STATE.job_accelerator)
     return display_name(_STATE.actual_device or 'CPU')
@@ -461,10 +414,11 @@ def _adapter_name(kind):
 
 
 def display_name(kind, *, include_adapter=True):
-    provider = {'DIRECTML': 'DirectML', 'CUDA': 'CUDA', 'ROCM': 'ROCm',
-                'OPENVINO': 'OpenVINO GPU', 'COREML': 'CoreML',
-                'TENSORRT': 'TensorRT', 'TORCH_CUDA': 'PyTorch CUDA',
-                'TORCH_MPS': 'PyTorch MPS'}.get(kind, str(kind))
+    provider = {
+        'DIRECTML': 'DirectML', 'CUDA': 'CUDA', 'ROCM': 'ROCm',
+        'OPENVINO': 'OpenVINO GPU', 'COREML': 'CoreML',
+        'TENSORRT': 'TensorRT', 'TORCH_CUDA': 'PyTorch CUDA', 'TORCH_MPS': 'PyTorch MPS',
+    }.get(kind, str(kind))
     adapter = _adapter_name(kind) if include_adapter else ''
     return f'{provider} ({adapter})' if adapter else provider
 
@@ -475,11 +429,9 @@ def gpu_toggle_state(kind, use_gpu, available):
 
 
 def _driver_adapter_name(kind, index):
-    """Query the driver ordinal configured as the execution provider's device_id."""
     if kind not in ('CUDA', 'ROCM'):
         return ''
     import ctypes
-
     name = ctypes.create_string_buffer(256)
     try:
         if kind == 'CUDA':
@@ -504,8 +456,7 @@ class _ProfiledSession:
     """Inspect placement once per model/shape session, then reuse it normally."""
 
     def __init__(self, session, device):
-        self.session = session
-        self.device = device
+        self.session, self.device = session, device
         self.actual_device = None
         self._profiling = True
 
@@ -514,10 +465,9 @@ class _ProfiledSession:
         profile = self.session.end_profiling()
         try:
             if not inspect:
-                return
+                return None
             with open(profile, encoding='utf-8') as stream:
-                events = json.load(stream)
-            providers = {event.get('args', {}).get('provider') for event in events}
+                providers = {event.get('args', {}).get('provider') for event in json.load(stream)}
             if _PROVIDER[self.device] in providers:
                 return self.device
             if _PROVIDER['CPU'] in providers:
@@ -543,11 +493,7 @@ class _ProfiledSession:
 
 
 class _CpuSession:
-    """A CPU session that releases its arena's unused memory after each run.
-
-    The arena would otherwise keep the working set of both inference scales
-    between tiles and after the render.
-    """
+    """A CPU session that releases its arena's unused memory after each run."""
 
     def __init__(self, session, run_options):
         self.session = session
@@ -580,13 +526,34 @@ def resolve_device(use_gpu):
     if pack is None:
         engines = refresh_accelerator_pack()
         if engines is None:
-            pack = _STATE.pack
-            engines = pack[0] if pack else ()
+            engines = _STATE.pack[0] if _STATE.pack else ()
     else:
         engines = pack[0]
-    if engines:
-        return engines[0]
-    return resolve_ort_device()
+    return engines[0] if engines else resolve_ort_device()
+
+
+def _create_ort_session(ort, path, shape, kind, threads, adapter_index=0,
+                        *, profile_prefix=None, probe=False):
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1 if probe else max(1, int(threads or 1))
+    if not probe:
+        if kind == 'CPU':
+            options.enable_mem_reuse = False
+        else:
+            options.enable_cpu_mem_arena = False
+    if profile_prefix is not None:
+        options.enable_profiling = True
+        options.profile_file_prefix = profile_prefix
+    for name, value in zip(('layers', 'height', 'width'), shape):
+        options.add_free_dimension_override_by_name(name, int(value))
+    if kind == 'DIRECTML':
+        options.enable_mem_pattern = False
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    providers = ([_provider(kind, adapter_index), 'CPUExecutionProvider']
+                 if kind != 'CPU' else ['CPUExecutionProvider'])
+    session = ort.InferenceSession(path, sess_options=options, providers=providers)
+    session.disable_fallback()
+    return session, options
 
 
 def resolve_ort_device():
@@ -596,38 +563,27 @@ def resolve_ort_device():
             _STATE.unadmitted = None
             _STATE.adapter_name = ''
             import onnxruntime as ort
-            from utils.weights import weights_path
-            available = ort.get_available_providers()
             from core.resource_policy import directml_adapters
+            from utils.weights import weights_path
+
+            available = ort.get_available_providers()
             _STATE.available_providers = tuple(available)
             _STATE.hardware_adapters = tuple(directml_adapters())
             errors = []
-            log_action('neural_provider_probe', providers=available,
-                       hardware=_STATE.hardware_adapters)
-            device = 'CPU'
+            log_action('neural_provider_probe', providers=available, hardware=_STATE.hardware_adapters)
+            device, chosen_adapter = 'CPU', 0
             for kind in _ORT_ORDER:
                 if _PROVIDER[kind] not in available:
                     continue
-                if kind == 'DIRECTML':
-                    candidates = _STATE.hardware_adapters or [(0, '', 0, 0)]
-                else:
-                    candidates = [(0, '', 0, 0)]
+                candidates = ((_STATE.hardware_adapters or [(0, '', 0, 0)])
+                              if kind == 'DIRECTML' else [(0, '', 0, 0)])
                 for adapter_index, adapter_name, _vendor, _memory in candidates:
                     try:
-                        options = ort.SessionOptions()
-                        options.profile_file_prefix = os.path.join(tempfile.gettempdir(), 'openfocus-ort-' + uuid.uuid4().hex)
-                        options.enable_profiling = True
-                        options.intra_op_num_threads = 1
-                        for name, value in zip(('layers', 'height', 'width'), (2, 64, 64)):
-                            options.add_free_dimension_override_by_name(name, value)
-                        if kind == 'DIRECTML':
-                            options.enable_mem_pattern = False
-                            options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-                        provider = _provider(kind, adapter_index)
-                        session = ort.InferenceSession(weights_path('stackmff_v3_final.onnx'),
-                            sess_options=options, providers=[provider, 'CPUExecutionProvider'])
-                        session.disable_fallback()
-                        session = _ProfiledSession(session, kind)
+                        prefix = os.path.join(tempfile.gettempdir(), 'openfocus-ort-' + uuid.uuid4().hex)
+                        raw_sess, _ = _create_ort_session(
+                            ort, weights_path('stackmff_v3_final.onnx'), (2, 64, 64),
+                            kind, 1, adapter_index, profile_prefix=prefix, probe=True)
+                        session = _ProfiledSession(raw_sess, kind)
                         session.run(['logits'], {'input': np.zeros((1, 2, 64, 64), dtype=np.float32)})
                         if session.actual_device != kind:
                             raise RuntimeError(f'{kind} did not execute any model nodes')
@@ -636,22 +592,21 @@ def resolve_ort_device():
                             set_directml_adapter(adapter_index)
                             _STATE.directml_adapter_index = adapter_index
                         _STATE.adapter_name = (adapter_name.strip() if kind == 'DIRECTML'
-                                         else _driver_adapter_name(kind, adapter_index))
+                                               else _driver_adapter_name(kind, adapter_index))
                         if _memory_unreadable(kind):
                             _STATE.unadmitted = kind
-                        device = kind
+                        device, chosen_adapter = kind, adapter_index
                         break
                     except Exception as error:
                         errors.append(f'{kind} adapter {adapter_index}: {type(error).__name__}: {error}')
-                        _LOG.warning('%s provider probe failed for adapter %s', kind,
-                                     adapter_index, exc_info=True)
+                        _LOG.warning('%s provider probe failed for adapter %s', kind, adapter_index, exc_info=True)
                 if device != 'CPU':
                     break
             _STATE.device = device
             _STATE.probe_errors = tuple(errors)
             log_action('neural_provider_selected', provider=_PROVIDER[device],
                        adapter=_STATE.adapter_name or None,
-                       adapter_index=adapter_index if is_accelerator(device) else None,
+                       adapter_index=chosen_adapter if is_accelerator(device) else None,
                        fallback=device == 'CPU', probe_errors=errors)
         return _STATE.device
 
@@ -663,13 +618,14 @@ def _provider(kind, index=0):
         return _PROVIDER[kind], {'device_type': 'GPU'}
     return _PROVIDER[kind]
 
+
 def _is_v4_checkpoint(path) -> bool:
     try:
         info = os.stat(path)
         if info.st_size != V4_ONNX_SIZE:
             return False
-        identity = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
-        return _matches_v4_digest(os.path.abspath(path), identity)
+        return _matches_v4_digest(os.path.abspath(path),
+                                  (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns))
     except (OSError, TypeError, ValueError):
         return False
 
@@ -691,22 +647,15 @@ def estimate_inference_bytes(n, h, w, kind, *, linear_layers: bool = False):
         if kind == 'TORCH_CUDA':
             return n * pixels * 8 + (4 << 20)
         if kind == 'TORCH_MPS':
-            return (v4_torch_workspace_bytes(n, hp, wp, mixed_precision=False)
-                    + n * pixels * 8)
+            return v4_torch_workspace_bytes(n, hp, wp, mixed_precision=False) + n * pixels * 8
         attention = (pixels // 16) * 48 * 4 * (n + 6)
-        return (int(n * pixels * 3 * 4 * (feature_base + 4))
-                + attention
-                + n * pixels * 4 * 4 + 4 * 1024 * 1024)
-    if kind in _NATIVE_TORCH:
-        attention = released_attention_workspace_bytes(n, hp, wp)
-    else:
-        attention = pixels // 16 * 3 * 4 * (n * 64 + n * n)
+        return int(n * pixels * 3 * 4 * (feature_base + 4)) + attention + n * pixels * 4 * 4 + (4 << 20)
+    attention = (released_attention_workspace_bytes(n, hp, wp) if kind in _NATIVE_TORCH
+                 else (pixels // 16) * 3 * 4 * (n * 64 + n * n))
     if kind == 'TENSORRT':
         from core.inference_tensorrt import workspace_bytes
         workspace = workspace_bytes(n, hp, wp)
-    return (int(n * pixels * 3 * 4 * (feature_base + 4))
-            + attention
-            + n * pixels * 4 * 6 + 4 * 1024 * 1024 + workspace)
+    return int(n * pixels * 3 * 4 * (feature_base + 4)) + attention + n * pixels * 4 * 6 + (4 << 20) + workspace
 
 
 def estimate_linear_inference_bytes(n, h, w, kind):
@@ -734,10 +683,6 @@ def _session_key(path, shape, device, threads):
     return (path, stat.st_mtime_ns, stat.st_size, shape, device, adapter, int(threads or 1))
 
 
-OPERATOR_PROFILE_ENV = 'OPENFOCUS_ORT_OPERATOR_PROFILE'
-OPERATOR_PROFILE_DIR_ENV = 'OPENFOCUS_ORT_PROFILE_DIR'
-
-
 def operator_trace_directory():
     """Configured trace directory, or None when operator tracing is off or unusable."""
     if os.environ.get(OPERATOR_PROFILE_ENV) != '1':
@@ -749,8 +694,7 @@ def operator_trace_directory():
     try:
         os.makedirs(directory, exist_ok=True)
     except OSError:
-        _LOG.warning('ONNX Runtime operator traces disabled: cannot use %s', directory,
-                     exc_info=True)
+        _LOG.warning('ONNX Runtime operator traces disabled: cannot use %s', directory, exc_info=True)
         return None
     return directory
 
@@ -766,12 +710,6 @@ def _finish_traced_session(key, session):
         _LOG.warning('Could not finish an ONNX Runtime operator trace\n%s', traceback.format_exc())
 
 
-def _end_trace(key):
-    with _LOCK:
-        session = _STATE.traced.pop(key, None)
-    _finish_traced_session(key, session)
-
-
 def finish_operator_traces():
     """End every open operator trace so ORT writes its file."""
     with _LOCK:
@@ -785,7 +723,6 @@ atexit.register(finish_operator_traces)
 
 
 def _describe_session(key):
-    """Path-free session identity for performance reports."""
     return (os.path.basename(key[0]), tuple(int(v) for v in key[3]), key[4], key[6])
 
 
@@ -811,6 +748,26 @@ def _lookup_session(key):
         return cached, _STATE.generation
 
 
+def _pop_excess_sessions_locked(exclude_key=None):
+    evicted = []
+    while len(_STATE.sessions) >= 2 and (exclude_key is None or exclude_key not in _STATE.sessions):
+        evicted_key, evicted_sess = _STATE.sessions.popitem(last=False)
+        evicted.append((evicted_key, evicted_sess, _STATE.traced.pop(evicted_key, None)))
+    return evicted
+
+
+def _finish_evicted(evicted, *, log_shape=None, profile=None):
+    while evicted:
+        evicted_key, evicted_sess, evicted_traced = evicted.pop(0)
+        _finish_traced_session(evicted_key, evicted_traced)
+        del evicted_sess, evicted_traced
+        if log_shape is not None:
+            _LOG.debug('Neural session evicted shape=%s device=%s threads=%s for shape=%s',
+                       evicted_key[3], evicted_key[4], evicted_key[6], log_shape)
+        if profile is not None and profile.enabled:
+            profile.session_evicted(_describe_session(evicted_key))
+
+
 def _session(path, shape, device, threads):
     import onnxruntime as ort
     path = os.path.abspath(path)
@@ -824,54 +781,22 @@ def _session(path, shape, device, threads):
         profile.session_lookup(_describe_session(key), cached is not None)
     if cached is not None:
         return cached
-    evicted_items = []
     with _LOCK:
-        while len(_STATE.sessions) >= 2:
-            evicted_key, evicted_sess = _STATE.sessions.popitem(last=False)
-            evicted_traced = _STATE.traced.pop(evicted_key, None)
-            evicted_items.append((evicted_key, evicted_sess, evicted_traced))
-    while evicted_items:
-        evicted_key, evicted_sess, evicted_traced = evicted_items.pop(0)
-        _finish_traced_session(evicted_key, evicted_traced)
-        del evicted_sess, evicted_traced
-        _LOG.debug('Neural session evicted shape=%s device=%s threads=%s for shape=%s',
-                   evicted_key[3], evicted_key[4], evicted_key[6], shape)
-        if profile.enabled:
-            profile.session_evicted(_describe_session(evicted_key))
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = max(1, int(threads or 1))
-    if device == 'CPU':
-        # Buffer reuse keeps a buffer allocated from the first tensor
-        # planned into it until the last one, so a run held about 2.5
-        # times the memory it holds without reuse, and took longer.
-        # Without reuse, the first run of a shape allocates each tensor
-        # separately. The arena keeps that run fast, and _CpuSession
-        # asks it to release its unused memory when every run ends.
-        options.enable_mem_reuse = False
-    else:
-        options.enable_cpu_mem_arena = False
+        evicted = _pop_excess_sessions_locked()
+    _finish_evicted(evicted, log_shape=shape, profile=profile)
+
     trace_directory = operator_trace_directory() if device == 'CPU' else None
+    prefix = None
     if device != 'CPU':
-        options.enable_profiling = True
-        options.profile_file_prefix = os.path.join(
-            tempfile.gettempdir(), 'openfocus-ort-' + uuid.uuid4().hex)
+        prefix = os.path.join(tempfile.gettempdir(), 'openfocus-ort-' + uuid.uuid4().hex)
     elif trace_directory is not None:
-        options.enable_profiling = True
-        options.profile_file_prefix = os.path.join(
-            trace_directory, 'openfocus-ort-{}-t{}-{}'.format(
-                'x'.join(str(int(v)) for v in shape), options.intra_op_num_threads,
-                uuid.uuid4().hex[:8]))
-    for name, value in zip(('layers', 'height', 'width'), shape):
-        options.add_free_dimension_override_by_name(name, int(value))
-    if device == 'DIRECTML':
-        options.enable_mem_pattern = False
-        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-    provider = _provider(device, adapter if device == 'DIRECTML' else 0)
+        prefix = os.path.join(
+            trace_directory,
+            f"openfocus-ort-{'x'.join(str(int(v)) for v in shape)}-t{max(1, int(threads or 1))}-{uuid.uuid4().hex[:8]}")
     constructed = time.perf_counter_ns() if profile.enabled else 0
-    session = ort.InferenceSession(path, sess_options=options,
-                                   providers=[provider, 'CPUExecutionProvider']
-                                   if device != 'CPU' else ['CPUExecutionProvider'])
-    session.disable_fallback()
+    session, options = _create_ort_session(
+        ort, path, shape, device, threads, adapter if device == 'DIRECTML' else 0,
+        profile_prefix=prefix, probe=False)
     if profile.enabled:
         constructed = time.perf_counter_ns() - constructed
     if device != 'CPU' and _PROVIDER[device] not in session.get_providers():
@@ -886,9 +811,8 @@ def _session(path, shape, device, threads):
             digest.update(block)
     if profile.enabled:
         profile.session_built(time.perf_counter_ns() - hashed, constructed)
-    log_action('neural_session', checkpoint=os.path.basename(path),
-               checkpoint_sha256=digest.hexdigest(), provider=_PROVIDER[device],
-               adapter=display_name(device), adapter_index=adapter,
+    log_action('neural_session', checkpoint=os.path.basename(path), checkpoint_sha256=digest.hexdigest(),
+               provider=_PROVIDER[device], adapter=display_name(device), adapter_index=adapter,
                shape=shape, threads=options.intra_op_num_threads)
     raw_traced = None
     if device != 'CPU':
@@ -899,13 +823,9 @@ def _session(path, shape, device, threads):
         run_options = ort.RunOptions()
         run_options.add_run_config_entry('memory.enable_memory_arena_shrinkage', 'cpu:0')
         session = _CpuSession(session, run_options)
-    extra_evicted = []
     with _LOCK:
         if _STATE.generation == gen:
-            while len(_STATE.sessions) >= 2 and key not in _STATE.sessions:
-                evicted_key, evicted_sess = _STATE.sessions.popitem(last=False)
-                evicted_traced = _STATE.traced.pop(evicted_key, None)
-                extra_evicted.append((evicted_key, evicted_sess, evicted_traced))
+            extra_evicted = _pop_excess_sessions_locked(exclude_key=key)
             if raw_traced is not None:
                 old_traced = _STATE.traced.pop(key, None)
                 if old_traced is not None:
@@ -913,30 +833,25 @@ def _session(path, shape, device, threads):
                 _STATE.traced[key] = raw_traced
             _STATE.sessions[key] = session
             _STATE.sessions.move_to_end(key)
-        elif raw_traced is not None:
-            extra_evicted.append((key, None, raw_traced))
-    while extra_evicted:
-        evicted_key, evicted_sess, evicted_traced = extra_evicted.pop(0)
-        _finish_traced_session(evicted_key, evicted_traced)
-        del evicted_sess, evicted_traced
+        else:
+            extra_evicted = [(key, None, raw_traced)] if raw_traced is not None else []
+    _finish_evicted(extra_evicted)
     return session
 
 
 def _log_session_failure(shape, session, device):
-    """Record bounded failure context without paths or exception text."""
     try:
         from utils.memory import failure_memory_snapshot
         details = failure_memory_snapshot()
         details['shape'] = [int(value) for value in shape]
         if device in _PROVIDER:
             details['requested_provider'] = _PROVIDER[device]
-        actual = ('CPU' if session is not None and device == 'CPU'
-                  else getattr(session, 'actual_device', None))
+        actual = 'CPU' if session is not None and device == 'CPU' else getattr(session, 'actual_device', None)
         if actual in _PROVIDER:
             details['provider'] = _PROVIDER[actual]
         log_action('neural_session_failure', **details)
     except Exception:
-        pass
+        _LOG.debug('Could not log neural session failure', exc_info=True)
 
 
 def _mark_cpu_fallback():
@@ -971,8 +886,7 @@ def candidate_devices(device, *, probe_ort=True):
         pack = _STATE.job_pack if _STATE.job_pack is not None else _STATE.pack
         yield device
         if pack:
-            yield from (kind for kind in _NATIVE_ORDER[_NATIVE_ORDER.index(device) + 1:]
-                        if kind in pack[0])
+            yield from (kind for kind in _NATIVE_ORDER[_NATIVE_ORDER.index(device) + 1:] if kind in pack[0])
         device = resolve_ort_device() if probe_ort else _STATE.device
     if device in _ORT_ORDER:
         yield device
@@ -1012,8 +926,7 @@ def _worker_covers_cuda_tile(path, shape):
     if tile is None:
         return False
     model, (layers, height, width) = tile
-    n, hp, wp = shape
-    return model == path and layers == n and hp <= height and wp <= width
+    return model == path and layers == shape[0] and shape[1] <= height and shape[2] <= width
 
 
 def _memory_refusal(path, shape, device, threads, *, reclaim=True):
@@ -1049,11 +962,10 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
         if session is not None and session.actual_device == device:
             return None
         del session
-    required = (estimate_linear_device_bytes(*shape, device) if linear_layers else
-                estimate_inference_bytes(*shape, device) + n * hp * wp * 24)
+    required = (estimate_linear_device_bytes(*shape, device) if linear_layers
+                else estimate_inference_bytes(*shape, device) + n * hp * wp * 24)
     pool = 'TORCH_CUDA' if device in _NVIDIA_NATIVE else device
-    limit = (_STATE.job_vram_limit[1] if _STATE.job_vram_limit is not None and _STATE.job_vram_limit[0] == pool
-             else None)
+    limit = _STATE.job_vram_limit[1] if (_STATE.job_vram_limit is not None and _STATE.job_vram_limit[0] == pool) else None
     if limit is not None and required > limit:
         return f'GPU memory plan budget {limit} bytes, requires {required}'
     if device == 'TORCH_CUDA' and _worker_covers_cuda_tile(path, shape):
@@ -1066,17 +978,15 @@ def _memory_refusal(path, shape, device, threads, *, reclaim=True):
     _record_admission(device, snapshot)
     if _vram_unknown(snapshot):
         return 'free GPU memory could not be read'
-    budget = vram_budget(snapshot)
-    if limit is not None:
-        budget = min(budget, limit)
+    budget = min(vram_budget(snapshot), limit) if limit is not None else vram_budget(snapshot)
     if required > budget:
         return f'GPU memory budget {budget} bytes, requires {required}'
     return None
 
 
 def _run_ort(planes, path, device, threads, should_cancel, profile):
-    from fusion_methods.neural_common import cancel
     from core.registration import RegistrationCancelled
+    from fusion_methods.neural_common import cancel
     session = None
     try:
         with profile.stage('session.acquire'):
@@ -1093,26 +1003,21 @@ def _run_ort(planes, path, device, threads, should_cancel, profile):
 
 
 def _admit_native_pack():
-    """Return a consistent (generation, pack) snapshot, refreshing outside _LOCK if needed."""
     from fusion_methods.inference_client import WorkerLost
-
-    with _LOCK:
-        gen = _STATE.generation
-        pack = _STATE.job_pack if _STATE.job_pack is not None else _STATE.pack
-    if pack is None:
-        refresh_accelerator_pack()
+    for attempt in range(2):
         with _LOCK:
             gen = _STATE.generation
             pack = _STATE.job_pack if _STATE.job_pack is not None else _STATE.pack
+        if pack is not None or attempt == 1:
+            break
+        refresh_accelerator_pack()
     if not pack or not pack[1]:
         raise WorkerLost('Optional accelerator pack is unavailable')
     return gen, pack
 
 
 def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profile):
-    """Checkout or start the native worker process and validate device availability."""
-    from fusion_methods.inference_client import Worker, WorkerLost, WorkerError
-
+    from fusion_methods.inference_client import Worker, WorkerError, WorkerLost
     with _LOCK:
         if _STATE.worker_failure:
             raise WorkerLost(_STATE.worker_failure)
@@ -1121,74 +1026,46 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
         raise FileNotFoundError(path)
     while True:
         with _LOCK:
-            if _STATE.generation != gen:
-                re_admit = True
-            else:
-                re_admit = False
-                need_checkout = (
-                    _STATE.v4_cuda_cancel is not None
-                    and _STATE.idle_v4_cuda is not None
-                    and device == 'TORCH_CUDA'
-                    and _STATE.worker is None
-                )
-        if re_admit:
-            gen, job_pack = _admit_native_pack()
-            continue
+            need_checkout = (_STATE.generation == gen and _STATE.v4_cuda_cancel is not None
+                             and _STATE.idle_v4_cuda is not None and device == 'TORCH_CUDA'
+                             and _STATE.worker is None)
         if need_checkout:
             _checkout_v4_cuda_worker()
         with _LOCK:
             if _STATE.generation != gen:
-                re_admit = True
+                worker, re_admit = None, True
             else:
+                re_admit = False
                 worker = _STATE.worker
-                if worker is not None and _STATE.job_pack is None:
-                    _STATE.job_pack = _STATE.pack if _STATE.pack is not None else job_pack
+                if worker is not None:
+                    if _STATE.job_pack is None:
+                        _STATE.job_pack = _STATE.pack if _STATE.pack is not None else job_pack
+                elif _STATE.job_pack is not None:
+                    job_pack = _STATE.job_pack
+                elif _STATE.pack is None:
+                    re_admit = True
+                elif not _STATE.pack[1]:
+                    raise WorkerLost('Optional accelerator pack is unavailable')
+                else:
+                    job_pack = _STATE.job_pack = _STATE.pack
+            ram_limit = _STATE.job_ram_limit
         if re_admit:
             gen, job_pack = _admit_native_pack()
             continue
-        if worker is not None and device == 'TENSORRT' and device not in worker.backends:
-            finish_inference_job()
-            continue
         if worker is not None:
+            if device == 'TENSORRT' and device not in worker.backends:
+                finish_inference_job()
+                continue
             break
         if device in VRAM_GATED_KINDS:
             from core.resource_policy import require_memory
-            with _LOCK:
-                ram_limit = _STATE.job_ram_limit
             require_memory(native_startup_bytes(device) + int(host_bytes), None, ram_limit)
-        re_admit = False
-        with _LOCK:
-            if _STATE.generation != gen:
-                re_admit = True
-            else:
-                worker = _STATE.worker
-                if worker is None:
-                    if _STATE.job_pack is not None:
-                        job_pack = _STATE.job_pack
-                    elif _STATE.pack is None:
-                        re_admit = True
-                    elif not _STATE.pack[1]:
-                        raise WorkerLost('Optional accelerator pack is unavailable')
-                    else:
-                        job_pack = _STATE.pack
-                        _STATE.job_pack = job_pack
-        if re_admit:
-            gen, job_pack = _admit_native_pack()
-            continue
-        if worker is not None:
-            break
-        command = _worker_command_for_device(job_pack, device)
-        worker = Worker(command, should_cancel)
+        worker = Worker(_worker_command_for_device(job_pack, device), should_cancel)
         published = False
         with _LOCK:
-            if (
-                _STATE.generation == gen
-                and _STATE.worker is None
-                and (_STATE.job_pack == job_pack or (_STATE.job_pack is None and _STATE.pack == job_pack))
-            ):
-                _STATE.worker = worker
-                _STATE.job_pack = job_pack
-                published = True
+            if (_STATE.generation == gen and _STATE.worker is None
+                    and (_STATE.job_pack == job_pack or (_STATE.job_pack is None and _STATE.pack == job_pack))):
+                _STATE.worker, _STATE.job_pack, published = worker, job_pack, True
         if not published:
             worker.close()
             raise _RuntimeResetError('Inference runtime was reset during worker startup')
@@ -1204,9 +1081,21 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
     return worker
 
 
+def _handle_worker_lost(exc, worker, gen):
+    message = str(exc)
+    with _LOCK:
+        owns_worker = worker is not None and _STATE.worker is worker
+        same_gen = _STATE.generation == gen
+        if owns_worker or same_gen:
+            _STATE.worker_failure = message
+    if owns_worker or same_gen:
+        finish_inference_job()
+    return message
+
+
 def _run_native(planes, path, device, should_cancel, profile):
-    from fusion_methods.inference_client import WorkerLost
     from core.inference_pack import pack_root
+    from fusion_methods.inference_client import WorkerLost
     with _LOCK:
         gen = _STATE.generation
     worker = None
@@ -1225,15 +1114,7 @@ def _run_native(planes, path, device, should_cancel, profile):
     except (FileNotFoundError, _RuntimeResetError):
         raise
     except (WorkerLost, OSError) as exc:
-        message = str(exc)
-        with _LOCK:
-            owns_worker = worker is not None and _STATE.worker is worker
-            same_gen = _STATE.generation == gen
-            if owns_worker or same_gen:
-                _STATE.worker_failure = message
-        if owns_worker or same_gen:
-            finish_inference_job()
-        raise WorkerLost(message) from None
+        raise WorkerLost(_handle_worker_lost(exc, worker, gen)) from None
 
 
 def _record_fallback(device, shape, reason):
@@ -1256,20 +1137,38 @@ class _RuntimeResetError(RuntimeError):
 def _is_memory_failure(error):
     if isinstance(error, MemoryError):
         return True
-    if isinstance(error, UnicodeDecodeError):
-        # The Windows provider can return localized driver text in the system
-        # code page. ONNX Runtime's Python exception still holds the HRESULT.
-        message = error.object.decode('ascii', errors='ignore')
-    else:
-        message = str(error)
-    message = message.lower()
-    return any(marker in message for marker in ('8007000e', 'out of memory',
-                                                  'failed to allocate', 'bad_alloc'))
+    message = (error.object.decode('ascii', errors='ignore') if isinstance(error, UnicodeDecodeError)
+               else str(error)).lower()
+    return any(marker in message for marker in ('8007000e', 'out of memory', 'failed to allocate', 'bad_alloc'))
+
+
+def _record_inference_success(model, shape, device, threads, profile, *,
+                              worker=None, update_cuda_tile=False, locked=False):
+    def _update():
+        if device not in _STATE.job_devices:
+            _STATE.job_devices.append(device)
+        _STATE.actual_device = device
+        if is_accelerator(device):
+            _STATE.job_accelerator = device
+        checkpoint_name = os.path.basename(model)
+        _STATE.actual_checkpoint = checkpoint_name
+        if update_cuda_tile and (worker is None or _STATE.worker is worker) and not _worker_covers_cuda_tile(model, shape):
+            _STATE.worker_cuda_tile = model, shape
+        return checkpoint_name
+
+    with (_LOCK if locked else nullcontext()):
+        checkpoint_name = _update()
+    if profile.enabled:
+        profile.session_run((checkpoint_name, tuple(int(v) for v in shape), device, int(threads or 1)))
+        profile.add('threads', 'session_intra_op', max(1, int(threads or 1)))
+        profile.add('render', 'actual_provider', _PROVIDER.get(device, device))
+    return checkpoint_name
 
 
 def logits(planes, path, device, threads, should_cancel=None):
-    from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, cancel
     from core.registration import RegistrationCancelled
+    from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, cancel
+
     cancel(should_cancel)
     h, w = planes.shape[-2:]
     ph, pw = (-h) % ATTENTION_PAD_ALIGN, (-w) % ATTENTION_PAD_ALIGN
@@ -1278,12 +1177,11 @@ def logits(planes, path, device, threads, should_cancel=None):
         planes = np.pad(planes, ((0, 0), (0, 0), (0, ph), (0, pw)), mode=mode)
     planes = np.ascontiguousarray(planes, dtype=np.float32)
     shape = planes.shape[1:]
-    requested = device
-    model = os.path.abspath(path)
+    requested, model = device, os.path.abspath(path)
     linear_layers = _is_v4_checkpoint(model)
+    retry_block = _STATE.job_retry_block if linear_layers else None
     profile = _profile()
-    placed_on_cpu = None
-    memory_failure = None
+    placed_on_cpu = memory_failure = None
     for device in candidate_devices(requested):
         cancel(should_cancel)
         with _LOCK:
@@ -1307,13 +1205,12 @@ def logits(planes, path, device, threads, should_cancel=None):
                 raise NeuralTileMemoryError(_STATE.job_retry_block, memory_failure)
             if linear_layers or requested != 'CPU':
                 from core.resource_policy import ResourceLimitError, probe_memory, require_memory
-
                 required = estimate_inference_bytes(*shape, device, linear_layers=linear_layers)
                 try:
                     require_memory(required, probe_memory(), _STATE.job_ram_limit)
                 except ResourceLimitError as exc:
-                    if linear_layers and _STATE.job_retry_block is not None:
-                        raise NeuralTileMemoryError(_STATE.job_retry_block, str(exc)) from exc
+                    if retry_block is not None:
+                        raise NeuralTileMemoryError(retry_block, str(exc)) from exc
                     raise
             if requested != 'CPU':
                 _mark_cpu_fallback()
@@ -1321,29 +1218,24 @@ def logits(planes, path, device, threads, should_cancel=None):
         reset_invalidated = False
         if reason is None:
             try:
-                if device in _NATIVE_ORDER:
-                    result, actual = _run_native(planes, model, device, should_cancel, profile)
-                else:
-                    result, actual = _run_ort(planes, path, device, threads, should_cancel, profile)
+                result, actual = (_run_native(planes, model, device, should_cancel, profile)
+                                  if device in _NATIVE_ORDER
+                                  else _run_ort(planes, path, device, threads, should_cancel, profile))
                 if actual == device:
                     break
-                placed_on_cpu = result
-                reason = 'all graph nodes were placed on CPU'
+                placed_on_cpu, reason = result, 'all graph nodes were placed on CPU'
             except (RegistrationCancelled, FileNotFoundError, PermissionError):
                 raise
             except _RuntimeResetError:
-                reason = 'inference runtime was reset during worker startup'
-                reset_invalidated = True
+                reason, reset_invalidated = 'inference runtime was reset during worker startup', True
             except Exception as exc:
                 if device == 'CPU':
-                    if linear_layers and _STATE.job_retry_block is not None and _is_memory_failure(exc):
-                        raise NeuralTileMemoryError(_STATE.job_retry_block, str(exc)) from exc
+                    if retry_block is not None and _is_memory_failure(exc):
+                        raise NeuralTileMemoryError(retry_block, str(exc)) from exc
                     raise
                 from fusion_methods.inference_client import WorkerError
-                if _is_memory_failure(exc):
-                    reason = 'inference ran out of memory'
-                else:
-                    reason = str(exc) if isinstance(exc, WorkerError) else f'inference failed ({type(exc).__name__})'
+                reason = ('inference ran out of memory' if _is_memory_failure(exc)
+                          else (str(exc) if isinstance(exc, WorkerError) else f'inference failed ({type(exc).__name__})'))
                 _LOG.warning('%s inference failed for %s %s\n%s', device, os.path.basename(path),
                              shape, traceback.format_exc())
         if reason.startswith(('GPU memory', 'Host memory', 'inference ran out of memory')):
@@ -1358,26 +1250,12 @@ def logits(planes, path, device, threads, should_cancel=None):
             _clear_sessions()
             if device in _NATIVE_ORDER and _STATE.worker is not None:
                 finish_inference_job()
-    if device not in _STATE.job_devices:
-        _STATE.job_devices.append(device)
-    _STATE.actual_device = device
-    if is_accelerator(device):
-        _STATE.job_accelerator = device
-    checkpoint_name = os.path.basename(model)
-    _STATE.actual_checkpoint = checkpoint_name
-    if profile.enabled:
-        profile.session_run((checkpoint_name, tuple(int(v) for v in shape), device,
-                             int(threads or 1)))
-        profile.add('threads', 'session_intra_op', max(1, int(threads or 1)))
-        profile.add('render', 'actual_provider', _PROVIDER.get(device, device))
+    checkpoint_name = _record_inference_success(model, shape, device, threads, profile)
     _LOG.debug('Neural inference checkpoint=%s provider=%s adapter=%s shape=%s output=%s fallback=%s',
                checkpoint_name, _PROVIDER.get(device, device), display_name(device), shape,
                result.shape, _STATE.fallback_cpu)
     cancel(should_cancel)
     return result[..., :h, :w]
-
-
-_IN_NEURAL_WORKER = threading.local()
 
 
 def _shutdown_neural_pool():
@@ -1408,8 +1286,7 @@ def run_neural_tasks(workers, items, fn):
     items = list(items)
     if workers <= 1 or len(items) <= 1 or getattr(_IN_NEURAL_WORKER, 'active', False):
         return [fn(item) for item in items]
-    target = min(workers, len(items))
-    pool = _get_neural_pool(target)
+    pool = _get_neural_pool(min(workers, len(items)))
 
     def _run(item):
         _IN_NEURAL_WORKER.active = True
@@ -1429,7 +1306,7 @@ def run_neural_tasks(workers, items, fn):
                     still_current = _STATE.neural_pool is pool
                 if still_current:
                     raise
-                pool = _get_neural_pool(target)
+                pool = _get_neural_pool(min(workers, len(items)))
     results = [None] * len(items)
     first_exc = None
     try:
@@ -1466,24 +1343,21 @@ _DEFAULT_SOFTMAX_INPLACE = softmax_inplace
 
 
 def _run_softmax_inplace(x, threads=1):
+    from fusion_methods.neural_common import clamp_threads, run_neural_ranges
     if softmax_inplace is not _DEFAULT_SOFTMAX_INPLACE:
         return softmax_inplace(x)
-    if x.ndim == 4 and x.shape[2] >= 1 and x.shape[1] >= 1 and x.shape[3] >= 1:
+    if x.ndim == 4 and min(x.shape[1:]) >= 1:
         h = x.shape[2]
         row_bytes = max(1, x.shape[0] * x.shape[1] * x.shape[3] * x.itemsize)
         strip_rows = max(1, min(h, (1 << 20) // row_bytes))
-        workers = max(1, min(8, int(threads or 1)))
+        workers = clamp_threads(threads)
 
         def _softmax_band(rng):
-            y0, y1 = rng
-            for top in range(y0, y1, strip_rows):
-                _softmax_slice(x[:, :, top:min(y1, top + strip_rows), :])
+            for top in range(rng[0], rng[1], strip_rows):
+                _softmax_slice(x[:, :, top:min(rng[1], top + strip_rows), :])
 
         if workers > 1 and x.size >= 262144 and h >= 2:
-            parts = min(workers, h)
-            step = (h + parts - 1) // parts
-            ranges = [(y0, min(h, y0 + step)) for y0 in range(0, h, step)]
-            run_neural_tasks(workers, ranges, _softmax_band)
+            run_neural_ranges(workers, h, _softmax_band)
             return x
         if x.size >= 65536 and strip_rows < h:
             _softmax_band((0, h))
@@ -1506,9 +1380,7 @@ def _resize_antialias(planes, scale, should_cancel=None):
 
 def _resize_antialias_impl(planes, scale, should_cancel, workers):
     from fusion_methods.neural_common import StackMFFKernelUnavailable, cancel, load_stackmff_kernels
-
-    if (planes.ndim == 4 and planes.dtype == np.float32 and planes.size >= 65536
-            and min(planes.shape[-2:]) > 1):
+    if planes.ndim == 4 and planes.dtype == np.float32 and planes.size >= 65536 and min(planes.shape[-2:]) > 1:
         cancel(should_cancel)
         kernels = load_stackmff_kernels()
         if kernels is not None:
@@ -1516,10 +1388,8 @@ def _resize_antialias_impl(planes, scale, should_cancel, workers):
                 return _resize_antialias_native(planes, scale, should_cancel, workers, kernels)
             except StackMFFKernelUnavailable:
                 pass
-
     h, w = planes.shape[-2:]
-    if (scale == 0.75 and planes.dtype == np.float32 and h and w
-            and h % 4 == 0 and w % 4 == 0):
+    if scale == 0.75 and planes.dtype == np.float32 and h and w and h % 4 == 0 and w % 4 == 0:
         return _resize_three_quarters(planes, should_cancel)
     return _resize_triangle(planes, scale, should_cancel)
 
@@ -1538,8 +1408,7 @@ def _resize_triangle(planes, scale, should_cancel=None):
         dst = np.empty(src.shape[:-1] + (new,), dtype=np.float32)
         for i in range(new):
             cancel(should_cancel)
-            center = (i + 0.5) / scale - 0.5
-            radius = max(1.0, 1.0 / scale)
+            center, radius = (i + 0.5) / scale - 0.5, max(1.0, 1.0 / scale)
             first = max(0, int(np.floor(center - radius)) + 1)
             last = min(old, int(np.ceil(center + radius)))
             weights = np.maximum(0, 1 - np.abs(np.arange(first, last) - center) / radius).astype(np.float32)
@@ -1550,39 +1419,27 @@ def _resize_triangle(planes, scale, should_cancel=None):
 
 
 def _resize_antialias_native(planes, scale, should_cancel, workers, kernels):
-    from fusion_methods.neural_common import cancel
-
+    from fusion_methods.neural_common import cancel, run_neural_ranges
     batches, layers, height, width = planes.shape
-    y_taps = kernels.precompute_antialias_taps(height, scale)
-    x_taps = kernels.precompute_antialias_taps(width, scale)
+    y_taps, x_taps = kernels.precompute_antialias_taps(height, scale), kernels.precompute_antialias_taps(width, scale)
     out_h, out_w = len(y_taps[0]), len(x_taps[0])
     out = np.empty((batches, layers, out_h, out_w), dtype=np.float32)
     row_block = min(out_h, max(1, (1024 * 1024) // width))
     layer_block = min(8, max(1, (1024 * 1024) // (width * row_block)))
 
-    def resize_range(batch, start, stop):
+    def resize_range(batch, rng):
         scratch = np.empty(width, dtype=np.float32)
-        for first in range(start, stop, layer_block):
-            last = min(stop, first + layer_block)
+        for first in range(rng[0], rng[1], layer_block):
+            last = min(rng[1], first + layer_block)
             for top in range(0, out_h, row_block):
                 cancel(should_cancel)
-                kernels.resize_antialias_range(
-                    planes, batch, first, last, *y_taps, *x_taps, out,
-                    top, min(out_h, top + row_block), scratch)
+                kernels.resize_antialias_range(planes, batch, first, last, *y_taps, *x_taps, out,
+                                               top, min(out_h, top + row_block), scratch)
 
-    if workers > 1 and layers >= 8:
-        step = (layers + workers - 1) // workers
-        starts = range(0, layers, step)
-        for batch in range(batches):
-            cancel(should_cancel)
-
-            def resize_partition(start, batch=batch):
-                resize_range(batch, start, min(layers, start + step))
-
-            run_neural_tasks(workers, starts, resize_partition)
-    else:
-        for batch in range(batches):
-            resize_range(batch, 0, layers)
+    for batch in range(batches):
+        cancel(should_cancel)
+        run_neural_ranges(workers, layers, lambda rng, b=batch: resize_range(b, rng),
+                          parallel=workers > 1 and layers >= 8)
     cancel(should_cancel)
     return out
 
@@ -1591,24 +1448,14 @@ _DEFAULT_RESIZE_ANTIALIAS = _resize_antialias
 
 
 def _run_resize_antialias(planes, scale, should_cancel=None, threads=1):
+    from fusion_methods.neural_common import clamp_threads
     if _resize_antialias is not _DEFAULT_RESIZE_ANTIALIAS:
         return _resize_antialias(planes, scale, should_cancel)
-    workers = max(1, min(8, int(threads or 1)))
-    return _resize_antialias_impl(planes, scale, should_cancel, workers)
+    return _resize_antialias_impl(planes, scale, should_cancel, clamp_threads(threads))
 
 
 def _resize_three_quarters_axis(source, dest, should_cancel):
-    """Reduce the first axis by 3/4: four input rows make three output rows.
-
-    These are the weights `_resize_triangle` computes at this scale. Output
-    centers repeat at input offsets 1/6, 3/2 and 17/6 with radius 4/3, so the
-    outer two outputs also read one row of the neighbouring group. At either
-    end of the axis that row is missing, and renormalizing the two remaining
-    taps gives 7/10 and 3/10. Products are summed in input order, which keeps
-    every float32 result identical to the general filter.
-    """
     from fusion_methods.neural_common import cancel
-
     a, b, c, d = (source[offset::4] for offset in range(4))
     dest[0] = a[0] * 0.7 + b[0] * 0.3
     dest[-1] = c[-1] * 0.3 + d[-1] * 0.7
@@ -1627,11 +1474,6 @@ def _resize_three_quarters_axis(source, dest, should_cancel):
 
 
 def _resize_three_quarters(planes, should_cancel=None):
-    """`_resize_triangle` at 3/4 scale for float32 planes of whole four-row groups.
-
-    Each plane is finished before the next starts, so the intermediate
-    vertical pass is one plane however deep the stack is.
-    """
     from fusion_methods.neural_common import cancel
     cancel(should_cancel)
     h, w = planes.shape[-2:]
@@ -1646,9 +1488,21 @@ def _resize_three_quarters(planes, should_cancel=None):
     return result
 
 
+def _run_layer_scratch(scratch_workers, n_layers, h, w, fn, cancel_fn):
+    from fusion_methods.neural_common import run_neural_ranges
+
+    def _worker(rng):
+        scratch = np.empty((h, w), np.float32)
+        for n in range(rng[0], rng[1]):
+            cancel_fn()
+            fn(n, scratch)
+
+    run_neural_ranges(scratch_workers, n_layers, _worker, parallel=scratch_workers > 1 and n_layers >= 8)
+
+
 def probabilities(planes, path, device, threads, sigma, cancel=None, *, dual_scale=True, scales=None):
     from fusion_methods.neural_common import (
-        StackMFFKernelUnavailable, cancel as check, load_stackmff_kernels,
+        StackMFFKernelUnavailable, cancel as check, clamp_threads, load_stackmff_kernels, run_neural_ranges,
     )
     if scales is None:
         infer_scales = (1.0, 0.75) if dual_scale else (1.0,)
@@ -1658,65 +1512,28 @@ def probabilities(planes, path, device, threads, sigma, cancel=None, *, dual_sca
             raise ValueError(f'Invalid inference scales: {scales!r}')
     profile = _profile()
     h, w = planes.shape[-2:]
-    workers = max(1, min(8, int(threads or 1)))
-    if len(infer_scales) == 1 and abs(infer_scales[0] - 1.0) < 1e-6:
-        with profile.stage('logits.full'):
-            p = logits(planes, path, device, threads, cancel)
-        with profile.stage('softmax.full'):
-            p = _run_softmax_inplace(p, workers)
-        check(cancel)
-        n_layers = p.shape[1]
-        spatial_px = h * w
-        scratch_workers = min(workers, max(1, (32 << 20) // max(1, spatial_px * 4)))
-        if spatial_px <= 4096:
-            scratch_workers = min(4, scratch_workers)
-    elif infer_scales == (1.0, 0.75):
-        with profile.stage('logits.full'):
-            p = logits(planes, path, device, threads, cancel)
-        with profile.stage('softmax.full'):
-            p = _run_softmax_inplace(p, workers)
-        check(cancel)
-        n_layers = p.shape[1]
-        spatial_px = h * w
-        scratch_workers = min(workers, max(1, (32 << 20) // max(1, spatial_px * 4)))
-        if spatial_px <= 4096:
-            scratch_workers = min(4, scratch_workers)
-        with profile.stage('resize.0.75'):
-            small = _run_resize_antialias(planes, 0.75, cancel, workers)
-        with profile.stage('logits.reduced'):
-            q = logits(small, path, device, threads, cancel)
-        del small
-        with profile.stage('softmax.reduced'):
-            q = _run_softmax_inplace(q, workers)
-        with profile.stage('upsample_combine'):
-            if scratch_workers > 1 and n_layers >= 8:
-                step = (n_layers + scratch_workers - 1) // scratch_workers
-                ranges = [(n0, min(n_layers, n0 + step)) for n0 in range(0, n_layers, step)]
+    workers = clamp_threads(threads)
+    standard_dual = infer_scales == (1.0, 0.75)
+    standard_single = len(infer_scales) == 1 and abs(infer_scales[0] - 1.0) < 1e-6
 
-                def _upsample_range(rng_pair):
-                    scratch = np.empty((h, w), np.float32)
-                    for n in range(*rng_pair):
-                        check(cancel)
-                        cv2.resize(q[0, n], (w, h), dst=scratch, interpolation=cv2.INTER_LINEAR)
-                        p[0, n] += scratch
-                        p[:, n] *= np.float32(0.5)
+    def _run_scale(scale, resize_stage, logit_stage, softmax_stage):
+        with (profile.stage(resize_stage) if resize_stage else nullcontext()):
+            scaled = planes if abs(scale - 1.0) < 1e-6 else _run_resize_antialias(planes, scale, cancel, workers)
+        with (profile.stage(logit_stage) if logit_stage else nullcontext()):
+            q = logits(scaled, path, device, threads, cancel)
+        if scaled is not planes:
+            del scaled
+        with (profile.stage(softmax_stage) if softmax_stage else nullcontext()):
+            return _run_softmax_inplace(q, workers)
 
-                run_neural_tasks(scratch_workers, ranges, _upsample_range)
-            else:
-                scratch = np.empty((h, w), np.float32)
-                for n in range(n_layers):
-                    check(cancel)
-                    cv2.resize(q[0, n], (w, h), dst=scratch, interpolation=cv2.INTER_LINEAR)
-                    p[0, n] += scratch
-                p *= 0.5
-            del q
+    if standard_single or standard_dual:
+        p = _run_scale(1.0, None, 'logits.full', 'softmax.full')
+        check(cancel)
+        q = _run_scale(0.75, 'resize.0.75', 'logits.reduced', 'softmax.reduced') if standard_dual else None
     else:
         acc = None
         for scale in infer_scales:
-            scaled = planes if abs(scale - 1.0) < 1e-6 else _run_resize_antialias(planes, scale, cancel, workers)
-            q = _run_softmax_inplace(logits(scaled, path, device, threads, cancel), workers)
-            if scaled is not planes:
-                del scaled
+            q = _run_scale(scale, None, None, None)
             if q.shape[-2:] != (h, w):
                 up = np.empty((q.shape[0], q.shape[1], h, w), dtype=np.float32)
                 for n in range(q.shape[1]):
@@ -1724,73 +1541,52 @@ def probabilities(planes, path, device, threads, sigma, cancel=None, *, dual_sca
                     up[0, n] = cv2.resize(q[0, n], (w, h), interpolation=cv2.INTER_LINEAR)
                 q = up
             acc = q if acc is None else (acc + q)
-        p = acc / np.float32(len(infer_scales))
+        p, q = acc / np.float32(len(infer_scales)), None
         check(cancel)
-        n_layers = p.shape[1]
-        spatial_px = h * w
-        scratch_workers = min(workers, max(1, (32 << 20) // max(1, spatial_px * 4)))
-        if spatial_px <= 4096:
-            scratch_workers = min(4, scratch_workers)
+
+    n_layers = p.shape[1]
+    sw = min(workers, max(1, (32 << 20) // max(1, h * w * 4)))
+    scratch_workers = min(4, sw) if h * w <= 4096 else sw
+    if q is not None:
+        with profile.stage('upsample_combine'):
+            def _upsample(n, scratch):
+                cv2.resize(q[0, n], (w, h), dst=scratch, interpolation=cv2.INTER_LINEAR)
+                p[0, n] += scratch
+                p[:, n] *= np.float32(0.5)
+
+            _run_layer_scratch(scratch_workers, n_layers, h, w, _upsample, lambda: check(cancel))
+            del q
+
     if sigma:
         with profile.stage('gaussian'):
-            radius = int(3 * sigma + 0.5)
-            ksize = (radius * 2 + 1,) * 2
-            if scratch_workers > 1 and n_layers >= 8:
-                step = (n_layers + scratch_workers - 1) // scratch_workers
-                ranges = [(n0, min(n_layers, n0 + step)) for n0 in range(0, n_layers, step)]
+            ksize = (int(3 * sigma + 0.5) * 2 + 1,) * 2
 
-                def _blur_range(rng_pair):
-                    scratch = np.empty((h, w), np.float32)
-                    for n in range(rng_pair[0], rng_pair[1]):
-                        check(cancel)
-                        cv2.GaussianBlur(p[0, n], ksize, sigma,
-                                         dst=scratch, borderType=cv2.BORDER_REPLICATE)
-                        p[0, n] = scratch
+            def _blur(n, scratch):
+                cv2.GaussianBlur(p[0, n], ksize, sigma, dst=scratch, borderType=cv2.BORDER_REPLICATE)
+                p[0, n] = scratch
 
-                run_neural_tasks(scratch_workers, ranges, _blur_range)
-            else:
-                scratch = np.empty((h, w), np.float32)
-                for n in range(n_layers):
-                    check(cancel)
-                    cv2.GaussianBlur(p[0, n], ksize, sigma,
-                                     dst=scratch, borderType=cv2.BORDER_REPLICATE)
-                    p[0, n] = scratch
+            _run_layer_scratch(scratch_workers, n_layers, h, w, _blur, lambda: check(cancel))
             check(cancel)
             normalized = False
-            kernels = (load_stackmff_kernels()
-                       if p.ndim == 4 and p.dtype == np.float32 and p.flags.c_contiguous
-                       and n_layers >= 1 and h >= 1 and w >= 1
-                       else None)
+            kernels = (load_stackmff_kernels() if p.ndim == 4 and p.dtype == np.float32
+                       and p.flags.c_contiguous and n_layers >= 1 and h >= 1 and w >= 1 else None)
             if kernels is not None:
                 try:
                     parts = (min(workers, h, max(1, (h * w) // 4096))
                              if (workers > 1 and p.size >= 65536 and h >= 2 and h * w >= 8192) else 1)
-                    if parts > 1:
-                        ystep = (h + parts - 1) // parts
-                        yranges = [(y0, min(h, y0 + ystep)) for y0 in range(0, h, ystep)]
-                        run_neural_tasks(parts, yranges,
-                                         lambda rng: kernels.normalize_probs_rows(p, rng[0], rng[1]))
-                    else:
-                        kernels.normalize_probs_rows(p, 0, h)
+                    run_neural_ranges(parts, h, lambda rng: kernels.normalize_probs_rows(p, rng[0], rng[1]))
                     normalized = True
                 except StackMFFKernelUnavailable:
                     pass
             if not normalized:
-                if workers > 1 and p.size >= 65536 and h >= 2:
-                    row_bytes = max(1, p.shape[0] * n_layers * w * p.itemsize)
-                    strip_rows = max(1, min(h, (1 << 20) // row_bytes))
-                    parts = min(workers, h)
-                    ystep = (h + parts - 1) // parts
-                    yranges = [(y0, min(h, y0 + ystep)) for y0 in range(0, h, ystep)]
+                strip_rows = max(1, min(h, (1 << 20) // max(1, p.shape[0] * n_layers * w * p.itemsize)))
 
-                    def _norm_band(rng):
-                        for top in range(rng[0], rng[1], strip_rows):
-                            sub = p[:, :, top:min(rng[1], top + strip_rows), :]
-                            sub /= sub.sum(axis=1, keepdims=True)
+                def _norm_band(rng):
+                    for top in range(rng[0], rng[1], strip_rows):
+                        sub = p[:, :, top:min(rng[1], top + strip_rows), :]
+                        sub /= sub.sum(axis=1, keepdims=True)
 
-                    run_neural_tasks(parts, yranges, _norm_band)
-                else:
-                    p /= p.sum(axis=1, keepdims=True)
+                run_neural_ranges(workers, h, _norm_band, parallel=workers > 1 and p.size >= 65536 and h >= 2)
     check(cancel)
     return p
 
@@ -1801,73 +1597,44 @@ _DEFAULT_RUN_NATIVE = _run_native
 
 def can_use_v4_gpu_direct(model_path, device):
     """True when StackMFF V4 can fuse directly in the native CUDA worker without CPU logit round-trips."""
-    return (
-        device == 'TORCH_CUDA'
-        and bool(model_path)
-        and _is_v4_checkpoint(os.path.abspath(model_path))
-        and logits is _DEFAULT_LOGITS
-        and _run_native is _DEFAULT_RUN_NATIVE
-        and softmax_inplace is _DEFAULT_SOFTMAX_INPLACE
-        and _run_softmax_inplace is _DEFAULT_RUN_SOFTMAX_INPLACE
-    )
+    return (device == 'TORCH_CUDA' and bool(model_path)
+            and _is_v4_checkpoint(os.path.abspath(model_path))
+            and logits is _DEFAULT_LOGITS and _run_native is _DEFAULT_RUN_NATIVE
+            and softmax_inplace is _DEFAULT_SOFTMAX_INPLACE
+            and _run_softmax_inplace is _DEFAULT_RUN_SOFTMAX_INPLACE)
 
 
 def _record_v4_direct_success(model, shape_p, device, threads, profile, *, worker=None):
-    with _LOCK:
-        if device not in _STATE.job_devices:
-            _STATE.job_devices.append(device)
-        _STATE.actual_device = device
-        if is_accelerator(device):
-            _STATE.job_accelerator = device
-        checkpoint_name = os.path.basename(model)
-        _STATE.actual_checkpoint = checkpoint_name
-        if (worker is None or _STATE.worker is worker) and not _worker_covers_cuda_tile(model, shape_p):
-            _STATE.worker_cuda_tile = model, shape_p
-    if profile.enabled:
-        profile.session_run((checkpoint_name, tuple(int(v) for v in shape_p), device,
-                             int(threads or 1)))
-        profile.add('threads', 'session_intra_op', max(1, int(threads or 1)))
-        profile.add('render', 'actual_provider', _PROVIDER.get(device, device))
+    _record_inference_success(model, shape_p, device, threads, profile,
+                              worker=worker, update_cuda_tile=True, locked=True)
 
 
-def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
-                   want_focus=False, threads=1):
+def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *, want_focus=False, threads=1):
     """Execute StackMFF V4 end-to-end inside the native CUDA worker, or return None on fallback."""
     from core.inference_pack import pack_root
     from core.registration import RegistrationCancelled
     from core.resource_policy import ResourceLimitError
     from core.source_frames import resolve_frame
     from fusion_methods.inference_client import WorkerError, WorkerLost
-    from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, cancel
+    from fusion_methods.neural_common import ATTENTION_PAD_ALIGN, cancel, clamp_threads, run_neural_ranges
 
     cancel(should_cancel)
     if not can_use_v4_gpu_direct(model_path, device):
         return None
     model = os.path.abspath(model_path)
-    n = len(frames)
-    h, w = frames[0].shape[:2]
+    n, (h, w) = len(frames), frames[0].shape[:2]
     c = frames[0].shape[2] if frames[0].ndim == 3 else 1
     if c not in (1, 3):
         return None
-    hp = h + (-h) % ATTENTION_PAD_ALIGN
-    wp = w + (-w) % ATTENTION_PAD_ALIGN
-    shape_p = (n, hp, wp)
+    shape_p = (n, h + (-h) % ATTENTION_PAD_ALIGN, w + (-w) % ATTENTION_PAD_ALIGN)
     if (model, shape_p, device) in _STATE.failed_v4_fuse_shapes or (model, shape_p, device) in _STATE.failed_shapes:
         return None
     dtypes = {np.dtype(f.dtype) for f in frames}
-    if dtypes == {np.dtype(np.uint8)}:
-        target_dtype = np.uint8
-    elif dtypes == {np.dtype(np.uint16)}:
-        target_dtype = np.uint16
-    elif dtypes == {np.dtype(np.float32)}:
-        target_dtype = np.float32
-    else:
-        target_dtype = np.float32
-
+    target_dtype = (next(iter(dtypes)).type if len(dtypes) == 1
+                    and next(iter(dtypes)).type in (np.uint8, np.uint16, np.float32) else np.float32)
     in_bytes = n * h * w * c * np.dtype(target_dtype).itemsize
     out_bytes = h * w * (c + int(bool(want_focus))) * 4
-    reason = _memory_refusal(model, shape_p, device, 1)
-    if reason is not None:
+    if _memory_refusal(model, shape_p, device, 1) is not None:
         return None
 
     profile = _profile()
@@ -1879,7 +1646,7 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
             worker = _acquire_native_worker(model, device, in_bytes + out_bytes, shape_p, should_cancel, profile)
         if 'fuse_v4' not in getattr(worker, 'ops', ()):
             return None
-        workers = max(1, min(8, int(threads or 1)))
+        workers = clamp_threads(threads)
         all_nd = all(isinstance(f, np.ndarray) for f in frames)
 
         def _pack_frame(idx, dst):
@@ -1891,49 +1658,26 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
                 np.copyto(dst[idx], src)
 
         def _fill(mapped_in):
-            if workers > 1 and all_nd and n >= 4:
-                step = (n + workers - 1) // workers
-                ranges = [(i0, min(n, i0 + step)) for i0 in range(0, n, step)]
-
-                def _pack_range(rng):
-                    for i in range(rng[0], rng[1]):
-                        cancel(should_cancel)
-                        _pack_frame(i, mapped_in)
-
-                run_neural_tasks(workers, ranges, _pack_range)
-            else:
-                for i in range(n):
+            def _pack_range(rng):
+                for i in range(rng[0], rng[1]):
                     cancel(should_cancel)
                     _pack_frame(i, mapped_in)
 
+            run_neural_ranges(workers, n, _pack_range, parallel=workers > 1 and all_nd and n >= 4)
+
         with profile.stage('session.run'):
             fused, focus = worker.fuse_v4(
-                device, model, None, pack_root() / 'engine-cache',
-                mode=mode, sigma=sigma, bgr=True, want_focus=want_focus,
-                should_cancel=should_cancel,
-                shape=(n, h, w, c), dtype=target_dtype, fill_fn=_fill,
-            )
-    except RegistrationCancelled:
-        raise
-    except FileNotFoundError:
+                device, model, None, pack_root() / 'engine-cache', mode=mode, sigma=sigma, bgr=True,
+                want_focus=want_focus, should_cancel=should_cancel, shape=(n, h, w, c),
+                dtype=target_dtype, fill_fn=_fill)
+    except (RegistrationCancelled, FileNotFoundError):
         raise
     except _RuntimeResetError:
         return None
     except (WorkerLost, OSError) as exc:
-        message = str(exc)
-        with _LOCK:
-            owns_worker = worker is not None and _STATE.worker is worker
-            same_gen = _STATE.generation == gen
-            if owns_worker or same_gen:
-                _STATE.worker_failure = message
-        if owns_worker or same_gen:
-            finish_inference_job()
+        _handle_worker_lost(exc, worker, gen)
         return None
-    except ResourceLimitError as exc:
-        _record_fallback(device, shape_p, str(exc))
-        _STATE.failed_v4_fuse_shapes[(model, shape_p, device)] = str(exc)
-        return None
-    except WorkerError as exc:
+    except (ResourceLimitError, WorkerError) as exc:
         _record_fallback(device, shape_p, str(exc))
         _STATE.failed_v4_fuse_shapes[(model, shape_p, device)] = str(exc)
         return None
@@ -1944,45 +1688,26 @@ def fuse_v4_native(frames, model_path, device, mode, sigma, should_cancel, *,
 
 
 _LEGACY_STATE_ATTRS = {
-    '_ACTUAL_CHECKPOINT': 'actual_checkpoint',
-    '_ACTUAL_DEVICE': 'actual_device',
-    '_ADAPTER_NAME': 'adapter_name',
-    '_AVAILABLE_PROVIDERS': 'available_providers',
-    '_BORROWED_V4_CUDA': 'borrowed_v4_cuda',
-    '_CPU_FALLBACK_CALLBACK': 'cpu_fallback_callback',
-    '_DEVICE': 'device',
-    '_DIRECTML_ADAPTER_INDEX': 'directml_adapter_index',
-    '_FAILED_SHAPES': 'failed_shapes',
-    '_FAILED_V4_FUSE_SHAPES': 'failed_v4_fuse_shapes',
-    '_FALLBACK_CPU': 'fallback_cpu',
-    '_FALLBACK_REASONS': 'fallback_reasons',
-    '_HARDWARE_ADAPTERS': 'hardware_adapters',
-    '_IDLE_V4_CUDA': 'idle_v4_cuda',
-    '_JOB_ACCELERATOR': 'job_accelerator',
-    '_JOB_DEVICES': 'job_devices',
-    '_JOB_PACK': 'job_pack',
-    '_JOB_RAM_LIMIT': 'job_ram_limit',
-    '_JOB_RETRY_BLOCK': 'job_retry_block',
-    '_JOB_VRAM_LIMIT': 'job_vram_limit',
-    '_NEURAL_POOL': 'neural_pool',
-    '_NEURAL_POOL_WORKERS': 'neural_pool_workers',
-    '_PACK': 'pack',
-    '_PROBE_ERRORS': 'probe_errors',
-    '_SESSIONS': 'sessions',
-    '_TRACED': 'traced',
-    '_UNADMITTED': 'unadmitted',
-    '_V4_CUDA_CANCEL': 'v4_cuda_cancel',
-    '_WORKER': 'worker',
-    '_WORKER_CUDA_TILE': 'worker_cuda_tile',
-    '_WORKER_FAILURE': 'worker_failure',
+    '_ACTUAL_CHECKPOINT': 'actual_checkpoint', '_ACTUAL_DEVICE': 'actual_device',
+    '_ADAPTER_NAME': 'adapter_name', '_AVAILABLE_PROVIDERS': 'available_providers',
+    '_BORROWED_V4_CUDA': 'borrowed_v4_cuda', '_CPU_FALLBACK_CALLBACK': 'cpu_fallback_callback',
+    '_DEVICE': 'device', '_DIRECTML_ADAPTER_INDEX': 'directml_adapter_index',
+    '_FAILED_SHAPES': 'failed_shapes', '_FAILED_V4_FUSE_SHAPES': 'failed_v4_fuse_shapes',
+    '_FALLBACK_CPU': 'fallback_cpu', '_FALLBACK_REASONS': 'fallback_reasons',
+    '_HARDWARE_ADAPTERS': 'hardware_adapters', '_IDLE_V4_CUDA': 'idle_v4_cuda',
+    '_JOB_ACCELERATOR': 'job_accelerator', '_JOB_DEVICES': 'job_devices',
+    '_JOB_PACK': 'job_pack', '_JOB_RAM_LIMIT': 'job_ram_limit',
+    '_JOB_RETRY_BLOCK': 'job_retry_block', '_JOB_VRAM_LIMIT': 'job_vram_limit',
+    '_NEURAL_POOL': 'neural_pool', '_NEURAL_POOL_WORKERS': 'neural_pool_workers',
+    '_PACK': 'pack', '_PROBE_ERRORS': 'probe_errors', '_SESSIONS': 'sessions',
+    '_TRACED': 'traced', '_UNADMITTED': 'unadmitted', '_V4_CUDA_CANCEL': 'v4_cuda_cancel',
+    '_WORKER': 'worker', '_WORKER_CUDA_TILE': 'worker_cuda_tile', '_WORKER_FAILURE': 'worker_failure',
 }
 
 
 def _make_state_property(field_name: str) -> property:
-    return property(
-        lambda _mod: getattr(_STATE, field_name),
-        lambda _mod, value: setattr(_STATE, field_name, value),
-    )
+    return property(lambda _mod: getattr(_STATE, field_name),
+                    lambda _mod, value: setattr(_STATE, field_name, value))
 
 
 class _NeuralRuntimeModule(types.ModuleType):

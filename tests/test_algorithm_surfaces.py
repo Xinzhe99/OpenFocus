@@ -1,5 +1,4 @@
 """New algorithm parameters must reach the real GUI consumers and image pipelines."""
-from time import monotonic
 from types import MethodType
 
 import cv2
@@ -8,15 +7,8 @@ import pytest
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QWidget
 
+from tests._support import wait_until
 from tests.test_algorithms import extension
-
-
-def _until(qapp, predicate):
-    deadline = monotonic() + 15
-    while not predicate():
-        assert monotonic() < deadline, "algorithm surface did not finish"
-        QTest.qWait(5)
-    qapp.processEvents()
 
 
 @pytest.fixture
@@ -225,7 +217,12 @@ def test_new_comparison_parameters_execute_and_restore_main_snapshot(qapp, algor
         dialog.registration_parameter_panel.editors["delta"].setValue(9)
         dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(False))
         dialog.run_comparison()
-        _until(qapp, lambda: dialog._worker is None and "extension" in dialog._full_results)
+        wait_until(
+            lambda: dialog._worker is None and "extension" in dialog._full_results,
+            timeout=15.0,
+            interval=0.005,
+            qapp=qapp,
+        )
         np.testing.assert_array_equal(dialog._full_results["extension"]["image"], 69)
         host.set_fusion_parameters("extension", dialog._method_params["extension"])
         host.set_registration_parameters("shift", dialog.registration_parameter_panel.values())
@@ -234,7 +231,7 @@ def test_new_comparison_parameters_execute_and_restore_main_snapshot(qapp, algor
         assert host.registration_parameters_for("shift") == {"delta": 7}
     finally:
         dialog.reject()
-        _until(qapp, lambda: dialog._worker is None)
+        wait_until(lambda: dialog._worker is None, timeout=15.0, interval=0.005, qapp=qapp)
         dialog.deleteLater()
 
 
@@ -252,13 +249,13 @@ def test_new_depth_and_alignment_parameters_compute_only_on_click(qapp, algorith
         assert dialog._worker is None
         assert dialog._index01 is None
         dialog.compute_btn.click()
-        _until(qapp, lambda: dialog._worker is None)
+        wait_until(lambda: dialog._worker is None, timeout=15.0, interval=0.005, qapp=qapp)
         assert dialog._has_current_map(), dialog.status_lbl.text()
         np.testing.assert_allclose(dialog._index01, .6)
         np.testing.assert_array_equal(dialog._map_frames[0], 25)
     finally:
         dialog.reject()
-        _until(qapp, lambda: dialog._worker is None)
+        wait_until(lambda: dialog._worker is None, timeout=15.0, interval=0.005, qapp=qapp)
         dialog.deleteLater()
 
 

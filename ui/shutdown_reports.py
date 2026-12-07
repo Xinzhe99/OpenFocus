@@ -10,8 +10,9 @@ from utils.app_paths import user_data_dir
 from utils.logging_setup import get_logger
 from utils.report_client import ReportClient, automatic_snapshot, revoke_automatic
 from utils.reporting import retry_reports
-from utils.settings_store import (automatic_reports_allowed, get_settings,
-                                  REPORTS_AUTO_SEND_KEY, REPORTS_CHOICE_KEY)
+from utils.settings_store import (
+    REPORTS_AUTO_SEND_KEY, REPORTS_CHOICE_KEY, automatic_reports_allowed, get_settings,
+)
 
 _ACTIVE_JOBS = set()
 
@@ -21,10 +22,7 @@ class _ShutdownReport(QObject):
 
     def __init__(self, account, auto_send, account_only, *, opted_out):
         super().__init__()
-        self.account = account
-        self.auto_send = auto_send
-        self.account_only = account_only
-        self.opted_out = opted_out
+        self.account, self.auto_send, self.account_only, self.opted_out = account, auto_send, account_only, opted_out
         self.cancel = threading.Event()
         self.deadline = time.monotonic() + 5.0
         self.permission = automatic_snapshot(user_data_dir() / 'reports')
@@ -35,9 +33,10 @@ class _ShutdownReport(QObject):
 
     def _run(self):
         try:
+            reports_dir = user_data_dir() / 'reports'
             if self.opted_out:
-                revoke_automatic(user_data_dir() / 'reports')
-                ReportClient(user_data_dir() / 'reports').discard_automatic(only_if_revoked=True)
+                revoke_automatic(reports_dir)
+                ReportClient(reports_dir).discard_automatic(only_if_revoked=True)
             account = self.account if self.account is not None else AccountClient()
             enabled = self.auto_send and (not self.account_only or account.is_signed_in())
             retry_reports(account, include_auto=enabled, account_only_auto=self.account_only,
@@ -52,23 +51,17 @@ class _ShutdownReport(QObject):
 def start_shutdown_reports(window):
     """Keep only the event loop alive for up to five seconds after UI closure."""
     settings = get_settings()
-    enabled = automatic_reports_allowed(settings)
-    if not (user_data_dir() / 'reports' / 'reports.json').exists():
-        return
-    app = QApplication.instance()
-    if app is None:
+    if not (user_data_dir() / 'reports' / 'reports.json').exists() or (app := QApplication.instance()) is None:
         return
     app.setQuitOnLastWindowClosed(False)
-    account_only = settings.value(REPORTS_CHOICE_KEY) == 'account_default'
-    opted_out = not settings.value(REPORTS_AUTO_SEND_KEY, True, type=bool)
-    job = _ShutdownReport(getattr(window, '_account_client', None), enabled, account_only,
-                          opted_out=opted_out)
-    timer = QTimer(app)
-    timer.setSingleShot(True)
-    def expire():
-        job.cancel.set()
-        app.quit()
-    timer.timeout.connect(expire)
+    job = _ShutdownReport(
+        getattr(window, '_account_client', None),
+        automatic_reports_allowed(settings),
+        settings.value(REPORTS_CHOICE_KEY) == 'account_default',
+        opted_out=not settings.value(REPORTS_AUTO_SEND_KEY, True, type=bool),
+    )
+    timer = QTimer(app, singleShot=True)
+    timer.timeout.connect(lambda: (job.cancel.set(), app.quit()))
     job.finished.connect(app.quit)
     job.finished.connect(timer.stop)
     timer.start(5000)

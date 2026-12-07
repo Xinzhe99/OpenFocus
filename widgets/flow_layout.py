@@ -1,14 +1,4 @@
-"""A row-major flow layout for option checkboxes.
-
-The right panel used to stack every option in its own row because a fixed
-column of 375 px could not fit two long translations. Once the panel grew
-(and the window is resizable), that rule wasted vertical space: four short
-Chinese options need ~440 px in total and sat in four rows of a 480 px column.
-
-This container measures each widget's real width and packs as many per row as
-fit, re-flowing on resize. Long options still take a whole row by themselves,
-so no translation is ever clipped.
-"""
+"""Row-major wrapping flow layout for option checkboxes and chip bars."""
 from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRect, QSize, Qt
 from PyQt6.QtWidgets import QLayout, QSizePolicy, QWidget
@@ -17,29 +7,22 @@ from PyQt6.QtWidgets import QLayout, QSizePolicy, QWidget
 class FlowLayout(QLayout):
     """Left-to-right, wrapping layout that honours each item's sizeHint."""
 
-    def __init__(self, parent=None, margin: int = 0, h_spacing: int = 10,
-                 v_spacing: int = 6):
+    def __init__(self, parent=None, margin: int = 0, h_spacing: int = 10, v_spacing: int = 6):
         super().__init__(parent)
-        self._items = []
-        self._h = int(h_spacing)
-        self._v = int(v_spacing)
+        self._items, self._h, self._v = [], int(h_spacing), int(v_spacing)
         self.setContentsMargins(margin, margin, margin, margin)
 
-    def addItem(self, item):  # noqa: N802 (Qt casing)
+    def addItem(self, item):  # noqa: N802
         self._items.append(item)
 
     def count(self):
         return len(self._items)
 
     def itemAt(self, index):  # noqa: N802
-        if 0 <= index < len(self._items):
-            return self._items[index]
-        return None
+        return self._items[index] if 0 <= index < len(self._items) else None
 
     def takeAt(self, index):  # noqa: N802
-        if 0 <= index < len(self._items):
-            return self._items.pop(index)
-        return None
+        return self._items.pop(index) if 0 <= index < len(self._items) else None
 
     def expandingDirections(self):  # noqa: N802
         return Qt.Orientation(0)
@@ -57,64 +40,36 @@ class FlowLayout(QLayout):
     def sizeHint(self):  # noqa: N802
         return self.minimumSize()
 
-    def minimumSize(self):  # noqa: N802
-        """Smallest box that still shows every item.
-
-        Returning the largest single item (the obvious implementation) told Qt
-        the container needs one row, so a 280 px column that wrapped four
-        options onto three rows got a 18 px-tall box and the lower rows were
-        clipped away — reported as "most of the options disappeared".
-        """
-        margins = self.contentsMargins()
-        widest = 0
-        tallest = 0
+    def _live_items(self):
         for item in self._items:
             if item is None or sip.isdeleted(item):
                 continue
             widget = item.widget()
-            if widget is not None and sip.isdeleted(widget):
+            if (widget is not None and sip.isdeleted(widget)) or item.isEmpty():
                 continue
-            if item.isEmpty():
-                continue
-            hint = item.sizeHint()
-            widest = max(widest, hint.width())
-            tallest = max(tallest, hint.height())
-        avail = self.geometry().width()
+            yield item, item.sizeHint()
+
+    def minimumSize(self):  # noqa: N802
+        margins = self.contentsMargins()
+        hints = [hint for _item, hint in self._live_items()]
+        widest = max((h.width() for h in hints), default=0)
+        tallest = max((h.height() for h in hints), default=0)
         margins_w = margins.left() + margins.right()
-        if avail <= margins_w:
-            avail = widest + margins_w
-        height = self.heightForWidth(max(1, avail - margins_w))
-        return QSize(widest + margins_w, max(height, tallest))
+        avail = self.geometry().width() if self.geometry().width() > margins_w else widest + margins_w
+        return QSize(widest + margins_w, max(self.heightForWidth(max(1, avail - margins_w)), tallest))
 
     def _layout(self, rect: QRect, apply: bool) -> int:
         margins = self.contentsMargins()
-        area = rect.adjusted(margins.left(), margins.top(),
-                             -margins.right(), -margins.bottom())
-        x, y = area.x(), area.y()
-        row_height = 0
-        width = max(1, area.width())
-
-        for item in self._items:
-            if item is None or sip.isdeleted(item):
-                continue
-            widget = item.widget()
-            if widget is not None and sip.isdeleted(widget):
-                continue
-            if item.isEmpty():
-                continue
-            hint = item.sizeHint()
+        area = rect.adjusted(margins.left(), margins.top(), -margins.right(), -margins.bottom())
+        x, y, row_h, width = area.x(), area.y(), 0, max(1, area.width())
+        for item, hint in self._live_items():
             w, h = hint.width(), hint.height()
             if x > area.x() and x - area.x() + w > width:
-                x = area.x()
-                y += row_height + self._v
-                row_height = 0
+                x, y, row_h = area.x(), y + row_h + self._v, 0
             if apply:
                 item.setGeometry(QRect(QPoint(x, y), QSize(w, h)))
-            x += w + self._h
-            row_height = max(row_height, h)
-
-        used = (y + row_height) - rect.y() + margins.bottom()
-        return used
+            x, row_h = x + w + self._h, max(row_h, h)
+        return (y + row_h) - rect.y() + margins.bottom()
 
 
 class FlowPanel(QWidget):
@@ -124,19 +79,9 @@ class FlowPanel(QWidget):
         super().__init__(parent)
         self._flow = FlowLayout(self, 0, h_spacing, v_spacing)
         self.setLayout(self._flow)
-        # A bare QWidget paints nothing, which left the flow's rows sitting on
-        # the window's black backdrop instead of the panel colour. transparent
-        # lets the parent group box show through, like the widgets around it.
-        # Scoped to the FlowPanel type: a bare rule cascades into CHILDREN and
-        # stripped styled buttons (e.g. the compare dialog's primaryButton)
-        # of their background.
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setStyleSheet("FlowPanel { background: transparent; }")
-        policy = QSizePolicy(QSizePolicy.Policy.Preferred,
-                             QSizePolicy.Policy.Minimum)
-        # The layout wraps, so its height depends on the width it is given;
-        # without this flag Qt sizes the box from the (width-independent)
-        # size hint and the last row gets clipped.
+        policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
 
@@ -145,8 +90,6 @@ class FlowPanel(QWidget):
         return widget
 
     def sizeHint(self):  # noqa: N802
-        # QWidget caches a layout's size hint; after wrapping changes, that
-        # stale height can keep a dialog taller than the screen.
         return self._flow.minimumSize()
 
     def minimumSizeHint(self):  # noqa: N802
@@ -160,8 +103,7 @@ class FlowPanel(QWidget):
 
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
-        self._flow.setGeometry(self.rect())
-        self.updateGeometry()
+        self.relayout()
 
     def relayout(self):
         self._flow.setGeometry(self.rect())

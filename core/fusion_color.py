@@ -1,7 +1,6 @@
 """Color preparation for mixed-profile 16-bit RGB fusion inputs."""
 from dataclasses import dataclass
 from functools import lru_cache
-
 import numpy as np
 
 from utils.image_utils import srgb_icc_profile
@@ -18,8 +17,7 @@ def fusion_working_profile():
     linear = np.where(encoded <= .03125, encoded / 16, encoded ** 1.8)
     profile = cms_profile(
         'rgb', whitepoint=(.3457, .3585),
-        primaries=(.7347, .2653, .1596, .8404, .0366, .0001),
-        transferfunction=linear,
+        primaries=(.7347, .2653, .1596, .8404, .0366, .0001), transferfunction=linear,
     )
     return profile[:24] + b'\x07\xd0\x00\x01\x00\x01\x00\x00\x00\x00\x00\x00' + profile[36:]
 
@@ -47,9 +45,10 @@ class FusionColorTransform:
                 raise RegistrationCancelled()
             band = slice(start, start + rows_per_band)
             with frame_region(pixels, band) as src, frame_region(destination, band, write=True) as dst:
-                cms_transform(np.ascontiguousarray(src), self.source, self.destination,
-                              colorspace=layout, outcolorspace=layout, flags=flags,
-                              outdtype=np.uint16, out=dst)
+                cms_transform(
+                    np.ascontiguousarray(src), self.source, self.destination,
+                    colorspace=layout, outcolorspace=layout, flags=flags, outdtype=np.uint16, out=dst,
+                )
         if should_cancel is not None and should_cancel():
             raise RegistrationCancelled()
         return destination
@@ -68,8 +67,10 @@ class FusionColorPlan:
             return frame
         processor = FusionColorTransform(profile, self.output_profile)
         itemsize = np.dtype(np.uint16).itemsize
-        return process_frame(frame, processor, dtype=np.uint16, store_source=False,
-                             scratch_bytes=min(frame.size * itemsize, _TRANSFORM_BAND_BYTES))
+        return process_frame(
+            frame, processor, dtype=np.uint16, store_source=False,
+            scratch_bytes=min(frame.size * itemsize, _TRANSFORM_BAND_BYTES),
+        )
 
     def apply(self, frames):
         if len(frames) != len(self.source_profiles):
@@ -78,21 +79,18 @@ class FusionColorPlan:
 
 
 def plan_fusion_colors(frames, profiles):
-    """Keep a common profile and untagged stacks on the original fast path.
-
-    In mixed RGB stacks, untagged pixels are interpreted as sRGB. Camera-linear
-    and grayscale paths retain their existing pixel and metadata contracts.
-    """
+    """Keep a common profile and untagged stacks on the original fast path."""
     if not frames or len(profiles) != len(frames) or not any(profiles):
         return None
     if all(profile == profiles[0] for profile in profiles[1:]):
         return None
     if not any(frame.dtype == np.uint16 for frame in frames):
         return None
-    if not all(frame.ndim == 3 and frame.shape[-1] in (3, 4)
-               and not getattr(frame, 'grayscale', False)
-               and frame.dtype in (np.uint8, np.uint16)
-               and getattr(frame, 'linear_metadata', None) is None for frame in frames):
+    if not all(
+        frame.ndim == 3 and frame.shape[-1] in (3, 4) and not getattr(frame, 'grayscale', False)
+        and frame.dtype in (np.uint8, np.uint16) and getattr(frame, 'linear_metadata', None) is None
+        for frame in frames
+    ):
         return None
     srgb = srgb_icc_profile()
     return FusionColorPlan(tuple(profile or srgb for profile in profiles), fusion_working_profile())

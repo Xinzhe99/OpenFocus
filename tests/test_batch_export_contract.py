@@ -1,12 +1,15 @@
 """Behavioral boundaries for directory artifacts and stable image exports."""
 import os
-import stat
 from pathlib import Path
+import stat
+import threading
+import time
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 import pytest
+from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QLabel, QSlider, QWidget
 
 from controllers.export_manager import ExportManager, _read_image_any
@@ -14,9 +17,9 @@ from controllers.output_manager import OutputManager, OutputRecord, publish_alig
 from core.image_loader import ImageStackLoader
 from core.workers import BatchWorker, GifSaverWorker
 from utils.image_utils import imwrite_auto, imwrite_multi_tiff
+from widgets.magnifier_label import MagnifierLabel
 from widgets.output_list import OutputListWidget
 
-from widgets.magnifier_label import MagnifierLabel
 
 @pytest.fixture(autouse=True)
 def fail_on_export_error(monkeypatch):
@@ -96,16 +99,82 @@ def make_stack(path, names=('img1.png', 'img2.png'), dtype=np.uint16):
     return path
 
 
+def _exec_worker(worker, *, check_errors=True):
+    errors, result = [], {}
+    worker.finished.connect(result.update)
+    worker.error.connect(errors.append)
+    worker.run()
+    if check_errors:
+        assert not errors, errors
+    return result, errors
+
+
 def run_batch(folders, destination, **overrides):
     settings = {'format': 'png', 'fusion_method': 'none', 'reg_methods': [], 'save_aligned': True}
     settings.update(overrides)
     worker = BatchWorker([str(path) for path in folders], 'custom', str(destination), settings, use_gpu=False)
-    result = {}
-    worker.finished.connect(result.update)
-    worker.error.connect(lambda message: result.update(error=message))
-    worker.run()
-    assert 'error' not in result, result
+    result, _ = _exec_worker(worker)
     return worker, result
+
+
+def _wait_preview(window, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
+        QTest.qWait(10)
+
+
+def _slow_frame(pixels):
+    from core.source_frames import ProcessedFrame
+
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(image):
+        entered.set()
+        release.wait(5)
+        return image
+
+    return ProcessedFrame(pixels, slow, pixels.shape, pixels.dtype), entered, release
+
+
+def _transform_window(qapp, *, magnifier=False):
+    from PyQt6.QtGui import QAction
+    from controllers.label_manager import LabelManager
+
+    window = host(qapp)
+    if magnifier:
+        window.lbl_result_img = MagnifierLabel(parent=window)
+        window.lbl_result_img.resize(16, 12)
+        window.label_manager = LabelManager(window)
+    else:
+        window.lbl_result_img = QLabel(window)
+    window.lbl_result_img.set_roi_rect = lambda _rect: None
+    window.add_label_action = QAction(window)
+    window.resize_action = QAction(window)
+    return window
+
+
+@pytest.fixture
+def preview_window(qapp):
+    from controllers.label_manager import LabelManager
+
+    window = host(qapp)
+    window.lbl_result_img = MagnifierLabel(parent=window)
+    window.lbl_result_img.resize(16, 12)
+    window.label_manager = LabelManager(window)
+    releases = []
+    try:
+        yield window, releases
+    finally:
+        for rel in releases:
+            rel.set()
+        window.output_manager.clear_registration_previews()
+        for attr in ('_registration_preview_worker', '_registration_region_worker'):
+            worker = getattr(window.output_manager, attr, None)
+            if worker is not None:
+                worker.wait(10000)
+        window.output_manager.cancel_registration_preview()
+        window.deleteLater()
+        qapp.processEvents()
 
 
 def test_align_only_is_one_directory_per_stack_with_original_names(qapp, tmp_path):
@@ -151,10 +220,7 @@ def test_batch_exports_to_entered_subfolder_with_leading_space(qapp, tmp_path, m
 
     worker = BatchWorker(dialog.folder_paths, *dialog.get_output_settings(),
                          dialog.get_processing_settings(), use_gpu=False)
-    outcome = {}
-    worker.finished.connect(outcome.update)
-    worker.error.connect(lambda message: outcome.update(error=message))
-    worker.run()
+    outcome, _ = _exec_worker(worker)
     assert outcome['counts']['success'] == 1, outcome
     artifact = Path(outcome['aligned_stacks'][0]['path'])
     assert artifact.parent == entered.resolve()
@@ -275,23 +341,15 @@ def test_batch_retry_keeps_partial_exports_and_original_stack_identity(qapp, tmp
             return False
         return save_image(worker, path, *args, **kwargs)
 
-    def run(worker):
-        errors, result = [], {}
-        worker.finished.connect(result.update)
-        worker.error.connect(errors.append)
-        worker.run()
-        assert not errors, errors
-        return result
-
     monkeypatch.setattr(BatchWorker, '_save_image', reject_one_aligned_frame)
-    initial = run(BatchWorker(processing_settings=initial_settings, **options))
+    initial, _ = _exec_worker(BatchWorker(processing_settings=initial_settings, **options))
     assert initial['counts']['success'] == task_index
     assert initial['counts']['partial'] == 1
     previous = {path: path.read_bytes() for path in source.rglob('*') if path.is_file()}
     artifacts = [path for task in initial['tasks'] for path in task['artifacts']]
     options['folder_paths'] = []
-    retry = run(BatchWorker(processing_settings=settings, retry_tasks=initial['retry_tasks'],
-                            previous_artifacts=artifacts, **options))
+    retry, _ = _exec_worker(BatchWorker(processing_settings=settings, retry_tasks=initial['retry_tasks'],
+                                        previous_artifacts=artifacts, **options))
     assert retry['success'] == retry['total'] == 1
     assert retry['tasks'][0]['name'] == initial['tasks'][task_index]['name']
     assert retry['outputs'][0] not in initial['outputs']
@@ -300,8 +358,6 @@ def test_batch_retry_keeps_partial_exports_and_original_stack_identity(qapp, tmp
 
 @pytest.mark.parametrize('cancel_retry', [False, True])
 def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, cancel_retry):
-    from threading import Event
-
     from PyQt6.QtCore import QEventLoop, QTimer
     from PyQt6.QtWidgets import QMessageBox
 
@@ -328,7 +384,7 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
     settings = {'format': 'png', 'fusion_method': 'guided_filter', 'reg_methods': [],
                 'output_name_prefix': 'capture', 'runtime_settings': {'thread_count': 1}}
     paths = [str(path) for path in (success, failed, removed)]
-    entered, release = Event(), Event()
+    entered, release = threading.Event(), threading.Event()
     processed = []
     real_process = BatchWorker.process_single_folder
 
@@ -342,8 +398,7 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
     monkeypatch.setattr(BatchWorker, 'process_single_folder', process_folder)
     loop = QEventLoop()
     poll = QTimer()
-    initial_results, final_buttons, competing_dialogs = [], [], []
-    errors = []
+    initial_results, final_buttons, competing_dialogs, errors = [], [], [], []
     first_output = output / 'capture_first.png'
     exec_message = QMessageBox.exec
     active_message = None
@@ -467,12 +522,10 @@ def test_split_loader_keeps_tiff_pages_and_export_names(qapp, tmp_path):
     assert ok and len(entries) == 3
     assert names == ['volume_page_001.tif', 'volume_page_002.tif', 'volume_page_003.tif']
     assert all(entry[0] == str(source / 'volume.tif') for entry in entries)
-    result = {}
-    worker = BatchWorker([], 'custom', str(tmp_path / 'out'),
+    result, _ = _exec_worker(BatchWorker(
+        [], 'custom', str(tmp_path / 'out'),
         {'format': 'tiff', 'fusion_method': 'none', 'frozen_stacks': loader.split_by_count(entries, 2)},
-        import_mode='single_folder', single_folder_images_with_times=entries)
-    worker.finished.connect(result.update)
-    worker.run()
+        import_mode='single_folder', single_folder_images_with_times=entries), check_errors=False)
     assert result['counts']['success'] == 2
     assert [Path(path).name for stack in result['aligned_stacks'] for path in stack['files']] == [
         'volume_page_001.tiff', 'volume_page_002.tiff', 'volume_page_003.tiff']
@@ -483,9 +536,11 @@ def test_partial_writes_and_cancel_preserve_only_committed_files(qapp, tmp_path,
     source = make_stack(tmp_path / 'stack')
     original_write = image_utils.imwrite_auto
     calls = []
+
     def fail_second(path, *args, **kwargs):
         calls.append(path)
         return False if len(calls) == 2 else original_write(path, *args, **kwargs)
+
     monkeypatch.setattr(image_utils, 'imwrite_auto', fail_second)
     _, result = run_batch([source], tmp_path / 'partial')
     assert result['counts']['partial'] == 1 and result['success'] == 0
@@ -502,9 +557,7 @@ def test_partial_writes_and_cancel_preserve_only_committed_files(qapp, tmp_path,
         return ok
 
     monkeypatch.setattr(worker, '_save_image', cancel_after_first)
-    result = {}
-    worker.finished.connect(result.update)
-    worker.run()
+    result, _ = _exec_worker(worker, check_errors=False)
     assert result['counts']['cancelled'] == 1
     assert result['counts']['not_started'] == 1
     assert result['counts']['failed'] == 0
@@ -517,21 +570,17 @@ def test_both_batch_entries_export_same_scaled_16bit_fusion(qapp, tmp_path):
     settings = {'format': 'png', 'fusion_method': 'guided_filter', 'reg_methods': [],
                 'load_scale_factor': .5, 'fusion_params': {'kernel_size': 3},
                 'runtime_settings': {'base_frame': 'last', 'sort_mode': 'desc', 'exposure_match': False}}
-    normal = BatchWorker([str(source)], 'custom', str(tmp_path / 'normal'), settings,
-                         exposure_match=True, use_gpu=False, thread_count=1)
-    normal_result = {}
-    normal.finished.connect(normal_result.update)
-    normal.run()
+    normal_result, _ = _exec_worker(BatchWorker(
+        [str(source)], 'custom', str(tmp_path / 'normal'), settings,
+        exposure_match=True, use_gpu=False, thread_count=1), check_errors=False)
     loader = ImageStackLoader()
     ok, _, entries, _ = loader.load_images_with_timestamps(str(source), scale_factor=.5)
     assert ok
-    split = BatchWorker([], 'custom', str(tmp_path / 'split'), settings,
-                        import_mode='single_folder', split_method='count', split_param=2,
-                        single_folder_images_with_times=entries, exposure_match=True,
-                        use_gpu=False, thread_count=1)
-    split_result = {}
-    split.finished.connect(split_result.update)
-    split.run()
+    split_result, _ = _exec_worker(BatchWorker(
+        [], 'custom', str(tmp_path / 'split'), settings,
+        import_mode='single_folder', split_method='count', split_param=2,
+        single_folder_images_with_times=entries, exposure_match=True,
+        use_gpu=False, thread_count=1), check_errors=False)
     assert normal_result['success'] == split_result['success'] == 1
     normal_pixels = _read_image_any(normal_result['outputs'][0])
     split_pixels = _read_image_any(split_result['outputs'][0])
@@ -560,11 +609,9 @@ def test_batch_dialog_applies_the_workspace_exposure_reference(qapp, tmp_path):
         dialog.chk_exposure_match.setChecked(True)
         settings = dialog.get_processing_settings()
         window.exposure_reference_index = 0
-        worker = BatchWorker([str(stack)], 'custom', str(tmp_path / 'results'), settings,
-                             use_gpu=False, thread_count=1)
-        result = {}
-        worker.finished.connect(result.update)
-        worker.run()
+        result, _ = _exec_worker(BatchWorker(
+            [str(stack)], 'custom', str(tmp_path / 'results'), settings,
+            use_gpu=False, thread_count=1), check_errors=False)
         assert result['success'] == 1, result['failed']
         pixels = _read_image_any(result['outputs'][0])
         assert abs(float(pixels.mean()) - float((image * 3).mean())) < 2
@@ -582,8 +629,8 @@ def test_aligned_publication_is_memory_only_and_exports_once(export_window, tmp_
     assert window.output_list.count() == 1 and window.fusion_results == [None]
     record = window.output_manager.record_for_row(0)
     assert record.image is None and record.kind == 'aligned'
-    directory = window.export_manager.save_aligned_frames_as(frames, record.aligned_names,
-        'stack', destination=str(tmp_path), extension='tiff', record=record)
+    directory = window.export_manager.save_aligned_frames_as(
+        frames, record.aligned_names, 'stack', destination=str(tmp_path), extension='tiff', record=record)
     assert sorted(path.name for path in Path(directory).iterdir()) == ['original.tiff', 'original_2.tiff']
     assert _read_image_any(str(Path(directory) / 'original.tiff')).dtype == np.uint16
 
@@ -742,6 +789,7 @@ def test_gif_cancel_does_not_replace_previous_file(qapp, tmp_path, monkeypatch):
     worker = GifSaverWorker([np.zeros((8, 8, 3), np.uint8)], str(destination), .1, Labels(), 'registered')
 
     encode = GifImagePlugin.getdata
+
     def cancel_after_encoding(*args, **kwargs):
         data = encode(*args, **kwargs)
         worker.cancel()
@@ -827,7 +875,6 @@ def gif_export_settings(tmp_path, monkeypatch):
 def test_gif_cancel_preserves_saved_options_and_image_folder(
         qapp, tmp_path, checked_export_stack, gif_export_settings, cancel_in_picker):
     from PyQt6.QtCore import QTimer, Qt
-    from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QDialogButtonBox
     from utils.file_dialogs import FileDialog, control_picker_context
     from utils.settings_store import LAST_IMAGE_SAVE_DIR_KEY
@@ -883,7 +930,6 @@ def test_gif_skips_unchecked_frames_and_keeps_frame_labels(
         qapp, tmp_path, monkeypatch, checked_export_stack, gif_export_settings, target, values):
     from PIL import Image, ImageSequence
     from PyQt6.QtCore import QTimer, Qt
-    from PyQt6.QtTest import QTest
     from controllers import export_manager
     from dialogs.settings import DurationDialog
     from ui.context_help import resolve_help_target
@@ -1057,8 +1103,6 @@ def test_stack_exports_burn_macros_for_the_exported_source_frames(
 
 
 def test_input_tiff_proposes_a_name_from_the_exported_pages(tmp_path, monkeypatch, checked_export_stack):
-    from pathlib import Path
-
     from controllers import export_manager
 
     window = checked_export_stack
@@ -1328,10 +1372,9 @@ def test_grouped_batch_registers_each_round_without_loading_stack(qapp, tmp_path
     monkeypatch.setattr(workers, 'ImageRegistration', Registration)
     monkeypatch.setattr(grouped, 'grouped_fuse', grouped_fuse)
     monkeypatch.setattr(ImageStackLoader, 'load_from_folder', lambda *a, **kw: pytest.fail('preloaded stack'))
-    def fuse_whole(self, fusion, method, images, params):
-        assert not fusion.tile_enabled
-        return images[0]
-    monkeypatch.setattr(BatchWorker, '_fuse_one_stack', fuse_whole)
+    monkeypatch.setattr(BatchWorker, '_fuse_one_stack',
+                        lambda self, fusion, method, images, params: (
+                            assert_not_tiled(fusion), images[0])[1])
     settings = {'format': 'png', 'fusion_method': 'openfocus_a', 'alignment': 'openfocus',
                 'save_aligned': False, 'group_size': 3, 'group_overlap': 1,
                 'runtime_settings': {'sort_mode': 'desc' if reverse else 'asc',
@@ -1348,6 +1391,10 @@ def test_grouped_batch_registers_each_round_without_loading_stack(qapp, tmp_path
     assert any('2' in text and '1 / 1' in text for text in stages)
 
 
+def assert_not_tiled(fusion):
+    assert not fusion.tile_enabled
+
+
 def test_grouped_batch_real_registration_keeps_singleton_coordinates(qapp, tmp_path):
     source = tmp_path / 'registered'
     source.mkdir()
@@ -1357,10 +1404,9 @@ def test_grouped_batch_real_registration_keeps_singleton_coordinates(qapp, tmp_p
         assert cv2.imwrite(str(source / f'{index}.png'), frame)
     settings = {'format': 'png', 'fusion_method': 'openfocus_a', 'alignment': 'openfocus',
                 'group_size': 2, 'group_overlap': 0}
-    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings, use_gpu=False)
-    result = {}
-    worker.finished.connect(result.update)
-    worker.run()
+    result, _ = _exec_worker(
+        BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings, use_gpu=False),
+        check_errors=False)
     assert result['counts']['success'] == 1
     saved = cv2.imread(result['outputs'][0], cv2.IMREAD_UNCHANGED)
     np.testing.assert_array_equal(saved, frame)
@@ -1369,17 +1415,15 @@ def test_grouped_batch_real_registration_keeps_singleton_coordinates(qapp, tmp_p
 def test_grouped_batch_rejects_split_and_aligned_export(qapp, tmp_path):
     settings = {'fusion_method': 'openfocus_a', 'group_size': 2, 'group_overlap': 0,
                 'save_aligned': True}
-    worker = BatchWorker([], 'custom', str(tmp_path), settings, import_mode='single_folder')
-    errors = []
-    worker.error.connect(errors.append)
-    worker.run()
+    _, errors = _exec_worker(
+        BatchWorker([], 'custom', str(tmp_path), settings, import_mode='single_folder'),
+        check_errors=False)
     assert errors and 'split mode' in errors[0]
 
     source = make_stack(tmp_path / 'stack', dtype=np.uint8)
-    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings)
-    result = {}
-    worker.finished.connect(result.update)
-    worker.run()
+    result, _ = _exec_worker(
+        BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings),
+        check_errors=False)
     assert result['counts']['failed'] == 1
     assert 'aligned' in result['failed'][0]
 
@@ -1393,14 +1437,10 @@ def test_batch_thumbnail_decodes_only_first_readable_image(qapp, tmp_path, monke
     decoded = []
     original_scan = source_frames.scan_source
     original_decode = loader.decode_image
-    def scan(path, *args, **kwargs):
-        decoded.append(Path(path).name)
-        return original_scan(path, *args, **kwargs)
-    def decode(path):
-        decoded.append(Path(path).name)
-        return original_decode(path)
-    monkeypatch.setattr(source_frames, 'scan_source', scan)
-    monkeypatch.setattr(loader, 'decode_image', decode)
+    monkeypatch.setattr(source_frames, 'scan_source',
+                        lambda path, *a, **kw: decoded.append(Path(path).name) or original_scan(path, *a, **kw))
+    monkeypatch.setattr(loader, 'decode_image',
+                        lambda path: decoded.append(Path(path).name) or original_decode(path))
     monkeypatch.setattr(ImageStackLoader, 'load_from_folder', lambda *a, **kw: pytest.fail('preloaded stack'))
     worker = BatchImportWorker('thumbnails', folder_paths=[str(source)])
     results = []
@@ -1416,40 +1456,37 @@ def test_grouped_batch_cancellation_is_reported(qapp, tmp_path, monkeypatch):
     from core.registration import RegistrationCancelled
 
     source = make_stack(tmp_path / 'stack', dtype=np.uint8)
+
     class Registration:
         def __init__(self, **kwargs):
             pass
+
         def process(self, images, **kwargs):
             worker.cancel()
             assert kwargs['should_cancel']()
             raise RegistrationCancelled()
+
     def cancel_during_group(paths, size, overlap, fuse_group, **kwargs):
         assert not kwargs['should_cancel']()
         image = np.full((12, 16, 3), 50, np.uint8)
         return fuse_group([image, image])
+
     monkeypatch.setattr(workers, 'ImageRegistration', Registration)
     monkeypatch.setattr(grouped, 'grouped_fuse', cancel_during_group)
     settings = {'fusion_method': 'openfocus_a', 'alignment': 'openfocus',
                 'group_size': 2, 'group_overlap': 0}
     worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings)
-    result = {}
-    worker.finished.connect(result.update)
-    worker.run()
+    result, _ = _exec_worker(worker, check_errors=False)
     assert result['cancelled'] and result['counts']['cancelled'] == 1
     assert not result['outputs']
 
 
 @pytest.mark.parametrize('keep_history', [False, True])
 def test_stack_change_discards_draft_and_preserves_only_history(qapp, monkeypatch, keep_history):
-    from PyQt6.QtGui import QAction
     from controllers.transform_manager import TransformManager
     import controllers.export_manager as exporter
 
-    window = host(qapp)
-    window.lbl_result_img = QLabel(window)
-    window.lbl_result_img.set_roi_rect = lambda _rect: None
-    window.add_label_action = QAction(window)
-    window.resize_action = QAction(window)
+    window = _transform_window(qapp)
     full = np.full((12, 16, 3), 40000, np.uint16)
     if keep_history:
         record = OutputRecord.create(full, 'full')
@@ -1473,18 +1510,10 @@ def test_stack_change_discards_draft_and_preserves_only_history(qapp, monkeypatc
 
 
 def test_aligned_history_remains_navigable_after_stack_change(qapp):
-    from PyQt6.QtGui import QAction
-    from controllers.label_manager import LabelManager
     from controllers.transform_manager import TransformManager
     from utils.image_utils import to_display_uint8
 
-    window = host(qapp)
-    window.lbl_result_img = MagnifierLabel(parent=window)
-    window.lbl_result_img.resize(16, 12)
-    window.lbl_result_img.set_roi_rect = lambda _rect: None
-    window.add_label_action = QAction(window)
-    window.resize_action = QAction(window)
-    window.label_manager = LabelManager(window)
+    window = _transform_window(qapp, magnifier=True)
     frames = tuple(np.full((12, 16, 3), value, np.uint16) for value in (1000, 60000))
     record = OutputRecord.create(None, 'aligned', kind='aligned')
     record.aligned_frames = frames
@@ -1498,11 +1527,7 @@ def test_aligned_history_remains_navigable_after_stack_change(qapp):
 
     assert window.result_slider.isEnabled()
     window.result_slider.setValue(1)
-    from PyQt6.QtTest import QTest
-    import time
-    deadline = time.monotonic() + 10
-    while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
-        QTest.qWait(10)
+    _wait_preview(window)
     assert window.current_result_index == 1
     assert window.lbl_result_info.text() == '2 / 2'
     color = window.lbl_result_img.pixmap().toImage().pixelColor(0, 0)
@@ -1510,114 +1535,62 @@ def test_aligned_history_remains_navigable_after_stack_change(qapp):
     assert color.red() == color.green() == color.blue() == expected
 
 
-def test_aligned_slider_resolves_lazy_frames_without_popup_and_discards_old_frame(qapp):
-    import threading
-    import time
-    from PyQt6.QtTest import QTest
+def test_aligned_slider_resolves_lazy_frames_without_popup_and_discards_old_frame(
+        qapp, preview_window):
     from PyQt6.QtWidgets import QApplication
-    from controllers.label_manager import LabelManager
     from core.source_frames import ProcessedFrame
 
-    window = host(qapp)
-    window.lbl_result_img = MagnifierLabel(parent=window)
-    window.lbl_result_img.resize(16, 12)
-    window.label_manager = LabelManager(window)
-    entered, release = threading.Event(), threading.Event()
+    window, releases = preview_window
     pixels = np.full((12, 16, 3), 30, np.uint8)
-
-    def slow(image):
-        entered.set()
-        release.wait(5)
-        return image
-
-    first = ProcessedFrame(pixels, slow, pixels.shape, pixels.dtype)
-    second_pixels = np.full_like(pixels, 210)
-    second = ProcessedFrame(second_pixels, lambda image: image, pixels.shape, pixels.dtype)
+    first, entered, release = _slow_frame(pixels)
+    releases.append(release)
+    second = ProcessedFrame(np.full_like(pixels, 210), lambda image: image, pixels.shape, pixels.dtype)
     window.registration_results = [first, second]
     window.result_slider.setRange(0, 1)
     window.result_slider.valueChanged.connect(window.output_manager.show_registration_result)
     before = set(QApplication.topLevelWidgets())
-    try:
-        window.output_manager.show_registration_result(0)
-        assert entered.wait(5)
-        window.result_slider.setValue(1)
-        qapp.processEvents()
-        assert window.lbl_result_info.text() == '2 / 2'
-        assert not any(widget.isVisible() for widget in set(QApplication.topLevelWidgets()) - before)
-        release.set()
-        deadline = time.monotonic() + 10
-        while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
-            QTest.qWait(10)
-        assert window.output_manager._registration_preview_worker is None
-        assert window.lbl_result_img.pixmap().toImage().pixelColor(0, 0).red() == 210
-    finally:
-        release.set()
-        worker = window.output_manager._registration_preview_worker
-        if worker is not None:
-            worker.wait(10000)
-        window.output_manager.cancel_registration_preview()
-        window.deleteLater()
-        qapp.processEvents()
+
+    window.output_manager.show_registration_result(0)
+    assert entered.wait(5)
+    window.result_slider.setValue(1)
+    qapp.processEvents()
+    assert window.lbl_result_info.text() == '2 / 2'
+    assert not any(widget.isVisible() for widget in set(QApplication.topLevelWidgets()) - before)
+    release.set()
+    _wait_preview(window)
+    assert window.output_manager._registration_preview_worker is None
+    assert window.lbl_result_img.pixmap().toImage().pixelColor(0, 0).red() == 210
 
 
 @pytest.mark.parametrize('invalidate', ['source', 'shutdown'])
-def test_aligned_preview_cannot_publish_after_invalidation(qapp, invalidate):
-    import threading
-    import time
-    from PyQt6.QtTest import QTest
-    from controllers.label_manager import LabelManager
-    from core.source_frames import ProcessedFrame
-
-    window = host(qapp)
-    window.lbl_result_img = MagnifierLabel(parent=window)
-    window.lbl_result_img.resize(16, 12)
-    window.label_manager = LabelManager(window)
-    entered, release = threading.Event(), threading.Event()
+def test_aligned_preview_cannot_publish_after_invalidation(preview_window, invalidate):
+    window, releases = preview_window
     pixels = np.full((12, 16, 3), 30, np.uint8)
+    first, entered, release = _slow_frame(pixels)
+    releases.append(release)
+    window.registration_results = [first]
 
-    def slow(image):
-        entered.set()
-        release.wait(5)
-        return image
-
-    window.registration_results = [ProcessedFrame(pixels, slow, pixels.shape, pixels.dtype)]
-    try:
-        window.output_manager.show_registration_result(0)
-        assert entered.wait(5)
-        if invalidate == 'source':
-            window.registration_results = [np.full_like(pixels, 200)]
-        else:
-            window._shutting_down = True
-            assert window.output_manager.cancel_registration_preview()
-        release.set()
-        deadline = time.monotonic() + 10
-        while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
-            QTest.qWait(10)
-        assert window.output_manager._registration_preview_worker is None
-        assert window.lbl_result_img.pixmap() is None or window.lbl_result_img.pixmap().isNull()
-    finally:
-        release.set()
-        worker = window.output_manager._registration_preview_worker
-        if worker is not None:
-            worker.wait(10000)
-        window.output_manager.cancel_registration_preview()
-        window.deleteLater()
-        qapp.processEvents()
+    window.output_manager.show_registration_result(0)
+    assert entered.wait(5)
+    if invalidate == 'source':
+        window.registration_results = [np.full_like(pixels, 200)]
+    else:
+        window._shutting_down = True
+        assert window.output_manager.cancel_registration_preview()
+    release.set()
+    _wait_preview(window)
+    assert window.output_manager._registration_preview_worker is None
+    assert window.lbl_result_img.pixmap() is None or window.lbl_result_img.pixmap().isNull()
 
 
 @pytest.mark.parametrize('running', [False, True])
 def test_stack_reset_releases_completed_sources_and_keeps_inflight_sources(qapp, running):
     import gc
     import weakref
-    from PyQt6.QtGui import QAction
     from controllers.transform_manager import TransformManager
     from core.render_context import build_render_context
 
-    window = host(qapp)
-    window.lbl_result_img = QLabel(window)
-    window.lbl_result_img.set_roi_rect = lambda _rect: None
-    window.add_label_action = QAction(window)
-    window.resize_action = QAction(window)
+    window = _transform_window(qapp)
 
     def completed_source():
         source = np.full((12, 16, 3), 40000, np.uint16)
@@ -1636,18 +1609,13 @@ def test_stack_reset_releases_completed_sources_and_keeps_inflight_sources(qapp,
 
 
 def test_retouch_child_keeps_original_sources_after_replacement_and_parent_removal(qapp):
-    from PyQt6.QtGui import QAction
     from controllers.label_manager import LabelManager
     from controllers.transform_manager import TransformManager
     from core.render_context import build_render_context
     from utils.retouch import RetouchDocument
 
-    window = host(qapp)
-    window.lbl_result_img = QLabel(window)
+    window = _transform_window(qapp)
     window.lbl_result_img.set_display_pixmap = window.lbl_result_img.setPixmap
-    window.lbl_result_img.set_roi_rect = lambda _rect: None
-    window.add_label_action = QAction(window)
-    window.resize_action = QAction(window)
     window.label_manager = LabelManager(window)
     source = np.full((12, 16, 3), 40000, np.uint16)
     fused = np.full_like(source, 1000)
@@ -1690,20 +1658,14 @@ def test_registered_preview_applies_warp_and_crop_without_resolving_original(mon
     assert not np.array_equal(actual, source[4:56, 8:56])
 
 
-def test_aligned_previews_remain_responsive_during_heavy_render_and_bounded(qapp, monkeypatch):
-    import threading
-    import time
-    from PyQt6.QtTest import QTest
-    from controllers.label_manager import LabelManager
+def test_aligned_previews_remain_responsive_during_heavy_render_and_bounded(
+        monkeypatch, preview_window):
     from core.registration import PerspectiveWarp
     from core.resource_policy import heavy_job
     from core.source_frames import process_frame
     monkeypatch.setattr('controllers.output_manager._REGISTRATION_PREVIEW_BYTES', 1200)
 
-    window = host(qapp)
-    window.lbl_result_img = MagnifierLabel(parent=window)
-    window.lbl_result_img.resize(16, 12)
-    window.label_manager = LabelManager(window)
+    window, _ = preview_window
     matrix = tuple(np.eye(3).flat)
     frames = tuple(process_frame(np.full((12, 16, 3), value, np.uint8),
                                  PerspectiveWarp(None, matrix, 'float64', (16, 12)))
@@ -1723,9 +1685,7 @@ def test_aligned_previews_remain_responsive_during_heavy_render_and_bounded(qapp
     try:
         assert entered.wait(5)
         window.output_manager.display_output_image_in_result_view(item)
-        deadline = time.monotonic() + 5
-        while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
-            QTest.qWait(10)
+        _wait_preview(window, timeout=5)
         assert window.output_manager._registration_preview_worker is None
         assert len(window.output_manager._registration_previews) == 2
         assert window.output_manager._registration_preview_bytes <= 1200
@@ -1739,33 +1699,22 @@ def test_aligned_previews_remain_responsive_during_heavy_render_and_bounded(qapp
     finally:
         release.set()
         thread.join(10)
-        window.output_manager.clear_registration_previews()
-        window.deleteLater()
-        qapp.processEvents()
 
 
-def test_aligned_cached_preview_rejects_changed_source(qapp, tmp_path, monkeypatch):
-    import time
-    from PyQt6.QtTest import QTest
-    from controllers.label_manager import LabelManager
+def test_aligned_cached_preview_rejects_changed_source(tmp_path, monkeypatch, preview_window):
     from core.source_frames import scan_source
 
     path = tmp_path / 'frame.png'
     assert cv2.imwrite(str(path), np.full((12, 16, 3), 80, np.uint8))
     frame = scan_source(str(path))[0]
-    window = host(qapp)
-    window.lbl_result_img = MagnifierLabel(parent=window)
-    window.lbl_result_img.resize(16, 12)
-    window.label_manager = LabelManager(window)
+    window, _ = preview_window
     record = OutputRecord.create(None, 'aligned', kind='aligned')
     record.aligned_frames, record.aligned_names = (frame,), ('frame.png',)
     item = window.output_manager._insert_output(None, record.label, record)
     errors = []
     monkeypatch.setattr(window.output_manager, '_registration_display_error', errors.append)
     window.output_manager.display_output_image_in_result_view(item)
-    deadline = time.monotonic() + 5
-    while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
-        QTest.qWait(10)
+    _wait_preview(window, timeout=5)
     assert window.lbl_result_img._base_pixmap is not None
     with path.open('ab') as stream:
         stream.write(b'changed')
@@ -1773,64 +1722,34 @@ def test_aligned_cached_preview_rejects_changed_source(qapp, tmp_path, monkeypat
     assert errors and isinstance(errors[0], OSError)
     assert window.lbl_result_img._base_pixmap is None
     assert not window.output_manager._registration_previews
-    window.output_manager.clear_registration_previews()
-    window.deleteLater()
-    qapp.processEvents()
 
 
-
-def test_aligned_output_switch_rejects_late_other_record(qapp):
-    import threading
-    import time
-    from PyQt6.QtTest import QTest
-    from controllers.label_manager import LabelManager
-    from core.source_frames import ProcessedFrame
-
-    window = host(qapp)
-    window.lbl_result_img = MagnifierLabel(parent=window)
-    window.lbl_result_img.resize(16, 12)
-    window.label_manager = LabelManager(window)
-    entered, release = threading.Event(), threading.Event()
+def test_aligned_output_switch_rejects_late_other_record(preview_window):
+    window, releases = preview_window
     old_pixels = np.full((12, 16, 3), 30, np.uint8)
-
-    def slow(image):
-        entered.set()
-        release.wait(5)
-        return image
+    old_frame, entered, release = _slow_frame(old_pixels)
+    releases.append(release)
 
     first = OutputRecord.create(None, 'first', kind='aligned')
-    first.aligned_frames = (ProcessedFrame(old_pixels, slow, old_pixels.shape, old_pixels.dtype),)
+    first.aligned_frames = (old_frame,)
     first.aligned_names, first.aligned_frame_ids = ('old',), ('old-id',)
     old_item = window.output_manager._insert_output(None, first.label, first)
     window.output_manager.display_output_image_in_result_view(old_item)
-    try:
-        assert entered.wait(5)
-        second = OutputRecord.create(None, 'second', kind='aligned')
-        second.aligned_frames = (np.full_like(old_pixels, 220),)
-        second.aligned_names, second.aligned_frame_ids = ('new',), ('new-id',)
-        new_item = window.output_manager._insert_output(None, second.label, second)
-        window.output_manager.display_output_image_in_result_view(new_item)
-        release.set()
-        deadline = time.monotonic() + 10
-        while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
-            QTest.qWait(10)
-        assert window.registration_frame_ids == ['new-id']
-        assert window.lbl_result_img._base_pixmap.toImage().pixelColor(0, 0).red() == 220
-        window.output_list.setCurrentItem(old_item)
-        window.output_manager.display_output_image_in_result_view(old_item)
-        deadline = time.monotonic() + 10
-        while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
-            QTest.qWait(10)
-        assert window.registration_frame_ids == ['old-id']
-        assert window.lbl_result_img._base_pixmap.toImage().pixelColor(0, 0).red() == 30
-    finally:
-        release.set()
-        window.output_manager.clear_registration_previews()
-        worker = window.output_manager._registration_preview_worker
-        if worker is not None:
-            worker.wait(10000)
-        window.deleteLater()
-        qapp.processEvents()
+    assert entered.wait(5)
+    second = OutputRecord.create(None, 'second', kind='aligned')
+    second.aligned_frames = (np.full_like(old_pixels, 220),)
+    second.aligned_names, second.aligned_frame_ids = ('new',), ('new-id',)
+    new_item = window.output_manager._insert_output(None, second.label, second)
+    window.output_manager.display_output_image_in_result_view(new_item)
+    release.set()
+    _wait_preview(window)
+    assert window.registration_frame_ids == ['new-id']
+    assert window.lbl_result_img._base_pixmap.toImage().pixelColor(0, 0).red() == 220
+    window.output_list.setCurrentItem(old_item)
+    window.output_manager.display_output_image_in_result_view(old_item)
+    _wait_preview(window)
+    assert window.registration_frame_ids == ['old-id']
+    assert window.lbl_result_img._base_pixmap.toImage().pixelColor(0, 0).red() == 30
 
 
 def test_aligned_tooltip_preserves_result_provenance_after_source_changes(qapp, monkeypatch):
@@ -1874,43 +1793,27 @@ def test_fused_tooltip_keeps_render_details_after_export(qapp):
     assert 'saved.tif' in item.toolTip()
 
 
-def test_aligned_zoom_preserves_original_geometry_and_refines_selected_frame(qapp):
-    import time
-    from PyQt6.QtTest import QTest
-    from controllers.label_manager import LabelManager
-
-    window = host(qapp)
-    view = MagnifierLabel(parent=window)
+def test_aligned_zoom_preserves_original_geometry_and_refines_selected_frame(preview_window):
+    window, _ = preview_window
+    view = window.lbl_result_img
     view.resize(160, 120)
-    window.lbl_result_img = view
-    window.label_manager = LabelManager(window)
     frames = tuple(np.full((1200, 1600, 3), value, np.uint8) for value in (50, 220))
     record = OutputRecord.create(None, 'aligned', kind='aligned')
     record.aligned_frames, record.aligned_names = frames, ('a', 'b')
     item = window.output_manager._insert_output(None, record.label, record)
-    try:
-        window.output_manager.display_output_image_in_result_view(item)
-        deadline = time.monotonic() + 10
-        while window.output_manager._registration_preview_worker is not None and time.monotonic() < deadline:
-            QTest.qWait(10)
-        assert (view._source_size.width(), view._source_size.height()) == (1600, 1200)
-        view._zoom_factor = 8.0
-        view.refresh_display()
-        window.output_manager.show_registration_result(1)
-        assert view._zoom_factor == 8.0
-        deadline = time.monotonic() + 10
-        while ('view' not in view._source_regions or window.current_result_index != 1) and time.monotonic() < deadline:
-            QTest.qWait(10)
-        tile, _ = view._source_regions['view']
-        assert tile.toImage().pixelColor(tile.width() // 2, tile.height() // 2).red() == 220
-        assert (view._source_size.width(), view._source_size.height()) == (1600, 1200)
-    finally:
-        window.output_manager.clear_registration_previews()
-        worker = window.output_manager._registration_region_worker
-        if worker is not None:
-            worker.wait(10000)
-        window.deleteLater()
-        qapp.processEvents()
+    window.output_manager.display_output_image_in_result_view(item)
+    _wait_preview(window)
+    assert (view._source_size.width(), view._source_size.height()) == (1600, 1200)
+    view._zoom_factor = 8.0
+    view.refresh_display()
+    window.output_manager.show_registration_result(1)
+    assert view._zoom_factor == 8.0
+    deadline = time.monotonic() + 10
+    while ('view' not in view._source_regions or window.current_result_index != 1) and time.monotonic() < deadline:
+        QTest.qWait(10)
+    tile, _ = view._source_regions['view']
+    assert tile.toImage().pixelColor(tile.width() // 2, tile.height() // 2).red() == 220
+    assert (view._source_size.width(), view._source_size.height()) == (1600, 1200)
 
 
 def test_tiff_capture_times_form_expected_batch_groups(tmp_path):

@@ -390,13 +390,7 @@ def test_native_folder_backend_dispatch(monkeypatch, platform, backend):
     assert calls == [(None, "Pick", "/start", True)]
 
 
-@pytest.mark.parametrize("response,expected", [
-    ((0, {"uris": ["file:///tmp/first%20folder", "file:///tmp/second%0Aline"]}),
-     ["/tmp/first folder", "/tmp/second\nline"]),
-    ((1, {}), []),
-    ((2, {}), None),
-])
-def test_portal_folder_selection_and_cancel(qapp, monkeypatch, tmp_path, response, expected):
+def _install_fake_dbus(monkeypatch, bus_factory):
     import types
 
     class Variant:
@@ -407,14 +401,13 @@ def test_portal_folder_selection_and_cancel(qapp, monkeypatch, tmp_path, respons
             return self.value
 
     class Message:
-        class MessageType:
-            ErrorMessage = 1
+        MessageType = types.SimpleNamespace(ErrorMessage=1)
 
         def __init__(self, method="", args=None):
             self.method, self.args = method, args or []
 
         @classmethod
-        def createMethodCall(cls, service, path, interface, method):
+        def createMethodCall(cls, _service, _path, _interface, method):
             return cls(method)
 
         def setArguments(self, args):
@@ -426,34 +419,50 @@ def test_portal_folder_selection_and_cancel(qapp, monkeypatch, tmp_path, respons
         def type(self):
             return 0
 
-    class Bus:
-        def isConnected(self):
-            return True
-
-        def baseService(self):
-            return ":1.42"
-
-        def connect(self, service, path, interface, signal, callback):
-            self.path, self.callback = path, callback
-            return True
-
-        def disconnect(self, *args):
-            self.disconnected = True
-
-        def call(self, message, mode):
-            if message.method == "Get":
-                return Message(args=[Variant(4)])
-            self.options = message.args[2]
-            self.callback(*response)
-            return Message(args=[types.SimpleNamespace(path=lambda: self.path)])
-
-    bus = Bus()
+    bus = bus_factory(Message, Variant)
     dbus = types.ModuleType("PyQt6.QtDBus")
     dbus.QDBus = types.SimpleNamespace(CallMode=types.SimpleNamespace(BlockWithGui=1))
     dbus.QDBusConnection = types.SimpleNamespace(sessionBus=lambda: bus)
     dbus.QDBusMessage = Message
     dbus.QDBusVariant = Variant
     monkeypatch.setitem(sys.modules, "PyQt6.QtDBus", dbus)
+    return bus
+
+
+@pytest.mark.parametrize("response,expected", [
+    ((0, {"uris": ["file:///tmp/first%20folder", "file:///tmp/second%0Aline"]}),
+     ["/tmp/first folder", "/tmp/second\nline"]),
+    ((1, {}), []),
+    ((2, {}), None),
+])
+def test_portal_folder_selection_and_cancel(qapp, monkeypatch, tmp_path, response, expected):
+    import types
+
+    def _make_bus(Message, Variant):
+        class Bus:
+            def isConnected(self):
+                return True
+
+            def baseService(self):
+                return ":1.42"
+
+            def connect(self, service, path, interface, signal, callback):
+                self.path, self.callback = path, callback
+                return True
+
+            def disconnect(self, *args):
+                self.disconnected = True
+
+            def call(self, message, mode):
+                if message.method == "Get":
+                    return Message(args=[Variant(4)])
+                self.options = message.args[2]
+                self.callback(*response)
+                return Message(args=[types.SimpleNamespace(path=lambda: self.path)])
+
+        return Bus()
+
+    bus = _install_fake_dbus(monkeypatch, _make_bus)
     if expected is None:
         with pytest.raises(OSError, match="response 2"):
             file_dialogs._portal_folder_paths(None, "Pick", str(tmp_path), True)
@@ -470,41 +479,17 @@ def test_portal_folder_selection_and_cancel(qapp, monkeypatch, tmp_path, respons
     (2, True, "version 3"),
 ])
 def test_portal_reports_unavailable_backend(qapp, monkeypatch, version, connected, error):
-    import types
+    def _make_bus(Message, Variant):
+        class Bus:
+            def isConnected(self):
+                return connected
 
-    class Variant:
-        def variant(self):
-            return version
+            def call(self, *args):
+                return Message(args=[Variant(version)])
 
-    class Message:
-        MessageType = types.SimpleNamespace(ErrorMessage=1)
+        return Bus()
 
-        @classmethod
-        def createMethodCall(cls, *args):
-            return cls()
-
-        def setArguments(self, args):
-            pass
-
-        def type(self):
-            return 0
-
-        def arguments(self):
-            return [Variant()]
-
-    class Bus:
-        def isConnected(self):
-            return connected
-
-        def call(self, *args):
-            return Message()
-
-    dbus = types.ModuleType("PyQt6.QtDBus")
-    dbus.QDBus = types.SimpleNamespace(CallMode=types.SimpleNamespace(BlockWithGui=1))
-    dbus.QDBusConnection = types.SimpleNamespace(sessionBus=Bus)
-    dbus.QDBusMessage = Message
-    dbus.QDBusVariant = Variant
-    monkeypatch.setitem(sys.modules, "PyQt6.QtDBus", dbus)
+    _install_fake_dbus(monkeypatch, _make_bus)
     with pytest.raises(OSError, match=error):
         file_dialogs._portal_folder_paths(None, "Pick", "", True)
 
@@ -534,15 +519,13 @@ def test_native_file_picker_forwards_settings_and_selection(monkeypatch, tmp_pat
                       "TIFF (*.tif)", options, mode, accept)]
 
 
-@pytest.mark.parametrize("accepted", [True, False])
-def test_native_file_dialog_returns_results_and_preserves_options(qapp, monkeypatch, tmp_path, accepted):
-    actual = file_dialogs.QFileDialog
-    remembered = []
-    dialogs = []
+class _FakeSignal:
+    def connect(self, callback):
+        self.callback = callback
 
-    class Signal:
-        def connect(self, callback):
-            self.callback = callback
+
+def _make_fake_native_dialog(dialogs, selected_path, *, layout_obj=None, accepted=True):
+    actual = file_dialogs.QFileDialog
 
     class NativeDialog:
         Option = actual.Option
@@ -550,8 +533,12 @@ def test_native_file_dialog_returns_results_and_preserves_options(qapp, monkeypa
 
         def __init__(self, parent, caption, directory, name_filter):
             self.arguments = (parent, caption, directory, name_filter)
-            self.directoryEntered, self.finished = Signal(), Signal()
-            self.filterSelected, self.suffix = Signal(), None
+            self.filters = name_filter
+            self.directoryEntered = _FakeSignal()
+            self.finished = _FakeSignal()
+            self.filterSelected = _FakeSignal()
+            self.suffix = self.options = self.mode = self.accept = self.name_filter = None
+            self.deleted = False
             dialogs.append(self)
 
         def setOptions(self, value): self.options = value
@@ -559,12 +546,21 @@ def test_native_file_dialog_returns_results_and_preserves_options(qapp, monkeypa
         def setAcceptMode(self, value): self.accept = value
         def selectNameFilter(self, value): self.name_filter = value
         def setDefaultSuffix(self, value): self.suffix = value
-        def layout(self): return None
+        def layout(self): return layout_obj
         def open(self): self.finished.callback(actual.DialogCode.Accepted if accepted else actual.DialogCode.Rejected)
-        def selectedFiles(self): return [str(tmp_path / "文件.tif")]
+        def selectedFiles(self): return [selected_path]
         def selectedNameFilter(self): return self.name_filter
         def deleteLater(self): self.deleted = True
 
+    return NativeDialog
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_native_file_dialog_returns_results_and_preserves_options(qapp, monkeypatch, tmp_path, accepted):
+    actual = file_dialogs.QFileDialog
+    remembered = []
+    dialogs = []
+    NativeDialog = _make_fake_native_dialog(dialogs, str(tmp_path / "文件.tif"), accepted=accepted)
     monkeypatch.setattr(file_dialogs, "QFileDialog", NativeDialog)
     monkeypatch.setattr(file_dialogs, "_remember_dialog_directory", remembered.append)
     options = actual.Option.DontConfirmOverwrite | actual.Option.DontUseNativeDialog
@@ -575,7 +571,6 @@ def test_native_file_dialog_returns_results_and_preserves_options(qapp, monkeypa
     assert dialog.arguments == (None, "Save", str(tmp_path / "文件.tif"), "TIFF (*.tif)")
     assert dialog.options == actual.Option.DontConfirmOverwrite
     assert dialog.mode == actual.FileMode.AnyFile and dialog.accept == actual.AcceptMode.AcceptSave
-    # A bare name is completed inside the platform dialog too, and follows the filter.
     assert dialog.suffix == "tif"
     dialog.filterSelected.callback("PNG (*.png)")
     assert dialog.suffix == "png"
@@ -600,31 +595,7 @@ def test_native_open_picker_shows_uppercase_extensions(qapp, monkeypatch, tmp_pa
                                                        platform, accept, folds):
     actual = file_dialogs.QFileDialog
     dialogs = []
-
-    class Signal:
-        def connect(self, callback):
-            self.callback = callback
-
-    class NativeDialog:
-        Option = actual.Option
-        DialogCode = actual.DialogCode
-
-        def __init__(self, parent, caption, directory, name_filter):
-            self.filters = name_filter
-            self.directoryEntered, self.finished, self.filterSelected = Signal(), Signal(), Signal()
-            dialogs.append(self)
-
-        def setOptions(self, value): pass
-        def setFileMode(self, value): pass
-        def setAcceptMode(self, value): pass
-        def selectNameFilter(self, value): self.name_filter = value
-        def setDefaultSuffix(self, value): pass
-        def layout(self): return None
-        def open(self): self.finished.callback(actual.DialogCode.Accepted)
-        def selectedFiles(self): return [str(tmp_path / "P1010001.ORF")]
-        def selectedNameFilter(self): return self.name_filter
-        def deleteLater(self): pass
-
+    NativeDialog = _make_fake_native_dialog(dialogs, str(tmp_path / "P1010001.ORF"))
     monkeypatch.setattr(file_dialogs.sys, "platform", platform)
     monkeypatch.setattr(file_dialogs, "QFileDialog", NativeDialog)
     monkeypatch.setattr(file_dialogs, "_remember_dialog_directory", lambda path: None)
@@ -635,24 +606,13 @@ def test_native_open_picker_shows_uppercase_extensions(qapp, monkeypatch, tmp_pa
     shown = "Frames (*.[jJ][pP][gG] *.[oO][rR][fF])" if folds else frames
     assert dialogs[0].filters == shown + ";;All Files (*)"
     assert dialogs[0].name_filter == shown
-    # Callers still see the filter text they passed in.
     assert result == ([str(tmp_path / "P1010001.ORF")], frames)
 
 
 def test_native_file_dialog_reports_unavailable_helper(qapp, monkeypatch):
     actual = file_dialogs.QFileDialog
     errors = []
-
-    class NoNativeDialog:
-        Option = actual.Option
-
-        def __init__(self, *args): self.directoryEntered = type("Signal", (), {"connect": lambda *args: None})()
-        def setOptions(self, value): pass
-        def setFileMode(self, value): pass
-        def setAcceptMode(self, value): pass
-        def layout(self): return object()
-        def deleteLater(self): pass
-
+    NoNativeDialog = _make_fake_native_dialog([], "", layout_obj=object())
     monkeypatch.setattr(file_dialogs, "QFileDialog", NoNativeDialog)
     monkeypatch.setattr(file_dialogs.QMessageBox, "critical", lambda *args: errors.append(args))
     assert file_dialogs._pick_native_file(None, "Open", "", "", "", actual.Option(0),

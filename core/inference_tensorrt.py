@@ -9,30 +9,22 @@ from pathlib import Path
 import sys
 import tempfile
 
-
 _MAX_PLAN_BYTES = 256 * 1024 ** 2
-
 
 def workspace_bytes(layers, height, width):
     """Bound the builder scratch space reserved by desktop memory admission."""
     return min(1536 << 20, max(256 << 20, layers * height * width * 160))
 
-
 def _driver_version():
     if os.name == 'nt':
-        # This DLL is shipped and updated with the display driver. cuDriverGetVersion
-        # alone would miss driver updates within one CUDA API version.
-        path = Path(os.environ['SystemRoot']) / 'System32' / 'nvcuda.dll'
-        info = path.stat()
+        # nvcuda.dll tracks display driver updates missed by cuDriverGetVersion alone.
+        info = (Path(os.environ['SystemRoot']) / 'System32' / 'nvcuda.dll').stat()
         return f'{info.st_size}:{info.st_mtime_ns}'
     return Path('/proc/driver/nvidia/version').read_text().strip()
 
-
 def _signing_key():
-    if os.name == 'nt':
-        parent = Path(os.environ['LOCALAPPDATA']) / 'OpenFocus' / 'runtime-keys'
-    else:
-        parent = Path.home() / '.local' / 'share' / 'OpenFocus' / 'runtime-keys'
+    parent = (Path(os.environ['LOCALAPPDATA']) / 'OpenFocus' / 'runtime-keys' if os.name == 'nt'
+              else Path.home() / '.local' / 'share' / 'OpenFocus' / 'runtime-keys')
     parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = parent / 'tensorrt-hmac-v1'
     try:
@@ -46,7 +38,6 @@ def _signing_key():
     if len(key) != 32:
         raise OSError('Incomplete local TensorRT signing key')
     return key
-
 
 class PlanCache:
     def __init__(self, directory, signature):
@@ -66,8 +57,7 @@ class PlanCache:
                 size = os.fstat(handle.fileno()).st_size - 32
                 if not 0 < size <= _MAX_PLAN_BYTES:
                     return None
-                signature = handle.read(32)
-                plan = handle.read(size)
+                signature, plan = handle.read(32), handle.read(size)
             if len(plan) == size and hmac.compare_digest(signature, self._mac(plan)):
                 return plan
         except OSError:
@@ -85,10 +75,8 @@ class PlanCache:
             os.replace(name, self.path)
         finally:
             Path(name).unlink(missing_ok=True)
-        plans = sorted(self.path.parent.glob('of-*.plan'), key=lambda p: p.stat().st_mtime, reverse=True)
-        for old in plans[16:]:
+        for old in sorted(self.path.parent.glob('of-*.plan'), key=lambda p: p.stat().st_mtime, reverse=True)[16:]:
             old.unlink(missing_ok=True)
-
 
 def resolve_weights(graph, digest, directory):
     """Include the actual external weights in an imported ONNX graph's identity."""
@@ -101,19 +89,10 @@ def resolve_weights(graph, digest, directory):
     graph = model.SerializeToString()
     return graph, hashlib.sha256(graph).hexdigest()
 
-
 def _stable_attention(model):
-    """TensorRT 10.4's fused attention loses precision on the shipped high logits.
-
-    Spell out the equivalent max-subtracted softmax. The released graphs'
-    attention scores can exceed 2,000 before normalization.
-    """
     from onnx import TensorProto, helper
-    opset = next(
-        item.version for item in model.opset_import if item.domain in ('', 'ai.onnx')
-    )
-    axes = {}
-    nodes = []
+    opset = next(item.version for item in model.opset_import if item.domain in ('', 'ai.onnx'))
+    axes, nodes = {}, []
     for node in model.graph.node:
         if node.op_type != 'Softmax':
             nodes.append(node)
@@ -124,20 +103,16 @@ def _stable_attention(model):
             axes[axis] = f'openfocus_softmax_axis_{axis}'
             model.graph.initializer.append(helper.make_tensor(axes[axis], TensorProto.INT64, [1], [axis]))
         peak, shifted, exp, total = (y + suffix for suffix in ('/peak', '/shifted', '/exp', '/total'))
-        if opset >= 18:
-            reduce_max = helper.make_node('ReduceMax', [x, axes[axis]], [peak], keepdims=1)
-        else:
-            reduce_max = helper.make_node('ReduceMax', [x], [peak], axes=[axis], keepdims=1)
+        reduce_max = (helper.make_node('ReduceMax', [x, axes[axis]], [peak], keepdims=1) if opset >= 18
+                      else helper.make_node('ReduceMax', [x], [peak], axes=[axis], keepdims=1))
         nodes.extend((
-            reduce_max,
-            helper.make_node('Sub', [x, peak], [shifted]),
+            reduce_max, helper.make_node('Sub', [x, peak], [shifted]),
             helper.make_node('Exp', [shifted], [exp]),
             helper.make_node('ReduceSum', [exp, axes[axis]], [total], keepdims=1),
             helper.make_node('Div', [exp, total], [y]),
         ))
     del model.graph.node[:]
     model.graph.node.extend(nodes)
-
 
 def _specialize(graph, shape, stable_attention):
     import onnx
@@ -156,15 +131,8 @@ def _specialize(graph, shape, stable_attention):
         _stable_attention(model)
     return model.SerializeToString()
 
-
 class TensorRTWorkspaceError(MemoryError):
-    """The GPU has too little free memory for the TensorRT workspace.
-
-    A MemoryError subclass, for the reason given in utils.memory's
-    InsufficientMemoryError. It is defined here because the packaged
-    inference worker runs this file without the utils package.
-    """
-
+    """The GPU has too little free memory for the TensorRT workspace."""
 
 class TensorRT:
     def __init__(self, torch):
@@ -173,9 +141,8 @@ class TensorRT:
         except ModuleNotFoundError:
             import tensorrt_bindings as trt
         import onnx
+        self.trt, self.torch = trt, torch
 
-        self.trt = trt
-        self.torch = torch
         class BuildLogger(trt.ILogger):
             def __init__(self):
                 super().__init__()
@@ -187,19 +154,15 @@ class TensorRT:
 
         self.logger = BuildLogger()
         self.runtime = trt.Runtime(self.logger)
-        builder = trt.Builder(self.logger)
-        if not builder or not self.runtime:
+        if not trt.Builder(self.logger) or not self.runtime:
             raise RuntimeError('TensorRT builder/runtime unavailable')
         self.stream = torch.cuda.Stream(device=0)
         self.signature = None
         try:
             props = torch.cuda.get_device_properties(0)
-            # Older Torch wheels omit GPU UUID from their Python properties.
             driver = ctypes.WinDLL('nvcuda.dll') if os.name == 'nt' else ctypes.CDLL('libcuda.so.1')
-            device = ctypes.c_int()
-            uuid = (ctypes.c_ubyte * 16)()
-            if (driver.cuCtxGetDevice(ctypes.byref(device)) or
-                    driver.cuDeviceGetUuid(ctypes.byref(uuid), device)):
+            device, uuid = ctypes.c_int(), (ctypes.c_ubyte * 16)()
+            if driver.cuCtxGetDevice(ctypes.byref(device)) or driver.cuDeviceGetUuid(ctypes.byref(uuid), device):
                 raise OSError('CUDA device identity unavailable')
             self.signature = (4, trt.__version__, onnx.__version__, torch.version.cuda,
                               _driver_version(), bytes(uuid).hex(), props.name,
@@ -212,8 +175,8 @@ class TensorRT:
         self.logger.recent.clear()
         free, _ = self.torch.cuda.mem_get_info(0)
         if workspace > free // 2:
-            raise TensorRTWorkspaceError(f'TensorRT workspace requires {workspace >> 20} MiB with '
-                                         f'only {free >> 20} MiB free')
+            raise TensorRTWorkspaceError(
+                f'TensorRT workspace requires {workspace >> 20} MiB with only {free >> 20} MiB free')
         builder = trt.Builder(self.logger)
         network = builder.create_network(0)
         parser = trt.OnnxParser(network, self.logger)
@@ -227,18 +190,16 @@ class TensorRT:
         plan = builder.build_serialized_network(network, config)
         if plan is None:
             detail = ' | '.join(self.logger.recent) or 'builder returned no plan'
-            raise RuntimeError(f'TensorRT could not build {shape} with '
-                               f'{workspace >> 20} MiB workspace: {detail}')
+            raise RuntimeError(
+                f'TensorRT could not build {shape} with {workspace >> 20} MiB workspace: {detail}')
         return bytes(plan)
 
     def load(self, graph, digest, shape, directory, *, reference):
-        cache = None
-        engine = None
+        cache, engine = None, None
         workspace = workspace_bytes(*shape[1:])
         if self.signature is not None:
             try:
-                cache = PlanCache(directory, (*self.signature, digest, shape, workspace,
-                                              reference is not None))
+                cache = PlanCache(directory, (*self.signature, digest, shape, workspace, reference is not None))
                 plan = cache.read()
                 if plan is not None:
                     engine = self.runtime.deserialize_cuda_engine(plan)
@@ -249,8 +210,8 @@ class TensorRT:
         plan = self._build(graph, shape, reference is not None, workspace)
         if reference is not None:
             with self.torch.inference_mode():
-                generator = self.torch.Generator(device='cuda:0').manual_seed(217)
-                x = self.torch.rand(shape, generator=generator, device='cuda:0')
+                x = self.torch.rand(shape, generator=self.torch.Generator(device='cuda:0').manual_seed(217),
+                                    device='cuda:0')
                 expected = reference()(x)
             self.torch.cuda.empty_cache()
         engine = self.runtime.deserialize_cuda_engine(plan)
@@ -259,8 +220,7 @@ class TensorRT:
         session = self._bind(engine, shape)
         if reference is not None:
             with self.torch.inference_mode():
-                actual = session(x)
-                error = actual.sub_(expected).abs_().max().item()
+                error = session(x).sub_(expected).abs_().max().item()
             if not error <= 1e-3:
                 raise ValueError(f'TensorRT logits differ from the verified PyTorch model '
                                  f'at {shape}: max absolute error {error:.6g}, limit 0.001')
@@ -278,37 +238,30 @@ class TensorRT:
         names = {}
         for index in range(engine.num_io_tensors):
             name = engine.get_tensor_name(index)
-            if (engine.get_tensor_dtype(name) != trt.float32 or
-                    engine.get_tensor_location(name) != trt.TensorLocation.DEVICE or
-                    engine.get_tensor_format(name) != trt.TensorFormat.LINEAR):
+            if (engine.get_tensor_dtype(name) != trt.float32
+                    or engine.get_tensor_location(name) != trt.TensorLocation.DEVICE
+                    or engine.get_tensor_format(name) != trt.TensorFormat.LINEAR):
                 raise ValueError('TensorRT I/O must be linear float32 CUDA storage')
             names[engine.get_tensor_mode(name)] = name
         src, dst = names[trt.TensorIOMode.INPUT], names[trt.TensorIOMode.OUTPUT]
         context = engine.create_execution_context()
-        if (context is None or tuple(context.get_tensor_shape(src)) != shape or
-                tuple(context.get_tensor_shape(dst)) != shape):
+        if (context is None or tuple(context.get_tensor_shape(src)) != shape
+                or tuple(context.get_tensor_shape(dst)) != shape):
             raise ValueError('TensorRT cannot resolve the requested logits shape')
-
         return _Session(self, engine, context, src, dst)
-
 
 class _Session:
     def __init__(self, backend, engine, context, src, dst):
-        self.backend = backend
-        self.engine = engine
-        self.context = context
-        self.src = src
-        self.dst = dst
+        self.backend, self.engine, self.context, self.src, self.dst = backend, engine, context, src, dst
 
     def __call__(self, x):
-        torch = self.backend.torch
-        stream = self.backend.stream
+        torch, stream = self.backend.torch, self.backend.stream
         y = torch.empty_like(x)
         current = torch.cuda.current_stream()
         stream.wait_stream(current)
-        if (not self.context.set_tensor_address(self.src, x.data_ptr()) or
-                not self.context.set_tensor_address(self.dst, y.data_ptr()) or
-                not self.context.execute_async_v3(stream.cuda_stream)):
+        if (not self.context.set_tensor_address(self.src, x.data_ptr())
+                or not self.context.set_tensor_address(self.dst, y.data_ptr())
+                or not self.context.execute_async_v3(stream.cuda_stream)):
             raise RuntimeError('TensorRT CUDA execution failed')
         current.wait_stream(stream)
         return y

@@ -28,28 +28,24 @@ def _vote(labels, output, start, stop):
                 continue
             best_count = 0
             for first in range(9):
-                label = neighbors[first]
-                count = 1
+                label, count = neighbors[first], 1
                 for later in range(first + 1, 9):
                     if neighbors[later] == label:
                         count += 1
                 if count > best_count or (count == best_count and label < best_label):
-                    best_count = count
-                    best_label = label
+                    best_count, best_label = count, label
             output[y, x] = best_label
 
 
 @lru_cache(maxsize=1)
 def _compiled_vote():
     from fusion_methods._depth_kernel import njit
-
     return njit(nogil=True)(_vote)
 
 
 def consistent_vote():
     """Return the exact vote without requiring a compiler for CPU fallback."""
     from core.resource_policy import ResourceLimitError
-
     try:
         return _compiled_vote()
     except (ImportError, ResourceLimitError):
@@ -58,22 +54,15 @@ def consistent_vote():
 
 def plan_dtcwt_shapes(height: int, width: int, nlevels: int):
     """Return ``((r0, c0), hp_shapes, lp_shape)`` matching ``Transform2d.forward``."""
-    height = max(1, int(height))
-    width = max(1, int(width))
-    nlevels = int(nlevels)
-    r = height + (height & 1)
-    c = width + (width & 1)
+    height, width, nlevels = max(1, int(height)), max(1, int(width)), int(nlevels)
+    r, c = height + (height & 1), width + (width & 1)
     r0, c0 = r, c
     if nlevels <= 0:
         return (r0, c0), (), (r0, c0)
     hp_shapes = [(r >> 1, c >> 1)]
     for _ in range(1, nlevels):
-        if r % 4 != 0:
-            r += 2
-        if c % 4 != 0:
-            c += 2
-        r >>= 1
-        c >>= 1
+        r = (r + (2 if r % 4 else 0)) >> 1
+        c = (c + (2 if c % 4 else 0)) >> 1
         hp_shapes.append((r >> 1, c >> 1))
     return (r0, c0), tuple(hp_shapes), (r, c)
 
@@ -90,28 +79,20 @@ def _reflect_idx_scalar(idx: int, length: int) -> int:
 
 
 def make_reflect_table(length: int, pad: int, pad4: bool = False) -> np.ndarray:
-    """Build an index lookup table replicating dtcwt's symmetric extension.
-
-    When ``pad4`` is enabled and ``length % 4 != 0``, upstream prepends and
-    appends one border sample before reflecting; this table composes both
-    mappings directly so callers never allocate a padded copy of ``LoLo``.
-    """
+    """Build an index lookup table replicating dtcwt's symmetric extension."""
     extra = 1 if (pad4 and (length % 4 != 0)) else 0
     ext_len = length + 2 * extra
     total = ext_len + 2 * pad
     out = np.empty(total, dtype=np.int32)
     for k in range(total):
         j = _reflect_idx_scalar(k - pad, ext_len)
-        if extra:
-            j = min(max(j - 1, 0), length - 1)
-        out[k] = j
+        out[k] = min(max(j - 1, 0), length - 1) if extra else j
     return out
 
 
 def get_native_dtcwt():
     """Return disk-cached native DTCWT engine, or ``None`` if unavailable."""
     from core.resource_policy import ResourceLimitError
-
     try:
         from fusion_methods import _dtcwt_native
         return _dtcwt_native.get_engine()

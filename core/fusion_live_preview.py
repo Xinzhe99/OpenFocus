@@ -1,11 +1,8 @@
 """Sample the focus positions produced during OpenFocus fusion."""
 from functools import lru_cache
 from time import monotonic
-
 import numpy as np
-
 from utils.logging_setup import get_logger
-
 
 LIVE_PREVIEW_EDGE = 512
 _MIN_EMIT_INTERVAL = 0.25
@@ -14,14 +11,12 @@ PREVIEW_MODE_BLEND = 1
 PREVIEW_MODE_TILES = 2
 _LOG = get_logger(__name__)
 
-
 def preview_shape(height, width):
     edge = max(height, width)
     if edge <= LIVE_PREVIEW_EDGE:
         return height, width
     scale = LIVE_PREVIEW_EDGE / edge
     return max(1, round(height * scale)), max(1, round(width * scale))
-
 
 @lru_cache(maxsize=4)
 def _sample_axes(height, width):
@@ -30,22 +25,21 @@ def _sample_axes(height, width):
     x = (2 * np.arange(cols, dtype=np.intp) + 1) * width // (2 * cols)
     return y[:, None], x[None, :]
 
-
 def _sample(plane):
-    if max(plane.shape) <= LIVE_PREVIEW_EDGE:
-        return plane
-    return plane[_sample_axes(*plane.shape)]
+    return plane if max(plane.shape) <= LIVE_PREVIEW_EDGE else plane[_sample_axes(*plane.shape)]
 
+def _quantize_u8(gray):
+    np.minimum(gray, 255, out=gray)
+    np.rint(gray, out=gray)
+    return gray.astype(np.uint8)
 
 class LiveFusionPreview:
     """Publish bounded grayscale maps with a fixed scale across the stack."""
 
     def __init__(self, sink):
         self._sink = sink
-        self._best = None
-        self._layers = None
-        self._seen = -1
-        self._blend_seen = -1
+        self._best = self._layers = None
+        self._seen = self._blend_seen = -1
         self._tile_seen = 0
         self._next_emit = -float('inf')
 
@@ -78,13 +72,10 @@ class LiveFusionPreview:
         if not self.ready() or index <= self._seen:
             return
         try:
-            if not sampled:
-                positions = _sample(positions)
-            gray = positions * np.float32(255 / max(1, maximum))
-            np.minimum(gray, 255, out=gray)
-            np.rint(gray, out=gray)
+            pos = positions if sampled else _sample(positions)
+            gray = pos * np.float32(255 / max(1, maximum))
             self._seen = index
-            self._publish(gray.astype(np.uint8), index, total)
+            self._publish(_quantize_u8(gray), index, total)
         except MemoryError:
             self.unavailable()
 
@@ -101,10 +92,8 @@ class LiveFusionPreview:
             gray = positions * np.float32(255 / (step * (total - 1)))
             gray *= coverage
             gray *= np.float32(1 / step)
-            np.minimum(gray, 255, out=gray)
-            np.rint(gray, out=gray)
             self._blend_seen = index
-            self._publish(gray.astype(np.uint8), index, total, blending=True)
+            self._publish(_quantize_u8(gray), index, total, blending=True)
         except MemoryError:
             self.unavailable()
 
@@ -113,8 +102,7 @@ class LiveFusionPreview:
         if not self.ready() or done <= self._tile_seen:
             return
         try:
-            tile_map = gray if sampled else _sample(gray)
-            arr = np.asarray(tile_map)
+            arr = np.asarray(gray if sampled else _sample(gray))
             if arr.dtype != np.uint8:
                 arr = np.clip(arr, 0, 255).astype(np.uint8)
             if not arr.flags.c_contiguous:
@@ -131,7 +119,6 @@ class LiveFusionPreview:
     def unavailable(self):
         _LOG.warning('Could not continue displaying the live focus map', exc_info=True)
         self._sink = self._best = self._layers = None
-
 
 class TileLivePreview(LiveFusionPreview):
     """Capture the latest bounded preview map for a single fusion tile."""

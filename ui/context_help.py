@@ -6,13 +6,12 @@ from typing import Optional
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, QUrl
-from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPainterPath, QPen, QPixmap, QTextDocument
+from PyQt6.QtGui import QColor, QCursor, QFont, QPainter, QPen, QPixmap, QTextDocument
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
     QComboBox,
     QFormLayout,
-    QGroupBox,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -25,60 +24,32 @@ from core.algorithms import fusion_algorithms, registration_algorithms
 from core.experimental import alignment_is_experimental
 from dialogs.help import HelpDialog
 from locales import trans
-import ui.styles as styles
 from ui.context_help_diagrams import render_help_diagram
-from utils.design_tokens import RADIUS, WEIGHT, palette
-
+import ui.styles as styles
+from utils.design_tokens import palette
 
 _CONTROL_ID_TOPICS: dict[str, str] = {
-    "combo_align": "registration",
-    "registration_parameter_panel": "registration",
-    "registration_parameters_toggle": "registration",
-    "combo_fusion": "fusion",
-    "fusion_parameter_panel": "fusion",
-    "fusion_parameters_toggle": "fusion",
-    "btn_align_area": "align_area",
-    "btn_reg_align_area": "align_area",
-    "btn_clear_align_area": "align_area",
-    "btn_reg_clear_align_area": "align_area",
+    "combo_align": "registration", "registration_parameter_panel": "registration", "registration_parameters_toggle": "registration",
+    "combo_fusion": "fusion", "fusion_parameter_panel": "fusion", "fusion_parameters_toggle": "fusion",
+    "btn_align_area": "align_area", "btn_reg_align_area": "align_area",
+    "btn_clear_align_area": "align_area", "btn_reg_clear_align_area": "align_area",
     "btn_show_aligned": "align_preview",
-    "view_source": "source_canvas",
-    "slider_source": "source_canvas",
-    "btn_roi": "source_canvas",
-    "view_result": "result_canvas",
-    "slider_result": "result_canvas",
-    "wipe_compare": "wipe_compare",
-    "wipe_bar": "wipe_compare",
-    "btn_wipe": "wipe_compare",
-    "btn_render": "render_action",
-    "btn_live_preview": "live_preview",
-    "btn_render_settings": "render_settings",
-    "render_settings_dialog": "render_settings",
+    "view_source": "source_canvas", "slider_source": "source_canvas", "btn_roi": "source_canvas",
+    "view_result": "result_canvas", "slider_result": "result_canvas",
+    "wipe_compare": "wipe_compare", "wipe_bar": "wipe_compare", "btn_wipe": "wipe_compare",
+    "btn_render": "render_action", "btn_live_preview": "live_preview",
+    "btn_render_settings": "render_settings", "render_settings_dialog": "render_settings",
     "btn_reset": "reset_defaults",
-    "btn_enqueue": "render_queue",
-    "btn_render_queue": "render_queue",
-    "btn_compare": "render_queue",
-    "btn_render_more": "render_queue",
-    "file_list": "source_list",
-    "output_list": "output_list",
-    "live_preview_histogram": "live_preview_histogram",
-    "live_preview_substack_slider": "live_preview_histogram",
-    "live_preview_substack_range": "live_preview_histogram",
-    "live_preview_substack_reset": "live_preview_histogram",
-    "live_preview_split_compare": "live_preview_split",
-    "live_preview_size": "live_preview_size",
-    "live_preview_stack_slider": "live_preview_stack",
-    "live_preview_show_aligned": "live_preview_stack",
-    "live_preview_view_fused": "live_preview_stack",
-    "live_preview_radius": "radius",
-    "live_preview_smoothing": "smoothing",
-    "live_preview_feather": "feather",
-    "live_preview_btn_apply_render": "render_action",
-    "live_preview_btn_enqueue": "render_queue",
-    "chk_reverse_order": "opt_reverse_order",
-    "chk_exposure_match": "opt_exposure_match",
-    "chk_base_correct": "opt_base_correct",
-    "chk_sharpen_output": "opt_sharpen_output",
+    "btn_enqueue": "render_queue", "btn_render_queue": "render_queue", "btn_compare": "render_queue", "btn_render_more": "render_queue",
+    "file_list": "source_list", "output_list": "output_list",
+    "live_preview_histogram": "live_preview_histogram", "live_preview_substack_slider": "live_preview_histogram",
+    "live_preview_substack_range": "live_preview_histogram", "live_preview_substack_reset": "live_preview_histogram",
+    "live_preview_split_compare": "live_preview_split", "live_preview_size": "live_preview_size",
+    "live_preview_stack_slider": "live_preview_stack", "live_preview_show_aligned": "live_preview_stack", "live_preview_view_fused": "live_preview_stack",
+    "live_preview_radius": "radius", "live_preview_smoothing": "smoothing", "live_preview_feather": "feather",
+    "live_preview_btn_apply_render": "render_action", "live_preview_btn_enqueue": "render_queue",
+    "chk_reverse_order": "opt_reverse_order", "chk_exposure_match": "opt_exposure_match",
+    "chk_base_correct": "opt_base_correct", "chk_sharpen_output": "opt_sharpen_output",
 }
 
 
@@ -91,33 +62,25 @@ def register_help_target(widget: Optional[QWidget], topic_id: str) -> None:
 def _direct_widget_topic(widget: Optional[QWidget]) -> Optional[str]:
     if widget is None or sip.isdeleted(widget):
         return None
-    topic = widget.property("helpTopic")
-    if isinstance(topic, str) and topic:
-        return topic
-    param_kind = widget.property("parameterHelp")
-    if isinstance(param_kind, str) and param_kind:
-        return param_kind
-    control_id = widget.property("controlId")
-    if isinstance(control_id, str) and control_id in _CONTROL_ID_TOPICS:
-        return _CONTROL_ID_TOPICS[control_id]
+    for prop in ("helpTopic", "parameterHelp"):
+        if isinstance((val := widget.property(prop)), str) and val:
+            return val
+    if isinstance((cid := widget.property("controlId")), str):
+        return _CONTROL_ID_TOPICS.get(cid)
     return None
 
 
 def _first_layout_widget_topic(layout_item) -> tuple[Optional[QWidget], Optional[str]]:
     if layout_item is None:
         return None, None
-    w = layout_item.widget()
-    if w is not None:
-        topic = _direct_widget_topic(w)
-        if topic:
+    if (w := layout_item.widget()) is not None:
+        if (topic := _direct_widget_topic(w)):
             return w, topic
         for child in w.findChildren(QWidget):
-            topic = _direct_widget_topic(child)
-            if topic:
+            if (topic := _direct_widget_topic(child)):
                 return child, topic
         return None, None
-    sub = layout_item.layout()
-    if sub is not None:
+    if (sub := layout_item.layout()) is not None:
         for i in range(sub.count()):
             child_w, topic = _first_layout_widget_topic(sub.itemAt(i))
             if topic:
@@ -125,26 +88,24 @@ def _first_layout_widget_topic(layout_item) -> tuple[Optional[QWidget], Optional
     return None, None
 
 
-def _paired_form_field(label: QLabel) -> Optional[QWidget]:
-    parent = label.parentWidget()
-    if parent is None or sip.isdeleted(parent):
-        return None
-    layout = parent.layout()
+def _form_row_item(widget: QWidget, target_role: QFormLayout.ItemRole):
+    parent = widget.parentWidget()
+    layout = parent.layout() if parent is not None and not sip.isdeleted(parent) else None
     if not isinstance(layout, QFormLayout):
         return None
-    row, role = layout.getWidgetPosition(label)
-    if row < 0 or role != QFormLayout.ItemRole.LabelRole:
-        return None
-    item = layout.itemAt(row, QFormLayout.ItemRole.FieldRole)
-    if item is None:
+    row, role = layout.getWidgetPosition(widget)
+    expected = QFormLayout.ItemRole.LabelRole if target_role == QFormLayout.ItemRole.FieldRole else QFormLayout.ItemRole.FieldRole
+    return layout.itemAt(row, target_role) if row >= 0 and role == expected else None
+
+
+def _paired_form_field(label: QLabel) -> Optional[QWidget]:
+    if (item := _form_row_item(label, QFormLayout.ItemRole.FieldRole)) is None:
         return None
     if item.widget() is not None:
         return item.widget()
-    sub = item.layout()
-    if sub is not None:
+    if (sub := item.layout()) is not None:
         for i in range(sub.count()):
-            child = sub.itemAt(i).widget()
-            if child is not None:
+            if (child := sub.itemAt(i).widget()) is not None:
                 return child
     return None
 
@@ -152,16 +113,11 @@ def _paired_form_field(label: QLabel) -> Optional[QWidget]:
 def _form_label_for_widget(widget: Optional[QWidget]) -> str:
     cur = widget
     while cur is not None and not sip.isdeleted(cur):
-        parent = cur.parentWidget()
-        layout = parent.layout() if parent is not None and not sip.isdeleted(parent) else None
-        if isinstance(layout, QFormLayout):
-            row, role = layout.getWidgetPosition(cur)
-            if row >= 0 and role == QFormLayout.ItemRole.FieldRole:
-                lbl_item = layout.itemAt(row, QFormLayout.ItemRole.LabelRole)
-                lbl_w = lbl_item.widget() if lbl_item is not None else None
-                if isinstance(lbl_w, QLabel):
-                    return lbl_w.text().replace("&", "").rstrip(":： ").strip()
-        cur = parent
+        lbl_item = _form_row_item(cur, QFormLayout.ItemRole.LabelRole)
+        lbl_w = lbl_item.widget() if lbl_item is not None else None
+        if isinstance(lbl_w, QLabel):
+            return lbl_w.text().replace("&", "").rstrip(":： ").strip()
+        cur = cur.parentWidget()
     return ""
 
 
@@ -169,35 +125,21 @@ def _topic_for_widget(widget: Optional[QWidget]) -> tuple[Optional[QWidget], Opt
     """Walk up from *widget* until a widget carrying help metadata is found."""
     if isinstance(widget, QLabel) and not sip.isdeleted(widget):
         buddy = widget.buddy()
-        if buddy is not None and not sip.isdeleted(buddy):
-            topic = _direct_widget_topic(buddy)
-            if topic:
-                return buddy, topic
-        parent = widget.parentWidget()
-        layout = parent.layout() if parent is not None and not sip.isdeleted(parent) else None
-        if isinstance(layout, QFormLayout):
-            row, role = layout.getWidgetPosition(widget)
-            if row >= 0 and role == QFormLayout.ItemRole.LabelRole:
-                field_w, topic = _first_layout_widget_topic(
-                    layout.itemAt(row, QFormLayout.ItemRole.FieldRole)
-                )
-                if topic:
-                    return field_w, topic
+        if buddy is not None and not sip.isdeleted(buddy) and (topic := _direct_widget_topic(buddy)):
+            return buddy, topic
+        field_w, topic = _first_layout_widget_topic(_form_row_item(widget, QFormLayout.ItemRole.FieldRole))
+        if topic:
+            return field_w, topic
 
     cur = widget
     while cur is not None and not sip.isdeleted(cur):
-        topic = _direct_widget_topic(cur)
-        if topic:
+        if (topic := _direct_widget_topic(cur)):
             return cur, topic
         cur = cur.parentWidget()
 
     candidates: list[Optional[QWidget]] = []
     if isinstance(widget, QLabel) and not sip.isdeleted(widget):
-        if widget.buddy() is not None:
-            candidates.append(widget.buddy())
-        paired = _paired_form_field(widget)
-        if paired is not None:
-            candidates.append(paired)
+        candidates.extend(c for c in (widget.buddy(), _paired_form_field(widget)) if c is not None)
     cur = widget
     while cur is not None and not sip.isdeleted(cur):
         candidates.append(cur)
@@ -216,18 +158,13 @@ def _topic_title_and_diagram(topic_id: str, target_widget: Optional[QWidget]) ->
     """Return ``(title, diagram_kind, body, tips_list, title_override)`` for *topic_id*."""
     if topic_id == "widget_tip" and target_widget is not None and not sip.isdeleted(target_widget):
         raw_tip = target_widget.toolTip().strip()
-        raw_name = ""
         text_fn = getattr(target_widget, "full_text", None) or getattr(target_widget, "text", None)
-        if callable(text_fn):
-            raw_name = str(text_fn() or "").replace("&", "").strip()
-        if not raw_name:
-            raw_name = _form_label_for_widget(target_widget)
-        if not raw_name:
-            raw_name = str(target_widget.accessibleName() or "").strip()
+        raw_name = (str(text_fn() or "").replace("&", "").strip() if callable(text_fn) else "") or (
+            _form_label_for_widget(target_widget) or str(target_widget.accessibleName() or "").strip()
+        )
         if "\n" in raw_tip:
             first, _, rest = raw_tip.partition("\n")
-            first = first.strip()
-            rest = rest.strip()
+            first, rest = first.strip(), rest.strip()
             title = raw_name or first or trans.t("ctx_help_overview_title")
             body = rest if (rest and (not raw_name or first == raw_name)) else raw_tip
         else:
@@ -236,15 +173,11 @@ def _topic_title_and_diagram(topic_id: str, target_widget: Optional[QWidget]) ->
         return title, "adv_settings", body, [], ""
 
     if topic_id.startswith("param:"):
-        rest = topic_id[len("param:"):]
-        label_key, _, hint_key = rest.partition("|")
+        label_key, _, hint_key = topic_id[len("param:"):].partition("|")
         title = trans.t(label_key).rstrip(":： ").strip()
-        body = trans.t(hint_key) if hint_key else title
-        return title, "blend", body, [], ""
+        return title, "blend", trans.t(hint_key) if hint_key else title, [], ""
 
-    title_key = f"ctx_help_{topic_id}_title"
-    body_key = f"ctx_help_{topic_id}_body"
-    tips_key = f"ctx_help_{topic_id}_tips"
+    title_key, body_key, tips_key = f"ctx_help_{topic_id}_title", f"ctx_help_{topic_id}_body", f"ctx_help_{topic_id}_tips"
     title = trans.t(title_key)
     body = trans.t(body_key)
     if title == title_key:
@@ -253,13 +186,11 @@ def _topic_title_and_diagram(topic_id: str, target_widget: Optional[QWidget]) ->
         body = trans.t("ctx_help_overview_body")
     tips_raw = trans.t(tips_key)
     tips = [seg.strip() for seg in tips_raw.split("|") if seg.strip()] if tips_raw != tips_key else []
-    diagram_kind = "blend" if topic_id in ("smoothing", "feather") else topic_id
-    return title, diagram_kind, body, tips, ""
+    return title, ("blend" if topic_id in ("smoothing", "feather") else topic_id), body, tips, ""
 
 
 def _topic_topic_label(topic_id: str, owner: Optional[QWidget] = None) -> str:
-    title, _, _, _, _ = _topic_title_and_diagram(topic_id, owner)
-    return title
+    return _topic_title_and_diagram(topic_id, owner)[0]
 
 
 class IllustratedHelpDialog(HelpDialog):
@@ -277,39 +208,23 @@ class IllustratedHelpDialog(HelpDialog):
 
         diagram = render_help_diagram(diagram_kind, theme)
         image_url = QUrl("parameter-help.png")
-        doc = self.text_browser.document()
-        doc.addResource(QTextDocument.ResourceType.ImageResource.value, image_url, diagram)
+        self.text_browser.document().addResource(QTextDocument.ResourceType.ImageResource.value, image_url, diagram)
 
         tips_html = ""
         if tips:
-            items = "".join(
-                f'<li style="margin:4px 0; color:{colors["text"]};">{escape(item.lstrip("• ").strip())}</li>'
-                for item in tips
-            )
+            items = "".join(f'<li style="margin:4px 0; color:{colors["text"]};">{escape(i.lstrip("• ").strip())}</li>' for i in tips)
             tips_html = f'<ul style="margin:8px 0 12px 18px; padding:0;">{items}</ul>'
 
-        registry_html = ""
-        if topic_id in ("registration", "fusion"):
-            registry_html = self._algorithm_reference_html(topic_id, colors)
-
+        registry_html = self._algorithm_reference_html(topic_id, colors) if topic_id in ("registration", "fusion") else ""
         footer = (
-            f'<div style="margin-top:12px; padding:8px 10px; border-radius:6px; '
-            f'background-color:{colors["surfaceSunken"]}; border:1px solid {colors["border"]}; '
-            f'color:{colors["textMuted"]}; font-size:9pt;">'
-            f'{escape(trans.t("ctx_help_footer_tip"))}</div>'
+            f'<div style="margin-top:12px; padding:8px 10px; border-radius:6px; background-color:{colors["surfaceSunken"]}; '
+            f'border:1px solid {colors["border"]}; color:{colors["textMuted"]}; font-size:9pt;">{escape(trans.t("ctx_help_footer_tip"))}</div>'
         )
-        html = (
-            f'<div style="line-height:1.5;">'
-            f'<h2 style="margin:2px 0 10px 0; color:{colors["text"]};">{escape(title)}</h2>'
-            f'<p align="center" style="margin:6px 0 12px 0;">'
-            f'<img src="{image_url.toString()}" alt="{escape(title)}"></p>'
-            f'<p style="color:{colors["text"]}; margin:6px 0 8px 0;">{escape(body)}</p>'
-            f'{tips_html}'
-            f'{registry_html}'
-            f'{footer}'
-            f'</div>'
+        self.text_browser.setHtml(
+            f'<div style="line-height:1.5;"><h2 style="margin:2px 0 10px 0; color:{colors["text"]};">{escape(title)}</h2>'
+            f'<p align="center" style="margin:6px 0 12px 0;"><img src="{image_url.toString()}" alt="{escape(title)}"></p>'
+            f'<p style="color:{colors["text"]}; margin:6px 0 8px 0;">{escape(body)}</p>{tips_html}{registry_html}{footer}</div>'
         )
-        self.text_browser.setHtml(html)
         self.resize(580, 520 if registry_html else 430)
         self._center_on_host(owner)
 
@@ -318,50 +233,29 @@ class IllustratedHelpDialog(HelpDialog):
         sections: list[tuple[Optional[str], list[tuple[str, str]]]] = []
         if topic_id == "registration":
             methods = [
-                (
-                    f"{trans.t(spec.label_key)} ({trans.t('experimental_label')})"
-                    if alignment_is_experimental(spec.id) else trans.t(spec.label_key),
-                    trans.t(spec.hint_key) if spec.hint_key else "",
-                )
-                for spec in registration_algorithms()
+                (f"{trans.t(s.label_key)} ({trans.t('experimental_label')})" if alignment_is_experimental(s.id) else trans.t(s.label_key),
+                 trans.t(s.hint_key) if s.hint_key else "")
+                for s in registration_algorithms()
             ]
-            methods.append((trans.t('action_center_crop_stack'), trans.t('action_center_crop_stack_hint')))
+            methods.append((trans.t("action_center_crop_stack"), trans.t("action_center_crop_stack_hint")))
             sections.append((None, methods))
         else:
             from ui.algorithm_combo import fusion_label, fusion_method_groups
-
             sections.append((None, [(trans.t("radio_no_fusion"), trans.t("radio_no_fusion_hint"))]))
             for label, members in fusion_method_groups():
-                sections.append((
-                    label,
-                    [(fusion_label(spec), trans.t(spec.hint_key) if spec.hint_key else "") for spec in members],
-                ))
-        parts = [
-            f'<h3 style="margin:14px 0 6px 0; color:{colors["accentSoftText"]};">'
-            f'{escape(trans.t("ctx_help_open_full_methods"))}</h3>'
-        ]
+                sections.append((label, [(fusion_label(s), trans.t(s.hint_key) if s.hint_key else "") for s in members]))
+
+        parts = [f'<h3 style="margin:14px 0 6px 0; color:{colors["accentSoftText"]};">{escape(trans.t("ctx_help_open_full_methods"))}</h3>']
         for heading, entries in sections:
             if heading:
-                parts.append(
-                    f'<p style="margin:10px 0 4px 0; font-weight:600; color:{colors["accentSoftText"]};">'
-                    f'{escape(heading)}</p>'
-                )
+                parts.append(f'<p style="margin:10px 0 4px 0; font-weight:600; color:{colors["accentSoftText"]};">{escape(heading)}</p>')
             for label, hint in entries:
-                parts.append(
-                    f'<p style="margin:4px 0 8px 0; color:{colors["text"]};">'
-                    f'<b>{escape(label)}</b>'
-                    + (f'<br/><span style="color:{colors["textMuted"]};">{escape(hint)}</span>' if hint else "")
-                    + '</p>'
-                )
+                hint_html = f'<br/><span style="color:{colors["textMuted"]};">{escape(hint)}</span>' if hint else ""
+                parts.append(f'<p style="margin:4px 0 8px 0; color:{colors["text"]};"><b>{escape(label)}</b>{hint_html}</p>')
         return "".join(parts)
 
 
-def show_context_help(
-    topic_id: str,
-    parent: Optional[QWidget] = None,
-    *,
-    title_override: Optional[str] = None,
-) -> None:
+def show_context_help(topic_id: str, parent: Optional[QWidget] = None, *, title_override: Optional[str] = None) -> None:
     """Open the illustrated help dialog for *topic_id* modal over *parent*."""
     target = parent if parent is not None and not sip.isdeleted(parent) else QApplication.activeWindow()
     dialog = IllustratedHelpDialog(topic_id, target, title_override=title_override)
@@ -372,7 +266,6 @@ def show_context_help(
 
 
 def _make_help_cursor(theme: str = "light") -> QCursor:
-    """Crisp circular '?' cursor using OpenFocus blue accent."""
     colors = palette(theme or "light")
     size = 28
     pm = QPixmap(size, size)
@@ -403,10 +296,7 @@ class _HelpTargetOverlay(QWidget):
 
     def __init__(self, top_window: QWidget, theme: str = "light"):
         super().__init__(top_window)
-        self._theme = theme
-        self._target_rect: Optional[QRect] = None
-        self._target_title: str = ""
-        self._banner_text: str = ""
+        self._theme, self._target_rect, self._target_title, self._banner_text = theme, None, "", ""
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setGeometry(top_window.rect())
@@ -418,68 +308,53 @@ class _HelpTargetOverlay(QWidget):
             self.update()
 
     def update_highlight(self, target_rect: Optional[QRect], target_title: str, banner_text: str = "") -> None:
-        top = self.parentWidget()
-        if top is not None and self.size() != top.size():
+        if (top := self.parentWidget()) is not None and self.size() != top.size():
             self.setGeometry(top.rect())
-        self._target_rect = target_rect
-        self._target_title = target_title or ""
-        self._banner_text = banner_text or ""
+        self._target_rect, self._target_title, self._banner_text = target_rect, target_title or "", banner_text or ""
         self.raise_()
         if not self.isVisible():
             self.show()
         self.update()
 
     def clear(self) -> None:
-        self._target_rect = None
-        self._target_title = ""
-        self._banner_text = ""
+        self._target_rect, self._target_title, self._banner_text = None, "", ""
         self.hide()
+
+    @staticmethod
+    def _draw_pill(p: QPainter, rect: QRectF, radius: float, brush, pen, text_color: QColor, text: str) -> None:
+        p.setBrush(brush)
+        p.setPen(pen)
+        p.drawRoundedRect(rect, radius, radius)
+        p.setPen(text_color)
+        p.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         colors = palette(self._theme)
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         accent = QColor(colors["accent"])
+        font = p.font()
+        font.setPointSize(9)
+        font.setWeight(QFont.Weight.DemiBold)
+        p.setFont(font)
+        fm = p.fontMetrics()
 
         if self._banner_text:
-            font = p.font()
-            font.setPointSize(9)
-            font.setWeight(QFont.Weight.DemiBold)
-            p.setFont(font)
-            fm = p.fontMetrics()
             text_w = min(self.width() - 32, fm.horizontalAdvance(self._banner_text) + 28)
-            banner_rect = QRectF((self.width() - text_w) * 0.5, 10.0, text_w, 28.0)
-            p.setBrush(_alpha(colors["surface"], 242))
-            p.setPen(QPen(accent, 1.5))
-            p.drawRoundedRect(banner_rect, 14.0, 14.0)
-            p.setPen(QColor(colors["text"]))
-            p.drawText(banner_rect, Qt.AlignmentFlag.AlignCenter, self._banner_text)
+            self._draw_pill(p, QRectF((self.width() - text_w) * 0.5, 10.0, text_w, 28.0), 14.0, _alpha(colors["surface"], 242), QPen(accent, 1.5), QColor(colors["text"]), self._banner_text)
 
         if self._target_rect is not None and self._target_rect.isValid():
             r = QRectF(self._target_rect).adjusted(-2, -2, 2, 2)
             p.setBrush(_alpha(colors["accent"], 28))
             p.setPen(QPen(accent, 2.0))
             p.drawRoundedRect(r, 6.0, 6.0)
-
             if self._target_title:
-                pill_text = self._target_title
-                font = p.font()
-                font.setPointSize(9)
-                font.setWeight(QFont.Weight.DemiBold)
-                p.setFont(font)
-                fm = p.fontMetrics()
-                pw = min(self.width() - 16, fm.horizontalAdvance(pill_text) + 18)
-                ph = 24.0
+                pw = min(self.width() - 16, fm.horizontalAdvance(self._target_title) + 18)
                 px = max(8.0, min(self.width() - pw - 8.0, r.left()))
-                py = r.top() - ph - 6.0
+                py = r.top() - 30.0
                 if py < 42.0:
-                    py = min(self.height() - ph - 8.0, r.bottom() + 6.0)
-                pill_rect = QRectF(px, py, pw, ph)
-                p.setBrush(accent)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.drawRoundedRect(pill_rect, 12.0, 12.0)
-                p.setPen(QColor(colors["textOnAccent"]))
-                p.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, pill_text)
+                    py = min(self.height() - 32.0, r.bottom() + 6.0)
+                self._draw_pill(p, QRectF(px, py, pw, 24.0), 12.0, accent, Qt.PenStyle.NoPen, QColor(colors["textOnAccent"]), self._target_title)
         p.end()
 
 
@@ -487,11 +362,7 @@ def _is_text_editor_focused() -> bool:
     fw = QApplication.focusWidget()
     if fw is None or sip.isdeleted(fw):
         return False
-    if isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
-        return True
-    if isinstance(fw, QComboBox) and fw.isEditable():
-        return True
-    return False
+    return isinstance(fw, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)) or (isinstance(fw, QComboBox) and fw.isEditable())
 
 
 class ContextHelpManager(QObject):
@@ -500,22 +371,18 @@ class ContextHelpManager(QObject):
     def __init__(self, main_window: QWidget):
         super().__init__(main_window)
         self.main_window = main_window
-        self._mode: str = "idle"
-        self._cursor_active: bool = False
-        self._suppress_release: bool = False
+        self._mode, self._cursor_active, self._suppress_release = "idle", False, False
         self._beacon: Optional["ContextHelpBeacon"] = None
         self._overlays: dict[int, _HelpTargetOverlay] = {}
-        app = QApplication.instance()
-        if app is not None:
+        if (app := QApplication.instance()) is not None:
             app.installEventFilter(self)
 
     def uninstall(self) -> None:
         self.cancel()
-        app = QApplication.instance()
-        if app is not None:
+        if (app := QApplication.instance()) is not None:
             try:
                 app.removeEventFilter(self)
-            except Exception:
+            except RuntimeError:
                 pass
         for overlay in list(self._overlays.values()):
             if not sip.isdeleted(overlay):
@@ -571,34 +438,35 @@ class ContextHelpManager(QObject):
         self._suppress_release = False
         self._end_active_mode()
 
-    def toggle_pick_mode(self, beacon: Optional["ContextHelpBeacon"] = None) -> None:
+    def _start_mode(self, mode: str, beacon: Optional["ContextHelpBeacon"] = None) -> None:
         if beacon is not None:
             self.attach_beacon(beacon)
-        if self._mode == "pick":
-            self.cancel()
-            return
         self._end_active_mode()
-        self._mode = "pick"
+        self._mode = mode
         if self._beacon is not None and not sip.isdeleted(self._beacon):
             self._beacon.setChecked(True)
         self._set_help_cursor(True)
         self.update_pointer(QCursor.pos())
 
+    def toggle_pick_mode(self, beacon: Optional["ContextHelpBeacon"] = None) -> None:
+        if self._mode == "pick":
+            if beacon is not None:
+                self.attach_beacon(beacon)
+            self.cancel()
+        else:
+            self._start_mode("pick", beacon)
+
     def begin_drag_help(self, beacon: Optional["ContextHelpBeacon"] = None) -> None:
-        if beacon is not None:
-            self.attach_beacon(beacon)
-        self._end_active_mode()
-        self._mode = "drag"
-        if self._beacon is not None and not sip.isdeleted(self._beacon):
-            self._beacon.setChecked(True)
-        self._set_help_cursor(True)
-        self.update_pointer(QCursor.pos())
+        self._start_mode("drag", beacon)
+
+    def _is_on_beacon(self, w: Optional[QWidget]) -> bool:
+        return self._beacon is not None and (w is self._beacon or (w is not None and self._beacon.isAncestorOf(w)))
 
     def finish_drag_help(self, global_pos: QPoint) -> None:
         if self._mode != "drag":
             return
         w = QApplication.widgetAt(global_pos)
-        if w is self._beacon or (self._beacon is not None and self._beacon.isAncestorOf(w) if w else False):
+        if self._is_on_beacon(w):
             target_widget, topic = self.main_window, "overview"
         else:
             target_widget, topic = resolve_help_target(w)
@@ -610,9 +478,7 @@ class ContextHelpManager(QObject):
     def _banner_for_mode(self) -> str:
         if self._mode in ("pick", "hold_h"):
             return trans.t("ctx_help_pick_banner")
-        if self._mode == "drag":
-            return trans.t("ctx_help_drag_chip")
-        return ""
+        return trans.t("ctx_help_drag_chip") if self._mode == "drag" else ""
 
     def update_pointer(self, global_pos: QPoint) -> None:
         if self._mode == "idle":
@@ -628,19 +494,15 @@ class ContextHelpManager(QObject):
                 ov.clear()
 
         target_widget, topic = resolve_help_target(w)
-        rect: Optional[QRect] = None
-        title = ""
+        rect, title = None, ""
         if target_widget is not None and topic:
             if target_widget.window() is top_win:
-                tl = target_widget.mapTo(top_win, QPoint(0, 0))
-                rect = QRect(tl, target_widget.size())
+                rect = QRect(target_widget.mapTo(top_win, QPoint(0, 0)), target_widget.size())
             title = _topic_topic_label(topic, target_widget)
-        ov = self._overlay_for_window(top_win)
-        ov.update_highlight(rect, title, self._banner_for_mode())
+        self._overlay_for_window(top_win).update_highlight(rect, title, self._banner_for_mode())
 
-    def eventFilter(self, obj, event):  # noqa: N802 (Qt casing)
-        if (self.main_window is None or sip.isdeleted(self.main_window)
-                or getattr(self.main_window, "_shutting_down", False)):
+    def eventFilter(self, obj, event):  # noqa: N802
+        if self.main_window is None or sip.isdeleted(self.main_window) or getattr(self.main_window, "_shutting_down", False):
             return False
         etype = event.type()
 
@@ -655,14 +517,10 @@ class ContextHelpManager(QObject):
                 self.cancel()
                 return True
             if (
-                key == Qt.Key.Key_H
-                and event.modifiers() == Qt.KeyboardModifier.NoModifier
-                and not event.isAutoRepeat()
-                and self._mode == "idle"
-                and not _is_text_editor_focused()
+                key == Qt.Key.Key_H and event.modifiers() == Qt.KeyboardModifier.NoModifier
+                and not event.isAutoRepeat() and self._mode == "idle" and not _is_text_editor_focused()
             ):
-                active = QApplication.activeModalWidget()
-                if isinstance(active, IllustratedHelpDialog):
+                if isinstance(QApplication.activeModalWidget(), IllustratedHelpDialog):
                     return False
                 self._mode = "hold_h"
                 self._set_help_cursor(True)
@@ -680,10 +538,7 @@ class ContextHelpManager(QObject):
             return False
 
         if etype == QEvent.Type.MouseMove:
-            if hasattr(event, "globalPosition"):
-                self.update_pointer(event.globalPosition().toPoint())
-            else:
-                self.update_pointer(QCursor.pos())
+            self.update_pointer(event.globalPosition().toPoint() if hasattr(event, "globalPosition") else QCursor.pos())
             return False
 
         if etype == QEvent.Type.MouseButtonPress and self._mode in ("pick", "hold_h"):
@@ -693,16 +548,13 @@ class ContextHelpManager(QObject):
                 return True
             if event.button() == Qt.MouseButton.LeftButton:
                 self._suppress_release = True
-                w = QApplication.widgetAt(gp)
-                if w is None and isinstance(obj, QWidget):
-                    w = obj
-                if self._beacon is not None and (w is self._beacon or (w is not None and self._beacon.isAncestorOf(w))):
+                w = QApplication.widgetAt(gp) or (obj if isinstance(obj, QWidget) else None)
+                if self._is_on_beacon(w):
                     self._end_active_mode()
                     return True
                 target_widget, topic = resolve_help_target(w)
                 if not topic:
-                    topic = "overview"
-                    target_widget = w or self.main_window
+                    topic, target_widget = "overview", w or self.main_window
                 self._end_active_mode()
                 show_context_help(topic, target_widget)
                 return True
@@ -726,16 +578,14 @@ class ContextHelpBeacon(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._manager: Optional[ContextHelpManager] = None
         self._press_pos: Optional[QPoint] = None
-        self._dragging: bool = False
+        self._dragging = False
         self.retranslate()
 
     def retranslate(self) -> None:
-        self.setText(trans.t("ctx_help_beacon_label"))
-        self.setAccessibleName(trans.t("ctx_help_beacon_label"))
+        label = trans.t("ctx_help_beacon_label")
+        self.setText(label)
+        self.setAccessibleName(label)
         self.setToolTip(trans.t("ctx_help_beacon_tooltip"))
-
-    def paintEvent(self, event) -> None:  # noqa: N802
-        super().paintEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -761,16 +611,11 @@ class ContextHelpBeacon(QPushButton):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton and self._press_pos is not None:
-            gp = event.globalPosition().toPoint()
-            was_dragging = self._dragging
-            self._press_pos = None
-            self._dragging = False
+            gp, was_dragging = event.globalPosition().toPoint(), self._dragging
+            self._press_pos, self._dragging = None, False
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             if self._manager is not None:
-                if was_dragging:
-                    self._manager.finish_drag_help(gp)
-                else:
-                    self._manager.toggle_pick_mode(self)
+                (self._manager.finish_drag_help(gp) if was_dragging else self._manager.toggle_pick_mode(self))
             else:
                 show_context_help("overview", self)
             event.accept()

@@ -81,6 +81,157 @@ def _parse_sharpen_strength(value, language):
             text("sharpen_strength", language, maximum=MAX_SHARPEN_STRENGTH)) from exc
 
 
+def _help_spec(key):
+    return ("_i18n", key)
+
+
+_PARSER_OPTIONS = (
+    ((LANGUAGE_OPTION,), {"choices": LANGUAGE_PACK_ORDER, "metavar": "LANG", "default": "en",
+                          "help": ("_i18n", "language_help", {"codes": ", ".join(LANGUAGE_PACK_ORDER)})}),
+    (("--input", "-i"), {"nargs": "+", "required": True, "help": _help_spec("input_help")}),
+    (("--suggest-duplicates",), {"action": "store_true",
+                                 "help": "Report JSON suggestions for adjacent files in input order; reconsider suggestions if their reference is excluded"}),
+    (("--output", "-o"), {"default": None, "help": _help_spec("output_help")}),
+    (("--output-dir", "-d"), {"default": None, "help": _help_spec("output_dir_help")}),
+)
+
+_POST_VIDEO_OPTIONS = (
+    (("--native-raw",), {"action": "store_true",
+                         "help": "Fuse compatible RAW files in camera-linear space; export DNG, 16-bit TIFF or PNG"}),
+    (("--native-batch-format",), {"choices": ["dng", "tiff", "png"], "default": None,
+                                  "help": "Native RAW batch output format (default: dng; requires --native-raw and --output-dir)"}),
+    (("--prefer-raw",), {"action": "store_true",
+                         "help": "Skip companion JPEG files (.jpg/.jpeg/.jpe/.jfif) in input folders when a matching RAW stem exists (always active with --native-raw)"}),
+    (("--raw-wb",), {"choices": ["camera", "auto", "daylight", "custom"], "default": None,
+                     "help": "Camera RAW white balance mode override (camera, auto, daylight, custom)"}),
+    (("--raw-exposure",), {"type": float, "default": None, "metavar": "EV",
+                           "help": "Camera RAW exposure compensation override in stops (-2.0 to +2.0)"}),
+    (("--raw-demosaic",), {"choices": ["ahd", "dcb", "vng", "ppg", "linear"], "default": None,
+                           "help": "Camera RAW demosaic algorithm override (ahd, dcb, vng, ppg, linear)"}),
+    (("--raw-highlights",), {"choices": ["clip", "unclip", "blend", "rebuild"], "default": None,
+                             "help": "Camera RAW highlight handling override (clip, unclip, blend, rebuild)"}),
+    (("--raw-color-space",), {"choices": ["srgb", "adobe", "prophoto", "wide"], "default": None,
+                              "help": "Camera RAW output color space override (srgb, adobe, prophoto, wide)"}),
+    (("--group-size",), {"type": int, "default": 0, "metavar": "FRAMES",
+                         "help": "Fuse a folder in overlapping groups of at most FRAMES (0 disables; minimum 2). Approximate; each round uses group-local registration and exposure references, crops conservatively, and uses temporary disk space. Matching single-frame Pillow-readable inputs only; no RAW, alpha, multipage or depth maps."}),
+    (("--group-overlap",), {"type": int, "default": 0, "metavar": "FRAMES",
+                            "help": "Frames shared by consecutive groups (default 0; at most group size minus 2)."}),
+    (("--method", "-m"), {"default": FUSION_DEFAULT, "choices": "_methods",
+                          "help": f"Fusion method (default: {FUSION_DEFAULT}); use `openfocus describe` for available methods and their parameters"}),
+    (("--experimental",), {"action": "store_true",
+                           "help": "Allow experimental fusion methods (also accepts legacy methods for compatibility)"}),
+    (("--legacy",), {"action": "store_true",
+                     "help": "Allow superseded legacy fusion methods when their dependencies are installed"}),
+    (("--align", "-a"), {"default": "none", "choices": "_align",
+                         "help": "Registration applied before fusion (default: none); openfocus = fast bounded similarity search with auto-crop"}),
+    (("--param",), {"action": "append", "default": [], "metavar": "KEY=JSON_VALUE", "help": _help_spec("param_help")}),
+    (("--align-param",), {"action": "append", "default": [], "metavar": "KEY=JSON_VALUE", "help": _help_spec("align_param_help")}),
+    (("--align-shift-limit",), {"type": float, "default": None, "metavar": "RATIO",
+                                "help": "openfocus alignment only: translation search domain as a fraction of the frame size (default 0.03)"}),
+    (("--base-frame",), {"default": "none", "choices": ["none", "last", "first"],
+                         "help": "Optional post-fusion base correction: match the output's low frequencies to the last/first frame (default: none)."}),
+    (("--exposure-match",), {"dest": "exposure_match", "action": argparse.BooleanOptionalAction, "default": True,
+                             "help": "Match exposure to the first processed frame before fusion and tiling (default: on; --no-exposure-match disables it)."}),
+    (("--exposure-reference-frame",), {"type": int, "metavar": "N",
+                                       "help": "Use input frame N for exposure matching (1-based, before --sort). Requires exposure matching and an ungrouped stack."}),
+    (("--exposure-match-rgb",), {"action": "store_true",
+                                 "help": "Use separate RGB gains when exposure matching is enabled."}),
+    (("--auto-defect-repair",), {"action": "store_true",
+                                 "help": "Repair persistent isolated hot/dead pixels before registration (requires an ungrouped stack)."}),
+    (("--sharpen-output",), {"action": "store_true",
+                             "help": "Apply unsharp masking to the fused output (off by default)."}),
+    (("--sharpen-strength",), {"type": "_sharpen", "default": DEFAULT_SHARPEN_STRENGTH, "metavar": "PERCENT",
+                               "help": f"Output sharpening strength (0–{MAX_SHARPEN_STRENGTH} percent, default: %(default)s). Does not enable sharpening on its own."}),
+    (("--sort",), {"default": "asc", "choices": ["asc", "desc", "off"],
+                   "help": "Frame order for openfocus_a/b/c: 'asc' keeps file order (default), 'desc' reverses it, 'off' leaves it unchanged"}),
+    (("--dust-map",), {"default": None, "metavar": "WHITE", "help": argparse.SUPPRESS}),
+    (("--defect-mask-path",), {"default": None, "metavar": "MASK",
+                               "help": "Sensor-coordinate defect mask; nonzero pixels are repaired before registration"}),
+    (("--sensor-denoise",), {"action": "store_true",
+                             "help": "Apply conservative sensor denoising before registration"}),
+    (("--kernel", "-k"), {"type": int, "default": None,
+                          "help": "Odd kernel size for methods with a kernel_size parameter; use --param radius=8 for OpenFocus A/B"}),
+    (("--threads", "-t"), {"type": int, "default": 0,
+                           "help": "Worker thread upper limit (0 = automatic; default: 0)"}),
+    (("--resource-preference",), {"default": "balanced", "choices": ["balanced", "responsive", "maximum"],
+                                  "help": "Resource scheduling preference (default: balanced)"}),
+    (("--batch-size",), {"type": int, "default": 2, "help": "StackMFF-V3 tile batch size (default: 2)"}),
+    (("--ai-mode",), {"default": None, "choices": ["soft", "hard"], "metavar": "{soft,hard}",
+                      "help": "StackMFF-V3 output: 'soft' blends the frames by their predicted probabilities (default); 'hard' takes the most probable frame per pixel"}),
+    (("--cpu",), {"action": "store_true", "help": "Disable GPU acceleration for ECC registration and fusion"}),
+    (("--downscale",), {"type": int, "default": None, "help": "Registration feature-detection downscale width"}),
+    (("--tile-size",), {"type": int, "default": None, "help": f"Requested tile block size for large images (default: {TILE_BLOCK_SIZE})"}),
+    (("--tile-enabled",), {"action": argparse.BooleanOptionalAction, "default": True,
+                           "help": "Enable tiled fusion when needed (default: on)"}),
+    (("--tile-overlap",), {"type": int, "default": None, "help": f"Requested tile overlap in pixels (default: {TILE_OVERLAP})"}),
+    (("--tile-threshold",), {"type": int, "default": None, "help": "Minimum image size for tiling (default: automatic)"}),
+    (("--scale-bar",), {"action": "store_true",
+                        "help": "Draw a scale bar on the output (calibration auto-detected from TIFF/DNG microscopy metadata, or --scale-um)"}),
+    (("--scale-um",), {"type": float, "default": None,
+                       "help": "Pixel size in um/px, overriding metadata (implies --scale-bar)"}),
+    (("--watermark",), {"default": None, "metavar": "TEXT",
+                        "help": "Burn a visible tiled text watermark onto exported still images and stack video (except native DNG)"}),
+    (("--watermark-opacity",), {"type": float, "default": None,
+                                "help": "Watermark opacity from 0.05 to 0.90 (default: 0.28; requires --watermark)"}),
+    (("--watermark-size",), {"type": float, "default": None,
+                             "help": "Watermark size as %% of short image side, 1.0 to 12.0 (default: 3.5; requires --watermark)"}),
+    (("--watermark-color",), {"choices": ["white", "black"], "default": None,
+                              "help": "Watermark text color (default: white; requires --watermark)"}),
+    (("--watermark-angle",), {"type": float, "default": None,
+                              "help": "Watermark angle in degrees, -60 to 60 (default: -25; requires --watermark)"}),
+    (("--watermark-density",), {"choices": ["sparse", "standard", "dense"], "default": None,
+                                "help": "Watermark tiling density (default: standard; requires --watermark)"}),
+    (("--watermark-copyright",), {"nargs": "?", "const": "prefix", "default": None, "choices": ["prefix", "suffix"],
+                                  "help": "Prepend or append copyright symbol to the watermark (default when flag present: prefix; requires --watermark)"}),
+    (("--watermark-font",), {"default": None, "metavar": "FAMILY",
+                             "help": "Watermark font family (requires --watermark)"}),
+    (("--depth-map", "-D"), {"dest": "depth_map", "nargs": "?", "const": True, "default": None,
+                             "help": "Also save a colorized focus-position (pseudo-depth) map for a supported method (optional value: output path; default <output>_depth.png; batch requires default path)"}),
+    (("--depth-colormap",), {"default": "turbo", "help": "Colormap for --depth-map: turbo, viridis, jet, gray, ... (default turbo)"}),
+    (("--frame-order",), {"default": "auto", "choices": ["auto", "name"],
+                          "help": "Frames of an input folder: auto (default) orders them near to far by EXIF focus steps when every frame has them (OM SYSTEM focus bracketing starts at mid-depth), otherwise by name; name = always by filename. Files listed explicitly keep their order"}),
+    (("--auto-background",), {"nargs": "?", "const": "auto", "default": None, "choices": ["auto", "soft", "sharp"], "metavar": "PRESET",
+                              "help": "Replace the stacked background with an aligned frame's, as Retouch > Auto background does: auto (default) = the blurriest background unless the stack recorded much of the background in focus, soft = blurriest, sharp = the far-focus frame. Needs the aligned frames, so not with --group-size"}),
+    (("--background-mode",), {"default": "clean", "choices": ["clean", "faithful"],
+                              "help": "Auto background: clean (default) also removes the stack's outline-following edge flaws, within what the frames recorded; faithful keeps them"}),
+    (("--keep-soft-parts",), {"action": "store_true",
+                              "help": "Auto background: keep soft objects attached to the subject that some frame focused on (can keep nearby background objects in their stacked rendering too)"}),
+    (("--save-stacked",), {"nargs": "?", "const": True, "default": None, "metavar": "PATH",
+                            "help": "With --auto-background, also save the result before the background was replaced (default <output>_stacked<ext>; batch requires the default path)"}),
+    (("--missing-data-map",), {"nargs": "?", "const": True, "default": None, "metavar": "PATH",
+                                "help": "With --auto-background, also save where no frame recorded the scene: a tinted PNG plus one 8-bit mask PNG per class (default <output>_missing.png; batch requires the default path)"}),
+    (("--dry-run",), {"action": "store_true", "help": "Validate inputs and print the plan without fusing"}),
+    (("--resume",), {"action": "store_true", "help": "Batch mode: skip folders only when every requested result is a nonempty file; content and settings are not checked"}),
+    (("--json",), {"default": None, "metavar": "FILE", "help": "Write a machine-readable result summary to FILE when done"}),
+    (("--alignment-report",), {"default": None, "metavar": "FILE",
+                                "help": "Write registration diagnostics as JSON (requires alignment; single stack only; no grouped fusion or dry run)"}),
+    (("--json-progress",), {"action": "store_true", "help": "Print one JSON progress object per step to stdout (NDJSON)"}),
+    (("--temp-dir",), {"default": None, "metavar": "DIR",
+                        "help": "Directory for temporary data (must exist and be writable). Default: the system temporary directory or the local volume with the most space; the GUI's Temporary directory setting is not used by the CLI"}),
+    (("--profile-performance",), {"nargs": "?", "const": True, "default": None, "metavar": "FILE",
+                                  "help": "Time supported render stages; print a summary to stderr, embed the report in --json, and optionally write it as JSON to FILE (single, non-grouped run only)"}),
+    (("--log-level",), {"default": None, "type": str.upper, "metavar": "LEVEL", "choices": ("DEBUG", "INFO", "WARNING", "ERROR"),
+                         "help": "Detail of this run's log file: debug (default), info, warning or error. Overrides OPENFOCUS_LOG_LEVEL; the log path is printed to stderr"}),
+    (("--config",), {"default": None, "metavar": "FILE",
+                      "help": "Batch mode: JSON file with per-folder overrides, e.g. {\"stackA\": {\"method\": \"dct\", \"kernel\": 9}}"}),
+)
+
+
+def _add_options(target, specs, label, language):
+    for flags, spec in specs:
+        kwargs = dict(spec)
+        help_spec = kwargs.get("help")
+        if isinstance(help_spec, tuple):
+            kwargs["help"] = label(help_spec[1], **(help_spec[2] if len(help_spec) > 2 else {}))
+        if kwargs.get("type") == "_sharpen":
+            kwargs["type"] = lambda value: _parse_sharpen_strength(value, language)
+        if kwargs.get("choices") == "_methods":
+            kwargs["choices"] = [spec.id for spec in fusion_algorithms()]
+        elif kwargs.get("choices") == "_align":
+            kwargs["choices"] = [spec.id for spec in registration_algorithms()]
+        target.add_argument(*flags, **kwargs)
+
+
 def build_parser(language="en") -> argparse.ArgumentParser:
     def label(key, **fields):
         return text(key, language, **fields)
@@ -104,210 +255,21 @@ def build_parser(language="en") -> argparse.ArgumentParser:
             + label("telemetry_notes") + "\n"
         ),
     )
-    parser.add_argument(LANGUAGE_OPTION, choices=LANGUAGE_PACK_ORDER,
-                        metavar="LANG", default="en",
-                        help=label("language_help", codes=", ".join(LANGUAGE_PACK_ORDER)))
-    parser.add_argument("--input", "-i", nargs="+", required=True,
-                        help=label("input_help"))
-    parser.add_argument("--suggest-duplicates", action="store_true",
-                        help="Report JSON suggestions for adjacent files in input order; "
-                             "reconsider suggestions if their reference is excluded")
-    parser.add_argument("--output", "-o", default=None,
-                        help=label("output_help"))
-    parser.add_argument("--output-dir", "-d", default=None,
-                        help=label("output_dir_help"))
+    _add_options(parser, _PARSER_OPTIONS, label, language)
     from core.stack_video_export import PLAYBACK_MODES, QUALITY_PRESETS, RESOLUTION_ORDER, VIDEO_FORMAT_ORDER
 
     video = parser.add_argument_group(label("video_group"))
-    video.add_argument("--video-out", metavar="PATH",
-                       help=label("video_help", formats=", ".join(VIDEO_FORMAT_ORDER)))
-    video.add_argument("--video-source", choices=("original", "rendered"),
-                       help=label("video_source_help"))
-    video.add_argument("--video-fps", type=float, metavar="FPS",
-                       help=label("video_fps_help"))
-    video.add_argument("--video-codec", metavar="CODEC",
-                       help=label("video_codec_help"))
-    video.add_argument("--video-quality", choices=QUALITY_PRESETS, help=label("video_quality_help"))
-    video.add_argument("--video-resolution", choices=RESOLUTION_ORDER, help=label("video_resolution_help"))
-    video.add_argument("--video-max-edge", type=int, metavar="PX",
-                       help="Custom maximum long edge in pixels (0 keeps original size)")
-    video.add_argument("--video-playback", choices=PLAYBACK_MODES, help=label("video_playback_help"))
-    parser.add_argument("--native-raw", action="store_true",
-                        help="Fuse compatible RAW files in camera-linear space; export DNG, 16-bit TIFF or PNG")
-    parser.add_argument("--native-batch-format", choices=["dng", "tiff", "png"], default=None,
-                        help="Native RAW batch output format (default: dng; requires --native-raw and --output-dir)")
-    parser.add_argument("--prefer-raw", action="store_true",
-                        help="Skip companion JPEG files (.jpg/.jpeg/.jpe/.jfif) in input folders when a "
-                             "matching RAW stem exists (always active with --native-raw)")
-    parser.add_argument("--raw-wb", choices=["camera", "auto", "daylight", "custom"], default=None,
-                        help="Camera RAW white balance mode override (camera, auto, daylight, custom)")
-    parser.add_argument("--raw-exposure", type=float, default=None, metavar="EV",
-                        help="Camera RAW exposure compensation override in stops (-2.0 to +2.0)")
-    parser.add_argument("--raw-demosaic", choices=["ahd", "dcb", "vng", "ppg", "linear"], default=None,
-                        help="Camera RAW demosaic algorithm override (ahd, dcb, vng, ppg, linear)")
-    parser.add_argument("--raw-highlights", choices=["clip", "unclip", "blend", "rebuild"], default=None,
-                        help="Camera RAW highlight handling override (clip, unclip, blend, rebuild)")
-    parser.add_argument("--raw-color-space", choices=["srgb", "adobe", "prophoto", "wide"], default=None,
-                        help="Camera RAW output color space override (srgb, adobe, prophoto, wide)")
-    parser.add_argument("--group-size", type=int, default=0, metavar="FRAMES",
-                        help="Fuse a folder in overlapping groups of at most FRAMES (0 disables; minimum 2). "
-                             "Approximate; each round uses group-local registration and exposure references, "
-                             "crops conservatively, and uses temporary disk space. Matching single-frame "
-                             "Pillow-readable inputs only; no RAW, alpha, multipage or depth maps.")
-    parser.add_argument("--group-overlap", type=int, default=0, metavar="FRAMES",
-                        help="Frames shared by consecutive groups (default 0; at most group size minus 2).")
-    parser.add_argument("--method", "-m", default=FUSION_DEFAULT,
-                        choices=[spec.id for spec in fusion_algorithms()],
-                        help=f"Fusion method (default: {FUSION_DEFAULT}); use `openfocus describe` "
-                             "for available methods and their parameters")
-    parser.add_argument("--experimental", action="store_true",
-                        help="Allow experimental fusion methods (also accepts legacy methods for compatibility)")
-    parser.add_argument("--legacy", action="store_true",
-                        help="Allow superseded legacy fusion methods when their dependencies are installed")
-    parser.add_argument("--align", "-a", default="none",
-                        choices=[spec.id for spec in registration_algorithms()],
-                        help="Registration applied before fusion (default: none); openfocus = "
-                             "fast bounded similarity search with auto-crop")
-    parser.add_argument("--param", action="append", default=[], metavar="KEY=JSON_VALUE",
-                        help=label("param_help"))
-    parser.add_argument("--align-param", action="append", default=[], metavar="KEY=JSON_VALUE",
-                        help=label("align_param_help"))
-    parser.add_argument("--align-shift-limit", type=float, default=None, metavar="RATIO",
-                        help="openfocus alignment only: translation search domain as a fraction "
-                             "of the frame size (default 0.03)")
-    parser.add_argument("--base-frame", default="none", choices=["none", "last", "first"],
-                        help="Optional post-fusion base correction: match the output's low "
-                             "frequencies to the last/first frame (default: none).")
-    parser.add_argument("--exposure-match", dest="exposure_match",
-                        action=argparse.BooleanOptionalAction, default=True,
-                        help="Match exposure to the first processed frame before fusion and tiling "
-                             "(default: on; --no-exposure-match disables it).")
-    parser.add_argument("--exposure-reference-frame", type=int, metavar="N",
-                        help="Use input frame N for exposure matching (1-based, before --sort). "
-                             "Requires exposure matching and an ungrouped stack.")
-    parser.add_argument("--exposure-match-rgb", action="store_true",
-                        help="Use separate RGB gains when exposure matching is enabled.")
-    parser.add_argument("--auto-defect-repair", action="store_true",
-                        help="Repair persistent isolated hot/dead pixels before registration "
-                             "(requires an ungrouped stack).")
-    parser.add_argument("--sharpen-output", action="store_true",
-                        help="Apply unsharp masking to the fused output (off by default).")
-    parser.add_argument("--sharpen-strength", type=lambda value: _parse_sharpen_strength(value, language),
-                        default=DEFAULT_SHARPEN_STRENGTH, metavar="PERCENT",
-                        help=f"Output sharpening strength (0–{MAX_SHARPEN_STRENGTH} percent, "
-                             "default: %(default)s). Does not enable sharpening on its own.")
-    parser.add_argument("--sort", default="asc", choices=["asc", "desc", "off"],
-                        help="Frame order for openfocus_a/b/c: 'asc' keeps file order "
-                             "(default), 'desc' reverses it, 'off' leaves it unchanged")
-    parser.add_argument("--dust-map", default=None, metavar="WHITE", help=argparse.SUPPRESS)
-    parser.add_argument("--defect-mask-path", default=None, metavar="MASK",
-                        help="Sensor-coordinate defect mask; nonzero pixels are repaired before registration")
-    parser.add_argument("--sensor-denoise", action="store_true",
-                        help="Apply conservative sensor denoising before registration")
-    parser.add_argument("--kernel", "-k", type=int, default=None,
-                        help="Odd kernel size for methods with a kernel_size parameter; "
-                             "use --param radius=8 for OpenFocus A/B")
-    parser.add_argument("--threads", "-t", type=int, default=0,
-                        help="Worker thread upper limit (0 = automatic; default: 0)")
-    parser.add_argument("--resource-preference", default="balanced",
-                        choices=["balanced", "responsive", "maximum"],
-                        help="Resource scheduling preference (default: balanced)")
-    parser.add_argument("--batch-size", type=int, default=2,
-                        help="StackMFF-V3 tile batch size (default: 2)")
-    parser.add_argument("--ai-mode", default=None, choices=["soft", "hard"],
-                        metavar="{soft,hard}",
-                        help="StackMFF-V3 output: 'soft' blends the frames by "
-                             "their predicted probabilities (default); 'hard' "
-                             "takes the most probable frame per pixel")
-    parser.add_argument("--cpu", action="store_true",
-                        help="Disable GPU acceleration for ECC registration and fusion")
-    parser.add_argument("--downscale", type=int, default=None,
-                        help="Registration feature-detection downscale width")
-    parser.add_argument("--tile-size", type=int, default=None,
-                        help=f"Requested tile block size for large images (default: {TILE_BLOCK_SIZE})")
-    parser.add_argument("--tile-enabled", action=argparse.BooleanOptionalAction, default=True,
-                        help="Enable tiled fusion when needed (default: on)")
-    parser.add_argument("--tile-overlap", type=int, default=None,
-                        help=f"Requested tile overlap in pixels (default: {TILE_OVERLAP})")
-    parser.add_argument("--tile-threshold", type=int, default=None,
-                        help="Minimum image size for tiling (default: automatic)")
-    parser.add_argument("--scale-bar", action="store_true",
-                        help="Draw a scale bar on the output (calibration auto-detected from TIFF/DNG microscopy metadata, or --scale-um)")
-    parser.add_argument("--scale-um", type=float, default=None,
-                        help="Pixel size in um/px, overriding metadata (implies --scale-bar)")
-    parser.add_argument("--watermark", default=None, metavar="TEXT",
-                        help="Burn a visible tiled text watermark onto exported still images and stack video (except native DNG)")
-    parser.add_argument("--watermark-opacity", type=float, default=None,
-                        help="Watermark opacity from 0.05 to 0.90 (default: 0.28; requires --watermark)")
-    parser.add_argument("--watermark-size", type=float, default=None,
-                        help="Watermark size as %% of short image side, 1.0 to 12.0 (default: 3.5; requires --watermark)")
-    parser.add_argument("--watermark-color", choices=["white", "black"], default=None,
-                        help="Watermark text color (default: white; requires --watermark)")
-    parser.add_argument("--watermark-angle", type=float, default=None,
-                        help="Watermark angle in degrees, -60 to 60 (default: -25; requires --watermark)")
-    parser.add_argument("--watermark-density", choices=["sparse", "standard", "dense"], default=None,
-                        help="Watermark tiling density (default: standard; requires --watermark)")
-    parser.add_argument("--watermark-copyright", nargs="?", const="prefix", default=None,
-                        choices=["prefix", "suffix"],
-                        help="Prepend or append copyright symbol to the watermark (default when flag present: prefix; requires --watermark)")
-    parser.add_argument("--watermark-font", default=None, metavar="FAMILY",
-                        help="Watermark font family (requires --watermark)")
-    parser.add_argument("--depth-map", "-D", dest="depth_map", nargs="?", const=True, default=None,
-                        help="Also save a colorized focus-position (pseudo-depth) map for a supported method "
-                             "(optional value: output path; default <output>_depth.png; batch requires default path)")
-    parser.add_argument("--depth-colormap", default="turbo",
-                        help="Colormap for --depth-map: turbo, viridis, jet, gray, ... (default turbo)")
-    parser.add_argument("--frame-order", default="auto", choices=["auto", "name"],
-                        help="Frames of an input folder: auto (default) orders them near to far by EXIF "
-                             "focus steps when every frame has them (OM SYSTEM focus bracketing starts at "
-                             "mid-depth), otherwise by name; name = always by filename. Files listed "
-                             "explicitly keep their order")
-    parser.add_argument("--auto-background", nargs="?", const="auto", default=None,
-                        choices=["auto", "soft", "sharp"], metavar="PRESET",
-                        help="Replace the stacked background with an aligned frame's, as Retouch > "
-                             "Auto background does: auto (default) = the blurriest background unless the "
-                             "stack recorded much of the background in focus, soft = blurriest, "
-                             "sharp = the far-focus frame. Needs the aligned frames, so not with --group-size")
-    parser.add_argument("--background-mode", default="clean", choices=["clean", "faithful"],
-                        help="Auto background: clean (default) also removes the stack's outline-following "
-                             "edge flaws, within what the frames recorded; faithful keeps them")
-    parser.add_argument("--keep-soft-parts", action="store_true",
-                        help="Auto background: keep soft objects attached to the subject that some frame "
-                             "focused on (can keep nearby background objects in their stacked rendering too)")
-    parser.add_argument("--save-stacked", nargs="?", const=True, default=None, metavar="PATH",
-                        help="With --auto-background, also save the result before the background was "
-                             "replaced (default <output>_stacked<ext>; batch requires the default path)")
-    parser.add_argument("--missing-data-map", nargs="?", const=True, default=None, metavar="PATH",
-                        help="With --auto-background, also save where no frame recorded the scene: a tinted "
-                             "PNG plus one 8-bit mask PNG per class (default <output>_missing.png; batch "
-                             "requires the default path)")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="Validate inputs and print the plan without fusing")
-    parser.add_argument("--resume", action="store_true",
-                        help="Batch mode: skip folders only when every requested result is a nonempty file; content and settings are not checked")
-    parser.add_argument("--json", default=None, metavar="FILE",
-                        help="Write a machine-readable result summary to FILE when done")
-    parser.add_argument("--alignment-report", default=None, metavar="FILE",
-                        help="Write registration diagnostics as JSON (requires alignment; single stack only; no grouped fusion or dry run)")
-    parser.add_argument("--json-progress", action="store_true",
-                        help="Print one JSON progress object per step to stdout (NDJSON)")
-    parser.add_argument("--temp-dir", default=None, metavar="DIR",
-                        help="Directory for temporary data (must exist and be writable). "
-                             "Default: the system temporary directory or the local volume "
-                             "with the most space; the GUI's Temporary directory setting "
-                             "is not used by the CLI")
-    parser.add_argument("--profile-performance", nargs="?", const=True, default=None, metavar="FILE",
-                        help="Time supported render stages; print a summary to stderr, embed the "
-                             "report in --json, and optionally write it as JSON to FILE "
-                             "(single, non-grouped run only)")
-    parser.add_argument("--log-level", default=None, type=str.upper, metavar="LEVEL",
-                        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
-                        help="Detail of this run's log file: debug (default), info, warning "
-                             "or error. Overrides OPENFOCUS_LOG_LEVEL; the log path is "
-                             "printed to stderr")
-    parser.add_argument("--config", default=None, metavar="FILE",
-                        help="Batch mode: JSON file with per-folder overrides, "
-                             "e.g. {\"stackA\": {\"method\": \"dct\", \"kernel\": 9}}")
+    _add_options(video, (
+        (("--video-out",), {"metavar": "PATH", "help": ("_i18n", "video_help", {"formats": ", ".join(VIDEO_FORMAT_ORDER)})}),
+        (("--video-source",), {"choices": ("original", "rendered"), "help": _help_spec("video_source_help")}),
+        (("--video-fps",), {"type": float, "metavar": "FPS", "help": _help_spec("video_fps_help")}),
+        (("--video-codec",), {"metavar": "CODEC", "help": _help_spec("video_codec_help")}),
+        (("--video-quality",), {"choices": QUALITY_PRESETS, "help": _help_spec("video_quality_help")}),
+        (("--video-resolution",), {"choices": RESOLUTION_ORDER, "help": _help_spec("video_resolution_help")}),
+        (("--video-max-edge",), {"type": int, "metavar": "PX", "help": "Custom maximum long edge in pixels (0 keeps original size)"}),
+        (("--video-playback",), {"choices": PLAYBACK_MODES, "help": _help_spec("video_playback_help")}),
+    ), label, language)
+    _add_options(parser, _POST_VIDEO_OPTIONS, label, language)
     return parser
 
 
@@ -324,95 +286,105 @@ def _parameter_assignments(assignments):
     return values
 
 
+_EXEC_INT_BOUNDS = (
+    ('threads', 0, False, '--threads'), ('batch_size', 1, False, '--batch-size'),
+    ('downscale', 1, True, '--downscale'), ('tile_size', 64, True, '--tile-size'),
+    ('kernel', None, True, None), ('tile_overlap', 0, True, None),
+    ('tile_threshold', 1, True, '--tile-threshold'), ('group_size', 0, False, None),
+    ('exposure_reference_frame', 1, True, None), ('group_overlap', 0, False, None),
+)
+_EXEC_BOOL_REQUIRED = ('exposure_match', 'sharpen_output', 'cpu', 'keep_soft_parts')
+_EXEC_BOOL_OPTIONAL = ('exposure_match_rgb', 'auto_defect_repair', 'prefer_raw')
+_EXEC_CHOICE_FIELDS = (
+    'method', 'align', 'base_frame', 'sort', 'frame_order', 'ai_mode',
+    'resource_preference', 'auto_background', 'background_mode',
+    'raw_wb', 'raw_demosaic', 'raw_highlights', 'raw_color_space',
+)
+_EXEC_OPTIONAL_CHOICES = frozenset({'ai_mode', 'auto_background', 'raw_wb', 'raw_demosaic', 'raw_highlights', 'raw_color_space'})
+
+
 def _validate_execution_args(args):
     """Validate execution options shared by CLI, batch overrides and recipes."""
-    import math
-
     if args.dust_map:
         raise ValueError('--dust-map is in development and is currently unavailable')
-
-    for name, minimum, optional in (
-            ('threads', 0, False), ('batch_size', 1, False),
-            ('downscale', 1, True), ('tile_size', 64, True),
-            ('kernel', None, True), ('tile_overlap', 0, True),
-            ('tile_threshold', 1, True), ('group_size', 0, False),
-            ('exposure_reference_frame', 1, True),
-            ('group_overlap', 0, False)):
+    for name, minimum, optional, flag in _EXEC_INT_BOUNDS:
         value = getattr(args, name)
         if value is None and optional:
             continue
-        if type(value) is not int or (minimum is not None and value < minimum):
+        if type(value) is not int:
             raise ValueError(f"invalid {name}: {value!r}")
-    for name in ('exposure_match', 'sharpen_output', 'cpu', 'keep_soft_parts'):
+        if minimum is not None and value < minimum:
+            if name == 'threads':
+                raise ValueError(Message("threads"))
+            if flag:
+                raise ValueError(Message("minimum", flag=flag, min=minimum))
+            raise ValueError(f"invalid {name}: {value!r}")
+    for name in _EXEC_BOOL_REQUIRED:
         if type(getattr(args, name)) is not bool:
             raise ValueError(f"{name} must be boolean")
-    for name in ('exposure_match_rgb', 'auto_defect_repair', 'prefer_raw'):
+    for name in _EXEC_BOOL_OPTIONAL:
         if type(getattr(args, name, False)) is not bool:
             raise ValueError(f"{name} must be boolean")
     validate_sharpen_strength(getattr(args, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
     actions = {action.dest: action for action in build_parser()._actions}
-    for name in ('method', 'align', 'base_frame', 'sort', 'frame_order', 'ai_mode',
-                 'resource_preference', 'auto_background', 'background_mode',
-                 'raw_wb', 'raw_demosaic', 'raw_highlights', 'raw_color_space'):
+    for name in _EXEC_CHOICE_FIELDS:
         value = getattr(args, name, None)
-        if value is None and name in (
-            'ai_mode', 'auto_background',
-            'raw_wb', 'raw_demosaic', 'raw_highlights', 'raw_color_space',
-        ):
+        if value is None and name in _EXEC_OPTIONAL_CHOICES:
             continue
         if not isinstance(value, str) or value not in actions[name].choices:
             raise ValueError(f"invalid {name}: {value!r}")
     raw_exposure = getattr(args, 'raw_exposure', None)
-    if raw_exposure is not None:
-        if (isinstance(raw_exposure, bool) or not isinstance(raw_exposure, (int, float))
-                or not math.isfinite(raw_exposure) or not (-2.0 <= float(raw_exposure) <= 2.0)):
-            raise ValueError('raw_exposure must be a finite number between -2.0 and 2.0')
+    if raw_exposure is not None and (
+        isinstance(raw_exposure, bool) or not isinstance(raw_exposure, (int, float))
+        or not math.isfinite(raw_exposure) or not (-2.0 <= float(raw_exposure) <= 2.0)
+    ):
+        raise ValueError('raw_exposure must be a finite number between -2.0 and 2.0')
     for name in ('fusion_parameters', 'registration_parameters'):
         if not isinstance(getattr(args, name, {}), dict):
             raise ValueError(f"{name} must be an object")
     value = args.align_shift_limit
-    if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
-                              or not math.isfinite(value)):
+    if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)):
         raise ValueError('align_shift_limit must be a finite number')
-    if args.group_size == 1 or (args.group_size and args.group_overlap > args.group_size - 2):
-        raise ValueError('invalid group_size or group_overlap')
+    if args.group_size == 1:
+        raise ValueError('--group-size must be 0 or at least 2')
+    if args.group_size and args.group_overlap > args.group_size - 2:
+        raise ValueError('--group-overlap must be between 0 and group size minus 2')
     if args.group_size and args.depth_map:
-        raise ValueError('depth_map is unavailable with grouped fusion')
+        raise ValueError('--depth-map is unavailable with grouped fusion: group positions are not original frame indices')
     if args.group_size and getattr(args, 'auto_defect_repair', False):
         raise ValueError('auto_defect_repair is unavailable with grouped fusion')
     if args.exposure_reference_frame is not None and (args.group_size or not args.exposure_match):
         raise ValueError('--exposure-reference-frame requires exposure matching and an ungrouped stack')
     if args.tile_overlap is not None and args.tile_size is not None and args.tile_overlap >= args.tile_size:
-        raise ValueError('tile_overlap must be smaller than tile_size')
+        raise ValueError('--tile-overlap must be nonnegative and smaller than --tile-size')
     if args.native_batch_format and (not args.native_raw or not args.output_dir):
-        raise ValueError('native_batch_format requires native_raw and output_dir')
+        raise ValueError(Message("requires", flag="--native-batch-format", dependency="--native-raw and --output-dir"))
     if args.native_raw and (args.suggest_duplicates or args.group_size or
                             args.defect_mask_path or args.sensor_denoise or args.depth_map):
-        raise ValueError('native_raw cannot be combined with grouped fusion, references or depth maps')
+        raise ValueError('--native-raw cannot be combined with duplicate review, grouped fusion, sensor cleanup or depth maps')
     watermark_cfg = _resolve_watermark_cfg(args)
     if args.native_raw:
-        if args.output_dir is not None:
-            native_dng = (args.native_batch_format or 'dng') == 'dng'
-        else:
-            native_dng = args.output and os.path.splitext(args.output)[1].lower() == '.dng'
+        native_dng = ((args.native_batch_format or 'dng') == 'dng' if args.output_dir is not None
+                      else args.output and os.path.splitext(args.output)[1].lower() == '.dng')
         if native_dng and (args.scale_bar or args.scale_um is not None):
             raise ValueError('scale bars are not supported in native DNG output')
         if native_dng and watermark_cfg is not None:
             raise ValueError('watermarks are not supported in native DNG output')
-    extras = args.background_mode != 'clean' or args.keep_soft_parts or args.save_stacked or args.missing_data_map
+    extras = [flag for flag, used in (
+        ("--background-mode", args.background_mode != "clean"), ("--keep-soft-parts", args.keep_soft_parts),
+        ("--save-stacked", args.save_stacked), ("--missing-data-map", args.missing_data_map)) if used]
     if extras and not args.auto_background:
-        raise ValueError('background options require auto_background')
-    if args.auto_background and (args.group_size or args.native_raw):
-        raise ValueError('auto_background is unavailable with grouped fusion or native_raw')
-    if args.output_dir:
-        for name in ('depth_map', 'save_stacked', 'missing_data_map'):
-            if isinstance(getattr(args, name), str):
-                option = '--' + name.replace('_', '-')
-                raise ValueError(f'{option} with an explicit path cannot be used with --output-dir')
+        raise ValueError(Message("requires", flag=", ".join(extras), dependency="--auto-background"))
+    if args.auto_background and args.group_size:
+        raise ValueError('--auto-background is unavailable with grouped fusion: it needs the aligned frames of one stack')
+    if args.auto_background and args.native_raw:
+        raise ValueError('--auto-background is unavailable with --native-raw: it works on rendered colour, not camera-linear samples')
+    if args.output_dir and any(isinstance(getattr(args, n), str) for n in ('depth_map', 'save_stacked', 'missing_data_map')):
+        raise ValueError('--save-stacked / --missing-data-map / --depth-map with an explicit path cannot be used with --output-dir')
     if isinstance(args.missing_data_map, str) and not args.missing_data_map.lower().endswith('.png'):
-        raise ValueError('missing_data_map must be a .png path')
+        raise ValueError('--missing-data-map must be a .png path')
     if isinstance(args.save_stacked, str) and os.path.splitext(args.save_stacked)[1].lower() not in VALID_FORMATS:
-        raise ValueError('save_stacked has an unsupported extension')
+        raise ValueError(f"--save-stacked: unsupported extension; expected one of {', '.join(VALID_FORMATS)}")
     return args
 
 
@@ -440,8 +412,7 @@ def _resolve_algorithm_arguments(args):
     alignment = {}
     if getattr(args, "align_shift_limit", None) is not None:
         if args.align != "openfocus":
-            raise ValueError(Message("requires", flag="--align-shift-limit",
-                                     dependency="--align openfocus"))
+            raise ValueError(Message("requires", flag="--align-shift-limit", dependency="--align openfocus"))
         alignment["max_shift_ratio"] = args.align_shift_limit
     alignment.update(registration)
     alignment.update(_parameter_assignments(getattr(args, "align_param", ())))
@@ -458,13 +429,71 @@ def _resolve_algorithm_arguments(args):
 def _require_fusion_opt_in(args):
     spec = get_fusion(args.method)
     experimental = getattr(args, "experimental", False)
-    if spec.legacy:
-        if not (getattr(args, "legacy", False) or experimental):
-            raise ValueError(f"{spec.display_name} ({spec.id}) is a legacy method. "
-                             "Pass --legacy to use it.")
-    elif spec.experimental and not experimental:
+    if spec.legacy and not (getattr(args, "legacy", False) or experimental):
+        raise ValueError(f"{spec.display_name} ({spec.id}) is a legacy method. Pass --legacy to use it.")
+    if not spec.legacy and spec.experimental and not experimental:
         raise ValueError(f"{spec.display_name} ({spec.id}) is experimental. "
                          "Pass --experimental to use it or choose OpenFocus A, B, or C.")
+
+
+def _merge_override_args(args, override):
+    merged = argparse.Namespace(**{**vars(args), **override})
+    _require_fusion_opt_in(merged)
+    _validate_execution_args(merged)
+    _resolve_algorithm_arguments(merged)
+    return merged
+
+
+def _record_telemetry(feature, *, outcome="success", **kwargs):
+    from utils.feature_telemetry import is_feature_telemetry_enabled, record_feature_event
+    if outcome == "success" and not is_feature_telemetry_enabled():
+        return
+    if outcome == "cancelled" and not is_feature_telemetry_enabled():
+        return
+    record_feature_event(feature=feature, outcome=outcome, source="cli", **kwargs)
+
+
+def _flush_telemetry():
+    from utils.feature_telemetry import get_feature_telemetry
+    telemetry = get_feature_telemetry()
+    if telemetry.is_enabled():
+        telemetry.flush_sync(timeout=2.0)
+
+
+def _cli_feature(args):
+    return "align" if args.method == "none" else "fusion"
+
+
+def _validate_video_input(args, *, check_grouped=False):
+    if getattr(args, "native_raw", False):
+        raise ValueError("Native RAW fusion does not accept video input")
+    if getattr(args, "defect_mask_path", None):
+        raise ValueError("Cannot use a sensor defect mask with video frames: "
+                         "their sensor orientation is unknown. Use sensor-oriented "
+                         "still images or disable the defect mask." if not check_grouped
+                         else "Cannot use a sensor defect mask with video frames")
+    if check_grouped and getattr(args, "group_size", 0):
+        raise ValueError("Grouped fusion does not support video inputs")
+
+
+def _stack_frame_count(paths, native_raw):
+    from core.image_loader import count_frames
+    return len(paths) if native_raw else sum(count_frames(p) for p in paths)
+
+
+def _load_standard_stack(paths, args, *, folder=None):
+    args._stack_paths = [] if args.auto_background else None
+    return _load_images(
+        paths,
+        thread_count=getattr(args, "threads", 0) or 0,
+        resource_preference=getattr(args, "resource_preference", "balanced"),
+        registration_steps=int(args.align != 'none'),
+        exposure_match=getattr(args, 'exposure_match', False),
+        lazy=get_fusion(args.method).streaming_sources,
+        loaded_paths=args._stack_paths,
+        stack_args=args,
+        stack_folder=folder,
+    )
 
 
 _COMPANION_JPEG_EXTS = frozenset({".jpg", ".jpeg", ".jpe", ".jfif"})
@@ -472,21 +501,23 @@ _COMPANION_JPEG_EXTS = frozenset({".jpg", ".jpeg", ".jpe", ".jfif"})
 
 def _cli_raw_develop_settings(args):
     """Build explicit ``RawDevelopSettings`` when any ``--raw-*`` flag is supplied."""
-    wb = getattr(args, "raw_wb", None)
-    exposure = getattr(args, "raw_exposure", None)
-    demosaic = getattr(args, "raw_demosaic", None)
-    highlights = getattr(args, "raw_highlights", None)
-    color_space = getattr(args, "raw_color_space", None)
-    if wb is None and exposure is None and demosaic is None and highlights is None and color_space is None:
+    raw_fields = (
+        ("raw_wb", "wb_mode", "camera"),
+        ("raw_exposure", "exposure_ev", 0.0),
+        ("raw_demosaic", "demosaic", "ahd"),
+        ("raw_highlights", "highlight_mode", "clip"),
+        ("raw_color_space", "output_color", "srgb"),
+    )
+    vals = {dest: getattr(args, attr, None) for attr, dest, _ in raw_fields}
+    if all(v is None for v in vals.values()):
         return None
     from core.raw_develop import RawDevelopSettings
-
     return RawDevelopSettings(
-        wb_mode=wb or "camera",
-        exposure_ev=0.0 if exposure is None else float(exposure),
-        demosaic=demosaic or "ahd",
-        highlight_mode=highlights or "clip",
-        output_color=color_space or "srgb",
+        wb_mode=vals["wb_mode"] or "camera",
+        exposure_ev=0.0 if vals["exposure_ev"] is None else float(vals["exposure_ev"]),
+        demosaic=vals["demosaic"] or "ahd",
+        highlight_mode=vals["highlight_mode"] or "clip",
+        output_color=vals["output_color"] or "srgb",
     ).normalized()
 
 
@@ -624,22 +655,17 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
     from core.image_loader import ImageStackLoader
 
     loader = ImageStackLoader()
-    inputs = [os.path.abspath(p) for p in args.input]
     paths: List[str] = []
 
-    for entry in inputs:
+    for entry in (os.path.abspath(p) for p in args.input):
         if os.path.isdir(entry):
             paths.extend(_folder_stack_paths(entry, loader, args))
         elif loader.is_video_file(entry):
-            if getattr(args, "native_raw", False):
-                raise ValueError("Native RAW fusion does not accept video input")
-            if getattr(args, "defect_mask_path", None):
-                raise ValueError("Cannot use a sensor defect mask with video frames: "
-                                 "their sensor orientation is unknown. Use sensor-oriented "
-                                 "still images or disable the defect mask.")
+            _validate_video_input(args, check_grouped=False)
             ok, message, frames, _names = loader.load_from_video(entry)
             if not ok:
                 raise RuntimeError(Message("video_read_failed", path=entry, detail=message))
+            from utils.image_utils import imwrite_auto
             for i, frame in enumerate(frames):
                 frame_path = os.path.join(video_temp_root, f"video_{len(paths):05d}.png")
                 recorded = getattr(args, '_video_scratch', None)
@@ -650,7 +676,6 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
                         scratch_registry.register(frame_path)
                     except Exception as exc:
                         _log.warning('could not register video scratch frame: %s', exc)
-                from utils.image_utils import imwrite_auto
                 if not imwrite_auto(frame_path, frame):
                     raise RuntimeError(f"Failed to write frame {i + 1} from video {entry}")
                 paths.append(frame_path)
@@ -658,20 +683,17 @@ def _resolve_stack(args, video_temp_root: str) -> Tuple[str, List[str]]:
             paths.append(entry)
         else:
             raise FileNotFoundError(Message("missing_input", path=entry))
-    paths = _filter_stack_paths(paths, args.dust_map)
-    paths = _filter_stack_paths(paths, getattr(args, "defect_mask_path", None))
+    for ref in (args.dust_map, getattr(args, "defect_mask_path", None)):
+        paths = _filter_stack_paths(paths, ref)
     _validate_sensor_sources(paths, args)
 
-    from core.image_loader import count_frames
-    total_frames = len(paths) if getattr(args, "native_raw", False) else sum(count_frames(p) for p in paths)
-    minimum_frames = 2
-    message_key = "fusion_frames"
+    total_frames = _stack_frame_count(paths, getattr(args, "native_raw", False))
+    minimum_frames, message_key = 2, "fusion_frames"
     if getattr(args, "video_out", None) and not args.output:
         if args.video_source == "rendered":
             message_key = "registration_frames"
         else:
-            minimum_frames = 1
-            message_key = "video_frames"
+            minimum_frames, message_key = 1, "video_frames"
     if total_frames < minimum_frames:
         raise RuntimeError(Message(message_key))
     _exposure_reference_index(args, total_frames)
@@ -916,24 +938,13 @@ def _suggest_duplicates(args):
                    "suggestions": suggestions}
         result = json.dumps(payload, ensure_ascii=False)
         if args.json:
-            import tempfile
             destination = os.path.abspath(args.json)
-            temp_path = None
-            try:
-                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False,
-                                                 dir=os.path.dirname(destination),
-                                                 prefix=".openfocus-review-", suffix=".tmp") as output:
-                    temp_path = output.name
-                    output.write(result + "\n")
+
+            def check_dest():
                 if any(same_path(destination, path) for path in paths):
                     raise ValueError("--json must not overwrite an input image")
-                from utils.file_modes import apply_destination_mode
-                apply_destination_mode(temp_path, destination)
-                os.replace(temp_path, destination)
-                temp_path = None
-            finally:
-                if temp_path is not None:
-                    os.unlink(temp_path)
+
+            _replace_text_file(destination, result + "\n", ".openfocus-review-", before_replace=check_dest)
         print(result, file=_machine_stream or sys.stdout)
         return EXIT_OK
     except Exception as exc:
@@ -990,14 +1001,19 @@ def _fuse_stack_admitted(images, args):
         log_render_resources('end')
 
 
+def _map_frames(images, fn, streaming, should_cancel):
+    from core.frame_storage import store_frame
+    from core.source_frames import process_frame
+    return [process_frame(image, fn, should_cancel=should_cancel) if streaming else store_frame(fn(image))
+            for image in images]
+
+
 def _fuse_stack_admitted_body(images, args):
     """Run registration and return the fused image when a still was requested."""
-    import cv2
     from core.registration import ImageRegistration
     from core.multi_focus_fusion import MultiFocusFusion
     from utils.image_utils import prepare_fusion_input, quantize_fuse_output
-    from core.frame_storage import store_frame
-    from core.source_frames import materialize_frames, process_frame
+    from core.source_frames import materialize_frames
 
     _resolve_algorithm_arguments(args)
     streaming_sources = get_fusion(args.method).streaming_sources
@@ -1014,11 +1030,11 @@ def _fuse_stack_admitted_body(images, args):
         require_sensor_cleanup_stack(images, getattr(args, "defect_mask_path", None),
                                      getattr(args, "sensor_denoise", False), disk_backed=True)
         mask = _sensor_mask(args)
-        def clean(image):
-            return cleanup_sensor_image(image, mask, getattr(args, 'sensor_denoise', False),
-                                        cancel_callback=should_cancel)
-        images = ([process_frame(image, clean, should_cancel=should_cancel) for image in images]
-                  if streaming_sources else [store_frame(clean(image)) for image in images])
+        images = _map_frames(
+            images,
+            lambda img: cleanup_sensor_image(img, mask, getattr(args, 'sensor_denoise', False), cancel_callback=should_cancel),
+            streaming_sources, should_cancel,
+        )
     dust_white = getattr(args, "dust_map", None)
     if dust_white:
         from utils.dust_map import compute_flat_field, apply_flat_field, load_flat_field_reference
@@ -1027,20 +1043,11 @@ def _fuse_stack_admitted_body(images, args):
         except ValueError as exc:
             raise RuntimeError(f"Failed to decode white-field image: {dust_white}") from exc
         gain = compute_flat_field(white)
-        images = ([process_frame(image, lambda pixels: apply_flat_field(pixels, gain),
-                                 should_cancel=should_cancel) for image in images]
-                  if streaming_sources else [store_frame(apply_flat_field(image, gain)) for image in images])
+        images = _map_frames(images, lambda pixels: apply_flat_field(pixels, gain), streaming_sources, should_cancel)
         _say(f"Flat-field (dust map) correction applied from {dust_white}")
-        from utils.feature_telemetry import (
-            is_feature_telemetry_enabled,
-            profile_stack_inputs,
-            record_feature_event,
-        )
+        from utils.feature_telemetry import is_feature_telemetry_enabled, profile_stack_inputs
         if is_feature_telemetry_enabled():
-            record_feature_event(
-                feature="flat_field", outcome="success", source="cli",
-                **profile_stack_inputs(frames=images),
-            )
+            _record_telemetry("flat_field", **profile_stack_inputs(frames=images))
     preordered = (args.align == 'openfocus' and get_fusion(args.method).sort_frames
                   and getattr(args, 'sort', 'asc') == 'desc')
     if preordered:
@@ -1050,18 +1057,15 @@ def _fuse_stack_admitted_body(images, args):
     args._alignment_reversed = preordered
     fusion_order = 'asc' if preordered else getattr(args, 'sort', 'asc')
 
-
     if args.align != "none":
-        defer_warps = streaming_sources
-        if not defer_warps:
+        if not streaming_sources:
             images = materialize_frames(images, should_cancel)
         t0 = time.time()
         reg = ImageRegistration(
-            method=args.align, downscale_width=args.downscale,
-            parameters=args._registration_parameters,
-            brightness_reference=("last" if getattr(args, "exposure_match", True)
-                                  else "first"),
-            accelerate_ecc=not args.cpu, defer_warps=defer_warps)
+            method=args.align, downscale_width=args.downscale, parameters=args._registration_parameters,
+            brightness_reference="last" if getattr(args, "exposure_match", True) else "first",
+            accelerate_ecc=not args.cpu, defer_warps=streaming_sources,
+        )
         with performance_profile.current().stage('registration', resources=True):
             images = reg.process(images, output_path=None, thread_count=args.threads,
                                  resource_preference=getattr(args, "resource_preference", "balanced"),
@@ -1079,106 +1083,88 @@ def _fuse_stack_admitted_body(images, args):
             images = materialize_frames(images, should_cancel)
 
     spec = get_fusion(args.method)
-    fusion_kwargs = dict(algorithm=args.method, use_gpu=not args.cpu,
-                         fusion_parameters=args._fusion_parameters,
-                         resource_preference=getattr(args, "resource_preference", "balanced"),
-                         base_frame=getattr(args, "base_frame", "none"),
-                         sort_mode=fusion_order,
-                         exposure_match=getattr(args, "exposure_match", True),
-                         exposure_reference_index=reference_index,
-                         exposure_match_rgb=getattr(args, "exposure_match_rgb", False),
-                         ai_batch_size=args.batch_size)
-    if args.tile_size:
-        fusion_kwargs["tile_block_size"] = args.tile_size
+    fusion_kwargs = dict(
+        algorithm=args.method, use_gpu=not args.cpu, fusion_parameters=args._fusion_parameters,
+        resource_preference=getattr(args, "resource_preference", "balanced"),
+        base_frame=getattr(args, "base_frame", "none"), sort_mode=fusion_order,
+        exposure_match=getattr(args, "exposure_match", True), exposure_reference_index=reference_index,
+        exposure_match_rgb=getattr(args, "exposure_match_rgb", False), ai_batch_size=args.batch_size,
+    )
+    for attr, dest in (("tile_size", "tile_block_size"), ("tile_overlap", "tile_overlap"),
+                       ("tile_threshold", "tile_threshold")):
+        if (val := getattr(args, attr, None)) is not None and (attr != "tile_size" or val):
+            fusion_kwargs[dest] = val
     if not getattr(args, "tile_enabled", True):
         fusion_kwargs["tile_enabled"] = False
-    if getattr(args, "tile_overlap", None) is not None:
-        fusion_kwargs["tile_overlap"] = args.tile_overlap
-    if getattr(args, "tile_threshold", None) is not None:
-        fusion_kwargs["tile_threshold"] = args.tile_threshold
     fusion = MultiFocusFusion(**fusion_kwargs)
     from core.fusion_diagnostics import log_effective_fusion
     sharpen_strength = getattr(args, 'sharpen_strength', DEFAULT_SHARPEN_STRENGTH)
-    log_effective_fusion(fusion, images, origin='cli', thread_count=args.threads,
-        registration=alignment_steps(args.align), registration_parameters=args._registration_parameters,
-        registration_downscale_width=args.downscale,
+    log_effective_fusion(
+        fusion, images, origin='cli', thread_count=args.threads, registration=alignment_steps(args.align),
+        registration_parameters=args._registration_parameters, registration_downscale_width=args.downscale,
         registration_brightness_reference='last' if getattr(args, 'exposure_match', True) else 'first',
         reverse_registration=preordered, sharpen_output=bool(getattr(args, 'sharpen_output', False)),
-        sharpen_strength=sharpen_strength,
-        sensor_denoise=bool(getattr(args, 'sensor_denoise', False)),
+        sharpen_strength=sharpen_strength, sensor_denoise=bool(getattr(args, 'sensor_denoise', False)),
         defect_mask=bool(getattr(args, 'defect_mask_path', None)),
         auto_defect_repair=bool(getattr(args, 'auto_defect_repair', False)),
-        flat_field=bool(getattr(args, 'dust_map', None)), grouped=bool(getattr(args, '_grouped', False)))
+        flat_field=bool(getattr(args, 'dust_map', None)), grouped=bool(getattr(args, '_grouped', False)),
+    )
     profile = performance_profile.current()
     with profile.stage('prepare_input'):
-        images, is_16bit = prepare_fusion_input(images, getattr(args, "_should_cancel", None))
+        images, is_16bit = prepare_fusion_input(images, should_cancel)
     t0 = time.monotonic()
-    fuse_kwargs = dict(input_source=images, img_resize=None, thread_count=args.threads,
-                       should_cancel=should_cancel)
+    fuse_kwargs = dict(input_source=images, img_resize=None, thread_count=args.threads, should_cancel=should_cancel)
     args._rendered_depth = None
     if getattr(args, "depth_map", None) and spec.depth is not None and spec.depth.render_attached:
         from core.render_context import store_rendered_focus
 
         def capture_focus(positions, scale):
-            depth = store_rendered_focus(positions, scale, images[0].shape[:2],
-                                         should_cancel=should_cancel)
-            if depth is not None:
+            if (depth := store_rendered_focus(positions, scale, images[0].shape[:2], should_cancel=should_cancel)) is not None:
                 args._rendered_depth = depth[0]
 
         fuse_kwargs["focus_callback"] = capture_focus
-    model_weights = _method_weights(spec)
-    if model_weights:
+    if (model_weights := _method_weights(spec)):
         fuse_kwargs["model_path"] = model_weights
-    background_sources = nullcontext(images)
-    if (getattr(args, 'auto_background', None) and args.background_mode == 'clean'
-            and not getattr(args, '_grouped', False)):
+    if getattr(args, 'auto_background', None) and args.background_mode == 'clean' and not getattr(args, '_grouped', False):
         from core.frame_resolution_cache import capture_background_frames
         background_sources = capture_background_frames(images, should_cancel)
+    else:
+        background_sources = nullcontext(images)
     with profile.stage('fusion', resources=True), background_sources as depth_sources:
         fused = fusion.fuse(**fuse_kwargs)
-    if profile.enabled and fused is not None:
-        profile.set('render', algorithm=args.method,
-                    mode=args._fusion_parameters.get('mode'), frames=len(images),
-                    source_dtype=str(images[0].dtype) if len(images) else None,
-                    output_shape=list(fused.shape), device=fusion.get_info()['device'],
-                    resource_preference=getattr(args, "resource_preference", "balanced"),
-                    use_gpu_requested=not args.cpu, tile_block_size=fusion.tile_block_size,
-                    tile_overlap=fusion.tile_overlap, tile_enabled=fusion.tile_enabled)
-        profile.set('threads', requested=args.threads)
     info = fusion.get_info()
+    if profile.enabled and fused is not None:
+        profile.set(
+            'render', algorithm=args.method, mode=args._fusion_parameters.get('mode'), frames=len(images),
+            source_dtype=str(images[0].dtype) if len(images) else None, output_shape=list(fused.shape),
+            device=info['device'], resource_preference=getattr(args, "resource_preference", "balanced"),
+            use_gpu_requested=not args.cpu, tile_block_size=fusion.tile_block_size,
+            tile_overlap=fusion.tile_overlap, tile_enabled=fusion.tile_enabled,
+        )
+        profile.set('threads', requested=args.threads)
     fusion_details = getattr(fusion, "fusion_details", None)
-    args._telemetry_device = (
-        getattr(fusion_details, "device", None)
-        or (info.get("device") if isinstance(info, dict) else None)
-    )
-    args._telemetry_gpu_fallback = bool(
-        getattr(fusion_details, "cpu_fallback", False)
-    )
+    args._telemetry_device = getattr(fusion_details, "device", None) or (info.get("device") if isinstance(info, dict) else None)
+    args._telemetry_gpu_fallback = bool(getattr(fusion_details, "cpu_fallback", False))
     if fused is None:
         raise RuntimeError("Fusion returned no result")
     if getattr(args, "sharpen_output", False):
         from utils.output_sharpen import sharpen_output
-        fused = sharpen_output(fused, should_cancel, strength=sharpen_strength,
-                               thread_count=args.threads)
+        fused = sharpen_output(fused, should_cancel, strength=sharpen_strength, thread_count=args.threads)
     fused = quantize_fuse_output(fused, is_16bit)
     from core.transparency import restore_transparent_canvas
     fused = restore_transparent_canvas(fused, transparent)
-    if (not getattr(args, "_grouped", False)
-            and (args._rendered_depth is None or getattr(args, "auto_background", None))):
-        depth_frames = list(depth_sources)
-        flipped = False
+    if not getattr(args, "_grouped", False) and (args._rendered_depth is None or getattr(args, "auto_background", None)):
+        depth_frames, flipped = list(depth_sources), False
         if spec.sort_frames:
             from fusion_methods.openfocus_ab import sort_frames_for_openfocus
-            depth_frames, flipped = sort_frames_for_openfocus(
-                depth_frames, fusion_order)
+            depth_frames, flipped = sort_frames_for_openfocus(depth_frames, fusion_order)
         args._depth_frames = depth_frames
         args._depth_paths = _depth_order_paths(args, len(depth_frames), flipped)
     raw_fusion_elapsed = time.monotonic() - t0
     deferred_align = min(float(getattr(fusion, 'deferred_alignment_seconds', 0.0) or 0.0), raw_fusion_elapsed)
-    fusion_elapsed = max(0.0, raw_fusion_elapsed - deferred_align)
     if deferred_align > 0 and args.align != "none":
         _say(f"Registration warp ({args.align}) done in {deferred_align:.1f}s")
-    _say(f"Fusion ({args.method}, device={info['device']}) done in {fusion_elapsed:.1f}s")
+    _say(f"Fusion ({args.method}, device={info['device']}) done in {max(0.0, raw_fusion_elapsed - deferred_align):.1f}s")
     if video_frames is not None:
         _save_stack_video(args, video_frames, args._video_frame_paths)
     return fused
@@ -1470,30 +1456,28 @@ def _first_duplicate(outputs):
     return None
 
 
-def _input_key_sets(candidates):
+def _input_key_sets(candidates, *, strict=False):
     """(path keys, file identities) for inputs no output may overwrite."""
     keys, identities = set(), set()
     for candidate in candidates:
         if not candidate:
             continue
-        keys.add(path_key(candidate))
-        identity = file_identity(candidate)
-        if identity is not None:
-            identities.add(identity)
+        if strict:
+            info = os.stat(candidate)
+            keys.add(path_key(candidate))
+            if info.st_ino:
+                identities.add((info.st_dev, info.st_ino))
+        else:
+            keys.add(path_key(candidate))
+            identity = file_identity(candidate)
+            if identity is not None:
+                identities.add(identity)
     return keys, identities
 
 
 def _admitted_input_keys(candidates):
     """Collect identities only when every selected source can be stat'ed."""
-    keys, identities = set(), set()
-    for candidate in candidates:
-        if not candidate:
-            continue
-        info = os.stat(candidate)
-        keys.add(path_key(candidate))
-        if info.st_ino:
-            identities.add((info.st_dev, info.st_ino))
-    return keys, identities
+    return _input_key_sets(candidates, strict=True)
 
 
 def _single_inputs(args, loader):
@@ -1503,8 +1487,7 @@ def _single_inputs(args, loader):
                   getattr(args, "defect_mask_path", None),
                   getattr(args, "config", None)]
     for entry in args.input:
-        info = os.stat(entry)
-        if stat.S_ISDIR(info.st_mode):
+        if stat.S_ISDIR(os.stat(entry).st_mode):
             candidates.extend(_list_folder_images(entry, loader, skip_companion_jpeg=False))
         else:
             candidates.append(entry)
@@ -1514,9 +1497,7 @@ def _single_inputs(args, loader):
 def _first_input_overlap(outputs, keys, identities):
     """The first (flag, path) planned output that would overwrite an input."""
     for flag, path in outputs:
-        if not path:
-            continue
-        if path_key(path) in keys or file_identity(path) in identities:
+        if path and (path_key(path) in keys or file_identity(path) in identities):
             return flag, path
     return None
 
@@ -1525,22 +1506,16 @@ def _output_over_inputs(args, fused_out: str, paths):
     """The first (flag, path) planned output that would overwrite an input."""
     from core.image_loader import ImageStackLoader
     loader = ImageStackLoader()
-    folder_files = []
-    entries = []
+    extra = []
     for entry in (getattr(args, "input", None) or ()):
-        if not isinstance(entry, str):
-            continue
-        if os.path.isdir(entry):
-            folder_files.extend(_list_folder_images(entry, loader, skip_companion_jpeg=False))
-        elif os.path.isfile(entry):
-            entries.append(entry)
+        if isinstance(entry, str):
+            if os.path.isdir(entry):
+                extra.extend(_list_folder_images(entry, loader, skip_companion_jpeg=False))
+            elif os.path.isfile(entry):
+                extra.append(entry)
     keys, identities = _input_key_sets([
-        *paths,
-        *folder_files,
-        getattr(args, "dust_map", None),
-        getattr(args, "defect_mask_path", None),
-        getattr(args, "config", None),
-        *entries,
+        *paths, *extra, getattr(args, "dust_map", None),
+        getattr(args, "defect_mask_path", None), getattr(args, "config", None),
     ])
     return _first_input_overlap(_run_outputs(args, fused_out), keys, identities)
 
@@ -1551,8 +1526,7 @@ def _batch_inputs(args, folders, loader):
 
     candidates = [getattr(args, "config", None)]
     for entry in args.input:
-        info = os.stat(entry)
-        if not stat.S_ISDIR(info.st_mode):
+        if not stat.S_ISDIR(os.stat(entry).st_mode):
             candidates.append(entry)
     folder_paths = {}
     for folder in folders:
@@ -1568,9 +1542,9 @@ def _batch_inputs(args, folders, loader):
             skip_companion = bool(getattr(folder_args, "prefer_raw", False) or getattr(folder_args, "native_raw", False))
             folder_paths[folder] = _filter_companion_jpegs(all_folder) if skip_companion else all_folder
             candidates.extend(all_folder)
-        candidates.append(getattr(folder_args, "dust_map", None))
-        candidates.append(getattr(folder_args, "defect_mask_path", None))
-        candidates.append(getattr(folder_args, "config", None))
+        candidates.extend((getattr(folder_args, "dust_map", None),
+                           getattr(folder_args, "defect_mask_path", None),
+                           getattr(folder_args, "config", None)))
     return folder_paths, candidates, _admitted_input_keys(candidates)
 
 
@@ -1580,11 +1554,45 @@ def _folder_run_args(args, folder: str, name: str):
     override = overrides.get(name) or overrides.get(folder)
     if not override:
         return args, None
-    merged = argparse.Namespace(**{**vars(args), **override})
-    _require_fusion_opt_in(merged)
-    _validate_execution_args(merged)
-    _resolve_algorithm_arguments(merged)
-    return merged, override
+    return _merge_override_args(args, override), override
+
+
+def _apply_background_stage(args, fused):
+    if not getattr(args, "auto_background", None):
+        return fused, None, None
+    background = _auto_background(args, fused)
+    return background.image, fused, background
+
+
+def _write_stack_outputs(args, fused, stacked, background, paths, out_path, *,
+                         native_metadata=None, exif=None, develop_settings=None,
+                         telemetry_profile=None, progress_save=False):
+    scale_cfg = _resolve_scale_cfg(args, paths)
+    watermark_cfg = _resolve_watermark_cfg(args)
+    icc_profile = getattr(args, '_output_icc_profile', b'')
+    cancel = getattr(args, "_should_cancel", None)
+    if args.native_raw:
+        _save_native(out_path, fused, native_metadata, scale_cfg, exif=exif,
+                     watermark_cfg=watermark_cfg, should_cancel=cancel,
+                     develop_settings=develop_settings)
+    else:
+        _save(out_path, fused, scale_cfg, icc_profile, exif=exif,
+              watermark_cfg=watermark_cfg, should_cancel=cancel)
+    _say(f"Saved: {out_path}")
+    if progress_save:
+        args._progress(event="save", output=out_path)
+    outputs = [out_path]
+    extra_profile = telemetry_profile or {}
+    if background is not None:
+        outputs += _save_background_extras(args, out_path, stacked, background,
+                                           scale_cfg, icc_profile, exif=exif,
+                                           watermark_cfg=watermark_cfg, should_cancel=cancel)
+        _record_telemetry("retouch", **extra_profile)
+    if args.depth_map:
+        _save_depth(args, out_path)
+        outputs.append(_depth_out_path(args, out_path))
+        _record_telemetry("depth_map", fusion_method=args.method, align_method=args.align, **extra_profile)
+    return outputs
 
 
 def _auto_background(args, fused):
@@ -1913,6 +1921,40 @@ def _save(path: str, fused, scale_cfg=None, icc_profile=b"", exif=None,
             raise KeyboardInterrupt from exc
 
 
+def _load_and_fuse_still(args, paths, *, folder=None, on_frames=None,
+                         profile_load=False, set_exif=False):
+    native_metadata = None
+    images = None
+    if args.native_raw:
+        images, native_metadata = _load_native_stack(paths, args)
+        if on_frames is not None:
+            on_frames(images, native=True)
+    elif not args.group_size:
+        load_ctx = performance_profile.current().stage('load', resources=True) if profile_load else nullcontext()
+        with load_ctx:
+            images = _load_standard_stack(paths, args, folder=folder)
+        if on_frames is not None:
+            on_frames(images, native=False)
+    if set_exif and paths:
+        from utils.image_utils import set_source_exif
+        from core.image_loader import _read_exif_bytes
+        set_source_exif(_read_exif_bytes(paths[0]))
+    frame_count = len(images) if not args.group_size else len(paths)
+    entries = None
+    if args.alignment_report:
+        from core.registration import alignment_report
+        entries = []
+        token = alignment_report.set(entries)
+        try:
+            fused = _fuse_stack(images, args)
+        finally:
+            alignment_report.reset(token)
+    else:
+        fused = _fuse_grouped(paths, args) if args.group_size else _fuse_stack(images, args)
+    images = None
+    return fused, native_metadata, frame_count, entries
+
+
 def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     """Batch mode: fuse every input folder or video into --output-dir."""
     from contextlib import ExitStack
@@ -2012,18 +2054,20 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
             if args.resume:
                 import stat
                 complete = True
-                try:
-                    for _flag, result_path in results:
-                        try:
-                            info = os.stat(result_path)
-                        except FileNotFoundError:
-                            complete = False
-                            continue
-                        if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
-                            complete = False
-                except OSError as exc:
-                    print_error(args, f"cannot inspect {result_path}: {exc}", source=name)
-                    failures.append(name)
+                for _flag, result_path in results:
+                    try:
+                        info = os.stat(result_path)
+                    except FileNotFoundError:
+                        complete = False
+                        continue
+                    except OSError as exc:
+                        print_error(args, f"cannot inspect {result_path}: {exc}", source=name)
+                        failures.append(name)
+                        complete = None
+                        break
+                    if not stat.S_ISREG(info.st_mode) or info.st_size == 0:
+                        complete = False
+                if complete is None:
                     continue
                 if complete:
                     _say(f"skip (all requested outputs exist): {out_path}")
@@ -2034,18 +2078,24 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                     continue
 
             if override:
-                applied = ", ".join(f"{k}={v}" for k, v in override.items())
-                _say(f"config override: {applied}")
+                _say("config override: " + ", ".join(f"{k}={v}" for k, v in override.items()))
+
+            def prepare_folder():
+                if is_video:
+                    _validate_video_input(folder_args, check_grouped=True)
+                    return [], None
+                paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
+                _validate_sensor_sources(paths, folder_args)
+                frames = _stack_frame_count(paths, args.native_raw)
+                if frames < 2:
+                    raise RuntimeError(f"need at least 2 frames, found {frames}")
+                _exposure_reference_index(folder_args, frames)
+                return paths, frames
 
             if args.dry_run:
                 try:
+                    paths, frames = prepare_folder()
                     if is_video:
-                        if args.native_raw:
-                            raise ValueError("Native RAW fusion does not accept video input")
-                        if getattr(folder_args, "defect_mask_path", None):
-                            raise ValueError("Cannot use a sensor defect mask with video frames")
-                        if folder_args.group_size:
-                            raise ValueError("Grouped fusion does not support video inputs")
                         import cv2
                         cap = cv2.VideoCapture(folder)
                         try:
@@ -2054,16 +2104,11 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                             frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
                         finally:
                             cap.release()
-                    else:
-                        paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
-                        _validate_sensor_sources(paths, folder_args)
-                        from core.image_loader import count_frames
-                        frames = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
-                        if folder_args.group_size:
-                            _inspect_grouped_cli(paths, folder_args)
-                    if frames < 2:
-                        raise ValueError(f"need at least 2 frames, found {frames}")
-                    _exposure_reference_index(folder_args, frames)
+                        if frames < 2:
+                            raise ValueError(f"need at least 2 frames, found {frames}")
+                        _exposure_reference_index(folder_args, frames)
+                    elif folder_args.group_size:
+                        _inspect_grouped_cli(paths, folder_args)
                     _say(f"[dry-run] frames={frames} method={folder_args.method} "
                          f"align={folder_args.align} output={out_path}")
                     ok_count += 1
@@ -2076,26 +2121,18 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
 
             progress = getattr(args, "_progress", None)
             if progress is not None:
-                progress(event="folder", name=name, index=i + 1,
-                         total=len(folders))
+                progress(event="folder", name=name, index=i + 1, total=len(folders))
             scratch_scope = scratch_directory(separate=True)
             scratch_scope.__enter__()
             from core.raw_develop import override_raw_develop_settings
             raw_scope = override_raw_develop_settings(_cli_raw_develop_settings(folder_args))
             raw_scope.__enter__()
             try:
+                metadata = None
+                paths, _ = prepare_folder()
                 if is_video:
-                    if args.native_raw:
-                        raise ValueError("Native RAW fusion does not accept video input")
-                    if getattr(folder_args, "defect_mask_path", None):
-                        raise ValueError("Cannot use a sensor defect mask with video frames")
-                    if folder_args.group_size:
-                        raise ValueError("Grouped fusion does not support video inputs")
-                    paths = []
                     cancel_fn = getattr(folder_args, "_should_cancel", None) or (lambda: False)
-                    ok, message, images = load_video(
-                        folder, 1.0, cancel_fn, session=get_video_session(),
-                    )
+                    ok, message, images = load_video(folder, 1.0, cancel_fn, session=get_video_session())
                     if not ok or not images:
                         raise RuntimeError(Message("video_read_failed", path=folder, detail=message))
                     folder_args._stack_paths = None
@@ -2105,70 +2142,16 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                         images.clear()
                         images = None
                 else:
-                    paths = _folder_stack_paths(folder, loader, folder_args, folder_paths[folder])
-                    _validate_sensor_sources(paths, folder_args)
-                    from core.image_loader import count_frames
-                    frame_count = len(paths) if args.native_raw else sum(count_frames(p) for p in paths)
-                    if frame_count < 2:
-                        raise RuntimeError(
-                            f"need at least 2 frames, found {frame_count}")
-                    _exposure_reference_index(folder_args, frame_count)
-                    if args.native_raw:
-                        images, metadata = _load_native_stack(paths, folder_args)
-                        fused = _fuse_stack(images, folder_args)
-                    elif folder_args.group_size:
-                        fused = _fuse_grouped(paths, folder_args)
-                    else:
-                        folder_args._stack_paths = [] if folder_args.auto_background else None
-                        images = _load_images(
-                            paths, thread_count=folder_args.threads,
-                            resource_preference=folder_args.resource_preference,
-                            registration_steps=int(folder_args.align != 'none'),
-                            exposure_match=getattr(folder_args, 'exposure_match', False),
-                            lazy=get_fusion(folder_args.method).streaming_sources,
-                            loaded_paths=folder_args._stack_paths, stack_args=folder_args,
-                            stack_folder=folder)
-                        fused = _fuse_stack(images, folder_args)
-                        images = None
-                background = stacked = None
+                    fused, metadata, _, _ = _load_and_fuse_still(folder_args, paths, folder=folder)
                 from core.image_loader import _read_exif_bytes
                 source_exif = _read_exif_bytes(paths[0]) if paths else b""
-                watermark_cfg = _resolve_watermark_cfg(folder_args)
-                folder_cancel = getattr(folder_args, "_should_cancel", None)
-                if args.native_raw:
-                    _save_native(out_path, fused, metadata, _resolve_scale_cfg(folder_args, paths),
-                                 exif=source_exif, watermark_cfg=watermark_cfg,
-                                 should_cancel=folder_cancel,
-                                 develop_settings=_cli_raw_develop_settings(folder_args))
-                else:
-                    scale_cfg = _resolve_scale_cfg(folder_args, paths)
-                    icc_profile = getattr(folder_args, '_output_icc_profile', b'')
-                    if getattr(folder_args, "auto_background", None):
-                        stacked = fused
-                        background = _auto_background(folder_args, fused)
-                        fused = background.image
-                    _save(out_path, fused, scale_cfg, icc_profile, exif=source_exif,
-                          watermark_cfg=watermark_cfg, should_cancel=folder_cancel)
-                _say(f"Saved: {out_path}")
-                had_background = background is not None
-                if background is not None:
-                    _save_background_extras(folder_args, out_path, stacked, background,
-                                            scale_cfg, icc_profile, exif=source_exif,
-                                            watermark_cfg=watermark_cfg,
-                                            should_cancel=folder_cancel)
-                    background = stacked = None
-                if folder_args.depth_map:
-                    _save_depth(folder_args, out_path)
-                    from utils.feature_telemetry import is_feature_telemetry_enabled, record_feature_event
-                    if is_feature_telemetry_enabled():
-                        record_feature_event(
-                            feature="depth_map", outcome="success", source="cli",
-                            fusion_method=folder_args.method, align_method=folder_args.align,
-                        )
-                if had_background:
-                    from utils.feature_telemetry import is_feature_telemetry_enabled, record_feature_event
-                    if is_feature_telemetry_enabled():
-                        record_feature_event(feature="retouch", outcome="success", source="cli")
+                fused, stacked, background = _apply_background_stage(folder_args, fused)
+                _write_stack_outputs(
+                    folder_args, fused, stacked, background, paths, out_path,
+                    native_metadata=metadata, exif=source_exif,
+                    develop_settings=_cli_raw_develop_settings(folder_args),
+                )
+                background = stacked = None
                 ok_count += 1
                 if machine is not None:
                     machine['succeeded'] = ok_count
@@ -2188,10 +2171,8 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     summary = {
         "mode": "batch", "dry_run": bool(args.dry_run),
         "method": args.method, "align": args.align,
-        "total": len(folders),
-        "succeeded": ok_count,
-        "skipped_existing": skipped_existing,
-        "failed": failures,
+        "total": len(folders), "succeeded": ok_count,
+        "skipped_existing": skipped_existing, "failed": failures,
         "duration_s": round(time.time() - started, 1),
     }
     if machine is not None:
@@ -2205,21 +2186,13 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     if _emit_json is not None:
         _emit_json(summary)
     if not args.dry_run:
-        from utils.feature_telemetry import record_feature_event
         batch_dur_ms = int(round((time.time() - started) * 1000))
         batch_outcome = "success" if ok_count > 0 or not failures else "failed"
-        record_feature_event(
-            feature="batch",
-            outcome=batch_outcome,
-            source="cli",
-            fusion_method=args.method,
-            align_method=args.align,
-            duration_ms=batch_dur_ms,
-            error_code="other" if batch_outcome == "failed" else None,
+        _record_telemetry(
+            "batch", outcome=batch_outcome, fusion_method=args.method, align_method=args.align,
+            duration_ms=batch_dur_ms, error_code="other" if batch_outcome == "failed" else None,
         )
-    if failures:
-        return EXIT_ERROR
-    return EXIT_OK
+    return EXIT_ERROR if failures else EXIT_OK
 
 
 def _say(*args, **kwargs):
@@ -2283,10 +2256,7 @@ def run_cli(argv: List[str]) -> int:
         return _run_with_logging(argv)
     finally:
         try:
-            from utils.feature_telemetry import get_feature_telemetry
-            telemetry = get_feature_telemetry()
-            if telemetry.is_enabled():
-                telemetry.flush_sync(timeout=2.0)
+            _flush_telemetry()
         except Exception as exc:
             _log.debug("CLI telemetry flush skipped (%s)", type(exc).__name__)
         if redirected:
@@ -2306,10 +2276,8 @@ def _run_retouch_command(argv: List[str]) -> int:
     replay = commands.add_parser("replay", help="replay a retouch checkpoint")
     replay.add_argument("checkpoint", help="retouch checkpoint JSON or exact archive")
     replay.add_argument("--base", required=True, help="original fused base image")
-    replay.add_argument("--sources", nargs="+", required=True,
-                        help="processed source images in checkpoint order")
-    replay.add_argument("--output", "-o", required=True,
-                        help="output PNG or TIFF")
+    replay.add_argument("--sources", nargs="+", required=True, help="processed source images in checkpoint order")
+    replay.add_argument("--output", "-o", required=True, help="output PNG or TIFF")
     args = parser.parse_args(argv)
 
     try:
@@ -2323,10 +2291,9 @@ def _run_retouch_command(argv: List[str]) -> int:
                 raise ValueError("output must not overwrite the checkpoint or an input image")
 
         checkpoint = read_checkpoint(args.checkpoint)
-        if (not isinstance(checkpoint, dict) or type(checkpoint.get("version")) is not int
-                or checkpoint["version"] not in (1, 2)):
+        if not isinstance(checkpoint, dict) or type(checkpoint.get("version")) is not int or checkpoint["version"] not in (1, 2):
             raise ValueError("unsupported retouch checkpoint version")
-        records = checkpoint.get("frames") if isinstance(checkpoint, dict) else None
+        records = checkpoint.get("frames")
         if not isinstance(records, list) or len(records) != len(args.sources):
             raise ValueError("checkpoint frame count does not match --sources")
 
@@ -2334,8 +2301,7 @@ def _run_retouch_command(argv: List[str]) -> int:
             shape = fingerprint.get("shape") if isinstance(fingerprint, dict) else None
             return len(shape) if isinstance(shape, list) else None
 
-        recorded = [checkpoint.get("base"),
-                    *(r.get("image") if isinstance(r, dict) else None for r in records)]
+        recorded = [checkpoint.get("base"), *(r.get("image") if isinstance(r, dict) else None for r in records)]
         images = []
         for path, fingerprint in zip([args.base, *args.sources], recorded):
             if _recorded_ndim(fingerprint) == 2:
@@ -2354,42 +2320,25 @@ def _run_retouch_command(argv: List[str]) -> int:
             frame_id = record.get("id")
             ox, oy, aligned = record.get("offset_x"), record.get("offset_y"), record.get("aligned")
             if (not isinstance(frame_id, str) or not frame_id
-                    or type(ox) is not int or type(oy) is not int
-                    or type(aligned) is not bool
-                    or ox < 0 or oy < 0
-                    or ox + image.shape[1] > base.shape[1]
-                    or oy + image.shape[0] > base.shape[0]):
+                    or type(ox) is not int or type(oy) is not int or type(aligned) is not bool
+                    or ox < 0 or oy < 0 or ox + image.shape[1] > base.shape[1] or oy + image.shape[0] > base.shape[0]):
                 raise ValueError("invalid checkpoint frame geometry or identity")
-            frames.append(SourceFrame(frame_id, os.path.basename(path), image,
-                                      offset_x=ox, offset_y=oy, aligned=aligned))
+            frames.append(SourceFrame(frame_id, os.path.basename(path), image, offset_x=ox, offset_y=oy, aligned=aligned))
         del checkpoint, records, record
-        context = RenderContext("replay", "replay", (), base.shape[1], base.shape[0],
-                                base.dtype, tuple(frames))
+        context = RenderContext("replay", "replay", (), base.shape[1], base.shape[0], base.dtype, tuple(frames))
         from core.resource_policy import require_memory
         require_memory(2 * base.nbytes)
         document = RetouchDocument(base, context)
         document.initialize_checkpoint()
         document.load_checkpoint(args.checkpoint)
         _save(args.output, document.result(), icc_profile=_read_icc_profile(args.base))
-        from utils.feature_telemetry import (
-            get_feature_telemetry,
-            is_feature_telemetry_enabled,
-            profile_stack_inputs,
-            record_feature_event,
-        )
+        from utils.feature_telemetry import is_feature_telemetry_enabled, profile_stack_inputs
         if is_feature_telemetry_enabled():
-            record_feature_event(
-                feature="retouch", outcome="success", source="cli",
-                **profile_stack_inputs(frames=[base]),
-            )
-            telemetry = get_feature_telemetry()
-            telemetry.flush_sync(timeout=2.0)
+            _record_telemetry("retouch", **profile_stack_inputs(frames=[base]))
+            _flush_telemetry()
     except (ValueError, OSError, RuntimeError, TypeError, MemoryError) as exc:
-        from utils.feature_telemetry import get_feature_telemetry, record_feature_event
-        record_feature_event(feature="retouch", outcome="failed", source="cli", error_code=exc)
-        telemetry = get_feature_telemetry()
-        if telemetry.is_enabled():
-            telemetry.flush_sync(timeout=2.0)
+        _record_telemetry("retouch", outcome="failed", error_code=exc)
+        _flush_telemetry()
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     return EXIT_OK
@@ -2406,25 +2355,16 @@ def _run_recipe_command(argv: List[str]) -> int:
     run = commands.add_parser("run", help="run a recipe")
     run.add_argument("file", help="recipe JSON file")
     run.add_argument("--dry-run", action="store_true")
-    run.add_argument("--experimental", action="store_true",
-                     help="Allow the experimental fusion method saved in the recipe")
-    run.add_argument("--legacy", action="store_true",
-                     help="Allow the legacy fusion method saved in the recipe")
-    if argv and argv[0] == "create":
-        args, processing = parser.parse_known_args(argv)
-        try:
-            if args.project:
-                capture_project_recipe(args.file, args.project, processing)
-            else:
-                capture_recipe(args.file, processing)
-            return EXIT_OK
-        except (ValueError, OSError, TypeError) as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return EXIT_USAGE
-    args = parser.parse_args(argv)
+    run.add_argument("--experimental", action="store_true", help="Allow the experimental fusion method saved in the recipe")
+    run.add_argument("--legacy", action="store_true", help="Allow the legacy fusion method saved in the recipe")
     try:
-        return run_recipe(args.file, dry_run=args.dry_run, experimental=args.experimental,
-                          legacy=args.legacy)
+        if argv and argv[0] == "create":
+            args, processing = parser.parse_known_args(argv)
+            (capture_project_recipe(args.file, args.project, processing)
+             if args.project else capture_recipe(args.file, processing))
+            return EXIT_OK
+        args = parser.parse_args(argv)
+        return run_recipe(args.file, dry_run=args.dry_run, experimental=args.experimental, legacy=args.legacy)
     except (ValueError, OSError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_USAGE
@@ -2585,134 +2525,77 @@ def _run_cli_profiled(args) -> int:
     return result
 
 
-def _run_cli_parsed(args) -> int:
+_OVERRIDE_KEYS = frozenset({
+    "method", "align", "kernel", "ai_mode", "base_frame", "sort", "frame_order",
+    "exposure_match", "exposure_match_rgb", "auto_defect_repair", "exposure_reference_frame",
+    "sharpen_output", "sharpen_strength", "cpu", "threads", "batch_size", "downscale",
+    "tile_size", "tile_overlap", "align_shift_limit", "resource_preference",
+    "fusion_parameters", "registration_parameters", "auto_background", "background_mode",
+    "keep_soft_parts", "watermark", "watermark_opacity", "watermark_size",
+    "watermark_color", "watermark_angle", "watermark_density", "watermark_copyright",
+    "watermark_font", "prefer_raw", "raw_wb", "raw_exposure", "raw_demosaic",
+    "raw_highlights", "raw_color_space",
+})
+
+
+def _usage_fail(args, message):
+    print_error(args, message)
+    return EXIT_USAGE
+
+
+def _validate_cli_run_args(args) -> Optional[int]:
     try:
         args._video_options = _validate_video_args(args)
     except ValueError as exc:
-        print_error(args, exc)
-        return EXIT_USAGE
+        return _usage_fail(args, exc)
     if args.native_batch_format and (not args.native_raw or not args.output_dir):
-        print_error(args, Message("requires", flag="--native-batch-format",
-                                  dependency="--native-raw and --output-dir"))
-        return EXIT_USAGE
-    if args.native_raw:
-        if (args.suggest_duplicates or args.group_size or
-                args.defect_mask_path or args.sensor_denoise or args.depth_map):
-            print_error(args, "--native-raw cannot be combined with duplicate review, "
-                        "grouped fusion, sensor cleanup or depth maps")
-            return EXIT_USAGE
-    if args.profile_performance is not None:
-        if args.suggest_duplicates or args.output_dir or args.group_size or args.dry_run:
-            print_error(args, "--profile-performance requires a single, non-grouped fusion run")
-            return EXIT_USAGE
+        return _usage_fail(args, Message("requires", flag="--native-batch-format", dependency="--native-raw and --output-dir"))
+    if args.native_raw and (args.suggest_duplicates or args.group_size or
+                            args.defect_mask_path or args.sensor_denoise or args.depth_map):
+        return _usage_fail(args, "--native-raw cannot be combined with duplicate review, "
+                                 "grouped fusion, sensor cleanup or depth maps")
+    for active, flag in ((args.profile_performance is not None, "--profile-performance"),
+                         (args.alignment_report, "--alignment-report")):
+        if active and (args.suggest_duplicates or args.output_dir or args.group_size or args.dry_run):
+            return _usage_fail(args, f"{flag} requires a single, non-grouped fusion run")
     if args.alignment_report:
-        if args.suggest_duplicates or args.output_dir or args.group_size or args.dry_run:
-            print_error(args, "--alignment-report requires a single, non-grouped fusion run")
-            return EXIT_USAGE
         if args.align == "none":
-            print_error(args, "--alignment-report requires an alignment method")
-            return EXIT_USAGE
+            return _usage_fail(args, "--alignment-report requires an alignment method")
         try:
             _validate_alignment_report_path(args)
         except ValueError as exc:
-            print_error(args, exc)
-            return EXIT_USAGE
+            return _usage_fail(args, exc)
     if args.suggest_duplicates:
         if args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair:
-            print_error(args, "sensor cleanup is unavailable with --suggest-duplicates")
-            return EXIT_USAGE
+            return _usage_fail(args, "sensor cleanup is unavailable with --suggest-duplicates")
         if args.exposure_reference_frame is not None:
-            print_error(args, "--exposure-reference-frame is unavailable with --suggest-duplicates")
-            return EXIT_USAGE
+            return _usage_fail(args, "--exposure-reference-frame is unavailable with --suggest-duplicates")
         return _suggest_duplicates(args)
 
-    if args.threads < 0:
-        print_error(args, Message("threads"))
-        return EXIT_USAGE
-    if args.downscale is not None and args.downscale < 1:
-        print_error(args, Message("minimum", flag="--downscale", min=1))
-        return EXIT_USAGE
-    if args.batch_size < 1:
-        print_error(args, Message("minimum", flag="--batch-size", min=1))
-        return EXIT_USAGE
-    if args.tile_size is not None and args.tile_size < 64:
-        print_error(args, Message("minimum", flag="--tile-size", min=64))
-        return EXIT_USAGE
-    if args.group_size < 0 or args.group_size == 1:
-        print_error(args, "--group-size must be 0 or at least 2")
-        return EXIT_USAGE
-    if args.group_overlap < 0 or (args.group_size and args.group_overlap > args.group_size - 2):
-        print_error(args, "--group-overlap must be between 0 and group size minus 2")
-        return EXIT_USAGE
-    if args.group_size:
-        if args.depth_map:
-            print_error(args, "--depth-map is unavailable with grouped fusion: "
-                        "group positions are not original frame indices")
-            return EXIT_USAGE
-        if any(not os.path.isdir(path) for path in args.input):
-            print_error(args, "grouped fusion accepts folders only")
-            return EXIT_USAGE
-    if args.tile_overlap is not None and (args.tile_overlap < 0 or
-            args.tile_size is not None and args.tile_overlap >= args.tile_size):
-        print_error(args, "--tile-overlap must be nonnegative and smaller than --tile-size")
-        return EXIT_USAGE
-    if args.tile_threshold is not None and args.tile_threshold < 1:
-        print_error(args, Message("minimum", flag="--tile-threshold", min=1))
-        return EXIT_USAGE
+    try:
+        _validate_execution_args(args)
+    except ValueError as exc:
+        return _usage_fail(args, exc)
+    if args.group_size and any(not os.path.isdir(path) for path in args.input):
+        return _usage_fail(args, "grouped fusion accepts folders only")
     if args.depth_map:
         try:
             from utils.colormap import get_lut
             get_lut(args.depth_colormap)
         except ValueError as exc:
-            print_error(args, f"--depth-colormap: {exc}")
-            return EXIT_USAGE
-    background_extras = [flag for flag, used in (
-        ("--background-mode", args.background_mode != "clean"),
-        ("--keep-soft-parts", args.keep_soft_parts),
-        ("--save-stacked", args.save_stacked),
-        ("--missing-data-map", args.missing_data_map)) if used]
-    if background_extras and not args.auto_background:
-        print_error(args, Message("requires", flag=", ".join(background_extras),
-                                  dependency="--auto-background"))
-        return EXIT_USAGE
-    if args.auto_background:
-        if args.group_size:
-            print_error(args, "--auto-background is unavailable with grouped fusion: it needs the "
-                        "aligned frames of one stack")
-            return EXIT_USAGE
-        if args.native_raw:
-            print_error(args, "--auto-background is unavailable with --native-raw: it works on "
-                        "rendered colour, not camera-linear samples")
-            return EXIT_USAGE
-        if args.output_dir and any(isinstance(value, str) for value in
-                                   (args.save_stacked, args.missing_data_map)):
-            print_error(args, "--save-stacked / --missing-data-map with an explicit path cannot be "
-                        "used with --output-dir (every stack would overwrite the same file); use them "
-                        "without a value to derive one per stack")
-            return EXIT_USAGE
-        if isinstance(args.missing_data_map, str) and \
-                not args.missing_data_map.lower().endswith(".png"):
-            print_error(args, "--missing-data-map must be a .png path")
-            return EXIT_USAGE
-        if isinstance(args.save_stacked, str) and \
-                os.path.splitext(args.save_stacked)[1].lower() not in VALID_FORMATS:
-            print_error(args, f"--save-stacked: unsupported extension; expected one of "
-                        f"{', '.join(VALID_FORMATS)}")
-            return EXIT_USAGE
-
+            return _usage_fail(args, f"--depth-colormap: {exc}")
     if (args.output or args.video_out) and not args.output_dir:
-        duplicate = _first_duplicate(_run_outputs(args, args.output))
-        if duplicate is not None:
-            path, flag, earlier = duplicate
-            print_error(args, f"{path} would be written twice ({earlier} and {flag}); "
-                        "choose different paths")
-            return EXIT_USAGE
+        if (dup := _first_duplicate(_run_outputs(args, args.output))) is not None:
+            path, flag, earlier = dup
+            return _usage_fail(args, f"{path} would be written twice ({earlier} and {flag}); choose different paths")
+    return None
 
+
+def _load_batch_config(args) -> Optional[int]:
     args._folder_overrides = {}
     if args.config:
         if not args.output_dir:
-            print_error(args, "--config requires batch mode (--output-dir)")
-            return EXIT_USAGE
+            return _usage_fail(args, "--config requires batch mode (--output-dir)")
         try:
             def pairs(items):
                 result = {}
@@ -2726,50 +2609,69 @@ def _run_cli_parsed(args) -> int:
                 raise ValueError(f"invalid number: {value}")
 
             with open(args.config, encoding="utf-8") as f:
-                args._folder_overrides = json.load(f, object_pairs_hook=pairs,
-                                                   parse_constant=invalid_number)
+                args._folder_overrides = json.load(f, object_pairs_hook=pairs, parse_constant=invalid_number)
             if not isinstance(args._folder_overrides, dict):
                 raise ValueError("top level must be a JSON object")
-        except Exception as exc:
-            print_error(args, f"--config: {exc}")
-            return EXIT_USAGE
-
+        except (OSError, ValueError, TypeError) as exc:
+            return _usage_fail(args, f"--config: {exc}")
     try:
         _require_fusion_opt_in(args)
-        _validate_execution_args(args)
         _resolve_algorithm_arguments(args)
         for folder, override in args._folder_overrides.items():
             if not isinstance(override, dict):
                 raise ValueError(f"Overrides for {folder} must be an object")
-            unknown = set(override) - {
-                "method", "align", "kernel",
-                "ai_mode", "base_frame", "sort", "frame_order", "exposure_match",
-                "exposure_match_rgb", "auto_defect_repair",
-                "exposure_reference_frame",
-                "sharpen_output", "sharpen_strength", "cpu", "threads",
-                "batch_size", "downscale", "tile_size", "tile_overlap", "align_shift_limit",
-                "resource_preference", "fusion_parameters", "registration_parameters",
-                "auto_background", "background_mode", "keep_soft_parts",
-                "watermark", "watermark_opacity", "watermark_size", "watermark_color",
-                "watermark_angle", "watermark_density", "watermark_copyright", "watermark_font",
-                "prefer_raw", "raw_wb", "raw_exposure", "raw_demosaic", "raw_highlights", "raw_color_space"}
+            unknown = set(override) - _OVERRIDE_KEYS
             if unknown:
                 raise ValueError(f"Unknown override keys for {folder}: {sorted(unknown)}")
             try:
-                merged = argparse.Namespace(**{**vars(args), **override})
-                _require_fusion_opt_in(merged)
-                _validate_execution_args(merged)
-                _resolve_algorithm_arguments(merged)
+                _merge_override_args(args, override)
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"config {folder}: {exc}") from exc
     except (TypeError, ValueError) as exc:
-        print_error(args, exc)
-        return EXIT_USAGE
+        return _usage_fail(args, exc)
+    return None
 
-    summary_write_allowed = False
-    summary_plan = None
 
-    def _validate_summary_plan(planned, candidates, keys, identities):
+def _validate_native_cli(args, batch_mode: bool) -> Optional[int]:
+    from core.image_loader import ImageStackLoader
+    from utils.path_identity import same_path
+    loader = ImageStackLoader()
+    try:
+        all_paths, protect_paths = [], []
+        for entry in args.input:
+            if os.path.isdir(entry):
+                unfiltered = _list_folder_images(entry, loader, skip_companion_jpeg=False)
+                protect_paths.extend(unfiltered)
+                paths = _filter_companion_jpegs(unfiltered)
+            elif os.path.isfile(entry):
+                paths = [entry]
+                protect_paths.extend(paths)
+            else:
+                raise FileNotFoundError(Message("missing_input", path=entry))
+            all_paths.extend(paths)
+            if batch_mode:
+                _validate_native_paths(paths)
+        _validate_native_paths(all_paths)
+        destinations = [args.json, args.alignment_report, _profile_destination(args)]
+        if batch_mode:
+            destinations.extend(os.path.join(args.output_dir,
+                (os.path.basename(os.path.abspath(folder)) or "stack") + args._batch_ext)
+                for folder in args.input if os.path.isdir(folder))
+        else:
+            destinations.append(args.output)
+        for destination in destinations:
+            if destination and any(same_path(destination, path) for path in protect_paths):
+                raise ValueError(f"Output would overwrite an input image: {destination}")
+    except (OSError, ValueError) as exc:
+        return _usage_fail(args, exc)
+    return None
+
+
+def _make_summary_emitter(args):
+    allowed = False
+    plan = None
+
+    def _validate(planned, candidates, keys, identities):
         current_keys, current_identities = _admitted_input_keys(candidates)
         for _flag, path in planned:
             if path:
@@ -2777,29 +2679,25 @@ def _run_cli_parsed(args) -> int:
                     os.stat(path)
                 except FileNotFoundError:
                     pass
-        duplicate = _first_duplicate(planned)
-        if duplicate:
-            path, flag, earlier = duplicate
+        if (dup := _first_duplicate(planned)):
+            path, flag, earlier = dup
             raise ValueError(f"{path} would be written twice ({earlier} and {flag})")
-        overlap = _first_input_overlap(planned, keys | current_keys,
-                                       identities | current_identities)
-        if overlap:
+        if (overlap := _first_input_overlap(planned, keys | current_keys, identities | current_identities)):
             flag, path = overlap
             raise ValueError(f"{flag} would overwrite an input image: {path}")
 
-    def _allow_summary(planned, candidates, keys, identities):
-        nonlocal summary_write_allowed, summary_plan
+    def allow(planned, candidates, keys, identities):
+        nonlocal allowed, plan
         if not args.json:
             return
-        _validate_summary_plan(planned, candidates, keys, identities)
-        summary_plan = (planned, candidates, keys, identities)
-        summary_write_allowed = True
+        _validate(planned, candidates, keys, identities)
+        plan = (planned, candidates, keys, identities)
+        allowed = True
 
-    def _emit_json(payload: dict) -> None:
-        nonlocal summary_write_allowed
-        if not args.json or not summary_write_allowed:
+    def emit(payload: dict) -> None:
+        nonlocal allowed
+        if not args.json or not allowed:
             return
-        import json
         profile = getattr(args, '_performance_profile', None)
         if profile is not None and getattr(args, '_performance_started', False):
             try:
@@ -2808,111 +2706,76 @@ def _run_cli_parsed(args) -> int:
             except Exception as exc:
                 print(f"warning: --profile-performance: {exc}", file=sys.stderr)
         try:
-            text = json.dumps(payload, ensure_ascii=False, indent=2)
+            content = json.dumps(payload, ensure_ascii=False, indent=2)
 
             def before_replace():
-                nonlocal summary_write_allowed
+                nonlocal allowed
                 try:
                     cancelled = getattr(args, '_should_cancel', None)
                     if cancelled is not None and cancelled():
                         raise RuntimeError("summary write cancelled")
-                    _validate_summary_plan(*summary_plan)
+                    _validate(*plan)
                 except BaseException:
-                    summary_write_allowed = False
+                    allowed = False
                     raise
 
-            _replace_text_file(args.json, text, ".openfocus_summary_", before_replace)
+            _replace_text_file(args.json, content, ".openfocus_summary_", before_replace)
         except Exception as exc:
             print(f"warning: --json: {exc}", file=sys.stderr)
+
+    return allow, emit
+
+
+def _run_cli_parsed(args) -> int:
+    if (status := _validate_cli_run_args(args)) is not None:
+        return status
+    if (status := _load_batch_config(args)) is not None:
+        return status
+
+    _allow_summary, _emit_json = _make_summary_emitter(args)
 
     def _progress(**fields) -> None:
         if args.json_progress:
             _machine_event(args._machine_state, **fields)
 
     args._progress = _progress
-
     batch_mode = args.output_dir is not None
     if batch_mode and isinstance(args.depth_map, str) and args.depth_map:
-        print_error(args, "--depth-map with an explicit path cannot be used with "
-                    "--output-dir (every stack would overwrite the same file); "
-                    "use --depth-map without a value to derive one per stack")
-        return EXIT_USAGE
+        return _usage_fail(args, "--depth-map with an explicit path cannot be used with --output-dir (every stack would overwrite the same file); use --depth-map without a value to derive one per stack")
     if args.json_progress:
         _progress(event="start", version=app_display_version(),
-                  mode="batch" if batch_mode else "single",
-                  method=args.method, align=args.align)
+                  mode="batch" if batch_mode else "single", method=args.method, align=args.align)
     if batch_mode:
         args._batch_ext = ("." + (args.native_batch_format or "dng")) if args.native_raw else ".png"
     else:
         if args.resume:
-            print_error(args, "--resume requires batch mode (--output-dir)")
-            return EXIT_USAGE
+            return _usage_fail(args, "--resume requires batch mode (--output-dir)")
         if not args.output and not args.video_out:
-            print_error(args, Message("missing_output"))
-            return EXIT_USAGE
-        dir_inputs = [p for p in args.input if os.path.isdir(os.path.abspath(p))]
-        if len(dir_inputs) > 1:
-            print_error(args, Message("multiple_input_folders"))
-            return EXIT_USAGE
+            return _usage_fail(args, Message("missing_output"))
+        if len([p for p in args.input if os.path.isdir(os.path.abspath(p))]) > 1:
+            return _usage_fail(args, Message("multiple_input_folders"))
         if args.output:
             ext = os.path.splitext(args.output)[1].lower()
             formats = [".dng", ".tif", ".tiff", ".png"] if args.native_raw else VALID_FORMATS
             if not ext or ext not in formats:
-                print_error(args, Message("still_extension", ext=ext or "(none)",
-                                          formats=", ".join(formats)))
-                return EXIT_USAGE
+                return _usage_fail(args, Message("still_extension", ext=ext or "(none)", formats=", ".join(formats)))
 
     if args.video_out:
         from utils.path_identity import same_path
-
         if any(same_path(args.video_out, path) for path in args.input):
-            print_error(args, Message("video_overlap"))
-            return EXIT_USAGE
+            return _usage_fail(args, Message("video_overlap"))
         if not args.dry_run:
             try:
                 args._video_options = _require_video_encoder(args._video_options)
             except ValueError as exc:
-                print_error(args, exc)
-                return EXIT_USAGE
+                return _usage_fail(args, exc)
             except RuntimeError as exc:
                 print_error(args, exc)
                 _progress(event="error", code="processing_error", message=str(exc))
                 return EXIT_ERROR
 
-    if args.native_raw:
-        from core.image_loader import ImageStackLoader
-        from utils.path_identity import same_path
-        loader = ImageStackLoader()
-        try:
-            all_paths = []
-            protect_paths = []
-            for entry in args.input:
-                if os.path.isdir(entry):
-                    unfiltered = _list_folder_images(entry, loader, skip_companion_jpeg=False)
-                    protect_paths.extend(unfiltered)
-                    paths = _filter_companion_jpegs(unfiltered)
-                elif os.path.isfile(entry):
-                    paths = [entry]
-                    protect_paths.extend(paths)
-                else:
-                    raise FileNotFoundError(Message("missing_input", path=entry))
-                all_paths.extend(paths)
-                if batch_mode:
-                    _validate_native_paths(paths)
-            _validate_native_paths(all_paths)
-            destinations = [args.json, args.alignment_report, _profile_destination(args)]
-            if batch_mode:
-                destinations.extend(os.path.join(args.output_dir,
-                    (os.path.basename(os.path.abspath(folder)) or "stack") + args._batch_ext)
-                    for folder in args.input if os.path.isdir(folder))
-            else:
-                destinations.append(args.output)
-            for destination in destinations:
-                if destination and any(same_path(destination, path) for path in protect_paths):
-                    raise ValueError(f"Output would overwrite an input image: {destination}")
-        except (OSError, ValueError) as exc:
-            print_error(args, exc)
-            return EXIT_USAGE
+    if args.native_raw and (status := _validate_native_cli(args, batch_mode)) is not None:
+        return status
 
     if args.defect_mask_path:
         destinations = [args.output, args.json]
@@ -2921,34 +2784,27 @@ def _run_cli_parsed(args) -> int:
         if args.output and args.auto_background:
             destinations += _background_out_paths(args, args.output)
         if any(folder_args_mask_conflict(args, path) for path in destinations if path):
-            print_error(args, "an output would overwrite the defect mask")
-            return EXIT_USAGE
-    single_profile: dict = {}
-    try:
-        import cv2
+            return _usage_fail(args, "an output would overwrite the defect mask")
 
+    single_profile: dict = {}
+    cli_feature = _cli_feature(args)
+    method_arg = None if cli_feature == "align" else args.method
+    try:
         if batch_mode:
             return _run_batch(args, _emit_json, _allow_summary)
 
         if args.json:
             from core.image_loader import ImageStackLoader
             candidates, (input_keys, input_files) = _single_inputs(args, ImageStackLoader())
-            planned = _run_outputs(args, args.output)
             try:
-                _allow_summary(planned, candidates, input_keys, input_files)
+                _allow_summary(_run_outputs(args, args.output), candidates, input_keys, input_files)
             except ValueError as exc:
-                print_error(args, exc)
-                return EXIT_USAGE
+                return _usage_fail(args, exc)
 
-        from core.multi_focus_fusion import MultiFocusFusion
         from core.frame_storage import storage_directory
         from core.raw_develop import RawDevelopSettings, override_raw_develop_settings
         from core.video_import import is_video_file
-        from utils.feature_telemetry import (
-            is_feature_telemetry_enabled,
-            profile_stack_inputs,
-            record_feature_event,
-        )
+        from utils.feature_telemetry import is_feature_telemetry_enabled, profile_stack_inputs
 
         single_started_at = time.monotonic() if is_feature_telemetry_enabled() else None
         raw_cfg = _cli_raw_develop_settings(args)
@@ -2961,9 +2817,7 @@ def _run_cli_parsed(args) -> int:
                 single_profile = profile_stack_inputs(paths=paths, is_video=is_video_input)
             overlap = _output_over_inputs(args, args.output, paths)
             if overlap is not None:
-                flag, path = overlap
-                print_error(args, Message("output_overlap", flag=flag, path=path))
-                return EXIT_USAGE
+                return _usage_fail(args, Message("output_overlap", flag=overlap[0], path=overlap[1]))
             if args.alignment_report:
                 _validate_alignment_report_path(args, paths)
             _say(f"Loaded {len(paths)} image(s) from {_src}")
@@ -2971,12 +2825,10 @@ def _run_cli_parsed(args) -> int:
             if args.group_size and args.dry_run:
                 _inspect_grouped_cli(paths, args)
             if args.dry_run:
-                _say(f"[dry-run] method={args.method} align={args.align} "
-                      f"frames={len(paths)} output={args.output}")
+                _say(f"[dry-run] method={args.method} align={args.align} frames={len(paths)} output={args.output}")
                 for p in paths:
                     _say(f"[dry-run]   {p}")
-                summary = {"mode": "single", "dry_run": True,
-                           "method": args.method, "align": args.align,
+                summary = {"mode": "single", "dry_run": True, "method": args.method, "align": args.align,
                            "frames": len(paths), "input": args.input, "output": args.output}
                 if args.video_out:
                     _say(f"[dry-run] video={args.video_out} source={args.video_source or 'original'}")
@@ -2998,82 +2850,36 @@ def _run_cli_parsed(args) -> int:
                             "output": None, "outputs": outputs, "video_out": args.video_out})
                 return EXIT_OK
             args._performance_started = True
-            if args.native_raw:
-                images, native_metadata = _load_native_stack(paths, args)
-                if is_feature_telemetry_enabled():
-                    single_profile = profile_stack_inputs(frames=images, paths=paths)
-            elif not args.group_size:
-                args._stack_paths = [] if args.auto_background else None
-                with performance_profile.current().stage('load', resources=True):
-                    images = _load_images(
-                        paths, thread_count=getattr(args, "threads", 0) or 0,
-                        resource_preference=getattr(args, "resource_preference", "balanced"),
-                        registration_steps=int(args.align != 'none'),
-                        exposure_match=getattr(args, 'exposure_match', False),
-                        lazy=get_fusion(args.method).streaming_sources,
-                        loaded_paths=args._stack_paths, stack_args=args)
-                if is_feature_telemetry_enabled():
-                    single_profile = profile_stack_inputs(
-                        frames=images,
-                        paths=paths,
-                        is_video=is_video_input,
-                    )
-            if paths:
-                from utils.image_utils import set_source_exif
-                from core.image_loader import _read_exif_bytes
-                set_source_exif(_read_exif_bytes(paths[0]))
-
             if args.video_source == "rendered":
                 args._video_frame_paths = paths
-            if args.alignment_report:
-                from core.registration import alignment_report
-                entries = []
-                token = alignment_report.set(entries)
-                try:
-                    fused = _fuse_stack(images, args)
-                finally:
-                    alignment_report.reset(token)
-            else:
-                fused = _fuse_grouped(paths, args) if args.group_size else _fuse_stack(images, args)
+
+            def _capture_profile(frames, *, native):
+                if is_feature_telemetry_enabled():
+                    nonlocal single_profile
+                    single_profile = profile_stack_inputs(
+                        frames=frames, paths=paths,
+                        **({} if native else {"is_video": is_video_input}),
+                    )
+
+            fused, native_metadata, frame_count, entries = _load_and_fuse_still(
+                args, paths, on_frames=_capture_profile, profile_load=True, set_exif=True,
+            )
             if fused is None:
                 raise RuntimeError("Fusion returned no result")
             if args.alignment_report and not entries:
                 raise RuntimeError("The selected alignment method did not provide diagnostics")
-            scale_cfg = _resolve_scale_cfg(args, paths)
-            watermark_cfg = _resolve_watermark_cfg(args)
-            source_icc_profile = getattr(args, '_output_icc_profile', b'')
-            frame_count = len(images) if not args.group_size else len(paths)
-            background = stacked = None
-            if args.auto_background:
-                images = None
-                stacked = fused
-                background = _auto_background(args, fused)
-                fused = background.image
+            fused, stacked, background = _apply_background_stage(args, fused)
             if args.video_out and args.video_source != "rendered":
                 originals = _load_images(paths, lazy=True, should_cancel=getattr(args, "_should_cancel", None))
                 _save_stack_video(args, originals, paths)
 
-        single_cancel = getattr(args, "_should_cancel", None)
         with performance_profile.current().stage('save'):
-            if args.native_raw:
-                _save_native(args.output, fused, native_metadata, scale_cfg,
-                             watermark_cfg=watermark_cfg, should_cancel=single_cancel,
-                             develop_settings=raw_cfg)
-            else:
-                _save(args.output, fused, scale_cfg, source_icc_profile,
-                      watermark_cfg=watermark_cfg, should_cancel=single_cancel)
-        _say(f"Saved: {args.output}")
-        _progress(event="save", output=args.output)
-        outputs = [args.output]
-        if background is not None:
-            outputs += _save_background_extras(args, args.output, stacked, background,
-                                               scale_cfg, source_icc_profile,
-                                               watermark_cfg=watermark_cfg,
-                                               should_cancel=single_cancel)
+            outputs = _write_stack_outputs(
+                args, fused, stacked, background, paths, args.output,
+                native_metadata=native_metadata, develop_settings=raw_cfg,
+                telemetry_profile=single_profile, progress_save=True,
+            )
             stacked = None
-        if args.depth_map:
-            _save_depth(args, args.output)
-            outputs.append(_depth_out_path(args, args.output))
         if args.alignment_report:
             if getattr(args, '_alignment_reversed', False):
                 for entry in entries:
@@ -3081,80 +2887,38 @@ def _run_cli_parsed(args) -> int:
                         if entry.get(key) is not None:
                             entry[key] = frame_count - 1 - entry[key]
             _write_alignment_report(args.alignment_report, {
-                "method": args.align,
-                "input": args.input,
-                "frame_count": frame_count,
-                "entries": entries,
+                "method": args.align, "input": args.input, "frame_count": frame_count, "entries": entries,
             })
         summary = {"mode": "single", "method": args.method, "align": args.align,
-                   "frames": len(paths), "input": args.input,
-                   "output": args.output, "outputs": outputs}
+                   "frames": len(paths), "input": args.input, "output": args.output, "outputs": outputs}
         if args.video_out:
             outputs.append(args.video_out)
             summary["video_out"] = args.video_out
         if background is not None:
-            summary["auto_background"] = {"preset": args.auto_background,
-                                          "mode": args.background_mode,
+            summary["auto_background"] = {"preset": args.auto_background, "mode": args.background_mode,
                                           **_background_summary(background)}
         cli_dur_ms = (int(round((time.monotonic() - single_started_at) * 1000))
                       if single_started_at is not None and is_feature_telemetry_enabled() else None)
-        cli_feature = "align" if args.method == "none" else "fusion"
-        record_feature_event(
-            feature=cli_feature,
-            outcome="success",
-            source="cli",
-            fusion_method=None if cli_feature == "align" else args.method,
-            align_method=args.align,
+        _record_telemetry(
+            cli_feature, fusion_method=method_arg, align_method=args.align,
             compute_backend=getattr(args, "_telemetry_device", None),
             gpu_fallback=bool(getattr(args, "_telemetry_gpu_fallback", False)),
-            duration_ms=cli_dur_ms,
-            **single_profile,
+            duration_ms=cli_dur_ms, **single_profile,
         )
-        if background is not None:
-            record_feature_event(feature="retouch", outcome="success", source="cli", **single_profile)
-        if args.depth_map:
-            record_feature_event(
-                feature="depth_map", outcome="success", source="cli",
-                fusion_method=args.method, align_method=args.align, **single_profile,
-            )
         _emit_json(summary)
         args._machine_state['outputs'] = outputs
         return EXIT_OK
     except KeyboardInterrupt:
-        from utils.feature_telemetry import is_feature_telemetry_enabled, record_feature_event
-        if is_feature_telemetry_enabled():
-            if batch_mode:
-                record_feature_event(
-                    feature="batch",
-                    outcome="cancelled",
-                    source="cli",
-                    fusion_method=args.method,
-                    align_method=args.align,
-                )
-            else:
-                cli_feature = "align" if args.method == "none" else "fusion"
-                record_feature_event(
-                    feature=cli_feature,
-                    outcome="cancelled",
-                    source="cli",
-                    fusion_method=None if cli_feature == "align" else args.method,
-                    align_method=args.align,
-                    **single_profile,
-                )
+        if batch_mode:
+            _record_telemetry("batch", outcome="cancelled", fusion_method=args.method, align_method=args.align)
+        else:
+            _record_telemetry(cli_feature, outcome="cancelled", fusion_method=method_arg,
+                              align_method=args.align, **single_profile)
         raise
     except Exception as exc:
-        from utils.feature_telemetry import record_feature_event
         if not batch_mode:
-            cli_feature = "align" if args.method == "none" else "fusion"
-            record_feature_event(
-                feature=cli_feature,
-                outcome="failed",
-                source="cli",
-                fusion_method=None if cli_feature == "align" else args.method,
-                align_method=args.align,
-                error_code=exc,
-                **single_profile,
-            )
+            _record_telemetry(cli_feature, outcome="failed", fusion_method=method_arg,
+                              align_method=args.align, error_code=exc, **single_profile)
         print_error(args, exc)
         _log.exception("CLI processing failed")
         _emit_json({"mode": "batch" if batch_mode else "single", "error": str(exc)})
@@ -3168,33 +2932,16 @@ def describe_payload() -> dict:
     from importlib.util import find_spec
     from core.control.protocol import COMMANDS, SCHEMA as CONTROL_SCHEMA
 
-    methods = []
-    for spec in fusion_algorithms():
-        methods.append({
-            "id": spec.id,
-            "label": spec.display_name,
-            "category": spec.category,
-            "experimental": spec.experimental,
-            "legacy": spec.legacy,
-            "neural": spec.neural,
-            "order_sensitive": spec.order_sensitive,
-            "depth_map": spec.depth is not None,
-            "weights": spec.weights,
-            "parameters": [
-                {"key": parameter.key, "default": parameter.default,
-                 "minimum": parameter.minimum, "maximum": parameter.maximum,
-                 "step": parameter.step, "decimals": parameter.decimals,
-                 "choices": list(parameter.choices)}
-                for parameter in spec.parameters
-            ],
-        })
-    capabilities = {
-        "torch": find_spec("torch") is not None,
-        "heic": find_spec("pillow_heif") is not None,
-        "raw": find_spec("rawpy") is not None,
-        "dtcwt": find_spec("dtcwt") is not None,
-        "pyqt": find_spec("PyQt6") is not None,
-    }
+    methods = [{
+        "id": s.id, "label": s.display_name, "category": s.category,
+        "experimental": s.experimental, "legacy": s.legacy, "neural": s.neural,
+        "order_sensitive": s.order_sensitive, "depth_map": s.depth is not None, "weights": s.weights,
+        "parameters": [{"key": p.key, "default": p.default, "minimum": p.minimum, "maximum": p.maximum,
+                        "step": p.step, "decimals": p.decimals, "choices": list(p.choices)}
+                       for p in s.parameters],
+    } for s in fusion_algorithms()]
+    capabilities = {name: find_spec(pkg) is not None for name, pkg in (
+        ("torch", "torch"), ("heic", "pillow_heif"), ("raw", "rawpy"), ("dtcwt", "dtcwt"), ("pyqt", "PyQt6"))}
     try:
         from utils.platform_utils import has_compute_gpu
         capabilities["gpu"] = bool(has_compute_gpu())
@@ -3226,8 +2973,7 @@ def describe_payload() -> dict:
             "background": ["--auto-background", "--background-mode", "--keep-soft-parts",
                            "--save-stacked", "--missing-data-map"],
             "order": ["--sort", "--frame-order"],
-            "parameters": ["--kernel", "--ai-mode", "--align-shift-limit",
-                           "--param", "--align-param"],
+            "parameters": ["--kernel", "--ai-mode", "--align-shift-limit", "--param", "--align-param"],
             "subcommands": sorted(CLI_SUBCOMMANDS),
             "options": sorted(option for action in build_parser()._actions
                               if action.help != argparse.SUPPRESS
@@ -3239,13 +2985,10 @@ def describe_payload() -> dict:
 
 
 def _spawn_detached(command: list, cwd: str) -> subprocess.Popen:
-    import subprocess as _subprocess
-    creation = 0
-    if sys.platform == "win32":
-        creation = 0x00000008 | 0x00000200
-    return _subprocess.Popen(
-        command, cwd=cwd, stdin=_subprocess.DEVNULL,
-        stdout=_subprocess.DEVNULL, stderr=_subprocess.DEVNULL,
+    creation = (0x00000008 | 0x00000200) if sys.platform == "win32" else 0
+    return subprocess.Popen(
+        command, cwd=cwd, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=creation, start_new_session=sys.platform != "win32")
 
 
@@ -3259,19 +3002,18 @@ def _run_gui(argv: List[str]) -> int:
         token = argv[index]
         if token == "--control":
             control = True
-            index += 1
         elif token in ("--socket", "--control-socket"):
             if index + 1 >= len(argv):
                 print("error: --socket requires a name", file=sys.stderr)
                 return EXIT_USAGE
             socket_name = argv[index + 1]
-            index += 2
+            index += 1
         elif token.startswith("-"):
             print(f"error: unknown gui option: {token}", file=sys.stderr)
             return EXIT_USAGE
         else:
             paths.append(os.path.abspath(os.path.expanduser(token)))
-            index += 1
+        index += 1
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if control or socket_name:
         from core.control.client import launch_gui
@@ -3286,32 +3028,25 @@ def _run_gui(argv: List[str]) -> int:
         except Exception as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_ERROR
-        print(json.dumps({
-            "ready": True, "socket": payload["socket"], "pid": payload["pid"],
-            "version": payload["version"], "discovery": str(discovery_path()),
-        }, ensure_ascii=False))
+        print(json.dumps({"ready": True, "socket": payload["socket"], "pid": payload["pid"],
+                          "version": payload["version"], "discovery": str(discovery_path())}, ensure_ascii=False))
         return EXIT_OK
     if getattr(sys, "frozen", False):
-        command = [sys.executable, *paths]
-        spawn_cwd = os.path.dirname(os.path.abspath(sys.executable))
+        command, spawn_cwd = [sys.executable, *paths], os.path.dirname(os.path.abspath(sys.executable))
     else:
         entry = os.path.join(root, "main.py")
         if not os.path.isfile(entry):
-            print("error: this install does not ship the desktop app "
-                  "(no main.py); use the desktop build or a source checkout",
-                  file=sys.stderr)
+            print("error: this install does not ship the desktop app (no main.py); "
+                  "use the desktop build or a source checkout", file=sys.stderr)
             return EXIT_ERROR
-        command = [sys.executable, entry, *paths]
-        spawn_cwd = root
+        command, spawn_cwd = [sys.executable, entry, *paths], root
     process = _spawn_detached(command, spawn_cwd)
     print(json.dumps({"launched": True, "pid": process.pid}, ensure_ascii=False))
     return EXIT_OK
 
 
-_CTL_BOOL = {"append", "linear_raw", "preview", "include", "cancel", "submit",
-             "async", "force", "confirm"}
-_CTL_INT = {"index", "depth", "steps", "x", "y", "to_x", "to_y", "delta",
-            "roi_base_index"}
+_CTL_BOOL = {"append", "linear_raw", "preview", "include", "cancel", "submit", "async", "force", "confirm"}
+_CTL_INT = {"index", "depth", "steps", "x", "y", "to_x", "to_y", "delta", "roi_base_index"}
 _CTL_FLOAT = {"scale"}
 _CTL_JSON = {"value"}
 _CTL_ARRAY = {"indices", "folders", "files", "modifiers"}
@@ -3330,12 +3065,8 @@ def _extract_ctl_flags(argv: List[str]):
     index = 0
     while index < len(argv):
         token = argv[index]
-        if token == "--pretty":
-            flags["pretty"] = True
-        elif token == "--launch":
-            flags["launch"] = True
-        elif token == "--wait":
-            flags["wait"] = True
+        if token in ("--pretty", "--launch", "--wait"):
+            flags[token[2:]] = True
         elif token == "--json":
             pass
         elif token == "--timeout":
@@ -3349,10 +3080,18 @@ def _extract_ctl_flags(argv: List[str]):
     return flags, tokens
 
 
+def _parse_json_array(raw: str, token: str):
+    try:
+        value = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError(f"{token} requires a JSON array") from exc
+    if not isinstance(value, list):
+        raise ValueError(f"{token} requires a JSON array")
+    return value
+
+
 def _parse_ctl_args(tokens: List[str]) -> dict:
-    args = {}
-    files = []
-    parameters = {}
+    args, files, parameters = {}, [], {}
     index = 0
     while index < len(tokens):
         token = tokens[index]
@@ -3363,43 +3102,34 @@ def _parse_ctl_args(tokens: List[str]) -> dict:
             if not isinstance(payload, dict):
                 raise ValueError("--args-json must be a JSON object")
             args.update(payload)
-            index += 2
-            continue
-        if token == "--param":
+        elif token == "--param":
             if index + 1 >= len(tokens) or "=" not in tokens[index + 1]:
                 raise ValueError("--param expects KEY=VALUE")
             key, _, raw = tokens[index + 1].partition("=")
             parameters[key] = _coerce_json(raw)
-            index += 2
-            continue
-        if not token.startswith("--"):
+        elif not token.startswith("--"):
             raise ValueError(f"Unexpected argument: {token}")
-        name = token[2:].replace("-", "_")
-        if name in _CTL_BOOL:
-            args[name] = True
-            index += 1
-            continue
-        if index + 1 >= len(tokens):
-            raise ValueError(f"{token} requires a value")
-        raw = tokens[index + 1]
-        if name in _CTL_INT:
-            args[name] = int(raw)
-        elif name in _CTL_FLOAT:
-            args[name] = float(raw)
-        elif name in _CTL_JSON:
-            args[name] = _coerce_json(raw)
-        elif name in _CTL_ARRAY:
-            try:
-                value = json.loads(raw)
-            except ValueError as exc:
-                raise ValueError(f"{token} requires a JSON array") from exc
-            if not isinstance(value, list):
-                raise ValueError(f"{token} requires a JSON array")
-            args[name] = value
-        elif name == "file":
-            files.append(raw)
         else:
-            args[name] = raw
+            name = token[2:].replace("-", "_")
+            if name in _CTL_BOOL:
+                args[name] = True
+                index += 1
+                continue
+            if index + 1 >= len(tokens):
+                raise ValueError(f"{token} requires a value")
+            raw = tokens[index + 1]
+            if name in _CTL_INT:
+                args[name] = int(raw)
+            elif name in _CTL_FLOAT:
+                args[name] = float(raw)
+            elif name in _CTL_JSON:
+                args[name] = _coerce_json(raw)
+            elif name in _CTL_ARRAY:
+                args[name] = _parse_json_array(raw, token)
+            elif name == "file":
+                files.append(raw)
+            else:
+                args[name] = raw
         index += 2
     if files:
         args["files"] = files
@@ -3408,9 +3138,53 @@ def _parse_ctl_args(tokens: List[str]) -> dict:
     return args
 
 
+def _wait_ctl_completion(command: str, response: dict, timeout: float) -> dict:
+    from core.control.client import wait_for
+    from core.control.protocol import ControlError
+
+    result = response.get("result") or {}
+    if command == "render.start":
+        render_id = result.get("render_id")
+        if not result.get("started") or render_id is None:
+            raise ControlError("internal", "Render did not start with a render_id")
+
+        def finished(value):
+            if value.get("render_id") != render_id:
+                return True
+            return not value.get("busy") and value.get("state") in ("done", "error", "cancelled", "discarded", "idle")
+
+        state = wait_for("render.state", finished, timeout=timeout)
+        superseded = state.get("render_id") != render_id
+        ok = not superseded and state.get("state") == "done"
+        err_msg = ("Render was superseded by a newer render" if superseded
+                   else state.get("error") or "The render did not finish (cancelled?)")
+        payload_result = state
+    elif command in ("stack.load", "project.open"):
+        load_id = result.get("load_id")
+        if load_id is None:
+            raise ControlError("internal", "Load did not return a load_id")
+
+        def loaded(value):
+            load = value.get("load") or {}
+            return load.get("id") == load_id and bool(load.get("finished"))
+
+        frames = wait_for("stack.frames", loaded, timeout=timeout)
+        error = (frames.get("load") or {}).get("error")
+        ok = error is None and frames.get("count", 0) > 0
+        err_msg = error or "The stack did not load"
+        payload_result = frames
+    else:
+        return response
+    reply = {"id": response.get("id", "0"), "ok": ok, "result": payload_result,
+             "elapsed_ms": response.get("elapsed_ms", 0)}
+    if not ok:
+        reply["error"] = {"code": "internal", "message": err_msg}
+    return reply
+
+
 def _run_ctl(argv: List[str]) -> int:
     """Send one command to the running GUI and print its JSON response."""
-    from core.control.client import launch_gui, request, wait_for
+    from core.control.client import launch_gui, request
     from core.control.protocol import ControlError, error_response
 
     try:
@@ -3430,8 +3204,7 @@ def _run_ctl(argv: List[str]) -> int:
             payload = json.loads(rest[0])
             if not isinstance(payload, dict) or not isinstance(payload.get("cmd"), str):
                 raise ValueError("raw JSON needs a cmd string")
-            command = payload["cmd"]
-            args = payload.get("args") or {}
+            command, args = payload["cmd"], payload.get("args") or {}
             if not isinstance(args, dict):
                 raise ValueError("raw args must be an object")
         else:
@@ -3454,63 +3227,12 @@ def _run_ctl(argv: List[str]) -> int:
                 response = error_response("0", launch_error)
         else:
             response = error_response("0", error)
-
     if flags["wait"] and response.get("ok"):
-        result = response.get("result") or {}
         try:
-            if command == "render.start":
-                render_id = result.get("render_id")
-                if not result.get("started") or render_id is None:
-                    raise ControlError("internal", "Render did not start with a render_id")
-
-                def finished(value):
-                    if value.get("render_id") != render_id:
-                        return True
-                    if value.get("busy"):
-                        return False
-                    return value.get("state") in (
-                        "done", "error", "cancelled", "discarded", "idle")
-
-                state = wait_for("render.state", finished,
-                                 timeout=flags["timeout"])
-                superseded = state.get("render_id") != render_id
-                ok = not superseded and state.get("state") == "done"
-                response = {"id": response.get("id", "0"), "ok": ok,
-                            "result": state,
-                            "elapsed_ms": response.get("elapsed_ms", 0)}
-                if not ok:
-                    response["error"] = {
-                        "code": "internal",
-                        "message": ("Render was superseded by a newer render"
-                                    if superseded else state.get("error")
-                                    or "The render did not finish (cancelled?)")}
-            elif command in ("stack.load", "project.open"):
-                load_id = result.get("load_id")
-                if load_id is None:
-                    raise ControlError("internal", "Load did not return a load_id")
-
-                def loaded(value):
-                    load = value.get("load") or {}
-                    if load.get("id") != load_id:
-                        return False
-                    return bool(load.get("finished"))
-
-                frames = wait_for("stack.frames", loaded,
-                                  timeout=flags["timeout"])
-                error = (frames.get("load") or {}).get("error")
-                ok = error is None and frames.get("count", 0) > 0
-                response = {"id": response.get("id", "0"), "ok": ok,
-                            "result": frames,
-                            "elapsed_ms": response.get("elapsed_ms", 0)}
-                if not ok:
-                    response["error"] = {
-                        "code": "internal",
-                        "message": error or "The stack did not load"}
+            response = _wait_ctl_completion(command, response, flags["timeout"])
         except ControlError as error:
             response = error_response("0", error)
-
-    print(json.dumps(response, ensure_ascii=False,
-                     indent=2 if flags["pretty"] else None))
+    print(json.dumps(response, ensure_ascii=False, indent=2 if flags["pretty"] else None))
     return EXIT_OK if response.get("ok") else EXIT_ERROR
 
 

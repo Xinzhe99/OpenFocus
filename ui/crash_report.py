@@ -41,14 +41,13 @@ class PreviousCrash:
 def _tail(path):
     try:
         with path.open('rb') as stream:
-            size = stream.seek(0, os.SEEK_END)
-            if size <= _MAX_TAIL:
+            if stream.seek(0, os.SEEK_END) <= _MAX_TAIL:
                 stream.seek(0)
                 return stream.read(_MAX_TAIL).decode('utf-8', 'replace')
             stream.seek(-_MAX_TAIL - 1, os.SEEK_END)
-            at_line_start = stream.read(1) == b'\n'
+            at_start = stream.read(1) == b'\n'
             tail = stream.read(_MAX_TAIL)
-            if not at_line_start:
+            if not at_start:
                 tail = tail.partition(b'\n')[2]
             return tail.decode('utf-8', 'replace')
     except OSError:
@@ -75,9 +74,8 @@ def _startup_build(log_path, session, pid):
         except (ValueError, RecursionError):
             continue
         version, frozen = fields.get('version'), fields.get('frozen')
-        if not isinstance(version, str) or not _APP_VERSION.fullmatch(version) or type(frozen) is not bool:
-            continue
-        return version, 'release' if frozen else 'development'
+        if isinstance(version, str) and _APP_VERSION.fullmatch(version) and type(frozen) is bool:
+            return version, 'release' if frozen else 'development'
     return 'unknown', None
 
 
@@ -128,14 +126,9 @@ def _has_later_clean_exit(logs, crash_time, active):
 
 
 def previous_crash(acknowledged=()):
-    logs = logging_setup.logs_dir()
-    current = diagnostics.crash_log_path()
-    directories = [('logs', logs),
-                   ('fallback', diagnostics.fallback_crash_dir())]
-    candidates = []
-    seen = set()
-    active = {os.getpid(): True}
-    for source, directory in directories:
+    logs, current = logging_setup.logs_dir(), diagnostics.crash_log_path()
+    candidates, seen, active = [], set(), {os.getpid(): True}
+    for source, directory in (('logs', logs), ('fallback', diagnostics.fallback_crash_dir())):
         if directory is None:
             continue
         for modified, path, pid in _session_files(directory, '.crash.txt'):
@@ -148,8 +141,7 @@ def previous_crash(acknowledged=()):
             continue
         stem = path.name.removesuffix('.crash.txt')
         session = stem.removeprefix('openfocus-')
-        crash_text = diagnostics.previous_failure_text(_tail(path), session)
-        if not crash_text:
+        if not (crash_text := diagnostics.previous_failure_text(_tail(path), session)):
             continue
         key = hashlib.sha256(f'{source}:{path.name}'.encode('utf-8')).hexdigest()
         legacy_key = hashlib.sha256(path.name.encode('utf-8')).hexdigest()
@@ -159,8 +151,7 @@ def previous_crash(acknowledged=()):
             return None
         log_path = logs / (stem + '.log')
         version, channel = _startup_build(log_path, session, pid)
-        return PreviousCrash(key, crash_text, logging_setup.read_log_tail(log_path, _MAX_TAIL),
-                             version, channel)
+        return PreviousCrash(key, crash_text, logging_setup.read_log_tail(log_path, _MAX_TAIL), version, channel)
     return None
 
 

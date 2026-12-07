@@ -9,12 +9,29 @@ from controllers import source_manager
 from utils.linear_dng import LinearDNGMetadata, write_linear_dng
 
 
+def _metadata(make='Maker', model='Camera', neutral=(0.5, 1.0, 0.7)):
+    return LinearDNGMetadata(((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)), neutral, make, model)
+
+
+class _Drop:
+    def __init__(self, paths):
+        self.paths = paths
+        self.accepted = False
+        self.ignored = False
+
+    def mimeData(self):
+        return SimpleNamespace(urls=lambda: [SimpleNamespace(toLocalFile=lambda p=p: p) for p in self.paths])
+
+    def acceptProposedAction(self):
+        self.accepted = True
+
+    def ignore(self):
+        self.ignored = True
+
+
 def _sources(tmp_path):
-    metadata = LinearDNGMetadata(
-        ((1., 0., 0.), (0., 1., 0.), (0., 0., 1.)),
-        (0.5, 1., 0.7), 'Maker', 'Camera')
     original = tmp_path / 'frame.dng'
-    write_linear_dng(original, np.full((4, 4, 3), 1000, np.uint16), metadata)
+    write_linear_dng(original, np.full((4, 4, 3), 1000, np.uint16), _metadata())
     dng = original.rename(tmp_path / 'frame.tiff')
     tiff = tmp_path / 'render.tif'
     tifffile.imwrite(tiff, np.zeros((4, 4, 3), np.uint16), photometric='rgb')
@@ -148,24 +165,11 @@ def test_raw_mode_dialog_is_visible_without_scale_prompt(qapp, monkeypatch, tmp_
                     return
             box.reject()
 
-    class Drop:
-        accepted = False
-        ignored = False
-
-        def mimeData(self):
-            return SimpleNamespace(urls=lambda: [SimpleNamespace(toLocalFile=lambda: str(raw))])
-
-        def acceptProposedAction(self):
-            self.accepted = True
-
-        def ignore(self):
-            self.ignored = True
-
     QTimer.singleShot(0, choose)
     if entry == 'folder':
         manager.load_image_stack(str(tmp_path))
     elif entry == 'drop':
-        event = Drop()
+        event = _Drop([str(raw)])
         manager.handle_drop_event(event)
         assert event.ignored == (expected is None)
         assert event.accepted == (expected is not None)
@@ -244,27 +248,11 @@ def test_native_raw_drop_accepts_dng_and_rejects_mixed_tiff(qapp, monkeypatch, t
     monkeypatch.setattr(manager, '_start_load_worker', lambda **kwargs: loads.append(kwargs))
     monkeypatch.setattr(source_manager, 'show_warning_box', lambda *args: warnings.append(args))
 
-    class Drop:
-        def __init__(self, paths):
-            self.paths = paths
-            self.accepted = False
-            self.ignored = False
-
-        def mimeData(self):
-            return SimpleNamespace(urls=lambda: [SimpleNamespace(toLocalFile=lambda p=p: p)
-                                                  for p in self.paths])
-
-        def acceptProposedAction(self):
-            self.accepted = True
-
-        def ignore(self):
-            self.ignored = True
-
-    good = Drop([dng, raw])
+    good = _Drop([dng, raw])
     manager.handle_drop_event(good)
     assert good.accepted and loads == [dict(filepaths=[dng, raw], scale=1.0, append=True,
                                             linear_raw=True, skipped_drop_items=0, duplicate_sources=0)]
-    bad = Drop([dng, tiff])
+    bad = _Drop([dng, tiff])
     manager.handle_drop_event(bad)
     assert bad.ignored and len(loads) == 1 and len(warnings) == 1
 
@@ -300,3 +288,101 @@ def test_profile_notice_is_translated_in_every_language():
     for code in trans.PACK_ORDER:
         assert trans.translations[code].get('linear_raw_profile_hint'), code
         assert trans.translations[code].get('linear_dng_complex_annotations'), code
+
+
+def test_native_raw_folder_reload_ignores_rendered_companions(qapp, monkeypatch, tmp_path):
+    from PIL import Image
+    from PyQt6.QtCore import QSettings
+    from core.image_loader import ImageStackLoader
+    from core.workers import StackLoadWorker
+    from utils import recovery, settings_store
+
+    metadata = LinearDNGMetadata(
+        ((0.8293, -0.1611, -0.1132), (-0.4759, 1.2711, 0.2275), (-0.1013, 0.2415, 0.5509)),
+        (1024 / 1853, 1., 1024 / 1667), 'Canon', 'Canon EOS R6')
+    for name, value in [('frame10.dng', 10000), ('frame2.tiff', 2000), ('frame3.dng', 3000)]:
+        destination = tmp_path / name
+        dng = destination.with_suffix('.dng')
+        write_linear_dng(dng, np.full((128, 128, 3), value, np.uint16), metadata)
+        if destination != dng:
+            dng.rename(destination)
+    for name in ('frame2.jpg', 'frame10.png', 'render.tiff'):
+        (tmp_path / name).write_bytes(b'not a RAW image')
+
+    window = SimpleNamespace(raw_images=[np.zeros((128, 128, 3), np.uint16)],
+                             current_folder_path=str(tmp_path), current_scale_factor=1.0,
+                             image_loader=ImageStackLoader(), defect_mask_path=str(tmp_path / 'frame3.dng'))
+    manager = source_manager.SourceManager(window)
+    window.linear_dng_metadata = metadata
+    errors = []
+    monkeypatch.setattr(source_manager, 'show_warning_box', lambda *args: errors.append(args))
+    monkeypatch.setattr(source_manager, 'show_message_box', lambda *args: errors.append(args))
+    settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    monkeypatch.setattr(settings_store, 'get_settings', lambda: settings)
+    monkeypatch.setattr(recovery, 'write_snapshot', lambda window: None)
+    monkeypatch.setattr(manager, '_ask_load_scale', lambda **kwargs: 1.0)
+    monkeypatch.setattr(manager, '_show_load_status', lambda: None)
+    monkeypatch.setattr(manager, '_on_load_progress', lambda *args: None)
+    monkeypatch.setattr(manager, '_finish_load_worker', lambda worker: setattr(manager, '_load_worker', None))
+
+    def apply(options, *, append, profile_map):
+        window.raw_images = (window.raw_images if append else []) + options.working_images
+        window.image_filenames = options.filenames
+
+    monkeypatch.setattr(manager, '_apply_load_options', apply)
+
+    class SynchronousWorker(StackLoadWorker):
+        def start(self):
+            self.run()
+            self.finished.emit()
+
+    monkeypatch.setattr(source_manager, 'StackLoadWorker', SynchronousWorker)
+    manager.load_image_stack(str(tmp_path), append=True)
+    assert not errors
+    assert window.image_filenames == ['frame2.tiff', 'frame10.dng']
+    assert len(window.raw_images) == 2
+    np.testing.assert_allclose([image[64, 64, 0] for image in window.raw_images], [2000, 10000], atol=4)
+    assert window.linear_dng_metadata.camera_model == 'Canon EOS R6'
+
+    manager.load_image_stack_from_icon(str(tmp_path))
+    assert not errors
+    assert len(window.raw_images) == 2
+    np.testing.assert_allclose([image[64, 64, 0] for image in window.raw_images], [2000, 10000], atol=4)
+    assert window.linear_dng_metadata.camera_model == 'Canon EOS R6'
+
+    assert settings_store.load_last_stack() == {
+        "kind": "folder", "path": str(tmp_path), "linear_raw": True, "scale": 1.0,
+    }
+    window.raw_images = []
+    window.linear_dng_metadata = None
+    manager.restore_last_stack()
+    assert not errors
+    assert window.image_filenames == ['frame2.tiff', 'frame10.dng']
+    assert window.linear_dng_metadata.camera_model == 'Canon EOS R6'
+    np.testing.assert_allclose([image[64, 64, 0] for image in window.raw_images], [2000, 10000], atol=4)
+
+    ordinary = tmp_path / 'ordinary'
+    ordinary.mkdir()
+    Image.fromarray(np.full((128, 128, 3), 50, np.uint8)).save(ordinary / 'photo.png')
+    manager.load_image_stack(str(ordinary))
+    assert not errors
+    assert window.image_filenames == ['photo.png']
+    assert window.linear_dng_metadata is None
+    snapshot = settings_store.load_last_stack()
+    assert snapshot == {"kind": "folder", "path": str(ordinary), "linear_raw": False, "scale": 1.0}
+
+    empty = tmp_path / 'empty'
+    empty.mkdir()
+    manager.load_image_stack(str(empty))
+    assert errors
+    assert settings_store.load_last_stack() == snapshot
+    assert window.image_filenames == ['photo.png']
+    errors.clear()
+
+    settings.remove(settings_store.LAST_STACK_KEY)
+    settings.setValue(settings_store.LAST_STACK_FOLDER_KEY, str(ordinary))
+    window.raw_images = []
+    manager.restore_last_stack()
+    assert not errors
+    assert window.image_filenames == ['photo.png']
+    assert window.linear_dng_metadata is None

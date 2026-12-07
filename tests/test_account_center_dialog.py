@@ -1,19 +1,23 @@
 """Offscreen Qt tests for AccountCenterDialog & Message Box."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import io
+import json
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QPixmap
-from PyQt6.QtWidgets import QAbstractButton, QApplication, QLabel, QPushButton, QWidget
+from PyQt6.QtWidgets import QAbstractButton, QLabel, QPushButton, QWidget
 
 from dialogs.account_center import AccountCenterDialog
 from locales import trans
 from locales.gallery_i18n import INTEREST_KEYS
+from tests._support import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -209,6 +213,23 @@ def _png_bytes(color: tuple[int, int, int] = (50, 120, 190)) -> bytes:
     return buf.getvalue()
 
 
+def _find_by_cid(root: QWidget, widget_cls, control_id: str):
+    return [w for w in root.findChildren(widget_cls) if w.property("controlId") == control_id]
+
+
+@contextmanager
+def _gallery_store(*, token: str = "tok", transport=None):
+    from core.gallery_state import GalleryStateStore
+    from utils.gallery_client import GalleryClient
+
+    client = GalleryClient(token=token, transport=transport)
+    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
+    try:
+        yield client, store
+    finally:
+        store.shutdown()
+
+
 def test_silent_refresh_on_open_and_can_hide_gallery_never_exposed(qapp):
     store = FakeStateStore()
     client = FakeAccountClient()
@@ -244,10 +265,7 @@ def test_queued_store_avoids_duplicate_get_me_and_slow_api_keeps_timer_ticking(q
     client = FakeAccountClient()
     dlg = AccountCenterDialog(client=client, state_store=qstore)
     dlg.show()
-    deadline = time.monotonic() + 1.0
-    while "777" not in dlg.points_label.text() and time.monotonic() < deadline:
-        qapp.processEvents()
-        time.sleep(0.01)
+    wait_until(lambda: "777" in dlg.points_label.text(), timeout=1.0, qapp=qapp)
     assert dlg.wait_for_idle()
     assert qstore.refresh_account_calls == 1
     assert client.me_calls == 0
@@ -406,28 +424,16 @@ def test_activity_showcase_links_and_message_box_structured_i18n(qapp):
     assert dlg.wait_for_idle()
 
     # Click actual My Likes work link, Following link, and Followers link buttons
-    like_open_btn = next(
-        b for b in dlg._likes_host.findChildren(QPushButton)
-        if b.property("controlId") == "account_like_open_w-like-1"
-    )
-    like_open_btn.click()
+    _find_by_cid(dlg._likes_host, QPushButton, "account_like_open_w-like-1")[0].click()
     assert jumped_works[-1] == "w-like-1"
 
     dlg.activity_tabs.setCurrentIndex(2)
     assert dlg.wait_for_idle()
-    following_btn = next(
-        b for b in dlg._following_host.findChildren(QPushButton)
-        if b.property("controlId") == "account_following_open_u-a"
-    )
-    following_btn.click()
+    _find_by_cid(dlg._following_host, QPushButton, "account_following_open_u-a")[0].click()
 
     dlg.activity_tabs.setCurrentIndex(3)
     assert dlg.wait_for_idle()
-    followers_btn = next(
-        b for b in dlg._followers_host.findChildren(QPushButton)
-        if b.property("controlId") == "account_followers_open_u-b"
-    )
-    followers_btn.click()
+    _find_by_cid(dlg._followers_host, QPushButton, "account_followers_open_u-b")[0].click()
     assert opened_authors == [("u-a", "Alice"), ("u-b", "Bob")]
 
     dlg._unlike_work("w-like-1")
@@ -437,18 +443,12 @@ def test_activity_showcase_links_and_message_box_structured_i18n(qapp):
     assert client.deleted_comments == ["c-1"]
 
     assert "2 unread" in dlg.unread_badge_label.text()
-    notif_text_widgets = [
-        w for w in dlg._messages_host.findChildren(QLabel)
-        if w.property("controlId") == "account_notif_text_n-1"
-    ]
+    notif_text_widgets = _find_by_cid(dlg._messages_host, QLabel, "account_notif_text_n-1")
     assert len(notif_text_widgets) == 1
     assert "Elena" in notif_text_widgets[0].text()
     assert "Amber Ant" in notif_text_widgets[0].text()
 
-    thumb_widgets = [
-        w for w in dlg._messages_host.findChildren(QLabel)
-        if w.property("controlId") == "account_notif_thumb_n-1"
-    ]
+    thumb_widgets = _find_by_cid(dlg._messages_host, QLabel, "account_notif_thumb_n-1")
     assert len(thumb_widgets) == 1
     assert not thumb_widgets[0].pixmap().isNull()
 
@@ -466,10 +466,7 @@ def test_activity_showcase_links_and_message_box_structured_i18n(qapp):
     try:
         trans.set_language("zh")
         dlg._render_notifications()
-        zh_labels = [
-            w for w in dlg._messages_host.findChildren(QLabel)
-            if w.property("controlId") == "account_notif_text_n-1"
-        ]
+        zh_labels = _find_by_cid(dlg._messages_host, QLabel, "account_notif_text_n-1")
         assert "赞了你的作品" in zh_labels[0].text()
     finally:
         trans.set_language(prev_lang)
@@ -507,19 +504,13 @@ def test_message_box_interop_with_pr264_gallery_notification_and_remote_thumb(qa
     assert dlg.wait_for_idle()
 
     assert fetched == ["https://cdn.openfocus.top/w77_thumb.webp"]
-    labels = [
-        w for w in dlg._messages_host.findChildren(QLabel)
-        if w.property("controlId") == "account_notif_text_notif-pr264-1"
-    ]
+    labels = _find_by_cid(dlg._messages_host, QLabel, "account_notif_text_notif-pr264-1")
     assert len(labels) == 1
     assert "Linus" in labels[0].text()
     assert "Snowflake Macro" in labels[0].text()
     assert "4 others" in labels[0].text()
 
-    thumbs = [
-        w for w in dlg._messages_host.findChildren(QLabel)
-        if w.property("controlId") == "account_notif_thumb_notif-pr264-1"
-    ]
+    thumbs = _find_by_cid(dlg._messages_host, QLabel, "account_notif_thumb_notif-pr264-1")
     assert len(thumbs) == 1 and not thumbs[0].pixmap().isNull()
     dlg.close()
 
@@ -627,11 +618,7 @@ def test_account_center_preserves_unsaved_edits_non_work_read_sync_and_theme(qap
     assert dlg.interest_chips[extra_key].isChecked() is True
 
     # Non-work notification (n-2) has a mark-read button and syncs read to state_store
-    mark_n2 = next(
-        b for b in dlg._messages_host.findChildren(QPushButton)
-        if b.property("controlId") == "account_notif_mark_read_n-2"
-    )
-    mark_n2.click()
+    _find_by_cid(dlg._messages_host, QPushButton, "account_notif_mark_read_n-2")[0].click()
     assert dlg.wait_for_idle()
     assert store.local_read_calls[-1] == (["n-2"], False)
     assert client.marked_read_calls[-1] == {"ids": ["n-2"], "all": False}
@@ -694,16 +681,10 @@ def test_account_center_dynamic_interest_badge_catalogs_and_epoch_notifications(
 
 
 def test_account_center_empty_badge_catalog_restores_static_label_and_clears_tooltip(qapp):
-    from core.gallery_state import GalleryStateStore, apply_config_snapshot, apply_profile_snapshot
+    from core.gallery_state import apply_config_snapshot, apply_profile_snapshot
     from locales.gallery_i18n import translate_badge
-    from utils.gallery_client import GalleryClient
 
-    store = GalleryStateStore(
-        client=GalleryClient(token="tok"),
-        fallback_works=[],
-        background_runner=lambda fn: fn(),
-    )
-    try:
+    with _gallery_store() as (_, store):
         apply_config_snapshot(store, {
             "badge_catalog": [
                 {
@@ -725,17 +706,13 @@ def test_account_center_empty_badge_catalog_restores_static_label_and_clears_too
             assert dlg.badges_label.toolTip() == ""
         finally:
             dlg.close()
-    finally:
-        store.shutdown()
 
 
 @pytest.mark.parametrize("server_has_count", [True, False], ids=["documented-count", "current-source-shape"])
 def test_inbox_preserves_paginated_unread_total_across_single_read(qapp, server_has_count):
-    import json
-    from urllib.parse import urlsplit
-    from core.gallery_state import GalleryStateStore, apply_profile_snapshot
+    from core.gallery_state import apply_profile_snapshot
     from locales.gallery_i18n import t_gallery
-    from utils.gallery_client import GalleryClient, HttpResponse
+    from utils.gallery_client import HttpResponse
 
     reads: list[dict[str, Any]] = []
     first_page = [
@@ -761,9 +738,7 @@ def test_inbox_preserves_paginated_unread_total_across_single_read(qapp, server_
             return HttpResponse(status=200, headers={}, body=json.dumps(resp).encode("utf-8"))
         return HttpResponse(status=200, headers={}, body=b"{}")
 
-    client = GalleryClient(token="tok", transport=transport)
-    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
-    try:
+    with _gallery_store(transport=transport) as (client, store):
         apply_profile_snapshot(store, {"user_id": "u1", "unread_notifications_count": 7})
         dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
         try:
@@ -771,11 +746,7 @@ def test_inbox_preserves_paginated_unread_total_across_single_read(qapp, server_
             assert store.unread_notifications_count == 7
             assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=7)
 
-            mark_btn = next(
-                b for b in dlg.findChildren(QPushButton)
-                if b.property("controlId") == "account_notif_mark_read_n-0"
-            )
-            mark_btn.click()
+            _find_by_cid(dlg, QPushButton, "account_notif_mark_read_n-0")[0].click()
             assert dlg.wait_for_idle()
             assert reads == [{"ids": ["n-0"]}]
             assert store.unread_notifications_count == 6
@@ -783,16 +754,11 @@ def test_inbox_preserves_paginated_unread_total_across_single_read(qapp, server_
             assert dlg.mark_all_read_btn.isEnabled() is True
         finally:
             dlg.close()
-    finally:
-        store.shutdown()
 
 
 def test_profile_poll_updates_open_message_box_unread_badge_and_mark_all_btn(qapp):
-    import json
-    from urllib.parse import urlsplit
-    from core.gallery_state import GalleryStateStore
     from locales.gallery_i18n import t_gallery
-    from utils.gallery_client import GalleryClient, HttpResponse
+    from utils.gallery_client import HttpResponse
 
     inbox_total = 0
 
@@ -810,31 +776,26 @@ def test_profile_poll_updates_open_message_box_unread_badge_and_mark_all_btn(qap
             body=json.dumps({"items": [], "next_cursor": None, "unread_count": 0}).encode("utf-8"),
         )
 
-    client = GalleryClient(token="qa", transport=transport)
-    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
-    dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
-    try:
-        assert store.refresh_account_silently() is True
-        assert store.refresh_notifications(bypass_backoff=True) is True
-        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=0)
-        assert dlg.mark_all_read_btn.isEnabled() is False
+    with _gallery_store(token="qa", transport=transport) as (client, store):
+        dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
+        try:
+            assert store.refresh_account_silently() is True
+            assert store.refresh_notifications(bypass_backoff=True) is True
+            assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=0)
+            assert dlg.mark_all_read_btn.isEnabled() is False
 
-        inbox_total = 3
-        assert store.refresh_account_silently() is True
-        assert store.unread_notifications_count == 3
-        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=3)
-        assert dlg.mark_all_read_btn.isEnabled() is True
-    finally:
-        dlg.close()
-        store.shutdown()
+            inbox_total = 3
+            assert store.refresh_account_silently() is True
+            assert store.unread_notifications_count == 3
+            assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=3)
+            assert dlg.mark_all_read_btn.isEnabled() is True
+        finally:
+            dlg.close()
 
 
 def test_profile_poll_clears_unread_badge_when_read_on_another_device(qapp):
-    import json
-    from urllib.parse import urlsplit
-    from core.gallery_state import GalleryStateStore
     from locales.gallery_i18n import t_gallery
-    from utils.gallery_client import GalleryClient, HttpResponse
+    from utils.gallery_client import HttpResponse
 
     unread = 3
 
@@ -860,23 +821,21 @@ def test_profile_poll_clears_unread_badge_when_read_on_another_device(qapp):
             body=json.dumps({"items": items, "next_cursor": None}).encode("utf-8"),
         )
 
-    client = GalleryClient(token="qa", transport=transport)
-    store = GalleryStateStore(client=client, fallback_works=[], background_runner=lambda fn: fn())
-    dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
-    try:
-        dlg.show()
-        assert dlg.wait_for_idle()
-        assert store.refresh_account_silently() is True
-        assert store.refresh_notifications(bypass_backoff=True) is True
-        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=3)
-        assert dlg.mark_all_read_btn.isEnabled() is True
+    with _gallery_store(token="qa", transport=transport) as (client, store):
+        dlg = AccountCenterDialog(client=client, state_store=store, initial_tab=1)
+        try:
+            dlg.show()
+            assert dlg.wait_for_idle()
+            assert store.refresh_account_silently() is True
+            assert store.refresh_notifications(bypass_backoff=True) is True
+            assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=3)
+            assert dlg.mark_all_read_btn.isEnabled() is True
 
-        unread = 0
-        assert store.refresh_account_silently() is True
-        assert dlg.wait_for_idle()
-        assert store.unread_notifications_count == 0
-        assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=0)
-        assert dlg.mark_all_read_btn.isEnabled() is False
-    finally:
-        dlg.close()
-        store.shutdown()
+            unread = 0
+            assert store.refresh_account_silently() is True
+            assert dlg.wait_for_idle()
+            assert store.unread_notifications_count == 0
+            assert dlg.unread_badge_label.text() == t_gallery("account_center_unread_badge", count=0)
+            assert dlg.mark_all_read_btn.isEnabled() is False
+        finally:
+            dlg.close()

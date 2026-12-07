@@ -1,4 +1,5 @@
 """Lazy consumers must keep preview access separate from original pixels."""
+import os
 from types import SimpleNamespace
 
 import cv2
@@ -11,6 +12,12 @@ from core.render_context import build_render_context
 from core.source_frames import SourceFrame, display_image, resolve_frame, scan_source, transform_frame
 from utils import project_file, recovery
 from tests.test_project_file import _window
+
+
+def _sync_pixel_worker(monkeypatch):
+    from utils import frame_pixels
+
+    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda _parent, _title, op: op())
 
 
 def _source(tmp_path, name="source.png", shape=(48, 80, 3)):
@@ -85,8 +92,7 @@ def test_recovery_snapshot_only_serializes_lazy_metadata(tmp_path, monkeypatch):
 
 
 def test_pathless_project_preserves_pixels_at_working_scale(tmp_path, monkeypatch):
-    from utils import frame_pixels
-    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())
+    _sync_pixel_worker(monkeypatch)
     image = np.full((12, 18, 3), 93, np.uint8)
     window = _window([], str(tmp_path), scale=0.5)
     window.raw_images = [image]
@@ -108,8 +114,7 @@ def test_pathless_project_preserves_pixels_at_working_scale(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
 def test_pathless_sidecar_generations_are_bounded(tmp_path, monkeypatch, dtype):
-    from utils import frame_pixels
-    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())
+    _sync_pixel_worker(monkeypatch)
     image = np.arange(12 * 18 * 3, dtype=dtype).reshape(12, 18, 3)
     window = _window([], str(tmp_path))
     window.raw_images = [image]
@@ -125,8 +130,8 @@ def test_pathless_sidecar_generations_are_bounded(tmp_path, monkeypatch, dtype):
 
 
 def test_failed_sidecar_save_preserves_previous_generation(tmp_path, monkeypatch):
-    from utils import frame_pixels, image_utils
-    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())
+    from utils import image_utils
+    _sync_pixel_worker(monkeypatch)
     window = _window([], str(tmp_path))
     window.raw_images = [np.ones((4, 4, 3), np.uint8), np.ones((4, 4, 3), np.uint8)]
     window.image_filenames = ["first", "second"]
@@ -147,8 +152,7 @@ def test_failed_sidecar_save_preserves_previous_generation(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("failure", ["json", "replace"])
 def test_sidecar_commit_failure_rolls_back_generation(tmp_path, monkeypatch, failure):
-    from utils import frame_pixels
-    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())
+    _sync_pixel_worker(monkeypatch)
     window = _window([], str(tmp_path))
     window.raw_images = [np.ones((4, 4, 3), np.uint8)]
     window.image_filenames = ["memory"]
@@ -167,8 +171,7 @@ def test_sidecar_commit_failure_rolls_back_generation(tmp_path, monkeypatch, fai
 
 
 def test_recovery_sidecar_copy_survives_slot_cleanup(tmp_path, monkeypatch):
-    from utils import frame_pixels
-    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())
+    _sync_pixel_worker(monkeypatch)
     monkeypatch.setattr(recovery, "_base_dir", lambda: str(tmp_path))
     image = np.full((5, 6, 3), 42, np.uint16)
     window = _window([], str(tmp_path))
@@ -237,8 +240,7 @@ def test_foreign_sidecar_owner_respects_manifest_size_limit(tmp_path, monkeypatc
 
 
 def test_recovery_cleanup_keeps_unowned_files(tmp_path, monkeypatch):
-    from utils import frame_pixels
-    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())
+    _sync_pixel_worker(monkeypatch)
     monkeypatch.setattr(recovery, "_base_dir", lambda: str(tmp_path))
     window = _window([], str(tmp_path))
     window.raw_images = [np.ones((4, 4, 3), np.uint8)]
@@ -251,15 +253,14 @@ def test_recovery_cleanup_keeps_unowned_files(tmp_path, monkeypatch):
     unrelated.write_bytes(b"user data")
     window.raw_images = []
     assert recovery.write_snapshot(window)
-    assert not __import__("os").path.exists(owned)
+    assert not os.path.exists(owned)
     assert unrelated.read_bytes() == b"user data"
 
 
 def test_owned_sidecar_remains_until_last_descriptor_is_released(tmp_path, monkeypatch):
     import gc
     from dataclasses import replace
-    from utils import frame_pixels
-    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())
+    _sync_pixel_worker(monkeypatch)
     monkeypatch.setattr(recovery, "_base_dir", lambda: str(tmp_path))
     window = _window([], str(tmp_path))
     window.raw_images = [np.full((5, 6, 3), 42, np.uint8)]
@@ -271,13 +272,13 @@ def test_owned_sidecar_remains_until_last_descriptor_is_released(tmp_path, monke
     copy = replace(frame)
     window.raw_images = []
     assert recovery.write_snapshot(window)
-    assert __import__("os").path.isfile(source)
+    assert os.path.isfile(source)
     del frame
     gc.collect()
-    assert __import__("os").path.isfile(source)
+    assert os.path.isfile(source)
     del copy
     gc.collect()
-    assert not __import__("os").path.exists(source)
+    assert not os.path.exists(source)
 
 def test_render_roi_context_preserves_lazy_pixel_domain(tmp_path, monkeypatch):
     frame, pixels = _source(tmp_path)

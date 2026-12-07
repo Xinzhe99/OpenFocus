@@ -1,16 +1,17 @@
-"""Install the optional inference worker into the current user's profile.
-
-Official URLs, byte counts and SHA-256 hashes are pinned by the application.
-A working generation remains selected until its replacement passes the worker's
-GPU startup probe. The desktop's Python environment is never modified.
-"""
+"""Install the optional inference worker into the current user's profile."""
 from __future__ import annotations
 
+from collections import deque
+from contextlib import contextmanager
 import ctypes
+from dataclasses import dataclass
+from functools import lru_cache
 import gzip
 import hashlib
+from http.client import HTTPException
 import json
 import os
+from pathlib import Path, PurePosixPath
 import platform
 import re
 import shutil
@@ -20,17 +21,11 @@ import sys
 import tarfile
 import tempfile
 import time
-import uuid
-import zipfile
-from collections import deque
-from contextlib import contextmanager
-from dataclasses import dataclass
-from functools import lru_cache
-from http.client import HTTPException
-from pathlib import Path, PurePosixPath
 from urllib.error import HTTPError
 from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+import uuid
+import zipfile
 
 from constants import app_display_version
 from utils.app_paths import is_portable_mode, portable_data_dir, user_data_dir
@@ -111,12 +106,9 @@ def _hardware(target) -> tuple[str, str]:
         if not version or tuple(map(int, version.groups())) < (2, 17):
             return '', 'libc'
     try:
-        if target == 'win32':
-            driver = ctypes.WinDLL('nvcuda.dll', winmode=0x800)
-        else:
-            driver = ctypes.CDLL('libcuda.so.1')
-        device = ctypes.c_int()
-        driver_version = ctypes.c_int()
+        driver = (ctypes.WinDLL('nvcuda.dll', winmode=0x800)
+                  if target == 'win32' else ctypes.CDLL('libcuda.so.1'))
+        device, driver_version = ctypes.c_int(), ctypes.c_int()
         name = ctypes.create_string_buffer(256)
         major, minor = ctypes.c_int(), ctypes.c_int()
         if driver.cuInit(0) or driver.cuDeviceGet(ctypes.byref(device), 0):
@@ -128,13 +120,9 @@ def _hardware(target) -> tuple[str, str]:
         if driver.cuDeviceComputeCapability(ctypes.byref(major), ctypes.byref(minor), device):
             return gpu, 'architecture'
         capability = major.value, minor.value
-        if target == 'win32':
-            supported = capability in {(7, 5), (8, 0), (8, 6), (8, 9), (9, 0)}
-        else:
-            supported = 5 <= major.value <= 8 or capability == (9, 0)
-        if not supported:
-            return gpu, 'architecture'
-        return gpu, ''
+        supported = (capability in {(7, 5), (8, 0), (8, 6), (8, 9), (9, 0)}
+                     if target == 'win32' else (5 <= major.value <= 8 or capability == (9, 0)))
+        return (gpu, '') if supported else (gpu, 'architecture')
     except (OSError, AttributeError):
         return '', 'no_cuda_device'
 
@@ -159,10 +147,8 @@ def _runtime_command(runtime, target):
             getattr(meta, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
         ):
             return None
-        if target == 'win32':
-            required = tuple(runtime / name for name in ('python.exe', 'python310.dll', 'python310._pth'))
-        else:
-            required = (runtime / _UNIX_PYTHON,)
+        required = (tuple(runtime / n for n in ('python.exe', 'python310.dll', 'python310._pth'))
+                    if target == 'win32' else (runtime / _UNIX_PYTHON,))
         for path in required:
             if not path.is_file() or not path.resolve().is_relative_to(runtime):
                 return None
@@ -195,9 +181,11 @@ def pack_status() -> PackStatus:
         return PackStatus(False, '', 'platform', 0, False, (), '', 0)
     device, reason = _hardware(target)
     manifest = _manifest(target)
-    return PackStatus(not reason, device, reason, sum(a['size'] for a in manifest['artifacts']),
-                      _activated_command(target, manifest) is not None, tuple(manifest['backends']),
-                      manifest['version'], manifest['required_free_bytes'])
+    return PackStatus(
+        not reason, device, reason, sum(a['size'] for a in manifest['artifacts']),
+        _activated_command(target, manifest) is not None, tuple(manifest['backends']),
+        manifest['version'], manifest['required_free_bytes'],
+    )
 
 
 def _check(cancelled):
@@ -226,7 +214,8 @@ def _remove_retired(root, keep, target):
         if path.name == keep or not _GENERATION.fullmatch(path.name):
             continue
         try:
-            if path.is_symlink() or getattr(path.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            if (path.is_symlink()
+                    or getattr(path.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
                 continue
             if target == 'win32':
                 # Windows won't delete the executable while a worker is using it.
@@ -271,9 +260,7 @@ def _https_url(url):
 
 class _HTTPSRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _https_url(newurl):
-            return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl) if _https_url(newurl) else None
 
 
 @lru_cache(maxsize=1)
@@ -336,8 +323,8 @@ def _download_sources(artifacts, catalog, prefer_mirror):
     for artifact in artifacts:
         official = artifact['url']
         urls = artifact.get('mirrors', ()) if mirrors is None else mirrors.get(artifact['sha256'], ())
-        distinct_mirrors = tuple(dict.fromkeys(url for url in urls if url != official))
-        yield artifact, (*distinct_mirrors, official) if mirror_first else (official, *distinct_mirrors)
+        distinct = tuple(dict.fromkeys(url for url in urls if url != official))
+        yield artifact, (*distinct, official) if mirror_first else (official, *distinct)
 
 
 class _InvalidTransfer(ValueError):
@@ -388,11 +375,8 @@ class _Transfer:
 
 
 def _download(artifact, urls, transfer):
-    pending = deque(urls)
-    no_range = deque()
-    official = artifact['url']
-    official_retries = 3
-    size = artifact['size']
+    pending, no_range = deque(urls), deque()
+    official, official_retries, size = artifact['url'], 3, artifact['size']
     while pending or no_range:
         _check(transfer.cancelled)
         if pending:
@@ -402,8 +386,7 @@ def _download(artifact, urls, transfer):
             transfer.rewind()
         if transfer.count == size:
             transfer.rewind()
-        offset = transfer.count
-        prefix_digest = transfer.digest.copy()
+        offset, prefix_digest = transfer.count, transfer.digest.copy()
         host = urlsplit(url).hostname
         headers = {'Accept-Encoding': 'identity'}
         if offset:
@@ -444,8 +427,7 @@ def _download(artifact, urls, transfer):
                     host = f'{host} via {final_host}'
             failure = ('response ended before the requested byte count' if isinstance(exc, EOFError)
                        else _network_failure(exc))
-            if (url == official and official_retries
-                    and (not isinstance(exc, HTTPError) or exc.code >= 500)):
+            if url == official and official_retries and (not isinstance(exc, HTTPError) or exc.code >= 500):
                 pending.append(url)
                 official_retries -= 1
         else:
@@ -462,14 +444,17 @@ def _download(artifact, urls, transfer):
                          'retrying at' if next_url == url else 'trying', urlsplit(next_url).hostname)
         else:
             _log.warning('Runtime download from %s failed (%s); no sources left', host, failure)
-            raise ValueError(f'Download failed for {Path(transfer.dest.name).name} '
-                             f'from {host}: {failure}.')
+            raise ValueError(f'Download failed for {Path(transfer.dest.name).name} from {host}: {failure}.')
+
+
+def _ensure_free_space(path: Path, required: int, detail: str) -> None:
+    if shutil.disk_usage(path).free < required:
+        raise OSError(f'Insufficient disk space {detail} ({required:,} bytes).')
 
 
 def _fetch(artifact, archive, local, cancelled, report, *, urls):
     expected = artifact['size']
-    if shutil.disk_usage(archive.parent).free < expected:
-        raise OSError(f'Insufficient disk space for {archive.name} ({expected:,} bytes).')
+    _ensure_free_space(archive.parent, expected, f'for {archive.name}')
     with archive.open('xb') as dest:
         transfer = _Transfer(dest, expected, cancelled, report)
         if local is None:
@@ -511,16 +496,24 @@ class _TarStream:
         return data
 
 
+def _copy_stream_checked(inp, out, cancelled, written, required, report, last_update):
+    while chunk := inp.read(_BLOCK):
+        _check(cancelled)
+        out.write(chunk)
+        written += len(chunk)
+        now = time.monotonic()
+        if now - last_update >= 0.15:
+            report(written, required)
+            last_update = now
+    return written, last_update
+
+
 def _extract_python(archive, runtime, required, cancelled, report):
     if not 0 < required <= _TAR_MAX_BYTES:
         raise ValueError('Invalid standalone Python unpack size.')
-    if shutil.disk_usage(runtime).free < required:
-        raise OSError(f'Insufficient disk space to unpack {archive.name} ({required:,} bytes).')
-    prefix = runtime / 'python'
-    seen = set()
-    links = []
-    written = 0
-    last_update = time.monotonic()
+    _ensure_free_space(runtime, required, f'to unpack {archive.name}')
+    prefix, seen, links = runtime / 'python', set(), []
+    written, last_update = 0, time.monotonic()
     report(0, required)
     with gzip.open(archive, 'rb') as compressed:
         stream = _TarStream(compressed, cancelled)
@@ -539,14 +532,8 @@ def _extract_python(archive, runtime, required, cancelled, report):
                 elif member.isreg() and not member.issparse() and 0 <= member.size <= required - written:
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     with source.extractfile(member) as inp, dest.open('xb') as out:
-                        while chunk := inp.read(_BLOCK):
-                            _check(cancelled)
-                            out.write(chunk)
-                            written += len(chunk)
-                            now = time.monotonic()
-                            if now - last_update >= 0.15:
-                                report(written, required)
-                                last_update = now
+                        written, last_update = _copy_stream_checked(
+                            inp, out, cancelled, written, required, report, last_update)
                     if member.mode & 0o111:
                         dest.chmod(0o755)
                 else:
@@ -580,8 +567,7 @@ def _extract_python(archive, runtime, required, cancelled, report):
 
 
 def _extract_zip(archive, runtime, target, cancelled, report, max_bytes):
-    wheel = archive.suffix == '.whl'
-    windows = target == 'win32'
+    wheel, windows = archive.suffix == '.whl', target == 'win32'
     prefix = runtime if windows else runtime / 'python'
     site = prefix / ('Lib/site-packages' if windows else 'lib/python3.11/site-packages')
     scheme = {'purelib': site, 'platlib': site, 'data': prefix,
@@ -592,10 +578,8 @@ def _extract_zip(archive, runtime, target, cancelled, report, max_bytes):
         required = sum(item.file_size for item in members)
         if required > max_bytes:
             raise ValueError(f'Archive {archive.name} exceeds the unpack limit.')
-        if shutil.disk_usage(runtime).free < required:
-            raise OSError(f'Insufficient disk space to unpack {archive.name} ({required:,} bytes).')
-        written = 0
-        last_update = time.monotonic()
+        _ensure_free_space(runtime, required, f'to unpack {archive.name}')
+        written, last_update = 0, time.monotonic()
         report(0, required)
         for item in members:
             _check(cancelled)
@@ -606,8 +590,7 @@ def _extract_zip(archive, runtime, target, cancelled, report, max_bytes):
             if wheel and parts[0].endswith('.data'):
                 if len(parts) < 3 or parts[1] not in scheme:
                     raise ValueError(f'Invalid wheel path in {archive.name}: {item.filename}')
-                base = scheme[parts[1]]
-                parts = parts[2:]
+                base, parts = scheme[parts[1]], parts[2:]
             mode = item.external_attr >> 16
             if not windows and stat.S_IFMT(mode) not in (0, stat.S_IFREG):
                 raise ValueError(f'Invalid wheel file type in {archive.name}: {item.filename}')
@@ -617,32 +600,24 @@ def _extract_zip(archive, runtime, target, cancelled, report, max_bytes):
                 if dest.is_file() and not dest.is_symlink() and dest.stat().st_size == 0:
                     continue
             with source.open(item) as inp, dest.open('xb') as out:
-                while chunk := inp.read(_BLOCK):
-                    _check(cancelled)
-                    out.write(chunk)
-                    written += len(chunk)
-                    now = time.monotonic()
-                    if now - last_update >= 0.15:
-                        report(written, required)
-                        last_update = now
+                written, last_update = _copy_stream_checked(
+                    inp, out, cancelled, written, required, report, last_update)
             if not windows and mode & 0o111:
                 dest.chmod(0o755)
         report(written, required)
 
 
 def _probe(runtime, target, backends, cancelled):
+    from core.frame_storage import storage_directory
     from core.inference_process import spawn
     command = _runtime_command(runtime, target)
     if command is None:
         raise RuntimeError('The inference worker runtime is incomplete.')
     if target != 'win32':
         command.append('--probe')
-    from core.frame_storage import storage_directory
-
     temp_parent = storage_directory()
     os.makedirs(temp_parent, exist_ok=True)
-    with (tempfile.TemporaryFile(dir=temp_parent) as stdout,
-          tempfile.TemporaryFile(dir=temp_parent) as stderr):
+    with tempfile.TemporaryFile(dir=temp_parent) as stdout, tempfile.TemporaryFile(dir=temp_parent) as stderr:
         with spawn(command, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr) as process:
             deadline = time.monotonic() + 120
             try:
@@ -672,19 +647,7 @@ def _probe(runtime, target, backends, cancelled):
 
 def install_pack(*, progress=None, cancelled=None, artifact_dir: Path | None = None,
                  prefer_mirror: bool | None = None) -> PackStatus:
-    """Install or repair, reporting progress as (phase, name, done, total).
-
-    Download and local verification counts are cumulative archive bytes.
-    Unpack counts are per archive's uncompressed bytes. GPU verification has
-    no known total.
-
-    ``artifact_dir`` optionally supplies original archives for an offline install.
-    Every local archive undergoes the same size and digest checks as a download.
-    ``prefer_mirror`` defaults to automatic region selection, using Windows when
-    the network region is unknown. True prioritizes mirrors; False prioritizes
-    official sources.
-    Cancellation and errors preserve the previously active generation.
-    """
+    """Install or repair, reporting progress as (phase, name, done, total)."""
     status = pack_status()
     if not status.supported:
         raise RuntimeError(f'Unsupported inference pack hardware: {status.reason}')
@@ -700,8 +663,7 @@ def install_pack(*, progress=None, cancelled=None, artifact_dir: Path | None = N
             raise OSError(f'Installation requires {status.required_free_bytes:,} free bytes at {root}.')
         runtime = root / f'gen-{uuid.uuid4().hex}'
         runtime.mkdir(mode=0o700)
-        complete = 0
-        transfer_phase = 'download' if artifact_dir is None else 'local'
+        complete, transfer_phase = 0, ('download' if artifact_dir is None else 'local')
 
         def notify(phase, name='', done=0, total=0):
             if progress is not None:
@@ -709,10 +671,8 @@ def install_pack(*, progress=None, cancelled=None, artifact_dir: Path | None = N
 
         try:
             artifacts = _manifest(target)['artifacts']
-            if artifact_dir is None:
-                sources = _download_sources(artifacts, _mirror_catalog(cancelled), prefer_mirror)
-            else:
-                sources = ((artifact, ()) for artifact in artifacts)
+            sources = (_download_sources(artifacts, _mirror_catalog(cancelled), prefer_mirror)
+                       if artifact_dir is None else ((artifact, ()) for artifact in artifacts))
             for artifact, urls in sources:
                 _check(cancelled)
                 name = unquote(urlsplit(artifact['url']).path.rsplit('/', 1)[1])

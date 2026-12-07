@@ -1,19 +1,4 @@
-"""Time every fusion method and hash its output.
-
-Use the same stack for before/after:
-
-    python tools/algorithm_bench.py --make-stack
-    python tools/algorithm_bench.py baseline
-    ... change code ...
-    python tools/algorithm_bench.py optimised
-    python tools/algorithm_bench.py --compare baseline optimised
-
-A failed method is recorded as SKIP with its exception and makes the run fail.
-Comparison requires complete SHA-256 digests, matching shape and dtype, and
-successful results for the same nonempty set of methods. Historical reports
-with 16-character digests can be displayed but cannot prove identity.
-Needs a Python with every backend installed (3.10-3.12 for dtcwt).
-"""
+"""Time every fusion method and hash its output (baseline/compare workflow)."""
 import argparse
 import ast
 import hashlib
@@ -28,11 +13,9 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from core.algorithms import fusion_algorithms  # noqa: E402
 
-from core.algorithms import fusion_algorithms
-
-STACK_DIR = os.path.join(os.path.dirname(os.path.dirname(
-    os.path.abspath(__file__))), "_perf", "stack")
+STACK_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_perf", "stack")
 
 
 def load_report(path):
@@ -54,15 +37,12 @@ def load_report(path):
                 rows[method] = (None, digest, shape, dtype)
                 continue
             try:
-                seconds = float(elapsed)
-                dimensions = ast.literal_eval(shape)
+                seconds, dimensions = float(elapsed), ast.literal_eval(shape)
                 np.dtype(dtype)
             except (ValueError, TypeError, SyntaxError) as exc:
                 raise ValueError(f"{path}:{line_number}: invalid time or metadata") from exc
-            if (not math.isfinite(seconds) or seconds <= 0
-                    or not isinstance(dimensions, tuple) or not dimensions
-                    or any(type(d) is not int or d < 0 for d in dimensions)
-                    or not dtype.strip()):
+            if (not math.isfinite(seconds) or seconds <= 0 or not isinstance(dimensions, tuple) or not dimensions
+                    or any(type(d) is not int or d < 0 for d in dimensions) or not dtype.strip()):
                 raise ValueError(f"{path}:{line_number}: invalid time or metadata")
             if not re.fullmatch(r"(?:[0-9a-f]{16}|[0-9a-f]{64})", digest):
                 raise ValueError(f"{path}:{line_number}: invalid SHA-256 digest")
@@ -91,36 +71,29 @@ def compare_reports(before_path, after_path):
         ta, da, sa, ya = right
         ratio = f"{tb / ta:.2f}x" if tb is not None and ta is not None else "-"
         if db == "SKIP" or da == "SKIP":
-            details = "; ".join(f"{side}: {row[2]}" for side, row in
-                                (("before", left), ("after", right))
+            details = "; ".join(f"{side}: {row[2]}" for side, row in (("before", left), ("after", right))
                                 if row[1] == "SKIP" and row[2])
             status = "unavailable" + (f" ({details})" if details else "")
             same = False
         elif len(db) != 64 or len(da) != 64:
-            status = "unavailable (legacy short digest)"
-            same = False
+            status, same = "unavailable (legacy short digest)", False
         elif (sb, yb, db) != (sa, ya, da):
-            status = "CHANGED" + (" (metadata)" if (sb, yb) != (sa, ya) else "")
-            same = False
+            status, same = "CHANGED" + (" (metadata)" if (sb, yb) != (sa, ya) else ""), False
         else:
             status = "identical"
         print(f"{method:15} {str(tb) if tb is not None else '-':>9} "
               f"{str(ta) if ta is not None else '-':>9} {ratio:>8}  {status}")
-    print("\nall outputs bit-identical" if same else
-          "\nUnable to prove output identity")
+    print("\nall outputs bit-identical" if same else "\nUnable to prove output identity")
     return 0 if same else 1
 
 
 def make_stack():
     os.makedirs(STACK_DIR, exist_ok=True)
-    rng = np.random.default_rng(12345)
     H, W = 720, 960
-    base_img = cv2.GaussianBlur(
-        rng.integers(0, 256, (H, W, 3), dtype=np.uint8), (0, 0), 1.2)
+    base_img = cv2.GaussianBlur(np.random.default_rng(12345).integers(0, 256, (H, W, 3), dtype=np.uint8), (0, 0), 1.2)
     for i in range(5):
-        blur = cv2.GaussianBlur(base_img, (0, 0), 3.0 + i)
+        frame = cv2.GaussianBlur(base_img, (0, 0), 3.0 + i).copy()
         y0 = i * H // 5
-        frame = blur.copy()
         frame[y0:y0 + H // 5] = base_img[y0:y0 + H // 5]
         cv2.imwrite(os.path.join(STACK_DIR, f"f{i}.png"), frame)
     print(f"wrote 5 frames to {STACK_DIR}")
@@ -131,23 +104,18 @@ def run_benchmark(label):
     if any(f is None for f in frames):
         raise SystemExit("run --make-stack first")
     print(f"stack: {len(frames)} x {frames[0].shape[1]}x{frames[0].shape[0]}", flush=True)
-
     from core.multi_focus_fusion import MultiFocusFusion
 
-    rows = []
-    succeeded = failed = 0
+    rows, succeeded, failed = [], 0, 0
     for method in (spec.id for spec in fusion_algorithms()):
         try:
-            fuser = MultiFocusFusion(algorithm=method, use_gpu=False,
-                                     tile_enabled=False)
-            runs = []
-            out = None
+            fuser = MultiFocusFusion(algorithm=method, use_gpu=False, tile_enabled=False)
+            runs, out = [], None
             for _ in range(3):
                 t0 = time.perf_counter()
                 out = fuser.fuse(frames)
                 runs.append(time.perf_counter() - t0)
-            dt = min(runs)
-            arr = np.ascontiguousarray(out)
+            dt, arr = min(runs), np.ascontiguousarray(out)
             digest = hashlib.sha256(arr.tobytes()).hexdigest()
             rows.append((method, dt, digest, arr.shape, str(arr.dtype)))
             succeeded += 1
@@ -159,11 +127,9 @@ def run_benchmark(label):
             failed += 1
 
     perf_dir = os.path.dirname(STACK_DIR)
-    destination = os.path.join(perf_dir, f"{label}.txt")
-    temp_path = None
+    destination, temp_path = os.path.join(perf_dir, f"{label}.txt"), None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n",
-                                         dir=perf_dir, delete=False) as fh:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=perf_dir, delete=False) as fh:
             temp_path = fh.name
             for row in rows:
                 fh.write("\t".join(str(value) for value in row) + "\n")
@@ -177,8 +143,7 @@ def run_benchmark(label):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("label", nargs="?", default="run", help="report label")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--make-stack", action="store_true", help="generate the input stack")
@@ -190,8 +155,7 @@ def main(argv=None):
         return 0
     if args.compare:
         perf_dir = os.path.dirname(STACK_DIR)
-        return compare_reports(*(os.path.join(perf_dir, label + ".txt")
-                                 for label in args.compare))
+        return compare_reports(*(os.path.join(perf_dir, lbl + ".txt") for lbl in args.compare))
     return run_benchmark(args.label)
 
 

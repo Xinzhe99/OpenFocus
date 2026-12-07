@@ -1,13 +1,11 @@
 """ROI-related dialogs."""
-
-from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QRadioButton, QGroupBox, QComboBox, QDialogButtonBox, QLabel, QHBoxLayout, QPushButton
-)
-from PyQt6.QtCore import Qt
-from locales import trans
-from ui.context_help import register_help_target
 import numpy as np
+from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QRadioButton
 
+from locales import trans
+from ui._qt_builders import labeled_row, make_group, make_vbox
+from ui.context_help import register_help_target
 
 _ROI_PREVIEW_WORKERS = set()
 
@@ -25,75 +23,55 @@ class ROIRenderOptionsDialog(QDialog):
         self._output_size = tuple(output_size) if output_size else None
         self._frames = list(frames or [])
         self._frame_indices = list(frame_indices) if frame_indices is not None else list(range(num_frames))
-        self._preview_key = None
+        self._preview_key = self._pending_preview = None
         self._preview_workers = set()
-        self._pending_preview = None
         self.finished.connect(self._cancel_previews)
+        self.mode, self.base_frame_index = "crop", 0
 
-        self.mode = "crop"
-        self.base_frame_index = 0
-
-        layout = QVBoxLayout(self)
-
-        group = QGroupBox(trans.t("dialog_roi_group_output"))
+        layout = make_vbox(self)
+        group, vbox = make_group(trans.t("dialog_roi_group_output"))
         group.setToolTip(trans.t("dialog_roi_msg"))
-        vbox = QVBoxLayout()
-
         self.rb_crop = QRadioButton(trans.t("dialog_roi_opt_crop"))
         self.rb_crop.setToolTip(trans.t("dialog_roi_opt_crop_tooltip"))
         self.rb_crop.setChecked(True)
-        
         self.rb_paste = QRadioButton(trans.t("dialog_roi_opt_paste"))
         self.rb_paste.setToolTip(trans.t("dialog_roi_opt_paste_tooltip"))
-
         vbox.addWidget(self.rb_crop)
         vbox.addWidget(self.rb_paste)
-        group.setLayout(vbox)
         layout.addWidget(group)
         register_help_target(self, "roi_options")
 
-        self.frame_container = QGroupBox(trans.t("dialog_roi_group_base"))
-        hbox = QHBoxLayout()
-        hbox.addWidget(QLabel(trans.t("dialog_roi_lbl_base")))
-        
         self.combo_frames = QComboBox()
         self.combo_frames.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_frames.setMinimumContentsLength(16)
         for i in range(num_frames):
-            name = (self._frame_names[i]
-                    if i < len(self._frame_names) else "")
+            name = self._frame_names[i] if i < len(self._frame_names) else ""
             number = self._frame_indices[i] + 1
-            label = (trans.t("dialog_roi_frame_named").format(
-                i=number, name=name) if name
-                else trans.t("dialog_roi_frame_plain").format(i=number))
+            label = (trans.t("dialog_roi_frame_named").format(i=number, name=name) if name
+                     else trans.t("dialog_roi_frame_plain").format(i=number))
             self.combo_frames.addItem(label, i)
         self.combo_frames.setCurrentIndex(0)
 
-        hbox.addWidget(self.combo_frames)
-        self.frame_container.setLayout(hbox)
+        self.frame_container, _ = make_group(trans.t("dialog_roi_group_base"), QHBoxLayout)
+        row, _ = labeled_row(trans.t("dialog_roi_lbl_base"), self.combo_frames, stretch=0)
+        self.frame_container.layout().addLayout(row)
         self.frame_container.hide()
         layout.addWidget(self.frame_container)
-        self.lbl_preview = QLabel()
-        self.lbl_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.lbl_preview = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
         self.lbl_preview.setMinimumHeight(100)
         layout.addWidget(self.lbl_preview)
 
-        self.lbl_output = QLabel("")
-        self.lbl_output.setWordWrap(True)
+        self.lbl_output = QLabel("", wordWrap=True)
         self.lbl_output.setObjectName("mutedLabel")
         layout.addWidget(self.lbl_output)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        
-        btn_ok = btns.button(QDialogButtonBox.StandardButton.Ok)
-        if btn_ok:
+        if (btn_ok := btns.button(QDialogButtonBox.StandardButton.Ok)):
             btn_ok.setText(trans.t('btn_ok'))
             btn_ok.setObjectName("primaryButton")
-            
-        btn_cancel = btns.button(QDialogButtonBox.StandardButton.Cancel)
-        if btn_cancel:
+        if (btn_cancel := btns.button(QDialogButtonBox.StandardButton.Cancel)):
             btn_cancel.setText(trans.t('btn_cancel'))
-
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
@@ -109,27 +87,23 @@ class ROIRenderOptionsDialog(QDialog):
         has_frame = 0 <= index < len(self._frames)
         if has_frame:
             frame = self._frames[index]
-            height, width = frame.shape[:2]
-            self._output_size = (width, height)
+            self._output_size = (frame.shape[1], frame.shape[0])
             if not crop:
                 self._show_base_preview(index, frame)
         if crop:
             self._cancel_previews()
         self.lbl_preview.setVisible(not crop and has_frame)
         size = self._roi_size if crop else self._output_size
-        text = trans.t("dialog_roi_size_crop") if crop else trans.t(
-            "dialog_roi_size_paste")
+        text = trans.t("dialog_roi_size_crop" if crop else "dialog_roi_size_paste")
         if size:
-            text += " " + trans.t("dialog_roi_size_px").format(
-                w=size[0], h=size[1])
+            text += " " + trans.t("dialog_roi_size_px").format(w=size[0], h=size[1])
         self.lbl_output.setText(text)
         self.layout().activate()
         width = self.width() if self.isVisible() else self.sizeHint().width()
         self.resize(width, self.layout().totalHeightForWidth(width))
 
     def _cancel_previews(self, *_args):
-        self._preview_key = None
-        self._pending_preview = None
+        self._preview_key = self._pending_preview = None
         for worker in tuple(self._preview_workers):
             worker.request_cancel()
 
@@ -144,8 +118,7 @@ class ROIRenderOptionsDialog(QDialog):
         if isinstance(frame, np.ndarray):
             from core.source_previews import render_source_region
             from utils.image_utils import cv2_to_pixmap
-            image, _ = render_source_region(frame, (0, 0, frame.shape[1], frame.shape[0]),
-                                             (238, 118), metadata)
+            image, _ = render_source_region(frame, (0, 0, frame.shape[1], frame.shape[0]), (238, 118), metadata)
             self.lbl_preview.setPixmap(cv2_to_pixmap(image))
             return
         if self._preview_workers:
@@ -153,12 +126,11 @@ class ROIRenderOptionsDialog(QDialog):
             return
         from core.workers import ROIFramePreviewWorker
         from utils.image_utils import cv2_to_pixmap
-        request = ('preview', 0, (0, 0, frame.shape[1], frame.shape[0]), (238, 118))
-        worker = ROIFramePreviewWorker(frame, key, request, metadata=metadata)
+        worker = ROIFramePreviewWorker(frame, key, ('preview', 0, (0, 0, frame.shape[1], frame.shape[0]), (238, 118)), metadata=metadata)
         self._preview_workers.add(worker)
         _ROI_PREVIEW_WORKERS.add(worker)
 
-        def ready(decoded_key, request, image, rect):
+        def ready(decoded_key, _request, image, _rect):
             worker.request_cancel()
             if decoded_key == self._preview_key and image is not None:
                 self.lbl_preview.setPixmap(cv2_to_pixmap(image))
@@ -171,8 +143,7 @@ class ROIRenderOptionsDialog(QDialog):
             self._preview_workers.discard(worker)
             _ROI_PREVIEW_WORKERS.discard(worker)
             worker.deleteLater()
-            pending = self._pending_preview
-            self._pending_preview = None
+            pending, self._pending_preview = self._pending_preview, None
             if pending is not None and self._preview_key == (pending[0], id(pending[1])):
                 self._preview_key = None
                 self._show_base_preview(*pending)
@@ -186,8 +157,7 @@ class ROIRenderOptionsDialog(QDialog):
         if self.rb_paste.isChecked():
             self.mode = "paste"
             data = self.combo_frames.currentData()
-            self.base_frame_index = (int(data) if data is not None
-                                     else self.combo_frames.currentIndex())
+            self.base_frame_index = int(data) if data is not None else self.combo_frames.currentIndex()
         else:
             self.mode = "crop"
         super().accept()

@@ -1,22 +1,18 @@
-"""Focus-position estimates, returned as float32 normalized frame indices.
-
-Hard selectors estimate a dominant source frame; wavelet and pyramid methods
-estimate activity rather than an exact pixel provenance map. These maps are
-not physical surface measurements. Input normalization is shared with fusion.
-"""
+"""Focus-position estimates, returned as float32 normalized frame indices."""
 from collections import deque
 import concurrent.futures
 import os
-from typing import Callable, List, Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import cv2
 import numpy as np
 
 from constants import TILE_BLOCK_SIZE, TILE_OVERLAP
 from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
-from core.frame_storage import create_frame, store_frame, scratch_directory
+from core.frame_storage import create_frame, scratch_directory, store_frame
 
 _U8_NORM_LUT = np.arange(256, dtype=np.float32) / np.float32(255.0)
+_NEURAL_WHOLE_FRAME_PIXELS = 80 * 1024 * 1024
 
 
 class DepthMapCancelled(Exception):
@@ -27,20 +23,19 @@ def _check(images: Sequence[np.ndarray], allow_grayscale=False, should_cancel=No
     if len(images) < 2:
         raise ValueError("A focus index map needs at least 2 frames")
     from core.image_loader import _has_transparency
-    from core.source_frames import resolve_frame
+    from core.registration import RegistrationCancelled
+    from core.source_frames import resolve_frame, without_source_cache_growth
+
     for image in images:
         if should_cancel is not None and should_cancel():
-            from core.registration import RegistrationCancelled
             raise RegistrationCancelled()
         if image.ndim == 3 and image.shape[2] == 4:
-            from core.source_frames import without_source_cache_growth
             with without_source_cache_growth():
                 if _has_transparency(resolve_frame(image, should_cancel=should_cancel)):
                     raise ValueError("Depth maps of transparent images are unsupported")
     first = images[0]
     if not ((first.ndim == 3 and first.shape[2] >= 3) or
-            (allow_grayscale and (first.ndim == 2 or
-                                  (first.ndim == 3 and first.shape[2] == 1)))):
+            (allow_grayscale and (first.ndim == 2 or (first.ndim == 3 and first.shape[2] == 1)))):
         raise ValueError("Depth map expects BGR images or supported grayscale images")
     if any(image.shape != first.shape for image in images):
         raise ValueError("Depth map frames must have matching shapes")
@@ -82,13 +77,11 @@ def _worker_count(thread_count, count):
 def _resolve_depth_gray(frame, promote_f32, should_cancel, *, scale_01=False, padding=(0, 0)):
     """Preserve color normalization, padding and grayscale order in bounded bands."""
     from core.source_frames import resolve_frame, without_source_cache_growth
-
     with without_source_cache_growth():
         raw = resolve_frame(frame, should_cancel=should_cancel)
     if should_cancel is not None and should_cancel():
         raise DepthMapCancelled()
-    dtype = raw.dtype
-    pad_rows, pad_cols = padding
+    dtype, (pad_rows, pad_cols) = raw.dtype, padding
     gray_dtype = np.float32 if promote_f32 or dtype in (np.uint16, np.float64) else dtype
     if dtype != gray_dtype or pad_rows or pad_cols:
         h, w = raw.shape[:2]
@@ -124,19 +117,15 @@ def _ordered_frame_map(count, max_workers, worker_fn, consume_fn, progress, shou
             consume_fn(idx, item)
             del item
         return
-
     from core.frame_storage import capture_scratch, run_with_scratch
-
     scratch = capture_scratch()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-        window = deque()
-        next_submit = 0
+        window, next_submit = deque(), 0
         try:
             while next_submit < count or window:
                 _tick(None, next_submit, count, should_cancel)
                 while next_submit < count and len(window) < max_workers:
-                    idx = next_submit
-                    window.append((idx, pool.submit(run_with_scratch, scratch, worker_fn, idx)))
+                    window.append((next_submit, pool.submit(run_with_scratch, scratch, worker_fn, next_submit)))
                     next_submit += 1
                 for _, pending in window:
                     if pending.done() and pending.exception() is not None:
@@ -158,8 +147,7 @@ def _ordered_frame_map(count, max_workers, worker_fn, consume_fn, progress, shou
             raise
 
 
-def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8,
-                 thread_count=None):
+def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8, thread_count=None):
     from scipy.ndimage import median_filter
     from fusion_methods import dct as dct_mod
 
@@ -172,17 +160,14 @@ def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8,
     map_h, map_w = h_trim // block_size, w_trim // block_size
     if map_h == 0 or map_w == 0:
         raise ValueError("Block size too large for the image")
-
     n = len(images)
     max_workers = _worker_count(thread_count, n)
     promote_f32 = any(image.dtype == np.uint16 for image in images)
     kernels = (dct_mod._load_kernels()
-               if block_size <= 16 and all(image.dtype == np.uint8 for image in images)
-               else None)
+               if block_size <= 16 and all(image.dtype == np.uint8 for image in images) else None)
     if kernels is not None and max_workers > 1:
-        dummy_out = np.empty((1, 1), dtype=np.float32)
-        kernels.block_variance_u8(np.zeros((1, 1), dtype=np.uint8), 1, 1, block_size, dummy_out)
-
+        kernels.block_variance_u8(np.zeros((1, 1), dtype=np.uint8), 1, 1, block_size,
+                                  np.empty((1, 1), dtype=np.float32))
     max_var = np.full((map_h, map_w), -1.0, np.float32)
     best = np.zeros((map_h, map_w), np.int32)
     padding = (0, 0) if kernels is not None else (h_trim - h, w_trim - w)
@@ -211,26 +196,22 @@ def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8,
             best[mask] = idx
 
     _ordered_frame_map(n, max_workers, worker_fn, consume_fn, progress, should_cancel)
-
-    best = median_filter(best, size=kernel_size, mode="nearest")
-    best = median_filter(best, size=kernel_size, mode="nearest")
+    best = median_filter(median_filter(best, size=kernel_size, mode="nearest"),
+                         size=kernel_size, mode="nearest")
     out = create_frame((h, w), np.int32)
     col_idx = np.arange(w, dtype=np.intp) // block_size
     for y0 in range(0, h, 128):
         _tick(None, n, n, should_cancel)
         y1 = min(h, y0 + 128)
-        row_idx = np.arange(y0, y1, dtype=np.intp) // block_size
-        out[y0:y1] = best[row_idx[:, None], col_idx[None, :]]
+        out[y0:y1] = best[(np.arange(y0, y1, dtype=np.intp) // block_size)[:, None], col_idx[None, :]]
     return out
 
 
-def _measure_gfgfgf(images, progress, should_cancel, kernel_size=7,
-                    thread_count=None):
+def _measure_gfgfgf(images, progress, should_cancel, kernel_size=7, thread_count=None):
+    from core.registration import RegistrationCancelled
     from fusion_methods import gfg_fgf
-
     if kernel_size % 2 == 0:
         kernel_size += 1
-    from core.registration import RegistrationCancelled
     try:
         return gfg_fgf.gfgfgf_impl(
             images, kernel_size=kernel_size, thread_count=thread_count,
@@ -240,16 +221,10 @@ def _measure_gfgfgf(images, progress, should_cancel, kernel_size=7,
 
 
 def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None):
-    """DTCWT high-pass energy per frame.
-
-    nlevels mirrors the fusion's own decomposition depth
-    (MultiFocusFusion._fuse_dtcwt defaults to N=4): a map computed at a
-    different depth is not "the method's own activity measure".
-    """
+    """DTCWT high-pass energy per frame matching fusion's decomposition depth."""
     from fusion_methods.dtcwt import dtcwt as dtcwt_lib
     if dtcwt_lib is None:  # pragma: no cover - env dependent
         raise RuntimeError("DTCWT depth maps need dtcwt, scipy and six")
-
     n = len(images)
     h, w = images[0].shape[:2]
     max_workers = _worker_count(thread_count, n)
@@ -291,12 +266,9 @@ def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None
 
 
 def _tile_weight(x0, y0, x1, y1, fw, fh, W, H, overlap):
-    """Linear ramp over the overlap band, zero outside — same feathering
-    idea as tiled fusion, applied to the index maps. Bands clamp to the
-    tile size so tiny tiles (small images) stay valid."""
+    """Linear ramp over the overlap band, clamped to tile size."""
     wgt = np.ones((fh, fw), np.float32)
-    oy = min(max(0, overlap), fh)
-    ox = min(max(0, overlap), fw)
+    oy, ox = min(max(0, overlap), fh), min(max(0, overlap), fw)
     if oy > 0:
         ry = np.linspace(0.0, 1.0, oy, dtype=np.float32)
         if y0 > 0:
@@ -310,9 +282,6 @@ def _tile_weight(x0, y0, x1, y1, fw, fh, W, H, overlap):
         if x1 < W:
             wgt[:, fw - ox:] *= rx[::-1][None, :]
     return wgt
-
-
-_NEURAL_WHOLE_FRAME_PIXELS = 80 * 1024 * 1024
 
 
 def _neural_depth_tiles(images, tile_size):
@@ -329,175 +298,127 @@ def _plan_depth_tiles(images, use_gpu, thread_count, resource_preference, *,
     from dataclasses import replace
     from core.resource_policy import plan_neural_tiles
     from fusion_methods.neural_runtime import (
-        estimate_inference_bytes, estimate_linear_device_bytes, estimate_linear_inference_bytes,
-        resolve_job_device,
+        estimate_inference_bytes, estimate_linear_device_bytes,
+        estimate_linear_inference_bytes, resolve_job_device,
     )
-
     h, w = images[0].shape[:2]
     channels = images[0].shape[2] if images[0].ndim == 3 else 1
     requested = max(h, w) if len(images) * h * w <= _NEURAL_WHOLE_FRAME_PIXELS else TILE_BLOCK_SIZE
     estimator = estimate_linear_inference_bytes if linear_layers else estimate_inference_bytes
-    device_estimator = estimate_linear_device_bytes if linear_layers else None
     device = resolve_job_device(use_gpu, linear_layers=linear_layers, model_path=model_path)
     tile_size, plan = plan_neural_tiles(
-        len(images), h, w, channels, requested, device,
-        estimator, itemsize=max(image.dtype.itemsize for image in images),
-        estimate_device=device_estimator,
+        len(images), h, w, channels, requested, device, estimator,
+        itemsize=max(image.dtype.itemsize for image in images),
+        estimate_device=estimate_linear_device_bytes if linear_layers else None,
         preference=resource_preference, user_threads=thread_count)
     return replace(plan, tile_size=tile_size)
 
 
-def _plan_stackmffv4_depth(images, model_path, use_gpu, thread_count,
-                           resource_preference):
+def _plan_stackmffv4_depth(images, model_path, use_gpu, thread_count, resource_preference):
     from fusion_methods.stackmffv4 import DEFAULT_WEIGHTS
     from utils import resource_path
-    import os
-
     if model_path is None:
         model_path = resource_path("weights", os.path.basename(DEFAULT_WEIGHTS))
     return _plan_depth_tiles(images, use_gpu, thread_count, resource_preference,
                              linear_layers=True, model_path=model_path), model_path
 
 
-def _plan_neural_depth(images, model_path, use_gpu, thread_count,
-                       resource_preference):
+def _plan_neural_depth(images, model_path, use_gpu, thread_count, resource_preference):
     if model_path is None:
         from utils import resource_path
         model_path = resource_path("weights", "stackmff_v3_final.onnx")
     return _plan_depth_tiles(images, use_gpu, thread_count, resource_preference), model_path
 
 
-def _measure_stackmffv2(images, progress, should_cancel,
-                        model_path=None, use_gpu=True, execution_plan=None,
-                        thread_count=None, resource_preference='balanced'):
+def _plan_stackmffv2_depth(images, model_path, use_gpu, thread_count, resource_preference):
+    """Admit the V2 network for one depth-map pass."""
+    from fusion_methods.stackmff_v2 import DEFAULT_WEIGHTS
+    from utils.weights import weights_path
+    if model_path is None:
+        model_path = weights_path(os.path.basename(DEFAULT_WEIGHTS))
+    return _plan_depth_tiles(images, use_gpu, thread_count, resource_preference), model_path
+
+
+def _measure_stackmffv2(images, progress, should_cancel, model_path=None, use_gpu=True,
+                        execution_plan=None, thread_count=None, resource_preference='balanced'):
     """Sampled focal layer from the V2 network."""
     from fusion_methods.stackmff_v2 import DEFAULT_WEIGHTS, depth_positions
     from utils.weights import weights_path
-
     if model_path is None:
         model_path = weights_path(os.path.basename(DEFAULT_WEIGHTS))
     n = len(images)
     tile_size = getattr(execution_plan, 'tile_size', None)
     overlap = min(TILE_OVERLAP, tile_size // 2) if tile_size is not None else 0
     result = depth_positions(
-        images, model_path, use_gpu,
-        should_cancel=should_cancel, execution_plan=execution_plan,
+        images, model_path, use_gpu, should_cancel=should_cancel, execution_plan=execution_plan,
         thread_count=thread_count, resource_preference=resource_preference,
         tile_size=tile_size, tile_overlap=overlap,
         progress_callback=lambda done, total: _tick(progress, done, total, should_cancel))
     return np.clip(result, 0, n - 1).astype(np.float32)
 
 
-def _plan_stackmffv2_depth(images, model_path, use_gpu, thread_count,
-                           resource_preference):
-    """Admit the V2 network for one depth-map pass."""
-    from fusion_methods.stackmff_v2 import DEFAULT_WEIGHTS
-    from utils.weights import weights_path
+def _measure_neural_tiled(images, progress, should_cancel, execution_plan, mode,
+                          normalize_mode, soft_sigma, model_probs_fn, **extra):
+    mode = normalize_mode(mode)
+    h, w = images[0].shape[:2]
+    n = len(images)
+    tile_size = getattr(execution_plan, 'tile_size', None) or max(h, w)
+    overlap, coords = _neural_depth_tiles(images, tile_size)
+    indices = np.arange(n, dtype=np.float32)[:, None, None]
+    sigma = 0.0 if mode == "hard" else soft_sigma
 
-    if model_path is None:
-        model_path = weights_path(os.path.basename(DEFAULT_WEIGHTS))
-    return _plan_depth_tiles(images, use_gpu, thread_count, resource_preference), model_path
+    def measure(crops):
+        probabilities = model_probs_fn(
+            crops, sigma=sigma, should_cancel=should_cancel, execution_plan=execution_plan, **extra)
+        if mode == "hard":
+            return probabilities.argmax(0).astype(np.float32)
+        return (probabilities * indices).sum(0).astype(np.float32)
+
+    _tick(progress, 0, len(coords), should_cancel)
+    if len(coords) == 1:
+        result = measure(images)
+        _tick(progress, 1, 1, should_cancel)
+        return np.clip(result, 0, n - 1).astype(np.float32)
+    acc, wsum = np.zeros((h, w), np.float32), np.zeros((h, w), np.float32)
+    for done, (x0, y0, x1, y1) in enumerate(coords):
+        _tick(None, done, len(coords), should_cancel)
+        fmap = measure([img[y0:y1, x0:x1] for img in images])
+        weight = _tile_weight(x0, y0, x1, y1, x1 - x0, y1 - y0, w, h, overlap)
+        acc[y0:y1, x0:x1] += fmap * weight
+        wsum[y0:y1, x0:x1] += weight
+        _tick(progress, done + 1, len(coords), should_cancel)
+    wsum[wsum == 0] = 1.0
+    result = np.clip(acc / wsum, 0, n - 1).astype(np.float32)
+    _tick(None, len(coords), len(coords), should_cancel)
+    return result
 
 
-def _measure_stackmffv4(images, progress, should_cancel,
-                        model_path=None, use_gpu=True, execution_plan=None,
-                        mode="soft"):
+def _measure_stackmffv4(images, progress, should_cancel, model_path=None, use_gpu=True,
+                        execution_plan=None, mode="soft"):
     """Soft: expected frame position. Hard: per-pixel most probable frame."""
     from fusion_methods.stackmffv4 import SOFT_SIGMA, model_probabilities, normalize_mode
-
-    mode = normalize_mode(mode)
-    h, w = images[0].shape[:2]
-    n = len(images)
-    tile_size = getattr(execution_plan, 'tile_size', None) or max(h, w)
-    overlap, coords = _neural_depth_tiles(images, tile_size)
-    indices = np.arange(n, dtype=np.float32)[:, None, None]
-
-    def measure(crops):
-        probabilities = model_probabilities(
-            crops, model_path, use_gpu, sigma=0.0 if mode == "hard" else SOFT_SIGMA,
-            should_cancel=should_cancel, execution_plan=execution_plan)
-        if mode == "hard":
-            return probabilities.argmax(0).astype(np.float32)
-        return (probabilities * indices).sum(0).astype(np.float32)
-
-    _tick(progress, 0, len(coords), should_cancel)
-    if len(coords) == 1:
-        result = measure(images)
-        _tick(progress, 1, 1, should_cancel)
-        return np.clip(result, 0, n - 1).astype(np.float32)
-
-    acc = np.zeros((h, w), np.float32)
-    wsum = np.zeros((h, w), np.float32)
-    for done, (x0, y0, x1, y1) in enumerate(coords):
-        _tick(None, done, len(coords), should_cancel)
-        crops = [img[y0:y1, x0:x1] for img in images]
-        fmap = measure(crops)
-        fh, fw = y1 - y0, x1 - x0
-        weight = _tile_weight(x0, y0, x1, y1, fw, fh, w, h, overlap)
-        acc[y0:y1, x0:x1] += fmap * weight
-        wsum[y0:y1, x0:x1] += weight
-        _tick(progress, done + 1, len(coords), should_cancel)
-    wsum[wsum == 0] = 1.0
-    result = np.clip(acc / wsum, 0, n - 1).astype(np.float32)
-    _tick(None, len(coords), len(coords), should_cancel)
-    return result
+    return _measure_neural_tiled(
+        images, progress, should_cancel, execution_plan, mode, normalize_mode, SOFT_SIGMA,
+        lambda crops, **kw: model_probabilities(crops, model_path, use_gpu, **kw))
 
 
-def _measure_stackmffv3(images, progress, should_cancel,
-                       model_path=None, use_gpu=True, execution_plan=None,
-                       mode="soft", inference_scale="single"):
+def _measure_stackmffv3(images, progress, should_cancel, model_path=None, use_gpu=True,
+                        execution_plan=None, mode="soft", inference_scale="single"):
     """Soft: expected frame position. Hard: per-pixel most probable frame."""
     from fusion_methods.stackmffv3 import SOFT_SIGMA, model_probabilities, normalize_mode
-
-    mode = normalize_mode(mode)
-    h, w = images[0].shape[:2]
-    n = len(images)
-    tile_size = getattr(execution_plan, 'tile_size', None) or max(h, w)
-    overlap, coords = _neural_depth_tiles(images, tile_size)
-    indices = np.arange(n, dtype=np.float32)[:, None, None]
-
-    def measure(crops):
-        probabilities = model_probabilities(
-            crops, model_path, use_gpu, sigma=0.0 if mode == "hard" else SOFT_SIGMA,
-            should_cancel=should_cancel, execution_plan=execution_plan,
-            inference_scale=inference_scale)
-        if mode == "hard":
-            return probabilities.argmax(0).astype(np.float32)
-        return (probabilities * indices).sum(0).astype(np.float32)
-
-    _tick(progress, 0, len(coords), should_cancel)
-    if len(coords) == 1:
-        result = measure(images)
-        _tick(progress, 1, 1, should_cancel)
-        return np.clip(result, 0, n - 1).astype(np.float32)
-
-    acc = np.zeros((h, w), np.float32)
-    wsum = np.zeros((h, w), np.float32)
-    for done, (x0, y0, x1, y1) in enumerate(coords):
-        _tick(None, done, len(coords), should_cancel)
-        crops = [img[y0:y1, x0:x1] for img in images]
-        fmap = measure(crops)
-        fh, fw = y1 - y0, x1 - x0
-        weight = _tile_weight(x0, y0, x1, y1, fw, fh, w, h, overlap)
-        acc[y0:y1, x0:x1] += fmap * weight
-        wsum[y0:y1, x0:x1] += weight
-        _tick(progress, done + 1, len(coords), should_cancel)
-    wsum[wsum == 0] = 1.0
-    result = np.clip(acc / wsum, 0, n - 1).astype(np.float32)
-    _tick(None, len(coords), len(coords), should_cancel)
-    return result
+    return _measure_neural_tiled(
+        images, progress, should_cancel, execution_plan, mode, normalize_mode, SOFT_SIGMA,
+        lambda crops, **kw: model_probabilities(crops, model_path, use_gpu, inference_scale=inference_scale, **kw))
 
 
 def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=None, *,
-                         model_path=None, use_gpu=True, progress_callback=None,
-                         should_cancel=None, thread_count=None,
-                         resource_preference='balanced', **legacy_parameters):
-    """Return normalized focus positions using the descriptor's depth runner.
-
-    Legacy named numeric arguments are translated only at this input boundary.
-    """
-    from core.resource_policy import Workload, heavy_job, plan_execution
+                        model_path=None, use_gpu=True, progress_callback=None,
+                        should_cancel=None, thread_count=None,
+                        resource_preference='balanced', **legacy_parameters):
+    """Return normalized focus positions using the descriptor's depth runner."""
+    from contextlib import nullcontext
     from core.registration import RegistrationCancelled
+    from core.resource_policy import Workload, heavy_job, plan_execution
     from utils.image_utils import normalize_fuse_input
 
     spec = get_fusion(method)
@@ -513,7 +434,6 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
             values[target] = value
     values = resolve_fusion_parameters(method, values, depth=True)
     depth_block = legacy_parameters.get('block_size')
-    from contextlib import nullcontext
     inference = nullcontext()
     if spec.neural:
         from fusion_methods.neural_runtime import inference_job
@@ -522,8 +442,7 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
         with heavy_job(should_cancel), inference, scratch_directory():
             if not spec.depth.streaming_sources:
                 from core.source_frames import materialize_frames
-                images = materialize_frames(images, should_cancel,
-                                            thread_count=thread_count,
+                images = materialize_frames(images, should_cancel, thread_count=thread_count,
                                             resource_preference=resource_preference)
             _check(images, allow_grayscale=method in ('openfocus_b', 'openfocus_c'),
                    should_cancel=should_cancel)
@@ -537,23 +456,19 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
                 runner_threads = plan.native_threads
             elif method in ('dct', 'gfgfgf', 'dtcwt'):
                 pixels = h * w
-                src_frame = pixels * channels * itemsize
-                band_scratch = min(h, 128) * w * 16
                 fixed_mult = {'dct': 8, 'gfgfgf': 16, 'dtcwt': 12}[method]
                 worker_mult = {'dct': 16, 'gfgfgf': 32, 'dtcwt': 96}[method]
                 plan = plan_execution(
-                    Workload(algorithm=method, frames=n, height=h, width=w,
-                             channels=channels, itemsize=itemsize,
-                             fixed_bytes=pixels * fixed_mult + 4 * 1024 * 1024,
-                             per_worker_bytes=src_frame + pixels * worker_mult + band_scratch,
+                    Workload(algorithm=method, frames=n, height=h, width=w, channels=channels,
+                             itemsize=itemsize, fixed_bytes=pixels * fixed_mult + 4 * 1024 * 1024,
+                             per_worker_bytes=pixels * channels * itemsize + pixels * worker_mult + min(h, 128) * w * 16,
                              outer_tasks=min(n, 4), parallel_layer='outer'),
                     preference=resource_preference, user_threads=thread_count)
                 runner_threads = plan.workers
             else:
                 plan = plan_execution(
                     Workload(algorithm=method, frames=n, height=h, width=w,
-                             channels=channels, itemsize=itemsize,
-                             parallel_layer='native'),
+                             channels=channels, itemsize=itemsize, parallel_layer='native'),
                     preference=resource_preference, user_threads=thread_count)
                 runner_threads = plan.native_threads
             _tick(None, 0, n, should_cancel)
@@ -582,8 +497,7 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
 
 
 def smooth_index_map(index01: np.ndarray, strength: int = 0) -> np.ndarray:
-    """Edge-aware smoothing for display: median first (kills speckle),
-    then a small bilateral pass if strength >= 3. Returns float32 [0,1]."""
+    """Edge-aware smoothing for display; returns float32 in [0, 1]."""
     m = index01.astype(np.float32)
     if strength <= 0:
         return m

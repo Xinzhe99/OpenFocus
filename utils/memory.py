@@ -1,14 +1,4 @@
-"""Process and system memory, without third-party dependencies.
-
-`psutil` is not a dependency of this project (it is not in pyproject and is
-not installed with the app), yet the fusion memory guard imported it inside a
-try/except and silently fell back to a hard-coded 4096 MB. On a machine with
-less free memory than that, the guard allowed far too much work and the app
-was killed by the OS — the "it freezes on big stacks" report.
-
-Everything here uses the standard library and platform APIs. Unknown readings
-remain zero so admission can refuse work rather than inventing spare RAM.
-"""
+"""Process and system memory via stdlib and platform APIs (no third-party deps)."""
 from contextlib import contextmanager
 from contextvars import ContextVar
 import os
@@ -19,16 +9,7 @@ _ACTIVE_EXECUTION: ContextVar[Any] = ContextVar("openfocus_execution", default=N
 
 
 class InsufficientMemoryError(MemoryError):
-    """OpenFocus declined work, or could not create an object, for lack of memory.
-
-    Raise this where the application itself reports a memory limit; do not
-    raise MemoryError directly. Python 3.10 clears a plain MemoryError before
-    hiding it from the garbage collector. When such an exception is the last
-    owner of its traceback, and releasing the frames runs Python code that
-    starts a collection (stored frames have such finalizers), the exception
-    is freed twice and the interpreter crashes. A subclass is released like
-    any other exception, and handlers for MemoryError catch it unchanged.
-    """
+    """OpenFocus declined work, or could not create an object, for lack of memory."""
 
 
 if sys.platform == "win32":
@@ -36,24 +17,16 @@ if sys.platform == "win32":
     from ctypes import wintypes
 
     class _MEMORYSTATUSEX(ctypes.Structure):
-        _fields_ = [
-            ("dwLength", wintypes.DWORD),
-            ("dwMemoryLoad", wintypes.DWORD),
-            ("ullTotalPhys", ctypes.c_ulonglong),
-            ("ullAvailPhys", ctypes.c_ulonglong),
-            ("ullTotalPageFile", ctypes.c_ulonglong),
-            ("ullAvailPageFile", ctypes.c_ulonglong),
-            ("ullTotalVirtual", ctypes.c_ulonglong),
-            ("ullAvailVirtual", ctypes.c_ulonglong),
-            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
-        ]
+        _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD), *(
+            (name, ctypes.c_ulonglong) for name in (
+                "ullTotalPhys", "ullAvailPhys", "ullTotalPageFile", "ullAvailPageFile",
+                "ullTotalVirtual", "ullAvailVirtual", "ullAvailExtendedVirtual"))]
 
     class _JobBasicLimits(ctypes.Structure):
         _fields_ = [("process_time", ctypes.c_longlong), ("job_time", ctypes.c_longlong),
                     ("flags", wintypes.DWORD), ("minimum_working_set", ctypes.c_size_t),
                     ("maximum_working_set", ctypes.c_size_t), ("active_limit", wintypes.DWORD),
-                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
-                    ("scheduling", wintypes.DWORD)]
+                    ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD), ("scheduling", wintypes.DWORD)]
 
     class _JobIoCounters(ctypes.Structure):
         _fields_ = [(name, ctypes.c_ulonglong) for name in (
@@ -66,18 +39,11 @@ if sys.platform == "win32":
                     ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t)]
 
     class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
-        _fields_ = [
-            ("cb", wintypes.DWORD),
-            ("PageFaultCount", wintypes.DWORD),
-            ("PeakWorkingSetSize", ctypes.c_size_t),
-            ("WorkingSetSize", ctypes.c_size_t),
-            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-            ("PagefileUsage", ctypes.c_size_t),
-            ("PeakPagefileUsage", ctypes.c_size_t),
-        ]
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD), *(
+            (name, ctypes.c_size_t) for name in (
+                "PeakWorkingSetSize", "WorkingSetSize", "QuotaPeakPagedPoolUsage",
+                "QuotaPagedPoolUsage", "QuotaPeakNonPagedPoolUsage",
+                "QuotaNonPagedPoolUsage", "PagefileUsage", "PeakPagefileUsage"))]
 
     class _PROCESS_MEMORY_COUNTERS_EX(_PROCESS_MEMORY_COUNTERS):
         _fields_ = [("PrivateUsage", ctypes.c_size_t)]
@@ -92,8 +58,7 @@ if sys.platform == "win32":
                           wintypes.DWORD, ctypes.POINTER(wintypes.DWORD))
     _query_job.restype = wintypes.BOOL
     _get_process_counters = _psapi.GetProcessMemoryInfo
-    _get_process_counters.argtypes = (wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS),
-                                     wintypes.DWORD)
+    _get_process_counters.argtypes = (wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS), wintypes.DWORD)
     _get_process_counters.restype = wintypes.BOOL
     _kernel32.GetCurrentProcess.argtypes = ()
     _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
@@ -101,7 +66,6 @@ if sys.platform == "win32":
 
 
 def _windows_memory_status():
-    """Return one Win32 physical and commit-memory reading."""
     stat = _MEMORYSTATUSEX()
     stat.dwLength = ctypes.sizeof(stat)
     if not _global_memory_status(ctypes.byref(stat)):
@@ -109,13 +73,7 @@ def _windows_memory_status():
     return stat
 
 
-def _windows_memory():
-    stat = _windows_memory_status()
-    return int(stat.ullAvailPhys), int(stat.ullTotalPhys)
-
-
 def _windows_job_process_limit():
-    """Return the immediate job's process commit limit, if exposed."""
     limits = _JobExtendedLimits()
     if (_query_job(None, 9, ctypes.byref(limits), ctypes.sizeof(limits), None)
             and limits.basic.flags & 0x100):
@@ -124,23 +82,17 @@ def _windows_job_process_limit():
 
 
 def _macos_memory():
-    """Physical total and reclaimable pages from Darwin's native VM counters."""
     import ctypes
     libc = ctypes.CDLL(None)
     libc.sysctlbyname.argtypes = (
-        ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
-        ctypes.c_void_p, ctypes.c_size_t,
-    )
+        ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p, ctypes.c_size_t)
     libc.sysctlbyname.restype = ctypes.c_int
     total = ctypes.c_uint64()
     size = ctypes.c_size_t(ctypes.sizeof(total))
-    if (libc.sysctlbyname(b"hw.memsize", ctypes.byref(total),
-                          ctypes.byref(size), None, 0) != 0
-            or size.value != ctypes.sizeof(total)):
+    if libc.sysctlbyname(b"hw.memsize", ctypes.byref(total), ctypes.byref(size), None, 0) != 0 or size.value != 8:
         return 0, 0
     total_bytes = total.value
-    libc.mach_host_self.argtypes = ()
-    libc.mach_host_self.restype = ctypes.c_uint
+    libc.mach_host_self.argtypes, libc.mach_host_self.restype = (), ctypes.c_uint
     libc.host_page_size.argtypes = (ctypes.c_uint, ctypes.POINTER(ctypes.c_size_t))
     libc.host_page_size.restype = ctypes.c_int
     libc.mach_port_deallocate.argtypes = (ctypes.c_uint, ctypes.c_uint)
@@ -150,33 +102,19 @@ def _macos_memory():
     if not host:
         return 0, total_bytes
     try:
-        # vm_size_t is pointer-sized on Darwin.
         page_size = ctypes.c_size_t()
         if libc.host_page_size(host, ctypes.byref(page_size)) != 0 or not page_size.value:
             return 0, total_bytes
-        statistics_argtypes = (
-            ctypes.c_uint, ctypes.c_int, ctypes.c_void_p,
-            ctypes.POINTER(ctypes.c_uint),
-        )
-        stat64 = getattr(libc, "host_statistics64", None)
-        if stat64 is not None:
-            stat64.argtypes = statistics_argtypes
-            stat64.restype = ctypes.c_int
-            stats64 = (ctypes.c_uint * 40)()
-            count64 = ctypes.c_uint(len(stats64))
-            if (stat64(host, 4, stats64, ctypes.byref(count64)) == 0
-                    and 3 <= count64.value <= len(stats64)):
-                available = (stats64[0] + stats64[2]) * page_size.value
-                return min(total_bytes, available), total_bytes
-        libc.host_statistics.argtypes = statistics_argtypes
-        libc.host_statistics.restype = ctypes.c_int
-        stats = (ctypes.c_uint * 15)()
-        count = ctypes.c_uint(len(stats))
-        if (libc.host_statistics(host, 2, stats, ctypes.byref(count)) != 0
-                or not 3 <= count.value <= len(stats)):
-            return 0, total_bytes
-        available = (stats[0] + stats[2]) * page_size.value
-        return min(total_bytes, available), total_bytes
+        argtypes = (ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint))
+        for fn, flavor, n_ints in ((getattr(libc, "host_statistics64", None), 4, 40), (libc.host_statistics, 2, 15)):
+            if fn is None:
+                continue
+            fn.argtypes, fn.restype = argtypes, ctypes.c_int
+            stats = (ctypes.c_uint * n_ints)()
+            count = ctypes.c_uint(n_ints)
+            if fn(host, flavor, stats, ctypes.byref(count)) == 0 and 3 <= count.value <= n_ints:
+                return min(total_bytes, (stats[0] + stats[2]) * page_size.value), total_bytes
+        return 0, total_bytes
     finally:
         libc.mach_port_deallocate(task, host)
 
@@ -213,16 +151,13 @@ def _posix_memory():
             with open("/proc/meminfo", encoding="ascii") as fh:
                 fields = dict(line.split(":", 1) for line in fh if ":" in line)
             total = int(fields["MemTotal"].split()[0]) * 1024
-            avail = int(fields.get("MemAvailable", fields.get("MemFree", "0"))
-                        .split()[0]) * 1024
+            avail = int(fields.get("MemAvailable", fields.get("MemFree", "0")).split()[0]) * 1024
             return _linux_memory_limit(avail, total)
         except (OSError, ValueError, KeyError, IndexError):
             return 0, 0
     try:
         page = os.sysconf("SC_PAGE_SIZE")
-        total = max(0, os.sysconf("SC_PHYS_PAGES")) * page
-        avail = max(0, os.sysconf("SC_AVPHYS_PAGES")) * page
-        return avail, total
+        return max(0, os.sysconf("SC_AVPHYS_PAGES")) * page, max(0, os.sysconf("SC_PHYS_PAGES")) * page
     except (ValueError, OSError, AttributeError):
         return 0, 0
 
@@ -231,7 +166,8 @@ def system_memory_bytes():
     """(available_bytes, total_bytes) from a single OS reading."""
     try:
         if sys.platform == "win32":
-            return _windows_memory()
+            stat = _windows_memory_status()
+            return int(stat.ullAvailPhys), int(stat.ullTotalPhys)
         return _posix_memory()
     except Exception:
         return 0, 0
@@ -242,15 +178,13 @@ def admission_memory_bytes():
     try:
         if sys.platform == "win32":
             stat = _windows_memory_status()
-            commit = int(stat.ullAvailPageFile)
             limit = _windows_job_process_limit()
             job_headroom = None
             if limit is not None:
                 counters = _process_counters(extended=True)
                 job_headroom = max(0, limit - int(counters.PrivateUsage)) if counters else 0
-            return int(stat.ullAvailPhys), int(stat.ullTotalPhys), commit, job_headroom
-        available, total = system_memory_bytes()
-        return available, total, None, None
+            return int(stat.ullAvailPhys), int(stat.ullTotalPhys), int(stat.ullAvailPageFile), job_headroom
+        return *system_memory_bytes(), None, None
     except Exception:
         return 0, 0, None, None
 
@@ -265,12 +199,9 @@ def total_memory_bytes() -> int:
 
 
 def _process_counters(extended=False):
-    """Win32 process memory counters for this process, or None."""
     counters = _PROCESS_MEMORY_COUNTERS_EX() if extended else _PROCESS_MEMORY_COUNTERS()
     counters.cb = ctypes.sizeof(counters)
-    if _get_process_counters(_process_handle, ctypes.byref(counters), counters.cb):
-        return counters
-    return None
+    return counters if _get_process_counters(_process_handle, ctypes.byref(counters), counters.cb) else None
 
 
 def failure_memory_snapshot():
@@ -283,11 +214,9 @@ def failure_memory_snapshot():
     class PERFORMANCE_INFORMATION(ctypes.Structure):
         _fields_ = [('cb', wintypes.DWORD)] + [
             (name, ctypes.c_size_t) for name in (
-                'CommitTotal', 'CommitLimit', 'CommitPeak', 'PhysicalTotal',
-                'PhysicalAvailable', 'SystemCache', 'KernelTotal',
-                'KernelPaged', 'KernelNonpaged', 'PageSize')
-        ] + [(name, wintypes.DWORD) for name in (
-            'HandleCount', 'ProcessCount', 'ThreadCount')]
+                'CommitTotal', 'CommitLimit', 'CommitPeak', 'PhysicalTotal', 'PhysicalAvailable',
+                'SystemCache', 'KernelTotal', 'KernelPaged', 'KernelNonpaged', 'PageSize')
+        ] + [(name, wintypes.DWORD) for name in ('HandleCount', 'ProcessCount', 'ThreadCount')]
 
     result = {}
     try:
@@ -297,14 +226,15 @@ def failure_memory_snapshot():
         psapi.GetPerformanceInfo.argtypes = [ctypes.POINTER(PERFORMANCE_INFORMATION), wintypes.DWORD]
         psapi.GetPerformanceInfo.restype = wintypes.BOOL
         if psapi.GetPerformanceInfo(ctypes.byref(info), info.cb) and info.PageSize:
-            result.update(commit_total_bytes=int(info.CommitTotal * info.PageSize),
-                          commit_limit_bytes=int(info.CommitLimit * info.PageSize),
-                          available_ram_bytes=int(info.PhysicalAvailable * info.PageSize))
+            result.update(
+                commit_total_bytes=int(info.CommitTotal * info.PageSize),
+                commit_limit_bytes=int(info.CommitLimit * info.PageSize),
+                available_ram_bytes=int(info.PhysicalAvailable * info.PageSize),
+            )
     except Exception:
         pass
     try:
-        counters = _process_counters(extended=True)
-        if counters is not None:
+        if (counters := _process_counters(extended=True)) is not None:
             result.update(private_commit_bytes=int(counters.PrivateUsage),
                           working_set_bytes=int(counters.WorkingSetSize))
     except Exception:
@@ -312,22 +242,23 @@ def failure_memory_snapshot():
     return {key: value for key, value in result.items() if 0 <= value <= sys.maxsize}
 
 
+def _unix_max_rss_bytes() -> int:
+    import resource
+    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return int(usage) * (1024 if sys.platform != "darwin" else 1)
+
+
 def process_rss_bytes() -> int:
-    """Resident size of this process (what the task manager shows)."""
+    """Resident size of this process."""
     try:
         if sys.platform == "win32":
             counters = _process_counters()
-            if counters is not None:
-                return int(counters.WorkingSetSize)
-            return 0
+            return int(counters.WorkingSetSize) if counters is not None else 0
         try:
             with open("/proc/self/statm", "r", encoding="ascii") as fh:
-                pages = int(fh.read().split()[1])
-            return pages * os.sysconf("SC_PAGE_SIZE")
+                return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
         except (OSError, ValueError, IndexError, AttributeError):
-            import resource
-            usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            return int(usage) * (1024 if sys.platform != "darwin" else 1)
+            return _unix_max_rss_bytes()
     except Exception:
         return 0
 
@@ -337,12 +268,8 @@ def peak_rss_bytes() -> int:
     try:
         if sys.platform == "win32":
             counters = _process_counters()
-            if counters is not None:
-                return int(counters.PeakWorkingSetSize)
-            return 0
-        import resource
-        usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-        return int(usage) * (1024 if sys.platform != "darwin" else 1)
+            return int(counters.PeakWorkingSetSize) if counters is not None else 0
+        return _unix_max_rss_bytes()
     except Exception:
         return 0
 
@@ -352,20 +279,7 @@ def mb(value_bytes: int) -> float:
 
 
 def configure_opencv_memory() -> None:
-    """Bound OpenCV's own parallelism.
-
-    Measured on a 1600x2400x8 guided-filter fusion: with OpenCV's default
-    (one thread per core, OpenCL on) the process peaked at 1.5 GB; with a
-    single OpenCV thread and OpenCL off it peaked at 186 MB — an 8x reduction,
-    and it was FASTER (2.1 s vs 2.9 s), because the fusion already parallelises
-    over tiles and the two levels of threading only fought each other.
-
-    OpenCL is disabled deliberately: this project runs the classical
-    algorithms on the CPU by design (see AGENTS.md), so an OpenCL context only
-    adds per-thread buffers and driver overhead.
-
-    Safe to call more than once.
-    """
+    """Disable OpenCV OpenCL and internal threading; safe to call repeatedly."""
     try:
         import cv2
     except Exception:
@@ -382,34 +296,22 @@ def configure_opencv_memory() -> None:
 
 @contextmanager
 def scoped_opencv_threads(threads: int | None = None):
-    """Temporarily enable bounded OpenCV parallelism for a single-shot full-frame op.
-
-    No-op if called inside an active row/tile fusion scope, if OpenCV's backend
-    does not bound thread counts, or if the requested budget is <= 1.
-    """
+    """Temporarily enable bounded OpenCV parallelism for a single-shot full-frame op."""
     try:
         import cv2
         from core.registration import _active_backend_bounds_threads, _warp_threads_lock
     except Exception:
         yield
         return
-
-    if _ACTIVE_EXECUTION.get() is not None:
+    if _ACTIVE_EXECUTION.get() is not None or threads == 1 or not _active_backend_bounds_threads():
         yield
         return
-
-    if threads == 1 or not _active_backend_bounds_threads():
-        yield
-        return
-
     from utils.platform_utils import physical_core_count
-
     cap = min(16, physical_core_count())
     target = min(cap, int(threads)) if threads else cap
     if target <= 1:
         yield
         return
-
     with _warp_threads_lock:
         previous = cv2.getNumThreads()
         cv2.setNumThreads(target)

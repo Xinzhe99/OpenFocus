@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import pytest
+from tests._support import wait_until as _support_wait_until
 from tests.process_isolation import sandbox_env
 
 pytest.importorskip("PyQt6")
@@ -227,10 +228,7 @@ def test_close_waits_for_account_worker(qapp, tmp_path, monkeypatch):
         assert not window.close()
         assert window.isVisible()
         release.set()
-        deadline = time.monotonic() + 5
-        while window.isVisible() and time.monotonic() < deadline:
-            QTest.qWait(10)
-        assert not window.isVisible()
+        assert _support_wait_until(lambda: not window.isVisible(), timeout=5.0, qapp=qapp)
     finally:
         release.set()
         window._force_quit = True
@@ -311,15 +309,13 @@ def test_close_waits_for_control_converter_thumbnail(qapp, tmp_path, monkeypatch
         _destroy_main_window(qapp, window)
 
 
-def test_close_cancels_active_render_without_waiting_on_gui_thread(qapp, tmp_path, monkeypatch):
+def _blocking_worker(parent=None):
     from threading import Event
-    from PyQt6.QtCore import QThread, QTimer
-    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
-    from utils import recovery
+    from PyQt6.QtCore import QThread
 
     started, release, cancelled = Event(), Event(), Event()
 
-    class Render(QThread):
+    class _Worker(QThread):
         def run(self):
             started.set()
             release.wait(5)
@@ -327,8 +323,16 @@ def test_close_cancels_active_render_without_waiting_on_gui_thread(qapp, tmp_pat
         def cancel(self):
             cancelled.set()
 
+    return _Worker(parent), started, release, cancelled
+
+
+def test_close_cancels_active_render_without_waiting_on_gui_thread(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QTimer
+    from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
+    from utils import recovery
+
     window = _new_main_window(qapp, tmp_path, monkeypatch)
-    worker = Render(window)
+    worker, started, release, cancelled = _blocking_worker(window)
     window.render_manager.worker = worker
     try:
         assert wait_until(lambda: window._account_load_job is None)
@@ -349,25 +353,13 @@ def test_close_cancels_active_render_without_waiting_on_gui_thread(qapp, tmp_pat
 
 @pytest.mark.parametrize('worker_name', ['psd_worker', 'html_anim_worker'])
 def test_control_force_quit_cancels_export_before_marking_clean(qapp, tmp_path, monkeypatch, worker_name):
-    from threading import Event
-    from PyQt6.QtCore import QThread
     from core.control.server import ControlServer
     from tests.test_control_channel import _destroy_main_window, _new_main_window, call, wait_until
     from utils import recovery
 
-    started, release, cancelled = Event(), Event(), Event()
-
-    class Export(QThread):
-        def run(self):
-            started.set()
-            release.wait(5)
-
-        def cancel(self):
-            cancelled.set()
-
     window = _new_main_window(qapp, tmp_path, monkeypatch)
     server = ControlServer(window, socket_name=f'openfocus-export-close-{id(window)}')
-    worker = Export()
+    worker, started, release, cancelled = _blocking_worker()
     setattr(window.export_manager, worker_name, worker)
     try:
         assert wait_until(lambda: window._account_load_job is None)

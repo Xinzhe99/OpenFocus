@@ -10,6 +10,7 @@ from PyQt6.QtWidgets import QMessageBox
 from controllers.output_manager import OutputRecord
 from core.render_context import build_render_context
 from dialogs.retouch import RetouchDialog, StandaloneRetouchLoadDialog
+from tests.test_retouch import _close_dlg, _wait_for_source
 
 
 def _workspace(qapp, callback):
@@ -19,21 +20,21 @@ def _workspace(qapp, callback):
     record = OutputRecord.create(base, 'result.png', context=context)
     dialog = RetouchDialog(None, record=record, apply_callback=callback)
     dialog.show()
-    for _ in range(500):
-        if dialog._source_ready:
-            break
-        QTest.qWait(10)
-    assert dialog._source_ready
+    _wait_for_source(qapp, dialog)
     return dialog
+
+
+def _prompt_to_publish(dialog):
+    assert dialog.begin_stroke(60, 48)
+    dialog.end_stroke()
+    assert not dialog.close()
 
 
 def test_close_confirmation_applies_borrowed_buffer_once(qapp):
     calls = []
     dialog = _workspace(qapp, lambda record, pixels: (calls.append(pixels) or True, ''))
-    assert dialog.begin_stroke(60, 48)
-    dialog.end_stroke()
+    _prompt_to_publish(dialog)
     working = dialog.doc.working
-    assert not dialog.close()
     dialog._confirm_apply_button.click()
     assert dialog._closing
     assert len(calls) == 1
@@ -44,15 +45,12 @@ def test_close_failed_publication_preserves_session(qapp, monkeypatch):
     attempts = []
     dialog = _workspace(qapp, lambda _record, pixels: (attempts.append(pixels) or False, 'failed'))
     monkeypatch.setattr(QMessageBox, 'critical', lambda *_: None)
-    assert dialog.begin_stroke(60, 48)
-    dialog.end_stroke()
+    _prompt_to_publish(dialog)
     before = dialog.doc.working.copy()
-    assert not dialog.close()
     dialog._confirm_apply_button.click()
     assert len(attempts) == 1 and dialog.doc.is_dirty and not dialog._closing
     np.testing.assert_array_equal(dialog.doc.working, before)
-    dialog._allow_close = True
-    dialog.close()
+    _close_dlg(dialog)
 
 
 def test_first_dab_updates_only_its_patch(qapp, monkeypatch):
@@ -68,8 +66,7 @@ def test_first_dab_updates_only_its_patch(qapp, monkeypatch):
         assert x1 - x0 < dialog.doc.width and y1 - y0 < dialog.doc.height
         dialog.end_stroke()
     finally:
-        dialog._allow_close = True
-        dialog.close()
+        _close_dlg(dialog)
 
 
 def test_hover_reads_only_published_mask_and_fit_recenters(qapp, monkeypatch):
@@ -85,8 +82,7 @@ def test_hover_reads_only_published_mask_and_fit_recenters(qapp, monkeypatch):
         dialog._fit()
         assert dialog.view.center == QPointF(60, 48)
     finally:
-        dialog._allow_close = True
-        dialog.close()
+        _close_dlg(dialog)
 
 
 def test_held_keys_ignore_repeated_press_and_release(qapp, monkeypatch):
@@ -103,8 +99,7 @@ def test_held_keys_ignore_repeated_press_and_release(qapp, monkeypatch):
             assert dialog._handle_key(event(QEvent.Type.KeyRelease))
             assert not dialog.space_down and dialog.preview_mode is None
     finally:
-        dialog._allow_close = True
-        dialog.close()
+        _close_dlg(dialog)
 
 
 def test_standalone_loader_cancellation_keeps_worker_alive(qapp, monkeypatch):

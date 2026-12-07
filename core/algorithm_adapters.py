@@ -1,8 +1,12 @@
 """Lazy backend translations and execution capability hooks."""
 from math import ceil
 
-
 DEPTH_KERNEL_STARTUP_BYTES = 256 * 1024 * 1024
+
+
+def _frame_hw(frames, height, width):
+    h, w = frames[0].shape[:2]
+    return (int(height) if height is not None else h), (int(width) if width is not None else w)
 
 
 def roi_guided(parameters, width, height):
@@ -39,32 +43,25 @@ def roi_openfocus_c(parameters, width, height):
     return max(width, height), 2
 
 
-def openfocus_a_resources(height, width, parameters, frames):
+def _openfocus_fixed(height, width, native_mul, py_mul):
     from core._native import native_available
-
     native = native_available()
-    background_ram = min(height * width * 24, 32 * 1024 * 1024)
-    fixed = (4 * 1024 * 1024 + background_ram
-             + min(height, 128) * width * (64 if native else 120))
-    return fixed, height * width * (12 if native else 16)
+    return native, 4 * 1024 * 1024 + min(height, 128) * width * (native_mul if native else py_mul)
+
+
+def openfocus_a_resources(height, width, parameters, frames):
+    native, fixed = _openfocus_fixed(height, width, 64, 120)
+    return fixed + min(height * width * 24, 32 * 1024 * 1024), height * width * (12 if native else 16)
 
 
 def openfocus_b_resources(height, width, parameters, frames):
-    from core._native import native_available
-
-    native = native_available()
-    fixed = (4 * 1024 * 1024
-             + min(height, 128) * width * (64 if native else 160))
+    _native, fixed = _openfocus_fixed(height, width, 64, 160)
     half_planes = 6 * ((height + 1) // 2) * ((width + 1) // 2) * 2
     return fixed, max(height * width * 8, half_planes)
 
 
 def openfocus_c_resources(height, width, parameters, frames):
-    from core._native import native_available
-
-    native = native_available()
-    fixed = (4 * 1024 * 1024
-             + min(height, 128) * width * (48 if native else 192))
+    native, fixed = _openfocus_fixed(height, width, 48, 192)
     return fixed, height * width * (8 if native else 16)
 
 
@@ -82,13 +79,16 @@ def dct_resources(height, width, parameters, frames):
     return padded * 8, padded * 8
 
 
+def dtcwt_resources(height, width, parameters, frames):
+    from fusion_methods.dtcwt import estimate_working_set
+    return estimate_working_set(height, width, parameters['N'], frames)
+
+
 def _openfocus_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs):
     from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
     if not frames:
         return False
-    h, w = frames[0].shape[:2]
-    h = int(height) if height is not None else h
-    w = int(width) if width is not None else w
+    h, w = _frame_hw(frames, height, width)
     return threshold != _DEFAULT_TILE_THRESHOLD and max(h, w) > threshold
 
 
@@ -104,12 +104,9 @@ def _spatial_needs_tiles(algorithm, frames, threshold, *, height=None, width=Non
                          parameters=None, memory_overhead=0, size_trigger=True, **_kwargs):
     from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
     from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD, memory_budget_bytes
-
     if not frames:
         return False
-    h, w = frames[0].shape[:2]
-    h = int(height) if height is not None else h
-    w = int(width) if width is not None else w
+    h, w = _frame_hw(frames, height, width)
     if size_trigger and threshold != _DEFAULT_TILE_THRESHOLD and max(h, w) > threshold:
         return True
     values = resolve_fusion_parameters(algorithm) if parameters is None else parameters
@@ -141,31 +138,21 @@ def dct_needs_tiles(frames, threshold, **kwargs):
     return _spatial_needs_tiles('dct', frames, threshold, **kwargs)
 
 
-def dtcwt_resources(height, width, parameters, frames):
-    from fusion_methods.dtcwt import estimate_working_set
-    return estimate_working_set(height, width, parameters['N'], frames)
-
-
 def dtcwt_needs_tiles(frames, threshold, **kwargs):
     return _spatial_needs_tiles('dtcwt', frames, threshold, size_trigger=False, **kwargs)
 
 
 def neural_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs):
     from core.multi_focus_fusion import _stack_footprint_exceeds
-    h, w = frames[0].shape[:2]
-    h = int(height) if height is not None else h
-    w = int(width) if width is not None else w
-    return max(h, w) > threshold or _stack_footprint_exceeds(
-        frames, threshold, height=h, width=w)
+    h, w = _frame_hw(frames, height, width)
+    return max(h, w) > threshold or _stack_footprint_exceeds(frames, threshold, height=h, width=w)
 
 
 def attention_needs_tiles(frames, threshold, *, height=None, width=None, device='CPU',
                           linear_layers=False):
     """Keep whole-frame inference only when its host and device budgets fit."""
     from core.multi_focus_fusion import _stack_footprint_exceeds
-    h0, w0 = frames[0].shape[:2]
-    h = int(height) if height is not None else h0
-    w = int(width) if width is not None else w0
+    h, w = _frame_hw(frames, height, width)
     if max(h, w) > threshold:
         return True
     if not (linear_layers and str(device).upper() == 'TORCH_CUDA'):
@@ -174,11 +161,9 @@ def attention_needs_tiles(frames, threshold, *, height=None, width=None, device=
     from core.resource_policy import probe_resources, ram_ceiling, vram_budget
     from core.source_frames import frame_resolution_bytes, source_cache_growth_bytes
     from fusion_methods.neural_common import attention_inference_bytes
-
     first = frames[0]
     channels = first.shape[2] if first.ndim == 3 else 1
-    host, vram = attention_inference_bytes(len(frames), h, w, channels, device,
-                                          linear_layers=linear_layers)
+    host, vram = attention_inference_bytes(len(frames), h, w, channels, device, linear_layers=linear_layers)
     host += max(map(frame_resolution_bytes, frames)) + source_cache_growth_bytes(frames)
     snapshot = probe_resources(device)
     return host > ram_ceiling(snapshot) or (vram > 0 and vram > vram_budget(snapshot))
@@ -188,69 +173,68 @@ def stackmffv4_needs_tiles(frames, threshold, **kwargs):
     return attention_needs_tiles(frames, threshold, linear_layers=True, **kwargs)
 
 
+def stackmffv2_needs_tiles(frames, threshold, *, height=None, width=None, device=None, **_kwargs):
+    """Tile when geometry or the attention working set exceeds its budget."""
+    from core.multi_focus_fusion import _stack_footprint_exceeds
+    from core.resource_policy import ResourceLimitError
+    from fusion_methods.stackmff_v2 import _prepare_inference
+    h, w = _frame_hw(frames, height, width)
+    if max(h, w) > threshold or _stack_footprint_exceeds(frames, threshold, height=h, width=w):
+        return True
+    try:
+        _prepare_inference(frames, None, False, height=h, width=w, device=device or 'CPU')
+    except ResourceLimitError:
+        return True
+    return False
+
+
+def _perspective_kwargs(parameters):
+    kw = {k: parameters.get(k) for k in (
+        'max_shift_x_ratio', 'max_shift_y_ratio', 'max_rotation_deg', 'max_scale_change')}
+    kw['failure_policy'] = parameters['failure_policy']
+    kw['auto_crop'] = parameters.get('auto_crop', True)
+    kw['interpolation'] = parameters.get('interpolation', 'lanczos')
+    return kw
+
+
 def registration_homography(registration, images, thread_count=4, should_cancel=None, **parameters):
     return registration._process_homography(
-        images, thread_count=thread_count, should_cancel=should_cancel,
-        failure_policy=parameters['failure_policy'],
-        max_shift_x_ratio=parameters.get('max_shift_x_ratio'),
-        max_shift_y_ratio=parameters.get('max_shift_y_ratio'),
-        max_rotation_deg=parameters.get('max_rotation_deg'),
-        max_scale_change=parameters.get('max_scale_change'),
-        auto_crop=parameters.get('auto_crop', True),
-        interpolation=parameters.get('interpolation', 'lanczos'),
-    )
+        images, thread_count=thread_count, should_cancel=should_cancel, **_perspective_kwargs(parameters))
 
 
 def registration_ecc(registration, images, thread_count=4, should_cancel=None, **parameters):
     return registration._process_ecc(
         images, thread_count=thread_count, should_cancel=should_cancel,
-        failure_policy=parameters['failure_policy'],
         stage_budget=parameters.get('stage_budget'),
         progress_callback=parameters.get('progress_callback'),
-        max_shift_x_ratio=parameters.get('max_shift_x_ratio'),
-        max_shift_y_ratio=parameters.get('max_shift_y_ratio'),
-        max_rotation_deg=parameters.get('max_rotation_deg'),
-        max_scale_change=parameters.get('max_scale_change'),
-        auto_crop=parameters.get('auto_crop', True),
-        interpolation=parameters.get('interpolation', 'lanczos'),
-        iterations=parameters['iterations'],
-        epsilon=parameters['epsilon'],
-    )
+        iterations=parameters['iterations'], epsilon=parameters['epsilon'],
+        **_perspective_kwargs(parameters))
 
 
 def registration_openfocus(registration, images, thread_count=4, should_cancel=None, **parameters):
     from core.registration import _align_openfocus_impl, deferred_warp_threads
-
-    rx = float(parameters['max_shift_x_ratio'])
-    ry = float(parameters['max_shift_y_ratio'])
-    auto_crop = bool(parameters['auto_crop'])
-    interp = parameters['interpolation']
-    if getattr(registration, 'max_shift_x_ratio', None) is not None:
-        rx = float(registration.max_shift_x_ratio)
-    if getattr(registration, 'max_shift_y_ratio', None) is not None:
-        ry = float(registration.max_shift_y_ratio)
-    if getattr(registration, '_explicit_auto_crop', None) is not None:
-        auto_crop = bool(registration._explicit_auto_crop)
-    if getattr(registration, 'openfocus_interpolation', None) is not None:
-        interp = registration.openfocus_interpolation
+    rx = float(getattr(registration, 'max_shift_x_ratio', None) or parameters['max_shift_x_ratio'])
+    ry = float(getattr(registration, 'max_shift_y_ratio', None) or parameters['max_shift_y_ratio'])
+    if getattr(registration, 'max_shift_x_ratio', None) == 0:
+        rx = 0.0
+    if getattr(registration, 'max_shift_y_ratio', None) == 0:
+        ry = 0.0
+    explicit_crop = getattr(registration, '_explicit_auto_crop', None)
+    auto_crop = bool(parameters['auto_crop'] if explicit_crop is None else explicit_crop)
+    explicit_interp = getattr(registration, 'openfocus_interpolation', None)
+    interp = parameters['interpolation'] if explicit_interp is None else explicit_interp
     with deferred_warp_threads(thread_count if thread_count and thread_count > 0 else None):
         return _align_openfocus_impl(
-            images, should_cancel=should_cancel,
-            max_shift_ratio=max(rx, ry),
-            max_shift_x_ratio=rx,
-            max_shift_y_ratio=ry,
+            images, should_cancel=should_cancel, max_shift_ratio=max(rx, ry),
+            max_shift_x_ratio=rx, max_shift_y_ratio=ry,
             failure_policy=parameters['failure_policy'],
             reference_frame=parameters['reference_frame'],
-            rotation=parameters['rotation'],
-            magnification=parameters['magnification'],
+            rotation=parameters['rotation'], magnification=parameters['magnification'],
             alignment_roi=getattr(registration, 'alignment_roi', None),
-            auto_crop=auto_crop,
-            interpolation=interp,
-            defer_warps=registration.defer_warps,
+            auto_crop=auto_crop, interpolation=interp, defer_warps=registration.defer_warps,
             output_path=parameters.get('output_path'),
             plan_callback=lambda plan: setattr(registration, 'alignment_plan', plan),
-            dispatch_callback=registration._record_dispatch,
-        )
+            dispatch_callback=registration._record_dispatch)
 
 
 def depth_dct(images, progress_callback=None, should_cancel=None, **parameters):
@@ -263,14 +247,14 @@ def depth_dct(images, progress_callback=None, should_cancel=None, **parameters):
 
 def depth_gfg(images, progress_callback=None, should_cancel=None, **parameters):
     from core.depth_map import _measure_gfgfgf
-    return _measure_gfgfgf(images, progress_callback, should_cancel, kernel_size=parameters['kernel_size'], thread_count=parameters.get('thread_count'))
+    return _measure_gfgfgf(images, progress_callback, should_cancel,
+                           kernel_size=parameters['kernel_size'], thread_count=parameters.get('thread_count'))
 
 
 def depth_dtcwt(images, progress_callback=None, should_cancel=None, **parameters):
     from core.depth_map import _measure_dtcwt
     return _measure_dtcwt(images, progress_callback, should_cancel,
-                          nlevels=parameters['N'],
-                          thread_count=parameters.get('thread_count'))
+                          nlevels=parameters['N'], thread_count=parameters.get('thread_count'))
 
 
 def depth_stackmffv4(images, progress_callback=None, should_cancel=None, **parameters):
@@ -283,7 +267,8 @@ def depth_stackmffv4(images, progress_callback=None, should_cancel=None, **param
 
 def depth_neural(images, progress_callback=None, should_cancel=None, **parameters):
     from core.depth_map import _measure_stackmffv3
-    return _measure_stackmffv3(images, progress_callback, should_cancel,
+    return _measure_stackmffv3(
+        images, progress_callback, should_cancel,
         model_path=parameters.get('model_path'), use_gpu=parameters.get('use_gpu', True),
         execution_plan=parameters.get('execution_plan'), mode=parameters['mode'],
         inference_scale=parameters['inference_scale'])
@@ -291,37 +276,18 @@ def depth_neural(images, progress_callback=None, should_cancel=None, **parameter
 
 def depth_stackmffv2(images, progress_callback=None, should_cancel=None, **parameters):
     from core.depth_map import _measure_stackmffv2
-    return _measure_stackmffv2(images, progress_callback, should_cancel,
+    return _measure_stackmffv2(
+        images, progress_callback, should_cancel,
         model_path=parameters.get('model_path'), use_gpu=parameters.get('use_gpu', True),
-        execution_plan=parameters.get('execution_plan'),
-        thread_count=parameters.get('thread_count'),
+        execution_plan=parameters.get('execution_plan'), thread_count=parameters.get('thread_count'),
         resource_preference=parameters.get('resource_preference', 'balanced'))
-
-
-def stackmffv2_needs_tiles(frames, threshold, *, height=None, width=None,
-                           device=None, **_kwargs):
-    """Tile when geometry or the attention working set exceeds its budget."""
-    from core.multi_focus_fusion import _stack_footprint_exceeds
-    from core.resource_policy import ResourceLimitError
-    from fusion_methods.stackmff_v2 import _prepare_inference
-    h, w = frames[0].shape[:2]
-    h = int(height) if height is not None else h
-    w = int(width) if width is not None else w
-    if max(h, w) > threshold or _stack_footprint_exceeds(frames, threshold, height=h, width=w):
-        return True
-    try:
-        _prepare_inference(frames, None, False, height=h, width=w, device=device or 'CPU')
-    except ResourceLimitError:
-        return True
-    return False
 
 
 def depth_openfocus_b(images, progress_callback=None, should_cancel=None, **parameters):
     from fusion_methods.openfocus_depth import depth_map
     return depth_map(images, None, 2 * parameters['radius'] + 1, parameters['smoothing'],
-                     should_cancel, progress_callback,
-                     thread_count=parameters.get('thread_count'), half_resolution=True,
-                     preserve_detail=True, feather=parameters['feather'],
+                     should_cancel, progress_callback, thread_count=parameters.get('thread_count'),
+                     half_resolution=True, preserve_detail=True, feather=parameters['feather'],
                      use_gpu=parameters.get('use_gpu', True))
 
 

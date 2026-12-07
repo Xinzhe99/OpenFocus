@@ -1,20 +1,11 @@
-"""Addressable widget tree and generic interactions for the control channel.
-
-The typed commands cover the pipeline; this module is the completeness layer:
-every visible widget and every menu action can be inspected and operated,
-which is what lets an agent work through dialogs that have no dedicated
-command.
-"""
+"""Addressable widget tree and generic interactions for the control channel."""
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QTimer, Qt
-from PyQt6.QtGui import (
-    QAction, QContextMenuEvent, QKeyEvent, QKeySequence, QMouseEvent, QWheelEvent,
-)
+from PyQt6.QtGui import QAction, QContextMenuEvent, QKeyEvent, QKeySequence, QMouseEvent, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication,
-    QComboBox, QDialog, QDoubleSpinBox, QLineEdit, QListWidget, QMenu,
-    QPlainTextEdit, QSlider, QSpinBox, QStackedWidget, QTabWidget, QTextEdit,
-    QWidget,
+    QAbstractButton, QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox,
+    QDoubleSpinBox, QLineEdit, QListWidget, QPlainTextEdit, QSlider, QSpinBox,
+    QStackedWidget, QTabWidget, QTextEdit, QWidget,
 )
 
 
@@ -23,18 +14,16 @@ def _clean(text):
 
 
 def _text_of(widget):
-    for attribute in ("text", "title", "windowTitle"):
-        value = getattr(widget, attribute, None)
-        if callable(value):
+    for attr in ("text", "title", "windowTitle"):
+        val = getattr(widget, attr, None)
+        if callable(val):
             try:
-                value = value()
+                val = val()
             except TypeError:
                 continue
-        if isinstance(value, str) and value:
-            return _clean(value)
-    if isinstance(widget, QComboBox):
-        return _clean(widget.currentText())
-    return ""
+        if isinstance(val, str) and val:
+            return _clean(val)
+    return _clean(widget.currentText()) if isinstance(widget, QComboBox) else ""
 
 
 def _json_safe(value):
@@ -43,7 +32,7 @@ def _json_safe(value):
     if isinstance(value, (list, tuple)):
         return [_json_safe(item) for item in value]
     if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
+        return {str(k): _json_safe(v) for k, v in value.items()}
     return str(value)
 
 
@@ -60,9 +49,7 @@ def _value_of(widget):
         return widget.text()
     if isinstance(widget, (QPlainTextEdit, QTextEdit)):
         return {"text_length": len(widget.toPlainText())}
-    if isinstance(widget, QTabWidget):
-        return int(widget.currentIndex())
-    if isinstance(widget, QStackedWidget):
+    if isinstance(widget, (QTabWidget, QStackedWidget)):
         return int(widget.currentIndex())
     if isinstance(widget, QListWidget):
         return {"row": int(widget.currentRow()), "count": int(widget.count())}
@@ -70,8 +57,7 @@ def _value_of(widget):
 
 
 def _widget_children(widget):
-    return [child for child in widget.children()
-            if isinstance(child, QWidget) and not child.isWindow()]
+    return [c for c in widget.children() if isinstance(c, QWidget) and not c.isWindow()]
 
 
 def control_id(widget):
@@ -81,27 +67,19 @@ def control_id(widget):
 
 def _segment(widget, index):
     name = control_id(widget) or widget.objectName()
-    if name:
-        return name.replace("/", "_")
-    return f"{type(widget).__name__}[{index}]"
+    return name.replace("/", "_") if name else f"{type(widget).__name__}[{index}]"
 
 
 def _summary(widget, path):
-    global_origin = widget.mapToGlobal(QPoint(0, 0))
+    origin = widget.mapToGlobal(QPoint(0, 0))
     node = {
-        "path": path,
-        "class": type(widget).__name__,
-        "object_name": widget.objectName() or None,
-        "control_id": control_id(widget) or None,
-        "text": _text_of(widget),
-        "enabled": bool(widget.isEnabled()),
-        "visible": bool(widget.isVisible()),
-        "focus": bool(widget.hasFocus()),
-        "value": _value_of(widget),
+        "path": path, "class": type(widget).__name__, "object_name": widget.objectName() or None,
+        "control_id": control_id(widget) or None, "text": _text_of(widget),
+        "enabled": bool(widget.isEnabled()), "visible": bool(widget.isVisible()),
+        "focus": bool(widget.hasFocus()), "value": _value_of(widget),
         "geometry": {"x": int(widget.x()), "y": int(widget.y()),
-                     "width": int(widget.width()),
-                     "height": int(widget.height())},
-        "global_origin": [int(global_origin.x()), int(global_origin.y())],
+                     "width": int(widget.width()), "height": int(widget.height())},
+        "global_origin": [int(origin.x()), int(origin.y())],
     }
     if isinstance(widget, QAbstractButton) and widget.isCheckable():
         node["checkable"] = True
@@ -113,18 +91,17 @@ def _summary(widget, path):
 
 
 def _menu_leaf_actions(window):
-    """Every leaf action in the menu bar, including dynamic recent items."""
     leaves = []
 
     def walk(menu, path):
-        for index, action in enumerate(menu.actions()):
+        for action in menu.actions():
             if action.isSeparator():
                 continue
             submenu = action.menu()
             if submenu is not None:
                 walk(submenu, path + [action.text()])
-                continue
-            leaves.append((action, path))
+            else:
+                leaves.append((action, path))
 
     menu_bar = window.menuBar() if hasattr(window, "menuBar") else None
     if menu_bar is not None:
@@ -132,47 +109,31 @@ def _menu_leaf_actions(window):
     return leaves
 
 
+def _action_entry(key, action, source, menu=None):
+    return {
+        "key": key, "text": _clean(action.text()), "enabled": bool(action.isEnabled()),
+        "checkable": bool(action.isCheckable()), "checked": bool(action.isChecked()),
+        "shortcut": action.shortcut().toString(), "source": source, "menu": menu,
+    }
+
+
 def action_catalog(window):
     """Every menu action: stable ``ui_objs`` keys plus dynamic menu leaves."""
-    actions = []
-    seen = set()
-    catalog = getattr(window, "ui_objs", None) or {}
-    for key, value in catalog.items():
-        if not isinstance(value, QAction):
-            continue
-        seen.add(id(value))
-        actions.append({
-            "key": key,
-            "text": _clean(value.text()),
-            "enabled": bool(value.isEnabled()),
-            "checkable": bool(value.isCheckable()),
-            "checked": bool(value.isChecked()),
-            "shortcut": value.shortcut().toString(),
-            "source": "catalog",
-            "menu": None,
-        })
+    actions, seen = [], set()
+    for key, value in (getattr(window, "ui_objs", None) or {}).items():
+        if isinstance(value, QAction):
+            seen.add(id(value))
+            actions.append(_action_entry(key, value, "catalog"))
     for index, (action, path) in enumerate(_menu_leaf_actions(window)):
-        if id(action) in seen:
-            continue
-        path = [_clean(part).replace("&", "") for part in path if _clean(part)]
-        key = f"menu_action_{index}"
-        actions.append({
-            "key": key,
-            "text": _clean(action.text()),
-            "enabled": bool(action.isEnabled()),
-            "checkable": bool(action.isCheckable()),
-            "checked": bool(action.isChecked()),
-            "shortcut": action.shortcut().toString(),
-            "source": "menu",
-            "menu": " / ".join(path),
-        })
+        if id(action) not in seen:
+            parts = [_clean(p).replace("&", "") for p in path if _clean(p)]
+            actions.append(_action_entry(f"menu_action_{index}", action, "menu", " / ".join(parts)))
     return sorted(actions, key=lambda item: item["key"])
 
 
 def find_action(window, key):
     """Resolve a catalog key to its QAction (including dynamic menu leaves)."""
-    catalog = getattr(window, "ui_objs", None) or {}
-    action = catalog.get(key)
+    action = (getattr(window, "ui_objs", None) or {}).get(key)
     if isinstance(action, QAction):
         return action
     if key.startswith("menu_action_"):
@@ -187,33 +148,23 @@ def find_action(window, key):
 
 
 def window_roots(window):
-    """Main window plus every visible top-level dialog and popup.
-
-    ``dialog[N]`` covers managed and unmanaged dialogs (file pickers, message
-    boxes); ``popup[N]`` covers menus and combo popups.  Roots are sorted so
-    an index is stable while the same windows stay open.
-    """
+    """Main window plus every visible top-level dialog and popup."""
     roots = {"main": window}
-    dialogs = []
-    popups = []
+    dialogs, popups = [], []
+    dialog_types = (Qt.WindowType.Dialog, Qt.WindowType.Window, Qt.WindowType.Tool)
     for widget in QApplication.topLevelWidgets():
-        if not isinstance(widget, QWidget) or widget is window:
-            continue
-        if not widget.isVisible():
-            continue
-        window_type = widget.windowType()
-        if window_type in (Qt.WindowType.Dialog, Qt.WindowType.Window,
-                           Qt.WindowType.Tool):
-            dialogs.append(widget)
-        elif window_type == Qt.WindowType.Popup:
-            popups.append(widget)
-    dialogs.sort(key=lambda item: (_clean(item.windowTitle()), id(item)))
-    popups.sort(key=lambda item: (_clean(item.objectName()),
-                                 _clean(item.windowTitle()), id(item)))
-    for index, dialog in enumerate(dialogs):
-        roots[f"dialog[{index}]"] = dialog
-    for index, popup in enumerate(popups):
-        roots[f"popup[{index}]"] = popup
+        if isinstance(widget, QWidget) and widget is not window and widget.isVisible():
+            wtype = widget.windowType()
+            if wtype in dialog_types:
+                dialogs.append(widget)
+            elif wtype == Qt.WindowType.Popup:
+                popups.append(widget)
+    dialogs.sort(key=lambda w: (_clean(w.windowTitle()), id(w)))
+    popups.sort(key=lambda w: (_clean(w.objectName()), _clean(w.windowTitle()), id(w)))
+    for i, dialog in enumerate(dialogs):
+        roots[f"dialog[{i}]"] = dialog
+    for i, popup in enumerate(popups):
+        roots[f"popup[{i}]"] = popup
     return roots
 
 
@@ -226,14 +177,12 @@ def path_for(roots, widget):
         if root is widget:
             return path
         for child, segment in _child_segments(root):
-            found = search(child, f"{path}/{segment}")
-            if found:
+            if found := search(child, f"{path}/{segment}"):
                 return found
         return None
 
     for name, root in roots.items():
-        found = search(root, name)
-        if found:
+        if found := search(root, name):
             return found
     return None
 
@@ -252,21 +201,15 @@ def root_context(window):
             if active is not window:
                 level = "dialog"
     focus = QApplication.focusWidget() or window.focusWidget()
-    dialogs = []
-    for name, root in roots.items():
-        if name == "main":
-            continue
-        dialogs.append({
-            "root": name,
-            "title": _clean(root.windowTitle()),
-            "class": type(root).__name__,
-            "modal": bool(root.isModal()),
-        })
+    dialogs = [
+        {"root": name, "title": _clean(root.windowTitle()), "class": type(root).__name__,
+         "modal": bool(root.isModal())}
+        for name, root in roots.items() if name != "main"
+    ]
     return {
         "level": level,
         "active": {
-            "root": next((name for name, root in roots.items() if root is active),
-                         None),
+            "root": next((n for n, r in roots.items() if r is active), None),
             "path": path_for(roots, active),
             "title": _clean(active.windowTitle()) if active else "",
             "class": type(active).__name__ if active else None,
@@ -284,44 +227,34 @@ def root_context(window):
 
 
 def widget_tree(root, max_depth=6, path="root"):
-    def build(widget, path, depth):
-        node = _summary(widget, path)
-        node["children"] = []
-        if depth <= 0:
-            return node
-        for child, segment in _child_segments(widget):
-            child_path = f"{path}/{segment}"
-            node["children"].append(build(child, child_path, depth - 1))
+    def build(widget, cur_path, depth):
+        node = _summary(widget, cur_path)
+        node["children"] = (
+            [build(child, f"{cur_path}/{seg}", depth - 1) for child, seg in _child_segments(widget)]
+            if depth > 0 else []
+        )
         return node
 
     return build(root, path, max_depth)
 
 
 def _child_segments(widget):
-    """Unique child segments, even when two siblings share an object name.
-
-    The source and result panels both call their root ``panelRoot``; without
-    a suffix the second subtree became unreachable by path (and resolved to
-    the wrong panel).  Duplicate base names get an occurrence suffix; a unique
-    name keeps its short, readable segment.
-    """
-    counts = {}
-    base_segments = []
+    counts, base_segments = {}, []
     for child in _widget_children(widget):
-        index = counts.get(type(child).__name__, 0)
-        counts[type(child).__name__] = index + 1
-        base_segments.append((child, _segment(child, index)))
-    totals = {}
-    for _child, segment in base_segments:
-        totals[segment] = totals.get(segment, 0) + 1
-    seen = {}
-    for child, segment in base_segments:
-        if totals[segment] == 1:
-            yield child, segment
+        cls_name = type(child).__name__
+        idx = counts.get(cls_name, 0)
+        counts[cls_name] = idx + 1
+        base_segments.append((child, _segment(child, idx)))
+    totals, seen = {}, {}
+    for _, seg in base_segments:
+        totals[seg] = totals.get(seg, 0) + 1
+    for child, seg in base_segments:
+        if totals[seg] == 1:
+            yield child, seg
         else:
-            occurrence = seen.get(segment, 0)
-            seen[segment] = occurrence + 1
-            yield child, f"{segment}[{occurrence}]"
+            occ = seen.get(seg, 0)
+            seen[seg] = occ + 1
+            yield child, f"{seg}[{occ}]"
 
 
 def resolve_path(roots, path):
@@ -334,14 +267,9 @@ def resolve_path(roots, path):
     if widget is None:
         raise KeyError(f"Unknown window root: {parts[0]}")
     for part in parts[1:]:
-        found = None
-        for child, segment in _child_segments(widget):
-            if segment == part:
-                found = child
-                break
-        if found is None:
+        widget = next((c for c, seg in _child_segments(widget) if seg == part), None)
+        if widget is None:
             raise KeyError(f"Widget not found: {part}")
-        widget = found
     return widget
 
 
@@ -350,19 +278,13 @@ def find_widgets(roots, object_name=None, class_name=None, text=None):
 
     def walk(widget, path, depth):
         node = _summary(widget, path)
-        if object_name and node["object_name"] != object_name \
-                and node["control_id"] != object_name:
-            pass
-        elif class_name and node["class"] != class_name:
-            pass
-        elif text and text.casefold() not in (node["text"] or "").casefold():
-            pass
-        else:
+        if ((not object_name or node["object_name"] == object_name or node["control_id"] == object_name)
+                and (not class_name or node["class"] == class_name)
+                and (not text or text.casefold() in (node["text"] or "").casefold())):
             matches.append(node)
-        if depth <= 0:
-            return
-        for child, segment in _child_segments(widget):
-            walk(child, f"{path}/{segment}", depth - 1)
+        if depth > 0:
+            for child, seg in _child_segments(widget):
+                walk(child, f"{path}/{seg}", depth - 1)
 
     for name, root in roots.items():
         walk(root, name, 24)
@@ -375,8 +297,7 @@ def set_widget_value(widget, value):
         if index < 0:
             index = widget.findText(str(value))
         if index < 0:
-            options = [widget.itemText(i) for i in range(widget.count())]
-            raise ValueError(f"Value not in combo; options: {options}")
+            raise ValueError(f"Value not in combo; options: {[widget.itemText(i) for i in range(widget.count())]}")
         widget.setCurrentIndex(index)
         return _json_safe(widget.currentData())
     if isinstance(widget, QAbstractButton):
@@ -415,80 +336,86 @@ def set_widget_value(widget, value):
     raise TypeError(f"Cannot set a value on {type(widget).__name__}")
 
 
+def _item_view_columns(view, model):
+    try:
+        return int(model.columnCount(view.rootIndex()))
+    except (TypeError, AttributeError):
+        counter = getattr(view, "columnCount", None)
+        try:
+            return int(counter()) if callable(counter) else 1
+        except TypeError:
+            return 1
+
+
+def _scroll_item_view(view, model, widget):
+    columns = max(1, _item_view_columns(view, model))
+    pending = [view.rootIndex()]
+    while pending:
+        root = pending.pop()
+        for row in range(model.rowCount(root)):
+            for col in range(columns):
+                index = model.index(row, col, root)
+                iw = view.indexWidget(index)
+                if iw is not None and (iw is widget or iw.isAncestorOf(widget)):
+                    view.scrollTo(index)
+                    return
+                if model.hasChildren(index):
+                    pending.append(index)
+
+
 def ensure_visible(widget):
     """Scroll a widget into view so synthetic mouse coordinates hit it."""
     parent = widget.parentWidget()
     while parent is not None:
         if isinstance(parent, QAbstractItemView):
-            model = parent.model()
-            if model is not None:
-                # Qt's private list model does not expose columnCount to
-                # Python; item widgets still need a column count to walk.
-                try:
-                    columns = int(model.columnCount(parent.rootIndex()))
-                except (TypeError, AttributeError):
-                    counter = getattr(parent, "columnCount", None)
-                    try:
-                        columns = int(counter()) if callable(counter) else 1
-                    except TypeError:
-                        columns = 1
-                pending = [parent.rootIndex()]
-                found = False
-                while pending and not found:
-                    root = pending.pop()
-                    for row in range(model.rowCount(root)):
-                        for column in range(max(1, columns)):
-                            index = model.index(row, column, root)
-                            item_widget = parent.indexWidget(index)
-                            if item_widget is not None and (
-                                    item_widget is widget or item_widget.isAncestorOf(widget)):
-                                parent.scrollTo(index)
-                                found = True
-                                break
-                            if model.hasChildren(index):
-                                pending.append(index)
-                        if found:
-                            break
+            if (model := parent.model()) is not None:
+                _scroll_item_view(parent, model, widget)
         elif isinstance(parent, QAbstractScrollArea):
-            scroller = getattr(parent, "ensureWidgetVisible", None)
-            if callable(scroller):
+            if callable(scroller := getattr(parent, "ensureWidgetVisible", None)):
                 scroller(widget)
         parent = parent.parentWidget()
+
+
+_MODIFIERS = {
+    "ctrl": "ControlModifier", "control": "ControlModifier", "shift": "ShiftModifier",
+    "alt": "AltModifier", "meta": "MetaModifier", "win": "MetaModifier",
+}
+_MOUSE_BUTTONS = {
+    "left": Qt.MouseButton.LeftButton,
+    "right": Qt.MouseButton.RightButton,
+    "middle": Qt.MouseButton.MiddleButton,
+}
 
 
 def _modifiers(value):
     if value is None:
         return Qt.KeyboardModifier.NoModifier
-    values = value.split("+") if isinstance(value, str) else list(value)
     result = Qt.KeyboardModifier.NoModifier
-    names = {"ctrl": "ControlModifier", "control": "ControlModifier",
-             "shift": "ShiftModifier", "alt": "AltModifier",
-             "meta": "MetaModifier", "win": "MetaModifier"}
-    for item in values:
+    for item in (value.split("+") if isinstance(value, str) else list(value)):
         name = str(item).strip().casefold()
-        if not name:
-            continue
-        attribute = names.get(name)
-        if attribute is None:
-            raise ValueError(f"Unknown modifier: {item}")
-        result |= getattr(Qt.KeyboardModifier, attribute)
+        if name:
+            attr = _MODIFIERS.get(name)
+            if attr is None:
+                raise ValueError(f"Unknown modifier: {item}")
+            result |= getattr(Qt.KeyboardModifier, attr)
     return result
 
 
 def _button(value):
     name = str(value or "left").casefold()
-    mapping = {
-        "left": Qt.MouseButton.LeftButton,
-        "right": Qt.MouseButton.RightButton,
-        "middle": Qt.MouseButton.MiddleButton,
-    }
-    if name not in mapping:
+    if name not in _MOUSE_BUTTONS:
         raise ValueError(f"Unknown mouse button: {value}")
-    return mapping[name]
+    return _MOUSE_BUTTONS[name]
 
 
 def _global_point(widget, point):
     return QPointF(widget.mapToGlobal(point))
+
+
+def _send_mouse_event(widget, kind, point, btn, buttons, modifiers):
+    QApplication.sendEvent(
+        widget, QMouseEvent(kind, QPointF(point), _global_point(widget, point), btn, buttons, modifiers)
+    )
 
 
 def send_mouse(widget, action, x=0, y=0, to_x=None, to_y=None,
@@ -506,111 +433,73 @@ def send_mouse(widget, action, x=0, y=0, to_x=None, to_y=None,
             mouse_button = Qt.MouseButton.MiddleButton
         QTest.mouseClick(widget, mouse_button, modifiers, start)
         if mouse_button == Qt.MouseButton.RightButton:
-            target = widget
-            pos = start
+            target, pos = widget, start
             if isinstance(widget, QAbstractScrollArea):
                 viewport = widget.viewport()
-                viewport_pos = viewport.mapFrom(widget, start)
-                if viewport.rect().contains(viewport_pos):
-                    target, pos = viewport, viewport_pos
+                vp_pos = viewport.mapFrom(widget, start)
+                if viewport.rect().contains(vp_pos):
+                    target, pos = viewport, vp_pos
             QApplication.postEvent(target, QContextMenuEvent(
-                QContextMenuEvent.Reason.Mouse, pos,
-                target.mapToGlobal(pos), modifiers))
+                QContextMenuEvent.Reason.Mouse, pos, target.mapToGlobal(pos), modifiers))
         return {"action": action, "x": start.x(), "y": start.y()}
     if action == "double_click":
         QTest.mouseDClick(widget, mouse_button, modifiers, start)
         return {"action": action, "x": start.x(), "y": start.y()}
     if action in ("press", "release"):
-        if action == "press":
-            QTest.mousePress(widget, mouse_button, modifiers, start)
-        else:
-            QTest.mouseRelease(widget, mouse_button, modifiers, start)
+        fn = QTest.mousePress if action == "press" else QTest.mouseRelease
+        fn(widget, mouse_button, modifiers, start)
         return {"action": action, "x": start.x(), "y": start.y()}
     if action == "move":
-        event = QMouseEvent(QEvent.Type.MouseMove,
-                            QPointF(start), _global_point(widget, start),
-                            Qt.MouseButton.NoButton,
-                            Qt.MouseButton.NoButton, modifiers)
-        QApplication.sendEvent(widget, event)
+        _send_mouse_event(widget, QEvent.Type.MouseMove, start,
+                          Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, modifiers)
         return {"action": action, "x": start.x(), "y": start.y()}
     if action == "drag":
         if to_x is None or to_y is None:
             raise ValueError("drag requires to_x and to_y")
-        end = QPoint(int(to_x), int(to_y))
-        steps = max(1, int(steps))
-        press = QMouseEvent(QEvent.Type.MouseButtonPress,
-                            QPointF(start), _global_point(widget, start),
-                            mouse_button, mouse_button, modifiers)
-        QApplication.sendEvent(widget, press)
-        for index in range(1, steps + 1):
-            point = QPoint(
-                round(start.x() + (end.x() - start.x()) * index / steps),
-                round(start.y() + (end.y() - start.y()) * index / steps))
-            move = QMouseEvent(QEvent.Type.MouseMove,
-                               QPointF(point), _global_point(widget, point),
-                               Qt.MouseButton.NoButton, mouse_button,
-                               modifiers)
-            QApplication.sendEvent(widget, move)
-        release = QMouseEvent(QEvent.Type.MouseButtonRelease,
-                              QPointF(end), _global_point(widget, end),
-                              mouse_button, Qt.MouseButton.NoButton,
-                              modifiers)
-        QApplication.sendEvent(widget, release)
-        return {"action": action, "from": [start.x(), start.y()],
-                "to": [end.x(), end.y()], "steps": steps}
+        end, steps = QPoint(int(to_x), int(to_y)), max(1, int(steps))
+        _send_mouse_event(widget, QEvent.Type.MouseButtonPress, start, mouse_button, mouse_button, modifiers)
+        for i in range(1, steps + 1):
+            pt = QPoint(round(start.x() + (end.x() - start.x()) * i / steps),
+                        round(start.y() + (end.y() - start.y()) * i / steps))
+            _send_mouse_event(widget, QEvent.Type.MouseMove, pt, Qt.MouseButton.NoButton, mouse_button, modifiers)
+        _send_mouse_event(widget, QEvent.Type.MouseButtonRelease, end,
+                          mouse_button, Qt.MouseButton.NoButton, modifiers)
+        return {"action": action, "from": [start.x(), start.y()], "to": [end.x(), end.y()], "steps": steps}
     if action == "wheel":
-        angle = QPoint(0, int(delta))
-        event = QWheelEvent(QPointF(start), _global_point(widget, start),
-                            QPoint(0, 0), angle,
-                            Qt.MouseButton.NoButton, modifiers,
-                            Qt.ScrollPhase.NoScrollPhase, False)
-        QApplication.sendEvent(widget, event)
-        return {"action": action, "x": start.x(), "y": start.y(),
-                "delta": int(delta)}
+        QApplication.sendEvent(widget, QWheelEvent(
+            QPointF(start), _global_point(widget, start), QPoint(0, 0), QPoint(0, int(delta)),
+            Qt.MouseButton.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False))
+        return {"action": action, "x": start.x(), "y": start.y(), "delta": int(delta)}
     raise ValueError(f"Unknown mouse action: {action}")
 
 
 _KEY_ALIASES = {
-    "enter": Qt.Key.Key_Return,
-    "return": Qt.Key.Key_Return,
-    "esc": Qt.Key.Key_Escape,
-    "escape": Qt.Key.Key_Escape,
-    "space": Qt.Key.Key_Space,
-    "tab": Qt.Key.Key_Tab,
-    "backtab": Qt.Key.Key_Backtab,
-    "backspace": Qt.Key.Key_Backspace,
-    "delete": Qt.Key.Key_Delete,
-    "up": Qt.Key.Key_Up,
-    "down": Qt.Key.Key_Down,
-    "left": Qt.Key.Key_Left,
-    "right": Qt.Key.Key_Right,
-    "home": Qt.Key.Key_Home,
-    "end": Qt.Key.Key_End,
-    "pageup": Qt.Key.Key_PageUp,
-    "pagedown": Qt.Key.Key_PageDown,
+    "enter": Qt.Key.Key_Return, "return": Qt.Key.Key_Return,
+    "esc": Qt.Key.Key_Escape, "escape": Qt.Key.Key_Escape,
+    "space": Qt.Key.Key_Space, "tab": Qt.Key.Key_Tab, "backtab": Qt.Key.Key_Backtab,
+    "backspace": Qt.Key.Key_Backspace, "delete": Qt.Key.Key_Delete,
+    "up": Qt.Key.Key_Up, "down": Qt.Key.Key_Down, "left": Qt.Key.Key_Left, "right": Qt.Key.Key_Right,
+    "home": Qt.Key.Key_Home, "end": Qt.Key.Key_End,
+    "pageup": Qt.Key.Key_PageUp, "pagedown": Qt.Key.Key_PageDown,
 }
+_KEY_ACTIONS = {"click": QTest.keyClick, "press": QTest.keyPress, "release": QTest.keyRelease}
 
 
 def _key(key_value):
     name = str(key_value).strip()
     if not name:
         raise ValueError("key is required")
-    alias = _KEY_ALIASES.get(name.casefold())
-    if alias is not None:
+    if (alias := _KEY_ALIASES.get(name.casefold())) is not None:
         return alias, Qt.KeyboardModifier.NoModifier
-    sequence = QKeySequence(name)
-    if len(sequence):
-        combination = sequence[0]
-        return combination.key(), combination.keyboardModifiers()
-    candidate = getattr(Qt.Key, f"Key_{name}", None)
-    if candidate is None:
+    seq = QKeySequence(name)
+    if len(seq):
+        return seq[0].key(), seq[0].keyboardModifiers()
+    if (candidate := getattr(Qt.Key, f"Key_{name}", None)) is None:
         raise ValueError(f"Unknown key: {key_value}")
     return candidate, Qt.KeyboardModifier.NoModifier
 
 
 def _type_text(widget, text):
-    """Type *text* without QTest.keyClicks, which cannot map non-Latin-1
-    characters and asserts (killing the GUI) on input such as CJK text."""
     pending = []
 
     def flush():
@@ -631,9 +520,7 @@ def _type_text(widget, text):
         else:
             flush()
             for kind in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
-                QApplication.sendEvent(widget, QKeyEvent(
-                    kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier,
-                    char))
+                QApplication.sendEvent(widget, QKeyEvent(kind, Qt.Key.Key_unknown, Qt.KeyboardModifier.NoModifier, char))
         index += 1
     flush()
 
@@ -653,18 +540,12 @@ def send_key(widget, key=None, text=None, action="click", modifiers=None):
         return {"typed": text}
     key_code, key_modifiers = _key(key)
     key_modifiers |= _modifiers(modifiers)
+    if (fn := _KEY_ACTIONS.get(action)) is None:
+        raise ValueError(f"Unknown key action: {action}")
     ensure_visible(widget)
     widget.setFocus(Qt.FocusReason.OtherFocusReason)
-    if action == "click":
-        QTest.keyClick(widget, key_code, key_modifiers)
-    elif action == "press":
-        QTest.keyPress(widget, key_code, key_modifiers)
-    elif action == "release":
-        QTest.keyRelease(widget, key_code, key_modifiers)
-    else:
-        raise ValueError(f"Unknown key action: {action}")
-    return {"key": str(key), "action": action,
-            "modifiers": int(key_modifiers.value)}
+    fn(widget, key_code, key_modifiers)
+    return {"key": str(key), "action": action, "modifiers": int(key_modifiers.value)}
 
 
 def focus_widget(widget):
@@ -674,8 +555,7 @@ def focus_widget(widget):
         window.raise_()
         window.activateWindow()
     widget.setFocus(Qt.FocusReason.OtherFocusReason)
-    focused = bool(widget.hasFocus()) \
-        or (window is not None and window.focusWidget() is widget)
+    focused = bool(widget.hasFocus()) or (window is not None and window.focusWidget() is widget)
     return {"focused": focused}
 
 
@@ -685,11 +565,10 @@ def click_widget(widget, asynchronous=False):
             from PyQt6 import sip
 
             def fire():
-                if sip.isdeleted(widget) or not widget.isVisible():
-                    return
-                from utils.file_dialogs import control_picker_context
-                with control_picker_context():
-                    widget.click()
+                if not sip.isdeleted(widget) and widget.isVisible():
+                    from utils.file_dialogs import control_picker_context
+                    with control_picker_context():
+                        widget.click()
 
             QTimer.singleShot(100, fire)
             return {"scheduled": True}
