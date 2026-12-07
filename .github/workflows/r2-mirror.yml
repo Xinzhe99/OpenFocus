@@ -28,7 +28,12 @@ concurrency:
 
 jobs:
   mirror:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')) || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && startsWith(github.event.workflow_run.head_branch || '', 'v')) }}
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'v')) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+      startsWith(github.event.workflow_run.head_branch || '', 'v') &&
+      github.event.workflow_run.head_branch != 'v2.1.5') }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}

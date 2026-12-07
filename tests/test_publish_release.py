@@ -85,6 +85,17 @@ def test_draft_verified_before_publish_and_public_retry_is_read_only(monkeypatch
     assert set(gh.calls) == {'download'}
 
 
+def test_verified_draft_can_be_held_for_release_acceptance(monkeypatch, tmp_path):
+    directory, gh = setup(monkeypatch, tmp_path)
+    publisher.publish(directory, directory / 'notes', 'owner/repo', 'v1.0.0',
+                      '1.0.0', 'a' * 40, 7, 1, keep_draft=True)
+
+    assert gh.release['draft'] is True
+    downloaded = {call[call.index('--pattern') + 1] for call in gh.commands if call[2] == 'download'}
+    assert downloaded == gh.content.keys()
+    assert not any('--draft=false' in call for call in gh.commands)
+
+
 def test_new_draft_can_appear_after_creation(monkeypatch, tmp_path):
     directory, gh = setup(monkeypatch, tmp_path)
     invisible = [True, True]
@@ -262,6 +273,34 @@ def test_downloaded_split_base_uses_github_digests_and_skips_setup(tmp_path, mon
     (remote / f'{portable.name}.part001').write_bytes(b'X' * 15)
     with pytest.raises(ValueError, match='differs from GitHub'):
         publisher._base_archive('o/r', tag, 'windows-x64', local)
+
+
+@pytest.mark.parametrize('missing_platform', ['windows-x64', 'macos-arm64', 'linux-x86_64'])
+def test_release_gate_requires_the_exact_delta_for_each_platform(tmp_path, missing_platform):
+    from tools.build_update_delta import build_delta
+    from utils.release_delta import EXECUTABLES, delta_name
+
+    base, target, directory = (tmp_path / name for name in ('base', 'target', 'staged'))
+    for path in (base, target, directory):
+        path.mkdir()
+    for executable in EXECUTABLES.values():
+        for path, content in ((base, b'base'), (target, b'target')):
+            entry = path / executable
+            entry.parent.mkdir(parents=True, exist_ok=True)
+            entry.write_bytes(content)
+            entry.chmod(0o755)
+    tag = 'v2.1.5'
+    for platform in EXECUTABLES:
+        base_tag = 'v2.1.3' if platform == missing_platform else 'v2.1.4'
+        patch = directory / delta_name(tag, base_tag, platform)
+        build_delta(base, target, patch, base_tag=base_tag, target_tag=tag, platform=platform)
+
+    required = delta_name(tag, 'v2.1.4', missing_platform)
+    sizes = dict.fromkeys(EXECUTABLES, 4096)
+    with pytest.raises(ValueError, match=required.replace('.', r'\.')):
+        publisher._validate_delta_assets(directory, tag, sizes)
+    build_delta(base, target, directory / required, base_tag='v2.1.4', target_tag=tag, platform=missing_platform)
+    assert required in publisher._validate_delta_assets(directory, tag, sizes)
 
 
 def test_publish_patch_identity_and_matching_legacy_bytes(tmp_path):

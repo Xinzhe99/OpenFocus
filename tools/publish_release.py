@@ -24,6 +24,9 @@ except ImportError:
     from release_metadata import resolve_identity
 
 
+REQUIRED_DELTA_BASES = {'v2.1.4': 'v2.1.3', 'v2.1.5': 'v2.1.4'}
+
+
 def command(*args, check=True):
     return subprocess.run(args, encoding='utf-8', stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, check=check)
@@ -75,9 +78,14 @@ def record(path):
 
 def _validate_delta_assets(directory, tag, full_sizes):
     delta_paths = sorted(directory.glob('*.ofdelta.zip'))
-    if not delta_paths:
-        return []
-    from utils.release_delta import PATCH_REQUIRED_FROM, legacy_patch_name, read_manifest
+    from utils.release_delta import PATCH_REQUIRED_FROM, delta_name, legacy_patch_name, read_manifest
+
+    required_base = REQUIRED_DELTA_BASES.get(tag)
+    if required_base:
+        names = {path.name for path in delta_paths}
+        missing = {delta_name(tag, required_base, platform) for platform in DELTA_PLATFORMS} - names
+        if missing:
+            raise ValueError(f'missing required update deltas: {", ".join(sorted(missing))}')
 
     legacy_names = []
     for path in delta_paths:
@@ -260,6 +268,23 @@ def _smoke_delta(tree, label, platform):
     subprocess.run(smoke, env=env, check=True)
 
 
+def _baseline_source(repo, tag, directory):
+    identity = download_identity(repo, tag, directory)
+    sha = tag_commit(repo, tag)
+    if identity.get('tag') != tag or identity.get('sha') != sha:
+        raise ValueError(f'published baseline identity differs from its tag: {tag}')
+    subprocess.run(['git', 'fetch', '--no-tags', '--depth=1', 'origin', sha], check=True)
+    archive = directory / 'baseline-source.zip'
+    subprocess.run(['git', 'archive', '--format=zip', f'--output={archive}', sha,
+                    'build_identity.py', 'constants.py', 'controllers', 'core', 'dialogs',
+                    'fusion_methods', 'integrations', 'locales', 'ui', 'utils', 'widgets'], check=True)
+    source = directory / 'baseline-source'
+    with zipfile.ZipFile(archive) as entries:
+        entries.extractall(source)
+    print(f'Verifying the published updater from {tag} at {sha}', flush=True)
+    return source
+
+
 def build_release_deltas(repo, label, platform, output):
     from utils.release_delta import PATCH_REQUIRED_FROM, delta_name
     from utils.self_update import extract_linux_tar, extract_zip
@@ -269,6 +294,9 @@ def build_release_deltas(repo, label, platform, output):
         raise ValueError(f'missing final archive: {target}')
     releases = (release for page in release_pages(repo) for release in page) if '-preview.' not in label else ()
     bases = select_delta_bases(releases, label, PATCH_REQUIRED_FROM)
+    required_base = REQUIRED_DELTA_BASES.get(label)
+    if required_base:
+        bases = [required_base, *(base for base in bases if base != required_base)]
     output.mkdir(parents=True, exist_ok=True)
     generator = [sys.executable, 'tools/build_update_delta.py']
     launched = False
@@ -277,6 +305,8 @@ def build_release_deltas(repo, label, platform, output):
             work = Path(temp)
             archive = _base_archive(repo, base, platform, work)
             if archive is None:
+                if base == required_base:
+                    raise ValueError(f'{platform}: no published portable archive for {required_base}')
                 print(f'{platform}: no published portable archive for {base}', flush=True)
                 continue
             legacy = base == PATCH_REQUIRED_FROM
@@ -287,8 +317,12 @@ def build_release_deltas(repo, label, platform, output):
                     '--from-tag', base, '--to-tag', label, '--platform', platform, '--output', str(output)]
             if not legacy and not launched:
                 args += ['--verify-tree', str(tree)]
+            if base == required_base:
+                args += ['--baseline-source', str(_baseline_source(repo, base, work))]
             subprocess.run(args, check=True)
             if not patch.is_file():
+                if base == required_base:
+                    raise ValueError(f'{platform}: missing required delta from {required_base}')
                 print(f'{platform}: no smaller publishable delta from {base}', flush=True)
                 continue
             if not legacy:
@@ -323,7 +357,7 @@ def build_release_deltas(repo, label, platform, output):
                             '--output', str(output), '--limit', str(target.stat().st_size)], check=True)
 
 
-def publish(directory, notes, repo, tag, version, sha, run_id, attempt):
+def publish(directory, notes, repo, tag, version, sha, run_id, attempt, *, keep_draft=False):
     channel = resolve_identity('refs/tags/' + tag, tag, '', version)['channel']
     prerelease = channel == 'beta'
     prerelease_flag = '--prerelease=true' if prerelease else '--prerelease=false'
@@ -382,6 +416,9 @@ def publish(directory, notes, repo, tag, version, sha, run_id, attempt):
     verify_remote(repo, tag, release, all_records)
     if tag_commit(repo, tag) != sha:
         raise ValueError('release tag moved before publication')
+    if keep_draft:
+        print(f'Verified {len(all_records)} assets in draft {tag} at {sha}', flush=True)
+        return
     command('gh', 'release', 'edit', tag, '--repo', repo, '--draft=false', prerelease_flag,
             *(['--latest=false'] if prerelease else []))
 
@@ -393,6 +430,7 @@ def main():
     parser.add_argument('--platform', choices=DELTA_PLATFORMS)
     parser.add_argument('--directory', type=Path, required=True)
     parser.add_argument('--notes', type=Path)
+    parser.add_argument('--keep-draft', action='store_true')
     args = parser.parse_args()
     if args.build_deltas:
         if not args.label or not args.platform:
@@ -403,7 +441,7 @@ def main():
         parser.error('publishing requires --notes')
     publish(args.directory, args.notes, os.environ['GITHUB_REPOSITORY'],
             os.environ['RELEASE_TAG'], os.environ['RELEASE_VERSION'], os.environ['RELEASE_SHA'],
-            os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'])
+            os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_RUN_ATTEMPT'], keep_draft=args.keep_draft)
 
 
 if __name__ == '__main__':

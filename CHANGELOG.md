@@ -5,6 +5,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.5] - 2026-12-08
+
+### Changed
+- Eligible OpenFocus 2.1.4 installations can use an incremental in-app update
+  on Windows x64, macOS Apple Silicon, and Linux x86-64. OpenFocus downloads
+  the full package when the incremental update is unavailable or incompatible.
+
 ### Fixed
 - Show a crash report prompt once per incident and stop prompting about older
   crashes after a normal exit.
