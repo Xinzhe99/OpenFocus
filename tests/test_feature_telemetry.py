@@ -183,6 +183,68 @@ def test_usage_analytics_toggle_syncs_feature_telemetry(qapp, tmp_path, monkeypa
         analytics.shutdown()
 
 
+def test_remote_gate_preserves_local_preferences_and_discards_pending_events(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from utils.usage_analytics import UsageAnalytics
+
+    sent: list[dict] = []
+    monkeypatch.setattr(ft, "_send", lambda payload, **kwargs: sent.append(payload) or True)
+    monkeypatch.setattr(UsageAnalytics, "start", lambda self: None)
+    path = tmp_path / "telemetry_toggle.ini"
+    settings = QSettings(str(path), QSettings.Format.IniFormat)
+    analytics = UsageAnalytics(settings=settings)
+    telemetry = ft.get_feature_telemetry()
+    try:
+        analytics.set_enabled(True)
+        assert ft.record_feature_event(feature="fusion", outcome="success")
+        assert telemetry.has_pending()
+
+        ft.set_remote_telemetry_enabled(False)
+        assert analytics.enabled() is True
+        assert ft._read_enabled_from_ini_file(path) is True
+        assert telemetry.pending_count() == 0
+        assert telemetry.flush_sync(timeout=0.5)
+        assert sent == []
+
+        analytics.set_enabled(False)
+        ft.set_remote_telemetry_enabled(True)
+        assert analytics.enabled() is False
+        assert ft._read_enabled_from_ini_file(path) is False
+        assert not ft.is_feature_telemetry_enabled()
+        assert not ft.record_feature_event(feature="fusion", outcome="success")
+
+        ft.set_remote_telemetry_enabled(False)
+        analytics.set_enabled(True)
+        assert analytics.enabled() is True
+        assert ft._read_enabled_from_ini_file(path) is True
+        assert not ft.is_feature_telemetry_enabled()
+        assert not ft.record_feature_event(feature="fusion", outcome="success")
+
+        ft.set_remote_telemetry_enabled(True)
+        assert ft.is_feature_telemetry_enabled()
+        assert ft.record_feature_event(feature="export", outcome="success")
+        assert telemetry.flush_sync(timeout=0.5)
+        assert [event["feature"] for batch in sent for event in batch["events"]] == ["export"]
+    finally:
+        analytics.shutdown()
+
+
+def test_remote_reenable_respects_environment_and_shutdown(monkeypatch):
+    reporter = ft.FeatureTelemetry(enabled=True)
+    reporter.set_remote_telemetry_enabled(False)
+    with monkeypatch.context() as env:
+        env.setenv(ft.DISABLE_ENV_VAR, "1")
+        reporter.set_remote_telemetry_enabled(True)
+        assert not reporter.is_enabled()
+        assert not reporter.record(feature="export", outcome="success")
+
+    reporter.set_remote_telemetry_enabled(False)
+    reporter.shutdown(timeout=0)
+    reporter.set_remote_telemetry_enabled(True)
+    assert not reporter.is_enabled()
+    assert not reporter.record(feature="export", outcome="success")
+
+
 # ---------------------------------------------------------------------------
 # 2. Allowlist Normalization & Metadata Profiling
 # ---------------------------------------------------------------------------
@@ -731,8 +793,10 @@ def test_privacy_copy_updated_across_all_12_locales():
 # 5. Client QA Boundary Regression Tests
 # ---------------------------------------------------------------------------
 
+@pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("stage", ["resolve_base_url", "tls_context"])
-def test_consent_revocation_race_blocks_transport(monkeypatch, stage):
+def test_consent_revocation_race_blocks_transport(monkeypatch, stage, remote):
+    """Cancel a batch paused before socket open, even if the remote gate reopens."""
     from utils import tls as tls_mod
 
     mod = importlib.reload(ft)
@@ -771,7 +835,11 @@ def test_consent_revocation_race_blocks_transport(monkeypatch, stage):
     reporter.record(feature="fusion", outcome="success", fusion_method="openfocus_b")
     thread = reporter.flush_async()
     assert thread is not None and entered.wait(timeout=3.0)
-    reporter.set_enabled(False)
+    if remote:
+        reporter.set_remote_telemetry_enabled(False)
+        reporter.set_remote_telemetry_enabled(True)
+    else:
+        reporter.set_enabled(False)
     release.set()
     thread.join(timeout=3.0)
     assert not thread.is_alive() and calls == []

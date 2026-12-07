@@ -964,12 +964,18 @@ class OpenFocus(QMainWindow):
         self.main_splitter.setSizes([int(self.width() * 0.75), int(self.width() * 0.25)])
 
         main_layout.addWidget(self.update_banner)
+        from controllers.client_governance import ClientGovernance
+        self._client_governance = ClientGovernance(self)
+        main_layout.addWidget(self._client_governance.release_banner)
+        main_layout.addWidget(self._client_governance.terms_banner)
+        main_layout.addWidget(self._client_governance.announcements)
         from ui.accelerator_setup import AcceleratorBanner
         from ui.menus import refresh_ai_pack_action
         self.accelerator_banner = AcceleratorBanner(self)
         self.accelerator_banner.installed.connect(self._update_dynamic_status)
         self.accelerator_banner.installed.connect(lambda: refresh_ai_pack_action(self))
         main_layout.addWidget(self.accelerator_banner)
+        main_layout.addWidget(self._client_governance.runtime_announcements)
         main_layout.addWidget(self.main_splitter, 1)
 
     def _zoom_active_canvas(self, direction: int) -> None:
@@ -5545,6 +5551,7 @@ if __name__ == "__main__":
 
     window.show()
     window._schedule_depth_warmup()
+    QTimer.singleShot(0, window._client_governance.start)
     QTimer.singleShot(0, window.accelerator_banner.open_settings if _ai_runtime_flag
                       else window.accelerator_banner.check_at_startup)
     try:

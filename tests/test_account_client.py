@@ -577,8 +577,11 @@ def test_disabled_email_prepare_clears_existing_session():
     assert store.value is None
 
 
-def test_terms_returns_valid_official_metadata():
+@pytest.mark.parametrize("reconsent_required", [None, False, True])
+def test_terms_returns_valid_official_metadata(reconsent_required):
     value = {"version": "2026-11-08", "url": "https://account.openfocus.top/terms", "draft": True, "required": True}
+    if reconsent_required is not None:
+        value["reconsent_required"] = reconsent_required
     client = account.AccountClient(store=MemoryStore(), request=lambda *a, **kw: value)
     assert client.terms() == value
 
@@ -591,6 +594,9 @@ def test_terms_returns_valid_official_metadata():
     ("version", "unsafe version"),
     ("version", "a" * 129),
     ("required", "true"),
+    ("reconsent_required", "true"),
+    ("reconsent_required", 1),
+    ("reconsent_required", None),
 ])
 def test_terms_rejects_untrusted_metadata(key, value):
     response = {"version": "2026-11-08", "url": "https://account.openfocus.top/terms", "draft": True, "required": True}
@@ -606,6 +612,199 @@ def test_missing_terms_endpoint_has_no_fallback():
     with pytest.raises(account.AccountError) as exc:
         account.AccountClient(store=MemoryStore(), request=request).terms()
     assert exc.value.category == "terms_unavailable"
+
+
+TERMS_VERSION = "2026-11-13"
+
+
+def terms_acceptance():
+    return {"ok": True, "terms": {"version": TERMS_VERSION, "accepted_at": 1234,
+                                  "current_version": TERMS_VERSION, "up_to_date": True}}
+
+
+def test_accept_terms_posts_exact_json_with_bearer_and_persists_acceptance(monkeypatch):
+    store = MemoryStore(session())
+    store.value["terms"] = {"version": "2026-11-08", "accepted_at": 1000}
+    confirmed = terms_acceptance()
+    calls = []
+
+    class Opener:
+        def open(self, request, timeout):
+            calls.append((request.get_method(), request.full_url, request.get_header("Authorization"),
+                          request.get_header("Content-type"), json.loads(request.data)))
+            return io.BytesIO(json.dumps(confirmed).encode())
+
+    monkeypatch.setattr(account.urllib.request, "build_opener", lambda *args: Opener())
+    client = account.AccountClient(store=store)
+    expected_session = {**store.value, "terms": confirmed["terms"]}
+    for _ in range(2):
+        result = client.accept_terms(TERMS_VERSION, expected_user_id="user")
+        assert result == confirmed
+        result["terms"]["version"] = "changed-by-caller"
+        assert client.accepted_terms_version() == TERMS_VERSION
+        assert store.value == expected_session
+    assert calls == [("POST", account.BASE_URL + "/v1/terms/accept", "Bearer private-token",
+                      "application/json", {"terms_version": TERMS_VERSION})] * 2
+    assert account.AccountClient(store=store).accepted_terms_version() == TERMS_VERSION
+
+
+@pytest.mark.parametrize("version", [None, 1, True, "", "x" * 129, "\n2026-11-13", "2026 11", "２０２６"])
+def test_accept_terms_rejects_invalid_version_before_request(version):
+    store = MemoryStore(session())
+    client = account.AccountClient(store=store, request=lambda *a, **kw: pytest.fail("unexpected request"))
+    with pytest.raises(ValueError, match="terms version"):
+        client.accept_terms(version)
+    assert store.value == session()
+
+
+@pytest.mark.parametrize("saved,expected_owner,error", [
+    (None, "user", "not_signed_in"),
+    (session(expiry=1), "other", "cancelled"),
+])
+def test_accept_terms_rejects_inactive_account_before_request(saved, expected_owner, error):
+    store = MemoryStore(saved)
+    client = account.AccountClient(store=store, request=lambda *a, **kw: pytest.fail("unexpected request"))
+    with pytest.raises(account.AccountError, match=error):
+        client.accept_terms(TERMS_VERSION, expected_user_id=expected_owner)
+    assert store.value == saved
+
+
+@pytest.mark.parametrize("key,value", [
+    ("ok", 1), ("terms", None), ("version", None), ("version", "2026-11-08"),
+    ("accepted_at", None), ("accepted_at", True), ("accepted_at", "1234"),
+    ("accepted_at", float("inf")), ("current_version", "2026-11-14"),
+    ("up_to_date", False), ("up_to_date", 1),
+])
+def test_accept_terms_rejects_unconfirmed_or_malformed_response(key, value):
+    response = terms_acceptance()
+    target = response if key in response else response["terms"]
+    target[key] = value
+    saved = {**session(), "terms": {"version": "2026-11-08", "accepted_at": 1000}}
+    store = MemoryStore(saved)
+    client = account.AccountClient(store=store, request=lambda *a, **kw: response)
+    with pytest.raises(account.AccountError, match="invalid_response"):
+        client.accept_terms(TERMS_VERSION)
+    assert store.value == saved
+    assert client.accepted_terms_version() == "2026-11-08"
+
+
+@pytest.mark.parametrize("category,status", [("invalid_terms_version", 400), ("http", 401),
+                                            ("account_disabled", 403)])
+def test_accept_terms_uses_authorized_error_handling(category, status):
+    def request(*args, **kwargs):
+        raise account.AccountError(category, status)
+
+    store = MemoryStore(session())
+    client = account.AccountClient(store=store, request=request)
+    with pytest.raises(account.AccountError, match=category) as exc:
+        client.accept_terms(TERMS_VERSION)
+    assert exc.value.status == status
+    assert store.value == (session() if status == 400 else None)
+    assert client.is_signed_in() is (status == 400)
+
+
+def test_accept_terms_keeps_current_session_when_local_save_fails():
+    class FailingSaveStore(MemoryStore):
+        def save(self, value):
+            raise account.AccountError("storage")
+
+    saved = {**session(), "terms": {"version": "2026-11-08", "accepted_at": 1000}}
+    store = FailingSaveStore(saved)
+    client = account.AccountClient(store=store, request=lambda *a, **kw: terms_acceptance())
+    with pytest.raises(account.AccountError, match="storage"):
+        client.accept_terms(TERMS_VERSION)
+    assert store.value == saved
+    assert client.token() == "private-token"
+    assert client.accepted_terms_version() == "2026-11-08"
+
+
+@pytest.mark.parametrize("replacement_owner", [None, "other", "user"])
+def test_accept_terms_discards_inflight_result_for_replaced_session(replacement_owner):
+    entered, release = threading.Event(), threading.Event()
+
+    def request(method, url, body=None, token=None, timeout=None):
+        if url.endswith("/logout"):
+            return {"ok": True}
+        assert token == "private-token"
+        entered.set()
+        assert release.wait(5)
+        return terms_acceptance()
+
+    store = MemoryStore(session())
+    client = account.AccountClient(store=store, request=request)
+    replacement = None
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(client.accept_terms, TERMS_VERSION, expected_user_id="user")
+        assert entered.wait(5)
+        try:
+            if replacement_owner is None:
+                client.logout()
+            else:
+                replacement = {**session("replacement-token"), "user": {"id": replacement_owner}}
+                with client._condition:
+                    client._replace(replacement)
+        finally:
+            release.set()
+        with pytest.raises(account.AccountError, match="cancelled"):
+            future.result()
+    assert store.value == replacement
+    assert client.accepted_terms_version() is None
+
+
+def test_accept_terms_does_not_post_after_session_changes_during_renewal():
+    entered, release = threading.Event(), threading.Event()
+
+    def request(method, url, body=None, token=None, timeout=None):
+        assert url == account.BASE_URL + "/v1/auth/refresh"
+        assert token == "private-token"
+        entered.set()
+        assert release.wait(5)
+        return session("rotated-token")
+
+    store = MemoryStore(session(expiry=100))
+    client = account.AccountClient(store=store, request=request, clock=lambda: 1)
+    replacement = session("new-session-for-same-user")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(client.accept_terms, TERMS_VERSION, expected_user_id="user")
+        assert entered.wait(5)
+        try:
+            with client._condition:
+                client._replace(replacement)
+        finally:
+            release.set()
+        with pytest.raises(account.AccountError, match="cancelled"):
+            future.result()
+    assert store.value == replacement
+
+
+@pytest.mark.parametrize("refresh_first", [False, True])
+def test_accept_terms_survives_token_rotation_for_same_account(refresh_first):
+    entered, release = threading.Event(), threading.Event()
+
+    def request(method, url, body=None, token=None, timeout=None):
+        accepting = url.endswith("/terms/accept")
+        if accepting == refresh_first:
+            entered.set()
+            assert release.wait(5)
+        return terms_acceptance() if accepting else session("rotated-token")
+
+    store = MemoryStore(session())
+    client = account.AccountClient(store=store, request=request)
+
+    def accept():
+        return client.accept_terms(TERMS_VERSION)
+
+    first, second = (accept, client.refresh) if refresh_first else (client.refresh, accept)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(first)
+        assert entered.wait(5)
+        try:
+            second()
+        finally:
+            release.set()
+        future.result()
+    assert store.value == {**session("rotated-token"), "terms": terms_acceptance()["terms"]}
+    assert client.accepted_terms_version() == TERMS_VERSION
 
 
 @pytest.mark.parametrize("body,expected", [
