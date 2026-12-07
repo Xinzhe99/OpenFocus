@@ -348,13 +348,14 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
     exec_message = QMessageBox.exec
     active_message = None
 
-    def respond(dialog, title):
-        if title == trans.t('batch_running_title'):
-            competing_dialogs.append((dialog.icon(), dialog.text(), dialog.informativeText()))
+    def respond(dialog):
+        text = dialog.text()
+        if text == trans.t('batch_running_text'):
+            competing_dialogs.append((dialog.icon(), text, dialog.informativeText()))
             dialog.accept()
             return
         buttons = {button.text(): button for button in dialog.buttons()}
-        if title == trans.t('batch_error_title') or (not initial_results and not first_output.exists()):
+        if text == trans.t('batch_error_title') or (not initial_results and not first_output.exists()):
             errors.append(dialog.informativeText())
             dialog.accept()
             loop.quit()
@@ -370,7 +371,7 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
             retry = buttons.get(trans.t('batch_retry_failed'))
             (retry or dialog.button(QMessageBox.StandardButton.Ok)).click()
         else:
-            final_buttons.append((title, set(buttons)))
+            final_buttons.append((text, set(buttons)))
             dialog.button(QMessageBox.StandardButton.Ok).click()
 
     def exec_and_respond(dialog):
@@ -378,8 +379,7 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
         previous_message, active_message = active_message, dialog
         response_timer = QTimer(dialog)
         response_timer.setSingleShot(True)
-        title = dialog.windowTitle()
-        response_timer.timeout.connect(lambda: respond(dialog, title))
+        response_timer.timeout.connect(lambda: respond(dialog))
         response_timer.start(0)
         try:
             return exec_message(dialog)
@@ -426,15 +426,15 @@ def test_batch_summary_retries_only_live_failures(qapp, tmp_path, monkeypatch, c
         assert processed == [(path, 1, False) for path in (*paths, paths[1])]
         assert first_output.read_bytes() == original_content
         assert collision.read_bytes() == b'existing output'
-        final_title, buttons = final_buttons[0]
+        final_text, buttons = final_buttons[0]
         assert trans.t('batch_retry_failed') not in buttons
         assert manager.last_results['total'] == 1
         if cancel_retry:
-            assert final_title == trans.t('compare_cancelled')
+            assert final_text == trans.t('compare_cancelled')
             assert manager.last_results['counts']['cancelled'] == 1
             assert set(output.iterdir()) == {first_output, collision}
         else:
-            assert final_title == trans.t('batch_done_title')
+            assert final_text == trans.t('batch_done_title')
             assert manager.last_results['counts']['success'] == 1
             assert set(output.iterdir()) == {first_output, collision, output / 'capture_second.mp4_2.png'}
     finally:
