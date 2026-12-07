@@ -996,13 +996,14 @@ def test_previous_crash_discovers_profile_fallback_and_preserves_acknowledgement
     monkeypatch.setattr(diagnostics, 'crash_log_path', lambda: None)
     rescued_report = crash_report.previous_crash()
     assert rescued_report.crash_text.startswith('Windows fatal')
-    normal_report = crash_report.previous_crash([rescued_report.key])
-    assert normal_report.crash_text.startswith('Fatal Python') and normal_report.key != rescued_report.key
+    assert crash_report.previous_crash([rescued_report.key]) is None
     legacy_key = hashlib.sha256(name.encode('utf-8')).hexdigest()
     assert crash_report.previous_crash([legacy_key]).key == rescued_report.key
     assert crash_report.previous_crash([legacy_key, rescued_report.key]) is None
     monkeypatch.setattr(diagnostics, 'crash_log_path', lambda: rescued)
-    assert crash_report.previous_crash().key == normal_report.key
+    normal_report = crash_report.previous_crash()
+    assert normal_report.crash_text.startswith('Fatal Python') and normal_report.key != rescued_report.key
+    assert crash_report.previous_crash([legacy_key]) is None
 
 
 def test_previous_crash_skips_unreadable_candidate(tmp_path, monkeypatch):

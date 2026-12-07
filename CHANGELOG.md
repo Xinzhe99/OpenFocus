@@ -5,6 +5,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Show a crash report prompt once per incident and stop prompting about older
+  crashes after a normal exit.
+
 ## [2.1.4] - 2026-12-07
 
 ### Added
