@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -90,7 +91,8 @@ def _extract(path, root, platform):
     return root / _ROOT_NAMES[platform]
 
 
-def build_archive_delta(base, target, output, *, base_tag, target_tag, platform, verify_tree=None):
+def build_archive_delta(base, target, output, *, base_tag, target_tag, platform,
+                        verify_tree=None, baseline_source=None):
     if not delta._valid_tag(base_tag) or not delta._valid_tag(target_tag, preview=True) or base_tag == target_tag:
         raise ValueError("Invalid delta release versions")
     output.mkdir(parents=True, exist_ok=True)
@@ -111,8 +113,14 @@ def build_archive_delta(base, target, output, *, base_tag, target_tag, platform,
             print(f"Skipping {final.name}: {delta_size} bytes for a {full_size}-byte full package")
             return None
         reconstructed = temp / "reconstructed"
-        delta.stage_delta(patch, base_root, reconstructed, base_tag=base_tag,
-                          target_tag=target_tag, platform=platform)
+        if baseline_source is None:
+            delta.stage_delta(patch, base_root, reconstructed, base_tag=base_tag,
+                              target_tag=target_tag, platform=platform)
+        else:
+            shutil.rmtree(target_root)
+            subprocess.run([sys.executable, str(Path(__file__).with_name("verify_release_update.py")),
+                            str(baseline_source), str(base_root), str(target), str(patch),
+                            str(reconstructed)], check=True)
         if verify_tree is not None:
             shutil.move(str(reconstructed), verify_tree)
         patch.replace(final)
@@ -172,6 +180,7 @@ def main():
     build.add_argument("--platform", choices=tuple(delta.EXECUTABLES), required=True)
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--verify-tree", type=Path)
+    build.add_argument("--baseline-source", type=Path)
     bridge = commands.add_parser("bridge")
     bridge.add_argument("--patch", type=Path, required=True)
     bridge.add_argument("--helper", type=Path, required=True)
@@ -180,7 +189,8 @@ def main():
     args = parser.parse_args()
     if args.command == "build":
         build_archive_delta(args.base, args.target, args.output, base_tag=args.from_tag,
-                            target_tag=args.to_tag, platform=args.platform, verify_tree=args.verify_tree)
+                            target_tag=args.to_tag, platform=args.platform, verify_tree=args.verify_tree,
+                            baseline_source=args.baseline_source)
     else:
         build_bridge(args.patch, args.helper, args.output, limit=args.limit)
 

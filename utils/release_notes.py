@@ -9,6 +9,44 @@ import re
 LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl")
 
 RELEASE_NOTES = {
+    "2.1.5": {
+        "en": """- The desktop app shows service announcements and release recommendations. Signed-in users can review and accept updated terms when the service requires it.
+- A crash report prompt appears once per incident and stops appearing after a normal exit.
+- Eligible OpenFocus 2.1.4 installations on Windows x64, macOS with Apple silicon and Linux x86-64 can update in the app with a smaller download.""",
+        "zh": """- 桌面端可显示服务公告和版本推荐。服务要求重新同意条款时，已登录用户可在应用内查看并确认新版条款。
+- 每次崩溃只提示一次崩溃报告，正常退出后不再提示旧的崩溃。
+- Windows x64、Apple 芯片 Mac 和 Linux x86-64 上符合条件的 OpenFocus 2.1.4 可在应用内使用体积更小的增量更新。""",
+        "ja": """- デスクトップアプリにサービスのお知らせとおすすめバージョンが表示されます。サービスから求められた場合、ログイン中のユーザーは改定された利用規約を確認して同意できます。
+- クラッシュレポートの確認は各クラッシュにつき一度だけ表示され、正常終了後は過去の確認が再表示されません。
+- 対応する Windows x64、Apple シリコン搭載 Mac、Linux x86-64 の OpenFocus 2.1.4 では、アプリ内からダウンロード容量の小さい差分更新を利用できます。""",
+        "es": """- La aplicación de escritorio muestra avisos del servicio y versiones recomendadas. Los usuarios con sesión iniciada pueden revisar y aceptar los términos actualizados cuando el servicio lo requiera.
+- La solicitud de un informe de cierre inesperado aparece una vez por incidente y deja de mostrarse después de un cierre normal.
+- Las instalaciones compatibles de OpenFocus 2.1.4 en Windows x64, macOS con Apple Silicon y Linux x86-64 pueden actualizarse desde la aplicación con una descarga más pequeña.""",
+        "de": """- Die Desktop-App zeigt Dienstmeldungen und empfohlene Versionen an. Angemeldete Nutzer können bei Bedarf die aktualisierten Nutzungsbedingungen prüfen und akzeptieren.
+- Die Anfrage für einen Absturzbericht erscheint pro Vorfall einmal. Nach einem normalen Beenden werden keine älteren Abstürze mehr gemeldet.
+- Geeignete OpenFocus-2.1.4-Installationen unter Windows x64, macOS mit Apple-Chip und Linux x86-64 können sich in der App mit einem kleineren Download aktualisieren.""",
+        "fr": """- L’application affiche les annonces du service et les versions recommandées. Les utilisateurs connectés peuvent consulter et accepter les conditions mises à jour lorsque le service l’exige.
+- La demande de rapport de plantage apparaît une fois par incident et cesse de s’afficher après une fermeture normale.
+- Les installations compatibles d’OpenFocus 2.1.4 sous Windows x64, macOS avec puce Apple et Linux x86-64 peuvent se mettre à jour depuis l’application avec un téléchargement plus léger.""",
+        "ru": """- Приложение показывает объявления сервиса и рекомендуемые версии. Пользователи, вошедшие в аккаунт, могут ознакомиться с обновлёнными условиями и принять их, когда этого требует сервис.
+- Запрос на отправку отчёта о сбое появляется один раз для каждого сбоя. После обычного выхода прежние запросы больше не показываются.
+- Совместимые установки OpenFocus 2.1.4 на Windows x64, macOS с чипом Apple и Linux x86-64 можно обновить из приложения с меньшим объёмом загрузки.""",
+        "ko": """- 데스크톱 앱에 서비스 공지와 권장 버전이 표시됩니다. 서비스에서 요구할 경우 로그인한 사용자는 변경된 약관을 검토하고 동의할 수 있습니다.
+- 충돌 보고 안내는 충돌당 한 번만 표시되며, 정상적으로 종료하면 이전 충돌 안내가 다시 표시되지 않습니다.
+- Windows x64, Apple Silicon Mac, Linux x86-64의 지원되는 OpenFocus 2.1.4 설치에서는 앱 안에서 더 작은 파일을 내려받아 업데이트할 수 있습니다.""",
+        "pt": """- O aplicativo para desktop mostra avisos do serviço e versões recomendadas. Usuários conectados podem consultar e aceitar os termos atualizados quando o serviço exigir.
+- O pedido de relatório de falha aparece uma vez por incidente e deixa de aparecer após um encerramento normal.
+- As instalações compatíveis do OpenFocus 2.1.4 no Windows x64, macOS com Apple Silicon e Linux x86-64 podem ser atualizadas pelo aplicativo com um download menor.""",
+        "it": """- L’app desktop mostra gli avvisi del servizio e le versioni consigliate. Gli utenti che hanno effettuato l’accesso possono leggere e accettare i termini aggiornati quando il servizio lo richiede.
+- La richiesta di un rapporto di arresto anomalo appare una volta per evento. Dopo una chiusura normale non vengono più mostrati avvisi per eventi precedenti.
+- Le installazioni compatibili di OpenFocus 2.1.4 su Windows x64, macOS con chip Apple e Linux x86-64 possono aggiornarsi dall’app con un download più piccolo.""",
+        "nl": """- De desktopapp toont servicemeldingen en aanbevolen versies. Ingelogde gebruikers kunnen de bijgewerkte voorwaarden bekijken en accepteren als de dienst dat vereist.
+- De vraag om een crashrapport verschijnt één keer per incident en komt na normaal afsluiten niet meer terug.
+- Geschikte installaties van OpenFocus 2.1.4 op Windows x64, macOS met Apple silicon en Linux x86-64 kunnen vanuit de app bijwerken met een kleinere download.""",
+        "pl": """- Aplikacja wyświetla komunikaty usługi oraz zalecane wersje. Zalogowani użytkownicy mogą przejrzeć i zaakceptować zaktualizowane warunki, gdy wymaga tego usługa.
+- Prośba o raport awarii pojawia się raz dla danego zdarzenia. Po normalnym zamknięciu aplikacji pytania o wcześniejsze awarie nie wracają.
+- Zgodne instalacje OpenFocus 2.1.4 w systemach Windows x64, macOS z układem Apple i Linux x86-64 można zaktualizować z aplikacji, pobierając mniejszy pakiet.""",
+    },
     "2.1.4": {
         "en": """- Unchecked source frames are left out of the preview, sharpness curve and stack exports. Use Match Frame Sizes (Crop Only) to center-crop frames to common dimensions without registration.
 - Export stack videos from the desktop or CLI. Choose frame stride, target duration, holds, repeats and output size. The desktop shows which codecs your encoder supports.
