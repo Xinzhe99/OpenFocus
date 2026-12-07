@@ -72,7 +72,8 @@ def test_desktop_mixed_rgb16_render_publishes_working_icc(qapp, monkeypatch, tmp
     try:
         win.source_manager._start_load_worker(filepaths=[str(p) for p in source_paths], scale=1.0,
                                               non_interactive=True)
-        assert wait_until(lambda: len(win.raw_images) == 2, timeout=18)
+        assert wait_until(lambda: win.source_manager._load_worker is None and len(win.raw_images) == 2,
+                          timeout=18)
         win.set_alignment_method('none')
         win.set_fusion_method('openfocus_b')
         win.set_exposure_match(False)
