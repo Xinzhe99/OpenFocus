@@ -17,9 +17,11 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from utils.app_paths import user_cache_dir, user_data_dir
+from utils.logging_setup import get_logger
 from utils.tls import https_handlers
 
 
+_logger = get_logger(__name__)
 _CONFIG_URL = "https://account.openfocus.top/v1/client-config"
 _REQUEST_TIMEOUT = 10
 _RETRY_SECONDS = 30
@@ -379,7 +381,8 @@ class ClientConfigClient:
                     max_age = _max_age(headers, 0)
                 else:
                     raise ValueError("Unexpected status")
-        except (OSError, HTTPException, ValueError, RecursionError):
+        except (OSError, HTTPException, ValueError, RecursionError) as error:
+            _logger.debug("Client configuration refresh failed (%s)", type(error).__name__)
             return ConfigRefresh(None, _RETRY_SECONDS)
 
         now = self._clock()
