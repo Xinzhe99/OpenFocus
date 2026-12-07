@@ -510,10 +510,10 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
                         for y in range(0, h, step)]
                 has_zero = any(f.result() for f in futs)
             else:
-                has_zero = any(
-                    (check_cancel(), kernels.normalize_gfg_rows(imfu_result, sum_fdms, row_s, min(h, row_s + 128)))[1]
-                    for row_s in range(0, h, 128)
-                )
+                has_zero = False
+                for row_s in range(0, h, 128):
+                    check_cancel()
+                    has_zero |= kernels.normalize_gfg_rows(imfu_result, sum_fdms, row_s, min(h, row_s + 128))
             if has_zero:
                 zero_mask = sum_fdms <= 1e-6
                 for i in np.unique(idm_map[zero_mask]):

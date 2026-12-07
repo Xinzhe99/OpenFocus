@@ -1539,10 +1539,10 @@ def apply_exposure_gain(frame, gain, *, copy=True):
                 codes *= gain_f
                 np.clip(codes, 0.0, limit, out=codes)
                 lut, out = codes.astype(dtype), np.empty(frame.shape, dtype=dtype)
-                if frame.ndim == 2 or frame.flags.c_contiguous:
-                    fn, src, dst = kernels.apply_lut_2d_rows, _2d_view(frame), _2d_view(out)
-                elif frame.shape[2] == 4:
+                if frame.ndim == 3 and frame.shape[2] == 4:
                     fn, src, dst = kernels.apply_lut_bgra_rows, frame, out
+                elif frame.ndim == 2 or frame.flags.c_contiguous:
+                    fn, src, dst = kernels.apply_lut_2d_rows, _2d_view(frame), _2d_view(out)
                 elif _is_bgr_rev(frame):
                     fn, src, dst = kernels.apply_lut_bgr_rev_rows, frame[..., ::-1], out
                 else:

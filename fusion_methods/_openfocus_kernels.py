@@ -167,8 +167,8 @@ def _burt_laplacian_row(gray, reduced, output, y):
     fine_width = gray.shape[1]
     if fine_width == 0:
         return
-    y0 = max(0, y // 2 - (1 if y % 2 == 0 else 0))
-    y1 = min(y0 + 1, height - 1)
+    low_y = y // 2 - (1 if y % 2 == 0 else 0)
+    y0, y1 = max(0, low_y), min(low_y + 1, height - 1)
     wy0 = 1 if y % 2 == 0 else 3
     wy1 = 4 - wy0
     g_row, r0, r1 = gray[y], reduced[y0], reduced[y1]
@@ -329,8 +329,8 @@ def _burt_combine_l0_l5_u32(gray, half_gray, laps, response, y,
                             h0, w0, off1, h2, w2, off2, h3, w3, off3,
                             h4, w4, off4, h5, w5, off5,
                             cya2, cyb2, cya3, cyb3, cya4, cyb4, cya5, cyb5):
-    y0 = max(0, y // 2 - (1 if (y & 1) == 0 else 0))
-    y1 = min(y0 + 1, h0 - 1)
+    low_y = y // 2 - (1 if (y & 1) == 0 else 0)
+    y0, y1 = max(0, low_y), min(low_y + 1, h0 - 1)
     wy0 = np.uint32(1 if (y & 1) == 0 else 3)
     wy1 = np.uint32(4) - wy0
     r0, r1 = half_gray[y0], half_gray[y1]

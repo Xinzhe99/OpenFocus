@@ -436,7 +436,7 @@ def test_perspective_gpu_vram_ttl_and_missing_read_retry(monkeypatch):
     monkeypatch.setattr(
         _perspective_gpu,
         "_verified_program",
-        lambda *args: (None, None, {}, SimpleNamespace(size=0), SimpleNamespace(size=0)),
+        lambda cl, device, *, inverse_map=False: (None, None, {}, SimpleNamespace(size=0), SimpleNamespace(size=0)),
     )
     gpu2 = _perspective_gpu.ExactPerspectiveGpu()
     gpu2._cl = object()

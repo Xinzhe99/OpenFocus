@@ -271,7 +271,13 @@ def _estimate_source(path, cancelled, ext=None):
         with tifffile.TiffFile(path) as tif:
             if not tif.is_dng:
                 count = need_ram = need_disk = 0
-                for entry in tif.pages:
+                entries = iter(tif.pages)
+                while True:
+                    check_cancel()
+                    try:
+                        entry = next(entries)
+                    except StopIteration:
+                        break
                     check_cancel()
                     if getattr(entry, 'is_reduced', False):
                         continue
@@ -595,8 +601,8 @@ def _fail_record(rec, error, finish):
     finish(rec)
 
 
-def _resolve_batch_dest(source, record, output_mode, directory, custom_dir, previous):
-    if previous is None:
+def _resolve_batch_dest(source, record, output_mode, directory, custom_dir, previous, *, recovery_enabled):
+    if not recovery_enabled:
         return custom_dir or output_directory(source, output_mode, directory)
     cur_src = os.path.realpath(source)
     if previous and os.path.normcase(cur_src) != os.path.normcase(previous[0]):
@@ -677,7 +683,8 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                                         try:
                                             dest = _resolve_batch_dest(
                                                 source, records[index], output_mode, directory, custom_dir,
-                                                None if recovery_paths is None else recovery_paths[index])
+                                                None if recovery_paths is None else recovery_paths[index],
+                                                recovery_enabled=recovery_paths is not None)
                                             if skip_same_format and _unchanged(source, ext, max_edge, scale, stopped):
                                                 if stopped():
                                                     break

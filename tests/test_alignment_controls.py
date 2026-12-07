@@ -555,6 +555,47 @@ def test_aligned_preview_pixmap_handles_raw_ndarray_without_name_error(main_wind
     assert pix is not None and not pix.isNull()
 
 
+def test_cancelled_source_preview_cannot_replace_same_key(qapp, monkeypatch):
+    from threading import Event
+
+    from core.workers import AlignedPreviewWorker
+
+    key = ("same preview", {0: 0})
+    frame = np.full((12, 16, 3), 30, np.uint8)
+    original = AlignedPreviewWorker([frame], alignment="none", cache_key=key)
+    replacement = AlignedPreviewWorker([np.full_like(frame, 210)], alignment="none", cache_key=key)
+    computed, release = Event(), Event()
+    published = []
+    compute = original._compute
+
+    def paused_before_return():
+        proxies = compute()
+        computed.set()
+        release.wait()
+        return proxies
+
+    def receive(preview_key, frames):
+        published.append((preview_key, int(frames[0][0, 0, 0])))
+
+    monkeypatch.setattr(original, "_compute", paused_before_return)
+    original.finished_signal.connect(receive)
+    replacement.finished_signal.connect(receive)
+    original.start()
+    try:
+        assert computed.wait(5)
+        original.cancel()
+        replacement.start()
+        assert replacement.wait(5000)
+        qapp.processEvents()
+        assert published == [(key, 210)]
+    finally:
+        release.set()
+        assert original.wait(5000)
+        assert replacement.wait(5000)
+    qapp.processEvents()
+    assert published == [(key, 210)]
+
+
 def test_alignment_area_button_uses_panel_toggle_consistent_theme(qapp):
     from ui.image_panels import _panel_qss, create_source_panel
 

@@ -1062,26 +1062,32 @@ def _make_stub_frame(height: int, width: int, channels: int = 3, dtype=np.uint16
     return SimpleNamespace(shape=(height, width, channels), ndim=3, dtype=dt, size=height * width * channels, nbytes=height * width * channels * dt.itemsize)
 
 
-def _make_fake_merge():
+def _make_fake_merge(monkeypatch, width, channels):
     ev = SimpleNamespace(wait=lambda: None)
-    kern = SimpleNamespace(set_arg=lambda *a: None)
-    kern_call = type("_K", (), {"set_arg": lambda self, *a: None, "__call__": lambda self, *a, **kw: ev})()
+
+    def kern(*args, **kwargs):
+        return ev
+
+    def enqueue_copy(queue, dst, src, **kwargs):
+        if isinstance(dst, np.ndarray):
+            dst.fill(0)
+        return ev
+
     cl_mod = SimpleNamespace(
         mem_flags=SimpleNamespace(READ_ONLY=1, READ_WRITE=2, WRITE_ONLY=4, COPY_HOST_PTR=8),
         Error=RuntimeError,
         Buffer=lambda ctx, flags, size=0, hostbuf=None: SimpleNamespace(size=int(size if size else hostbuf.nbytes), release=lambda: None),
-        enqueue_copy=lambda q, dst, src, **kw: ev,
+        enqueue_copy=enqueue_copy,
     )
-    m = _openfocus_gpu.Merge.__new__(_openfocus_gpu.Merge)
-    m.cl, m.context, m.queue, m.program, m.depth_program = cl_mod, object(), SimpleNamespace(finish=lambda: None), object(), None
-    m.device = SimpleNamespace(host_unified_memory=False, max_work_group_size=256, global_mem_size=8 * GiB, max_mem_alloc_size=2 * GiB)
-    m.kernel = kern_call
-    for name in _openfocus_gpu._MERGE_KERNEL_NAMES:
-        setattr(m, f"{name}_kernel", kern_call)
-    m._merge_acc = m._merge_depth = m._merge_src = None
-    m._merge_src_bytes, m._merge_u16_depth, m._merge_needs_drain = 0, False, False
-    m.acquire, m.release = (lambda should_cancel=None: None), (lambda: None)
-    return m
+    device = SimpleNamespace(host_unified_memory=False, max_work_group_size=256, global_mem_size=8 * GiB, max_mem_alloc_size=2 * GiB)
+    queue = SimpleNamespace(finish=lambda: None)
+    kernels = {name: kern for _, name in _openfocus_gpu._MERGE_KERNEL_ATTRS}
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, "pyopencl", cl_mod)
+        patch.setattr(_openfocus_gpu, "_device", lambda cl: device)
+        patch.setattr(_openfocus_gpu, "_get_or_build_merge_program", lambda cl, dev: (object(), queue, object(), kernels))
+        patch.setattr(_openfocus_gpu, "_get_transfer_queue", lambda cl, dev, ctx: None)
+        return _openfocus_gpu.Merge(width, channels)
 
 
 def test_prepare_gpu_upload_zero_copy_and_fallback(tmp_path):
@@ -1183,7 +1189,7 @@ def test_merge_full_depth_and_begin_merge_4k_8k_admission(monkeypatch, shape):
     monkeypatch.setattr(resource_policy, "probe_memory", lambda *a, **k: snap)
     monkeypatch.setattr(_openfocus_gpu, "_free_vram", lambda _d: (7 * GiB, 8 * GiB))
     monkeypatch.setattr(_openfocus_gpu, "_get_or_build_depth_program", lambda cl, dev, ctx: (object(), {}, {}, {}, False))
-    m, called = _make_fake_merge(), []
+    m, called = _make_fake_merge(monkeypatch, w, c), []
     monkeypatch.setattr(_openfocus_gpu._GpuB, "depth", lambda self, *a, **k: (called.append(True), np.zeros((h, w), np.uint16))[1])
     depth = np.zeros((h, w), np.uint16)
     with resource_policy.process_budget(resource_policy.ProcessBudget(512 * MiB, 6 * GiB, frame_ram=64 * MiB)):
@@ -1208,7 +1214,7 @@ def test_unified_memory_prefetch_and_resident_upload_charging(monkeypatch):
 
     shape = (1024, 1024, 3)
     frame = np.zeros(shape, np.uint16)
-    merge, modes = _make_fake_merge(), []
+    merge, modes = _make_fake_merge(monkeypatch, shape[1], shape[2]), []
     merge.device.host_unified_memory = True
     monkeypatch.setattr(_openfocus_gpu._GpuB, "depth", lambda self, *a, prefetch, live_preview=None: (modes.append(prefetch), frame[..., 0])[1])
     for limits in (71 * MiB, 80 * MiB):
@@ -1224,12 +1230,12 @@ def test_unified_memory_prefetch_and_resident_upload_charging(monkeypatch):
     pw, charged, merges, fixed = _openfocus_gpu._prefetch_window, [], [], {}
     monkeypatch.setattr(_openfocus_gpu, "_prefetch_window", lambda hb, hs, *a, **kw: (charged.append((hs, merges[-1]._merge_ping_pong)), pw(hb, hs, *a, **kw))[1])
     for unified in (False, True):
-        m = _make_fake_merge()
-        m.device.host_unified_memory, m.failed, m.used, m.rows = unified, False, False, s2[0]
+        m = _make_fake_merge(monkeypatch, s2[1], s2[2])
+        m.device.host_unified_memory = unified
         merges.append(m)
-        monkeypatch.setattr(_openfocus_gpu, "Merge", lambda *a, m=m: m)
         charged.clear()
-        with resource_policy.process_budget(resource_policy.ProcessBudget(4 * GiB, 4 * GiB)):
+        with monkeypatch.context() as patch, resource_policy.process_budget(resource_policy.ProcessBudget(4 * GiB, 4 * GiB)):
+            patch.setattr(_openfocus_gpu, "Merge", lambda *a: m)
             openfocus_bc.openfocus_b_impl(frames, depth_override=depth, use_gpu=True)
         assert m.used and not m.failed and len(charged) == 1 and charged[0][1]
         fixed[unified] = charged[0][0]

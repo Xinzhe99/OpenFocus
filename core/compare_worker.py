@@ -202,7 +202,9 @@ def _roi_cache_put(frame, box: tuple[int, int, int, int], arr: np.ndarray) -> No
     with _ROI_CROP_CACHE_LOCK:
         _ROI_CROP_CACHE.pop(fid, None)
         _ROI_CROP_CACHE[fid] = (ref, box, dev_key, arr)
-        while len(_ROI_CROP_CACHE) > 1 and sum(item[3].nbytes for item in _ROI_CROP_CACHE.values()) > _ROI_CROP_CACHE_MAX_BYTES:
+        # A weakref callback can evict an entry under this lock during accounting.
+        while (sum(item[3].nbytes for item in tuple(_ROI_CROP_CACHE.values())) > _ROI_CROP_CACHE_MAX_BYTES
+               and len(_ROI_CROP_CACHE) > 1):
             _ROI_CROP_CACHE.popitem(last=False)
 
 class DisplayWorker(_CancellableWorker):

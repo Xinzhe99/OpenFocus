@@ -88,7 +88,7 @@ def _downscale_for_preview(img):
     return cv2.resize(img, (width, height), interpolation=cv2.INTER_AREA)
 
 
-def _stack_load_failure_info(loader, ok, msg, *, image_load, source, warn_label):
+def _stack_load_failure_info(loader, ok, msg, *, image_load, source, warn_label, failed_count):
     if ok:
         outcome = 'partial_decode'
     elif not image_load:
@@ -101,9 +101,8 @@ def _stack_load_failure_info(loader, ok, msg, *, image_load, source, warn_label)
         outcome = raw if isinstance(raw, str) and raw in LOAD_OUTCOMES else _LOAD_FAILURE_BY_MSG.get(
             text, 'preview_failed' if text.startswith('Could not load source preview:') else 'load_failed')
     details = {'load_outcome': outcome, 'source': source}
-    failed = getattr(loader, 'failed_count', 0) if image_load else 0
-    if isinstance(failed, int) and failed > 0:
-        details['failed_count'] = failed
+    if isinstance(failed_count, int) and failed_count > 0:
+        details['failed_count'] = failed_count
     logger.warning("%s (%s): %s", warn_label, outcome, msg)
     return details
 
@@ -167,17 +166,16 @@ def _registration_process(registration, images, reverse=False, **process_kwargs)
 
 
 def _align_ordered(images, *, method, parameters, downscale_width, exposure_match, use_gpu, defer_warps,
-                   reverse=False, alignment_roi=None, recover_ecc=False, thread_count=0,
+                   reversed_inputs=False, alignment_roi=None, recover_ecc=False, thread_count=0,
                    resource_preference='balanced', should_cancel=None, progress_callback=None, **process_kwargs):
     registration = ImageRegistration(
         method=method, parameters=parameters, downscale_width=downscale_width,
         brightness_reference='last' if exposure_match else 'first', accelerate_ecc=use_gpu,
         defer_warps=defer_warps, alignment_roi=alignment_roi, recover_ecc=recover_ecc)
-    seq = list(reversed(images)) if reverse else images
     aligned = _registration_process(
-        registration, seq, reverse, thread_count=thread_count, resource_preference=resource_preference,
+        registration, images, reversed_inputs, thread_count=thread_count, resource_preference=resource_preference,
         should_cancel=should_cancel, progress_callback=progress_callback, **process_kwargs)
-    return (list(reversed(aligned)) if reverse else aligned), registration
+    return aligned, registration
 
 
 def _raise_if_alpha_disallowed(images, disallowed: bool):
@@ -479,11 +477,14 @@ class StackLoadWorker(_BaseWorker):
                         self.source_icc_profiles = tuple(getattr(self.loader, 'source_icc_profiles', ()))
                     log_action("stack_load.decoded", **frame_details(imgs))
                     image_load = bool(self.folder) or not self.video
-                    if (not ok or (image_load and getattr(self.loader, 'failed_count', 0))) and not self.duplicates_only:
+                    failed_count = getattr(self.loader, 'failed_count', 0) if image_load and ok else 0
+                    if (not ok or failed_count) and not self.duplicates_only:
                         if self.is_cancelled or msg == 'CANCELLED':
                             operation.cancel()
                         else:
-                            operation.fail(**_stack_load_failure_info(self.loader, ok, msg, image_load=image_load, source=source, warn_label="stack load failed"))
+                            operation.fail(**_stack_load_failure_info(
+                                self.loader, ok, msg, image_load=image_load, source=source,
+                                warn_label="stack load failed", failed_count=failed_count))
                     if ok and self.prepare_result is not None and not self.is_cancelled:
                         loaded_images = imgs
                         self.preparing.emit()
@@ -594,14 +595,18 @@ class ROIAlignmentWorker(_BaseWorker):
             self.registration_details = RegistrationDetails()
             self.finished_signal.emit(inputs, time.time() - started)
             return
+        if self.reverse_registration:
+            inputs = list(reversed(inputs))
         aligned_images, registration = _align_ordered(
             inputs, method=self.alignment, parameters=self.registration_parameters,
             downscale_width=self.reg_downscale_width, exposure_match=self.exposure_match,
-            use_gpu=self.use_gpu, defer_warps=True, reverse=self.reverse_registration,
+            use_gpu=self.use_gpu, defer_warps=True, reversed_inputs=self.reverse_registration,
             alignment_roi=self.alignment_roi, output_path=None, thread_count=self.thread_count,
             resource_preference=self.resource_preference, should_cancel=lambda: self.is_cancelled)
         self._raise_if_cancelled()
         self.registration_details = RegistrationDetails(getattr(registration, 'dispatch', ()))
+        if self.reverse_registration:
+            aligned_images = list(reversed(aligned_images))
         self.finished_signal.emit(aligned_images, time.time() - started)
 
 
@@ -620,9 +625,12 @@ class AlignedPreviewWorker(_BaseWorker):
         self.thread_count = self._clamp_thread_count(thread_count or 2, minimum=1, maximum=4)
 
     def run(self):
-        self._run_guard(
-            lambda: None if self.is_cancelled else self.finished_signal.emit(self.cache_key, self._compute()),
-            heavy=False, on_error=lambda exc: self.error_signal.emit(self.cache_key, str(exc)))
+        def publish():
+            aligned = self._compute()
+            self._raise_if_cancelled()
+            self.finished_signal.emit(self.cache_key, aligned)
+
+        self._run_guard(publish, heavy=False, on_error=lambda exc: self.error_signal.emit(self.cache_key, str(exc)))
 
     def _compute(self):
         from core.source_frames import _small, display_image, ensure_preview
@@ -1110,9 +1118,10 @@ class RenderWorker(_BaseWorker):
         try:
             images, registration = _align_ordered(
                 images, method=self.alignment, parameters=self.registration_parameters, downscale_width=self.reg_downscale_width,
-                exposure_match=self.exposure_match, use_gpu=self.use_gpu, defer_warps=self._defer_warps, reverse=self._reverse_registration,
-                alignment_roi=effective_roi, recover_ecc=self.need_fusion and 'ecc' in self.alignment,
-                thread_count=self.thread_count, resource_preference=self.resource_preference,
+                exposure_match=self.exposure_match, use_gpu=self.use_gpu, defer_warps=self._defer_warps,
+                reversed_inputs=self._reverse_registration, alignment_roi=effective_roi,
+                recover_ecc=self.need_fusion and 'ecc' in self.alignment, thread_count=self.thread_count,
+                resource_preference=self.resource_preference,
                 should_cancel=should_cancel, progress_callback=self.progress_signal.emit)
         except RejectedAlignmentFrame as error:
             if self.alignment_report is None:
@@ -1384,9 +1393,11 @@ class BatchImportWorker(_BaseWorker):
                     len(entries), entries[0][1].shape if entries else None, str(entries[0][1].dtype) if entries else None)
         if self.is_cancelled:
             return
-        if not ok or loader.failed_count:
+        failed_count = loader.failed_count
+        if not ok or failed_count:
             self._load_failure_details = _stack_load_failure_info(
-                loader, ok, message, image_load=True, source='folder', warn_label="batch stack import failed")
+                loader, ok, message, image_load=True, source='folder', warn_label="batch stack import failed",
+                failed_count=failed_count)
             self.stack_loaded.emit(self.folder_path or "", [], message or "load failed")
             return False
         self.stack_loaded.emit(self.folder_path or "", entries, "")
@@ -1769,10 +1780,14 @@ class BatchWorker(_BaseWorker):
 
     def _align_batch_frames(self, images, alignment, *, defer_warps, reverse=False):
         reg_width = self._registration_width(images)
+        if reverse:
+            images = list(reversed(images))
         aligned, _ = _align_ordered(
             images, method=alignment, parameters=self.registration_parameters, downscale_width=reg_width,
-            exposure_match=self.exposure_match, use_gpu=self.use_gpu, defer_warps=defer_warps, reverse=reverse,
+            exposure_match=self.exposure_match, use_gpu=self.use_gpu, defer_warps=defer_warps, reversed_inputs=reverse,
             thread_count=self.thread_count, resource_preference=self.resource_preference, should_cancel=lambda: self.is_cancelled)
+        if reverse:
+            aligned = list(reversed(aligned))
         return aligned, reg_width
 
     def _run_batch_fusion(self, fusion, method, params, frames, *, origin, steps, registration_width,

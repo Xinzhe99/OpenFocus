@@ -35,8 +35,8 @@ def _metadata():
     return exif.tobytes()
 
 
-def _intercept_fdopen(monkeypatch, on_write):
-    original = image_utils.os.fdopen
+def _intercept_output_writes(monkeypatch, on_write):
+    atomic_temp_write = image_utils.atomic_temp_write
 
     class ObservedOutput:
         def __init__(self, handle):
@@ -55,8 +55,25 @@ def _intercept_fdopen(monkeypatch, on_write):
         def __getattr__(self, name):
             return getattr(self.handle, name)
 
-    monkeypatch.setattr(image_utils.os, 'fdopen',
-                        lambda *args, **kwargs: ObservedOutput(original(*args, **kwargs)))
+    def intercept_atomic_write(path, writer, *, mode=None, **kwargs):
+        def write_stream(handle, part):
+            return writer(ObservedOutput(handle), part)
+
+        def write_path(part):
+            def open_output(file, mode='r', *args, **kwargs):
+                handle = open(file, mode, *args, **kwargs)
+                if file == part and mode == 'wb':
+                    return ObservedOutput(handle)
+                return handle
+
+            with monkeypatch.context() as scoped:
+                scoped.setattr(image_utils, 'open', open_output, raising=False)
+                return writer(part)
+
+        observed_writer = write_path if mode is None else write_stream
+        return atomic_temp_write(path, observed_writer, mode=mode, **kwargs)
+
+    monkeypatch.setattr(image_utils, 'atomic_temp_write', intercept_atomic_write)
 
 
 @pytest.fixture
@@ -228,7 +245,7 @@ def test_cancel_after_output_starts_preserves_destination(
     previous = b'previous complete export'
     path.write_bytes(previous)
     cancelled = Event()
-    _intercept_fdopen(monkeypatch, lambda _data: cancelled.set())
+    _intercept_output_writes(monkeypatch, lambda _data: cancelled.set())
     image = np.full((29, 19, 3), 40001, np.uint16)
     with pytest.raises(RegistrationCancelled):
         image_utils.imwrite_auto(path, image, image_utils.get_imwrite_params(extension) + extra_params,
@@ -433,7 +450,7 @@ def test_baseline_jpeg_writes_real_codec_blocks_with_bounded_conversion(
     def refuse_full_copy(self, *args, **kwargs):
         pytest.fail('JPEG encoding tried to copy a complete Pillow pixel image')
 
-    _intercept_fdopen(monkeypatch, lambda data: writes.append(len(data)))
+    _intercept_output_writes(monkeypatch, lambda data: writes.append(len(data)))
     monkeypatch.setattr(cv2, 'cvtColor', convert)
     monkeypatch.setattr(Image.Image, '_copy', refuse_full_copy)
     monkeypatch.setattr(Image.Image, 'copy', refuse_full_copy)
@@ -682,7 +699,7 @@ def test_advanced_opencv_jpeg_flags_preserve_real_codec_output(
     profile = _srgb_profile()
     path = tmp_path / '高级编码.jpg'
     observed = []
-    _intercept_fdopen(monkeypatch, observed.append)
+    _intercept_output_writes(monkeypatch, observed.append)
     assert image_utils.imwrite_auto(path, pixels, params, exif=_metadata(), icc_profile=profile)
     np.testing.assert_array_equal(_read_pixels(path), cv2.imdecode(reference, cv2.IMREAD_UNCHANGED))
     np.testing.assert_array_equal(pixels, expected_source)

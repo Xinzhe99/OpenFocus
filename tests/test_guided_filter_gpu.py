@@ -348,6 +348,22 @@ def test_gfg_zero_weight_fallback_uses_first_frame(monkeypatch, dtype):
     np.testing.assert_array_equal(result, expected)
 
 
+def test_gfg_serial_normalizes_rows_after_zero_weight_strip(monkeypatch):
+    if gfg_fgf._load_kernels() is None:
+        pytest.skip("requires Numba CPU kernels")
+
+    frames = [np.full((129, 19, 3), value, np.uint8) for value in (200, 20)]
+    monkeypatch.setattr(gfg_fgf, "gfg_focus_map", lambda gray, *_: np.zeros_like(gray))
+
+    def guided_weights(_gray, mask, *_):
+        weights = np.zeros_like(mask)
+        weights[-1] = 0.5
+        return weights
+
+    monkeypatch.setattr(gfg_fgf, "_run_guided_filter", guided_weights)
+    np.testing.assert_array_equal(gfgfgf_impl(frames, thread_count=1), frames[0])
+
+
 def test_gfg_depth_map_matches_reference(monkeypatch):
     frames = _stack(np.uint8, 3, shape=(33, 39), count=4, seed=4029)
     idx_fast = compute_focus_index(frames, "gfgfgf", {"kernel_size": 7})

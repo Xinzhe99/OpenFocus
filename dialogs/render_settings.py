@@ -228,7 +228,11 @@ class RenderSettingsDialog(QDialog):
     def _show_sharpen_controls(self, enabled):
         self._sharpen_controls.setVisible(enabled)
         if enabled and self.isVisible():
-            QTimer.singleShot(0, lambda: self._sharpen_controls.isVisible() and self._scroll.ensureWidgetVisible(self._sharpen_controls))
+            QTimer.singleShot(0, self._reveal_sharpen_controls)
+
+    def _reveal_sharpen_controls(self):
+        if self._sharpen_controls.isVisible():
+            self._scroll.ensureWidgetVisible(self._sharpen_controls)
 
     def retranslate(self):
         for group, title_key in self._sections:

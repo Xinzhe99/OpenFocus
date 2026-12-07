@@ -231,7 +231,9 @@ def test_native_depth_feather_and_fixture_parity():
 
     with np.load(_FIXTURES / "openfocus_native_color_depth.npz", allow_pickle=False) as cdata:
         for dtype, key in [(np.uint8, "rgb8"), (np.uint16, "rgb16")]:
-            c_frames = [np.random.default_rng(9001).integers(0, np.iinfo(dtype).max + 1, size=(512, 512, 3), dtype=dtype) for _ in range(4)]
+            rng = np.random.default_rng(9001)
+            c_frames = [rng.integers(0, np.iinfo(dtype).max + 1, size=(512, 512, 3), dtype=dtype)
+                        for _ in range(4)]
             np.testing.assert_array_equal(depth_map(c_frames, None, 17, 6, None, thread_count=1, return_codes=True, half_resolution=True), cdata[key])
 
     with np.load(_FIXTURES / "openfocus_native_odd_depth_expand.npz", allow_pickle=False) as edata:

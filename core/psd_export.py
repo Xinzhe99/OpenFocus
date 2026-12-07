@@ -410,7 +410,8 @@ def _write_psd_stream(
             for plane in planes:
                 _check_cancelled(cancelled)
                 counts, packed = _encode_rle_plane(plane, executor=executor, cancelled=cancelled, count_dtype=count_dtype)
-                if not large_format and (ch_len := 2 + len(counts) + len(packed)) > _PSD_V1_MAX_U32:
+                ch_len = 2 + len(counts) + len(packed)
+                if not large_format and ch_len > _PSD_V1_MAX_U32:
                     raise ValueError("Layered PSD v1 exceeds 4 GiB limit; please save with the .psb extension")
                 stream.write(rle_header + counts + packed)
                 layer_ch_lens.append(ch_len)

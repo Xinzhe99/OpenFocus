@@ -324,7 +324,12 @@ def test_homography_flann_fallback_and_cancel_variants(monkeypatch):
     kps = tuple([filler] * tail_start + tail_kps + [filler] * (n_des - tail_start - len(tail_kps)))
     des = np.broadcast_to(np.zeros(128, np.float32), (n_des, 128))
     monkeypatch.setattr(cv2, 'SIFT_create', lambda: type('S', (), {'detectAndCompute': lambda s, i, m: (kps, des)})())
-    monkeypatch.setattr(cv2, 'FlannBasedMatcher', lambda *_: type('F', (), {'knnMatch': lambda *a: (_ for _ in ()).throw(cv2.error('flann err'))})())
+
+    class FailingFlann:
+        def knnMatch(self, query, train, k):
+            raise cv2.error('flann err')
+
+    monkeypatch.setattr(cv2, 'FlannBasedMatcher', lambda *_: FailingFlann())
 
     lock, cancel_req = Lock(), Event()
     active, chunk_calls, chunk_sizes = 0, 0, []
@@ -596,10 +601,16 @@ def test_cancel_after_final_native_warp_and_failure_never_publish(method, monkey
     target, fn = (oa, 'apply_alignment') if method == 'openfocus' else (cv2, 'warpPerspective')
     orig = getattr(target, fn)
     frames, _ = _shifted_stack(size=(96, 128), n=2)
-    monkeypatch.setattr(target, fn, lambda img, tfm, *a, **k: (
-        r := orig(img, tfm, *a, **k),
-        cancelled.set() if (method == 'openfocus' and tfm.source_index == len(frames) - 1) or (method != 'openfocus' and k.get('flags', 0) & cv2.INTER_LANCZOS4) else None,
-        r)[2])
+
+    def cancel_after_warp(image, transform, *args, **kwargs):
+        result = orig(image, transform, *args, **kwargs)
+        is_final = (transform.source_index == len(frames) - 1 if method == 'openfocus'
+                    else kwargs.get('flags', 0) & cv2.INTER_LANCZOS4)
+        if is_final:
+            cancelled.set()
+        return result
+
+    monkeypatch.setattr(target, fn, cancel_after_warp)
     dest = tmp_path / 'aligned'
     with pytest.raises(RegistrationCancelled):
         ImageRegistration(method).process(frames, output_path=str(dest), thread_count=1, should_cancel=cancelled.is_set)

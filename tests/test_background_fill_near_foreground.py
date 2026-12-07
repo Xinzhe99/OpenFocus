@@ -1,6 +1,7 @@
 """Auto background with a known focus direction: the near foreground stays
 as stacked (core/background_fill.py, core/focus_order.py)."""
 from contextlib import nullcontext
+from dataclasses import replace
 import json
 import subprocess
 from types import SimpleNamespace
@@ -275,18 +276,32 @@ def test_metadata_probe_gracefully_falls_back_on_process_or_decoding_failure(mon
     assert focus_order.order_by_focus(paths) == (paths, None)
 
 
-def test_retouch_reads_the_direction_only_for_matching_sources(monkeypatch):
-    monkeypatch.setattr(focus_order, "focus_near_end", lambda paths, **kwargs: 0)
-    frames = [SimpleNamespace(name="a.ORF"), SimpleNamespace(name="b.ORF")]
-    doc = SimpleNamespace(frames=frames,
-                          context=SimpleNamespace(source_paths=("/x/a.ORF", "/x/b.ORF")))
-    assert RetouchDocument._focus_near_end(doc) == 0
-    doc.context.source_paths = ("/x/b.ORF", "/x/a.ORF")          # not these frames
-    assert RetouchDocument._focus_near_end(doc) is None
-    doc.context.source_paths = ("/x/a.ORF",)                     # frame count differs
-    assert RetouchDocument._focus_near_end(doc) is None
-    doc.context.source_paths = ()
-    assert RetouchDocument._focus_near_end(doc) is None
+def test_retouch_reads_the_direction_only_for_matching_sources(scene, monkeypatch):
+    doc = _retouch(scene)
+    paths = doc.context.source_paths
+    metadata_paths, directions = [], []
+
+    def read_direction(probe_paths, *, cancelled):
+        metadata_paths.append(probe_paths)
+        assert cancelled is should_cancel
+        return 0
+
+    def stop_after_preparation(*args, near_end, **kwargs):
+        directions.append(near_end)
+        raise bf.BackgroundFillCancelled
+
+    def should_cancel():
+        return False
+
+    monkeypatch.setattr(focus_order, "focus_near_end", read_direction)
+    monkeypatch.setattr(bf, "replace_background", stop_after_preparation)
+    for source_paths in (paths, paths[::-1], paths[:-1], ()):
+        doc.context = replace(doc.context, source_paths=source_paths)
+        assert doc.auto_background(cancelled=should_cancel) == "cancelled"
+
+    assert metadata_paths == [tuple(paths)]
+    assert directions == [0, None, None, None]
+    assert not doc.can_undo
 
 
 def _retouch(scene):

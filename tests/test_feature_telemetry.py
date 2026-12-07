@@ -1387,23 +1387,42 @@ def test_flush_sync_inflight_and_single_deadline_across_chained_batches():
 def test_cli_exit_waits_for_chained_followup_batch(tmp_path, monkeypatch, delay_successor):
     from core import cli
 
-    first_started, release_first = threading.Event(), threading.Event()
-    successor_delayed, second_done = threading.Event(), threading.Event()
-    attempts: list[int] = []
+    first_started = threading.Event()
+    followup_queued = threading.Event()
+    release_first = threading.Event()
+    successor_delayed = threading.Event()
+    sent_batches: list[set[tuple[str, str | None]]] = []
 
     def send(batch):
-        attempts.append(len(batch["events"]))
-        if len(attempts) == 1:
+        if not sent_batches:
             first_started.set()
-            assert release_first.wait(5.0)
-            return True
-        time.sleep(0.05 if delay_successor else 0.15)
-        second_done.set()
+            release_first.wait()
+        else:
+            time.sleep(0.05 if delay_successor else 0.15)
+        sent_batches.append({(event["feature"], event["fusion_method"]) for event in batch["events"]})
         return True
 
     telemetry = _make_reporter(sender=send, flush_threshold=2)
     monkeypatch.delenv(ft.DISABLE_ENV_VAR, raising=False)
     monkeypatch.setattr(ft, "_SINGLETON", telemetry)
+    record = telemetry.record
+    flush_sync = telemetry.flush_sync
+
+    def observe_record(**event):
+        accepted = record(**event)
+        if accepted and telemetry.pending_count() >= 2:
+            followup_queued.set()
+        return accepted
+
+    def flush_at_exit(*, timeout):
+        assert first_started.wait(timeout), "the first batch never reached the sender"
+        assert followup_queued.is_set() and telemetry.pending_count() >= 2, "the follow-up batch was not queued"
+        assert not sent_batches, "the first batch was released before the follow-up was queued"
+        release_first.set()
+        return flush_sync(timeout=timeout)
+
+    monkeypatch.setattr(telemetry, "record", observe_record)
+    monkeypatch.setattr(telemetry, "flush_sync", flush_at_exit)
 
     configs, inputs = {}, []
     for idx, (method, align) in enumerate((("dct", "none"), ("gfgfgf", "ecc"))):
@@ -1429,29 +1448,21 @@ def test_cli_exit_waits_for_chained_followup_batch(tmp_path, monkeypatch, delay_
 
         monkeypatch.setattr(threading.Thread, "start", delayed_successor_start)
 
-    release_timer: threading.Thread | None = None
     try:
-        def _release_when_followup_buffered() -> None:
-            if first_started.wait(10.0):
-                wait_until(lambda: telemetry.pending_count() >= 2, timeout=10.0)
-                time.sleep(0.05)
-                release_first.set()
-
-        release_timer = threading.Thread(target=_release_when_followup_buffered, daemon=True)
-        release_timer.start()
         rc = cli.run_cli([
             "-i", *inputs, "--output-dir", str(tmp_path / "out"),
             "--config", str(config_path), "--experimental", "--depth-map", "--cpu", "-t", "1",
         ])
-        assert rc == 0 and second_done.is_set() and len(attempts) >= 2 and telemetry.pending_count() == 0
+        assert rc == 0
+        batches_at_exit = tuple(sent_batches)
+        assert len(batches_at_exit) >= 2, "CLI returned before both telemetry batches were sent"
+        assert ("depth_map", "dct") in batches_at_exit[0]
+        assert ("depth_map", "gfgfgf") in batches_at_exit[1]
+        assert telemetry.pending_count() == 0
         if delay_successor:
             assert successor_delayed.is_set()
-        else:
-            assert sum(attempts) >= 4
     finally:
         release_first.set()
-        if release_timer is not None:
-            release_timer.join(timeout=2.0)
         telemetry.shutdown(timeout=2.0)
 
 

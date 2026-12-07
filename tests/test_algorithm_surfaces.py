@@ -54,7 +54,7 @@ def algorithm_host(qapp, extension, monkeypatch):
                  "set_fusion_parameters", "registration_parameters_for",
                  "set_registration_parameters", "refresh_algorithm_parameters",
                  "refresh_registration_parameters", "brightness_option_for",
-                 "_set_brightness_option", "set_exposure_match", "set_base_correct",
+                 "set_brightness_option", "_set_brightness_option", "set_exposure_match", "set_base_correct",
                  "_set_fusion_option_available", "_sync_brightness_checkboxes", "_capture_parameter_state",
                  "_restore_parameter_state", "_restore_scope", "reset_parameter_memories",
                  "_mark_project_setting_changed", "_mark_project_dirty", "_update_project_title"):

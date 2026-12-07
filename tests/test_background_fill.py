@@ -727,7 +727,8 @@ def test_retouch_from_a_retouched_output_uses_the_stacked_result(scene, soft_res
 
 
 def test_stacked_source_follows_retouches_back_to_the_stack():
-    from controllers.output_manager import OutputManager, OutputRecord
+    from PyQt6.QtWidgets import QListWidgetItem
+    from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputManager, OutputRecord
     frames = (SimpleNamespace(image=np.zeros((4, 4, 3), np.uint8)),)
     context = SimpleNamespace(frames=frames)
     image = np.zeros((8, 8, 3), np.uint16)
@@ -739,10 +740,13 @@ def test_stacked_source_follows_retouches_back_to_the_stack():
     other = OutputRecord.create(image.copy(), "other", context=SimpleNamespace(
         frames=(SimpleNamespace(image=np.zeros((4, 4, 3), np.uint8)),)), kind="retouch",
         parent_id=stack.output_id)
-    records = [second, first, stack, other]
+    items = []
+    for record in (second, first, stack, other):
+        item = QListWidgetItem()
+        item.setData(OUTPUT_RECORD_ROLE, record)
+        items.append(item)
     manager = OutputManager.__new__(OutputManager)
-    manager.window = SimpleNamespace(output_list=SimpleNamespace(count=lambda: len(records)))
-    manager.record_for_row = lambda row: records[row]
+    manager.window = SimpleNamespace(output_list=SimpleNamespace(count=lambda: len(items), item=items.__getitem__))
     assert manager.stacked_source(second) is stack
     assert manager.stacked_source(first) is stack
     assert manager.stacked_source(stack) is None          # already the stacked result

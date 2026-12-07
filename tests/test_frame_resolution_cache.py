@@ -149,7 +149,7 @@ def test_source_frame_keeps_ram_fallback_on_cache_unavailability(tmp_path, monke
     frame = _source(tmp_path)
     calls = _count_decodes(monkeypatch)
     if failure_mode == 'disabled_budget':
-        monkeypatch.setattr(cache_module, '_frame_need', lambda _frames: 1 << 60)
+        monkeypatch.setattr(cache_module, '_lazy_frame_stats', lambda _frames: (1 << 60, frame.nbytes))
     elif failure_mode == 'write_error':
         monkeypatch.setattr(frame_storage, 'store_frame', lambda *_a, **_kw: (_ for _ in ()).throw(OSError('scratch unavailable')))
     else:
@@ -241,10 +241,10 @@ def test_processed_scope_disables_or_degrades_cleanly(tmp_path, monkeypatch, mod
     counter = []
     processed = _processed(_source(tmp_path), counter)
     if mode == 'budget':
-        monkeypatch.setattr(cache_module, '_frame_need', lambda _frames: 1 << 60)
+        monkeypatch.setattr(cache_module, '_lazy_frame_stats', lambda _frames: (1 << 60, processed.nbytes))
     else:
         monkeypatch.setattr(frame_storage, 'store_frame', lambda *_a, **_kw: (_ for _ in ()).throw(OSError('scratch unavailable')))
-    with cache_module.render_scope([processed]) as cache:
+    with cache_module.render_scope([processed]) as cache, _bound([processed]):
         processed.full_resolution()
         assert (cache.enabled is False) if mode == 'budget' else (cache.degraded is True)
         processed.full_resolution()
@@ -375,10 +375,17 @@ def test_cache_discards_unpublished_store_on_cancellation(monkeypatch):
     assert cache._used == 0 and not cache._entries
 
 
-@pytest.mark.parametrize('method', ['openfocus_a', 'openfocus_c'])
-def test_whole_cpu_fusion_reuses_existing_snapshots_without_new_writes(tmp_path, monkeypatch, method):
+@pytest.mark.parametrize('method, force_numba', [
+    pytest.param('openfocus_a', False, id='openfocus_a'),
+    pytest.param('openfocus_c', False, id='openfocus_c'),
+    pytest.param('openfocus_c', True, id='openfocus_c-numba'),
+])
+def test_whole_cpu_fusion_reuses_existing_snapshots_without_new_writes(tmp_path, monkeypatch, method, force_numba):
     from core.multi_focus_fusion import MultiFocusFusion
     from utils.performance_profile import PerformanceProfile, active
+
+    if force_numba:
+        monkeypatch.setattr('core._native.load_native', lambda: None)
 
     frames = [_source(tmp_path, f'source-{i}.png', value) for i, value in enumerate((12, 64, 220))]
     eager = [frame.full_resolution().copy() for frame in frames]

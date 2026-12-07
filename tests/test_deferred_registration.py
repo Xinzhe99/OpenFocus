@@ -109,9 +109,11 @@ def test_render_registration_direction_preserves_source_order(
     worker = workers.RenderWorker(frames, algorithm=algorithm, alignment=alignment,
                                   sort_mode=sort_mode, thread_count=1)
     seen = []
-    def register(images, should_cancel=None):
+
+    def process(_registration, images, **kwargs):
         seen.extend(int(image[0, 0]) for image in images)
-        return images, 0.0
+        return images
+
     def fuse(images, should_cancel=None, progress_callback=None):
         assert [int(image[0, 0]) for image in images] == [0, 1, 2]
         fusion = MultiFocusFusion(algorithm=algorithm, sort_mode=worker.sort_mode)
@@ -119,7 +121,7 @@ def test_render_registration_direction_preserves_source_order(
         assert [int(image[0, 0]) for image in sorted_images] == (
             [2, 1, 0] if sort_mode == 'desc' else [0, 1, 2])
         return images[0], 'CPU', 0.0
-    monkeypatch.setattr(worker, '_run_registration', register)
+    monkeypatch.setattr(registration.ImageRegistration, 'process', process)
     monkeypatch.setattr(worker, '_run_fusion', fuse)
     published = _run_worker(worker)
     assert seen == expected
@@ -172,6 +174,31 @@ def test_reverse_registration_failure_names_original_frame(qapp):
         worker._run_admitted()
     assert raised.value.frame_index == 2
     assert not published
+
+
+@pytest.mark.parametrize('collect_report', [False, True])
+def test_reverse_registration_reports_ecc_recovery_in_source_order(qapp, monkeypatch, collect_report):
+    from core import workers
+
+    frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
+    worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
+                                  sort_mode='desc', thread_count=1, collect_alignment_report=collect_report)
+
+    def recover(engine, images, **kwargs):
+        row = {'method': 'ecc', 'status': 'fallback', 'frame_index': 2, 'reference_index': 0}
+        engine.ecc_recovery_report = [row]
+        if (report := registration.alignment_report.get()) is not None:
+            report.append(dict(row, reason='ECC failed to converge'))
+        return images
+
+    monkeypatch.setattr(registration.ImageRegistration, 'process', recover)
+    monkeypatch.setattr(worker, '_run_fusion', lambda images, **kwargs: (images[0], 'CPU', 0.0))
+    assert len(_run_worker(worker)) == 1
+    expected = {'method': 'ecc', 'status': 'fallback', 'frame_index': 0, 'reference_index': 2}
+    if collect_report:
+        expected['reason'] = 'ECC failed to converge'
+    assert worker.alignment_report == [expected]
+    assert worker.alignment_report_provenance == 'fresh'
 
 
 @pytest.mark.parametrize('method', ['homography', 'ecc', 'both', 'openfocus'])
@@ -238,40 +265,37 @@ def test_cancelled_reverse_registration_does_not_publish_or_cache(qapp, monkeypa
 def test_reverse_cache_plan_binds_names_and_sources_in_registration_order(qapp, tmp_path, monkeypatch):
     from core import workers
     from utils import align_cache
-    frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
-    request = dict(mode='load', save=True, folder=str(tmp_path),
-                   filenames=['a.png', 'b.png', 'c.png'], identity={})
-    worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
-                                  sort_mode='desc', thread_count=1, disk_cache=request)
-    worker._cache_source_images = list(reversed(frames))
-    worker._alignment_plan = object()
-    seen = []
-    def save(folder, names, plan, sources, identity, should_cancel, registration_dispatch):
-        seen.append((names, [int(source[0, 0]) for source in sources], dict(identity)))
-    monkeypatch.setattr(align_cache, 'save_alignment_plan', save)
-    worker._save_cached_alignment(list(reversed(frames)))
-    assert seen[0][0] == ['c.png', 'b.png', 'a.png']
-    assert seen[0][1] == [2, 1, 0]
-    assert seen[0][2]['registration_order'] == 'reverse-v1'
-    plan = worker._alignment_plan
-    def load(folder, names, sources, identity, should_cancel, with_dispatch):
-        assert names == seen[0][0]
-        assert [int(source[0, 0]) for source in sources] == seen[0][1]
-        assert identity == seen[0][2]
-        assert with_dispatch
-        return plan, ()
-    monkeypatch.setattr(align_cache, 'load_alignment_plan', load)
-    monkeypatch.setattr(registration, 'apply_alignment_plan',
-                        lambda sources, plan, **kwargs: list(sources))
-    cached = worker._load_cached_alignment()
-    assert [int(source[0, 0]) for source in cached] == [2, 1, 0]
-    assert worker.registration_details.reuse == 'disk_plan'
-    assert worker.registration_details.dispatch == ()
-    assert worker.alignment_reused is False  # The caller marks a completed cache hit.
-    asc = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
-                               sort_mode='asc', thread_count=1, disk_cache=request)
-    asc._prepare_cache_identity()
-    assert 'registration_order' not in asc.disk_cache['identity']
+
+    frames = [np.full((16, 16, 3), value, np.uint16) for value in (1000, 2000, 3000)]
+    sources = _sources(tmp_path, frames)
+    names = [Path(source.path).name for source in sources]
+    request = dict(mode='load', save=True, folder=str(tmp_path), filenames=names, identity={})
+    parameters = {'max_shift_x_ratio': 0.0, 'max_shift_y_ratio': 0.0, 'magnification': 0.0, 'auto_crop': False}
+
+    def render(sort_mode):
+        worker = workers.RenderWorker(sources, algorithm='openfocus_b', alignment='openfocus',
+            sort_mode=sort_mode, registration_parameters=parameters, thread_count=1, use_gpu=False,
+            need_fusion=False, disk_cache=request)
+        published, = _run_worker(worker)
+        assert [_original(frame) for frame in published[0]] == sources
+        return worker, published[0]
+
+    cold, registered = render('desc')
+    assert cold.alignment_computed and not cold.alignment_reused
+    identity = cold.disk_cache['identity']
+    assert identity['registration_order'] == 'reverse-v1'
+    plan = align_cache.load_alignment_plan(str(tmp_path), names[::-1], sources[::-1], identity=identity)
+    assert plan is not None and plan == cold._alignment_plan
+
+    asc, _ = render('asc')
+    assert asc.alignment_computed and 'registration_order' not in asc.disk_cache['identity']
+
+    monkeypatch.setattr(registration.ImageRegistration, 'process', _forbidden('missed descending plan cache'))
+    warm, cached = render('desc')
+    assert warm.alignment_reused and warm.registration_details.reuse == 'disk_plan'
+    for original, fresh, restored in zip(frames, registered, cached):
+        np.testing.assert_array_equal(source_frames.resolve_frame(fresh), original)
+        np.testing.assert_array_equal(source_frames.resolve_frame(restored), original)
 
 
 def test_batch_reverse_registration_keeps_export_names(qapp, tmp_path, monkeypatch):

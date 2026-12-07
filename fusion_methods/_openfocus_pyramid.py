@@ -294,8 +294,9 @@ def _reconstruct_rows_flat(horizontal, target, coarse_height, origin, start, sto
 
 
 @njit(nogil=True)
-def _detail_weight_impl(horizontal, src, weight, coarse_height, factor, is_raw, origin, start, stop):
+def _detail_weight_impl(horizontal, src, target, weight, coarse_height, factor, origin, start, stop):
     height, width, channels = src.shape
+    is_raw = target is None
     for y in range(start, stop):
         top, odd, first, last, r0, w0, w1, w2, w3, w4 = _row_tap_params(y, coarse_height, origin)
         weights = _ODD if odd else _EVEN
@@ -305,10 +306,10 @@ def _detail_weight_impl(horizontal, src, weight, coarse_height, factor, is_raw, 
                 weight[y, x] = 0
         elif first == 0 and last == 5 and channels == 3 and width > 2 and not is_y_border:
             r1, r2, r3, r4 = r0 + 1, r0 + 2, r0 + 3, r0 + 4
-            if not is_raw:
+            if target is not None:
                 for c in range(3):
                     lo = _lo5_3d(horizontal, r0, r1, r2, r3, r4, 0, c, w0, w1, w2, w3, w4)
-                    src[y, 0, c] = np.float32(np.float32(src[y, 0, c] - lo) / np.float32(lo + _POINT_ONE))
+                    target[y, 0, c] = np.float32(np.float32(src[y, 0, c] - lo) / np.float32(lo + _POINT_ONE))
             weight[y, 0] = 0
             for x in range(1, width - 1):
                 strength = _ZERO
@@ -316,15 +317,15 @@ def _detail_weight_impl(horizontal, src, weight, coarse_height, factor, is_raw, 
                     lo = _lo5_3d(horizontal, r0, r1, r2, r3, r4, x, c, w0, w1, w2, w3, w4)
                     sv = np.float32(src[y, x, c]) * factor if is_raw else src[y, x, c]
                     v = np.float32(np.float32(sv - lo) / np.float32(lo + _POINT_ONE))
-                    if not is_raw:
-                        src[y, x, c] = v
+                    if target is not None:
+                        target[y, x, c] = v
                     strength = np.float32(strength + abs(v))
                 weight[y, x] = min(65535, int(np.float32(strength * _W_SCALE)))
             xm = width - 1
-            if not is_raw:
+            if target is not None:
                 for c in range(3):
                     lo = _lo5_3d(horizontal, r0, r1, r2, r3, r4, xm, c, w0, w1, w2, w3, w4)
-                    src[y, xm, c] = np.float32(np.float32(src[y, xm, c] - lo) / np.float32(lo + _POINT_ONE))
+                    target[y, xm, c] = np.float32(np.float32(src[y, xm, c] - lo) / np.float32(lo + _POINT_ONE))
             weight[y, xm] = 0
         else:
             total = np.float32(0)
@@ -340,8 +341,8 @@ def _detail_weight_impl(horizontal, src, weight, coarse_height, factor, is_raw, 
                     lower = _lo_weighted_col(horizontal, top, origin, x, c, first, last, weights, total)
                     sv = np.float32(src[y, x, c]) * factor if is_raw else src[y, x, c]
                     value = np.float32(np.float32(sv - lower) / np.float32(lower + _POINT_ONE))
-                    if not is_raw:
-                        src[y, x, c] = value
+                    if target is not None:
+                        target[y, x, c] = value
                     if c < 3:
                         strength = np.float32(strength + abs(value))
                 if channels == 1:
@@ -352,7 +353,7 @@ def _detail_weight_impl(horizontal, src, weight, coarse_height, factor, is_raw, 
 
 
 def _detail_weight_rows(horizontal, target, weight, coarse_height, origin, start, stop):
-    _detail_weight_impl(horizontal, target, weight, coarse_height, _ONE, False, origin, start, stop)
+    _detail_weight_impl(horizontal, target, target, weight, coarse_height, _ONE, origin, start, stop)
 
 
 @njit(nogil=True)
@@ -506,7 +507,7 @@ def _down_horizontal_raw(source, output, factor, origin):
 
 
 def _detail_weight_rows_raw(horizontal, source, weight, coarse_height, factor, origin, start, stop):
-    _detail_weight_impl(horizontal, source, weight, coarse_height, factor, True, origin, start, stop)
+    _detail_weight_impl(horizontal, source, None, weight, coarse_height, factor, origin, start, stop)
 
 
 @njit(nogil=True)

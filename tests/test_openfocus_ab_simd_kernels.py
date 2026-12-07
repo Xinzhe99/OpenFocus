@@ -142,6 +142,16 @@ def test_down2_rows_and_burt_laplacian_rows_match_reference(shape, dtype, scale)
         np.testing.assert_array_equal(lap_new, lap_ref)
 
 
+def test_numba_burt_laplacian_clamps_both_coarse_rows_at_top():
+    fine = np.array([[100], [100], [200]], dtype=np.uint16)
+    coarse = np.array([[100], [200]], dtype=np.int32)
+    laplacian = np.empty(fine.shape, dtype=np.int32)
+
+    kernels._nb_burt_laplacian_rows(fine, coarse, laplacian, 0, len(fine))
+
+    np.testing.assert_array_equal(laplacian, [[0], [400], [400]])
+
+
 @pytest.mark.parametrize('shape', [(1, 1), (1, 17), (23, 1), (32, 34), (41, 39), (37, 65), (130, 129), (16, 257)])
 @pytest.mark.parametrize('radius', [1, 2, 4, 8, 16, 32, 64])
 def test_burt_fused_accumulation_matches_exact_reference(shape, radius, monkeypatch):

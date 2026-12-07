@@ -72,7 +72,7 @@ def _channels(image):
     return (image, image, image) if image.ndim == 2 else (image[..., 2], image[..., 1], image[..., 0])
 
 
-def _preflight(image, context, icc_profile, cancelled):
+def _preflight_structure(image, context, icc_profile, cancelled):
     height, width = _image_shape(image, descriptors=True)
     if context is None or not getattr(context, 'frames', None):
         raise ValueError('This result has no retained processed source frames')
@@ -104,6 +104,11 @@ def _preflight(image, context, icc_profile, cancelled):
     limit = min(MAX_WORKING_BYTES, ram_budget(snapshot))
     if estimate > limit:
         raise LayeredExportTooLarge(estimate, limit)
+    return estimate
+
+
+def _preflight(image, context, icc_profile, cancelled):
+    _preflight_structure(image, context, icc_profile, cancelled)
     _image_shape(image)
     for frame in context.frames:
         _image_shape(frame.image, image.dtype)
