@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 from core.algorithms import alignment_steps
 from core.frame_storage import create_frame, frame_region, is_mapped_frame, store_frame
+from core.source_coverage import SourceCoverage
 from core.source_frames import (
     ProcessedFrame,
     SourceFrame as LazySourceFrame,
@@ -48,7 +49,7 @@ def display_image(image):
 
 
 def _source_region(image, x, y, width, height):
-    if not isinstance(image, LazySourceFrame):
+    if not isinstance(image, (LazySourceFrame, ProcessedFrame)):
         return image[y:y + height, x:x + width]
     width, height = min(width, image.shape[1] - x), min(height, image.shape[0] - y)
     if width <= 0 or height <= 0:
@@ -88,6 +89,7 @@ class SourceFrame:
     offset_y: int = 0
     aligned: bool = False
     page: Optional[int] = None
+    coverage: Optional[SourceCoverage] = None
 
     @property
     def width(self) -> int:
@@ -104,9 +106,15 @@ class SourceFrame:
     def local_point(self, x: float, y: float) -> Tuple[float, float]:
         return x - self.offset_x, y - self.offset_y
 
-    def valid_mask(self, *, should_cancel=None) -> Optional[np.ndarray]:
-        """Boolean mask in frame coordinates, or None when every pixel is sampleable."""
-        return _alignment_valid_mask(self.image, should_cancel=should_cancel) if self.aligned else None
+    def valid_mask(self, *, display=None, should_cancel=None) -> Optional[np.ndarray]:
+        """Boolean mask in native or display coordinates, or None if all pixels are valid."""
+        if not self.aligned:
+            return None
+        image = self.image if display is None else display
+        if self.coverage is not None:
+            return self.coverage.mask(self.image.shape, image.shape, should_cancel=should_cancel)
+        # Older projects and aligned pixel snapshots may only have the rendered pixels.
+        return _alignment_valid_mask(image, should_cancel=should_cancel)
 
 
 def _check_cancel(should_cancel):
@@ -567,7 +575,8 @@ def build_render_context(
         name = _frame_name(names, index)
         fid = str(frame_ids[index]) if frame_ids is not None and index < len(frame_ids) else f"{index}:{name}"
         frames.append(SourceFrame(frame_id=fid, name=name, image=source,
-                                  offset_x=ox, offset_y=oy, aligned=bool(aligned)))
+                                  offset_x=ox, offset_y=oy, aligned=bool(aligned),
+                                  coverage=SourceCoverage.from_frame(source) if aligned else None))
         _check_cancel(should_cancel)
 
     frame_exif_t = _pad_bytes_tuple(frame_exif, len(frames))

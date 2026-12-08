@@ -2268,6 +2268,7 @@ def _run_retouch_command(argv: List[str]) -> int:
     """Replay a checkpoint against its original base and processed frames."""
     from core.image_loader import _read_icc_profile
     from core.render_context import RenderContext, SourceFrame
+    from core.source_coverage import SourceCoverage
     from utils.retouch import RetouchDocument
     from utils.retouch_checkpoint import read_checkpoint
 
@@ -2323,7 +2324,11 @@ def _run_retouch_command(argv: List[str]) -> int:
                     or type(ox) is not int or type(oy) is not int or type(aligned) is not bool
                     or ox < 0 or oy < 0 or ox + image.shape[1] > base.shape[1] or oy + image.shape[0] > base.shape[0]):
                 raise ValueError("invalid checkpoint frame geometry or identity")
-            frames.append(SourceFrame(frame_id, os.path.basename(path), image, offset_x=ox, offset_y=oy, aligned=aligned))
+            coverage = SourceCoverage.from_record(record.get('coverage'))
+            if coverage is not None and not aligned:
+                raise ValueError('invalid checkpoint source coverage')
+            frames.append(SourceFrame(frame_id, os.path.basename(path), image, offset_x=ox, offset_y=oy,
+                                      aligned=aligned, coverage=coverage))
         del checkpoint, records, record
         context = RenderContext("replay", "replay", (), base.shape[1], base.shape[0], base.dtype, tuple(frames))
         from core.resource_policy import require_memory

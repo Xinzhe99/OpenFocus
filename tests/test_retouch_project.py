@@ -105,6 +105,34 @@ def test_project_preserves_reusable_references_and_processed_source_geometry(tmp
     np.testing.assert_array_equal(restored.source_pixels(0), direct)
 
 
+def test_project_keeps_registered_source_coverage_after_materialization(tmp_path):
+    from core import registration
+    from core.render_context import build_render_context
+    from core.source_frames import process_frame
+
+    pixels = np.zeros((24, 32, 3), np.uint8)
+    pixels[8:16, 16:24] = 90
+    base = np.full_like(pixels, 190)
+    fingerprint = registration._perspective_source(pixels, pixels, None)
+    matrix = (1., 0., 4., 0., 1., 0., 0., 0., 1.)
+    frame = process_frame(pixels, registration.PerspectiveWarp(fingerprint, matrix, '<f8', (32, 24)))
+    context = build_render_context([frame], base, aligned=True)
+    doc = RetouchDocument(base, context)
+    _stroke(doc, 8, 10)
+    path = tmp_path / 'registered.ofproj'
+    retouch_project.save_retouch_project(doc, OutputRecord.create(base, 'stack.png', context=context), path)
+    state = _state(path)
+    assert 'asset' in state['frame_order'][0]
+
+    reopened, _, _ = retouch_project.load_retouch_project(path, state)
+    np.testing.assert_array_equal(reopened.result(), doc.result())
+    mask = reopened.mask_for(0)
+    assert not mask[:, :4].any() and mask[:, 4:].all()
+    assert not reopened.begin_stroke(3, 20)
+    _stroke(reopened, 8, 20)
+    assert tuple(reopened.result()[20, 8]) == (0, 0, 0)
+
+
 def test_retouch_project_round_trips_provenance_and_reuses_restored_source(tmp_path):
     from utils.standalone_retouch import load_standalone_retouch
 
