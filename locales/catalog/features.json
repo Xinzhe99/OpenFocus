@@ -2937,7 +2937,7 @@
       "batch_ev_step": "EV bucket step:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Preview: {} images → {} exposure stacks (step: {} EV)",
-      "action_watch_folder": "Watch Folder Monitor...",
+      "action_watch_folder": "Watch Folder Monitor",
       "action_watch_folder_hint": "Automatically detect and render incoming focus stacks in a watched folder.",
       "watch_folder_title": "Watch Folder Monitor",
       "watch_folder_subtitle": "Automatically detect and fuse incoming image stacks from tethered capture or shared folders.",
@@ -3016,7 +3016,7 @@
       "batch_ev_step": "曝光分组步长：",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "预览：{} 张图像 → {} 组曝光栈（步长：{} EV）",
-      "action_watch_folder": "文件夹监控...",
+      "action_watch_folder": "文件夹监控",
       "action_watch_folder_hint": "自动检测监控目录中新传入的景深堆叠图像并后台融合。",
       "watch_folder_title": "文件夹监控",
       "watch_folder_subtitle": "自动检测联机拍摄或共享目录中新增的图像栈并自动完成对齐与融合。",
@@ -3095,7 +3095,7 @@
       "batch_ev_step": "EV 分割ステップ：",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "プレビュー：{} 枚の画像 → {} 個の露出スタック（ステップ：{} EV）",
-      "action_watch_folder": "フォルダー監視...",
+      "action_watch_folder": "フォルダー監視",
       "action_watch_folder_hint": "監視フォルダーに追加されたフォーカススタックを自動検出して合成します。",
       "watch_folder_title": "フォルダー監視",
       "watch_folder_subtitle": "テザー撮影や共有フォルダーに到着した画像スタックを自動検出して融合します。",
@@ -3174,7 +3174,7 @@
       "batch_ev_step": "Paso de grupo EV:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Vista previa: {} imágenes → {} pilas de exposición (paso: {} EV)",
-      "action_watch_folder": "Monitor de carpeta...",
+      "action_watch_folder": "Monitor de carpeta",
       "action_watch_folder_hint": "Detecta y renderiza automáticamente pilas nuevas en una carpeta vigilada.",
       "watch_folder_title": "Monitor de carpeta",
       "watch_folder_subtitle": "Detecta y fusiona automáticamente pilas de imágenes entrantes desde captura conectada o carpetas compartidas.",
@@ -3253,7 +3253,7 @@
       "batch_ev_step": "EV-Schrittweite:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Vorschau: {} Bilder → {} Belichtungsstapel (Schritt: {} EV)",
-      "action_watch_folder": "Ordnerüberwachung...",
+      "action_watch_folder": "Ordnerüberwachung",
       "action_watch_folder_hint": "Erkennt und rendert neue Fokusstapel automatisch in einem überwachten Ordner.",
       "watch_folder_title": "Ordnerüberwachung",
       "watch_folder_subtitle": "Erkennt und fusioniert eingehende Bildstapel aus Tethered-Aufnahmen oder freigegebenen Ordnern automatisch.",
@@ -3332,7 +3332,7 @@
       "batch_ev_step": "Pas de groupe EV :",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Aperçu : {} images → {} piles d'exposition (pas : {} EV)",
-      "action_watch_folder": "Surveillance de dossier...",
+      "action_watch_folder": "Surveillance de dossier",
       "action_watch_folder_hint": "Détecte et traite automatiquement les nouvelles piles dans un dossier surveillé.",
       "watch_folder_title": "Surveillance de dossier",
       "watch_folder_subtitle": "Détecte et fusionne automatiquement les piles d'images entrantes depuis une prise de vue connectée ou un dossier partagé.",
@@ -3411,7 +3411,7 @@
       "batch_ev_step": "Шаг группы EV:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Предпросмотр: {} изображений → {} стеков экспозиции (шаг: {} EV)",
-      "action_watch_folder": "Мониторинг папки...",
+      "action_watch_folder": "Мониторинг папки",
       "action_watch_folder_hint": "Автоматически обнаруживает и обрабатывает новые стеки в отслеживаемой папке.",
       "watch_folder_title": "Мониторинг папки",
       "watch_folder_subtitle": "Автоматически обнаруживает и объединяет поступающие стеки изображений при съёмке или из общей папки.",
@@ -3490,7 +3490,7 @@
       "batch_ev_step": "EV 그룹 간격:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "미리보기: {}장 → {}개 노출 스택 (간격: {} EV)",
-      "action_watch_folder": "폴더 감시 모니터...",
+      "action_watch_folder": "폴더 감시 모니터",
       "action_watch_folder_hint": "감시 폴더에 새로 들어오는 초점 스택을 자동으로 감지하고 합성합니다.",
       "watch_folder_title": "폴더 감시 모니터",
       "watch_folder_subtitle": "테더링 촬영이나 공유 폴더에 들어오는 이미지 스택을 자동으로 감지하여 융합합니다.",
@@ -3569,7 +3569,7 @@
       "batch_ev_step": "Passo de grupo EV:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Prévia: {} imagens → {} pilhas de exposição (passo: {} EV)",
-      "action_watch_folder": "Monitor de pasta...",
+      "action_watch_folder": "Monitor de pasta",
       "action_watch_folder_hint": "Detecta e renderiza automaticamente novas pilhas em uma pasta monitorada.",
       "watch_folder_title": "Monitor de pasta",
       "watch_folder_subtitle": "Detecta e funde automaticamente pilhas de imagens recebidas de captura conectada ou pastas compartilhadas.",
@@ -3648,7 +3648,7 @@
       "batch_ev_step": "Passo gruppo EV:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Anteprima: {} immagini → {} stack di esposizione (passo: {} EV)",
-      "action_watch_folder": "Monitoraggio cartella...",
+      "action_watch_folder": "Monitoraggio cartella",
       "action_watch_folder_hint": "Rileva ed elabora automaticamente i nuovi stack in una cartella monitorata.",
       "watch_folder_title": "Monitoraggio cartella",
       "watch_folder_subtitle": "Rileva e fonde automaticamente gli stack in arrivo da acquisizione tethered o cartelle condivise.",
@@ -3727,7 +3727,7 @@
       "batch_ev_step": "EV-groepsstap:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Voorbeeld: {} afbeeldingen → {} belichtingsstapels (stap: {} EV)",
-      "action_watch_folder": "Mapbewaking...",
+      "action_watch_folder": "Mapbewaking",
       "action_watch_folder_hint": "Detecteert en rendert automatisch nieuwe focusstapels in een bewaakte map.",
       "watch_folder_title": "Mapbewaking",
       "watch_folder_subtitle": "Detecteert en fuseert automatisch inkomende stapels uit tethered opnamen of gedeelde mappen.",
@@ -3806,7 +3806,7 @@
       "batch_ev_step": "Krok grupowania EV:",
       "batch_unit_ev": "EV",
       "batch_preview_fmt_exposure": "Podgląd: {} obrazów → {} stosów ekspozycji (krok: {} EV)",
-      "action_watch_folder": "Monitorowanie folderu...",
+      "action_watch_folder": "Monitorowanie folderu",
       "action_watch_folder_hint": "Automatycznie wykrywa i renderuje nowe stosy ostrości w monitorowanym folderze.",
       "watch_folder_title": "Monitorowanie folderu",
       "watch_folder_subtitle": "Automatycznie wykrywa i łączy przychodzące stosy obrazów z sesji tetheringu lub folderów współdzielonych.",
@@ -3878,7 +3878,7 @@
     "en": {
       "btn_live_preview": "Live Preview",
       "btn_live_preview_hint": "Open interactive live color preview to tune OpenFocus A/B/C parameters and substack range in real time",
-      "action_live_preview": "Live Color Preview…",
+      "action_live_preview": "Live Color Preview",
       "live_preview_title": "Live Color Preview",
       "live_preview_size_label": "Preview size",
       "live_preview_size_small": "Small",
@@ -3925,7 +3925,7 @@
     "zh": {
       "btn_live_preview": "实时预览",
       "btn_live_preview_hint": "打开独立实时彩色预览窗口，实时调节 OpenFocus A/B/C 参数与子栈范围",
-      "action_live_preview": "实时彩色预览…",
+      "action_live_preview": "实时彩色预览",
       "live_preview_title": "实时彩色预览",
       "live_preview_size_label": "预览尺寸",
       "live_preview_size_small": "小",
@@ -3972,7 +3972,7 @@
     "ja": {
       "btn_live_preview": "ライブプレビュー",
       "btn_live_preview_hint": "独立したカラーライブプレビューを開き、OpenFocus A/B/C のパラメータとサブスタック範囲をリアルタイムに調整します",
-      "action_live_preview": "ライブカラープレビュー…",
+      "action_live_preview": "ライブカラープレビュー",
       "live_preview_title": "ライブカラープレビュー",
       "live_preview_size_label": "プレビューサイズ",
       "live_preview_size_small": "小",
@@ -4019,7 +4019,7 @@
     "es": {
       "btn_live_preview": "Vista previa en vivo",
       "btn_live_preview_hint": "Abre la vista previa en color interactiva para ajustar OpenFocus A/B/C y el rango de subpila en tiempo real",
-      "action_live_preview": "Vista previa en color en vivo…",
+      "action_live_preview": "Vista previa en color en vivo",
       "live_preview_title": "Vista previa en color en vivo",
       "live_preview_size_label": "Tamaño de vista previa",
       "live_preview_size_small": "Pequeño",
@@ -4066,7 +4066,7 @@
     "de": {
       "btn_live_preview": "Live-Vorschau",
       "btn_live_preview_hint": "Öffnet die interaktive Farbvorschau zum Echtzeit-Anpassen von OpenFocus A/B/C und dem Teilstapelbereich",
-      "action_live_preview": "Live-Farbvorschau…",
+      "action_live_preview": "Live-Farbvorschau",
       "live_preview_title": "Live-Farbvorschau",
       "live_preview_size_label": "Vorschaugröße",
       "live_preview_size_small": "Klein",
@@ -4113,7 +4113,7 @@
     "fr": {
       "btn_live_preview": "Aperçu en direct",
       "btn_live_preview_hint": "Ouvre l’aperçu couleur interactif pour ajuster OpenFocus A/B/C et la sous-pile en temps réel",
-      "action_live_preview": "Aperçu couleur en direct…",
+      "action_live_preview": "Aperçu couleur en direct",
       "live_preview_title": "Aperçu couleur en direct",
       "live_preview_size_label": "Taille de l’aperçu",
       "live_preview_size_small": "Petit",
@@ -4160,7 +4160,7 @@
     "it": {
       "btn_live_preview": "Anteprima live",
       "btn_live_preview_hint": "Apre l’anteprima a colori interattiva per regolare OpenFocus A/B/C e il sottogruppo in tempo reale",
-      "action_live_preview": "Anteprima a colori live…",
+      "action_live_preview": "Anteprima a colori live",
       "live_preview_title": "Anteprima a colori live",
       "live_preview_size_label": "Dimensione anteprima",
       "live_preview_size_small": "Piccola",
@@ -4207,7 +4207,7 @@
     "ko": {
       "btn_live_preview": "실시간 미리보기",
       "btn_live_preview_hint": "독립 실행형 컬러 미리보기 창을 열어 OpenFocus A/B/C 파라미터와 서브스택 범위를 실시간으로 조정합니다",
-      "action_live_preview": "실시간 컬러 미리보기…",
+      "action_live_preview": "실시간 컬러 미리보기",
       "live_preview_title": "실시간 컬러 미리보기",
       "live_preview_size_label": "미리보기 크기",
       "live_preview_size_small": "작게",
@@ -4254,7 +4254,7 @@
     "nl": {
       "btn_live_preview": "Live voorbeeld",
       "btn_live_preview_hint": "Opent het interactieve kleurvoorbeeld om OpenFocus A/B/C-parameters en het substapelbereik live aan te passen",
-      "action_live_preview": "Live kleurvoorbeeld…",
+      "action_live_preview": "Live kleurvoorbeeld",
       "live_preview_title": "Live kleurvoorbeeld",
       "live_preview_size_label": "Voorbeeldgrootte",
       "live_preview_size_small": "Klein",
@@ -4301,7 +4301,7 @@
     "pl": {
       "btn_live_preview": "Podgląd na żywo",
       "btn_live_preview_hint": "Otwiera interaktywny podgląd kolorowy do bieżącej regulacji parametrów OpenFocus A/B/C i zakresu podstosu",
-      "action_live_preview": "Kolorowy podgląd na żywo…",
+      "action_live_preview": "Kolorowy podgląd na żywo",
       "live_preview_title": "Kolorowy podgląd na żywo",
       "live_preview_size_label": "Rozmiar podglądu",
       "live_preview_size_small": "Mały",
@@ -4348,7 +4348,7 @@
     "pt": {
       "btn_live_preview": "Prévia ao vivo",
       "btn_live_preview_hint": "Abre a prévia colorida interativa para ajustar os parâmetros OpenFocus A/B/C e o intervalo da subpilha em tempo real",
-      "action_live_preview": "Prévia colorida ao vivo…",
+      "action_live_preview": "Prévia colorida ao vivo",
       "live_preview_title": "Prévia colorida ao vivo",
       "live_preview_size_label": "Tamanho da prévia",
       "live_preview_size_small": "Pequeno",
@@ -4395,7 +4395,7 @@
     "ru": {
       "btn_live_preview": "Живой предпросмотр",
       "btn_live_preview_hint": "Открывает интерактивное окно цветного предпросмотра для настройки параметров OpenFocus A/B/C и диапазона подстека в реальном времени",
-      "action_live_preview": "Цветной живой предпросмотр…",
+      "action_live_preview": "Цветной живой предпросмотр",
       "live_preview_title": "Цветной живой предпросмотр",
       "live_preview_size_label": "Размер предпросмотра",
       "live_preview_size_small": "Малый",
@@ -4840,7 +4840,7 @@
   },
   "render_queue": {
     "en": {
-      "action_render_queue": "Render Queue…",
+      "action_render_queue": "Render Queue",
       "action_render_queue_hint": "Open the background render queue to manage queued fusion jobs.",
       "btn_enqueue": "Enqueue",
       "btn_enqueue_hint": "Add the current method, parameters, and checked frames to the background render queue.",
@@ -4893,7 +4893,7 @@
       "render_queue_confirm_discard": "Discard this saved queue entry?"
     },
     "zh": {
-      "action_render_queue": "渲染队列…",
+      "action_render_queue": "渲染队列",
       "action_render_queue_hint": "打开后台渲染队列，管理已排队的融合任务。",
       "btn_enqueue": "加入队列",
       "btn_enqueue_hint": "将当前算法、参数与已勾选源帧快照加入后台渲染队列。",
@@ -4946,7 +4946,7 @@
       "render_queue_confirm_discard": "要丢弃此队列记录吗？"
     },
     "ja": {
-      "action_render_queue": "レンダーキュー…",
+      "action_render_queue": "レンダーキュー",
       "action_render_queue_hint": "バックグラウンドレンダーキューを開き、待機中の合成ジョブを管理します。",
       "btn_enqueue": "キューに追加",
       "btn_enqueue_hint": "現在の手法・パラメータ・選択フレームをバックグラウンドレンダーキューに追加します。",
@@ -4999,7 +4999,7 @@
       "render_queue_confirm_discard": "保存されたこのキューの項目を破棄しますか？"
     },
     "es": {
-      "action_render_queue": "Cola de renderizado…",
+      "action_render_queue": "Cola de renderizado",
       "action_render_queue_hint": "Abre la cola de renderizado en segundo plano para gestionar tareas de fusión.",
       "btn_enqueue": "Encolar",
       "btn_enqueue_hint": "Añade el método, parámetros y fotogramas marcados actuales a la cola de renderizado.",
@@ -5052,7 +5052,7 @@
       "render_queue_confirm_discard": "¿Descartar esta entrada guardada de la cola?"
     },
     "de": {
-      "action_render_queue": "Render-Warteschlange…",
+      "action_render_queue": "Render-Warteschlange",
       "action_render_queue_hint": "Öffnet die Hintergrund-Render-Warteschlange zum Verwalten geplanter Fusionsaufträge.",
       "btn_enqueue": "Einreihen",
       "btn_enqueue_hint": "Fügt Methode, Parameter und gewählte Frames zur Hintergrund-Warteschlange hinzu.",
@@ -5105,7 +5105,7 @@
       "render_queue_confirm_discard": "Diesen gespeicherten Warteschlangeneintrag verwerfen?"
     },
     "fr": {
-      "action_render_queue": "File de rendu…",
+      "action_render_queue": "File de rendu",
       "action_render_queue_hint": "Ouvrir la file de rendu en arrière-plan pour gérer les tâches de fusion.",
       "btn_enqueue": "Mettre en file",
       "btn_enqueue_hint": "Ajoute la méthode, les paramètres et les images cochées à la file de rendu.",
@@ -5158,7 +5158,7 @@
       "render_queue_confirm_discard": "Abandonner cette entrée enregistrée de la file ?"
     },
     "ru": {
-      "action_render_queue": "Очередь рендера…",
+      "action_render_queue": "Очередь рендера",
       "action_render_queue_hint": "Открыть фоновую очередь рендера для управления задачами слияния.",
       "btn_enqueue": "В очередь",
       "btn_enqueue_hint": "Добавить текущий метод, параметры и выбранные кадры в фоновую очередь рендера.",
@@ -5211,7 +5211,7 @@
       "render_queue_confirm_discard": "Удалить эту сохранённую запись очереди?"
     },
     "ko": {
-      "action_render_queue": "렌더 대기열…",
+      "action_render_queue": "렌더 대기열",
       "action_render_queue_hint": "백그라운드 렌더 대기열을 열어 예약된 융합 작업을 관리합니다.",
       "btn_enqueue": "대기열 추가",
       "btn_enqueue_hint": "현재 방식, 매개변수 및 선택된 프레임을 백그라운드 렌더 대기열에 추가합니다.",
@@ -5264,7 +5264,7 @@
       "render_queue_confirm_discard": "저장된 대기열 항목을 폐기하시겠습니까?"
     },
     "pt": {
-      "action_render_queue": "Fila de renderização…",
+      "action_render_queue": "Fila de renderização",
       "action_render_queue_hint": "Abrir a fila de renderização em segundo plano para gerenciar trabalhos de fusão.",
       "btn_enqueue": "Enfileirar",
       "btn_enqueue_hint": "Adiciona o método, parâmetros e quadros selecionados atuais à fila de renderização.",
@@ -5317,7 +5317,7 @@
       "render_queue_confirm_discard": "Descartar esta entrada salva da fila?"
     },
     "it": {
-      "action_render_queue": "Coda di rendering…",
+      "action_render_queue": "Coda di rendering",
       "action_render_queue_hint": "Apre la coda di rendering in background per gestire i processi di fusione.",
       "btn_enqueue": "Accoda",
       "btn_enqueue_hint": "Aggiunge il metodo, i parametri e i fotogrammi selezionati alla coda di rendering.",
@@ -5370,7 +5370,7 @@
       "render_queue_confirm_discard": "Eliminare questa voce salvata della coda?"
     },
     "nl": {
-      "action_render_queue": "Renderwachtrij…",
+      "action_render_queue": "Renderwachtrij",
       "action_render_queue_hint": "Open de achtergrond-renderwachtrij om fusietaken te beheren.",
       "btn_enqueue": "In wachtrij",
       "btn_enqueue_hint": "Voeg de huidige methode, parameters en aangevinkte frames toe aan de renderwachtrij.",
@@ -5423,7 +5423,7 @@
       "render_queue_confirm_discard": "Dit opgeslagen wachtrij-item verwijderen?"
     },
     "pl": {
-      "action_render_queue": "Kolejka renderowania…",
+      "action_render_queue": "Kolejka renderowania",
       "action_render_queue_hint": "Otwórz kolejkę renderowania w tle, aby zarządzać zadaniami łączenia.",
       "btn_enqueue": "Do kolejki",
       "btn_enqueue_hint": "Dodaj bieżącą metodę, parametry i zaznaczone klatki do kolejki renderowania w tle.",

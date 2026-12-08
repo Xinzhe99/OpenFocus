@@ -494,7 +494,7 @@ writes the entire stack back into a single `.tif`, preserving 16-bit depth.
 
 Scale bar labels use true bold glyphs when the chosen font family provides them; otherwise a readable font from the same family is used.
 
-Tools → Scale Bar… configures a scale bar burned into exported images.
+Tools → Scale Bar configures a scale bar burned into exported images.
 The pixel size (µm/px) is auto-detected from TIFF or Linear DNG metadata —
 ImageJ's `unit=micron` convention, OME-TIFF's `PhysicalSizeX`, or an explicit
 centimetre resolution unit — so microscopy stacks (including multi-page
@@ -575,7 +575,7 @@ reason instead of writing a file without the mark.
 
 ### Depth Map (Focus Position)
 
-**Tools → Depth Map…** estimates focus positions using the selected method's
+**Tools → Depth Map** estimates focus positions using the selected method's
 activity measure. This is not a measured surface or an exact pixel-source map:
 pyramid/wavelet methods estimate activity and the StackMFF variants report an
 estimated frame position. Choose either the current checked frames or the selected output's
@@ -1187,7 +1187,7 @@ filename stems are retained, with the extension of the format you select.
 | OpenFocus B | Depends on stack | Depends on stack | Depth-guided blending of neighboring frames |
 | OpenFocus C | Depends on stack | Depends on stack | Source blending using the final depth map |
 
-Open **Tools → Compare methods…** to adjust several methods independently.
+Open **Tools → Compare methods** to adjust several methods independently.
 Each method's name, parameter labels and controls stay together when the window
 narrows. Changes update the preview automatically. **ROI preview (fast)** fuses
 the selected area with surrounding context; **Full-image fusion** checks the
