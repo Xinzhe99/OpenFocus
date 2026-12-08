@@ -21,6 +21,7 @@ from utils.frame_pixels import BoundedPreviewWorker
 from utils.image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
 from widgets.magnifier_label import MagnifierLabel
+from widgets.preview_frame_slider import PreviewFrameSlider
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
 
@@ -169,6 +170,8 @@ class ScaleBarDialog(QDialog):
         self.preview_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.preview_lbl.setObjectName("labelPreview")
         preview_col.addWidget(self.preview_lbl, 1)
+        self.frame_slider = PreviewFrameSlider(self.frame_index, self.prev_button, self.next_button)
+        preview_col.addWidget(self.frame_slider)
         self.header = self._muted_label(self._header_text())
         self.preview_meta = self._muted_label("")
         self.font_note = self._muted_label("")
@@ -198,7 +201,7 @@ class ScaleBarDialog(QDialog):
         self._target_changed()
         if self.calibration_mode() == CALIBRATION_METADATA and self.effective_px_um() is None:
             _set_combo_data(self.mode_combo, CALIBRATION_MANUAL)
-        self._refresh_preview()
+            self._refresh_preview()
         workspace.setStretchFactor(0, 0)
         workspace.setStretchFactor(1, 1)
         workspace.fit_dialog(920, 660)
@@ -280,11 +283,12 @@ class ScaleBarDialog(QDialog):
         for signal in (
             self.px_spin.valueChanged, self.mode_combo.currentIndexChanged, self.pos_combo.currentIndexChanged,
             self.color_combo.currentIndexChanged, self.font_combo.currentFontChanged, self.size_spin.valueChanged,
-            self.bold_chk.toggled, self.align_combo.currentIndexChanged, self.target_combo.currentIndexChanged,
-            self.output_combo.currentIndexChanged, self.enable_chk.toggled,
-            self.custom_x.valueChanged, self.custom_y.valueChanged, self.frame_index.valueChanged,
+            self.bold_chk.toggled, self.align_combo.currentIndexChanged, self.enable_chk.toggled,
+            self.custom_x.valueChanged, self.custom_y.valueChanged,
         ):
             signal.connect(self._schedule_preview)
+        self.frame_slider.frame_edited.connect(self._schedule_preview)
+        self.frame_slider.frame_scrubbed.connect(self._schedule_preview_scrub)
         self.preview_lbl.sourceRegionRequested.connect(self._request_region)
         self.preview_lbl.sourceRegionsReleased.connect(self._release_regions)
         self.target_combo.currentIndexChanged.connect(self._target_changed)
@@ -416,6 +420,10 @@ class ScaleBarDialog(QDialog):
                 "detected": self._detected, "work_scale": self._work_scale}
 
     def _target_changed(self, *_args):
+        if self._closing:
+            return
+        self._preview_timer.stop()
+        self._invalidate_regions()
         if self._draft_owner is not None:
             self._drafts[self._draft_owner] = self._draft_values()
         record, target = self._target_record(), self.target_combo.currentData()
@@ -460,26 +468,25 @@ class ScaleBarDialog(QDialog):
         del blockers
         self._sync_conditional_fields()
         self._target_form.setRowVisible(self.output_combo, self.output_combo.count() > 0 and scalebar.applies_to(target, "output"))
-        registered = self._stack_target() == "registered"
-        frames = getattr(self.parent(), "registration_results" if registered else "raw_images", ()) or ()
-        selected_index = int(getattr(self.parent(), "current_result_index" if registered else "current_display_index", 0) or 0)
-        with QSignalBlocker(self.frame_index):
-            self.frame_index.setRange(1, max(1, len(frames)))
-            self.frame_index.setValue(min(len(frames) or 1, selected_index + 1))
         self.detect_lbl.setText(trans.t("scalebar_detected").format(value=f"{self._detected:g}")
                                 if self._detected else trans.t("scalebar_no_metadata"))
         self._fit_size()
-        self._refresh_preview()
+        self._refresh_preview(reset_navigation=True)
 
-    def _preview_image(self):
-        if (record := self._target_record()) is not None:
+    def _preview_image(self, target, record, *, reset_navigation=False):
+        frames = ()
+        selected = None
+        if record is None and target != "output":
+            registered = self._stack_target() == "registered"
+            attr = "registration_results" if registered else "raw_images"
+            frames = getattr(self.parent(), attr, ()) or ()
+            if reset_navigation and frames:
+                selected = int(getattr(self.parent(), "current_result_index" if registered else "current_display_index", 0) or 0) + 1
+        self.frame_slider.set_frame_count(len(frames), selected)
+        for control in (self.frame_slider, self.frame_index, self.prev_button, self.next_button):
+            control.setVisible(bool(frames))
+        if record is not None:
             return record.image
-        if self.target_combo.currentData() == "output":
-            return None
-        attr = "registration_results" if self._stack_target() == "registered" else "raw_images"
-        frames = getattr(self.parent(), attr, None) or []
-        with QSignalBlocker(self.frame_index):
-            self.frame_index.setRange(1, max(1, len(frames)))
         return frames[self.frame_index.value() - 1] if frames else None
 
     def _draw_config(self):
@@ -510,12 +517,19 @@ class ScaleBarDialog(QDialog):
     def _schedule_preview(self, *_args) -> None:
         if self._closing:
             return
+        self._invalidate_regions()
+        self._ok_button.setEnabled(self._can_remove())
+        self._preview_timer.start()
+
+    def _schedule_preview_scrub(self) -> None:
+        if not self._preview_timer.isActive():
+            self._schedule_preview()
+
+    def _invalidate_regions(self) -> None:
         self._preview_revision += 1
         if self._region_worker is not None:
             self._region_worker.request_cancel()
         self._region_pending.clear()
-        self._ok_button.setEnabled(self._can_remove())
-        self._preview_timer.start()
 
     def _start_pixels(self, image, metadata, key) -> None:
         self._pixel_key = key
@@ -533,7 +547,10 @@ class ScaleBarDialog(QDialog):
                 elif worker.pixels is not None:
                     self._preview_cache = (worker.key, worker.pixels, None)
             worker.deleteLater()
-            self._finish_close() if self._closing else self._refresh_preview()
+            if self._closing:
+                self._finish_close()
+            elif not self._preview_timer.isActive():
+                self._refresh_preview()
 
         worker.finished.connect(finished)
         worker.start()
@@ -544,18 +561,18 @@ class ScaleBarDialog(QDialog):
         self._region_pending.clear()
 
     def _request_region(self, key, request) -> None:
-        if self._closing or key != self.preview_lbl._source_key:
+        if self._closing or key != self.preview_lbl._source_key or key[2] != self._preview_revision:
             return
         if request[0] == "view" and self.preview_lbl._zoom_factor == 1 and not self._actual_view:
             return
         if (worker := self._region_worker) is not None:
             worker.submit(request) if worker.key == key and not worker.cancelled else self._region_pending.__setitem__(request[0], (key, request))
             return
-        image = self._preview_image()
+        record = self._target_record()
+        image = self._preview_image(self.target_combo.currentData(), record)
         if image is None or id(image) != key[1]:
             return
         from core.source_previews import SourceRegionWorker
-        record = self._target_record()
         baked = bool(record is not None and getattr(record, "annotations_baked", False))
         cfg = self._draw_config() if self.enable_chk.isChecked() and not baked else None
         worker = self._region_worker = SourceRegionWorker(image, key, scale_cfg=cfg, metadata=self._preview_metadata(image), develop=not baked)
@@ -625,19 +642,14 @@ class ScaleBarDialog(QDialog):
         )
         return True
 
-    def _refresh_preview(self, *_args) -> None:
+    def _refresh_preview(self, *_args, reset_navigation=False) -> None:
         if self._closing:
             return
         self._preview_timer.stop()
         enabled, target, record = self.enable_chk.isChecked(), self.target_combo.currentData(), self._target_record()
         baked = bool(record is not None and getattr(record, "annotations_baked", False))
         check_stack = target == "all" or (target != "output" and record is not None)
-        image = self._preview_image()
-        has_stack = image is not None and record is None and target != "output"
-        for control in (self.frame_index, self.prev_button, self.next_button):
-            control.setVisible(has_stack)
-        self.prev_button.setEnabled(self.frame_index.value() > 1)
-        self.next_button.setEnabled(self.frame_index.value() < self.frame_index.maximum())
+        image = self._preview_image(target, record, reset_navigation=reset_navigation)
         self.effective_lbl.setText(self._effective_text())
         self.font_note.clear()
         self.preview_meta.clear()

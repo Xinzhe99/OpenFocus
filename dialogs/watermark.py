@@ -25,6 +25,7 @@ from utils.frame_pixels import BoundedPreviewWorker, PREVIEW_MAX_SIDE
 from utils.image_utils import cv2_to_pixmap, to_display_uint8
 from utils.logging_setup import get_logger
 from widgets.magnifier_label import MagnifierLabel
+from widgets.preview_frame_slider import PreviewFrameSlider
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
 
@@ -54,6 +55,7 @@ class WatermarkDialog(QDialog):
         self.setWindowTitle(trans.t("dialog_watermark_title"))
         self._window = parent
         self._preview_cache = self._pixel_worker = self._pixel_key = None
+        self._preview_scope_sizes = None
         self._region_worker = self._region_source = self._apply_record = None
         self._region_pending = {}
         self._preview_revision = 0
@@ -207,6 +209,8 @@ class WatermarkDialog(QDialog):
         self.preview_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.preview_lbl.setObjectName("labelPreview")
         preview_col.addWidget(self.preview_lbl, 1)
+        self.frame_slider = PreviewFrameSlider(self.frame_index, self.prev_button, self.next_button)
+        preview_col.addWidget(self.frame_slider)
 
         self.header, self.preview_meta, self.font_note, self.baked_note = [
             self._muted_label(preview_col, txt) for txt in (self._header_text(), "", "", "")
@@ -248,9 +252,10 @@ class WatermarkDialog(QDialog):
             self.text_edit.textChanged, self.copyright_check.toggled,
             self.copyright_position_combo.currentIndexChanged, self.font_combo.currentFontChanged,
             self.color_combo.currentIndexChanged, self.density_combo.currentIndexChanged,
-            self.frame_index.valueChanged,
         ):
             signal.connect(self._schedule_preview)
+        self.frame_slider.frame_edited.connect(self._schedule_frame_preview)
+        self.frame_slider.frame_scrubbed.connect(self._schedule_frame_preview)
         self.preview_target_combo.currentIndexChanged.connect(self._preview_target_changed)
         self.output_combo.currentIndexChanged.connect(self._preview_target_changed)
 
@@ -408,18 +413,18 @@ class WatermarkDialog(QDialog):
 
     def _sync_preview_navigation(self, reset: bool = False) -> None:
         code = self.preview_target_combo.currentData()
-        frames = getattr(self._window, "registration_results" if code == "registered" else "raw_images", ()) or ()
-        available = code in ("source", "registered") and bool(frames)
-        for widget in (self.frame_index, self.prev_button, self.next_button):
-            widget.setVisible(available)
-        if available:
-            current = int(getattr(self._window, "current_result_index" if code == "registered" else "current_display_index", 0) or 0)
-            with QSignalBlocker(self.frame_index):
-                self.frame_index.setRange(1, max(1, len(frames)))
-                if reset or not 1 <= self.frame_index.value() <= len(frames):
-                    self.frame_index.setValue(min(len(frames), current + 1))
-            self.prev_button.setEnabled(self.frame_index.value() > 1)
-            self.next_button.setEnabled(self.frame_index.value() < self.frame_index.maximum())
+        registered = code == "registered"
+        frames = ()
+        if code in ("source", "registered"):
+            frames = getattr(self._window, "registration_results" if registered else "raw_images", ()) or ()
+        for widget in (self.frame_slider, self.frame_index, self.prev_button, self.next_button):
+            widget.setVisible(bool(frames))
+        if self.frame_slider.maximum() != max(1, len(frames)):
+            self._preview_scope_sizes = None
+        selected = None
+        if reset and frames:
+            selected = int(getattr(self._window, "current_result_index" if registered else "current_display_index", 0) or 0) + 1
+        self.frame_slider.set_frame_count(len(frames), selected)
         self.output_combo.setVisible(code == "output")
 
     def _sync_target_availability(self) -> None:
@@ -442,24 +447,31 @@ class WatermarkDialog(QDialog):
 
     def _schedule_preview(self, *_args) -> None:
         if not self._initializing and not self._closing:
+            self._preview_scope_sizes = None
+            self._invalidate_regions()
+            self._preview_timer.start()
+
+    def _schedule_frame_preview(self) -> None:
+        if not self._closing and not self._preview_timer.isActive():
             self._invalidate_regions()
             self._preview_timer.start()
 
     def _preview_target_changed(self, *_args) -> None:
         if self._closing:
             return
+        self._preview_timer.stop()
+        self._preview_scope_sizes = None
         self._invalidate_regions()
         self._preview_cache = None
         if self.preview_target_combo.currentData() == "output":
             if self.output_combo.currentIndex() < 0 and self.output_combo.count():
-                self.output_combo.setCurrentIndex(0)
+                with QSignalBlocker(self.output_combo):
+                    self.output_combo.setCurrentIndex(0)
             record = self.output_combo.currentData()
             record_cfg = watermark.safe_config(getattr(record, "watermark_config", None))
             if record is not None and getattr(record, "watermark_initialized", False) and record_cfg:
                 self._load_style(record_cfg)
-        self._sync_preview_navigation(reset=True)
-        self._sync_target_availability()
-        self._refresh_preview()
+        self._refresh_preview(reset_navigation=True)
 
     def _preview_record(self):
         return self.output_combo.currentData() if self.preview_target_combo.currentData() == "output" else None
@@ -510,7 +522,10 @@ class WatermarkDialog(QDialog):
         if not self._closing and worker.key == self._pixel_key and (worker.error or worker.pixels is not None):
             self._preview_cache = (worker.key, worker.pixels, worker.error)
         worker.deleteLater()
-        self._finish_close() if self._closing else self._refresh_preview()
+        if self._closing:
+            self._finish_close()
+        elif not self._preview_timer.isActive():
+            self._refresh_preview()
 
     def _invalidate_regions(self):
         self._preview_revision += 1
@@ -605,24 +620,23 @@ class WatermarkDialog(QDialog):
 
     def _scope_sizes(self):
         """Working (height, width) of every selected target, without loading pixels."""
-        window, sizes = self._window, []
         for target, attr in (("source", "raw_images"), ("registered", "registration_results")):
             if self.target_checks[target].isChecked():
-                sizes.extend(tuple(f.shape[:2]) for f in (getattr(window, attr, ()) or ()))
+                yield from (tuple(f.shape[:2]) for f in (getattr(self._window, attr, ()) or ()))
         if self.target_checks["output"].isChecked():
             record = self._apply_record
             if record is not None and not getattr(record, "watermark_baked", False) and getattr(record, "image", None) is not None:
-                sizes.append(tuple(record.image.shape[:2]))
-            manager, items = getattr(window, "output_manager", None), getattr(window, "output_list", None)
+                yield tuple(record.image.shape[:2])
+            manager = getattr(self._window, "output_manager", None)
+            items = getattr(self._window, "output_list", None)
             if manager is not None and items is not None:
                 for row in range(items.count()):
                     other = manager.record_for_row(row)
                     if (
                         other is not None and not other.watermark_baked and getattr(other, "image", None) is not None
-                        and other is not record and watermark.record_belongs_to_current_stack(window, other)
+                        and other is not record and watermark.record_belongs_to_current_stack(self._window, other)
                     ):
-                        sizes.append(tuple(other.image.shape[:2]))
-        return sizes
+                        yield tuple(other.image.shape[:2])
 
     def _checked_targets(self):
         return tuple(target for target, check in self.target_checks.items() if check.isChecked())
@@ -636,19 +650,25 @@ class WatermarkDialog(QDialog):
         idx = max(0, int(self.frame_index.value()) - 1) if code in ("source", "registered") else 0
         return watermark.context_exif_meta(self._window, target=code, record=record, frame_index=idx)
 
-    def _validated_draft(self):
+    def _validated_draft(self, *, preview=False):
         cfg, exif_meta = self._draft_config(), self._preview_exif_meta()
-        for height, width in dict.fromkeys(self._scope_sizes()):
+        if preview:
+            if self._preview_scope_sizes is None:
+                self._preview_scope_sizes = dict.fromkeys(self._scope_sizes())
+            sizes = self._preview_scope_sizes
+        else:
+            sizes = dict.fromkeys(self._scope_sizes())
+        for height, width in sizes:
             if not (info := watermark.analyze(cfg, int(width), int(height), exif_meta=exif_meta, value=1))["ok"]:
                 raise watermark.WatermarkError(info["reason"])
         return cfg
 
-    def _refresh_preview(self, *_args) -> None:
+    def _refresh_preview(self, *_args, reset_navigation=False) -> None:
         if self._closing:
             return
         self._preview_timer.stop()
         self._sync_target_availability()
-        self._sync_preview_navigation()
+        self._sync_preview_navigation(reset=reset_navigation)
         self.font_note.clear()
         self._error.clear()
         exif_meta = self._preview_exif_meta()
@@ -669,7 +689,7 @@ class WatermarkDialog(QDialog):
         cfg = None
         if targets and raw_text.strip():
             try:
-                cfg = self._validated_draft()
+                cfg = self._validated_draft(preview=True)
             except watermark.WatermarkError as exc:
                 self._error.setText(trans.t(exc.message_key))
             else:

@@ -677,7 +677,7 @@ def test_wipe_detail_tracks_geometry_and_discards_stale_replies(qapp, monkeypatc
     monkeypatch.setattr(source_previews, 'SourceRegionWorker', Worker)
     widget = Widget()
     widget.resize(220, 220)
-    preview = cv2_to_pixmap(np.zeros((10, 10, 3), np.uint8))
+    preview = cv2_to_pixmap(np.full((10, 10, 3), 180, np.uint8))
     left = (object(), {})
     right = (object(), {})
     def select(source):
@@ -687,12 +687,16 @@ def test_wipe_detail_tracks_geometry_and_discards_stale_replies(qapp, monkeypatc
     select(left)
     widget._zoom = 8
     widget.show()
-    widget.grab()
+    pending = widget.grab()
+    dpr = pending.devicePixelRatioF()
+    x, y = round((widget.width() - 14) * dpr), round((widget.height() - 14) * dpr)
     a, b = widget._left_regions, widget._right_regions
     old_worker, b_worker = a.worker, b.worker
     try:
         assert old_worker.frame is left[0] and b_worker.frame is right[0]
         first = a.request
+        assert first is not None and b.request is not None
+        assert pending.toImage().pixelColor(x, y).red() == 180
         if independent:
             # Left half is 110 DIP wide, with a 20 DIP fit margin.
             assert first[2] == pytest.approx(((720 - 110) / 1.44, (432 - 220) / 1.44,
@@ -741,7 +745,7 @@ def test_wipe_detail_tracks_geometry_and_discards_stale_replies(qapp, monkeypatc
         current = a.worker
         current.failed.emit(current.key, 'decoder failure')
         current.finished.emit()
-        widget.grab()
+        assert widget.grab().toImage().pixelColor(x, y).red() < 180
         assert a.error and a.worker is None
         widget.set_comparison_enabled(False)
         widget.grab()

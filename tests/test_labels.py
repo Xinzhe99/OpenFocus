@@ -98,6 +98,91 @@ def edit_dialog(monkeypatch, manager, callback):
     manager.show_add_label_dialog()
 
 
+def test_label_preview_slider_links_controls_and_coalesces_scrubs(manager, monkeypatch):
+    from PyQt6.QtTest import QSignalSpy, QTest
+
+    window = manager.window
+    pixels = [np.full((120, 180, 3), value, np.uint8) for value in (24, 64, 128, 192)]
+    window.raw_images = pixels * 512
+    window.image_filenames = [f"frame-{i}.tif" for i in range(len(window.raw_images))]
+    window.image_source_paths = [f"/stack/{name}" for name in window.image_filenames]
+    window.current_display_index = 1
+    window.registration_results = pixels[:3]
+    window.current_result_index = 2
+    record = SimpleNamespace(output_id="output", image=pixels[0], label="Output", kind="fusion")
+    window.output_manager = SimpleNamespace(record_for_item=lambda item: item)
+    window.output_list = SimpleNamespace(currentItem=lambda: record)
+    manager.labels.add(caption())
+
+    def edit(dialog):
+        slider, spin = manager._preview_slider, manager._preview_index
+        total = len(window.raw_images)
+        layout = slider.parentWidget().layout()
+        assert layout.indexOf(slider) > layout.indexOf(manager.preview.parentWidget()) >= 0
+        assert slider.accessibleName() == trans.t("label_preview_frame")
+        assert (slider.value(), spin.value(), slider.maximum()) == (2, 2, total)
+        assert manager._preview_total.text() == f"/ {total}"
+
+        manager._range_mode.setCurrentIndex(manager._range_mode.findData("custom"))
+        manager.range_edit.setText(f"2-{total}")
+        rendered = []
+        set_preview = manager.preview.set_preview
+
+        def capture(frame, config, index, **kwargs):
+            rendered.append((kwargs["target"], index))
+            return set_preview(frame, config, index, **kwargs)
+
+        monkeypatch.setattr(manager.preview, "set_preview", capture)
+        timer = QSignalSpy(manager._preview_scrub_timer.timeout)
+        slider.setSliderDown(True)
+        slider.setSliderPosition(1)
+        assert spin.value() == 1 and not manager._preview_prev.isEnabled()
+        assert timer.wait(1000)
+        assert rendered == [("input", 0)]
+        assert manager.preview._rendered.toImage().pixelColor(0, 0).red() == 24
+        for frame in range(2, total + 1):
+            slider.setSliderPosition(frame)
+        assert spin.value() == total and not manager._preview_next.isEnabled()
+        assert rendered == [("input", 0)]
+        assert timer.wait(1000)
+        assert rendered == [("input", 0), ("input", total - 1)]
+        assert manager.preview._rendered.toImage().pixelColor(0, 0).red() == 192
+        slider.setSliderDown(False)
+
+        manager._preview_prev.click()
+        assert slider.value() == spin.value() == total - 1
+        spin.setValue(9)
+        manager._preview_next.click()
+        assert slider.value() == spin.value() == 10
+        assert rendered[-1] == ("input", 9)
+
+        slider.setValue(11)
+        manager.target_stack_combo.setCurrentIndex(manager.target_stack_combo.findData("registered"))
+        assert slider.value() == spin.value() == slider.maximum() == 3
+        assert manager._preview_total.text() == "/ 3"
+        assert rendered[-1] == ("registered", 2)
+        slider.setValue(1)
+        manager.target_stack_combo.setCurrentIndex(manager.target_stack_combo.findData("output"))
+        assert slider.value() == spin.value() == slider.maximum() == 1
+        assert manager._preview_total.text() == "/ 1"
+        assert not any(w.isEnabled() for w in (slider, spin, manager._preview_prev, manager._preview_next))
+        assert rendered[-1] == ("output", 0)
+        window.output_list.currentItem = lambda: None
+        manager._on_target_changed()
+        assert manager._preview_total.text() == "/ 0"
+        assert manager.preview._source is None
+        assert not manager._preview_scrub_timer.isActive()
+
+        manager.target_stack_combo.setCurrentIndex(manager.target_stack_combo.findData("input"))
+        slider.setValue(11)
+        assert manager._preview_scrub_timer.isActive()
+        dialog.reject()
+
+    edit_dialog(monkeypatch, manager, edit)
+    QTest.qWait(40)
+    assert manager._preview_slider is None
+
+
 def test_apply_commits_all_edits_once_before_closing(manager, monkeypatch):
     first = caption(text="first")
     manager.labels.add(first)

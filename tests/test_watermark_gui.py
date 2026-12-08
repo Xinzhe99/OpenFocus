@@ -138,6 +138,73 @@ def _wait_watermark(qapp, predicate):
         QTest.qWait(5)
 
 
+def test_watermark_preview_slider_tracks_latest_frame_and_target(qapp):
+    from PyQt6.QtTest import QSignalSpy
+
+    from dialogs.watermark import WatermarkDialog
+    from locales import trans
+
+    pixels = [_image() + value for value in (0, 16, 32, 48)]
+    window = _DialogHost([_Record(pixels[0], context=_Context(pixels[0]))], source=pixels[0])
+    window.raw_images = pixels * 512
+    window.registration_results = pixels[:3]
+    window.current_display_index, window.current_result_index = 1, 2
+    dialog = WatermarkDialog(window)
+    try:
+        slider, spin = dialog.frame_slider, dialog.frame_index
+        total = len(window.raw_images)
+        layout = slider.parentWidget().layout()
+        assert layout.indexOf(slider) > layout.indexOf(dialog.preview_lbl) >= 0
+        assert slider.accessibleName() == trans.t("label_preview_frame")
+        assert (slider.value(), spin.value(), slider.maximum()) == (2, 2, total)
+
+        timer = QSignalSpy(dialog._preview_timer.timeout)
+        slider.setSliderDown(True)
+        slider.setSliderPosition(1)
+        assert timer.wait(1000)
+        assert dialog.preview_lbl._base_pixmap.toImage().pixelColor(0, 0).red() == 140
+        assert not dialog.prev_button.isEnabled()
+        for frame in range(2, total + 1):
+            slider.setSliderPosition(frame)
+        assert spin.value() == total and not dialog.next_button.isEnabled()
+        assert dialog._pixel_key[:2] == ("source", 0)
+        assert len(timer) == 1 and timer.wait(1000)
+        assert dialog._pixel_key[:2] == ("source", total - 1)
+        assert dialog.preview_lbl._base_pixmap.toImage().pixelColor(0, 0).red() == 188
+        slider.setSliderDown(False)
+
+        dialog.prev_button.click()
+        assert spin.value() == slider.value() == total - 1
+        spin.setValue(5)
+        dialog.next_button.click()
+        assert spin.value() == slider.value() == 6
+        assert timer.wait(1000)
+        assert dialog._pixel_key[:2] == ("source", 5)
+
+        slider.setValue(7)
+        target = dialog.preview_target_combo
+        target.setCurrentIndex(target.findData("registered"))
+        assert not dialog._preview_timer.isActive()
+        assert slider.value() == spin.value() == slider.maximum() == 3
+        assert dialog._pixel_key[:2] == ("registered", 2)
+        slider.setValue(1)
+        target.setCurrentIndex(target.findData("output"))
+        assert not dialog._preview_timer.isActive()
+        assert slider.isHidden() and spin.isHidden()
+        assert slider.value() == spin.value() == slider.maximum() == 1
+        assert not any(w.isEnabled() for w in (slider, spin, dialog.prev_button, dialog.next_button))
+        assert dialog._pixel_key[0] == "output"
+
+        window.raw_images = [pixels[1]]
+        target.setCurrentIndex(target.findData("source"))
+        assert not slider.isHidden() and not slider.isEnabled()
+        window.registration_results = []
+        target.setCurrentIndex(target.findData("registered"))
+        assert slider.isHidden() and dialog._pixel_key is None
+    finally:
+        dialog.reject()
+
+
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
 @pytest.mark.parametrize("target", ["source", "output"])
 def test_transparent_dialog_preview_matches_export_pixels(qapp, dtype, target):

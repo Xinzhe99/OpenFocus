@@ -15,9 +15,10 @@ from __future__ import annotations
 import copy
 import math
 import os
+from bisect import bisect_left
 from typing import Any, Optional
 
-from PyQt6.QtCore import QSignalBlocker, Qt
+from PyQt6.QtCore import QSignalBlocker, QTimer, Qt
 from PyQt6.QtGui import QFont, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QButtonGroup,
@@ -51,10 +52,13 @@ from utils.fonts import default_annotation_font_size
 from utils.label_model import Label, LabelSet, normalize_target
 from utils.logging_setup import get_logger
 from utils.validators import LabelConfig, parse_label_range
+from widgets.preview_frame_slider import PreviewFrameSlider
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
 
 logger = get_logger(__name__)
+
+_PREVIEW_SCRUB_INTERVAL_MS = 30
 
 _DIALOG_CLEAR_NONE_ATTRS = (
     "_range_mode", "_output_scope", "_range_binding", "_font_family_binding",
@@ -68,6 +72,7 @@ _DIALOG_CLEAR_NONE_ATTRS = (
     "_details_toggle", "_details", "_form_host", "_target_form", "_range_form",
     "_dialog_list", "_dialog_error", "_range_status", "_ok_button", "_draft",
     "_preview_prev", "_preview_next", "_preview_index", "_preview_total",
+    "_preview_slider", "_preview_scrub_timer", "_dialog_range_cache", "_preview_indices_cache",
     "_saved_editor_config",
 )
 
@@ -551,10 +556,10 @@ class LabelManager:
         """O(1) thread-safe single-frame snapshot for live dialog preview & native tiles."""
         wanted = normalize_target(target)
         frozen = LabelManager(self.window)
-        cloned = label.copy()
-        cloned.config.frame_ids = None
-        cloned.config.range = "" if in_range else str(index + 2)
-        frozen._labels = LabelSet([cloned])
+        config = copy.copy(label.config)
+        config.frame_ids = None
+        config.range = "" if in_range else str(index + 2)
+        frozen._labels = LabelSet([Label(copy.deepcopy(config), label.label_id)])
         frozen._snapshot_frame_ids = {"input": (), "registered": ()}
         frozen._snapshot_output_id = output_id if wanted == "output" else None
         wm_target, record = self._record_for_target(wanted, output_id)
@@ -941,11 +946,14 @@ class LabelManager:
         self._preview_prev = _cfg_w(make_button("<", lambda: self._step_preview(-1), object_name="previewNavButton", tooltip=trans.t("label_preview_prev")), acc=trans.t("label_preview_prev"))
         self._preview_next = _cfg_w(make_button(">", lambda: self._step_preview(1), object_name="previewNavButton", tooltip=trans.t("label_preview_next")), acc=trans.t("label_preview_next"))
         self._preview_index = _cfg_w(QSpinBox(), acc=trans.t("label_preview_frame"))
-        self._preview_index.setRange(1, 9999)
+        self._preview_slider = PreviewFrameSlider(self._preview_index, self._preview_prev, self._preview_next)
+        preview_col.addWidget(self._preview_slider)
+        self._preview_scrub_timer = QTimer(dialog, singleShot=True, interval=_PREVIEW_SCRUB_INTERVAL_MS)
+        self._preview_scrub_timer.timeout.connect(self._refresh_preview)
+        self._preview_slider.frame_scrubbed.connect(self._schedule_preview_scrub)
         hide_spin_buttons(self._preview_index)
         self._preview_index.setKeyboardTracking(False)
-        self._preview_index.setValue(1)
-        self._preview_index.valueChanged.connect(lambda _v: self._refresh_preview())
+        self._preview_slider.frame_edited.connect(self._refresh_preview)
         self._preview_total = QLabel("/ 0")
         for w in (self._preview_prev, self._preview_index, self._preview_total, self._preview_next):
             nav.addWidget(w)
@@ -1018,6 +1026,7 @@ class LabelManager:
         workspace.fit_dialog(1080, 720)
 
         dialog.exec()
+        self._preview_scrub_timer.stop()
         self.preview.close_preview()
         self._clear_dialog_state()
         dialog.deleteLater()
@@ -1102,13 +1111,15 @@ class LabelManager:
             self._ok_button.setEnabled(True)
 
     def _show_no_label(self) -> None:
+        self._preview_scrub_timer.stop()
+        self._preview_slider.set_frame_count(0)
         self._form_host.setEnabled(False)
         self._delete_button.setEnabled(self._dialog_list.currentItem() is not None)
         self.preview.set_preview(None, {"enabled": False}, 0)
         self._set_preview_caption(self._preview_target, "")
         self._set_preview_caption(self.preview_status, "")
         self._preview_total.setText("/ 0")
-        for widget in (self._preview_index, self._preview_prev, self._preview_next, *self._zoom_buttons.buttons()):
+        for widget in self._zoom_buttons.buttons():
             widget.setEnabled(False)
         self._preview_hint.hide()
         self._first_applicable.hide()
@@ -1166,7 +1177,7 @@ class LabelManager:
 
     def _update_preview_hint(self) -> None:
         self._preview_hint.setText(trans.t("label_preview_pan" if self._zoom_buttons.checkedId() == 1 else "label_preview_drag"))
-        self._preview_hint.setVisible(self._preview_index.isEnabled())
+        self._preview_hint.setVisible(bool(self._dialog_frames.get("images")))
 
     def _update_native_preview_status(self) -> None:
         self._set_preview_caption(self._native_preview_status, self.preview.native_status())
@@ -1281,20 +1292,21 @@ class LabelManager:
     def _on_target_changed(self, *_args) -> None:
         if self._loading_editor:
             return
+        self._preview_scrub_timer.stop()
+        self._dialog_range_cache = self._preview_indices_cache = None
         previous_target = self._dialog_target
         self._dialog_target = self._current_target()
         self._dialog_frames = self._collect_frames(self._dialog_target)
         total = len(self._dialog_frames["images"])
         self._preview_total.setText(f"/ {total}")
-        with QSignalBlocker(self._preview_index):
-            self._preview_index.setMaximum(max(1, total))
-            if previous_target != self._dialog_target:
-                current = (
-                    getattr(self.window, "current_display_index", 0) if self._dialog_target == "input"
-                    else getattr(self.window, "current_result_index", 0) if self._dialog_target == "registered" else 0
-                )
-                self._preview_index.setValue(max(1, min(total, current + 1)))
-        self._preview_index.setEnabled(total > 0)
+        current = None
+        if previous_target != self._dialog_target:
+            current = (
+                getattr(self.window, "current_display_index", 0) if self._dialog_target == "input"
+                else getattr(self.window, "current_result_index", 0) if self._dialog_target == "registered" else 0
+            )
+            current = int(current or 0) + 1
+        self._preview_slider.set_frame_count(total, current)
         for button in self._zoom_buttons.buttons():
             button.setEnabled(total > 0)
         context = self.target_stack_combo.currentText()
@@ -1341,11 +1353,10 @@ class LabelManager:
         return {"images": [], "names": [], "metadata": []}
 
     def _preview_frame_index(self) -> int:
-        return max(0, int(round(float(self._preview_index.value()))) - 1)
+        return self._preview_index.value() - 1
 
     def _step_preview(self, delta: int) -> None:
-        total = max(1, int(self._preview_index.maximum()))
-        self._preview_index.setValue(max(1, min(total, int(round(float(self._preview_index.value()))) + delta)))
+        self._preview_index.stepBy(delta)
 
     def _target_frame_count(self, target: str, output_id: str = "") -> int:
         wanted = normalize_target(target)
@@ -1364,13 +1375,19 @@ class LabelManager:
     def _dialog_config(self) -> dict:
         target = self._current_target()
         range_text = "" if (self._range_mode is not None and self._range_mode.currentData() == "all") else self.range_edit.text()
-        parsed = parse_label_range(range_text, self._target_frame_count(target))
         bound_ids = None
-        if target != "output" and not parsed.all_frames and parsed.valid:
-            ids = self.frame_ids(target)
-            bound_ids = [ids[i - 1] for i in parsed.frames if i <= len(ids)]
         if self._range_binding and self._range_binding[:2] == (target, range_text):
             bound_ids, range_text = self._range_binding[2], self._range_binding[3]
+        elif target != "output":
+            total = self._target_frame_count(target)
+            key = (target, range_text, total)
+            if self._dialog_range_cache is None or self._dialog_range_cache[0] != key:
+                parsed = parse_label_range(range_text, total)
+                if parsed.valid and not parsed.all_frames:
+                    ids = self.frame_ids(target)
+                    bound_ids = [ids[i - 1] for i in parsed.frames if i <= len(ids)]
+                self._dialog_range_cache = (key, bound_ids)
+            bound_ids = self._dialog_range_cache[1]
         return {
             "target": target, "format": self.format_edit.text(), "text": "",
             "starting_value": int(round(self.starting_value_spin.value())),
@@ -1449,6 +1466,18 @@ class LabelManager:
             return []
         return range(total) if parsed.all_frames else [i for i in range(total) if parsed.matches(i)]
 
+    def _preview_applicability(self, config, total: int, index: int):
+        key = (config["target"], config["range"], total)
+        ids = config.get("frame_ids")
+        cache = self._preview_indices_cache
+        if cache is None or cache[0] != key or cache[1] is not ids:
+            cache = self._preview_indices_cache = (key, ids, self._applicable_indices(config, total))
+        indices = cache[2]
+        if isinstance(indices, range):
+            return indices, index in indices
+        pos = bisect_left(indices, index)
+        return indices, pos < len(indices) and indices[pos] == index
+
     @staticmethod
     def _draw_error_message(error):
         if error in ("font_unavailable", "font_missing_glyphs"):
@@ -1490,7 +1519,8 @@ class LabelManager:
         return "" if any_text else trans.t("label_preview_empty")
 
     def _show_first_applicable(self) -> None:
-        if indices := self._applicable_indices(self._dialog_config(), len(self._dialog_frames["images"])):
+        indices, _ = self._preview_applicability(self._dialog_config(), len(self._dialog_frames["images"]), 0)
+        if indices:
             self._preview_index.setValue(indices[0] + 1)
 
     def _size_new_label(self, shape) -> None:
@@ -1575,9 +1605,14 @@ class LabelManager:
         cache[key] = frozenset(present)
         return cache[key]
 
+    def _schedule_preview_scrub(self) -> None:
+        if not self._preview_scrub_timer.isActive():
+            self._preview_scrub_timer.start()
+
     def _refresh_preview(self, *_args) -> None:
         if self.preview is None or self._loading_editor or not self._editing_id:
             return
+        self._preview_scrub_timer.stop()
         images, metadata = self._dialog_frames.get("images", []), self._dialog_frames.get("metadata") or []
         index = self._preview_frame_index()
         frame = images[index] if 0 <= index < len(images) else None
@@ -1585,29 +1620,27 @@ class LabelManager:
             self._size_new_label(frame.shape)
         self._save_editor_to_draft()
         config = self._dialog_config()
-        indices = self._applicable_indices(config, len(images))
-        in_range = index in indices
+        indices, in_range = self._preview_applicability(config, len(images), index)
         label = self._draft.get(self._editing_id)
-        preview_config = {**config, "range": "" if in_range else str(index + 2), "enabled": label.enabled}
+        preview_config = {**config, "frame_ids": None, "range": "" if in_range else str(index + 2), "enabled": label.enabled}
         preview_labels = self._preview_snapshot(label, config["target"], index, config.get("output_id") or None, in_range=in_range)
         self.preview.set_preview(
             frame, preview_config, index,
             linear_dng_metadata=metadata[index] if 0 <= index < len(metadata) else None,
             labels=preview_labels, target=config["target"],
         )
-        self._update_preview_feedback(config, label, index, indices, images)
+        self._update_preview_feedback(config, label, index, indices, images, in_range=in_range)
 
     def _preview_fit_changed(self) -> None:
-        if self.preview is None or self._loading_editor or not self._editing_id:
+        if self.preview is None or self._loading_editor or not self._editing_id or self._preview_scrub_timer.isActive():
             return
         config = self._dialog_config()
         images = self._dialog_frames.get("images", [])
-        self._update_preview_feedback(
-            config, self._draft.get(self._editing_id), self._preview_frame_index(),
-            self._applicable_indices(config, len(images)), images,
-        )
+        index = self._preview_frame_index()
+        indices, in_range = self._preview_applicability(config, len(images), index)
+        self._update_preview_feedback(config, self._draft.get(self._editing_id), index, indices, images, in_range=in_range)
 
-    def _update_preview_feedback(self, config, label, index, indices, images) -> None:
+    def _update_preview_feedback(self, config, label, index, indices, images, *, in_range: bool) -> None:
         from core.exif_macros import _TOKEN_PATTERN, has_exif_macros
         extract_fn = bool(config.get("extract_time_from_filename", True))
         output_id = config.get("output_id") or None
@@ -1654,19 +1687,17 @@ class LabelManager:
                 error = trans.t("label_preview_no_target")
             elif not has_any_text:
                 error = trans.t("label_preview_empty")
-            elif index in indices and self.preview.draw_error():
+            elif in_range and self.preview.draw_error():
                 error = self._draw_error_message(self.preview.draw_error())
         self._range_status.setText(trans.t("label_range_matches").format(n=len(indices), total=len(images)))
         self._set_dialog_error(error)
         self._update_apply_button(label, error)
-        self._preview_prev.setEnabled(index > 0)
-        self._preview_next.setEnabled(index + 1 < len(images))
-        self._first_applicable.setVisible(bool(indices) and index not in indices)
+        self._first_applicable.setVisible(bool(indices) and not in_range)
         status = (
             "" if error else
             trans.t("label_preview_remove_on_apply") if label.label_id in self._labels_to_remove else
             trans.t("label_preview_disabled") if not label.enabled else
-            trans.t("label_preview_outside_range") if index not in indices else
+            trans.t("label_preview_outside_range") if not in_range else
             trans.t("label_font_substituted").format(name=self.preview.substituted_font) if self.preview.substituted_font else
             trans.t("label_preview_hint").format(n=resolved_text)
         )
