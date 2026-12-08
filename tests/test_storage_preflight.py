@@ -462,36 +462,39 @@ def test_small_render_never_prompts(window, fake_worker, monkeypatch):
 @pytest.mark.parametrize('threads', [0, 7])
 def test_compute_preferences_from_menu_reach_normal_render(window, qapp, monkeypatch, threads):
     from PyQt6.QtCore import QTimer
-    from PyQt6.QtWidgets import QDialog, QPushButton
+    from PyQt6.QtWidgets import QDialog
     from core.render_process import RenderProcessWorker
-    from dialogs.settings import AIBatchSettingsDialog, ThreadSettingsDialog
+    from dialogs.advanced_settings import AdvancedSettingsDialog
     from locales import trans
     from ui.control_surface import find_action
     from utils.settings_store import get_settings, load_window_settings
 
-    def edit_preference(key, dialog_type, spin_name, expected, new_value=None):
-        action = find_action(window, key)
-        assert action in window.ui_objs['menu_settings'].actions()
-        assert action.text() == trans.t(key)
+    action = find_action(window, 'action_advanced_settings')
+    menu_actions = window.ui_objs['menu_settings'].actions()
+    assert action in menu_actions
+    assert all(item.objectName() not in {'action_thread_settings', 'action_ai_batch_settings'}
+               for item in menu_actions)
+
+    def edit_preferences(expected, new_values=None, accept=False):
         seen = []
 
         def interact():
             dialog = qapp.activeModalWidget()
-            if not isinstance(dialog, dialog_type) or new_value is None:
-                if isinstance(dialog, dialog_type):
-                    seen.append(getattr(dialog, spin_name).value())
+            if not isinstance(dialog, AdvancedSettingsDialog):
                 if isinstance(dialog, QDialog):
                     dialog.reject()
                 return
-            spin = getattr(dialog, spin_name)
-            seen.append(spin.value())
-            spin.setValue(new_value)
-            ok = next((button for button in dialog.findChildren(QPushButton)
-                       if button.text() == trans.t('btn_ok')), None)
-            if ok is None:
+            page = next(dialog.tabs.widget(i) for i in range(dialog.tabs.count())
+                        if dialog.tabs.tabText(i) == trans.t('group_fusion'))
+            dialog.tabs.setCurrentWidget(page)
+            spins = dialog.spin_threads, dialog.spin_batch_size
+            seen.append(tuple(spin.value() for spin in spins if page.isAncestorOf(spin)))
+            if new_values is not None:
+                for spin, value in zip(spins, new_values):
+                    spin.setValue(value)
+            (dialog._settings_ok if accept else dialog._settings_cancel).click()
+            if dialog.isVisible():
                 dialog.reject()
-            else:
-                ok.click()
 
         QTimer.singleShot(0, interact)
         action.trigger()
@@ -500,15 +503,17 @@ def test_compute_preferences_from_menu_reach_normal_render(window, qapp, monkeyp
     settings = get_settings()
     settings.setValue('rendering/thread_count', 3)
     load_window_settings(window)
-    edit_preference('action_thread_settings', ThreadSettingsDialog, 'spin_threads', 3, threads)
-    edit_preference('action_ai_batch_settings', AIBatchSettingsDialog, 'spin_batch_size', 2, 5)
+    edit_preferences((3, 2), (threads, 5))
+    assert (window.thread_count, window.ai_batch_size) == (3, 2)
+    assert settings.value('rendering/thread_count', type=int) == 3
+    assert not settings.contains('rendering/ai_batch_size')
+    edit_preferences((3, 2), (threads, 5), accept=True)
     assert settings.value('rendering/thread_count', type=int) == threads
     assert settings.value('rendering/ai_batch_size', type=int) == 5
 
     window.thread_count, window.ai_batch_size = 1, 1
     load_window_settings(window)
-    edit_preference('action_thread_settings', ThreadSettingsDialog, 'spin_threads', threads)
-    edit_preference('action_ai_batch_settings', AIBatchSettingsDialog, 'spin_batch_size', 5)
+    edit_preferences((threads, 5))
 
     # Stop at the worker launch boundary so the test needs no model or GPU.
     started = []

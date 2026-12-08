@@ -412,7 +412,7 @@ def test_invalid_collapsed_sensor_control_is_revealed(settings_window, tmp_path)
     dialog.deleteLater()
 
 
-def test_hidden_preferences_are_untouched_on_apply(settings_window):
+def test_apply_preserves_hidden_and_unedited_preferences(settings_window):
     from dialogs.advanced_settings import AdvancedSettingsDialog
 
     previous = dict(collect_alignment_report=True, align_cache_enabled=False, profile_performance=True,
@@ -422,9 +422,9 @@ def test_hidden_preferences_are_untouched_on_apply(settings_window):
     dialog = AdvancedSettingsDialog(settings_window)
     removed = ('chk_collect_alignment_report', 'btn_alignment_report', 'chk_align_cache',
                'btn_clear_align_cache', 'combo_align_failure', 'chk_profile_performance',
-               'btn_performance_report', 'chk_debug_logging', 'btn_open_logs', 'spin_threads',
-               'spin_ai_batch')
+               'btn_performance_report', 'chk_debug_logging', 'btn_open_logs')
     assert not any(hasattr(dialog, name) for name in removed)
+    assert (dialog.spin_threads.value(), dialog.spin_batch_size.value()) == (256, 7)
     dialog.output_prefix.setText('series')
     dialog._apply()
     assert dialog.result() == QDialog.DialogCode.Accepted

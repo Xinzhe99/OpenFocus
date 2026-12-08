@@ -332,8 +332,6 @@ def setup_menus(window: QMainWindow) -> None:
     settings_menu = _add_submenu(menubar, window, "menu_settings")
     _populate(settings_menu, window, (
         ("action_advanced_settings", window.show_advanced_settings_dialog, {"text_key": "advanced_settings_title", "trans_key": "advanced_settings_title", "tooltip_key": "advanced_settings_hint"}),
-        ("action_thread_settings", window.show_thread_settings, {"object_name": "action_thread_settings", "trans_key": "action_thread_settings"}),
-        ("action_ai_batch_settings", window.show_ai_batch_settings, {"object_name": "action_ai_batch_settings", "trans_key": "action_ai_batch_settings"}),
         ("action_raw_develop", _safe_call(window, "show_raw_develop_dialog"), {"text_key": "raw_develop_title", "trans_key": "raw_develop_title", "tooltip_key": "raw_develop_menu_hint"}),
         ("action_ui_icc_preview", lambda checked: getattr(window, "set_ui_icc_preview", lambda *_a: None)(checked), {"checkable": True, "checked": bool(getattr(window, "enable_ui_icc_preview", True)), "tooltip_key": "action_ui_icc_preview_hint", "trans_key": "action_ui_icc_preview"}),
         None,

@@ -1,6 +1,6 @@
 from typing import Optional
 
-from PyQt6.QtCore import QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRect, QRectF, QSizeF, Qt, QTimer, pyqtProperty, pyqtSignal
+from PyQt6.QtCore import QCoreApplication, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRect, QRectF, QSizeF, Qt, QTimer, pyqtProperty, pyqtSignal
 from PyQt6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QInputDevice, QPainter, QPen, QPixmap, QRegion, qGray
 from PyQt6.QtWidgets import QLabel
 
@@ -11,6 +11,7 @@ MAGNIFIER_MAX_SIZE = 1024.0
 DEFAULT_MAGNIFIER_SIZE = 320.0
 DEFAULT_MAGNIFIER_ZOOM = 2.0
 ANGLE_UNITS_PER_PIXEL = 2.0
+_PAN_BUTTONS = Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton
 
 
 def _is_touchpad_gesture(event):
@@ -193,8 +194,6 @@ class MagnifierLabel(QLabel):
     def right_drag_pan_enabled(self, enabled: bool) -> None:
         self._right_drag_pan_enabled = bool(enabled)
         if not self._right_drag_pan_enabled and self._pan_button == Qt.MouseButton.RightButton:
-            self._right_press_pos = None
-            self._right_drag_moved = False
             self._reset_interaction()
             self._update_cursor()
 
@@ -214,6 +213,8 @@ class MagnifierLabel(QLabel):
     def _reset_interaction(self):
         self._is_panning = False
         self._pan_button = Qt.MouseButton.NoButton
+        self._right_press_pos = None
+        self._right_drag_moved = False
         self._last_mouse_pos = QPointF()
         if self._roi_state != "none":
             self._roi_rect = self._roi_original_rect
@@ -774,6 +775,22 @@ class MagnifierLabel(QLabel):
 
     def mousePressEvent(self, event):
         self.setFocus(Qt.FocusReason.MouseFocusReason)
+        if not self._right_drag_pan_enabled and not (self._roi_mode or self._align_roi_mode):
+            button = event.button()
+            if (button & _PAN_BUTTONS and event.buttons() & _PAN_BUTTONS == _PAN_BUTTONS
+                    and self._has_pixmap()):
+                self._right_press_pos = None
+                self._magnifier_active = False
+                self._suppress_mouse_context_menu = True
+                self._start_pan(_PAN_BUTTONS, event.position())
+                event.accept()
+                return
+            if button == Qt.MouseButton.RightButton and self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu:
+                # A second button may turn this press into a pan, even on platforms that open menus on press.
+                self._right_press_pos = event.position()
+                self._suppress_mouse_context_menu = True
+                event.accept()
+                return
         if self._is_panning:
             super().mousePressEvent(event)
             return
@@ -912,15 +929,13 @@ class MagnifierLabel(QLabel):
         return True
 
     def mouseReleaseEvent(self, event):
-        if self._is_panning and event.button() == self._pan_button:
+        if self._is_panning and event.button() & self._pan_button:
             was_right_click = (
                 self._pan_button == Qt.MouseButton.RightButton
                 and not self._right_drag_moved
                 and self._right_press_pos is not None
                 and (event.position() - self._right_press_pos).manhattanLength() <= 4.0
             )
-            self._right_press_pos = None
-            self._right_drag_moved = False
             self._pan_to(event.position())
             self._reset_interaction()
             self._update_cursor()
@@ -929,6 +944,17 @@ class MagnifierLabel(QLabel):
             event.accept()
             if was_right_click and self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu:
                 self.customContextMenuRequested.emit(event.position().toPoint())
+            return
+
+        if (event.button() == Qt.MouseButton.RightButton and not self._right_drag_pan_enabled
+                and self._right_press_pos is not None):
+            self._right_press_pos = None
+            self._suppress_mouse_context_menu = True
+            QCoreApplication.postEvent(self, QContextMenuEvent(
+                QContextMenuEvent.Reason.Other, event.position().toPoint(),
+                event.globalPosition().toPoint(), event.modifiers(),
+            ))
+            event.accept()
             return
 
         if self._align_roi_mode:
@@ -976,10 +1002,10 @@ class MagnifierLabel(QLabel):
         return self.visible_image_rect().contains(position.toPoint())
 
     def event(self, event):
-        if event.type() == QEvent.Type.ContextMenu:
+        if event.type() == QEvent.Type.ContextMenu and event.reason() == QContextMenuEvent.Reason.Mouse:
             suppress = self._suppress_mouse_context_menu
             self._suppress_mouse_context_menu = False
-            if suppress and event.reason() == QContextMenuEvent.Reason.Mouse:
+            if suppress:
                 roi_menu = (
                     self._roi_mode
                     and self._roi_rect is not None
