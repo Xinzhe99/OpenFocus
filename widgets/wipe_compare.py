@@ -8,6 +8,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from locales import trans
+from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 DIVIDER_HIT_RADIUS, ZOOM_STEP, ZOOM_MIN, ZOOM_MAX = 10, 1.15, 0.05, 20.0
 _LIVE_REGION_WORKERS = set()
@@ -399,18 +400,23 @@ class WipeCompareWidget(QWidget):
         painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, text)
 
     def wheelEvent(self, event) -> None:  # noqa: N802
-        regions = self._regions()
+        if self._left_pixmap is None and self._right_pixmap is None:
+            return event.ignore()
+        if (delta := touchpad_pan_delta(event)) is not None:
+            self._pan_by(delta)
+            return event.accept()
+        if not (steps := wheel_zoom_steps(event)):
+            return event.ignore()
         if self._independent:
+            regions = self._regions()
             region = regions[0] if len(regions) == 1 or event.position().x() < self._divider_x() else regions[1]
-        elif self._target_rect().isEmpty():
-            return
-        if (delta := event.angleDelta().y()) == 0:
-            return
-        before = self._image_rect(*region) if self._independent else self._target_rect()
+            before = self._image_rect(*region)
+        else:
+            before = self._target_rect()
         size = region[2] if self._independent else (self._right_size or self._left_size)
         limit = max(ZOOM_MAX, self._zoom * size[0] / (before.width() * self.devicePixelRatioF())) if size and before.width() > 0 else ZOOM_MAX
-        if (new_zoom := max(ZOOM_MIN, min(limit, self._zoom * (ZOOM_STEP if delta > 0 else 1.0 / ZOOM_STEP)))) == self._zoom:
-            return
+        if (new_zoom := max(ZOOM_MIN, min(limit, self._zoom * ZOOM_STEP ** steps))) == self._zoom:
+            return event.accept()
         mouse = QPointF(event.position())
         fx = (mouse.x() - before.x()) / before.width() if before.width() > 0 else -1.0
         fy = (mouse.y() - before.y()) / before.height() if before.height() > 0 else -1.0
@@ -423,6 +429,7 @@ class WipeCompareWidget(QWidget):
             self._clamp_pan()
         self._defer_detail_requests()
         self.update()
+        event.accept()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
@@ -470,8 +477,14 @@ class WipeCompareWidget(QWidget):
                 self._last_pos = pos
                 self.set_divider_ratio(pos.x() / max(1, self.width()))
             return
-        previous = QPointF(self._pan)
-        self._pan, self._last_pos = self._pan + (pos - self._last_pos), pos
+        self._pan_by(pos - self._last_pos)
+        self._last_pos = pos
+
+    def _pan_by(self, delta: QPointF) -> None:
+        if delta.isNull():
+            return
+        previous = self._pan
+        self._pan = previous + delta
         self._clamp_pan()
         if self._pan != previous:
             self._defer_detail_requests()

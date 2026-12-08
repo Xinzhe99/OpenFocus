@@ -73,6 +73,46 @@ class _DummyHost(QWidget):
         qapp.processEvents()
 
 
+@pytest.mark.parametrize("create_panel", [create_source_panel, create_result_panel])
+def test_primary_drag_pans_and_stationary_hold_uses_loupe(qapp, create_panel):
+    panel = create_panel()
+    canvas = panel.image_label
+    panel.widget.resize(660, 480)
+    canvas.set_display_pixmap(_pixmap())
+    panel.widget.show()
+    qapp.processEvents()
+    try:
+        canvas.set_view_zoom(2.0)
+        left = Qt.MouseButton.LeftButton
+        no_button = Qt.MouseButton.NoButton
+        press, move, release = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseMove,
+                                QEvent.Type.MouseButtonRelease)
+        start, end = (200, 160), (245, 190)
+        for send_move in (True, False):
+            before = QPointF(canvas._pan_offset)
+            _mouse(canvas, press, start, left, left)
+            if send_move:
+                _mouse(canvas, move, end, no_button, left)
+                assert canvas._pan_offset == before + QPointF(45, 30)
+            _mouse(canvas, release, end, left, no_button)
+            assert canvas._pan_offset == before + QPointF(45, 30)
+            assert not canvas._magnifier_active
+
+        before = QPointF(canvas._pan_offset)
+        canvas._loupe_hold_timer.setInterval(1)
+        _mouse(canvas, press, start, left, left)
+        QTest.qWait(30)
+        _mouse(canvas, move, end, no_button, left)
+        assert canvas._magnifier_active and canvas._magnifier_pos == QPointF(*end)
+        assert canvas._pan_offset == before
+        _mouse(canvas, release, end, left, no_button)
+        assert not canvas._magnifier_active
+    finally:
+        panel.widget.close()
+        panel.widget.deleteLater()
+        qapp.processEvents()
+
+
 def test_result_canvas_right_click_drag_pan_and_roi_exit(qapp):
     source_panel, result_panel = create_source_panel(), create_result_panel()
     canvas = result_panel.image_label

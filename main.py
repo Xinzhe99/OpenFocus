@@ -203,7 +203,7 @@ from PyQt6.QtGui import (
     QFontMetrics, QIcon, QKeySequence, QPixmap, QShortcut, QWheelEvent,
 )
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QLabel, QMainWindow,
+    QApplication, QDialog, QDialogButtonBox, QLabel, QMainWindow,
     QMenu, QMessageBox, QProgressBar, QProgressDialog, QPushButton, QSplitter, QTextBrowser, QWidget,
 )
 from constants import (
@@ -796,6 +796,7 @@ class OpenFocus(QMainWindow):
                 lambda: not getattr(self, "_shutting_down", False)
                 and QMessageBox.warning(self, trans.t("msg_warning"), storage_warning))
             self._storage_warning_timer.start(0)
+        self._space_pan_canvas = None
         QApplication.instance().installEventFilter(self)
         trans.languageChanged.connect(self.update_ui_text)
         self._right_splitter_restored = restore_window_layout(self)
@@ -996,7 +997,7 @@ class OpenFocus(QMainWindow):
                     QApplication.sendEvent(wipe, QWheelEvent(
                         QPointF(center), QPointF(wipe.mapToGlobal(center)), QPoint(),
                         QPoint(0, 120 if direction > 0 else -120), Qt.MouseButton.NoButton,
-                        Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False))
+                        Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False))
             return
         source, result = getattr(self, "lbl_source_img", None), getattr(self, "lbl_result_img", None)
         target = next((w for w in (source, result) if w is not None and w.isVisible() and w.underMouse()), None)
@@ -1007,17 +1008,24 @@ class OpenFocus(QMainWindow):
 
     _KEY_PRESS, _KEY_RELEASE = QEvent.Type.KeyPress, QEvent.Type.KeyRelease
 
+    def _release_space_pan(self):
+        if (canvas := self._space_pan_canvas) is not None:
+            self._space_pan_canvas = None
+            canvas.set_space_pressed(False)
+
     def eventFilter(self, obj, event):
         etype = event.type()
+        if etype == QEvent.Type.WindowDeactivate and obj is self:
+            self._release_space_pan()
         if etype not in (self._KEY_PRESS, self._KEY_RELEASE):
             return False
-        if etype == self._KEY_RELEASE:
-            if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
-                for attr in ('lbl_source_img', 'lbl_result_img'):
-                    if (lbl := getattr(self, attr, None)):
-                        lbl.set_space_pressed(False)
-            return False
         key = event.key()
+        if key == Qt.Key.Key_Space and self._space_pan_canvas is not None:
+            if etype == self._KEY_RELEASE and not event.isAutoRepeat():
+                self._release_space_pan()
+            return True
+        if etype == self._KEY_RELEASE:
+            return False
         if (key not in (Qt.Key.Key_Space, Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
                 or not self.isActiveWindow() or QApplication.activeModalWidget() is not None
                 or QApplication.activePopupWidget() is not None):
@@ -1033,13 +1041,12 @@ class OpenFocus(QMainWindow):
                 src_lbl.set_roi_rect(None)
                 src_lbl.roiDeleted.emit()
                 return True
-        if key == Qt.Key.Key_Space and not isinstance(focus, QAbstractItemView):
-            handled = False
-            for lbl in (src_lbl, getattr(self, 'lbl_result_img', None)):
-                if lbl and lbl.isVisible() and lbl.underMouse():
+        if key == Qt.Key.Key_Space and not event.isAutoRepeat():
+            for lbl in (src_lbl, getattr(self, "lbl_result_img", None)):
+                if lbl and lbl.isVisible() and lbl.underMouse() and lbl.view_zoom_state()[3]:
+                    self._space_pan_canvas = lbl
                     lbl.set_space_pressed(True)
-                    handled = True
-            return handled
+                    return True
         return False
 
     def update_loaded_status(self):

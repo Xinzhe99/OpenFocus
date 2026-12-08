@@ -418,6 +418,9 @@ def test_event_filter_ignores_space_in_text_input_and_inactive_window(qapp):
         def underMouse(self):
             return True
 
+        def view_zoom_state(self):
+            return 1.0, 0.2, 5.0, True
+
         def set_space_pressed(self, value):
             space_calls.append(value)
 
@@ -428,6 +431,7 @@ def test_event_filter_ignores_space_in_text_input_and_inactive_window(qapp):
     host = SimpleNamespace(
         _KEY_PRESS=OpenFocus._KEY_PRESS,
         _KEY_RELEASE=OpenFocus._KEY_RELEASE,
+        _space_pan_canvas=None,
         lbl_source_img=_FakeCanvas(),
         lbl_result_img=_FakeCanvas(),
         isActiveWindow=lambda: True,
@@ -448,7 +452,7 @@ def test_event_filter_ignores_space_in_text_input_and_inactive_window(qapp):
         # Active window, non-text focus: Space IS intercepted
         host.isActiveWindow = lambda: True
         assert OpenFocus.eventFilter(host, line_edit, press) is True
-        assert space_calls == [True, True]
+        assert space_calls == [True]
     finally:
         line_edit.deleteLater()
         qapp.processEvents()

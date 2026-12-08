@@ -1,39 +1,17 @@
 from typing import Optional
 
 from PyQt6.QtCore import QCoreApplication, QEasingCurve, QEvent, QPointF, QPropertyAnimation, QRect, QRectF, QSizeF, Qt, QTimer, pyqtProperty, pyqtSignal
-from PyQt6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QInputDevice, QPainter, QPen, QPixmap, QRegion, qGray
-from PyQt6.QtWidgets import QLabel
+from PyQt6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QPainter, QPen, QPixmap, QRegion, qGray
+from PyQt6.QtWidgets import QApplication, QLabel
 
 from locales import trans
+from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 MAGNIFIER_MIN_SIZE = 64.0
 MAGNIFIER_MAX_SIZE = 1024.0
 DEFAULT_MAGNIFIER_SIZE = 320.0
 DEFAULT_MAGNIFIER_ZOOM = 2.0
-ANGLE_UNITS_PER_PIXEL = 2.0
 _PAN_BUTTONS = Qt.MouseButton.LeftButton | Qt.MouseButton.RightButton
-
-
-def _is_touchpad_gesture(event):
-    """True for a two-finger touchpad scroll, False for a mouse wheel."""
-    device = event.pointingDevice()
-    if device is not None and device.type() == QInputDevice.DeviceType.TouchPad:
-        return True
-    return event.phase() != Qt.ScrollPhase.NoScrollPhase
-
-
-def _platform_name():
-    from PyQt6.QtGui import QGuiApplication
-
-    return QGuiApplication.platformName()
-
-
-def _gesture_pan(event):
-    """How far a touchpad gesture moves the image, in pixels."""
-    pixels = event.pixelDelta()
-    if not pixels.isNull() and _platform_name() != "xcb":
-        return QPointF(pixels)
-    return QPointF(event.angleDelta()) / ANGLE_UNITS_PER_PIXEL
 
 
 def _paint_badge(
@@ -91,7 +69,7 @@ class MagnifierLabel(QLabel):
     magnifierSizeChanged = pyqtSignal(float)
     magnifierZoomChanged = pyqtSignal(float)
 
-    def __init__(self, text: Optional[str] = "", parent=None):
+    def __init__(self, text: Optional[str] = "", parent=None, *, drag_to_pan: bool = False):
         super().__init__(parent)
         if text:
             self.setText(text)
@@ -109,7 +87,10 @@ class MagnifierLabel(QLabel):
         self._right_drag_moved = False
         self._right_drag_pan_enabled = True
         self._suppress_mouse_context_menu = False
-        self.setToolTip(trans.t("magnifier_hint"))
+        self._loupe_hold_timer = (
+            _make_oneshot_timer(self, QApplication.startDragTime(), self._show_loupe) if drag_to_pan else None
+        )
+        self._update_magnifier_hint()
         trans.languageChanged.connect(self._update_magnifier_hint)
         self.setMouseTracking(True)
         self._base_pixmap: Optional[QPixmap] = None
@@ -211,6 +192,8 @@ class MagnifierLabel(QLabel):
         self.update()
 
     def _reset_interaction(self):
+        if self._loupe_hold_timer is not None:
+            self._loupe_hold_timer.stop()
         self._is_panning = False
         self._pan_button = Qt.MouseButton.NoButton
         self._right_press_pos = None
@@ -367,7 +350,8 @@ class MagnifierLabel(QLabel):
     zoom_indicator_opacity = pyqtProperty(float, fget=_get_zoom_indicator_opacity, fset=_set_zoom_indicator_opacity)
 
     def _update_magnifier_hint(self):
-        self.setToolTip(trans.t("magnifier_hint"))
+        key = "canvas_drag_hint" if self._loupe_hold_timer is not None else "magnifier_hint"
+        self.setToolTip(trans.t(key))
 
     def set_magnifier_settings(self, size=None, zoom=None, min_zoom=None, max_zoom=None):
         if size is not None and size > 0:
@@ -588,6 +572,10 @@ class MagnifierLabel(QLabel):
             event.accept()
             return
 
+        if (hold := self._loupe_hold_timer) is not None and hold.isActive() and event.angleDelta().y():
+            hold.stop()
+            self._show_loupe()
+
         if self._magnifier_active:
             self._magnifier_pos = event.position()
             delta = event.angleDelta().y()
@@ -616,9 +604,12 @@ class MagnifierLabel(QLabel):
             super().wheelEvent(event)
             return
 
-        if _is_touchpad_gesture(event) and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
-            previous = QPointF(self._pan_offset)
-            self._pan_offset += _gesture_pan(event)
+        if (delta := touchpad_pan_delta(event)) is not None:
+            if delta.isNull():
+                event.accept()
+                return
+            previous = self._pan_offset
+            self._pan_offset = previous + delta
             self._clamp_pan_offset()
             if self._pan_offset != previous:
                 self._begin_interactive_transform()
@@ -628,13 +619,12 @@ class MagnifierLabel(QLabel):
             event.accept()
             return
 
-        delta = event.angleDelta().y()
-        if delta == 0:
+        if not (steps := wheel_zoom_steps(event)):
             event.ignore()
             return
 
         old_zoom = self._zoom_factor
-        new_zoom = max(self._min_zoom, min(old_zoom * (1.1 ** max(-4.0, min(delta / 120.0, 4.0))), self._view_max_zoom()))
+        new_zoom = max(self._min_zoom, min(old_zoom * 1.1 ** steps, self._view_max_zoom()))
         if new_zoom != old_zoom:
             mouse_pos = event.position()
             base_point = self._map_to_base(mouse_pos)
@@ -762,7 +752,20 @@ class MagnifierLabel(QLabel):
     def _update_roi_drag(self, pos: QPointF) -> None:
         self._roi_rect = self._compute_roi_drag(pos, self._roi_state, self._roi_start_pos, self._roi_original_rect)
 
+    def _show_loupe(self) -> None:
+        self._magnifier_active = True
+        self._ensure_native_loupe()
+        self._request_source_regions()
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.update()
+
+    def _start_primary_pan_if_moved(self, pos: QPointF) -> None:
+        if (pos - self._last_mouse_pos).manhattanLength() >= QApplication.startDragDistance():
+            self._start_pan(Qt.MouseButton.LeftButton, self._last_mouse_pos)
+
     def _start_pan(self, button: Qt.MouseButton, pos: QPointF) -> None:
+        if self._loupe_hold_timer is not None:
+            self._loupe_hold_timer.stop()
         self._is_panning = True
         self._pan_button = button
         self._last_mouse_pos = pos
@@ -869,15 +872,24 @@ class MagnifierLabel(QLabel):
             self._suppress_mouse_context_menu = bool(self._roi_mode or self._align_roi_mode)
 
         if event.button() == Qt.MouseButton.LeftButton and self._has_pixmap():
-            self._magnifier_active = True
             self._magnifier_pos = event.position()
-            self._ensure_native_loupe()
-            self._request_source_regions()
-            self.setCursor(Qt.CursorShape.CrossCursor)
-            self.update()
+            if self._loupe_hold_timer is None:
+                self._show_loupe()
+            else:
+                self._last_mouse_pos = self._magnifier_pos
+                self._loupe_hold_timer.start()
+                event.accept()
+                return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if (hold := self._loupe_hold_timer) is not None and hold.isActive():
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self._magnifier_pos = event.position()
+                self._start_primary_pan_if_moved(self._magnifier_pos)
+            else:
+                hold.stop()
+
         if self._is_panning:
             if self._has_pixmap():
                 if (event.buttons() & Qt.MouseButton.LeftButton) and self._magnifier_active:
@@ -929,6 +941,11 @@ class MagnifierLabel(QLabel):
         return True
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            if (hold := self._loupe_hold_timer) is not None and hold.isActive():
+                hold.stop()
+                self._start_primary_pan_if_moved(event.position())
+
         if self._is_panning and event.button() & self._pan_button:
             was_right_click = (
                 self._pan_button == Qt.MouseButton.RightButton
@@ -1002,7 +1019,16 @@ class MagnifierLabel(QLabel):
         return self.visible_image_rect().contains(position.toPoint())
 
     def event(self, event):
-        if event.type() == QEvent.Type.ContextMenu and event.reason() == QContextMenuEvent.Reason.Mouse:
+        kind = event.type()
+        if kind in (QEvent.Type.Hide, QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
+            if self._is_panning or self._magnifier_active:
+                self._magnifier_active = False
+                self._reset_interaction()
+                self._update_cursor()
+                self.update()
+            elif self._loupe_hold_timer is not None:
+                self._loupe_hold_timer.stop()
+        if kind == QEvent.Type.ContextMenu and event.reason() == QContextMenuEvent.Reason.Mouse:
             suppress = self._suppress_mouse_context_menu
             self._suppress_mouse_context_menu = False
             if suppress:
@@ -1031,11 +1057,6 @@ class MagnifierLabel(QLabel):
 
     def set_space_pressed(self, pressed: bool):
         self._space_pressed = pressed
-        if not pressed and self._pan_button == Qt.MouseButton.LeftButton:
-            self._is_panning = False
-            self._pan_button = Qt.MouseButton.NoButton
-            self._last_mouse_pos = QPointF()
-            self._refine_transform()
         self._update_cursor()
 
     def _magnifier_rects(self, layout=None):

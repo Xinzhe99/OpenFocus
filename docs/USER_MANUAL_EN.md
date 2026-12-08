@@ -815,11 +815,9 @@ Clearing the stack removes review status. Load at least two frames to start anot
   Window. The zoom buttons are disabled when no result is displayed or the
   corresponding limit is reached. Zooming keeps the view centre in place
   where pan bounds allow.
-- **Magnifier**: Hold the left mouse button over either image. While holding it,
-  use the wheel to change magnification or `Ctrl` + wheel to resize the square.
-  The size is retained between presses, independently for each panel.
+- **Magnifier.** Press and hold the left mouse button or touchpad without moving. Once the magnifier appears, drag to inspect another spot. Use the wheel to change magnification or `Ctrl` + wheel to resize the square. Each canvas remembers its own size.
 - **Fit to Window**: Middle-click the image
-- To **pan** either image, hold Space and drag with the left mouse button. Right-drag also pans the source image. To pan the result, you can hold both mouse buttons and drag. Right-click the result image to open its menu.
+- **Pan.** Drag either image with the primary button or scroll with two fingers. Holding Space while the pointer is over the canvas readies it for immediate dragging. Right-drag also pans the source image. The result supports dragging with both mouse buttons, and a single right-click opens its menu.
 
 For large source images, the magnifier starts at native 100%; its percentage
 describes device pixels per original pixel. The main view can reach 800%.
@@ -873,8 +871,8 @@ proportions, and Wipe reports that the crop position is unknown.
 
 The compare view shares one transform for both images:
 
-- **Zoom**: mouse wheel (zooms around the cursor)
-- **Pan**: click and drag anywhere except the divider
+- **Zoom** with the mouse wheel or `Ctrl` + touchpad scroll, around the cursor.
+- **Pan** with a two-finger scroll or by dragging anywhere outside the divider.
 - **Reset**: double-click
 
 Wipe mode and ROI mode share the result panel, so entering one exits the other. Clearing the stack also exits wipe mode.

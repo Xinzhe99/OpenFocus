@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QTransform
 from PyQt6.QtWidgets import QWidget
 
 from locales import trans
+from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 DEFAULT_DETAIL_SIZE = 340
 
@@ -267,11 +268,8 @@ class SourceCanvas(_Canvas):
         if self._drag_region and self._region_enabled and self.has_image():
             self.set_region_centre(self.widget_to_image(event.position()))
         elif self._pan_from is not None:
-            if not (delta := event.position() - self._pan_from).isNull():
-                self._pan += delta
-                self._pan_from = QPointF(event.position())
-                self.update()
-                self._emit_viewport_changed(immediate=False)
+            self._pan_by(event.position() - self._pan_from)
+            self._pan_from = event.position()
         else:
             return super().mouseMoveEvent(event)
         event.accept()
@@ -290,21 +288,31 @@ class SourceCanvas(_Canvas):
             return super().mouseReleaseEvent(event)
         event.accept()
 
+    def _pan_by(self, delta: QPointF) -> None:
+        if not delta.isNull():
+            self._pan += delta
+            self.update()
+            self._emit_viewport_changed(immediate=False)
+
     def wheelEvent(self, event):  # noqa: N802
-        delta = event.angleDelta().y()
-        if not self.has_image() or not delta:
+        if not self.has_image():
+            return event.ignore()
+        if (delta := touchpad_pan_delta(event)) is not None:
+            self._pan_by(delta)
+            return event.accept()
+        if not (steps := wheel_zoom_steps(event)):
             return event.ignore()
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self._actual = False
             max_zoom = 12.0 * max(1.0, self._fit_zoom()) if self._fit_upscale else 12.0
-            if (zoom := max(0.000001, min(max_zoom, self._zoom * (1.15 if delta > 0 else 1 / 1.15)))) != self._zoom:
+            if (zoom := max(0.000001, min(max_zoom, self._zoom * 1.15 ** steps))) != self._zoom:
                 anchor = self.widget_to_image(event.position())
                 self._zoom = zoom
                 self._pan += event.position() - self.image_to_widget(anchor)
                 self.update()
                 self._emit_viewport_changed(immediate=False)
         elif self._region_enabled:
-            self.set_magnification(self._magnification * (1.2 if delta > 0 else 1 / 1.2))
+            self.set_magnification(self._magnification * (1.2 if steps > 0 else 1 / 1.2))
         else:
             return event.ignore()
         event.accept()
