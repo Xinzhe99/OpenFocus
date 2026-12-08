@@ -30,7 +30,12 @@ def test_verified_draft_can_be_held_for_release_acceptance(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize('missing_platform', EXECUTABLES)
-def test_release_gate_requires_the_exact_delta_for_each_platform(tmp_path, missing_platform):
+@pytest.mark.parametrize('tag,required_base,older_base', [
+    ('v2.1.5', 'v2.1.4', 'v2.1.3'),
+    ('v2.1.6', 'v2.1.5', 'v2.1.4'),
+])
+def test_release_gate_requires_the_exact_delta_for_each_platform(
+        tmp_path, missing_platform, tag, required_base, older_base):
     base, target, directory = (tmp_path / name for name in ('base', 'target', 'staged'))
     for path in (base, target, directory):
         path.mkdir()
@@ -40,15 +45,14 @@ def test_release_gate_requires_the_exact_delta_for_each_platform(tmp_path, missi
             entry.parent.mkdir(parents=True, exist_ok=True)
             entry.write_bytes(content)
             entry.chmod(0o755)
-    tag = 'v2.1.5'
     for platform in EXECUTABLES:
-        base_tag = 'v2.1.3' if platform == missing_platform else 'v2.1.4'
+        base_tag = older_base if platform == missing_platform else required_base
         patch = directory / delta_name(tag, base_tag, platform)
         build_delta(base, target, patch, base_tag=base_tag, target_tag=tag, platform=platform)
 
-    required = delta_name(tag, 'v2.1.4', missing_platform)
+    required = delta_name(tag, required_base, missing_platform)
     sizes = dict.fromkeys(EXECUTABLES, 4096)
     with pytest.raises(ValueError, match=re.escape(required)):
         publisher._validate_delta_assets(directory, tag, sizes)
-    build_delta(base, target, directory / required, base_tag='v2.1.4', target_tag=tag, platform=missing_platform)
+    build_delta(base, target, directory / required, base_tag=required_base, target_tag=tag, platform=missing_platform)
     assert required in publisher._validate_delta_assets(directory, tag, sizes)

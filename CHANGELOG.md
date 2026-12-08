@@ -5,8 +5,38 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.6] - 2026-12-08
+
+### Added
+- Frame sliders in the label, scale bar, and watermark preview dialogs let
+  you inspect a different source frame without leaving the dialog.
+
 ### Changed
-- Enable **Tools → Stitch Images (Experimental)** and `dialog.open mosaic` when **Enable experimental features** is turned on in Advanced Settings.
+- Drag the source or result image to pan. Hold still to open the magnifier.
+  On supported touchpads, two-finger scrolling pans the main canvases, Wipe,
+  and Method Compare. Hold Ctrl while scrolling to zoom.
+- The downsampling preview draws the resized image inside the original frame
+  and shows how many pixels will be retained.
+- Confirmation dialogs use a consistent button order and highlight the
+  affirmative action.
+- Wipe opens with more room for the comparison and keeps image dragging
+  available away from the divider.
+- Secondary registration methods are available under **Archived features**.
+  The default selector keeps No Alignment, ECC, and Crop Only.
+- Enable **Tools → Stitch Images (Experimental)** and `dialog.open mosaic`
+  through **Enable experimental features** in Advanced Settings.
+- Processing thread limits and AI batch size are under Advanced Settings.
+  The Tools menu and fusion and registration help use simpler wording.
+- Eligible OpenFocus 2.1.5 installations can update in the app with a smaller
+  download on Windows x64, macOS with Apple silicon, and Linux x86-64.
+  OpenFocus downloads the full package when the incremental update is unavailable
+  or incompatible.
+
+### Fixed
+- Preserve genuine black pixels in registered Retouch source frames and keep
+  the Retouch workspace layout stable as the pointer moves.
+- Show source previews while progressive JPEG stacks load.
+- Keep Wipe's native detail loading status off the image.
 
 ## [2.1.5] - 2026-12-08
 

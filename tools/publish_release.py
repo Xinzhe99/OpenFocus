@@ -24,7 +24,7 @@ except ImportError:
     from release_metadata import resolve_identity
 
 
-REQUIRED_DELTA_BASES = {'v2.1.4': 'v2.1.3', 'v2.1.5': 'v2.1.4'}
+REQUIRED_DELTA_BASES = {'v2.1.4': 'v2.1.3', 'v2.1.5': 'v2.1.4', 'v2.1.6': 'v2.1.5'}
 
 
 def command(*args, check=True):
