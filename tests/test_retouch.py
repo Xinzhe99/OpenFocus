@@ -587,6 +587,36 @@ def test_dialog_view_navigation_and_layout(qapp, workspace):
     assert dlg.left_panel.isVisible() and dlg.btn_shortcuts.isVisible()
 
 
+def test_retouch_status_changes_keep_workspace_geometry(qapp, workspace):
+    from controllers.output_manager import OutputRecord
+
+    image = np.full((96, 120, 3), 120, np.uint8)
+    context = _context([image], image, roi_rect=(12, 12, 96, 72), roi_mode="paste")
+    dlg, _ = workspace(record=OutputRecord.create(image, "ROI", context=context))
+    dlg.resize(900, 600)
+    dlg.set_cursor(60, 48)
+    qapp.processEvents()
+    widgets = (dlg.source_canvas, dlg.result_canvas, dlg.side_container, dlg.frame_list)
+    geometry = [widget.geometry() for widget in widgets]
+
+    dlg.set_cursor(6, 48)
+    qapp.processEvents()
+    assert trans.t("retouch_source_unavailable") in (dlg.lbl_state.toolTip() or dlg.lbl_state.text())
+    assert [widget.geometry() for widget in widgets] == geometry
+
+    notice = "Could not load the selected source frame. " * 15
+    dlg._set_notice(notice)
+    qapp.processEvents()
+    assert dlg.lbl_state.toolTip() == notice
+    assert [widget.geometry() for widget in widgets] == geometry
+
+    dlg._clear_notice()
+    dlg.clear_cursor()
+    qapp.processEvents()
+    assert dlg.lbl_state.text() == trans.t("retouch_tool_source")
+    assert [widget.geometry() for widget in widgets] == geometry
+
+
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_retouch_number_fields_show_complete_values(qapp, workspace, theme):
     from ui.styles import get_theme_style

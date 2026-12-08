@@ -1342,9 +1342,3 @@ class MosaicDialog(QDialog):
             event.ignore()
         else:
             super().closeEvent(event)
-
-
-def open_mosaic_dialog(window):
-    dialog = MosaicDialog(window)
-    dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-    dialog.open()

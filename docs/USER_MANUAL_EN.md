@@ -234,7 +234,7 @@ Results with automatic repair data can export a defect map in source coordinates
 can export a color PNG or a 32-bit floating-point TIFF of the original normalized focus positions.
 The TIFF stores positions from 0 to 1 in processing order and uses NaN for invalid pixels.
 
-Open **Tools → Stitch Images…** to arrange and blend images or import a calibrated microscope scan.
+**Tools → Stitch Images (In development)** is disabled while the stitching workspace is in development.
 
 The **Project assistant** tab gathers import, alignment and control points;
 **Source images** holds the list, grid and manual placement; **Panorama editor**
@@ -819,7 +819,7 @@ Clearing the stack removes review status. Load at least two frames to start anot
   use the wheel to change magnification or `Ctrl` + wheel to resize the square.
   The size is retained between presses, independently for each panel.
 - **Fit to Window**: Middle-click the image
-- To **pan** either image, hold Space and drag with the left mouse button. Right-drag also pans the source image. Right-click the result image to open its menu.
+- To **pan** either image, hold Space and drag with the left mouse button. Right-drag also pans the source image. To pan the result, you can hold both mouse buttons and drag. Right-click the result image to open its menu.
 
 For large source images, the magnifier starts at native 100%; its percentage
 describes device pixels per original pixel. The main view can reach 800%.

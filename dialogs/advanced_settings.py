@@ -63,6 +63,8 @@ _FIELD_SPECS = (
     ("auto_error_reports", "chk_auto_error_reports", "chk"),
     ("tile_enabled", "chk_tile", "chk"),
     ("resource_preference", "combo_resources", "combo"),
+    ("thread_count", "spin_threads", "int"),
+    ("ai_batch_size", "spin_batch_size", "int"),
     ("reg_downscale_width", "spin_reg_width", "int"),
     ("output_name_prefix", "output_prefix", "raw_text"),
     ("strip_exif_on_export", "chk_strip_exif_on_export", "chk"),
@@ -633,6 +635,14 @@ class AdvancedSettingsDialog(QDialog):
             getattr(w, "resource_preference", "balanced"), tooltip_key="advanced_resource_hint",
             help_topic="adv_resources", form=perf, label_key="advanced_resource_mode",
         )
+        self.spin_threads = self._spin(
+            0, 256, 1, getattr(w, "thread_count", 0), control_id="spin_threads",
+            help_topic="adv_resources", form=perf, label_key="advanced_threads",
+        )
+        self.spin_batch_size = self._spin(
+            1, 16, 1, getattr(w, "ai_batch_size", 2), control_id="spin_batch_size",
+            help_topic="adv_resources", form=perf, label_key="action_ai_batch_settings",
+        )
         self.tile_status = _note(page_lay, "")
         self.tile_status.setProperty("controlId", "effective_tiling_status")
         register_help_target(self.tile_status, "tiles")
@@ -1199,7 +1209,8 @@ class AdvancedSettingsDialog(QDialog):
 
     def _validate_and_collect_draft(self, w) -> dict | None:
         spins = [e for k, (e, _) in self._tile_fields.items() if e.isEnabled() or k in self._profile_tile_fields]
-        spins.extend([self.spin_reg_width, self.spin_retouch_undo_strokes, self.spin_retouch_undo_mib])
+        spins.extend([self.spin_threads, self.spin_batch_size, self.spin_reg_width,
+                      self.spin_retouch_undo_strokes, self.spin_retouch_undo_mib])
         spins.extend(self.ecc_registration_panel.editors.values())
         if self._is_gallery_tab_visible():
             spins.extend([self.spin_danmaku_font_size, self.spin_danmaku_opacity, self.spin_gallery_cache_limit])
