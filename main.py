@@ -4718,12 +4718,6 @@ class OpenFocus(QMainWindow):
             kwargs["folder_paths"] = dialog.folder_paths
         self.batch_manager.start_batch_processing(**kwargs)
 
-    def show_thread_settings(self):
-        _open_modal_dialog(self, "dialogs", "ThreadSettingsDialog")
-
-    def show_ai_batch_settings(self):
-        _open_modal_dialog(self, "dialogs.settings", "AIBatchSettingsDialog")
-
     def rotate_stack(self, rotation_code):
         self.transform_manager.rotate_stack(rotation_code)
 
