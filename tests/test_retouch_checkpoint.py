@@ -126,6 +126,55 @@ def test_geometry_and_malformed_operation_are_rejected_without_edits(tmp_path):
     np.testing.assert_array_equal(target.working, target.base)
 
 
+@pytest.mark.parametrize('snapshot', [False, True])
+def test_legacy_checkpoint_requires_identical_pixels_and_mask_when_coverage_is_added(tmp_path, snapshot):
+    from dataclasses import replace
+
+    from core import registration
+    from core.source_coverage import SourceCoverage
+    from core.source_frames import process_frame
+    from utils.retouch_checkpoint import _save_checkpoint, checkpoint_summary
+
+    height, width = 24, 32
+    pixels = np.full((height, width, 3), 90, np.uint8)
+    base = np.full_like(pixels, 190)
+    fingerprint = registration._perspective_source(pixels, pixels, None)
+    warp = registration.PerspectiveWarp(
+        fingerprint, (1., 0., 4., 0., 1., 0., 0., 0., 1.), '<f8', (width, height),
+    )
+    context = build_render_context([process_frame(pixels, warp)], base, aligned=True)
+    frame, = context.frames
+
+    def make_doc(coverage):
+        doc = RetouchDocument(base, replace(context, frames=(replace(frame, coverage=coverage),)))
+        doc.initialize_checkpoint()
+        return doc
+
+    old, current = make_doc(None), make_doc(frame.coverage)
+    stroke(old, 'source', 0, [(10, 10), (12, 10)])
+    legacy_path = tmp_path / 'legacy.ofretouch'
+    _save_checkpoint(old, legacy_path, None, project_snapshot=snapshot)
+    np.testing.assert_array_equal(current.mask_for(0), old.mask_for(0))
+    assert checkpoint_summary(current, legacy_path)[0][-1]
+    current.load_checkpoint(legacy_path)
+    np.testing.assert_array_equal(current.result(), old.result())
+
+    def reject(doc, checkpoint):
+        assert not checkpoint_summary(doc, checkpoint)[0][-1]
+        with pytest.raises(ValueError, match='source geometry do not match'):
+            doc.load_checkpoint(checkpoint)
+        np.testing.assert_array_equal(doc.result(), base)
+
+    different_mask = make_doc(SourceCoverage((('translation', width, height, (5., 0.)),)))
+    reject(different_mask, legacy_path)
+
+    current_path = tmp_path / 'current.ofretouch'
+    _save_checkpoint(current, current_path, None, project_snapshot=snapshot)
+    different_geometry = make_doc(SourceCoverage((('translation', width, height, (4., 0.)),)))
+    np.testing.assert_array_equal(different_geometry.mask_for(0), current.mask_for(0))
+    reject(different_geometry, current_path)
+
+
 def test_aligned_mask_offset_restore_all_and_evicted_history(tmp_path):
     from core.render_context import RenderContext, SourceFrame
 

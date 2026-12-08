@@ -128,6 +128,21 @@ def _collect_provenance(doc, cancelled, pixel_digests=None):
     return {"base": base, "frames": frames}
 
 
+def _matches_saved_provenance(saved, current):
+    if saved['base'] != current['base']:
+        return False
+    saved_frames, current_frames = saved['frames'], current['frames']
+    if not isinstance(saved_frames, list) or len(saved_frames) != len(current_frames):
+        return False
+    for saved_frame, current_frame in zip(saved_frames, current_frames):
+        if saved_frame == current_frame:
+            continue
+        if (not isinstance(saved_frame, dict) or 'coverage' in saved_frame or 'coverage' not in current_frame
+                or saved_frame != {key: value for key, value in current_frame.items() if key != 'coverage'}):
+            return False
+    return True
+
+
 def _check_provenance(doc, expected, cancelled=None):
     _validate_provenance(doc, expected, provenance(doc, cancelled))
 
@@ -335,7 +350,7 @@ def checkpoint_summary(doc, path, cancelled=None):
             matches &= same_image and frame is not None and geometry == (
                 str(frame.frame_id), frame.offset_x, frame.offset_y, frame.aligned)
         if matches and doc.checkpoint_ready:
-            matches = doc._provenance == {'base': base, 'frames': frames}
+            matches = _matches_saved_provenance({'base': base, 'frames': frames}, doc._provenance)
         return (count, undo, redo, matches), (stamp, metadata_hash.digest())
     except (KeyError, TypeError) as exc:
         raise ValueError('Invalid retouch checkpoint metadata') from exc
@@ -444,8 +459,10 @@ def _validate_history_counts(record):
 
 
 def _parse_record_header(doc, record, max_strokes_limit, cancelled, *, verify_pixels=True):
-    expected = {'base': record['base'], 'frames': record['frames']}
-    _ensure(expected == doc._provenance, 'Base image, processed sources or source geometry do not match the checkpoint')
+    saved = {'base': record['base'], 'frames': record['frames']}
+    expected = doc._provenance
+    _ensure(_matches_saved_provenance(saved, expected),
+            'Base image, processed sources or source geometry do not match the checkpoint')
     if verify_pixels:
         _check_provenance(doc, expected, cancelled)
     operations, cursor, undo_count, redo_count = _validate_history_counts(record)
