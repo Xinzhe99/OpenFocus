@@ -1174,11 +1174,11 @@ def test_retouch_navigation_keeps_lazy_descriptors_and_copies_exact_pixels(qapp,
     from controllers.output_manager import OutputRecord
     from core.source_frames import scan_source
 
-    base_n = np.zeros((128, 256, 3), np.uint16)
+    base_n = np.full((128, 256, 3), 12001, np.uint16)
     srcs_n = []
     for idx in range(4):
-        im = base_n.copy()
-        im[:, 1:] = 1001 * (idx + 1)
+        im = np.full_like(base_n, 1001 * (idx + 1))
+        im[:, 0] = 0
         p = tmp_path / f"source-{idx}.png"
         assert cv2.imwrite(str(p), im)
         srcs_n.append(scan_source(str(p))[0])
@@ -1192,8 +1192,13 @@ def test_retouch_navigation_keeps_lazy_descriptors_and_copies_exact_pixels(qapp,
         assert sum(f.nbytes for f in d_ld.doc._source_cache.values()) <= budget
         assert sum(m.nbytes for m in d_ld.doc._mask_cache.values() if m is not None) <= max(1, budget // 3)
     assert len(d_ld.doc._source_cache) == 4 and len(d_ld.doc._mask_cache) == 4
-    assert not d_ld.begin_stroke(0, 48) and d_ld.begin_stroke(60, 48)
+    assert d_ld.begin_stroke(0, 48)
     d_ld.end_stroke()
+    np.testing.assert_array_equal(d_ld.doc.working[48, 0], [0] * 3)
+
+    assert d_ld.begin_stroke(60, 48)
+    d_ld.end_stroke()
+    assert d_ld.doc.working.dtype == np.uint16
     np.testing.assert_array_equal(d_ld.doc.working[48, 60], [4004] * 3)
 
 

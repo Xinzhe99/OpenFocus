@@ -37,8 +37,9 @@ def view(qapp):
     label.close()
 
 
-def mouse(label, kind, pos, button=Qt.MouseButton.NoButton):
-    buttons = Qt.MouseButton.LeftButton if kind != QMouseEvent.Type.MouseButtonRelease else Qt.MouseButton.NoButton
+def mouse(label, kind, pos, button=Qt.MouseButton.NoButton, *, buttons=None):
+    if buttons is None:
+        buttons = Qt.MouseButton.LeftButton if kind != QMouseEvent.Type.MouseButtonRelease else Qt.MouseButton.NoButton
     event = QMouseEvent(kind, pos, label.mapToGlobal(pos), button, buttons,
                         Qt.KeyboardModifier.NoModifier)
     QApplication.sendEvent(label, event)
@@ -153,7 +154,7 @@ def test_wheel_requests_native_detail_for_final_anchored_view(view, qapp, dpr):
 @pytest.mark.parametrize('finish, cursor', [
     ('idle', Qt.CursorShape.ClosedHandCursor),
     ('mouse', Qt.CursorShape.OpenHandCursor),
-    ('space', Qt.CursorShape.ArrowCursor),
+    ('space_then_mouse', Qt.CursorShape.ArrowCursor),
 ])
 def test_pan_defers_view_regions_until_refinement(view, finish, cursor):
     preview = _solid_pixmap(100, 75, 'magenta')
@@ -174,10 +175,19 @@ def test_pan_defers_view_regions_until_refinement(view, finish, cursor):
 
     if finish == 'idle':
         view._refine_timer.timeout.emit()
-    elif finish == 'mouse':
-        mouse(view, QMouseEvent.Type.MouseButtonRelease, end, Qt.MouseButton.LeftButton)
     else:
-        view.set_space_pressed(False)
+        if finish == 'space_then_mouse':
+            view.set_space_pressed(False)
+            assert view.cursor().shape() == Qt.CursorShape.ClosedHandCursor
+            assert view._interactive_transform and view._refine_timer.isActive()
+            before = QPointF(view._pan_offset)
+            delta = QPointF(15, 10)
+            end += delta
+            mouse(view, QMouseEvent.Type.MouseMove, end)
+            assert view._pan_offset == before + delta
+            view.grab()
+            assert not requests
+        mouse(view, QMouseEvent.Type.MouseButtonRelease, end, Qt.MouseButton.LeftButton)
     assert not view._interactive_transform
     assert not view._refine_timer.isActive()
     assert view.cursor().shape() == cursor
@@ -187,6 +197,14 @@ def test_pan_defers_view_regions_until_refinement(view, finish, cursor):
     _, x, y = view._get_layout_params()
     visible_origin = view._map_to_base(QPointF(max(0, x), max(0, y)))
     assert request[2][:2] == pytest.approx((visible_origin.x(), visible_origin.y()))
+
+    if finish != 'idle':
+        final_pan = QPointF(view._pan_offset)
+        mouse(view, QMouseEvent.Type.MouseMove, end + QPointF(20, 15), buttons=Qt.MouseButton.NoButton)
+        assert not view._is_panning and not view._interactive_transform
+        assert view._pan_offset == final_pan
+        view.grab()
+        assert requests == [(key, request)]
 
 
 def test_reset_view_finishes_wheel_refinement(view):
