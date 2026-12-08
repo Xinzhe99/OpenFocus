@@ -847,6 +847,10 @@ def test_folder_import_dialog_shows_image_and_subfolder_counts(qapp, tmp_path, m
     (direct / "notes.txt").write_text("ignore", encoding="utf-8")
 
     with _folder_import_dialog(direct) as dlg_direct:
+        dlg_direct.show()
+        qapp.processEvents()
+        assert dlg_direct.ok_button.x() > dlg_direct.cancel_button.x()
+        assert dlg_direct.ok_button.isDefault()
         assert dlg_direct.image_count == 2
         assert dlg_direct.subfolder_count == 0
         assert not dlg_direct.summary_label.isHidden()

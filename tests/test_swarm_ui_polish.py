@@ -227,6 +227,36 @@ def test_crash_report_dialog_is_styled(qapp, tmp_path, monkeypatch):
         parent.deleteLater()
 
 
+@pytest.mark.parametrize("positive, negative", [("Yes", "No"), ("Yes", "Cancel"), ("Ok", "Cancel")])
+def test_styled_confirmation_order_and_safe_default(qapp, positive, negative):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QMessageBox
+    from utils.ui_utils import style_message_box
+
+    yes = getattr(QMessageBox.StandardButton, positive)
+    cancel = getattr(QMessageBox.StandardButton, negative)
+    box = QMessageBox(QMessageBox.Icon.Question, "Confirm", "Continue?", yes | cancel)
+    try:
+        box.setDefaultButton(cancel)
+        style_message_box(box)
+        box.show()
+        qapp.processEvents()
+        assert box.button(yes).x() > box.button(cancel).x()
+        assert box.defaultButton() is box.button(cancel)
+        QTest.keyClick(box, Qt.Key.Key_Return)
+        assert not box.isVisible()
+        assert box.clickedButton() is box.button(cancel)
+        box.show()
+        qapp.processEvents()
+        QTest.keyClick(box, Qt.Key.Key_Escape)
+        assert not box.isVisible()
+        assert box.clickedButton() is box.button(cancel)
+    finally:
+        box.close()
+        box.deleteLater()
+
+
 def test_locale_ampersands_escaped_and_batch_copy_consistent():
     from locales import trans
 
@@ -257,6 +287,7 @@ def test_retouch_dialog_shows_header_and_provenance(qapp):
         assert "openfocus_a" in dlg.lbl_source_summary.text()
         from PyQt6.QtCore import QPoint
         assert dlg.btn_restore_all.isVisible()
+        assert dlg.btn_apply.x() > dlg.btn_cancel.x()
         container_h = dlg.side_container.height()
         for btn in (dlg.btn_restore_all, dlg.btn_apply, dlg.btn_cancel):
             top = btn.mapTo(dlg.side_container, QPoint(0, 0)).y()
@@ -281,9 +312,39 @@ def test_advanced_settings_dialog_ok_primary_and_reg_spin_unclipped(qapp):
         ok_btn = box.button(QDialogButtonBox.StandardButton.Ok)
         assert ok_btn.objectName() == "primaryButton"
         assert ok_btn.isDefault()
+        assert ok_btn.x() > box.button(QDialogButtonBox.StandardButton.Cancel).x()
         dlg.tabs.setCurrentIndex(2)
         qapp.processEvents()
         assert dlg.spin_reg_width.width() >= dlg.spin_reg_width.minimumSizeHint().width()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        host.close()
+        host.deleteLater()
+
+
+def test_advanced_settings_filters_both_switches_by_optional_features_heading(qapp, monkeypatch):
+    from PyQt6.QtWidgets import QLabel, QWidget
+    from dialogs.advanced_settings import AdvancedSettingsDialog
+    from locales import trans
+
+    monkeypatch.setattr(trans, "current_lang", "en")
+    host = QWidget()
+    dlg = AdvancedSettingsDialog(host)
+    dlg.show()
+    qapp.processEvents()
+    try:
+        headings = {label.text(): label for label in dlg.findChildren(QLabel)}
+        heading = headings["Optional features"]
+        privacy = headings[trans.t("advanced_privacy")]
+        assert heading.font().bold()
+        assert heading.y() < privacy.y()
+
+        dlg.settings_search.setText("Optional features")
+        assert not heading.isHidden()
+        assert not dlg.chk_experimental_features.isHidden()
+        assert not dlg.chk_legacy_features.isHidden()
+        assert privacy.isHidden()
     finally:
         dlg.close()
         dlg.deleteLater()
@@ -338,6 +399,10 @@ def test_scalebar_and_watermark_button_bars_and_combos(qapp):
             bar = dlg.findChild(QDialogButtonBox, "dialogButtonBar")
             assert bar is not None
             assert bar.testAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+            ok = bar.button(QDialogButtonBox.StandardButton.Ok)
+            cancel = bar.button(QDialogButtonBox.StandardButton.Cancel)
+            assert ok.x() > cancel.x()
+            assert ok.isDefault()
         assert sb.output_combo.width() >= sb.output_combo.minimumSizeHint().width()
         assert sb.font_combo.width() >= sb.font_combo.minimumSizeHint().width()
     finally:

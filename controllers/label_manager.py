@@ -44,7 +44,7 @@ from PyQt6.QtWidgets import (
 )
 
 from locales import trans
-from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
+from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox, set_confirmation_button_order
 from ui.styles import get_add_label_dialog_style
 from utils import LabelAdder, build_label_text, cv2_to_pixmap, pixmap_to_cv2, show_success_box, show_warning_box
 from utils.design_tokens import FONT, RADIUS, SPACE, palette
@@ -989,15 +989,16 @@ class LabelManager:
         root.addWidget(self._dialog_error)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        set_confirmation_button_order(buttons)
         self._ok_button = _cfg_w(buttons.button(QDialogButtonBox.StandardButton.Ok), obj="primaryButton")
         self._ok_button.setText(trans.t("label_apply_close"))
-        self._ok_button.setDefault(True)
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(trans.t("btn_cancel"))
         for button in dialog.findChildren(QPushButton):
             button.setAutoDefault(button is self._ok_button)
         buttons.accepted.connect(lambda: dialog.accept() if self._commit_dialog() else None)
         buttons.rejected.connect(dialog.reject)
         root.addWidget(buttons)
+        self._ok_button.setDefault(True)
 
         self._draft = self._labels.copy()
         for sig in (

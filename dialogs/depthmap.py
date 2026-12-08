@@ -46,6 +46,7 @@ from utils.layered_tiff import protect_sources, source_paths
 from utils.logging_setup import frame_details, log_action, log_operation
 from utils.platform_utils import configure_native_worker_stack
 from utils.settings_store import get_settings, image_save_dir, remember_image_save
+from utils.ui_utils import ask_confirmation
 from widgets.flow_layout import FlowPanel
 from widgets.stepper import StepperSpinBox
 from widgets.workspace import WorkspaceSplitter, bind_fullscreen_button
@@ -967,11 +968,11 @@ class _CustomSchemeDialog(QDialog):
         )[0])
         self.preview = _cfg_widget(QLabel(), min_h=18)
         v.addWidget(self.preview)
-        close_row, buttons = button_bar((
-            (trans.t("btn_ok"), self.accept, {"object_name": "primaryButton"}),
+        close_row, (_, ok_button) = button_bar((
             (trans.t("btn_cancel"), self.reject),
+            (trans.t("btn_ok"), self.accept, {"object_name": "primaryButton"}),
         ))
-        buttons[0].setDefault(True)
+        ok_button.setDefault(True)
         v.addLayout(close_row)
         self._refresh()
 
@@ -1027,7 +1028,8 @@ class _CustomSchemeDialog(QDialog):
         color_btn.clicked.connect(pick)
         lay.addRow(trans.t("depth_stop_position"), spin)
         lay.addRow(trans.t("depth_stop_color"), color_btn)
-        lay.addRow(make_button(trans.t("btn_ok"), d.accept))
+        footer, _ = button_bar(((trans.t("btn_ok"), d.accept),))
+        lay.addRow(footer)
         if d.exec():
             self.stops[row] = [round(float(spin.value()), 3), holder["color"]]
             self._refresh()
@@ -2700,10 +2702,9 @@ class DepthMapDialog(QDialog):
         except (ValueError, OSError) as exc:
             return self.status_lbl.setText(str(exc))
         conflicts = [name for name, entry in zip(files, entries) if entry is not None]
-        if conflicts and (QMessageBox.question(
+        if conflicts and (not ask_confirmation(
             self, trans.t("depth_export_3d"), trans.t("depth_replace_group").format(files="\n".join(conflicts)),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel,
-        ) != QMessageBox.StandardButton.Yes or not self._require_current_map()):
+        ) or not self._require_current_map()):
             return
         options = {
             "height_field": self._mesh_height, "relief": self.relief_spin.value() / 100.0,

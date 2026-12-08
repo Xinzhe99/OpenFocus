@@ -344,7 +344,7 @@ def test_retouch_refuses_roi_frames(scene):
 
 
 def test_retouch_workspace_auto_background(qapp, scene, soft_result, monkeypatch, tmp_path):
-    from PyQt6.QtWidgets import QApplication, QMessageBox
+    from PyQt6.QtWidgets import QApplication
     from PyQt6.QtTest import QTest
     from utils.file_dialogs import FileDialog
     from controllers.output_manager import OutputRecord
@@ -417,9 +417,8 @@ def test_retouch_workspace_auto_background(qapp, scene, soft_result, monkeypatch
         sibling = tmp_path / "map-background.png"
         sibling.write_bytes(b"keep me")
         questions = []
-        monkeypatch.setattr(QMessageBox, "question",
-                            lambda *args, **kwargs: questions.append(args)
-                            or QMessageBox.StandardButton.Cancel)
+        monkeypatch.setattr("dialogs.retouch.ask_confirmation",
+                            lambda *args, **kwargs: questions.append(args) or False)
         dlg.btn_save_missing.click()
         assert questions and sibling.read_bytes() == b"keep me"
         dlg._undo()

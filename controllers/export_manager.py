@@ -21,6 +21,7 @@ from utils.file_dialogs import FileDialog
 from utils.frame_pixels import is_qobject_alive, run_pixel_worker, window_unavailable
 from utils.image_utils import ImageWriteError, get_imwrite_params, imwrite_auto  # noqa: F401
 from utils.platform_utils import configure_native_worker_stack
+from utils.ui_utils import set_message_box_confirmation_order
 
 _LAZY_IMPORTS = {
     'GifSaverWorker': ('core.workers', 'GifSaverWorker'),
@@ -1443,6 +1444,7 @@ class ExportManager:
                 confirm.setStyleSheet(ui_styles.MESSAGE_BOX_STYLE)
                 confirm.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
                 confirm.setDefaultButton(QMessageBox.StandardButton.No)
+                set_message_box_confirmation_order(confirm)
                 if confirm.exec() != QMessageBox.StandardButton.Yes:
                     return
 

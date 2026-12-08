@@ -174,11 +174,68 @@ def test_resolution_metadata_does_not_overlap_controls(qapp):
         assert label.geometry().bottom() < dialog.dont_ask_chk.geometry().top()
         assert name in label.toolTip()
         assert '11648 × 8736' in label.text()
+        assert dialog.cancel_button.geometry().right() < dialog.ok_button.geometry().left()
         dialog.slider.setValue(33)
         qapp.processEvents()
         assert '3843 × 2882' in label.text()
         assert label.height() >= label.heightForWidth(label.width())
         assert label.geometry().bottom() < dialog.dont_ask_chk.geometry().top()
+    finally:
+        dialog.reject()
+
+
+def test_size_diagram_and_ratios_follow_import_presets_and_manual_values(qapp, monkeypatch):
+    from PyQt6.QtGui import QColor
+    from dialogs.settings import DownsampleDialog
+    from locales import trans
+    from ui.styles import tokens
+
+    monkeypatch.setattr(trans, "current_lang", "en")
+    dialog = DownsampleDialog(show_dont_ask=True)
+    dialog.show()
+    try:
+        diagram = dialog.size_diagram
+        assert not dialog.size_ratios.text()
+        dialog._dimensions_ready(dialog._dimension_request, ((4756, 3636), "001.jpg"))
+        qapp.processEvents()
+
+        def color_at_result(dx):
+            pixmap = diagram.grab()
+            dpr = pixmap.devicePixelRatio()
+            return pixmap.toImage().pixelColor(int((diagram.width() * 0.75 + dx) * dpr),
+                                               int(diagram.height() / 2 * dpr))
+
+        fill = QColor(tokens()["accentSoft"])
+        assert color_at_result(27) == fill
+        dialog.preset_buttons["2K"].click()
+        assert "2048 × 1565" in dialog.resolution_label.text()
+        assert dialog.size_ratios.text() == "Width and height ≈ 43.1% · Pixel count ≈ 18.5%"
+        assert color_at_result(0) == fill and color_at_result(27) != fill
+
+        dialog.slider.setValue(50)
+        assert dialog.size_ratios.text() == "Width and height ≈ 50% · Pixel count ≈ 25%"
+        dialog.spinbox.setValue(1)
+        assert "Pixel count ≈ 0.00978%" in dialog.size_ratios.text()
+
+        dialog._dimensions_ready(dialog._dimension_request, ((1800, 4000), "portrait.jpg"))
+        dialog.preset_buttons["base"].click()
+        assert "1800 × 4000" in dialog.resolution_label.text()
+        assert dialog.size_ratios.text() == "Width and height ≈ 100% · Pixel count ≈ 100%"
+        assert color_at_result(15) != fill
+    finally:
+        dialog.reject()
+
+
+def test_size_comparison_measures_against_available_base(qapp, monkeypatch):
+    from dialogs.settings import DownsampleDialog
+    from locales import trans
+
+    monkeypatch.setattr(trans, "current_lang", "en")
+    dialog = DownsampleDialog(initial_scale=0.5, max_scale=0.5, base_dimensions=(1200, 800))
+    try:
+        dialog.spinbox.setValue(25)
+        assert "600 × 400" in dialog.resolution_label.text()
+        assert dialog.size_ratios.text() == "Width and height ≈ 50% · Pixel count ≈ 25%"
     finally:
         dialog.reject()
 

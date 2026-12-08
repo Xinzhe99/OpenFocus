@@ -60,11 +60,10 @@ class ReportReviewDialog(QDialog):
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
-        buttons, (self.send_button, _) = button_bar((
-            (trans.t('report_send'), self._send, {'enabled': False}),
+        buttons, (_, self.send_button) = button_bar((
             (trans.t('btn_close'), self.reject),
-        ), stretch_before=False)
-        buttons.insertStretch(1)
+            (trans.t('report_send'), self._send, {'enabled': False}),
+        ))
         layout.addLayout(buttons)
 
         def prepare():

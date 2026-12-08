@@ -1789,11 +1789,11 @@ class OutputManager:
         if not selected_items:
             return
         confirm = QMessageBox(window)
-        style_message_box(confirm)
         confirm.setIcon(QMessageBox.Icon.Warning)
         confirm.setWindowTitle(trans.t("msg_confirm_delete_title"))
         confirm.setText(trans.t("msg_confirm_delete_output_text").format(count=len(selected_items)))
         confirm.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        style_message_box(confirm)
         if confirm.exec() != QMessageBox.StandardButton.Yes:
             return
         if not self._confirm_protected_removal([self.record_for_item(item) for item in selected_items]):

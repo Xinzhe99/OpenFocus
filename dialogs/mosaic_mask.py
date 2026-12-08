@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import QButtonGroup, QDialog, QDialogButtonBox, QDoubleSpin
 
 from dialogs.mosaic_control_points import _SourcePreview
 from locales import trans
-from ui._qt_builders import make_button, make_hbox, make_vbox
+from ui._qt_builders import make_button, make_hbox, make_vbox, set_confirmation_button_order
 from ui.context_help import register_help_target
 from utils.file_dialogs import FileDialog
 from utils.image_utils import to_display_uint8
@@ -118,6 +118,8 @@ class MosaicMaskDialog(QDialog):
         outer.addLayout(row)
 
         self.buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Cancel)
+        # The standard Apply button closes this editor and keeps its ApplyRole.
+        set_confirmation_button_order(self.buttons, QDialogButtonBox.ButtonLayout.WinLayout)
         self.buttons.button(QDialogButtonBox.StandardButton.Apply).clicked.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         outer.addWidget(self.buttons)

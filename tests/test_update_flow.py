@@ -878,7 +878,7 @@ class TestUpdateManagerState:
         import hashlib
         import io
         from pathlib import Path
-        from PyQt6.QtWidgets import QMainWindow, QMessageBox
+        from PyQt6.QtWidgets import QMainWindow
         import main
 
         data = b'test installer bytes'
@@ -893,7 +893,7 @@ class TestUpdateManagerState:
         launched, confirmations, warnings, links, requests = [], [], [], [], []
         monkeypatch.setattr('tempfile.tempdir', str(tmp_path))
         monkeypatch.setattr(updater, 'open_url', lambda *a, **k: requests.append(1) or Reply(data))
-        monkeypatch.setattr(QMessageBox, 'question', lambda *a: confirmations.append(1) or QMessageBox.StandardButton.Yes)
+        monkeypatch.setattr(main, 'ask_confirmation', lambda *a, **k: confirmations.append(1) or True)
         monkeypatch.setattr(main.QDesktopServices, 'openUrl', lambda url: links.append(url.toString()))
         monkeypatch.setattr(main, 'show_warning_box', lambda _parent, _title, text: warnings.append(text))
 

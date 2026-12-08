@@ -201,7 +201,6 @@ def _confirm_dialog(
     from utils.ui_utils import style_message_box
 
     box = QMessageBox(window)
-    style_message_box(box)
     box.setIcon(QMessageBox.Icon.Warning)
     box.setWindowTitle(title)
     box.setText(text)
@@ -214,6 +213,7 @@ def _confirm_dialog(
         no_btn.setText(no_text)
     if default_cancel:
         box.setDefaultButton(no_button)
+    style_message_box(box)
     if apply_style:
         box.setStyleSheet(ui_styles.MESSAGE_BOX_STYLE)
     return box.exec() == QMessageBox.StandardButton.Yes
@@ -1209,7 +1209,6 @@ class SourceManager(QObject):
             return False
         from utils.ui_utils import style_message_box
         box = QMessageBox(self.window)
-        style_message_box(box)
         box.setWindowTitle(trans.t("raw_import_mode_title"))
         box.setText(trans.t("raw_import_mode_prompt"))
         box.setInformativeText(trans.t("raw_import_mode_explanation"))
@@ -1218,6 +1217,7 @@ class SourceManager(QObject):
         standard = box.addButton(trans.t("raw_import_mode_standard"), QMessageBox.ButtonRole.ActionRole)
         cancel = box.addButton(trans.t("btn_cancel_generic"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(cancel)
+        style_message_box(box)
         box.exec()
         return True if box.clickedButton() is linear else (False if box.clickedButton() is standard else None)
 

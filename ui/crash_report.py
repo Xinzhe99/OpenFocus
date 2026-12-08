@@ -165,14 +165,12 @@ def offer_previous_crash(window):
     if pending is None:
         return
     box = QMessageBox(window)
-    if hasattr(QMessageBox, 'Option'):
-        box.setOption(QMessageBox.Option.DontUseNativeDialog)
-    style_message_box(box)
     box.setIcon(QMessageBox.Icon.Question)
     box.setWindowTitle(trans.t('report_crash_title'))
     box.setText(trans.t('report_crash_prompt'))
     review = box.addButton(trans.t('report_review'), QMessageBox.ButtonRole.AcceptRole)
     box.addButton(trans.t('report_not_now'), QMessageBox.ButtonRole.RejectRole)
+    style_message_box(box)
     box.exec()
     settings.setValue('reports/last_prompted_crash', pending.key)
     settings.sync()

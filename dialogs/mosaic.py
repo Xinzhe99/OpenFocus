@@ -28,7 +28,7 @@ from dialogs.mosaic_mask import MosaicMaskDialog
 from dialogs.mosaic_panels import MosaicSettingsPanel
 from dialogs.mosaic_scan import MosaicScanPreview
 from locales import trans
-from ui._qt_builders import make_button, make_hbox, make_vbox
+from ui._qt_builders import make_button, make_hbox, make_vbox, set_confirmation_button_order
 from ui.context_help import register_help_target
 from utils.file_dialogs import FileDialog, filter_suffix
 from utils.image_utils import cv2_to_pixmap, imwrite_auto
@@ -736,6 +736,7 @@ class MosaicDialog(QDialog):
             choices.addItem(record.label)
         layout.addWidget(choices)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        set_confirmation_button_order(buttons)
         buttons.accepted.connect(picker.accept)
         buttons.rejected.connect(picker.reject)
         layout.addWidget(buttons)

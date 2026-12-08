@@ -37,7 +37,6 @@ def exec_message_box(
 ) -> tuple[str | None, bool]:
     """Show a styled QMessageBox with tagged buttons and optional checkbox."""
     box = QtWidgets.QMessageBox(parent if isinstance(parent, QtWidgets.QWidget) else None)
-    style_message_box(box)
     box.setIcon(icon)
     box.setWindowTitle(title)
     box.setText(text)
@@ -55,6 +54,7 @@ def exec_message_box(
         button_map[key] = btn
     if default_key is not None and default_key in button_map:
         box.setDefaultButton(button_map[default_key])
+    style_message_box(box)
     box.exec()
     clicked = box.clickedButton()
     clicked_key = next((key for key, btn in button_map.items() if btn is clicked), None)
