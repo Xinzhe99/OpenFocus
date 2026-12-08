@@ -228,7 +228,7 @@ from locales import trans
 from ui._qt_builders import add_actions, make_button, make_hbox, make_vbox
 from ui.algorithm_combo import desktop_fusion_lock_reason, retranslate_fusion_combo
 from ui.image_panels import create_result_panel, create_source_panel
-from ui.menus import setup_menus
+from ui.menus import refresh_mosaic_action, setup_menus
 from ui.right_panel import bind_right_panel, create_right_panel, set_panel_label
 from utils import (
     get_default_font, get_monospace_font_family, get_ui_font_family, resource_path,
@@ -1532,6 +1532,7 @@ class OpenFocus(QMainWindow):
 
     def apply_experimental_features(self, *, fallback_to_stable: bool = False) -> None:
         """Refresh desktop gates; optionally fall back to Stable defaults when disabled."""
+        refresh_mosaic_action(self)
         if getattr(self, 'combo_fusion', None) is None or getattr(self, 'combo_align', None) is None:
             return
         if fallback_to_stable and not experimental_enabled(self):

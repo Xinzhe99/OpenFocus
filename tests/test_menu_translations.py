@@ -97,6 +97,7 @@ def test_required_translations_exist_in_every_language():
         "action_edit_roi_coordinates", "roi_coordinates_dialog_title",
         "menu_reset_stack", "reset_stack_title", "reset_stack_warning",
         "reset_stack_busy", "reset_stack_empty", "reset_stack_done",
+        "mosaic_experimental", "experimental_locked_hint",
     )
     assert set(trans.PACK_ORDER) <= set(trans.translations)
     for code in trans.PACK_ORDER:

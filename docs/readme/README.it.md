@@ -204,7 +204,7 @@ Automatizza l'app desktop tramite un canale locale protetto da token (<code>open
 
 **Inoltre:**
 
-- **Microscopia e stitching** — stack Z OME-TIFF 16 bit, stitching calibrato (TIFF/BigTIFF) e riparazione automatica dei difetti persistenti del sensore.
+- **Microscopia e stitching** — stack Z OME-TIFF 16 bit, stitching calibrato (TIFF/BigTIFF) e riparazione automatica dei difetti persistenti del sensore. Attiva le funzioni sperimentali nelle impostazioni avanzate per usare lo stitching.
 - **RAW e gestione colore** — decodifica RAW/HEIC, demosaicizzazione AHD nativa, profili ICC monitor e fusione 16 bit a profili misti.
 - **CLI headless e darktable** — ricette riutilizzabili, ordinamento EXIF, input video, flusso darktable, `--dry-run`, `--resume` e JSON.
 - **Progetti e ripristino** — maschere salvate, progetti di ritocco riprendibili, annulla/ripeti, ripristino crash e 12 lingue.

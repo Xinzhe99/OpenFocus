@@ -1,7 +1,8 @@
-from PyQt6.QtCore import QUrl
+from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QAction, QActionGroup, QDesktopServices
 from PyQt6.QtWidgets import QMainWindow, QMenu
 
+from core.experimental import experimental_enabled
 from locales import trans
 from ui._qt_builders import add_actions
 from utils.design_tokens import PALETTES
@@ -60,6 +61,13 @@ def refresh_ai_pack_action(window: QMainWindow) -> None:
         if not action.isCheckable():
             action.setCheckable(True)
         action.setChecked(is_ai_accelerator_pack_installed(window))
+
+
+def refresh_mosaic_action(window: QMainWindow) -> None:
+    if (action := getattr(window, "ui_objs", {}).get("mosaic_title")) is not None:
+        enabled = experimental_enabled(window)
+        action.setEnabled(enabled)
+        action.setToolTip("" if enabled else trans.t("experimental_locked_hint"))
 
 
 def update_development_actions(window: QMainWindow) -> None:
@@ -208,6 +216,14 @@ def setup_menus(window: QMainWindow) -> None:
         dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
 
+    def _open_mosaic() -> None:
+        if not experimental_enabled(window):
+            return
+        from dialogs.mosaic import MosaicDialog
+        dialog = MosaicDialog(window)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.open()
+
     def _open_ai_pack_settings(_checked: bool = False) -> None:
         refresh_ai_pack_action(window)
         if (banner := getattr(window, "accelerator_banner", None)) is not None:
@@ -280,7 +296,7 @@ def setup_menus(window: QMainWindow) -> None:
         ("menu_depth_map", window.show_depth_map_dialog, {"trans_key": "menu_depth_map"}),
         None,
         ("converter_title", _open_converter, {"trans_key": "converter_title"}),
-        ("mosaic_title", None, {"text_key": "mosaic_in_development", "trans_key": "mosaic_in_development", "enabled": False}),
+        ("mosaic_title", _open_mosaic, {"text_key": "mosaic_experimental", "trans_key": "mosaic_experimental"}),
         None,
         ("menu", "menu_scale_bar", (
             ("action_scale_add", window.show_scale_bar_dialog),
@@ -301,6 +317,7 @@ def setup_menus(window: QMainWindow) -> None:
             ("menu", "menu_watermark_remove", _target_remove_entries("action_watermark_remove_", "watermark_remove_", window.remove_watermark, ("source", "registered", "output")), {"set_trans_key": True}),
         ), {"set_trans_key": True}),
     ))
+    refresh_mosaic_action(window)
     if (sync_substacks := getattr(window, "_sync_substack_actions", None)) is not None:
         sync_substacks()
         batch_menu.aboutToShow.connect(sync_substacks)

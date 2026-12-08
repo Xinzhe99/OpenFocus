@@ -204,7 +204,7 @@ Automatisez l'application via un canal local protégé par jeton (<code>openfocu
 
 **Également inclus :**
 
-- **Microscopie & assemblage** — piles Z OME-TIFF 16 bits, assemblage calibré (TIFF/BigTIFF) et réparation automatique des pixels défectueux persistants.
+- **Microscopie & assemblage** — piles Z OME-TIFF 16 bits, assemblage calibré (TIFF/BigTIFF) et réparation automatique des pixels défectueux persistants. Activez les fonctions expérimentales dans les paramètres avancés pour utiliser l’assemblage.
 - **RAW & gestion des couleurs** — décodage RAW/HEIC, dématriçage AHD natif, gestion ICC d'affichage et fusion 16 bits à profils mixtes.
 - **CLI headless & darktable** — recettes réutilisables, tri EXIF, entrées vidéo, workflow darktable, `--dry-run`, `--resume` et sortie JSON.
 - **Projets & reprise** — masques enregistrés, projets de retouche reprenables, annuler/rétablir, reprise après crash et 12 langues.

@@ -61,18 +61,25 @@ def test_scan_rejects_ambiguous_coordinates(tmp_path, rows, key):
     assert exc.value.key == key
 
 
-def test_scan_dialog_preview_fuse_edit_and_stream_export(qapp, tmp_path, monkeypatch, microscope_fixture):
+def test_native_menu_scan_preview_fuse_edit_and_stream_export(qapp, tmp_path, monkeypatch, microscope_fixture):
     from PyQt6.QtCore import Qt, QTimer
     from PyQt6.QtTest import QTest
-    from PyQt6.QtWidgets import QMainWindow, QMessageBox, QPushButton
+    from PyQt6.QtWidgets import QMessageBox, QPushButton
     from core.multi_focus_fusion import MultiFocusFusion
     from dialogs import mosaic as mosaic_dialog
     from locales import trans
+    from tests.test_menu_translations import _menu_window
+    from ui.menus import setup_menus
 
-    parent = QMainWindow()
+    parent = _menu_window(qapp)
+    parent.experimental_features = True
+    setup_menus(parent)
     parent.show()
-    dialog = mosaic_dialog.MosaicDialog(parent)
-    dialog.show()
+    action = parent.ui_objs['mosaic_title']
+    assert action.isEnabled()
+    action.trigger()
+    dialog = parent.findChild(mosaic_dialog.MosaicDialog)
+    assert dialog is not None and dialog.isVisible()
     warnings, fused_order, timer_ticks, target = [], [], [], tmp_path / 'calibrated.tif'
     monkeypatch.setattr(QMessageBox, 'warning', lambda *_a: warnings.append(_a[-1]))
     monkeypatch.setattr(mosaic_dialog, 'remember_image_save', lambda *_a: None)
