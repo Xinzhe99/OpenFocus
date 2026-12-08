@@ -248,6 +248,7 @@
   "mosaic_preview_hint": "L’opacité ne concerne que le placement des sources. Utilisez l’aperçu pour vérifier le mélange final.",
   "mosaic_import_status": "{added} images ajoutées ; {skipped} fichiers ignorés. {total} images dans l’espace de travail.",
   "mosaic_title": "Assembler des images…",
+  "mosaic_in_development": "Assembler des images (en développement)",
   "mosaic_intro": "Ajoutez des images fusionnées, alignez-les ou déplacez-les, puis vérifiez les recouvrements. X/Y en pixels ; molette pour zoomer. L’opacité ne concerne que l’aperçu.",
   "mosaic_add_files": "Ajouter des fichiers…",
   "mosaic_add_outputs": "Ajouter des résultats…",

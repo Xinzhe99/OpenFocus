@@ -248,6 +248,7 @@
   "mosaic_preview_hint": "Krycie wpływa tylko na rozmieszczenie źródeł. Sprawdź końcowe mieszanie w podglądzie.",
   "mosaic_import_status": "Dodano obrazów: {added}; pominięto plików: {skipped}. Obrazy w obszarze roboczym: {total}.",
   "mosaic_title": "Połącz obrazy…",
+  "mosaic_in_development": "Połącz obrazy (w trakcie tworzenia)",
   "mosaic_intro": "Dodaj obrazy po fuzji, wyrównaj je lub przeciągnij i sprawdź nakładanie. X/Y są w pikselach; kółko zmienia skalę. Krycie dotyczy tylko podglądu.",
   "mosaic_add_files": "Dodaj pliki…",
   "mosaic_add_outputs": "Dodaj wyniki…",
