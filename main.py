@@ -879,6 +879,7 @@ class OpenFocus(QMainWindow):
         for sig, slot in (
             (self.lbl_source_img.customContextMenuRequested, self.source_manager.show_canvas_context_menu),
             (self.stack_slider.valueChanged, self.source_manager.sync_list_from_slider),
+            (self.stack_slider.sliderReleased, self._finish_source_slider_drag),
             (self.btn_preview_roi.toggled, self.toggle_roi_mode),
             (self.btn_align_area.toggled, self.toggle_alignment_area_mode),
             (self.btn_clear_align_area.clicked, self.clear_alignment_roi),
@@ -3047,7 +3048,8 @@ class OpenFocus(QMainWindow):
         if (existing := workers.get(key)) is not None:
             existing.submit(request)
             return
-        if workers:
+        slider = getattr(self, 'stack_slider', None)
+        if workers or (request[0] == 'view' and slider is not None and slider.isSliderDown()):
             pending = getattr(self, '_source_region_pending', None)
             if pending is None or pending[0] != key:
                 pending = self._source_region_pending = (key, {})
@@ -3089,15 +3091,24 @@ class OpenFocus(QMainWindow):
         def finished():
             workers.pop(key, None)
             worker.deleteLater()
-            pending, self._source_region_pending = getattr(self, '_source_region_pending', None), None
-            if (pending is not None and pending[0] == getattr(self, '_source_display_key', None)
-                    and not getattr(self, '_shutting_down', False)):
-                for next_request in pending[1].values():
-                    self._request_source_region(pending[0], next_request)
+            self._flush_source_region_requests()
 
         _wire_region_worker(worker, accept, failed, finished)
         worker.submit(request)
         worker.start()
+
+    def _flush_source_region_requests(self):
+        pending, self._source_region_pending = getattr(self, '_source_region_pending', None), None
+        if pending is not None:
+            key, requests = pending
+            for request in requests.values():
+                self._request_source_region(key, request)
+
+    def _finish_source_slider_drag(self):
+        self._flush_source_region_requests()
+        index = self.current_display_index
+        if 0 <= index < len(self.raw_images) and not self.lbl_source_img._has_pixmap():
+            self._start_source_previews(selected_index=index)
 
     def update_source_view(self, index):
         if not self.stack_images:
@@ -3130,7 +3141,7 @@ class OpenFocus(QMainWindow):
         if not preview_ready(frame) or (not getattr(frame, 'preview_is_available', True) and is_raw_source(frame.path)):
             self.lbl_source_img.clear()
             self.lbl_source_img.setText(trans.t('msg_loading_stack'))
-            self._start_source_previews(selected_index=index)
+            self._start_source_previews(selected_index=None if self.stack_slider.isSliderDown() else index)
             return
         try:
             aligned_pixmap = (self._get_aligned_source_pixmap(index)

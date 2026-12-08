@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from core.source_frames import _PREVIEW_WORKING_BYTES, ensure_preview
+from core.source_frames import _JPEG_PREVIEW_WORKING_BYTES, _PREVIEW_WORKING_BYTES, ensure_preview
 from utils.image_utils import to_display_uint8
 from utils.logging_setup import log_operation
 from utils.platform_utils import configure_native_worker_stack
@@ -18,17 +18,18 @@ _PREVIEW_CONDITION = threading.Condition()
 _PREVIEW_ACTIVE = False
 _PREVIEW_PRIORITY_WAITERS = 0
 _MAX_PREVIEW_WORKERS = 6
+_MAX_PREVIEW_WORKING_BYTES = 512 * 1024 * 1024
 _BOUNDED_PREVIEW_MAX_ENTRIES = 16
 _BOUNDED_PREVIEW_MAX_BYTES = 24 * 1024 * 1024
 DISPLAY_REGION_MAX_SIDE = 4096
 _SOURCE_DISPLAY = threading.Semaphore(1)
 
 
-def _preview_parallelism():
+def _preview_parallelism(working_bytes=_PREVIEW_WORKING_BYTES):
     from core.resource_policy import PREFERENCE_RESPONSIVE, cpu_capacity, probe_resources, ram_budget
     snapshot = probe_resources()
-    return max(1, min(_MAX_PREVIEW_WORKERS, cpu_capacity(snapshot, PREFERENCE_RESPONSIVE),
-                      ram_budget(snapshot) // _PREVIEW_WORKING_BYTES))
+    budget = min(ram_budget(snapshot), _MAX_PREVIEW_WORKING_BYTES)
+    return max(1, min(_MAX_PREVIEW_WORKERS, cpu_capacity(snapshot, PREFERENCE_RESPONSIVE), budget // working_bytes))
 
 
 @contextmanager
@@ -171,7 +172,7 @@ class SourcePreviewWorker(QThread):
             _release_preview_turn()
         return position, False
 
-    def _run_batch(self, position, cancelled, priority, operation, executor):
+    def _run_batch(self, position, cancelled, priority, operation, executor, working_bytes):
         from core.resource_policy import heavy_job
         if not priority:
             with _PREVIEW_CONDITION:
@@ -196,7 +197,7 @@ class SourcePreviewWorker(QThread):
 
                 def submit_available():
                     nonlocal position
-                    count = 1 if priority or self.selected_display else _preview_parallelism()
+                    count = 1 if priority or self.selected_display else _preview_parallelism(working_bytes)
                     while position < len(self.indices) and len(futures) < count:
                         with _PREVIEW_CONDITION:
                             if cancelled() or (not priority and _PREVIEW_PRIORITY_WAITERS):
@@ -253,6 +254,10 @@ class SourcePreviewWorker(QThread):
             return self._cancel_event.is_set()
 
         priority = len(self.indices) == 1
+        working_bytes = _PREVIEW_WORKING_BYTES
+        if not priority and any(getattr(frame, '_jpeg_components', 0) and not frame._jpeg_single_scan
+                                for frame in (self.frames[index] for index in self.indices)):
+            working_bytes = _JPEG_PREVIEW_WORKING_BYTES
         priority_req = _priority_preview_request() if priority else nullcontext()
         with priority_req, log_operation('source_previews', frames=len(self.indices)) as operation:
             executor, position = None, 0
@@ -264,7 +269,7 @@ class SourcePreviewWorker(QThread):
                     if new_pos != position:
                         position = new_pos
                         continue
-                    position, executor, stop = self._run_batch(position, cancelled, priority, operation, executor)
+                    position, executor, stop = self._run_batch(position, cancelled, priority, operation, executor, working_bytes)
                     if stop:
                         return
             except Exception as exc:

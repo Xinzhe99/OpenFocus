@@ -230,7 +230,7 @@ def test_selected_retouch_preview_yields_and_releases_the_bulk_queue(qapp, tmp_p
     def resolve(frame, cancelled=None):
         return replace(frame, image=pixels)
 
-    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda: 1)
+    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 1)
     monkeypatch.setattr(source_previews, '_make_thumbnail', thumbnail)
     monkeypatch.setattr(source_previews, '_acquire_preview_turn', acquire)
     monkeypatch.setattr(sources, 'ensure_preview', ensure)

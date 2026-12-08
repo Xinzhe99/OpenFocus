@@ -9,9 +9,11 @@ from core.source_previews import DISPLAY_REGION_MAX_SIDE, SourceRegionWorker, re
 from utils.image_utils import to_display_uint8
 
 
-def test_source_region_requests_wait_for_retiring_decode_and_keep_latest(qapp, monkeypatch):
+@pytest.mark.parametrize('scrubbing', [False, True])
+def test_source_region_requests_wait_for_retiring_decode_and_keep_latest(qapp, monkeypatch, scrubbing):
     from types import SimpleNamespace
     from PyQt6.QtCore import QObject, pyqtSignal
+    from PyQt6.QtWidgets import QSlider
     import core.source_previews
     from main import OpenFocus
     from utils import scalebar, watermark
@@ -47,15 +49,22 @@ def test_source_region_requests_wait_for_retiring_decode_and_keep_latest(qapp, m
                              lbl_source_img=SimpleNamespace(set_source_region_failed=failures.append),
                              statusBar=lambda: SimpleNamespace(showMessage=status.append))
     window._request_source_region = lambda key, request: OpenFocus._request_source_region(window, key, request)
+    window.stack_slider = QSlider()
+    window._flush_source_region_requests = lambda: OpenFocus._flush_source_region_requests(window)
+    window.stack_slider.sliderReleased.connect(window._flush_source_region_requests)
     request = ('view', 1, (0, 0, 10, 10), (10, 10))
     keys = [(0, id(frame), index, index) for index, frame in enumerate(frames)]
     window._source_display_key = keys[0]
     window._request_source_region(keys[0], request)
+    window.stack_slider.setSliderDown(scrubbing)
     for key in keys[1:]:
         window._source_display_key = key
         window._request_source_region(key, request)
     assert len(created) == 1 and created[0].cancelled
     created[0].finished.emit()
+    if scrubbing:
+        assert len(created) == 1
+        window.stack_slider.setSliderDown(False)
     assert len(created) == 2 and created[1].key == keys[2]
     assert created[1].requests == [request]
     created[0].failed.emit(keys[0], 'stale source')
@@ -408,7 +417,7 @@ def test_previews_publish_each_completed_thumbnail_without_waiting_for_batch(qap
         return np.full((80, 120, 3), 32 if frame is frames[0] else 160, np.uint16)
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
-    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda: 2)
+    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 2)
     worker = source_previews.SourcePreviewWorker(frames, 'stack')
     received = QSignalSpy(worker.ready)
     worker.start()
@@ -455,7 +464,7 @@ def test_preview_switch_cancels_old_work_and_serializes_same_frame(qapp, monkeyp
                 active.remove(source)
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
-    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda: 2)
+    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 2)
     old = source_previews.SourcePreviewWorker([frame], 'old', [0])
     new = source_previews.SourcePreviewWorker([frame], 'new', [0])
     old_ready, new_ready = QSignalSpy(old.ready), QSignalSpy(new.ready)
@@ -488,7 +497,7 @@ def test_preview_failure_does_not_block_other_thumbnails(qapp, monkeypatch):
         return np.full((10, 20, 3), 80, np.uint8)
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
-    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda: 2)
+    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 2)
     worker = source_previews.SourcePreviewWorker(frames, 'stack')
     received, failed = QSignalSpy(worker.ready), QSignalSpy(worker.failed)
     worker.start()
@@ -516,6 +525,11 @@ def test_preview_parallelism_respects_memory_and_cpu_budget(monkeypatch):
     assert source_previews._preview_parallelism() == 1
     monkeypatch.setattr(resource_policy, 'cpu_capacity', lambda unused, preference: 8)
     assert source_previews._preview_parallelism() == 6
+    jpeg_bytes = source_previews._JPEG_PREVIEW_WORKING_BYTES
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 2 * jpeg_bytes - 1)
+    assert source_previews._preview_parallelism(jpeg_bytes) == 1
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 10 * jpeg_bytes)
+    assert source_previews._preview_parallelism(jpeg_bytes) == 4
 
 
 def test_selected_preview_takes_turn_before_next_batch(qapp, monkeypatch):
@@ -534,7 +548,7 @@ def test_selected_preview_takes_turn_before_next_batch(qapp, monkeypatch):
         return np.zeros((10, 10, 3), np.uint8)
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
-    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda: 1)
+    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 1)
     bulk = source_previews.SourcePreviewWorker(frames, 'bulk', [0, 1, 2])
     selected = source_previews.SourcePreviewWorker(frames, 'selected', [3])
     bulk.start()
@@ -581,7 +595,7 @@ def test_cancelled_stack_does_not_start_remaining_frames_or_exceed_limit(qapp, m
                 active -= 1
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
-    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda: 2)
+    monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 2)
     old = source_previews.SourcePreviewWorker(frames, 'deleted')
     new = source_previews.SourcePreviewWorker(frames, 'replacement', [5])
     old_ready, new_ready = QSignalSpy(old.ready), QSignalSpy(new.ready)

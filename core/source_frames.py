@@ -30,6 +30,7 @@ logger = get_logger(__name__)
 PREVIEW_EDGE = 768
 PREVIEW_DECODE_BUDGET = 32 * 1024 * 1024
 _PREVIEW_WORKING_BYTES = 72 * 1024 * 1024
+_JPEG_PREVIEW_WORKING_BYTES = 128 * 1024 * 1024
 _DEFAULT_PIL_THUMBNAIL = Image.Image.thumbnail
 _RAW_CALIBRATION_CACHE_LIMIT = 2048
 _raw_calibrations = OrderedDict()
@@ -805,9 +806,9 @@ def _inspect_pil_alpha(path, image, dtype, *, target=None, orientation=1, should
         return True, None
 
 
-def _check_preview_budget(working, width, height, orientation=1, kind='Preview decoder'):
-    if working > PREVIEW_DECODE_BUDGET:
-        logger.warning('%s exceeds budget size=%sx%s need=%d budget=%d', kind, width, height, working, PREVIEW_DECODE_BUDGET)
+def _check_preview_budget(working, width, height, orientation=1, kind='Preview decoder', *, budget=PREVIEW_DECODE_BUDGET):
+    if working > budget:
+        logger.warning('%s exceeds budget size=%sx%s need=%d budget=%d', kind, width, height, working, budget)
         return _orient(_unavailable_preview(width, height), orientation)
     return None
 
@@ -822,6 +823,8 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
         jpeg_single_scan = _jpeg_header_is_single_scan(image, components)
     coefficients = (_jpeg_full_buffer_bytes(width, height, components)
                     if info.get('progressive') or info.get('progression') or (jpeg and not jpeg_single_scan) else 0)
+    # Multi-scan JPEGs retain coefficients at original size even when decoding a reduced raster.
+    budget = _JPEG_PREVIEW_WORKING_BYTES if jpeg and source_path and not cmyk and coefficients else PREVIEW_DECODE_BUDGET
     row_scratch = width * max(4, max(3, components)) * 32
     from core.resource_policy import ResourceLimitError, require_memory
     default_thumb = Image.Image.thumbnail is _DEFAULT_PIL_THUMBNAIL
@@ -833,14 +836,14 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
         scale_den = next((k for k in (8, 4, 2) if (width + k - 1) // k >= target[0] and (height + k - 1) // k >= target[1]), 1)
         if scale_den > 1:
             working = ((width + scale_den - 1) // scale_den) * ((height + scale_den - 1) // scale_den) * max(4, components) * 4 + coefficients + row_scratch
-            if (unavailable := _check_preview_budget(working, width, height)) is not None:
+            if (unavailable := _check_preview_budget(working, width, height, budget=budget)) is not None:
                 return unavailable
             try:
                 import imagecodecs
                 with open(source_path, 'rb') as fh:
                     encoded_bytes = os.fstat(fh.fileno()).st_size
                     raw_bytes = None
-                    if working + encoded_bytes <= _PREVIEW_WORKING_BYTES:
+                    if working + encoded_bytes <= max(budget, _PREVIEW_WORKING_BYTES):
                         require_memory(working + encoded_bytes)
                         _check_preview_cancel(should_cancel)
                         raw_bytes = fh.read(encoded_bytes)
@@ -860,7 +863,7 @@ def _pil_preview(image, *, itemsize=1, alpha=False, jpeg_single_scan=None, orien
                 pass
     image.draft('CMYK' if cmyk else 'RGB', target)
     working = image.width * image.height * max(4, len(image.getbands())) * itemsize * 4 + coefficients + row_scratch
-    if (unavailable := _check_preview_budget(working, width, height)) is not None:
+    if (unavailable := _check_preview_budget(working, width, height, budget=budget)) is not None:
         return unavailable
     require_memory(working)
     _check_preview_cancel(should_cancel)
