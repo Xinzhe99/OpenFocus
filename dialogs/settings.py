@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from locales import trans
-from ui._qt_builders import button_bar, make_button, make_group, make_hbox, make_vbox
+from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.logging_setup import get_logger
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
@@ -406,106 +406,3 @@ class DownsampleDialog(QDialog):
 
     def dont_ask_again(self) -> bool:
         return bool(self.dont_ask_chk is not None and self.dont_ask_chk.isChecked())
-
-
-class _NumericSettingDialog(QDialog):
-    """Shared layout and persistence scaffold for single-integer setting dialogs."""
-
-    _title_key: str
-    _group_key: str
-    _label_key: str
-    _help_tip_key: str
-    _help_title_key: str
-    _help_text_key: str
-    _attr_name: str
-    _spin_attr: str
-    _minimum: int
-    _maximum: int
-    _default_value: int
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.parent_window = parent
-        self.setWindowTitle(trans.t(self._title_key))
-        self.setMinimumWidth(360)
-
-        layout = make_vbox(self)
-        group, g_layout = make_group(trans.t(self._group_key), make_hbox().__class__)
-        lbl = QLabel(trans.t(self._label_key))
-        lbl.setMinimumWidth(max(140, lbl.sizeHint().width()))
-        g_layout.addWidget(lbl)
-
-        spin = StepperSpinBox(minimum=self._minimum, maximum=self._maximum, decimals=0, step=1)
-        spin.setMinimumWidth(150)
-        setattr(self, self._spin_attr, spin)
-        g_layout.addWidget(spin)
-        g_layout.addStretch()
-
-        layout.addWidget(group)
-        register_help_target(self, "adv_resources")
-
-        btn_layout, _ = button_bar((
-            (trans.t("btn_cancel"), self.reject, {"object_name": "secondaryButton"}),
-            (trans.t("btn_ok"), self.on_accept, {"object_name": "primaryButton"}),
-        ))
-        help_btn = make_button("?", self.show_help, tooltip=trans.t(self._help_tip_key), object_name="helpButton")
-        help_btn.setFixedSize(26, 26)
-        btn_layout.insertWidget(0, help_btn)
-        btn_layout.itemAt(btn_layout.count() - 1).widget().setDefault(True)
-        layout.addLayout(btn_layout)
-
-        self.load_defaults()
-        self.adjustSize()
-
-    def show_help(self):
-        from dialogs.help import HelpDialog
-
-        HelpDialog(trans.t(self._help_title_key), trans.t(self._help_text_key), parent=self).exec()
-
-    def load_defaults(self):
-        spin = getattr(self, self._spin_attr)
-        val = getattr(self.parent_window, self._attr_name, self._default_value) if self.parent_window else self._default_value
-        try:
-            spin.setValue(int(val))
-        except (TypeError, ValueError):
-            spin.setValue(self._default_value)
-
-    def on_accept(self):
-        val = int(getattr(self, self._spin_attr).value())
-        if self.parent_window:
-            setattr(self.parent_window, self._attr_name, val)
-            if hasattr(self.parent_window, "persist_settings"):
-                self.parent_window.persist_settings()
-        self.accept()
-
-
-class ThreadSettingsDialog(_NumericSettingDialog):
-    """Thread count settings dialog."""
-
-    _title_key = "dialog_thread_title"
-    _group_key = "dialog_thread_group"
-    _label_key = "advanced_threads"
-    _help_tip_key = "help_btn_app"
-    _help_title_key = "dialog_thread_help_title"
-    _help_text_key = "dialog_thread_help_text"
-    _attr_name = "thread_count"
-    _spin_attr = "spin_threads"
-    _minimum = 0
-    _maximum = 256
-    _default_value = 0
-
-
-class AIBatchSettingsDialog(_NumericSettingDialog):
-    """StackMFF V3 Batch Size settings dialog for tile batch processing."""
-
-    _title_key = "dialog_ai_batch_title"
-    _group_key = "dialog_ai_batch_group"
-    _label_key = "dialog_ai_batch_label"
-    _help_tip_key = "help_btn_ai_batch"
-    _help_title_key = "dialog_ai_batch_help_title"
-    _help_text_key = "dialog_ai_batch_help_text"
-    _attr_name = "ai_batch_size"
-    _spin_attr = "spin_batch_size"
-    _minimum = 1
-    _maximum = 16
-    _default_value = 2

@@ -890,7 +890,6 @@ def test_export_manager_save_as_video_and_menu_wiring(qapp, tmp_path, monkeypatc
         "show_compare_dialog", "show_depth_map_dialog", "show_scale_bar_dialog",
         "show_watermark_dialog", "remove_watermark", "remove_scale_bar",
         "show_advanced_settings_dialog", "restore_default_settings", "set_use_gpu",
-        "show_thread_settings", "show_ai_batch_settings",
         "apply_theme", "set_language", "check_for_updates", "install_update_now",
         "show_quick_start", "show_feedback_dialog", "show_contact_info",
         "show_account_dialog",

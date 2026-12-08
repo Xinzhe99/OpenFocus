@@ -208,10 +208,6 @@ def setup_menus(window: QMainWindow) -> None:
         dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
 
-    def _open_mosaic() -> None:
-        from dialogs.mosaic import open_mosaic_dialog
-        open_mosaic_dialog(window)
-
     def _open_ai_pack_settings(_checked: bool = False) -> None:
         refresh_ai_pack_action(window)
         if (banner := getattr(window, "accelerator_banner", None)) is not None:
@@ -284,7 +280,7 @@ def setup_menus(window: QMainWindow) -> None:
         ("menu_depth_map", window.show_depth_map_dialog, {"trans_key": "menu_depth_map"}),
         None,
         ("converter_title", _open_converter, {"trans_key": "converter_title"}),
-        ("mosaic_title", _open_mosaic, {"trans_key": "mosaic_title"}),
+        ("mosaic_title", None, {"text_key": "mosaic_in_development", "trans_key": "mosaic_in_development", "enabled": False}),
         None,
         ("menu", "menu_scale_bar", (
             ("action_scale_add", window.show_scale_bar_dialog),
@@ -319,8 +315,6 @@ def setup_menus(window: QMainWindow) -> None:
     settings_menu = _add_submenu(menubar, window, "menu_settings")
     _populate(settings_menu, window, (
         ("action_advanced_settings", window.show_advanced_settings_dialog, {"text_key": "advanced_settings_title", "trans_key": "advanced_settings_title", "tooltip_key": "advanced_settings_hint"}),
-        ("action_thread_settings", window.show_thread_settings, {"object_name": "action_thread_settings", "trans_key": "action_thread_settings"}),
-        ("action_ai_batch_settings", window.show_ai_batch_settings, {"object_name": "action_ai_batch_settings", "trans_key": "action_ai_batch_settings"}),
         ("action_raw_develop", _safe_call(window, "show_raw_develop_dialog"), {"text_key": "raw_develop_title", "trans_key": "raw_develop_title", "tooltip_key": "raw_develop_menu_hint"}),
         ("action_ui_icc_preview", lambda checked: getattr(window, "set_ui_icc_preview", lambda *_a: None)(checked), {"checkable": True, "checked": bool(getattr(window, "enable_ui_icc_preview", True)), "tooltip_key": "action_ui_icc_preview_hint", "trans_key": "action_ui_icc_preview"}),
         None,
