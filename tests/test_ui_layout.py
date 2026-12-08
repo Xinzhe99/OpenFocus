@@ -491,26 +491,44 @@ def test_first_run_theme_is_light():
 
 
 def test_batch_dialog_offers_real_method_choices(qapp):
-    """Batch must expose method/alignment/options instead of echoing the
-    main window: a batch run could otherwise only reuse whatever the last
-    manual render happened to use."""
+    """Run fusion with either default alignment choice, or align without fusion."""
     from dialogs.batch import BatchProcessingDialog
 
     dlg = BatchProcessingDialog(None)
     try:
-        assert dlg.fusion_combo.count() >= 8
-        assert dlg.align_combo.count() >= 4
-        # Alignment-only batch is a real choice.
-        dlg.align_combo.setCurrentIndex(dlg.align_combo.findData("none"))
-        dlg.fusion_combo.setCurrentIndex(dlg.fusion_combo.findData("openfocus_b"))
+        align = dlg.align_combo
+        assert [align.itemData(index) for index in range(align.count())] == ["none", "ecc"]
+        assert all(align.model().item(index).isEnabled() for index in range(align.count()))
+
+        fusion = dlg.fusion_combo
+        openfocus = fusion.findData("openfocus_b")
+        assert openfocus >= 0 and fusion.model().item(openfocus).isEnabled()
+        fusion.setCurrentIndex(openfocus)
+        align.setCurrentIndex(align.findData("none"))
         settings = dlg.get_processing_settings()
-        assert settings["reg_methods"] == []
+        assert (settings["alignment"], settings["reg_methods"]) == ("none", [])
         assert settings["fusion_method"] == "openfocus_b"
-        # Options the right panel has must exist here too.
-        assert hasattr(dlg, "chk_reverse_order")
-        assert hasattr(dlg, "chk_exposure_match")
-        assert hasattr(dlg, "chk_base_correct")
-        assert hasattr(dlg, "downscale_slider")
+        assert settings["reg_scale_percent"] == 100
+
+        align.setCurrentIndex(align.findData("ecc"))
+        dlg.chk_reverse_order.setChecked(True)
+        dlg.chk_exposure_match.setChecked(False)
+        dlg.chk_base_correct.setChecked(True)
+        settings = dlg.get_processing_settings()
+        assert (settings["alignment"], settings["reg_methods"]) == ("ecc", ["ecc"])
+        assert settings["fusion_method"] == "openfocus_b"
+        runtime = settings["runtime_settings"]
+        assert runtime["sort_mode"] == "desc"
+        assert runtime["exposure_match"] is False
+        assert runtime["base_frame"] == "first"
+
+        no_fusion = fusion.findData("none")
+        assert no_fusion >= 0 and fusion.model().item(no_fusion).isEnabled()
+        fusion.setCurrentIndex(no_fusion)
+        settings = dlg.get_processing_settings()
+        assert settings["fusion_method"] == "none"
+        assert settings["reg_methods"] == ["ecc"]
+        assert settings["save_aligned"] is True
     finally:
         dlg.deleteLater()
 

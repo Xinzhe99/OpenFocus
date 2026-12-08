@@ -548,6 +548,8 @@ def test_webp_to_jpg_download_honor_card_upload_prompt_and_advanced_settings(int
 
 
 def test_16bit_fusion_and_export_zero_regression_with_gallery_mounted(integrated_window, tmp_path):
+    from tests.test_control_channel import _load_stack_for_render, _wait_render
+
     window, server, _settings, _root = integrated_window
     gc = window.gallery_controller
     stack_dir = tmp_path / "stack16"
@@ -563,18 +565,21 @@ def test_16bit_fusion_and_export_zero_regression_with_gallery_mounted(integrated
         img[band, :, 2] = 30000
         imwrite_auto(str(stack_dir / f"frame_{idx:02d}.tif"), img)
 
-    assert _ctl_call(server, "stack.load", folder=str(stack_dir))["ok"] is True
-    _wait_until(lambda: len(window.raw_images) == 3, timeout=10.0)
-    assert window.raw_images[0].dtype == np.uint16
+    frames = _load_stack_for_render(server, stack_dir)
+    assert frames["count"] == 3 and frames["dtype"] == "uint16", frames
 
     window.set_fusion_method("openfocus_a")
-    assert _ctl_call(server, "render.start", confirmed=True)["ok"] is True
-    _wait_until(lambda: window.render_manager.last_state == "done", timeout=15.0)
+    reply = _ctl_call(server, "render.start", confirm=True)
+    assert reply["ok"] and reply["result"]["started"], reply
+    state = _wait_render(server, timeout=15.0)
+    assert state["state"] == "done", state
     assert window.fusion_result is not None and window.fusion_result.dtype == np.uint16
     assert window.fusion_result.shape == (h, w, 3) and window.view_stack.currentIndex() == 0 and not gc.fusion_busy
 
     out_path = tmp_path / "fused_16bit.tif"
-    assert _ctl_call(server, "output.export", path=str(out_path))["ok"] is True and out_path.is_file()
+    reply = _ctl_call(server, "output.export", path=str(out_path))
+    assert reply["ok"], reply
+    assert out_path.is_file()
     reloaded = cv2.imread(str(out_path), cv2.IMREAD_UNCHANGED)
     assert reloaded is not None and reloaded.dtype == np.uint16 and reloaded.shape == (h, w, 3)
 

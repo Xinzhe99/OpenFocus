@@ -681,6 +681,11 @@ def test_ui_actions_tree_find_set_click_and_screenshot(server, stack_frames, tmp
 
 
 def test_settings_tab_inventory_and_navigation(server):
+    from locales import trans
+
+    fusion_options = (("spin_threads", "thread_count", 3),
+                      ("spin_batch_size", "ai_batch_size", 7))
+    initial_options = call(server, "app.state")["result"]["options"]
     assert call(server, "dialog.open", name="settings")["result"]["opened"]
     try:
         root = call(server, "dialog.list")["result"]["dialogs"][0]["root"]
@@ -692,12 +697,17 @@ def test_settings_tab_inventory_and_navigation(server):
         controls = inventory()
         tabs = controls["advanced_settings_tabs"]
         assert tabs["class"] == "QTabWidget" and tabs["value"] == 0
-        assert len(tabs["tabs"]) == 5
+        assert [tab["text"] for tab in tabs["tabs"]] == [
+            trans.t(key) for key in ("advanced_tab_general", "group_fusion", "advanced_tab_registration",
+                                     "advanced_tab_other", "developer_options_tab")
+        ]
         assert all(tab["text"] and tab["visible"] and tab["enabled"] for tab in tabs["tabs"])
         assert {"combo_align_failure", "chk_align_cache", "btn_clear_align_cache",
                 "chk_collect_alignment_report", "btn_alignment_report", "chk_profile_performance",
-                "btn_performance_report", "chk_debug_logging", "btn_open_logs",
-                "spin_ai_batch", "spin_threads"}.isdisjoint(controls)
+                "btn_performance_report", "chk_debug_logging", "btn_open_logs"}.isdisjoint(controls)
+        for control_id, option, _ in fusion_options:
+            assert controls[control_id]["value"] == initial_options[option]
+            assert not controls[control_id]["visible"]
 
         page_controls = ("chk_experimental_features", "sensor_cleanup_disclosure",
                          "registration_options_disclosure", "chk_include_beta",
@@ -708,13 +718,28 @@ def test_settings_tab_inventory_and_navigation(server):
             controls = inventory()
             assert controls["advanced_settings_tabs"]["value"] == index
             assert [i for i, name in enumerate(page_controls) if controls[name]["visible"]] == [index]
+            for control_id, _, value in fusion_options:
+                control = controls[control_id]
+                assert control["visible"] == (index == 1)
+                if index == 1:
+                    assert control["enabled"]
+                    assert call(server, "ui.set", path=control["path"], value=value)["result"]["value"] == value
+            if index == 1:
+                controls = inventory()
+                for control_id, _, value in fusion_options:
+                    assert controls[control_id]["value"] == value
 
         for invalid in (-1, 5, 1.5, True):
             reply = call(server, "ui.set", path=tabs["path"], value=invalid)
             assert reply["error"]["code"] == "invalid_argument"
         assert inventory()["advanced_settings_tabs"]["value"] == 0
+        assert call(server, "dialog.accept")["result"]["accepted"]
     finally:
-        call(server, "dialog.reject")
+        if "settings" in server._dialogs:
+            call(server, "dialog.reject")
+    applied_options = call(server, "app.state")["result"]["options"]
+    for _, option, value in fusion_options:
+        assert applied_options[option] == value
 
 
 @pytest.mark.parametrize("index,disclosure,panel", [

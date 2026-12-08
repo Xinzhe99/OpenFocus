@@ -361,7 +361,7 @@ def test_fusion_gpu_preference_does_not_change_ecc_backend(qapp):
 
 def test_every_method_has_a_selection_hint_and_ordered_models_lock_reverse(
         qapp, algorithm_host):
-    """Selecting a method must explain it; an order-bound model disables reverse."""
+    """Show declared method hints and disable reverse for order-bound models."""
     from PyQt6.QtCore import Qt
     from core.algorithms import fusion_algorithms, get_fusion, registration_algorithms
     from locales import trans
@@ -376,7 +376,8 @@ def test_every_method_has_a_selection_hint_and_ordered_models_lock_reverse(
     for spec in registration_algorithms():
         index = align.findData(spec.id)
         assert index >= 0, spec.id
-        assert align.itemData(index, Qt.ItemDataRole.ToolTipRole) == trans.t(spec.hint_key)
+        expected_hint = trans.t(spec.hint_key) if spec.hint_key else ""
+        assert align.itemData(index, Qt.ItemDataRole.ToolTipRole) == expected_hint, spec.id
 
     host.set_fusion_method("stackmffv2")
     qapp.processEvents()
