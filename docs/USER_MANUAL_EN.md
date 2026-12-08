@@ -234,7 +234,7 @@ Results with automatic repair data can export a defect map in source coordinates
 can export a color PNG or a 32-bit floating-point TIFF of the original normalized focus positions.
 The TIFF stores positions from 0 to 1 in processing order and uses NaN for invalid pixels.
 
-Open **Tools → Stitch Images…** to arrange and blend images or import a calibrated microscope scan.
+**Tools → Stitch Images (In development)** is disabled while the stitching workspace is in development.
 
 The **Project assistant** tab gathers import, alignment and control points;
 **Source images** holds the list, grid and manual placement; **Panorama editor**

@@ -2481,16 +2481,17 @@ def test_stack_include_uses_the_checkbox_path(server, control_window):
     control_window.image_filenames = []
 
 
-def test_dust_stays_unavailable_through_control(server, control_window):
+@pytest.mark.parametrize('name', ['dust', 'mosaic'])
+def test_development_dialogs_stay_unavailable_through_control(server, control_window, name):
     from locales import trans
 
     control_window.experimental_features = True
-    response = call(server, 'dialog.open', name='dust')
+    response = call(server, 'dialog.open', name=name)
     assert response['error']['code'] == 'invalid_argument'
     assert response['error']['message'] == trans.t('development_unavailable_hint')
 
 
-@pytest.mark.parametrize('name', ['settings', 'batch', 'feedback', 'scalebar', 'mosaic'])
+@pytest.mark.parametrize('name', ['settings', 'batch', 'feedback', 'scalebar'])
 def test_managed_dialog_reject_deletes_the_dialog(server, name):
     from PyQt6 import sip
     from PyQt6.QtCore import QCoreApplication, QEvent
