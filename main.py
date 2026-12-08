@@ -222,11 +222,14 @@ from core.algorithms import (
 )
 from core.app import OpenFocusApplication, _serve_instance_request, process_command_line_args
 from core.display_profiles import display_profile_for
-from core.experimental import alignment_is_experimental, experimental_enabled, fusion_is_legacy, legacy_enabled
+from core.experimental import (
+    alignment_is_experimental, alignment_is_legacy, alignment_is_locked, experimental_enabled,
+    fusion_is_legacy, legacy_enabled,
+)
 from core.frame_storage import configure_storage_directory, restore_storage_directory, set_storage_fallback_notifier
 from locales import trans
 from ui._qt_builders import add_actions, make_button, make_hbox, make_vbox
-from ui.algorithm_combo import desktop_fusion_lock_reason, retranslate_fusion_combo
+from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason, fill_alignment_combo, retranslate_fusion_combo
 from ui.image_panels import create_result_panel, create_source_panel
 from ui.menus import refresh_mosaic_action, setup_menus
 from ui.right_panel import bind_right_panel, create_right_panel, set_panel_label
@@ -393,7 +396,8 @@ def _reset_show_aligned_label(host) -> None:
 
 
 def _reset_roi_button(host, *, checked: bool | None = None) -> None:
-    host.btn_preview_roi.setEnabled(not host.is_crop_only_selected())
+    available = not host.is_crop_only_selected() and not alignment_is_locked(host, host.current_alignment_method())
+    host.btn_preview_roi.setEnabled(available)
     host.btn_preview_roi.setText(trans.t("btn_roi"))
     if checked is not None:
         _set_checked_quiet(host.btn_preview_roi, checked)
@@ -1062,11 +1066,13 @@ class OpenFocus(QMainWindow):
         self.source_revision_changed.emit()
 
     def _refresh_live_preview_availability(self) -> None:
-        has_stack = not self.is_crop_only_selected() and len(self.included_indices()) >= 2
+        reason = desktop_alignment_lock_reason(self, self.current_alignment_method())
+        available = not reason and not self.is_crop_only_selected() and len(self.included_indices()) >= 2
         if (btn := getattr(self, "btn_live_preview", None)) is not None:
-            btn.setEnabled(has_stack)
+            btn.setEnabled(available)
+            btn.setToolTip(f"{trans.t('btn_live_preview')}\n{reason or trans.t('btn_live_preview_hint')}")
         if (action := getattr(self, "ui_objs", {}).get("action_live_preview")) is not None:
-            action.setEnabled(has_stack)
+            action.setEnabled(available)
 
     def _update_dynamic_status(self):
         from utils import memory
@@ -1560,29 +1566,42 @@ class OpenFocus(QMainWindow):
         self.refresh_method_availability()
 
     def apply_legacy_features(self, *, fallback_to_modern: bool = False) -> None:
-        if getattr(self, 'combo_fusion', None) is None:
+        if getattr(self, 'combo_fusion', None) is None or getattr(self, 'combo_align', None) is None:
             return
+        from ui.right_panel import ALIGN_DEFAULT
+
         if fallback_to_modern and not legacy_enabled(self):
-            current, switched_label = self.current_fusion_method(), None
-            if current != 'none' and fusion_is_legacy(current):
-                target = 'stackmffv4' if experimental_enabled(self) else FUSION_DEFAULT
-                self.set_fusion_method(target)
-                switched_label = trans.t(get_fusion(target).label_key)
-            preferred = getattr(self, '_preferred_fusion_method', None)
-            if switched_label is not None or (preferred not in (None, 'none') and fusion_is_legacy(preferred)):
-                self._preferred_fusion_method = target if switched_label is not None else current
+            current_fusion, current_alignment = self.current_fusion_method(), self.combo_align.currentData()
+            preferred_fusion = getattr(self, '_preferred_fusion_method', None)
+            preferred_alignment = getattr(self, '_preferred_alignment_method', None)
+            switched = []
+            if fusion_is_legacy(current_fusion):
+                current_fusion = FUSION_DEFAULT if desktop_fusion_lock_reason(self, 'stackmffv4') else 'stackmffv4'
+                self.set_fusion_method(current_fusion)
+                self._preferred_fusion_method = current_fusion
+                switched.append(trans.t(get_fusion(current_fusion).label_key))
+            elif fusion_is_legacy(preferred_fusion):
+                self._preferred_fusion_method = current_fusion
+            if alignment_is_legacy(current_alignment):
+                current_alignment = ALIGN_DEFAULT
+                self.set_alignment_method(current_alignment)
+                self._preferred_alignment_method = current_alignment
+                switched.append(trans.t(get_registration(current_alignment).label_key))
+            elif alignment_is_legacy(preferred_alignment):
+                self._preferred_alignment_method = current_alignment
+            if (preferred_fusion != getattr(self, '_preferred_fusion_method', None)
+                    or preferred_alignment != getattr(self, '_preferred_alignment_method', None)):
                 self.persist_settings()
-            if switched_label is not None:
-                self._show_status_message(trans.t('legacy_fallback_notice').format(method=switched_label), 6000)
-        from ui.right_panel import label_recommended
-        current = self.combo_fusion.currentData()
-        include_current = current if (current not in (None, 'none') and fusion_is_legacy(current)) else None
+            if switched:
+                self._show_status_message(trans.t('legacy_fallback_notice').format(method=', '.join(switched)), 6000)
         retranslate_fusion_combo(
-            self.combo_fusion, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint",
-            window=self, include_current=include_current,
+            self.combo_fusion, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint", window=self,
         )
-        label_recommended(self.combo_fusion, FUSION_DEFAULT)
+        fill_alignment_combo(self.combo_align, self, crop_only=True, recommended=ALIGN_DEFAULT)
         self.refresh_method_availability()
+        self.refresh_registration_parameters()
+        if (watch_dialog := getattr(self, '_watch_folder_dialog', None)) is not None:
+            watch_dialog.refresh_alignment_choices()
 
     def check_for_updates(self, quiet: bool = False) -> None:
         if not quiet:
@@ -2707,6 +2726,9 @@ class OpenFocus(QMainWindow):
     def open_live_preview(self):
         if self.is_crop_only_selected():
             return None
+        if reason := desktop_alignment_lock_reason(self, self.current_alignment_method()):
+            self._show_status_message(reason, 6000)
+            return None
         images, filenames, included = self.effective_stack()
         if len(images) < 2:
             show_warning_box(self, trans.t("msg_no_images_title"), trans.t("live_preview_need_two_frames"))
@@ -3206,12 +3228,16 @@ class OpenFocus(QMainWindow):
             self._mark_project_setting_changed()
 
     def set_alignment_method(self, code: str) -> None:
-        if (hasattr(self, 'experimental_features') and not experimental_enabled(self)
-                and alignment_is_experimental(code) and not getattr(self, '_restore_depth', 0)):
-            raise ValueError(trans.t('experimental_locked_hint'))
+        if not getattr(self, '_restore_depth', 0) and (reason := desktop_alignment_lock_reason(self, code)):
+            raise ValueError(reason)
         if code not in ('none', CROP_ONLY_ALIGNMENT):
             get_registration(code)
         index = self.combo_align.findData(code)
+        previous = self.combo_align.currentData()
+        if index < 0 and alignment_is_legacy(code):
+            from ui.right_panel import ALIGN_DEFAULT
+            fill_alignment_combo(self.combo_align, self, include_current=code, crop_only=True, recommended=ALIGN_DEFAULT)
+            index = self.combo_align.findData(code)
         if index < 0:
             raise ValueError(f"Registration method is not in the selector: {code}")
         if not getattr(self, '_applying_alignment_default', False):
@@ -3219,6 +3245,9 @@ class OpenFocus(QMainWindow):
         if index != self.combo_align.currentIndex():
             self.combo_align.setCurrentIndex(index)
             self._mark_project_setting_changed()
+            if alignment_is_legacy(previous) and not legacy_enabled(self):
+                from ui.right_panel import ALIGN_DEFAULT
+                fill_alignment_combo(self.combo_align, self, crop_only=True, recommended=ALIGN_DEFAULT)
 
     def fusion_parameters_for(self, method: str, depth: bool = False) -> dict:
         if method == "none":
@@ -3310,6 +3339,9 @@ class OpenFocus(QMainWindow):
         specs = () if method == "none" else registration_parameter_specs(method)
         self.registration_parameter_panel.set_parameters(
             specs, self.registration_parameters_for(method), inline=method != 'openfocus')
+        lock_reason = desktop_alignment_lock_reason(self, method)
+        self.registration_parameter_panel.setEnabled(not lock_reason)
+        self.registration_parameter_panel.setToolTip(lock_reason)
         if (panel := getattr(self, 'right_panel_components', None)) is not None:
             crop_only = self.is_crop_only_selected()
             panel.method_group.setEnabled(not crop_only)
@@ -3317,13 +3349,16 @@ class OpenFocus(QMainWindow):
             if crop_only and self.btn_preview_roi.isChecked():
                 self.btn_preview_roi.setChecked(False)
             worker = getattr(self, 'roi_alignment_worker', None)
-            self.btn_preview_roi.setEnabled(not crop_only and (worker is None or not worker.isRunning()))
-            if crop_only and self._live_preview_dialog is not None:
+            self.btn_preview_roi.setEnabled(not crop_only and not lock_reason and (worker is None or not worker.isRunning()))
+            if (crop_only or lock_reason) and self._live_preview_dialog is not None:
                 self._live_preview_dialog.close()
             self._sync_fusion_mask_frame(self.current_display_index)
             self._refresh_live_preview_availability()
             self._sync_alignment_preview_controls()
             self._sync_crop_only_actions()
+            if not (crop_only or lock_reason) and worker is None and (selection := getattr(self, '_roi_restore_waiting', None)) is not None:
+                self._roi_restore_waiting = None
+                self.restore_roi_selection(selection)
         manager = getattr(self, 'render_manager', None)
         if manager is not None and getattr(self, 'btn_render', None) is not None:
             manager.refresh_action_labels()
@@ -3876,7 +3911,7 @@ class OpenFocus(QMainWindow):
     def restore_roi_selection(self, selection):
         if self.is_crop_only_selected() or len(self.included_indices()) < 2:
             return
-        if self.roi_alignment_worker is not None:
+        if self.roi_alignment_worker is not None or alignment_is_locked(self, self.current_alignment_method()):
             self._roi_restore_waiting = selection
             return
         _set_checked_quiet(self.btn_preview_roi, True)
@@ -3952,6 +3987,11 @@ class OpenFocus(QMainWindow):
 
     def toggle_roi_mode(self, enabled: bool, *, restored_roi=None):
         if enabled:
+            alignment_method = self.current_alignment_method()
+            if reason := desktop_alignment_lock_reason(self, alignment_method):
+                _set_checked_quiet(self.btn_preview_roi, False)
+                self._show_status_message(reason, 6000)
+                return
             if getattr(self, "roi_alignment_worker", None) is not None:
                 return
             images, names, indices = self.effective_stack()
@@ -3960,7 +4000,6 @@ class OpenFocus(QMainWindow):
                 _set_checked_quiet(self.btn_preview_roi, False)
                 return
             self.btn_fusion_mask.setChecked(False)
-            alignment_method = self.current_alignment_method()
             alignment_key = self.render_manager._alignment_key(indices)
             self.render_manager.dismiss_live_preview()
             if getattr(self, 'wipe_active', False):
@@ -4187,10 +4226,11 @@ class OpenFocus(QMainWindow):
         has_multi = len(getattr(self, 'raw_images', ()) or ()) >= 2
         has_roi = getattr(self, 'alignment_roi', None) is not None
         crop_only = self.is_crop_only_selected()
+        alignment_locked = alignment_is_locked(self, self.current_alignment_method())
         for btn_name in ('btn_align_area', 'btn_reg_align_area', 'btn_show_aligned'):
             if (btn := getattr(self, btn_name, None)) is not None:
-                btn.setEnabled(has_multi and not crop_only)
-        if crop_only:
+                btn.setEnabled(has_multi and not crop_only and not alignment_locked)
+        if crop_only or alignment_locked:
             self.toggle_alignment_area_mode(False)
             if getattr(self, '_show_aligned_active', False):
                 self.btn_show_aligned.setChecked(False)
@@ -4299,7 +4339,8 @@ class OpenFocus(QMainWindow):
 
     def toggle_show_aligned(self, enabled: bool) -> None:
         enabled = bool(enabled)
-        if enabled and len(getattr(self, 'raw_images', ()) or ()) < 2:
+        if enabled and (len(getattr(self, 'raw_images', ()) or ()) < 2 or self.is_crop_only_selected()
+                        or alignment_is_locked(self, self.current_alignment_method())):
             _set_checked_quiet(getattr(self, 'btn_show_aligned', None), False)
             self._show_aligned_active = False
             self._update_source_title_text()
@@ -4324,7 +4365,8 @@ class OpenFocus(QMainWindow):
         return getattr(self, 'alignment_request_key', None) == manager._alignment_key(included)
 
     def _ensure_aligned_preview(self) -> None:
-        if not getattr(self, '_show_aligned_active', False):
+        if (not getattr(self, '_show_aligned_active', False)
+                or alignment_is_locked(self, self.current_alignment_method())):
             return
         images, _, included = self.effective_stack()
         if len(images) < 2:
@@ -4561,11 +4603,7 @@ class OpenFocus(QMainWindow):
         resolved_method = 'none' if crop_only else (method if method is not None else self.current_fusion_method())
         if options and 'substack_plan' in options and resolved_method == 'none':
             return _fail('substack_dialog_title', trans.t('substack_need_fusion_method'))
-        lock_reason = desktop_fusion_lock_reason(self, resolved_method)
-        if not lock_reason:
-            from core.experimental import alignment_is_locked
-            if alignment_is_locked(self, resolved_align):
-                lock_reason = trans.t('experimental_locked_hint')
+        lock_reason = desktop_fusion_lock_reason(self, resolved_method) or desktop_alignment_lock_reason(self, resolved_align)
         if lock_reason:
             return _fail('msg_error', lock_reason)
 
@@ -5302,7 +5340,7 @@ class OpenFocus(QMainWindow):
 
         c = self.right_panel_components
         c.method_group.setTitle(trans.t('group_fusion'))
-        from ui.right_panel import ALIGN_DEFAULT, alignment_items, label_recommended
+        from ui.right_panel import label_recommended
         current_fusion = c.combo_fusion.currentData()
         include_legacy = current_fusion if (current_fusion not in (None, 'none') and fusion_is_legacy(current_fusion)) else None
         retranslate_fusion_combo(c.combo_fusion, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint",
@@ -5320,20 +5358,12 @@ class OpenFocus(QMainWindow):
                 set_panel_label(chk, trans.t(key), trans.t(hint_key))
 
         c.registration_group.setTitle(trans.t('group_registration'))
-        for code, key, hint_key in alignment_items():
-            if (index := c.combo_align.findData(code)) >= 0:
-                c.combo_align.setItemText(index, trans.t(key))
-                if hint_key:
-                    c.combo_align.setItemData(index, trans.t(hint_key), Qt.ItemDataRole.ToolTipRole)
-        label_recommended(c.combo_align, ALIGN_DEFAULT)
 
         self.refresh_algorithm_parameters()
-        self.refresh_registration_parameters()
         for attr, key, hint_key in (
             ('btn_reset', 'btn_reset', 'ctx_help_btn_reset_hint'),
             ('btn_render_settings', 'render_settings_title', 'ctx_help_btn_render_settings_hint'),
             ('btn_render_more', 'ctx_help_btn_menu_more', 'ctx_help_btn_menu_more_hint'),
-            ('btn_live_preview', 'btn_live_preview', 'btn_live_preview_hint'),
             ('btn_enqueue', 'btn_enqueue', 'btn_enqueue_hint'),
         ):
             if (btn := getattr(c, attr, None)) is not None:

@@ -1127,7 +1127,7 @@
   "development_label": "In sviluppo",
   "development_unavailable_hint": "Questa funzione è ancora in sviluppo e resta disattivata in questa versione, anche se si abilitano le funzioni sperimentali.",
   "experimental_features": "Attiva funzioni sperimentali",
-  "experimental_features_hint": "Consente di usare le funzioni sperimentali di fusione, allineamento e unione delle immagini.",
+  "experimental_features_hint": "Consente di usare i metodi di fusione sperimentali e l’unione delle immagini.",
   "theme_system": "Segui il sistema",
   "menu_ui_font": "Dimensione del testo",
   "ui_font_large": "Grande",

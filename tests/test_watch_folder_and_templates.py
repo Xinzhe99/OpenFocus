@@ -709,6 +709,7 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
 
 def test_watch_dialog_alignment_only_writes_the_full_stack(qapp, tmp_path):
     from PyQt6.QtTest import QSignalSpy
+    from PyQt6.QtWidgets import QWidget
 
     from core.watch_folder import FolderMonitorEngine
     from dialogs.watch_folder import WatchFolderDialog
@@ -724,7 +725,9 @@ def test_watch_dialog_alignment_only_writes_the_full_stack(qapp, tmp_path):
         PILImage.fromarray(image * gain).save(stack / f'{index}.png')
 
     engine = FolderMonitorEngine(clock=lambda: 100.0)
-    dialog = WatchFolderDialog(engine=engine)
+    parent = QWidget()
+    parent.legacy_features = True
+    dialog = WatchFolderDialog(parent, engine=engine)
     completed = QSignalSpy(engine.stack_completed)
     try:
         dialog.watch_dir_edit.setText(str(stack.parent))
@@ -1406,7 +1409,7 @@ def test_watch_methods_restore_by_folder_pair(qapp, tmp_path, monkeypatch):
     store.setValue(watch_folder.WATCH_INPUT_DIR_KEY, str(source))
     store.setValue(watch_folder.WATCH_OUTPUT_DIR_KEY, str(destination))
     parent = QWidget()
-    parent.experimental_features = True
+    parent.legacy_features = True
     parent.current_fusion_method = lambda: 'dct'
     parent.current_alignment_method = lambda: 'ecc'
 
@@ -1424,13 +1427,22 @@ def test_watch_methods_restore_by_folder_pair(qapp, tmp_path, monkeypatch):
 
     store.sync()
     store = QSettings(settings_path, QSettings.Format.IniFormat)
+    parent.legacy_features = False
+    warnings = []
+    monkeypatch.setattr(watch_folder._qt_widgets.QMessageBox, 'warning', lambda _parent, _title, message: warnings.append(message))
     reopened = watch_folder.WatchFolderDialog(parent)
     try:
         assert selected(reopened) == ('none', 'openfocus')
+        assert not reopened.align_combo.model().item(reopened.align_combo.currentIndex()).isEnabled()
+        assert not reopened.start_monitoring()
+        assert warnings == [trans.t('legacy_alignment_locked_hint')]
         reopened.output_dir_edit.setText(str(tmp_path / 'other'))
         assert selected(reopened) == ('dct', 'ecc')
+        assert [reopened.align_combo.itemData(i) for i in range(reopened.align_combo.count())] == ['none', 'ecc']
         reopened.output_dir_edit.setText(str(destination / '..' / destination.name))
         assert selected(reopened) == ('none', 'openfocus')
+        parent.legacy_features = True
+        reopened.refresh_alignment_choices()
         assert reopened.start_monitoring()
         assert (reopened.engine.config.fusion_method, reopened.engine.config.alignment_method) == ('none', 'openfocus')
     finally:

@@ -1151,7 +1151,7 @@
   "development_label": "开发中",
   "development_unavailable_hint": "此功能仍在开发中，本版本暂不开放。启用实验性功能后也无法使用。",
   "experimental_features": "启用实验性功能",
-  "experimental_features_hint": "允许使用实验性的图像融合、配准和拼接功能。",
+  "experimental_features_hint": "允许使用实验性融合方法和图像拼接。",
   "theme_system": "跟随系统",
   "menu_ui_font": "字体大小",
   "ui_font_large": "大",

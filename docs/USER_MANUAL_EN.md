@@ -891,6 +891,11 @@ from the session or cache.
 
 ### Registration Methods
 
+The workspace shows **No alignment**, **ECC**, and **Match Frame Sizes (Crop Only)** by default.
+For **Homography**, **OpenFocus alignment**, or **Homography → ECC**, go to
+**Settings → Advanced Settings → General**, check **Enable legacy features**, and click **OK**.
+An older project or template keeps its saved alignment choice and parameters. Its archived method stays locked until you enable legacy features. Turning legacy features off while the workspace uses an archived method switches that workspace to ECC.
+
 #### ECC (Enhanced Correlation Coefficient)
 
 - Uses optimization to find the best alignment based on correlation
@@ -1114,9 +1119,7 @@ Each neural tile uses every frame. Source frames and alignment scratch can be di
   a saved level is fractional, the field shows the nearest integer and its tooltip
   gives the exact value. Rendering and saving use that value until you edit Smoothing.
 
-ECC remains the default registration method for A/B/C even when experimental
-features are enabled. OpenFocus alignment is used when explicitly selected;
-saved explicit choices are preserved when allowed by the experimental setting.
+ECC is the default registration method for A/B/C. OpenFocus alignment is available after enabling legacy features.
 
 Each method remembers its own settings. For example, use `--method openfocus_b
 --param radius=8 --param smoothing=4 --param feather=3` in the CLI. Existing
@@ -1484,9 +1487,7 @@ needs to be decoded, the Fit image stays visible while the decode waits.
 ## 11. Settings and Configuration
 
 In **Settings → Advanced Settings → General**, **Enable experimental features**
-unlocks experimental fusion and registration methods. **Enable legacy features**
-unlocks StackMFF V1–V3. OpenFocus remembers both preferences and checks the
-method's dependencies when it starts a job.
+unlocks experimental fusion methods. **Enable legacy features** unlocks StackMFF V1–V3 and archived alignment methods. OpenFocus remembers both preferences and checks the method's dependencies when it starts a job.
 
 **Settings → Theme → Follow system** updates the interface when the operating system changes between light and dark. **Settings → Font size** offers Small (9 pt), Medium (10 pt), and Large (13 pt). **Custom…** previews 8–18 pt alongside the default before applying the size.
 

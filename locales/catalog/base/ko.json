@@ -1127,7 +1127,7 @@
   "development_label": "개발 중",
   "development_unavailable_hint": "이 기능은 아직 개발 중이며, 이 릴리스에서는 실험 기능을 켜도 사용할 수 없습니다.",
   "experimental_features": "실험적 기능 활성화",
-  "experimental_features_hint": "실험적 이미지 융합, 정합 및 이어 붙이기를 사용할 수 있습니다.",
+  "experimental_features_hint": "실험적 이미지 융합 방법과 이미지 이어 붙이기를 사용할 수 있습니다.",
   "theme_system": "시스템 설정 따르기",
   "menu_ui_font": "글자 크기",
   "ui_font_large": "크게",

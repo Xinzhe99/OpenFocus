@@ -131,7 +131,7 @@ def _exercise_wheel_delivery():
     combo.hidePopup()
 
     settings_host = QWidget()
-    settings_host.experimental_features = True
+    settings_host.legacy_features = True
     settings = AdvancedSettingsDialog(settings_host)
     settings.show()
     app.processEvents()

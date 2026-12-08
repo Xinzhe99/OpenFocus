@@ -1484,7 +1484,7 @@
   "development_label": "開発中",
   "development_unavailable_hint": "この機能は開発中のため、このリリースでは実験的機能を有効にしても使用できません。",
   "experimental_features": "実験的機能を有効にする",
-  "experimental_features_hint": "実験的な画像融合、位置合わせ、画像の合成を使用できます。",
+  "experimental_features_hint": "実験的な画像融合方式と画像の合成を使用できます。",
   "theme_system": "システム設定に従う",
   "menu_ui_font": "文字サイズ",
   "ui_font_large": "大",

@@ -1127,7 +1127,7 @@
   "development_label": "In Entwicklung",
   "development_unavailable_hint": "Diese Funktion ist noch in Entwicklung und in dieser Version auch bei aktivierten experimentellen Funktionen deaktiviert.",
   "experimental_features": "Experimentelle Funktionen aktivieren",
-  "experimental_features_hint": "Erlaubt experimentelle Funktionen für Fusion, Bildregistrierung und Bildzusammenfügung.",
+  "experimental_features_hint": "Erlaubt experimentelle Fusionsverfahren und die experimentelle Bildzusammenfügung.",
   "theme_system": "Systemeinstellung",
   "menu_ui_font": "Schriftgröße",
   "ui_font_large": "Groß",

@@ -20,7 +20,7 @@ def algorithm_host(qapp, extension, monkeypatch):
     host = QWidget()
     host.experimental_features = True
     host.legacy_features = True
-    parts = create_right_panel()
+    parts = create_right_panel(window=host)
     retranslate_fusion_combo(parts.combo_fusion, none_label="radio_no_fusion",
                              none_hint="radio_no_fusion_hint", window=host)
     for name in ("combo_fusion", "combo_align", "fusion_parameter_panel",
@@ -95,9 +95,8 @@ def test_openfocus_default_alignment_respects_explicit_selection(algorithm_host)
 
 def test_fresh_panel_defaults_and_recommended_labels(qapp):
     from locales import trans
-    from ui.algorithm_combo import retranslate_fusion_combo
-    from ui.right_panel import (ALIGN_DEFAULT, FUSION_DEFAULT, alignment_items,
-                                create_right_panel, label_recommended)
+    from ui.algorithm_combo import fill_alignment_combo, retranslate_fusion_combo
+    from ui.right_panel import ALIGN_DEFAULT, FUSION_DEFAULT, create_right_panel, label_recommended
 
     previous = trans.current_lang
     parts = create_right_panel()
@@ -111,17 +110,15 @@ def test_fresh_panel_defaults_and_recommended_labels(qapp):
                         parts.chk_base_correct, parts.chk_sharpen_output):
             assert not control.isChecked()
         parts.combo_fusion.setCurrentIndex(parts.combo_fusion.findData("dct"))
-        parts.combo_align.setCurrentIndex(parts.combo_align.findData("homography"))
+        parts.combo_align.setCurrentIndex(parts.combo_align.findData("none"))
         for language in trans.PACK_ORDER:
             trans.current_lang = language
             retranslate_fusion_combo(parts.combo_fusion, none_label="radio_no_fusion",
                                      none_hint="radio_no_fusion_hint")
             label_recommended(parts.combo_fusion, FUSION_DEFAULT)
-            for code, key, _hint in alignment_items():
-                parts.combo_align.setItemText(parts.combo_align.findData(code), trans.t(key))
-            label_recommended(parts.combo_align, ALIGN_DEFAULT)
+            fill_alignment_combo(parts.combo_align, crop_only=True, recommended=ALIGN_DEFAULT)
             assert parts.combo_fusion.currentData() == "dct"
-            assert parts.combo_align.currentData() == "homography"
+            assert parts.combo_align.currentData() == "none"
             for combo, code in ((parts.combo_fusion, FUSION_DEFAULT),
                                 (parts.combo_align, ALIGN_DEFAULT)):
                 assert trans.t("recommended") in combo.itemText(combo.findData(code))

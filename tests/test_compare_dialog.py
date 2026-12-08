@@ -914,6 +914,7 @@ def test_registered_parameters_cross_dialogs_and_adoption(qapp, extra_algorithms
         str(tmp_path / 'depth.ini'), QSettings.Format.IniFormat))
     window = QWidget()
     window.experimental_features = True
+    window.legacy_features = True
     window.raw_images = [np.full((24, 32, 3), value, np.uint8) for value in (20, 180)]
     window.raw_images[-1][:, :8] = 50
     window.current_fusion_method = lambda: 'dialog_extra'

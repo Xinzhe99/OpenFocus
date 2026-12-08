@@ -257,13 +257,13 @@
     ],
     "adv_experimental": [
       "Experimental Features",
-      "Unlocks experimental image stitching, registration, and fusion options such as OpenFocusAlign.",
-      "• Keep disabled for routine production stacks if you prefer locked defaults.|• Changes take effect after clicking OK."
+      "Unlocks image stitching and experimental fusion methods such as StackMFF V4.",
+      "• Changes take effect after clicking OK."
     ],
     "adv_legacy": [
       "Legacy Features",
-      "Restores older deprecated algorithms and workflows strictly for reproducing historical projects.",
-      "• Recommended defaults supersede legacy options with faster processing and lower memory usage on new stacks.|• Keep disabled unless an archived project specifically requires an older method."
+      "Shows archived methods such as Homography, OpenFocus alignment, and Homography → ECC for reproducing older projects.",
+      "• Click OK to unlock the alignment method saved by an older project."
     ],
     "adv_privacy": [
       "Crash Reports & Usage Telemetry",
@@ -729,13 +729,13 @@
     ],
     "adv_experimental": [
       "启用实验性功能",
-      "解锁实验性图像拼接、配准（例如 OpenFocusAlign）和融合功能，点击“确定”保存后立即生效。",
-      "• 常规日常生产如果希望保持稳定默认算法集合，保持关闭即可。"
+      "解锁图像拼接和 StackMFF V4 等实验性融合方法。",
+      "• 点击「确定」后生效。"
     ],
     "adv_legacy": [
-      "启用遗留功能",
-      "仅用于复现历史工程时恢复已被替代的早期算法或旧版功能；常规新工程建议使用当前推荐方案以获得更快速度与更低内存占用。",
-      "• 不必为了常规新堆栈开启此项；关闭时主界面与算法选择器会保持简洁。"
+      "归档功能",
+      "显示单应性变换、OpenFocus 配准、单应性变换 → ECC 等已归档的方法，以便复现旧工程。",
+      "• 点击「确定」后即可解锁旧工程保存的配准方法。"
     ],
     "adv_privacy": [
       "隐私、错误报告与使用统计",

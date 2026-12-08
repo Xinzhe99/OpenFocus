@@ -801,7 +801,7 @@ def test_advanced_openfocus_panel_shows_parity_controls(main_window):
     from dialogs.advanced_settings import AdvancedSettingsDialog
 
     window = main_window
-    window.experimental_features = True
+    window.legacy_features = True
     dialog = AdvancedSettingsDialog(window)
     panel = dialog.openfocus_registration_panel
     for key in (

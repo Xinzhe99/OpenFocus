@@ -1127,7 +1127,7 @@
   "development_label": "En développement",
   "development_unavailable_hint": "Cette fonction est encore en développement et reste désactivée dans cette version, même si les fonctions expérimentales sont activées.",
   "experimental_features": "Activer les fonctions expérimentales",
-  "experimental_features_hint": "Autorise les fonctions expérimentales de fusion, de recalage et d’assemblage d’images.",
+  "experimental_features_hint": "Autorise les méthodes de fusion expérimentales et l’assemblage d’images.",
   "theme_system": "Suivre le système",
   "menu_ui_font": "Taille du texte",
   "ui_font_large": "Grande",

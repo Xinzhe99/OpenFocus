@@ -732,8 +732,8 @@ def test_settings_disclosures_via_control(server, index, disclosure, panel):
 
         tabs = find(control_id="advanced_settings_tabs")
         if disclosure == "registration_options_disclosure":
-            exp = find(control_id="chk_experimental_features")
-            assert call(server, "ui.set", path=exp["path"], value=True)["ok"]
+            archived = find(control_id="chk_legacy_features")
+            assert call(server, "ui.set", path=archived["path"], value=True)["ok"]
         assert call(server, "ui.set", path=tabs["path"], value=index)["ok"]
         button = find(control_id=disclosure)
         assert button["class"] == "QToolButton" and button["visible"] and button["enabled"]
@@ -2953,7 +2953,7 @@ def test_output_export_routes_aligned_records(server, control_window, monkeypatc
     assert captured["destination"] == str(tmp_path)
 
 
-def test_control_channel_guards_experimental_fusion_and_alignment(server, control_window):
+def test_control_channel_guards_experimental_fusion_and_archived_alignment(server, control_window):
     from core.algorithms import fusion_algorithms
     from locales import trans
 
@@ -2977,9 +2977,10 @@ def test_control_channel_guards_experimental_fusion_and_alignment(server, contro
             assert control_window.current_fusion_method() == before
         else:
             assert reply['result']['id'] == spec.id
-    response = call(server, 'align.set', id='openfocus')
-    assert response['error']['code'] == 'invalid_argument'
-    assert response['error']['message'] == trans.t('experimental_locked_hint')
+    for method in ('homography', 'openfocus', 'both'):
+        response = call(server, 'align.set', id=method)
+        assert response['error']['code'] == 'invalid_argument'
+        assert response['error']['message'] == trans.t('legacy_alignment_locked_hint')
     assert control_window.current_alignment_method() == 'none'
 
 
@@ -3261,6 +3262,8 @@ def test_method_parameter_validation_precedes_selector(server, control_window, m
 
 
 def test_align_set_applies_continue_policy(server, control_window):
+    control_window.legacy_features = True
+    control_window.apply_legacy_features()
     response = call(server, 'align.set', id='openfocus', parameters={'failure_policy': 'continue'})
     assert response['result']['parameters']['failure_policy'] == 'continue'
     assert control_window.current_alignment_method() == 'openfocus'

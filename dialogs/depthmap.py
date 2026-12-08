@@ -24,10 +24,9 @@ from PyQt6.QtWidgets import (
 from controllers.output_manager import workspace_fusions
 from core.algorithms import (
     FUSION_DEFAULT, alignment_steps, depth_algorithms, desktop_registration_parameters,
-    get_fusion, registration_algorithms, registration_parameter_specs, resolve_fusion_parameters,
+    get_fusion, registration_parameter_specs, resolve_fusion_parameters,
 )
 from core.depth_measurement import DepthCalibration, DepthProfile, measure_step, sample_profile
-from core.experimental import alignment_is_experimental, experimental_enabled
 from dialogs.depth_measurement import (
     DepthMeasurementCanvas, DepthMeasurementCoordinates, DepthMeasurementWorker,
     DepthProfilePlot, write_measurement_csv,
@@ -35,7 +34,7 @@ from dialogs.depth_measurement import (
 from locales import trans
 from locales.depth_measurement_i18n import measurement_text
 from ui._qt_builders import button_bar, labeled_row, make_button, make_card, make_hbox, make_vbox
-from ui.algorithm_combo import apply_method_availability, selected_item_enabled
+from ui.algorithm_combo import apply_method_availability, desktop_alignment_lock_reason, fill_alignment_combo, selected_item_enabled
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from utils import colormap as cmap
@@ -1305,12 +1304,10 @@ class DepthMapDialog(QDialog):
         form.addRow(self.lbl_source)
 
         self.align_combo = QComboBox()
-        for spec in registration_algorithms():
-            self.align_combo.addItem(trans.t(spec.label_key), spec.id)
-        apply_method_availability(self.align_combo, registration_algorithms(), self.window_main, alignment=True)
         self.align_combo.setEnabled(self._source_mode == "current")
         current_alignment = getattr(self.window_main, "current_alignment_method", lambda: "none")()
         alignment_steps(current_alignment)
+        fill_alignment_combo(self.align_combo, self.window_main, include_current=current_alignment)
         self.align_combo.setCurrentIndex(self.align_combo.findData(current_alignment))
         self.registration_parameter_panel = AlgorithmParameterPanel(self)
         self.registration_parameter_panel.valuesChanged.connect(self._on_registration_parameter_changed)
@@ -2201,12 +2198,11 @@ class DepthMapDialog(QDialog):
             return
         self._apply_method_availability()
         uses_alignment = self._source_context() is None
+        if uses_alignment and (reason := desktop_alignment_lock_reason(self.window_main, self.align_combo.currentData())):
+            return self.status_lbl.setText(reason)
         for combo in ((self.method_combo, self.align_combo) if uses_alignment else (self.method_combo,)):
             if not selected_item_enabled(combo):
                 return self.status_lbl.setText(combo.currentData(Qt.ItemDataRole.ToolTipRole) or "")
-        if (uses_alignment and not experimental_enabled(self.window_main)
-                and alignment_is_experimental(self.align_combo.currentData())):
-            return self.status_lbl.setText(trans.t("experimental_locked_hint"))
         self._start_depth()
 
     def _reset_saved_parameters(self):
