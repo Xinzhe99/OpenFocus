@@ -1,28 +1,15 @@
 """Row-major wrapping flow layout for option checkboxes and chip bars."""
-from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QRect, QSize, Qt
-from PyQt6.QtWidgets import QLayout, QSizePolicy, QWidget
+from PyQt6.QtWidgets import QLayout, QSizePolicy, QVBoxLayout, QWidget
 
 
-class FlowLayout(QLayout):
-    """Left-to-right, wrapping layout that honours each item's sizeHint."""
+class FlowLayout(QVBoxLayout):
+    """Left-to-right wrapping geometry with layout items owned by Qt."""
 
     def __init__(self, parent=None, margin: int = 0, h_spacing: int = 10, v_spacing: int = 6):
         super().__init__(parent)
-        self._items, self._h, self._v = [], int(h_spacing), int(v_spacing)
+        self._h, self._v = int(h_spacing), int(v_spacing)
         self.setContentsMargins(margin, margin, margin, margin)
-
-    def addItem(self, item):  # noqa: N802
-        self._items.append(item)
-
-    def count(self):
-        return len(self._items)
-
-    def itemAt(self, index):  # noqa: N802
-        return self._items[index] if 0 <= index < len(self._items) else None
-
-    def takeAt(self, index):  # noqa: N802
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
 
     def expandingDirections(self):  # noqa: N802
         return Qt.Orientation(0)
@@ -33,21 +20,25 @@ class FlowLayout(QLayout):
     def heightForWidth(self, width):  # noqa: N802
         return self._layout(QRect(0, 0, width, 0), apply=False)
 
+    def minimumHeightForWidth(self, width):  # noqa: N802
+        return self.heightForWidth(width)
+
+    def maximumSize(self):  # noqa: N802
+        return QLayout.maximumSize(self)
+
     def setGeometry(self, rect):  # noqa: N802
-        super().setGeometry(rect)
+        # Record the geometry without running QVBoxLayout's placement pass.
+        QLayout.setGeometry(self, rect)
         self._layout(rect, apply=True)
 
     def sizeHint(self):  # noqa: N802
         return self.minimumSize()
 
     def _live_items(self):
-        for item in self._items:
-            if item is None or sip.isdeleted(item):
-                continue
-            widget = item.widget()
-            if (widget is not None and sip.isdeleted(widget)) or item.isEmpty():
-                continue
-            yield item, item.sizeHint()
+        for index in range(self.count()):
+            item = self.itemAt(index)
+            if item is not None and not item.isEmpty():
+                yield item, item.sizeHint()
 
     def minimumSize(self):  # noqa: N802
         margins = self.contentsMargins()
