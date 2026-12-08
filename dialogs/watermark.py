@@ -12,12 +12,12 @@ from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
 from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox, QFormLayout,
-    QGroupBox, QLabel, QLineEdit, QProxyStyle, QScrollArea, QSizePolicy,
-    QSlider, QSpinBox, QStyle, QWidget,
+    QGroupBox, QLabel, QLineEdit, QScrollArea, QSizePolicy,
+    QSlider, QSpinBox, QWidget,
 )
 
 from locales import trans
-from ui._qt_builders import make_button, make_group, make_hbox, make_vbox
+from ui._qt_builders import make_button, make_group, make_hbox, make_vbox, set_confirmation_button_order
 from ui.context_help import register_help_target
 from utils import watermark
 from utils.design_tokens import SPACE
@@ -36,15 +36,6 @@ _TARGET_SPECS = (
     ("registered", "watermark_target_registered"),
     ("output", "watermark_target_output"),
 )
-
-
-class _CancelPrimaryButtonBoxStyle(QProxyStyle):
-    """Force [Cancel] [Primary] right-aligned order on QDialogButtonBox across platforms."""
-
-    def styleHint(self, hint, option=None, widget=None, returnData=None):  # noqa: N802
-        if hint == QStyle.StyleHint.SH_DialogButtonLayout:
-            return QDialogButtonBox.ButtonLayout.GnomeLayout.value
-        return super().styleHint(hint, option, widget, returnData)
 
 
 class WatermarkDialog(QDialog):
@@ -219,22 +210,20 @@ class WatermarkDialog(QDialog):
         root.addWidget(self._error)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        box_style = _CancelPrimaryButtonBoxStyle()
-        box_style.setParent(buttons)
-        buttons.setStyle(box_style)
+        set_confirmation_button_order(buttons)
         buttons.setObjectName("dialogButtonBar")
         buttons.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         buttons.setContentsMargins(SPACE["sm"], SPACE["xs"], SPACE["sm"], SPACE["xs"])
         self._ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
         self._ok_button.setText(trans.t("label_apply_close"))
         self._ok_button.setObjectName("primaryButton")
-        self._ok_button.setDefault(True)
         cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
         cancel_btn.setText(trans.t("btn_cancel"))
         cancel_btn.setObjectName("secondaryButton")
         buttons.accepted.connect(self._save_and_accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+        self._ok_button.setDefault(True)
 
         self._rebuild_output_combo()
         self._apply_record = record = self._selected_record()

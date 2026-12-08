@@ -18,9 +18,6 @@ def prompt_crash_recovery(parent):
     if (path := recovery.crash_snapshot_path()) is None:
         return None
     box = QMessageBox(parent)
-    if hasattr(QMessageBox, 'Option'):
-        box.setOption(QMessageBox.Option.DontUseNativeDialog)
-    style_message_box(box)
     box.setIcon(QMessageBox.Icon.Question)
     box.setWindowTitle(trans.t('recovery_title'))
     box.setText(trans.t('recovery_checking'))
@@ -29,6 +26,7 @@ def prompt_crash_recovery(parent):
     restore.setEnabled(False)
     box.setDefaultButton(fresh)
     box.setEscapeButton(fresh)
+    style_message_box(box)
     from ui.progress import show_waiting
     progress = QProgressBar(box)
     show_waiting(progress)

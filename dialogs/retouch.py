@@ -51,6 +51,7 @@ from utils.path_identity import same_path
 from utils.platform_utils import configure_native_worker_stack
 from utils.retouch import (RetouchDocument, _STRIP_EDGE, adjust_tones,
                            prepare_retouch_document, retouch_filmstrip_preview)
+from utils.ui_utils import ask_confirmation, set_message_box_confirmation_order, style_message_box
 from widgets.wipe_compare import WipeCompareWidget
 
 
@@ -1183,9 +1184,9 @@ class _ToneDialog(_WorkerDialogMixin, QDialog):
         columns.setSizes([300, 780])
         layout.addWidget(columns, 1)
 
-        buttons, (self.apply_button, self.cancel_button) = button_bar((
-            (trans.t("btn_ok"), self._apply, {"object_name": "primaryButton", "auto_default": False}),
+        buttons, (self.cancel_button, self.apply_button) = button_bar((
             (trans.t("btn_cancel"), self.reject, {"auto_default": False}),
+            (trans.t("btn_ok"), self._apply, {"object_name": "primaryButton", "auto_default": False}),
         ))
         layout.addLayout(buttons)
         from utils.ui_utils import size_dialog_to_content
@@ -2247,8 +2248,8 @@ class RetouchDialog(QDialog):
         footer_layout = make_vbox(footer, margins=(6, 0, 12, 0), spacing=4)
         footer_layout.addWidget(self.btn_restore_all)
         footer_actions = make_hbox(margins=0, spacing=6)
-        footer_actions.addWidget(self.btn_apply, 2)
         footer_actions.addWidget(self.btn_cancel, 1)
+        footer_actions.addWidget(self.btn_apply, 2)
         footer_layout.addLayout(footer_actions)
         side_outer.addWidget(footer)
         self.side_container.setMinimumWidth(240)
@@ -3395,11 +3396,9 @@ class RetouchDialog(QDialog):
             existing = [t for t in targets[1:] if os.path.exists(t)]
             if selected_path != path and os.path.exists(path):
                 existing.insert(0, path)
-            if existing and QMessageBox.question(
+            if existing and not ask_confirmation(
                     self, trans.t("retouch_missing_save"),
-                    trans.t("retouch_missing_replace").format(files="\n".join(existing)),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-                    QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+                    trans.t("retouch_missing_replace").format(files="\n".join(existing))):
                 return
             from dialogs.retouch_export import MissingDataExportDialog
             dialog = MissingDataExportDialog(self.doc.working, fill.missing, targets, self)
@@ -3418,13 +3417,12 @@ class RetouchDialog(QDialog):
     def _restore_all(self) -> None:
         if self._action_blocked() or not self.doc.is_dirty:
             return
-        from utils.ui_utils import style_message_box
         box = QMessageBox(self)
-        style_message_box(box)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle(trans.t("retouch_restore_all"))
         box.setText(trans.t("retouch_restore_all_confirm"))
         box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel)
+        style_message_box(box)
         if box.exec() != QMessageBox.StandardButton.Yes:
             return
         if self.doc.restore_all():
@@ -3543,6 +3541,7 @@ class RetouchDialog(QDialog):
         confirm.setTextFormat(Qt.TextFormat.PlainText)
         restore = confirm.addButton(trans.t("retouch_checkpoint_restore"), QMessageBox.ButtonRole.AcceptRole)
         confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
+        set_message_box_confirmation_order(confirm)
         self._checkpoint_dialog = confirm
         try:
             confirm.exec()
@@ -3984,9 +3983,7 @@ class RetouchDialog(QDialog):
         return False
 
     def _ask_to_close(self) -> None:
-        from utils.ui_utils import style_message_box
         box = QMessageBox(self)
-        style_message_box(box)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle(trans.t("retouch_close_title"))
         box.setText(trans.t("retouch_close_text"))
@@ -3999,6 +3996,7 @@ class RetouchDialog(QDialog):
         self._confirm_box, self._confirm_apply_button = box, apply_btn
         apply_btn.setEnabled(self._can_apply())
         box.setDefaultButton(continue_btn)
+        style_message_box(box)
 
         def confirmed(_result):
             clicked = box.clickedButton()

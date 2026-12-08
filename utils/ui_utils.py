@@ -3,7 +3,7 @@ import sys
 from typing import Optional
 
 from PyQt6.QtCore import QEvent, QObject
-from PyQt6.QtWidgets import QApplication, QMessageBox, QStyle
+from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QStyle
 from PyQt6.QtGui import QPixmap, QImage
 
 
@@ -151,8 +151,39 @@ def apply_dialog_theme(dialog, parent, dark_qss: str) -> None:
         dialog.setStyleSheet(dark_qss)
 
 
+def set_message_box_confirmation_order(box: QMessageBox) -> None:
+    """Order a populated confirmation while keeping its buttons, roles and explicit default."""
+    if not isinstance(box, QMessageBox):
+        return
+    roles = QMessageBox.ButtonRole
+    negative = []
+    affirmative = set()
+    for button in box.buttons():
+        role = box.buttonRole(button)
+        if role in (roles.RejectRole, roles.NoRole):
+            negative.append(role)
+        elif role in (roles.AcceptRole, roles.YesRole, roles.DestructiveRole):
+            affirmative.add(role)
+    if len(negative) != 1 or not affirmative or (button_box := box.findChild(QDialogButtonBox)) is None:
+        return
+
+    from ui._qt_builders import set_confirmation_button_order
+
+    # A lone destructive action or an AcceptRole paired with No needs the order
+    # that places both negative roles before the primary action.
+    layouts = QDialogButtonBox.ButtonLayout
+    layout = layouts.GnomeLayout
+    if affirmative == {roles.DestructiveRole} or (
+        roles.AcceptRole in affirmative and negative[0] == roles.NoRole
+    ):
+        layout = layouts.AndroidLayout
+    if hasattr(QMessageBox, "Option"):
+        box.setOption(QMessageBox.Option.DontUseNativeDialog)
+    set_confirmation_button_order(button_box, layout)
+
+
 def style_message_box(box):
-    """Apply the current theme stylesheet to a hand-built QMessageBox."""
+    """Apply the current theme and confirmation order to a populated QMessageBox."""
     try:
         from ui.styles import CURRENT_MESSAGE_BOX_STYLE
         box.setStyleSheet(CURRENT_MESSAGE_BOX_STYLE)
@@ -161,6 +192,7 @@ def style_message_box(box):
     if isinstance(box, QObject) and getattr(box, "_button_width_guard", None) is None:
         box._button_width_guard = _ButtonWidthGuard(box)
         box.installEventFilter(box._button_width_guard)
+    set_message_box_confirmation_order(box)
     return box
 
 
@@ -173,6 +205,22 @@ class _ButtonWidthGuard(QObject):
                 button.ensurePolished()
                 button.setMinimumWidth(button.sizeHint().width())
         return False
+
+
+def ask_confirmation(
+    parent, title: str, text: str, *, cancel: QMessageBox.StandardButton = QMessageBox.StandardButton.Cancel,
+    default_cancel: bool = True,
+) -> bool:
+    """Ask a Yes/Cancel or Yes/No question with its negative button on the left."""
+    yes = QMessageBox.StandardButton.Yes
+    box = QMessageBox(QMessageBox.Icon.Question, title, text, yes | cancel, parent)
+    try:
+        if default_cancel:
+            box.setDefaultButton(cancel)
+        style_message_box(box)
+        return box.exec() == yes
+    finally:
+        box.deleteLater()
 
 
 def show_custom_message_box(

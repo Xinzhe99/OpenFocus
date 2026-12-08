@@ -3,7 +3,7 @@ from PyQt6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QHeaderView, QLabel, QPushButton, QTableView
 
 from locales import trans
-from ui._qt_builders import make_vbox
+from ui._qt_builders import make_vbox, set_confirmation_button_order
 from ui.context_help import register_help_target, show_context_help
 
 
@@ -84,6 +84,7 @@ class MosaicScanPreview(QDialog):
         self.start.setEnabled(any(self.model.counts))
         self.buttons.addButton(self.start, QDialogButtonBox.ButtonRole.AcceptRole)
         self.help = self.buttons.addButton(QDialogButtonBox.StandardButton.Help)
+        set_confirmation_button_order(self.buttons)
         self.help.clicked.connect(lambda: show_context_help('mosaic_scan', self))
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)

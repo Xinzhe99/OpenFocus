@@ -49,6 +49,7 @@ from utils.gallery_client import (
     _accepted_kwargs, _extract_upload_target, call_get_comments, call_post_comment,
 )
 from utils.logging_setup import get_logger
+from utils.ui_utils import ask_confirmation
 
 _logger = get_logger(__name__)
 
@@ -3466,11 +3467,10 @@ class GalleryHubDialog(_GalleryBaseDialog):
 
     def _confirm_delete_my_work(self, work: Any, *, skip_confirm: bool = False) -> bool:
         wid, title = _work_id(work), _work_title(work)
-        if not skip_confirm and QMessageBox.question(
+        if not skip_confirm and not ask_confirmation(
             self, t_gallery("gallery_my_works_delete_confirm_title"),
-            t_gallery("gallery_my_works_delete_confirm_body", title=title),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No,
-        ) != QMessageBox.StandardButton.Yes:
+            t_gallery("gallery_my_works_delete_confirm_body", title=title), cancel=QMessageBox.StandardButton.No,
+        ):
             return False
 
         def _remove_local() -> None:

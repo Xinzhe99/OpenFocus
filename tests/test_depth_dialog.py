@@ -1213,7 +1213,6 @@ def test_depth_turntable_controls_and_export_readback(
 
 def test_depth_export_cancel_restores_actions(depth_dialog, monkeypatch, qapp, tmp_path):
     """DM-A14: real exporter cancellation preserves an existing file group."""
-    from PyQt6.QtWidgets import QMessageBox
     from utils import mesh_export
     _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
@@ -1233,7 +1232,7 @@ def test_depth_export_cancel_restores_actions(depth_dialog, monkeypatch, qapp, t
 
     monkeypatch.setattr(mesh_export, "export_obj", blocked_export)
     _patch_save_target(monkeypatch, target)
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    monkeypatch.setattr("dialogs.depthmap.ask_confirmation", lambda *a, **k: True)
     dialog.btn_save_3d.click()
     _wait(qapp, entered.is_set)
     worker = dialog._export_worker
@@ -1524,7 +1523,6 @@ def test_depth_image_exports_protect_standalone_sources(depth_dialog, monkeypatc
 
 @pytest.mark.parametrize("companion", range(4))
 def test_depth_mesh_protects_every_standalone_companion(depth_dialog, monkeypatch, qapp, tmp_path, companion):
-    from PyQt6.QtWidgets import QMessageBox
     from utils.mesh_export import obj_paths
 
     _patch_ramp(monkeypatch)
@@ -1536,7 +1534,7 @@ def test_depth_mesh_protects_every_standalone_companion(depth_dialog, monkeypatc
     _click_and_finish(qapp, dialog)
     _patch_save_target(monkeypatch, target)
     prompts = []
-    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: prompts.append(1))
+    monkeypatch.setattr("dialogs.depthmap.ask_confirmation", lambda *a, **k: prompts.append(1))
 
     dialog._export_3d()
     assert source.read_bytes() == b"original standalone source"
@@ -1934,7 +1932,6 @@ def test_unavailable_depth_methods_are_disabled_with_a_reason(
 
 @pytest.mark.parametrize('companion', range(1, 4))
 def test_depth_mesh_rejects_companion_directory_before_confirmation(depth_dialog, monkeypatch, qapp, tmp_path, companion):
-    from PyQt6.QtWidgets import QMessageBox
     from utils.mesh_export import obj_paths
     _patch_ramp(monkeypatch)
     dialog, _ = depth_dialog()
@@ -1945,7 +1942,7 @@ def test_depth_mesh_rejects_companion_directory_before_confirmation(depth_dialog
     (conflict / 'sentinel').write_bytes(b'keep')
     _patch_save_target(monkeypatch, target)
     prompts = []
-    monkeypatch.setattr(QMessageBox, 'question', lambda *a, **k: prompts.append(1))
+    monkeypatch.setattr("dialogs.depthmap.ask_confirmation", lambda *a, **k: prompts.append(1))
     dialog._export_3d()
     assert not prompts and dialog._export_worker is None
     assert (conflict / 'sentinel').read_bytes() == b'keep'

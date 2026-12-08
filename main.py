@@ -248,6 +248,7 @@ from utils.settings_store import (
     get_settings, load_drag_export_format, load_window_settings, restore_window_layout,
     save_window_layout, save_window_settings, set_last_dialog_dir,
 )
+from utils.ui_utils import ask_confirmation
 
 if TYPE_CHECKING:
     from controllers.batch_manager import BatchManager
@@ -420,7 +421,6 @@ def _ask_choice_box(
     """Display a styled QMessageBox and return the clicked button and button list."""
     msg_cls = QMessageBox if QMessageBox is not _ORIG_QMESSAGEBOX else _qt_widgets.QMessageBox
     box = msg_cls(parent if isinstance(parent, QWidget) else None)
-    style_message_box(box)
     box.setIcon(icon)
     box.setWindowTitle(title)
     box.setText(text)
@@ -431,6 +431,7 @@ def _ask_choice_box(
         box.setDefaultButton(created[default_idx])
     if escape_idx is not None and -len(created) <= escape_idx < len(created):
         box.setEscapeButton(created[escape_idx])
+    style_message_box(box)
     box.exec()
     clicked = box.clickedButton()
     if hasattr(box, "deleteLater"):
@@ -2355,10 +2356,10 @@ class OpenFocus(QMainWindow):
                 if message != "download cancelled":
                     show_warning_box(self, trans.t('update_check_failed_title'), message)
                 return
-            reply = QMessageBox.question(
+            confirmed = ask_confirmation(
                 self, trans.t('update_downloaded_title'), trans.t('update_run_installer'),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            if reply != QMessageBox.StandardButton.Yes or getattr(self, '_shutting_down', False):
+                cancel=QMessageBox.StandardButton.No, default_cancel=False)
+            if not confirmed or getattr(self, '_shutting_down', False):
                 shutil.rmtree(staging_dir, ignore_errors=True)
                 return
             try:

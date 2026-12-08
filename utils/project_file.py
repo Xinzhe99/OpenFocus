@@ -924,7 +924,6 @@ def validate_project_for_open(window, path):
         return ok, error, state
     mapping = list(zip(state["sources"], state["resolved_sources"]))
     box = QMessageBox(window)
-    style_message_box(box)
     box.setWindowTitle(trans.t("project_relocate_title"))
     box.setText(trans.t("project_relocate_confirm").format(count=len(mapping)))
     descriptions = [f"{before}\n→ {after}" for before, after in mapping]
@@ -933,6 +932,7 @@ def validate_project_for_open(window, path):
     accept = box.addButton(trans.t("btn_continue"), QMessageBox.ButtonRole.AcceptRole)
     cancel = box.addButton(trans.t("btn_cancel_generic"), QMessageBox.ButtonRole.RejectRole)
     box.setDefaultButton(cancel)
+    style_message_box(box)
     box.exec()
     if box.clickedButton() is not accept:
         return False, "", {}

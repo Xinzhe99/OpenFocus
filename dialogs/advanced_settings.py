@@ -9,7 +9,7 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 import PyQt6.QtWidgets as _qt_widgets
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
-    QLabel, QLineEdit, QProxyStyle, QPushButton, QScrollArea, QStyle, QTabWidget,
+    QLabel, QLineEdit, QPushButton, QScrollArea, QTabWidget,
     QToolButton, QWidget,
 )
 
@@ -30,13 +30,14 @@ from dialogs.advanced_settings_profile import (
     ProfileIO, ProfileSignals, validate_tile_values,
 )
 from locales import trans
-from ui._qt_builders import make_button, make_hbox, make_vbox
+from ui._qt_builders import make_button, make_hbox, make_vbox, set_confirmation_button_order
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from ui.parameter_help import add_help_row
 from utils.export_paths import prefix_output_name, valid_output_prefix
 from utils.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
+from utils.ui_utils import set_message_box_confirmation_order
 from widgets.stepper import StepperSpinBox
 
 logger = get_logger(__name__)
@@ -136,15 +137,6 @@ def _disclosure(layout, title, control_id, content):
     return button
 
 
-class _CancelPrimaryButtonBoxStyle(QProxyStyle):
-    """Force [Cancel] [Primary] right-aligned order on QDialogButtonBox across platforms."""
-
-    def styleHint(self, hint, option=None, widget=None, returnData=None):  # noqa: N802
-        if hint == QStyle.StyleHint.SH_DialogButtonLayout:
-            return QDialogButtonBox.ButtonLayout.GnomeLayout.value
-        return super().styleHint(hint, option, widget, returnData)
-
-
 class AdvancedSettingsDialog(QDialog):
     """Edit a single draft across independently scrollable preference pages."""
 
@@ -242,9 +234,7 @@ class AdvancedSettingsDialog(QDialog):
         footer_row.addStretch(1)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        box_style = _CancelPrimaryButtonBoxStyle()
-        box_style.setParent(buttons)
-        buttons.setStyle(box_style)
+        set_confirmation_button_order(buttons)
         ok_btn = self._settings_ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
         ok_btn.setText(trans.t("btn_ok"))
         ok_btn.setObjectName("primaryButton")
@@ -463,6 +453,7 @@ class AdvancedSettingsDialog(QDialog):
         confirmation.button(mb.StandardButton.Yes).setText(trans.t("btn_ok"))
         confirmation.button(mb.StandardButton.No).setText(trans.t("btn_cancel"))
         confirmation.setDefaultButton(mb.StandardButton.No)
+        set_message_box_confirmation_order(confirmation)
         choice = confirmation.exec()
         confirmation.deleteLater()
         if choice != mb.StandardButton.Yes:
@@ -515,6 +506,7 @@ class AdvancedSettingsDialog(QDialog):
     def _build_general(self, page_lay):
         w = self.window_main
         analytics = getattr(w, "usage_analytics", None)
+        optional_features = _section(page_lay, trans.t("adv_optional_features"))
         for attr, key, default, cid, tip, topic in (
             ("chk_experimental_features", "experimental_features", getattr(w, "experimental_features", False),
              "chk_experimental_features", "experimental_features_hint", "adv_experimental"),
@@ -522,7 +514,7 @@ class AdvancedSettingsDialog(QDialog):
              "chk_legacy_features", "legacy_features_hint", "adv_legacy"),
         ):
             setattr(self, attr, self._checkbox(key, checked=default, control_id=cid, tooltip_key=tip,
-                                               help_topic=topic, layout=page_lay))
+                                               help_topic=topic, form=optional_features))
 
         privacy = _section(page_lay, trans.t("advanced_privacy"))
         self.chk_auto_error_reports = self._checkbox(

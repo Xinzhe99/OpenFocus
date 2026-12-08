@@ -6,6 +6,7 @@ from typing import Any, Callable, Iterable, Sequence
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
+    QDialogButtonBox,
     QFrame,
     QGroupBox,
     QHBoxLayout,
@@ -114,6 +115,15 @@ def button_bar(
     if stretch_after:
         row.addStretch()
     return row, buttons
+
+
+def set_confirmation_button_order(
+    box: QDialogButtonBox, layout: QDialogButtonBox.ButtonLayout = QDialogButtonBox.ButtonLayout.GnomeLayout,
+) -> None:
+    """Place the affirmative action after Cancel in an OpenFocus confirmation footer."""
+    from ui.styles import confirmation_button_layout_qss
+
+    box.setStyleSheet("\n".join((box.styleSheet(), confirmation_button_layout_qss(layout.value))))
 
 
 def make_group(

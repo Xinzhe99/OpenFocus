@@ -4,7 +4,7 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QHBoxLayout, QLabel, QRadioButton
 
 from locales import trans
-from ui._qt_builders import labeled_row, make_group, make_vbox
+from ui._qt_builders import labeled_row, make_group, make_vbox, set_confirmation_button_order
 from ui.context_help import register_help_target
 
 _ROI_PREVIEW_WORKERS = set()
@@ -67,6 +67,7 @@ class ROIRenderOptionsDialog(QDialog):
         layout.addWidget(self.lbl_output)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        set_confirmation_button_order(btns)
         if (btn_ok := btns.button(QDialogButtonBox.StandardButton.Ok)):
             btn_ok.setText(trans.t('btn_ok'))
             btn_ok.setObjectName("primaryButton")

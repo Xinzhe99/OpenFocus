@@ -2,7 +2,7 @@
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel
 
 from locales import trans
-from ui._qt_builders import make_group, make_hbox, make_vbox
+from ui._qt_builders import make_group, make_hbox, make_vbox, set_confirmation_button_order
 from ui.context_help import register_help_target
 from utils.design_tokens import FONT, SPACE, UI_FONT_RANGE, WEIGHT, ui_font_sizes
 from widgets.stepper import StepperSpinBox
@@ -38,11 +38,12 @@ class FontSizeDialog(QDialog):
         buttons = QDialogButtonBox()
         apply = buttons.addButton(trans.t('btn_ok'), QDialogButtonBox.ButtonRole.AcceptRole)
         apply.setObjectName('primaryButton')
-        apply.setDefault(True)
         buttons.addButton(trans.t('btn_cancel'), QDialogButtonBox.ButtonRole.RejectRole)
+        set_confirmation_button_order(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+        apply.setDefault(True)
         register_help_target(self, "font_size")
         self.size_spin.setFocus()
         screen = self.screen().availableGeometry()

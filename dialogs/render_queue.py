@@ -454,7 +454,7 @@ class RenderQueueDialog(QDialog):
         item = self._queue.get_job(job_id)
         if item is None:
             return False
-        box = style_message_box(QMessageBox(self))
+        box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
         box.setWindowTitle(trans.t("render_queue_title"))
         box.setTextFormat(Qt.TextFormat.PlainText)
@@ -463,6 +463,7 @@ class RenderQueueDialog(QDialog):
         proceed = box.addButton(trans.t(button_key), role)
         cancel = box.addButton(trans.t("btn_cancel_generic"), QMessageBox.ButtonRole.RejectRole)
         box.setDefaultButton(cancel)
+        style_message_box(box)
         box.exec()
         return box.clickedButton() is proceed
 

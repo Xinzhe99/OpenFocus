@@ -5,15 +5,18 @@ import math
 import os
 import threading
 
-from PyQt6.QtCore import QObject, QSignalBlocker, QTimer, Qt, pyqtSignal
+from PyQt6.QtCore import QLocale, QObject, QRectF, QSignalBlocker, QTimer, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
-    QLabel, QPushButton, QSlider, QSpinBox,
+    QLabel, QPushButton, QSlider, QSpinBox, QWidget,
 )
 
 from locales import trans
 from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
+from ui.styles import tokens
+from utils.design_tokens import SPACE
 from utils.logging_setup import get_logger
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 
@@ -182,6 +185,38 @@ class _DownsamplePercentSpinBox(QSpinBox):
             self.selectAll()
 
 
+class _DownsampleSizeDiagram(QWidget):
+    def __init__(self):
+        super().__init__(objectName="downsampleSizeDiagram")
+        self.setFixedHeight(84)
+        self._sizes = ()
+
+    def set_sizes(self, source, result):
+        sizes = (source, result) if source else ()
+        if sizes != self._sizes:
+            self._sizes = sizes
+            self.update()
+
+    def paintEvent(self, event):
+        if not self._sizes:
+            return
+        width, height = self._sizes[0]
+        padding = SPACE["sm"]
+        scale = min((self.width() / 2 - 2 * padding) / width,
+                    (self.height() - 2 * padding) / height)
+        colors = tokens()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for (w, h), center, fill, border in zip(
+            self._sizes, (0.25, 0.75), ("surfaceActive", "accentSoft"), ("controlBorder", "accent"),
+        ):
+            w, h = max(1.0, w * scale), max(1.0, h * scale)
+            painter.setBrush(QColor(colors[fill]))
+            painter.setPen(QColor(colors[border]))
+            painter.drawRect(QRectF(self.width() * center - w / 2, (self.height() - h) / 2, w, h))
+        painter.end()
+
+
 class DownsampleDialog(QDialog):
     """下采样设置对话框"""
 
@@ -281,6 +316,18 @@ class DownsampleDialog(QDialog):
         self.resolution_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.resolution_label)
 
+        size_captions = make_hbox(spacing=0)
+        source_key = "ds_preset_base" if self._resize_source else "ds_compare_source"
+        for key in (source_key, "ds_compare_result"):
+            caption = QLabel(trans.t(key), alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+            size_captions.addWidget(caption, 1)
+        layout.addLayout(size_captions)
+        self.size_diagram = _DownsampleSizeDiagram()
+        layout.addWidget(self.size_diagram)
+        self.size_ratios = QLabel(objectName="downsampleSizeRatios", alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
+        layout.addWidget(self.size_ratios)
+        self._size_locale = QLocale(trans.current_lang)
+
         if self._show_dont_ask:
             self.dont_ask_chk = QCheckBox(trans.t("ds_dont_ask"))
             self.dont_ask_chk.setToolTip(trans.t("ds_dont_ask_hint"))
@@ -378,11 +425,23 @@ class DownsampleDialog(QDialog):
         if not self._dimensions:
             self.resolution_label.setText(trans.t("ds_resolution_unknown"))
             self.resolution_label.setToolTip("")
+            self.size_diagram.set_sizes(None, None)
+            self.size_ratios.clear()
         else:
             width, height = self._dimensions
             factor = self.get_scale_factor() / self._base_scale
-            result = f"{max(1, int(width * factor))} × {max(1, int(height * factor))}"
+            output_width, output_height = max(1, int(width * factor)), max(1, int(height * factor))
             source = f"{width} × {height}"
+            result = f"{output_width} × {output_height}"
+            self.size_diagram.set_sizes((width, height), (output_width, output_height))
+            length = 100 * max(output_width, output_height) / max(width, height)
+            pixels = 100 * output_width * output_height / (width * height)
+            ratios = trans.t("ds_compare_ratios").format(
+                length=self._size_locale.toString(length, "g", 3),
+                pixels=self._size_locale.toString(pixels, "g", 3),
+            )
+            if self.size_ratios.text() != ratios:
+                self.size_ratios.setText(ratios)
             template = trans.t("ds_resolution_base" if self._resize_source else "ds_resolution_first")
             full = template.format(name=self._source_name, source=source, result=result)
             name = self.resolution_label.fontMetrics().elidedText(
@@ -391,12 +450,12 @@ class DownsampleDialog(QDialog):
             self.resolution_label.setText(template.format(name=name, source="\n" + source, result=result))
             self.resolution_label.setToolTip(full)
         label_width = max(1, self.resolution_label.width())
-        self.resolution_label.setMinimumHeight(max(
-            self.resolution_label.fontMetrics().lineSpacing() * 2,
-            self.resolution_label.heightForWidth(label_width),
-        ))
-        if self.isVisible():
-            self.adjustSize()
+        height = max(self.resolution_label.fontMetrics().lineSpacing() * 2,
+                     self.resolution_label.heightForWidth(label_width))
+        if height != self.resolution_label.minimumHeight():
+            self.resolution_label.setMinimumHeight(height)
+            if self.isVisible():
+                self.adjustSize()
 
     def get_scale_factor(self):
         """返回缩放因子 (0.0 - 1.0)"""

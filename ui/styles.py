@@ -42,6 +42,10 @@ def _rules(entries: Iterable[tuple[str, str]]) -> str:
     return "\n".join(f"{sel} {{ {body} }}" for sel, body in entries)
 
 
+def confirmation_button_layout_qss(layout: int) -> str:
+    return _rules([("QDialogButtonBox", f"button-layout: {layout};")])
+
+
 def _surface_button_rules(
     sel: str, t: dict[str, str], radius: int, padding: str, *,
     extra: str = "", include_pressed: bool = True, include_disabled: bool = True,

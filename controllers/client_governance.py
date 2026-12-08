@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QPushButton, QVBo
 from constants import app_display_version
 from dialogs.account import _AccountJob
 from locales import trans
+from ui._qt_builders import set_confirmation_button_order
 from ui.accelerator_setup import InlineBanner
 from utils.client_config import ClientConfigClient
 from utils.feature_telemetry import set_remote_telemetry_enabled
@@ -326,6 +327,7 @@ class ClientGovernance(QObject):
         for button in (review, consent):
             button.setAutoDefault(False)
         cancel = buttons.addButton(trans.t('btn_cancel'), QDialogButtonBox.ButtonRole.RejectRole)
+        set_confirmation_button_order(buttons)
         cancel.setDefault(True)
         cancel.setFocus()
         buttons.accepted.connect(dialog.accept)

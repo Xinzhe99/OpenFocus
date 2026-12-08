@@ -443,10 +443,10 @@ class BatchProcessingDialog(QDialog):
         for widget, key in ((self.options_group, 'batch_section_method'), (output_group, 'batch_output_group'), (advanced, 'batch_section_options')):
             settings_tabs.addTab(self._settings_page(widget), trans.t(key))
 
-        btn_lay, (self.btn_start, _cancel_btn) = button_bar(
-            ((trans.t('batch_btn_start'), self.start_batch_processing, {"object_name": "primaryButton"}), (trans.t('batch_btn_cancel'), self.reject)),
-            margins=(14, 8, 14, 10),
-        )
+        btn_lay, (_cancel_btn, self.btn_start) = button_bar((
+            (trans.t('batch_btn_cancel'), self.reject),
+            (trans.t('batch_btn_start'), self.start_batch_processing, {"object_name": "primaryButton"}),
+        ), margins=(14, 8, 14, 10))
         bar_w = QWidget()
         bar_w.setLayout(btn_lay)
         bar_w.setObjectName("dialogButtonBar")
@@ -1487,7 +1487,10 @@ class FolderImportDialog(QDialog):
         self.rb_single.setChecked(True)
         self.rb_single.setFocus()
         self.rb_batch = QRadioButton(trans.t('import_option_batch'))
-        btn_layout, (self.ok_button, self.cancel_button) = button_bar(((trans.t('btn_ok'), self.accept, {"object_name": "primaryButton"}), (trans.t('btn_cancel'), self.reject)))
+        btn_layout, (self.cancel_button, self.ok_button) = button_bar((
+            (trans.t('btn_cancel'), self.reject),
+            (trans.t('btn_ok'), self.accept, {"object_name": "primaryButton"}),
+        ))
         self.ok_button.setDefault(True)
         _add_all(layout, QLabel(trans.t('import_choice_label')), path, self.summary_label, self.rb_single, self.rb_batch)
         layout.addLayout(btn_layout)
