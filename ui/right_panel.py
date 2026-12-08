@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.algorithms import CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, fusion_algorithms, registration_algorithms
+from core.algorithms import FUSION_DEFAULT, fusion_algorithms
 from locales import trans
 from ui._qt_builders import make_card, make_group, make_hbox, make_vbox
 from ui.styles import HOVER_HIGHLIGHT_BUTTON_STYLE, OUTPUT_LIST_STYLE, SOURCE_LIST_STYLE  # noqa: F401
@@ -218,18 +218,12 @@ def fusion_items():
     )
 
 
-def alignment_items():
-    return tuple((spec.id, spec.label_key, spec.hint_key) for spec in registration_algorithms()) + (
-        (CROP_ONLY_ALIGNMENT, "action_center_crop_stack", "action_center_crop_stack_hint"),
-    )
-
-
 def refresh_experimental_selectors(window):
     """Refresh labels and availability without changing selected methods."""
-    from ui.algorithm_combo import apply_method_availability
+    from ui.algorithm_combo import apply_alignment_availability, apply_method_availability
 
     apply_method_availability(window.combo_fusion, fusion_algorithms(), window, ai_available=getattr(window, "_stackmff_available", None), recommended=FUSION_DEFAULT)
-    apply_method_availability(window.combo_align, registration_algorithms(), window, alignment=True, recommended=ALIGN_DEFAULT)
+    apply_alignment_availability(window.combo_align, window, recommended=ALIGN_DEFAULT)
 
 
 def label_recommended(combo: QComboBox, method: str) -> None:
@@ -548,13 +542,6 @@ class RightPanelComponents:
         self.splitter.setSizes([config_height, source_min + source_share, output_min + extra - source_share])
 
 
-def _fill_combo(combo: QComboBox, items) -> None:
-    for code, key, hint_key in items:
-        combo.addItem(trans.t(key), code)
-        if hint_key:
-            combo.setItemData(combo.count() - 1, trans.t(hint_key), Qt.ItemDataRole.ToolTipRole)
-
-
 def _create_method_group(title_key: str, populate_fn, default_id: str, param_control_id: str, help_title_key: str):
     group, layout = make_group(trans.t(title_key), margins=8, spacing=6)
     combo = QComboBox()
@@ -599,7 +586,7 @@ def _wrap_list_section(list_widget: QListWidget, *, object_name: str, tooltip_ke
 
 
 def create_right_panel(*, window=None) -> RightPanelComponents:
-    from ui.algorithm_combo import fill_fusion_combo
+    from ui.algorithm_combo import fill_alignment_combo, fill_fusion_combo
     from ui.context_help import ContextHelpBeacon, register_help_target
 
     right_panel = QFrame()
@@ -626,7 +613,8 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         FUSION_DEFAULT, "fusion_parameters_toggle", "help_render_title",
     )
     registration_group, registration_layout, combo_align, registration_parameter_panel, btn_reg_help = _create_method_group(
-        "group_registration", lambda c: _fill_combo(c, alignment_items()),
+        "group_registration", lambda c: fill_alignment_combo(
+            c, window, include_current=getattr(window, "_preferred_alignment_method", None), crop_only=True),
         ALIGN_DEFAULT, "registration_parameters_toggle", "help_registration_title",
     )
 

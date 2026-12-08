@@ -1127,7 +1127,7 @@
   "development_label": "Em desenvolvimento",
   "development_unavailable_hint": "Este recurso ainda está em desenvolvimento e permanece desativado nesta versão, mesmo com os recursos experimentais ativados.",
   "experimental_features": "Ativar recursos experimentais",
-  "experimental_features_hint": "Permite usar recursos experimentais de fusão, registro e união de imagens.",
+  "experimental_features_hint": "Permite usar métodos de fusão experimentais e a união de imagens.",
   "theme_system": "Seguir o sistema",
   "menu_ui_font": "Tamanho do texto",
   "ui_font_large": "Grande",

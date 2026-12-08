@@ -17,13 +17,13 @@ from PyQt6.QtWidgets import (
 
 from core.algorithms import (
     alignment_steps, default_base_frame, desktop_registration_parameters,
-    fusion_algorithms, get_fusion, registration_algorithms,
+    fusion_algorithms, get_fusion,
     registration_parameter_specs, resolve_fusion_parameters,
 )
 from core.video_import import SUPPORTED_VIDEO_FORMATS, is_video_file
 from locales import trans
 from ui._qt_builders import button_bar, labeled_row, make_button, make_group, make_hbox, make_vbox
-from ui.algorithm_combo import apply_method_availability, fill_fusion_combo, selected_item_enabled
+from ui.algorithm_combo import apply_method_availability, fill_alignment_combo, fill_fusion_combo, selected_item_enabled
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from ui.sensor_cleanup import SensorCleanupControls
@@ -397,7 +397,7 @@ class BatchProcessingDialog(QDialog):
         if self.fusion_combo.currentData() is None:
             self.fusion_combo.setCurrentIndex(self.fusion_combo.findData('none'))
         self.align_combo = QComboBox()
-        self._fill_method_combo(self.align_combo, registration_algorithms())
+        fill_alignment_combo(self.align_combo, self.parent_window)
         for key, combo in (('group_fusion', self.fusion_combo), ('group_registration', self.align_combo)):
             r, _ = labeled_row(trans.t(key), combo)
             m_lay.addLayout(r)
@@ -1138,15 +1138,6 @@ class BatchProcessingDialog(QDialog):
             return "subfolder", self.subfolder_name.text()
         return ("same", None) if self.rb_same_folder.isChecked() else ("custom", self.custom_folder_path.text())
 
-    def _fill_method_combo(self, combo, specs, allow_none=False):
-        combo.clear()
-        if allow_none:
-            combo.addItem(trans.t('check_align_none'), 'none')
-        for spec in specs:
-            combo.addItem(trans.t(spec.label_key), spec.id)
-            if spec.hint_key:
-                combo.setItemData(combo.count() - 1, trans.t(spec.hint_key), Qt.ItemDataRole.ToolTipRole)
-
     def _seed_from_parent(self):
         if (window := self.parent_window) is None:
             return
@@ -1155,6 +1146,7 @@ class BatchProcessingDialog(QDialog):
             get_fusion(method)
         alignment_steps(alignment)
         self.fusion_combo.setCurrentIndex(self.fusion_combo.findData(method))
+        fill_alignment_combo(self.align_combo, window, include_current=alignment)
         self.align_combo.setCurrentIndex(self.align_combo.findData(alignment))
         self.chk_reverse_order.setChecked(bool(getattr(window, 'stack_reverse_order', False)))
         self.chk_sharpen_output.setChecked(bool(getattr(window, 'sharpen_output', False)))
@@ -1167,7 +1159,7 @@ class BatchProcessingDialog(QDialog):
     def _apply_fusion_availability(self) -> None:
         from core.multi_focus_fusion import is_ai_fusion_available
         apply_method_availability(self.fusion_combo, fusion_algorithms(), self.parent_window, ai_available=bool(is_ai_fusion_available()))
-        apply_method_availability(self.align_combo, registration_algorithms(), self.parent_window, alignment=True)
+        fill_alignment_combo(self.align_combo, self.parent_window)
 
     def _method_lock_reason(self):
         self._apply_fusion_availability()

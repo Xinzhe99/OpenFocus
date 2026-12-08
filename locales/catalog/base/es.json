@@ -1484,7 +1484,7 @@
   "development_label": "En desarrollo",
   "development_unavailable_hint": "Esta función sigue en desarrollo y está deshabilitada en esta versión, incluso si se activan las funciones experimentales.",
   "experimental_features": "Activar funciones experimentales",
-  "experimental_features_hint": "Permite usar funciones experimentales de fusión, registro y unión de imágenes.",
+  "experimental_features_hint": "Permite usar métodos de fusión experimentales y la unión de imágenes.",
   "theme_system": "Seguir el sistema",
   "menu_ui_font": "Tamaño del texto",
   "ui_font_large": "Grande",

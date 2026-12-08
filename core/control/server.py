@@ -939,19 +939,17 @@ class ControlServer(QObject):
         return self._set_algorithm(args, fusion=False)
 
     def _validate_method_selection(self, method, args, *, fusion):
-        from core.experimental import alignment_is_experimental
-        from ui.algorithm_combo import desktop_fusion_lock_reason
+        from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason
         window = self.window
-        if (not fusion and hasattr(window, 'experimental_features')
-                and not experimental_enabled(window) and alignment_is_experimental(method)
-                and not getattr(window, '_restore_depth', 0)):
-            raise ValueError(trans.t('experimental_locked_hint'))
         if fusion:
             reason = desktop_fusion_lock_reason(window, method)
             if reason:
                 raise ValueError(reason)
-        elif method not in ('none', CROP_ONLY_ALIGNMENT):
-            get_registration(method)
+        else:
+            if not getattr(window, '_restore_depth', 0) and (reason := desktop_alignment_lock_reason(window, method)):
+                raise ValueError(reason)
+            if method not in ('none', CROP_ONLY_ALIGNMENT):
+                get_registration(method)
         combo = window.combo_fusion if fusion else window.combo_align
         if combo.findData(method) < 0:
             raise ValueError(f"{'Fusion' if fusion else 'Registration'} method is not in the selector: {method}")

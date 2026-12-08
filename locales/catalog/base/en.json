@@ -1154,7 +1154,7 @@
   "development_label": "In development",
   "development_unavailable_hint": "This feature is still in development and is disabled in this release, even when experimental features are enabled.",
   "experimental_features": "Enable experimental features",
-  "experimental_features_hint": "Allow experimental fusion, image registration, and image stitching.",
+  "experimental_features_hint": "Allow experimental fusion methods and image stitching.",
   "theme_system": "Follow system",
   "menu_ui_font": "Font size",
   "ui_font_large": "Large",

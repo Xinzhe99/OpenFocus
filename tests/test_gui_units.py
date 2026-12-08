@@ -427,7 +427,8 @@ def _render_window(frames):
     w.btn_render = QPushButton("Render")
     w.btn_reset = QPushButton("Reset")
     # 下拉单选的融合/对齐选择 + 统一读取助手（与真实窗口同契约）
-    from ui.right_panel import fusion_items, alignment_items
+    from ui.algorithm_combo import fill_alignment_combo
+    from ui.right_panel import fusion_items
 
     w.combo_fusion = QComboBox()
     for code, _key, _hint in fusion_items():
@@ -437,8 +438,7 @@ def _render_window(frames):
     w.combo_fusion.setCurrentIndex(
         max(0, w.combo_fusion.findData("guided_filter")))
     w.combo_align = QComboBox()
-    for code, _key, _hint in alignment_items():
-        w.combo_align.addItem(code, code)
+    fill_alignment_combo(w.combo_align, w, crop_only=True)
     # 桩默认 none（等价旧测试里三个对齐框全不勾），对齐路径走“无配准”分支
     w.combo_align.setCurrentIndex(
         max(0, w.combo_align.findData("none")))

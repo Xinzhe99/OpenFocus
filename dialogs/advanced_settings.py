@@ -22,7 +22,6 @@ from core.algorithms import (
     FUSION_DEFAULT, desktop_registration_parameters, get_fusion,
     get_registration, registration_parameter_specs,
 )
-from core.experimental import alignment_is_experimental
 from core.frame_storage import configure_storage_directory, restore_storage_directory
 from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
 from dialogs.advanced_settings_filter import SettingsFilter
@@ -268,6 +267,7 @@ class AdvancedSettingsDialog(QDialog):
         self.settings_search.textChanged.connect(self._refresh_filter)
         self.chk_ask_scale.toggled.connect(self._refresh_active_filter)
         self.chk_experimental_features.toggled.connect(self._refresh_active_filter)
+        self.chk_legacy_features.toggled.connect(self._refresh_active_filter)
 
     @staticmethod
     def _checkbox(text_key: str, *, checked: bool = False, control_id: str | None = None,
@@ -703,6 +703,8 @@ class AdvancedSettingsDialog(QDialog):
         self.finished.connect(lambda _result: self.sensor_cleanup.stop_inspection())
 
     def _build_registration(self, page_lay):
+        from ui.algorithm_combo import alignment_label
+
         w = self.window_main
         reg = _section(page_lay)
         self.spin_reg_width = self._spin(REG_WIDTH_MIN, REG_WIDTH_MAX, 64, getattr(w, "reg_downscale_width", 1024),
@@ -719,7 +721,7 @@ class AdvancedSettingsDialog(QDialog):
         self.ecc_registration_panel.setProperty("controlId", "ecc_registration_panel")
         self.ecc_registration_panel.set_parameters(specs, {s.key: values[s.key] for s in specs})
         self._initial_ecc_fields = self.ecc_registration_panel.values()
-        self.ecc_registration_disclosure = _disclosure(page_lay, trans.t(get_registration(method).label_key),
+        self.ecc_registration_disclosure = _disclosure(page_lay, alignment_label(get_registration(method)),
                                                        "ecc_registration_disclosure", self.ecc_registration_panel)
         register_help_target(self.ecc_registration_disclosure, "registration")
         register_help_target(self.ecc_registration_panel, "registration")
@@ -728,21 +730,19 @@ class AdvancedSettingsDialog(QDialog):
         self.openfocus_registration_panel = AlgorithmParameterPanel()
         self.openfocus_registration_panel.setProperty("controlId", "openfocus_registration_panel")
         self.openfocus_registration_panel.set_parameters(registration_parameter_specs("openfocus"), self._initial_openfocus)
-        reg_title = trans.t(get_registration("openfocus").label_key)
-        if alignment_is_experimental("openfocus"):
-            reg_title = f"{reg_title} ({trans.t('experimental_label')})"
+        reg_title = alignment_label(get_registration("openfocus"))
         self.registration_options_disclosure = _disclosure(page_lay, reg_title, "registration_options_disclosure", self.openfocus_registration_panel)
         register_help_target(self.registration_options_disclosure, "registration")
         register_help_target(self.openfocus_registration_panel, "registration")
         self._initial_registration_fields = self.openfocus_registration_panel.values()
-        self._sync_experimental_controls()
-        self.chk_experimental_features.toggled.connect(self._sync_experimental_controls)
+        self._sync_legacy_registration_controls()
+        self.chk_legacy_features.toggled.connect(self._sync_legacy_registration_controls)
 
-    def _sync_experimental_controls(self, *_args):
-        enabled = self.chk_experimental_features.isChecked()
+    def _sync_legacy_registration_controls(self, *_args):
+        enabled = self.chk_legacy_features.isChecked()
         self.registration_options_disclosure.setEnabled(enabled)
         self.openfocus_registration_panel.setEnabled(enabled)
-        self.registration_options_disclosure.setToolTip("" if enabled else trans.t("experimental_locked_hint"))
+        self.registration_options_disclosure.setToolTip("" if enabled else trans.t("legacy_alignment_locked_hint"))
         if not enabled and self.registration_options_disclosure.isChecked():
             self.registration_options_disclosure.setChecked(False)
 
@@ -1214,7 +1214,7 @@ class AdvancedSettingsDialog(QDialog):
         spins.extend(self.ecc_registration_panel.editors.values())
         if self._is_gallery_tab_visible():
             spins.extend([self.spin_danmaku_font_size, self.spin_danmaku_opacity, self.spin_gallery_cache_limit])
-        if self.chk_experimental_features.isChecked():
+        if self.chk_legacy_features.isChecked():
             spins.extend(e for e in self.openfocus_registration_panel.editors.values() if isinstance(e, StepperSpinBox))
         for spin in spins:
             if not spin.lineEdit().hasAcceptableInput():
@@ -1238,7 +1238,7 @@ class AdvancedSettingsDialog(QDialog):
         for k, (editor, initial) in self._tile_fields.items():
             if (editor.isEnabled() or k in self._profile_tile_fields) and editor.value() != initial:
                 draft[k] = int(editor.value())
-        if self.chk_experimental_features.isChecked():
+        if self.chk_legacy_features.isChecked():
             try:
                 of_vals = self.openfocus_registration_panel.values()
             except (TypeError, ValueError) as exc:

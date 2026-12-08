@@ -25,7 +25,7 @@ from core.raw_develop import RawDevelopSettings
 from core.render_context import RegistrationDetails, build_render_context
 from core.source_frames import ProcessedFrame, SourceFrame, resolve_frame
 from locales import trans
-from ui.algorithm_combo import desktop_fusion_lock_reason, fusion_lock_reason
+from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason, fusion_lock_reason
 from ui.progress import show_waiting
 from utils import recovery, show_message_box, show_warning_box
 from utils.image_utils import cv2_to_pixmap, srgb_icc_profile
@@ -714,7 +714,8 @@ class RenderManager:
             more_btn.set_active_indicator(mode in ("cancel", "cancelling"))
 
     def _alignment_lock_reason(self):
-        return trans.t("experimental_locked_hint") if alignment_is_locked(self.window, getattr(self.window, "current_alignment_method", lambda: "none")()) else ""
+        method = getattr(self.window, "current_alignment_method", lambda: "none")()
+        return desktop_alignment_lock_reason(self.window, method)
 
     def _render_lock_reason(self, force_algorithm=None):
         method = force_algorithm or getattr(self.window, "current_fusion_method", lambda: "none")()
@@ -1454,7 +1455,8 @@ class RenderManager:
         if crop_only:
             reason = ""
         elif queue_item is not None:
-            reason = desktop_fusion_lock_reason(window, queue_item.method) or (trans.t("experimental_locked_hint") if alignment_is_locked(window, queue_item.align_method) else "")
+            reason = (desktop_fusion_lock_reason(window, queue_item.method)
+                      or desktop_alignment_lock_reason(window, queue_item.align_method))
         elif is_stack_outputs and stack_outputs.get("alignment") == "none":
             reason = desktop_fusion_lock_reason(window, force_algorithm or window.current_fusion_method())
         else:

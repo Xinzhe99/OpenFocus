@@ -14,11 +14,11 @@ from PyQt6.QtWidgets import (
 from controllers.output_manager import workspace_fusions
 from core.algorithms import (
     FUSION_DEFAULT, alignment_steps, default_base_frame, desktop_registration_parameters,
-    fusion_algorithms, get_fusion, registration_algorithms, registration_parameter_specs,
+    fusion_algorithms, get_fusion, registration_parameter_specs,
     resolve_fusion_parameters,
 )
 from core.compare_worker import AlignmentWorker, DisplayWorker, PreviewWorker
-from core.experimental import alignment_is_experimental, experimental_enabled
+from core.experimental import alignment_is_locked
 from core.source_frames import (
     PREVIEW_EDGE, ProcessedFrame, SourceFrame, display_image, preview_ready, validate_frame_source,
 )
@@ -26,7 +26,7 @@ from core.source_previews import DISPLAY_REGION_MAX_SIDE, SourcePreviewWorker, S
 from locales import trans
 from ui._qt_builders import labeled_row, make_button, make_hbox, make_vbox
 from ui.algorithm_combo import (
-    apply_method_availability, fusion_label, fusion_lock_reason,
+    desktop_alignment_lock_reason, fill_alignment_combo, fusion_label, fusion_lock_reason,
     fusion_method_groups, selected_item_enabled, visible_fusion_algorithms,
 )
 from ui.algorithm_parameters import AlgorithmParameterPanel
@@ -323,11 +323,10 @@ class CompareDialog(QDialog):
         root.addWidget(self.source_summary)
 
         settings = FlowPanel(h_spacing=12, v_spacing=6)
-        self.align_combo = self._add_combo_setting(
-            settings, "group_registration", [(trans.t(s.label_key), s.id) for s in registration_algorithms()])
-        apply_method_availability(self.align_combo, registration_algorithms(), self.window_main, alignment=True)
+        self.align_combo = self._add_combo_setting(settings, "group_registration", ())
         current_align = (self.window_main.current_alignment_method()
                          if hasattr(self.window_main, "current_alignment_method") else "none")
+        fill_alignment_combo(self.align_combo, self.window_main, include_current=current_align)
         self.align_combo.setCurrentIndex(max(0, self.align_combo.findData(current_align)))
         self.align_combo.currentIndexChanged.connect(self._alignment_changed)
         self.mode_combo = self._add_combo_setting(
@@ -1072,7 +1071,7 @@ class CompareDialog(QDialog):
         model_item = self.align_combo.model().item(idx) if idx >= 0 else None
         can_select = (
             target_align is not None and idx >= 0 and (model_item is None or model_item.isEnabled())
-            and (experimental_enabled(self.window_main) or not alignment_is_experimental(target_align))
+            and not alignment_is_locked(self.window_main, target_align)
         )
         newest_ctx = next(iter(by_method.values())).context
         if not can_select:
@@ -1162,7 +1161,7 @@ class CompareDialog(QDialog):
         alignment, roi = self.align_combo.currentData(), bool(self.mode_combo.currentData())
         align_allowed = (
             selected_item_enabled(self.align_combo)
-            and (experimental_enabled(self.window_main) or not alignment_is_experimental(alignment))
+            and not alignment_is_locked(self.window_main, alignment)
         )
         matched = 0
         if align_allowed:
@@ -1436,11 +1435,11 @@ class CompareDialog(QDialog):
         if not self._source_revision_matches():
             self._update_adopt_actions()
             return
+        if reason := desktop_alignment_lock_reason(self.window_main, self.align_combo.currentData()):
+            self._abort_request(reason)
+            return
         if not selected_item_enabled(self.align_combo):
             self._abort_request(self.align_combo.currentData(Qt.ItemDataRole.ToolTipRole))
-            return
-        if not experimental_enabled(self.window_main) and alignment_is_experimental(self.align_combo.currentData()):
-            self._abort_request(trans.t("experimental_locked_hint"))
             return
         self._apply_method_availability()
         for method in self._selected_methods():

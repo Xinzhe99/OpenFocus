@@ -21,7 +21,6 @@ from PyQt6.QtWidgets import (
 )
 
 from core.algorithms import fusion_algorithms, registration_algorithms
-from core.experimental import alignment_is_experimental
 from dialogs.help import HelpDialog
 from locales import trans
 from ui.context_help_diagrams import render_help_diagram
@@ -232,9 +231,10 @@ class IllustratedHelpDialog(HelpDialog):
     def _algorithm_reference_html(topic_id: str, colors: dict) -> str:
         sections: list[tuple[Optional[str], list[tuple[str, str]]]] = []
         if topic_id == "registration":
+            from ui.algorithm_combo import alignment_label
+
             methods = [
-                (f"{trans.t(s.label_key)} ({trans.t('experimental_label')})" if alignment_is_experimental(s.id) else trans.t(s.label_key),
-                 trans.t(s.hint_key) if s.hint_key else "")
+                (alignment_label(s), trans.t(s.hint_key) if s.hint_key else "")
                 for s in registration_algorithms()
             ]
             methods.append((trans.t("action_center_crop_stack"), trans.t("action_center_crop_stack_hint")))

@@ -115,16 +115,12 @@ class RegistrationHelpDialog(HelpDialog):
     """Registration choices, including composite registry methods."""
 
     def __init__(self, parent=None):
-        from core.experimental import alignment_is_experimental
+        from ui.algorithm_combo import alignment_label
 
         intro = _FirstParagraph()
         intro.feed(trans.t('help_registration_body'))
         methods = [
-            (
-                f"{trans.t(s.label_key)} ({trans.t('experimental_label')})"
-                if alignment_is_experimental(s.id) else trans.t(s.label_key),
-                trans.t(s.hint_key) if s.hint_key else '',
-            )
+            (alignment_label(s), trans.t(s.hint_key) if s.hint_key else '')
             for s in registration_algorithms()
         ]
         methods.append((trans.t('action_center_crop_stack'), trans.t('action_center_crop_stack_hint')))

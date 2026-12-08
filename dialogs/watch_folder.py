@@ -16,13 +16,13 @@ from PyQt6.QtWidgets import (
 
 from constants import AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 from controllers.render_manager import _base_frame
-from core.algorithms import FUSION_DEFAULT, fusion_algorithms, get_fusion, registration_algorithms
+from core.algorithms import FUSION_DEFAULT, fusion_algorithms, get_fusion
 from core.capture_review import CaptureReport, compile_step_pattern
 from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
 from locales import trans
 from ui import styles as ui_styles
 from ui._qt_builders import button_bar, make_button, make_group, make_hbox, make_vbox
-from ui.algorithm_combo import apply_method_availability, fill_fusion_combo
+from ui.algorithm_combo import apply_method_availability, desktop_alignment_lock_reason, fill_alignment_combo, fill_fusion_combo
 from ui.context_help import register_help_target
 from utils.design_tokens import WEIGHT, palette, ui_font_sizes
 from utils.file_dialogs import FileDialog
@@ -132,7 +132,7 @@ class WatchFolderDialog(QDialog):
         if (idx := self.fusion_combo.findData(FUSION_DEFAULT)) >= 0:
             self.fusion_combo.setCurrentIndex(idx)
         self.lbl_align, self.align_combo = QLabel(), self._method_combo("watch_align_combo")
-        self._fill_align_combo()
+        self.refresh_alignment_choices()
         self.lbl_format, self.format_combo = QLabel(), QComboBox()
         self.format_combo.setProperty("controlId", "watch_format_combo")
         self.format_combo.addItems(["PNG", "TIFF", "JPG", "BMP", "DNG"])
@@ -267,15 +267,8 @@ class WatchFolderDialog(QDialog):
     def _fill_fusion_combo(self) -> None:
         fill_fusion_combo(self.fusion_combo, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint", window=self.parent_window)
 
-    def _fill_align_combo(self) -> None:
-        current = self.align_combo.currentData()
-        self.align_combo.clear()
-        for spec in registration_algorithms():
-            self.align_combo.addItem(trans.t(spec.label_key), spec.id)
-            if spec.hint_key:
-                self.align_combo.setItemData(self.align_combo.count() - 1, trans.t(spec.hint_key), Qt.ItemDataRole.ToolTipRole)
-        if current is not None and (idx := self.align_combo.findData(current)) >= 0:
-            self.align_combo.setCurrentIndex(idx)
+    def refresh_alignment_choices(self) -> None:
+        fill_alignment_combo(self.align_combo, self.parent_window)
 
     def _apply_method_availability(self) -> None:
         try:
@@ -284,14 +277,19 @@ class WatchFolderDialog(QDialog):
         except Exception:
             ai_available = False
         apply_method_availability(self.fusion_combo, fusion_algorithms(), self.parent_window, ai_available=ai_available)
-        apply_method_availability(self.align_combo, registration_algorithms(), self.parent_window, alignment=True)
 
     def _seed_methods_from_parent(self) -> None:
         if (w := self.parent_window) is None:
             return
-        for combo, attr in ((self.fusion_combo, "current_fusion_method"), (self.align_combo, "current_alignment_method")):
-            if callable(getter := getattr(w, attr, None)) and (idx := combo.findData(getter())) >= 0:
-                combo.setCurrentIndex(idx)
+        if callable(getter := getattr(w, 'current_fusion_method', None)) and (idx := self.fusion_combo.findData(getter())) >= 0:
+            self.fusion_combo.setCurrentIndex(idx)
+        if callable(getter := getattr(w, 'current_alignment_method', None)):
+            self._select_alignment(getter())
+
+    def _select_alignment(self, method: str) -> None:
+        fill_alignment_combo(self.align_combo, self.parent_window, include_current=method)
+        if (index := self.align_combo.findData(method)) >= 0:
+            self.align_combo.setCurrentIndex(index)
 
     def _load_preferences(self) -> None:
         store = get_settings()
@@ -320,13 +318,15 @@ class WatchFolderDialog(QDialog):
             self.fusion_combo.setCurrentIndex(self.fusion_combo.findData(FUSION_DEFAULT))
             self.align_combo.setCurrentIndex(0)
             self._seed_methods_from_parent()
+            self.refresh_alignment_choices()
         self._methods_pair = pair
         if pair:
             methods = get_watch_folder_methods(get_settings(), pair)
-            for combo, name in ((self.fusion_combo, "fusion"), (self.align_combo, "registration")):
-                if isinstance(method := methods.get(name), str):
-                    if (index := combo.findData(method)) >= 0 and combo.model().item(index).isEnabled():
-                        combo.setCurrentIndex(index)
+            if isinstance(method := methods.get('fusion'), str):
+                if (index := self.fusion_combo.findData(method)) >= 0 and self.fusion_combo.model().item(index).isEnabled():
+                    self.fusion_combo.setCurrentIndex(index)
+            if isinstance(method := methods.get('registration'), str):
+                self._select_alignment(method)
 
     def _save_preferences(self) -> None:
         store = get_settings()
@@ -419,6 +419,9 @@ class WatchFolderDialog(QDialog):
             if invalid:
                 _qt_widgets.QMessageBox.warning(self, trans.t("watch_folder_title"), trans.t(err_key))
                 return False
+        if reason := desktop_alignment_lock_reason(self.parent_window, self.align_combo.currentData()):
+            _qt_widgets.QMessageBox.warning(self, trans.t('watch_folder_title'), reason)
+            return False
         config = self.build_config()
         try:
             compile_step_pattern(config.capture_step_pattern)
@@ -715,7 +718,7 @@ class WatchFolderDialog(QDialog):
     def retranslate_ui(self) -> None:
         with QSignalBlocker(self.fusion_combo), QSignalBlocker(self.align_combo):
             self._fill_fusion_combo()
-            self._fill_align_combo()
+            self.refresh_alignment_choices()
             self._apply_method_availability()
         self._apply_static_texts()
         self._show_capture_report(self.engine.capture_review.report, retranslate=True)

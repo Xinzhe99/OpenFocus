@@ -1127,7 +1127,7 @@
   "development_label": "In ontwikkeling",
   "development_unavailable_hint": "Deze functie is nog in ontwikkeling en blijft in deze versie uitgeschakeld, ook als experimentele functies zijn ingeschakeld.",
   "experimental_features": "Experimentele functies inschakelen",
-  "experimental_features_hint": "Maakt experimentele functies voor beeldfusie, beeldregistratie en het samenvoegen van afbeeldingen beschikbaar.",
+  "experimental_features_hint": "Maakt experimentele beeldfusiemethoden en het samenvoegen van afbeeldingen beschikbaar.",
   "theme_system": "Volg systeeminstelling",
   "menu_ui_font": "Tekstgrootte",
   "ui_font_large": "Groot",

@@ -1,4 +1,4 @@
-"""Desktop experimental controls preserve settings while preventing execution."""
+"""Desktop opt-ins preserve saved selections while controlling execution."""
 import pytest
 from PyQt6.QtCore import QSettings, Qt
 from PyQt6.QtTest import QTest
@@ -53,7 +53,7 @@ def test_stored_legacy_method_migrates_only_without_explicit_preference(qapp, tm
 
 def test_experimental_default_toggle_and_stable_fallback(window):
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from core.algorithms import fusion_algorithms, registration_algorithms
+    from core.algorithms import CROP_ONLY_ALIGNMENT, fusion_algorithms
     from locales import trans
 
     w, settings = window
@@ -77,10 +77,10 @@ def test_experimental_default_toggle_and_stable_fallback(window):
         else:
             assert item.isEnabled() == (not spec.experimental)
         assert (trans.t('experimental_label') in item.text()) == spec.experimental
-    for spec in registration_algorithms():
-        item = w.combo_align.model().item(w.combo_align.findData(spec.id))
-        assert item.isEnabled() == (spec.id in ('none', 'ecc'))
-    assert not w.ui_objs['mosaic_title'].isEnabled()
+    def alignments():
+        return [w.combo_align.itemData(i) for i in range(w.combo_align.count())]
+
+    assert alignments() == ['none', 'ecc', CROP_ONLY_ALIGNMENT]
     assert all(trans.t('menu_dust_map') not in a.text() for a in w.ui_objs['menu_tools'].actions())
 
     w._stackmff_available = True
@@ -88,11 +88,19 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     dialog.chk_experimental_features.setChecked(True)
     dialog._apply()
     assert w.experimental_features and settings.value('ui/experimental_features', type=bool)
+    assert alignments() == ['none', 'ecc', CROP_ONLY_ALIGNMENT]
     for method in ('guided_filter', 'gfgfgf', 'dct', 'stackmffv4'):
         item = w.combo_fusion.model().item(w.combo_fusion.findData(method))
         assert item.isEnabled()
-    assert w.ui_objs['mosaic_title'].isEnabled()
     w.set_fusion_method('stackmffv4')
+    with pytest.raises(ValueError, match=trans.t('legacy_alignment_locked_hint')):
+        w.set_alignment_method('openfocus')
+    dialog = AdvancedSettingsDialog(w)
+    dialog.chk_legacy_features.setChecked(True)
+    dialog._apply()
+    for method in ('homography', 'openfocus', 'both'):
+        item = w.combo_align.model().item(w.combo_align.findData(method))
+        assert item.isEnabled() and trans.t('legacy_label') in item.text()
     w.set_alignment_method('openfocus')
     assert w.current_fusion_method() == 'stackmffv4'
 
@@ -100,17 +108,20 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     dialog.chk_experimental_features.setChecked(False)
     dialog._apply()
     assert not w.experimental_features and not settings.value('ui/experimental_features', type=bool)
-    # Turning off experimental features falls back to Stable defaults for both experimental fusion and alignment.
+    assert w.current_alignment_method() == 'openfocus'
     assert w.current_fusion_method() == 'openfocus_b'
     assert w._preferred_fusion_method == 'openfocus_b'
+    dialog = AdvancedSettingsDialog(w)
+    dialog.chk_legacy_features.setChecked(False)
+    dialog._apply()
+    assert alignments() == ['none', 'ecc', CROP_ONLY_ALIGNMENT]
     assert w.current_alignment_method() == 'ecc'
     assert w._preferred_alignment_method == 'ecc'
     assert w.btn_render.isEnabled()
-    assert not w.ui_objs['mosaic_title'].isEnabled()
     assert 'menu_dust_map' not in w.ui_objs
     with pytest.raises(ValueError) as error:
         w.set_alignment_method('openfocus')
-    assert str(error.value) == trans.t('experimental_locked_hint')
+    assert str(error.value) == trans.t('legacy_alignment_locked_hint')
 
     dialog = AdvancedSettingsDialog(w)
     dialog.chk_experimental_features.setChecked(True)
@@ -144,8 +155,12 @@ def test_disabling_experiments_keeps_stable_project_methods_and_updates_preferen
 
 def test_clicking_locked_alignment_explains_opt_in(window, qapp):
     from locales import trans
+    from utils.project_file import _apply_after_load
 
     w, _settings = window
+    _apply_after_load(w, {'openfocus_project': 4, 'settings': {'alignment_method': 'openfocus'}})
+    assert w.combo_align.findData('homography') == -1
+    assert w.combo_align.findData('both') == -1
     w.combo_align.showPopup()
     qapp.processEvents()
     view = w.combo_align.view()
@@ -154,12 +169,14 @@ def test_clicking_locked_alignment_explains_opt_in(window, qapp):
     qapp.processEvents()
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
                      pos=view.visualRect(index).center())
-    assert QToolTip.text() == trans.t('experimental_locked_hint')
-    assert w.current_alignment_method() == 'ecc'
+    assert QToolTip.text() == trans.t('legacy_alignment_locked_hint')
+    assert w.current_alignment_method() == 'openfocus'
     w.combo_align.hidePopup()
+    w.set_alignment_method('ecc')
+    assert w.combo_align.findData('openfocus') == -1
 
 
-@pytest.mark.parametrize('alignment', ['ecc', 'openfocus'])
+@pytest.mark.parametrize('alignment', ['ecc', 'homography', 'openfocus', 'both'])
 def test_project_restores_locked_fusion_selection(window, alignment):
     from utils.project_file import _apply_after_load
 
@@ -170,6 +187,8 @@ def test_project_restores_locked_fusion_selection(window, alignment):
     assert not w.experimental_features
     assert w.current_fusion_method() == 'stackmffv3'
     assert w.current_alignment_method() == alignment
+    index = w.combo_align.findData(alignment)
+    assert w.combo_align.model().item(index).isEnabled() == (alignment == 'ecc')
     assert not w.btn_render.isEnabled()
 
 
@@ -185,6 +204,59 @@ def test_recipe_template_restores_locked_fusion_selection(window, tmp_path):
     apply_template(w, load_template(recipe))
     assert w.current_fusion_method() == 'stackmffv3'
     assert not w.experimental_features and not w.btn_render.isEnabled()
+
+
+def test_recipe_template_restores_locked_alignment_selection(window, tmp_path):
+    from dialogs.advanced_settings import AdvancedSettingsDialog
+    from core.recipes import save_recipe
+    from utils.project_file import apply_template, load_template
+
+    recipe = tmp_path / 'recipe.json'
+    save_recipe(recipe, {'version': 2, 'input': ['stack'], 'output': 'out.png',
+                         'options': {'method': 'openfocus_b'},
+                         'project_settings': {'fusion_method': 'openfocus_b', 'alignment_method': 'both',
+                                              'registration_parameters': {'both': {'iterations': 80}}}})
+    w, _settings = window
+    apply_template(w, load_template(recipe))
+    assert w.current_alignment_method() == 'both'
+    index = w.combo_align.currentIndex()
+    assert not w.combo_align.model().item(index).isEnabled()
+    assert not w.legacy_features and not w.btn_render.isEnabled()
+    assert w.registration_parameters_for('both')['iterations'] == 80
+
+    dialog = AdvancedSettingsDialog(w)
+    dialog.chk_legacy_features.setChecked(True)
+    dialog._apply()
+    assert w.current_alignment_method() == 'both'
+    assert w.combo_align.model().item(w.combo_align.currentIndex()).isEnabled()
+    assert w.btn_render.isEnabled()
+    assert w.registration_parameters_for('both')['iterations'] == 80
+
+
+@pytest.mark.parametrize('dialog_type', ['batch', 'compare', 'depth'])
+def test_secondary_alignment_selectors_keep_only_the_saved_archive_choice(window, dialog_type):
+    from dialogs.batch import BatchProcessingDialog
+    from dialogs.compare import CompareDialog
+    from dialogs.depthmap import DepthMapDialog
+    from utils.project_file import _apply_after_load
+
+    w, _settings = window
+    dialog_class = {'batch': BatchProcessingDialog, 'compare': CompareDialog, 'depth': DepthMapDialog}[dialog_type]
+    dialog = dialog_class(w)
+    try:
+        assert [dialog.align_combo.itemData(i) for i in range(dialog.align_combo.count())] == ['none', 'ecc']
+    finally:
+        dialog.reject()
+
+    _apply_after_load(w, {'openfocus_project': 4, 'settings': {'alignment_method': 'homography'}})
+    dialog = dialog_class(w)
+    try:
+        combo = dialog.align_combo
+        assert [combo.itemData(i) for i in range(combo.count())] == ['none', 'homography', 'ecc']
+        assert combo.currentData() == 'homography'
+        assert not combo.model().item(combo.currentIndex()).isEnabled()
+    finally:
+        dialog.reject()
 
 
 def test_stitch_images_menu_follows_live_experimental_setting(window):

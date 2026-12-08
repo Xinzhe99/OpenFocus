@@ -32,23 +32,21 @@ def test_openfocus_a_hides_noop_smoothing_while_preserving_value(qapp):
         qapp.processEvents()
 
 
-def test_registration_help_dialog_marks_experimental_methods(qapp):
+def test_registration_help_dialog_marks_archived_methods(qapp):
     from core.algorithms import registration_algorithms
-    from core.experimental import alignment_is_experimental
     from dialogs.help import RegistrationHelpDialog
     from locales import trans
 
     dialog = RegistrationHelpDialog()
     try:
         lines = {line.strip() for line in dialog.text_browser.document().toPlainText().splitlines()}
-        exp = trans.t("experimental_label")
+        archived = trans.t("legacy_label")
         for spec in registration_algorithms():
             name = trans.t(spec.label_key)
-            if alignment_is_experimental(spec.id):
-                assert f"{name} ({exp})" in lines
+            if spec.id in ('homography', 'openfocus', 'both'):
+                assert f"{name} ({archived})" in lines
             else:
                 assert name in lines
-                assert f"{name} ({exp})" not in lines
     finally:
         dialog.close()
         dialog.deleteLater()
@@ -73,13 +71,15 @@ def test_advanced_settings_gates_openfocus_registration_and_clarifies_tiles(qapp
 
     dialog = AdvancedSettingsDialog(host)
     try:
-        assert trans.t("experimental_label") in dialog.registration_options_disclosure.text()
+        assert trans.t("legacy_label") in dialog.registration_options_disclosure.text()
         assert not dialog.registration_options_disclosure.isEnabled()
         assert not dialog.openfocus_registration_panel.isEnabled()
-        assert dialog.registration_options_disclosure.toolTip() == trans.t("experimental_locked_hint")
+        assert dialog.registration_options_disclosure.toolTip() == trans.t("legacy_alignment_locked_hint")
         assert not dialog.manual_tile_scope_note.isHidden()
 
         dialog.chk_experimental_features.setChecked(True)
+        assert not dialog.registration_options_disclosure.isEnabled()
+        dialog.chk_legacy_features.setChecked(True)
         assert dialog.registration_options_disclosure.isEnabled()
         assert dialog.openfocus_registration_panel.isEnabled()
         assert dialog.registration_options_disclosure.toolTip() == ""
@@ -88,7 +88,7 @@ def test_advanced_settings_gates_openfocus_registration_and_clarifies_tiles(qapp
         assert dialog.registration_options_disclosure.isChecked()
         dialog.openfocus_registration_panel.editors['max_shift_x_ratio'].setValue(.2)
         dialog.openfocus_registration_panel.editors['rotation'].lineEdit().setText('')
-        dialog.chk_experimental_features.setChecked(False)
+        dialog.chk_legacy_features.setChecked(False)
         assert not dialog.registration_options_disclosure.isChecked()
         assert not dialog.registration_options_disclosure.isEnabled()
         dialog.chk_restore.setChecked(True)
