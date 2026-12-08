@@ -248,6 +248,7 @@
   "mosaic_preview_hint": "불투명도는 원본 배치 표시에만 적용됩니다. 최종 혼합 결과는 미리보기로 확인하세요.",
   "mosaic_import_status": "이미지 {added}개 추가, 파일 {skipped}개 건너뜀. 작업 공간의 이미지 {total}개.",
   "mosaic_title": "이미지 이어 붙이기…",
+  "mosaic_in_development": "이미지 이어 붙이기 (개발 중)",
   "mosaic_intro": "합성 이미지를 추가하고 자동 정렬하거나 드래그한 뒤 겹친 부분을 확인하세요. X/Y는 픽셀, 휠은 확대입니다. 불투명도는 미리보기에만 적용됩니다.",
   "mosaic_add_files": "파일 추가…",
   "mosaic_add_outputs": "결과 추가…",

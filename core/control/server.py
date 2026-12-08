@@ -741,7 +741,6 @@ class ControlServer(QObject):
         "scalebar": ("dialogs.scalebar", "ScaleBarDialog"),
         "watermark": ("dialogs.watermark", "WatermarkDialog"),
         "converter": ("dialogs.batch_converter", "BatchConverterDialog"),
-        "mosaic": ("dialogs.mosaic", "MosaicDialog"),
         "method_help": ("dialogs.help", "RenderMethodHelpDialog"),
         "registration_help": ("dialogs.help", "RegistrationHelpDialog"),
         "environment": ("dialogs.about", "EnvironmentInfoDialog"),
@@ -1314,7 +1313,7 @@ class ControlServer(QObject):
         dialog.destroyed.connect(forget)
         if name == "batch":
             dialog.accepted.connect(lambda d=dialog: self._start_batch(d))
-        if name in ('settings', 'batch', 'feedback', 'scalebar', 'watermark', 'converter', 'mosaic'):
+        if name in ('settings', 'batch', 'feedback', 'scalebar', 'watermark', 'converter'):
             dialog.finished.connect(dialog.deleteLater)
         self._dialogs[name] = dialog
         dialog.show()
@@ -1355,7 +1354,7 @@ class ControlServer(QObject):
                 raise ControlError("invalid_argument", "Comparison needs at least two loaded frames")
             from dialogs.compare import CompareDialog
             dialog = CompareDialog(window)
-        elif name == "dust":
+        elif name in ('dust', 'mosaic'):
             raise ControlError('invalid_argument', trans.t('development_unavailable_hint'))
         elif name == "retouch":
             dialog = self._retouch_dialog()

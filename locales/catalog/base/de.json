@@ -248,6 +248,7 @@
   "mosaic_preview_hint": "Die Deckkraft betrifft nur die Quellenanordnung. Prüfen Sie die endgültige Überblendung in der Vorschau.",
   "mosaic_import_status": "{added} Bilder hinzugefügt; {skipped} Dateien übersprungen. {total} Bilder im Arbeitsbereich.",
   "mosaic_title": "Bilder zusammenfügen…",
+  "mosaic_in_development": "Bilder zusammenfügen (in Entwicklung)",
   "mosaic_intro": "Fertige Bilder hinzufügen, automatisch ausrichten oder verschieben und Überlappungen prüfen. X/Y in Pixeln; Mausrad zoomt. Deckkraft gilt nur für die Vorschau.",
   "mosaic_add_files": "Dateien hinzufügen…",
   "mosaic_add_outputs": "Ergebnisse hinzufügen…",

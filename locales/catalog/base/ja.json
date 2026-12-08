@@ -248,6 +248,7 @@
   "mosaic_preview_hint": "不透明度は元画像の配置表示だけに反映されます。「合成プレビュー」で最終結果を確認してください。",
   "mosaic_import_status": "{added} 枚追加、{skipped} ファイルをスキップ。作業領域：{total} 枚。",
   "mosaic_title": "画像を合成…",
+  "mosaic_in_development": "画像を合成（開発中）",
   "mosaic_intro": "合成画像を追加し、自動整列またはドラッグで配置して重なりを確認します。X/Y はピクセル、ホイールで拡大します。不透明度はプレビューのみです。",
   "mosaic_add_files": "ファイルを追加…",
   "mosaic_add_outputs": "結果を追加…",

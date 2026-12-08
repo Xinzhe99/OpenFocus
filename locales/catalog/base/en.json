@@ -285,6 +285,7 @@
   "mosaic_preview_hint": "Opacity affects source placement only. Use Preview to inspect the final blend.",
   "mosaic_import_status": "{added} images added; {skipped} files skipped. {total} images in workspace.",
   "mosaic_title": "Stitch Images…",
+  "mosaic_in_development": "Stitch Images (In development)",
   "mosaic_intro": "Add fused images, auto-align or drag them, then inspect overlaps before saving. X/Y are pixels; use the wheel to zoom. Opacity affects the preview only.",
   "mosaic_add_files": "Add files…",
   "mosaic_add_outputs": "Add results…",

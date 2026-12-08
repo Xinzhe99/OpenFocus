@@ -248,6 +248,7 @@
   "mosaic_preview_hint": "L’opacità modifica solo il posizionamento delle sorgenti. Usa l’anteprima per controllare la fusione finale.",
   "mosaic_import_status": "{added} immagini aggiunte; {skipped} file saltati. {total} immagini nell’area di lavoro.",
   "mosaic_title": "Unisci immagini…",
+  "mosaic_in_development": "Unisci immagini (in sviluppo)",
   "mosaic_intro": "Aggiungi immagini fuse, allineale o trascinale e controlla le sovrapposizioni. X/Y sono pixel; la rotella ingrandisce. L’opacità vale solo per l’anteprima.",
   "mosaic_add_files": "Aggiungi file…",
   "mosaic_add_outputs": "Aggiungi risultati…",

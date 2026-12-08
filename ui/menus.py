@@ -208,10 +208,6 @@ def setup_menus(window: QMainWindow) -> None:
         dialog.finished.connect(dialog.deleteLater)
         dialog.exec()
 
-    def _open_mosaic() -> None:
-        from dialogs.mosaic import open_mosaic_dialog
-        open_mosaic_dialog(window)
-
     def _open_ai_pack_settings(_checked: bool = False) -> None:
         refresh_ai_pack_action(window)
         if (banner := getattr(window, "accelerator_banner", None)) is not None:
@@ -284,7 +280,7 @@ def setup_menus(window: QMainWindow) -> None:
         ("menu_depth_map", window.show_depth_map_dialog, {"trans_key": "menu_depth_map"}),
         None,
         ("converter_title", _open_converter, {"trans_key": "converter_title"}),
-        ("mosaic_title", _open_mosaic, {"trans_key": "mosaic_title"}),
+        ("mosaic_title", None, {"text_key": "mosaic_in_development", "trans_key": "mosaic_in_development", "enabled": False}),
         None,
         ("menu", "menu_scale_bar", (
             ("action_scale_add", window.show_scale_bar_dialog),
