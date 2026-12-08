@@ -1960,6 +1960,8 @@ class RetouchDialog(QDialog):
         return row
 
     def _build_ui(self) -> None:
+        from ui.right_panel import ElidingLabel
+
         outer = make_vbox(self, margins=(8, 6, 8, 4), spacing=3)
         no_key = trans.t("retouch_no_shortcut")
 
@@ -2299,18 +2301,18 @@ class RetouchDialog(QDialog):
         strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         register_help_target(strip, "retouch_filmstrip")
 
-        # Status bar
+        # Keep changing status messages from resizing the workspace.
         status = make_vbox(margins=(6, 0, 6, 0), spacing=2)
         status_row = make_hbox()
-        self.lbl_coords, self.lbl_frame_status, self.lbl_state = QLabel(""), QLabel(""), QLabel("")
-        self.lbl_state.setWordWrap(True)
-        self.lbl_state.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.lbl_undo_status = QLabel("")
+        self.lbl_coords = QLabel()
+        self.lbl_frame_status = ElidingLabel("", elide_mode=Qt.TextElideMode.ElideMiddle)
+        self.lbl_state = ElidingLabel("")
+        self.lbl_state.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.lbl_undo_status = ElidingLabel("")
         self.lbl_undo_status.setProperty("controlId", "retouch_undo_status")
-        self.lbl_undo_status.setWordWrap(True)
         status_row.addWidget(self.lbl_coords)
         status_row.addWidget(self.lbl_frame_status, 1)
-        status_row.addWidget(self.lbl_state)
+        status_row.addWidget(self.lbl_state, 1)
         status.addLayout(status_row)
         status.addWidget(self.lbl_undo_status)
 
@@ -2924,7 +2926,7 @@ class RetouchDialog(QDialog):
             sy = self.cursor_pos.y() - self.doc.source_offset_y
             prefix = trans.t("retouch_source_roi") + " · " if not frame.contains(sx, sy) else ""
             tool = prefix + trans.t("retouch_source_unavailable")
-        self.lbl_state.setText(self._notice or tool)
+        self.lbl_state.setText((self._notice or tool).replace("\n", " "))
 
     def _set_notice(self, text: str) -> None:
         if self._closing or self.doc is None:

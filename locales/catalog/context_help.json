@@ -48,7 +48,7 @@
     "wipe_compare": [
       "Split-Curtain Compare",
       "Divides the output canvas with a draggable vertical curtain so you can inspect the fused result directly against any original source slice or another rendered output.",
-      "• Drag the vertical handle left or right to sweep across edges and hairs.|• Use the A/B controls below the view to pick which frames are compared."
+      "• Drag the vertical divider to change how much of each image is visible. Drag on either image to pan both views together.|• Use the A/B controls below the view to pick which frames are compared."
     ],
     "render_action": [
       "Start Render",
@@ -520,7 +520,7 @@
     "wipe_compare": [
       "分屏对比（卷帘对比）",
       "用可拖动的竖直分界线把中间画布一分为二，让你直观对比融合前后、或两个不同输出版本之间的细节差异。",
-      "• 拖动画面中央的分界线把手，重点检查毛发边缘与暗部过渡是否出现光晕或重影。|• 勾选下方 A/B 联动滑块可随时更换对比帧。"
+      "• 拖动竖直分割线可调整两幅图像的显示范围，拖动任一图片可同时平移两幅图像。|• 使用下方的 A/B 控件更换对比帧。"
     ],
     "render_action": [
       "开始渲染",

@@ -175,8 +175,11 @@ class WipeCompareWidget(QWidget):
         left_size=None, right_size=None, independent=False, notice="",
         left_native=None, right_native=None,
     ) -> None:
-        self._stop_detail()
-        self._stop_drag()
+        if ((left is None and right is None)
+                or (self._drag_mode == "divider" and (left is None or right is None))):
+            self._stop_drag()
+        if not self._drag_mode:
+            self._stop_detail()
         self._left_regions.set_source(left_native)
         self._right_regions.set_source(right_native)
         self._left_pixmap, self._right_pixmap = left, right
@@ -205,9 +208,10 @@ class WipeCompareWidget(QWidget):
         return self._left_pixmap is not None and self._right_pixmap is not None
 
     def clear(self) -> None:
+        self._stop_drag()
         self.cancel_regions()
         self._left_pixmap = self._right_pixmap = None
-        self._left_title = self._right_title = self._notice = self._drag_mode = ""
+        self._left_title = self._right_title = self._notice = ""
         self._independent = False
         self._update_divider_focus()
         self._reset_transform()
@@ -434,17 +438,20 @@ class WipeCompareWidget(QWidget):
         super().keyPressEvent(event)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() != Qt.MouseButton.LeftButton:
+            return super().mousePressEvent(event)
         pos = event.position()
-        if event.button() == Qt.MouseButton.LeftButton:
-            if self.has_images() and self._near_divider(pos):
-                self.setFocus(Qt.FocusReason.MouseFocusReason)
-                self._divider_at_press, self._drag_mode, self._last_pos = self._divider_ratio, "divider", pos
-                self.setCursor(Qt.CursorShape.SizeHorCursor)
-            elif self._left_pixmap is not None or self._right_pixmap is not None:
-                self.clearFocus()
-                self._drag_mode, self._last_pos = "pan", pos
-                self.setCursor(Qt.CursorShape.ClosedHandCursor)
-        super().mousePressEvent(event)
+        if self.has_images() and self._near_divider(pos):
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            self._divider_at_press, self._drag_mode, self._last_pos = self._divider_ratio, "divider", pos
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        elif self._left_pixmap is not None or self._right_pixmap is not None:
+            self.clearFocus()
+            self._drag_mode, self._last_pos = "pan", pos
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            return super().mousePressEvent(event)
+        event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         pos = event.position()
@@ -452,8 +459,9 @@ class WipeCompareWidget(QWidget):
             self._drag_to(pos)
             if self._drag_mode == "pan":
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
-        else:
-            self._update_hover_cursor(pos)
+            event.accept()
+            return
+        self._update_hover_cursor(pos)
         super().mouseMoveEvent(event)
 
     def _drag_to(self, pos: QPointF) -> None:
@@ -476,6 +484,9 @@ class WipeCompareWidget(QWidget):
                 self.dividerRatioChanged.emit(self._divider_ratio)
             self._drag_mode = ""
             self._flush_detail_requests()
+            self._update_hover_cursor(event.position())
+            event.accept()
+            return
         elif self._drag_mode:
             return super().mouseReleaseEvent(event)
         self._update_hover_cursor(event.position())
