@@ -8527,7 +8527,7 @@
   "stackmff_v4": {
     "en": {
       "radio_stackmff_v4": "StackMFF V4",
-      "radio_stackmff_v4_hint": "Lightweight streaming neural focus stacking (277K params, order-invariant, single-pass inference).",
+      "radio_stackmff_v4_hint": "Try this to compare an AI-based result. Soft mode blends likely sharp frames and Hard mode picks one frame at each point. No particular focus order is required.",
       "legacy_features": "Enable legacy features",
       "legacy_features_hint": "Retained only for reproducing historical projects. Legacy algorithms and workflows are slower, consume more memory, and have been superseded by newer defaults.",
       "legacy_label": "Legacy",
@@ -8536,7 +8536,7 @@
     },
     "zh": {
       "radio_stackmff_v4": "StackMFF V4",
-      "radio_stackmff_v4_hint": "新一代流式轻量神经网络融合（277K 参数，帧序无关，单尺度高速推理）。",
+      "radio_stackmff_v4_hint": "想对比 AI 融合效果时可以试用。软融合会混合看起来清晰的照片，硬融合会在每个位置选一张照片。无需按对焦距离排序。",
       "legacy_features": "启用遗留功能",
       "legacy_features_hint": "仅用于复现历史工程。已被替代的早期功能速度较慢、资源占用更高，新项目不再建议使用。",
       "legacy_label": "遗留",
