@@ -209,6 +209,7 @@ def test_b_blend_reveals_focus_layers_without_whitening_completed_pixels(monkeyp
 
 
 def test_switching_to_wipe_dismisses_live_preview(live_view):
+    from PyQt6.QtWidgets import QSplitter, QWidget
     from main import OpenFocus
 
     manager, panel, _ = live_view
@@ -216,6 +217,10 @@ def test_switching_to_wipe_dismisses_live_preview(live_view):
     window.set_fusion_method('openfocus_b')
     window.render_manager = manager
     window.wipe_bar = panel.wipe_bar
+    window.btn_wipe = panel.btn_wipe
+    window.view_splitter = QSplitter()
+    window.view_splitter.addWidget(QWidget())
+    window.view_splitter.addWidget(panel.widget)
     window._setup_wipe_sliders = lambda: None
     window._update_wipe_images = lambda: None
 
