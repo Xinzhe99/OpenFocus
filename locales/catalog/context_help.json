@@ -43,7 +43,7 @@
     "result_canvas": [
       "Merged Output Canvas",
       "Shows the stacked result or registration preview. Supports lossless pan/zoom, 1:1 inspection, pixel loupe, and split-screen comparison against source frames.",
-      "• Click 1:1 or Fit on the bottom zoom bar, or scroll anywhere to zoom smoothly.|• Click items in the Output list on the right to compare past renders side by side."
+      "• Use 1:1, Fit, the zoom slider, or the mouse wheel to change the zoom.|• Hold both mouse buttons and drag to pan the result. Right-click to open the result menu."
     ],
     "wipe_compare": [
       "Split-Curtain Compare",
@@ -515,7 +515,7 @@
     "result_canvas": [
       "输出成品画布",
       "展示融合后的全清晰图像或对齐预览，支持无级缩放、1:1 原像素查看、放大镜细节检视，以及多版本成果对比。",
-      "• 底部工具栏支持一键 1:1、适应窗口与百分比滑块缩放。|• 在右侧“输出”列表中点击不同渲染记录，可快速横向对比不同参数效果。"
+      "• 底部工具栏支持一键 1:1、适应窗口与百分比滑块缩放。|• 同时按住鼠标左键和右键拖动可平移结果，单击右键可打开结果菜单。"
     ],
     "wipe_compare": [
       "分屏对比（卷帘对比）",
