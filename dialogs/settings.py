@@ -202,18 +202,18 @@ class _DownsampleSizeDiagram(QWidget):
             return
         width, height = self._sizes[0]
         padding = SPACE["sm"]
-        scale = min((self.width() / 2 - 2 * padding) / width,
+        scale = min((self.width() - 2 * padding) / width,
                     (self.height() - 2 * padding) / height)
         colors = tokens()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        for (w, h), center, fill, border in zip(
-            self._sizes, (0.25, 0.75), ("surfaceActive", "accentSoft"), ("controlBorder", "accent"),
+        for (w, h), fill, border in zip(
+            self._sizes, ("surfaceActive", "accentSoft"), ("controlBorder", "accent"),
         ):
             w, h = max(1.0, w * scale), max(1.0, h * scale)
             painter.setBrush(QColor(colors[fill]))
             painter.setPen(QColor(colors[border]))
-            painter.drawRect(QRectF(self.width() * center - w / 2, (self.height() - h) / 2, w, h))
+            painter.drawRect(QRectF((self.width() - w) / 2, (self.height() - h) / 2, w, h))
         painter.end()
 
 
@@ -316,12 +316,9 @@ class DownsampleDialog(QDialog):
         self.resolution_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         layout.addWidget(self.resolution_label)
 
-        size_captions = make_hbox(spacing=0)
         source_key = "ds_preset_base" if self._resize_source else "ds_compare_source"
-        for key in (source_key, "ds_compare_result"):
-            caption = QLabel(trans.t(key), alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)
-            size_captions.addWidget(caption, 1)
-        layout.addLayout(size_captions)
+        caption = f"{trans.t(source_key)} → {trans.t('ds_compare_result')}"
+        layout.addWidget(QLabel(caption, alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True))
         self.size_diagram = _DownsampleSizeDiagram()
         layout.addWidget(self.size_diagram)
         self.size_ratios = QLabel(objectName="downsampleSizeRatios", alignment=Qt.AlignmentFlag.AlignCenter, wordWrap=True)

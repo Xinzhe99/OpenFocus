@@ -199,43 +199,54 @@ def test_size_diagram_and_ratios_follow_import_presets_and_manual_values(qapp, m
         dialog._dimensions_ready(dialog._dimension_request, ((4756, 3636), "001.jpg"))
         qapp.processEvents()
 
-        def color_at_result(dx):
+        def sample_colors(*offsets):
             pixmap = diagram.grab()
+            image = pixmap.toImage()
             dpr = pixmap.devicePixelRatio()
-            return pixmap.toImage().pixelColor(int((diagram.width() * 0.75 + dx) * dpr),
-                                               int(diagram.height() / 2 * dpr))
+            return [image.pixelColor(int((diagram.width() / 2 + dx) * dpr),
+                                     int((diagram.height() / 2 + dy) * dpr))
+                    for dx, dy in offsets]
 
-        fill = QColor(tokens()["accentSoft"])
-        assert color_at_result(27) == fill
+        result_fill = QColor(tokens()["accentSoft"])
+        source_fill = QColor(tokens()["surfaceActive"])
+        assert sample_colors((0, 0), (27, 0)) == [result_fill, result_fill]
         dialog.preset_buttons["2K"].click()
         assert "2048 × 1565" in dialog.resolution_label.text()
         assert dialog.size_ratios.text() == "Width and height ≈ 43.1% · Pixel count ≈ 18.5%"
-        assert color_at_result(0) == fill and color_at_result(27) != fill
+        assert sample_colors((0, 0), (15, 0), (0, 11)) == [result_fill] * 3
+        assert sample_colors((-27, 0), (27, 0), (0, -23), (0, 23)) == [source_fill] * 4
 
         dialog.slider.setValue(50)
         assert dialog.size_ratios.text() == "Width and height ≈ 50% · Pixel count ≈ 25%"
         dialog.spinbox.setValue(1)
         assert "Pixel count ≈ 0.00978%" in dialog.size_ratios.text()
+        assert sample_colors((4, 0), (27, 0)) == [source_fill, source_fill]
 
         dialog._dimensions_ready(dialog._dimension_request, ((1800, 4000), "portrait.jpg"))
         dialog.preset_buttons["base"].click()
         assert "1800 × 4000" in dialog.resolution_label.text()
         assert dialog.size_ratios.text() == "Width and height ≈ 100% · Pixel count ≈ 100%"
-        assert color_at_result(15) != fill
+        center, lower, outside = sample_colors((0, 0), (0, 24), (17, 0))
+        assert center == lower == result_fill and outside != result_fill
     finally:
         dialog.reject()
 
 
-def test_size_comparison_measures_against_available_base(qapp, monkeypatch):
+@pytest.mark.parametrize('base_size,base_scale,percent,output,ratios', [
+    ((1200, 800), 0.5, 25, "600 × 400", "Width and height ≈ 50% · Pixel count ≈ 25%"),
+    ((1426, 1090), 0.3, 23, "1093 × 835", "Width and height ≈ 76.6% · Pixel count ≈ 58.7%"),
+])
+def test_size_comparison_measures_against_available_base(qapp, monkeypatch, base_size, base_scale,
+                                                        percent, output, ratios):
     from dialogs.settings import DownsampleDialog
     from locales import trans
 
     monkeypatch.setattr(trans, "current_lang", "en")
-    dialog = DownsampleDialog(initial_scale=0.5, max_scale=0.5, base_dimensions=(1200, 800))
+    dialog = DownsampleDialog(initial_scale=base_scale, max_scale=base_scale, base_dimensions=base_size)
     try:
-        dialog.spinbox.setValue(25)
-        assert "600 × 400" in dialog.resolution_label.text()
-        assert dialog.size_ratios.text() == "Width and height ≈ 50% · Pixel count ≈ 25%"
+        dialog.spinbox.setValue(percent)
+        assert output in dialog.resolution_label.text()
+        assert dialog.size_ratios.text() == ratios
     finally:
         dialog.reject()
 
