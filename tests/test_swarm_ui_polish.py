@@ -233,6 +233,7 @@ def test_styled_confirmation_order_and_safe_default(qapp, positive, negative):
     from PyQt6.QtGui import QColor
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QMessageBox
+    from tests._support import wait_until
     from ui.styles import tokens
     from utils.ui_utils import style_message_box
 
@@ -262,7 +263,8 @@ def test_styled_confirmation_order_and_safe_default(qapp, positive, negative):
         box.show()
         qapp.processEvents()
         QTest.keyClick(box, Qt.Key.Key_Escape)
-        assert not box.isVisible()
+        wait_until(lambda: not box.isVisible(), qapp=qapp,
+                   message="Escape did not dismiss the confirmation")
         assert box.clickedButton() is box.button(cancel)
     finally:
         box.close()

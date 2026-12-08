@@ -239,7 +239,10 @@ def test_rmtree_force_and_run_profile_clean_readonly_git_objects(tmp_path, monke
     subprocess.run(["git", "config", "user.email", "test@openfocus.invalid"], cwd=nested_repo, check=True, capture_output=True)
     (nested_repo / "sample.txt").write_text("openfocus\n", encoding="utf-8")
     subprocess.run(["git", "add", "sample.txt"], cwd=nested_repo, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=nested_repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "maintenance.auto=false", "commit", "-m", "init"],
+        cwd=nested_repo, check=True, capture_output=True,
+    )
 
     obj_files = [p for p in (nested_repo / ".git" / "objects").rglob("*") if p.is_file()]
     assert obj_files
