@@ -32,6 +32,26 @@ def test_open_is_preview_only_with_original_metadata(tmp_path, monkeypatch):
     assert sources.SOURCE_CACHE.bytes == 0 or sources.SOURCE_CACHE.bytes <= sources.SOURCE_CACHE.max_bytes
 
 
+@pytest.mark.parametrize('scaled_codec', [False, True])
+def test_large_progressive_jpeg_import_builds_real_preview(tmp_path, monkeypatch, scaled_codec):
+    if not scaled_codec:
+        import sys
+        monkeypatch.setitem(sys.modules, 'imagecodecs', None)
+    path = tmp_path / 'progressive.jpg'
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new('RGB', (3200, 2400), (173, 92, 31)).save(path, progressive=True, subsampling=0, exif=exif)
+    monkeypatch.setattr(image_loader, 'decode_image', lambda *_a, **_kw: pytest.fail('decoded original raster'))
+
+    ok, message, frames, _ = image_loader.ImageStackLoader().load_from_filepaths([str(path)])
+    assert ok, message
+    frame, = frames
+    assert frame.shape == (3200, 2400, 3) and frame.preview_is_available
+    preview = sources.display_image(frame)
+    assert preview.shape == (768, 576, 3)
+    np.testing.assert_allclose(preview[384, 288], [31, 92, 173], atol=2)
+
+
 def test_full_pixels_use_original_and_cache_evicts_by_bytes(tmp_path, monkeypatch):
     paths = [_jpeg(tmp_path, f'{index}.jpg', (64, 80)) for index in range(3)]
     cache = sources.FrameCache(64 * 80 * 3)
@@ -518,10 +538,12 @@ def test_mappable_tiff_preview_samples_without_segment_decoder():
     np.testing.assert_array_equal(preview[0, 0], [3000, 2000, 1000])
 
 
-def test_progressive_jpeg_admits_original_coefficient_scratch():
+def test_oversized_progressive_jpeg_refuses_coefficient_allocation():
     class ProgressiveHeader:
+        format = 'JPEG'
+        filename = 'oversized.jpg'
         mode = 'RGB'
-        size = (6000, 4000)
+        size = (16000, 12000)
         width, height = size
         info = {'progressive': True}
         def getbands(self): return ('R', 'G', 'B')
