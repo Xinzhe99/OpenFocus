@@ -151,19 +151,20 @@ def apply_dialog_theme(dialog, parent, dark_qss: str) -> None:
         dialog.setStyleSheet(dark_qss)
 
 
-def set_message_box_confirmation_order(box: QMessageBox) -> None:
-    """Order a populated confirmation while keeping its buttons, roles and explicit default."""
+def _configure_message_box_confirmation(box: QMessageBox) -> None:
+    """Lay out the confirmation and mark its sole affirmative action."""
     if not isinstance(box, QMessageBox):
         return
     roles = QMessageBox.ButtonRole
     negative = []
-    affirmative = set()
-    for button in box.buttons():
+    affirmative = []
+    buttons = box.buttons()
+    for button in buttons:
         role = box.buttonRole(button)
         if role in (roles.RejectRole, roles.NoRole):
             negative.append(role)
         elif role in (roles.AcceptRole, roles.YesRole, roles.DestructiveRole):
-            affirmative.add(role)
+            affirmative.append((role, button))
     if len(negative) != 1 or not affirmative or (button_box := box.findChild(QDialogButtonBox)) is None:
         return
 
@@ -173,17 +174,23 @@ def set_message_box_confirmation_order(box: QMessageBox) -> None:
     # that places both negative roles before the primary action.
     layouts = QDialogButtonBox.ButtonLayout
     layout = layouts.GnomeLayout
-    if affirmative == {roles.DestructiveRole} or (
-        roles.AcceptRole in affirmative and negative[0] == roles.NoRole
+    affirmative_roles = {role for role, _button in affirmative}
+    if affirmative_roles == {roles.DestructiveRole} or (
+        roles.AcceptRole in affirmative_roles and negative[0] == roles.NoRole
     ):
         layout = layouts.AndroidLayout
+    if len(affirmative) == 1:
+        _, primary = affirmative[0]
+        for button in buttons:
+            button.setProperty("confirmationPrimary", button is primary)
     if hasattr(QMessageBox, "Option"):
         box.setOption(QMessageBox.Option.DontUseNativeDialog)
     set_confirmation_button_order(button_box, layout)
 
 
 def style_message_box(box):
-    """Apply the current theme and confirmation order to a populated QMessageBox."""
+    """Apply the current theme and confirmation roles to a populated QMessageBox."""
+    _configure_message_box_confirmation(box)
     try:
         from ui.styles import CURRENT_MESSAGE_BOX_STYLE
         box.setStyleSheet(CURRENT_MESSAGE_BOX_STYLE)
@@ -192,7 +199,6 @@ def style_message_box(box):
     if isinstance(box, QObject) and getattr(box, "_button_width_guard", None) is None:
         box._button_width_guard = _ButtonWidthGuard(box)
         box.installEventFilter(box._button_width_guard)
-    set_message_box_confirmation_order(box)
     return box
 
 

@@ -51,7 +51,7 @@ from utils.path_identity import same_path
 from utils.platform_utils import configure_native_worker_stack
 from utils.retouch import (RetouchDocument, _STRIP_EDGE, adjust_tones,
                            prepare_retouch_document, retouch_filmstrip_preview)
-from utils.ui_utils import ask_confirmation, set_message_box_confirmation_order, style_message_box
+from utils.ui_utils import ask_confirmation, style_message_box
 from widgets.wipe_compare import WipeCompareWidget
 
 
@@ -3541,7 +3541,7 @@ class RetouchDialog(QDialog):
         confirm.setTextFormat(Qt.TextFormat.PlainText)
         restore = confirm.addButton(trans.t("retouch_checkpoint_restore"), QMessageBox.ButtonRole.AcceptRole)
         confirm.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        set_message_box_confirmation_order(confirm)
+        style_message_box(confirm)
         self._checkpoint_dialog = confirm
         try:
             confirm.exec()

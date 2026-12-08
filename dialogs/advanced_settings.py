@@ -37,7 +37,7 @@ from ui.parameter_help import add_help_row
 from utils.export_paths import prefix_output_name, valid_output_prefix
 from utils.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
-from utils.ui_utils import set_message_box_confirmation_order
+from utils.ui_utils import style_message_box
 from widgets.stepper import StepperSpinBox
 
 logger = get_logger(__name__)
@@ -453,7 +453,7 @@ class AdvancedSettingsDialog(QDialog):
         confirmation.button(mb.StandardButton.Yes).setText(trans.t("btn_ok"))
         confirmation.button(mb.StandardButton.No).setText(trans.t("btn_cancel"))
         confirmation.setDefaultButton(mb.StandardButton.No)
-        set_message_box_confirmation_order(confirmation)
+        style_message_box(confirmation)
         choice = confirmation.exec()
         confirmation.deleteLater()
         if choice != mb.StandardButton.Yes:
