@@ -63,6 +63,34 @@ def test_replay_preserves_pixels_depth_geometry_mask_and_cursor(replay_case, tmp
     assert np.array_equal(actual[27, 27], actual[0, 0])
 
 
+def test_replay_uses_saved_registration_coverage(tmp_path):
+    from core import registration, source_frames
+    from core.render_context import build_render_context
+
+    pixels = np.zeros((24, 32, 3), np.uint8)
+    pixels[8:16, 16:24] = 90
+    base = np.full_like(pixels, 180)
+    fingerprint = registration._perspective_source(pixels, pixels, None)
+    matrix = (1., 0., 4., 0., 1., 0., 0., 0., 1.)
+    warp = registration.PerspectiveWarp(fingerprint, matrix, '<f8', (32, 24))
+    frame = source_frames.process_frame(pixels, warp)
+    context = build_render_context([frame], base, aligned=True)
+    doc = RetouchDocument(base, context)
+    doc.initialize_checkpoint()
+    doc.set_brush(diameter=12, hardness=1, opacity=1)
+    assert doc.begin_stroke(8, 10)
+    assert doc.end_stroke() == 'committed'
+
+    checkpoint = tmp_path / 'registered.ofretouch'
+    paths = _save_replay_inputs(doc, checkpoint, base=base, source=doc.source_pixels(0))
+    output = tmp_path / 'replayed.png'
+    assert _replay(checkpoint, paths, output) == 0
+    actual = cv2.imread(str(output), cv2.IMREAD_UNCHANGED)
+    np.testing.assert_array_equal(actual, doc.result())
+    assert tuple(actual[10, 8]) == (0, 0, 0)
+    assert tuple(actual[10, 3]) == (180, 180, 180)
+
+
 def test_replay_reports_low_memory_without_overwriting_output(replay_case, tmp_path, monkeypatch):
     from core import resource_policy
 

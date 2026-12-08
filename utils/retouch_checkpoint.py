@@ -122,6 +122,8 @@ def _collect_provenance(doc, cancelled, pixel_digests=None):
         frames.append({"id": str(frame.frame_id), "image": fingerprint,
                        "offset_x": int(frame.offset_x), "offset_y": int(frame.offset_y),
                        "aligned": bool(frame.aligned), "mask": _fingerprint(mask, cancelled)})
+        if frame.coverage is not None:
+            frames[-1]['coverage'] = frame.coverage.to_record()
     base = _fingerprint(doc.base, cancelled) if pixel_digests is None else pixel_digests['base']
     return {"base": base, "frames": frames}
 

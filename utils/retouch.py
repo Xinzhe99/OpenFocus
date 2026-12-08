@@ -883,12 +883,12 @@ class RetouchDocument:
             pixels = frame.image
         return pixels, self._mask_cache.get(index)
 
-    def retain_prepared_source(self, index, pixels, valid):
+    def retain_prepared_source(self, index, pixels, valid, *, mask_ready=True):
         """Publish a completed selection without replacing its lazy descriptor."""
         if pixels is not self.frames[index].image:
             with self._source_lock:
                 self._remember_pixels(index, pixels)
-        if self.frames[index].aligned:
+        if mask_ready and self.frames[index].aligned:
             self._remember_mask(index, valid)
 
     def _remember_pixels(self, index, pixels):
@@ -1407,9 +1407,12 @@ class RetouchDocument:
         if index in self._mask_cache:
             self._mask_cache.move_to_end(index)
             return self._mask_cache[index]
-        from core.frame_storage import frame_region
-        with frame_region(self.source_pixels(index)) as pixels:
-            mask = dataclasses.replace(frame, image=pixels).valid_mask(should_cancel=cancelled)
+        if frame.coverage is not None:
+            mask = frame.valid_mask(should_cancel=cancelled)
+        else:
+            from core.frame_storage import frame_region
+            with frame_region(self.source_pixels(index)) as pixels:
+                mask = dataclasses.replace(frame, image=pixels).valid_mask(should_cancel=cancelled)
         self._remember_mask(index, mask)
         return mask
 
@@ -1432,6 +1435,8 @@ class RetouchDocument:
         if not frame.contains(sx, sy):
             return False
         lx, ly = frame.local_point(sx, sy)
+        if frame.coverage is not None:
+            return frame.coverage.valid_at(int(lx), int(ly))
         mask = self.mask_for(self.frame_index)
         return True if mask is None else bool(mask[int(ly), int(lx)])
 

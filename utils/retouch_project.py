@@ -14,6 +14,7 @@ import numpy as np
 from core.frame_storage import (create_transient_frame, require_disk_space, scratch_directory,
                                 storage_directory)
 from core.render_context import RenderContext, SourceFrame, new_context_id
+from core.source_coverage import SourceCoverage
 from core.source_frames import (ProcessedFrame, SourceFrame as LazySourceFrame, _admit_source_decode,
                                 _original_source, frame_resolution_bytes, map_native_rgb_tiffs,
                                 scan_source, transform_frame, without_source_cache_growth)
@@ -368,6 +369,8 @@ def save_retouch_project(doc, record, path, *, protected_paths=(), cancelled=Non
                     **payload, "id": str(frame.frame_id), "name": frame.name, "frame_page": frame.page,
                     "offset_x": int(frame.offset_x), "offset_y": int(frame.offset_y), "aligned": bool(frame.aligned),
                 })
+                if frame.coverage is not None:
+                    frame_order[-1]['coverage'] = frame.coverage.to_record()
             doc.context = replace(doc.context, frames=tuple(doc.frames))
             frozen = {"base": {k: base[k] for k in _SPEC_KEYS}, "frames": digests}
             history_path, history_relative = asset("history.ofretouch")
@@ -471,6 +474,9 @@ def validate_retouch_project_state(path, state):
                     or type(frame.get("aligned")) is not bool
                     or (page is not None and (type(page) is not int or page < 0))):
                 raise ValueError("Invalid retouch project source geometry")
+            if 'coverage' in frame:
+                if not frame['aligned'] or SourceCoverage.from_record(frame['coverage']) is None:
+                    raise ValueError('Invalid retouch source coverage')
             if "asset" in frame:
                 if "source" in frame:
                     raise ValueError("Invalid retouch project source assignment")
@@ -512,7 +518,8 @@ def load_retouch_project(path, state, *, cancelled=None):
                     if fingerprint != {k: item[k] for k in _SPEC_KEYS}:
                         raise ValueError("Retouch project source pixels do not match: " + item["name"])
                 frame = SourceFrame(frame_id=item["id"], name=item["name"], image=image, offset_x=item["offset_x"],
-                                    offset_y=item["offset_y"], aligned=item["aligned"], page=item.get("frame_page"))
+                                    offset_y=item["offset_y"], aligned=item["aligned"], page=item.get("frame_page"),
+                                    coverage=SourceCoverage.from_record(item.get('coverage')))
                 frames.append(frame)
                 reference_frames.append(replace(frame, image=reference) if reference is not None else frame)
             context = RenderContext(context_id=new_context_id(), width=base.shape[1], height=base.shape[0],

@@ -10,7 +10,7 @@ from core.source_frames import (
 
 
 def _operation(frame):
-    from core.openfocus_alignment import apply_alignment
+    from core.openfocus_alignment import apply_alignment, apply_translation
     from core.registration import PerspectiveWarp
 
     if isinstance(frame, (PreparedFrame, RetainedFrame)):
@@ -21,7 +21,8 @@ def _operation(frame):
     if isinstance(proc, _ExposureGain):
         return 'exposure', proc
     if isinstance(proc, partial):
-        for fn, kind in ((_normalize_frame, 'normalize'), (apply_alignment, 'alignment'), (_crop_pixels, 'crop')):
+        for fn, kind in ((_normalize_frame, 'normalize'), (apply_alignment, 'alignment'),
+                         (apply_translation, 'translation'), (_crop_pixels, 'crop')):
             if proc.func is fn:
                 return kind, proc
     return None, None
@@ -67,7 +68,7 @@ def _registered_preview(frame, should_cancel, captured_only, edge, source_captur
     kind, operation = _operation(frame)
     if kind is None:
         return None
-    geometry = kind in ('alignment', 'perspective', 'crop')
+    geometry = kind in ('alignment', 'perspective', 'translation', 'crop')
     source = _registered_preview(
         frame.source, should_cancel, captured_only, PREVIEW_EDGE if geometry else edge, source_capture)
     if source is None or kind in ('snapshot', 'normalize'):
@@ -81,6 +82,9 @@ def _registered_preview(frame, should_cancel, captured_only, edge, source_captur
     out_shape = (max(1, round(h * scale)), max(1, round(w * scale)))
     if kind == 'alignment':
         inverse = operation.keywords['transform'].inverse_matrix
+    elif kind == 'translation':
+        transform = operation.keywords['transform']
+        inverse = np.array([[1., 0., -transform.dx], [0., 1., -transform.dy], [0., 0., 1.]])
     elif kind == 'perspective':
         matrix = np.asarray(operation.matrix, dtype=np.float64).reshape(3, 3)
         if out_shape == (h, w) and image.shape[:2] == frame.source.shape[:2]:
