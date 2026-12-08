@@ -138,8 +138,8 @@ class TestMagnifierZoomAnchor:
             label.close()
 
     def test_touchpad_two_finger_scroll_pans_without_zooming(self, qapp, monkeypatch):
-        import widgets.magnifier_label as ml
-        monkeypatch.setattr(ml, "_platform_name", lambda: "windows")
+        import widgets.canvas_input as canvas_input
+        monkeypatch.setattr(canvas_input, "_platform_name", lambda: "windows")
         label = self._label(qapp)
         try:
             label._zoom_factor = 2.0
@@ -156,7 +156,6 @@ class TestMagnifierZoomAnchor:
     def test_x11_touchpad_scroll_without_pixel_deltas_pans(self, qapp):
         # X11 reports touchpad scrolling as angle deltas from a TouchPad
         # device, with no pixel deltas and no scroll phase.
-        from widgets.magnifier_label import ANGLE_UNITS_PER_PIXEL
         label = self._label(qapp)
         device = _touchpad()
         try:
@@ -166,7 +165,7 @@ class TestMagnifierZoomAnchor:
             before_pan = QPointF(label._pan_offset)
             _send_wheel(label, QPointF(200, 150), -48, angle_x=36, device=device)
             assert label._zoom_factor == before_zoom
-            assert label._pan_offset == before_pan + QPointF(36, -48) / ANGLE_UNITS_PER_PIXEL
+            assert label._pan_offset == before_pan + QPointF(18, -24)
             # Ctrl still zooms from the same device.
             _send_wheel(label, QPointF(200, 150), 24, control=True, device=device)
             assert label._zoom_factor > before_zoom
@@ -175,8 +174,8 @@ class TestMagnifierZoomAnchor:
 
     def test_x11_touchpad_pan_ignores_unreliable_pixel_deltas(self, qapp, monkeypatch):
         # On xcb Qt's pixel deltas are driver-specific; angle deltas are used.
-        import widgets.magnifier_label as ml
-        monkeypatch.setattr(ml, "_platform_name", lambda: "xcb")
+        import widgets.canvas_input as canvas_input
+        monkeypatch.setattr(canvas_input, "_platform_name", lambda: "xcb")
         label = self._label(qapp)
         try:
             label._zoom_factor = 2.0
@@ -184,7 +183,7 @@ class TestMagnifierZoomAnchor:
             before_pan = QPointF(label._pan_offset)
             _send_wheel(label, QPointF(200, 150), -48, pixels=QPoint(300, -200), angle_x=36,
                         phase=Qt.ScrollPhase.ScrollUpdate)
-            assert label._pan_offset == before_pan + QPointF(36, -48) / ml.ANGLE_UNITS_PER_PIXEL
+            assert label._pan_offset == before_pan + QPointF(18, -24)
         finally:
             label.close()
 
@@ -207,6 +206,60 @@ class TestMagnifierZoomAnchor:
             assert label._zoom_factor > before
         finally:
             label.close()
+
+
+@pytest.mark.parametrize("canvas", ["source", "wipe", "method-reference", "method-result"])
+def test_pixel_only_touchpad_pan_and_ctrl_zoom(qapp, monkeypatch, canvas):
+    from widgets import canvas_input
+    from widgets.compare_canvas import SourceCanvas
+    from widgets.magnifier_label import MagnifierLabel
+    from widgets.wipe_compare import WipeCompareWidget
+
+    monkeypatch.setattr(canvas_input, "_platform_name", lambda: "windows")
+    pixmap = QPixmap(800, 600)
+    pixmap.fill()
+    if canvas == "source":
+        widget = MagnifierLabel()
+        widget.set_display_pixmap(pixmap)
+        map_point = widget._map_from_base
+        selection = widget.get_roi_rect
+    elif canvas == "wipe":
+        widget = WipeCompareWidget()
+        widget.set_images(pixmap, pixmap)
+
+        def map_point(pt):
+            target = widget._target_rect()
+            return target.topLeft() + pt * (target.width() / 800)
+
+        def selection():
+            return widget._divider_ratio
+    else:
+        widget = SourceCanvas("Comparison")
+        widget.set_region_enabled(canvas == "method-reference")
+        widget.set_pixmap(pixmap)
+        map_point = widget.image_to_widget
+        selection = widget.region
+    widget.resize(400, 300)
+    widget.show()
+    qapp.processEvents()
+    try:
+        origin = QPointF(0, 0)
+        x_edge = QPointF(800, 0)
+        before = map_point(origin)
+        original_width = map_point(x_edge).x() - before.x()
+        original_selection = selection()
+        pos = QPointF(200, 150)
+        _send_wheel(widget, pos, 0, pixels=QPoint(24, -18), phase=Qt.ScrollPhase.ScrollUpdate)
+        after_pan = map_point(origin)
+        assert after_pan == before + QPointF(24, -18)
+        assert map_point(x_edge).x() - after_pan.x() == pytest.approx(original_width)
+        assert selection() == original_selection
+
+        _send_wheel(widget, pos, 0, pixels=QPoint(0, 18), control=True, phase=Qt.ScrollPhase.ScrollUpdate)
+        assert map_point(x_edge).x() - map_point(origin).x() > original_width
+        assert selection() == original_selection
+    finally:
+        widget.close()
 
 
 class TestWipeZoomAnchor:

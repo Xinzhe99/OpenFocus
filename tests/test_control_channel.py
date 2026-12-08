@@ -2634,6 +2634,12 @@ def test_substacks_menu_and_source_checkbox_follow_loaded_frames(server, qapp, t
     window.file_list.setFocus()
     window.file_list.setCurrentRow(0)
     monkeypatch.setattr(window.lbl_source_img, 'underMouse', lambda: True)
+    QTest.keyClick(window.file_list, Qt.Key.Key_Space)
+    assert window.file_list.item(0).checkState() == Qt.CheckState.Checked
+    assert window._space_pan_canvas is None
+    assert action.isEnabled()
+
+    monkeypatch.setattr(window.lbl_source_img, 'underMouse', lambda: False)
     QTest.keyPress(window.file_list, Qt.Key.Key_Space)
     try:
         assert not window.lbl_source_img._space_pressed

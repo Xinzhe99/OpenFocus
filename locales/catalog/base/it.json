@@ -227,6 +227,7 @@
   "usage_enabled": "Condividi statistiche di utilizzo",
   "usage_disclosure": "Attivo per impostazione predefinita. L’app desktop invia un ID di installazione casuale, versione e sistema operativo per stimare le installazioni attive. Quando attivo, sia desktop sia CLI inviano esiti privi di dati personali su funzioni e algoritmi con dimensioni dell’immagine, numero di livelli, categoria di formato, backend di calcolo e durata, aggregati subito sul server in contatori giornalieri per fasce. Nessun nome file, percorso, contenuto di immagine o identificatore personale viene inviato. Disattiva in Impostazioni → Impostazioni avanzate per interrompere i rapporti futuri ed eliminare l’ID locale. Le precedenti scelte di disattivazione vengono mantenute.",
   "magnifier_hint": "Tieni premuto il tasto sinistro per la lente; la rotella cambia l'ingrandimento, Ctrl+rotella la dimensione della lente.",
+  "canvas_drag_hint": "Trascina per spostare l’immagine. Tieni premuto senza muovere per aprire la lente.",
   "converter_drop_hint": "Trascina qui immagini o cartelle, oppure aggiungile con i pulsanti in alto.",
   "converter_queue_count": "{count} immagini in coda",
   "converter_import_status": "{added} aggiunte; {skipped} saltate. {total} immagini in coda.",

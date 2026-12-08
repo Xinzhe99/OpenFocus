@@ -227,6 +227,7 @@
   "usage_enabled": "Udostępniaj statystyki użycia",
   "usage_disclosure": "Domyślnie włączone. Aplikacja desktopowa wysyła losowy identyfikator instalacji, wersję i system operacyjny, aby oszacować aktywne instalacje. Po włączeniu desktop i CLI wysyłają także nieosobowe wyniki funkcji i algorytmów wraz z wymiarami obrazu, liczbą warstw, kategorią formatu, backendem obliczeniowym i czasem trwania, które serwer natychmiast agreguje w dzienne liczniki przedziałowe. Nie wysyła nazw plików, ścieżek, zawartości obrazów ani danych osobowych. Wyłącz w Ustawienia → Ustawienia zaawansowane, aby zatrzymać przyszłe raporty i usunąć lokalny identyfikator. Wcześniejsze wyłączenie pozostaje zachowane.",
   "magnifier_hint": "Przytrzymaj lewy przycisk myszy, aby użyć lupy; kółko zmienia powiększenie, a Ctrl+kółko rozmiar lupy.",
+  "canvas_drag_hint": "Przeciągnij, aby przesunąć obraz. Przytrzymaj bez poruszania, aby otworzyć lupę.",
   "converter_drop_hint": "Upuść tutaj obrazy lub foldery albo dodaj je przyciskami powyżej.",
   "converter_queue_count": "Obrazy w kolejce: {count}",
   "converter_import_status": "Dodano: {added}; pominięto: {skipped}. Obrazy w kolejce: {total}.",

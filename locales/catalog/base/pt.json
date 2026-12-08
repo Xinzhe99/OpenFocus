@@ -227,6 +227,7 @@
   "usage_enabled": "Compartilhar estatísticas de uso",
   "usage_disclosure": "Ativado por padrão. O app desktop envia um ID de instalação aleatório, a versão e o sistema operacional para estimar instalações ativas. Quando ativado, desktop e CLI também enviam resultados sem dados pessoais de recursos e algoritmos com dimensões da imagem, contagem de camadas, categoria de formato, backend de cálculo e duração, que o servidor agrega imediatamente em contadores diários por faixas. Nenhum nome de arquivo, caminho, conteúdo de imagem ou identificador pessoal é enviado. Desative em Configurações → Configurações avançadas para interromper relatórios futuros e excluir o ID local. Uma desativação anterior é preservada.",
   "magnifier_hint": "Segure o botão esquerdo para usar a lupa; a roda altera a ampliação e Ctrl+roda altera o tamanho da lupa.",
+  "canvas_drag_hint": "Arraste para deslocar a imagem. Mantenha pressionado sem mover para abrir a lupa.",
   "converter_drop_hint": "Arraste imagens ou pastas para cá, ou adicione-as pelos botões acima.",
   "converter_queue_count": "{count} imagens na fila",
   "converter_import_status": "{added} adicionadas; {skipped} ignoradas. {total} imagens na fila.",

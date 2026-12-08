@@ -227,6 +227,7 @@
   "usage_enabled": "Gebruiksstatistieken delen",
   "usage_disclosure": "Standaard ingeschakeld. De desktopapp stuurt een willekeurige installatie-ID, appversie en besturingssysteem om actieve installaties te schatten. Wanneer ingeschakeld sturen desktop en CLI ook niet-persoonlijke functie- en algoritme-uitkomsten met afbeeldingsafmetingen, aantal lagen, formaatcategorie, rekenbackend en duur, die de server direct aggregeert tot dagelijkse gegroepeerde tellers. Er worden geen bestandsnamen, paden, afbeeldingsinhoud of persoonlijke identificatoren verzonden. Schakel uit via Instellingen → Geavanceerde instellingen om toekomstige rapporten te stoppen en de lokale ID te verwijderen. Een eerdere uitschakeling blijft behouden.",
   "magnifier_hint": "Houd de linkermuisknop ingedrukt voor de loep; het wiel verandert de vergroting, Ctrl+wiel de grootte van de loep.",
+  "canvas_drag_hint": "Sleep om de afbeelding te verplaatsen. Houd ingedrukt zonder te bewegen om de loep te openen.",
   "converter_drop_hint": "Sleep afbeeldingen of mappen hierheen, of voeg ze hierboven toe.",
   "converter_queue_count": "{count} afbeeldingen in de wachtrij",
   "converter_import_status": "{added} toegevoegd; {skipped} overgeslagen. {total} afbeeldingen in de wachtrij.",

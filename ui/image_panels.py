@@ -539,7 +539,7 @@ def _create_panel_shell(title_key: str, hint_key: str, canvas_object_name: str, 
     title_layout.addWidget(title)
     title_layout.addStretch()
 
-    image_label = MagnifierLabel(trans.t(hint_key))
+    image_label = MagnifierLabel(trans.t(hint_key), drag_to_pan=True)
     image_label.setObjectName(canvas_object_name)
     image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
     image_label.setWordWrap(True)

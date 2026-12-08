@@ -11,7 +11,7 @@ from locales import trans
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.design_tokens import SPACE, palette
-from widgets.magnifier_label import _is_touchpad_gesture
+from widgets.canvas_input import is_touchpad_scroll
 
 _BLUE = QColor(palette("light")["accent"])
 _MASK_OPACITY = 0.34
@@ -241,7 +241,7 @@ class FusionMaskEditor(QWidget):
         if not self._ready():
             return False
         if kind == QEvent.Type.Wheel:
-            if (self._uses_canvas_gesture() or _is_touchpad_gesture(event)
+            if (self._uses_canvas_gesture() or is_touchpad_scroll(event)
                     or event.modifiers() & Qt.KeyboardModifier.ControlModifier):
                 return False
             delta = event.angleDelta().y() or event.pixelDelta().y() * 4

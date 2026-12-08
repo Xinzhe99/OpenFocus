@@ -227,6 +227,7 @@
   "usage_enabled": "Compartir estadísticas de uso",
   "usage_disclosure": "Activado por defecto. La app de escritorio envía un ID de instalación aleatorio, la versión y el SO para estimar instalaciones activas. Cuando está activado, tanto escritorio como CLI envían resultados sin datos personales de funciones y algoritmos junto con dimensiones de imagen, número de capas, categoría de formato, motor de cálculo y duración, que el servidor agrega inmediatamente en contadores diarios por rangos. No se envían nombres de archivo, rutas, contenido de imágenes ni identificadores personales. Desactívalo en Ajustes → Ajustes avanzados para detener futuros informes y eliminar el ID local. Se conserva cualquier desactivación anterior.",
   "magnifier_hint": "Mantén pulsado el botón izquierdo para usar la lupa; la rueda cambia el aumento y Ctrl+rueda cambia el tamaño de la lupa.",
+  "canvas_drag_hint": "Arrastra para desplazar la imagen. Mantén pulsado sin mover para abrir la lupa.",
   "converter_drop_hint": "Arrastra imágenes o carpetas aquí, o añádelas con los botones de arriba.",
   "converter_queue_count": "{count} imágenes en cola",
   "converter_import_status": "{added} añadidas; {skipped} omitidas. {total} imágenes en cola.",
