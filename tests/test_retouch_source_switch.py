@@ -78,6 +78,86 @@ def test_source_worker_precomputes_masked_display_and_preserves_pure_source(qapp
         dlg.close()
 
 
+@pytest.mark.parametrize('method', ['ecc', 'openfocus', 'translation'])
+def test_registered_source_keeps_border_connected_black_sampleable(qapp, monkeypatch, method):
+    from functools import partial
+    from core import registration, render_context
+    from core.openfocus_alignment import AlignmentTransform, TranslationTransform, apply_alignment, apply_translation
+    from dialogs.retouch import _SourceWorker
+    from utils.retouch import RetouchDocument
+
+    pixels = np.full((64, 96, 3), 150, np.uint8)
+    pixels[:, :40] = 0
+    base = np.full_like(pixels, 180)
+    height, width = pixels.shape[:2]
+    fingerprint = registration._perspective_source(pixels, pixels, None)
+    if method == 'ecc':
+        matrix = (1., 0., 16.25, 0., 1., 0., -0.002, 0., 1.)
+        warp = registration.PerspectiveWarp(fingerprint, matrix, '<f8', (width, height), method=method)
+    elif method == 'openfocus':
+        f8 = (-16., 0., 0., 0., 0., 1., 1., 1.)
+        transform = AlignmentTransform(0, f8, f8, fingerprint, 0)
+        warp = partial(apply_alignment, transform=transform)
+    else:
+        transform = TranslationTransform(0, 16., 0., 16., 0., fingerprint)
+        warp = partial(apply_translation, transform=transform)
+    processed = sources.process_frame(pixels, warp)
+    context = build_render_context([processed], base, aligned=True, roi_rect=(4, 4, 84, 56), roi_mode='paste')
+    frame = context.frames[0]
+
+    def forbid_flood_fill(*args, **kwargs):
+        pytest.fail('Registered source validity inspected pixel values')
+
+    monkeypatch.setattr(render_context, '_alignment_valid_mask', forbid_flood_fill)
+    native = _SourceWorker(frame, 0, 1, None, None)
+    native.run()
+    assert native.error is None
+    assert not native.valid[:, :12].any() and native.valid[:, 12:].all()
+    assert tuple(native.masked_display[16, 10]) == (80, 80, 160)
+    assert tuple(native.masked_display[16, 14]) == (0, 0, 0)
+
+    def forbid_full_resolution(*args, **kwargs):
+        pytest.fail('Changing the source proxy resolved native source pixels')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RetouchDocument, 'resolve_source_frame', forbid_full_resolution)
+        proxy = _SourceWorker(frame, 0, 2, None, None, proxy_only=True, display_edge=42)
+        proxy.run()
+    assert proxy.error is None and proxy.pixels is None
+    assert proxy.display_valid.shape == (28, 42)
+    assert not proxy.display_valid[:, :6].any() and proxy.display_valid[:, 6:].all()
+    assert tuple(proxy.masked_display[8, 4]) == (80, 80, 160)
+    assert tuple(proxy.masked_display[8, 8]) == (0, 0, 0)
+
+    doc = RetouchDocument(base, context)
+    doc.diameter = 12
+    assert not doc.begin_stroke(14, 20)
+    assert doc.begin_stroke(18, 20)
+    doc.end_stroke()
+    assert tuple(doc.result()[20, 18]) == (0, 0, 0)
+    assert tuple(doc.result()[20, 15]) == (180, 180, 180)
+
+
+def test_registration_coverage_retains_intermediate_warp_bounds():
+    from core import registration
+
+    pixels = np.zeros((20, 32, 3), np.uint8)
+    frame = pixels
+    for shift in (4., -4.):
+        resolved = sources.resolve_frame(frame)
+        fingerprint = registration._perspective_source(frame, resolved, None)
+        matrix = (1., 0., shift, 0., 1., 0., 0., 0., 1.)
+        warp = registration.PerspectiveWarp(fingerprint, matrix, '<f8', (32, 20))
+        frame = sources.process_frame(frame, warp)
+
+    covered, = build_render_context([frame], pixels, aligned=True).frames
+    valid = covered.valid_mask()
+    assert valid[:, :28].all() and not valid[:, 28:].any()
+    cropped = sources.crop_frame(frame, 0, 0, 28, 20)
+    covered, = build_render_context([cropped], pixels[:, :28], aligned=True).frames
+    assert covered.valid_mask() is None
+
+
 def test_source_worker_publishes_bounded_display_before_full_pixels(monkeypatch):
     from dialogs import retouch as dialog_module
 

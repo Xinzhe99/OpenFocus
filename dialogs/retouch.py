@@ -286,6 +286,7 @@ class _SourceWorker(QThread):
         self.display_edge = max(0, int(display_edge or 0))
         self.navigation = self.pixels = self.display = self.masked_display = None
         self.valid = self.display_valid = self.error = None
+        self.native_valid_ready = False
 
     def _bounded_preview(self, edge: int | None = None):
         """Registered display at most ``edge`` (or navigation_edge), or None when unavailable."""
@@ -303,7 +304,6 @@ class _SourceWorker(QThread):
     def run(self):
         try:
             from core.registration import deferred_warp_threads
-            from core.render_context import _alignment_valid_mask
             from core.source_frames import _small, validate_frame_source, without_source_cache_growth
             cancelled = self.isInterruptionRequested
             target_edge = max(self.navigation_edge, self.display_edge)
@@ -317,7 +317,7 @@ class _SourceWorker(QThread):
                         self.navigation = (_small(display, self.navigation_edge)
                                            if max(display.shape[:2]) > self.navigation_edge else display)
                         self.preview_ready.emit(self.request, self.index, self.navigation)
-                    valid = _alignment_valid_mask(display, should_cancel=cancelled) if self.input_frame.aligned else None
+                    valid = self.input_frame.valid_mask(display=display, should_cancel=cancelled)
                     if cancelled():
                         return
                     masked = _apply_invalid_tint(display, valid) if valid is not None else None
@@ -341,19 +341,26 @@ class _SourceWorker(QThread):
                 with without_source_cache_growth(), deferred_warp_threads(None):
                     frame = RetouchDocument.resolve_source_frame(self.input_frame, cancelled)
                 self.pixels = frame.image
-                self.valid = frame.valid_mask(should_cancel=cancelled)
+                if not (self.proxy_only and frame.coverage is not None):
+                    self.valid = frame.valid_mask(should_cancel=cancelled)
+                    self.native_valid_ready = True
             else:
                 validate_frame_source(self.input_frame.image)
                 self.pixels, self.valid = self.prepared
+                self.native_valid_ready = True
             if cancelled():
                 return
             image, valid_for_display = self.pixels, self.valid
             if self.display_edge > 0 and max(image.shape[:2]) > self.display_edge:
                 image = _small(image, self.display_edge)
-                if valid_for_display is not None:
+                if self.input_frame.coverage is not None:
+                    valid_for_display = self.input_frame.valid_mask(display=image, should_cancel=cancelled)
+                elif valid_for_display is not None:
                     valid_for_display = cv2.resize(
                         valid_for_display.astype(np.uint8), (image.shape[1], image.shape[0]),
                         interpolation=cv2.INTER_NEAREST) > 0
+            elif self.proxy_only and self.input_frame.coverage is not None:
+                valid_for_display = self.input_frame.valid_mask(display=image, should_cancel=cancelled)
             if self.metadata is not None:
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, self.metadata, workers=self.develop_threads,
@@ -2570,13 +2577,13 @@ class RetouchDialog(QDialog):
         is_lazy = isinstance(frame.image, (LazySourceFrame, ProcessedFrame))
         large_lazy = is_lazy and (int(getattr(frame.image, 'nbytes', 0) or 0) > 8 * 1024 * 1024
                                   or max(frame.height, frame.width) > 2048)
-        display_edge = (max(1024, self._display_preview_edge())
-                        if (large_lazy or max(frame.height, frame.width) > 2048) else 0)
+        reduced = large_lazy or max(frame.height, frame.width) > 2048
+        display_edge = max(1024, self._display_preview_edge()) if reduced else 0
         worker = _SourceWorker(
             frame, index, request, metadata, self.doc.prepared_source(index),
             self._source_develop_threads(metadata),
             navigation_edge=(0 if self._navigation_preview(index) is not None else self._display_preview_edge()),
-            proxy_only=large_lazy, display_edge=display_edge)
+            proxy_only=large_lazy or (reduced and frame.coverage is not None), display_edge=display_edge)
         self._source_worker, self._source_loading = worker, True
         self._update_controls()
         _SOURCE_WORKERS.add(worker)
@@ -2660,8 +2667,9 @@ class RetouchDialog(QDialog):
             self._update_controls()
             return
         if worker.pixels is not None:
-            self.doc.retain_prepared_source(worker.index, worker.pixels, worker.valid)
-        display_valid = worker.display_valid if worker.display_valid is not None else worker.valid
+            self.doc.retain_prepared_source(worker.index, worker.pixels, worker.valid,
+                                            mask_ready=worker.native_valid_ready)
+        display_valid = worker.display_valid
         self._remember_display_proxy(worker.index, worker.display, display_valid, worker.masked_display)
         if self.doc.source_previews[worker.index] is None:
             self.doc.source_previews[worker.index] = thumbnail_bgr(worker.display, _STRIP_EDGE)
@@ -2898,9 +2906,11 @@ class RetouchDialog(QDialog):
         sx, sy = x - self.doc.source_offset_x, y - self.doc.source_offset_y
         if not frame.contains(sx, sy):
             return False
+        lx, ly = frame.local_point(sx, sy)
+        if frame.coverage is not None:
+            return frame.coverage.valid_at(int(lx), int(ly))
         if mask is None:
             return True
-        lx, ly = frame.local_point(sx, sy)
         mh, mw = mask.shape[:2]
         if (mh, mw) != (frame.height, frame.width):
             return bool(mask[min(mh - 1, max(0, int(ly * mh / max(1, frame.height)))),
