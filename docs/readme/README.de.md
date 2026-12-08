@@ -204,7 +204,7 @@ Steuere die laufende Desktop-App automatisiert über einen token-geschützten lo
 
 **Ebenfalls enthalten:**
 
-- **Mikroskopie & Stitching** — 16-Bit-OME-TIFF-Z-Stapel, kalibriertes Scan-Stitching (TIFF/BigTIFF) und automatische Reparatur dauerhafter Sensorfehler.
+- **Mikroskopie & Stitching** — 16-Bit-OME-TIFF-Z-Stapel, kalibriertes Scan-Stitching (TIFF/BigTIFF) und automatische Reparatur dauerhafter Sensorfehler. Aktivieren Sie für das Stitching die experimentellen Funktionen in den erweiterten Einstellungen.
 - **RAW & Farbmanagement** — Kamera-RAW/HEIC-Dekodierung, natives AHD-Demosaicing, Monitor-ICC-Vorschau und 16-Bit-Fusion gemischter Profile.
 - **Headless-CLI & darktable** — wiederverwendbare Rezepte, EXIF-Fokusreihenfolge, Videoeingaben, darktable-Workflow, `--dry-run`, `--resume` und JSON.
 - **Projekte & Wiederherstellung** — gespeicherte Ausschlussmasken, fortsetzbare Retuscheprojekte, Undo/Redo, Absturzwiederherstellung und 12 UI-Sprachen.

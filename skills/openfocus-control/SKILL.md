@@ -43,7 +43,7 @@ openfocus ctl output.export --path 'F:/out/result.tif' --index 0
 
 - **Settings & profiling**: Open `dialog.open --name settings` (`advanced_settings_tabs`: 0 General, 1 Fusion, 2 Registration, 3 Startup & updates; experimental DCT/AI require `chk_experimental_features`). Profile a render via `option.set --name profile_performance --value true` (+ optional `debug_logging`), then read `render.result`.
 - **Projects & batch**: `project.save`/`project.open` (`force=true` only to discard unsaved edits); `dialog.open --name batch --args-json ...`, accept, poll `batch.state`.
-- **Managed dialogs** (`dialog.open --name <name>`): `settings`, `batch`, `compare`, `depth`, `feedback`, `scalebar`, `watermark`, `converter`, `retouch`, `welcome`, `method_help`, `registration_help`, `environment`, `contact` (`dust` and `mosaic` remain disabled).
+- **Managed dialogs** (`dialog.open --name <name>`) include `settings`, `batch`, `compare`, `depth`, `feedback`, `scalebar`, `watermark`, `converter`, `retouch`, `welcome`, `method_help`, `registration_help`, `environment`, `contact`, and `mosaic`. Opening `mosaic` requires experimental features. `dust` remains disabled.
 - **File & color pickers**: Wait for `QFileDialog` in `dialog.list`, then answer with `dialog.file --path ...` (or `--cancel`; pick `fileTypeCombo` first for layered TIFF saves). Use `dialog.color --color '#336699'` for color pickers.
 
 ## 4. Async, safety & CI

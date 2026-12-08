@@ -204,7 +204,7 @@ Automatize o app via canal local protegido por token (<code>openfocus ctl</code>
 
 **Também incluído:**
 
-- **Microscopia e costura** — pilhas Z OME-TIFF 16 bits, costura calibrada (TIFF/BigTIFF) e reparo automático de defeitos persistentes.
+- **Microscopia e costura** — pilhas Z OME-TIFF 16 bits, costura calibrada (TIFF/BigTIFF) e reparo automático de defeitos persistentes. Ative os recursos experimentais nas configurações avançadas para usar a união de imagens.
 - **RAW e gerenciamento de cores** — decodificação RAW/HEIC, demosaicing AHD nativo, perfis ICC de monitor e fusão 16 bits multiperfil.
 - **CLI headless e darktable** — receitas reutilizáveis, ordenação EXIF, vídeos, integração darktable, `--dry-run`, `--resume` e JSON.
 - **Projetos e recuperação** — máscaras salvas, projetos de retoque retomáveis, desfazer/refazer, recuperação de falhas e 12 idiomas.

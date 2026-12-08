@@ -91,7 +91,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     for method in ('guided_filter', 'gfgfgf', 'dct', 'stackmffv4'):
         item = w.combo_fusion.model().item(w.combo_fusion.findData(method))
         assert item.isEnabled()
-    assert not w.ui_objs['mosaic_title'].isEnabled()
+    assert w.ui_objs['mosaic_title'].isEnabled()
     w.set_fusion_method('stackmffv4')
     w.set_alignment_method('openfocus')
     assert w.current_fusion_method() == 'stackmffv4'
@@ -187,7 +187,9 @@ def test_recipe_template_restores_locked_fusion_selection(window, tmp_path):
     assert not w.experimental_features and not w.btn_render.isEnabled()
 
 
-def test_stitch_images_menu_is_disabled_and_retranslates(window):
+def test_stitch_images_menu_follows_live_experimental_setting(window):
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    from dialogs.advanced_settings import AdvancedSettingsDialog
     from dialogs.mosaic import MosaicDialog
     from locales import trans
 
@@ -196,12 +198,33 @@ def test_stitch_images_menu_is_disabled_and_retranslates(window):
     assert action in w.ui_objs['menu_tools'].actions()
     previous = trans.current_lang
     try:
-        for language, label in (('zh', '图像拼接（开发中）'), ('en', 'Stitch Images (In development)')):
+        for language, label in (('zh', '图像拼接（实验性）'), ('en', 'Stitch Images (Experimental)')):
             w.set_language(language)
             assert action.isVisible() and not action.isEnabled()
             assert action.text() == label
+            assert action.toolTip() == trans.t('experimental_locked_hint')
             action.trigger()
             assert w.findChild(MosaicDialog) is None
+
+        settings_dialog = AdvancedSettingsDialog(w)
+        settings_dialog.chk_experimental_features.setChecked(True)
+        settings_dialog._apply()
+        assert action.isEnabled()
+        assert action.toolTip() != trans.t('experimental_locked_hint')
+        action.trigger()
+        dialog = w.findChild(MosaicDialog)
+        assert dialog is not None and dialog.isVisible()
+        assert dialog.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert w.findChild(MosaicDialog) is None
+
+        settings_dialog = AdvancedSettingsDialog(w)
+        settings_dialog.chk_experimental_features.setChecked(False)
+        settings_dialog._apply()
+        assert action.isVisible() and not action.isEnabled()
+        assert action.toolTip() == trans.t('experimental_locked_hint')
+        action.trigger()
+        assert w.findChild(MosaicDialog) is None
     finally:
         w.set_language(previous)
 

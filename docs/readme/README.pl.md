@@ -204,7 +204,7 @@ Automatyzuj aplikację przez lokalny kanał chroniony tokenem (<code>openfocus c
 
 **Dodatkowo w pakiecie:**
 
-- **Mikroskopia i zszywanie** — 16-bitowe stosy Z OME-TIFF, kalibrowane zszywanie skanów (TIFF/BigTIFF) i automatyczna naprawa stałych defektów matrycy.
+- **Mikroskopia i zszywanie** — 16-bitowe stosy Z OME-TIFF, kalibrowane zszywanie skanów (TIFF/BigTIFF) i automatyczna naprawa stałych defektów matrycy. Aby korzystać z łączenia obrazów, włącz funkcje eksperymentalne w ustawieniach zaawansowanych.
 - **RAW i zarządzanie kolorem** — dekodowanie RAW/HEIC, natywne demozaikowanie AHD, profile ICC monitora i 16-bitowa fuzja mieszanych profili.
 - **CLI headless i darktable** — przepisy, sortowanie kroków ostrości EXIF, wejście wideo, integracja darktable, `--dry-run`, `--resume` i JSON.
 - **Projekty i odzyskiwanie** — zapisane maski wykluczeń, wznawialne projekty retuszu, cofnij/ponów, odzyskiwanie po awarii i 12 języków.

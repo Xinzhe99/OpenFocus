@@ -257,7 +257,7 @@
     ],
     "adv_experimental": [
       "Experimental Features",
-      "Unlocks preview registration and fusion options (such as OpenFocusAlign) that are still evolving ahead of default release.",
+      "Unlocks experimental image stitching, registration, and fusion options such as OpenFocusAlign.",
       "• Keep disabled for routine production stacks if you prefer locked defaults.|• Changes take effect after clicking OK."
     ],
     "adv_legacy": [
@@ -729,7 +729,7 @@
     ],
     "adv_experimental": [
       "启用实验性功能",
-      "解锁仍在持续演进中的实验性配准与融合选项（例如 OpenFocusAlign），点击“确定”保存后立即生效。",
+      "解锁实验性图像拼接、配准（例如 OpenFocusAlign）和融合功能，点击“确定”保存后立即生效。",
       "• 常规日常生产如果希望保持稳定默认算法集合，保持关闭即可。"
     ],
     "adv_legacy": [
