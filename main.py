@@ -852,6 +852,7 @@ class OpenFocus(QMainWindow):
         self.lbl_source_img.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.sharpness_curve.set_tooltip_base(trans.t('sharpness_curve_tooltip'))
         self.wipe_active, self._live_preview_dialog = False, None
+        self._wipe_normal_sizes: list[int] | None = None
 
         self.view_splitter.addWidget(source_panel.widget)
         self.view_splitter.addWidget(result_panel.widget)
@@ -3397,27 +3398,42 @@ class OpenFocus(QMainWindow):
 
     def set_wipe_mode(self, enabled: bool) -> None:
         """Toggle the A/B wipe compare page of the result panel."""
+        if enabled:
+            if getattr(self, 'roi_mode_active', False):
+                enabled = False
+            elif self.fusion_result is None and not self.fusion_results and not self.registration_results:
+                show_warning_box(self, trans.t("msg_warning"), trans.t("wipe_need_result"))
+                enabled = False
+        _set_checked_quiet(self.btn_wipe, enabled)
         if not enabled:
+            if not self.wipe_active:
+                return
             self.wipe_active = False
             self.wipe_bar.setVisible(False)
-            self.view_stack.setCurrentIndex(0)
             self.wipe_widget.clear()
             self._wipe_source_cache = None
             self._wipe_pix_cache = {}
+            if (sizes := self._wipe_normal_sizes) is not None:
+                # QSplitter scales the saved sizes to the current view width.
+                self._wipe_normal_sizes = None
+                self.view_splitter.setSizes(sizes)
+            self.view_stack.setCurrentIndex(0)
             return
-        if getattr(self, 'roi_mode_active', False):
-            self.btn_wipe.setChecked(False)
-            return
-        if self.fusion_result is None and not self.fusion_results and not self.registration_results:
-            show_warning_box(self, trans.t("msg_warning"), trans.t("wipe_need_result"))
-            self.btn_wipe.setChecked(False)
-            return
-        self.render_manager.dismiss_live_preview()
         was_active = self.wipe_active
+        sizes = None if was_active else self.view_splitter.sizes()
+        self.render_manager.dismiss_live_preview()
         self.wipe_active = True
         self._setup_wipe_sliders()
         self.wipe_bar.setVisible(True)
         self.view_stack.setCurrentIndex(1)
+        if sizes is not None:
+            self._wipe_normal_sizes = sizes
+            splitter = self.view_splitter
+            source = splitter.widget(0)
+            total = sum(sizes)
+            source_width = max(source.minimumWidth(), source.minimumSizeHint().width(), total // 3)
+            if source_width < sizes[0]:
+                splitter.setSizes([source_width, total - source_width])
         self._update_wipe_images()
         if not was_active:
             record_feature_event(feature="wipe_compare", outcome="success", source="gui")
