@@ -17,7 +17,7 @@ pytest.importorskip("PyQt6")
 
 @pytest.mark.parametrize('location', ['outside', 'other-installer'])
 def test_update_installer_rejects_unverified_destination(qapp, monkeypatch, tmp_path, location):
-    from PyQt6.QtWidgets import QMainWindow, QMessageBox
+    from PyQt6.QtWidgets import QMainWindow
 
     import main
     from locales import trans
@@ -37,11 +37,7 @@ def test_update_installer_rejects_unverified_destination(qapp, monkeypatch, tmp_
         "download_verified_installer",
         lambda _url, dest, **_kw: Path(dest).write_bytes(b"ok"),
     )
-    monkeypatch.setattr(
-        QMessageBox,
-        "question",
-        lambda *_a, **_kw: QMessageBox.StandardButton.Yes,
-    )
+    monkeypatch.setattr(main, "ask_confirmation", lambda *_a, **_kw: True)
     monkeypatch.setattr(main, "show_warning_box", lambda _p, _t, text: warnings.append(text))
     monkeypatch.setattr("os.startfile", lambda p: launched.append(str(p)), raising=False)
     monkeypatch.setattr("subprocess.Popen", lambda args: launched.append(str(args[-1])))

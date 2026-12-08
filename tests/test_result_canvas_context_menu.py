@@ -13,6 +13,7 @@ from PyQt6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QWidget
 from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputManager, OutputRecord
 from core.algorithms import get_fusion
 from locales import trans
+from tests._support import wait_until
 from ui.image_panels import ROICoordinatesDialog, _ResultZoomBar, create_result_panel, create_source_panel
 from widgets.stepper import StepperSpinBox
 
@@ -101,7 +102,8 @@ def test_primary_drag_pans_and_stationary_hold_uses_loupe(qapp, create_panel):
         before = QPointF(canvas._pan_offset)
         canvas._loupe_hold_timer.setInterval(1)
         _mouse(canvas, press, start, left, left)
-        QTest.qWait(30)
+        wait_until(lambda: canvas._magnifier_active, qapp=qapp,
+                   message="stationary press did not activate the loupe")
         _mouse(canvas, move, end, no_button, left)
         assert canvas._magnifier_active and canvas._magnifier_pos == QPointF(*end)
         assert canvas._pan_offset == before
