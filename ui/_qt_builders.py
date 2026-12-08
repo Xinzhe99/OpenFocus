@@ -121,7 +121,9 @@ def set_confirmation_button_order(
     box: QDialogButtonBox, layout: QDialogButtonBox.ButtonLayout = QDialogButtonBox.ButtonLayout.GnomeLayout,
 ) -> None:
     """Place the affirmative action after Cancel in an OpenFocus confirmation footer."""
-    box.setStyleSheet(f"{box.styleSheet()}\nQDialogButtonBox {{ button-layout: {layout.value}; }}")
+    from ui.styles import confirmation_button_layout_qss
+
+    box.setStyleSheet("\n".join((box.styleSheet(), confirmation_button_layout_qss(layout.value))))
 
 
 def make_group(
