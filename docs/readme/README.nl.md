@@ -204,7 +204,7 @@ Automatiseer de desktop-app via een met token beveiligd lokaal kanaal (<code>ope
 
 **Ook inbegrepen:**
 
-- **Microscopie & stitching** — 16-bit OME-TIFF Z-stapels, gekalibreerde scan-stitching (TIFF/BigTIFF) en automatisch herstel van vaste sensordefecten.
+- **Microscopie & stitching** — 16-bit OME-TIFF Z-stapels, gekalibreerde scan-stitching (TIFF/BigTIFF) en automatisch herstel van vaste sensordefecten. Schakel experimentele functies in de geavanceerde instellingen in om te kunnen stitchen.
 - **RAW & kleurbeheer** — RAW/HEIC-decodering, native AHD-demosaicing, monitor-ICC en 16-bit fusie van gemengde profielen.
 - **Headless CLI & darktable** — herbruikbare recepten, EXIF-focussortering, video-invoer, darktable-koppeling, `--dry-run`, `--resume` en JSON.
 - **Projecten & herstel** — opgeslagen maskers, hervatbare retoucheprojecten, ongedaan maken/opnieuw, crashherstel en 12 UI-talen.

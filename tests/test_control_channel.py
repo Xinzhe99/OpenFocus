@@ -2481,13 +2481,45 @@ def test_stack_include_uses_the_checkbox_path(server, control_window):
     control_window.image_filenames = []
 
 
-def test_dust_stays_unavailable_through_control(server, control_window):
-    from locales import trans
-
-    control_window.experimental_features = True
+def test_dust_stays_unavailable_through_control(server):
+    assert server.window.experimental_features
     response = call(server, 'dialog.open', name='dust')
     assert response['error']['code'] == 'invalid_argument'
     assert response['error']['message'] == trans.t('development_unavailable_hint')
+
+
+def test_mosaic_open_and_close_follow_experimental_setting(server):
+    from dialogs.mosaic import MosaicDialog
+
+    def set_experiments(enabled):
+        title = call(server, 'dialog.open', name='settings')['result']['title']
+        entries = call(server, 'dialog.list')['result']['dialogs']
+        root = next(entry['root'] for entry in entries if entry['title'] == title)
+        checkbox, = call(server, 'ui.find', window=root, control_id='chk_experimental_features')['result']['matches']
+        assert call(server, 'ui.set', path=checkbox['path'], value=enabled)['ok']
+        assert call(server, 'dialog.accept', title=title)['result']['accepted']
+
+    def assert_locked():
+        error = call(server, 'dialog.open', name='mosaic')['error']
+        assert error['code'] == 'invalid_argument'
+        assert error['message'] == trans.t('experimental_locked_hint')
+
+    set_experiments(False)
+    assert_locked()
+    assert server.window.findChild(MosaicDialog) is None
+
+    set_experiments(True)
+    title = call(server, 'dialog.open', name='mosaic')['result']['title']
+    dialog = server.window.findChild(MosaicDialog)
+    assert dialog is not None and dialog.isVisible() and not dialog.isModal()
+    assert call(server, 'dialog.open', name='mosaic')['result']['existing']
+
+    set_experiments(False)
+    assert_locked()
+    assert call(server, 'dialog.close', title=title)['result']['closed']
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert sip.isdeleted(dialog)
+    assert_locked()
 
 
 @pytest.mark.parametrize('name', ['settings', 'batch', 'feedback', 'scalebar', 'mosaic'])

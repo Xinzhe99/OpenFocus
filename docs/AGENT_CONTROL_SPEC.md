@@ -282,8 +282,10 @@ blank path is invalid.
 
 Names: `settings`, `batch`, `compare`, `depth`, `feedback`, `scalebar`,
 `watermark`, `converter`, `retouch`, `welcome`, `method_help`, `registration_help`,
-`environment`, `contact`, `mosaic` (Stitch Images). The `dust` dialog is disabled
-in development and returns `invalid_argument`.
+`environment`, `contact`, `mosaic` (Stitch Images). Opening `mosaic` requires
+**Enable experimental features** in **Settings → Advanced Settings… → General**.
+`dialog.open` returns `invalid_argument` for `mosaic` when experimental features
+are off and for `dust` in all cases.
 
 `dialog.list` is not limited to these named dialogs: it includes **every
 visible Qt top-level window**, including file pickers, message boxes,

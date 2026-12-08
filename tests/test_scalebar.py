@@ -662,6 +662,89 @@ def _preview_scale(qapp, dialog):
                 and dialog._pixel_worker is None and not dialog._preview_timer.isActive())
 
 
+def test_scale_preview_slider_coalesces_pixel_jobs_and_resets_range(qapp, monkeypatch):
+    from types import SimpleNamespace
+
+    from dialogs import scalebar as scale_dialog
+    from locales import trans
+
+    pixels = [np.full((120, 180, 3), value, np.uint8) for value in (24, 64, 128, 192)]
+    host = _scale_dialog_host(pixels[0])
+    host.raw_images = pixels * 512
+    host.registration_results = pixels[:3]
+    host.current_display_index, host.current_result_index = 1, 2
+    record = SimpleNamespace(kind="fusion", label="Output", image=pixels[0], output_id="one",
+                             annotations_baked=True, scale_bar_initialized=True, scale_bar_config=None)
+    host.output_manager = SimpleNamespace(record_for_row=lambda _: record, record_for_item=lambda item: item)
+    host.output_list = SimpleNamespace(count=lambda: 1, currentItem=lambda: record)
+    jobs = []
+    worker = scale_dialog.BoundedPreviewWorker
+
+    def count_job(image, *args):
+        jobs.append(id(image))
+        return worker(image, *args)
+
+    monkeypatch.setattr(scale_dialog, "BoundedPreviewWorker", count_job)
+    dialog = scale_dialog.ScaleBarDialog(host)
+    try:
+        dialog.enable_chk.setChecked(False)
+        _preview_scale(qapp, dialog)
+        slider, spin = dialog.frame_slider, dialog.frame_index
+        total = len(host.raw_images)
+        layout = slider.parentWidget().layout()
+        assert layout.indexOf(slider) > layout.indexOf(dialog.preview_lbl) >= 0
+        assert slider.accessibleName() == trans.t("label_preview_frame")
+        assert (slider.value(), spin.value(), slider.maximum()) == (2, 2, total)
+
+        slider.setSliderDown(True)
+        slider.setSliderPosition(1)
+        _preview_scale(qapp, dialog)
+        assert not dialog.prev_button.isEnabled()
+        assert dialog.preview_lbl._base_pixmap.toImage().pixelColor(0, 0).red() == 24
+        for frame in range(2, total + 1):
+            slider.setSliderPosition(frame)
+        assert spin.value() == total and not dialog.next_button.isEnabled()
+        assert jobs == [id(pixels[1]), id(pixels[0])]
+        _preview_scale(qapp, dialog)
+        assert jobs == [id(pixels[1]), id(pixels[0]), id(pixels[-1])]
+        assert dialog.preview_lbl._base_pixmap.toImage().pixelColor(0, 0).red() == 192
+        slider.setSliderDown(False)
+
+        dialog.prev_button.click()
+        assert spin.value() == slider.value() == total - 1
+        spin.setValue(5)
+        dialog.next_button.click()
+        assert spin.value() == slider.value() == 6
+        _preview_scale(qapp, dialog)
+        assert jobs[-1] == id(pixels[1])
+
+        slider.setValue(7)
+        target = dialog.target_combo
+        target.setCurrentIndex(target.findData("registered"))
+        assert slider.value() == spin.value() == slider.maximum() == 3
+        assert not dialog._preview_timer.isActive()
+        _preview_scale(qapp, dialog)
+        assert jobs[-1] == id(pixels[2])
+        slider.setValue(2)
+        target.setCurrentIndex(target.findData("output"))
+        assert slider.isHidden() and spin.isHidden()
+        assert slider.value() == spin.value() == slider.maximum() == 1
+        assert not any(w.isEnabled() for w in (slider, spin, dialog.prev_button, dialog.next_button))
+        assert not dialog._preview_timer.isActive()
+        _preview_scale(qapp, dialog)
+        assert jobs[-1] == id(record.image)
+
+        host.raw_images = [pixels[1]]
+        target.setCurrentIndex(target.findData("source"))
+        assert not slider.isHidden() and not slider.isEnabled()
+        host.registration_results = []
+        target.setCurrentIndex(target.findData("registered"))
+        assert slider.isHidden() and dialog._pixel_key is None
+    finally:
+        _close_scale(qapp, dialog)
+        host.deleteLater()
+
+
 @pytest.mark.parametrize("source_px_um, expected_mode", [
     (None, "manual"),
     (0.8, "metadata"),

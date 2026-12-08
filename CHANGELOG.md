@@ -5,6 +5,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Enable **Tools → Stitch Images (Experimental)** and `dialog.open mosaic` when **Enable experimental features** is turned on in Advanced Settings.
+
 ## [2.1.5] - 2026-12-08
 
 ### Added

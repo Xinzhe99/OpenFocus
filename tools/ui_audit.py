@@ -123,8 +123,6 @@ def _dialogs(app, win, out_dir, made):
         ("scalebar", lambda: scalebar.ScaleBarDialog(win)),
         ("welcome", lambda: welcome.WelcomeDialog(win)),
         ("settings_advanced", lambda: AdvancedSettingsDialog(win)),
-        ("settings_thread", lambda: settings.ThreadSettingsDialog(win)),
-        ("settings_ai_batch", lambda: settings.AIBatchSettingsDialog(win)),
         ("settings_downsample", lambda: settings.DownsampleDialog(win)),
         ("settings_duration", lambda: settings.DurationDialog(win)),
         ("batch", lambda: batch.BatchProcessingDialog(win)),

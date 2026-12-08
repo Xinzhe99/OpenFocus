@@ -358,8 +358,8 @@ class WipeCompareWidget(QWidget):
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             painter.drawPixmap(image_rect, pixmap, QRectF(pixmap.rect()))
             self._draw_detail(painter, side, pixmap, image_rect, size, clip_rect)
-            if side.error or side.pending or side.request:
-                statuses.append(f"{'A' if side is self._left_regions else 'B'}: {side.error or trans.t('native_detail_loading')}")
+            if side.error:
+                statuses.append(f"{'A' if side is self._left_regions else 'B'}: {side.error}")
             painter.restore()
 
         white = "#ffffff"

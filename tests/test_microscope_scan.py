@@ -68,10 +68,11 @@ def test_native_menu_scan_preview_fuse_edit_and_stream_export(qapp, tmp_path, mo
     from core.multi_focus_fusion import MultiFocusFusion
     from dialogs import mosaic as mosaic_dialog
     from locales import trans
-    from test_menu_translations import _menu_window
+    from tests.test_menu_translations import _menu_window
     from ui.menus import setup_menus
 
     parent = _menu_window(qapp)
+    parent.experimental_features = True
     setup_menus(parent)
     parent.show()
     action = parent.ui_objs['mosaic_title']

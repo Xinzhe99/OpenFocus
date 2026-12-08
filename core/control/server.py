@@ -34,6 +34,7 @@ from core.algorithms import (
     fusion_algorithms, get_fusion, get_registration, registration_algorithms,
     resolve_fusion_parameters, desktop_registration_parameters,
 )
+from core.experimental import experimental_enabled
 from locales import trans
 from utils.logging_setup import get_logger
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
@@ -938,7 +939,7 @@ class ControlServer(QObject):
         return self._set_algorithm(args, fusion=False)
 
     def _validate_method_selection(self, method, args, *, fusion):
-        from core.experimental import alignment_is_experimental, experimental_enabled
+        from core.experimental import alignment_is_experimental
         from ui.algorithm_combo import desktop_fusion_lock_reason
         window = self.window
         if (not fusion and hasattr(window, 'experimental_features')
@@ -1332,9 +1333,11 @@ class ControlServer(QObject):
         import importlib
 
         name = _string(args, "name")
+        window = self.window
+        if name == "mosaic" and not experimental_enabled(window):
+            raise ControlError("invalid_argument", trans.t("experimental_locked_hint"))
         if (reused := self._existing_dialog(name)) is not None:
             return reused
-        window = self.window
         if name in self._SIMPLE_DIALOGS:
             mod_name, cls_name = self._SIMPLE_DIALOGS[name]
             dialog = getattr(importlib.import_module(mod_name), cls_name)(window)
@@ -1355,7 +1358,7 @@ class ControlServer(QObject):
                 raise ControlError("invalid_argument", "Comparison needs at least two loaded frames")
             from dialogs.compare import CompareDialog
             dialog = CompareDialog(window)
-        elif name == "dust":
+        elif name == 'dust':
             raise ControlError('invalid_argument', trans.t('development_unavailable_hint'))
         elif name == "retouch":
             dialog = self._retouch_dialog()

@@ -43,7 +43,7 @@ def _menu_window(qapp):
         "show_retouch_dialog", "show_standalone_retouch", "show_batch_processing_dialog",
         "show_compare_dialog", "show_depth_map_dialog", "show_scale_bar_dialog",
         "show_watermark_dialog", "remove_watermark", "remove_scale_bar",
-        "show_advanced_settings_dialog", "show_thread_settings", "show_ai_batch_settings",
+        "show_advanced_settings_dialog",
         "restore_default_settings", "set_use_gpu", "apply_theme", "set_language",
         "check_for_updates", "install_update_now",
         "show_quick_start", "show_feedback_dialog", "show_contact_info", "show_account_dialog",
@@ -97,6 +97,7 @@ def test_required_translations_exist_in_every_language():
         "action_edit_roi_coordinates", "roi_coordinates_dialog_title",
         "menu_reset_stack", "reset_stack_title", "reset_stack_warning",
         "reset_stack_busy", "reset_stack_empty", "reset_stack_done",
+        "mosaic_experimental", "experimental_locked_hint",
     )
     assert set(trans.PACK_ORDER) <= set(trans.translations)
     for code in trans.PACK_ORDER:

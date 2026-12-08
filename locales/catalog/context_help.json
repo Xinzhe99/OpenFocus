@@ -43,7 +43,7 @@
     "result_canvas": [
       "Merged Output Canvas",
       "Shows the stacked result or registration preview. Supports lossless pan/zoom, 1:1 inspection, pixel loupe, and split-screen comparison against source frames.",
-      "• Click 1:1 or Fit on the bottom zoom bar, or scroll anywhere to zoom smoothly.|• Click items in the Output list on the right to compare past renders side by side."
+      "• Use 1:1, Fit, the zoom slider, or the mouse wheel to change the zoom.|• Hold both mouse buttons and drag to pan the result. Right-click to open the result menu."
     ],
     "wipe_compare": [
       "Split-Curtain Compare",
@@ -257,7 +257,7 @@
     ],
     "adv_experimental": [
       "Experimental Features",
-      "Unlocks preview registration and fusion options (such as OpenFocusAlign) that are still evolving ahead of default release.",
+      "Unlocks experimental image stitching, registration, and fusion options such as OpenFocusAlign.",
       "• Keep disabled for routine production stacks if you prefer locked defaults.|• Changes take effect after clicking OK."
     ],
     "adv_legacy": [
@@ -292,8 +292,8 @@
     ],
     "adv_resources": [
       "Resource Budget & Auto-Tiling",
-      "Selects CPU/GPU concurrency aggressiveness and configures optional tiled fusion bounds for memory-constrained or legacy neural workflows.",
-      "• Balanced suits most workstations; Responsive keeps UI scrubbing snappy during heavy batches.|• OpenFocus A/B/C manage tile memory automatically without manual tile tuning."
+      "The Fusion page in Advanced Settings controls the resource budget, thread limit, AI batch size, and optional tile settings.",
+      "• A thread limit of 0 lets OpenFocus choose automatically.|• AI batch size controls how many tiles are processed together. Lower it if GPU memory is insufficient.|• Balanced suits most workstations. OpenFocus A/B/C manage tile memory automatically."
     ],
     "adv_startup": [
       "Startup, Loading & Updates",
@@ -515,7 +515,7 @@
     "result_canvas": [
       "输出成品画布",
       "展示融合后的全清晰图像或对齐预览，支持无级缩放、1:1 原像素查看、放大镜细节检视，以及多版本成果对比。",
-      "• 底部工具栏支持一键 1:1、适应窗口与百分比滑块缩放。|• 在右侧“输出”列表中点击不同渲染记录，可快速横向对比不同参数效果。"
+      "• 底部工具栏支持一键 1:1、适应窗口与百分比滑块缩放。|• 同时按住鼠标左键和右键拖动可平移结果，单击右键可打开结果菜单。"
     ],
     "wipe_compare": [
       "分屏对比（卷帘对比）",
@@ -729,7 +729,7 @@
     ],
     "adv_experimental": [
       "启用实验性功能",
-      "解锁仍在持续演进中的实验性配准与融合选项（例如 OpenFocusAlign），点击“确定”保存后立即生效。",
+      "解锁实验性图像拼接、配准（例如 OpenFocusAlign）和融合功能，点击“确定”保存后立即生效。",
       "• 常规日常生产如果希望保持稳定默认算法集合，保持关闭即可。"
     ],
     "adv_legacy": [
@@ -764,8 +764,8 @@
     ],
     "adv_resources": [
       "资源偏好与分块设置",
-      "调节运算并发资源策略（平衡 / 响应优先 / 极致性能），以及特定算法在超大尺寸下的分块与重叠参数。",
-      "• “响应优先”适合后台批量处理时仍需流畅查看窗口；OpenFocus A/B/C 会自动管理内存分块无需手调。"
+      "在“高级设置 → 融合算法”中可调整资源偏好、线程上限、AI 批量大小和可选的分块参数。",
+      "• 线程上限为 0 时由 OpenFocus 自动选择。|• AI 批量大小决定每批处理的图块数。显存不足时可调小。|• 均衡适合大多数工作站。OpenFocus A/B/C 会自动管理分块内存。"
     ],
     "adv_startup": [
       "启动加载与自动更新",

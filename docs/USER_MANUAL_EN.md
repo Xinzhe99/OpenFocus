@@ -234,7 +234,7 @@ Results with automatic repair data can export a defect map in source coordinates
 can export a color PNG or a 32-bit floating-point TIFF of the original normalized focus positions.
 The TIFF stores positions from 0 to 1 in processing order and uses NaN for invalid pixels.
 
-Open **Tools → Stitch Images…** to arrange and blend images or import a calibrated microscope scan.
+**Tools → Stitch Images (Experimental)** is disabled by default. In **Settings → Advanced Settings… → General**, check **Enable experimental features** and click **OK**. Open the stitching workspace to arrange and blend images or import a calibrated microscope scan.
 
 The **Project assistant** tab gathers import, alignment and control points;
 **Source images** holds the list, grid and manual placement; **Panorama editor**
@@ -494,7 +494,7 @@ writes the entire stack back into a single `.tif`, preserving 16-bit depth.
 
 Scale bar labels use true bold glyphs when the chosen font family provides them; otherwise a readable font from the same family is used.
 
-Tools → Scale Bar… configures a scale bar burned into exported images.
+Tools → Scale Bar configures a scale bar burned into exported images.
 The pixel size (µm/px) is auto-detected from TIFF or Linear DNG metadata —
 ImageJ's `unit=micron` convention, OME-TIFF's `PhysicalSizeX`, or an explicit
 centimetre resolution unit — so microscopy stacks (including multi-page
@@ -575,7 +575,7 @@ reason instead of writing a file without the mark.
 
 ### Depth Map (Focus Position)
 
-**Tools → Depth Map…** estimates focus positions using the selected method's
+**Tools → Depth Map** estimates focus positions using the selected method's
 activity measure. This is not a measured surface or an exact pixel-source map:
 pyramid/wavelet methods estimate activity and the StackMFF variants report an
 estimated frame position. Choose either the current checked frames or the selected output's
@@ -819,7 +819,7 @@ Clearing the stack removes review status. Load at least two frames to start anot
   use the wheel to change magnification or `Ctrl` + wheel to resize the square.
   The size is retained between presses, independently for each panel.
 - **Fit to Window**: Middle-click the image
-- To **pan** either image, hold Space and drag with the left mouse button. Right-drag also pans the source image. Right-click the result image to open its menu.
+- To **pan** either image, hold Space and drag with the left mouse button. Right-drag also pans the source image. To pan the result, you can hold both mouse buttons and drag. Right-click the result image to open its menu.
 
 For large source images, the magnifier starts at native 100%; its percentage
 describes device pixels per original pixel. The main view can reach 800%.
@@ -1187,7 +1187,7 @@ filename stems are retained, with the extension of the format you select.
 | OpenFocus B | Depends on stack | Depends on stack | Depth-guided blending of neighboring frames |
 | OpenFocus C | Depends on stack | Depends on stack | Source blending using the final depth map |
 
-Open **Tools → Compare methods…** to adjust several methods independently.
+Open **Tools → Compare methods** to adjust several methods independently.
 Each method's name, parameter labels and controls stay together when the window
 narrows. Changes update the preview automatically. **ROI preview (fast)** fuses
 the selected area with surrounding context; **Full-image fusion** checks the

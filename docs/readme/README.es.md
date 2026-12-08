@@ -204,7 +204,7 @@ Automatiza la aplicación de escritorio mediante un canal local con token (<code
 
 **También incluido:**
 
-- **Microscopía y unión** — pilas Z OME-TIFF de 16 bits, unión calibrada de barridos (TIFF/BigTIFF) y reparación automática de defectos persistentes del sensor.
+- **Microscopía y unión** — pilas Z OME-TIFF de 16 bits, unión calibrada de barridos (TIFF/BigTIFF) y reparación automática de defectos persistentes del sensor. Active las funciones experimentales en los ajustes avanzados para usar la unión de imágenes.
 - **RAW y gestión de color** — decodificación RAW/HEIC, demosaico AHD nativo, perfiles ICC de monitor y fusión 16 bits de perfiles mixtos.
 - **CLI sin GUI y darktable** — recetas reutilizables, orden por enfoque EXIF, entrada de vídeo, flujo darktable, `--dry-run`, `--resume` y salida JSON.
 - **Proyectos y recuperación** — máscaras guardadas, proyectos de retoque reanudables, deshacer/rehacer, recuperación ante fallos y 12 idiomas.

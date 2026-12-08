@@ -80,7 +80,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     for spec in registration_algorithms():
         item = w.combo_align.model().item(w.combo_align.findData(spec.id))
         assert item.isEnabled() == (spec.id in ('none', 'ecc'))
-    assert w.ui_objs['mosaic_title'].isEnabled()
+    assert not w.ui_objs['mosaic_title'].isEnabled()
     assert all(trans.t('menu_dust_map') not in a.text() for a in w.ui_objs['menu_tools'].actions())
 
     w._stackmff_available = True
@@ -106,7 +106,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     assert w.current_alignment_method() == 'ecc'
     assert w._preferred_alignment_method == 'ecc'
     assert w.btn_render.isEnabled()
-    assert w.ui_objs['mosaic_title'].isEnabled()
+    assert not w.ui_objs['mosaic_title'].isEnabled()
     assert 'menu_dust_map' not in w.ui_objs
     with pytest.raises(ValueError) as error:
         w.set_alignment_method('openfocus')
@@ -187,21 +187,46 @@ def test_recipe_template_restores_locked_fusion_selection(window, tmp_path):
     assert not w.experimental_features and not w.btn_render.isEnabled()
 
 
-def test_stitch_images_opens_with_experiments_off(window):
+def test_stitch_images_menu_follows_live_experimental_setting(window):
+    from PyQt6.QtCore import QCoreApplication, QEvent
+    from dialogs.advanced_settings import AdvancedSettingsDialog
     from dialogs.mosaic import MosaicDialog
+    from locales import trans
 
     w, _settings = window
-    assert not w.experimental_features
     action = w.ui_objs['mosaic_title']
     assert action in w.ui_objs['menu_tools'].actions()
-    assert action.isEnabled()
-    action.trigger()
-    dialog = w.findChild(MosaicDialog)
-    assert dialog is not None
+    previous = trans.current_lang
     try:
-        assert dialog.isVisible()
+        for language, label in (('zh', '图像拼接（实验性）'), ('en', 'Stitch Images (Experimental)')):
+            w.set_language(language)
+            assert action.isVisible() and not action.isEnabled()
+            assert action.text() == label
+            assert action.toolTip() == trans.t('experimental_locked_hint')
+            action.trigger()
+            assert w.findChild(MosaicDialog) is None
+
+        settings_dialog = AdvancedSettingsDialog(w)
+        settings_dialog.chk_experimental_features.setChecked(True)
+        settings_dialog._apply()
+        assert action.isEnabled()
+        assert action.toolTip() != trans.t('experimental_locked_hint')
+        action.trigger()
+        dialog = w.findChild(MosaicDialog)
+        assert dialog is not None and dialog.isVisible()
+        assert dialog.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert w.findChild(MosaicDialog) is None
+
+        settings_dialog = AdvancedSettingsDialog(w)
+        settings_dialog.chk_experimental_features.setChecked(False)
+        settings_dialog._apply()
+        assert action.isVisible() and not action.isEnabled()
+        assert action.toolTip() == trans.t('experimental_locked_hint')
+        action.trigger()
+        assert w.findChild(MosaicDialog) is None
     finally:
-        dialog.close()
+        w.set_language(previous)
 
 
 def test_batch_flat_field_stays_unavailable_with_experimental_opt_in(window):

@@ -206,7 +206,7 @@ Automate the live desktop app through a token-protected local channel (`openfocu
 
 **Also included:**
 
-- **Microscopy &amp; stitching** — 16-bit OME-TIFF Z-stacks, calibrated microscope scan stitching (TIFF/BigTIFF), and automatic persistent sensor defect repair.
+- **Microscopy &amp; stitching** — 16-bit OME-TIFF Z-stacks, calibrated microscope scan stitching (TIFF/BigTIFF), and automatic persistent sensor defect repair. Enable experimental features in Advanced Settings to use desktop stitching.
 - **RAW &amp; color management** — camera RAW/HEIC decoding, native AHD demosaicing, monitor ICC display management, and mixed-profile 16-bit wide-gamut fusion.
 - **Headless CLI &amp; darktable** — reusable recipes, EXIF focus ordering, video inputs, darktable export/re-import, `--dry-run`, `--resume`, and JSON output.
 - **Projects &amp; recovery** — saved exclusion masks, resumable retouch projects, undo/redo, crash recovery, and 12 UI languages.
