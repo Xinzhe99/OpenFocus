@@ -6,6 +6,7 @@ from PyQt6.QtCore import QEvent, QPointF, QRect, QRectF, QSignalBlocker, QSize, 
 from PyQt6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPen, QPixmap, QPolygonF, QShortcut
 from PyQt6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFormLayout,
     QLabel,
@@ -104,9 +105,8 @@ class ResultPanel:
     chk_wipe_follow_left: QCheckBox
     slider_wipe_left: QSlider
     lbl_wipe_left_index: QLabel
-    chk_wipe_follow_right: QCheckBox
-    slider_wipe_right: QSlider
-    lbl_wipe_right_index: QLabel
+    combo_wipe_left: QComboBox
+    combo_wipe_right: QComboBox
     gallery_showcase_page: object = None
 
 
@@ -461,9 +461,10 @@ class _WipeFollowCheckBox(QCheckBox):
 class _WipeBar(QWidget):
     """Two-row A/B wipe controls whose signal lifetime follows the widget."""
 
-    def __init__(self, label_a, label_b, container, toggle):
+    def __init__(self, label_a, label_b, container, toggle, left_choice, right_choice):
         super().__init__()
         self._label_a, self._label_b, self._container, self._toggle = label_a, label_b, container, toggle
+        self._left_choice, self._right_choice = left_choice, right_choice
         self.setObjectName("panelControlBar")
         trans.languageChanged.connect(self.retranslate)
 
@@ -471,6 +472,9 @@ class _WipeBar(QWidget):
         self._label_a.setText(trans.t("wipe_side_a"))
         self._label_b.setText(trans.t("wipe_side_b"))
         self._toggle.setToolTip(wipe_tooltip())
+        self._left_choice.setItemText(0, trans.t("wipe_kind_source"))
+        self._right_choice.setItemText(0, trans.t("wipe_follow_selected"))
+        self._right_choice.setItemData(0, trans.t("wipe_follow_selected_hint"), Qt.ItemDataRole.ToolTipRole)
         win = self._container.window()
         if getattr(win, "wipe_active", False) and hasattr(win, "_update_wipe_images"):
             from PyQt6 import sip
@@ -661,19 +665,31 @@ def create_result_panel() -> ResultPanel:
         return follow_chk, frame_slider, index_label, side_label
 
     chk_follow_left, slider_wipe_left, lbl_left_idx, label_a = _make_wipe_group("wipe_side_a", "wipe_follow_source")
-    chk_follow_right, slider_wipe_right, lbl_right_idx, label_b = _make_wipe_group("wipe_side_b", "wipe_follow_latest")
+    label_b = QLabel(trans.t("wipe_side_b"))
+    label_b.setObjectName("mutedLabel")
 
-    wipe_bar = _WipeBar(label_a, label_b, container, wipe_btn)
+    def _make_wipe_choice(object_name: str, first_key: str) -> QComboBox:
+        # One fixed first entry; the main window lists every output after it by name.
+        combo = QComboBox()
+        combo.setObjectName(object_name)
+        combo.setProperty("controlId", object_name)
+        combo.addItem(trans.t(first_key))
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        combo.setMinimumContentsLength(9)
+        combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        combo.view().setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        return combo
+
+    combo_left = _make_wipe_choice("wipeLeftChoice", "wipe_kind_source")
+    combo_right = _make_wipe_choice("wipeRightChoice", "wipe_follow_selected")
+    combo_right.setItemData(0, trans.t("wipe_follow_selected_hint"), Qt.ItemDataRole.ToolTipRole)
+
+    wipe_bar = _WipeBar(label_a, label_b, container, wipe_btn, combo_left, combo_right)
     wipe_bar_layout = make_vbox(wipe_bar, margins=(8, 4, 8, 4), spacing=2)
-    for side_label, follow_chk, frame_slider, index_label in (
-        (label_a, chk_follow_left, slider_wipe_left, lbl_left_idx),
-        (label_b, chk_follow_right, slider_wipe_right, lbl_right_idx),
-    ):
+    for widgets in ((label_a, combo_left, chk_follow_left, slider_wipe_left, lbl_left_idx), (label_b, combo_right)):
         row = make_hbox(margins=0, spacing=6)
-        row.addWidget(side_label)
-        row.addWidget(follow_chk)
-        row.addWidget(frame_slider, 1)
-        row.addWidget(index_label)
+        for widget in widgets:
+            row.addWidget(widget, 1 if isinstance(widget, QSlider) else 0)
         wipe_bar_layout.addLayout(row)
     wipe_bar.setVisible(False)
 
@@ -709,6 +725,5 @@ def create_result_panel() -> ResultPanel:
         live_preview_page=live_preview_page, wipe_widget=wipe_widget, wipe_bar=wipe_bar,
         btn_wipe=wipe_btn, chk_wipe_follow_left=chk_follow_left,
         slider_wipe_left=slider_wipe_left, lbl_wipe_left_index=lbl_left_idx,
-        chk_wipe_follow_right=chk_follow_right, slider_wipe_right=slider_wipe_right,
-        lbl_wipe_right_index=lbl_right_idx,
+        combo_wipe_left=combo_left, combo_wipe_right=combo_right,
     )

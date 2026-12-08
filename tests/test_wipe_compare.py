@@ -6,11 +6,12 @@ import pytest
 
 pytest.importorskip("PyQt6")
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QApplication, QCheckBox, QLabel, QListWidget, QSlider
+from PyQt6.QtWidgets import QApplication, QCheckBox, QComboBox, QLabel, QListWidget, QSlider
 
 from controllers.output_manager import OutputRecord
 from core.render_context import build_render_context
 from main import OpenFocus
+from ui import wipe_outputs
 from utils.image_utils import cv2_to_pixmap
 from widgets.wipe_compare import WipeCompareWidget
 
@@ -32,19 +33,21 @@ def _host(records):
         fusion_result=records[0].image, registration_results=[], current_result_index=0,
         current_display_index=0, raw_images=[], wipe_active=True,
         slider_wipe_left=QSlider(Qt.Orientation.Horizontal),
-        slider_wipe_right=QSlider(Qt.Orientation.Horizontal),
-        chk_wipe_follow_left=QCheckBox(), chk_wipe_follow_right=QCheckBox(),
-        lbl_wipe_left_index=QLabel(), lbl_wipe_right_index=QLabel(),
+        chk_wipe_follow_left=QCheckBox(), lbl_wipe_left_index=QLabel(),
         wipe_widget=WipeCompareWidget(), output_list=QListWidget(),
-        _bgr_to_pixmap=cv2_to_pixmap,
-        _wipe_pixmap=lambda kind, index, image: cv2_to_pixmap(image) if image is not None else None,
+        _bgr_to_pixmap=cv2_to_pixmap, pixmap_targets={},
+        combo_wipe_left=QComboBox(), combo_wipe_right=QComboBox(),
     )
+    host._wipe_pixmap = lambda kind, index, image, target=None: (
+        host.pixmap_targets.__setitem__(kind, target) or (cv2_to_pixmap(image) if image is not None else None))
+    host.combo_wipe_left.addItem("source")
+    host.combo_wipe_right.addItem("selected")
     for name in ("_setup_wipe_sliders", "_setup_wipe_left_slider", "_wipe_record", "_wipe_left_index",
                  "_wipe_left_frame", "_wipe_right_index", "_wipe_right_image",
-                 "_wipe_right_shows_registration", "_update_wipe_images"):
+                 "_wipe_right_shows_registration", "_update_wipe_images",
+                 "_on_wipe_left_slider_changed", "refresh_wipe_controls"):
         setattr(host, name, MethodType(getattr(OpenFocus, name), host))
     host.chk_wipe_follow_left.setChecked(True)
-    host.chk_wipe_follow_right.setChecked(True)
     for record in records:
         host.output_list.addItem(record.label)
     host.output_list.setCurrentRow(0)
@@ -89,8 +92,8 @@ def test_wipe_uses_selected_output_sources_after_stack_and_rotation_changes(qapp
     assert _color(host.wipe_widget._left_pixmap).red() == 200
     assert host.wipe_widget._right_pixmap.width() == 40
 
-    host.chk_wipe_follow_right.setChecked(False)
-    host.slider_wipe_right.setValue(0)
+    host._setup_wipe_sliders()
+    host.combo_wipe_right.setCurrentIndex(1)
     host._update_wipe_images()
     assert host._wipe_left_frame().image is rotated
     assert host.wipe_widget._right_pixmap.width() == 80
@@ -445,8 +448,8 @@ def test_alignment_history_keeps_original_sources_and_displays_crop_independentl
     assert _color(host.wipe_widget._left_pixmap).red() == 210
     assert host.wipe_widget._right_pixmap.width() == 30
 
-    host.chk_wipe_follow_right.setChecked(False)
-    host.slider_wipe_right.setValue(0)
+    host._setup_wipe_sliders()
+    host.combo_wipe_right.setCurrentIndex(1)
     host._update_wipe_images()
     assert host._wipe_left_frame().image is new_source
     assert host.wipe_widget._right_pixmap.width() == 60
@@ -1001,3 +1004,137 @@ def test_global_tones_dialog_space_peek_release_and_deactivate(qapp):
         assert dialog.preview.peek_side() == ""
     finally:
         dialog.done(0)
+
+
+def _output_host(qapp, sizes=((80, 60), (80, 60)), left_row=1):
+    colours = ((0, 0, 200), (200, 0, 0), (0, 160, 0))
+    records = []
+    for index, (width, height) in enumerate(sizes):
+        result = np.full((height, width, 3), colours[index], np.uint8)
+        record = _record([result.copy()], result)
+        record.label = f"render_{index}_OpenFocus{'BC'[index % 2]}"
+        records.append(record)
+    host = _host(records)
+    _choose_left(host, left_row + 1)
+    return host
+
+
+def _choose_left(host, index):
+    host.combo_wipe_left.setCurrentIndex(index)
+    wipe_outputs.on_left_changed(host, index)
+
+
+def _insert_render(host, colour=(0, 160, 0), label="newest"):
+    newest = np.full((60, 80, 3), colour, np.uint8)
+    record = _record([newest.copy()], newest)
+    record.label = label
+    host.output_manager.records.insert(0, record)
+    host.fusion_results.insert(0, newest)
+    host.output_list.insertItem(0, label)
+    host.output_list.setCurrentRow(0)
+    host.fusion_result = newest
+    host.refresh_wipe_controls()
+    return record
+
+
+def test_wipe_side_a_lists_the_outputs_by_name(qapp):
+    from locales import trans
+    host = _output_host(qapp)
+    combo = host.combo_wipe_left
+    assert [combo.itemText(i) for i in range(combo.count())] == ["source", "render_0_OpenFocusB", "render_1_OpenFocusC"]
+    assert combo.itemData(1) == host.output_manager.records[0].output_id
+    controls = (host.chk_wipe_follow_left, host.slider_wipe_left, host.lbl_wipe_left_index)
+    assert all(widget.isHidden() for widget in controls)
+    _choose_left(host, 0)
+    assert not any(widget.isHidden() for widget in controls)
+    assert host.wipe_widget._left_title == "A: " + trans.t("wipe_output_source").format(n=1)
+
+
+def test_wipe_side_a_can_show_another_output(qapp):
+    from PyQt6.QtCore import QPointF
+    host = _output_host(qapp)
+    widget = host.wipe_widget
+    assert host._wipe_right_index() == 0 and wipe_outputs.left_row(host) == 1
+    assert host.pixmap_targets["left"] == "output"
+    assert _color(widget._left_pixmap).blue() == 200 and _color(widget._right_pixmap).red() == 200
+    assert widget._left_title == "A: Result 2: render_1_OpenFocusC"
+    assert widget._right_title == "B: Result 1: render_0_OpenFocusB"
+    assert not widget._independent and widget._notice == ""
+    assert widget._left_offset == (0, 0) and widget._left_size == (80, 60)
+    assert widget.begin_peek(QPointF(10, 10))
+    widget.end_peek()
+    _choose_left(host, 1)
+    assert _color(widget._left_pixmap).red() == 200
+
+
+def test_wipe_side_a_output_keeps_its_render_when_rows_shift(qapp):
+    host = _output_host(qapp)
+    kept = wipe_outputs.output_image(host, 1)
+    _insert_render(host)
+    assert host.combo_wipe_left.currentText() == "render_1_OpenFocusC" and host.combo_wipe_left.count() == 4
+    assert wipe_outputs.left_row(host) == 2 and wipe_outputs.output_image(host, 2) is kept
+    assert _color(host.wipe_widget._left_pixmap).blue() == 200
+
+
+def test_wipe_side_a_moves_off_a_removed_output(qapp):
+    host = _output_host(qapp, left_row=1)
+    del host.output_manager.records[1]
+    del host.fusion_results[1]
+    host.output_list.takeItem(1)
+    _insert_render(host)
+    assert wipe_outputs.left_is_output(host) and wipe_outputs.left_row(host) == 1
+    host.output_manager.records[:] = host.output_manager.records[:1]
+    del host.fusion_results[1:]
+    host.output_list.takeItem(1)
+    host.refresh_wipe_controls()
+    assert not wipe_outputs.left_is_output(host) and not host.slider_wipe_left.isHidden()
+
+
+def test_wipe_side_a_output_of_another_size_is_fitted_separately(qapp):
+    from locales import trans
+    host = _output_host(qapp, sizes=((80, 60), (60, 80)))
+    widget = host.wipe_widget
+    assert widget._independent and widget._notice == trans.t("wipe_sizes_differ")
+    assert not widget.begin_peek()
+
+
+def test_wipe_side_a_returns_to_its_source_frame(qapp):
+    from locales import trans
+    host = _output_host(qapp)
+    host.chk_wipe_follow_left.setChecked(False)
+    host.slider_wipe_left.setValue(0)
+    _choose_left(host, 0)
+    assert not host.chk_wipe_follow_left.isHidden() and host._wipe_left_frame() is not None
+    assert host.wipe_widget._left_title == "A: " + trans.t("wipe_output_source").format(n=1)
+
+
+def test_wipe_side_b_picks_an_output_by_name_and_keeps_it(qapp):
+    from locales import trans
+    host = _output_host(qapp)
+    combo = host.combo_wipe_right
+    assert [combo.itemText(i) for i in range(combo.count())] == ["selected", "render_0_OpenFocusB", "render_1_OpenFocusC"]
+    assert wipe_outputs.right_follows(host) and host.wipe_widget._right_title == "B: Result 1: render_0_OpenFocusB"
+    combo.setCurrentIndex(2)
+    wipe_outputs.on_right_changed(host, 2)
+    assert _color(host.wipe_widget._right_pixmap).blue() == 200
+    assert host.wipe_widget._right_title == "B: Result 2: render_1_OpenFocusC"
+    _insert_render(host)
+    assert combo.currentText() == "render_1_OpenFocusC" and host._wipe_right_index() == 2
+    assert _color(host.wipe_widget._right_pixmap).blue() == 200
+    combo.setCurrentIndex(0)
+    wipe_outputs.on_right_changed(host, 0)
+    assert _color(host.wipe_widget._right_pixmap).green() == 160
+    host.fusion_result = np.zeros((60, 80, 3), np.uint8)
+    assert wipe_outputs.right_title(host) == trans.t("wipe_opt_result")
+
+
+def test_wipe_side_b_returns_to_the_selected_output_when_its_pick_is_removed(qapp):
+    host = _output_host(qapp, left_row=0)
+    host.combo_wipe_right.setCurrentIndex(2)
+    wipe_outputs.on_right_changed(host, 2)
+    del host.output_manager.records[1]
+    del host.fusion_results[1]
+    host.output_list.takeItem(1)
+    host.refresh_wipe_controls()
+    assert wipe_outputs.right_follows(host) and host.combo_wipe_right.count() == 2
+    assert _color(host.wipe_widget._right_pixmap).red() == 200

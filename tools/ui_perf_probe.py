@@ -156,7 +156,7 @@ def _run_probe(app, args, width, height):
     _time("wheel zoom (one notch)", wheel)
 
     win.chk_wipe_follow_left.setChecked(True)
-    win.chk_wipe_follow_right.setChecked(True)
+    win.combo_wipe_right.setCurrentIndex(0)
     win.wipe_active = True
     win._setup_wipe_sliders()
     win._update_wipe_images()
