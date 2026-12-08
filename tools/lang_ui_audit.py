@@ -83,8 +83,6 @@ def _run_audit(lang, app):
         ("scalebar", lambda: scalebar.ScaleBarDialog(win)),
         ("welcome", lambda: welcome.WelcomeDialog(win)),
         ("settings_advanced", lambda: AdvancedSettingsDialog(win)),
-        ("settings_thread", lambda: settings.ThreadSettingsDialog(win)),
-        ("settings_ai", lambda: settings.AIBatchSettingsDialog(win)),
         ("settings_down", lambda: settings.DownsampleDialog(win)),
         ("settings_dur", lambda: settings.DurationDialog(win)),
         ("batch", lambda: batch.BatchProcessingDialog(win)),

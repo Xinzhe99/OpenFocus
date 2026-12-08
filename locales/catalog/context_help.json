@@ -292,8 +292,8 @@
     ],
     "adv_resources": [
       "Resource Budget & Auto-Tiling",
-      "Selects CPU/GPU concurrency aggressiveness and configures optional tiled fusion bounds for memory-constrained or legacy neural workflows.",
-      "• Balanced suits most workstations; Responsive keeps UI scrubbing snappy during heavy batches.|• OpenFocus A/B/C manage tile memory automatically without manual tile tuning."
+      "The Fusion page in Advanced Settings controls the resource budget, thread limit, AI batch size, and optional tile settings.",
+      "• A thread limit of 0 lets OpenFocus choose automatically.|• AI batch size controls how many tiles are processed together. Lower it if GPU memory is insufficient.|• Balanced suits most workstations. OpenFocus A/B/C manage tile memory automatically."
     ],
     "adv_startup": [
       "Startup, Loading & Updates",
@@ -764,8 +764,8 @@
     ],
     "adv_resources": [
       "资源偏好与分块设置",
-      "调节运算并发资源策略（平衡 / 响应优先 / 极致性能），以及特定算法在超大尺寸下的分块与重叠参数。",
-      "• “响应优先”适合后台批量处理时仍需流畅查看窗口；OpenFocus A/B/C 会自动管理内存分块无需手调。"
+      "在“高级设置 → 融合算法”中可调整资源偏好、线程上限、AI 批量大小和可选的分块参数。",
+      "• 线程上限为 0 时由 OpenFocus 自动选择。|• AI 批量大小决定每批处理的图块数。显存不足时可调小。|• 均衡适合大多数工作站。OpenFocus A/B/C 会自动管理分块内存。"
     ],
     "adv_startup": [
       "启动加载与自动更新",
