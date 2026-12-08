@@ -1,11 +1,11 @@
-"""Tests for disabling right-drag pan and showing the output context menu on the result canvas."""
+"""Tests for output context menus and panning on the result canvas."""
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 pytest.importorskip("PyQt6")
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt
+from PyQt6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QContextMenuEvent, QMouseEvent, QPixmap
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QListWidget, QListWidgetItem, QWidget
@@ -32,6 +32,7 @@ def _right_click_or_drag(widget, start, end=None):
     _mouse(widget, QEvent.Type.MouseButtonRelease, end, Qt.MouseButton.RightButton, Qt.MouseButton.NoButton)
     pt = QPoint(int(end[0]), int(end[1]))
     QApplication.sendEvent(widget, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, pt, widget.mapToGlobal(pt)))
+    QCoreApplication.sendPostedEvents(widget, QEvent.Type.ContextMenu.value)
 
 
 def _pixmap(w=320, h=240):
@@ -117,6 +118,68 @@ def test_result_canvas_right_click_drag_pan_and_roi_exit(qapp):
         for p in (source_panel, result_panel):
             p.widget.close()
             p.widget.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize('right_first', [False, True])
+@pytest.mark.parametrize('release_right_first', [False, True])
+@pytest.mark.parametrize('context_on_press', [False, True])
+def test_result_canvas_pans_with_both_buttons_and_keeps_right_click_menu(
+        qapp, right_first, release_right_first, context_on_press):
+    panel = create_result_panel()
+    canvas = panel.image_label
+    panel.widget.resize(640, 520)
+    canvas.set_display_pixmap(_pixmap())
+    panel.widget.show()
+    qapp.processEvents()
+    canvas.set_view_zoom(2)
+    emitted = []
+    canvas.customContextMenuRequested.connect(emitted.append)
+    left, right, none = Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton, Qt.MouseButton.NoButton
+    first, second = (right, left) if right_first else (left, right)
+    release, last = (right, left) if release_right_first else (left, right)
+    press = QEvent.Type.MouseButtonPress
+    lift = QEvent.Type.MouseButtonRelease
+    move = QEvent.Type.MouseMove
+    start = (180, 160)
+    pos = QPoint(*start)
+
+    def context(point):
+        QApplication.sendEvent(canvas, QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, point, canvas.mapToGlobal(point)))
+
+    try:
+        before = canvas._map_from_base(QPointF(160, 120))
+        _mouse(canvas, press, start, first, first)
+        if context_on_press and first == right:
+            context(pos)
+        _mouse(canvas, press, start, second, left | right)
+        if context_on_press and second == right:
+            context(pos)
+        _mouse(canvas, move, (210, 180), none, left | right)
+        _mouse(canvas, lift, (220, 185), release, last)
+        if not context_on_press and release == right:
+            context(QPoint(220, 185))
+        _mouse(canvas, move, (245, 190), none, last)
+        _mouse(canvas, lift, (245, 190), last, none)
+        if not context_on_press and last == right:
+            context(QPoint(245, 190))
+        qapp.processEvents()
+        assert canvas._map_from_base(QPointF(160, 120)) - before == QPointF(40, 25)
+        assert emitted == []
+
+        _mouse(canvas, press, start, right, right)
+        if context_on_press:
+            context(pos)
+            assert emitted == []
+        _mouse(canvas, lift, start, right, none)
+        if not context_on_press:
+            context(pos)
+        qapp.processEvents()
+        assert emitted == [pos]
+    finally:
+        panel.widget.close()
+        panel.widget.deleteLater()
         qapp.processEvents()
 
 
