@@ -230,8 +230,10 @@ def test_crash_report_dialog_is_styled(qapp, tmp_path, monkeypatch):
 @pytest.mark.parametrize("positive, negative", [("Yes", "No"), ("Yes", "Cancel"), ("Ok", "Cancel")])
 def test_styled_confirmation_order_and_safe_default(qapp, positive, negative):
     from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QColor
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QMessageBox
+    from ui.styles import tokens
     from utils.ui_utils import style_message_box
 
     yes = getattr(QMessageBox.StandardButton, positive)
@@ -242,8 +244,18 @@ def test_styled_confirmation_order_and_safe_default(qapp, positive, negative):
         style_message_box(box)
         box.show()
         qapp.processEvents()
-        assert box.button(yes).x() > box.button(cancel).x()
-        assert box.defaultButton() is box.button(cancel)
+        primary, secondary = box.button(yes), box.button(cancel)
+        assert primary.x() > secondary.x()
+        assert box.defaultButton() is secondary
+
+        def fill(button):
+            image = button.grab().toImage()
+            return image.pixelColor(image.width() // 2, image.height() // 6)
+
+        colors = tokens()
+        assert fill(primary) in (QColor(colors["accent"]), QColor(colors["accentHover"]))
+        assert fill(secondary) in (QColor(colors["surface"]), QColor(colors["surfaceHover"]))
+
         QTest.keyClick(box, Qt.Key.Key_Return)
         assert not box.isVisible()
         assert box.clickedButton() is box.button(cancel)

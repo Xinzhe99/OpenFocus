@@ -284,12 +284,18 @@ def get_app_light_style() -> str:
 
 def _message_box_qss(theme: str, font_size=FONT["body"]) -> str:
     t, r, s, f = palette(theme), RADIUS, SPACE, ui_font_sizes(font_size)
+    button = "QMessageBox QPushButton"
+    primary = f'{button}[confirmationPrimary="true"]'
+    secondary = f'{button}[confirmationPrimary="false"]'
     return _rules([
         _dialog_base_rule("QMessageBox", t, f["body"]),
         ("QMessageBox QLabel", f"color: {t['text']}; background: transparent;"),
-        *_surface_button_rules("QMessageBox QPushButton", t, r["sm"], f"{s['xs'] + 2}px {s['lg']}px", extra="min-width: 72px;", include_pressed=False, include_disabled=False),
-        ("QMessageBox QPushButton:default", f"background-color: {t['accent']}; color: {t['textOnAccent']}; border-color: transparent;"),
-        ("QMessageBox QPushButton:default:hover", f"background-color: {t['accentHover']};"),
+        *_surface_button_rules(button, t, r["sm"], f"{s['xs'] + 2}px {s['lg']}px", extra="min-width: 72px;", include_pressed=False, include_disabled=False, focus=True),
+        (f"{button}:default, {primary}", f"background-color: {t['accent']}; color: {t['textOnAccent']}; border-color: transparent;"),
+        (f"{button}:default:hover, {primary}:hover", f"background-color: {t['accentHover']};"),
+        (f"{secondary}:default", f"background-color: {t['surface']}; color: {t['text']}; border-color: {t['controlBorder']};"),
+        (f"{secondary}:default:hover", f"background-color: {t['surfaceHover']};"),
+        (f"{secondary}:focus", f"border-color: {t['borderFocus']}; outline: none;"),
     ])
 
 
