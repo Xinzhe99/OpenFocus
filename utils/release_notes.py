@@ -9,6 +9,56 @@ import re
 LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl")
 
 RELEASE_NOTES = {
+    "2.1.6": {
+        "en": """- Drag the source or result image to pan. Hold still to open the magnifier. On supported touchpads, scroll with two fingers to pan the main canvases, Wipe, and Method Compare. Hold Ctrl while scrolling to zoom.
+- The downsampling preview shows the resized image inside the original frame. Confirmation dialogs use a consistent button order and highlight the affirmative action.
+- Registered Retouch source frames preserve black image areas. Source previews appear while progressive JPEG stacks load.
+- Eligible OpenFocus 2.1.5 installations on Windows x64, macOS with Apple silicon, and Linux x86-64 can update in the app with a smaller download. The full package is downloaded if the incremental update is unavailable or incompatible.""",
+        "zh": """- 直接拖动源图或输出图即可平移，按住不动可打开放大镜。在支持的触摸板上，双指滚动可平移主画布、卷帘对比和方法对比。按住 Ctrl 滚动可缩放。
+- 下采样预览在原始画框内显示缩小后的图像。确认对话框统一按钮顺序，并突出确认操作。
+- 修饰工具保留配准源帧中的黑色图像区域。加载渐进式 JPEG 图像栈时即可看到源图预览。
+- Windows x64、Apple 芯片 Mac 和 Linux x86-64 上符合条件的 OpenFocus 2.1.5 可在应用内下载体积更小的增量包。增量包不可用或不兼容时，应用会下载完整包。""",
+        "ja": """- 元画像や結果画像をドラッグすると表示位置を移動でき、動かさずに押し続けると拡大鏡が開きます。対応するタッチパッドでは、2 本指のスクロールでメインキャンバス、ワイプ比較、方式比較を移動でき、Ctrl キーを押しながらスクロールするとズームできます。
+- ダウンサンプリングのプレビューでは、縮小後の画像を元の画像枠内に表示します。確認ダイアログのボタン順を統一し、確定するボタンを強調しました。
+- レタッチで位置合わせ済みの元画像に含まれる黒い領域を保持します。プログレッシブ JPEG のスタックを読み込みながらプレビューを表示します。
+- 対応する Windows x64、Apple シリコン搭載 Mac、Linux x86-64 の OpenFocus 2.1.5 では、アプリ内でダウンロード容量の小さい差分更新を利用できます。差分更新が利用できない場合や互換性がない場合は、完全版をダウンロードします。""",
+        "es": """- Arrastra la imagen de origen o el resultado para desplazar la vista. Mantén pulsado sin mover el puntero para abrir la lupa. En paneles táctiles compatibles, desplaza dos dedos para mover los lienzos principales y las vistas de comparación. Mantén pulsada Ctrl al desplazar para cambiar el zoom.
+- La vista previa de reducción muestra la imagen redimensionada dentro del marco original. Los cuadros de confirmación mantienen el mismo orden de botones y resaltan la acción afirmativa.
+- El retoque conserva las zonas negras en las imágenes de origen alineadas. Las vistas previas aparecen mientras se cargan las pilas de JPEG progresivo.
+- Las instalaciones compatibles de OpenFocus 2.1.5 en Windows x64, macOS con Apple Silicon y Linux x86-64 pueden actualizarse desde la aplicación con una descarga más pequeña. Si la actualización incremental no está disponible o es incompatible, se descarga el paquete completo.""",
+        "de": """- Ziehen am Quell- oder Ergebnisbild verschiebt die Ansicht. Gedrückthalten ohne Bewegung öffnet die Lupe. Auf unterstützten Touchpads verschiebt Scrollen mit zwei Fingern die Hauptansichten, den Wischvergleich und den Methodenvergleich. Scrollen mit gedrückter Strg-Taste ändert den Zoom.
+- Die Vorschau für die Bildverkleinerung zeigt das verkleinerte Bild im ursprünglichen Rahmen. Bestätigungsdialoge verwenden eine einheitliche Schaltflächenreihenfolge und heben die bestätigende Aktion hervor.
+- Die Retusche erhält schwarze Bildbereiche in ausgerichteten Quellbildern. Vorschaubilder erscheinen bereits beim Laden von Stapeln aus progressiven JPEG-Dateien.
+- Geeignete OpenFocus-2.1.5-Installationen unter Windows x64, macOS mit Apple-Chip und Linux x86-64 können sich in der App mit einem kleineren Download aktualisieren. Ist das inkrementelle Update nicht verfügbar oder nicht kompatibel, wird das vollständige Paket heruntergeladen.""",
+        "fr": """- Faites glisser l’image source ou le résultat pour déplacer la vue. Maintenez la pression sans bouger pour ouvrir la loupe. Sur les pavés tactiles compatibles, le défilement à deux doigts déplace les vues principales, la comparaison par volet et la comparaison des méthodes. Maintenez Ctrl enfoncée pour zoomer en défilant.
+- L’aperçu de la réduction affiche l’image redimensionnée dans le cadre d’origine. Les boîtes de confirmation conservent le même ordre des boutons et mettent en évidence l’action de confirmation.
+- La retouche préserve les zones noires des images sources alignées. Les aperçus des sources s’affichent pendant le chargement des piles de JPEG progressifs.
+- Les installations compatibles d’OpenFocus 2.1.5 sous Windows x64, macOS avec puce Apple et Linux x86-64 peuvent se mettre à jour depuis l’application avec un téléchargement plus léger. Le paquet complet est téléchargé si la mise à jour incrémentielle est indisponible ou incompatible.""",
+        "ru": """- Перетаскивайте исходное изображение или результат, чтобы сместить вид. Нажмите и удерживайте указатель неподвижно, чтобы открыть лупу. На поддерживаемых сенсорных панелях прокрутка двумя пальцами смещает основные виды, сравнение со шторкой и сравнение методов. Прокрутка с нажатой Ctrl меняет масштаб.
+- Предпросмотр уменьшения показывает уменьшенное изображение в исходной рамке. В диалогах подтверждения кнопки расположены в едином порядке, а действие подтверждения выделено.
+- Ретушь сохраняет чёрные области в выровненных исходных кадрах. Предпросмотры появляются во время загрузки стека прогрессивных JPEG.
+- Совместимые установки OpenFocus 2.1.5 на Windows x64, macOS с чипом Apple и Linux x86-64 можно обновить из приложения с меньшим объёмом загрузки. Если инкрементальное обновление недоступно или несовместимо, приложение загрузит полный пакет.""",
+        "ko": """- 원본 또는 결과 이미지를 끌어 화면을 이동합니다. 누른 채 움직이지 않으면 돋보기가 열립니다. 지원되는 터치패드에서는 두 손가락 스크롤로 기본 캔버스, 와이프 비교 및 방법 비교 화면을 이동하고, Ctrl 키를 누른 채 스크롤하여 확대하거나 축소할 수 있습니다.
+- 다운샘플링 미리 보기는 원래 프레임 안에 크기를 줄인 이미지를 표시합니다. 확인 대화상자의 버튼 순서를 통일하고 확인 동작을 강조했습니다.
+- 리터치에서 정합된 원본 프레임의 검은 영역을 유지합니다. 프로그레시브 JPEG 스택을 불러오는 동안 원본 미리 보기가 표시됩니다.
+- Windows x64, Apple Silicon Mac, Linux x86-64의 지원되는 OpenFocus 2.1.5 설치에서는 앱 안에서 더 작은 파일을 내려받아 업데이트할 수 있습니다. 증분 업데이트를 사용할 수 없거나 호환되지 않으면 전체 패키지를 내려받습니다.""",
+        "pt": """- Arraste a imagem de origem ou o resultado para deslocar a visualização. Mantenha pressionado sem mover o ponteiro para abrir a lupa. Em touchpads compatíveis, role com dois dedos para mover as telas principais, a comparação por cortina e a comparação de métodos. Role com Ctrl pressionado para ajustar o zoom.
+- A prévia da redução mostra a imagem redimensionada dentro do quadro original. Os diálogos de confirmação têm a mesma ordem de botões e destacam a ação de confirmação.
+- O retoque preserva as áreas pretas nas imagens de origem alinhadas. As prévias aparecem durante o carregamento de pilhas de JPEG progressivo.
+- As instalações compatíveis do OpenFocus 2.1.5 no Windows x64, macOS com Apple Silicon e Linux x86-64 podem ser atualizadas pelo aplicativo com um download menor. O pacote completo é baixado se a atualização incremental estiver indisponível ou for incompatível.""",
+        "it": """- Trascina l’immagine sorgente o il risultato per spostare la vista. Tieni premuto senza muovere il puntatore per aprire la lente. Sui touchpad compatibili, scorri con due dita per spostare le viste principali, il confronto a tendina e il confronto dei metodi. Scorri tenendo premuto Ctrl per regolare lo zoom.
+- L’anteprima della riduzione mostra l’immagine ridimensionata all’interno del riquadro originale. Le finestre di conferma mantengono lo stesso ordine dei pulsanti ed evidenziano l’azione di conferma.
+- Il ritocco conserva le aree nere delle immagini sorgente allineate. Le anteprime compaiono durante il caricamento di stack di JPEG progressivi.
+- Le installazioni compatibili di OpenFocus 2.1.5 su Windows x64, macOS con chip Apple e Linux x86-64 possono aggiornarsi dall’app con un download più piccolo. Se l’aggiornamento incrementale non è disponibile o è incompatibile, viene scaricato il pacchetto completo.""",
+        "nl": """- Sleep het bron- of resultaatbeeld om de weergave te verschuiven. Houd stil ingedrukt om het vergrootglas te openen. Op ondersteunde touchpads verschuift scrollen met twee vingers de hoofdweergaven, de schuifvergelijking en de methodevergelijking. Houd Ctrl ingedrukt tijdens het scrollen om te zoomen.
+- Het voorbeeld van de verkleining toont de verkleinde afbeelding in het oorspronkelijke kader. Bevestigingsvensters gebruiken dezelfde knopvolgorde en markeren de bevestigingsactie.
+- Retoucheren behoudt zwarte gebieden in uitgelijnde bronbeelden. Voorbeelden van de bronbeelden verschijnen tijdens het laden van stapels progressieve JPEG-bestanden.
+- Geschikte installaties van OpenFocus 2.1.5 op Windows x64, macOS met Apple silicon en Linux x86-64 kunnen vanuit de app bijwerken met een kleinere download. Als de incrementele update niet beschikbaar of niet compatibel is, wordt het volledige pakket gedownload.""",
+        "pl": """- Przeciągnij obraz źródłowy lub wynik, aby przesunąć widok. Przytrzymaj przycisk bez poruszania wskaźnikiem, aby otworzyć lupę. Na obsługiwanych gładzikach przewijanie dwoma palcami przesuwa główne widoki, porównanie z przesuwaną linią i porównanie metod. Przewijaj z wciśniętym Ctrl, aby zmienić powiększenie.
+- Podgląd zmniejszania pokazuje pomniejszony obraz w jego oryginalnej ramce. Okna potwierdzenia mają stałą kolejność przycisków i wyróżniają akcję potwierdzającą.
+- Retusz zachowuje czarne obszary w wyrównanych obrazach źródłowych. Podglądy pojawiają się podczas wczytywania stosów progresywnych plików JPEG.
+- Zgodne instalacje OpenFocus 2.1.5 w systemach Windows x64, macOS z układem Apple i Linux x86-64 można zaktualizować z aplikacji, pobierając mniejszy pakiet. Gdy aktualizacja przyrostowa jest niedostępna lub niezgodna, aplikacja pobiera pełny pakiet.""",
+    },
     "2.1.5": {
         "en": """- The desktop app shows service announcements and release recommendations. Signed-in users can review and accept updated terms when the service requires it.
 - A crash report prompt appears once per incident and stops appearing after a normal exit.
