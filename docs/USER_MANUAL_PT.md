@@ -21,9 +21,29 @@
 
 ---
 
+## Comece aqui: sua primeira foto em 3 minutos
+
+Você não precisa ler o manual inteiro. Comece por esta seção e consulte o resto quando precisar.
+
+**O que o OpenFocus faz?** Você fotografa o mesmo assunto muitas vezes, e em cada foto apenas uma pequena parte está nítida. O OpenFocus encontra a parte nítida de cada foto e as combina em uma única imagem nítida em toda parte.
+
+Coloque na mesma pasta pelo menos duas fotos do mesmo assunto, cada uma com o foco ajustado para uma distância diferente. Abra o OpenFocus e, se aparecer a solicitação, escolha **Iniciar teste de 3 dias** ou entre na sua conta. Na tela de boas-vindas, escolha **Abrir área de trabalho**.
+
+**Seu primeiro resultado em 5 passos:**
+
+1. Arraste a pasta para a área de trabalho, selecione **Pilha de imagens única (carregar como uma pilha)** e clique em **OK**. Em **Configurações de redução**, mantenha a escala de carregamento padrão e clique em **OK**.
+2. Escolha um método de fusão no painel da direita. Na primeira vez, basta o padrão **OpenFocus B**.
+3. Deixe o alinhamento (alinhar as fotos umas às outras) no padrão **ECC**.
+4. Clique em **Iniciar renderização** e aguarde o término.
+5. Selecione o resultado na lista de saída à direita e salve com **Arquivo → Salvar**.
+
+**Por enquanto você pode pular:** as configurações avançadas dos capítulos 7 e 11, a explicação dos métodos no capítulo 8, a linha de comando no capítulo 14 e o apêndice.
+
+**Alguns termos:** uma foto individual é um **quadro**, um conjunto de fotos é uma **pilha**, alinhar as fotos é **registro** e calcular o resultado é **renderizar**.
+
 ## 1. Introdução
 
-O OpenFocus é um aplicativo desktop profissional de fusão de imagens multifoco, voltado a pesquisadores, engenheiros e profissionais de processamento de imagens. Ele processa sequências de imagens com diferentes planos de foco usando algoritmos avançados de registro e fusão, e gera imagens completamente nítidas com profundidade de campo total.
+O OpenFocus combina muitas fotos do mesmo assunto em uma única imagem nítida em toda parte: cada foto está nítida em apenas uma parte, e o software junta as partes nítidas. Microscopia, fotos macro de insetos e inspeção industrial usam essa técnica, chamada empilhamento de foco. Para começar, você não precisa entender como ela funciona: siga os 5 passos acima e consulte os capítulos abaixo só quando precisar.
 
 ### Principais recursos
 
