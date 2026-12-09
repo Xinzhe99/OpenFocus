@@ -1223,6 +1223,13 @@ def imwrite_auto(
     jpeg_exts = ('.jpg', '.jpeg', '.jpe', '.jfif')
     meta = (export_exif(embed) if not strip_exif and page_metadata is None
             and ext in ('.png', '.tif', '.tiff') + jpeg_exts else None)
+    # WebP embeds EXIF through Pillow below; give it the same sanitized
+    # subset as PNG/TIFF/JPEG instead of the loader's raw bytes, which for
+    # JPEG sources still carry MakerNotes and source pixel-layout tags.
+    webp_exif = b""
+    if ext == ".webp" and embed:
+        webp_meta = export_exif(embed)
+        webp_exif = webp_meta.tobytes() if webp_meta else b""
     if pages is not None:
         if image is not None or ext not in ('.tif', '.tiff'):
             raise ValueError('TIFF pages require a TIFF destination and no single image')
@@ -1280,7 +1287,7 @@ def imwrite_auto(
                 pass
             elif ext in jpeg_exts and (bounded or advanced_jpeg):
                 _write_streamed_jpeg(handle, image, p, meta, profile, should_cancel)
-            elif ext == '.webp' and _try_fast_webp_encode(handle, image, p, embed, profile, bounded, should_cancel):
+            elif ext == '.webp' and _try_fast_webp_encode(handle, image, p, webp_exif, profile, bounded, should_cancel):
                 webp_written = True
             else:
                 if bounded:
@@ -1297,13 +1304,13 @@ def imwrite_auto(
                     _write_encoded_jpeg(handle, encoded, meta, profile, should_cancel)
                 else:
                     handle.write(encoded)
-        if not webp_written and image.dtype == np.uint8 and ext == '.webp' and (embed or profile):
+        if not webp_written and image.dtype == np.uint8 and ext == '.webp' and (webp_exif or profile):
             from PIL import Image
             with Image.open(part) as source:
                 source.load()
                 metadata = {'lossless': True}
-                if embed:
-                    metadata['exif'] = _upright_exif(embed)
+                if webp_exif:
+                    metadata['exif'] = _upright_exif(webp_exif)
                 if profile:
                     metadata['icc_profile'] = profile
                 source.save(part, **metadata)

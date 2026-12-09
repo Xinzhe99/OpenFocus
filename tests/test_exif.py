@@ -186,6 +186,22 @@ def test_16bit_export_keeps_depth_pixels_and_exif(tmp_path, monkeypatch, ext, sh
     assert ex.get_ifd(0x8825)[3] == "W"
 
 
+def test_webp_export_sanitizes_source_exif_like_png_tiff(tmp_path, monkeypatch):
+    # Loader bytes for a JPEG source are unsanitized (MakerNote, source
+    # pixel-layout tags); PNG/TIFF/JPEG exports drop those, WebP must too.
+    monkeypatch.setattr(image_utils, "SOURCE_EXIF", _camera_exif().tobytes())
+    for params in ([], [cv2.IMWRITE_WEBP_QUALITY, 100]):
+        p = str(tmp_path / f"fused-{len(params)}.webp")
+        assert image_utils.imwrite_auto(p, _blocks(), params)
+        ex = _read_back(p)
+        assert ex[271] == "OM Digital Solutions" and ex[274] == 1
+        assert 256 not in ex and 273 not in ex
+        sub = ex.get_ifd(0x8769)
+        assert sub[0x9003] == "2026:10:15 18:21:27"
+        assert 0x927C not in sub
+        assert ex.get_ifd(0x8825)[3] == "W"
+
+
 def test_gps_stub_dropped_and_empty_exif_writes_plain_file(monkeypatch, tmp_path):
     ex = _camera_exif()
     ex[0x8825] = {0: b"\x02\x03\x00\x00", 1: "N", 3: "W"}
