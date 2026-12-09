@@ -22,30 +22,47 @@
 
 ---
 
+## Start here: your first photo in 3 minutes
+
+You do not need to read this whole manual first. Start with this section; look up the rest only when you need it.
+
+**What does OpenFocus do?** You take many photos of the same subject, and each photo is sharp in only one small part. OpenFocus finds the sharp part of every photo and combines them into one photo that is sharp everywhere.
+
+**Making your first result takes 5 steps:**
+
+1. Drag a photo folder into the window, or choose **File → Open Folder**.
+2. Pick a fusion method in the right panel. For your first try, keep the default, **OpenFocus B**.
+3. Leave alignment (lining the photos up) on the default, **ECC**. Choose **No alignment** only if the photos already line up perfectly.
+4. Click **Start Render** and wait for it to finish.
+5. Select the result in the output list on the right and choose **File → Save**.
+
+**You can skip for now:** the advanced alignment settings in Chapter 7, how each method works in Chapter 8, Advanced Settings in Chapter 11, the command line in Chapter 14, and the appendix.
+
+**A few words used in this manual:** one photo you took is called a **frame**, a set of photos is a **stack**, lining photos up is called **alignment** (registration), and computing the result is called **rendering**. The appendix has a plain-English glossary.
+
 ## 1. Introduction
 
-OpenFocus is a professional multi-focus image fusion desktop application designed for researchers, engineers, and image processing professionals. The software processes multi-focus image sequences using advanced registration and fusion algorithms to generate all-in-focus images with full depth of field.
+OpenFocus combines many photos of the same subject into one photo that is sharp everywhere: each photo is sharp in only one part, and the software stitches the sharp parts together. Microscopy, macro photos of insects, and industrial inspection all use this technique, called focus stacking. You do not need to understand how it works to start: follow the 5 steps above, and look up the chapters below only when you need them.
 
-### Key Features
+### What it can do
 
-- **Multi-Focus Image Fusion**: Combine multiple images with different focus points into one fully focused image
-- **Eleven fusion methods** include Guided Filter, DCT, DTCWT, GFG-FGF, StackMFF V1–V4 and OpenFocus A/B/C. Alignment-only mode is also available.
-- **Image Registration**: Align misaligned frames with ECC, homography, homography followed by ECC, or the fast OpenFocus aligner
-- **Auto background**: replace a messy stacked background with one real frame, and see where no frame saw the scene clearly
-- **Wipe Compare View**: Inspect alignment and compare results with an A/B divider view
-- **Project Files**: restore input references and reproducible settings; export result pixels separately
-- **Processing Templates**: save and reapply fusion, registration and resource settings to any loaded stack
-- **Multi-page TIFF**: single-file Z-stacks load page-by-page and export back into one file
-- **Depth Map**: per-pixel focus-position maps with custom pseudo-color schemes
-- **Scale Bar**: publication-grade scale bars with automatic µm/px calibration
-- **Watermark**: visible tiled attribution text burned into exported copies
-- **Crash Auto-Recovery**: the last working session is offered for restore after a crash
-- **Multi-language**: twelve UI languages — English, 中文, 日本語, Español, Deutsch, Français, Русский, 한국어, Português, Italiano, Nederlands, Polski — with automatic system-language detection
-- **Headless and Agent CLIs**: Script headless pipelines for CI, or drive a running window through the local control channel
-- **Flexible Export**: Save results as individual images, folders, or GIF animations
-- **Image Transformations**: Rotate, flip, and resize image stacks
-- **Label Addition**: Add text labels to registered and input stacks
-- **Persistent Settings**: Your preferences, language, and recently opened stacks survive restarts
+- **Combines photos into one sharp photo**: each photo is sharp in one part; the app stitches the sharp parts together.
+- **Lines photos up automatically**: handheld shots always move a little. The app nudges photos into place to avoid double images. This step is called alignment (registration) in the manual, and it is on by default.
+- **Before/after compare**: a divider line splits the original photo and the result, so you can see whether they line up (Chapter 6).
+- **Fix-ups on the result**: take pixels from the original photos to repair halos and wrong details (Chapter 10).
+- **Cleaner backgrounds**: if the background came out messy, swap in one real photo as the background (Chapter 10).
+- **Pick up where you left off**: project files remember photo order and settings; after a crash, reopening restores your last session.
+- **Reusable settings**: save a finished set of settings as a template and apply it to the next stack.
+- **Depth map**: a color picture showing which photo each spot came from; exportable as a color image or a 3D model (Chapter 4).
+- **Scale bars and watermarks**: add a length mark (for example "1 mm") or your name in text, on the exported copy only — never on your originals.
+- **Batch processing**: run many folders automatically instead of one at a time (Chapter 12).
+- **Flexible saving**: single image, a folder, a multi-page TIFF, or a GIF animation.
+- **Remembers your choices**: language, theme, and recently opened photos survive a restart. There are 12 interface languages, chosen automatically from your system language.
+- Plus rotating, flipping, and resizing a whole set of photos, and text labels (Chapters 9 and 10).
+
+There are eleven ways to combine photos (fusion methods), plus an align-only mode. You do not need to memorize their names: use the default, OpenFocus B, first. Chapter 8 starts with a table telling you which to try when the default is not good enough.
+
+There is also a command line (Chapter 14) that processes photos without clicks, for scripts and unattended runs. First-time users can skip it.
 
 ### Supported Input Formats
 
@@ -53,16 +70,10 @@ OpenFocus is a professional multi-focus image fusion desktop application designe
 - Video files: MP4, AVI, MOV, MKV, WMV, FLV and WEBM (decoded into image sequences)
 - Folders containing numbered image sequences
 - Camera RAW files (DNG, CR2/CR3, NEF, ARW, RAF, ORF, RW2, RWL, FFF, MEF, DCR and other common
-  RAW formats). Decoding uses `rawpy` (LibRaw), which `pip install openfocus`
-  installs and the Windows/macOS builds bundle.
-  Camera models and compression support depend on the installed LibRaw version.
-  RAW is decoded to a 16-bit image at its original dimensions before the
-  selected loading scale is applied: a smaller scale reduces later memory use
-  but does not eliminate the full-size decode peak. At a loading scale of 50%
-  or less, Bayer RAW is decoded at half size before the final resize, which is
-  several times faster; its pixels can differ slightly from a full-size decode
-  followed by downsampling. Grouped fusion does not support RAW.
+  RAW formats): open them directly, no conversion needed first. Which camera models work depends on the decoder, LibRaw, and the bundled installers and `pip install openfocus` already include it.
+  One practical note: RAW is decoded at full size first, then shrunk to the size you picked. Loading smaller saves memory later, but the full-size decode still needs room at that moment. Grouped fusion (Chapter 12) does not support RAW.
 
+**Advanced: multi-channel microscope photos (OME-TIFF).** Skip this for ordinary photos; read on only if your microscopy software exported files like this.
 Open microscopy OME-TIFF files from **Open Image Frames** or drag them into the
 workspace. The grouping preview shows the channel names, time points, Z plane
 count and available calibration for each series. **Process Groups** fuses only
@@ -78,6 +89,8 @@ there again. Scroll to size the brush, hold Ctrl while scrolling to zoom, and
 hold Space while dragging to pan. Each source frame keeps its own mask in the
 project. If masks overlap on every contributing frame, erase part of a mask to
 leave a source for those pixels.
+
+**Advanced: PNG photos with a transparent background.** Skip this for ordinary photos. The rules below are checked exactly; anything that does not match is reported, never guessed:
 
 Transparent PNG stacks can be fused in the desktop application, desktop batch
 processing, or the command-line interface, without grouped fusion. Every frame
@@ -114,6 +127,8 @@ In **Save As**, ordinary TIFF saves the result as a single image; layered TIFF i
 ---
 
 ## 2. Getting Started
+
+> **What this chapter does:** installs and opens the app. For a first try, the 5 steps at the top and at the end of this chapter are enough; the account and install details are for when you need them.
 
 ### Downloading and Starting the Application
 
@@ -178,16 +193,17 @@ open the link on the same computer.
 While a sign-in is pending, choose another method or select the same method
 again to retry. The previous desktop sign-in attempt is canceled.
 
-### Quick Start Workflow
+### Five steps to your first photo
 
-1. Import your image sequence (File → Open Folder or drag-and-drop)
-2. Choose a fusion method in the right panel
-3. Registration starts on **ECC**; choose **No alignment** if the frames are
-   already aligned
-4. Open **Parameters** for the selected method if you need to adjust its settings
-5. *(optional)* Open **Live Preview** in the action bar to tune OpenFocus A/B/C on a reduced color preview
-6. Click "Start Render" to begin processing
-7. Export your results
+This is the same set of steps as "Start here" at the top, repeated here so you can follow it in place:
+
+1. **Add your photos**: drag a photo folder into the window, or choose **File → Open Folder**.
+2. **Pick a method**: choose a fusion method on the right. For a first try, keep the default, OpenFocus B.
+3. **Line up**: leave alignment on the default, ECC. Choose "No alignment" only if the photos already sit perfectly still.
+4. **Start**: click **Start Render** and wait. To preview roughly first, use **Live Preview** in the action bar to try OpenFocus A/B/C on a small color preview.
+5. **Save**: select the result in the output list on the right and choose **File → Save**.
+
+If a setting looks off, do not tweak things at random: Chapter 16 tells you, problem by problem (blurry, doubled, slow), what to try in order.
 
 ---
 
@@ -234,7 +250,11 @@ Results with automatic repair data can export a defect map in source coordinates
 can export a color PNG or a 32-bit floating-point TIFF of the original normalized focus positions.
 The TIFF stores positions from 0 to 1 in processing order and uses NaN for invalid pixels.
 
-**Tools → Stitch Images (Experimental)** is disabled by default. In **Settings → Advanced Settings… → General**, check **Enable experimental features** and click **OK**. Open the stitching workspace to arrange and blend images or import a calibrated microscope scan.
+### Advanced: stitching many photos into one big photo (experimental)
+
+This has nothing to do with combining one set of photos, and first-time users can skip it. It places photos taken at different positions side by side into one large picture, for example a whole microscope slide.
+
+**Tools → Stitch Images (Experimental)** is disabled by default. First go to **Settings → Advanced Settings… → General**, check **Enable experimental features**, and click **OK**. Then open the stitching workspace to arrange and blend images, or import a calibrated microscope scan. Details:
 
 The **Project assistant** tab gathers import, alignment and control points;
 **Source images** holds the list, grid and manual placement; **Panorama editor**
@@ -377,6 +397,8 @@ project and cannot be recovered by resetting.
 ---
 
 ## 4. Importing Images and Video
+
+> **What this chapter does:** puts your photos or video into the app. **Read it when:** before making any result, or when you want to add more photos.
 
 ### Opening an Image Folder
 
@@ -781,6 +803,8 @@ To remove all loaded images, go to **File → Clear Stack** or press `Ctrl+W`.
 
 ## 5. Viewing and Navigating Images
 
+> **What this chapter does:** looks through every original photo and zooms in on details. **Read it when:** you want to check which photo is sharpest, or suspect a wrong frame was used.
+
 ### Navigating the Image Stack
 
 - **Slider**: Drag the slider below the source panel to scroll through frames
@@ -835,6 +859,8 @@ When you navigate in the source panel, the result panel shows the corresponding 
 
 ## 6. Wipe Compare View
 
+> **What this chapter does:** compares an original photo and a result side by side, split down the middle. **Read it when:** the result looks misaligned or ghosted, or you are choosing between two results.
+
 The Wipe view overlays two images in a single frame with a draggable vertical divider, making misalignments and quality differences directly visible across the split.
 
 ### Opening the Wipe View
@@ -881,7 +907,9 @@ Wipe mode and ROI mode share the result panel, so entering one exits the other. 
 
 ## 7. Image Registration
 
-Image registration corrects spatial misalignment between frames in your image stack. This is essential when images have slight shifts or perspective changes.
+> **What "alignment" means:** moving the photos so they line up on top of each other. **Read it when:** results look ghosted or shifted. For a first result, keep the default and skip ahead.
+
+Alignment (registration) lines your photos up: handheld shots shift and tilt a little each time, and the app nudges them into the same position before combining. Without it, the result shows double images (ghosting). For a first result, keep the default ECC and come back here only if the result looks doubled.
 
 Hover over an output to see the registration device and the fusion device.
 The details also identify GPU-assisted ECC resizing and registration reused
@@ -894,44 +922,26 @@ For **Homography**, **OpenFocus alignment**, or **Homography → ECC**, go to
 **Settings → Advanced Settings → General**, check **Enable legacy features**, and click **OK**.
 An older project or template keeps its saved alignment choice and parameters. Its archived method stays locked until you enable legacy features. Turning legacy features off while the workspace uses an archived method switches that workspace to ECC.
 
-#### ECC (Enhanced Correlation Coefficient)
+#### ECC (default — try this first)
 
-- Uses optimization to find the best alignment based on correlation
-- Suitable for subtle misalignments
-- Provides sub-pixel accuracy
-- Slower than Homography but more precise
-- During desktop fusion, ECC can relax the scale limit when a larger
-  transform has strong correlation and enough image overlap. If ECC cannot
-  use a transform, fusion keeps the frame at the previous frame's cumulative
-  transform. The result details show the fallback and its reason.
+Nudges one frame at a time until it lines up with the reference frame. Good for the small movements of handheld shots; more accurate, a bit slower.
 
-#### Homography
+Advanced note: during desktop fusion, ECC can relax its scale limit when a larger shift matches well and overlaps enough. If no usable alignment is found, the frame is kept at the previous frame's place and fusion continues; the result details name the fallback and why.
 
-- Based on feature point matching (SIFT/ORB features)
-- Handles larger geometric transformations
-- Faster than ECC for initial alignment
-- Good for images with significant perspective changes
+#### Homography (advanced)
 
-#### OpenFocus (fast)
+Finds matching features in the photos first, then straightens each photo. Faster than ECC at first alignment when there is a clear perspective change (for example, shooting a tabletop at an angle). If there are few clear features, use ECC instead.
 
-- Bounded similarity alignment (translation + rotation + scale) with auto-crop.
-- Searches sampled image differences and warps with Lanczos interpolation.
-  The translation search range defaults to 3% of the frame size and can be
-  changed with `--align-shift-limit`. Successive estimates can accumulate beyond
-  that range; it is not a guaranteed rejection threshold.
-- For non-rigid or extreme geometry, pick ECC or Homography instead
-- Desktop registration stops the affected stack if a frame is rejected. Read the frame and reason in the error message and inspect that source image before retrying. Frames are numbered from 1 in the processed stack. Their
-  geometry defaults to frame 1 and successive estimates follow the adjacent
-  aligned frame. Low texture, repeated patterns, occlusion, large motion, or
-  focus changes can still produce an inaccurate match without an error.
-  Inspect the result.
+#### OpenFocus (fast, advanced)
+
+Only moves photos sideways, rotates them, and scales them, and crops the edges automatically. Fast, for modest misalignment.
+The sideways search range defaults to 3% of the frame size and can be changed with `--align-shift-limit`; this is not a safety guarantee, and steps can add up beyond it. For strongly warped photos, pick ECC or Homography instead.
+
+The details below are only needed for error messages or command-line use:
+
+- If alignment rejects a frame, desktop registration stops that stack. Read the frame number and reason in the error message, check that source photo, and retry. Frames are numbered from 1 in processing order. Geometry defaults to frame 1; later frames are compared with the previous aligned frame. Low texture, repeated patterns, blocked views, large moves, or focus changes can still cause a wrong match with no error, so inspect the result.
 - The CLI defaults to `continue`. Use `--align openfocus --align-param 'failure_policy="fail"'` to stop the stack on a rejected frame.
-- Set **Reference frame** to a 1-based number in the included, processed stack
-  order to anchor geometry to that frame. Frame order is preserved; brightness
-  equalization uses its own reference. Every batch stack must contain that
-  number or the item fails. CLI example: `--align openfocus --align-param
-  reference_frame=3`. Choosing a reference cannot correct parallax or a poor
-  match; inspect the result.
+- Set **Reference frame** to a 1-based number in processing order to anchor alignment to that frame. Frame order is preserved; brightness equalization uses its own reference. Every batch stack must contain that number or the item fails. CLI example: `--align openfocus --align-param reference_frame=3`. A reference frame cannot fix parallax or a bad match; inspect the result.
 
 For a single, non-grouped CLI render with registration, `--alignment-report FILE` saves the per-frame results.
 
@@ -970,11 +980,31 @@ Access additional settings via **Settings → Advanced Settings → Registration
 
 ## 8. Image Fusion Methods
 
+> **What this chapter does:** picks a way to combine your photos into one. **Read it when:** the default result is not good enough, or you want to know what a method does. How each method works internally is in the appendix; you do not need it for a first try.
+
 OpenFocus A, B and C, Guided Filter, GFG-FGF, DCT and DTCWT are the stable
 fusion methods. In **Settings → Advanced Settings → General**, select
 **Enable experimental features** for StackMFF V4 or **Enable legacy features**
 for StackMFF V1/V2/V3. Use `--experimental` for V4 and `--legacy` for V1–V3 in
 the CLI. A fresh desktop profile uses **OpenFocus B** with **ECC** registration.
+
+### Which method should I pick? (plain-English version)
+
+You do not need to know what the methods are called or how they work. Pick from this table, render once, and only switch if the result is not good enough:
+
+| Your situation | Try first | Settings |
+|---|---|---|
+| First time, no idea which to pick | OpenFocus B (default) | Leave everything; just render |
+| Many photos, want it fast | Guided Filter or GFG-FGF | Leave the kernel size; raise it if the result is noisy |
+| Fine textures, hairs, small details matter | DCT | Leave the kernel size |
+| A scene with many layers of detail | DTCWT | Leave the levels (4) |
+| Want AI to choose per pixel | StackMFF V3 ("AI fusion") | Keep the default soft blend |
+| Want to try the newer experimental AI method | StackMFF V4 | First enable "Enable experimental features" in Advanced Settings; leave the rest at defaults |
+| None of the above looks right | OpenFocus A or C | Leave smoothing; A's smoothing currently has no effect |
+
+In short: **start with the default OpenFocus B, and change methods before you change settings.** For most methods, a larger setting means a smoother result with less noise but possibly softer detail — so render once and look before adjusting.
+
+The details under each method name are for when you are curious or tuning parameters. You do not need to memorize what DCT or DTCWT stand for.
 
 ### Guided Filter
 
@@ -987,56 +1017,39 @@ the CLI. A fresh desktop profile uses **OpenFocus B** with **ECC** registration.
 
 ### DCT (Discrete Cosine Transform)
 
-- **Algorithm**: Frequency-domain fusion using DCT coefficients
-- **Best for**: Texture-rich images, scientific imaging
-- **Advantages**: Preserves fine textures, mathematically sound
-- **Parameter**: Kernel size controls the processing window
+- **In one sentence**: combines the fine textures of your photos separately, for detail-rich images.
+- **Best for**: texture-rich images and scientific imaging, where fine texture must survive.
+- **Parameter**: kernel size controls the processing window; leave it at the default first.
 
 ### DTCWT (Dual-Tree Complex Wavelet Transform)
 
-- **Algorithm**: Multi-scale wavelet domain fusion
-- **Best for**: Complex scenes with multiple detail levels
-- **Advantages**: Excellent multi-scale analysis, good directionality
-- **Fusion rule**: one decision per pixel and level for all orientations and
-  colour channels (N-way, majority-consistency checked); the low-pass band
-  follows the coarsest decision instead of averaging every frame
-- **Parameter**: Wavelet levels (1–6, default 4) in the right panel. There is
-  no spatial kernel, so the kernel slider is hidden for this method.
+- **In one sentence**: splits photos into coarse and fine layers and combines each layer, for complex scenes.
+- **Best for**: scenes with many levels of detail.
+- **Parameter**: wavelet levels (1–6, default 4) in the right panel; leave at 4 first. There is no spatial kernel, so the kernel slider is hidden. The exact fusion rule is in the appendix and [FUSION_METHODS.md](FUSION_METHODS.md).
 
-### GFG-FGF (Gaussian-like Four-neighbourhood Gradient + Fast Guided Filter)
+### GFG-FGF
 
-- **Algorithm**: implementation of Fu et al. (*Laser & Optoelectronics
-  Progress*, 2024): a blur-difference focus map |I − mean(I)| is enriched
-  with the Gaussian-like four-neighbourhood gradient (GFG) operator, refined
-  by a fast guided filter, decided per pixel (ties broken by a 3×3 Sobel
-  small-region measure), and the binary decision maps are smoothed by the
-  fast guided filter again before the weighted blend.
-- **Best for**: Microscopy and images with clear focus regions
-- **Advantages**: Fast, sharp focus-region boundaries; focus and weight maps are
-  processed in bounded windows. Source data and descriptors, output, decoding
-  and working buffers still require RAM and temporary disk space as the stack
-  grows. See [GFG-FGF](FUSION_METHODS.md#gfg-fgf-memory) and [Memory](PERFORMANCE.md#memory).
-- **Parameter**: Kernel = size of the mean filter of the coarse focus map
+- **In one sentence**: guesses roughly where each photo is sharp, then builds the result from the sharpest photos; boundaries stay crisp and it is fast.
+- **Best for**: microscopy and images with clearly separate focus regions.
+- **How it works (advanced)**: implementation of Fu et al. (*Laser & Optoelectronics Progress*, 2024); the formulas are in the appendix. Focus and weight maps are processed in bounded windows, but source data, output, decoding, and working buffers still need RAM and temporary disk space that grows with the job. See [GFG-FGF](FUSION_METHODS.md#gfg-fgf-memory) and [Memory](PERFORMANCE.md#memory).
+- **Parameter**: kernel = how much area the rough focus guess looks at; leave at the default first.
 
-### StackMFF (V1, deep learning)
+### StackMFF (V1, deep learning, advanced)
 
-- **Algorithm**: a single-scale attention network blends source luma with softmax weights; Cb/Cr come from the source frame closest to the fused luma
-- **Best for**: neural fusion of a complete focus stack
-- **Advantages**: no parameters; colour stays in gamut. Fused luma is invariant to frame order; chroma may differ when source luma distances tie.
-- **Note**: about 156,172 parameters; larger stacks benefit from GPU acceleration
+- **In one sentence**: an AI scores how sharp each photo is and blends them by those scores.
+- **Good to know**: no parameters to tune and colours stay in range. Shuffling frame order does not change the brightness, though colour may differ where two frames are equally sharp. About 156,172 parameters; large stacks benefit from GPU acceleration.
 
-### StackMFF V2 (deep learning)
+### StackMFF V2 (deep learning, advanced)
 
-- **Algorithm**: a single-scale attention network normalizes the expected focus depth and samples the nearest source frame. Depth indices depend on stack order. **The frames must stay in their original focus order** — reversing is disabled for this method
-- **Depth maps**: supported; reports the sampled focal layer
-- **Best for**: continuous focus sweeps where a very small, fast model matters
+- **In one sentence**: the AI guesses which layer each spot should be in focus at, then takes the nearest photo.
+- **Important**: **keep the original focus order** — this method does not allow reversing, and frame order affects the result.
+- **Depth maps**: supported; reports the sampled focal layer.
+- **Best for**: continuous focus sweeps where a very small, fast model matters.
 - **Requirements**: ONNX Runtime and the bundled ONNX model.
 
-### StackMFF V3 (Deep Learning)
+### StackMFF V3 (Deep Learning, shown as "AI fusion")
 
-- **Algorithm**: Pixel-wise source classification (ONNX Runtime). The
-  network predicts, for every pixel, which input frame it comes from, then
-  either blends the frames by those probabilities or picks one frame
+- **In one sentence**: the AI decides, pixel by pixel, which photo each spot most likely came from, then blends by those chances or takes that photo.
 - **AI output mode** (right panel, also available for V4)
   - **Soft blend (weighted)** — default; each pixel is a probability-weighted
     mix of the frames. Smooth transitions, no hard seams; matches the paper's
@@ -1242,6 +1255,8 @@ Load at least two images, then choose **Live Preview** in the action bar. In the
 
 ## 9. Image Transformations
 
+> **What this chapter does:** rotates, flips, or shrinks the whole set of photos together. **Read it when:** photos are the wrong way up or too large and slow.
+
 ### Rotation
 
 1. Go to **Edit → Rotate and Flip**
@@ -1272,6 +1287,8 @@ Transformations are applied to the entire image stack, maintaining alignment bet
 ---
 
 ## 10. Retouching, Labels and Annotations
+
+> **What this chapter does:** fixes small flaws on a result and adds text labels, scale bars, and watermarks. **Read it when:** the result exists and you want to finish it.
 
 ### Retouching the Result (Edit → Retouch Result → Output in This Workspace…, `Ctrl+T`)
 
@@ -1483,6 +1500,8 @@ needs to be decoded, the Fit image stays visible while the decode waits.
 ---
 
 ## 11. Settings and Configuration
+
+> **What this chapter does:** changes theme, language, speed-ups, and advanced options. **Read it when:** the app is slow, runs out of memory, or you want a different look. First-time users can leave the defaults alone.
 
 In **Settings → Advanced Settings → General**, **Enable experimental features**
 unlocks experimental fusion methods. **Enable legacy features** unlocks StackMFF V1–V3 and archived alignment methods. OpenFocus remembers both preferences and checks the method's dependencies when it starts a job.
@@ -1776,6 +1795,8 @@ You can also check manually anytime via **Help → Check for Updates**.
 
 ## 12. Batch Processing
 
+> **What this chapter does:** processes many folders automatically in one go. **Read it when:** you can already make a single result and want to do batches.
+
 Process multiple folders automatically:
 
 1. Go to **Tools → Batch Processing**
@@ -1930,6 +1951,8 @@ each page's own valid RGB profile independently.
 
 ## 13. Exporting Results
 
+> **What this chapter does:** saves a result as an image file. **Read it when:** saving a finished result.
+
 Hover over an output to see whether fusion processed the whole image or used
 tiles. For tiled fusion, the details show the block size, the overlap used to
 plan the grid and the number of tiles. Aligned tile starts and image edges can
@@ -2048,6 +2071,8 @@ Cancellation or a failed write leaves an existing destination file intact.
 ---
 
 ## 14. Command Line Interface
+
+> **What this chapter does:** lets the computer process photos from typed commands instead of clicks. **Read it when:** you write scripts or want unattended batches. First-time users can skip this chapter.
 
 Installing with `pip install openfocus` includes the AI model and weights, HEIC and camera-RAW decoding. On Python 3.13+, upstream `dtcwt` is omitted because its metadata requires NumPy < 2. To enable DTCWT after installing OpenFocus, run `python -m pip install --no-deps dtcwt==0.14.0`. OpenFocus installs its prerequisites (NumPy, SciPy and six) and supplies the NumPy 2 compatibility adapter. Upstream's declared constraint remains unsatisfied, so `pip check` reports it; future upstream releases may resolve this conflict.
 
@@ -2311,6 +2336,8 @@ Exit codes: `0` success, `1` processing error, `2` usage error. Running
 
 ## 15. Keyboard Shortcuts
 
+> **What this chapter does:** lists keyboard shortcuts. **Read it when:** a button is hard to find or you want faster keyboard control.
+
 ### File Operations
 
 | Shortcut | Action |
@@ -2355,6 +2382,8 @@ On macOS, use `Command` in place of `Ctrl` for these source list shortcuts.
 ---
 
 ## 16. Troubleshooting
+
+> **What this chapter does:** fixes problems step by step. **Read it when:** the app will not open, results are blurry or ghosted, or everything is slow — check here first, then the related chapter.
 
 ### Common Issues
 
@@ -2430,7 +2459,31 @@ from source.
 
 ---
 
-## Appendix: Fusion Algorithm Details
+## Appendix A: What the words mean (plain-English glossary)
+
+Look up words here when the main text is unclear. For everyday use you only need the first rows; method names below do not need memorizing.
+
+| Word in this manual | Plain meaning |
+|---|---|
+| frame | one photo you took |
+| stack | a set of photos (for example 20 shots of the same insect) |
+| fusion | stitching the sharp part of each photo into one picture |
+| alignment / registration | nudging photos into the same position, like stacking prints; without it you get double images |
+| rendering | the actual calculation after you click "Start Render" |
+| ROI (region) | a small area you select on the picture; only that area is processed |
+| kernel size | how large an area the app looks at when judging sharpness; larger is smoother and less noisy, too large erases detail |
+| tile | a chunk cut from a big picture so it can be processed step by step within memory |
+| depth map | a map of which photo each spot came from; before calibration it is not a measured distance |
+| bit depth / 16-bit | how finely brightness steps are recorded; 16-bit keeps more shading than 8-bit, but JPG saves 8-bit |
+| EXIF | information your camera writes into the photo file, such as orientation, date, and shutter |
+| RAW | the camera's original file; most information, but it must be decoded before use |
+| Z-stack | a pile of photos taken along the near-to-far direction, common in microscopy and macro |
+| ECC, Homography, DCT, DTCWT | names of methods. You do not need the long names; Chapter 8's "Which method should I pick?" table says when to use each |
+| experimental / legacy features | features still being tried, or rarely used now; hidden by default, and everyday users do not need to enable them |
+
+## Appendix B: How the fusion methods work (advanced — skip on a first try)
+
+This part is for readers who want the background. You do not need these formulas to use the app; to choose a method, go back to the plain-English table at the start of Chapter 8. Full formulas live in [FUSION_METHODS.md](FUSION_METHODS.md).
 
 ### Guided Filter
 
