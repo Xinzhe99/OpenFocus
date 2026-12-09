@@ -30,7 +30,7 @@
     "cta_linux": "Aplicativo para Linux",
     "cta_github": "Ver no GitHub",
     "desktop_label": "Downloads estáveis para desktop:",
-    "meta": "Windows 10/11 · macOS com Apple Silicon · Linux x86-64 com aplicativo e CLI",
+    "meta": "Windows 10/11 · macOS (Apple Silicon / Intel) · Linux x86-64 com aplicativo e CLI",
     "shot_alt": "Espaço de trabalho do OpenFocus: pilha demo 2K de 29 quadros (© 悦悦GAKU) e comparação deslizante A/B."
   },
   "why": {

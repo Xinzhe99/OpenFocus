@@ -111,14 +111,30 @@ fi
 
 command -v curl >/dev/null 2>&1 || fail "curl is required"
 command -v unzip >/dev/null 2>&1 || fail "unzip is required"
-[ "$arch" = "arm64" ] || fail "macOS builds are Apple Silicon only (this machine reports $arch)"
+case "$arch" in
+  arm64|aarch64)
+    kind="macos-zip"
+    ;;
+  x86_64)
+    # Rosetta 2 on Apple Silicon reports x86_64; prefer the native arm64 build there.
+    if [ "$(sysctl -in sysctl.proc_translated 2>/dev/null || echo 0)" = "1" ]; then
+      say "Apple Silicon detected via Rosetta 2; selecting native Apple Silicon build."
+      kind="macos-zip"
+    else
+      kind="macos-intel-zip"
+    fi
+    ;;
+  *)
+    fail "unsupported macOS architecture: $arch (supported: arm64, x86_64)"
+    ;;
+esac
 
 say "Reading the latest release..."
 json=$(curl -fsSL "$API") || fail "cannot reach $SITE"
 tag=$(printf '%s' "$json" | sed -n 's/.*"tag": *"\([^"]*\)".*/\1/p' | head -1)
 [ -n "$tag" ] || fail "cannot read the latest release tag"
 
-url="$SITE/download/latest/macos-zip"
+url="$SITE/download/latest/$kind"
 dest="$HOME/Applications/OpenFocus.app"
 say "Latest release: $tag" "Download: $url" "Install to: $dest"
 [ "$DRY" = 1 ] && { say "Would download the archive, verify the app bundle, stage a complete copy," "then replace the existing app. A failed replacement restores the previous app."; exit 0; }

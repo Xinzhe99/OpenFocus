@@ -36,6 +36,13 @@ def test_localized_pages_keep_linux_download_safe_without_javascript():
         assert 'hidden' in install
         assert status['role'] == 'status'
         assert nav['data-url-linux'] == '#download'
+        assert nav['data-url-mac'] == '#download'
+        options = {attrs.get('value') for tag, attrs in elements.items if tag == 'option'}
+        assert {'macos-intel-dmg', 'macos-intel-zip'} <= options
+        kinds = {attrs.get('data-kind') for tag, attrs in elements.items if attrs.get('data-kind')}
+        assert {'macos-intel-dmg', 'macos-intel-zip'} <= kinds
+        assert any(tag == 'a' and attrs.get('href') == build_site.RELEASE['macos_intel_dmg']
+                   for tag, attrs in elements.items)
         assert 'OpenFocus-v1.77.0-linux-x86_64.tar.gz' not in page
         assert 'python3 OpenFocus/install_linux_desktop.py' in page
         assert 'pip install openfocus' in page
