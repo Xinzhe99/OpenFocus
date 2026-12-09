@@ -303,7 +303,7 @@ struct PreparedLevel {
     double H[64]{};
 };
 
-template <int P>
+template <int P, bool FAST>
 void prepare_level_impl(
     const GrayView& tpl,
     int y0,
@@ -485,7 +485,7 @@ struct IcPassAccum {
     double oob_jt[P]{};
 };
 
-template <int P>
+template <int P, bool FAST>
 IcPassAccum<P> ic_pass_impl(
     const PreparedLevel& lvl,
     const GrayView& src,
@@ -528,6 +528,110 @@ IcPassAccum<P> ic_pass_impl(
             double rs_iw = 0.0;
             double rs_iw2 = 0.0;
             double rs_tiw = 0.0;
+
+            if constexpr (FAST) {
+                float sx, sy, dsx, dsy, den_f = 0.0f, d_den_f = 0.0f, nsx_f = 0.0f, nsy_f = 0.0f, d_nsx_f = 0.0f, d_nsy_f = 0.0f;
+                if constexpr (P == 6) {
+                    sx = static_cast<float>((m00 * u0 + m01 * v + m02) * s + cx);
+                    sy = static_cast<float>((m10 * u0 + m11 * v + m12) * s + cy);
+                    dsx = static_cast<float>(m00);
+                    dsy = static_cast<float>(m10);
+                } else {
+                    const double d_den = m20 * inv_s;
+                    const double d_nsx = m00 + cx * d_den;
+                    const double d_nsy = m10 + cy * d_den;
+                    den_f = static_cast<float>(m20 * u0 + m21 * v + m22);
+                    nsx_f = static_cast<float>((m00 * u0 + m01 * v + m02) * s + cx * den_f);
+                    nsy_f = static_cast<float>((m10 * u0 + m11 * v + m12) * s + cy * den_f);
+                    d_den_f = static_cast<float>(d_den);
+                    d_nsx_f = static_cast<float>(d_nsx);
+                    d_nsy_f = static_cast<float>(d_nsy);
+                    sx = nsx_f / den_f;
+                    sy = nsy_f / den_f;
+                }
+                float uf = static_cast<float>(u0);
+                const float inv_sf = static_cast<float>(inv_s);
+                const float vf = static_cast<float>(v);
+                const float w_max_f = static_cast<float>(w_max);
+                const float h_max_f = static_cast<float>(h_max);
+                for (int rx = 0; rx < rw; ++rx) {
+                    const float t0 = t0_row[rx];
+                    const float gx = gx_row[rx];
+                    const float gy = gy_row[rx];
+                    bool valid = true;
+                    if constexpr (P == 8) {
+                        if (!all_in && !(den_f > 1e-7f)) {
+                            valid = false;
+                        }
+                    }
+                    if (valid && !all_in && !(sx >= 0.0f && sx <= w_max_f && sy >= 0.0f && sy <= h_max_f)) {
+                        valid = false;
+                    }
+                    if (valid) {
+                        int ix = static_cast<int>(sx);
+                        int iy = static_cast<int>(sy);
+                        if (ix >= w - 1) ix = w - 2; else if (ix < 0) ix = 0;
+                        if (iy >= h - 1) iy = h - 2; else if (iy < 0) iy = 0;
+                        const float fx = sx - static_cast<float>(ix);
+                        const float fy = sy - static_cast<float>(iy);
+                        const float* p0 = src.data + static_cast<int64_t>(iy) * w + ix;
+                        const float* p1 = p0 + w;
+                        const float iw = (p0[0] + fx * (p0[1] - p0[0])) * (1.0f - fy)
+                                       + (p1[0] + fx * (p1[1] - p1[0])) * fy;
+                        const float gxw = gx * iw;
+                        const float gyw = gy * iw;
+                        rs_iw += static_cast<double>(iw);
+                        rs_iw2 += static_cast<double>(iw) * static_cast<double>(iw);
+                        rs_tiw += static_cast<double>(t0) * static_cast<double>(iw);
+                        float J[P];
+                        if constexpr (P == 6) {
+                            J[0] = gxw * uf; J[1] = gyw * uf; J[2] = gxw * vf;
+                            J[3] = gyw * vf; J[4] = gxw;      J[5] = gyw;
+                        } else {
+                            const float guvw = gxw * uf + gyw * vf;
+                            J[0] = gxw * uf; J[1] = gyw * uf; J[2] = -uf * guvw;
+                            J[3] = gxw * vf; J[4] = gyw * vf; J[5] = -vf * guvw;
+                            J[6] = gxw;      J[7] = gyw;
+                        }
+                        for (int k = 0; k < P; ++k) {
+                            local.raw_g[k] += static_cast<double>(J[k]);
+                        }
+                        local.cnt += 1;
+                    } else {
+                        float J[P];
+                        if constexpr (P == 6) {
+                            J[0] = gx * uf; J[1] = gy * uf; J[2] = gx * vf;
+                            J[3] = gy * vf; J[4] = gx;      J[5] = gy;
+                        } else {
+                            const float guv = gx * uf + gy * vf;
+                            J[0] = gx * uf; J[1] = gy * uf; J[2] = -uf * guv;
+                            J[3] = gx * vf; J[4] = gy * vf; J[5] = -vf * guv;
+                            J[6] = gx;      J[7] = gy;
+                        }
+                        local.oob_t += static_cast<double>(t0);
+                        local.oob_t2 += static_cast<double>(t0) * static_cast<double>(t0);
+                        for (int k = 0; k < P; ++k) {
+                            local.oob_j[k] += static_cast<double>(J[k]);
+                            local.oob_jt[k] += static_cast<double>(J[k]) * static_cast<double>(t0);
+                        }
+                    }
+                    if constexpr (P == 6) {
+                        sx += dsx;
+                        sy += dsy;
+                    } else {
+                        nsx_f += d_nsx_f;
+                        nsy_f += d_nsy_f;
+                        den_f += d_den_f;
+                        sx = nsx_f / den_f;
+                        sy = nsy_f / den_f;
+                    }
+                    uf += inv_sf;
+                }
+                local.sum_iw += rs_iw;
+                local.sum_iw2 += rs_iw2;
+                local.sum_tiw += rs_tiw;
+                continue;
+            }
 
             if constexpr (P == 6) {
                 double sx = (m00 * u0 + m01 * v + m02) * s + cx;
@@ -756,7 +860,7 @@ IcPassAccum<P> ic_pass_impl(
     return tot;
 }
 
-template <int P>
+template <int P, bool FAST>
 void solve_level_impl(
     const GrayView& tpl,
     const GrayView& src,
@@ -782,7 +886,7 @@ void solve_level_impl(
     }
 
     PreparedLevel lvl;
-    prepare_level_impl<P>(tpl, y0, y1, x0, x1, cx, cy, s, inv_s, num_threads, lvl);
+    prepare_level_impl<P, FAST>(tpl, y0, y1, x0, x1, cx, cy, s, inv_s, num_threads, lvl);
     if (lvl.norm_T2 <= 1e-12) {
         return;
     }
@@ -857,7 +961,7 @@ void solve_level_impl(
         }
 
         const bool vector_pass = iter_all_in && use_avx2;
-        auto acc = ic_pass_impl<P>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
+        auto acc = ic_pass_impl<P, FAST>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
                                    iter_all_in, vector_pass, num_threads);
         if (acc.cnt * 4 < n_pix || acc.cnt <= 0) {
             break;
@@ -866,7 +970,7 @@ void solve_level_impl(
         double mean_iw = acc.sum_iw / n_f;
         double var_iw = acc.sum_iw2 - acc.sum_iw * mean_iw;
         if (vector_pass && std::abs(var_iw - min_variance) <= variance_error_scale * acc.sum_iw2) {
-            acc = ic_pass_impl<P>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
+            acc = ic_pass_impl<P, FAST>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
                                   iter_all_in, false, num_threads);
             mean_iw = acc.sum_iw / n_f;
             var_iw = acc.sum_iw2 - acc.sum_iw * mean_iw;
@@ -1620,7 +1724,8 @@ std::tuple<double, int64_t> ecc_eval_rho_warped_cpp(
     return eval_rho_warped_impl(tpl, src, W, y0, y1, x0, x1, all_in, 1, true);
 }
 
-std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
+template <bool FAST>
+static std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_impl(
     const std::vector<GrayView>& tpl_pyr,
     const std::vector<GrayView>& src_pyr,
     const double W_coarsest_init[9],
@@ -1651,9 +1756,9 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
         double W_next[9];
         double rho_lvl = -2.0;
         if (is_affine) {
-            solve_level_impl<6>(tl, sl, W, lvl_iter, lvl_eps, num_threads, W_next, rho_lvl);
+            solve_level_impl<6, FAST>(tl, sl, W, lvl_iter, lvl_eps, num_threads, W_next, rho_lvl);
         } else {
-            solve_level_impl<8>(tl, sl, W, lvl_iter, lvl_eps, num_threads, W_next, rho_lvl);
+            solve_level_impl<8, FAST>(tl, sl, W, lvl_iter, lvl_eps, num_threads, W_next, rho_lvl);
         }
         if (homography_plausible(W_next, wl, hl)) {
             std::memcpy(W, W_next, sizeof(double) * 9);
@@ -1688,6 +1793,32 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
         out_mat[static_cast<size_t>(k)] = static_cast<float>(W[k]);
     }
     return {true, final_cc, out_mat};
+}
+
+std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
+    const std::vector<GrayView>& tpl_pyr,
+    const std::vector<GrayView>& src_pyr,
+    const double W_coarsest_init[9],
+    double rho_ident_full,
+    int max_iter,
+    double eps,
+    int num_threads
+) {
+    return ecc_refine_pyramids_impl<false>(
+        tpl_pyr, src_pyr, W_coarsest_init, rho_ident_full, max_iter, eps, num_threads);
+}
+
+std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_fast_cpp(
+    const std::vector<GrayView>& tpl_pyr,
+    const std::vector<GrayView>& src_pyr,
+    const double W_coarsest_init[9],
+    double rho_ident_full,
+    int max_iter,
+    double eps,
+    int num_threads
+) {
+    return ecc_refine_pyramids_impl<true>(
+        tpl_pyr, src_pyr, W_coarsest_init, rho_ident_full, max_iter, eps, num_threads);
 }
 
 }

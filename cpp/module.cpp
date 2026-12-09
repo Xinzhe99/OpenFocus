@@ -181,6 +181,53 @@ std::tuple<bool, double, nb::ndarray<nb::numpy, float, nb::shape<3, 3>>> ecc_ref
     return {ok, cc, out_arr};
 }
 
+std::tuple<bool, double, nb::ndarray<nb::numpy, float, nb::shape<3, 3>>> ecc_refine_pyramids_fast_py(
+    const std::vector<ConstFloat2D>& tpl_pyr,
+    const std::vector<ConstFloat2D>& src_pyr,
+    ConstDouble2D W_init,
+    double rho_ident_full,
+    int max_iter,
+    double eps,
+    int num_threads
+) {
+    if (W_init.shape(0) != 3 || W_init.shape(1) != 3) {
+        throw std::invalid_argument("W_init must have shape (3, 3)");
+    }
+    if (tpl_pyr.size() != src_pyr.size() || tpl_pyr.empty()) {
+        throw std::invalid_argument("Pyramid level lists must be non-empty and equal length");
+    }
+    std::vector<openfocus::GrayView> tv_pyr;
+    std::vector<openfocus::GrayView> sv_pyr;
+    tv_pyr.reserve(tpl_pyr.size());
+    sv_pyr.reserve(src_pyr.size());
+    for (size_t i = 0; i < tpl_pyr.size(); ++i) {
+        const auto& t = tpl_pyr[i];
+        const auto& s = src_pyr[i];
+        if (t.shape(0) != s.shape(0) || t.shape(1) != s.shape(1) || t.shape(0) <= 0 || t.shape(1) <= 0) {
+            throw std::invalid_argument("Pyramid level shapes must match");
+        }
+        tv_pyr.push_back({t.data(), static_cast<int>(t.shape(0)), static_cast<int>(t.shape(1))});
+        sv_pyr.push_back({s.data(), static_cast<int>(s.shape(0)), static_cast<int>(s.shape(1))});
+    }
+    double W_copy[9];
+    std::memcpy(W_copy, W_init.data(), sizeof(double) * 9);
+
+    bool ok = false;
+    double cc = -2.0;
+    std::vector<float> mat_vec;
+    {
+        nb::gil_scoped_release release;
+        std::tie(ok, cc, mat_vec) = openfocus::ecc_refine_pyramids_fast_cpp(
+            tv_pyr, sv_pyr, W_copy, rho_ident_full, max_iter, eps, num_threads);
+    }
+
+    float* heap_buf = new float[9];
+    std::memcpy(heap_buf, mat_vec.data(), sizeof(float) * 9);
+    nb::capsule owner(heap_buf, [](void* p) noexcept { delete[] static_cast<float*>(p); });
+    nb::ndarray<nb::numpy, float, nb::shape<3, 3>> out_arr(heap_buf, {3, 3}, owner);
+    return {ok, cc, out_arr};
+}
+
 template <typename NDArray>
 openfocus::ArrayView make_array_view(const NDArray& arr) {
     openfocus::ArrayView view{};
@@ -1846,6 +1893,17 @@ NB_MODULE(_openfocus_native, m) {
     m.def(
         "ecc_refine_pyramids",
         &ecc_refine_pyramids_py,
+        nb::arg("tpl_pyr"),
+        nb::arg("src_pyr"),
+        nb::arg("W_init"),
+        nb::arg("rho_ident_full"),
+        nb::arg("max_iter") = 50,
+        nb::arg("eps") = 1e-4,
+        nb::arg("num_threads") = 1
+    );
+    m.def(
+        "ecc_refine_pyramids_fast",
+        &ecc_refine_pyramids_fast_py,
         nb::arg("tpl_pyr"),
         nb::arg("src_pyr"),
         nb::arg("W_init"),

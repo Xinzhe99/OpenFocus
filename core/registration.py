@@ -2129,6 +2129,9 @@ def _align_ecc_impl(
             key = (gray.shape, hashlib.blake2b(memoryview(gray), digest_size=16).digest())
         return (pyr_builder(gray) if use_pyr_reuse else gray), scale, key, identity
 
+    from core.precision import is_fast as _is_fast
+    fast_mode = _is_fast()
+    warm_warp = [None]
     logger.info("Aligning %d images using ECC (Parallel Optimized)...", len(images))
     max_workers = _worker_count(thread_count)
     source_identities = []
@@ -2145,8 +2148,11 @@ def _align_ecc_impl(
         cc = warp_matrix = None
         try:
             if use_pyr_reuse:
-                cc, warp_matrix = pyr_solver(prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
-                                             num_threads=max_workers if len(images) == 2 else 1)
+                cc, warp_matrix = pyr_solver(
+                    prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
+                    num_threads=max_workers if len(images) == 2 else 1,
+                    fast=fast_mode, use_gpu=use_gpu,
+                    w_init=warm_warp[0] if (max_workers == 1 and use_gpu and fast_mode) else None)
             elif ecc_native is not None:
                 cc, warp_matrix = ecc_native(prev_gray, curr_gray, max_iter=iterations, eps=epsilon)
             if cc is None or warp_matrix is None:
@@ -2161,6 +2167,8 @@ def _align_ecc_impl(
                 if failure_policy == 'fail':
                     raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge')
                 return None, None
+            if max_workers == 1 and use_gpu and fast_mode and warp_matrix is not None:
+                warm_warp[0] = np.array(warp_matrix, dtype=np.float64, copy=True)
             warp_matrix[0, 2] /= scale_factor
             warp_matrix[1, 2] /= scale_factor
             warp_matrix[2, 0] *= scale_factor
