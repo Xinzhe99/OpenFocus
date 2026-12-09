@@ -1,11 +1,21 @@
-"""Precision parity gate: OpenFocus C on the CPU reference vs the OpenCL path.
+"""Precision parity gate: OpenFocus A/B/C plus render settings, CPU vs accelerated.
 
 The same deterministic synthetic stack is rendered twice - once with
 ``use_gpu=False`` (reference) and once with ``use_gpu=True`` (accelerated) - and
-the two outputs must agree to within a tight numerical tolerance.  Metrics are
-computed with numpy only (a small Gaussian-window SSIM helper), so the test adds
-no dependencies.  When no OpenCL device is present the accelerated case is
-skipped cleanly.
+the two outputs must agree within the spec gates:
+
+* 8-bit:  PSNR >= 60 dB, SSIM >= 0.9995, P99.9(|diff|) <= 1
+* 16-bit: PSNR >= 68 dB, SSIM >= 0.9997, P99.9(|diff|) <= 4
+* OpenFocus B: depth-map frame-index agreement >= 99.5%
+
+The render settings are exercised as separate cases: exposure matching on,
+``base_correct`` anchored to the first frame, output sharpening on, and all of
+them together.  Metrics are computed with numpy only (a small Gaussian-window
+SSIM helper), so the test adds no dependencies.
+
+The accelerated cases skip cleanly (with a printed reason) when OpenCL is
+unavailable, when the accelerated path falls back to the CPU, when OpenFocus B's
+OpenCL kernels fail to compile, or when the machine cannot admit the stack.
 """
 import numpy as np
 import pytest
@@ -13,10 +23,34 @@ import pytest
 from core.multi_focus_fusion import MultiFocusFusion
 from tools.synthetic_benchmark import make_depth, make_stack, make_texture
 
-_CASE = dict(algorithm="openfocus_c", exposure_match=False, base_frame="none",
-             sort_mode="off", tile_enabled=False)
+ALGORITHMS = ("openfocus_a", "openfocus_b", "openfocus_c")
 _HEIGHT, _WIDTH, _FRAMES = 192, 256, 4
-_SSIM_FLOOR = 0.9995
+
+# --- Precision hook ---------------------------------------------------------
+# The public API has no ``precision=`` kwarg yet; the mode currently travels
+# through ``core.precision.precision_scope``/``OPENFOCUS_PRECISION``.  Once a
+# ``precision=`` kwarg is exposed on ``MultiFocusFusion``, switch this gate from
+# "accelerated (use_gpu=True) vs CPU reference (use_gpu=False)" to the two
+# precision modes by adding ``{"precision": "bit-exact"}`` to the reference
+# case and ``{"precision": "fast"}`` to the accelerated case below.
+_ACCELERATED = {"use_gpu": True}
+_REFERENCE = {"use_gpu": False}
+# ---------------------------------------------------------------------------
+
+_SETTINGS = (
+    pytest.param({}, id="plain"),
+    pytest.param({"exposure_match": True}, id="exposure-match"),
+    pytest.param({"base_frame": "first"}, id="base-correct-first"),
+    pytest.param({"sharpen_output": True}, id="sharpen-output"),
+    pytest.param({"exposure_match": True, "base_frame": "first", "sharpen_output": True},
+                 id="all-settings"),
+)
+
+_GATES = {
+    np.uint8: dict(data_range=255.0, psnr=60.0, ssim=0.9995, p99_9=1.0),
+    np.uint16: dict(data_range=65535.0, psnr=68.0, ssim=0.9997, p99_9=4.0),
+}
+_DEPTH_AGREEMENT_FLOOR = 0.995
 
 
 def _gpu_available() -> bool:
@@ -27,16 +61,19 @@ def _gpu_available() -> bool:
 def _stack(dtype) -> list[np.ndarray]:
     gt, depth = make_texture(_HEIGHT, _WIDTH), make_depth(_HEIGHT, _WIDTH)
     frames = make_stack(gt, depth, _FRAMES)
+    # A deterministic per-frame brightness ramp gives exposure matching real work.
+    frames = [np.clip(frame * (0.9 + 0.05 * index), 0, 255)
+              for index, frame in enumerate(frames)]
     if dtype == np.uint16:
-        return [frame.astype(np.uint16) * 257 for frame in frames]
+        return [(frame.astype(np.uint16) * 257) for frame in frames]
     return [frame.astype(np.uint8) for frame in frames]
 
 
 def _to_16bit(image: np.ndarray) -> np.ndarray:
     """Express an OpenFocus output on the 16-bit scale.
 
-    For 16-bit input OpenFocus C returns float32 pixels on the 8-bit display
-    scale (0..255), so one 16-bit step is ``257`` display units.
+    For 16-bit input the OpenFocus family returns float32 pixels on the 8-bit
+    display scale (0..255), so one 16-bit step is ``257`` display units.
     """
     values = image.astype(np.float64)
     if image.dtype != np.uint16 and np.issubdtype(image.dtype, np.floating):
@@ -82,43 +119,80 @@ def _ssim(reference: np.ndarray, accelerated: np.ndarray, data_range: float) -> 
     return float(score.mean())
 
 
-def _within_lsb(reference: np.ndarray, accelerated: np.ndarray, tolerance: float) -> float:
+def _p99_9(reference: np.ndarray, accelerated: np.ndarray) -> float:
     difference = np.abs(reference - accelerated)
     if difference.ndim == 3:
         difference = difference.max(axis=2)
-    return float(np.mean(difference <= tolerance))
+    return float(np.percentile(difference, 99.9))
 
 
-def _fuse(use_gpu: bool, frames):
+def _depth_index_agreement(reference: np.ndarray, accelerated: np.ndarray) -> float:
+    step = 65535 // max(1, _FRAMES - 1)
+    ref_index = np.rint(reference.astype(np.float64) / step)
+    acc_index = np.rint(accelerated.astype(np.float64) / step)
+    return float(np.mean(ref_index == acc_index))
+
+
+def _fuse(options: dict, frames, capture_depth: bool):
     from core.resource_policy import ResourceLimitError
-    fusion = MultiFocusFusion(use_gpu=use_gpu, **_CASE)
+    options = {key: value for key, value in options.items() if key != "sharpen_output"}
+    fusion = MultiFocusFusion(sort_mode="off", tile_enabled=False, **options)
+    depths: list[np.ndarray] = []
+    kwargs = {"focus_callback": lambda depth, _maximum: depths.append(np.array(depth))} if capture_depth else {}
     try:
-        return fusion, fusion.fuse([frame.copy() for frame in frames])
+        result = fusion.fuse([frame.copy() for frame in frames], **kwargs)
     except (ResourceLimitError, MemoryError) as exc:
-        pytest.skip(f"not enough memory for OpenFocus C: {exc}")
+        pytest.skip(f"not enough memory for this parity case: {exc}")
+    return fusion, result, (depths[-1] if depths else None)
 
 
+def _apply_render_settings(result: np.ndarray, settings: dict) -> np.ndarray:
+    if not settings.get("sharpen_output"):
+        return result
+    from utils.output_sharpen import sharpen_output
+    return sharpen_output(result, strength=100)
+
+
+@pytest.mark.parametrize("settings", _SETTINGS)
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16], ids=["8bit", "16bit"])
-def test_openfocus_c_opencl_matches_cpu(dtype):
+@pytest.mark.parametrize("algorithm", ALGORITHMS)
+def test_openfocus_accelerated_matches_cpu(algorithm, dtype, settings):
     if not _gpu_available():
         pytest.skip("OpenCL GPU is unavailable")
+    settings = dict(settings)
     frames = _stack(dtype)
-    _, reference = _fuse(False, frames)
-    accelerated_fusion, accelerated = _fuse(True, frames)
+    capture_depth = algorithm == "openfocus_b"
+
+    _, reference, reference_depth = _fuse({**_REFERENCE, **settings}, frames, capture_depth)
+    accelerated_fusion, accelerated, accelerated_depth = _fuse(
+        {**_ACCELERATED, **settings}, frames, capture_depth)
+
     device = accelerated_fusion.get_info().get("device", "")
     if not device.startswith("OpenCL:"):
-        pytest.skip(f"accelerated OpenFocus C path fell back to {device or 'CPU'} "
+        if algorithm == "openfocus_b" and device.startswith("CPU +"):
+            pytest.skip("OpenFocus B OpenCL kernels failed to compile; "
+                        "the accelerated depth pass fell back to the CPU")
+        pytest.skip(f"accelerated {algorithm} path fell back to {device or 'CPU'} "
                     "(OpenCL unavailable or out of resources)")
+
+    reference = _apply_render_settings(reference, settings)
+    accelerated = _apply_render_settings(accelerated, settings)
     assert reference.shape == accelerated.shape
 
+    gates = _GATES[dtype]
     if dtype == np.uint8:
         ref, acc = reference.astype(np.float64), accelerated.astype(np.float64)
-        data_range, tolerance, psnr_floor = 255.0, 1.0, 60.0
     else:
         ref, acc = _to_16bit(reference), _to_16bit(accelerated)
-        data_range, tolerance, psnr_floor = 65535.0, 4.0, 68.0
 
-    psnr, ssim, fraction = _psnr(ref, acc, data_range), _ssim(ref, acc, data_range), _within_lsb(ref, acc, tolerance)
-    assert psnr >= psnr_floor, f"PSNR {psnr:.2f} dB below {psnr_floor} dB"
-    assert ssim >= _SSIM_FLOOR, f"SSIM {ssim:.6f} below {_SSIM_FLOOR}"
-    assert fraction >= 0.999, f"only {fraction:.4%} of pixels within {tolerance:g} LSB"
+    psnr = _psnr(ref, acc, gates["data_range"])
+    ssim = _ssim(ref, acc, gates["data_range"])
+    p99_9 = _p99_9(ref, acc)
+    assert psnr >= gates["psnr"], f"PSNR {psnr:.2f} dB below {gates['psnr']} dB"
+    assert ssim >= gates["ssim"], f"SSIM {ssim:.6f} below {gates['ssim']}"
+    assert p99_9 <= gates["p99_9"], f"P99.9(|diff|) {p99_9:.2f} above {gates['p99_9']:g}"
+
+    if capture_depth and reference_depth is not None and accelerated_depth is not None:
+        agreement = _depth_index_agreement(reference_depth, accelerated_depth)
+        assert agreement >= _DEPTH_AGREEMENT_FLOOR, (
+            f"depth index agreement {agreement:.4%} below {_DEPTH_AGREEMENT_FLOOR:.1%}")

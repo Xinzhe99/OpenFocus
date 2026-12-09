@@ -783,7 +783,7 @@ __kernel void snap(__global ushort* depth, __global const long* lut, const int s
     int hh = step >> 1;
     long block = (long)depth[i], total = (long)hh + block, snapped = total - total % (long)step, d = block - snapped;
     long sv = ((abs(d) << 10) / (long)hh) * ((d < 0) ? -1L : 1L);
-    long corr = (long)hh * lut[(int)min(1024L, abs(sv))] * ((sv > 0) ? 1L : -1L);
+    long corr = (long)hh * lut[(int)min(1024L, (long)abs(sv))] * ((sv > 0) ? 1L : -1L);
     corr = (corr >= 0) ? (corr >> 10) : -((-corr) >> 10);
     depth[i] = (ushort)((snapped + corr) & 65535L);
 }
@@ -797,7 +797,7 @@ __kernel void detail_pool(__global const ushort* gray, __global ushort* out,
     long mean = (a + b + c + d) / 4, vals[4] = {a, b, c, d}, energy = 0;
     for (int k = 0; k < 4; k++) {
         long v = vals[k], denom = ((max(v, mean) * 100L * 0x80008001L) >> 32) >> 15;
-        energy += min(65535L, 110L * abs(v - mean) / (denom + 10L));
+        energy += min(65535L, 110L * (long)abs(v - mean) / (denom + 10L));
     }
     out[(size_t)y * OW + x] = (ushort)(energy / 4);
 }

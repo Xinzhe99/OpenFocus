@@ -144,6 +144,8 @@ _POST_VIDEO_OPTIONS = (
                                "help": f"Output sharpening strength (0–{MAX_SHARPEN_STRENGTH} percent, default: %(default)s). Does not enable sharpening on its own."}),
     (("--sort",), {"default": "asc", "choices": ["asc", "desc", "off"],
                    "help": "Frame order for openfocus_a/b/c: 'asc' keeps file order (default), 'desc' reverses it, 'off' leaves it unchanged"}),
+    (("--precision",), {"default": "fast", "choices": ["fast", "bit-exact"],
+                        "help": "Numeric contract for render and alignment: 'fast' (default) allows perceptually lossless shortcuts; 'bit-exact' keeps the legacy 0-LSB paths"}),
     (("--dust-map",), {"default": None, "metavar": "WHITE", "help": argparse.SUPPRESS}),
     (("--defect-mask-path",), {"default": None, "metavar": "MASK",
                                "help": "Sensor-coordinate defect mask; nonzero pixels are repaired before registration"}),
@@ -2416,7 +2418,8 @@ def _run_with_logging(argv: List[str]) -> int:
                 scratch_registry.sweep_in_background([directory] if directory else [])
             except Exception as exc:
                 _log.warning('could not start scratch sweep: %s', exc)
-            with heavy_job(), scratch_directory(separate=True, explicit_directory=directory):
+            from core.precision import precision_environment
+            with precision_environment(getattr(args, 'precision', 'fast')), heavy_job(), scratch_directory(separate=True, explicit_directory=directory):
                 result = _run_cli_admitted(args)
             if result == EXIT_ERROR:
                 operation.fail()

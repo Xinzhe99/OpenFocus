@@ -9,14 +9,25 @@ Usage::
 
     python tools/bench_default_pipeline.py --quick
     python tools/bench_default_pipeline.py --full --methods openfocus_c --repeat 1
-    python tools/bench_default_pipeline.py --sizes 1024x768 2048x1536 --frames 8 \\
+    python tools/bench_default_pipeline.py --sizes 1024x768 2048x1536 --frames 8 \
         --methods openfocus_a openfocus_b openfocus_c --repeat 3
+    python tools/bench_default_pipeline.py --waterfall --with-ecc --with-settings --quick
 
 ``--sizes`` is ``WIDTHxHEIGHT``.  When ``--sizes`` and ``--frames`` have the
 same length they are paired, otherwise their cartesian product is used.
 Large stacks are streamed to temporary TIFF files (and passed to the pipeline
 as a directory) so the benchmark itself never holds an 8K x 100 stack in RAM;
 the temporary directory is removed afterwards.
+
+``--waterfall`` profiles a render stage by stage instead of reporting a
+single wall time.  It runs two scenarios per method/backend: a warm
+memory-resident stack (one excluded warmup, median of three runs) and a cold
+end-to-end run decoded from files under ``.tmp/`` (median of three runs).
+``--with-ecc`` adds the ECC registration pre-pass, ``--with-settings`` adds
+exposure matching, ``base_frame='first'``, output sharpening and automatic
+defect repair.  A stage that the pipeline cannot measure is printed as
+``n/a`` with the reason.  Unless ``--sizes``/``--frames`` are given, the
+waterfall profiles only the first default size/frame pair.
 """
 from __future__ import annotations
 
@@ -57,6 +68,20 @@ QUICK_REPEAT = 2
 FULL_SIZES = ("1920x1080", "3840x2160", "7680x4320")
 FULL_FRAMES = (16, 50, 100)
 FULL_REPEAT = 1
+
+WATERFALL_STAGES = (
+    "io_decode_ms", "host_alloc_and_hash_ms", "gpu_program_init_ms", "defect_detect_ms",
+    "ecc_preprocess_ms", "ecc_solve_ms", "exposure_stats_ms", "warp_and_upload_ms",
+    "fusion_compute_ms", "post_base_and_sharpen_ms", "readback_and_encode_ms",
+)
+WATERFALL_TIMED_RUNS = 3
+WATERFALL_WARMUP_RUNS = 1
+# Stages that never overlap each other, so their sum can be compared with the wall time.
+# warp_and_upload_ms is excluded: deferred ECC warps run inside fusion_compute_ms.
+_WATERFALL_ACCOUNTED = (
+    "io_decode_ms", "host_alloc_and_hash_ms", "defect_detect_ms", "exposure_stats_ms",
+    "fusion_compute_ms", "post_base_and_sharpen_ms", "readback_and_encode_ms",
+)
 
 try:  # optional: preferred RSS source
     import psutil
@@ -280,6 +305,303 @@ def _print_summary(summary: list[dict]) -> None:
               f"{row['dtype']:>7} {row['seconds_min']:>9.3f} {row['seconds_median']:>9.3f}")
 
 
+# --------------------------------------------------------------------------
+# Waterfall profile: one row per pipeline stage
+# --------------------------------------------------------------------------
+def _stage_total(report: dict, path: str):
+    entry = report.get("stages", {}).get(path)
+    return None if entry is None else float(entry["total_ms"])
+
+
+def _write_stack_files(directory: Path, frames) -> list[Path]:
+    import cv2
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for index, frame in enumerate(frames):
+        path = directory / f"frame_{index:04d}.tif"
+        if not cv2.imwrite(str(path), frame):
+            raise RuntimeError(f"failed to write {path}")
+        paths.append(path)
+    return paths
+
+
+def _decode_stack(paths) -> list:
+    """Decode files through the production source path (used by the cold scenario)."""
+    from core import source_frames
+    return [source_frames.resolve_frame(source_frames.scan_source(str(path))[0]) for path in paths]
+
+
+def _ecc_align(frames, use_gpu: bool):
+    from core.algorithms import desktop_registration_parameters
+    from core.workers import _align_ordered
+    parameters = desktop_registration_parameters("ecc")
+    parameters["failure_policy"] = "continue"  # a benchmark never aborts on one rejected frame
+    aligned, _registration = _align_ordered(
+        frames, method="ecc", parameters=parameters, downscale_width=None,
+        exposure_match=True, use_gpu=use_gpu, defer_warps=True)
+    return aligned
+
+
+def _repair_defects(frames):
+    from utils.sensor_cleanup import repair_persistent_defects
+    return repair_persistent_defects(frames)
+
+
+def _sharpen_output(result):
+    from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, sharpen_output
+    return sharpen_output(result, strength=DEFAULT_SHARPEN_STRENGTH)
+
+
+def _encode_output(result) -> None:
+    import cv2
+    ok, _encoded = cv2.imencode(".tif", result)
+    if not ok:
+        raise RuntimeError("output encoding failed")
+
+
+def _waterfall_measure(method: str, backend: str, *, preloaded, paths, cold: bool, args) -> dict:
+    """Run the configured pipeline once under a fresh profile and return its report."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    from utils.performance_profile import PerformanceProfile, active
+
+    # Copying preloaded frames is setup, not pipeline work: it keeps repeated runs
+    # independent and stays outside the profiled region.
+    source = None if cold else [frame.copy() if isinstance(frame, np.ndarray) else frame
+                                for frame in preloaded]
+    profile = PerformanceProfile()
+    with active(profile):
+        if cold:
+            with profile.stage("io_decode"):
+                frames = _decode_stack(paths)
+        else:
+            frames = source
+        if args.with_settings:
+            with profile.stage("defect_detect"):
+                frames = _repair_defects(frames)
+        if args.with_ecc:
+            frames = _ecc_align(frames, backend == "gpu")
+        fusion = MultiFocusFusion(
+            algorithm=method, use_gpu=(backend == "gpu"), exposure_match=True,
+            base_frame="first" if args.with_settings else "none")
+        result = fusion.fuse(frames)
+        if args.with_settings:
+            with profile.stage("sharpen"):
+                result = _sharpen_output(result)
+        with profile.stage("encode"):
+            _encode_output(result)
+    return profile.report("ok")
+
+
+def _waterfall_fields(report: dict, *, scenario: str, args, program_init) -> tuple[dict, dict]:
+    """Map a profile report onto the fixed stage columns; None means n/a."""
+    fields: dict = {}
+    notes: dict = {}
+
+    def put(name, value, reason=None, note=None):
+        fields[name] = None if value is None else round(float(value), 3)
+        if fields[name] is None:
+            notes[name] = reason or "not measured"
+        elif note:
+            notes[name] = note
+
+    decode = _stage_total(report, "io_decode")
+    if scenario == "cold":
+        put("io_decode_ms", decode,
+            reason="decode stage not recorded",
+            note="production decode path (scan_source + resolve_frame); the OS may cache file contents after the first run")
+    else:
+        put("io_decode_ms", None, "frames are preloaded into memory before the timed region")
+
+    sessions = report.get("sessions") or {}
+    host_parts = [value for value in (
+        _stage_total(report, "materialize"),
+        float(sessions.get("hash_ms") or 0.0),
+        float(sessions.get("construct_ms") or 0.0),
+    ) if value]
+    if host_parts:
+        put("host_alloc_and_hash_ms", sum(host_parts), note="materialize stage + session hash/construct")
+    else:
+        put("host_alloc_and_hash_ms", None, "no host staging stage and no session hash/construct recorded")
+
+    value, reason = program_init
+    put("gpu_program_init_ms", value, reason=reason,
+        note=None if value is None else "one-time OpenCL program build, measured in setup outside the timed runs")
+
+    if not args.with_settings:
+        put("defect_detect_ms", None, "auto defect repair disabled (pass --with-settings)")
+    else:
+        put("defect_detect_ms", _stage_total(report, "defect_detect"),
+            reason="defect repair recorded no stage")
+
+    step_ecc = _stage_total(report, "step.ecc")
+    ecc_reason = (f"parallel ECC path records a single step.ecc stage ({step_ecc:.3f} ms); "
+                  "prepare/solve are only split in the sequential path") if step_ecc is not None \
+        else "ECC alignment recorded no stage"
+    if not args.with_ecc:
+        for name in ("ecc_preprocess_ms", "ecc_solve_ms"):
+            put(name, None, "ECC alignment disabled (pass --with-ecc)")
+    else:
+        put("ecc_preprocess_ms", _stage_total(report, "registration.prepare"), reason=ecc_reason)
+        put("ecc_solve_ms", _stage_total(report, "registration.estimate"), reason=ecc_reason)
+
+    put("exposure_stats_ms", _stage_total(report, "exposure_gains"),
+        reason="exposure matching recorded no stage")
+
+    if not args.with_ecc:
+        put("warp_and_upload_ms", None, "no ECC alignment (pass --with-ecc)")
+    else:
+        warp = report.get("deferred_alignment") or {}
+        if warp.get("seconds") is None:
+            put("warp_and_upload_ms", None, "ECC warp time not recorded (no deferred warps ran)")
+        else:
+            put("warp_and_upload_ms", float(warp["seconds"]) * 1000.0,
+                note=f"ECC warp only ({int(warp.get('warps') or 0)} warps); GPU upload is not separately instrumented")
+
+    put("fusion_compute_ms", _stage_total(report, "full_frame"), reason="fusion recorded no full_frame stage")
+
+    base, sharpen = _stage_total(report, "base_correction"), _stage_total(report, "sharpen")
+    post_parts = [value for value in (base, sharpen) if value is not None]
+    if post_parts:
+        put("post_base_and_sharpen_ms", sum(post_parts),
+            note="base correction + output sharpen" if sharpen is not None
+            else "base correction only; output sharpen disabled (pass --with-settings)")
+    else:
+        put("post_base_and_sharpen_ms", None, "base correction and sharpen recorded no stage")
+
+    put("readback_and_encode_ms", _stage_total(report, "encode"),
+        reason="output encode recorded no stage",
+        note="output encode only; GPU readback happens inside fusion_compute (the fusion API returns a host array)")
+    return fields, notes
+
+
+def _waterfall_median(reports: list[dict], *, scenario: str, args, program_init) -> dict:
+    per_run = [_waterfall_fields(report, scenario=scenario, args=args, program_init=program_init)
+               for report in reports]
+    stages, notes = {}, {}
+    for name in WATERFALL_STAGES:
+        numbers = [fields[name] for fields, _ in per_run if fields.get(name) is not None]
+        stages[name] = round(statistics.median(numbers), 3) if numbers else None
+        note = next((run_notes[name] for _, run_notes in reversed(per_run) if name in run_notes), None)
+        if stages[name] is None:
+            notes[name] = note or "not measured"
+        elif note and len(numbers) < len(per_run):
+            notes[name] = f"{note}; {len(numbers)}/{len(per_run)} runs measured"
+        elif note:
+            notes[name] = note
+    return {"stages": stages, "notes": notes, "runs": len(reports),
+            "wall_ms": round(statistics.median(float(r.get("wall_ms", 0.0)) for r in reports), 3)}
+
+
+def _measure_program_init(backend: str) -> tuple:
+    """One-time OpenCL program build, measured once per process (setup, not a timed run)."""
+    if backend != "gpu":
+        return None, "CPU backend: no GPU programs"
+    try:
+        from fusion_methods import _openfocus_gpu
+        from utils.performance_profile import PerformanceProfile, active
+    except Exception as exc:  # noqa: BLE001 - recorded as the n/a reason
+        return None, f"OpenCL backend unavailable: {exc}"
+    profile = PerformanceProfile()
+    try:
+        with active(profile), profile.stage("gpu_program_init"):
+            _openfocus_gpu.warm_programs()
+    except Exception as exc:  # noqa: BLE001 - recorded as the n/a reason
+        return None, f"OpenCL program build failed: {type(exc).__name__}: {exc}"
+    entry = profile.report("setup")["stages"].get("gpu_program_init")
+    return (round(entry["total_ms"], 3) if entry else 0.0), None
+
+
+def _format_ms(value) -> str:
+    return "n/a" if value is None else f"{value:.3f}"
+
+
+def _accounted_total(stages: dict) -> float:
+    return sum(stages[name] for name in _WATERFALL_ACCOUNTED if stages.get(name) is not None)
+
+
+def _print_waterfall(header: str, warm: dict, cold: dict) -> None:
+    print(f"\n{header}")
+    print(f"  warm: median of {warm['runs']} runs ({WATERFALL_WARMUP_RUNS} warmup excluded); "
+          f"cold: median of {cold['runs']} runs")
+    print(f"  {'stage':<26} {'warm ms':>12} {'cold ms':>12}")
+    for name in WATERFALL_STAGES:
+        print(f"  {name:<26} {_format_ms(warm['stages'][name]):>12} {_format_ms(cold['stages'][name]):>12}")
+    print(f"  {'wall_ms (median)':<26} {warm['wall_ms']:>12.3f} {cold['wall_ms']:>12.3f}")
+    warm_total, cold_total = _accounted_total(warm["stages"]), _accounted_total(cold["stages"])
+    print(f"  {'accounted_ms':<26} {warm_total:>12.3f} {cold_total:>12.3f}")
+    print(f"  {'unaccounted_ms':<26} {max(0.0, warm['wall_ms'] - warm_total):>12.3f} "
+          f"{max(0.0, cold['wall_ms'] - cold_total):>12.3f}")
+    notes = []
+    for name in WATERFALL_STAGES:
+        for label, summary in (("warm", warm), ("cold", cold)):
+            if note := summary["notes"].get(name):
+                notes.append(f"{name} [{label}]: {note}")
+    if notes:
+        print("  notes:")
+        for note in notes:
+            print(f"    - {note}")
+    print("  accounted = sum of non-overlapping stage columns; unaccounted includes n/a stages and pipeline overhead")
+
+
+def _run_waterfall(args, dtype: np.dtype, gpu: dict, workdir: Path) -> list[dict]:
+    pairs = list(zip(args.sizes, args.frames)) if len(args.sizes) == len(args.frames) \
+        else [(size, count) for size in args.sizes for count in args.frames]
+    if not args.waterfall_all_pairs:
+        pairs = pairs[:1]
+    if "gpu" in args.backends and not gpu["available"]:
+        print("OpenCL GPU is unavailable; skipping the gpu backend", file=sys.stderr)
+    backends = [backend for backend in args.backends if backend != "gpu" or gpu["available"]]
+    program_init = {backend: _measure_program_init(backend) for backend in backends}
+    entries = []
+    for size, count in pairs:
+        width, height = size
+        frames, cleanup, stack_model = _prepare_stack(height, width, count, dtype, args.seed, workdir)
+        stack_dir = workdir / "waterfall" / f"{width}x{height}x{count}"
+        try:
+            if isinstance(frames, str):
+                paths, preloaded = sorted(Path(frames).glob("*.tif")), None
+            else:
+                paths, preloaded = _write_stack_files(stack_dir, frames), frames
+            for method in args.methods:
+                for backend in backends:
+                    summaries = {}
+                    for scenario in ("warm", "cold"):
+                        if scenario == "warm" and preloaded is None:
+                            print(f"{method:<12} {backend:<8} warm skipped: the streamed stack does not fit in memory\n",
+                                  file=sys.stderr)
+                            continue
+                        cold = scenario == "cold"
+                        warmups = WATERFALL_WARMUP_RUNS if not cold else 0
+                        for _ in range(warmups):
+                            _waterfall_measure(method, backend, preloaded=preloaded, paths=paths, cold=cold, args=args)
+                            gc.collect()
+                        runs = []
+                        for index in range(WATERFALL_TIMED_RUNS):
+                            runs.append(_waterfall_measure(method, backend, preloaded=preloaded, paths=paths,
+                                                           cold=cold, args=args))
+                            gc.collect()
+                            print(f"{method:<12} {backend:<8} {scenario:<4} {width}x{height} x{count} "
+                                  f"run {index + 1}/{WATERFALL_TIMED_RUNS}: {runs[-1]['wall_ms'] / 1000:.3f}s",
+                                  flush=True)
+                        summaries[scenario] = _waterfall_median(
+                            runs, scenario=scenario, args=args, program_init=program_init[backend])
+                        entries.append({
+                            "method": method, "backend": backend, "scenario": scenario,
+                            "shape": [height, width], "frames": count, "dtype": args.dtype,
+                            "stack": stack_model, **summaries[scenario],
+                        })
+                    if len(summaries) == 2:
+                        _print_waterfall(f"{method} / {backend} / {width}x{height} x{count}",
+                                         summaries["warm"], summaries["cold"])
+        finally:
+            del frames
+            if cleanup is not None:
+                shutil.rmtree(cleanup, ignore_errors=True)
+            shutil.rmtree(stack_dir, ignore_errors=True)
+            gc.collect()
+    return entries
+
+
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group()
@@ -293,7 +615,14 @@ def _parse_args(argv=None):
     parser.add_argument("--dtype", choices=("uint8", "uint16"), default="uint8")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", type=Path, default=ROOT / ".tmp" / "bench" / "default_pipeline.json")
+    parser.add_argument("--waterfall", action="store_true",
+                        help="profile one render stage by stage (warm memory + cold disk scenarios)")
+    parser.add_argument("--with-ecc", action="store_true",
+                        help="waterfall: run the ECC registration pre-pass")
+    parser.add_argument("--with-settings", action="store_true",
+                        help="waterfall: enable exposure match, base frame 'first', output sharpen and auto defect repair")
     args = parser.parse_args(argv)
+    sizes_given, frames_given = args.sizes is not None, args.frames is not None
     full = bool(args.full)
     args.sizes = args.sizes or [_parse_size(s) for s in (FULL_SIZES if full else QUICK_SIZES)]
     args.frames = args.frames or list(FULL_FRAMES if full else QUICK_FRAMES)
@@ -302,6 +631,7 @@ def _parse_args(argv=None):
         parser.error("--repeat must be at least 1")
     if any(count < 1 for count in args.frames):
         parser.error("--frames values must be at least 1")
+    args.waterfall_all_pairs = bool(sizes_given or frames_given)
     return args
 
 
@@ -332,6 +662,13 @@ def main(argv=None) -> int:
         },
         "runs": [],
     }
+
+    if args.waterfall:
+        report["mode"] = "waterfall"
+        report["waterfall"] = _run_waterfall(args, dtype, gpu, workdir)
+        write_json(args.out, report)
+        print(f"\nwrote {args.out}")
+        return 0
 
     skipped_gpu = not gpu["available"]
     if skipped_gpu and "gpu" in args.backends:

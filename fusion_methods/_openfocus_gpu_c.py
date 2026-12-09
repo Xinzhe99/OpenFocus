@@ -450,9 +450,17 @@ __kernel void c_out_f32(__global const float* src, __global float* dst, const in
 }
 '''
 
+def _c_program_source(opts):
+    from core.precision import FAST, precision_mode
+    # fast mode always uses hardware division; the software emulation exists
+    # only to reproduce correctly rounded results on devices without the
+    # correctly-rounded divide/sqrt capability.
+    divide = '' if (opts or precision_mode() == FAST) else '#define C_SOFTWARE_FP32_DIVIDE\n'
+    return divide + _C_K + _PREVIEW_KERNEL.format(type='ushort')
+
+
 _CACHE = ModuleProgramCache(
-    globals(), _KERNEL_NAMES,
-    lambda opts: (_C_K if opts else '#define C_SOFTWARE_FP32_DIVIDE\n' + _C_K) + _PREVIEW_KERNEL.format(type='ushort'),
+    globals(), _KERNEL_NAMES, _c_program_source,
     filter_program=True,
 )
 _get_or_build_program = _CACHE.get_or_build
@@ -466,7 +474,8 @@ class GpuC(GpuBase):
     _invalidate_cache = staticmethod(_invalidate_program_cache)
 
     def __init__(self):
-        self._init_device(_CACHE, 'OpenCL GPU C')
+        from core.precision import precision_mode
+        self._init_device(_CACHE, 'OpenCL GPU C', variant=precision_mode())
 
     def _f32(self, pixels, channels):
         return self.cl.Buffer(self.ctx, self.mf.READ_WRITE, pixels * channels * 4)

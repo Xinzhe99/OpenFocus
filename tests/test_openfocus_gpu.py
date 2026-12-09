@@ -306,6 +306,9 @@ def test_openfocus_c_gpu_matches_cpu_and_reports_device(
     if software_divide:
         from fusion_methods import _openfocus_gpu_c
 
+        # The software divide belongs to the bit-exact contract; fast mode
+        # always uses hardware division.
+        monkeypatch.setenv('OPENFOCUS_PRECISION', 'bit-exact')
         monkeypatch.setattr(_openfocus_gpu_c, '_PROGRAM_CACHE', None)
         monkeypatch.setattr(_openfocus_gpu, '_fp32_build_options', lambda cl, device: [])
     monkeypatch.setattr(_openfocus_gpu, '_free_vram',

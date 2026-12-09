@@ -424,11 +424,21 @@ def build_ecc_pyramid(img: np.ndarray) -> list[np.ndarray]:
     return pyr
 
 
-def _coarsest_initial_warp(tc: np.ndarray, sc: np.ndarray, native_mod) -> np.ndarray:
+def _coarsest_initial_warp(tc: np.ndarray, sc: np.ndarray, native_mod,
+                          W_warm: np.ndarray | None = None) -> np.ndarray:
     hc, wc = tc.shape
     W = np.eye(3, 3, dtype=np.float64)
     eval_rho = native_mod.ecc_eval_rho_warped if native_mod is not None else _eval_rho_warped
     best_rho_c, _ = eval_rho(tc, sc, W, 1, hc - 1, 1, wc - 1, True)
+    if W_warm is not None:
+        W_warm = np.asarray(W_warm, dtype=np.float64)
+        if (np.all(np.isfinite(W_warm)) and abs(W_warm[2, 2]) > 1e-9
+                and _homography_plausible(W_warm, wc, hc)):
+            W_warm = W_warm / W_warm[2, 2]
+            y0, y1, x0, x1, all_in = _inscribed_roi(W_warm, wc, hc)
+            rho_warm, valid_warm = eval_rho(tc, sc, W_warm, y0, y1, x0, x1, all_in)
+            if valid_warm > 0 and rho_warm > best_rho_c:
+                best_rho_c, W = float(rho_warm), W_warm
     if best_rho_c < 0.995:
         dx, dy, response = _phase_correlate_np(tc, sc)
         if np.isfinite(dx) and np.isfinite(dy) and max(abs(dx), abs(dy)) <= 0.38 * max(wc, hc) and response > 0.02:
@@ -456,8 +466,13 @@ def _validate_and_stats(tpl: np.ndarray, src: np.ndarray, num_threads: int):
 def find_transform_ecc_homography_pyramids(
     tpl_pyr: list[np.ndarray], src_pyr: list[np.ndarray], *,
     max_iter: int = 50, eps: float = 1e-4, num_threads: int = 1, _prechecked=None,
+    w_init: np.ndarray | None = None,
 ) -> tuple[float | None, np.ndarray | None]:
-    """Estimate 3x3 ECC homography from prebuilt float32 pyramids."""
+    """Estimate 3x3 ECC homography from prebuilt float32 pyramids.
+
+    ``w_init`` optionally seeds the coarsest level with a full-resolution 3x3
+    homography; it is compared against identity by coarsest-level rho.
+    """
     if not tpl_pyr or len(tpl_pyr) != len(src_pyr):
         return None, None
     tpl_f, src_f = tpl_pyr[0], src_pyr[0]
@@ -470,7 +485,15 @@ def find_transform_ecc_homography_pyramids(
     if is_identical:
         return 1.0, np.eye(3, 3, dtype=np.float32)
     h, w = tpl_f.shape
-    W, eps = _coarsest_initial_warp(tpl_pyr[-1], src_pyr[-1], native_mod), float(eps)
+    W_warm = None
+    if w_init is not None:
+        arr = np.asarray(w_init, dtype=np.float64)
+        if arr.shape != (3, 3):
+            raise ValueError("w_init must have shape (3, 3)")
+        if np.all(np.isfinite(arr)) and abs(arr[2, 2]) > 1e-9:
+            ch, cw = tpl_pyr[-1].shape
+            W_warm = _scale_homography(arr / arr[2, 2], cw / float(w), ch / float(h))
+    W, eps = _coarsest_initial_warp(tpl_pyr[-1], src_pyr[-1], native_mod, W_warm), float(eps)
     if native_mod is not None:
         ok, final_cc, W_f32 = native_mod.ecc_refine_pyramids(
             tpl_pyr, src_pyr, W, float(rho_ident_full), int(max_iter), eps, int(num_threads))

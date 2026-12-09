@@ -757,8 +757,8 @@ class ModuleProgramCache:
         self._g, self._kernel_names, self._source_fn = mod_globals, kernel_names, source_fn
         self._filter_program, self._fp32_options, self._lock = filter_program, fp32_options, Lock()
 
-    def get_or_build(self, cl, device):
-        key = _device_cache_key(device)
+    def get_or_build(self, cl, device, variant=None):
+        key = (_device_cache_key(device), variant)
         with self._lock:
             ctx = _get_shared_context(cl, device)
             cached = self._g.get('_PROGRAM_CACHE')
@@ -1285,7 +1285,7 @@ def _readback_chunks(cl, q, dst_buf, flat_out, total_items, chunk_items,
 class GpuBase:
     _invalidate_cache = staticmethod(_invalidate_shared_context)
 
-    def _init_device(self, cache, label, *, min_wg=0, min_local=0, discover_only=False):
+    def _init_device(self, cache, label, *, min_wg=0, min_local=0, discover_only=False, variant=None):
         try:
             import pyopencl as cl
         except (ImportError, OSError) as exc:
@@ -1300,7 +1300,7 @@ class GpuBase:
                 raise GpuError('OpenCL GPU lacks required workgroup local memory')
             self.cl, self.device, self.device_name, self.mf = cl, device, opencl_device_name(device), cl.mem_flags
             if not discover_only:
-                built = cache.get_or_build(cl, device)
+                built = cache.get_or_build(cl, device, variant)
                 self.ctx, self.q, self.k = built[:3]
                 if len(built) > 3:
                     self._tiled_transpose = built[3]

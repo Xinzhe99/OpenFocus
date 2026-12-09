@@ -605,7 +605,9 @@ class MultiFocusFusion:
         out, sigma = (fused if fused.dtype == np.float32 else fused.astype(np.float32)), float(self.BASE_CORRECTION_SIGMA)
         height, width = out.shape[:2]
         if exact is None:
-            exact = height * width < self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS
+            from core.precision import BIT_EXACT, precision_mode
+            exact = (precision_mode() == BIT_EXACT
+                     or height * width < self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS)
         scale = self.BASE_CORRECTION_DOWNSAMPLE
         _check_cancel(should_cancel)
         with scoped_opencv_threads(thread_count or None):

@@ -2487,6 +2487,7 @@ class ImageRegistration:
             self.auto_crop = bool(self.parameters['auto_crop'])
         if self.openfocus_interpolation is not None:
             interpolation_flag(self.openfocus_interpolation)
+        self._downscale_width_explicit = downscale_width is not None
         self.downscale_width = int(downscale_width) if downscale_width is not None else 1024
         self.brightness_reference = brightness_reference if brightness_reference in ('first', 'last') else 'first'
         self.use_gpu = bool(use_gpu)
@@ -2702,10 +2703,15 @@ class ImageRegistration:
                      auto_crop=True, interpolation='lanczos', iterations=50,
                      epsilon=1e-4) -> List[np.ndarray]:
         roi = self.alignment_roi if self._active_stage_roi is self._UNSET_STAGE_ROI else self._active_stage_roi
+        from core.precision import FAST, precision_mode
+        # fast mode narrows only the DEFAULT working width; an explicit request
+        # from the caller is always honored, and bit-exact keeps legacy widths.
+        ecc_width = (800 if (precision_mode() == FAST and not self._downscale_width_explicit
+                             and self.downscale_width > 800) else self.downscale_width)
         try:
             with _serial_ecc_native_threads() if stage_budget is not None else nullcontext():
                 return _align_ecc_impl(
-                    input_source, output_path, downscale_width=self.downscale_width,
+                    input_source, output_path, downscale_width=ecc_width,
                     thread_count=thread_count, should_cancel=should_cancel, use_gpu=self.use_gpu,
                     failure_policy=failure_policy, defer_warps=self.defer_warps,
                     plan_callback=self._perspective_stages.append, accelerate_ecc=self.accelerate_ecc,
