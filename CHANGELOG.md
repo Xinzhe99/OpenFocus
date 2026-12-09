@@ -9,6 +9,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Preserve the sanitized source EXIF (capture date/time, exposure, lens and
   GPS) in Linear DNG and CFA DNG exports, matching PNG/TIFF/JPEG exports.
   The strip-EXIF-on-export setting now applies to DNG output as well.
+- Preserve the sanitized source EXIF in layered TIFF exports, and sanitize
+  WebP export EXIF like PNG/TIFF/JPEG (no MakerNotes or stale source
+  pixel-layout tags from JPEG-sourced stacks).
+- Preserve the sanitized source EXIF in JPEG 2000 exports (JP2 EXIF UUID
+  box) and in layered PSD exports (EXIF and XMP image resources).
 
 ## [2.1.6] - 2026-12-08
 
