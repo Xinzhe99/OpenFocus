@@ -989,6 +989,14 @@ class TestStartupUpdateBanner:
         assert host.update_banner.isVisible() is False
         assert host._dismissed == "v9.9"
 
+    def test_dismissed_version_is_not_shown_again(self, qapp):
+        host = self._host(qapp, dismissed="v9.9")
+        host._show_update_banner("v9.9")
+        assert host.update_banner.isVisible() is False
+        # a newer release is a new decision
+        host._show_update_banner("v10.0")
+        assert host.update_banner.isVisible() is True
+
 
     def test_ready_state_flips_the_primary_action(self, qapp):
         host = self._host(qapp)

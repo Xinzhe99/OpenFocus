@@ -629,6 +629,37 @@ def test_ordered_producer_window_bounds_completed_results():
     assert peak <= 3
 
 
+def test_closing_frame_production_cancels_and_joins_running_workers():
+    from threading import Event, Lock
+    from core.registration import RegistrationCancelled
+    from fusion_methods.openfocus_ab import _ordered_frame_results
+
+    started = Event()
+    lock = Lock()
+    active = 0
+
+    def produce(index, cancelled):
+        nonlocal active
+        with lock:
+            active += 1
+        try:
+            if index == 0:
+                assert started.wait(5)
+                return index
+            started.set()
+            while not cancelled():
+                Event().wait(0.001)
+            raise RegistrationCancelled()
+        finally:
+            with lock:
+                active -= 1
+
+    iterator = _ordered_frame_results(8, produce, 3, None)
+    assert next(iterator) == (0, 0)
+    iterator.close()
+    assert active == 0
+
+
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
 @pytest.mark.parametrize('grayscale', [False, True])
 def test_b_interpolates_only_the_two_neighboring_depth_layers(dtype, grayscale):

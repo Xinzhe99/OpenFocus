@@ -63,6 +63,15 @@ def test_project_replays_correction_once_and_rejects_changed_reference(tmp_path)
     assert not ok and 'changed' in error
 
 
+def test_project_rejects_changed_scale(tmp_path):
+    from utils.project_file import _validate_source_transforms
+    path, _ = _reference(tmp_path)
+    _, digest = load_flat_field_reference(str(path))
+    with pytest.raises(ValueError, match='scale'):
+        _validate_source_transforms([{'operation': 'flat_field', 'path': str(path),
+                                      'sha256': digest, 'sigma': 4.0, 'scale': 1.0}], .5)
+
+
 def _run_batch(sources, out_dir, settings, **kwargs):
     from core.workers import BatchWorker
 

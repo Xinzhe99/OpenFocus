@@ -241,6 +241,22 @@ def test_c_retains_detail_from_frame_259():
     assert result[:, :, 0].std() > 20
 
 
+@pytest.mark.parametrize("method", ["a", "b", "c"])
+def test_cancel_after_completed_frame_progress(method):
+    cancelled = threading.Event()
+    completed = []
+
+    def progress(done, total):
+        if done:
+            completed.append(done)
+            cancelled.set()
+
+    with pytest.raises(RegistrationCancelled):
+        OPENFOCUS[method](_stack(n=6), thread_count=1,
+                         should_cancel=cancelled.is_set, progress_callback=progress)
+    assert completed == [1]
+
+
 @pytest.mark.parametrize("method", ["gff", "dct", "gfg"])
 def test_classical_cancel_after_real_frame_work_stops_before_next_frame(monkeypatch, method):
     cancelled = threading.Event()

@@ -2151,6 +2151,21 @@ def test_import_during_render_does_not_queue_source_replacement(server, stack_fr
     assert call(server, 'stack.frames')['result']['load']['id'] == before['load']['id'] + 1
 
 
+def test_render_state_keeps_cancelled_and_discarded_terminal(server, control_window):
+    manager = control_window.render_manager
+    control_window.fusion_result = np.zeros((4, 4, 3), np.uint8)
+    manager.last_result = {"shape": [4, 4, 3]}
+    try:
+        for outcome in ("cancelled", "discarded"):
+            manager.last_state = outcome
+            state = call(server, "render.state")["result"]
+            assert state["state"] == outcome, state
+    finally:
+        manager.last_state = None
+        manager.last_result = None
+        control_window.fusion_result = None
+
+
 def test_render_state_reports_only_the_active_worker_stage(server, control_window, monkeypatch):
     manager = control_window.render_manager
 

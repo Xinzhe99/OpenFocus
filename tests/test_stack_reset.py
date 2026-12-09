@@ -453,6 +453,26 @@ def test_append_decodes_at_baseline_scale_and_displays_at_working_scale(monkeypa
     assert manager._stack_baseline["images"][1] is incoming
 
 
+def test_scaled_append_rejects_transparent_frames(monkeypatch):
+    w, _ = host(monkeypatch)
+    original = np.ones((8, 8, 3), np.uint8)
+    load(w, [original], ["a"], ["a"])
+    w.current_scale_factor = 0.5
+    edited = np.ones((4, 4, 3), np.uint8)
+    w.raw_images = [edited]
+    old_baseline = w.source_manager._stack_baseline
+    monkeypatch.setattr(source, "StackLoadWorker", LoadWorker)
+    manager = w.source_manager
+    monkeypatch.setattr(manager, "_show_load_status", lambda: None)
+    errors = []
+    manager._start_load_worker(filepaths=["b.png"], append=True, on_error=errors.append)
+    transparent = np.full((8, 8, 4), 255, np.uint8)
+    transparent[0, 0, 3] = 0
+    manager._load_worker.finished_load.callback(True, "", [transparent], ["b.png"])
+    assert errors and "Transparent images cannot be downsampled" in errors[0]
+    assert w.raw_images == [edited] and w.source_manager._stack_baseline is old_baseline
+
+
 @pytest.mark.parametrize("pathless", [False, True])
 def test_project_resize_reopen_reset_preserves_geometry_scale_and_calibration(
         tmp_path, monkeypatch, pathless):
@@ -522,6 +542,18 @@ def test_project_resize_reopen_reset_preserves_geometry_scale_and_calibration(
     assert w.current_scale_factor == w.base_scale_factor == expected_reset_scale
     assert effective_px_um(w) == 2.0 / expected_reset_scale
     np.testing.assert_array_equal(resolve_frame(w.raw_images[0]), expected_reset_pixels)
+
+
+def test_legacy_project_retains_detected_working_calibration(monkeypatch):
+    w, _ = host(monkeypatch)
+    w.source_px_um = 4.0
+    w.image_loader.image_paths = ["source"]
+    pixels = np.zeros((12, 16), np.uint8)
+    options = source.LoadOptions(0.5, ["source"], [pixels], [pixels])
+    project_file._prepare_project_load(w, {"sources": ["source"]}, options)
+    w.source_manager._apply_load_options(options)
+    assert w.source_px_um == 4.0
+    assert w.source_manager._stack_baseline["source_px_um"] == 4.0
 
 
 def test_loader_rollback_restores_per_frame_exif(qapp, monkeypatch):

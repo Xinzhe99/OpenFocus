@@ -640,6 +640,34 @@ def test_linear_stack_reports_native_dng_calibration_across_load_scales(tmp_path
         assert loader.px_size_um == pytest.approx(0.5)
 
 
+def test_linear_stack_requires_every_frame_to_agree_on_calibration(tmp_path, camera_metadata):
+    from core.image_loader import ImageStackLoader
+
+    consistent = ImageStackLoader()
+    ok, message, _images, _names = consistent.load_linear_raw_stack([
+        _calibrated_frame(tmp_path, 'a.dng', camera_metadata, 0.5),
+        _calibrated_frame(tmp_path, 'b.dng', camera_metadata, 0.5),
+    ])
+    assert ok, message
+    assert consistent.px_size_um == pytest.approx(0.5)
+
+    disagreeing = ImageStackLoader()
+    ok, message, _images, _names = disagreeing.load_linear_raw_stack([
+        _calibrated_frame(tmp_path, 'c.dng', camera_metadata, 0.5),
+        _calibrated_frame(tmp_path, 'd.dng', camera_metadata, 0.6),
+    ])
+    assert ok, message
+    assert disagreeing.px_size_um is None
+
+    incomplete = ImageStackLoader()
+    ok, message, _images, _names = incomplete.load_linear_raw_stack([
+        _calibrated_frame(tmp_path, 'e.dng', camera_metadata, 0.5),
+        _calibrated_frame(tmp_path, 'f.dng', camera_metadata, None),
+    ])
+    assert ok, message
+    assert incomplete.px_size_um is None
+
+
 def test_linear_stack_rejects_different_white_balance(tmp_path, camera_metadata):
     from dataclasses import replace
     from core.image_loader import ImageStackLoader

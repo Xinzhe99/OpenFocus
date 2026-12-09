@@ -54,6 +54,31 @@ def test_preview_label_geometry_keeps_original_coordinates():
     assert cfg == {"px_um": 8, "font_size": 20}
 
 
+def test_project_orders_explicit_pages_and_replays_lazy_transforms(tmp_path, monkeypatch):
+    import tifffile
+    path = tmp_path / "stack.tif"
+    with tifffile.TiffWriter(path) as writer:
+        for level in (10, 90, 180):
+            writer.write(np.full((20, 30, 3), level, np.uint8), photometric="rgb")
+    frames = scan_source(str(path))
+    selected = [transform_frame(frames[index], "rotate", code=cv2.ROTATE_90_CLOCKWISE)
+                for index in (2, 0, 2)]
+    window = _window([str(path)] * 3, str(tmp_path))
+    window.raw_images = selected
+    window.image_filenames = ["renamed third", "renamed first", "again third"]
+    window.source_transforms = [{"operation": "rotate", "code": cv2.ROTATE_90_CLOCKWISE}]
+    state = project_file._collect_state(window)
+    assert [frame["page"] for frame in state["frame_order"]] == [2, 0, 2]
+    window.image_loader = SimpleNamespace(image_paths=[str(path)] * 3)
+    options = SimpleNamespace(filenames=["loader name"] * 3, base_images=frames)
+    monkeypatch.setattr(SourceFrame, "full_resolution", lambda self: pytest.fail("project decoded original"))
+    restored = project_file._prepare_project_load(window, state, options)
+    assert [frame.page for frame in restored.base_images] == [2, 0, 2]
+    assert all(frame.shape == (30, 20, 3) and len(frame.transforms) == 1
+               for frame in restored.base_images)
+    assert restored.filenames == window.image_filenames
+
+
 def test_recovery_snapshot_only_serializes_lazy_metadata(tmp_path, monkeypatch):
     frame, _ = _source(tmp_path)
     window = _window([frame.path], str(tmp_path))

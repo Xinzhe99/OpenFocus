@@ -195,6 +195,16 @@ class TestMagnifierZoomAnchor:
         finally:
             label.close()
 
+    def test_high_resolution_mouse_wheel_still_zooms(self, qapp):
+        # macOS and some Wayland wheels report pixel deltas without a phase.
+        label = self._label(qapp)
+        try:
+            before = label._zoom_factor
+            _send_wheel(label, QPointF(200, 150), 120, pixels=QPoint(0, 40))
+            assert label._zoom_factor > before
+        finally:
+            label.close()
+
 
 @pytest.mark.parametrize("canvas", ["source", "wipe", "method-reference", "method-result"])
 def test_pixel_only_touchpad_pan_and_ctrl_zoom(qapp, monkeypatch, canvas):

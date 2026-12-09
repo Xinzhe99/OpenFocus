@@ -284,6 +284,19 @@ def test_feedback_bounds_log_tails_and_explains_omissions(log_folder, monkeypatc
         assert '.cancelled' in index
 
 
+def test_feedback_file_limit_also_bounds_unavailable_index(log_folder, monkeypatch, tmp_path):
+    from utils import diagnostics
+    monkeypatch.setattr(diagnostics, '_crash_path', None)
+    monkeypatch.setattr(logs, 'FEEDBACK_MAX_LOG_FILES', 2)
+    paths = [log_folder / f'missing-{index}.log' for index in range(10)]
+    monkeypatch.setattr(logs, 'all_log_files', lambda: paths)
+    report = logs.export_feedback_package(tmp_path / 'missing.zip')
+    with zipfile.ZipFile(report) as archive:
+        index = archive.read('diagnostic_index.txt').decode('utf-8')
+        assert index.count('Unavailable:') == 2
+        assert 'Omitted 8 older log files' in index
+
+
 @pytest.mark.parametrize('view', ['contiguous', 'columns', 'reversed', 'transposed'])
 def test_image_result_fingerprint_matches_c_order_pixels(view):
     import hashlib
