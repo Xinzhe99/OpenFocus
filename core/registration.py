@@ -558,19 +558,21 @@ def _crop_proxy_roi(proxy, roi, w_orig, h_orig):
 
 
 def _resolve_with_identity(source, should_cancel, *, large_stack, area_gpu=None,
-                           clamp_threads=False, need_pixels=True):
+                           clamp_threads=False, need_pixels=True, want_identity=True):
     from core.openfocus_alignment import _can_use_file_digest
     from core.source_frames import resolve_frame, source_area_resizer, without_source_cache_growth
 
-    identity = _perspective_source_file(source, should_cancel) if _can_use_file_digest(source) else None
-    if identity is not None and not need_pixels:
-        return None, identity
+    identity = None
+    if want_identity:
+        identity = _perspective_source_file(source, should_cancel) if _can_use_file_digest(source) else None
+        if identity is not None and not need_pixels:
+            return None, identity
     cache_scope = without_source_cache_growth() if large_stack else nullcontext()
     resize_scope = source_area_resizer(area_gpu) if area_gpu is not None else nullcontext()
     thread_scope = deferred_warp_threads(1) if clamp_threads else nullcontext()
     with cache_scope, resize_scope, thread_scope:
         pixels = resolve_frame(source, should_cancel=should_cancel)
-    if identity is None:
+    if want_identity and identity is None:
         identity = _perspective_source(source, pixels, should_cancel)
     return (pixels if need_pixels else None), identity
 
@@ -935,7 +937,7 @@ def _plan_jpeg_ecc(source, downscale_width, *, metadata_only=False):
     return _JpegEccPreparation((width, height), scale, flag, encoded, workspace)
 
 
-def _decode_jpeg_ecc(source, plan, should_cancel):
+def _decode_jpeg_ecc(source, plan, should_cancel, *, want_identity=True):
     from core.source_frames import _admit_source_decode, _orient
 
     source.validate_source()
@@ -945,7 +947,8 @@ def _decode_jpeg_ecc(source, plan, should_cancel):
         if len(encoded) != plan.encoded_bytes:
             raise OSError(f'Source changed since it was opened; reopen the stack: {source.path}')
         _check_cancel(should_cancel)
-        identity = _perspective_source_file(source, should_cancel, sha256=hashlib.sha256(encoded).hexdigest())
+        identity = (_perspective_source_file(source, should_cancel, sha256=hashlib.sha256(encoded).hexdigest())
+                    if want_identity else None)
         _check_cancel(should_cancel)
         gray = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8),
                             plan.flags | cv2.IMREAD_IGNORE_ORIENTATION | cv2.IMREAD_ANYDEPTH)
@@ -1483,11 +1486,43 @@ class PerspectiveAlignmentPlan:
         return cls(stages, data['parameters'], data['downscale_width'])
 
 
+class _DescriptorSource:
+    """Source identity backed only by descriptor metadata.
+
+    Used when no consumer needs a content digest: the warps are applied from
+    frames already resolved by this call, so no new pixel or file hash is owed.
+    """
+    __slots__ = ('shape', 'dtype', 'sha256', 'path', 'page', 'file_stamp', 'context', 'digest_kind')
+
+    def __init__(self, frame):
+        from core.openfocus_alignment import _source_context, _source_file_identity
+        self.shape = tuple(frame.shape)
+        self.dtype = np.dtype(frame.dtype).str
+        self.sha256 = '0' * 64
+        self.path, self.page, self.file_stamp = _source_file_identity(frame)
+        self.context = _source_context(frame)
+        self.digest_kind = 'descriptor'
+
+    def validate_file(self):
+        pass
+
+    def validate_direct_source(self, source_frame, should_cancel=None):
+        return False
+
+    def validate_pixels(self, image, should_cancel=None, *, source=None):
+        _check_cancel(should_cancel)
+        if tuple(image.shape) != self.shape or np.dtype(image.dtype).str != self.dtype:
+            raise ValueError('Alignment source shape or dtype changed')
+
+
 def _apply_perspective_warps(images, matrices, crop, dsize, workers,
                              should_cancel, defer_warps, *, method, sources,
                              bounds, plan_callback=None, interpolation='lanczos'):
     """Keep every stage's resampling, matrix precision and crop."""
     final = tuple(crop @ matrix if crop is not None else matrix.copy() for matrix in matrices)
+    if any(source is None for source in sources):
+        sources = tuple(_DescriptorSource(frame) if source is None else source
+                        for frame, source in zip(images, sources))
     stage = PerspectiveStage(
         method, tuple(sources),
         tuple(tuple(float(v) for v in matrix.flat) for matrix in final),
@@ -1956,6 +1991,25 @@ def _can_relax_ecc_scale(pair_inverse, composed, shape, center):
     return bottom > top and right > left and (bottom - top) * (right - left) >= h * w * 0.20
 
 
+def _stack_may_repeat(images):
+    """Cheap descriptor-level check before paying for content hashes.
+
+    The pair cache can only hit when two frames share content. Distinct
+    descriptors make a repeat implausible; a miss only re-runs the
+    deterministic solver, so the output cannot change.
+    """
+    from core.openfocus_alignment import _source_file_identity
+
+    seen = set()
+    for frame in images:
+        path, page, stamp = _source_file_identity(frame)
+        key = (path, page, stamp) if path else id(frame)
+        if key in seen:
+            return True
+        seen.add(key)
+    return False
+
+
 def _align_ecc_impl(
     input_source, output_path=None, img_filenames=None, downscale_width=1000,
     thread_count: int = 4, should_cancel=None, use_gpu: bool = False,
@@ -2002,10 +2056,11 @@ def _align_ecc_impl(
                 use_pyr_reuse = True
                 pyr_builder, pyr_solver = _build_ecc_pyramid, _solve_ecc_pyramids
 
-    recent_pairs = OrderedDict() if len(images) > 2 else None
+    recent_pairs = OrderedDict() if len(images) > 2 and _stack_may_repeat(images) else None
     recent_pairs_lock = threading.Lock()
     from core.frame_resolution_cache import within_retention_limit
     large_stack = not within_retention_limit(images)
+    need_identity = defer_warps or plan_callback is not None
 
     def preprocess(source):
         from core.openfocus_alignment import _is_bgr_rev
@@ -2015,7 +2070,7 @@ def _align_ecc_impl(
             stage_budget.jpeg_inputs.get(id(source)) if stage_budget is not None
             else _plan_jpeg_ecc(source, downscale_width))
         if jpeg is not None:
-            pixels, identity = _decode_jpeg_ecc(source, jpeg, should_cancel)
+            pixels, identity = _decode_jpeg_ecc(source, jpeg, should_cancel, want_identity=need_identity)
             scale = jpeg.scale
         else:
             raw_proxy = None
@@ -2024,7 +2079,8 @@ def _align_ecc_impl(
             if (roi is None or roi[2] > downscale_width) and w_orig > raw_target_w:
                 raw_proxy = decode_raw_luma_proxy(source, raw_target_w, dtype=np.uint16, should_cancel=should_cancel)
             if raw_proxy is not None:
-                _, identity = _resolve_with_identity(source, should_cancel, large_stack=large_stack, need_pixels=False)
+                _, identity = _resolve_with_identity(source, should_cancel, large_stack=large_stack,
+                                                     need_pixels=False, want_identity=need_identity)
                 if roi is not None:
                     pixels = _crop_proxy_roi(raw_proxy, roi, w_orig, h_orig)
                     target_h, target_w, scale = _ecc_resize_geometry(roi[2:][::-1], downscale_width)
@@ -2036,6 +2092,7 @@ def _align_ecc_impl(
             else:
                 pixels, identity = _resolve_with_identity(
                     source, should_cancel, large_stack=large_stack, area_gpu=area_gpu,
+                    want_identity=need_identity,
                 )
                 is_rgb = False
                 if roi is not None:
@@ -2064,7 +2121,12 @@ def _align_ecc_impl(
         pixels = cv2.GaussianBlur(pixels, (5, 5), 0)
         gray = np.divide(pixels, 65535.0 if pixels.dtype == np.uint16 else 255.0, dtype=np.float32)
         del pixels
-        key = (gray.shape, hashlib.blake2b(memoryview(gray), digest_size=16).digest()) if recent_pairs is not None else None
+        if recent_pairs is None:
+            key = None
+        elif identity is not None:
+            key = (gray.shape, identity)
+        else:
+            key = (gray.shape, hashlib.blake2b(memoryview(gray), digest_size=16).digest())
         return (pyr_builder(gray) if use_pyr_reuse else gray), scale, key, identity
 
     logger.info("Aligning %d images using ECC (Parallel Optimized)...", len(images))

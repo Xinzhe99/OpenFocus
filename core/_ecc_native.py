@@ -474,7 +474,7 @@ def find_transform_ecc_homography_pyramids(
     if native_mod is not None:
         ok, final_cc, W_f32 = native_mod.ecc_refine_pyramids(
             tpl_pyr, src_pyr, W, float(rho_ident_full), int(max_iter), eps, int(num_threads))
-        return (float(final_cc), np.array(W_f32, copy=True)) if ok else (None, None)
+        return (float(final_cc), np.asarray(W_f32, dtype=np.float32)) if ok else (None, None)
     n_levels = len(tpl_pyr)
     for lvl in range(n_levels - 1, -1, -1):
         tl, sl = tpl_pyr[lvl], src_pyr[lvl]

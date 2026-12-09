@@ -1134,7 +1134,7 @@ void parallel_down_ring(
     }
     const bool out_packed = (output.stride[2] == 1 && output.stride[1] == channels);
     const int64_t elems = out_w * channels;
-    const int threads = pyr_threads(out_h * out_w, num_threads);
+    const int threads = pyr_threads(height * source.shape[1], num_threads);
     const int64_t band = down_ring_band(out_h, threads);
 
     parallel_bands_indexed(out_h, band, threads, [&](int slot, int64_t start, int64_t stop) {

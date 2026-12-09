@@ -300,9 +300,8 @@ def _eval_sites_flags(sites, image, channels, color_channels, use_median7, shoul
         center = image[rows, cols, :channels]
         if use_median7:
             c_rows, c_cols = np.clip(rows, 3, height - 4), np.clip(cols, 3, width - 4)
-            patches = np.empty((rows.size, len(_MEDIAN7_OFFSETS), channels), dtype=image.dtype)
-            for idx, (dy, dx) in enumerate(_MEDIAN7_OFFSETS):
-                patches[:, idx] = image[c_rows + dy, c_cols + dx, :channels]
+            offsets = np.asarray(_MEDIAN7_OFFSETS, dtype=np.intp)
+            patches = image[c_rows[:, None] + offsets[:, 0], c_cols[:, None] + offsets[:, 1], :channels]
             p_src = np.right_shift(patches, 8).astype(np.uint8) if is_uint16 else patches
             med7 = np.partition(p_src, 24, axis=1)[:, 24].astype(np.int16)
             diff = (np.right_shift(center, 8) if is_uint16 else center).astype(np.int16) - med7
@@ -845,44 +844,66 @@ def _find_persistent_defects(frames, should_cancel):
 
 
 def _repair_isolated_coords(rows, cols, source, output, height, width, channels, ceiling, should_cancel):
+    offsets = np.asarray(_NEIGHBOR_OFFSETS, dtype=np.intp)
     for start in range(0, rows.size, _DEFECT_BATCH):
         _check_cancel(should_cancel)
         br, bc = rows[start : start + _DEFECT_BATCH], cols[start : start + _DEFECT_BATCH]
-        neighbors = np.empty((br.size, len(_NEIGHBOR_OFFSETS), channels), dtype=source.dtype)
-        count = np.zeros(br.size, dtype=np.intp)
-        for index, (y, x, valid) in enumerate(_neighbor_sites(br, bc, height, width)):
-            neighbors[:, index] = np.where(valid[:, None], source[y, x, :channels], ceiling)
-            count += valid
+        y, x = br[:, None] + offsets[:, 0], bc[:, None] + offsets[:, 1]
+        valid = (y >= 0) & (y < height) & (x >= 0) & (x < width)
+        np.clip(y, 0, height - 1, out=y)
+        np.clip(x, 0, width - 1, out=x)
+        neighbors = np.where(valid[:, :, None], source[y, x, :channels], ceiling)
+        count = valid.sum(axis=1)
         neighbors.sort(axis=1)
         indices = np.arange(br.size, dtype=np.intp)
         lower = neighbors[indices, (count - 1) // 2].astype(np.float32)
         output[br, bc, :channels] = np.rint((lower + neighbors[indices, count // 2]) * 0.5)
 
 
-def _inbounds_window(center, radius, limit):
+def _repair_window_median_chunk(rows, cols, bad_mask, source, output, height, width, channels, dtype,
+                                *, radius, empty_error):
     span = 2 * radius + 1
-    if limit <= span:
-        return 0, limit
-    start = min(max(0, center - radius), limit - span)
-    return start, start + span
-
-
-def _repair_window_median(row, col, bad_mask, source, output, height, width, channels, dtype,
-                          *, radius=3, empty_error=None):
+    offsets = np.arange(-radius, radius + 1)
     if radius == 1:
-        y0, y1, x0, x1 = max(0, row - 1), min(height, row + 2), max(0, col - 1), min(width, col + 2)
+        y, x = rows[:, None] + offsets, cols[:, None] + offsets
+        valid = ((y >= 0) & (y < height))[:, :, None] & ((x >= 0) & (x < width))[:, None, :]
+        np.clip(y, 0, height - 1, out=y)
+        np.clip(x, 0, width - 1, out=x)
+        center_y = center_x = np.full(rows.size, radius, dtype=np.intp)
     else:
-        y0, y1 = _inbounds_window(row, radius, height)
-        x0, x1 = _inbounds_window(col, radius, width)
+        ylen, xlen = min(height, span), min(width, span)
+        y = np.clip(rows - radius, 0, height - ylen)[:, None] + np.arange(ylen)
+        x = np.clip(cols - radius, 0, width - xlen)[:, None] + np.arange(xlen)
+        valid = np.ones((rows.size, ylen, xlen), dtype=bool)
+        center_y, center_x = rows - y[:, 0], cols - x[:, 0]
+    good = valid.copy()
     if bad_mask is not None:
-        good = bad_mask[y0:y1, x0:x1] == 0
+        good &= bad_mask[y[:, :, None], x[:, None, :]] == 0
     else:
-        good = np.ones((y1 - y0, x1 - x0), dtype=bool)
-        good[row - y0, col - x0] = False
-    if np.any(good):
-        output[row, col, :channels] = np.rint(np.median(source[y0:y1, x0:x1, :channels][good], axis=0)).astype(dtype)
-    elif empty_error:
+        good[np.arange(rows.size), center_y, center_x] = False
+    values = source[y[:, :, None], x[:, None, :], :channels]
+    flat_good = good.reshape(rows.size, -1)
+    counts = flat_good.sum(axis=1)
+    if empty_error is not None and np.any(counts == 0):
         raise ValueError(empty_error)
+    active = np.flatnonzero(counts)
+    if not active.size:
+        return
+    selected = np.where(flat_good[:, :, None], values.reshape(rows.size, -1, channels),
+                        np.iinfo(dtype).max)
+    selected.sort(axis=1)
+    lower = selected[active, (counts[active] - 1) // 2].astype(np.float64)
+    upper = selected[active, counts[active] // 2].astype(np.float64)
+    output[rows[active], cols[active], :channels] = np.rint((lower + upper) * 0.5).astype(dtype)
+
+
+def _repair_window_median(rows, cols, bad_mask, source, output, height, width, channels, dtype,
+                          *, radius=3, empty_error=None):
+    rows, cols = np.asarray(rows, dtype=np.intp).ravel(), np.asarray(cols, dtype=np.intp).ravel()
+    for start in range(0, rows.size, _DEFECT_BATCH):
+        _repair_window_median_chunk(
+            rows[start : start + _DEFECT_BATCH], cols[start : start + _DEFECT_BATCH], bad_mask,
+            source, output, height, width, channels, dtype, radius=radius, empty_error=empty_error)
 
 
 def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
@@ -897,11 +918,11 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
             rows, cols = np.divmod(isolated_sites[start : start + _DEFECT_BATCH], width)
             _repair_isolated_coords(rows, cols, source, output, height, width, channels, ceiling, should_cancel)
     if cluster_sites is not None and cluster_sites.size:
-        for index, site in enumerate(cluster_sites):
-            if index % 256 == 0:
-                _check_cancel(should_cancel)
-            row, col = divmod(int(site), width)
-            _repair_window_median(row, col, cluster_bad_mask, source, output, height, width, channels, image.dtype)
+        for start in range(0, cluster_sites.size, _DEFECT_BATCH):
+            _check_cancel(should_cancel)
+            rows, cols = np.divmod(cluster_sites[start : start + _DEFECT_BATCH], width)
+            _repair_window_median(rows, cols, cluster_bad_mask, source, output, height, width,
+                                  channels, image.dtype)
     if isolated_mask is not None:
         all_bad = isolated_mask._pixels
         for y in range(0, height, _DEFECT_TILE):
@@ -921,11 +942,13 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
                     _repair_isolated_coords(
                         y + iso_dy.astype(np.intp), x + iso_dx.astype(np.intp),
                         source, output, height, width, channels, ceiling, should_cancel)
-                for idx, (dy, dx) in enumerate(zip(clu_dy, clu_dx)):
-                    if idx % 256 == 0:
-                        _check_cancel(should_cancel)
-                    _repair_window_median(y + int(dy), x + int(dx), all_bad, source, output,
-                                          height, width, channels, image.dtype)
+                clu_rows = y + np.asarray(clu_dy, dtype=np.intp)
+                clu_cols = x + np.asarray(clu_dx, dtype=np.intp)
+                for start in range(0, clu_rows.size, _DEFECT_BATCH):
+                    _check_cancel(should_cancel)
+                    _repair_window_median(clu_rows[start : start + _DEFECT_BATCH],
+                                          clu_cols[start : start + _DEFECT_BATCH],
+                                          all_bad, source, output, height, width, channels, image.dtype)
     _check_cancel(should_cancel)
     return result
 
@@ -1025,11 +1048,9 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False, can
         for y in range(0, height, 256):
             _check_cancel(cancel_callback)
             ys, xs = np.nonzero(pixels[y:y + 256, 0:width])
-            for index, (dy, dx) in enumerate(zip(ys, xs)):
-                if index % 256 == 0:
-                    _check_cancel(cancel_callback)
+            if ys.size:
                 _repair_window_median(
-                    y + int(dy), int(dx), pixels, source, output, height, width,
+                    y + ys, xs, pixels, source, output, height, width,
                     color_channels, image.dtype, radius=1,
                     empty_error="A sensor defect has no unmasked neighbor in its 3x3 neighborhood")
     if sensor_denoise:
@@ -1040,6 +1061,7 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False, can
         blur_buf = np.empty((max_band_h, width, color_channels), dtype=np.float32)
         diff_buf = np.empty((sub_rows, width, color_channels), dtype=np.float32)
         cond_buf = np.empty((sub_rows, width, color_channels), dtype=bool)
+        inv_buf = np.empty((sub_rows, width, color_channels), dtype=bool)
         prev_row = None
         for y in range(0, height, band_rows):
             _check_cancel(cancel_callback)
@@ -1062,15 +1084,16 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False, can
             for sy in range(0, cur_h, sub_rows):
                 sy1 = min(cur_h, sy + sub_rows)
                 region, average = region_full[sy:sy1], average_full[sy:sy1]
-                work, cond = diff_buf[:sy1 - sy], cond_buf[:sy1 - sy]
+                work, cond, inv = diff_buf[:sy1 - sy], cond_buf[:sy1 - sy], inv_buf[:sy1 - sy]
                 np.subtract(region, average, out=work)
                 np.abs(work, out=work)
                 np.less_equal(work, threshold, out=cond)
                 np.add(region, average, out=work)
                 work *= half
-                np.copyto(work, region, where=~cond)
+                np.logical_not(cond, out=inv)
+                np.copyto(work, region, where=inv)
                 np.rint(work, out=work)
                 np.copyto(output[y + sy:y + sy1, :, :color_channels], work, casting='unsafe')
-        del band_buf, blur_buf, diff_buf, cond_buf
+        del band_buf, blur_buf, diff_buf, cond_buf, inv_buf
     _check_cancel(cancel_callback)
     return result

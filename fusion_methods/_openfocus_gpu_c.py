@@ -71,6 +71,10 @@ __kernel void c_norm(__global const uchar* src, __global float* dst,
     for (int c = 0; c < C; c++) dst[k * C + c] = c_source_value(src, k, c, C, u8, reverse, factor);
 }
 
+// Half-resolution 4-tap reduction. A shared-memory separable tile was measured
+// against this direct form on the 12MP case and lost (0.186 vs 0.153 ms at C=1,
+// 0.530 vs 0.382 ms at C=3): the overlapping 4x4 window already hits in cache,
+// and the extra barriers and shared traffic cost more than the saved loads.
 #define DEFINE_C_DOWN(NAME, PARAMS, LOAD_EXPR) \
 __kernel void NAME(PARAMS, const int W, const int H, const int OW, const int OH, const int C) { \
     int ox = get_global_id(0), oy = get_global_id(1); \
@@ -95,6 +99,18 @@ __kernel void NAME(PARAMS, const int W, const int H, const int OW, const int OH,
 DEFINE_C_DOWN(c_down_packed, C_DOWN_PACKED_P, c_source_value(src, sy * W + sx, c, C, u8, reverse, factor))
 DEFINE_C_DOWN(c_down_2d, C_DOWN_2D_P, s[(sy * W + sx) * C + c])
 
+// 5-tap separable upsample shared by every detail and merge kernel. A work-group
+// covers one 32x8 output tile; the horizontal pass is evaluated once per coarse
+// row and column into local memory for both x-parities, then every output pixel
+// runs only the vertical pass. Interior pixels keep the original division-free
+// expression and border pixels keep the original normalized expression, with the
+// same accumulation order, so the result is bit-identical to the direct 5x5 sum.
+#define C_TILE_X 32
+#define C_TILE_Y 8
+#define C_UP_NCW (C_TILE_X / 2 + 4)
+#define C_UP_NCH (C_TILE_Y / 2 + 4)
+#define C_UP_TOTAL (C_UP_NCW * C_UP_NCH * 2)
+
 static inline float c_up_total(const __constant float* w, int origin, int length) {
     if (origin >= 0 && origin <= length - 5) return 1.0f;
     float total = 0.0f;
@@ -102,15 +118,65 @@ static inline float c_up_total(const __constant float* w, int origin, int length
     return total;
 }
 
-static inline float c_up_value(__global const float* s, const __constant float* w,
-                               int offset, int stride, int origin, int length, float total) {
+static inline void c_up_fill(__local float* h, __global const float* coarse,
+                             int cx0, int cy0, int SW, int SH, int C, int c,
+                             int tid, int nthreads) {
+    for (int t = tid; t < C_UP_NCW * C_UP_NCH; t += nthreads) {
+        int col = t % C_UP_NCW, row = t / C_UP_NCW;
+        int cx = cx0 + col, cy = cy0 + row;
+        float h_even = 0.0f, h_odd = 0.0f;
+        if (cy >= 0 && cy < SH) {
+            const __global float* base = coarse + (cy * SW) * C + c;
+            for (int kx = 0; kx < 5; kx++) {
+                int ix = cx + kx;
+                if (ix >= 0 && ix < SW) {
+                    float v = base[ix * C];
+                    h_even = h_even + v * C_EVEN[kx];
+                    h_odd = h_odd + v * C_ODD[kx];
+                }
+            }
+        }
+        h[t * 2] = h_even;
+        h[t * 2 + 1] = h_odd;
+    }
+}
+
+static inline float c_up_sample(const __local float* h, int x, int y,
+                                int SW, int SH, int cx0, int cy0) {
+    int sx = (x >> 1) - 2, sy = (y >> 1) - 2;
+    int col = sx - cx0, parity = x & 1;
+    const __constant float* wy = (y & 1) ? C_ODD : C_EVEN;
+    if (sx >= 0 && sx <= SW - 5 && sy >= 0 && sy <= SH - 5) {
+        float sum = 0.0f;
+        for (int ky = 0; ky < 5; ky++) {
+            float hv = h[((sy + ky - cy0) * C_UP_NCW + col) * 2 + parity];
+            sum = sum + hv * wy[ky];
+        }
+        return sum;
+    }
+    const __constant float* wx = parity ? C_ODD : C_EVEN;
+    float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH);
+    float value = 0.0f;
+    for (int ky = 0; ky < 5; ky++) {
+        int iy = sy + ky;
+        if (iy >= 0 && iy < SH) {
+            float hv = h[((iy - cy0) * C_UP_NCW + col) * 2 + parity];
+            value = value + c_divide(hv, tx) * wy[ky];
+        }
+    }
+    return c_divide(value, ty);
+}
+
+static inline float c_up_value_direct(__global const float* s, const __constant float* w,
+                                      int offset, int stride, int origin, int length, float total) {
     float value = 0.0f;
     for (int k = 0; k < 5; k++) { int i = origin + k; if (i >= 0 && i < length) value = value + s[offset + i * stride] * w[k]; }
     return c_divide(value, total);
 }
 
-static inline float c_up_2d(__global const float* coarse, const __constant float* wx, const __constant float* wy,
-                            float tx, float ty, int sx, int sy, int SW, int SH, int c, int C) {
+static inline float c_up_2d_direct(__global const float* coarse, const __constant float* wx,
+                                   const __constant float* wy, float tx, float ty,
+                                   int sx, int sy, int SW, int SH, int c, int C) {
     if (sx >= 0 && sx <= SW - 5 && sy >= 0 && sy <= SH - 5) {
         int row_stride = SW * C;
         const __global float* start = coarse + sy * row_stride + sx * C + c;
@@ -126,23 +192,10 @@ static inline float c_up_2d(__global const float* coarse, const __constant float
     float value = 0.0f;
     for (int ky = 0; ky < 5; ky++) {
         int iy = sy + ky;
-        if (iy >= 0 && iy < SH) value = value + c_up_value(coarse, wx, iy * SW * C + c, C, sx, SW, tx) * wy[ky];
+        if (iy >= 0 && iy < SH)
+            value = value + c_up_value_direct(coarse, wx, iy * SW * C + c, C, sx, SW, tx) * wy[ky];
     }
     return c_divide(value, ty);
-}
-
-static inline ushort c_weight(float st, int x, int y, int W, int H, int C) {
-    if (C == 1) st = st * 3.0f; else if (C == 2) st = st * 1.5f;
-    int border = (H > 2 && (y == 0 || y == H - 1)) || (W > 2 && (x == 0 || x == W - 1));
-    return border ? 0 : (ushort)min(65535, (int)(st * 21845.0f));
-}
-
-static inline float c_packed_detail(__global const uchar* src, __global const float* coarse,
-                                    const __constant float* wx, const __constant float* wy,
-                                    float tx, float ty, int sx, int sy, int k, int c,
-                                    int SW, int SH, int C, float factor, int u8, int reverse) {
-    float lo = c_up_2d(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-    return c_divide(c_source_value(src, k, c, C, u8, reverse, factor) - lo, lo + 0.1f);
 }
 
 #define C_SETUP_TAPS(x, y, SW, SH) \
@@ -150,35 +203,63 @@ static inline float c_packed_detail(__global const uchar* src, __global const fl
     const __constant float* wy = ((y) & 1) ? C_ODD : C_EVEN; \
     int sx = ((x) >> 1) - 2, sy = ((y) >> 1) - 2;
 
+static inline ushort c_weight(float st, int x, int y, int W, int H, int C) {
+    if (C == 1) st = st * 3.0f; else if (C == 2) st = st * 1.5f;
+    int border = (H > 2 && (y == 0 || y == H - 1)) || (W > 2 && (x == 0 || x == W - 1));
+    return border ? 0 : (ushort)min(65535, (int)(st * 21845.0f));
+}
+
 __kernel void c_first_packed(__global const uchar* src, __global const float* coarse,
                              __global float* acc, __global ushort* best, __global ushort* winner,
                              const float factor, const int u8, const int reverse,
                              const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    int k = y * W + x;
-    C_SETUP_TAPS(x, y, SW, SH)
-    float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH), st = 0.0f;
+    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
+    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
+    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
+    int active = x < W && y < H, k = y * W + x;
+    __local float hbuf[C_UP_TOTAL];
+    float st = 0.0f;
     for (int c = 0; c < C; c++) {
-        float v = c_packed_detail(src, coarse, wx, wy, tx, ty, sx, sy, k, c, SW, SH, C, factor, u8, reverse);
-        acc[k * C + c] = v;
-        if (c < 3) st = st + fabs(v);
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        float v = 0.0f;
+        if (active) {
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            v = c_divide(c_source_value(src, k, c, C, u8, reverse, factor) - lo, lo + 0.1f);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active) {
+            acc[k * C + c] = v;
+            if (c < 3) st = st + fabs(v);
+        }
     }
-    best[k] = c_weight(st, x, y, W, H, C);
-    if (winner) winner[k] = 0;
+    if (active) {
+        best[k] = c_weight(st, x, y, W, H, C);
+        if (winner) winner[k] = 0;
+    }
 }
 
 __kernel void c_weight_packed(__global const uchar* src, __global const float* coarse,
                               __global ushort* weight, const float factor, const int u8, const int reverse,
                               const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    int k = y * W + x;
-    C_SETUP_TAPS(x, y, SW, SH)
-    float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH), st = 0.0f;
-    for (int c = 0; c < min(C, 3); c++)
-        st = st + fabs(c_packed_detail(src, coarse, wx, wy, tx, ty, sx, sy, k, c, SW, SH, C, factor, u8, reverse));
-    weight[k] = c_weight(st, x, y, W, H, C);
+    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
+    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
+    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
+    int active = x < W && y < H, k = y * W + x;
+    __local float hbuf[C_UP_TOTAL];
+    float st = 0.0f;
+    for (int c = 0; c < min(C, 3); c++) {
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active) {
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            st = st + fabs(c_divide(c_source_value(src, k, c, C, u8, reverse, factor) - lo, lo + 0.1f));
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (active) weight[k] = c_weight(st, x, y, W, H, C);
 }
 
 __kernel void c_merge_packed(__global const uchar* src, __global const float* coarse,
@@ -186,89 +267,146 @@ __kernel void c_merge_packed(__global const uchar* src, __global const float* co
                              __global ushort* winner, const int index, const float factor, const int u8,
                              const int reverse, const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    int k = y * W + x;
-    C_SETUP_TAPS(x, y, SW, SH)
-    float tx = 0.0f, ty = 0.0f, detail[3];
-    int colors = 0;
-    ushort score;
     if (weight) {
-        score = weight[k];
+        // Filtered score rejects most pixels, so keep the direct per-pixel form
+        // with its early exit instead of paying a tile fill for everyone.
+        if (x >= W || y >= H) return;
+        int k = y * W + x;
+        ushort score = weight[k];
         if (index != 0 && score <= best[k]) return;
-        tx = c_up_total(wx, sx, SW); ty = c_up_total(wy, sy, SH);
-    } else {
-        tx = c_up_total(wx, sx, SW); ty = c_up_total(wy, sy, SH);
-        colors = min(C, 3);
-        float st = 0.0f;
-        for (int c = 0; c < colors; c++) {
-            detail[c] = c_packed_detail(src, coarse, wx, wy, tx, ty, sx, sy, k, c, SW, SH, C, factor, u8, reverse);
+        C_SETUP_TAPS(x, y, SW, SH)
+        float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH);
+        best[k] = score;
+        if (winner) winner[k] = (ushort)index;
+        for (int c = 0; c < C; c++) {
+            float lo = c_up_2d_direct(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
+            acc[k * C + c] = c_divide(c_source_value(src, k, c, C, u8, reverse, factor) - lo, lo + 0.1f);
+        }
+        return;
+    }
+    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
+    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
+    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
+    int active = x < W && y < H, k = y * W + x;
+    __local float hbuf[C_UP_TOTAL];
+    int colors = min(C, 3), skip = 0;
+    float detail[3], st = 0.0f;
+    for (int c = 0; c < colors; c++) {
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active) {
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            detail[c] = c_divide(c_source_value(src, k, c, C, u8, reverse, factor) - lo, lo + 0.1f);
             st = st + fabs(detail[c]);
         }
-        score = c_weight(st, x, y, W, H, C);
-        if (index != 0 && score <= best[k]) return;
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
-    best[k] = score;
-    if (winner) winner[k] = (ushort)index;
-    for (int c = 0; c < colors; c++) acc[k * C + c] = detail[c];
-    for (int c = colors; c < C; c++)
-        acc[k * C + c] = c_packed_detail(src, coarse, wx, wy, tx, ty, sx, sy, k, c, SW, SH, C, factor, u8, reverse);
+    ushort score = 0;
+    if (active) {
+        score = c_weight(st, x, y, W, H, C);
+        skip = index != 0 && score <= best[k];
+    }
+    if (active && !skip) {
+        best[k] = score;
+        if (winner) winner[k] = (ushort)index;
+        for (int c = 0; c < colors; c++) acc[k * C + c] = detail[c];
+    }
+    for (int c = colors; c < C; c++) {
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active && !skip) {
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            acc[k * C + c] = c_divide(c_source_value(src, k, c, C, u8, reverse, factor) - lo, lo + 0.1f);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
 }
 
 __kernel void c_detail_first(__global const float* fine, __global const float* coarse,
                              __global float* acc, __global ushort* best,
                              const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    int k = y * W + x;
-    C_SETUP_TAPS(x, y, SW, SH)
-    float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH), st = 0.0f;
+    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
+    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
+    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
+    int active = x < W && y < H, k = y * W + x;
+    __local float hbuf[C_UP_TOTAL];
+    float st = 0.0f;
     for (int c = 0; c < C; c++) {
-        int i = k * C + c;
-        float lo = c_up_2d(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-        float v = c_divide(fine[i] - lo, lo + 0.1f);
-        acc[i] = v;
-        if (c < 3) st = st + fabs(v);
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active) {
+            int i = k * C + c;
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            float v = c_divide(fine[i] - lo, lo + 0.1f);
+            acc[i] = v;
+            if (c < 3) st = st + fabs(v);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
-    best[k] = c_weight(st, x, y, W, H, C);
+    if (active) best[k] = c_weight(st, x, y, W, H, C);
 }
 
 __kernel void c_detail_unfiltered(__global const float* fine, __global const float* coarse,
                                   __global float* acc, __global ushort* best, const int first,
                                   const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    int k = y * W + x, colors = min(C, 3);
-    C_SETUP_TAPS(x, y, SW, SH)
-    float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH), st = 0.0f, detail[3];
+    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
+    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
+    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
+    int active = x < W && y < H, k = y * W + x, colors = min(C, 3);
+    __local float hbuf[C_UP_TOTAL];
+    float detail[3], st = 0.0f;
     for (int c = 0; c < colors; c++) {
-        float lo = c_up_2d(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-        detail[c] = c_divide(fine[k * C + c] - lo, lo + 0.1f);
-        st = st + fabs(detail[c]);
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active) {
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            detail[c] = c_divide(fine[k * C + c] - lo, lo + 0.1f);
+            st = st + fabs(detail[c]);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
-    ushort score = c_weight(st, x, y, W, H, C);
-    if (!first && score <= best[k]) return;
-    best[k] = score;
-    for (int c = 0; c < colors; c++) acc[k * C + c] = detail[c];
+    ushort score = 0;
+    if (active) score = c_weight(st, x, y, W, H, C);
+    int skip = active && !first && score <= best[k];
+    if (active && !skip) {
+        best[k] = score;
+        for (int c = 0; c < colors; c++) acc[k * C + c] = detail[c];
+    }
     for (int c = colors; c < C; c++) {
-        float lo = c_up_2d(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-        acc[k * C + c] = c_divide(fine[k * C + c] - lo, lo + 0.1f);
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active && !skip) {
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            acc[k * C + c] = c_divide(fine[k * C + c] - lo, lo + 0.1f);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 }
 
 __kernel void c_detail_w(__global float* fine, __global const float* coarse, __global ushort* weight,
                          const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    C_SETUP_TAPS(x, y, SW, SH)
-    float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH), st = 0.0f;
+    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
+    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
+    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
+    int active = x < W && y < H, k = y * W + x;
+    __local float hbuf[C_UP_TOTAL];
+    float st = 0.0f;
     for (int c = 0; c < C; c++) {
-        int i = (y * W + x) * C + c;
-        float lo = c_up_2d(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-        float v = c_divide(fine[i] - lo, lo + 0.1f);
-        fine[i] = v;
-        if (c < 3) st = st + fabs(v);
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active) {
+            int i = k * C + c;
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            float v = c_divide(fine[i] - lo, lo + 0.1f);
+            fine[i] = v;
+            if (c < 3) st = st + fabs(v);
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
-    weight[y * W + x] = c_weight(st, x, y, W, H, C);
+    if (active) weight[k] = c_weight(st, x, y, W, H, C);
 }
 
 __kernel void c_merge(__global const float* detail, __global const ushort* weight,
@@ -284,13 +422,20 @@ __kernel void c_merge(__global const float* detail, __global const ushort* weigh
 __kernel void c_collapse(__global float* detail, __global const float* coarse,
                          const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    C_SETUP_TAPS(x, y, SW, SH)
-    float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH);
+    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
+    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
+    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
+    int active = x < W && y < H;
+    __local float hbuf[C_UP_TOTAL];
     for (int c = 0; c < C; c++) {
-        int i = (y * W + x) * C + c;
-        float v = c_up_2d(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-        detail[i] = fmin(1.0f, fmax(0.0f, (v + 0.1f) * detail[i] + v));
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active) {
+            int i = (y * W + x) * C + c;
+            float v = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            detail[i] = fmin(1.0f, fmax(0.0f, (v + 0.1f) * detail[i] + v));
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
     }
 }
 
@@ -312,6 +457,7 @@ _CACHE = ModuleProgramCache(
 )
 _get_or_build_program = _CACHE.get_or_build
 _invalidate_program_cache = _CACHE.invalidate
+_UP_TILE = (32, 8)
 
 
 class GpuC(GpuBase):
@@ -331,6 +477,12 @@ class GpuC(GpuBase):
     def _filt(self, src, dst, first, h, w, count, q, t):
         self.k['filt'](self.q, (w,), None, src, dst, first,
                        np.int32(h), np.int32(w), np.int32(count), np.uint32(q), np.uint32(t))
+
+    def _run_tiled(self, kernel, w, h, tile, *args, wait_for=None):
+        tw, th = tile
+        gsize = ((w + tw - 1) // tw * tw, (h + th - 1) // th * th)
+        return self._run(kernel, gsize, *args, lsize=(tw, th), wait_for=wait_for)
+
 
     def _filter_w(self, weight, scratch, h, w, config):
         """Device-side openfocus_depth._filter: axis 1 (horizontal) then 0."""
@@ -535,39 +687,39 @@ class GpuC(GpuBase):
                         self._run(self.k['c_down_packed'], (cw, ch), src, coarse, *packing,
                                   *up_dims, wait_for=wait_upload)
                         if f_cfg is not None and index == 0:
-                            src_done_event = self._run(self.k['c_first_packed'], (w, h), src, coarse,
-                                                       accumulators[0], maxima[0], winner, *packing, *up_dims)
+                            src_done_event = self._run_tiled(self.k['c_first_packed'], w, h, _UP_TILE, src, coarse,
+                                                             accumulators[0], maxima[0], winner, *packing, *up_dims)
                             self._filter_w(maxima[0], filter_scratch, h, w, f_cfg)
                             last_event = None
                         elif f_cfg is not None:
-                            self._run(self.k['c_weight_packed'], (w, h), src, coarse, weight, *packing, *up_dims)
+                            self._run_tiled(self.k['c_weight_packed'], w, h, _UP_TILE, src, coarse, weight, *packing, *up_dims)
                             self._filter_w(weight, filter_scratch, h, w, f_cfg)
-                            src_done_event = last_event = self._run(
-                                self.k['c_merge_packed'], (w, h), src, coarse, weight, accumulators[0],
+                            src_done_event = last_event = self._run_tiled(
+                                self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, weight, accumulators[0],
                                 maxima[0], winner, np.int32(index), *packing, *up_dims,
                             )
                         else:
-                            src_done_event = last_event = self._run(
-                                self.k['c_merge_packed'], (w, h), src, coarse, None, accumulators[0],
+                            src_done_event = last_event = self._run_tiled(
+                                self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, None, accumulators[0],
                                 maxima[0], winner, np.int32(index), *packing, *up_dims,
                             )
                     else:
                         fine = rolling[(level - 1) % 2]
                         self._run(self.k['c_down_2d'], (cw, ch), fine, coarse, *up_dims)
                         if f_cfg is not None and index == 0:
-                            self._run(self.k['c_detail_first'], (w, h), fine, coarse,
-                                      accumulators[level], maxima[level], *up_dims)
+                            self._run_tiled(self.k['c_detail_first'], w, h, _UP_TILE, fine, coarse,
+                                            accumulators[level], maxima[level], *up_dims)
                             self._filter_w(maxima[level], filter_scratch, h, w, f_cfg)
                             last_event = None
                         elif f_cfg is not None:
-                            self._run(self.k['c_detail_w'], (w, h), fine, coarse, weight, *up_dims)
+                            self._run_tiled(self.k['c_detail_w'], w, h, _UP_TILE, fine, coarse, weight, *up_dims)
                             self._filter_w(weight, filter_scratch, h, w, f_cfg)
                             last_event = self._run(self.k['c_merge'], (w, h), fine, weight,
                                                    accumulators[level], maxima[level], np.int32(0),
                                                    w_arg, h_arg, c_arg)
                         else:
-                            last_event = self._run(self.k['c_detail_unfiltered'], (w, h), fine, coarse,
-                                                   accumulators[level], maxima[level], np.int32(index == 0), *up_dims)
+                            last_event = self._run_tiled(self.k['c_detail_unfiltered'], w, h, _UP_TILE, fine, coarse,
+                                                         accumulators[level], maxima[level], np.int32(index == 0), *up_dims)
                 slot_ev = src_done_event if src_done_event is not None else last_event
                 deferred = ring.end(slot, slot_ev, (codes, item, upload), keep_pinned_only=True)
                 if not deferred:
@@ -596,8 +748,8 @@ class GpuC(GpuBase):
             in_flight = True
             for ((h, w), (ch, cw)), detail in zip(reversed(detail_levels), reversed(accumulators)):
                 _check_cancel(should_cancel)
-                self._run(self.k['c_collapse'], (w, h), detail, result,
-                          np.int32(w), np.int32(h), np.int32(cw), np.int32(ch), np.int32(channels))
+                self._run_tiled(self.k['c_collapse'], w, h, _UP_TILE, detail, result,
+                            np.int32(w), np.int32(h), np.int32(cw), np.int32(ch), np.int32(channels))
                 result = detail
 
             out = np.empty((height, width, channels), out_dtype)

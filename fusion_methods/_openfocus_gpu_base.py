@@ -121,29 +121,72 @@ __kernel void NAME(__global const int* idx, __global uint* wins, \
 '''
 
 _FILTER_K_BODY = r'''
+#define FILT_PREFETCH 16
+
 __kernel void filt(__global const ushort* src, __global ushort* out,
                    __global ushort* first, const int H, const int W,
                    const int count, const uint q, const uint t)
 {
     int x = get_global_id(0);
     if (x >= W) return;
-    uint mask = 0xffffffffu;
+    const uint mask = 0xffffffffu;
+    const uint it = 16u * t;
     uint acc = 0;
     for (int y = 0; y < count; ++y) acc += (uint)src[(size_t)y*W + x];
     acc = (acc << 4) / (uint)count;
     acc *= (t + q);
-    for (int y = 0; y < H; ++y) {
+    // One work-item owns one column and walks it top-down then bottom-up.  The
+    // recurrence is serial, so the only latency to hide is the source load of
+    // the next rows: fetch FILT_PREFETCH rows into registers first, then run
+    // their arithmetic while the next block's loads are in flight.
+    int y = 0;
+    for (; y + FILT_PREFETCH <= H; y += FILT_PREFETCH) {
+        uint v[FILT_PREFETCH];
+        #pragma unroll
+        for (int i = 0; i < FILT_PREFETCH; ++i) v[i] = (uint)src[(size_t)(y + i)*W + x];
+        #pragma unroll
+        for (int i = 0; i < FILT_PREFETCH; ++i) {
+            uint innovation = (v[i] * it) & mask;
+            uint state = ((acc + 2048u + innovation) & mask) >> 12;
+            first[(size_t)(y + i)*W + x] = (ushort)(((state + 4u) >> 4) & 0xffffu);
+            acc = (state * q + innovation) & mask;
+        }
+    }
+    for (; y < H; ++y) {
         uint value = (uint)src[(size_t)y*W + x];
-        uint innovation = (value * 16u * t) & mask;
+        uint innovation = (value * it) & mask;
         uint state = ((acc + 2048u + innovation) & mask) >> 12;
         first[(size_t)y*W + x] = (ushort)(((state + 4u) >> 4) & 0xffffu);
         acc = (state * q + innovation) & mask;
     }
     acc = (uint)first[(size_t)(H-1)*W + x] << 4;
     acc *= (t + q);
-    for (int y = H - 1; y >= 0; --y) {
+    y = H - 1;
+    int rem = H % FILT_PREFETCH;
+    for (int i = 0; i < rem; ++i, --y) {
         uint value = (uint)src[(size_t)y*W + x];
-        uint innovation = (value * 16u * t) & mask;
+        uint innovation = (value * it) & mask;
+        uint state = ((acc + 2048u + innovation) & mask) >> 12;
+        out[(size_t)y*W + x] = (ushort)(((((state + 3u) >> 4) + 1u
+            + (uint)first[(size_t)y*W + x]) >> 1) & 0xffffu);
+        acc = (state * q + innovation) & mask;
+    }
+    for (; y >= FILT_PREFETCH - 1; y -= FILT_PREFETCH) {
+        uint v[FILT_PREFETCH];
+        #pragma unroll
+        for (int i = 0; i < FILT_PREFETCH; ++i) v[i] = (uint)src[(size_t)(y - i)*W + x];
+        #pragma unroll
+        for (int i = 0; i < FILT_PREFETCH; ++i) {
+            uint innovation = (v[i] * it) & mask;
+            uint state = ((acc + 2048u + innovation) & mask) >> 12;
+            out[(size_t)(y - i)*W + x] = (ushort)(((((state + 3u) >> 4) + 1u
+                + (uint)first[(size_t)(y - i)*W + x]) >> 1) & 0xffffu);
+            acc = (state * q + innovation) & mask;
+        }
+    }
+    for (; y >= 0; --y) {
+        uint value = (uint)src[(size_t)y*W + x];
+        uint innovation = (value * it) & mask;
         uint state = ((acc + 2048u + innovation) & mask) >> 12;
         out[(size_t)y*W + x] = (ushort)(((((state + 3u) >> 4) + 1u
             + (uint)first[(size_t)y*W + x]) >> 1) & 0xffffu);
@@ -157,31 +200,92 @@ __kernel void filt_guided(__global const ushort* src, __global const ushort* gui
                           const uint tm, const uint tl)
 {
     int x=get_global_id(0); if(x>=W)return;
-    uint mask=0xffffffffu;
+    const uint mask=0xffffffffu;
     uint acc=0;
     for(int y=0;y<count;++y) acc += (uint)src[(size_t)y*W+x];
     acc=(acc<<4)/(uint)count;
-    for(int y=0;y<H;++y){
+    // Same serial-per-column shape as filt: prefetch a block of source and
+    // guide rows into registers, then run the recurrence on them.
+    int y=0;
+    uint prev=(uint)src[x];
+    for(;y+FILT_PREFETCH<=H;y+=FILT_PREFETCH){
+        uint v[FILT_PREFETCH], g[FILT_PREFETCH];
+        #pragma unroll
+        for(int i=0;i<FILT_PREFETCH;++i){
+            v[i]=(uint)src[(size_t)(y+i)*W+x];
+            g[i]=(uint)guide[(size_t)(y+i)*W+x];
+        }
+        #pragma unroll
+        for(int i=0;i<FILT_PREFETCH;++i){
+            uint value=v[i];
+            uint strength=g[i];
+            uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
+            uint previous=(i==0)?prev:v[i-1];
+            uint state=((((4096u-2u*amount)*acc+2048u
+                +(value+previous)*(amount<<4))&mask)>>12);
+            acc=state;
+            first[(size_t)(y+i)*W+x]=(state+4u)>>4;
+            prev=value;
+        }
+    }
+    for(;y<H;++y){
         uint value=(uint)src[(size_t)y*W+x];
         uint strength=(uint)guide[(size_t)y*W+x];
         uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
         uint previous=(y==0)?value:(uint)src[(size_t)(y-1)*W+x];
-        uint state=((((4096u-2u*amount)*(uint)acc+2048u
+        uint state=((((4096u-2u*amount)*acc+2048u
             +(value+previous)*(amount<<4))&mask)>>12);
         acc=state;
         first[(size_t)y*W+x]=(state+4u)>>4;
     }
     acc=(uint)first[(size_t)(H-1)*W+x]<<4;
-    for(int y=H-1;y>=0;--y){
+    y=H-1;
+    uint next=(uint)first[(size_t)y*W+x];
+    int rem=H%FILT_PREFETCH;
+    for(int i=0;i<rem;++i,--y){
         uint value=(uint)src[(size_t)y*W+x];
         uint strength=(uint)guide[(size_t)y*W+x];
         uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
-        uint previous=(y==H-1)?(uint)first[(size_t)(H-1)*W+x]:(uint)src[(size_t)(y+1)*W+x];
-        uint state=((((4096u-2u*amount)*(uint)acc+2048u
+        uint previous=(y==H-1)?(uint)first[(size_t)y*W+x]:next;
+        uint state=((((4096u-2u*amount)*acc+2048u
             +(value+previous)*(amount<<4))&mask)>>12);
         acc=state;
         out[(size_t)y*W+x]=(ushort)(((((state+3u)>>4)+1u
             +first[(size_t)y*W+x])>>1)&0xffffu);
+        next=value;
+    }
+    for(;y>=FILT_PREFETCH-1;y-=FILT_PREFETCH){
+        uint v[FILT_PREFETCH], g[FILT_PREFETCH];
+        #pragma unroll
+        for(int i=0;i<FILT_PREFETCH;++i){
+            v[i]=(uint)src[(size_t)(y-i)*W+x];
+            g[i]=(uint)guide[(size_t)(y-i)*W+x];
+        }
+        #pragma unroll
+        for(int i=0;i<FILT_PREFETCH;++i){
+            uint value=v[i];
+            uint strength=g[i];
+            uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
+            uint previous=(i==0)?next:v[i-1];
+            uint state=((((4096u-2u*amount)*acc+2048u
+                +(value+previous)*(amount<<4))&mask)>>12);
+            acc=state;
+            out[(size_t)(y-i)*W+x]=(ushort)(((((state+3u)>>4)+1u
+                +first[(size_t)(y-i)*W+x])>>1)&0xffffu);
+            next=value;
+        }
+    }
+    for(;y>=0;--y){
+        uint value=(uint)src[(size_t)y*W+x];
+        uint strength=(uint)guide[(size_t)y*W+x];
+        uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
+        uint previous=(y==H-1)?(uint)first[(size_t)y*W+x]:next;
+        uint state=((((4096u-2u*amount)*acc+2048u
+            +(value+previous)*(amount<<4))&mask)>>12);
+        acc=state;
+        out[(size_t)y*W+x]=(ushort)(((((state+3u)>>4)+1u
+            +first[(size_t)y*W+x])>>1)&0xffffu);
+        next=value;
     }
 }
 '''

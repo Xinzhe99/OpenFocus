@@ -13,11 +13,12 @@ import numpy as np
 from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 from core import frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
-from core.frame_storage import capture_scratch, create_frame, is_mapped_frame, run_with_scratch, store_frame
+from core.frame_storage import (capture_scratch, create_frame, create_transient_frame, is_mapped_frame,
+                                run_with_scratch, store_frame)
 from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
 from core.render_context import FusionDetails
 from utils import memory
-from utils.image_utils import apply_exposure_gain, normalize_fuse_input
+from utils.image_utils import _exposure_lut, apply_exposure_gain, normalize_fuse_input
 from utils.logging_setup import get_logger, log_action, log_debug
 from utils.performance_profile import current as _profile
 from utils.sorting import natural_sort_key
@@ -403,6 +404,8 @@ class MultiFocusFusion:
     """多焦点图像融合统一接口类"""
 
     BASE_CORRECTION_SIGMA = 32.0
+    BASE_CORRECTION_DOWNSAMPLE = 8
+    BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS = 65536
 
     @property
     def descriptor(self):
@@ -581,12 +584,11 @@ class MultiFocusFusion:
         return [_exposure_gain_for_means(m, target) for m in means]
 
     def _apply_base_correction(self, fused, input_source, exposure_gains=None, deferred_exposure=False, *,
-                               should_cancel=None, thread_count=None):
+                               should_cancel=None, thread_count=None, exact=None):
         if fused is None or self.base_frame == "none":
             return fused
         import cv2
         from utils.memory import scoped_opencv_threads
-        policy.require_memory(fused.size * 24, user_limit=memory_budget_bytes())
         if (base := self._base_frame_image(input_source, self.base_frame, exposure_gains, deferred_exposure, should_cancel=should_cancel)) is None:
             return fused
         if self.descriptor.promotes_color:
@@ -599,17 +601,36 @@ class MultiFocusFusion:
                               interpolation=getattr(cv2, f'INTER_{self.descriptor.resize_interpolation.upper()}'))
         if base.ndim == 3 and base.shape[2] == 1:
             base = base[:, :, 0]
+        policy.require_memory(fused.size * 12 + base.size * base.itemsize, user_limit=memory_budget_bytes())
         out, sigma = (fused if fused.dtype == np.float32 else fused.astype(np.float32)), float(self.BASE_CORRECTION_SIGMA)
+        height, width = out.shape[:2]
+        if exact is None:
+            exact = height * width < self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS
+        scale = self.BASE_CORRECTION_DOWNSAMPLE
         _check_cancel(should_cancel)
         with scoped_opencv_threads(thread_count or None):
-            low_out = cv2.GaussianBlur(out, (0, 0), sigma)
-            _check_cancel(should_cancel)
-            low_base = cv2.GaussianBlur(base, (0, 0), sigma)
+            if exact:
+                low_out = cv2.GaussianBlur(out, (0, 0), sigma)
+                _check_cancel(should_cancel)
+                low_base = cv2.GaussianBlur(base, (0, 0), sigma)
+            else:
+                small = (max(1, width // scale), max(1, height // scale))
+                low_out = cv2.GaussianBlur(cv2.resize(out, small, interpolation=cv2.INTER_AREA), (0, 0), sigma / scale)
+                _check_cancel(should_cancel)
+                low_base = cv2.GaussianBlur(cv2.resize(base, small, interpolation=cv2.INTER_AREA), (0, 0), sigma / scale)
         _check_cancel(should_cancel)
         low_base = low_base[:, :, None] if low_base.ndim == 2 and low_out.ndim == 3 else (
             low_base[:, :, 0] if low_base.ndim == 3 and low_out.ndim == 2 else low_base)
         np.subtract(low_base, low_out, out=low_out)
-        corrected = low_out.reshape(out.shape)
+        if exact:
+            corrected = low_out.reshape(out.shape)
+        else:
+            diff = low_out[..., 0] if low_out.ndim == 3 and low_out.shape[2] == 1 else low_out
+            corrected = cv2.resize(diff, (width, height), interpolation=cv2.INTER_LINEAR)
+            if corrected.ndim == 2 and out.ndim == 3:
+                corrected = corrected[..., None]
+            if corrected.shape != out.shape:
+                corrected = np.ascontiguousarray(np.broadcast_to(corrected, out.shape))
         np.add(out, corrected, out=corrected)
         np.clip(corrected, 0, 255, out=corrected)
         return corrected.astype(fused.dtype, copy=False)
@@ -836,10 +857,17 @@ class MultiFocusFusion:
                 if gain == 1.0:
                     matched.append(frame)
                     continue
-                adjusted = frame if id(frame) in normalized_owned else create_frame(frame.shape, frame.dtype)
+                adjusted = frame if id(frame) in normalized_owned else create_transient_frame(frame.shape, frame.dtype)
+                lut = None
+                if frame.dtype in (np.uint8, np.uint16) and not isinstance(gain, tuple):
+                    lut = _exposure_lut(float(gain), frame.dtype, 65535.0 if frame.dtype == np.uint16 else 255.0)
                 for y in range(0, frame.shape[0], 128):
                     _check_cancel(should_cancel)
-                    adjusted[y:y + 128] = apply_exposure_gain(frame[y:y + 128], gain)
+                    strip = adjusted[y:y + 128]
+                    if strip.flags.c_contiguous:
+                        apply_exposure_gain(frame[y:y + 128], gain, out=strip, lut=lut)
+                    else:
+                        strip[...] = apply_exposure_gain(frame[y:y + 128], gain, lut=lut)
                 matched.append(adjusted)
             input_source = matched
         return input_source, gains
