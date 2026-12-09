@@ -224,10 +224,11 @@ class LayeredPsdWorker(QThread):
     progress_changed = pyqtSignal(int, int, str, str)
 
     def __init__(self, path, image, context, icc_profile, *, labels=None,
-                 output_id=None, annotations=None, watermark_exif=None):
+                 output_id=None, annotations=None, watermark_exif=None, exif=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.path, self.image, self.context, self.icc_profile = path, image, context, icc_profile
+        self.exif = exif
         self.source_paths = ()
         self.labels, self.output_id = labels, output_id
         self.annotations = annotations or {"labels": [], "scale": None, "watermark": None}
@@ -269,6 +270,7 @@ class LayeredPsdWorker(QThread):
                 self.path, image, context, icc_profile=profile, cancelled=cancelled,
                 progress=self._emit_progress, protected_sources=sources_to_protect,
                 prepare_result=prepare_result if any(self.annotations.values()) else None,
+                exif=self.exif,
             )
         except Exception as exc:
             self.completed.emit(False, "" if self._cancelled.is_set() else (str(exc) or type(exc).__name__))
@@ -687,6 +689,7 @@ class ExportManager:
         worker = LayeredPsdWorker(
             path, record.image, context, profile, labels=labels,
             output_id=record.output_id, annotations=annotations, watermark_exif=watermark_exif,
+            exif=self._layered_export_exif(record),
         )
         worker.source_paths = frozen_sources
         self.psd_worker, self._psd_record = worker, original

@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from utils.file_modes import apply_destination_mode
-from utils.image_utils import to_display_uint8
+from utils.image_utils import export_exif, to_display_uint8
 from utils.layered_tiff import protect_sources, source_paths
 
 try:
@@ -28,6 +28,8 @@ PSD_MAX_DIMENSION, PSB_MAX_DIMENSION = 30000, 300000
 PSD_COLOR_MODE_RGB = 3
 PSD_COMPRESSION_RAW, PSD_COMPRESSION_RLE = 0, 1
 PSD_RESOURCE_ICC_PROFILE = 0x040F
+PSD_RESOURCE_EXIF = 1058
+PSD_RESOURCE_XMP = 1060
 _PSD_V1_MAX_U32, _DEFAULT_MASK_MAX_EDGE, _RLE_STRIP_ROWS = 0xFFFFFFFF, 1600, 256
 CHANNEL_USER_MASK, CHANNEL_ALPHA, CHANNEL_RED, CHANNEL_GREEN, CHANNEL_BLUE = -2, -1, 0, 1, 2
 LAYER_FLAG_VISIBLE, LAYER_FLAG_HIDDEN = 0x00, 0x02
@@ -335,11 +337,119 @@ def _unicode_layer_name_block(name: str) -> bytes:
     payload = struct.pack(">I", len(utf16) // 2) + utf16
     return b"8BIMluni" + struct.pack(">I", len(payload) + ((-len(payload)) % 4)) + payload + b"\x00" * ((-len(payload)) % 4)
 
-def _build_image_resources(icc_profile: bytes) -> bytes:
-    if not icc_profile:
+def _image_resource_block(resource_id: int, data: bytes) -> bytes:
+    return (b"8BIM" + struct.pack(">H2sI", resource_id, b"\x00\x00", len(data))
+            + data + (b"\x00" if len(data) % 2 else b""))
+
+
+def _xmp_datetime(value) -> str:
+    text = str(value).strip()
+    try:
+        from datetime import datetime
+
+        return datetime.strptime(text, "%Y:%m:%d %H:%M:%S").isoformat(sep="T")
+    except (TypeError, ValueError):
+        return text
+
+
+def _xmp_decimal(value) -> str:
+    try:
+        return f"{float(value):.10g}"
+    except (TypeError, ValueError, OverflowError):
+        return ""
+
+
+def _xmp_rational(value) -> str:
+    from fractions import Fraction
+
+    try:
+        if isinstance(value, tuple) and len(value) == 2:
+            fraction = Fraction(int(value[0]), int(value[1]))
+        else:
+            fraction = Fraction(value).limit_denominator(1_000_000)
+    except (OverflowError, TypeError, ValueError, ZeroDivisionError):
+        return _xmp_decimal(value)
+    return str(fraction.numerator) if fraction.denominator == 1 else f"{fraction.numerator}/{fraction.denominator}"
+
+
+def _xmp_gps(values, ref) -> str:
+    try:
+        degrees, minutes, seconds = (float(v) for v in values)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    sec_text = f"{seconds:.2f}".rstrip("0").rstrip(".")
+    return f"{degrees:.10g},{minutes:.10g},{sec_text}{ref}"
+
+
+def _build_xmp_packet(meta) -> bytes:
+    """XMP packet mirroring the sanitized EXIF subset carried by PSD exports."""
+    from xml.sax.saxutils import quoteattr
+
+    def sub_ifd(tag):
+        try:
+            return meta.get_ifd(tag)
+        except (AttributeError, KeyError, OSError, TypeError, ValueError):
+            value = meta.get(tag)
+            return value if isinstance(value, dict) else {}
+
+    exif_ifd = sub_ifd(0x8769)
+    gps_ifd = sub_ifd(0x8825)
+    attrs: list[str] = []
+
+    def add(name, value):
+        if value not in (None, ""):
+            attrs.append(f"{name}={quoteattr(str(value))}")
+
+    add("tiff:Make", meta.get(271))
+    add("tiff:Model", meta.get(272))
+    add("tiff:DateTime", _xmp_datetime(meta.get(306)) if meta.get(306) else "")
+    add("tiff:Artist", meta.get(315))
+    add("tiff:ImageDescription", meta.get(270))
+    add("tiff:Copyright", meta.get(33432))
+    add("exif:ExposureProgram", exif_ifd.get(34850))
+    add("exif:ExposureTime", _xmp_rational(exif_ifd[33434]) if 33434 in exif_ifd else "")
+    add("exif:FNumber", _xmp_decimal(exif_ifd[33437]) if 33437 in exif_ifd else "")
+    add("exif:ISOSpeedRatings", exif_ifd.get(34855))
+    add("exif:DateTimeOriginal", _xmp_datetime(exif_ifd[36867]) if 36867 in exif_ifd else "")
+    add("exif:DateTimeDigitized", _xmp_datetime(exif_ifd[36868]) if 36868 in exif_ifd else "")
+    add("xmp:CreateDate", _xmp_datetime(exif_ifd[36868]) if 36868 in exif_ifd else "")
+    add("exif:FocalLength", _xmp_decimal(exif_ifd[37386]) if 37386 in exif_ifd else "")
+    add("exifEX:LensModel", exif_ifd.get(42036))
+    add("exifEX:FocalLengthIn35mmFilm", exif_ifd.get(41989))
+    if 2 in gps_ifd and 1 in gps_ifd:
+        add("exif:GPSLatitude", _xmp_gps(gps_ifd[2], gps_ifd[1]))
+    if 4 in gps_ifd and 3 in gps_ifd:
+        add("exif:GPSLongitude", _xmp_gps(gps_ifd[4], gps_ifd[3]))
+    if 5 in gps_ifd:
+        altitude = _xmp_decimal(gps_ifd[5])
+        if altitude and gps_ifd.get(6) == 1 and not altitude.startswith("-"):
+            altitude = "-" + altitude
+        add("exif:GPSAltitude", altitude)
+    if not attrs:
         return b""
-    return (b"8BIM" + struct.pack(">H2sI", PSD_RESOURCE_ICC_PROFILE, b"\x00\x00", len(icc_profile))
-            + icc_profile + (b"\x00" if len(icc_profile) % 2 else b""))
+    packet = ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+              '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+              '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+              '<rdf:Description rdf:about="" '
+              'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
+              'xmlns:exif="http://ns.adobe.com/exif/1.0/" '
+              'xmlns:exifEX="http://cipa.jp/exif/1.0/" '
+              'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
+              + " ".join(attrs) + '/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+    return packet.encode("utf-8")
+
+
+def _build_image_resources(icc_profile: bytes, exif: bytes = b"") -> bytes:
+    blocks = []
+    if icc_profile:
+        blocks.append(_image_resource_block(PSD_RESOURCE_ICC_PROFILE, icc_profile))
+    meta = export_exif(exif) if exif else None
+    if meta is not None:
+        blocks.append(_image_resource_block(PSD_RESOURCE_EXIF, meta.tobytes()[6:]))
+        packet = _build_xmp_packet(meta)
+        if packet:
+            blocks.append(_image_resource_block(PSD_RESOURCE_XMP, packet))
+    return b"".join(blocks)
 
 def _finish_section(stream, start_pos: int, large_format: bool) -> Tuple[int, int]:
     end_pos = stream.tell()
@@ -352,7 +462,7 @@ def _finish_section(stream, start_pos: int, large_format: bool) -> Tuple[int, in
 
 def _write_psd_stream(
     stream, comp_rgb: np.ndarray, comp_alpha: Optional[np.ndarray],
-    layer_metas: Sequence[_StreamingLayerMeta], *, icc_profile: bytes = b"",
+    layer_metas: Sequence[_StreamingLayerMeta], *, icc_profile: bytes = b"", exif: bytes = b"",
     cancelled=None, progress: Optional[ProgressCallback] = None,
     progress_offset: int = 0, progress_total: Optional[int] = None, large_format: bool = False,
 ) -> None:
@@ -369,7 +479,7 @@ def _write_psd_stream(
         ((">Q", 8) if large_format else (">I", 4)), ((">u4", 4) if large_format else (">u2", 2)))
     n_layers = len(layer_metas)
     total_steps = progress_total if progress_total is not None else (progress_offset + n_layers + 1)
-    resources = _build_image_resources(icc_profile or b"")
+    resources = _build_image_resources(icc_profile or b"", exif or b"")
     stream.write(struct.pack(">4sH6sHIIHHII", PSD_SIGNATURE, version, b"\x00" * 6,
                              4 if comp_alpha is not None else 3, height, width, 8, PSD_COLOR_MODE_RGB,
                              0, len(resources)) + resources)
@@ -447,7 +557,7 @@ def _write_psd_stream(
         stream.write(all_comp_counts)
         stream.seek(comp_end)
 
-def write_psd_bytes(composite: np.ndarray, layers: Sequence[PsdLayerSpec], *, icc_profile: bytes = b"",
+def write_psd_bytes(composite: np.ndarray, layers: Sequence[PsdLayerSpec], *, icc_profile: bytes = b"", exif: bytes = b"",
                     cancelled=None, progress: Optional[ProgressCallback] = None) -> bytes:
     """Serialize an Adobe PSD v1 document into bytes."""
     _check_cancelled(cancelled)
@@ -463,7 +573,7 @@ def write_psd_bytes(composite: np.ndarray, layers: Sequence[PsdLayerSpec], *, ic
         provide_planes=lambda s=spec: _rgb_planes(s.rgb, s.alpha, s.user_mask),
     ) for spec in layers]
     buf = io.BytesIO()
-    _write_psd_stream(buf, comp_rgb, comp_alpha, metas, icc_profile=icc_profile or b"",
+    _write_psd_stream(buf, comp_rgb, comp_alpha, metas, icc_profile=icc_profile or b"", exif=exif or b"",
                       cancelled=cancelled, progress=progress)
     return buf.getvalue()
 
@@ -513,6 +623,7 @@ def export_layered_psd(
     source_indices: Optional[np.ndarray] = None, icc_profile: bytes = b"", feather_sigma: float = 2.0,
     mask_mode: str = "layer_mask", cancelled=None, progress: Optional[ProgressCallback] = None,
     protected_sources: Iterable[str] = (), prepare_result: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+    exif: bytes = b"",
 ) -> str:
     """Write a layered Adobe PSD v1 / PSB v2 file atomically via low-RAM disk streaming."""
     destination = os.path.abspath(os.fspath(path))
@@ -593,6 +704,7 @@ def export_layered_psd(
                                          dir=parent_dir, delete=False, buffering=1024 * 1024) as stream:
             temporary = stream.name
             _write_psd_stream(stream, res_rgb, res_alpha, streaming_metas, icc_profile=icc_profile or b"",
+                              exif=exif or b"",
                               cancelled=cancelled, progress=progress, progress_offset=mask_steps,
                               progress_total=total_steps, large_format=large_format)
             stream.flush()

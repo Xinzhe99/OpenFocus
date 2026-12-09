@@ -3,6 +3,7 @@ UI ICC Color Management Preview, and EXIF Dynamic Label Macros.
 """
 from __future__ import annotations
 
+import io
 import struct
 from types import SimpleNamespace
 
@@ -28,11 +29,13 @@ from core.exif_macros import (
 )
 from core.psd_export import (
     PSD_SIGNATURE,
+    PsdLayerSpec,
     _packbits_encode_numpy,
     compute_source_contribution_masks,
     export_layered_psd,
     packbits_decode,
     packbits_encode,
+    write_psd_bytes,
 )
 from core.render_context import build_render_context
 from utils.image_utils import (
@@ -344,6 +347,69 @@ def test_layered_psd_export_structure_masks_and_pillow_readback(tmp_path):
         assert psd_img.info.get("icc_profile") == srgb_icc_profile()
         composite_rgb = np.asarray(psd_img.convert("RGB"))
         np.testing.assert_array_equal(composite_rgb, result[..., ::-1])
+
+
+def _psd_image_resources(data: bytes) -> dict:
+    assert data[:4] == PSD_SIGNATURE
+    pos = 26
+    pos += 4 + struct.unpack_from(">I", data, pos)[0]
+    res_len = struct.unpack_from(">I", data, pos)[0]
+    pos += 4
+    end, resources = pos + res_len, {}
+    while pos < end:
+        assert data[pos:pos + 4] == b"8BIM"
+        resource_id = struct.unpack_from(">H", data, pos + 4)[0]
+        name_total = 1 + data[pos + 6]
+        if name_total % 2:
+            name_total += 1
+        size_pos = pos + 6 + name_total
+        size = struct.unpack_from(">I", data, size_pos)[0]
+        resources[resource_id] = data[size_pos + 4:size_pos + 4 + size]
+        pos = size_pos + 4 + size + (size % 2)
+    return resources
+
+
+def test_psd_export_preserves_exif_and_xmp_resources():
+    ex = Image.Exif()
+    ex.endian = "<"
+    ex[271] = "OpenCam"
+    ex[272] = "OpenCam X100"
+    ex[306] = "2026:11:27 14:30:00"
+    ex[0x8769] = {
+        36867: "2026:11:27 14:30:00",
+        42036: "Macro 90mm f/2.8",
+        33437: 8.0,
+        33434: (1, 250),
+        34855: 200,
+        37386: 90.0,
+        0x927C: b"Holder",
+    }
+    ex[0x8825] = {1: "N", 2: (48.0, 2.0, 22.4), 3: "W", 4: (123.0, 26.0, 0.45)}
+    composite = np.full((24, 32, 3), (30, 60, 90), dtype=np.uint8)  # BGR
+    layers = [PsdLayerSpec("layer", composite.copy())]
+    data = write_psd_bytes(composite, layers, exif=ex.tobytes())
+    resources = _psd_image_resources(data)
+    assert 1058 in resources and 1060 in resources
+    parsed = Image.Exif()
+    parsed.load(b"Exif\x00\x00" + resources[1058])
+    assert parsed.get_ifd(0x8769)[36867] == "2026:11:27 14:30:00"
+    assert 0x927C not in parsed.get_ifd(0x8769)  # sanitized like other exports
+    xmp = resources[1060].decode("utf-8")
+    assert xmp.startswith("<?xpacket")
+    assert 'tiff:Model="OpenCam X100"' in xmp
+    assert 'tiff:DateTime="2026-11-27T14:30:00"' in xmp
+    assert 'exif:DateTimeOriginal="2026-11-27T14:30:00"' in xmp
+    assert 'exif:ExposureTime="1/250"' in xmp
+    assert 'exif:FNumber="8"' in xmp
+    assert 'exif:ISOSpeedRatings="200"' in xmp
+    assert 'exif:FocalLength="90"' in xmp
+    assert 'exifEX:LensModel="Macro 90mm f/2.8"' in xmp
+    assert 'exif:GPSLatitude="48,2,22.4N"' in xmp
+    with Image.open(io.BytesIO(data)) as psd_img:
+        psd_img.load()
+        assert psd_img.size == (32, 24)
+    plain = _psd_image_resources(write_psd_bytes(composite, layers))
+    assert 1058 not in plain and 1060 not in plain
 
 
 # ---------------------------------------------------------------------------
