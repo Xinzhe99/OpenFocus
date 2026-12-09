@@ -382,12 +382,11 @@ def _xmp_gps(values, ref) -> str:
 
 def _build_xmp_packet(meta) -> bytes:
     """XMP packet mirroring the sanitized EXIF subset carried by PSD exports."""
-    from xml.sax.saxutils import escape, quoteattr
+    from xml.etree.ElementTree import Element, SubElement, tostring
 
     exif_ifd = meta.get(0x8769, {})
     gps_ifd = meta.get(0x8825, {})
-    attrs: list[str] = []
-    elements: list[str] = []
+    description = Element("rdf:Description")
 
     def text(value):
         if value is None:
@@ -396,13 +395,15 @@ def _build_xmp_packet(meta) -> bytes:
 
     def add(name, value):
         if clean := text(value):
-            attrs.append(f"{name}={quoteattr(clean)}")
+            description.set(name, clean)
 
     def add_array(name, container, values):
-        language = ' xml:lang="x-default"' if container == "Alt" else ""
-        items = [f"<rdf:li{language}>{escape(clean)}</rdf:li>" for value in values if (clean := text(value))]
+        items = [clean for value in values if (clean := text(value))]
         if items:
-            elements.append(f"<{name}><rdf:{container}>{''.join(items)}</rdf:{container}></{name}>")
+            array = SubElement(SubElement(description, name), f"rdf:{container}")
+            attributes = {"xml:lang": "x-default"} if container == "Alt" else {}
+            for item in items:
+                SubElement(array, "rdf:li", attributes).text = item
 
     add("tiff:Make", meta.get(271))
     add("tiff:Model", meta.get(272))
@@ -433,20 +434,21 @@ def _build_xmp_packet(meta) -> bytes:
             reference = reference[0]
         if reference in (0, 1):
             add("exif:GPSAltitudeRef", reference)
-    if not (attrs or elements):
+    if not (description.attrib or len(description)):
         return b""
-    packet = ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
-              '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
-              '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
-              '<rdf:Description rdf:about="" '
-              'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
-              'xmlns:exif="http://ns.adobe.com/exif/1.0/" '
-              'xmlns:exifEX="http://cipa.jp/exif/1.0/" '
-              'xmlns:dc="http://purl.org/dc/elements/1.1/" '
-              'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
-              + " ".join(attrs) + '>' + ''.join(elements)
-              + '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
-    return packet.encode("utf-8")
+    description.set("rdf:about", "")
+    root = Element("x:xmpmeta", {"xmlns:x": "adobe:ns:meta/"})
+    rdf = SubElement(root, "rdf:RDF", {
+        "xmlns:rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+        "xmlns:tiff": "http://ns.adobe.com/tiff/1.0/",
+        "xmlns:exif": "http://ns.adobe.com/exif/1.0/",
+        "xmlns:exifEX": "http://cipa.jp/exif/1.0/",
+        "xmlns:dc": "http://purl.org/dc/elements/1.1/",
+        "xmlns:xmp": "http://ns.adobe.com/xap/1.0/",
+    })
+    rdf.append(description)
+    return (b'<?xpacket begin="\xef\xbb\xbf" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+            + tostring(root, encoding="utf-8") + b'<?xpacket end="w"?>')
 
 
 def _build_image_resources(icc_profile: bytes, exif: bytes = b"") -> bytes:
