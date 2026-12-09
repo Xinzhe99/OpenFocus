@@ -6,6 +6,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- Prevent an occasional crash at the start of a RAW render. The render
+  process's decode threads could each create the settings store at the same
+  moment the first time they read RAW develop settings, which could corrupt
+  memory on Linux.
 - Preserve the sanitized source EXIF (capture date/time, exposure, lens and
   GPS) in Linear DNG and CFA DNG exports, matching PNG/TIFF/JPEG exports.
   The strip-EXIF-on-export setting now applies to DNG output as well.
