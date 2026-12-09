@@ -2027,6 +2027,26 @@ class TestCliNativeRaw:
         _save_native(str(tmp_path / "developed.tiff"), pixels, metadata)
         assert "color is approximate" in capsys.readouterr().err
 
+    def test_native_cli_save_native_dng_preserves_exif(self, tmp_path):
+        import tifffile
+        from PIL import Image
+        from core.cli import _save_native
+        from utils.linear_dng import LinearDNGMetadata
+
+        metadata = LinearDNGMetadata(
+            ((0.8293, -0.1611, -0.1132), (-0.4759, 1.2711, 0.2275), (-0.1013, 0.2415, 0.5509)),
+            (1024 / 1853, 1.0, 1024 / 1667), "Example", "Camera")
+        ex = Image.Exif()
+        ex.endian = "<"
+        ex[306] = "2026:10:15 18:21:27"
+        ex[0x8769] = {0x9003: "2026:10:15 18:21:27", 0x8827: 400}
+        output = tmp_path / "native.dng"
+        _save_native(str(output), np.full((8, 8, 3), 10000, dtype=np.uint16), metadata, exif=ex.tobytes())
+        with tifffile.TiffFile(output) as tif:
+            assert tif.pages[0].tags[306].value == "2026:10:15 18:21:27"
+            assert tif.pages[0].tags[34665].value["DateTimeOriginal"] == "2026:10:15 18:21:27"
+            assert tif.pages[0].tags[34665].value["ISOSpeedRatings"] == 400
+
     @pytest.mark.parametrize("alignment", ["none", "ecc"])
     @pytest.mark.parametrize("tiled", [False, True])
     def test_native_cli_preserves_sensor_codes_and_depth_sources(
