@@ -5,13 +5,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-### Fixed
-- Drop the update-restore marker when the snapshot saved before an in-place
-  update cannot be restored, for example because its source files were moved.
-  The marker stayed behind, so a later launch silently reopened the last saved
-  session as "restored after update" and ignored files given on the command
-  line.
-
 ## [2.1.6] - 2026-12-08
 
 ### Added

@@ -105,6 +105,23 @@ def test_restore_that_raises_drops_the_marker(slot, restore, monkeypatch):
     assert len(warnings) == 1
 
 
+def test_cancelled_async_restore_leaves_no_marker_for_a_later_session(slot, restore, monkeypatch):
+    restore_after_update, warnings = restore
+    snapshot = slot / recovery.SESSION_FILE
+    callbacks = []
+
+    def start_load(window, state, on_loaded, on_error):
+        callbacks.extend((on_loaded, on_error))
+
+    _apply_with(monkeypatch, start_load)
+    assert restore_after_update(_Window(), "saved.ofproj") is True
+    assert len(callbacks) == 2
+    assert snapshot.read_text(encoding="utf-8") == "update session"
+    snapshot.write_text("later session", encoding="utf-8")
+    assert recovery.pending_restore() is None
+    assert warnings == []
+
+
 def test_successful_restore_clears_the_marker_and_says_so(slot, restore, monkeypatch):
     restore_after_update, warnings = restore
     _apply_with(monkeypatch, lambda window, state, on_loaded, on_error: on_loaded())
