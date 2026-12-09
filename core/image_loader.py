@@ -2,6 +2,7 @@
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 import math
@@ -49,6 +50,8 @@ _TIFF_EXTENSIONS = ('.tif', '.tiff')
 _EXIF_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp')
 _PARALLEL_DECODE_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.webp'}
 _MAX_DECODE_WORKERS = 8
+# Small pages still amortize a bounded strip pool: 1024x768 LZW decodes ~2x faster in parallel.
+_PARALLEL_STRIP_MIN_PIXELS = 1 << 18
 _TIFF_SWAP_BAND_BYTES = 4 << 20
 _OPENCV_DECODE_MAX_DIMENSION = 1 << 20
 _OPENCV_DECODE_MAX_PIXELS = 1 << 30
@@ -493,7 +496,7 @@ def _parallel_strip_page(page, size):
             or int(page.planarconfig) != 1 or int(page.fillorder) != 1 or photometric not in (1, 2)
             or page.samplesperpixel != (3 if photometric == 2 else 1) or page.extrasamples
             or page.dtype not in (np.uint8, np.uint16) or page.bitspersample != page.dtype.itemsize * 8
-            or rows * width < 1_000_000 or not _within_opencv_decode_limits(width, rows) or page.rowsperstrip < 1):
+            or rows * width < _PARALLEL_STRIP_MIN_PIXELS or not _within_opencv_decode_limits(width, rows) or page.rowsperstrip < 1):
         return False
     strips = (rows + page.rowsperstrip - 1) // page.rowsperstrip
     return not (strips < 4 or len(offsets) != strips or len(counts) != strips
@@ -527,10 +530,14 @@ def _decode_compressed_tiff_page(tif, page, maxworkers):
     return _orient_tiff_pixels(page, image)
 
 
-def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxworkers=None):
-    """Decode a validated display TIFF page, applying its orientation exactly once."""
+def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxworkers=None, tif=None):
+    """Decode a validated display TIFF page, applying its orientation exactly once.
+
+    ``tif`` reuses an already-open ``TiffFile`` handle; the caller keeps ownership.
+    """
     import tifffile
-    with tifffile.TiffFile(path) as tif:
+    context = tifffile.TiffFile(path) if tif is None else nullcontext(tif)
+    with context as tif:
         page_index, page = next(tiff_source_pages(tif)) if page_index is None else (page_index, tif.pages[page_index])
         cmyk = validate_tiff_page(path, page)
         if int(page.photometric) == 3:

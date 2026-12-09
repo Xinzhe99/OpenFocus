@@ -303,12 +303,15 @@ def test_openfocus_c_gpu_matches_cpu_and_reports_device(
     from fusion_methods import _openfocus_gpu
     if not _openfocus_gpu.gpu_available():
         pytest.skip('No OpenCL GPU is available')
+    # This test asserts exact equality with the CPU reference, so it belongs
+    # to the bit-exact contract; fast-mode parity is covered by
+    # tests/test_fast_precision_parity.py.
+    monkeypatch.setenv('OPENFOCUS_PRECISION', 'bit-exact')
     if software_divide:
         from fusion_methods import _openfocus_gpu_c
 
-        # The software divide belongs to the bit-exact contract; fast mode
-        # always uses hardware division.
-        monkeypatch.setenv('OPENFOCUS_PRECISION', 'bit-exact')
+        # The software divide is the bit-exact fallback for devices without
+        # correctly rounded divide/sqrt.
         monkeypatch.setattr(_openfocus_gpu_c, '_PROGRAM_CACHE', None)
         monkeypatch.setattr(_openfocus_gpu, '_fp32_build_options', lambda cl, device: [])
     monkeypatch.setattr(_openfocus_gpu, '_free_vram',

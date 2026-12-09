@@ -30,6 +30,10 @@ _NEIGHBORS = np.array([[1, 1, 1], [1, 0, 1], [1, 1, 1]], dtype=np.uint8)
 _RING_KERNEL = np.ones((3, 3), dtype=np.uint8)
 
 
+def _native_threads():
+    return min(16, os.cpu_count() or 1)
+
+
 class SensorCleanupCancelled(RegistrationCancelled):
     """Sensor cleanup was cancelled by its caller."""
 
@@ -268,6 +272,12 @@ def _outlier_bits(hot, cold, channels, color_channels):
 
 
 def _tile_outlier_flags(tile, rows, cols, channels, color_channels, *, is_uint16, use_median7):
+    from core._native import load_native
+    scan = getattr(load_native(), 'sensor_scan_seed_votes_cpp', None)
+    if scan is not None:
+        src = tile if tile.flags.c_contiguous else np.ascontiguousarray(tile)
+        return scan(src, rows.start, rows.stop, cols.start, cols.stop, channels,
+                    color_channels, use_median7, _native_threads())
     src = np.ascontiguousarray(tile[..., :channels])
     if use_median7:
         if is_uint16 and sys.byteorder == 'little' and src.flags.c_contiguous:
@@ -289,6 +299,13 @@ def _eval_sites_flags(sites, image, channels, color_channels, use_median7, shoul
                       *, high_byte_diff=False):
     if not sites.size:
         return np.empty(0, dtype=np.uint8)
+    from core._native import load_native
+    evaluate = getattr(load_native(), 'sensor_eval_sites_flags_cpp', None)
+    if evaluate is not None:
+        _check_cancel(should_cancel)
+        src = image if image.flags.c_contiguous else np.ascontiguousarray(image)
+        return evaluate(src, np.ascontiguousarray(sites, dtype=np.intp), channels,
+                        color_channels, use_median7, high_byte_diff, _native_threads())
     height, width = image.shape[:2]
     is_uint16 = image.dtype == np.uint16
     ceiling = 65535 if is_uint16 else 255
@@ -558,6 +575,16 @@ def _verify_isolated_components_chunk(comps, samples, height, width, min_votes, 
 
 
 def _iter_site_components(sites, height, width, should_cancel=None):
+    from core._native import load_native
+    split = getattr(load_native(), 'sensor_filter_components_cpp', None)
+    if split is not None:
+        _check_cancel(should_cancel)
+        offsets, indices, min_r, max_r, min_c, max_c = split(
+            np.ascontiguousarray(sites, dtype=np.intp), height, width)
+        for index in range(int(min_r.size)):
+            yield (indices[offsets[index]:offsets[index + 1]].tolist(), int(min_r[index]),
+                   int(max_r[index]), int(min_c[index]), int(max_c[index]))
+        return
     site_to_pos = {int(s): idx for idx, s in enumerate(sites)}
     visited = bytearray(sites.size)
     for start_idx in range(sites.size):
@@ -913,6 +940,17 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
     channels, result, ceiling = _sensor_channels(image), image.copy(), np.iinfo(image.dtype).max
     source = image[..., None] if image.ndim == 2 else image
     output = result[..., None] if image.ndim == 2 else result
+    from core._native import load_native
+    repair = getattr(load_native(), 'sensor_repair_frame_cpp', None)
+    if (repair is not None and source.flags.c_contiguous and output.flags.c_contiguous
+            and output.flags.writeable):
+        repair(
+            source, output,
+            None if isolated_sites is None else np.ascontiguousarray(isolated_sites, dtype=np.intp),
+            None if cluster_sites is None else np.ascontiguousarray(cluster_sites, dtype=np.intp),
+            cluster_bad_mask, 3, _native_threads(),
+            None if isolated_mask is None else isolated_mask._pixels)
+        return result
     if isolated_sites is not None and isolated_sites.size:
         for start in range(0, isolated_sites.size, _DEFECT_BATCH):
             rows, cols = np.divmod(isolated_sites[start : start + _DEFECT_BATCH], width)

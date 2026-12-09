@@ -23,6 +23,7 @@
 #include "bayer_ahd.hpp"
 #include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
+#include "sensor_cleanup.hpp"
 
 namespace nb = nanobind;
 
@@ -1624,6 +1625,190 @@ void background_area4_py(
                                 threads);
 }
 
+// --------------------------------------------------------------------------
+// Sensor-coordinate defect scan, component split and repair
+// --------------------------------------------------------------------------
+template <typename T>
+nb::ndarray<nb::numpy, T, nb::ndim<1>> numpy_1d(std::vector<T>&& values) {
+    const int64_t count = static_cast<int64_t>(values.size());
+    T* buffer = new T[count == 0 ? 1 : static_cast<size_t>(count)];
+    if (count != 0) {
+        std::memcpy(buffer, values.data(), values.size() * sizeof(T));
+    }
+    nb::capsule owner(buffer, [](void* p) noexcept { delete[] static_cast<T*>(p); });
+    return nb::ndarray<nb::numpy, T, nb::ndim<1>>(buffer, {static_cast<size_t>(count)}, owner);
+}
+
+nb::ndarray<nb::numpy, uint8_t, nb::ndim<2>> numpy_u8_2d(std::vector<uint8_t>&& values,
+                                                        int64_t rows, int64_t cols) {
+    uint8_t* buffer = new uint8_t[values.empty() ? 1 : values.size()];
+    if (!values.empty()) {
+        std::memcpy(buffer, values.data(), values.size());
+    }
+    nb::capsule owner(buffer, [](void* p) noexcept { delete[] static_cast<uint8_t*>(p); });
+    return nb::ndarray<nb::numpy, uint8_t, nb::ndim<2>>(buffer, {static_cast<size_t>(rows), static_cast<size_t>(cols)}, owner);
+}
+
+template <typename Arr>
+bool packed_strides(const Arr& arr) {
+    int64_t expected = 1;
+    for (int axis = static_cast<int>(arr.ndim()) - 1; axis >= 0; --axis) {
+        const int64_t shape = static_cast<int64_t>(arr.shape(axis));
+        if (shape > 1) {
+            if (arr.stride(axis) != expected) {
+                return false;
+            }
+            expected *= shape;
+        }
+    }
+    return true;
+}
+
+template <typename Arr>
+void require_cpu_3d(const Arr& arr, const char* what) {
+    if (arr.ndim() != 3) {
+        throw std::invalid_argument(std::string(what) + " must be (height, width, channels)");
+    }
+    if (!packed_strides(arr)) {
+        throw std::invalid_argument(std::string(what) + " must be C-contiguous");
+    }
+}
+
+template <typename Arr>
+bool cpu_array_is_u16(const Arr& arr, const char* what) {
+    if (arr.dtype() == nb::dtype<uint8_t>()) {
+        return false;
+    }
+    if (arr.dtype() == nb::dtype<uint16_t>()) {
+        return true;
+    }
+    throw std::invalid_argument(std::string(what) + " must be uint8 or uint16");
+}
+
+nb::ndarray<nb::numpy, uint8_t, nb::ndim<2>> sensor_scan_tile_py(
+    ConstAnyCpuArray tile, int64_t row_start, int64_t row_stop,
+    int64_t col_start, int64_t col_stop, int64_t channels,
+    int64_t color_channels, bool use_median7, int64_t num_threads) {
+    require_cpu_3d(tile, "sensor tile");
+    const int64_t th = static_cast<int64_t>(tile.shape(0));
+    const int64_t tw = static_cast<int64_t>(tile.shape(1));
+    const int64_t pc = static_cast<int64_t>(tile.shape(2));
+    if (row_start < 0 || row_stop > th || row_stop <= row_start
+            || col_start < 0 || col_stop > tw || col_stop <= col_start) {
+        throw std::invalid_argument("sensor tile window is out of bounds");
+    }
+    if (channels < 1 || channels > pc || channels > 3) {
+        throw std::invalid_argument("sensor tile channel count must be 1..min(3, pixel channels)");
+    }
+    const bool is_u16 = cpu_array_is_u16(tile, "sensor tile");
+    std::vector<uint8_t> flags(static_cast<size_t>((row_stop - row_start) * (col_stop - col_start)));
+    {
+        nb::gil_scoped_release release;
+        openfocus::sensor_scan_tile(
+            tile.data(), th, tw, row_start, row_stop, col_start, col_stop,
+            static_cast<int>(channels), static_cast<int>(pc), static_cast<int>(color_channels),
+            is_u16, use_median7, static_cast<int>(num_threads), flags.data());
+    }
+    return numpy_u8_2d(std::move(flags), row_stop - row_start, col_stop - col_start);
+}
+
+nb::ndarray<nb::numpy, uint8_t, nb::ndim<1>> sensor_eval_sites_py(
+    ConstAnyCpuArray image,
+    nb::ndarray<const int64_t, nb::ro, nb::ndim<1>, nb::c_contig, nb::device::cpu> sites,
+    int64_t channels, int64_t color_channels, bool use_median7,
+    bool high_byte_diff, int64_t num_threads) {
+    require_cpu_3d(image, "sensor image");
+    const int64_t h = static_cast<int64_t>(image.shape(0));
+    const int64_t w = static_cast<int64_t>(image.shape(1));
+    const int64_t pc = static_cast<int64_t>(image.shape(2));
+    if (channels < 1 || channels > pc || channels > 3) {
+        throw std::invalid_argument("sensor image channel count must be 1..min(3, pixel channels)");
+    }
+    const bool is_u16 = cpu_array_is_u16(image, "sensor image");
+    std::vector<uint8_t> flags(static_cast<size_t>(sites.shape(0)));
+    {
+        nb::gil_scoped_release release;
+        openfocus::sensor_eval_sites(
+            image.data(), h, w, sites.data(), static_cast<int64_t>(sites.shape(0)),
+            static_cast<int>(channels), static_cast<int>(pc), static_cast<int>(color_channels),
+            is_u16, use_median7, high_byte_diff, static_cast<int>(num_threads), flags.data());
+    }
+    return numpy_1d(std::move(flags));
+}
+
+std::tuple<nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>,
+           nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>,
+           nb::ndarray<nb::numpy, int32_t, nb::ndim<1>>,
+           nb::ndarray<nb::numpy, int32_t, nb::ndim<1>>,
+           nb::ndarray<nb::numpy, int32_t, nb::ndim<1>>,
+           nb::ndarray<nb::numpy, int32_t, nb::ndim<1>>>
+sensor_filter_components_py(
+    nb::ndarray<const int64_t, nb::ro, nb::ndim<1>, nb::c_contig, nb::device::cpu> sites,
+    int64_t height, int64_t width) {
+    openfocus::SensorComponents comps;
+    {
+        nb::gil_scoped_release release;
+        comps = openfocus::sensor_filter_components(
+            sites.data(), static_cast<int64_t>(sites.shape(0)), height, width);
+    }
+    return {numpy_1d(std::move(comps.offsets)), numpy_1d(std::move(comps.indices)),
+            numpy_1d(std::move(comps.min_r)), numpy_1d(std::move(comps.max_r)),
+            numpy_1d(std::move(comps.min_c)), numpy_1d(std::move(comps.max_c))};
+}
+
+void sensor_repair_frame_py(
+    ConstAnyCpuArray src, AnyCpuArray dst,
+    nb::ndarray<const int64_t, nb::ro, nb::ndim<1>, nb::c_contig, nb::device::cpu> isolated,
+    nb::ndarray<const int64_t, nb::ro, nb::ndim<1>, nb::c_contig, nb::device::cpu> clusters,
+    nb::ndarray<nb::ro, nb::device::cpu> cluster_mask,
+    int64_t radius, int64_t num_threads,
+    nb::ndarray<nb::ro, nb::device::cpu> isolated_mask) {
+    require_cpu_3d(src, "sensor source");
+    require_cpu_3d(dst, "sensor output");
+    if (src.shape(0) != dst.shape(0) || src.shape(1) != dst.shape(1)
+            || src.shape(2) != dst.shape(2)) {
+        throw std::invalid_argument("sensor source and output shapes must match");
+    }
+    const int64_t h = static_cast<int64_t>(src.shape(0));
+    const int64_t w = static_cast<int64_t>(src.shape(1));
+    const int64_t pc = static_cast<int64_t>(src.shape(2));
+    const bool is_u16 = cpu_array_is_u16(src, "sensor source");
+    if (cpu_array_is_u16(dst, "sensor output") != is_u16) {
+        throw std::invalid_argument("sensor source and output dtypes must match");
+    }
+    const int channels = (pc == 1 || pc == 2) ? 1 : 3;
+    const int64_t* isolated_ptr = isolated.is_valid() ? isolated.data() : nullptr;
+    const int64_t isolated_count = isolated.is_valid() ? static_cast<int64_t>(isolated.shape(0)) : 0;
+    const int64_t* clusters_ptr = clusters.is_valid() ? clusters.data() : nullptr;
+    const int64_t cluster_count = clusters.is_valid() ? static_cast<int64_t>(clusters.shape(0)) : 0;
+    const void* cluster_mask_ptr = nullptr;
+    bool cluster_mask_u16 = false;
+    if (cluster_mask.is_valid()) {
+        if (cluster_mask.ndim() != 2 || !packed_strides(cluster_mask)) {
+            throw std::invalid_argument("cluster mask must be a C-contiguous 2-D array");
+        }
+        cluster_mask_u16 = cpu_array_is_u16(cluster_mask, "cluster mask");
+        cluster_mask_ptr = cluster_mask.data();
+    }
+    const void* isolated_mask_ptr = nullptr;
+    bool isolated_mask_u16 = false;
+    if (isolated_mask.is_valid()) {
+        if (isolated_mask.ndim() != 2 || !packed_strides(isolated_mask)) {
+            throw std::invalid_argument("isolated mask must be a C-contiguous 2-D array");
+        }
+        isolated_mask_u16 = cpu_array_is_u16(isolated_mask, "isolated mask");
+        isolated_mask_ptr = isolated_mask.data();
+    }
+    {
+        nb::gil_scoped_release release;
+        openfocus::sensor_repair_frame(
+            src.data(), dst.data(), h, w, static_cast<int>(pc), channels, is_u16,
+            isolated_ptr, isolated_count, clusters_ptr, cluster_count,
+            cluster_mask_ptr, cluster_mask_u16, isolated_mask_ptr, isolated_mask_u16,
+            static_cast<int>(radius), static_cast<int>(num_threads));
+    }
+}
+
 NB_MODULE(_openfocus_native, m) {
     m.doc() = "OpenFocus C++17 native compute kernels";
     m.def("abi_version", []() { return kAbiVersion; });
@@ -1913,6 +2098,19 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("src"), nb::arg("dst"), nb::arg("lut"),
           nb::arg("y_start") = 0, nb::arg("y_stop") = -1,
           nb::arg("num_threads") = 4);
+    m.def("sensor_scan_seed_votes_cpp", &sensor_scan_tile_py,
+          nb::arg("tile"), nb::arg("row_start"), nb::arg("row_stop"),
+          nb::arg("col_start"), nb::arg("col_stop"), nb::arg("channels"),
+          nb::arg("color_channels"), nb::arg("use_median7"), nb::arg("num_threads"));
+    m.def("sensor_eval_sites_flags_cpp", &sensor_eval_sites_py,
+          nb::arg("image"), nb::arg("sites"), nb::arg("channels"), nb::arg("color_channels"),
+          nb::arg("use_median7"), nb::arg("high_byte_diff"), nb::arg("num_threads"));
+    m.def("sensor_filter_components_cpp", &sensor_filter_components_py,
+          nb::arg("sites"), nb::arg("height"), nb::arg("width"));
+    m.def("sensor_repair_frame_cpp", &sensor_repair_frame_py,
+          nb::arg("src"), nb::arg("dst"), nb::arg("isolated_rc").none(),
+          nb::arg("cluster_rc").none(), nb::arg("bad_mask").none(),
+          nb::arg("radius"), nb::arg("num_threads"), nb::arg("isolated_mask").none());
     m.def("_shutdown_thread_pool", &openfocus::shutdown_thread_pool);
     try {
         nb::module_::import_("atexit").attr("register")(m.attr("_shutdown_thread_pool"));

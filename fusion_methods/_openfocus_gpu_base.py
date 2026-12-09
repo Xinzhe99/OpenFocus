@@ -29,8 +29,17 @@ _device_lock, _context_lock, _cache_lock = Lock(), Lock(), Lock()
 _transfer_queue_lock, _nvml_lock = Lock(), Lock()
 _SHARED_CONTEXT = _TRANSFER_QUEUE_CACHE = _nvml_state = None
 _nvml_atexit_registered = False
+_pool_atexit_registered = False
 _READBACK_BUFFER_BYTES = 8 * 1024 * 1024
 _WORKSPACE_RESERVE_BYTES = 16 * 1024 * 1024
+# Process-wide device buffer cache: bounded by the smaller of a flat cap and a
+# quarter of the free VRAM reading, keyed by rounded size and memory flags.
+_POOL_MAX_BYTES = 1024 * 1024 * 1024
+_POOL_VRAM_FRACTION = 0.25
+_POOL_BUCKET_BYTES = 1024 * 1024
+_POOL_RING_SLOTS = 3
+_FAST_PRECISION = 'fast'
+_FAST_BUILD_OPTIONS = ('-cl-mad-enable', '-cl-no-signed-zeros', '-cl-fast-relaxed-math')
 
 _PREVIEW_KERNEL = r'''
 __kernel void sample_focus_plane(__global const {type}* plane, __global {type}* sample,
@@ -402,12 +411,18 @@ def _release_buffers(*items):
         if isinstance(item, (dict, list, tuple)):
             for value in (item.values() if isinstance(item, dict) else item):
                 _walk(value)
-        elif callable(release := getattr(item, 'release', None)) and id(item) not in seen:
+        elif id(item) not in seen:
             seen.add(id(item))
-            try:
-                release()
-            except Exception:
-                _LOG.debug('OpenCL resource release failed', exc_info=True)
+            pool = getattr(item, '_pool', None)
+            if pool is not None:
+                pool.release(item)
+                return
+            release = getattr(item, 'release', None)
+            if callable(release):
+                try:
+                    release()
+                except Exception:
+                    _LOG.debug('OpenCL resource release failed', exc_info=True)
 
     for entry in items:
         _walk(entry)
@@ -577,7 +592,8 @@ class _PinnedUploader:
         self._tq = transfer_q if transfer_q is not None else compute_q
         self._slots, self._max_bytes = max(1, int(slots)), max(0, int(max_bytes))
         self._dma_events = [None] * self._slots
-        self.pinned = False
+        self._pool = _get_buffer_pool(cl, ctx) if use_pinned else None
+        self.pinned = self._pool is not None
 
     @property
     def separate_queue(self):
@@ -587,14 +603,24 @@ class _PinnedUploader:
         if self._dma_events[slot] is not None:
             _wait_event(self._dma_events[slot], cancel)
             self._dma_events[slot] = None
+        source = host_array
+        if self.pinned:
+            try:
+                flat = np.ascontiguousarray(host_array).reshape(-1).view(np.uint8)
+                stage = self._pool.host_slot(slot, flat.size)
+                np.copyto(stage, flat)
+                source = stage
+            except (ValueError, TypeError, MemoryError):
+                _LOG.debug('Pinned host staging copy failed', exc_info=True)
+                source = host_array
         wait_list = wait_for if (wait_for and self.separate_queue) else None
         try:
-            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(host_array), is_blocking=False, wait_for=wait_list)
+            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(source), is_blocking=False, wait_for=wait_list)
         except TypeError:
             if wait_list:
                 for item in wait_list:
                     _wait_event(item, cancel)
-            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(host_array), is_blocking=False)
+            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(source), is_blocking=False)
         self._dma_events[slot] = ev
         if self.separate_queue and hasattr(self._tq, 'flush'):
             self._tq.flush()
@@ -724,32 +750,41 @@ def _device_cache_key(device):
 
 
 def _get_shared_context(cl, device):
-    owner, key, factory = _state_owner(), _device_cache_key(device), cl.Context
+    # A pooled ``cl`` wrapper delegates to the real module; the context cache
+    # keys on the real module's identity so wrapping must not split it.
+    real_cl = getattr(cl, '_cl', cl)
+    owner, key, factory = _state_owner(), _device_cache_key(device), real_cl.Context
     with _context_lock:
         shared = getattr(owner, '_SHARED_CONTEXT', None)
         if shared is not None:
             ck, ccl, cfac, cdev, ctx = shared
-            if ck == key and ccl is cl and cfac is factory and (key[0] is not None or cdev is device):
+            if ck == key and ccl is real_cl and cfac is factory and (key[0] is not None or cdev is device):
                 return ctx
         try:
             ctx = factory(devices=[device])
         except TypeError:
             ctx = factory([device])
-        owner._SHARED_CONTEXT = (key, cl, factory, device, ctx)
+        owner._SHARED_CONTEXT = (key, real_cl, factory, device, ctx)
         return ctx
 
 
 def _invalidate_shared_context(context=None):
     owner = _state_owner()
     if context is not None:
+        closed = None
         with _context_lock:
             shared = getattr(owner, '_SHARED_CONTEXT', None)
             if shared is not None and shared[-1] is context:
                 owner._SHARED_CONTEXT = None
+            pools = getattr(owner, '_BUFFER_POOLS', None)
+            if pools is not None:
+                closed = pools.pop(id(context), None)
         with _transfer_queue_lock:
             tq_cache = getattr(owner, '_TRANSFER_QUEUE_CACHE', None)
             if tq_cache is not None and tq_cache[0][1] == id(context):
                 owner._TRANSFER_QUEUE_CACHE = None
+        if closed is not None:
+            closed.close()
 
 
 class ModuleProgramCache:
@@ -766,6 +801,8 @@ class ModuleProgramCache:
                 return cached[1:]
             queue = cl.CommandQueue(ctx, device=device)
             options = _hook('_fp32_build_options', _fp32_build_options_impl)(cl, device) if self._fp32_options else None
+            if variant is not None and _normalize_precision(variant) == _FAST_PRECISION:
+                options = [*(options or []), *_FAST_BUILD_OPTIONS]
             source = self._source_fn(options) if callable(self._source_fn) else self._source_fn
             if self._filter_program:
                 program, tiled = _build_filter_program(cl, device, ctx, source, options=options)
@@ -1125,6 +1162,312 @@ def _round_up(value, multiple):
     return ((value + multiple - 1) // multiple) * multiple
 
 
+def _normalize_precision(value):
+    from core.precision import normalize_precision
+    return normalize_precision(value)
+
+
+class _OpenClBufferPool:
+    """Process-wide cache of OpenCL device buffers and pinned host staging.
+
+    Buffers are handed out per ``(size bucket, memory flags)`` and returned by
+    :func:`_release_buffers` instead of being destroyed, so consecutive renders
+    reuse the same device allocations.  The cache is bounded by
+    ``min(_POOL_MAX_BYTES, _POOL_VRAM_FRACTION * free VRAM)`` and drains itself
+    on memory pressure and at process exit.
+    """
+
+    def __init__(self, cl, context, device=None, *, cap_bytes=None):
+        self._cl, self._context, self._device = cl, context, device
+        self._lock = Lock()
+        self._free, self._order, self._queued = {}, deque(), set()
+        self._free_bytes = 0
+        self._cap = None if cap_bytes is None else max(0, int(cap_bytes))
+        self._closed = False
+        self._host_ring = [None] * _POOL_RING_SLOTS
+        self._host_maps = []
+        self._host_queue = None
+
+    @property
+    def closed(self):
+        return self._closed
+
+    @property
+    def device(self):
+        return self._device
+
+    @device.setter
+    def device(self, value):
+        self._device = value
+
+    @property
+    def cached_bytes(self):
+        with self._lock:
+            return self._free_bytes
+
+    def capacity(self):
+        with self._lock:
+            return self._capacity_locked()
+
+    def _capacity_locked(self):
+        if self._cap is not None:
+            return self._cap
+        free = None
+        if self._device is not None:
+            try:
+                reading = _hook('_free_vram', _free_vram_impl)(self._device)
+            except Exception:
+                reading = None
+            if reading:
+                free = int(reading[0])
+        if free is None and self._device is not None:
+            free = int(getattr(self._device, 'global_mem_size', 0) or 0)
+        self._cap = (_POOL_MAX_BYTES if free is None
+                     else max(0, min(_POOL_MAX_BYTES, int(free * _POOL_VRAM_FRACTION))))
+        return self._cap
+
+    def acquire(self, context, flags, size=0, hostbuf=None):
+        flags = int(flags)
+        if hostbuf is not None:
+            return self._cl.Buffer(context, flags, int(size or 0), hostbuf=hostbuf)
+        need = max(1, int(size))
+        bucket = _round_up(need, _POOL_BUCKET_BYTES)
+        with self._lock:
+            if not self._closed:
+                buf = self._take_locked(bucket, flags, need)
+                if buf is not None:
+                    return buf
+        try:
+            buf = self._cl.Buffer(context, flags, need)
+        except Exception:
+            self.trim()
+            raise
+        self._tag(buf, bucket, flags)
+        return buf
+
+    def _take_locked(self, bucket, flags, need):
+        for key in sorted(self._free):
+            key_bucket, key_flags = key
+            if key_flags != flags or key_bucket < bucket:
+                continue
+            entries = self._free[key]
+            while entries:
+                buf = entries.pop()
+                size = int(getattr(buf, 'size', 0) or 0)
+                self._free_bytes -= size
+                if size < need:
+                    buf._pool_state = 'released'
+                    self._release_raw(buf)
+                    continue
+                if not entries:
+                    del self._free[key]
+                buf._pool_state = 'leased'
+                return buf
+            del self._free[key]
+        return None
+
+    def _tag(self, buf, bucket, flags):
+        try:
+            buf._pool = self
+            buf._pool_bucket, buf._pool_flags, buf._pool_state = bucket, flags, 'leased'
+        except AttributeError:
+            pass
+
+    def release(self, buf):
+        if getattr(buf, '_pool', None) is not self:
+            return False
+        with self._lock:
+            if getattr(buf, '_pool_state', None) != 'leased':
+                return True
+            size = int(getattr(buf, 'size', 0) or 0)
+            if self._closed or size <= 0:
+                buf._pool_state = 'released'
+                self._release_raw(buf)
+                return True
+            cap = self._capacity_locked()
+            if size > cap:
+                buf._pool_state = 'released'
+                self._release_raw(buf)
+                return True
+            while self._order and self._free_bytes + size > cap:
+                if not self._evict_one_locked():
+                    break
+            if self._free_bytes + size > cap:
+                buf._pool_state = 'released'
+                self._release_raw(buf)
+                return True
+            key = (getattr(buf, '_pool_bucket', _POOL_BUCKET_BYTES), getattr(buf, '_pool_flags', 0))
+            buf._pool_state = 'free'
+            entries = self._free.setdefault(key, [])
+            if not entries and key not in self._queued:
+                self._order.append(key)
+                self._queued.add(key)
+            entries.append(buf)
+            self._free_bytes += size
+            return True
+
+    def _evict_one_locked(self):
+        while self._order:
+            key = self._order.popleft()
+            self._queued.discard(key)
+            entries = self._free.get(key)
+            if not entries:
+                continue
+            buf = entries.pop(0)
+            if entries:
+                self._order.append(key)
+                self._queued.add(key)
+            else:
+                del self._free[key]
+            self._free_bytes -= int(getattr(buf, 'size', 0) or 0)
+            buf._pool_state = 'released'
+            self._release_raw(buf)
+            return True
+        return False
+
+    def trim(self):
+        """Drop every cached device buffer (memory pressure)."""
+        with self._lock:
+            while self._evict_one_locked():
+                pass
+
+    def host_slot(self, slot, nbytes):
+        """One of three reusable pinned host staging arrays, keyed by slot."""
+        nbytes = max(1, int(nbytes))
+        index = int(slot) % _POOL_RING_SLOTS
+        with self._lock:
+            if self._closed:
+                return np.empty(nbytes, np.uint8)
+            arr = self._host_ring[index]
+            if arr is not None and arr.size >= nbytes:
+                return arr[:nbytes]
+            if arr is not None:
+                self._drop_host_locked(arr)
+            arr = self._pinned_locked(nbytes)
+            self._host_ring[index] = arr
+            return arr
+
+    def _drop_host_locked(self, arr):
+        for pos, (buf, mapped, queue) in enumerate(self._host_maps):
+            if mapped is not arr:
+                continue
+            self._host_maps.pop(pos)
+            self._unmap(buf, mapped, queue)
+            return
+
+    def _pinned_locked(self, nbytes):
+        cl = self._cl
+        try:
+            if self._host_queue is None:
+                queue = cl.CommandQueue(self._context, device=self._device) if self._device is not None else cl.CommandQueue(self._context)
+                self._host_queue = queue
+            flags = cl.mem_flags.ALLOC_HOST_PTR | cl.mem_flags.READ_WRITE
+            buf = cl.Buffer(self._context, flags, nbytes)
+            mapped, _ = cl.enqueue_map_buffer(
+                self._host_queue, buf, cl.map_flags.READ | cl.map_flags.WRITE, 0,
+                (nbytes,), np.uint8, order='C', is_blocking=True)
+            self._host_maps.append((buf, mapped, self._host_queue))
+            return mapped
+        except Exception:
+            _LOG.debug('Pinned host staging unavailable', exc_info=True)
+            return np.empty(nbytes, np.uint8)
+
+    @staticmethod
+    def _unmap(buf, mapped, queue):
+        try:
+            base = getattr(mapped, 'base', None)
+            if base is not None and hasattr(base, 'release'):
+                base.release()
+        except Exception:
+            _LOG.debug('Pinned host unmap failed', exc_info=True)
+        try:
+            buf.release()
+        except Exception:
+            _LOG.debug('Pinned host buffer release failed', exc_info=True)
+
+    @staticmethod
+    def _release_raw(buf):
+        try:
+            buf.release()
+        except Exception:
+            _LOG.debug('OpenCL buffer release failed', exc_info=True)
+
+    def close(self):
+        """Release every cached buffer and pinned staging array."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            while self._evict_one_locked():
+                pass
+            for entries in self._free.values():
+                for buf in entries:
+                    buf._pool_state = 'released'
+                    self._release_raw(buf)
+            self._free.clear()
+            self._order.clear()
+            self._queued.clear()
+            self._free_bytes = 0
+            hosts, self._host_maps = self._host_maps, []
+            self._host_ring = [None] * _POOL_RING_SLOTS
+        for buf, mapped, queue in hosts:
+            self._unmap(buf, mapped, queue)
+
+
+class _PooledCL:
+    """The pyopencl module with ``Buffer`` allocations served by a pool."""
+
+    __slots__ = ('_cl', '_pool')
+
+    def __init__(self, cl, pool):
+        self._cl, self._pool = cl, pool
+
+    def __getattr__(self, name):
+        return getattr(self._cl, name)
+
+    def Buffer(self, context, flags, size=0, hostbuf=None):
+        return self._pool.acquire(context, flags, size, hostbuf=hostbuf)
+
+
+def _register_pool_atexit():
+    global _pool_atexit_registered
+    if not _pool_atexit_registered:
+        _pool_atexit_registered = True
+        atexit.register(_shutdown_buffer_pools)
+
+
+def _shutdown_buffer_pools():
+    owner = _state_owner()
+    with _context_lock:
+        pools = getattr(owner, '_BUFFER_POOLS', None)
+        if pools is None:
+            return
+        owner._BUFFER_POOLS = None
+        items = list(pools.values())
+    for pool in items:
+        pool.close()
+
+
+def _get_buffer_pool(cl, context, device=None):
+    """The process-wide pool attached to ``context`` (created on demand)."""
+    if context is None:
+        return None
+    real_cl = getattr(cl, '_cl', cl)
+    owner = _state_owner()
+    with _context_lock:
+        pools = getattr(owner, '_BUFFER_POOLS', None)
+        if pools is None:
+            pools = owner._BUFFER_POOLS = {}
+        pool = pools.get(id(context))
+        if pool is None or pool.closed:
+            pool = _OpenClBufferPool(real_cl, context, device)
+            pools[id(context)] = pool
+            _register_pool_atexit()
+        elif device is not None and pool.device is None:
+            pool.device = device
+    return pool
+
+
 _reflect_span = reflect_span
 _gf_active_bounds = gf_bounds
 
@@ -1305,6 +1648,10 @@ class GpuBase:
                 if len(built) > 3:
                     self._tiled_transpose = built[3]
                 self.tq = _get_transfer_queue(cl, device, self.ctx)
+                self._buffer_pool = _get_buffer_pool(cl, self.ctx, device)
+                if self._buffer_pool is not None:
+                    # Route this instance's buffer allocations through the pool.
+                    self.cl = _PooledCL(cl, self._buffer_pool)
         except GpuError:
             raise
         except Exception as exc:
@@ -1313,6 +1660,18 @@ class GpuBase:
     def _run(self, kernel, gsize, *args, lsize=None, wait_for=None):
         return _enqueue_kernel(kernel, self.q, gsize if isinstance(gsize, tuple) else (gsize,),
                                (lsize,) if isinstance(lsize, int) else lsize, *args, wait_for=wait_for)
+
+    def _buffer(self, size, flags, hostbuf=None):
+        """Allocate (or reuse) a device buffer from the process-wide pool."""
+        return self.cl.Buffer(self.ctx, flags, int(size), hostbuf=hostbuf)
+
+    def _release_buffer(self, buf):
+        _release_buffers(buf)
+
+    def _host_staging(self, slot, nbytes):
+        """A reusable pinned host staging array for an upload ring slot."""
+        pool = getattr(self, '_buffer_pool', None)
+        return pool.host_slot(slot, nbytes) if pool is not None else np.empty(int(nbytes), np.uint8)
 
     def _drain_queue(self):
         ctx, tq, q = getattr(self, 'ctx', None), getattr(self, 'tq', None), getattr(self, 'q', None)

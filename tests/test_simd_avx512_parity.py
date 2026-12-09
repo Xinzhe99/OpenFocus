@@ -1,0 +1,185 @@
+"""AVX-512, AVX2 and scalar parity for the runtime-dispatched SIMD row kernels.
+
+The native extension picks AVX-512 at runtime when the CPU supports
+AVX-512F/BW/VL. ``OPENFOCUS_SIMD_BACKEND=avx2`` pins the AVX2 entry points and
+``set_force_scalar(True)`` selects the scalar code, so every public kernel that
+uses the dispatched row functions can be run three ways and compared byte for
+byte.
+
+The kernels covered here are the separable pyramid filters (horizontal and
+vertical downsample, horizontal upsample for one and three channels) and the
+pyramid output quantization.
+"""
+
+import ctypes
+import sys
+
+import numpy as np
+import pytest
+
+from core import _native
+
+_BACKEND_ENV = "OPENFOCUS_SIMD_BACKEND"
+
+# PROCESSOR_FEATURE_ID value for PF_AVX512F_INSTRUCTIONS_AVAILABLE. It only
+# decides whether the test can claim AVX-512 coverage; the C++ runtime check
+# (CPUID plus XCR0) is authoritative for the dispatch itself.
+_WIN_AVX512F_FEATURE = 41
+
+
+def _host_reports_avx512() -> bool:
+    if sys.platform == "win32":
+        try:
+            return bool(ctypes.windll.kernel32.IsProcessorFeaturePresent(_WIN_AVX512F_FEATURE))
+        except (AttributeError, OSError):
+            return False
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as handle:
+            return "avx512f" in handle.read()
+    except OSError:
+        return False
+
+
+def _require_native():
+    mod = _native.load_native()
+    if mod is None:
+        pytest.skip("native extension is not built")
+    mod.set_force_scalar(False)
+    if mod.simd_info() == "Scalar":
+        pytest.skip("host CPU does not report AVX2")
+    return mod
+
+
+def _require_avx512():
+    mod = _require_native()
+    if not _host_reports_avx512():
+        pytest.skip("host CPU does not report AVX-512F")
+    return mod
+
+
+def _run_backends(mod, monkeypatch, run):
+    """Run the same call under the AVX-512, AVX2 and scalar backends."""
+    results = {}
+    try:
+        for name in ("avx512", "avx2"):
+            monkeypatch.setenv(_BACKEND_ENV, name)
+            results[name] = run()
+        monkeypatch.delenv(_BACKEND_ENV, raising=False)
+        mod.set_force_scalar(True)
+        results["scalar"] = run()
+    finally:
+        mod.set_force_scalar(False)
+        monkeypatch.delenv(_BACKEND_ENV, raising=False)
+    return results
+
+
+def _assert_three_way_equal(results, label):
+    scalar = results["scalar"]
+    for name in ("avx2", "avx512"):
+        assert len(results[name]) == len(scalar), f"{label}: {name} result count"
+        for idx, (got, want) in enumerate(zip(results[name], scalar)):
+            assert np.array_equal(
+                np.ascontiguousarray(got).view(np.uint8),
+                np.ascontiguousarray(want).view(np.uint8),
+            ), f"{label}: {name} differs from scalar at {idx}"
+    for idx, (wide, narrow) in enumerate(zip(results["avx512"], results["avx2"])):
+        assert np.array_equal(
+            np.ascontiguousarray(wide).view(np.uint8),
+            np.ascontiguousarray(narrow).view(np.uint8),
+        ), f"{label}: avx512 differs from avx2 at {idx}"
+
+
+@pytest.mark.parametrize("w", [9, 17, 33, 129])
+def test_pyramid_kernels_avx512_vs_avx2_vs_scalar(monkeypatch, w):
+    mod = _require_avx512()
+    rng = np.random.default_rng(77 + w)
+    h = 33
+    raw = rng.integers(0, 65536, (h, w, 3), dtype=np.uint16)
+    target = rng.random((h, w, 3), dtype=np.float32)
+    ch, cw = (h + 1) // 2, (w + 1) // 2
+
+    def run():
+        coarse = np.empty((ch, cw, 3), dtype=np.float32)
+        scratch_down = np.empty((h, cw, 3), dtype=np.float32)
+        mod.of_pyr_down_from_raw(raw, coarse, scratch_down, 1.0 / 65535.0, 0, ch)
+        w0 = np.empty((h, w), dtype=np.uint16)
+        scratch_up = np.empty((ch, w, 3), dtype=np.float32)
+        mod.of_pyr_level0_weights_from_raw(coarse, raw, w0, scratch_up, 1.0 / 65535.0, 0, h)
+        w1 = np.empty((h, w), dtype=np.uint16)
+        target_det = target.copy()
+        mod.of_pyr_detail_weight_f32(coarse, target_det, w1, scratch_up, 0, h)
+        recon = target.copy()
+        mod.of_pyr_reconstruct_f32(coarse, recon, scratch_up, 0, h)
+        return coarse, w0, target_det, w1, recon
+
+    _assert_three_way_equal(_run_backends(mod, monkeypatch, run), f"pyr {w}")
+
+
+@pytest.mark.parametrize("w", [17, 129, 2049])
+def test_pyramid_down_f32_avx512_vs_avx2_vs_scalar(monkeypatch, w):
+    """The horizontal 3-channel and vertical downsample kernels, 1 and 3 channels."""
+    mod = _require_avx512()
+    rng = np.random.default_rng(1234 + w)
+    h = 15
+    ch, cw = (h + 1) // 2, (w + 1) // 2
+    src3 = rng.uniform(-50.0, 65600.0, size=(h, w, 3)).astype(np.float32)
+    src1 = rng.uniform(-50.0, 65600.0, size=(h, w)).astype(np.float32)
+
+    def run():
+        d3 = np.empty((ch, cw, 3), dtype=np.float32)
+        d1 = np.empty((ch, cw), dtype=np.float32)
+        sc3 = np.empty((h, cw, 3), dtype=np.float32)
+        sc1 = np.empty((h, cw), dtype=np.float32)
+        mod.of_pyr_down_f32(src3, d3, sc3, 0, ch)
+        mod.of_pyr_down_f32(src1, d1, sc1, 0, ch)
+        return d3, d1
+
+    _assert_three_way_equal(_run_backends(mod, monkeypatch, run), f"pyr down {w}")
+
+
+@pytest.mark.parametrize("w", [9, 129, 2049])
+def test_pyramid_reconstruct_and_output_avx512_vs_avx2_vs_scalar(monkeypatch, w):
+    """The horizontal upsample kernels (1c/3c) and both output quantizations."""
+    mod = _require_avx512()
+    rng = np.random.default_rng(4321 + w)
+    h = 11
+    ch, cw = (h + 1) // 2, (w + 1) // 2
+    coarse3 = rng.uniform(0.0, 65535.0, size=(ch, cw, 3)).astype(np.float32)
+    coarse1 = rng.uniform(0.0, 65535.0, size=(ch, cw)).astype(np.float32)
+    target3 = rng.uniform(0.0, 65535.0, size=(h, w, 3)).astype(np.float32)
+    target1 = rng.uniform(0.0, 65535.0, size=(h, w)).astype(np.float32)
+    # Special values exercise the clamp/round contract of the output kernels.
+    out_src = rng.uniform(-0.5, 1.5, size=(h, w, 3)).astype(np.float32)
+    out_src[0, :6, 0] = [-0.0, np.inf, -np.inf, -1.0, 2.0, 0.5]
+
+    def run():
+        rec3 = target3.copy()
+        rec1 = target1.copy()
+        sc3 = np.empty((ch, w, 3), dtype=np.float32)
+        sc1 = np.empty((ch, w), dtype=np.float32)
+        mod.of_pyr_reconstruct_f32(coarse3, rec3, sc3, 0, h)
+        mod.of_pyr_reconstruct_f32(coarse1, rec1, sc1, 0, h)
+        u8 = np.empty((h, w, 3), dtype=np.uint8)
+        f32 = np.empty((h, w, 3), dtype=np.float32)
+        mod.of_pyr_output_f32(out_src, u8, True, 0, h)
+        mod.of_pyr_output_f32(out_src, f32, False, 0, h)
+        return rec3, rec1, u8, f32
+
+    _assert_three_way_equal(_run_backends(mod, monkeypatch, run), f"pyr up/out {w}")
+
+
+def test_avx2_backend_pin_matches_default(monkeypatch):
+    """Pinning the backend to avx2 must reproduce the default dispatch output."""
+    mod = _require_avx512()
+    rng = np.random.default_rng(99)
+    src = rng.uniform(-0.5, 1.5, size=(7, 257, 3)).astype(np.float32)
+
+    monkeypatch.delenv(_BACKEND_ENV, raising=False)
+    default_u8 = np.empty(src.shape, dtype=np.uint8)
+    mod.of_pyr_output_f32(src, default_u8, True, 0, src.shape[0])
+
+    monkeypatch.setenv(_BACKEND_ENV, "avx2")
+    avx2_u8 = np.empty(src.shape, dtype=np.uint8)
+    mod.of_pyr_output_f32(src, avx2_u8, True, 0, src.shape[0])
+
+    np.testing.assert_array_equal(default_u8, avx2_u8)

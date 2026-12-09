@@ -221,9 +221,11 @@ def _preview_sharpness(image):
     return float(cv2.Laplacian(small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
 
 
+_UNSET = object()
+
+
 class PreviewPixels:
     """A preview's disk lifetime without pinning its pixel allocation."""
-    sharpness = None
 
     def __init__(self, image):
         from core.frame_storage import (
@@ -246,7 +248,14 @@ class PreviewPixels:
                     raise _storage_error(directory, image.nbytes, exc) from exc
                 raise
             track_temp_file(self, self.path)
-            self.sharpness = _preview_sharpness(image)
+        self._sharpness = _UNSET
+
+    @property
+    def sharpness(self):
+        """Laplacian score of the preview; computed on first use, never on the open path."""
+        if self._sharpness is _UNSET:
+            self._sharpness = _preview_sharpness(self.get())
+        return self._sharpness
 
     @property
     def nbytes(self):
@@ -2468,6 +2477,12 @@ def _prefer_eager_opencv_lzw(page) -> bool:
     return _opencv_tiff_preview_bytes(page) <= PREVIEW_DECODE_BUDGET or not (hasattr(page, 'segments') and hasattr(page, 'is_tiled'))
 
 
+def _full_tiff_preview_page(page) -> bool:
+    """Whether the bounded preview of this page decodes the complete page anyway."""
+    return (int(getattr(page, 'compression', 1)) == 5 and int(page.samplesperpixel) != 2
+            and int(page.photometric) not in (3, 5) and _prefer_eager_opencv_lzw(page))
+
+
 def _tiff_segment_budget(page, channels, itemsize, extra=0):
     seg_h = page.tilelength if page.is_tiled else min(page.imagelength, page.rowsperstrip)
     seg_w = page.tilewidth if page.is_tiled else page.imagewidth
@@ -2537,7 +2552,7 @@ def _tiff_preview(page, should_cancel=None):
     from core.image_loader import UnsupportedTransparency, cmyk_to_bgr, tiff_palette_bgr, validate_tiff_page
     path = page.parent.filehandle.path
     cmyk, palette = validate_tiff_page(path, page), int(page.photometric) == 3
-    if int(getattr(page, 'compression', 1)) == 5 and not (cmyk or palette or channels == 2) and _prefer_eager_opencv_lzw(page):
+    if _full_tiff_preview_page(page):
         return _opencv_tiff_preview(page)
     from core.resource_policy import require_memory
     itemsize = np.dtype(page.dtype).itemsize
@@ -2672,6 +2687,31 @@ def _make_source_frame(path, page, h, w, channels, dtype, preview, stamp, scale,
                        preview_is_available=not isinstance(preview, _UnavailablePreview), **kw)
 
 
+def _retain_resolved_pixels(frame, pixels):
+    """Keep a full decode the bounded preview already produced for the resolve path."""
+    if _retain_decoded_sources.get() and _store_resolved_frame.get():
+        SOURCE_CACHE.put(frame._source_cache_key(), pixels)
+
+
+def _eager_tiff_page_preview(tif, path, index, page, orientation, scale, should_cancel):
+    """Decode one page for its bounded preview and, when exact, for later resolution."""
+    if (orientation != 1 or scale != 1.0 or not _full_tiff_preview_page(page)
+            or _opencv_tiff_preview_bytes(page) > PREVIEW_DECODE_BUDGET):
+        return _tiff_preview(page, should_cancel), None
+    from core.image_loader import (UnsupportedColorSpace, UnsupportedDepth, UnsupportedTransparency,
+                                   decode_tiff_page)
+    from core.resource_policy import require_memory
+    require_memory(_opencv_tiff_preview_bytes(page))
+    try:
+        full = decode_tiff_page(path, index, maxworkers=_tiff_workers.get(), tif=tif)
+    except (UnsupportedTransparency, UnsupportedColorSpace, UnsupportedDepth):
+        raise
+    except (OSError, ValueError):
+        return _tiff_preview(page, should_cancel), None
+    _check_preview_cancel(should_cancel)
+    return _small(_normalize_preview_bgr(full, 'TIFF pages')), full
+
+
 def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel, metadata_out, px_size_out, profiles_out):
     from core.image_loader import UnsupportedColorSpace, _safe_exif_bytes, _tiff_page_exif, _tiff_page_profile, strip_tiff_page_bytes, validate_tiff_page
     from utils.image_utils import SourceExifTooLarge
@@ -2682,17 +2722,20 @@ def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel, 
             _validate_tiff_alpha(page, should_cancel)
         orientation = _tiff_orientation(page)
         w, h = _orient_dims(page.imagewidth, page.imagelength, orientation)
-        preview = None
+        preview, full = None, None
         if not header_only:
             preview = _tiff_embedded_preview(page, following, should_cancel)
             if preview is None:
-                preview = _tiff_preview(page, should_cancel)
+                preview, full = _eager_tiff_page_preview(tif, path, index, page, orientation, scale, should_cancel)
         _check_preview_cancel(should_cancel)
         strip_bytes = strip_tiff_page_bytes(page, tif.filehandle.size) if orientation == 1 and scale == 1.0 else 0
-        frames.append(_make_source_frame(
+        frame = _make_source_frame(
             path, index, h, w, 3, np.dtype(page.dtype), preview, stamp, scale, orientation,
-            grayscale=(page.samplesperpixel in (1, 2) and page.photometric in (0, 1)), _tiff_strip_bytes=strip_bytes))
-        del preview
+            grayscale=(page.samplesperpixel in (1, 2) and page.photometric in (0, 1)), _tiff_strip_bytes=strip_bytes)
+        frames.append(frame)
+        if full is not None and frame.shape == full.shape and frame.dtype == full.dtype:
+            _retain_resolved_pixels(frame, full)
+        del preview, full
         if metadata_out is not None or profiles_out is not None:
             try:
                 raw_exif = _tiff_page_exif(tif, page, path) if metadata_out is not None else b''
