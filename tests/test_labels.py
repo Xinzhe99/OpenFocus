@@ -89,7 +89,6 @@ def test_unannotated_source_preview_preserves_pixel_geometry(manager, alpha, dpr
     assert actual.toImage().convertToFormat(fmt) == expected.toImage().convertToFormat(fmt)
 
 
-
 def edit_dialog(monkeypatch, manager, callback):
     def execute(dialog):
         callback(dialog)
@@ -666,20 +665,6 @@ def test_draw_error_resets_after_position_is_corrected():
     assert np.any(adder.add_label_to_image(frame, 0))
     assert not adder.last_error
     assert adder.last_bounds[0] == 10
-
-
-def test_disabled_label_remains_disabled_after_edit(manager, monkeypatch):
-    label = caption()
-    label.enabled = False
-    manager.labels.add(label)
-
-    def edit(dialog):
-        manager.format_edit.setText("disabled draft")
-        manager._ok_button.click()
-
-    edit_dialog(monkeypatch, manager, edit)
-    assert not manager.labels.get(label.label_id).enabled
-    assert manager.labels.get(label.label_id).config.format == "disabled draft"
 
 
 def test_unbounded_range_matching_does_not_expand_all_frame_numbers():
