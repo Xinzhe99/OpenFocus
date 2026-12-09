@@ -326,10 +326,11 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
 class LinearDngExportWorker(QThread):
     completed = pyqtSignal(bool, str)
 
-    def __init__(self, path, record, labels, annotation_state, *, px_size_um=None):
+    def __init__(self, path, record, labels, annotation_state, *, px_size_um=None, exif=b""):
         super().__init__()
         self.path, self.record, self.labels = path, record, labels
         self.annotation_state, self.px_size_um, self._cancelled = annotation_state, px_size_um, threading.Event()
+        self.exif = exif
 
     def cancel(self):
         self._cancelled.set()
@@ -344,7 +345,7 @@ class LinearDngExportWorker(QThread):
                     raise ValueError(f"{trans.t('linear_dng_annotations')}: {exc}") from exc
             from utils.linear_dng import write_linear_dng
 
-            write_linear_dng(self.path, image, self.record.linear_dng_metadata, should_cancel=self._cancelled.is_set, px_size_um=self.px_size_um)
+            write_linear_dng(self.path, image, self.record.linear_dng_metadata, should_cancel=self._cancelled.is_set, px_size_um=self.px_size_um, exif=self.exif)
         except Exception as exc:
             self.completed.emit(False, "" if self._cancelled.is_set() else str(exc))
         else:
@@ -1207,6 +1208,12 @@ class OutputManager:
             lambda: self._write_record_pixels(record, path, labels, cfg, calibration, state, float32_tiff=float32_tiff),
         )
 
+    def _record_export_exif(self, record):
+        if getattr(self.window, "strip_exif_on_export", False):
+            return b""
+        context = getattr(record, "context", None)
+        return getattr(context, "source_exif", b"") or getattr(record, "source_exif", b"") or b""
+
     def _write_record_pixels(self, record, path, labels, cfg, calibration, state, *, should_cancel=None, float32_tiff: bool = False):
         image = resolve_frame(record.image, should_cancel=should_cancel)
         if image is None:
@@ -1223,7 +1230,7 @@ class OutputManager:
             try:
                 from utils.linear_dng import write_linear_dng
 
-                write_linear_dng(path, image, metadata, px_size_um=calibration)
+                write_linear_dng(path, image, metadata, px_size_um=calibration, exif=self._record_export_exif(record))
             except Exception as exc:
                 raise OSError(f"{trans.t('linear_dng_export_failed')}: {exc}") from exc
             return
@@ -1688,7 +1695,7 @@ class OutputManager:
         self._validate_export_path(path, record)
         px_size_um = scalebar.calibration_px_um(self.window, record) if px_size_um is None else px_size_um
         state = self._annotation_state(record, labels)
-        worker, progress = LinearDngExportWorker(path, record, labels, state, px_size_um=px_size_um), None
+        worker, progress = LinearDngExportWorker(path, record, labels, state, px_size_um=px_size_um, exif=self._record_export_exif(record)), None
         if show_progress:
             progress = QProgressDialog(trans.t("action_save"), trans.t("btn_cancel"), 0, 0, self.window)
             show_waiting(progress)
