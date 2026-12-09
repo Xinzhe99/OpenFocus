@@ -99,3 +99,15 @@ def test_missing_managed_encoder_preserves_previous_selection(tmp_path, monkeypa
         video_ffmpeg.install_ffmpeg()
     assert video_ffmpeg.find_ffmpeg_exe() == str(chosen)
     assert [path.name for path in (tmp_path / 'ffmpeg').iterdir()] == ['executable.txt']
+
+
+@pytest.mark.parametrize(('system', 'machine', 'tag'), [
+    ('darwin', 'arm64', 'macosx_12_0_arm64'),
+    ('darwin', 'x86_64', 'macosx_10_13_x86_64'),
+    ('linux', 'x86_64', 'manylinux_2_28_x86_64'),
+])
+def test_available_wheel_matches_the_host(monkeypatch, system, machine, tag):
+    monkeypatch.setattr(video_ffmpeg.sys, 'platform', system)
+    monkeypatch.setattr(video_ffmpeg.platform, 'machine', lambda: machine)
+    wheel = video_ffmpeg.available_wheel()
+    assert wheel is not None and wheel.platform_tag == tag

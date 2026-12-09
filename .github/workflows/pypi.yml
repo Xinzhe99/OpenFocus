@@ -79,20 +79,37 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            macos_arch: ""
+            cibw_build: "cp310-* cp311-* cp312-* cp313-*"
+          - os: windows-latest
+            macos_arch: ""
+            cibw_build: "cp310-* cp311-* cp312-* cp313-*"
+          - os: macos-latest
+            macos_arch: arm64
+            cibw_build: "cp310-* cp311-* cp312-* cp313-*"
+          - os: macos-15-intel
+            macos_arch: x86_64
+            # onnxruntime ships Intel macOS wheels only for cp312
+            cibw_build: "cp312-*"
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.identity.outputs.sha }}
 
+      - name: Set the Intel macOS deployment target
+        if: ${{ matrix.os == 'macos-15-intel' }}
+        run: echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+
       - name: Build platform wheels
         uses: pypa/cibuildwheel@v2.23.2
         env:
-          CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-*"
+          CIBW_BUILD: ${{ matrix.cibw_build }}
           CIBW_SKIP: "*-win32 *-manylinux_i686 *-musllinux_*"
           CIBW_ARCHS_LINUX: x86_64
           CIBW_ARCHS_WINDOWS: AMD64
-          CIBW_ARCHS_MACOS: arm64
+          CIBW_ARCHS_MACOS: ${{ matrix.macos_arch }}
           CIBW_OUTPUT_DIR: wheelhouse
 
       - uses: actions/upload-artifact@v4

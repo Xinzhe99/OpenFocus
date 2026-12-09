@@ -21,7 +21,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D7?logo=windows&logoColor=white" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon">
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-000000?logo=apple&logoColor=white" alt="macOS (Apple Silicon / Intel)">
   <img src="https://img.shields.io/badge/Linux-x86--64-FCC624?logo=linux&logoColor=black" alt="Linux x86-64 desktop and CLI">
   <a href="https://pypi.org/project/openfocus/"><img src="https://img.shields.io/badge/PyPI-openfocus-3775A9?logo=pypi&logoColor=white" alt="PyPI"></a>
 </p>
@@ -220,9 +220,9 @@ Automate the live desktop app through a token-protected local channel (`openfocu
 <a id="install"></a>
 ## ⬇️ Install
 
-Download desktop builds for Windows x64, macOS Apple Silicon, and Linux x86-64 from the [OpenFocus website](https://openfocus.top/#download) or [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases). Desktop updates use the stable channel by default, with optional beta opt-in in Advanced Settings.
+Download desktop builds for Windows x64, macOS (Apple Silicon and Intel), and Linux x86-64 from the [OpenFocus website](https://openfocus.top/#download) or [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases). Desktop updates use the stable channel by default, with optional beta opt-in in Advanced Settings.
 
-On macOS (Apple Silicon) or Linux (headless CLI), install from a terminal:
+On macOS (Apple Silicon or Intel) or Linux (headless CLI), install from a terminal:
 
 ```bash
 curl -fsSL https://openfocus.top/install.sh | sh

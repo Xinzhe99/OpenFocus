@@ -22,10 +22,14 @@ RELEASE_DOWNLOAD_URL = "https://openfocus.top/download/releases"
 SHA256_DIGEST_RE = re.compile(r"sha256:[0-9a-fA-F]{64}")
 _ASSET_SUFFIXES = {
     "windows-setup": "setup.exe", "windows-zip": "windows-x64.zip",
-    "macos-dmg": "macos.dmg", "macos-zip": "macos-arm64.zip", "linux-desktop": "linux-x86_64.tar.gz",
+    "macos-dmg": "macos.dmg", "macos-zip": "macos-arm64.zip",
+    "macos-intel-dmg": "macos-x86_64.dmg", "macos-intel-zip": "macos-x86_64.zip",
+    "linux-desktop": "linux-x86_64.tar.gz",
 }
-_PACKAGE_KINDS = {"windows-x64": "windows-zip", "macos-arm64": "macos-zip", "linux-x86_64": "linux-desktop"}
-_INSTALLER_KINDS = {"windows-x64": "windows-setup", "macos-arm64": "macos-dmg"}
+_PACKAGE_KINDS = {"windows-x64": "windows-zip", "macos-arm64": "macos-zip",
+                  "macos-x86_64": "macos-intel-zip", "linux-x86_64": "linux-desktop"}
+_INSTALLER_KINDS = {"windows-x64": "windows-setup", "macos-arm64": "macos-dmg",
+                    "macos-x86_64": "macos-intel-dmg"}
 _OFFICIAL_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?")
 REQUEST_TIMEOUT_S = 10
 _MAX_RELEASE_NOTES = 31

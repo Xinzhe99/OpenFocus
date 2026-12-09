@@ -21,7 +21,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D7?logo=windows&logoColor=white" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon">
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-000000?logo=apple&logoColor=white" alt="macOS (Apple Silicon / Intel)">
   <img src="https://img.shields.io/badge/Linux-x86--64-FCC624?logo=linux&logoColor=black" alt="Linux x86-64">
   <a href="https://pypi.org/project/openfocus/"><img src="https://img.shields.io/badge/PyPI-openfocus-3775A9?logo=pypi&logoColor=white" alt="PyPI"></a>
 </p>
@@ -218,9 +218,9 @@ Automatiseer de desktop-app via een met token beveiligd lokaal kanaal (<code>ope
 <a id="install"></a>
 ## ⬇️ Installeren
 
-Download builds voor Windows x64, macOS Apple Silicon en Linux x86-64 via de [OpenFocus-website](https://openfocus.top/#download) of [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases).
+Download builds voor Windows x64, macOS (Apple Silicon / Intel) en Linux x86-64 via de [OpenFocus-website](https://openfocus.top/#download) of [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases).
 
-Terminalinstallatie op macOS (Apple Silicon) of Linux (headless CLI):
+Terminalinstallatie op macOS (Apple Silicon / Intel) of Linux (headless CLI):
 
 ```bash
 curl -fsSL https://openfocus.top/install.sh | sh

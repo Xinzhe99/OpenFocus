@@ -15,12 +15,14 @@ import zipfile
 try:
     from .release_archives import (DELTA_PLATFORMS, GITHUB_ASSET_LIMIT, delta_asset_identity,
                                    delta_version, expected_name, linux_required, list_downloads,
-                                   load_manifest, reassemble, sha256_file, verify_stage)
+                                   load_manifest, macos_intel_required, reassemble, sha256_file,
+                                   verify_stage)
     from .release_metadata import resolve_identity
 except ImportError:
     from release_archives import (DELTA_PLATFORMS, GITHUB_ASSET_LIMIT, delta_asset_identity,
                                   delta_version, expected_name, linux_required, list_downloads,
-                                  load_manifest, reassemble, sha256_file, verify_stage)
+                                  load_manifest, macos_intel_required, reassemble, sha256_file,
+                                  verify_stage)
     from release_metadata import resolve_identity
 
 
@@ -83,7 +85,10 @@ def _validate_delta_assets(directory, tag, full_sizes):
     required_base = REQUIRED_DELTA_BASES.get(tag)
     if required_base:
         names = {path.name for path in delta_paths}
-        missing = {delta_name(tag, required_base, platform) for platform in DELTA_PLATFORMS} - names
+        platforms = set(DELTA_PLATFORMS)
+        if not macos_intel_required(required_base):
+            platforms.discard('macos-x86_64')
+        missing = {delta_name(tag, required_base, platform) for platform in platforms} - names
         if missing:
             raise ValueError(f'missing required update deltas: {", ".join(sorted(missing))}')
 
@@ -133,8 +138,14 @@ def local_assets(directory, tag):
     linux = expected_name(tag, 'linux-desktop')
     if linux_required(tag) or (directory / linux).exists():
         names.append(linux)
+    intel = [expected_name(tag, key) for key in ('macos-intel-dmg', 'macos-intel-zip')]
+    staged_intel = [name for name in intel if (directory / name).is_file()]
+    if macos_intel_required(tag) or staged_intel:
+        if len(staged_intel) != len(intel):
+            raise ValueError(f'macOS Intel assets must be staged together: {intel}')
+        names.extend(intel)
     full_sizes = {'windows-x64': data['assets']['windows-zip']['size']}
-    for platform in ('macos-arm64', 'linux-x86_64'):
+    for platform in ('macos-arm64', 'macos-x86_64', 'linux-x86_64'):
         path = directory / expected_name(tag, DELTA_PLATFORMS[platform])
         if path.is_file():
             full_sizes[platform] = path.stat().st_size
@@ -249,6 +260,8 @@ def _base_archive(repo, tag, platform, directory):
     if part_names:
         raise ValueError(f'published split assets have no manifest: {tag}')
     if name not in assets:
+        if platform == 'macos-x86_64' and not macos_intel_required(tag):
+            return None
         if platform != 'linux-x86_64' or linux_required(tag):
             raise ValueError(f'published base release is missing {name}')
         return None
@@ -257,7 +270,7 @@ def _base_archive(repo, tag, platform, directory):
 
 def _smoke_delta(tree, label, platform):
     executable = {'windows-x64': 'OpenFocus.exe', 'macos-arm64': 'Contents/MacOS/OpenFocus',
-                  'linux-x86_64': 'OpenFocus'}[platform]
+                  'macos-x86_64': 'Contents/MacOS/OpenFocus', 'linux-x86_64': 'OpenFocus'}[platform]
     smoke = [sys.executable, 'tools/frozen_cli_smoke.py', '--executable', str(tree / executable)]
     env = dict(os.environ, QT_QPA_PLATFORM='offscreen')
     if platform == 'windows-x64':
@@ -305,12 +318,13 @@ def build_release_deltas(repo, label, platform, output):
             work = Path(temp)
             archive = _base_archive(repo, base, platform, work)
             if archive is None:
-                if base == required_base:
+                if base == required_base and not (platform == 'macos-x86_64'
+                                                  and not macos_intel_required(base)):
                     raise ValueError(f'{platform}: no published portable archive for {required_base}')
                 print(f'{platform}: no published portable archive for {base}', flush=True)
                 continue
             legacy = base == PATCH_REQUIRED_FROM
-            tree_name = 'OpenFocus.app' if platform == 'macos-arm64' else 'OpenFocus'
+            tree_name = 'OpenFocus.app' if platform in ('macos-arm64', 'macos-x86_64') else 'OpenFocus'
             tree = work / tree_name
             patch = output / delta_name(label, base, platform)
             args = [*generator, 'build', '--base', str(archive), '--target', str(target),
@@ -349,7 +363,7 @@ def build_release_deltas(repo, label, platform, output):
             env = dict(os.environ, TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
             subprocess.run([str(helper), '--install-dir', str(tree), '--patch', str(patch), '--no-restart'],
                            env=env, check=True)
-            if platform == 'macos-arm64':
+            if platform in ('macos-arm64', 'macos-x86_64'):
                 subprocess.run(['codesign', '--verify', '--deep', '--strict', str(tree)], check=True)
             _smoke_delta(tree, label, platform)
             launched = True

@@ -138,7 +138,7 @@ def test_tag_move_and_public_identity_guards(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize(('tag', 'required'), [
-    ('v1.76.0', False), ('v1.77.0-beta.7', False), ('v1.77.0', True),
+    ('v1.76.0', False), ('v1.77.0-beta.7', False), ('v1.77.0', True), ('v2.1.7', True),
 ])
 def test_release_inventory_includes_linux_and_preserves_legacy(tmp_path, tag, required):
     from tools.release_archives import stage_windows
@@ -150,14 +150,23 @@ def test_release_inventory_includes_linux_and_preserves_legacy(tmp_path, tag, re
     stage_windows(tag, zip_file, setup_file, directory, recovery)
     for suffix in ('macos.dmg', 'macos-arm64.zip'):
         (directory / f'OpenFocus-{tag}-{suffix}').write_bytes(b'macos')
-    if required:
+    if tag == 'v2.1.7':
+        with pytest.raises(ValueError, match='macOS Intel assets must be staged together'):
+            publisher.local_assets(directory, tag)
+    elif required:
         with pytest.raises(ValueError, match='missing staged assets'):
             publisher.local_assets(directory, tag)
     else:
         assert not any(item['name'].endswith('-linux-x86_64.tar.gz') for item in publisher.local_assets(directory, tag))
     linux = directory / f'OpenFocus-{tag}-linux-x86_64.tar.gz'
+    intel_dmg, intel_zip = (directory / f'OpenFocus-{tag}-macos-x86_64.{suffix}' for suffix in ('dmg', 'zip'))
+    intel_dmg.write_bytes(b'intel dmg')
+    with pytest.raises(ValueError, match='macOS Intel assets must be staged together'):
+        publisher.local_assets(directory, tag)
+    intel_zip.write_bytes(b'intel zip')
     linux.write_bytes(b'linux desktop')
     assert publisher.record(linux) in publisher.local_assets(directory, tag)
+    assert publisher.record(intel_zip) in publisher.local_assets(directory, tag)
     linux.write_bytes(b'')
     with pytest.raises(ValueError, match='missing or empty asset'):
         publisher.local_assets(directory, tag)

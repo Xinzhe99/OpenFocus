@@ -5,6 +5,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Ship native macOS Intel (x86-64) desktop builds alongside Apple Silicon:
+  separate DMG and portable ZIP assets, Intel update deltas, and matching
+  website downloads and `install.sh` support.
+
 ### Fixed
 - Prevent an occasional crash at the start of a RAW render. The render
   process's decode threads could each create the settings store at the same

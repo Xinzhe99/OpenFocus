@@ -58,7 +58,7 @@ def install(patch, installed, checksum, *, restart=True):
             or not (updater.is_newer(version, base) or version == base != tag)):
         raise ValueError("This patch does not match the published platform and base version")
     staging = Path(tempfile.mkdtemp(prefix="OpenFocus_release_patch_")).resolve()
-    candidate = staging / ("OpenFocus.app" if platform == "macos-arm64" else "OpenFocus")
+    candidate = staging / ("OpenFocus.app" if release_delta.is_macos_platform(platform) else "OpenFocus")
     process = None
     try:
         print(f"Preparing OpenFocus {tag}…", flush=True)

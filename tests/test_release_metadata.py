@@ -335,7 +335,7 @@ def test_desktop_identity_jobs_assets_and_tags(monkeypatch, final_job):
         with pytest.raises(rm.ReleaseIdentityError):
             rm.validate_release_identity(identity, {**desktop, **bad})
 
-    names = ([f"release-tests / pytest ({s})" for s in ("ubuntu-latest", "windows-latest", "macos-latest")]
+    names = ([f"release-tests / pytest ({s})" for s in ("ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel")]
              + ["release-tests / Installed wheel without GUI", "release-tests / Release test summary",
                 final_job])
     jobs = [{"name": n, "head_sha": sha, "status": "completed", "conclusion": "success"} for n in names]
@@ -383,7 +383,7 @@ def test_desktop_bound_attempt_verification(monkeypatch, conclusion, final_job):
     release = {"id": 7, "tag_name": "v1.2", "draft": False, "prerelease": False,
                "assets": [{"name": "OpenFocus-v1.2-build.json", "url": "identity"},
                           {"name": "asset.zip", "size": 3, "digest": "sha256:" + "b" * 64}]}
-    names = ([f"release-tests / pytest ({s})" for s in ("ubuntu-latest", "windows-latest", "macos-latest")]
+    names = ([f"release-tests / pytest ({s})" for s in ("ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel")]
              + ["release-tests / Installed wheel without GUI", "release-tests / Release test summary",
                 final_job])
     jobs = [{"name": n, "head_sha": sha, "status": "completed", "conclusion": "success"} for n in names]
@@ -634,6 +634,54 @@ def test_mirror_manifests_split_legacy_beta_and_trusted_digests(tmp_path):
     with pytest.raises(ra.ReleaseArchiveError, match="build identity"):
         ra.write_mirror_manifest(LABEL, rel_id_p, d_id, rels_id_p, out_id, build_identity=id_path)
     assert not out_id.exists()
+
+
+def test_macos_intel_required_and_names():
+    assert not ra.macos_intel_required("v2.1.6")
+    assert not ra.macos_intel_required("v2.1.7-beta.1")
+    assert ra.macos_intel_required("v2.1.7")
+    assert ra.macos_intel_required("v2.2.0")
+    assert ra.expected_name("v2.1.7", "macos-intel-dmg") == "OpenFocus-v2.1.7-macos-x86_64.dmg"
+    assert ra.expected_name("v2.1.7", "macos-intel-zip") == "OpenFocus-v2.1.7-macos-x86_64.zip"
+
+
+def test_mirror_manifest_macos_intel_optional_until_required(tmp_path):
+    tag = "v1.2.3"
+    directory, _, _, release_path, releases_path = _mirror_fixture(tmp_path / "intel-old", tag)
+    out = tmp_path / "intel-old" / "latest.json"
+    ra.write_mirror_manifest(tag, release_path, directory, releases_path, out)
+    assert set(json.loads(out.read_text(encoding="utf-8"))["assets"]) == {*ra.WINDOWS_KEYS, *ra.MACOS_NAMES}
+
+    tag = "v2.1.7"
+    directory, _, release, release_path, releases_path = _mirror_fixture(tmp_path / "intel-new", tag)
+    out = tmp_path / "intel-new" / "latest.json"
+    with pytest.raises(ra.ReleaseArchiveError, match="macOS Intel"):
+        ra.write_mirror_manifest(tag, release_path, directory, releases_path, out)
+    for key in ra.MACOS_INTEL_NAMES:
+        content = key.encode()
+        name = ra.expected_name(tag, key)
+        _write(directory / name, content)
+        release["assets"].append(
+            {"name": name, "size": len(content), "digest": "sha256:" + _digest(content),
+             "browser_download_url": f"https://github.com/o/r/releases/download/{tag}/{name}"})
+    linux = ra.expected_name(tag, ra.LINUX_KEY)
+    _write(directory / linux, b"linux")
+    release["assets"].append(
+        {"name": linux, "size": 5, "digest": "sha256:" + _digest(b"linux"),
+         "browser_download_url": f"https://github.com/o/r/releases/download/{tag}/{linux}"})
+    release_path.write_text(json.dumps(release), encoding="utf-8")
+    ra.write_mirror_manifest(tag, release_path, directory, releases_path, out)
+    expected = {*ra.WINDOWS_KEYS, *ra.MACOS_NAMES, *ra.MACOS_INTEL_NAMES, ra.LINUX_KEY}
+    assert set(json.loads(out.read_text(encoding="utf-8"))["assets"]) == expected
+    # Trusted metadata from a mirror written before Intel entries existed stays usable.
+    old = json.loads(out.read_text(encoding="utf-8"))
+    for key in ra.MACOS_INTEL_NAMES:
+        del old["assets"][key]
+    old_path = tmp_path / "intel-new" / "old.json"
+    old_path.write_text(json.dumps(old), encoding="utf-8")
+    trusted = tmp_path / "intel-new" / "trusted.json"
+    ra.write_mirror_manifest(tag, release_path, directory, releases_path, trusted, trusted_metadata=old_path)
+    assert set(json.loads(trusted.read_text(encoding="utf-8"))["assets"]) == expected
 
 
 def test_beta_mirror_metadata_and_preflight_failures(tmp_path):
@@ -894,15 +942,15 @@ def test_release_workflow_gates_and_python_matrix(bash):
         build = next(i for i, s in enumerate(steps) if s.get("name") == "Build with PyInstaller")
         assert marker < build and "--write-build-identity build_identity.py" in steps[marker]["run"]
 
-    for job, platform, archive_step in (
-        ("windows", "windows-x64", "Package zip (portable)"),
-        ("macos", "macos-arm64", "Package zip (portable)"),
-        ("linux", "linux-x86_64", "Verify extracted desktop on native Wayland"),
+    for job, platform, upload_name, archive_step in (
+        ("windows", "windows-x64", "OpenFocus-windows", "Package zip (portable)"),
+        ("macos", "${{ matrix.platform }}", "OpenFocus-${{ matrix.platform }}", "Package zip (portable)"),
+        ("linux", "linux-x86_64", "OpenFocus-linux", "Verify extracted desktop on native Wayland"),
     ):
         steps = jobs[f"build-{job}"]["steps"]
         final_arc = next(i for i, s in enumerate(steps) if s.get("name") == archive_step)
         idx = next(i for i, s in enumerate(steps) if "--build-deltas" in s.get("run", ""))
-        upload = next(i for i, s in enumerate(steps) if s.get("with", {}).get("name") == f"OpenFocus-{job}")
+        upload = next(i for i, s in enumerate(steps) if s.get("with", {}).get("name") == upload_name)
         assert final_arc < idx < upload and "if" not in steps[idx]
         assert f"--platform {platform}" in steps[idx]["run"] and steps[idx]["env"]["GH_TOKEN"] == "${{ github.token }}"
         if job == "windows":
@@ -935,7 +983,7 @@ def test_release_workflow_gates_and_python_matrix(bash):
     assert "!v*-beta.*" in pypi["on"]["push"]["tags"]
 
     tjobs = called["jobs"]
-    assert set(tjobs["test"]["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest", "macos-latest"}
+    assert set(tjobs["test"]["strategy"]["matrix"]["os"]) == {"ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"}
     actual_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     for name in ("test", "headless-wheel"):
         core = tjobs[name]
@@ -959,7 +1007,11 @@ def test_release_workflow_gates_and_python_matrix(bash):
                     for s in (j.get("steps") or ()) if str(s.get("uses", "")).startswith("actions/setup-python@")]
         assert versions and all(v == "3.12" for _, v in versions), (wf_name, versions)
     cibw = next(s for s in pypi["jobs"]["build-wheels"]["steps"] if str(s.get("uses", "")).startswith("pypa/cibuildwheel@"))
-    assert {"cp310-*", "cp311-*", "cp312-*", "cp313-*"} <= set(str(cibw["env"]["CIBW_BUILD"]).split())
+    assert cibw["env"]["CIBW_BUILD"] == "${{ matrix.cibw_build }}"
+    wheel_matrix = {row["os"]: row for row in pypi["jobs"]["build-wheels"]["strategy"]["matrix"]["include"]}
+    assert wheel_matrix["macos-latest"]["macos_arch"] == "arm64"
+    assert wheel_matrix["macos-15-intel"]["macos_arch"] == "x86_64"
+    assert "cp312-*" in wheel_matrix["macos-15-intel"]["cibw_build"].split()
 
 
 @pytest.mark.parametrize("channel,failed,expected", [
@@ -980,9 +1032,14 @@ def test_release_job_graph_requires_successful_dependencies(channel, failed, exp
     (True, "success", "success", None, True), (False, "success", "success", None, False),
     (True, "failure", "success", None, False), (True, "cancelled", "success", None, False),
     (True, "skipped", "success", None, False), (True, "success", "failure", None, False),
-    (True, "success", "success", "Linux", False), (True, "success", "success", "Windows", False),
-    (True, "success", "success", "macOS", False), (True, "success", "success", "wrong-Linux", False),
-    (True, "success", "success", "wrong-Windows", False), (True, "success", "success", "wrong-macOS", False),
+    (True, "success", "success", "ubuntu-latest", False),
+    (True, "success", "success", "windows-latest", False),
+    (True, "success", "success", "macos-latest", False),
+    (True, "success", "success", "macos-15-intel", False),
+    (True, "success", "success", "wrong-ubuntu-latest", False),
+    (True, "success", "success", "wrong-windows-latest", False),
+    (True, "success", "success", "wrong-macos-latest", False),
+    (True, "success", "success", "wrong-macos-15-intel", False),
 ])
 def test_summary_rejects_incomplete_release_suite(tmp_path, bash, suite, test_result, wheel_result, missing, expected):
     summary = workflow("tests.yml")["jobs"]["release-summary"]
@@ -991,7 +1048,7 @@ def test_summary_rejects_incomplete_release_suite(tmp_path, bash, suite, test_re
     step = next(i for i in summary["steps"] if i.get("name") == "Require all release checks")
     results = tmp_path / "release-test-results"
     results.mkdir()
-    for plat in ("Linux", "Windows", "macOS"):
+    for plat in ("ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel"):
         if plat != missing:
             (results / f"release-test-{plat}").write_text(("b" if missing == f"wrong-{plat}" else "a") * 40 + "\n", encoding="utf-8")
     ctx = {"inputs": {"ref": "a" * 40, "run_suite": suite},

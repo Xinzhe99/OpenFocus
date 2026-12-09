@@ -647,7 +647,8 @@ def test_mac_missing_executable_is_not_ready(tmp_path, monkeypatch):
     assert not self_update.verify_staged_app(str(tmp_path))
 
 
-def test_macos_patch_requires_valid_code_signature(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform", ["macos-arm64", "macos-x86_64"])
+def test_macos_patch_requires_valid_code_signature(tmp_path, monkeypatch, platform):
     bundle = str(tmp_path / "OpenFocus.app")
     monkeypatch.setattr(self_update, "_valid_macos_bundle", lambda path: path == bundle)
     calls = []
@@ -657,9 +658,9 @@ def test_macos_patch_requires_valid_code_signature(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=1)
 
     monkeypatch.setattr(self_update.subprocess, "run", verify)
-    assert self_update.verify_update_candidate(bundle, "macos-arm64")
+    assert self_update.verify_update_candidate(bundle, platform)
     assert not calls
-    assert not self_update.verify_update_candidate(bundle, "macos-arm64", patch=True)
+    assert not self_update.verify_update_candidate(bundle, platform, patch=True)
     assert calls == [["/usr/bin/codesign", "--verify", "--deep", "--strict", bundle]]
 
 

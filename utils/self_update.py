@@ -182,7 +182,7 @@ def _valid_macos_bundle(bundle: str) -> bool:
 
 def verify_update_candidate(candidate_root: str, platform: str, *, patch: bool = False) -> bool:
     """Check the bundle layout and validate the signature of a patched macOS app."""
-    if platform == "macos-arm64":
+    if platform in ("macos-arm64", "macos-x86_64"):
         if not _valid_macos_bundle(candidate_root):
             return False
         if not patch:
