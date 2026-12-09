@@ -142,10 +142,11 @@ def _develop_linear_image_and_frames(image, context, metadata, cancelled, *, mat
 class LayeredTiffWorker(QThread):
     completed = pyqtSignal(bool, str)
 
-    def __init__(self, path, image, context, icc_profile):
+    def __init__(self, path, image, context, icc_profile, *, exif=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.path, self.image, self.context, self.icc_profile = path, image, context, icc_profile
+        self.exif = exif
         self.source_paths = ()
         self._cancelled = threading.Event()
 
@@ -205,6 +206,7 @@ class LayeredTiffWorker(QThread):
                 _cancelled(cancelled)
             export_layered_tiff(
                 self.path, image, context, icc_profile=profile, cancelled=cancelled, protected_sources=sources_to_protect,
+                exif=self.exif,
             )
         except Exception as exc:
             if self._cancelled.is_set():
@@ -616,6 +618,12 @@ class ExportManager:
             return None
         return path, context, frozen_sources
 
+    def _layered_export_exif(self, record):
+        if getattr(self.window, "strip_exif_on_export", False):
+            return b""
+        context = getattr(record, "context", None)
+        return getattr(context, "source_exif", b"") or getattr(record, "source_exif", b"") or b""
+
     def export_layered_tiff(self, record, original, path) -> None:
         prepared = self._prepare_layered_export(
             "layered_worker", record, path,
@@ -626,7 +634,8 @@ class ExportManager:
             return
         path, context, frozen_sources = prepared
         self._start_layered_progress("layered_progress_dialog", "action_export_layered_tiff", "layered_tiff_exporting", self._cancel_layered_tiff)
-        worker = LayeredTiffWorker(path, record.image, context, record.icc_profile or context.icc_profile)
+        worker = LayeredTiffWorker(path, record.image, context, record.icc_profile or context.icc_profile,
+                                   exif=self._layered_export_exif(record))
         worker.source_paths = frozen_sources
         self.layered_worker, self._layered_record = worker, original
         worker.completed.connect(self._layered_tiff_completed)

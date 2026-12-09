@@ -781,136 +781,21 @@ def _rationals(values, signed=False):
 # IFD0 identity/resolution/Software tags always come from the DNG writer
 # itself; the same tags in source EXIF would duplicate or contradict them.
 _DNG_EXIF_IFD0_DROP = frozenset((271, 272, 274, 282, 283, 296, 305))
-_DNG_EXIF_MAX_BYTES = 4 * 1024 * 1024
-_DNG_EXIF_TYPES = {
-    1: ("B", "<u1"), 3: ("H", "<u2"), 4: ("I", "<u4"), 5: ("2I", "<u4"),
-    6: ("b", "<i1"), 7: ("B", "<u1"), 8: ("h", "<i2"), 9: ("i", "<i4"),
-    10: ("2i", "<i4"), 11: ("f", "<f4"), 12: ("d", "<f8"), 13: ("I", "<u4"),
-}
-_DNG_EXIF_TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8,
-                        11: 4, 12: 8, 13: 4, 16: 8, 17: 8, 18: 8}
-
-
-def _dng_exif_flat_tag(code, typ, count, raw):
-    """One sanitized IFD0 EXIF entry as a tifffile extratag, or None."""
-    if not count or len(raw) != _DNG_EXIF_TYPE_SIZES.get(typ, -1) * count:
-        return None
-    if typ == 2:
-        try:
-            return (code, "s", 0, raw.split(b"\0", 1)[0].decode("ascii"), False)
-        except UnicodeDecodeError:
-            return None
-    spec = _DNG_EXIF_TYPES.get(typ)
-    if spec is None:
-        return None
-    dtype, fmt = spec
-    values = np.frombuffer(raw, dtype=np.dtype(fmt)).tolist()
-    if typ not in (5, 10) and count == 1:
-        values = values[0]
-    else:
-        values = tuple(values)
-    return (code, dtype, count, values, False)
 
 
 def _dng_exif_parts(exif):
-    """Split sanitized source EXIF into flat IFD0 tags and nested IFD entries.
+    """Sanitized source EXIF as flat DNG tags minus writer-owned IFD0 tags."""
+    from utils.image_utils import _tiff_exif_parts
 
-    Export pixels are re-oriented and resampled, so only the export-safe
-    subset shared with TIFF/PNG exports is carried: capture date/time,
-    exposure, lens and GPS. Unparsable metadata yields no tags instead of
-    failing a pixel export.
-    """
-    if not exif or len(exif) > 16 * 1024 * 1024:
-        return [], {}
-    try:
-        from utils.image_utils import _exif_tiff_entries, export_exif
-
-        meta = export_exif(exif)
-        if meta is None:
-            return [], {}
-        entries = _exif_tiff_entries(meta)
-        flat, nested, total = [], {}, 0
-        for code, (typ, count, value) in sorted(entries.items()):
-            if code in _DNG_EXIF_IFD0_DROP:
-                continue
-            if isinstance(value, dict):
-                nested[code] = value
-                total += sum(len(item[2]) for item in value.values() if isinstance(item[2], bytes))
-            elif (tag := _dng_exif_flat_tag(code, typ, count, value)) is not None:
-                flat.append(tag)
-                total += len(value)
-    except (ImportError, EOFError, IndexError, KeyError, OverflowError, OSError,
-            struct.error, SyntaxError, TypeError, ValueError):
-        _logger.debug("DNG export skipped unparsable source EXIF", exc_info=True)
-        return [], {}
-    return ([], {}) if total > _DNG_EXIF_MAX_BYTES else (flat, nested)
+    flat, nested = _tiff_exif_parts(exif)
+    return [tag for tag in flat if tag[0] not in _DNG_EXIF_IFD0_DROP], nested
 
 
 def _attach_dng_exif_ifds(path, nested):
-    """Append a replacement first IFD carrying EXIF/GPS pointers.
+    """Append EXIF/GPS pointer IFDs to a finished DNG (see image_utils)."""
+    from utils.image_utils import _append_tiff_exif_ifds
 
-    tifffile refuses to write the 34665/34853 pointer tags it cannot
-    synthesize, so the finished file gains a new first IFD whose entries
-    copy the originals plus those pointers; pixel strips never move and
-    the header is repointed. Best effort: an unexpected layout leaves the
-    plain DNG intact instead of failing the export.
-    """
-    if not nested:
-        return False
-    try:
-        from utils.image_utils import _pack_tiff_directory
-
-        with open(path, "r+b") as fh:
-            header = fh.read(16)
-            if header[:2] != b"II":
-                return False
-            big = header[:4] == b"II+\0"
-            first = struct.unpack_from("<Q" if big else "<I", header, 8 if big else 4)[0]
-            count_size, entry_size = (8, 20) if big else (2, 12)
-            fh.seek(first)
-            count = struct.unpack("<Q" if big else "<H", fh.read(count_size))[0]
-            if not 0 < count <= 1024:
-                return False
-            entries = {}
-            for index in range(count):
-                fh.seek(first + count_size + index * entry_size)
-                record = fh.read(entry_size)
-                if len(record) != entry_size:
-                    return False
-                if big:
-                    tag, typ, n = struct.unpack_from("<HHQ", record)
-                    field = record[12:]
-                else:
-                    tag, typ, n = struct.unpack_from("<HHI", record)
-                    field = record[8:]
-                size = _DNG_EXIF_TYPE_SIZES.get(typ, -1) * n
-                if size < 0:
-                    return False
-                if size > len(field):
-                    fh.seek(struct.unpack("<Q" if big else "<I", field)[0])
-                    value = fh.read(size)
-                    if len(value) != size:
-                        return False
-                else:
-                    value = field[:size]
-                entries[tag] = (typ, n, value)
-            for code, sub in nested.items():
-                entries[code] = (4, 1, sub)
-            size = os.fstat(fh.fileno()).st_size
-            padding = (-size) % 8
-            packed, _next = _pack_tiff_directory(entries, size + padding, big)
-            if not big and size + padding + len(packed) >= 2**32:
-                return False
-            fh.seek(size)
-            fh.write(b"\0" * padding)
-            fh.write(packed)
-            fh.seek(8 if big else 4)
-            fh.write(struct.pack("<Q" if big else "<I", size + padding))
-        return True
-    except (ImportError, IndexError, KeyError, OverflowError, OSError,
-            struct.error, TypeError, ValueError):
-        _logger.debug("DNG EXIF IFD attach failed; keeping the plain DNG", exc_info=True)
-        return False
+    return _append_tiff_exif_ifds(path, nested)
 
 
 def _source_exif_bytes(source):

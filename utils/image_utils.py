@@ -711,6 +711,139 @@ def _pack_tiff_directory(entries, offset, bigtiff):
     return body + b''.join(records) + b'\0' * size + extra, offset + len(body) + len(entries) * entry_size
 
 
+_TIFF_EXIF_TYPES = {
+    1: ("B", "<u1"), 3: ("H", "<u2"), 4: ("I", "<u4"), 5: ("2I", "<u4"),
+    6: ("b", "<i1"), 7: ("B", "<u1"), 8: ("h", "<i2"), 9: ("i", "<i4"),
+    10: ("2i", "<i4"), 11: ("f", "<f4"), 12: ("d", "<f8"), 13: ("I", "<u4"),
+}
+_TIFF_TYPE_SIZES = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8,
+                    11: 4, 12: 8, 13: 4, 16: 8, 17: 8, 18: 8}
+_EXIF_PARTS_MAX_BYTES = 4 * 1024 * 1024
+
+
+def _exif_flat_tag(code, typ, count, raw):
+    """One entry of a sanitized EXIF IFD0 as a tifffile extratag, or None."""
+    if not count or len(raw) != _TIFF_TYPE_SIZES.get(typ, -1) * count:
+        return None
+    if typ == 2:
+        try:
+            return (code, "s", 0, raw.split(b"\0", 1)[0].decode("ascii"), False)
+        except UnicodeDecodeError:
+            return None
+    spec = _TIFF_EXIF_TYPES.get(typ)
+    if spec is None:
+        return None
+    dtype, fmt = spec
+    values = np.frombuffer(raw, dtype=np.dtype(fmt)).tolist()
+    values = values[0] if typ not in (5, 10) and count == 1 else tuple(values)
+    return (code, dtype, count, values, False)
+
+
+def _tiff_exif_parts(exif):
+    """Split sanitized source EXIF into flat IFD0 tags and nested IFD entries.
+
+    Every sanitized IFD0 tag becomes a tifffile extratag; writers drop the
+    tags they generate themselves. EXIF/GPS sub-IFDs stay nested dicts for
+    `_append_tiff_exif_ifds`. Unparsable metadata yields no tags instead of
+    failing a pixel export.
+    """
+    if not exif or len(exif) > 16 * 1024 * 1024:
+        return [], {}
+    try:
+        meta = export_exif(exif)
+        if meta is None:
+            return [], {}
+        entries = _exif_tiff_entries(meta)
+        flat, nested, total = [], {}, 0
+        for code, (typ, count, value) in sorted(entries.items()):
+            if isinstance(value, dict):
+                nested[code] = value
+                total += sum(len(item[2]) for item in value.values() if isinstance(item[2], bytes))
+            elif (tag := _exif_flat_tag(code, typ, count, value)) is not None:
+                flat.append(tag)
+                total += len(value)
+    except (ImportError, EOFError, IndexError, KeyError, OverflowError, OSError,
+            struct.error, SyntaxError, TypeError, ValueError):
+        from utils.logging_setup import get_logger
+        get_logger(__name__).debug("TIFF export skipped unparsable source EXIF", exc_info=True)
+        return [], {}
+    return ([], {}) if total > _EXIF_PARTS_MAX_BYTES else (flat, nested)
+
+
+def _append_tiff_exif_ifds(path, nested):
+    """Append a replacement first IFD carrying EXIF/GPS pointers (34665/34853).
+
+    tifffile refuses to write those pointer tags, so the finished file
+    gains a new first IFD whose entry records copy the originals verbatim:
+    inline values stay inline and out-of-line payloads (pixel strips, large
+    tag blobs) keep their offsets and are never read or duplicated. Only
+    the nested EXIF/GPS directories are appended; the TIFF header is
+    repointed last. Best effort: unexpected layouts leave the file intact.
+    """
+    if not nested:
+        return False
+    try:
+        with open(path, "r+b") as fh:
+            header = fh.read(16)
+            if header[:2] != b"II":
+                return False
+            big = header[:4] == b"II+\0"
+            first = struct.unpack_from("<Q" if big else "<I", header, 8 if big else 4)[0]
+            count_size, entry_size = (8, 20) if big else (2, 12)
+            field_size = 8 if big else 4
+            fh.seek(first)
+            count = struct.unpack("<Q" if big else "<H", fh.read(count_size))[0]
+            if not 0 < count <= 1024:
+                return False
+            records = {}
+            for index in range(count):
+                fh.seek(first + count_size + index * entry_size)
+                record = fh.read(entry_size)
+                if len(record) != entry_size:
+                    return False
+                tag, typ, n = struct.unpack_from("<HHQ" if big else "<HHI", record)
+                if _TIFF_TYPE_SIZES.get(typ, -1) * n < 0:
+                    return False
+                records[tag] = record
+            size = os.fstat(fh.fileno()).st_size
+            padding = (-size) % 8
+            new_offset = size + padding
+            tags = sorted(set(records) | set(nested))
+            cursor = new_offset + count_size + len(tags) * entry_size + field_size
+            extra, pointers = bytearray(), {}
+            for tag in sorted(nested):
+                pad = (-cursor) % field_size
+                extra.extend(b"\0" * pad)
+                cursor += pad
+                payload, _next = _pack_tiff_directory(nested[tag], cursor, big)
+                pointers[tag] = cursor
+                extra.extend(payload)
+                cursor += len(payload)
+            if not big and cursor >= 2**32:
+                return False
+            body = [struct.pack("<Q" if big else "<H", len(tags))]
+            for tag in tags:
+                if tag in pointers:
+                    target = pointers[tag]
+                    typ = 16 if target >= 2**32 else 4
+                    body.append(struct.pack("<HHQ", tag, typ, 1) + struct.pack("<Q", target) if big
+                                else struct.pack("<HHI", tag, typ, 1) + struct.pack("<I", target))
+                else:
+                    body.append(records[tag])
+            body.append(b"\0" * field_size)
+            fh.seek(size)
+            fh.write(b"\0" * padding)
+            fh.write(b"".join(body) + bytes(extra))
+            fh.seek(8 if big else 4)
+            fh.write(struct.pack("<Q" if big else "<I", new_offset))
+        return True
+    except (ImportError, IndexError, KeyError, OverflowError, OSError,
+            struct.error, TypeError, ValueError):
+        from utils.logging_setup import get_logger
+        get_logger(__name__).debug("TIFF EXIF IFD append failed; keeping the plain TIFF", exc_info=True)
+        return False
+
+
 def _tiff_header(shape, dtype, exif, icc_profile, rows_per_strip, *, bigtiff=False,
                  offset=0, strip_offsets=None, strip_counts=None, compression=1, predictor=1, options=None):
     samples, (height, width) = (shape[2] if len(shape) == 3 else 1), shape[:2]
