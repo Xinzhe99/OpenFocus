@@ -6,7 +6,7 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>Każdy piksel z najostrzejszej klatki.</strong></p>
+<p align="center"><strong>Nowa era profesjonalnych stacji roboczych do składania ostrości.</strong></p>
 
 <p align="center">
   Jedenaście algorytmów fuzji, pięć trybów wyrównania, interaktywny Live Preview, powierzchnie głębi 3D oraz retusz z blokadą źródła do makro, mikroskopii i przemysłu — 16 bitów od początku do końca, CLI headless i interfejs w dwunastu językach.

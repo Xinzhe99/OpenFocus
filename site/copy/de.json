@@ -16,7 +16,7 @@
     "menu": "Menü"
   },
   "hero": {
-    "title": "Für jedes Pixel<br>die schärfste Aufnahme.",
+    "title": "Eine neue Ära<br>für professionelle<br>Focus-Stacking-Workstations.",
     "lede": "In einer Fokusreihe ist jede Aufnahme nur stellenweise scharf. OpenFocus richtet die Einzelbilder aus, ermittelt für jedes Pixel die schärfste Aufnahme und fügt alles zu einem Bild zusammen. Für Makrofotografie, Mikroskopie und industrielle Inspektion.",
     "chips": [
       "11 Fusionsverfahren",
@@ -200,7 +200,7 @@
     "optout_body": "Wenn du aus der Liste entfernt oder anders genannt werden möchtest, kommentiere das verlinkte GitHub-Issue oder schreibe an support@openfocus.top. Wir passen den Eintrag zeitnah an."
   },
   "footer": {
-    "tagline": "Für jedes Pixel die schärfste Aufnahme.",
+    "tagline": "Eine neue Ära für professionelle Focus-Stacking-Workstations.",
     "copyright": "© 2026 OpenFocus Contributors",
     "app_license": "Apache-2.0-Lizenz",
     "model_licenses": "Drittanbieter-Lizenzen",

@@ -6,7 +6,7 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>모든 픽셀에서 가장 선명한 프레임을.</strong></p>
+<p align="center"><strong>전문가용 포커스 스태킹 워크스테이션의 새로운 시대.</strong></p>
 
 <p align="center">
   11가지 융합 알고리즘, 5가지 정렬 옵션, 실시간 라이브 미리보기, 3D 깊이 표면 및 원본 고정 리터치를 제공하는 매크로·현미경·산업용 포커스 스태킹 앱. 전 구간 16비트, 헤드리스 CLI, 12개 언어 UI.

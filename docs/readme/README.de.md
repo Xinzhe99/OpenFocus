@@ -6,7 +6,7 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>Für jedes Pixel die schärfste Aufnahme.</strong></p>
+<p align="center"><strong>Eine neue Ära für professionelle Focus-Stacking-Workstations.</strong></p>
 
 <p align="center">
   Elf Fusionsalgorithmen, fünf Ausrichtungsmodi, interaktive Live-Vorschau, 3D-Tiefenflächen und quellgesicherte Retusche für Makro, Mikroskopie und Industrie — durchgehend 16 Bit, Headless-CLI und UI in zwölf Sprachen.

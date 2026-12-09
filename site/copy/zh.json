@@ -16,7 +16,7 @@
     "menu": "菜单"
   },
   "hero": {
-    "title": "每一像素，<br>皆取自最清晰的一帧。",
+    "title": "专业级景深堆栈<br>工作站的新纪元。",
     "lede": "焦点堆栈，是一叠“此处清晰、彼处模糊”的照片。OpenFocus 先对齐每一帧，再逐像素判断何处最清晰，最终融成一张全清晰图像——微距、显微与工业检测皆可适用。",
     "chips": [
       "十一种融合算法",
@@ -200,7 +200,7 @@
     "optout_body": "如果你不希望出现在本页，或想调整显示名称与链接，欢迎直接在对应 Issue 下留言或发送邮件至 support@openfocus.top，我们会第一时间处理。"
   },
   "footer": {
-    "tagline": "每一像素，皆取自最清晰的一帧。",
+    "tagline": "专业级景深堆栈工作站的新纪元。",
     "copyright": "© 2026 OpenFocus Contributors",
     "app_license": "Apache 2.0 许可协议",
     "model_licenses": "第三方许可说明",

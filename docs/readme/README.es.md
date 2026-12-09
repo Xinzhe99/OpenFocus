@@ -6,7 +6,7 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>Cada píxel, su fotograma más nítido.</strong></p>
+<p align="center"><strong>Una nueva era para las estaciones de trabajo profesionales de focus stacking.</strong></p>
 
 <p align="center">
   Once algoritmos de fusión, cinco modos de alineación, vista previa en vivo, superficies 3D de profundidad y retoque vinculado al origen para macro, microscopía e industria — 16 bits de principio a fin, CLI sin interfaz gráfica e interfaz en doce idiomas.

@@ -16,7 +16,7 @@
     "menu": "Menu"
   },
   "hero": {
-    "title": "A foto mais nítida<br>para cada pixel.",
+    "title": "Uma nova era para<br>estações de trabalho<br>profissionais de focus<br>stacking.",
     "lede": "Em uma sequência de foco, cada foto registra com nitidez apenas uma parte da cena. O OpenFocus alinha as fotos, identifica a mais nítida em cada pixel e combina tudo em uma única imagem. Para macrofotografia, microscopia e inspeção industrial.",
     "chips": [
       "11 métodos de fusão",
@@ -200,7 +200,7 @@
     "optout_body": "Se preferir sair da lista ou receber os créditos de outra forma, deixe um comentário no chamado correspondente no GitHub ou escreva para support@openfocus.top e faremos a alteração em breve."
   },
   "footer": {
-    "tagline": "A foto mais nítida para cada pixel.",
+    "tagline": "Uma nova era para estações de trabalho profissionais de focus stacking.",
     "copyright": "© 2026 Colaboradores do OpenFocus",
     "app_license": "Licença Apache 2.0",
     "model_licenses": "Licenças de terceiros",

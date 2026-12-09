@@ -16,7 +16,7 @@
     "menu": "Menu"
   },
   "hero": {
-    "title": "Every pixel,<br>its sharpest frame.",
+    "title": "A new era for<br>professional focus<br>stacking workstations.",
     "lede": "A focus stack is a pile of near-misses. OpenFocus aligns the frames, decides which one is sharpest at every pixel, and blends them into a single image — for macro, microscopy and industrial inspection.",
     "chips": [
       "11 fusion methods",
@@ -200,7 +200,7 @@
     "optout_body": "If you would prefer not to be listed or want a different attribution, comment on the linked GitHub issue or email support@openfocus.top and we will update it promptly."
   },
   "footer": {
-    "tagline": "Every pixel, its sharpest frame.",
+    "tagline": "A new era for professional focus stacking workstations.",
     "copyright": "© 2026 OpenFocus Contributors",
     "app_license": "Apache 2.0 License",
     "model_licenses": "Third-party licenses",
