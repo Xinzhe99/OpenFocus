@@ -10,6 +10,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   separate DMG and portable ZIP assets, Intel update deltas, and matching
   website downloads and `install.sh` support.
 
+### Changed
+- Remove the unused `retouch_intro` and `scalebar_enable` strings from every
+  language catalog. No window shows them, and the retouch text described a
+  magnifier the retouch canvas no longer has.
+
 ### Fixed
 - Prevent an occasional crash at the start of a RAW render. The render
   process's decode threads could each create the settings store at the same
