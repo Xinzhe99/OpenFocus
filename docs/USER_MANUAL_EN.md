@@ -28,9 +28,11 @@ You do not need to read this whole manual first. Start with this section; look u
 
 **What does OpenFocus do?** You take many photos of the same subject, and each photo is sharp in only one small part. OpenFocus finds the sharp part of every photo and combines them into one photo that is sharp everywhere.
 
+Put at least two photos of the same subject in one folder, each focused at a different distance. Open OpenFocus and, if prompted, choose **Start 3-day trial** or sign in. On the welcome screen, choose **Open workspace**.
+
 **Making your first result takes 5 steps:**
 
-1. Drag a photo folder into the window, or choose **File → Open Folder**.
+1. Drag the folder into the workspace, select **Single Image Stack (load as one stack)**, and click **OK**. In **Downsample Settings**, keep the default loading scale and click **OK**.
 2. Pick a fusion method in the right panel. For your first try, keep the default, **OpenFocus B**.
 3. Leave alignment (lining the photos up) on the default, **ECC**. Choose **No alignment** only if the photos already line up perfectly.
 4. Click **Start Render** and wait for it to finish.
@@ -51,7 +53,7 @@ OpenFocus combines many photos of the same subject into one photo that is sharp 
 - **Before/after compare**: a divider line splits the original photo and the result, so you can see whether they line up (Chapter 6).
 - **Fix-ups on the result**: take pixels from the original photos to repair halos and wrong details (Chapter 10).
 - **Cleaner backgrounds**: if the background came out messy, swap in one real photo as the background (Chapter 10).
-- **Pick up where you left off**: project files remember photo order and settings; after a crash, reopening restores your last session.
+- **Pick up where you left off** by reopening a saved project to reload its photo order and settings. After a crash, OpenFocus may offer to [restore a saved session snapshot](#crash-recovery).
 - **Reusable settings**: save a finished set of settings as a template and apply it to the next stack.
 - **Depth map**: a color picture showing which photo each spot came from; exportable as a color image or a 3D model (Chapter 4).
 - **Scale bars and watermarks**: add a length mark (for example "1 mm") or your name in text, on the exported copy only — never on your originals.
@@ -71,7 +73,7 @@ There is also a command line (Chapter 14) that processes photos without clicks, 
 - Folders containing numbered image sequences
 - Camera RAW files (DNG, CR2/CR3, NEF, ARW, RAF, ORF, RW2, RWL, FFF, MEF, DCR and other common
   RAW formats): open them directly, no conversion needed first. Which camera models work depends on the decoder, LibRaw, and the bundled installers and `pip install openfocus` already include it.
-  One practical note: RAW is decoded at full size first, then shrunk to the size you picked. Loading smaller saves memory later, but the full-size decode still needs room at that moment. Grouped fusion (Chapter 12) does not support RAW.
+  RAW is usually decoded at full size before resizing. At a loading scale of 50% or less, eligible Bayer RAW files are decoded at half size before any final resize. This can be faster and use less memory, although decoding still needs workspace based on the sensor size. The pixels can differ slightly from those produced by full-size decoding followed by resizing. Grouped fusion (Chapter 12) does not support RAW.
 
 **Advanced: multi-channel microscope photos (OME-TIFF).** Skip this for ordinary photos; read on only if your microscopy software exported files like this.
 Open microscopy OME-TIFF files from **Open Image Frames** or drag them into the
@@ -197,9 +199,11 @@ again to retry. The previous desktop sign-in attempt is canceled.
 
 This is the same set of steps as "Start here" at the top, repeated here so you can follow it in place:
 
-1. **Add your photos**: drag a photo folder into the window, or choose **File → Open Folder**.
+Put at least two photos of the same subject in one folder, each focused at a different distance. Open OpenFocus and, if prompted, choose **Start 3-day trial** or sign in. On the welcome screen, choose **Open workspace**.
+
+1. **Add your photos.** Drag the folder into the workspace, select **Single Image Stack (load as one stack)**, and click **OK**. In **Downsample Settings**, keep the default loading scale and click **OK**.
 2. **Pick a method**: choose a fusion method on the right. For a first try, keep the default, OpenFocus B.
-3. **Line up**: leave alignment on the default, ECC. Choose "No alignment" only if the photos already sit perfectly still.
+3. **Line up**: leave alignment on the default, ECC. Choose **No alignment** only if the photos already line up.
 4. **Start**: click **Start Render** and wait. To preview roughly first, use **Live Preview** in the action bar to try OpenFocus A/B/C on a small color preview.
 5. **Save**: select the result in the output list on the right and choose **File → Save**.
 
@@ -692,13 +696,9 @@ the depth-capable methods above, and is rejected for transparent or grouped
 input. The GUI additionally exports raw depth, frame indices, alternative
 images, physical depth and 3D models.
 
-### Crash Auto-Recovery
+### Crash Recovery
 
-OpenFocus continuously keeps a snapshot of your working session (stack,
-settings, labels, current frame). If the application closes unexpectedly — a crash, power loss, or a forced kill — the next launch detects it and
-offers **Restore Session** to return exactly to where you were. Clean
-exits never show the prompt. Recovery data lives next to your settings
-(portable installs keep it beside the executable, so it travels with you).
+OpenFocus saves a snapshot of your working session (stack, settings, labels and current frame). If the app closes unexpectedly and the snapshot can be loaded, the next launch offers **Restore Session**. Select it to return to the state recorded in the snapshot. Recovery data lives next to your settings (portable installs keep it beside the executable).
 
 ### Recent Files
 
@@ -926,7 +926,7 @@ An older project or template keeps its saved alignment choice and parameters. It
 
 Nudges one frame at a time until it lines up with the reference frame. Good for the small movements of handheld shots; more accurate, a bit slower.
 
-Advanced note: during desktop fusion, ECC can relax its scale limit when a larger shift matches well and overlaps enough. If no usable alignment is found, the frame is kept at the previous frame's place and fusion continues; the result details name the fallback and why.
+During desktop fusion, ECC can relax a positive scale-change limit when a transform gives a strong match with enough overlap. If ECC finds no usable transform, the desktop default is to stop. With **Continue with unaligned frame** selected under **Rejected frame handling**, fusion keeps the frame and applies the previous frame’s accumulated transform. The result details show the fallback and its reason.
 
 #### Homography (advanced)
 
@@ -934,12 +934,12 @@ Finds matching features in the photos first, then straightens each photo. Faster
 
 #### OpenFocus (fast, advanced)
 
-Only moves photos sideways, rotates them, and scales them, and crops the edges automatically. Fast, for modest misalignment.
-The sideways search range defaults to 3% of the frame size and can be changed with `--align-shift-limit`; this is not a safety guarantee, and steps can add up beyond it. For strongly warped photos, pick ECC or Homography instead.
+This fast method shifts photos horizontally and vertically, rotates them and adjusts their size to correct modest misalignment. It crops the edges by default.
+The search range defaults to 3% of the frame width horizontally and 3% of its height vertically. Use `--align-shift-limit` to change the range in the CLI. Successive shifts can add up beyond that range. For larger changes in perspective, try Homography.
 
 The details below are only needed for error messages or command-line use:
 
-- If alignment rejects a frame, desktop registration stops that stack. Read the frame number and reason in the error message, check that source photo, and retry. Frames are numbered from 1 in processing order. Geometry defaults to frame 1; later frames are compared with the previous aligned frame. Low texture, repeated patterns, blocked views, large moves, or focus changes can still cause a wrong match with no error, so inspect the result.
+- By default, desktop registration stops the stack if alignment rejects a frame. Read the frame number and reason in the error message, check that source photo, and retry. Frames are numbered from 1 in processing order. Geometry defaults to frame 1; later frames are compared with the previous aligned frame. Low texture, repeated patterns, blocked views, large moves, or focus changes can still cause a wrong match with no error, so inspect the result.
 - The CLI defaults to `continue`. Use `--align openfocus --align-param 'failure_policy="fail"'` to stop the stack on a rejected frame.
 - Set **Reference frame** to a 1-based number in processing order to anchor alignment to that frame. Frame order is preserved; brightness equalization uses its own reference. Every batch stack must contain that number or the item fails. CLI example: `--align openfocus --align-param reference_frame=3`. A reference frame cannot fix parallax or a bad match; inspect the result.
 
@@ -948,15 +948,14 @@ For a single, non-grouped CLI render with registration, `--alignment-report FILE
 ### Enabling Registration
 
 1. In the right panel, locate the **Registration** group
-2. Pick one method from the dropdown: **No alignment**, **OpenFocus (fast)**,
-   **ECC**, **Homography**, or **Homography → ECC**
+2. Choose **ECC**, **No alignment**, or **Match Frame Sizes (Crop Only)**. With legacy features enabled, you can also choose **Homography (Legacy)**, **OpenFocus (fast) (Legacy)** or **Homography → ECC (Legacy)**.
 3. Adjust the OpenFocus reference frame and search limits in **Settings → Advanced Settings → Registration**.
 
 ### When to Use Registration
 
 - Your images have visible misalignment
 - Images were captured handheld
-- The scene has parallax (closer objects shift between frames)
+- The framing or perspective changes slightly between shots
 - Results show ghosting or doubling artifacts
 
 ### ROI (Region) Rendering
@@ -966,8 +965,8 @@ method and its parameters, and uses the current fusion method's exposure-matchin
 to choose the brightness reference. With **No alignment**, ROI selection uses the original
 frames directly. Changing the stack, included frames, registration method or
 parameters, downscale width, frame order, sensor cleanup, or exposure-matching
-setting discards the old ROI stack; entering ROI again prepares a new one. The
-selected rectangle is then fused by the normal render path.
+setting discards the old ROI stack. Entering ROI again prepares a new one. The
+selection limits the fusion area. Registration, when enabled, prepares the full frames first.
 
 ### Registration Settings
 
@@ -995,14 +994,14 @@ You do not need to know what the methods are called or how they work. Pick from 
 | Your situation | Try first | Settings |
 |---|---|---|
 | First time, no idea which to pick | OpenFocus B (default) | Leave everything; just render |
-| Many photos, want it fast | Guided Filter or GFG-FGF | Leave the kernel size; raise it if the result is noisy |
+| Many photos, want it fast | Guided Filter or GFG-FGF | Start with the default base window (Guided Filter) or kernel size (GFG-FGF) |
 | Fine textures, hairs, small details matter | DCT | Leave the kernel size |
 | A scene with many layers of detail | DTCWT | Leave the levels (4) |
-| Want AI to choose per pixel | StackMFF V3 ("AI fusion") | Keep the default soft blend |
-| Want to try the newer experimental AI method | StackMFF V4 | First enable "Enable experimental features" in Advanced Settings; leave the rest at defaults |
+| Want AI to choose one source frame per pixel | StackMFF V3 (Legacy) | Enable legacy features in Advanced Settings → General, then select **Hard pick (single frame)** |
+| Want to try the newer experimental AI method | StackMFF V4 (Experimental) | Enable experimental features in Advanced Settings → General and start with the defaults |
 | None of the above looks right | OpenFocus A or C | Leave smoothing; A's smoothing currently has no effect |
 
-In short: **start with the default OpenFocus B, and change methods before you change settings.** For most methods, a larger setting means a smoother result with less noise but possibly softer detail — so render once and look before adjusting.
+Start with **OpenFocus B** and try a different method before tuning its settings. If you adjust a setting, render once and check the result before changing it again.
 
 The details under each method name are for when you are curious or tuning parameters. You do not need to memorize what DCT or DTCWT stand for.
 
@@ -1025,7 +1024,7 @@ The details under each method name are for when you are curious or tuning parame
 
 - **In one sentence**: splits photos into coarse and fine layers and combines each layer, for complex scenes.
 - **Best for**: scenes with many levels of detail.
-- **Parameter**: wavelet levels (1–6, default 4) in the right panel; leave at 4 first. There is no spatial kernel, so the kernel slider is hidden. The exact fusion rule is in the appendix and [FUSION_METHODS.md](FUSION_METHODS.md).
+- **Parameter**: wavelet levels (1–6, default 4) in the right panel. Start at 4. See the [DTCWT fusion rule in Appendix B](#dtcwt-fusion-rule).
 
 ### GFG-FGF
 
@@ -1036,8 +1035,8 @@ The details under each method name are for when you are curious or tuning parame
 
 ### StackMFF (V1, deep learning, advanced)
 
-- **In one sentence**: an AI scores how sharp each photo is and blends them by those scores.
-- **Good to know**: no parameters to tune and colours stay in range. Shuffling frame order does not change the brightness, though colour may differ where two frames are equally sharp. About 156,172 parameters; large stacks benefit from GPU acceleration.
+- **In one sentence**: the model scores how sharp each photo is and uses those scores to blend the photos’ brightness.
+- **Good to know**: there are no parameters to tune. The model takes color from the frame whose brightness is closest to the blended brightness. Shuffling frames leaves the blended brightness unchanged. When two frames tie for closest brightness, the first of them supplies the color. The model has about 156,172 parameters, and large stacks benefit from GPU acceleration.
 
 ### StackMFF V2 (deep learning, advanced)
 
@@ -1047,21 +1046,19 @@ The details under each method name are for when you are curious or tuning parame
 - **Best for**: continuous focus sweeps where a very small, fast model matters.
 - **Requirements**: ONNX Runtime and the bundled ONNX model.
 
-### StackMFF V3 (Deep Learning, shown as "AI fusion")
+### StackMFF V3 (Legacy)
 
-- **In one sentence**: the AI decides, pixel by pixel, which photo each spot most likely came from, then blends by those chances or takes that photo.
+- The model estimates how likely each frame is to be in focus at each pixel. Choose **Enable legacy features** in **Settings → Advanced Settings → General** to use this method.
 - **AI output mode** (right panel, also available for V4)
-  - **Soft blend (weighted)** — default; each pixel is a probability-weighted
-    mix of the frames. Smooth transitions, no hard seams; matches the paper's
-    reported configuration
+  - **Soft blend (weighted)** is the default. It mixes pixels from the source
+    frames using their probabilities as weights, which can smooth transitions.
   - **Hard pick (single frame)** — each pixel comes from one source frame.
     In tile overlaps, the more interior tile wins instead of blending pixels.
     This can reduce mixed-color halos on fine edges but can also create jagged
     edges or tile seams; it does not guarantee correct occlusion. Compare a
     region and use retouching to repair local defects.
 - **Best for**: Per-pixel selection or blending of focus frames
-- **Advantages**: Order-invariant (frame order never changes the result),
-  handles stack lengths within available resources, no per-method tuning, automatic optimization
+- **Inference scale** defaults to single-scale inference. You can also choose dual-scale inference.
 - **Requirements**: ONNX Runtime and the bundled ONNX model.
 
 ### StackMFF V4 Flash (experimental)
@@ -1181,8 +1178,7 @@ filename stems are retained, with the extension of the format you select.
 1. In the right panel, locate the **Fusion** group
 2. Pick a method from the **dropdown** (exactly one is always selected;
    the first entry registers without fusing)
-3. Adjust kernel size if applicable — the label shows what the kernel
-   means for the selected method
+3. Adjust the parameters shown for the selected method as needed.
 4. Click **Start Render** to process
 
 ### Algorithm Comparison Guide
@@ -1195,7 +1191,7 @@ filename stems are retained, with the extension of the format you select.
 | GFG-FGF | Fast | Good | Focus regions |
 | StackMFF (V1) | Slow (GPU) | Not benchmarked here | Luma is order-invariant; chroma may differ on luma-distance ties |
 | StackMFF V2 | Fast (GPU) | Not benchmarked here | Continuous sweeps with a tiny model |
-| StackMFF V3 | Slow (GPU) | Excellent | Best quality |
+| StackMFF V3 (Legacy) | Slow (GPU) | Excellent | Per-pixel selection or blending |
 | StackMFF V4 | Depends on stack and device | Depends on stack | Streaming neural fusion, soft blend or hard pick |
 | OpenFocus A | Depends on stack | Depends on stack | Multiscale focus response and low-detail blending |
 | OpenFocus B | Depends on stack | Depends on stack | Depth-guided blending of neighboring frames |
@@ -2470,7 +2466,7 @@ Look up words here when the main text is unclear. For everyday use you only need
 | fusion | stitching the sharp part of each photo into one picture |
 | alignment / registration | nudging photos into the same position, like stacking prints; without it you get double images |
 | rendering | the actual calculation after you click "Start Render" |
-| ROI (region) | a small area you select on the picture; only that area is processed |
+| ROI (region) | an area you select to fuse. The app can still align the full frames before fusion |
 | kernel size | how large an area the app looks at when judging sharpness; larger is smoother and less noisy, too large erases detail |
 | tile | a chunk cut from a big picture so it can be processed step by step within memory |
 | depth map | a map of which photo each spot came from; before calibration it is not a measured distance |
@@ -2478,7 +2474,8 @@ Look up words here when the main text is unclear. For everyday use you only need
 | EXIF | information your camera writes into the photo file, such as orientation, date, and shutter |
 | RAW | the camera's original file; most information, but it must be decoded before use |
 | Z-stack | a pile of photos taken along the near-to-far direction, common in microscopy and macro |
-| ECC, Homography, DCT, DTCWT | names of methods. You do not need the long names; Chapter 8's "Which method should I pick?" table says when to use each |
+| ECC, Homography | ways to align photos. See [Chapter 7](#7-image-registration) |
+| DCT, DTCWT | ways to fuse photos. See [Chapter 8](#8-image-fusion-methods) |
 | experimental / legacy features | features still being tried, or rarely used now; hidden by default, and everyday users do not need to enable them |
 
 ## Appendix B: How the fusion methods work (advanced — skip on a first try)
@@ -2493,9 +2490,9 @@ The guided filter performs edge-preserving smoothing using a guidance image. It 
 
 DCT transforms images to the frequency domain where fusion decisions are made based on coefficient magnitudes. High-frequency components (details) are preserved while low-frequency components (smooth regions) are merged based on local energy.
 
-### DTCWT (Dual-Tree Complex Wavelet Transform)
+### DTCWT fusion rule
 
-DTCWT provides multi-scale, multi-directional decomposition of images. It captures features at different scales and orientations, allowing for sophisticated fusion rules that preserve both texture and structure information.
+DTCWT separates each frame into detail bands at several scales and in six orientations, plus a lowpass band for the smoothest structures. At each position and level, the method scores detail in each frame’s luminance and chooses one winner across the stack. A 3×3 neighborhood vote favors the frame with the most local wins. The resulting winner map supplies the coefficients for all six orientations and all color channels at that level. For the lowpass band, the method resizes, smooths and normalizes the per-frame masks from the coarsest winner map and uses them as blending weights.
 
 ### GFG-FGF
 

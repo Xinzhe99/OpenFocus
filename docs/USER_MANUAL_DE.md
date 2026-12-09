@@ -27,9 +27,11 @@ Sie müssen nicht das ganze Handbuch lesen. Beginnen Sie mit diesem Abschnitt un
 
 **Was macht OpenFocus?** Sie fotografieren dasselbe Motiv viele Male, und auf jedem Foto ist nur ein kleiner Teil scharf. OpenFocus findet den scharfen Teil jedes Fotos und setzt alle Teile zu einem Bild zusammen, das überall scharf ist.
 
+Legen Sie mindestens zwei Fotos desselben Motivs in einen Ordner. Stellen Sie bei jeder Aufnahme auf eine andere Entfernung scharf. Starten Sie OpenFocus und wählen Sie bei Bedarf **3-tägige Testphase starten** oder melden Sie sich an. Wählen Sie auf der Willkommensseite **Arbeitsbereich öffnen**.
+
 **Ihr erstes Ergebnis in 5 Schritten:**
 
-1. Ziehen Sie einen Fotoordner in das Fenster oder wählen Sie **Datei → Ordner öffnen**.
+1. Ziehen Sie den Ordner in den Arbeitsbereich, wählen Sie **Einzelner Bildstapel (als ein Stack laden)** und klicken Sie auf **OK**. Lassen Sie in den **Downsampling-Einstellungen** die voreingestellte Ladegröße stehen und klicken Sie auf **OK**.
 2. Wählen Sie rechts ein Fusionsverfahren. Beim ersten Versuch reicht der Standard **OpenFocus B**.
 3. Lassen Sie die Ausrichtung (der Fachbegriff ist „Registrierung“) auf dem Standard **ECC**.
 4. Klicken Sie auf **Rendern starten** und warten Sie, bis die Verarbeitung fertig ist.

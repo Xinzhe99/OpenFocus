@@ -27,12 +27,14 @@ Non serve leggere tutto il manuale. Inizia da questa sezione e consulta il resto
 
 **Cosa fa OpenFocus?** Fotografi lo stesso soggetto molte volte e in ogni foto è nitida solo una piccola parte. OpenFocus trova la parte nitida di ogni foto e le combina in un'unica immagine nitida ovunque.
 
+Metti in una cartella almeno due foto dello stesso soggetto, ognuna messa a fuoco a una distanza diversa. Apri OpenFocus e, se richiesto, scegli **Inizia la prova di 3 giorni** oppure accedi. Nella schermata di benvenuto, scegli **Apri l’area di lavoro**.
+
 **Il primo risultato in 5 passaggi:**
 
-1. Trascina una cartella di foto nella finestra, oppure scegli **File → Apri cartella**.
+1. Trascina la cartella nell’area di lavoro, seleziona **Stack di immagini singolo (carica come un unico stack)** e fai clic su **OK**. In **Impostazioni di ridimensionamento**, lascia la scala di caricamento predefinita e fai clic su **OK**.
 2. Scegli un metodo di fusione nel pannello di destra. Per la prima volta basta il valore predefinito, **OpenFocus B**.
 3. Lascia l'allineamento (allineare le foto tra loro) sul valore predefinito, **ECC**.
-4. Fai clic su **Avvia rendering** e attendi il completamento.
+4. Fai clic su **Avvia render** e attendi il completamento.
 5. Seleziona il risultato nell'elenco di output a destra e salvalo con **File → Salva**.
 
 **Per ora puoi saltare:** le impostazioni avanzate dei capitoli 7 e 11, la spiegazione dei metodi nel capitolo 8, la riga di comando nel capitolo 14 e l'appendice.

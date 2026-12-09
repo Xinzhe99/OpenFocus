@@ -27,9 +27,11 @@ Você não precisa ler o manual inteiro. Comece por esta seção e consulte o re
 
 **O que o OpenFocus faz?** Você fotografa o mesmo assunto muitas vezes, e em cada foto apenas uma pequena parte está nítida. O OpenFocus encontra a parte nítida de cada foto e as combina em uma única imagem nítida em toda parte.
 
+Coloque na mesma pasta pelo menos duas fotos do mesmo assunto, cada uma com o foco ajustado para uma distância diferente. Abra o OpenFocus e, se aparecer a solicitação, escolha **Iniciar teste de 3 dias** ou entre na sua conta. Na tela de boas-vindas, escolha **Abrir área de trabalho**.
+
 **Seu primeiro resultado em 5 passos:**
 
-1. Arraste uma pasta de fotos para a janela ou escolha **Arquivo → Abrir pasta**.
+1. Arraste a pasta para a área de trabalho, selecione **Pilha de imagens única (carregar como uma pilha)** e clique em **OK**. Em **Configurações de redução**, mantenha a escala de carregamento padrão e clique em **OK**.
 2. Escolha um método de fusão no painel da direita. Na primeira vez, basta o padrão **OpenFocus B**.
 3. Deixe o alinhamento (alinhar as fotos umas às outras) no padrão **ECC**.
 4. Clique em **Iniciar renderização** e aguarde o término.

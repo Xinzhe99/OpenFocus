@@ -27,9 +27,11 @@ Pas besoin de lire tout le manuel. Commencez par cette section et consultez le r
 
 **Que fait OpenFocus ?** Vous photographiez le même sujet de nombreuses fois, et sur chaque photo seule une petite partie est nette. OpenFocus retrouve la partie nette de chaque photo et les assemble en une seule image nette partout.
 
+Placez dans un même dossier au moins deux photos du même sujet, chacune mise au point à une distance différente. Ouvrez OpenFocus et, si l’application vous le demande, choisissez **Commencer l’essai de 3 jours** ou connectez-vous. Sur l’écran d’accueil, choisissez **Ouvrir l’espace de travail**.
+
 **Votre premier résultat en 5 étapes :**
 
-1. Faites glisser un dossier de photos dans la fenêtre, ou choisissez **Fichier → Ouvrir un dossier**.
+1. Faites glisser le dossier dans l’espace de travail, choisissez **Pile d'images unique (charger comme une seule pile)** et cliquez sur **OK**. Dans **Paramètres de réduction**, gardez l’échelle de chargement par défaut et cliquez sur **OK**.
 2. Choisissez à droite une méthode de fusion. Pour un premier essai, gardez la méthode par défaut, **OpenFocus B**.
 3. Laissez l'alignement (le « recalage » des photos) sur la valeur par défaut, **ECC**.
 4. Cliquez sur **Lancer le rendu** et attendez la fin du calcul.

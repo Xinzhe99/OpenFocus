@@ -27,9 +27,11 @@ Nie musisz czytać całej instrukcji. Zacznij od tej sekcji, a resztę sprawdzaj
 
 **Co robi OpenFocus?** Fotografujesz ten sam obiekt wiele razy, a na każdym zdjęciu ostra jest tylko niewielka część kadru. OpenFocus znajduje ostrą część każdego zdjęcia i łączy je w jeden obraz ostry w całości.
 
+Umieść w jednym folderze co najmniej dwa zdjęcia tego samego obiektu, każde z ostrością ustawioną na inną odległość. Uruchom OpenFocus i, jeśli pojawi się odpowiedni ekran, wybierz **Rozpocznij 3-dniowy okres próbny** lub zaloguj się. Na ekranie powitalnym wybierz **Otwórz obszar roboczy**.
+
 **Pierwszy rezultat w 5 krokach:**
 
-1. Przeciągnij folder ze zdjęciami do okna albo wybierz **Plik → Otwórz folder**.
+1. Przeciągnij folder do obszaru roboczego, wybierz **Pojedynczy stos obrazów (wczytaj jako jeden stos)** i kliknij **OK**. W oknie **Ustawienia zmniejszania** pozostaw domyślną skalę wczytywania i kliknij **OK**.
 2. Wybierz po prawej metodę łączenia zdjęć. Za pierwszym razem wystarczy domyślna **OpenFocus B**.
 3. Zostaw wyrównywanie (wyrównywanie zdjęć względem siebie) na domyślnym **ECC**.
 4. Kliknij **Rozpocznij renderowanie** i poczekaj na zakończenie.
