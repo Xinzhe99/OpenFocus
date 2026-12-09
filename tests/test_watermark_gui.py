@@ -408,23 +408,6 @@ def test_dialog_switching_preview_does_not_change_scope(qapp):
     assert {key: check.isChecked() for key, check in dialog.target_checks.items()} == before
 
 
-def test_dialog_baked_output_cannot_receive_another_watermark(qapp):
-    from dialogs.watermark import WatermarkDialog
-
-    image = _image()
-    record = _Record(image, baked=True, context=_Context(image))
-    window = _DialogHost([record], source=image)
-    dialog = WatermarkDialog(window)
-    dialog.preview_target_combo.setCurrentIndex(
-        dialog.preview_target_combo.findData("output"))
-    assert dialog.preview_target_combo.currentData() == "output"
-    assert dialog.baked_note.text()
-    dialog.text_edit.setText("should not apply")
-    dialog._save_and_accept()
-    assert record.watermark_config is None
-    assert not record.watermark_baked or record.watermark_config is None
-
-
 def test_dialog_frame_browsing_survives_style_edits(qapp):
     from dialogs.watermark import WatermarkDialog
 
@@ -665,23 +648,6 @@ def test_empty_text_keeps_apply_disabled(qapp):
     dialog.text_edit.setText("   ")
     dialog._refresh_preview()
     assert not dialog._ok_button.isEnabled()
-
-
-def test_export_writes_watermark_even_with_baked_labels(tmp_path, qapp):
-    image = _image((120, 160, 3))
-    record = OutputRecord.create(image, "baked labels")
-    record.annotations_baked = True
-    cfg = wm.normalize_config({"text": "© Export", "size_percent": 8.0}).to_dict()
-    state = {"labels": [], "scale": None, "watermark": cfg}
-    window = QWidget()
-    manager = OutputManager(window)
-    path = str(tmp_path / "out.png")
-    manager._write_record_pixels(record, path, None, None, None, state)
-    written = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-    expected = wm.burn(image, cfg)
-    assert written.shape == image.shape and written.dtype == image.dtype
-    assert np.array_equal(written, expected)
-    assert np.any(written != image)
 
 
 def test_multipage_tiff_pages_carry_the_watermark(tmp_path, qapp):

@@ -702,7 +702,6 @@ def test_reused_alignment_preview_displays_and_owns_draft(qapp, monkeypatch):
     assert window.aligned_images is aligned
 
 
-
 @pytest.mark.parametrize("stale", [False, True])
 def test_context_copy_delays_publication_and_honors_cancel(qapp, monkeypatch, stale):
     from core import workers
@@ -1296,6 +1295,7 @@ def test_load_scale_prompt_can_be_skipped(monkeypatch):
     assert mgr._ask_load_scale() == 0.5
     assert len(shown) == 1, "second import must not prompt"
 
+
 def test_last_confirmed_import_scale_is_used_when_prompt_is_disabled(monkeypatch):
     from types import SimpleNamespace
 
@@ -1322,7 +1322,6 @@ def test_last_confirmed_import_scale_is_used_when_prompt_is_disabled(monkeypatch
     assert manager._ask_load_scale() == 0.75
     window.ask_load_scale = False
     assert manager._ask_load_scale() == 0.75
-
 
 
 def _output_window():
@@ -1714,8 +1713,6 @@ def test_retouch_shutdown_retains_modal_owner_until_native_work_stops(
             owner._allow_close = True
             owner.close()
         window.deleteLater()
-
-
 
 
 def _setup_missing_export_dialog(qapp, tmp_path, monkeypatch, force):

@@ -21,9 +21,29 @@
 
 ---
 
+## Commencez ici : votre première photo en 3 minutes
+
+Pas besoin de lire tout le manuel. Commencez par cette section et consultez le reste au besoin.
+
+**Que fait OpenFocus ?** Vous photographiez le même sujet de nombreuses fois, et sur chaque photo seule une petite partie est nette. OpenFocus retrouve la partie nette de chaque photo et les assemble en une seule image nette partout.
+
+Placez dans un même dossier au moins deux photos du même sujet, chacune mise au point à une distance différente. Ouvrez OpenFocus et, si l’application vous le demande, choisissez **Commencer l’essai de 3 jours** ou connectez-vous. Sur l’écran d’accueil, choisissez **Ouvrir l’espace de travail**.
+
+**Votre premier résultat en 5 étapes :**
+
+1. Faites glisser le dossier dans l’espace de travail, choisissez **Pile d'images unique (charger comme une seule pile)** et cliquez sur **OK**. Dans **Paramètres de réduction**, gardez l’échelle de chargement par défaut et cliquez sur **OK**.
+2. Choisissez à droite une méthode de fusion. Pour un premier essai, gardez la méthode par défaut, **OpenFocus B**.
+3. Laissez l'alignement (le « recalage » des photos) sur la valeur par défaut, **ECC**.
+4. Cliquez sur **Lancer le rendu** et attendez la fin du calcul.
+5. Sélectionnez le résultat dans la liste de sortie à droite et enregistrez-le avec **Fichier → Enregistrer**.
+
+**Vous pouvez sauter pour l'instant :** les réglages avancés des chapitres 7 et 11, l'explication des méthodes du chapitre 8, la ligne de commande du chapitre 14 et l'annexe.
+
+**Quelques mots utilisés ici :** une photo individuelle est un **cadre** (frame), un ensemble de photos une **pile**, l'alignement des photos le **recalage**, et le calcul du résultat le **rendu**.
+
 ## 1. Introduction
 
-OpenFocus est une application de bureau professionnelle de fusion d'images multifocus, conçue pour les chercheurs, les ingénieurs et les professionnels du traitement d'images. Elle traite des séquences d'images prises à différents plans de mise au point grâce à des algorithmes avancés de recalage et de fusion, et produit des images entièrement nettes avec une profondeur de champ totale.
+OpenFocus assemble de nombreuses photos du même sujet en une seule image nette partout : chaque photo n'est nette qu'à un endroit, et le logiciel assemble les parties nettes. La microscopie, les photos macro d'insectes et l'inspection industrielle utilisent cette technique, appelée empilage de mise au point. Pour commencer, pas besoin de comprendre son fonctionnement : suivez les 5 étapes ci-dessus et consultez les chapitres ci-dessous seulement au besoin.
 
 ### Fonctionnalités principales
 

@@ -21,9 +21,29 @@
 
 ---
 
+## Beginnen Sie hier: Ihr erstes Foto in 3 Minuten
+
+Sie müssen nicht das ganze Handbuch lesen. Beginnen Sie mit diesem Abschnitt und schlagen Sie den Rest bei Bedarf nach.
+
+**Was macht OpenFocus?** Sie fotografieren dasselbe Motiv viele Male, und auf jedem Foto ist nur ein kleiner Teil scharf. OpenFocus findet den scharfen Teil jedes Fotos und setzt alle Teile zu einem Bild zusammen, das überall scharf ist.
+
+Legen Sie mindestens zwei Fotos desselben Motivs in einen Ordner. Stellen Sie bei jeder Aufnahme auf eine andere Entfernung scharf. Starten Sie OpenFocus und wählen Sie bei Bedarf **3-tägige Testphase starten** oder melden Sie sich an. Wählen Sie auf der Willkommensseite **Arbeitsbereich öffnen**.
+
+**Ihr erstes Ergebnis in 5 Schritten:**
+
+1. Ziehen Sie den Ordner in den Arbeitsbereich, wählen Sie **Einzelner Bildstapel (als ein Stack laden)** und klicken Sie auf **OK**. Lassen Sie in den **Downsampling-Einstellungen** die voreingestellte Ladegröße stehen und klicken Sie auf **OK**.
+2. Wählen Sie rechts ein Fusionsverfahren. Beim ersten Versuch reicht der Standard **OpenFocus B**.
+3. Lassen Sie die Ausrichtung (der Fachbegriff ist „Registrierung“) auf dem Standard **ECC**.
+4. Klicken Sie auf **Rendern starten** und warten Sie, bis die Verarbeitung fertig ist.
+5. Wählen Sie das Ergebnis in der Ausgabeliste rechts und speichern Sie es mit **Datei → Speichern**.
+
+**Für den Anfang können Sie überspringen:** die erweiterten Einstellungen in Kapitel 7 und 11, die Erklärung der Verfahren in Kapitel 8, die Befehlszeile in Kapitel 14 und den Anhang.
+
+**Einige Begriffe vorab:** Ein einzelnes Foto heißt hier **Frame**, eine Reihe von Fotos **Stapel**, das Ausrichten der Fotos **Registrierung** und das eigentliche Berechnen des Ergebnisses **Rendern**.
+
 ## 1. Einleitung
 
-OpenFocus ist eine professionelle Desktop-Anwendung zur Multifokus-Bildfusion für Forschende, Ingenieurinnen und Ingenieure sowie Fachleute der Bildverarbeitung. Die Software verarbeitet Multifokus-Bildsequenzen mit ausgefeilten Registrierungs- und Fusionsalgorithmen und erzeugt daraus durchgehend scharfe Bilder mit voller Schärfentiefe.
+OpenFocus setzt viele Fotos desselben Motivs zu einem Bild zusammen, das überall scharf ist: Jedes Foto ist nur an einer Stelle scharf, und die Software fügt die scharfen Stellen zu einem Gesamtbild zusammen. Mikroskopie, Makrofotos von Insekten und die industrielle Prüfung nutzen diese Technik, das Fokus-Stacking. Zum Start müssen Sie nicht verstehen, wie sie funktioniert: Folgen Sie den 5 Schritten oben und schlagen Sie die Kapitel unten nur bei Bedarf nach.
 
 ### Hauptfunktionen
 

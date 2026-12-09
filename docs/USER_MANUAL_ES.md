@@ -21,9 +21,29 @@
 
 ---
 
+## Empiece aquí: su primera foto en 3 minutos
+
+No hace falta leer todo el manual. Empiece por esta sección y consulte el resto cuando lo necesite.
+
+**¿Qué hace OpenFocus?** Usted fotografía el mismo motivo muchas veces, y en cada foto solo una pequeña parte está nítida. OpenFocus encuentra la parte nítida de cada foto y las combina en una sola imagen nítida en todas partes.
+
+Reúna en una carpeta al menos dos fotos del mismo motivo, cada una enfocada a una distancia distinta. Abra OpenFocus y, si aparece el aviso, elija **Iniciar prueba de 3 días** o inicie sesión. En la pantalla de bienvenida, elija **Abrir el espacio de trabajo**.
+
+**Su primer resultado en 5 pasos:**
+
+1. Arrastre la carpeta al área de trabajo, seleccione **Una pila de imágenes (cargar como una sola)** y haga clic en **OK**. En **Ajustes de reducción**, mantenga la escala de carga predeterminada y pulse **OK**.
+2. Elija a la derecha un método de fusión. Para la primera vez basta el predeterminado, **OpenFocus B**.
+3. Deje la alineación (registrar las fotos para que coincidan) en el valor predeterminado, **ECC**.
+4. Haga clic en **Iniciar renderizado** y espere a que termine.
+5. Seleccione el resultado en la lista de salidas de la derecha y guárdelo con **Archivo → Guardar**.
+
+**Por ahora puede saltarse:** los ajustes avanzados de los capítulos 7 y 11, la explicación de los métodos del capítulo 8, la línea de comandos del capítulo 14 y el apéndice.
+
+**Algunos términos:** una foto individual se llama **fotograma**, un conjunto de fotos **pila**, alinear las fotos **registro** y calcular el resultado **renderizado**.
+
 ## 1. Introducción
 
-OpenFocus es una aplicación de escritorio profesional de fusión de imágenes multifoco, pensada para investigadores, ingenieros y profesionales del procesamiento de imágenes. El programa procesa secuencias de imágenes con distintos planos de enfoque mediante algoritmos avanzados de registro y fusión, y genera imágenes completamente nítidas con profundidad de campo total.
+OpenFocus combina muchas fotos del mismo motivo en una sola imagen nítida en todas partes: cada foto es nítida en una sola parte, y el programa une las partes nítidas. La microscopía, las fotos macro de insectos y la inspección industrial utilizan esta técnica, llamada apilado de enfoque. Para empezar no hace falta entender cómo funciona: siga los 5 pasos anteriores y consulte los capítulos siguientes solo cuando los necesite.
 
 ### Funciones principales
 

@@ -121,8 +121,12 @@ def _preflight(image, context, icc_profile, cancelled):
                     raise ValueError('Layered export does not support transparent inputs')
 
 
+# tifffile writes defaults for these; source copies would duplicate them.
+_LAYERED_TIFF_EXIF_DROP = frozenset((282, 283, 296, 305))
+
+
 def export_layered_tiff(
-    path, image, context, *, icc_profile=b'', cancelled=None, protected_sources=(),
+    path, image, context, *, icc_profile=b'', cancelled=None, protected_sources=(), exif=b'',
 ):
     """Export the result and hidden source layers to a bounded, atomic layered TIFF."""
     destination = os.path.abspath(os.fspath(path))
@@ -171,10 +175,14 @@ def export_layered_tiff(
     source_data = TiffImageSourceData(
         psdformat=PsdFormat.LE32BIT, layers=PsdLayers(key=key, layers=layers), usermask=PsdUserMask())
     _cancelled(cancelled)
+    from utils.image_utils import _append_tiff_exif_ifds, _tiff_exif_parts
+
+    flat_exif_tags, nested_exif = _tiff_exif_parts(exif, exclude_ifd0=_LAYERED_TIFF_EXIF_DROP)
     tags = [source_data.tifftag(maxworkers=1)]
     _cancelled(cancelled)
     if icc_profile:
         tags.append((34675, 7, len(icc_profile), icc_profile, True))
+    tags.extend(flat_exif_tags)
     composite = np.ascontiguousarray(np.stack(_channels(image), axis=-1))
     _cancelled(cancelled)
 
@@ -182,9 +190,10 @@ def export_layered_tiff(
         with open(temporary, 'w+b') as stream:
             tifffile.imwrite(stream, composite, byteorder='<', photometric='rgb', metadata=None,
                              compression=None, extratags=tags)
+            _cancelled(cancelled)
+            _append_tiff_exif_ifds(stream, nested_exif)
             stream.flush()
             os.fsync(stream.fileno())
-        _cancelled(cancelled)
         protect_sources((destination,), sources)
 
     atomic_temp_write(

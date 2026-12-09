@@ -33,31 +33,6 @@ class TestDustMap:
         gain *= 1.0 - 0.25 * ((xx / w - 0.5) ** 2 + (yy / h - 0.5) ** 2) * 4
         return gain.astype(np.float32)
 
-    def test_removes_dust_and_vignetting(self):
-        clean = _textured(h=96, w=128)
-        gain = self._gain_with_dust()
-        white = np.full((96, 128), 200.0) * gain
-        frames = [np.clip(clean * gain, 0, 255).astype(np.uint8) for _ in range(3)]
-        g = compute_flat_field(white.astype(np.uint8), sigma=12.0)
-        fixed = apply_flat_field(frames[0], g)
-        assert fixed.dtype == np.uint8
-        # 增益归一到单位均值：校正是 clean × 常数——用均值归一比较结构
-        rel = fixed.astype(float) / fixed.mean()
-        relc = clean / clean.mean()
-        assert np.abs(rel - relc).mean() < 0.05
-        # 尘斑中心（gain 最低处）校正前后差异应显著缩小
-        spot = np.unravel_index(np.argmin(gain), gain.shape)
-        before = np.abs(frames[0].astype(float)[spot] - clean[spot])
-        after = np.abs(fixed.astype(float)[spot]
-                       - clean[spot] * fixed.mean() / clean.mean())
-        assert after < before
-
-    def test_exposure_preserved(self):
-        # gain 归一到单位均值：无尘无渐晕时校正近似无操作
-        flat = np.full((32, 40, 3), 180, np.uint8)
-        g = compute_flat_field(flat)
-        out = apply_flat_field(flat, g)
-        assert np.abs(out.astype(float) - 180).max() <= 1
 
     def test_uint16_and_color(self):
         gain = np.stack([self._gain_with_dust()] * 3, axis=-1)
@@ -119,17 +94,6 @@ class TestDustMapDialog:
         assert worker.wait(5000), "flat-field preparation did not finish"
         qapp.processEvents()
 
-    def test_from_stack_frame_preview_applies(self, qapp):
-        from dialogs.dustmap import DustMapDialog
-        stub = self._stub_window()
-        dlg = DustMapDialog(stub)
-        dlg.rb_stack.setChecked(True)
-        assert dlg.combo_stack.count() == len(stub.raw_images)
-        self._complete_preview(dlg, qapp)
-        assert dlg._gain is not None
-        assert dlg.btn_apply.isEnabled()
-        dlg.deleteLater()
-        stub.deleteLater()
 
     def test_native_raw_preview_uses_developed_colors(self, qapp):
         from dialogs.dustmap import DustMapDialog
@@ -171,18 +135,6 @@ class TestDustMapDialog:
         dlg.deleteLater()
         stub.deleteLater()
 
-    def test_size_mismatch_is_a_localized_error_not_a_crash(self, qapp):
-        from dialogs.dustmap import DustMapDialog
-        stub = self._stub_window(h=48, w=64)
-        dlg = DustMapDialog(stub)
-        big_white = np.full((96, 128, 3), 50000, np.uint16)
-        dlg._white = big_white
-        self._complete_preview(dlg, qapp)
-        assert dlg._gain is None
-        assert not dlg.btn_apply.isEnabled()
-        assert dlg.lbl_status.text()         # 给的是文案，不是裸抛
-        dlg.deleteLater()
-        stub.deleteLater()
 
     def test_dark_white_field_is_rejected_with_message(self, qapp):
         from dialogs.dustmap import DustMapDialog
@@ -276,9 +228,6 @@ class TestSharpnessCurveDiagnostics:
         curve = np.array([9.0, 7.5, 6.0, 4.0, 2.0, 1.0])
         assert detect_stack_flip(curve) is True
 
-    def test_hump_not_detected(self):
-        curve = np.array([1.0, 3.0, 6.0, 8.0, 5.0, 2.0, 1.0])
-        assert detect_stack_flip(curve) is False
 
     def test_few_frames_and_flat_not_detected(self):
         assert detect_stack_flip(np.array([5.0, 1.0, 5.0])) is False

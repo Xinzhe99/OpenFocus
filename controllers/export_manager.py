@@ -139,13 +139,22 @@ def _develop_linear_image_and_frames(image, context, metadata, cancelled, *, mat
     return image, context, profile
 
 
+def _read_layered_exif(exif: bytes | str) -> bytes:
+    if isinstance(exif, str):
+        from core.image_loader import _read_exif_bytes
+
+        return _read_exif_bytes(exif)
+    return exif
+
+
 class LayeredTiffWorker(QThread):
     completed = pyqtSignal(bool, str)
 
-    def __init__(self, path, image, context, icc_profile):
+    def __init__(self, path, image, context, icc_profile, *, exif=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.path, self.image, self.context, self.icc_profile = path, image, context, icc_profile
+        self.exif = exif
         self.source_paths = ()
         self._cancelled = threading.Event()
 
@@ -205,6 +214,7 @@ class LayeredTiffWorker(QThread):
                 _cancelled(cancelled)
             export_layered_tiff(
                 self.path, image, context, icc_profile=profile, cancelled=cancelled, protected_sources=sources_to_protect,
+                exif=_read_layered_exif(self.exif),
             )
         except Exception as exc:
             if self._cancelled.is_set():
@@ -222,10 +232,11 @@ class LayeredPsdWorker(QThread):
     progress_changed = pyqtSignal(int, int, str, str)
 
     def __init__(self, path, image, context, icc_profile, *, labels=None,
-                 output_id=None, annotations=None, watermark_exif=None):
+                 output_id=None, annotations=None, watermark_exif=None, exif=b""):
         super().__init__()
         configure_native_worker_stack(self)
         self.path, self.image, self.context, self.icc_profile = path, image, context, icc_profile
+        self.exif = exif
         self.source_paths = ()
         self.labels, self.output_id = labels, output_id
         self.annotations = annotations or {"labels": [], "scale": None, "watermark": None}
@@ -267,6 +278,7 @@ class LayeredPsdWorker(QThread):
                 self.path, image, context, icc_profile=profile, cancelled=cancelled,
                 progress=self._emit_progress, protected_sources=sources_to_protect,
                 prepare_result=prepare_result if any(self.annotations.values()) else None,
+                exif=_read_layered_exif(self.exif),
             )
         except Exception as exc:
             self.completed.emit(False, "" if self._cancelled.is_set() else (str(exc) or type(exc).__name__))
@@ -616,6 +628,14 @@ class ExportManager:
             return None
         return path, context, frozen_sources
 
+    def _layered_export_exif(self, record) -> bytes | str:
+        if getattr(self.window, "strip_exif_on_export", False):
+            return b""
+        if getattr(record, "annotations_baked", False) and (path := getattr(record, "export_path", "")):
+            return os.fsdecode(path)
+        context = getattr(record, "context", None)
+        return getattr(context, "source_exif", b"") or getattr(record, "source_exif", b"") or b""
+
     def export_layered_tiff(self, record, original, path) -> None:
         prepared = self._prepare_layered_export(
             "layered_worker", record, path,
@@ -626,7 +646,8 @@ class ExportManager:
             return
         path, context, frozen_sources = prepared
         self._start_layered_progress("layered_progress_dialog", "action_export_layered_tiff", "layered_tiff_exporting", self._cancel_layered_tiff)
-        worker = LayeredTiffWorker(path, record.image, context, record.icc_profile or context.icc_profile)
+        worker = LayeredTiffWorker(path, record.image, context, record.icc_profile or context.icc_profile,
+                                   exif=self._layered_export_exif(record))
         worker.source_paths = frozen_sources
         self.layered_worker, self._layered_record = worker, original
         worker.completed.connect(self._layered_tiff_completed)
@@ -678,6 +699,7 @@ class ExportManager:
         worker = LayeredPsdWorker(
             path, record.image, context, profile, labels=labels,
             output_id=record.output_id, annotations=annotations, watermark_exif=watermark_exif,
+            exif=self._layered_export_exif(record),
         )
         worker.source_paths = frozen_sources
         self.psd_worker, self._psd_record = worker, original

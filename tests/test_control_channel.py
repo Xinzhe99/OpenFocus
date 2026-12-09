@@ -853,8 +853,6 @@ def test_ctl_reports_missing_gui(monkeypatch, tmp_path, capsys):
     assert payload["error"]["code"] == "not_running"
 
 
-
-
 def test_dialog_file_command_answers_open_and_directory(server, control_window, tmp_path):
     from PyQt6.QtWidgets import QFileDialog
 

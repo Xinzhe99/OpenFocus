@@ -21,9 +21,29 @@
 
 ---
 
+## Begin hier: uw eerste foto in 3 minuten
+
+U hoeft niet het hele handboek te lezen. Begin met dit gedeelte en zoek de rest op als u het nodig hebt.
+
+**Wat doet OpenFocus?** U fotografeert hetzelfde onderwerp vaak, en op elke foto is maar een klein deel scherp. OpenFocus zoekt het scherpe deel van elke foto op en combineert ze tot één foto die overal scherp is.
+
+Zet minstens twee foto's van hetzelfde onderwerp in één map, elk scherpgesteld op een andere afstand. Open OpenFocus en kies, als daarom wordt gevraagd, **Proefperiode van 3 dagen starten** of meld u aan. Kies op het welkomstscherm **Werkruimte openen**.
+
+**Uw eerste resultaat in 5 stappen:**
+
+1. Sleep de map naar de werkruimte, kies **Eén beeldstapel (laden als één stapel)** en klik op **OK**. Laat in **Downsample-instellingen** de standaardschaal voor het laden staan en klik op **OK**.
+2. Kies rechts een fusiemethode. Voor de eerste keer volstaat de standaard **OpenFocus B**.
+3. Laat de uitlijning (de foto's op elkaar leggen) op de standaard **ECC** staan.
+4. Klik op **Renderen** en wacht tot de verwerking klaar is.
+5. Selecteer het resultaat in de uitvoerlijst rechts en sla het op met **Bestand → Opslaan**.
+
+**Voorlopig mag u overslaan:** de geavanceerde instellingen in hoofdstuk 7 en 11, de uitleg van de methoden in hoofdstuk 8, de opdrachtregel in hoofdstuk 14 en de bijlage.
+
+**Een paar termen vooraf:** één foto heet een **frame**, een reeks foto's een **stapel**, de foto's op elkaar leggen heet **uitlijnen** en het resultaat berekenen heet **renderen**.
+
 ## 1. Inleiding
 
-OpenFocus is een professionele desktoptoepassing voor multifocus-beeldfusie, bedoeld voor onderzoekers, ingenieurs en professionals in beeldverwerking. De software verwerkt multifocus-beeldreeksen met geavanceerde registratie- en fusiealgorithmen en levert alles-in-focus-beelden met volledige scherptediepte.
+OpenFocus combineert veel foto's van hetzelfde onderwerp tot één foto die overal scherp is: elke foto is op één plek scherp en de software zet de scherpe delen aan elkaar. Microscopie, macrofotografie van insecten en industriële inspectie gebruiken deze techniek, focus stacking genoemd. Om te beginnen hoeft u niet te snappen hoe het werkt: volg de 5 stappen hierboven en raadpleeg de hoofdstukken hieronder alleen als u ze nodig hebt.
 
 ### Belangrijkste functies
 

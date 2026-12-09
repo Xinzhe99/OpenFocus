@@ -181,8 +181,6 @@ def test_busy_operation_blocks_reset(monkeypatch, owner, field):
     assert w.raw_images[0] is edited
 
 
-
-
 def test_project_baseline_precedes_transform(monkeypatch):
     w, _ = host(monkeypatch)
     a = np.arange(12, dtype=np.uint16).reshape(3, 4)
@@ -310,8 +308,6 @@ def test_undo_redo_restore_displayed_frame(monkeypatch):
     assert w.current_display_index == 2 and w.raw_images[2] is frames[2]
     main.OpenFocus.redo(w)
     assert w.current_display_index == 1 and w.raw_images[1] is not frames[1]
-
-
 
 
 class Signal:

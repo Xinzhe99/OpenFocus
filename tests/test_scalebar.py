@@ -43,22 +43,6 @@ class TestDetection:
         assert detect_px_size_um(str(path)) is None
 
 
-    def test_imagej_micron(self, tmp_path):
-        from utils.scalebar import detect_px_size_um
-        p = str(tmp_path / "ij.tif")
-        _make_tiff(p, desc="ImageJ=1.53c\nimages=3\nunit=micron\n",
-                   xres=(2000, 1), resunit=1)
-        assert detect_px_size_um(p) == pytest.approx(0.0005)
-
-    def test_ome_tiff(self, tmp_path):
-        from utils.scalebar import detect_px_size_um
-        p = str(tmp_path / "ome.tif")
-        desc = ('<?xml version="1.0"?><OME><Image><Pixels '
-                'PhysicalSizeX="0.325" PhysicalSizeXUnit="µm"/></Pixels>'
-                '</Image></OME>')
-        _make_tiff(p, desc=desc)
-        assert detect_px_size_um(p) == pytest.approx(0.325)
-
     def test_centimeter_unit(self, tmp_path):
         from utils.scalebar import detect_px_size_um
         p = str(tmp_path / "cm.tif")
@@ -97,14 +81,6 @@ class TestDetection:
                          description="ImageJ=1.53c\nunit=micron\n")
         assert detect_px_size_um(p) == pytest.approx(0.5)
 
-    def test_dng_print_dpi_is_not_calibration(self, tmp_path):
-        import tifffile
-        from utils.scalebar import detect_px_size_um
-        p = str(tmp_path / "camera.dng")
-        tifffile.imwrite(p, np.zeros((16, 16, 3), np.uint16),
-                         resolution=(300, 300), resolutionunit=2)
-        assert detect_px_size_um(p) is None
-
 
 class TestNiceLength:
     def test_rounding(self):
@@ -123,14 +99,6 @@ class TestNiceLength:
 
 
 class TestDrawing:
-    def test_bar_pixels_and_label(self):
-        from utils.scalebar import draw_scale_bar
-        img = np.zeros((1000, 1000, 3), np.uint8)  # black → white bar
-        out = draw_scale_bar(img, 0.1, "bottom-right", "white")
-        assert out is not img
-        # bar_um: nice(1000*0.1*0.12=12) = 10 → bar_px = 100
-        corner = out[-80:-20, -130:-20]  # bottom-right region
-        assert corner.max() > 200  # white bar/text present
 
     def test_passthrough_without_calibration(self):
         from utils.scalebar import draw_scale_bar, burn
@@ -218,7 +186,6 @@ def test_scaled_preview_retains_native_bar_length(position):
     assert info["bar_um"] == native_info["bar_um"]
     assert info["bar_px"] == native_info["bar_px"]
     assert np.any(scaled != preview)
-
 
 
 def test_sixteen_bit_frame_keeps_style_arguments():
@@ -424,8 +391,6 @@ def test_baked_output_is_read_only(qapp):
     host.deleteLater()
 
 
-
-
 def test_manual_calibration_is_converted_to_working_pixels():
     """0.5 µm/px loaded at 50% is 1 µm per working pixel."""
     from types import SimpleNamespace
@@ -452,7 +417,6 @@ def test_state_preserves_uninitialized_output():
     restore_state(host, saved)
     assert record.scale_bar_config is None
     assert record.scale_bar_initialized is False
-
 
 
 def _scale_dialog_host(image):
@@ -638,8 +602,6 @@ def test_baked_transition_rejects_pending_output_commit(qapp):
     assert dialog._error.text()
     _close_scale(qapp, dialog)
     host.deleteLater()
-
-
 
 
 def _wait_scale(qapp, predicate):

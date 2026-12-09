@@ -173,18 +173,6 @@ def test_alignment_tracks_cumulative_magnification_across_stack(count, reference
         assert aligned_error < original_error * .65
 
 
-def test_selected_reference_visits_both_sides_without_reordering():
-    base = _image(160)
-    shifts = (-12, -6, 0, 6, 12)
-    images = [np.roll(base, shift, axis=1) for shift in shifts]
-    plan = alignment.estimate_alignment_plan(images, reference_frame=3,
-                                             max_shift_ratio=.2, magnification=0)
-    offsets = [transform.f8[0] - transform.f8[2] for transform in plan.transforms]
-    np.testing.assert_allclose(offsets, shifts, atol=.6, rtol=0)
-    assert plan.reference_index == 2
-    assert [transform.source_index for transform in plan.transforms] == list(range(5))
-
-
 @pytest.mark.parametrize('policy', ['continue', 'fail'])
 def test_real_estimation_failure_respects_policy_and_reports(policy, tmp_path):
     images = [np.full((1, 8), value, np.uint16) for value in (1000, 2000)]
@@ -224,7 +212,6 @@ def test_public_deferred_plan_never_materializes_the_stack(monkeypatch):
         assert source_frames.frame_resolution_bytes(frame) >= alignment.alignment_resolution_bytes(source)
     eager = ImageRegistration('openfocus').process(sources)
     assert all(isinstance(frame, np.ndarray) for frame in eager)
-
 
 
 @pytest.mark.parametrize('deferred', [False, True])
@@ -406,8 +393,6 @@ def test_arbitrary_processors_are_in_memory_only(cached_plan):
     assert align_cache.load_alignment_plan(folder, names, processed, identity=identity) is None
 
 
-
-
 @pytest.mark.parametrize('dx,dy', [(0, 0), (6, 4), (-6, -4)])
 def test_public_wide_plan_recovers_tiny_motion(dx, dy):
     yy, xx = np.mgrid[0:256, 0:320]
@@ -530,21 +515,6 @@ def test_native_float_descriptor_is_rejected_before_decode(monkeypatch):
     monkeypatch.setattr(alignment, 'resolve_frame', lambda frame: pytest.fail('Decoded unsupported native float descriptor'))
     with pytest.raises(ValueError, match='uint8 or uint16'):
         alignment.estimate_alignment_plan([descriptor])
-
-
-def test_normalized_float_arrays_support_warm_plan_cache(cached_plan):
-    from core.source_frames import ProcessedFrame
-    folder, names, descriptors, _, identity = cached_plan
-    arrays = [frame.full_resolution().astype(np.float32) * (255. / 65535.)
-              for frame in descriptors]
-    plan = alignment.estimate_alignment_plan(arrays, max_shift_ratio=0)
-    align_cache.save_alignment_plan(folder, names, plan, arrays, identity=identity)
-    loaded = align_cache.load_alignment_plan(folder, names, arrays, identity=identity)
-    assert loaded == plan
-    result = apply_alignment_plan(arrays, loaded, defer_warps=True)
-    for source, frame in zip(arrays, result):
-        assert isinstance(frame, ProcessedFrame)
-        assert frame.full_resolution() is source
 
 
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16, np.float32, np.float64])

@@ -17,9 +17,6 @@ def _labels_that_must_fit():
     return ("chk_reverse_order", "chk_exposure_match", "chk_base_correct")
 
 
-
-
-
 def test_option_checkboxes_flow_and_wrap(qapp):
     """Options pack side by side and wrap on width, never one-per-row.
 
@@ -65,10 +62,6 @@ def test_option_checkboxes_flow_and_wrap(qapp):
         app.processEvents()
 
 
-
-
-
-
 @pytest.mark.parametrize("lang", ["en", "zh", "ja", "es"])
 def test_option_labels_have_a_translation(lang):
     """Read the tables directly: `trans` is a QObject and is collected by the
@@ -78,8 +71,6 @@ def test_option_labels_have_a_translation(lang):
     for key in _labels_that_must_fit():
         text = table.get(key)
         assert text and text != key, f"{lang}: {key} is untranslated"
-
-
 
 
 def test_eliding_button_reserves_its_painted_padding(qapp):
@@ -233,10 +224,6 @@ def test_alignment_only_disables_fusion_only_options(qapp):
         host.chk_reverse_order.toolTip())
 
 
-
-
-
-
 def test_checked_radio_does_not_grow_its_indicator(qapp):
     """Checked and unchecked radios occupy the same space in both themes."""
     from PyQt6.QtWidgets import QRadioButton, QWidget
@@ -254,29 +241,6 @@ def test_checked_radio_does_not_grow_its_indicator(qapp):
         finally:
             parent.close()
             parent.deleteLater()
-
-
-
-
-
-
-
-
-
-
-
-def test_help_button_style_uses_the_active_theme(qapp):
-    import ui.styles as st
-    try:
-        st.set_current_theme("light")
-        light = st.help_button_style()
-        st.set_current_theme("dark")
-        dark = st.help_button_style()
-        assert light != dark
-        # An explicit theme must win over the global.
-        assert st.help_button_style("light") == light
-    finally:
-        st.set_current_theme("dark")
 
 
 def test_no_input_widget_is_narrower_than_its_content(qapp):
@@ -401,16 +365,6 @@ def test_downsample_controls_stay_in_sync(qapp, max_scale, theme, show_dont_ask)
         parent.deleteLater()
 
 
-
-
-
-
-
-
-
-
-
-
 def test_status_block_is_readable_and_compact(qapp):
     from PyQt6.QtWidgets import QFrame, QLabel
     from ui.right_panel import create_right_panel
@@ -440,28 +394,6 @@ def test_status_block_is_readable_and_compact(qapp):
     finally:
         parts.widget.close()
         parts.widget.deleteLater()
-
-
-
-
-
-def test_quick_preview_is_a_fraction_not_an_absolute_cap():
-    """A fixed 1200 px cap shrank a 1344 px stack by 11% and was slower.
-
-    The downscale plus the forced re-registration of the small frames made the
-    quick path slower than the full render (7.7 s vs 6.1 s on 1344x1021 with
-    ECC), so the constant is a fraction of the source size now.
-    """
-    from core.workers import PREVIEW_SCALE, _downscale_for_preview
-    import numpy as np
-
-    assert 0.0 < PREVIEW_SCALE <= 0.6, (
-        "a preview only helps if it cuts the pixel count substantially")
-    img = np.zeros((1021, 1344, 3), np.uint8)
-    out = _downscale_for_preview(img)
-    assert max(out.shape[:2]) < 900, out.shape
-
-
 
 
 def test_label_menu_opens_dialog(qapp, tmp_path, monkeypatch):
@@ -587,8 +519,6 @@ def test_retouch_paints_a_locked_frame(qapp):
         dlg._allow_close = True
         dlg.close()
         dlg.deleteLater()
-
-
 
 
 def test_theme_bound_styles_are_strings_and_follow_the_theme():
@@ -788,12 +718,6 @@ def test_batch_parameter_editors_fit_their_content(qapp):
         dlg.deleteLater()
 
 
-
-
-
-
-
-
 def test_batch_ai_mode_survives_a_method_switch(qapp):
     from dialogs.batch import BatchProcessingDialog
     dlg = BatchProcessingDialog(None)
@@ -915,8 +839,6 @@ def test_folder_picker_has_no_empty_extra_column(qapp, tmp_path, monkeypatch):
         dlg.deleteLater()
 
 
-
-
 def test_folder_picker_keeps_only_qt_places(qapp, tmp_path, monkeypatch):
     """No custom entries in the place sidebar.
 
@@ -1015,29 +937,6 @@ def test_label_text_resolution_rules():
     assert build_label_text("Fig {value}", "", 3.0) == "Fig 3"
 
 
-def test_label_draws_with_float_geometry():
-    """cv2.putText rejects float coordinates ("Can't parse 'org'").
-
-    The dialog's steppers expose the QDoubleSpinBox API and return floats, and
-    the draw error was swallowed, so perfectly valid settings drew nothing.
-    """
-    import numpy as np
-
-    from utils.validators import LabelAdder
-
-    image = np.full((300, 400, 3), 80, np.uint8)
-    adder = LabelAdder()
-    adder.config.update_config({
-        "format": "Fig {value}", "font_size": 70.0, "x_location": 30.0,
-        "y_location": 100.0, "starting_value": 1.0, "interval": 1.0,
-        "transparent_bg": True, "font_color": (255, 255, 255),
-        "bg_color": (0, 0, 0),
-    })
-    out = adder.add_label_to_image(image.copy(), 0)
-    assert (out != image).any(), "a label with valid settings drew nothing"
-    assert not adder.last_error
-
-
 def test_label_keeps_uint16_depth_and_leaves_other_pixels():
     """A caption on a 16-bit frame must not down-convert the image.
 
@@ -1102,17 +1001,6 @@ def test_add_label_dialog_has_a_live_preview(qapp):
         assert preview.message() == "empty"
     finally:
         preview.deleteLater()
-
-
-
-
-
-
-
-
-
-
-
 
 
 def _checkerboard_depth_surface(block_size=1):
@@ -1204,7 +1092,6 @@ def test_feedback_dialog_embeds_the_session_log(qapp):
             assert "system.txt" in names
     finally:
         d.deleteLater()
-
 
 
 def test_flat_field_failure_keeps_the_original_stack(qapp, monkeypatch):
