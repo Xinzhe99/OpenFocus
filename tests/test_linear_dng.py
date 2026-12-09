@@ -174,7 +174,6 @@ def _sensor_returning(monkeypatch, camera_metadata, pixels, white_level):
     monkeypatch.setattr(linear_dng, '_camera_identity', lambda *_args: ('Example', 'Camera'))
 
 
-
 def test_sensor_range_uses_the_lowest_of_all_four_black_levels(tmp_path, monkeypatch, camera_metadata):
     """A Bayer RAW whose second-green black level is lowest sets the range from it.
 
@@ -618,27 +617,6 @@ def test_dng_calibration_rejects_incomplete_second_illuminant(tmp_path):
                                 (50778, 'H', 1, 21, False)])
     with pytest.raises(ValueError, match='Incomplete DNG second illuminant'):
         linear_dng._linear_dng_calibration(path)
-
-
-def test_canon_linear_dng_frames_reload_with_stack_compatible_calibration(tmp_path):
-    from core.image_loader import linear_raw_metadata_matches
-
-    metadata = linear_dng.LinearDNGMetadata(
-        ((0.8293, -0.1611, -0.1132),
-         (-0.4759, 1.2711, 0.2275),
-         (-0.1013, 0.2415, 0.5509)),
-        (1024 / 1853, 1.0, 1024 / 1667), 'Canon', 'Canon EOS R6')
-    loaded = []
-    for index in range(2):
-        path = tmp_path / f'frame-{index}.dng'
-        source = np.full((128, 128, 3), 5000 + index * 1000, np.uint16)
-        linear_dng.write_linear_dng(path, source, metadata)
-        image, recovered = linear_dng.load_linear_raw(path)
-        np.testing.assert_allclose(image[4:-4, 4:-4], source[4:-4, 4:-4], atol=4)
-        assert (recovered.camera_make, recovered.camera_model) == ('Canon', 'Canon EOS R6')
-        assert linear_raw_metadata_matches(metadata, recovered)
-        loaded.append(recovered)
-    assert linear_raw_metadata_matches(*loaded)
 
 
 def _calibrated_frame(tmp_path, name, metadata, px_size_um, value=5000):

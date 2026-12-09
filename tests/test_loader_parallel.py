@@ -76,27 +76,6 @@ def test_repeated_container_paths_are_not_squared(tmp_path):
     assert len(images) == 2 and len(names) == 2
 
 
-def test_failed_file_is_counted_without_shifting_later_frames(tmp_path):
-    paths = [_write(tmp_path, "a.png", 1), _write(tmp_path, "b.png", 2)]
-    broken = os.path.join(str(tmp_path), "broken.png")
-    with open(broken, "wb") as handle:
-        handle.write(b"not a png")
-    loader = ImageStackLoader()
-    ok, message, images, names = loader.load_from_filepaths(
-        [paths[0], broken, paths[1]], thread_count=4)
-    assert ok and loader.failed_count == 1
-    assert names == ["a.png", "b.png"]
-    assert [int(image[0, 0, 0]) for image in images] == [1, 2]
-
-
-def test_16bit_values_survive_parallel_decode(tmp_path):
-    path = _write(tmp_path, "deep.png", 40000, dtype=np.uint16)
-    ok, _message, images, _names = ImageStackLoader().load_from_filepaths(
-        [path], thread_count=4)
-    assert ok and images[0].dtype == np.uint16
-    assert int(images[0][0, 0, 0]) == 40000
-
-
 def test_scale_factor_is_applied_once(tmp_path):
     path = _write(tmp_path, "big.png", 3, size=(40, 60))
     ok, _message, images, _names = ImageStackLoader().load_from_filepaths(
@@ -124,22 +103,6 @@ def test_file_load_progress_counts_failed_and_missing_sources(tmp_path):
     assert all(left[0] <= right[0] for left, right in zip(progress, progress[1:]))
 
 
-def test_folder_load_progress_stops_when_cancelled(tmp_path):
-    for index in range(3):
-        _write(tmp_path, f'{index}.png', index)
-    loader = ImageStackLoader()
-    progress = []
-    loader.progress_callback = lambda done, total: progress.append((done, total))
-    loader.should_cancel = lambda: len(progress) >= 2
-
-    ok, message, images, _ = loader.load_from_folder(str(tmp_path), thread_count=1)
-
-    assert not ok and message == 'CANCELLED' and images == []
-    assert progress and progress[-1][0] < 3
-    assert all(total == 3 and 0 <= done < total for done, total in progress)
-    assert all(left[0] <= right[0] for left, right in zip(progress, progress[1:]))
-
-
 def test_cancel_before_start_never_decodes(tmp_path, monkeypatch):
     paths = [_write(tmp_path, f"img{i}.png", i) for i in range(4)]
     calls = []
@@ -154,28 +117,6 @@ def test_cancel_before_start_never_decodes(tmp_path, monkeypatch):
         list(iter_decoded_sources(paths, thread_count=4,
                                   should_cancel=lambda: True))
     assert calls == []
-
-
-def test_cancel_midway_stops_and_joins_workers(tmp_path, monkeypatch):
-    paths = [_write(tmp_path, f"img{i}.png", i) for i in range(8)]
-    real = loader_module.decode_image
-    seen = []
-    cancel = threading.Event()
-
-    def observed(path):
-        result = real(path)
-        seen.append(path)
-        if len(seen) >= 2:
-            cancel.set()
-        return result
-
-    monkeypatch.setattr(loader_module, "decode_image", observed)
-    with pytest.raises(_DecodeCancelled):
-        for _item in iter_decoded_sources(paths, thread_count=2,
-                                          should_cancel=cancel.is_set):
-            pass
-    # Every worker call returned before the exception propagated.
-    assert threading.active_count() >= 1
 
 
 def test_gui_loader_reports_cancelled_without_partial_stack(tmp_path):

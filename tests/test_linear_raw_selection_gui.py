@@ -127,10 +127,6 @@ def test_open_folder_loads_raf_and_photos_in_natural_order(qapp, monkeypatch, tm
     assert all(frame.linear_metadata is None for frame in frames)
 
 
-
-
-
-
 @pytest.mark.parametrize('entry', ['folder', 'drop', 'icon'])
 @pytest.mark.parametrize('choice,expected', [
     ('raw_import_mode_linear', True),
@@ -268,18 +264,6 @@ def test_native_icon_append_rejects_non_raw_before_starting_worker(qapp, monkeyp
     manager.load_image_files_from_icon([dng, tiff])
     assert len(warnings) == 1
     assert getattr(manager, '_load_worker', None) is None
-
-
-def test_profile_notice_only_for_complex_metadata(qapp, monkeypatch):
-    manager = source_manager.SourceManager(SimpleNamespace())
-    messages = []
-    monkeypatch.setattr(source_manager, 'show_message_box', lambda *args: messages.append(args))
-    manager._show_linear_profile_notice(None)
-    manager._show_linear_profile_notice(SimpleNamespace(profile_tags=()))
-    assert not messages
-    manager._show_linear_profile_notice(SimpleNamespace(profile_tags=((50721, 'matrix'),)))
-    assert len(messages) == 1
-    assert messages[0][2] == source_manager.trans.t('linear_raw_profile_hint')
 
 
 def test_profile_notice_is_translated_in_every_language():

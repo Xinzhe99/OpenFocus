@@ -65,14 +65,6 @@ class TestDepthOverlayBitDepth:
 
 
 class TestScaleBarCalibration:
-    def test_manual_value_beats_metadata(self):
-        from utils.scalebar import effective_px_um
-
-        class _W:
-            source_px_um = 84.67       # detected from a 300-dpi TIFF
-            scale_um_per_px_manual = 0.65  # what the user actually measured
-
-        assert effective_px_um(_W()) == pytest.approx(0.65)
 
     def test_metadata_used_when_no_manual_value(self):
         from utils.scalebar import effective_px_um

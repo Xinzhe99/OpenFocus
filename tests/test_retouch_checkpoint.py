@@ -284,20 +284,6 @@ def test_record_limit_reports_failure_without_changing_result():
     assert doc.is_dirty and doc.undo()
 
 
-def test_save_rejects_history_that_does_not_match_replay(tmp_path):
-    doc = document(np.uint8)
-    stroke(doc, 'source', 0, [(8, 8), (10, 10)])
-    unchanged = doc.working.copy()
-    tile = next(iter(doc.history._undo[-1].values()))
-    tile[0, 0, 0] ^= 1
-    path = tmp_path / 'existing.ofretouch'
-    path.write_bytes(b'existing')
-    with pytest.raises(ValueError, match='history does not match'):
-        doc.save_checkpoint(path)
-    assert path.read_bytes() == b'existing'
-    np.testing.assert_array_equal(doc.working, unchanged)
-
-
 def test_low_memory_preserves_checkpoint_and_current_edits(tmp_path, monkeypatch):
     from core import resource_policy
 

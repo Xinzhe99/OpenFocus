@@ -48,7 +48,6 @@ def _dtype(frames):
     return np.uint8 if frames[0].dtype == np.uint8 else np.float32
 
 
-
 def _gff_reference(frames):
     images = [_color(f).astype(np.float32) / 255.0 for f in frames]
     bases = [cv2.blur(f, (7, 7), borderType=cv2.BORDER_REFLECT) for f in images]
@@ -182,7 +181,6 @@ def test_baseline_pixels_and_input_ownership(kind, method, smoothing):
     if is16:
         assert any(np.any(f % 257) for f in raw)
         assert actual.dtype == np.float32
-
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
@@ -367,13 +365,6 @@ def test_depth_override_selects_source_without_recomputing(monkeypatch, method, 
     np.testing.assert_allclose(actual, expected, atol=0.004)
     with pytest.raises(ValueError, match="depth_override"):
         OPENFOCUS[method](frames, depth_override=np.zeros((1, 1), np.float32))
-
-
-
-
-
-
-
 
 
 @pytest.mark.parametrize("method", ["b"])

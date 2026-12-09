@@ -21,9 +21,29 @@
 
 ---
 
+## Zacznij tutaj: pierwsze zdjęcie w 3 minuty
+
+Nie musisz czytać całej instrukcji. Zacznij od tej sekcji, a resztę sprawdzaj tylko wtedy, gdy będzie potrzebna.
+
+**Co robi OpenFocus?** Fotografujesz ten sam obiekt wiele razy, a na każdym zdjęciu ostra jest tylko niewielka część kadru. OpenFocus znajduje ostrą część każdego zdjęcia i łączy je w jeden obraz ostry w całości.
+
+Umieść w jednym folderze co najmniej dwa zdjęcia tego samego obiektu, każde z ostrością ustawioną na inną odległość. Uruchom OpenFocus i, jeśli pojawi się odpowiedni ekran, wybierz **Rozpocznij 3-dniowy okres próbny** lub zaloguj się. Na ekranie powitalnym wybierz **Otwórz obszar roboczy**.
+
+**Pierwszy rezultat w 5 krokach:**
+
+1. Przeciągnij folder do obszaru roboczego, wybierz **Pojedynczy stos obrazów (wczytaj jako jeden stos)** i kliknij **OK**. W oknie **Ustawienia zmniejszania** pozostaw domyślną skalę wczytywania i kliknij **OK**.
+2. Wybierz po prawej metodę łączenia zdjęć. Za pierwszym razem wystarczy domyślna **OpenFocus B**.
+3. Zostaw wyrównywanie (wyrównywanie zdjęć względem siebie) na domyślnym **ECC**.
+4. Kliknij **Rozpocznij renderowanie** i poczekaj na zakończenie.
+5. Wybierz wynik z listy wyników po prawej i zapisz go przez **Plik → Zapisz**.
+
+**Na razie możesz pominąć:** ustawienia zaawansowane w rozdziałach 7 i 11, wyjaśnienie metod w rozdziale 8, wiersz poleceń w rozdziale 14 oraz załącznik.
+
+**Kilka pojęć wstępnie:** pojedyncze zdjęcie to **klatka**, zestaw zdjęć to **stos**, wyrównywanie zdjęć to **wyrównanie**, a obliczanie wyniku to **renderowanie**.
+
 ## 1. Wprowadzenie
 
-OpenFocus to profesjonalna aplikacja desktopowa do wieloogniskowej fuzji obrazów, przeznaczona dla badaczy, inżynierów i specjalistów od przetwarzania obrazów. Program przetwarza sekwencje zdjęć o różnych płaszczyznach ostrości, stosując nowoczesne algorytmy rejestracji i fuzji, i tworzy w pełni ostry obraz o dużej głębi ostrości.
+OpenFocus łączy wiele zdjęć tego samego obiektu w jeden obraz ostry w całości: każde zdjęcie jest ostre tylko w jednym miejscu, a program łączy ostre fragmenty. Mikroskopia, zdjęcia makro owadów i kontrola przemysłowa stosują tę technikę, zwaną łączeniem płaszczyzn ostrości. Aby zacząć, nie musisz rozumieć, jak działa: wykonaj 5 kroków powyżej i zaglądaj do poniższych rozdziałów tylko wtedy, gdy będą potrzebne.
 
 ### Najważniejsze funkcje
 
