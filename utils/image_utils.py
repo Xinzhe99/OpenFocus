@@ -1240,7 +1240,8 @@ def imwrite_auto(
         from utils.linear_dng import _write_linear_dng_atomic
         try:
             _write_linear_dng_atomic(path, image, linear_dng_metadata,
-                                     should_cancel=should_cancel, px_size_um=linear_dng_px_size_um)
+                                     should_cancel=should_cancel, px_size_um=linear_dng_px_size_um,
+                                     exif=embed)
             return True
         except OSError:
             if raise_on_error:

@@ -378,6 +378,138 @@ def test_selected_cancel_discards_native_result_and_releases_admission(no_previe
     assert len(current_ready) == 1 and frame.preview_is_available
 
 
+def _camera_exif_bytes():
+    ex = Image.Exif()
+    ex.endian = "<"
+    ex[270] = "focus stack"
+    ex[271] = "Canon"
+    ex[272] = "Canon EOS R6"
+    ex[306] = "2026:10:15 18:21:27"
+    ex[315] = "OpenFocus test"
+    ex[0x8769] = {
+        0x829A: (1, 125),
+        0x829D: 3.5,
+        0x8827: 400,
+        0x9003: "2026:10:15 18:21:27",
+        0x920A: 100.0,
+        0xA434: "RF100mm macro",
+        0xA405: 100,
+        0x927C: b"MakerNoteMustNotSurvive" + b"\0" * 16,
+        40962: 6000,
+        40963: 4000,
+    }
+    ex[0x8825] = {1: "N", 2: (48.0, 2.0, 22.4), 3: "W", 4: (123.0, 26.0, 0.45)}
+    return ex.tobytes()
+
+
+def _assert_camera_exif_tags(tags):
+    assert tags[306].value == "2026:10:15 18:21:27"
+    assert tags[270].value == "focus stack"
+    exif = tags[34665].value
+    assert exif["DateTimeOriginal"] == "2026:10:15 18:21:27"
+    assert exif["ExposureTime"] == (1, 125)
+    assert exif["FNumber"] == pytest.approx(3.5)
+    assert exif["ISOSpeedRatings"] == 400
+    assert exif["FocalLength"] == pytest.approx(100.0)
+    assert exif["LensModel"] == "RF100mm macro"
+    assert "MakerNote" not in exif
+    assert "PixelXDimension" not in exif and "PixelYDimension" not in exif
+    assert tags[34853].value["GPSLatitudeRef"] == "N"
+    assert tags[34853].value["GPSLongitudeRef"] == "W"
+
+
+def test_linear_dng_export_preserves_sanitized_source_exif(tmp_path):
+    from core.image_loader import _read_exif_bytes
+
+    pixels = np.full((32, 48, 3), (7000, 11000, 14000), np.uint16)
+    metadata = linear_dng.LinearDNGMetadata(MATRIX, (0.5, 1.0, 2 / 3), "Nikon", "Nikon Synthetic")
+    path = tmp_path / "stack.dng"
+    linear_dng.write_linear_dng(path, pixels, metadata, px_size_um=0.65, exif=_camera_exif_bytes())
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        _assert_camera_exif_tags(page.tags)
+        # The writer's own identity/software tags win over source copies.
+        assert page.tags[271].value == "Nikon"
+        assert page.tags[272].value == "Nikon Synthetic"
+        assert page.tags[305].value == "OpenFocus"
+        assert page.tags[296].value == 3  # cm, from px_size_um above
+        np.testing.assert_array_equal(page.asarray(), pixels[:, :, ::-1])
+    loaded, loaded_metadata = linear_dng.load_linear_raw(path)
+    assert loaded_metadata == metadata
+    np.testing.assert_array_equal(loaded, pixels)
+    exif = Image.Exif()
+    exif.load(_read_exif_bytes(str(path)))
+    assert exif.get_ifd(0x8769)[0x9003] == "2026:10:15 18:21:27"
+    assert exif.get_ifd(0x8825)[3] == "W"
+
+
+@pytest.mark.parametrize("exif", [b"", b"not an exif block"])
+def test_linear_dng_export_without_usable_exif_stays_plain(tmp_path, exif):
+    pixels = np.full((16, 16, 3), 1000, np.uint16)
+    metadata = linear_dng.LinearDNGMetadata(MATRIX, (0.5, 1.0, 2 / 3), "Nikon", "Nikon Synthetic")
+    path = tmp_path / "plain.dng"
+    linear_dng.write_linear_dng(path, pixels, metadata, exif=exif)
+    with tifffile.TiffFile(path) as tif:
+        assert 306 not in tif.pages[0].tags
+        assert 34665 not in tif.pages[0].tags
+    np.testing.assert_array_equal(linear_dng.load_linear_raw(path)[0], pixels)
+
+
+def test_imwrite_auto_dng_honours_source_exif_and_strip(tmp_path, monkeypatch):
+    from utils import image_utils
+
+    pixels = np.full((16, 16, 3), 1000, np.uint16)
+    metadata = linear_dng.LinearDNGMetadata(MATRIX, (0.5, 1.0, 2 / 3), "Nikon", "Nikon Synthetic")
+    monkeypatch.setattr(image_utils, "SOURCE_EXIF", _camera_exif_bytes())
+    kept, stripped = tmp_path / "kept.dng", tmp_path / "stripped.dng"
+    assert image_utils.imwrite_auto(str(kept), pixels, linear_dng_metadata=metadata)
+    assert image_utils.imwrite_auto(str(stripped), pixels, linear_dng_metadata=metadata, strip_exif=True)
+    with tifffile.TiffFile(kept) as tif:
+        _assert_camera_exif_tags(tif.pages[0].tags)
+    with tifffile.TiffFile(stripped) as tif:
+        assert 306 not in tif.pages[0].tags and 34665 not in tif.pages[0].tags
+
+
+def test_dng_exif_attach_supports_bigtiff(tmp_path):
+    _flat, nested = linear_dng._dng_exif_parts(_camera_exif_bytes())
+    assert nested
+    path = tmp_path / "big.dng"
+    with tifffile.TiffWriter(path, byteorder="<", bigtiff=True) as writer:
+        writer.write(np.zeros((8, 8), "<u2"), photometric="minisblack",
+                     extratags=[(50706, "B", 4, (1, 4, 0, 0), True)])
+    assert linear_dng._attach_dng_exif_ifds(path, nested)
+    with tifffile.TiffFile(path) as tif:
+        assert tif.pages[0].tags[34665].value["DateTimeOriginal"] == "2026:10:15 18:21:27"
+        assert tif.pages[0].tags[34853].value["GPSLatitudeRef"] == "N"
+
+
+def test_linear_conversion_keeps_exif_with_display_preview(tmp_path, monkeypatch):
+    source = tmp_path / "camera.raw"
+    source.write_bytes(b"non-CFA container")
+    output = tmp_path / "linear-exif.dng"
+    sensor = Sensor(flip=6)
+    sensor.raw_type = rawpy.RawType.Stack
+    sensor.extract_thumb = lambda: SimpleNamespace(
+        format=rawpy.ThumbFormat.BITMAP,
+        data=np.full((40, 80, 3), (230, 80, 30), np.uint8),
+    )
+    pixels = np.full((128, 160, 3), (7000, 11000, 14000), np.uint16)
+    metadata = linear_dng.LinearDNGMetadata(MATRIX, (0.5, 1.0, 2 / 3), "Nikon", "Nikon Synthetic")
+    with monkeypatch.context() as context:
+        context.setattr(rawpy, "RawPy", lambda: sensor)
+        context.setattr(linear_dng, "load_linear_raw", lambda _path: (pixels, metadata))
+        context.setattr(linear_dng, "_source_exif_bytes", lambda _path: _camera_exif_bytes())
+        linear_dng.convert_raw_to_dng(output, source)
+    with tifffile.TiffFile(output) as tif:
+        root = tif.pages[0]
+        _assert_camera_exif_tags(root.tags)
+        assert len(root.pages) == 1  # display preview SubIFD survives the IFD rewrite
+        np.testing.assert_array_equal(root.asarray(), pixels[:, :, ::-1])
+    assert linear_dng._linear_dng_calibration(output) == metadata
+    with open(output, "rb") as stream, rawpy.imread(stream) as raw:
+        assert raw.postprocess(output_bps=16).shape == pixels.shape
+
+
 def test_recovered_display_applies_source_transforms_with_bounded_pixels(no_preview_dng):
     from core.image_loader import decode_image
 
