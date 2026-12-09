@@ -30,3 +30,7 @@ Every merged external contribution (code, bug reports, reproduction stacks, usab
 
 - Run `python tools/verify.py arch`, `python tools/verify.py fast --changed`, and `QT_QPA_PLATFORM=offscreen pytest ...` (prefer observable behavioral tests covering cancellation, error paths, Unicode paths, and 16-bit preservation over source-text assertions).
 - Before tagging stable/beta releases, update `CHANGELOG.md` and add concise user-facing summaries in all 12 languages to `utils/release_notes.py` (see [docs/BUILD_COMMANDS.md](docs/BUILD_COMMANDS.md)).
+
+## Writing the user manuals
+
+Write the manuals (`docs/USER_MANUAL_*.md`) for a first-time everyday user, not for a specialist: lead with what to do, in short everyday sentences, and explain a technical term once in plain words where it first appears (for example alignment = lining the photos up). Keep formulas, paper details, and deep parameter/edge-case discussion in clearly marked advanced sections or the appendices, so a new user can finish a first result by following the quick-start steps alone. Keep all 12 languages' quick-start sections and Chapter 1 introductions plain and in sync, with the English and Chinese manuals as the full reference. Guarded by `tests/test_manual_plain_language.py` and `python tools/verify_manuals.py`.

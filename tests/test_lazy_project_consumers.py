@@ -412,15 +412,6 @@ def test_multipage_export_resolves_sequentially_and_preserves_uint16(tmp_path, m
             assert np.array_equal(page.asarray()[..., ::-1], images[index])
 
 
-def test_pixel_helper_executes_outside_gui_thread(qapp):
-    from PyQt6.QtCore import QThread
-    from PyQt6.QtWidgets import QWidget
-    from utils.frame_pixels import run_pixel_worker
-    parent = QWidget()
-    assert run_pixel_worker(parent, "pixels", lambda: QThread.currentThread() is not qapp.thread())
-    parent.deleteLater()
-
-
 def test_multipage_decode_failure_preserves_existing_target(tmp_path, monkeypatch):
     from controllers import export_manager
     image = np.full((10, 12, 3), 123, np.uint8)

@@ -936,8 +936,6 @@ class TestUpdateManagerState:
             qapp.processEvents()
 
 
-
-
 class TestStartupUpdateBanner:
     """A background check must be visible without opening a menu, and it must
     not nag about a version the user already dismissed.
@@ -998,6 +996,7 @@ class TestStartupUpdateBanner:
         # a newer release is a new decision
         host._show_update_banner("v10.0")
         assert host.update_banner.isVisible() is True
+
 
     def test_ready_state_flips_the_primary_action(self, qapp):
         host = self._host(qapp)

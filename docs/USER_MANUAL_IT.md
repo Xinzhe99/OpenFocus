@@ -21,9 +21,29 @@
 
 ---
 
+## Inizi da qui: la prima foto in 3 minuti
+
+Non serve leggere tutto il manuale. Inizia da questa sezione e consulta il resto solo quando ti serve.
+
+**Cosa fa OpenFocus?** Fotografi lo stesso soggetto molte volte e in ogni foto è nitida solo una piccola parte. OpenFocus trova la parte nitida di ogni foto e le combina in un'unica immagine nitida ovunque.
+
+Metti in una cartella almeno due foto dello stesso soggetto, ognuna messa a fuoco a una distanza diversa. Apri OpenFocus e, se richiesto, scegli **Inizia la prova di 3 giorni** oppure accedi. Nella schermata di benvenuto, scegli **Apri l’area di lavoro**.
+
+**Il primo risultato in 5 passaggi:**
+
+1. Trascina la cartella nell’area di lavoro, seleziona **Stack di immagini singolo (carica come un unico stack)** e fai clic su **OK**. In **Impostazioni di ridimensionamento**, lascia la scala di caricamento predefinita e fai clic su **OK**.
+2. Scegli un metodo di fusione nel pannello di destra. Per la prima volta basta il valore predefinito, **OpenFocus B**.
+3. Lascia l'allineamento (allineare le foto tra loro) sul valore predefinito, **ECC**.
+4. Fai clic su **Avvia render** e attendi il completamento.
+5. Seleziona il risultato nell'elenco di output a destra e salvalo con **File → Salva**.
+
+**Per ora puoi saltare:** le impostazioni avanzate dei capitoli 7 e 11, la spiegazione dei metodi nel capitolo 8, la riga di comando nel capitolo 14 e l'appendice.
+
+**Alcuni termini:** una singola foto si chiama **fotogramma**, un insieme di foto **pila**, allineare le foto **registrazione** e calcolare il risultato **rendering**.
+
 ## 1. Introduzione
 
-OpenFocus è un'applicazione desktop professionale per la fusione di immagini multifocus, pensata per ricercatori, ingegneri e professionisti dell'elaborazione delle immagini. Elabora sequenze di immagini messe a fuoco a piani diversi con algoritmi avanzati di registrazione e fusione, e genera immagini completamente nitide con profondità di campo totale.
+OpenFocus combina molte foto dello stesso soggetto in un'unica immagine nitida ovunque: ogni foto è nitida in una sola parte e il software unisce le parti nitide. Microscopia, foto macro di insetti e ispezione industriale usano questa tecnica, chiamata focus stacking. Per iniziare non serve capire come funziona: segui i 5 passaggi qui sopra e consulta i capitoli seguenti solo quando ti servono.
 
 ### Funzionalità principali
 

@@ -470,6 +470,22 @@ def test_imwrite_auto_dng_honours_source_exif_and_strip(tmp_path, monkeypatch):
         assert 306 not in tif.pages[0].tags and 34665 not in tif.pages[0].tags
 
 
+def test_dng_exif_budget_excludes_writer_owned_tags(tmp_path, monkeypatch):
+    from utils import image_utils
+
+    exif = Image.Exif()
+    exif[271] = "Long source camera identity" * 10
+    exif[0x8769] = {36867: "2026:10:15 18:21:27"}
+    monkeypatch.setattr(image_utils, "_EXIF_PARTS_MAX_BYTES", 24)
+    metadata = linear_dng.LinearDNGMetadata(MATRIX, (0.5, 1.0, 2 / 3), "Nikon", "Nikon Synthetic")
+    path = tmp_path / "capture.dng"
+    linear_dng.write_linear_dng(path, np.full((16, 16, 3), 1000, np.uint16), metadata, exif=exif.tobytes())
+    with tifffile.TiffFile(path) as tif:
+        tags = tif.pages[0].tags
+        assert tags[271].value == "Nikon"
+        assert tags[34665].value["DateTimeOriginal"] == "2026:10:15 18:21:27"
+
+
 def test_dng_exif_attach_supports_bigtiff(tmp_path):
     _flat, nested = linear_dng._dng_exif_parts(_camera_exif_bytes())
     assert nested

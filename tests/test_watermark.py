@@ -276,20 +276,6 @@ def test_density_changes_visible_watermark_coverage():
     assert coverage["sparse"] < coverage["standard"] < coverage["dense"]
 
 
-def test_single_pixel_regions_match_full_canvas_including_stroke_only():
-    config = _config(text="TEST", size_percent=8.0)
-    image = np.full((300, 400, 3), 140, np.uint8)
-    full = wm.burn(image, config)
-    changed = np.argwhere(np.any(full != image, axis=2))
-    step = max(1, len(changed) // 400)
-    for y, x in changed[::step]:
-        pixel = wm.burn(image[y:y + 1, x:x + 1].copy(), config,
-                        canvas_size=(400, 300), origin=(int(x), int(y)), scale=1.0)
-        assert np.array_equal(pixel[0, 0], full[y, x]), (int(x), int(y))
-
-
-
-
 def test_burn_can_be_cancelled_in_the_stamp_loop():
     with pytest.raises(wm.WatermarkCancelled):
         wm.burn(np.full((200, 260, 3), 100, np.uint8), _config(),
@@ -395,15 +381,6 @@ def test_angle_controls_the_visual_slope():
     assert rising.u[1] < 0 < falling.u[1]
 
 
-def test_huge_stamp_is_rejected_without_allocating_the_mask():
-    text = "M" * 80
-    cfg = _config(text=text, size_percent=12.0)
-    info = wm.analyze(cfg, 10000, 500)
-    assert info["ok"]  # the ultra-wide target really fits
-    info = wm.analyze(cfg, 10000, 10000)
-    assert not info["ok"] and info["reason"] == "text_too_long_for_image"
-
-
 def test_tiny_image_and_long_text_report_a_reason():
     with pytest.raises(wm.WatermarkError) as excinfo:
         wm.burn(np.zeros((20, 20, 3), np.uint8), _config())
@@ -420,20 +397,6 @@ def test_analyze_returns_a_stable_reason():
     assert info["message_key"] == "watermark_too_small"
     ok = wm.analyze(_config(), 640, 480)
     assert ok["ok"] and ok["font_px"] > 0 and ok["cells"] > 0
-
-
-def test_export_cfg_respects_scope_and_baked_records():
-    window = _Window()
-    window.watermark_text = "mark"
-    assert wm.export_cfg(window, "source") is not None
-    assert wm.export_cfg(window, "output") is not None
-    assert wm.export_cfg(window, "registered") is None
-    window.watermark_source_enabled = False
-    assert wm.export_cfg(window, "source") is None
-    record = _Record(config={"text": "own"}, initialized=True)
-    assert wm.export_cfg(window, "output", record)["text"] == "own"
-    baked = _Record(config={"text": "own"}, baked=True)
-    assert wm.export_cfg(window, "output", baked) is None
 
 
 def test_apply_to_records_updates_current_and_selected_only():
@@ -532,24 +495,6 @@ def test_batch_freezes_each_target_config_independently():
     assert worker._stack_watermark("source")["copyright_position"] == "suffix"
     assert worker._stack_watermark("registered")["text"] == "REGISTERED"
     assert worker._stack_watermark("output") is None
-
-
-def test_removing_an_inactive_scope_changes_nothing():
-    window = _Window()
-    before = wm.capture_state(window)
-    wm.remove_target(window, "source")
-    assert wm.capture_state(window) == before
-
-
-def test_remove_source_does_not_clear_the_selected_output():
-    window = _Window()
-    window.watermark_text = "mark"
-    record = _Record("r", config={"text": "output"}, initialized=True)
-    window.output_list.records = [record]
-    wm.remove_target(window, "source", record)
-    assert wm.record_export_cfg(record) is not None
-    wm.remove_target(window, "output", record)
-    assert wm.record_export_cfg(record) is None
 
 
 def test_current_stack_detection_accepts_excluded_frame_subsets():

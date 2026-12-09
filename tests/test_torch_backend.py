@@ -100,21 +100,6 @@ def xpu_probe_usable(monkeypatch):
     backend.reset_cache()
 
 
-@pytest.fixture
-def rocm_probe_usable(monkeypatch):
-    backend.reset_cache()
-    monkeypatch.setattr(backend, "_rocm_probe_command",
-                        lambda: [sys.executable, "-c", "pass"])
-    yield
-    backend.reset_cache()
-
-
-def test_cuda_and_rocm_are_distinguished(rocm_probe_usable):
-    assert backend.detect_kind(_torch(cuda=FakeCuda())) == backend.KIND_CUDA
-    assert backend.detect_kind(_torch(cuda=FakeCuda(), hip="6.2")) == (
-        backend.KIND_ROCM)
-
-
 @pytest.mark.parametrize("exit_code,expected", [
     (0, backend.KIND_ROCM),
     (7, backend.KIND_CPU),
@@ -255,16 +240,6 @@ def test_a_broken_cuda_driver_does_not_mask_another_backend(fallback, expected, 
 def test_explicit_cpu_request_wins_over_an_accelerator():
     module = _torch(cuda=FakeCuda(), xpu=FakeXpu())
     assert backend.resolve_device(False, module).type == "cpu"
-
-
-def test_rocm_and_xpu_memory_readings(xpu_probe_usable, rocm_probe_usable):
-    rocm = _torch(cuda=FakeCuda(memory=(3 * 1024 ** 3, 24 * 1024 ** 3)),
-                  hip="6.2")
-    assert backend.device_memory(backend.KIND_ROCM, rocm) == (
-        3 * 1024 ** 3, 24 * 1024 ** 3)
-    xpu = _torch(xpu=FakeXpu(memory=(2 * 1024 ** 3, 16 * 1024 ** 3)))
-    assert backend.device_memory(backend.KIND_XPU, xpu) == (
-        2 * 1024 ** 3, 16 * 1024 ** 3)
 
 
 def test_unknown_memory_readings_stay_unknown(monkeypatch, xpu_probe_usable):

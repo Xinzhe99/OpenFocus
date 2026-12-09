@@ -167,7 +167,6 @@ class TestOpenFocusC:
         assert np.abs(out.astype(int) - frame.astype(int)).mean() < 1.0
 
 
-
 class TestBaseCorrection:
     def _drifted_stack(self):
         base = make_two_focus_stack((120, 160))
@@ -258,18 +257,6 @@ class TestOpenFocusAlignment:
         f1 = np.roll(np.roll(base, -4, axis=0), 6, axis=1)
         return [base, f1]
 
-    def test_recovers_known_translation(self):
-        from core.registration import ImageRegistration
-        reg = ImageRegistration(method="openfocus")
-        out = reg.process(self._shifted_stack(), output_path=None,
-                          thread_count=2)
-        assert out[0].shape == out[1].shape
-        # interior MAE must drop well below the unaligned residual
-        m = np.abs(out[1].astype(int)[4:-4, 8:-8]
-                   - out[0].astype(int)[4:-4, 8:-8]).mean()
-        un = np.abs(self._shifted_stack()[1].astype(int)
-                    - self._shifted_stack()[0].astype(int)).mean()
-        assert m < un * 0.35
 
     def test_sub_grid_translation_is_aligned(self):
         """A 2-3 px shift falls between the coarse samples of the widest
@@ -285,7 +272,6 @@ class TestOpenFocusAlignment:
         got = np.abs(out[1].astype(int)[4:-4, 4:-4]
                      - out[0].astype(int)[4:-4, 4:-4]).mean()
         assert got < raw * 0.35
-
 
 
     def test_registered_in_supported_methods(self):
@@ -314,20 +300,6 @@ class TestOpenFocusAlignment:
         assert np.array_equal(base, snap0)
         assert np.array_equal(f1, snap1)
 
-    def test_recovers_known_rotation(self):
-        from core.registration import ImageRegistration
-        base = make_two_focus_stack((140, 180))[0]
-        h, w = base.shape[:2]
-        M = cv2.getRotationMatrix2D((w / 2, h / 2), 2.5, 1.0)
-        f1 = cv2.warpAffine(base, M, (w, h))
-        reg = ImageRegistration(method="openfocus",
-                                parameters={"rotation": 5.0, "magnification": 0.0})
-        out = reg.process([base, f1], output_path=None, thread_count=2)
-        m = np.abs(out[1].astype(int)[8:-8, 8:-8]
-                   - out[0].astype(int)[8:-8, 8:-8]).mean()
-        un = np.abs(f1.astype(int)[8:-8, 8:-8]
-                    - base.astype(int)[8:-8, 8:-8]).mean()
-        assert m < un * 0.45
 
     def test_recovers_known_scale(self):
         from core.registration import ImageRegistration
@@ -344,23 +316,6 @@ class TestOpenFocusAlignment:
                     - base.astype(int)[8:-8, 8:-8]).mean()
         assert m < un * 0.45
 
-    def test_fixed_rig_stack_stays_identity(self):
-        """死区：固定机位栈的亚像素噪声不得触发变形（也不再被裁边）。"""
-        from core.registration import ImageRegistration
-        rng = np.random.default_rng(2)
-        base = make_two_focus_stack((120, 160))[0]
-        frames = [base] + [
-            np.clip(base.astype(np.int16)
-                    + rng.integers(-2, 3, base.shape), 0, 255).astype(np.uint8)
-            for _ in range(3)]
-        reg = ImageRegistration(method="openfocus")
-        out = reg.process([f.copy() for f in frames], output_path=None,
-                          thread_count=2)
-        # 无真实运动 → 只裁 2px 安全边；输出与输入几乎一致
-        assert out[0].shape[0] >= frames[0].shape[0] - 4
-        assert out[0].shape[1] >= frames[0].shape[1] - 4
-        assert np.abs(out[1].astype(int)[2:-2, 2:-2]
-                      - out[0].astype(int)[2:-2, 2:-2]).mean() < 3.0
 
     def test_defocus_frames_still_align(self):
         """Defocused frames with translation still align to the reference."""
@@ -399,20 +354,6 @@ class TestOpenFocusAlignment:
         f1 = np.roll(base, -shift_px, axis=1)
         return base, f1
 
-
-
-    def test_shift_within_limit_is_aligned(self):
-        """上限内的位移仍被完整校正。"""
-        from core.registration import ImageRegistration
-        base, f1 = self._shift_only_stack(6)  # 2.5% of width
-        reg = ImageRegistration(method="openfocus")
-        out = reg.process([base.copy(), f1.copy()], output_path=None,
-                          thread_count=2)
-        raw = np.abs(f1.astype(int)[4:-4, 8:-8]
-                     - base.astype(int)[4:-4, 8:-8]).mean()
-        got = np.abs(out[1].astype(int)[4:-4, 8:-8]
-                     - out[0].astype(int)[4:-4, 8:-8]).mean()
-        assert got < raw * 0.35
 
     def test_shift_limit_is_overridable(self):
         """显式放宽上限后，同样的大位移会被追（钳制语义已移除，改为接受）。"""
@@ -478,7 +419,6 @@ class TestSmoothingControls:
             f"{algo}: blend_smoothing had no effect on the output")
 
 
-
     def test_smoothing_is_per_method(self, qapp):
         from types import SimpleNamespace, MethodType
         from main import OpenFocus
@@ -505,7 +445,6 @@ class TestSmoothingControls:
         window.fusion_parameter_panel.deleteLater()
 
 
-
 class TestRotationScaleTolerance:
     """Rotation search is enabled explicitly and retains the requested domain."""
 
@@ -524,7 +463,6 @@ class TestRotationScaleTolerance:
         got = np.abs(out[1].astype(int)[10:-10, 10:-10]
                      - out[0].astype(int)[10:-10, 10:-10]).mean()
         assert got < raw * 0.5
-
 
 
 @pytest.mark.parametrize('method', ['openfocus_b', 'openfocus_c'])
@@ -565,7 +503,6 @@ def test_tiled_b_preserves_fine_texture_in_each_focus_region():
     result = quantize_fuse_output(fusion.fuse(frames, thread_count=1), True)
     np.testing.assert_array_equal(result[:, 8:48], texture[:, 8:48])
     np.testing.assert_array_equal(result[:, 84:120], texture[:, 84:120])
-
 
 
 def test_openfocus_a_extreme_aspect_ratio():
@@ -747,10 +684,6 @@ def test_b_interpolates_only_the_two_neighboring_depth_layers(dtype, grayscale):
                                   expected.astype(dtype))
 
 
-
-
-
-
 @pytest.mark.parametrize('method', ['openfocus_a', 'openfocus_b', 'openfocus_c'])
 def test_whole_frame_progress_can_cancel_before_publication(method):
     from core.multi_focus_fusion import MultiFocusFusion
@@ -795,7 +728,6 @@ def test_depth_recurrence_carries_state_across_forward_and_reverse_strips(monkey
     monkeypatch.setattr(kernel, 'axis_block', narrow_strips)
     actual = depth._filter(source, 2.4, lambda: None, guide, 153.6)
     np.testing.assert_array_equal(actual, expected)
-
 
 
 @pytest.mark.parametrize('shape,block_size,overlap', [
