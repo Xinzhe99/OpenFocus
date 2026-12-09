@@ -14,6 +14,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pixel-layout tags from JPEG-sourced stacks).
 - Preserve the sanitized source EXIF in JPEG 2000 exports (JP2 EXIF UUID
   box) and in layered PSD exports (EXIF and XMP image resources).
+- Consume the update-restore marker when an in-place update starts session
+  recovery. Failed and cancelled restores leave later launches on the normal
+  startup path, including files passed on the command line.
 
 ## [2.1.6] - 2026-12-08
 
