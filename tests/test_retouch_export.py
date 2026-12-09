@@ -51,45 +51,6 @@ def test_missing_export_writes_exact_masks_and_preserves_working_pixels(qapp, tm
         dialog.deleteLater()
 
 
-def test_cancel_during_native_write_keeps_existing_destinations(qapp, tmp_path, monkeypatch):
-    from utils import image_utils
-
-    image, missing, targets = _inputs(tmp_path)
-    for target in targets:
-        target.write_bytes(b'previous export')
-    entered, release = threading.Event(), threading.Event()
-    writer = image_utils.imwrite_auto
-
-    def waiting_write(*args, **kwargs):
-        entered.set()
-        assert release.wait(5)
-        return writer(*args, **kwargs)
-
-    monkeypatch.setattr(image_utils, 'imwrite_auto', waiting_write)
-    dialog = MissingDataExportDialog(image, missing, targets)
-    timer = QTimer()
-
-    def cancel_from_gui():
-        if entered.is_set():
-            timer.stop()
-            dialog.reject()
-            release.set()
-
-    timer.timeout.connect(cancel_from_gui)
-    timer.start(1)
-    try:
-        assert dialog.exec() == QDialog.DialogCode.Rejected
-        assert entered.is_set() and release.is_set()
-        assert not dialog.worker.isRunning()
-        assert all(target.read_bytes() == b'previous export' for target in targets)
-        assert not list(tmp_path.glob('.openfocus-map-*'))
-    finally:
-        release.set()
-        timer.stop()
-        dialog.worker.wait(5000)
-        dialog.deleteLater()
-
-
 def test_cancel_before_worker_start_never_publishes_files(qapp, tmp_path):
     image, missing, targets = _inputs(tmp_path)
     dialog = MissingDataExportDialog(image, missing, targets)

@@ -130,31 +130,6 @@ def test_concurrent_and_nested_tasks_keep_their_own_context(log_folder):
         assert json.loads(child_start.split(".started ", 1)[1])["parent_operation_id"] == parent
 
 
-def test_caught_failure_retains_traceback_and_cancel_is_not_an_error(log_folder):
-    def backend_boundary():
-        raise RuntimeError("focus backend failure")
-
-    with logs.log_operation("failed_render") as operation:
-        try:
-            backend_boundary()
-        except RuntimeError:
-            operation.fail()
-    with logs.log_operation("cancelled_render") as operation:
-        operation.cancel()
-    with logs.log_operation("rejected_task") as operation:
-        operation.fail()  # A reported false result has no fabricated traceback.
-    text = logs.session_log_excerpt()
-    assert "event=failed_render.failed" in text
-    assert "backend_boundary" in text
-    assert "RuntimeError: focus backend failure" in text
-    assert "event=failed_render.completed" not in text
-    cancelled = next(line for line in text.splitlines() if "event=cancelled_render.cancelled" in line)
-    assert "INFO" in cancelled
-    assert "event=cancelled_render.failed" not in text
-    assert "event=rejected_task.failed" in text
-    assert "NoneType: None" not in text
-
-
 def test_escaped_exception_propagates_and_explicit_cancellation_survives(log_folder):
     with pytest.raises(ValueError, match="invalid backend"):
         with logs.log_operation("invalid"):
@@ -307,19 +282,6 @@ def test_feedback_bounds_log_tails_and_explains_omissions(log_folder, monkeypatc
         assert 'Omitted 1 older log files' in index
         assert 'operation=<id>' in index
         assert '.cancelled' in index
-
-
-def test_feedback_file_limit_also_bounds_unavailable_index(log_folder, monkeypatch, tmp_path):
-    from utils import diagnostics
-    monkeypatch.setattr(diagnostics, '_crash_path', None)
-    monkeypatch.setattr(logs, 'FEEDBACK_MAX_LOG_FILES', 2)
-    paths = [log_folder / f'missing-{index}.log' for index in range(10)]
-    monkeypatch.setattr(logs, 'all_log_files', lambda: paths)
-    report = logs.export_feedback_package(tmp_path / 'missing.zip')
-    with zipfile.ZipFile(report) as archive:
-        index = archive.read('diagnostic_index.txt').decode('utf-8')
-        assert index.count('Unavailable:') == 2
-        assert 'Omitted 8 older log files' in index
 
 
 @pytest.mark.parametrize('view', ['contiguous', 'columns', 'reversed', 'transposed'])

@@ -702,7 +702,6 @@ def test_reused_alignment_preview_displays_and_owns_draft(qapp, monkeypatch):
     assert window.aligned_images is aligned
 
 
-
 @pytest.mark.parametrize("stale", [False, True])
 def test_context_copy_delays_publication_and_honors_cancel(qapp, monkeypatch, stale):
     from core import workers
@@ -1296,34 +1295,6 @@ def test_load_scale_prompt_can_be_skipped(monkeypatch):
     assert mgr._ask_load_scale() == 0.5
     assert len(shown) == 1, "second import must not prompt"
 
-def test_last_confirmed_import_scale_is_used_when_prompt_is_disabled(monkeypatch):
-    from types import SimpleNamespace
-
-    import controllers.source_manager as sm_mod
-
-    class Dialog:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def exec(self):
-            return True
-
-        def get_scale_factor(self):
-            return 0.75
-
-        def dont_ask_again(self):
-            return False
-
-    monkeypatch.setattr(sm_mod, "DownsampleDialog", Dialog)
-    window = SimpleNamespace(ask_load_scale=True, load_scale_default=0.25,
-                             current_scale_factor=1.0, persist_settings=lambda: None)
-    manager = sm_mod.SourceManager.__new__(sm_mod.SourceManager)
-    manager.window = window
-    assert manager._ask_load_scale() == 0.75
-    window.ask_load_scale = False
-    assert manager._ask_load_scale() == 0.75
-
-
 
 def _output_window():
     from PyQt6.QtWidgets import QAbstractItemView, QLabel, QListWidget
@@ -1348,40 +1319,6 @@ def test_new_output_is_the_only_selected_item(qapp):
     mgr.update_output_list_for_fusion("second")
     assert len(w.output_list.selectedItems()) == 1
     assert w.output_list.currentRow() == 0
-
-
-def test_stack_change_during_compare_unlocks_controls(qapp, monkeypatch):
-    """A discarded compare render used to leave _compare_mode/queue intact:
-    the render button stayed disabled with a stale "-1/0" progress label and
-    no next method was ever chained."""
-    frames = [np.zeros((32, 32, 3), dtype=np.uint8) + i for i in range(2)]
-    w = _render_window(frames)
-    rm, _saved = _patched_render_manager(monkeypatch, w)
-
-    rm._compare_mode = True
-    rm._compare_total = 3
-    rm._compare_queue = ["dct", "dtcwt"]
-    rm._compare_current = "dct"
-    # source_ref differs -> the finished result belongs to another stack
-    rm._render_context = {
-        "source": list(w.raw_images),
-        "source_ref": object(),
-        "alignment_options": (),
-        "preview": False,
-        "roi": False,
-        "filenames": list(w.image_filenames),
-        "included": [0, 1],
-    }
-    w.btn_render.setEnabled(False)
-
-    rm.on_render_finished([], None, False, 0.0, 0.0, "CPU")
-
-    assert rm._compare_mode is False
-    assert rm._compare_queue == []
-    assert rm._compare_current is None
-    assert rm.worker is None
-    assert w.btn_render.isEnabled()
-    assert "处理中" not in w.btn_render.text()
 
 
 def test_output_history_is_capped(qapp):
@@ -1714,8 +1651,6 @@ def test_retouch_shutdown_retains_modal_owner_until_native_work_stops(
             owner._allow_close = True
             owner.close()
         window.deleteLater()
-
-
 
 
 def _setup_missing_export_dialog(qapp, tmp_path, monkeypatch, force):

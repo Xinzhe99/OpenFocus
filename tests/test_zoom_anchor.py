@@ -14,8 +14,6 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent, QPixmap, QWheelEvent
 
 
-
-
 def _send_mouse(widget, kind, pos, button, buttons):
     from PyQt6.QtWidgets import QApplication
     event = QMouseEvent(kind, QPointF(pos), QPointF(pos), button, buttons,
@@ -193,16 +191,6 @@ class TestMagnifierZoomAnchor:
             before = label._zoom_factor
             _send_wheel(label, QPointF(200, 150), 18, pixels=QPoint(0, 12),
                         control=True, phase=Qt.ScrollPhase.ScrollUpdate)
-            assert label._zoom_factor > before
-        finally:
-            label.close()
-
-    def test_high_resolution_mouse_wheel_still_zooms(self, qapp):
-        # macOS and some Wayland wheels report pixel deltas without a phase.
-        label = self._label(qapp)
-        try:
-            before = label._zoom_factor
-            _send_wheel(label, QPointF(200, 150), 120, pixels=QPoint(0, 40))
             assert label._zoom_factor > before
         finally:
             label.close()

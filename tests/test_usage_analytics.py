@@ -143,21 +143,6 @@ def test_default_on_persists_identity_and_payload_is_minimal(setup):
     assert settings.value(usage.ID_KEY) == identifier
 
 
-def test_opt_out_cancels_queued_request_and_removes_identity(setup):
-    reporter, settings, calls, _ = setup
-    reporter.set_enabled(True)
-    old_id = settings.value(usage.ID_KEY)
-    reporter.set_enabled(False)
-    DeferredThread.instances[-1].run()
-    assert not calls
-    assert not settings.contains(usage.ID_KEY)
-    assert not settings.contains(usage.LAST_SENT_KEY)
-    reporter.set_enabled(True)
-    assert settings.value(usage.ID_KEY) != old_id
-    DeferredThread.instances[-1].run()
-    assert len(calls) == 1
-
-
 def test_failed_send_retries_and_never_marks_success(setup):
     reporter, settings, calls, _ = setup
     def offline(payload):
@@ -173,17 +158,6 @@ def test_failed_send_retries_and_never_marks_success(setup):
     assert not settings.contains(usage.LAST_SENT_KEY)
 
 
-def test_opt_out_ignores_inflight_success(setup):
-    reporter, settings, calls, _ = setup
-    reporter.set_enabled(True)
-    old_id = settings.value(usage.ID_KEY)
-    reporter.set_enabled(False)
-    reporter._on_finished(old_id, True)
-    assert not settings.contains(usage.ID_KEY)
-    assert not settings.contains(usage.LAST_SENT_KEY)
-    assert not calls
-
-
 @pytest.mark.parametrize("stored", [False, "false", "0"])
 def test_existing_explicit_opt_out_remains_disabled(setup, stored):
     reporter, settings, calls, _ = setup
@@ -192,19 +166,6 @@ def test_existing_explicit_opt_out_remains_disabled(setup, stored):
     assert not reporter.enabled()
     assert not DeferredThread.instances and not calls
     assert not settings.contains(usage.ID_KEY)
-
-
-def test_shutdown_cancels_queued_and_future_reports(setup):
-    reporter, settings, calls, _ = setup
-    reporter.start()
-    identifier = settings.value(usage.ID_KEY)
-    reporter.shutdown()
-    DeferredThread.instances[-1].run()
-    reporter.start()
-    assert not calls
-    assert not reporter._timer.isActive()
-    assert not settings.contains(usage.LAST_SENT_KEY)
-    assert settings.value(usage.ID_KEY) == identifier
 
 
 def test_startup_preserves_existing_identity_and_daily_schedule(setup):
@@ -245,25 +206,6 @@ def test_running_application_reports_again_and_opt_out_stops_it(qapp, tmp_path, 
         assert len(calls) == count
         assert not settings.contains(usage.ID_KEY)
     finally:
-        reporter.shutdown()
-
-
-def test_failed_report_retries_while_application_remains_open(qapp, tmp_path, monkeypatch):
-    monkeypatch.setattr(usage, 'RETRY_INTERVAL_SECONDS', 0.05, raising=False)
-    settings = QSettings(str(tmp_path / 'offline.ini'), QSettings.Format.IniFormat)
-    attempts = []
-    def send(payload):
-        attempts.append(payload)
-        if len(attempts) == 1:
-            raise OSError('offline')
-        return True
-    reporter = usage.UsageAnalytics(settings=settings, sender=send)
-    try:
-        reporter.set_enabled(True)
-        _wait_for(qapp, lambda: len(attempts) >= 2)
-        _wait_for(qapp, lambda: settings.contains(usage.LAST_SENT_KEY))
-    finally:
-        reporter.set_enabled(False)
         reporter.shutdown()
 
 

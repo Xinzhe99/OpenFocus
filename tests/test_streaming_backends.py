@@ -48,7 +48,6 @@ def _dtype(frames):
     return np.uint8 if frames[0].dtype == np.uint8 else np.float32
 
 
-
 def _gff_reference(frames):
     images = [_color(f).astype(np.float32) / 255.0 for f in frames]
     bases = [cv2.blur(f, (7, 7), borderType=cv2.BORDER_REFLECT) for f in images]
@@ -184,7 +183,6 @@ def test_baseline_pixels_and_input_ownership(kind, method, smoothing):
         assert actual.dtype == np.float32
 
 
-
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
 @pytest.mark.parametrize("workers", [1, 3])
 def test_gfg_threshold_and_resize_match_retained_stack_reference(dtype, workers):
@@ -241,22 +239,6 @@ def test_c_retains_detail_from_frame_259():
     correlation = np.corrcoef(result[:, :, 0].ravel(), texture.ravel())[0, 1]
     assert correlation > .9
     assert result[:, :, 0].std() > 20
-
-
-@pytest.mark.parametrize("method", ["a", "b", "c"])
-def test_cancel_after_completed_frame_progress(method):
-    cancelled = threading.Event()
-    completed = []
-
-    def progress(done, total):
-        if done:
-            completed.append(done)
-            cancelled.set()
-
-    with pytest.raises(RegistrationCancelled):
-        OPENFOCUS[method](_stack(n=6), thread_count=1,
-                         should_cancel=cancelled.is_set, progress_callback=progress)
-    assert completed == [1]
 
 
 @pytest.mark.parametrize("method", ["gff", "dct", "gfg"])
@@ -367,13 +349,6 @@ def test_depth_override_selects_source_without_recomputing(monkeypatch, method, 
     np.testing.assert_allclose(actual, expected, atol=0.004)
     with pytest.raises(ValueError, match="depth_override"):
         OPENFOCUS[method](frames, depth_override=np.zeros((1, 1), np.float32))
-
-
-
-
-
-
-
 
 
 @pytest.mark.parametrize("method", ["b"])

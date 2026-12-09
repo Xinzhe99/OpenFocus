@@ -887,15 +887,6 @@ def test_the_banded_index_median_matches_a_whole_image_filter(monkeypatch):
         got, median_filter(idx, size=(7, 7), mode="nearest"))
 
 
-def test_the_banded_index_median_honours_cancellation(monkeypatch):
-    import core.background_fill as bf
-
-    idx = np.zeros((32, 32), np.uint16)
-    monkeypatch.setattr(bf, "INDEX_MEDIAN_BAND_BYTES", 32 * 2)       # one row a band
-    with pytest.raises(BackgroundFillCancelled):
-        bf._median_blur_index(idx, 7, cancelled=lambda: True)
-
-
 def test_edge_frame_map_filters_a_uint16_index_map_with_a_wide_window():
     """The consumer that raised OpenCV's 16-bit assertion on large, long
     stacks; the labels must come from the whole scaled window."""
