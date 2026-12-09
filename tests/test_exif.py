@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import builtins
+from contextlib import contextmanager
 import struct
 
 import cv2
@@ -184,6 +185,106 @@ def test_16bit_export_keeps_depth_pixels_and_exif(tmp_path, monkeypatch, ext, sh
     sub = ex.get_ifd(0x8769)
     assert float(sub[0x829D]) == 3.5 and float(sub[0x9403]) == -1.5
     assert ex.get_ifd(0x8825)[3] == "W"
+
+
+def test_webp_export_sanitizes_source_exif_like_png_tiff(tmp_path, monkeypatch):
+    # Loader bytes for a JPEG source are unsanitized (MakerNote, source
+    # pixel-layout tags); PNG/TIFF/JPEG exports drop those, WebP must too.
+    monkeypatch.setattr(image_utils, "SOURCE_EXIF", _camera_exif().tobytes())
+    for params in ([], [cv2.IMWRITE_WEBP_QUALITY, 100]):
+        p = str(tmp_path / f"fused-{len(params)}.webp")
+        assert image_utils.imwrite_auto(p, _blocks(), params)
+        ex = _read_back(p)
+        assert ex[271] == "OM Digital Solutions" and ex[274] == 1
+        assert 256 not in ex and 273 not in ex
+        sub = ex.get_ifd(0x8769)
+        assert sub[0x9003] == "2026:10:15 18:21:27"
+        assert 0x927C not in sub
+        assert ex.get_ifd(0x8825)[3] == "W"
+
+
+def _jp2_exif_tiff(path):
+    data = path.read_bytes()
+    pos = 0
+    while pos + 8 <= len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind = data[pos + 4:pos + 8]
+        header = 16 if length == 1 else 8
+        if length == 1:
+            length = struct.unpack(">Q", data[pos + 8:pos + 16])[0]
+        elif length == 0:
+            length = len(data) - pos
+        if length < header:
+            break
+        if kind == b"uuid" and data[pos + header:pos + header + 16] == b"JpgTiffExif->JP2":
+            return data[pos + header + 16:pos + length]
+        pos += length
+    return b""
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_jp2_export_preserves_sanitized_exif_in_uuid_box(tmp_path, monkeypatch, dtype):
+    monkeypatch.setattr(image_utils, "SOURCE_EXIF", _camera_exif().tobytes())
+    img = _blocks().astype(dtype) * (257 if dtype == np.uint16 else 1)
+    kept = tmp_path / f"fused-{dtype.__name__}.jp2"
+    stripped = tmp_path / f"stripped-{dtype.__name__}.jp2"
+    assert image_utils.imwrite_auto(str(kept), img)
+    assert image_utils.imwrite_auto(str(stripped), img, strip_exif=True)
+    tiff = _jp2_exif_tiff(kept)
+    assert tiff
+    ex = Image.Exif()
+    ex.load(b"Exif\x00\x00" + tiff)
+    assert ex[271] == "OM Digital Solutions"
+    assert ex.get_ifd(0x8769)[0x9003] == "2026:10:15 18:21:27"
+    assert 0x927C not in ex.get_ifd(0x8769)
+    assert ex.get_ifd(0x8825)[3] == "W"
+    assert not _jp2_exif_tiff(stripped)
+    np.testing.assert_array_equal(cv2.imread(str(kept), cv2.IMREAD_UNCHANGED), img)
+
+
+def test_jp2_exif_partial_write_keeps_previous_export(tmp_path, monkeypatch):
+    path = tmp_path / "existing.jp2"
+    path.write_bytes(b"previous")
+
+    @contextmanager
+    def fail_uuid_write(part, mode):
+        with builtins.open(part, mode) as stream:
+            write = stream.write
+
+            def write_until_exif(data):
+                if data[4:24] == b"uuidJpgTiffExif->JP2":
+                    write(data[:20])
+                    raise OSError("EXIF write failed")
+                return write(data)
+
+            stream.write = write_until_exif
+            yield stream
+
+    monkeypatch.setattr(image_utils, "open", fail_uuid_write, raising=False)
+    with pytest.raises(OSError, match="EXIF write failed"):
+        image_utils.imwrite_auto(path, _blocks(), exif=_camera_exif().tobytes(), raise_on_error=True)
+    assert path.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize(("extension", "params"), [
+    (".webp", None), (".webp", [cv2.IMWRITE_WEBP_QUALITY, 100]), (".jp2", None),
+])
+def test_unserializable_exif_does_not_block_image_export(tmp_path, extension, params):
+    # The input IFD calls Make a float. EXIF requires that tag to be ASCII.
+    exif = b"Exif\0\0II*\0" + struct.pack("<IHHHIfI", 8, 1, 271, 11, 1, 1.25, 0)
+    path = tmp_path / f"output{extension}"
+    image = _blocks()
+    profile = image_utils.srgb_icc_profile() if extension == ".webp" else b""
+    assert image_utils.imwrite_auto(path, image, params, exif=exif, icc_profile=profile)
+    with Image.open(path) as saved:
+        saved.load()
+        assert saved.size == (image.shape[1], image.shape[0])
+        assert not saved.getexif()
+        if profile:
+            assert saved.info['icc_profile'] == profile
+    if extension == ".jp2":
+        assert not _jp2_exif_tiff(path)
 
 
 def test_gps_stub_dropped_and_empty_exif_writes_plain_file(monkeypatch, tmp_path):

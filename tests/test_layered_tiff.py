@@ -1,5 +1,7 @@
 """Layered output retains processed pixels, geometry, masks and composite."""
 import os
+from contextlib import contextmanager
+
 import cv2
 
 import numpy as np
@@ -106,6 +108,38 @@ def test_admission_and_cancellation_keep_existing_file(tmp_path, monkeypatch):
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_partial_exif_ifd_pointer_write_preserves_existing_file(tmp_path, monkeypatch):
+    from utils import image_utils
+
+    _admit_layered(monkeypatch)
+    image, context = _context(np.uint8)
+    path = tmp_path / 'existing.tif'
+    path.write_bytes(b'previous')
+    exif = Image.Exif()
+    exif[0x8769] = {36867: '2026:10:15 18:21:27'}
+
+    @contextmanager
+    def fail_ifd_pointer(part, mode):
+        with open(part, mode) as stream:
+            write = stream.write
+
+            def write_until_exif(data):
+                if stream.tell() == 4 and len(data) == 4 and int.from_bytes(data, 'little') > 8:
+                    write(data[:2])
+                    raise OSError('IFD pointer write failed')
+                return write(data)
+
+            stream.write = write_until_exif
+            yield stream
+
+    monkeypatch.setattr(layered_tiff, 'open', fail_ifd_pointer, raising=False)
+    monkeypatch.setattr(image_utils, 'open', fail_ifd_pointer, raising=False)
+    with pytest.raises(OSError, match='IFD pointer write failed'):
+        layered_tiff.export_layered_tiff(path, image, context, exif=exif.tobytes())
+    assert path.read_bytes() == b'previous'
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_unsupported_layer_names_and_missing_sources_fail(tmp_path, monkeypatch):
     _admit_layered(monkeypatch)
     image, context = _context(np.uint8)
@@ -130,6 +164,39 @@ def test_export_preserves_rgb_profile_and_rejects_excess_frames(tmp_path, monkey
     context.frames = context.frames * 129
     with pytest.raises(ValueError, match='Too many'):
         layered_tiff.export_layered_tiff(tmp_path / 'too-many.tif', image, context)
+
+
+def test_layered_tiff_preserves_source_exif(tmp_path, monkeypatch):
+    from psdtags import TiffImageSourceData
+    import tifffile
+
+    _admit_layered(monkeypatch)
+    image, context = _context(np.uint8)
+    ex = Image.Exif()
+    ex.endian = '<'
+    ex[271] = 'Canon'
+    ex[272] = 'Canon EOS R6'
+    ex[306] = '2026:10:15 18:21:27'
+    ex[0x8769] = {0x9003: '2026:10:15 18:21:27', 0x8827: 400, 0x927C: b'Holder'}
+    ex[0x8825] = {1: 'N', 2: (48.0, 2.0, 22.4), 3: 'W', 4: (123.0, 26.0, 0.45)}
+    path = tmp_path / 'exif.tif'
+    layered_tiff.export_layered_tiff(path, image, context, exif=ex.tobytes())
+    with tifffile.TiffFile(path) as tif:
+        page = tif.pages[0]
+        assert page.tags[271].value == 'Canon'
+        assert page.tags[306].value == '2026:10:15 18:21:27'
+        exif_tags = page.tags[34665].value
+        assert exif_tags['DateTimeOriginal'] == '2026:10:15 18:21:27'
+        assert exif_tags['ISOSpeedRatings'] == 400
+        assert 'MakerNote' not in exif_tags
+        assert page.tags[34853].value['GPSLatitudeRef'] == 'N'
+        np.testing.assert_array_equal(tif.asarray(), image[..., ::-1])
+    # The PSD source-data payload kept its offset through the IFD rewrite.
+    assert len(TiffImageSourceData.fromtiff(path).layers.layers) == 3
+    plain = tmp_path / 'plain.tif'
+    layered_tiff.export_layered_tiff(plain, image, context)
+    with tifffile.TiffFile(plain) as tif:
+        assert 34665 not in tif.pages[0].tags and 306 not in tif.pages[0].tags
 
 
 @pytest.mark.parametrize('kind', ['path', 'string', 'hardlink'])

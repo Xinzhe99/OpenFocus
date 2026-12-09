@@ -503,6 +503,43 @@ def test_layered_psd_keeps_frozen_annotations_and_editable_sources(qapp, monkeyp
         assert raw[saved_start:saved_start + source_size] == prior[prior_start:prior_start + source_size]
 
 
+@pytest.mark.parametrize('strip_exif', [False, True])
+def test_batch_result_psd_uses_saved_exif_and_honors_strip(qapp, monkeypatch, tmp_path, strip_exif):
+    from PIL import Image
+    from controllers.label_manager import LabelManager
+    from tests.test_pro_exports_icc_labels import _psd_image_resources
+
+    image = np.full((24, 32, 3), (30, 60, 90), np.uint8)
+    exif = Image.Exif()
+    exif[271] = 'OpenCam'
+    exif[0x8769] = {36867: '2026:11:27 14:30:00'}
+    batch_path = tmp_path / 'batch.png'
+    Image.fromarray(image).save(batch_path, exif=exif.tobytes())
+    path = tmp_path / 'output.psd'
+    with _host_window(qapp) as window:
+        window.label_manager = LabelManager(window)
+        window.strip_exif_on_export = strip_exif
+        monkeypatch.setattr(window.output_manager, 'display_specific_fusion_result', lambda _: None)
+        assert window.output_manager.add_batch_outputs([str(batch_path)]) == 1
+        record = window.output_manager.record_for_item(window.output_list.item(0))
+        monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *args, **kwargs: None)
+        errors = []
+        monkeypatch.setattr('controllers.export_manager.show_error_box', lambda *args: errors.append(args))
+        window.export_manager.export_layered_psd(record, record, str(path))
+        _wait_for_export(qapp, lambda: window.export_manager.psd_worker)
+        assert not errors
+    resources = _psd_image_resources(path.read_bytes())
+    if strip_exif:
+        assert 1058 not in resources and 1060 not in resources
+    else:
+        saved_exif = Image.Exif()
+        saved_exif.load(b'Exif\0\0' + resources[1058])
+        assert saved_exif.get_ifd(0x8769)[36867] == '2026:11:27 14:30:00'
+        assert b'2026-11-27T14:30:00' in resources[1060]
+    with Image.open(path) as saved:
+        np.testing.assert_array_equal(np.asarray(saved.convert('RGB')), image)
+
+
 def test_image_save_and_drag_refuse_unreadable_scale_bar(qapp, monkeypatch, tmp_path):
     from locales import trans
 
