@@ -16,7 +16,7 @@
     "menu": "Menu"
   },
   "hero": {
-    "title": "A ogni pixel<br>il suo scatto più nitido.",
+    "title": "Una nuova era<br>per le workstation<br>professionali di<br>focus stacking.",
     "lede": "In una serie di scatti con piani di messa a fuoco diversi, ogni foto è nitida solo in parte. OpenFocus allinea gli scatti, individua quello più nitido per ogni pixel e li fonde in un’unica immagine, per la macrofotografia, la microscopia e l’ispezione industriale.",
     "chips": [
       "11 metodi di fusione",
@@ -200,7 +200,7 @@
     "optout_body": "Se preferisci non comparire nell’elenco o vuoi essere citato in un altro modo, lascia un commento nell’issue GitHub collegata o scrivi a support@openfocus.top. Aggiorneremo l’elenco al più presto."
   },
   "footer": {
-    "tagline": "A ogni pixel il suo scatto più nitido.",
+    "tagline": "Una nuova era per le workstation professionali di focus stacking.",
     "copyright": "© 2026 OpenFocus Contributors",
     "app_license": "Licenza Apache 2.0",
     "model_licenses": "Licenze di terze parti",

@@ -386,9 +386,9 @@ referenced key is missing.
   when JavaScript is available. It shows the Linux x86-64 desktop download and
   version-specific extraction commands when that release includes the archive.
   The Linux CLI follows the separate PyPI release channel.
-- The English and Chinese slogans are intentionally different: the English
-  line is "Every pixel, its sharpest frame."; the Chinese line is
-  "每一像素，皆取自最清晰的一帧。"
+- Both locales use the same slogan: the English line is "A new era for
+  professional focus stacking workstations."; the Chinese line is
+  "专业级景深堆栈工作站的新纪元。"
 
 ---
 

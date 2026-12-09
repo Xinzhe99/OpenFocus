@@ -6,7 +6,7 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>すべてのピクセルに、最も鮮明なフレームを。</strong></p>
+<p align="center"><strong>プロ向けの深度合成ワークステーションの新時代。</strong></p>
 
 <p align="center">
   11種類の融合アルゴリズム、5つの位置合わせモード、リアルタイムのライブプレビュー、3D深度サーフェス、ソース固定レタッチを備えた、マクロ・顕微鏡・産業用スタック向けアプリ。全工程16ビット、ヘッドレスCLI、12言語UI対応。

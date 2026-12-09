@@ -6,7 +6,7 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>每一像素，皆取自最清晰的一帧。</strong></p>
+<p align="center"><strong>专业级景深堆栈工作站的新纪元。</strong></p>
 
 <p align="center">
   十一种融合算法、五种配准选项、交互式实时预览、3D 深度曲面与源帧修饰工作区——为微距、显微与工业图像栈打造。端到端 16 位处理、无界面 CLI，界面支持十二种语言。

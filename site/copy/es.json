@@ -16,7 +16,7 @@
     "menu": "Menú"
   },
   "hero": {
-    "title": "La toma más nítida<br>para cada píxel.",
+    "title": "Una nueva era para<br>las estaciones de trabajo<br>profesionales de<br>focus stacking.",
     "lede": "En una serie de enfoque, cada toma capta con nitidez solo una parte de la escena. OpenFocus alinea las tomas, determina cuál es la más nítida en cada píxel y las combina en una sola imagen. Para fotografía macro, microscopía e inspección industrial.",
     "chips": [
       "11 métodos de fusión",
@@ -200,7 +200,7 @@
     "optout_body": "Si prefieres salir de la lista o quieres que te mencionemos de otra manera, deja un comentario en la incidencia de GitHub enlazada o escribe a support@openfocus.top y lo actualizaremos pronto."
   },
   "footer": {
-    "tagline": "La toma más nítida para cada píxel.",
+    "tagline": "Una nueva era para las estaciones de trabajo profesionales de focus stacking.",
     "copyright": "© 2026 Colaboradores de OpenFocus",
     "app_license": "Licencia Apache 2.0",
     "model_licenses": "Licencias de terceros",

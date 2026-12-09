@@ -6,7 +6,7 @@
 
 <h1 align="center">OpenFocus</h1>
 
-<p align="center"><strong>Elke pixel, het scherpste frame.</strong></p>
+<p align="center"><strong>Een nieuw tijdperk voor professionele focus-stacking-workstations.</strong></p>
 
 <p align="center">
   Elf fusie-algoritmen, vijf uitlijningsmodi, interactieve Live Preview, 3D-diepteoppervlakken en brongebonden retouche voor macro, microscopie en industrie — 16-bit van begin tot eind, headless CLI en UI in twaalf talen.

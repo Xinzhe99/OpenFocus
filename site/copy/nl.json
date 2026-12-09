@@ -16,7 +16,7 @@
     "menu": "Menu"
   },
   "hero": {
-    "title": "Voor elke pixel<br>de scherpste opname.",
+    "title": "Een nieuw tijdperk<br>voor professionele<br>focus-stacking-workstations.",
     "lede": "In een focusstack is elke opname maar deels scherp. OpenFocus lijnt de opnamen uit, bepaalt voor elke pixel welke opname het scherpst is en voegt alles samen tot één beeld. Voor macrofotografie, microscopie en industriële inspectie.",
     "chips": [
       "11 fusiemethoden",
@@ -200,7 +200,7 @@
     "optout_body": "Wil je uit de lijst of wil je dat we je anders vermelden, reageer dan op het gekoppelde GitHub-issue of mail naar support@openfocus.top. We passen de vermelding zo snel mogelijk aan."
   },
   "footer": {
-    "tagline": "Voor elke pixel de scherpste opname.",
+    "tagline": "Een nieuw tijdperk voor professionele focus-stacking-workstations.",
     "copyright": "© 2026 OpenFocus Contributors",
     "app_license": "Apache 2.0-licentie",
     "model_licenses": "Licenties van derden",
