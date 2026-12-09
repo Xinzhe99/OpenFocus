@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import threading
 from typing import Any, Optional
 
 from PyQt6.QtCore import QSettings
@@ -179,34 +180,42 @@ _PERSISTED_FIELDS = {
 }
 
 _settings_singleton = None
+# Render workers first read settings from several RAW decode threads at once.
+# Two QSettings built concurrently for the same user file can corrupt the heap.
+_settings_singleton_lock = threading.Lock()
 
 
 def get_settings() -> QSettings:
     """Process-wide QSettings singleton."""
     global _settings_singleton
-    if _settings_singleton is None:
-        if os.environ.get("OPENFOCUS_DATA_DIR"):
-            data_dir = app_paths.user_data_dir()
-            data_dir.mkdir(parents=True, exist_ok=True)
-            _settings_singleton = QSettings(str(data_dir / "settings.ini"), QSettings.Format.IniFormat)
-        elif app_paths.is_portable_mode():
-            _settings_singleton = QSettings(
-                os.path.join(app_paths.portable_data_dir(), "settings.ini"), QSettings.Format.IniFormat)
-        else:
-            _settings_singleton = QSettings(
-                QSettings.Format.IniFormat, QSettings.Scope.UserScope, ORGANIZATION, APPLICATION)
-    return _settings_singleton
+    settings = _settings_singleton
+    if settings is not None:
+        return settings
+    with _settings_singleton_lock:
+        if _settings_singleton is None:
+            if os.environ.get("OPENFOCUS_DATA_DIR"):
+                data_dir = app_paths.user_data_dir()
+                data_dir.mkdir(parents=True, exist_ok=True)
+                _settings_singleton = QSettings(str(data_dir / "settings.ini"), QSettings.Format.IniFormat)
+            elif app_paths.is_portable_mode():
+                _settings_singleton = QSettings(
+                    os.path.join(app_paths.portable_data_dir(), "settings.ini"), QSettings.Format.IniFormat)
+            else:
+                _settings_singleton = QSettings(
+                    QSettings.Format.IniFormat, QSettings.Scope.UserScope, ORGANIZATION, APPLICATION)
+        return _settings_singleton
 
 
 def reset_settings_singleton() -> None:
     """Drop the cached QSettings so the next get_settings() re-reads disk."""
     global _settings_singleton
-    if _settings_singleton is not None:
-        try:
-            _settings_singleton.sync()
-        except Exception:
-            pass
-    _settings_singleton = None
+    with _settings_singleton_lock:
+        if _settings_singleton is not None:
+            try:
+                _settings_singleton.sync()
+            except Exception:
+                pass
+        _settings_singleton = None
 
 
 def _sync_checked(settings: QSettings) -> None:
