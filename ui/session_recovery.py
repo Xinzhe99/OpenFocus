@@ -67,6 +67,41 @@ def prompt_crash_recovery(parent):
         box.deleteLater()
 
 
+def restore_after_update(window, restore_hint: str) -> bool:
+    """Reopen the snapshot written before an in-place update; True when a restore started.
+
+    The marker is cleared whether or not the snapshot loads. A marker left behind
+    would make a later launch reopen whatever session was last saved, as if an
+    update had just been applied, and skip the files given on the command line.
+    """
+    from utils.project_file import apply_project
+    if (state := recovery.load_snapshot_state()) is None:
+        _log.warning("update restore requested but no valid snapshot exists")
+        recovery.clear_pending_restore()
+        return False
+    document = state.get('recovery_document')
+
+    def _restored_ok():
+        window.project_path = (document.get('project_path') or None) if document else (restore_hint or None)
+        window._project_dirty = document['dirty'] if document else True
+        window._update_project_title()
+        recovery.clear_pending_restore()
+        window._show_status_message(trans.t('update_restored_session'), 8000)
+        _log.info("restored the session after an update (%s)", window.project_path)
+
+    def _restored_failed(reason: str):
+        _log.warning("update restore failed: %s", reason)
+        recovery.clear_pending_restore()
+        show_warning_box(window, trans.t('update_check_failed_title'), trans.t('update_restore_failed'))
+
+    try:
+        apply_project(window, state, on_loaded=_restored_ok, on_error=_restored_failed)
+        return True
+    except Exception as exc:
+        _restored_failed(str(exc))
+        return False
+
+
 def restore_crash_session(window):
     """Offer recovery and start replay with the main window's load controls."""
     sm = window.source_manager
