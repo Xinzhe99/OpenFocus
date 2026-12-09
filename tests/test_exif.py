@@ -202,6 +202,46 @@ def test_webp_export_sanitizes_source_exif_like_png_tiff(tmp_path, monkeypatch):
         assert ex.get_ifd(0x8825)[3] == "W"
 
 
+def _jp2_exif_tiff(path):
+    data = path.read_bytes()
+    pos = 0
+    while pos + 8 <= len(data):
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind = data[pos + 4:pos + 8]
+        header = 16 if length == 1 else 8
+        if length == 1:
+            length = struct.unpack(">Q", data[pos + 8:pos + 16])[0]
+        elif length == 0:
+            length = len(data) - pos
+        if length < header:
+            break
+        if kind == b"uuid" and data[pos + header:pos + header + 16] == b"JpgTiffExif->JP2":
+            return data[pos + header + 16:pos + length]
+        pos += length
+    return b""
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_jp2_export_preserves_sanitized_exif_in_uuid_box(tmp_path, monkeypatch, dtype):
+    monkeypatch.setattr(image_utils, "SOURCE_EXIF", _camera_exif().tobytes())
+    img = _blocks().astype(dtype) * (257 if dtype == np.uint16 else 1)
+    kept = tmp_path / f"fused-{dtype.__name__}.jp2"
+    stripped = tmp_path / f"stripped-{dtype.__name__}.jp2"
+    assert image_utils.imwrite_auto(str(kept), img)
+    assert image_utils.imwrite_auto(str(stripped), img, strip_exif=True)
+    tiff = _jp2_exif_tiff(kept)
+    assert tiff
+    ex = Image.Exif()
+    ex.load(b"Exif\x00\x00" + tiff)
+    assert ex[271] == "OM Digital Solutions"
+    assert ex.get_ifd(0x8769)[0x9003] == "2026:10:15 18:21:27"
+    assert 0x927C not in ex.get_ifd(0x8769)
+    assert ex.get_ifd(0x8825)[3] == "W"
+    assert not _jp2_exif_tiff(stripped)
+    with Image.open(kept) as decoded:  # appended box must not disturb decoding
+        assert decoded.size == (img.shape[1], img.shape[0])
+
+
 def test_gps_stub_dropped_and_empty_exif_writes_plain_file(monkeypatch, tmp_path):
     ex = _camera_exif()
     ex[0x8825] = {0: b"\x02\x03\x00\x00", 1: "N", 3: "W"}

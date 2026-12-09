@@ -318,13 +318,31 @@ def _try_cv2_jp2(handle, work: np.ndarray, params: Optional[list], should_cancel
     return False
 
 
-def _write_jp2(handle, image: np.ndarray, params: Optional[list], profile: bytes, should_cancel) -> None:
+# JPEG 2000 EXIF is a UUID box whose 16-byte identifier is followed by a
+# TIFF stream (byte order, magic, then the IFD chain).
+_JP2_EXIF_UUID = b"JpgTiffExif->JP2"
+
+
+def _append_jp2_exif_box(handle, exif_tiff: bytes) -> None:
+    if not exif_tiff:
+        return
+    try:
+        handle.seek(0, os.SEEK_END)
+        handle.write(struct.pack(">I", len(exif_tiff) + 24) + b"uuid" + _JP2_EXIF_UUID + exif_tiff)
+    except (AttributeError, OSError, ValueError):
+        from utils.logging_setup import get_logger
+        get_logger(__name__).debug("JP2 EXIF box append failed", exc_info=True)
+
+
+def _write_jp2(handle, image: np.ndarray, params: Optional[list], profile: bytes, should_cancel,
+               exif_tiff: bytes = b"") -> None:
     """Encode an image as JPEG 2000 (`.jp2`) via Pillow OpenJPEG with OpenCV fallback."""
     _check_write_cancelled(should_cancel)
     if _pil_feature("jpg_2000"):
         work = image
         if work.dtype == np.uint16 and work.ndim == 3 and min(work.shape[:2]) >= 32:
             if _try_cv2_jp2(handle, work, params, should_cancel):
+                _append_jp2_exif_box(handle, exif_tiff)
                 return
             work = to_display_uint8(work)
         elif work.dtype not in (np.uint8, np.uint16):
@@ -342,12 +360,14 @@ def _write_jp2(handle, image: np.ndarray, params: Optional[list], profile: bytes
             save_kw["icc_profile"] = profile
         try:
             pil_img.save(handle, **save_kw)
+            _append_jp2_exif_box(handle, exif_tiff)
         finally:
             pil_img.close()
         return
     work = image if image.dtype in (np.uint8, np.uint16) else to_display_uint8(image)
     if not _try_cv2_jp2(handle, work, params, should_cancel):
         raise ImageWriteError("jp2_unavailable", "JPEG 2000 codec is unavailable in this environment.")
+    _append_jp2_exif_box(handle, exif_tiff)
 
 
 def imwrite_float_tiff(path: str, image: np.ndarray, metadata: dict, *, should_cancel=None) -> bool:
@@ -1363,6 +1383,10 @@ def imwrite_auto(
     if ext == ".webp" and embed:
         webp_meta = export_exif(embed)
         webp_exif = webp_meta.tobytes() if webp_meta else b""
+    jp2_exif = b""
+    if ext == ".jp2" and embed:
+        jp2_meta = export_exif(embed)
+        jp2_exif = jp2_meta.tobytes()[6:] if jp2_meta else b""
     if pages is not None:
         if image is not None or ext not in ('.tif', '.tiff'):
             raise ValueError('TIFF pages require a TIFF destination and no single image')
@@ -1411,7 +1435,7 @@ def imwrite_auto(
         webp_written, p = False, params or []
         with open(part, 'wb') as handle:
             if ext == '.jp2':
-                _write_jp2(handle, image, params, profile, should_cancel)
+                _write_jp2(handle, image, params, profile, should_cancel, jp2_exif)
             elif ext == '.png' and _try_fast_png_encode(handle, image, p, meta, profile, should_cancel):
                 pass
             elif bounded and ext == '.png':
