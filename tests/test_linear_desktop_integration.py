@@ -390,3 +390,31 @@ def test_worker_resolves_scale_bar_against_developed_pixels(monkeypatch, tmp_pat
     expected_color = 0 if expected.mean() > 32767 else 65535
     np.testing.assert_allclose(develop_linear(raw, metadata)[1, 1], expected_color, atol=5)
     np.testing.assert_array_equal(raw[2:, 2:], image[2:, 2:])
+
+
+@pytest.mark.parametrize('strip_exif', [False, True])
+def test_linear_dng_worker_writes_record_source_exif(tmp_path, strip_exif):
+    import tifffile
+    from PIL import Image
+    from controllers import output_manager as output
+
+    ex = Image.Exif()
+    ex.endian = '<'
+    ex[306] = '2026:10:15 18:21:27'
+    ex[0x8769] = {0x9003: '2026:10:15 18:21:27', 0x8827: 400}
+    record = OutputRecord.create(np.full((8, 8, 3), 1000, np.uint16), 'result', context=SimpleNamespace(
+        linear_dng_metadata=_metadata(), source_paths=(), source_exif=ex.tobytes()))
+    manager = OutputManager(SimpleNamespace(strip_exif_on_export=strip_exif))
+    path = tmp_path / 'worker.dng'
+    worker = output.LinearDngExportWorker(
+        str(path), record, None, {'labels': False, 'scale': False, 'watermark': False},
+        exif=manager._record_export_exif(record))
+    finished = []
+    worker.completed.connect(lambda ok, message: finished.append((ok, message)))
+    worker.run()
+    assert finished and finished[0][0], finished
+    with tifffile.TiffFile(path) as tif:
+        assert (306 in tif.pages[0].tags) == (not strip_exif)
+        if not strip_exif:
+            assert tif.pages[0].tags[34665].value['DateTimeOriginal'] == '2026:10:15 18:21:27'
+            assert tif.pages[0].tags[34665].value['ISOSpeedRatings'] == 400
