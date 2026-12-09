@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import io
 import os
+import re
 import struct
 import tempfile
 from typing import Callable, Iterable, Optional, Sequence, Tuple
@@ -13,7 +14,7 @@ import cv2
 import numpy as np
 
 from utils.file_modes import apply_destination_mode
-from utils.image_utils import export_exif, to_display_uint8
+from utils.image_utils import _serialize_export_exif, export_exif, to_display_uint8
 from utils.layered_tiff import protect_sources, source_paths
 
 try:
@@ -343,33 +344,29 @@ def _image_resource_block(resource_id: int, data: bytes) -> bytes:
 
 
 def _xmp_datetime(value) -> str:
-    text = str(value).strip()
+    if not value:
+        return ""
+    from datetime import datetime
+
     try:
-        from datetime import datetime
-
-        return datetime.strptime(text, "%Y:%m:%d %H:%M:%S").isoformat(sep="T")
-    except (TypeError, ValueError):
-        return text
-
-
-def _xmp_decimal(value) -> str:
-    try:
-        return f"{float(value):.10g}"
-    except (TypeError, ValueError, OverflowError):
+        return datetime.strptime(str(value).strip(), "%Y:%m:%d %H:%M:%S").isoformat()
+    except ValueError:
         return ""
 
 
 def _xmp_rational(value) -> str:
+    if value is None:
+        return ""
     from fractions import Fraction
 
     try:
         if isinstance(value, tuple) and len(value) == 2:
             fraction = Fraction(int(value[0]), int(value[1]))
         else:
-            fraction = Fraction(value).limit_denominator(1_000_000)
+            fraction = Fraction(value)
     except (OverflowError, TypeError, ValueError, ZeroDivisionError):
-        return _xmp_decimal(value)
-    return str(fraction.numerator) if fraction.denominator == 1 else f"{fraction.numerator}/{fraction.denominator}"
+        return ""
+    return f"{fraction.numerator}/{fraction.denominator}"
 
 
 def _xmp_gps(values, ref) -> str:
@@ -377,55 +374,66 @@ def _xmp_gps(values, ref) -> str:
         degrees, minutes, seconds = (float(v) for v in values)
     except (TypeError, ValueError, OverflowError):
         return ""
-    sec_text = f"{seconds:.2f}".rstrip("0").rstrip(".")
-    return f"{degrees:.10g},{minutes:.10g},{sec_text}{ref}"
+    if ref not in ("N", "S", "E", "W") or not (0 <= degrees <= 180 and 0 <= minutes < 60 and 0 <= seconds < 60):
+        return ""
+    decimal_minutes = f"{minutes + seconds / 60:.10f}".rstrip("0").rstrip(".")
+    return f"{int(degrees)},{decimal_minutes}{ref}"
 
 
 def _build_xmp_packet(meta) -> bytes:
     """XMP packet mirroring the sanitized EXIF subset carried by PSD exports."""
-    from xml.sax.saxutils import quoteattr
+    from xml.sax.saxutils import escape, quoteattr
 
-    def sub_ifd(tag):
-        try:
-            return meta.get_ifd(tag)
-        except (AttributeError, KeyError, OSError, TypeError, ValueError):
-            value = meta.get(tag)
-            return value if isinstance(value, dict) else {}
-
-    exif_ifd = sub_ifd(0x8769)
-    gps_ifd = sub_ifd(0x8825)
+    exif_ifd = meta.get(0x8769, {})
+    gps_ifd = meta.get(0x8825, {})
     attrs: list[str] = []
+    elements: list[str] = []
+
+    def text(value):
+        if value is None:
+            return ""
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", str(value))
 
     def add(name, value):
-        if value not in (None, ""):
-            attrs.append(f"{name}={quoteattr(str(value))}")
+        if clean := text(value):
+            attrs.append(f"{name}={quoteattr(clean)}")
+
+    def add_array(name, container, values):
+        language = ' xml:lang="x-default"' if container == "Alt" else ""
+        items = [f"<rdf:li{language}>{escape(clean)}</rdf:li>" for value in values if (clean := text(value))]
+        if items:
+            elements.append(f"<{name}><rdf:{container}>{''.join(items)}</rdf:{container}></{name}>")
 
     add("tiff:Make", meta.get(271))
     add("tiff:Model", meta.get(272))
-    add("tiff:DateTime", _xmp_datetime(meta.get(306)) if meta.get(306) else "")
-    add("tiff:Artist", meta.get(315))
-    add("tiff:ImageDescription", meta.get(270))
-    add("tiff:Copyright", meta.get(33432))
+    add("xmp:ModifyDate", _xmp_datetime(meta.get(306)))
+    add_array("dc:creator", "Seq", (meta.get(315),))
+    add_array("dc:description", "Alt", (meta.get(270),))
+    add_array("dc:rights", "Alt", (meta.get(33432),))
     add("exif:ExposureProgram", exif_ifd.get(34850))
-    add("exif:ExposureTime", _xmp_rational(exif_ifd[33434]) if 33434 in exif_ifd else "")
-    add("exif:FNumber", _xmp_decimal(exif_ifd[33437]) if 33437 in exif_ifd else "")
-    add("exif:ISOSpeedRatings", exif_ifd.get(34855))
-    add("exif:DateTimeOriginal", _xmp_datetime(exif_ifd[36867]) if 36867 in exif_ifd else "")
-    add("exif:DateTimeDigitized", _xmp_datetime(exif_ifd[36868]) if 36868 in exif_ifd else "")
-    add("xmp:CreateDate", _xmp_datetime(exif_ifd[36868]) if 36868 in exif_ifd else "")
-    add("exif:FocalLength", _xmp_decimal(exif_ifd[37386]) if 37386 in exif_ifd else "")
+    add("exif:ExposureTime", _xmp_rational(exif_ifd.get(33434)))
+    add("exif:FNumber", _xmp_rational(exif_ifd.get(33437)))
+    iso = exif_ifd.get(34855)
+    add_array("exif:ISOSpeedRatings", "Seq", iso if isinstance(iso, tuple) else (iso,))
+    add("exif:DateTimeOriginal", _xmp_datetime(exif_ifd.get(36867)))
+    digitized = _xmp_datetime(exif_ifd.get(36868))
+    add("exif:DateTimeDigitized", digitized)
+    add("xmp:CreateDate", digitized)
+    add("exif:FocalLength", _xmp_rational(exif_ifd.get(37386)))
     add("exifEX:LensModel", exif_ifd.get(42036))
-    add("exifEX:FocalLengthIn35mmFilm", exif_ifd.get(41989))
+    add("exif:FocalLengthIn35mmFilm", exif_ifd.get(41989))
     if 2 in gps_ifd and 1 in gps_ifd:
         add("exif:GPSLatitude", _xmp_gps(gps_ifd[2], gps_ifd[1]))
     if 4 in gps_ifd and 3 in gps_ifd:
         add("exif:GPSLongitude", _xmp_gps(gps_ifd[4], gps_ifd[3]))
-    if 5 in gps_ifd:
-        altitude = _xmp_decimal(gps_ifd[5])
-        if altitude and gps_ifd.get(6) == 1 and not altitude.startswith("-"):
-            altitude = "-" + altitude
+    if altitude := _xmp_rational(gps_ifd.get(6)):
         add("exif:GPSAltitude", altitude)
-    if not attrs:
+        reference = gps_ifd.get(5)
+        if isinstance(reference, bytes) and len(reference) == 1:
+            reference = reference[0]
+        if reference in (0, 1):
+            add("exif:GPSAltitudeRef", reference)
+    if not (attrs or elements):
         return b""
     packet = ('<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
               '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
@@ -434,8 +442,10 @@ def _build_xmp_packet(meta) -> bytes:
               'xmlns:tiff="http://ns.adobe.com/tiff/1.0/" '
               'xmlns:exif="http://ns.adobe.com/exif/1.0/" '
               'xmlns:exifEX="http://cipa.jp/exif/1.0/" '
+              'xmlns:dc="http://purl.org/dc/elements/1.1/" '
               'xmlns:xmp="http://ns.adobe.com/xap/1.0/" '
-              + " ".join(attrs) + '/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
+              + " ".join(attrs) + '>' + ''.join(elements)
+              + '</rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end="w"?>')
     return packet.encode("utf-8")
 
 
@@ -444,8 +454,8 @@ def _build_image_resources(icc_profile: bytes, exif: bytes = b"") -> bytes:
     if icc_profile:
         blocks.append(_image_resource_block(PSD_RESOURCE_ICC_PROFILE, icc_profile))
     meta = export_exif(exif) if exif else None
-    if meta is not None:
-        blocks.append(_image_resource_block(PSD_RESOURCE_EXIF, meta.tobytes()[6:]))
+    if encoded_exif := _serialize_export_exif(meta):
+        blocks.append(_image_resource_block(PSD_RESOURCE_EXIF, encoded_exif[6:]))
         packet = _build_xmp_packet(meta)
         if packet:
             blocks.append(_image_resource_block(PSD_RESOURCE_XMP, packet))

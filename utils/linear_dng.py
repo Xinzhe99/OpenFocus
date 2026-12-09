@@ -787,15 +787,17 @@ def _dng_exif_parts(exif):
     """Sanitized source EXIF as flat DNG tags minus writer-owned IFD0 tags."""
     from utils.image_utils import _tiff_exif_parts
 
-    flat, nested = _tiff_exif_parts(exif)
-    return [tag for tag in flat if tag[0] not in _DNG_EXIF_IFD0_DROP], nested
+    return _tiff_exif_parts(exif, exclude_ifd0=_DNG_EXIF_IFD0_DROP)
 
 
 def _attach_dng_exif_ifds(path, nested):
     """Append EXIF/GPS pointer IFDs to a finished DNG (see image_utils)."""
     from utils.image_utils import _append_tiff_exif_ifds
 
-    return _append_tiff_exif_ifds(path, nested)
+    if not nested:
+        return False
+    with open(path, 'r+b') as stream:
+        return _append_tiff_exif_ifds(stream, nested)
 
 
 def _source_exif_bytes(source):

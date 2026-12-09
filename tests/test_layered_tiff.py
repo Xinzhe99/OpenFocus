@@ -1,5 +1,7 @@
 """Layered output retains processed pixels, geometry, masks and composite."""
 import os
+from contextlib import contextmanager
+
 import cv2
 
 import numpy as np
@@ -102,6 +104,38 @@ def test_admission_and_cancellation_keep_existing_file(tmp_path, monkeypatch):
     monkeypatch.setattr(os, 'fsync', interrupt_after_sync)
     with pytest.raises(ValueError, match='cancelled'):
         layered_tiff.export_layered_tiff(path, image, context, cancelled=lambda: cancelled[0])
+    assert path.read_bytes() == b'previous'
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_partial_exif_ifd_pointer_write_preserves_existing_file(tmp_path, monkeypatch):
+    from utils import image_utils
+
+    _admit_layered(monkeypatch)
+    image, context = _context(np.uint8)
+    path = tmp_path / 'existing.tif'
+    path.write_bytes(b'previous')
+    exif = Image.Exif()
+    exif[0x8769] = {36867: '2026:10:15 18:21:27'}
+
+    @contextmanager
+    def fail_ifd_pointer(part, mode):
+        with open(part, mode) as stream:
+            write = stream.write
+
+            def write_until_exif(data):
+                if stream.tell() == 4 and len(data) == 4 and int.from_bytes(data, 'little') > 8:
+                    write(data[:2])
+                    raise OSError('IFD pointer write failed')
+                return write(data)
+
+            stream.write = write_until_exif
+            yield stream
+
+    monkeypatch.setattr(layered_tiff, 'open', fail_ifd_pointer, raising=False)
+    monkeypatch.setattr(image_utils, 'open', fail_ifd_pointer, raising=False)
+    with pytest.raises(OSError, match='IFD pointer write failed'):
+        layered_tiff.export_layered_tiff(path, image, context, exif=exif.tobytes())
     assert path.read_bytes() == b'previous'
     assert list(tmp_path.iterdir()) == [path]
 

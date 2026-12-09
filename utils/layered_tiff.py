@@ -177,12 +177,12 @@ def export_layered_tiff(
     _cancelled(cancelled)
     from utils.image_utils import _append_tiff_exif_ifds, _tiff_exif_parts
 
-    flat_exif_tags, nested_exif = _tiff_exif_parts(exif)
+    flat_exif_tags, nested_exif = _tiff_exif_parts(exif, exclude_ifd0=_LAYERED_TIFF_EXIF_DROP)
     tags = [source_data.tifftag(maxworkers=1)]
     _cancelled(cancelled)
     if icc_profile:
         tags.append((34675, 7, len(icc_profile), icc_profile, True))
-    tags.extend(tag for tag in flat_exif_tags if tag[0] not in _LAYERED_TIFF_EXIF_DROP)
+    tags.extend(flat_exif_tags)
     composite = np.ascontiguousarray(np.stack(_channels(image), axis=-1))
     _cancelled(cancelled)
 
@@ -190,12 +190,10 @@ def export_layered_tiff(
         with open(temporary, 'w+b') as stream:
             tifffile.imwrite(stream, composite, byteorder='<', photometric='rgb', metadata=None,
                              compression=None, extratags=tags)
+            _cancelled(cancelled)
+            _append_tiff_exif_ifds(stream, nested_exif)
             stream.flush()
             os.fsync(stream.fileno())
-        _cancelled(cancelled)
-        # Appends only pointer IFDs; the large PSD source-data tag payload
-        # keeps its offset, so this stays bounded regardless of layer size.
-        _append_tiff_exif_ifds(temporary, nested_exif)
         protect_sources((destination,), sources)
 
     atomic_temp_write(

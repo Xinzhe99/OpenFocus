@@ -326,12 +326,8 @@ _JP2_EXIF_UUID = b"JpgTiffExif->JP2"
 def _append_jp2_exif_box(handle, exif_tiff: bytes) -> None:
     if not exif_tiff:
         return
-    try:
-        handle.seek(0, os.SEEK_END)
-        handle.write(struct.pack(">I", len(exif_tiff) + 24) + b"uuid" + _JP2_EXIF_UUID + exif_tiff)
-    except (AttributeError, OSError, ValueError):
-        from utils.logging_setup import get_logger
-        get_logger(__name__).debug("JP2 EXIF box append failed", exc_info=True)
+    handle.seek(0, os.SEEK_END)
+    handle.write(struct.pack(">I", len(exif_tiff) + 24) + b"uuid" + _JP2_EXIF_UUID + exif_tiff)
 
 
 def _write_jp2(handle, image: np.ndarray, params: Optional[list], profile: bytes, should_cancel,
@@ -582,6 +578,18 @@ def export_exif(exif_bytes: bytes):
         return None
 
 
+def _serialize_export_exif(meta) -> bytes:
+    if meta is None:
+        return b""
+    try:
+        return meta.tobytes()
+    except (AttributeError, IndexError, KeyError, OverflowError, OSError, struct.error, TypeError, ValueError):
+        from utils.logging_setup import get_logger
+
+        get_logger(__name__).debug("Export skipped unserializable source EXIF", exc_info=True)
+        return b""
+
+
 def _png_insert_exif(png: bytes, tiff_exif: bytes) -> bytes:
     """Insert an eXIf chunk right after IHDR; the pixel data is untouched."""
     ihdr_end = 8 + 8 + 13 + 4
@@ -759,14 +767,8 @@ def _exif_flat_tag(code, typ, count, raw):
     return (code, dtype, count, values, False)
 
 
-def _tiff_exif_parts(exif):
-    """Split sanitized source EXIF into flat IFD0 tags and nested IFD entries.
-
-    Every sanitized IFD0 tag becomes a tifffile extratag; writers drop the
-    tags they generate themselves. EXIF/GPS sub-IFDs stay nested dicts for
-    `_append_tiff_exif_ifds`. Unparsable metadata yields no tags instead of
-    failing a pixel export.
-    """
+def _tiff_exif_parts(exif, *, exclude_ifd0=()):
+    """Split sanitized EXIF into tifffile extratags and EXIF/GPS sub-IFDs."""
     if not exif or len(exif) > 16 * 1024 * 1024:
         return [], {}
     try:
@@ -774,94 +776,91 @@ def _tiff_exif_parts(exif):
         if meta is None:
             return [], {}
         entries = _exif_tiff_entries(meta)
-        flat, nested, total = [], {}, 0
+        for code in exclude_ifd0:
+            entries.pop(code, None)
+        total = sum(
+            sum(len(item[2]) for item in value.values() if isinstance(item[2], bytes))
+            if isinstance(value, dict) else len(value)
+            for _, _, value in entries.values()
+        )
+        if total > _EXIF_PARTS_MAX_BYTES:
+            return [], {}
+        flat, nested = [], {}
         for code, (typ, count, value) in sorted(entries.items()):
             if isinstance(value, dict):
                 nested[code] = value
-                total += sum(len(item[2]) for item in value.values() if isinstance(item[2], bytes))
             elif (tag := _exif_flat_tag(code, typ, count, value)) is not None:
                 flat.append(tag)
-                total += len(value)
     except (ImportError, EOFError, IndexError, KeyError, OverflowError, OSError,
             struct.error, SyntaxError, TypeError, ValueError):
         from utils.logging_setup import get_logger
         get_logger(__name__).debug("TIFF export skipped unparsable source EXIF", exc_info=True)
         return [], {}
-    return ([], {}) if total > _EXIF_PARTS_MAX_BYTES else (flat, nested)
+    return flat, nested
 
 
-def _append_tiff_exif_ifds(path, nested):
-    """Append a replacement first IFD carrying EXIF/GPS pointers (34665/34853).
+def _append_tiff_exif_ifds(fh, nested):
+    """Append EXIF/GPS sub-IFDs to a staged, little-endian TIFF.
 
-    tifffile refuses to write those pointer tags, so the finished file
-    gains a new first IFD whose entry records copy the originals verbatim:
-    inline values stay inline and out-of-line payloads (pixel strips, large
-    tag blobs) keep their offsets and are never read or duplicated. Only
-    the nested EXIF/GPS directories are appended; the TIFF header is
-    repointed last. Best effort: unexpected layouts leave the file intact.
+    The replacement first IFD keeps the original entry records and next
+    pointer, so pixel strips and out-of-line tag payloads stay in place.
+    Write failures propagate to the caller's atomic export.
     """
     if not nested:
         return False
-    try:
-        with open(path, "r+b") as fh:
-            header = fh.read(16)
-            if header[:2] != b"II":
-                return False
-            big = header[:4] == b"II+\0"
-            first = struct.unpack_from("<Q" if big else "<I", header, 8 if big else 4)[0]
-            count_size, entry_size = (8, 20) if big else (2, 12)
-            field_size = 8 if big else 4
-            fh.seek(first)
-            count = struct.unpack("<Q" if big else "<H", fh.read(count_size))[0]
-            if not 0 < count <= 1024:
-                return False
-            records = {}
-            for index in range(count):
-                fh.seek(first + count_size + index * entry_size)
-                record = fh.read(entry_size)
-                if len(record) != entry_size:
-                    return False
-                tag, typ, n = struct.unpack_from("<HHQ" if big else "<HHI", record)
-                if _TIFF_TYPE_SIZES.get(typ, -1) * n < 0:
-                    return False
-                records[tag] = record
-            size = os.fstat(fh.fileno()).st_size
-            padding = (-size) % 8
-            new_offset = size + padding
-            tags = sorted(set(records) | set(nested))
-            cursor = new_offset + count_size + len(tags) * entry_size + field_size
-            extra, pointers = bytearray(), {}
-            for tag in sorted(nested):
-                pad = (-cursor) % field_size
-                extra.extend(b"\0" * pad)
-                cursor += pad
-                payload, _next = _pack_tiff_directory(nested[tag], cursor, big)
-                pointers[tag] = cursor
-                extra.extend(payload)
-                cursor += len(payload)
-            if not big and cursor >= 2**32:
-                return False
-            body = [struct.pack("<Q" if big else "<H", len(tags))]
-            for tag in tags:
-                if tag in pointers:
-                    target = pointers[tag]
-                    typ = 16 if target >= 2**32 else 4
-                    body.append(struct.pack("<HHQ", tag, typ, 1) + struct.pack("<Q", target) if big
-                                else struct.pack("<HHI", tag, typ, 1) + struct.pack("<I", target))
-                else:
-                    body.append(records[tag])
-            body.append(b"\0" * field_size)
-            fh.seek(size)
-            fh.write(b"\0" * padding)
-            fh.write(b"".join(body) + bytes(extra))
-            fh.seek(8 if big else 4)
-            fh.write(struct.pack("<Q" if big else "<I", new_offset))
-        return True
-    except (ImportError, IndexError, KeyError, OverflowError, OSError,
-            struct.error, TypeError, ValueError):
-        from utils.logging_setup import get_logger
-        get_logger(__name__).debug("TIFF EXIF IFD append failed; keeping the plain TIFF", exc_info=True)
+    fh.seek(0)
+    header = fh.read(16)
+    magic = header[:4]
+    if len(header) != 16 or magic not in (b"II*\0", b"II+\0"):
         return False
+    big = magic == b"II+\0"
+    count_size, entry_size, field_size = (8, 20, 8) if big else (2, 12, 4)
+    pointer_format, pointer_offset = ("<Q", 8) if big else ("<I", 4)
+    count_format = "<Q" if big else "<H"
+    fh.seek(struct.unpack_from(pointer_format, header, pointer_offset)[0])
+    raw_count = fh.read(count_size)
+    if len(raw_count) != count_size:
+        return False
+    count = struct.unpack(count_format, raw_count)[0]
+    if not 0 < count <= 1024:
+        return False
+    entries_size = count * entry_size
+    table = fh.read(entries_size + field_size)
+    if len(table) != entries_size + field_size:
+        return False
+    records = {struct.unpack_from("<H", table, index)[0]: table[index:index + entry_size]
+               for index in range(0, entries_size, entry_size)}
+    size = fh.seek(0, os.SEEK_END)
+    padding = (-size) % 8
+    new_offset = size + padding
+    tags = sorted(records.keys() | nested.keys())
+    cursor = new_offset + count_size + len(tags) * entry_size + field_size
+    extra = bytearray()
+    for tag, directory in sorted(nested.items()):
+        pad = (-cursor) % field_size
+        extra.extend(b"\0" * pad)
+        cursor += pad
+        if not big and cursor >= _CLASSIC_TIFF_LIMIT:
+            return False
+        try:
+            payload, _next = _pack_tiff_directory(directory, cursor, big)
+        except struct.error:
+            return False
+        typ = 16 if cursor >= _CLASSIC_TIFF_LIMIT else 4
+        records[tag] = struct.pack("<HHQ" if big else "<HHI", tag, typ, 1) + struct.pack(pointer_format, cursor)
+        extra.extend(payload)
+        cursor += len(payload)
+    if not big and cursor >= _CLASSIC_TIFF_LIMIT:
+        return False
+
+    fh.write(b"\0" * padding)
+    fh.write(struct.pack(count_format, len(tags)))
+    fh.write(b"".join(records[tag] for tag in tags))
+    fh.write(table[entries_size:])
+    fh.write(extra)
+    fh.seek(pointer_offset)
+    fh.write(struct.pack(pointer_format, new_offset))
+    return True
 
 
 def _tiff_header(shape, dtype, exif, icc_profile, rows_per_strip, *, bigtiff=False,
@@ -1347,8 +1346,8 @@ def _try_fast_webp_encode(handle, image, params, embed_exif, profile, bounded, s
     _check_write_cancelled(should_cancel)
     pil_img = _to_pil_image(to_display_uint8(image) if image.dtype == np.uint16 else image)
     save_kw: dict = {'format': 'WEBP', 'lossless': True, 'method': 0, 'quality': 0}
-    if embed_exif and (upright := _upright_exif(embed_exif)):
-        save_kw['exif'] = upright
+    if embed_exif:
+        save_kw['exif'] = embed_exif
     if profile:
         save_kw['icc_profile'] = profile
     try:
@@ -1374,19 +1373,9 @@ def imwrite_auto(
         raise ValueError('Streaming export requires TIFF')
     embed = b"" if strip_exif else (SOURCE_EXIF if exif is None else exif)
     jpeg_exts = ('.jpg', '.jpeg', '.jpe', '.jfif')
-    meta = (export_exif(embed) if not strip_exif and page_metadata is None
-            and ext in ('.png', '.tif', '.tiff') + jpeg_exts else None)
-    # WebP embeds EXIF through Pillow below; give it the same sanitized
-    # subset as PNG/TIFF/JPEG instead of the loader's raw bytes, which for
-    # JPEG sources still carry MakerNotes and source pixel-layout tags.
-    webp_exif = b""
-    if ext == ".webp" and embed:
-        webp_meta = export_exif(embed)
-        webp_exif = webp_meta.tobytes() if webp_meta else b""
-    jp2_exif = b""
-    if ext == ".jp2" and embed:
-        jp2_meta = export_exif(embed)
-        jp2_exif = jp2_meta.tobytes()[6:] if jp2_meta else b""
+    metadata_exts = ('.png', '.tif', '.tiff', '.webp', '.jp2') + jpeg_exts
+    meta = export_exif(embed) if embed and page_metadata is None and ext in metadata_exts else None
+    encoded_exif = _serialize_export_exif(meta) if ext in ('.webp', '.jp2') else b''
     if pages is not None:
         if image is not None or ext not in ('.tif', '.tiff'):
             raise ValueError('TIFF pages require a TIFF destination and no single image')
@@ -1435,7 +1424,7 @@ def imwrite_auto(
         webp_written, p = False, params or []
         with open(part, 'wb') as handle:
             if ext == '.jp2':
-                _write_jp2(handle, image, params, profile, should_cancel, jp2_exif)
+                _write_jp2(handle, image, params, profile, should_cancel, encoded_exif[6:])
             elif ext == '.png' and _try_fast_png_encode(handle, image, p, meta, profile, should_cancel):
                 pass
             elif bounded and ext == '.png':
@@ -1444,7 +1433,7 @@ def imwrite_auto(
                 pass
             elif ext in jpeg_exts and (bounded or advanced_jpeg):
                 _write_streamed_jpeg(handle, image, p, meta, profile, should_cancel)
-            elif ext == '.webp' and _try_fast_webp_encode(handle, image, p, webp_exif, profile, bounded, should_cancel):
+            elif ext == '.webp' and _try_fast_webp_encode(handle, image, p, encoded_exif, profile, bounded, should_cancel):
                 webp_written = True
             else:
                 if bounded:
@@ -1461,13 +1450,13 @@ def imwrite_auto(
                     _write_encoded_jpeg(handle, encoded, meta, profile, should_cancel)
                 else:
                     handle.write(encoded)
-        if not webp_written and image.dtype == np.uint8 and ext == '.webp' and (webp_exif or profile):
+        if not webp_written and image.dtype == np.uint8 and ext == '.webp' and (encoded_exif or profile):
             from PIL import Image
             with Image.open(part) as source:
                 source.load()
                 metadata = {'lossless': True}
-                if webp_exif:
-                    metadata['exif'] = _upright_exif(webp_exif)
+                if encoded_exif:
+                    metadata['exif'] = encoded_exif
                 if profile:
                     metadata['icc_profile'] = profile
                 source.save(part, **metadata)
@@ -1482,19 +1471,6 @@ def imwrite_auto(
         if raise_on_error:
             raise
         return False
-
-
-def _upright_exif(exif_bytes: bytes) -> bytes:
-    try:
-        from PIL import Image
-        exif = Image.Exif()
-        exif.load(exif_bytes)
-        if exif.get(274, 1) == 1:
-            return exif_bytes
-        exif[274] = 1
-        return exif.tobytes()
-    except Exception:
-        return exif_bytes
 
 
 def normalize_fuse_input(images):

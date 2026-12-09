@@ -139,6 +139,14 @@ def _develop_linear_image_and_frames(image, context, metadata, cancelled, *, mat
     return image, context, profile
 
 
+def _read_layered_exif(exif: bytes | str) -> bytes:
+    if isinstance(exif, str):
+        from core.image_loader import _read_exif_bytes
+
+        return _read_exif_bytes(exif)
+    return exif
+
+
 class LayeredTiffWorker(QThread):
     completed = pyqtSignal(bool, str)
 
@@ -206,7 +214,7 @@ class LayeredTiffWorker(QThread):
                 _cancelled(cancelled)
             export_layered_tiff(
                 self.path, image, context, icc_profile=profile, cancelled=cancelled, protected_sources=sources_to_protect,
-                exif=self.exif,
+                exif=_read_layered_exif(self.exif),
             )
         except Exception as exc:
             if self._cancelled.is_set():
@@ -270,7 +278,7 @@ class LayeredPsdWorker(QThread):
                 self.path, image, context, icc_profile=profile, cancelled=cancelled,
                 progress=self._emit_progress, protected_sources=sources_to_protect,
                 prepare_result=prepare_result if any(self.annotations.values()) else None,
-                exif=self.exif,
+                exif=_read_layered_exif(self.exif),
             )
         except Exception as exc:
             self.completed.emit(False, "" if self._cancelled.is_set() else (str(exc) or type(exc).__name__))
@@ -620,9 +628,11 @@ class ExportManager:
             return None
         return path, context, frozen_sources
 
-    def _layered_export_exif(self, record):
+    def _layered_export_exif(self, record) -> bytes | str:
         if getattr(self.window, "strip_exif_on_export", False):
             return b""
+        if getattr(record, "annotations_baked", False) and (path := getattr(record, "export_path", "")):
+            return os.fsdecode(path)
         context = getattr(record, "context", None)
         return getattr(context, "source_exif", b"") or getattr(record, "source_exif", b"") or b""
 

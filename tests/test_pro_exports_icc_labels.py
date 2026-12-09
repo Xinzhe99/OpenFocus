@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import struct
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import cv2
 import numpy as np
@@ -375,16 +376,18 @@ def test_psd_export_preserves_exif_and_xmp_resources():
     ex[271] = "OpenCam"
     ex[272] = "OpenCam X100"
     ex[306] = "2026:11:27 14:30:00"
+    ex[270] = "Macro\x0clight & shade"
     ex[0x8769] = {
         36867: "2026:11:27 14:30:00",
         42036: "Macro 90mm f/2.8",
-        33437: 8.0,
+        33437: 3.5,
         33434: (1, 250),
-        34855: 200,
+        34855: (200, 400),
         37386: 90.0,
+        41989: 135,
         0x927C: b"Holder",
     }
-    ex[0x8825] = {1: "N", 2: (48.0, 2.0, 22.4), 3: "W", 4: (123.0, 26.0, 0.45)}
+    ex[0x8825] = {1: "N", 2: (48.0, 2.0, 22.4), 3: "W", 4: (123.0, 26.0, 0.45), 5: b"\x01", 6: 12.5}
     composite = np.full((24, 32, 3), (30, 60, 90), dtype=np.uint8)  # BGR
     layers = [PsdLayerSpec("layer", composite.copy())]
     data = write_psd_bytes(composite, layers, exif=ex.tobytes())
@@ -394,17 +397,27 @@ def test_psd_export_preserves_exif_and_xmp_resources():
     parsed.load(b"Exif\x00\x00" + resources[1058])
     assert parsed.get_ifd(0x8769)[36867] == "2026:11:27 14:30:00"
     assert 0x927C not in parsed.get_ifd(0x8769)  # sanitized like other exports
-    xmp = resources[1060].decode("utf-8")
-    assert xmp.startswith("<?xpacket")
-    assert 'tiff:Model="OpenCam X100"' in xmp
-    assert 'tiff:DateTime="2026-11-27T14:30:00"' in xmp
-    assert 'exif:DateTimeOriginal="2026-11-27T14:30:00"' in xmp
-    assert 'exif:ExposureTime="1/250"' in xmp
-    assert 'exif:FNumber="8"' in xmp
-    assert 'exif:ISOSpeedRatings="200"' in xmp
-    assert 'exif:FocalLength="90"' in xmp
-    assert 'exifEX:LensModel="Macro 90mm f/2.8"' in xmp
-    assert 'exif:GPSLatitude="48,2,22.4N"' in xmp
+    namespaces = {
+        'rdf': 'http://www.w3.org/1999/02/22-rdf-syntax-ns#',
+        'tiff': 'http://ns.adobe.com/tiff/1.0/',
+        'exif': 'http://ns.adobe.com/exif/1.0/',
+        'exifEX': 'http://cipa.jp/exif/1.0/',
+        'xmp': 'http://ns.adobe.com/xap/1.0/',
+        'dc': 'http://purl.org/dc/elements/1.1/',
+    }
+    xmp = ElementTree.fromstring(resources[1060]).find('.//rdf:Description', namespaces)
+    assert xmp is not None
+    for name, value in {
+        'tiff:Model': 'OpenCam X100', 'xmp:ModifyDate': '2026-11-27T14:30:00',
+        'exif:DateTimeOriginal': '2026-11-27T14:30:00',
+        'exif:ExposureTime': '1/250', 'exif:FNumber': '7/2', 'exif:FocalLength': '90/1',
+        'exifEX:LensModel': 'Macro 90mm f/2.8', 'exif:FocalLengthIn35mmFilm': '135',
+        'exif:GPSLatitude': '48,2.3733333333N', 'exif:GPSAltitude': '25/2', 'exif:GPSAltitudeRef': '1',
+    }.items():
+        prefix, field = name.split(':')
+        assert xmp.get(f'{{{namespaces[prefix]}}}{field}') == value
+    assert [item.text for item in xmp.findall('exif:ISOSpeedRatings/rdf:Seq/rdf:li', namespaces)] == ['200', '400']
+    assert xmp.findtext('dc:description/rdf:Alt/rdf:li', namespaces=namespaces) == 'Macrolight & shade'
     with Image.open(io.BytesIO(data)) as psd_img:
         psd_img.load()
         assert psd_img.size == (32, 24)
