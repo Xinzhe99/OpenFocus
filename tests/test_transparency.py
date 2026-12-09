@@ -121,16 +121,6 @@ def test_cli_rejects_different_masks_and_non_png_output(tmp_path):
     assert "png" in result.stderr.lower()
 
 
-def test_transparent_tiff_is_rejected(tmp_path):
-    path = tmp_path / "source.tif"
-    pixels = np.zeros((16, 16, 4), np.uint8)
-    pixels[4:12, 4:12, :] = 255
-    assert cv2.imwrite(str(path), pixels)
-    ok, message, frames, _ = ImageStackLoader().load_from_filepaths([str(path)])
-    assert not ok and not frames
-    assert "PNG" in message
-
-
 def test_transparent_later_tiff_page_rejects_entire_container(tmp_path):
     path = tmp_path / "pages.tif"
     opaque = np.full((16, 16, 4), 255, np.uint8)

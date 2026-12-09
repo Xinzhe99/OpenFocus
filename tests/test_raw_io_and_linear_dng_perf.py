@@ -83,29 +83,6 @@ def _write_rw2(path, jpegs):
     path.write_bytes(bytes(header) + bytes(ifd) + bytes(blobs))
 
 
-def _write_monochrome_linear_dng(path, gray_u16, *, compression=None):
-    metadata = _sample_metadata(neutral=(1.0, 1.0, 1.0))
-    tags = [
-        (50706, "B", 4, (1, 4, 0, 0), False),
-        (50707, "B", 4, (1, 4, 0, 0), False),
-        (50708, "s", len(metadata.camera_model) + 1, metadata.camera_model, False),
-        (50717, "I", 1, 65535, False),
-        (50714, "H", 1, 0, False),
-        (271, "s", len(metadata.camera_make) + 1, metadata.camera_make, False),
-        (272, "s", len(metadata.camera_model) + 1, metadata.camera_model, False),
-    ]
-    kwargs = {"photometric": 34892, "compression": compression} if compression else {"photometric": 34892}
-    with tifffile.TiffWriter(path) as writer:
-        # tifffile restricts 1-channel photometric=34892 on some versions; write CFA-compatible mono DNG if needed.
-        try:
-            writer.write(gray_u16, **kwargs, extratags=tags)
-        except ValueError:
-            pass
-    if not path.exists() or path.stat().st_size == 0:
-        with tifffile.TiffWriter(path) as writer:
-            writer.write(gray_u16, photometric="minisblack", extratags=tags)
-
-
 # ---------------------------------------------------------------------------
 # 1. C++ SIMD kernels & pure-Python fallbacks
 # ---------------------------------------------------------------------------

@@ -847,7 +847,7 @@ def _save_native(path, fused, metadata, scale_cfg=None, exif=None, watermark_cfg
             if watermark_cfg:
                 raise ValueError("Watermarks are not supported in native DNG output")
             os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-            write_linear_dng(path, fused, metadata)
+            write_linear_dng(path, fused, metadata, exif=exif)
     else:
         if getattr(metadata, "profile_tags", None):
             print("warning: developed TIFF/PNG color is approximate; profile "

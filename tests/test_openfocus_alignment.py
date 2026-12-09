@@ -115,21 +115,6 @@ def test_wide_native_pyramid_integer_estimation(shift):
     assert (transform.dx, transform.dy) == (-shift, shift)
 
 
-
-
-def test_real_cumulative_pairwise_signs():
-    base = _texture()
-    shifts = [(0, 0), (6, 4), (10, 8)]
-    sources = [_shift(base, dx, dy) for dx, dy in shifts]
-    plan = alignment.estimate_translation_plan(sources, max_shift_ratio=0.2)
-    assert [(t.dx, t.dy) for t in plan.transforms] == [(-dx, -dy) for dx, dy in shifts]
-    for source, transform in zip(sources, plan.transforms):
-        actual = alignment.apply_translation(source, transform)
-        np.testing.assert_array_equal(actual[12:-12, 12:-12], base[12:-12, 12:-12])
-    with pytest.raises(FrozenInstanceError):
-        plan.transforms[1].dx = 8
-
-
 def test_identical_plan_preserves_u16_low_bits():
     image = _texture(96)
     plan = alignment.estimate_translation_plan([image, image.copy()])

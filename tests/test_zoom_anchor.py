@@ -14,8 +14,6 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
 from PyQt6.QtGui import QMouseEvent, QPixmap, QWheelEvent
 
 
-
-
 def _send_mouse(widget, kind, pos, button, buttons):
     from PyQt6.QtWidgets import QApplication
     event = QMouseEvent(kind, QPointF(pos), QPointF(pos), button, buttons,
