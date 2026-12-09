@@ -5556,31 +5556,8 @@ if __name__ == "__main__":
     restore_hint = recovery.pending_restore()
     if restore_hint is None and _restore_flag:
         restore_hint = ""
-    recovered = False
-    if restore_hint is not None:
-        from utils.project_file import apply_project
-        if (state := recovery.load_snapshot_state()) is not None:
-            document = state.get('recovery_document')
-
-            def _restored_ok():
-                window.project_path = (document.get('project_path') or None) if document else (restore_hint or None)
-                window._project_dirty = document['dirty'] if document else True
-                window._update_project_title()
-                recovery.clear_pending_restore()
-                window._show_status_message(trans.t('update_restored_session'), 8000)
-                _log.info("restored the session after an update (%s)", window.project_path)
-
-            def _restored_failed(reason: str):
-                _log.warning("update restore failed: %s", reason)
-                show_warning_box(window, trans.t('update_check_failed_title'), trans.t('update_restore_failed'))
-
-            try:
-                apply_project(window, state, on_loaded=_restored_ok, on_error=_restored_failed)
-                recovered = True
-            except Exception as exc:
-                _restored_failed(str(exc))
-        else:
-            _log.warning("update restore requested but no valid snapshot exists")
+    from ui.session_recovery import restore_after_update
+    recovered = restore_after_update(window, restore_hint) if restore_hint is not None else False
 
     from utils import self_update as _self_update
     for tag_res, ok_res, detail_res in _self_update.consume_results():
