@@ -102,9 +102,9 @@ class _StageThread(_UpdateWorker):
                 raise DownloadIntegrityError("digest mismatch")
             os.mkdir(self._root)
             if self._delta:
-                from utils.release_delta import stage_delta
+                from utils.release_delta import is_macos_platform, stage_delta
                 platform = self._delta.platform
-                candidate = os.path.join(self._root, "OpenFocus.app" if platform == "macos-arm64" else "OpenFocus")
+                candidate = os.path.join(self._root, "OpenFocus.app" if is_macos_platform(platform) else "OpenFocus")
                 stage_delta(
                     self._zip, self._installed_root, candidate,
                     base_tag=self._delta.base_tag, target_tag=self._target_tag,

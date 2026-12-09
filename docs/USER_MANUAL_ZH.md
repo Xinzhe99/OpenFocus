@@ -1812,7 +1812,7 @@ xattr -cr /Applications/OpenFocus.app
 
 若通过终端 `install.sh` 安装到 `~/Applications`，执行 `xattr -cr ~/Applications/OpenFocus.app`。
 
-macOS 15 Sequoia 起，右键点击应用选择 **打开** 不再绕过 Gatekeeper。若想走图形界面，请先尝试打开一次，再到 **系统设置 → 隐私与安全性** 中点 **仍要打开**。发布的 macOS 包面向 Apple Silicon（M1/M2/M3/M4）；Intel Mac 请从源码运行。
+macOS 15 Sequoia 起，右键点击应用选择 **打开** 不再绕过 Gatekeeper。若想走图形界面，请先尝试打开一次，再到 **系统设置 → 隐私与安全性** 中点 **仍要打开**。发布的 macOS 包同时支持 Apple Silicon（M1/M2/M3/M4）与 Intel（x86-64）。
 
 ### 获取帮助
 

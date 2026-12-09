@@ -21,6 +21,8 @@ def configure_bundle(bundle: Path, version: Optional[str] = None) -> None:
             info["CFBundleShortVersionString"] = resolved_version
         if info.get("CFBundleVersion") in (None, "", "0.0.0"):
             info["CFBundleVersion"] = resolved_version
+    # The bundled Qt/PyQt6 wheels require macOS 14; state it for Gatekeeper.
+    info.setdefault("LSMinimumSystemVersion", "14.0")
     project_type = "top.openfocus.project"
     info["UTExportedTypeDeclarations"] = [{
         "UTTypeIdentifier": project_type,

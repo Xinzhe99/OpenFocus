@@ -16,9 +16,11 @@ const DOWNLOAD_SUFFIXES = {
   "windows-zip": "windows-x64.zip",
   "macos-dmg": "macos.dmg",
   "macos-zip": "macos-arm64.zip",
+  "macos-intel-dmg": "macos-x86_64.dmg",
+  "macos-intel-zip": "macos-x86_64.zip",
   "linux-desktop": "linux-x86_64.tar.gz",
 };
-const DELTA_FULL_KINDS = new Map([["windows-x64", "windows-zip"], ["macos-arm64", "macos-zip"], ["linux-x86_64", "linux-desktop"]]);
+const DELTA_FULL_KINDS = new Map([["windows-x64", "windows-zip"], ["macos-arm64", "macos-zip"], ["macos-x86_64", "macos-intel-zip"], ["linux-x86_64", "linux-desktop"]]);
 const DOWNLOAD_KINDS = new Set(Object.keys(DOWNLOAD_SUFFIXES));
 const EDGE_CACHE_SECONDS = 300;
 const NO_STORE = "no-store";
@@ -256,6 +258,27 @@ function validLinuxAsset(asset, tag) {
     (!asset.digest || SHA256_RE.test(asset.digest));
 }
 
+const MACOS_INTEL_KINDS = ["macos-intel-dmg", "macos-intel-zip"];
+// First stable release that ships Intel macOS builds; older tags may omit them.
+const MACOS_INTEL_MIN_VERSION = [2, 1, 7];
+
+function macosIntelRequired(tag) {
+  if (!STABLE_TAG_RE.test(tag)) return false;
+  const [major = 0, minor = 0, patch = 0] = tag.slice(1).split(".").map(Number);
+  const [minMajor, minMinor, minPatch] = MACOS_INTEL_MIN_VERSION;
+  return major > minMajor || (major === minMajor && (minor > minMinor || (minor === minMinor && patch >= minPatch)));
+}
+
+function validMacosIntelAsset(asset, tag, kind) {
+  if (!MACOS_INTEL_KINDS.includes(kind)) return false;
+  const name = `OpenFocus-${tag}-${DOWNLOAD_SUFFIXES[kind]}`;
+  const remote = asset && githubAssetUrl(asset.url);
+  return !!asset && asset.name === name && safeObjectKey(name) &&
+    Number.isSafeInteger(asset.size) && asset.size > 0 &&
+    remote === `https://github.com/${REPO}/releases/download/${tag}/${name}` &&
+    (!asset.digest || SHA256_RE.test(asset.digest));
+}
+
 function releasePayload(release) {
   const assets = Array.isArray(release.assets) ? release.assets : [];
   const out = {};
@@ -283,7 +306,7 @@ async function mirroredRelease(env, key = MIRROR_MANIFEST) {
     if (key === MIRROR_MANIFEST && (!isStableTag(data.tag) || data.actual_tag)) return null;
     if (key === PREVIEW_MANIFEST && (!BETA_TAG_RE.test(data.tag) || isReservedTag(data.tag))) return null;
     for (const [kind, suffix] of Object.entries(DOWNLOAD_SUFFIXES)) {
-      if (kind === "linux-desktop") continue;
+      if (kind === "linux-desktop" || MACOS_INTEL_KINDS.includes(kind)) continue;
       const asset = data.assets?.[kind], expected = `OpenFocus-${data.tag}-${suffix}`, remote = asset && githubAssetUrl(asset.url);
       const mirrorOnly = asset?.source === "r2" && asset.url === null && kind.startsWith("windows-") && SHA256_RE.test(asset.digest || "");
       if (!asset || asset.name !== expected || !safeObjectKey(asset.name) || !Number.isSafeInteger(asset.size) || asset.size <= 0) return null;
@@ -291,6 +314,10 @@ async function mirroredRelease(env, key = MIRROR_MANIFEST) {
     }
     const linux = data.assets?.["linux-desktop"];
     if (linux && (!validLinuxAsset(linux, data.tag) || !SHA256_RE.test(linux.digest || ""))) delete data.assets["linux-desktop"];
+    for (const kind of MACOS_INTEL_KINDS) {
+      const asset = data.assets?.[kind];
+      if (asset && (!validMacosIntelAsset(asset, data.tag, kind) || !SHA256_RE.test(asset.digest || ""))) delete data.assets[kind];
+    }
     if ("deltas" in data) data.deltas = validDeltas(data);
     if (key === MIRROR_MANIFEST && Array.isArray(data.releases)) data.releases = data.releases.filter((r) => r && isStableTag(r.tag_name));
     return data;
@@ -325,7 +352,9 @@ async function stableRelease(ctx, env) {
   }
 
   const payload = releasePayload(release);
-  const requiredKinds = [...DOWNLOAD_KINDS].filter((k) => k !== "linux-desktop" || linuxRequired(payload.tag));
+  const requiredKinds = [...DOWNLOAD_KINDS].filter((k) =>
+    (k !== "linux-desktop" || linuxRequired(payload.tag)) &&
+    (!MACOS_INTEL_KINDS.includes(k) || macosIntelRequired(payload.tag)));
   if (requiredKinds.some((k) => !payload.assets[k])) {
     const mirror = await mirroredRelease(env);
     if (mirror?.tag === payload.tag) {

@@ -1348,21 +1348,23 @@ test("download analytics counts only successful starts with resolved version, ro
 test("website download totals group Windows and macOS packages and Linux archives", async () => {
   installCache();
   const linux = `OpenFocus-${TAG}-linux-x86_64.tar.gz`;
+  const intel = [`OpenFocus-${TAG}-macos-x86_64.dmg`, `OpenFocus-${TAG}-macos-x86_64.zip`];
   const release = releaseBody();
-  release.assets.push({
-    name: linux, size: PAYLOAD.length,
-    browser_download_url: `https://github.com/Xinzhe99/OpenFocus/releases/download/${TAG}/${linux}`,
+  for (const name of [linux, ...intel]) release.assets.push({
+    name, size: PAYLOAD.length,
+    browser_download_url: `https://github.com/Xinzhe99/OpenFocus/releases/download/${TAG}/${name}`,
   });
   installReleaseFetch({ release });
   const stats = analyticsDb();
   const env = { ...makeEnv({ [linux]: PAYLOAD }), SITE_ANALYTICS: stats };
-  for (const [kind, status] of [["windows-setup", 302], ["windows-zip", 302], ["macos-dmg", 302], ["macos-zip", 302], ["linux-desktop", 206]]) {
+  for (const [kind, status] of [["windows-setup", 302], ["windows-zip", 302], ["macos-dmg", 302], ["macos-zip", 302],
+    ["macos-intel-dmg", 302], ["macos-intel-zip", 302], ["linux-desktop", 206]]) {
     const headers = kind === "linux-desktop" ? { Range: "bytes=0-1", "User-Agent": "Windows" } : {};
     assert.equal((await run(`https://openfocus.top/download/latest/${kind}`, { env, headers })).status, status);
   }
   assert.deepEqual(stats.writes.map(({ values }) => values.slice(1)), [
     [0, 1, 1, 0, 0, 1], [0, 1, 1, 0, 0, 1], [0, 1, 0, 1, 0, 1],
-    [0, 1, 0, 1, 0, 1], [0, 1, 0, 0, 1, 1],
+    [0, 1, 0, 1, 0, 1], [0, 1, 0, 1, 0, 1], [0, 1, 0, 1, 0, 1], [0, 1, 0, 0, 1, 1],
   ]);
   env.SITE_ANALYTICS = { prepare() { throw new Error("database down"); } };
   const response = await run("https://openfocus.top/download/latest/linux-desktop", { env, headers: { Range: "bytes=0-1" } });
@@ -1619,4 +1621,111 @@ test("Linux mirror metadata preserves other platforms and supports beta", async 
     assert.ok(update.assets["windows-setup"]);
     assert.equal(update.assets["linux-desktop"], undefined);
   }
+});
+
+test("macOS Intel metadata and downloads preserve historical releases", async () => {
+  installCache();
+  installReleaseFetch();
+  const legacyEnv = makeEnv({ [NAMES["windows-setup"]]: PAYLOAD });
+  let response = await run("https://openfocus.top/api/latest", { env: legacyEnv });
+  assert.equal((await response.json()).assets["macos-intel-dmg"], null);
+  response = await run("https://openfocus.top/download/latest/macos-intel-dmg", { env: legacyEnv });
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("location"), null);
+  response = await run("https://openfocus.top/download/latest/windows-setup", { env: legacyEnv });
+  assert.equal(response.status, 200);
+
+  installCache();
+  const tag = "v2.1.7";
+  const current = releaseBody();
+  current.tag_name = tag;
+  current.assets = current.assets.map((asset) => {
+    const name = asset.name.replace(TAG, tag);
+    return { ...asset, name, browser_download_url: `https://github.com/Xinzhe99/OpenFocus/releases/download/${tag}/${name}` };
+  });
+  const intel = {
+    "macos-intel-dmg": `OpenFocus-${tag}-macos-x86_64.dmg`,
+    "macos-intel-zip": `OpenFocus-${tag}-macos-x86_64.zip`,
+  };
+  for (const name of Object.values(intel)) {
+    current.assets.push({ name, size: PAYLOAD.length,
+      browser_download_url: `https://github.com/Xinzhe99/OpenFocus/releases/download/${tag}/${name}` });
+  }
+  installReleaseFetch({ release: current });
+  const env = makeEnv({ [intel["macos-intel-zip"]]: PAYLOAD });
+  response = await run("https://openfocus.top/api/latest", { env });
+  const assets = (await response.json()).assets;
+  assert.equal(assets["macos-intel-dmg"].name, intel["macos-intel-dmg"]);
+  assert.equal(assets["macos-intel-zip"].name, intel["macos-intel-zip"]);
+  response = await run("https://openfocus.top/download/latest/macos-intel-dmg", { env });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("location"),
+    `https://github.com/Xinzhe99/OpenFocus/releases/download/${tag}/${intel["macos-intel-dmg"]}`);
+  for (const url of ["https://openfocus.top/download/latest/macos-intel-zip",
+    `https://openfocus.top/download/releases/${tag}/macos-intel-zip`]) {
+    response = await run(url, { env, headers: { Range: "bytes=2-4" } });
+    assert.equal(response.status, 206);
+    assert.equal(await response.text(), "234");
+  }
+});
+
+test("macOS Intel mirror metadata is optional for historical manifests", async () => {
+  installReleaseFetch({ fail: true });
+  for (const tag of ["v2.1.6", "v2.1.7"]) {
+    const manifest = manifestFor(tag);
+    const env = () => makeEnv({ "openfocus-meta/latest-release.json": manifestBytes(manifest) });
+    let response = await run("https://openfocus.top/api/latest", { env: env() });
+    assert.equal(response.status, 200);
+    let update = await response.json();
+    assert.ok(update.assets["windows-setup"]);
+    assert.equal(update.assets["macos-intel-dmg"], undefined);
+
+    const names = {
+      "macos-intel-dmg": `OpenFocus-${tag}-macos-x86_64.dmg`,
+      "macos-intel-zip": `OpenFocus-${tag}-macos-x86_64.zip`,
+    };
+    for (const [kind, name] of Object.entries(names)) {
+      manifest.assets[kind] = { name, size: PAYLOAD.length, digest: `sha256:${"a".repeat(64)}`,
+        url: `https://github.com/Xinzhe99/OpenFocus/releases/download/${tag}/${name}` };
+    }
+    response = await run("https://openfocus.top/api/latest", { env: env() });
+    assert.equal(response.status, 200);
+    update = await response.json();
+    assert.equal(update.assets["macos-intel-dmg"].name, names["macos-intel-dmg"]);
+    assert.equal(update.assets["macos-intel-zip"].name, names["macos-intel-zip"]);
+
+    manifest.assets["macos-intel-zip"].digest = "sha256:bad";
+    response = await run("https://openfocus.top/api/latest", { env: env() });
+    assert.equal(response.status, 200);
+    update = await response.json();
+    assert.ok(update.assets["windows-setup"]);
+    assert.equal(update.assets["macos-intel-zip"], undefined);
+  }
+});
+
+test("macOS Intel deltas require the Intel zip as their full asset", async () => {
+  installCache();
+  installReleaseFetch({ fail: true });
+  const tag = "v2.1.7", base = "v2.1.0";
+  const stable = manifestFor(tag);
+  const zip = `OpenFocus-${tag}-macos-x86_64.zip`;
+  const patch = { name: `OpenFocus-${tag}-macos-x86_64-from-${base}.ofdelta.zip`, size: 4,
+    digest: `sha256:${"b".repeat(64)}`, from: base, platform: "macos-x86_64" };
+  stable.deltas = [patch];
+  const env = () => makeEnv({
+    "openfocus-meta/latest-release.json": manifestBytes(stable),
+    [patch.name]: PAYLOAD.slice(0, 4),
+  });
+  let metadata = await (await run("https://openfocus.top/api/updates", { env: env() })).json();
+  assert.deepEqual(metadata.deltas, []);
+
+  stable.assets["macos-intel-zip"] = { name: zip, size: PAYLOAD.length, digest: `sha256:${"a".repeat(64)}`,
+    url: `https://github.com/Xinzhe99/OpenFocus/releases/download/${tag}/${zip}` };
+  metadata = await (await run("https://openfocus.top/api/updates", { env: env() })).json();
+  assert.deepEqual(metadata.deltas, [patch]);
+  const response = await run(`https://openfocus.top/download/releases/${tag}/delta/${base}/macos-x86_64`,
+    { env: env(), headers: { Range: "bytes=1-2" } });
+  assert.equal(response.status, 206);
+  assert.equal(response.headers.get("content-range"), "bytes 1-2/4");
+  assert.equal(await response.text(), "12");
 });

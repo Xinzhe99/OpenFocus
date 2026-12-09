@@ -48,6 +48,10 @@ _WHEELS = {
         'macosx_12_0_arm64', 'dc/4d/6dd3d55215c69761ffcdd5042ac761cc8b70f2777f363e0e7850336523d0',
         '113f7c0b6ea4bbc67005ddb0d8b63ed27a35b01c13c79ea9c459442f627aa4f3', 22625837,
         'ffmpeg-macos-aarch64-v9.0', '591260c945d0eef150e3bf82b0ef988bd36a9cecc18ff05d6679617159f0a95e'),
+    ('darwin', 'x86_64'): FFmpegWheel(
+        'macosx_10_13_x86_64', '9a/ba/3fec33193ac1ac28eb1a096d753955fa1db6cb09affc9eb935f3f6abbb2f',
+        'f9cbd6416cf0238f0e94167d91b3326b22d4588eeae1fd788c2e7cac9fc0c7c5', 26974745,
+        'ffmpeg-macos-x86_64-v9.0.2', 'a45b462cf91ed89148ae218c4577e30896485d7a6792c3673bcf5f823fa01b63'),
     ('linux', 'x86_64'): FFmpegWheel(
         'manylinux_2_28_x86_64', '5d/14/3b70aad546d18016d41ab45f41046ea0ab857a9b353fdf12f3f07a7a6f15',
         '4749aa8d7c46c0c194373e97d0dba0b8cee66cd1c4fcea84a91ac37d46f79dc1', 67998765,

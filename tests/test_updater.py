@@ -59,7 +59,8 @@ class TestIsNewer:
 
 def _release(kinds):
     suffixes = {"windows-setup": "setup.exe", "windows-zip": "windows-x64.zip",
-                "macos-dmg": "macos.dmg", "macos-zip": "macos-arm64.zip"}
+                "macos-dmg": "macos.dmg", "macos-zip": "macos-arm64.zip",
+                "macos-intel-dmg": "macos-x86_64.dmg", "macos-intel-zip": "macos-x86_64.zip"}
     return {"tag": "v9.9", "assets": {
         kind: {"name": f"OpenFocus-v9.9-{suffixes[kind]}", "size": 1,
                "url": "https://github.com/unused", "digest": "sha256:" + "a" * 64}
@@ -167,7 +168,7 @@ def test_beta_assets_require_alias_names_and_valid_digests(monkeypatch):
     assert updater.find_installer_asset(manifest) is None
 
 
-@pytest.mark.parametrize('kind', ['windows-setup', 'macos-dmg'])
+@pytest.mark.parametrize('kind', ['windows-setup', 'macos-dmg', 'macos-intel-dmg'])
 def test_installer_requires_manifest_integrity(monkeypatch, kind):
     from utils import updater
 
@@ -232,6 +233,22 @@ class TestPortableZipAsset:
         assert find_portable_zip_asset(rel)["name"].endswith("macos-arm64.zip")
         monkeypatch.setattr(platform, "machine", lambda: "x86_64")
         assert find_portable_zip_asset(rel) is None
+
+
+def test_macos_intel_host_selects_intel_assets(monkeypatch):
+    import platform
+    from utils import release_delta, updater
+
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    monkeypatch.setattr(platform, 'machine', lambda: 'x86_64')
+    assert release_delta.platform_key() == 'macos-x86_64'
+    assert updater.platform_asset_kinds() == ('macos-intel-zip', 'macos-intel-dmg')
+    release = _release(['macos-intel-zip', 'macos-intel-dmg'])
+    assert updater.find_portable_zip_asset(release)['name'].endswith('macos-x86_64.zip')
+    assert updater.find_installer_asset(release)['name'].endswith('macos-x86_64.dmg')
+    monkeypatch.setattr(platform, 'machine', lambda: 'arm64')
+    assert updater.platform_asset_kinds() == ('macos-zip', 'macos-dmg')
+    assert updater.find_portable_zip_asset(release) is None
 
 
 def test_linux_full_asset_is_official_and_verified(monkeypatch):

@@ -30,7 +30,7 @@
     "cta_linux": "Linux desktop",
     "cta_github": "View on GitHub",
     "desktop_label": "Stable desktop downloads:",
-    "meta": "Windows 10/11 · macOS Apple Silicon · Linux x86-64 desktop & CLI",
+    "meta": "Windows 10/11 · macOS (Apple Silicon / Intel) · Linux x86-64 desktop & CLI",
     "shot_alt": "The OpenFocus workspace: a 29-frame 2K demo stack (© 悦悦GAKU) with a live A/B wipe comparison."
   },
   "why": {

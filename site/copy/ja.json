@@ -30,7 +30,7 @@
     "cta_linux": "Linuxデスクトップ版",
     "cta_github": "GitHubで見る",
     "desktop_label": "デスクトップ版（安定版）のダウンロード",
-    "meta": "Windows 10/11 · macOS（Apple Silicon） · Linux x86-64（デスクトップ版とCLI）",
+    "meta": "Windows 10/11 · macOS（Apple Silicon / Intel） · Linux x86-64（デスクトップ版とCLI）",
     "shot_alt": "OpenFocus メイン画面：29枚の2Kデモスタック（© 悦悦GAKU）とリアルタイムA/Bワイプ比較。"
   },
   "why": {

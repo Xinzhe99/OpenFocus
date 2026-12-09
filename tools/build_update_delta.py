@@ -18,8 +18,10 @@ from utils.self_update import extract_linux_tar, extract_zip
 
 _ASSET_LIMIT = 2_147_483_648
 _BRIDGE_NAMES = {"windows-x64": "OpenFocus-Patch.exe",
-                 "macos-arm64": "OpenFocus-Patch", "linux-x86_64": "OpenFocus-Patch"}
-_ROOT_NAMES = {"windows-x64": "OpenFocus", "macos-arm64": "OpenFocus.app", "linux-x86_64": "OpenFocus"}
+                 "macos-arm64": "OpenFocus-Patch", "macos-x86_64": "OpenFocus-Patch",
+                 "linux-x86_64": "OpenFocus-Patch"}
+_ROOT_NAMES = {"windows-x64": "OpenFocus", "macos-arm64": "OpenFocus.app",
+               "macos-x86_64": "OpenFocus.app", "linux-x86_64": "OpenFocus"}
 
 
 def _inventory(root):

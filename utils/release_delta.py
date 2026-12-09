@@ -25,6 +25,7 @@ EXECUTABLES = {
     "windows-x64": "OpenFocus.exe",
     "macos-arm64": "Contents/MacOS/OpenFocus",
     "linux-x86_64": "OpenFocus",
+    "macos-x86_64": "Contents/MacOS/OpenFocus",
 }
 _TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[1-9][0-9]*)?")
 _PREVIEW_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-preview\.[A-Za-z0-9]+")
@@ -40,9 +41,15 @@ def platform_key() -> str:
         return "windows-x64"
     if sys.platform == "darwin" and arch in ("arm64", "aarch64"):
         return "macos-arm64"
+    if sys.platform == "darwin" and arch in ("x86_64", "amd64"):
+        return "macos-x86_64"
     if sys.platform == "linux" and arch in ("amd64", "x86_64"):
         return "linux-x86_64"
     return ""
+
+
+def is_macos_platform(platform: str) -> bool:
+    return platform in ("macos-arm64", "macos-x86_64")
 
 
 def delta_name(target_tag: str, base_tag: str, platform: str) -> str:

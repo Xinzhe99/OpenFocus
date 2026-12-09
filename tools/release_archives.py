@@ -31,7 +31,7 @@ DELTA_VERSION_PATTERN = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
 DELTA_TAG_PATTERN = DELTA_VERSION_PATTERN + r"(?:-beta\.([1-9][0-9]*))?"
 DELTA_TAG_RE = re.compile(DELTA_TAG_PATTERN)
 DELTA_PLATFORMS = {"windows-x64": "windows-zip", "macos-arm64": "macos-zip",
-                   "linux-x86_64": "linux-desktop"}
+                   "macos-x86_64": "macos-intel-zip", "linux-x86_64": "linux-desktop"}
 WINDOWS_KEYS = ("windows-zip", "windows-setup")
 GPU_KEY = "gpu-zip"
 GPU_KIND = "gpu-preview"
@@ -43,6 +43,12 @@ MACOS_NAMES = {
     "macos-dmg": "macos.dmg",
     "macos-zip": "macos-arm64.zip",
 }
+MACOS_INTEL_NAMES = {
+    "macos-intel-dmg": "macos-x86_64.dmg",
+    "macos-intel-zip": "macos-x86_64.zip",
+}
+# First stable release that ships Intel macOS builds; older tags may omit them.
+MACOS_INTEL_MIN_VERSION = (2, 1, 7)
 LINUX_KEY = "linux-desktop"
 LINUX_SUFFIX = "linux-x86_64.tar.gz"
 RECOVERY_SCRIPT = "join-openfocus-parts.ps1"
@@ -91,6 +97,8 @@ def expected_name(label: str, key: str) -> str:
         return f"OpenFocus-{label}-{WINDOWS_NAMES[key]}"
     if key in MACOS_NAMES:
         return f"OpenFocus-{label}-{MACOS_NAMES[key]}"
+    if key in MACOS_INTEL_NAMES:
+        return f"OpenFocus-{label}-{MACOS_INTEL_NAMES[key]}"
     if key == LINUX_KEY:
         return f"OpenFocus-{label}-{LINUX_SUFFIX}"
     raise ReleaseArchiveError(f"unknown logical asset: {key}")
@@ -389,6 +397,10 @@ def check_release_assets(manifest_path: Path, asset_list: Path,
     errors = []
     if linux_required(tag) and expected_name(tag, LINUX_KEY) not in present:
         errors.append(f"missing required Linux asset: {expected_name(tag, LINUX_KEY)}")
+    if macos_intel_required(tag):
+        for key in MACOS_INTEL_NAMES:
+            if expected_name(tag, key) not in present:
+                errors.append(f"missing required macOS Intel asset: {expected_name(tag, key)}")
     expected_parts = set()
     for key in WINDOWS_KEYS:
         info = manifest["assets"][key]
@@ -516,6 +528,13 @@ def linux_required(tag: str) -> bool:
     return (parts + (0, 0, 0))[:3] >= (1, 77, 0)
 
 
+def macos_intel_required(tag: str) -> bool:
+    if not STABLE_TAG_RE.fullmatch(tag):
+        return False
+    parts = tuple(int(part) for part in tag[1:].split("."))
+    return (parts + (0, 0, 0))[:3] >= MACOS_INTEL_MIN_VERSION
+
+
 def _linux_asset(release: dict, tag: str, r2_dir: Path, trusted: dict,
                  build_identity: bool) -> dict | None:
     name = expected_name(tag, LINUX_KEY)
@@ -536,6 +555,30 @@ def _linux_asset(release: dict, tag: str, r2_dir: Path, trusted: dict,
     if build_identity and name not in trusted:
         raise ReleaseArchiveError(f"build identity missing asset: {name}")
     return _github_asset(release, name, r2_dir, trusted)
+
+
+def _optional_macos_intel_assets(release: dict, tag: str, r2_dir: Path, trusted: dict,
+                                 build_identity: bool) -> dict:
+    names = {key: expected_name(tag, key) for key in MACOS_INTEL_NAMES}
+    items = release.get("assets")
+    if not isinstance(items, list):
+        raise ReleaseArchiveError("GitHub release has no asset list")
+    present = {item.get("name") for item in items if isinstance(item, dict)}
+    found = {key: name in present for key, name in names.items()}
+    if not any(found.values()):
+        if macos_intel_required(tag):
+            raise ReleaseArchiveError(
+                f"missing required macOS Intel asset: {next(iter(names.values()))}")
+        return {}
+    if not all(found.values()):
+        raise ReleaseArchiveError(
+            f"macOS Intel assets must be published together: {', '.join(names.values())}")
+    assets = {}
+    for key, name in names.items():
+        if build_identity and name not in trusted:
+            raise ReleaseArchiveError(f"build identity missing asset: {name}")
+        assets[key] = _github_asset(release, name, r2_dir, trusted)
+    return assets
 
 
 def _mirror_identity(path: Path, tag: str, release: dict, head_sha: str) -> dict:
@@ -637,6 +680,7 @@ def write_mirror_manifest(tag: str, release_json: Path, r2_dir: Path,
         keys = [*WINDOWS_KEYS, *MACOS_NAMES]
         if LINUX_KEY in previous["assets"]:
             keys.append(LINUX_KEY)
+        keys.extend(key for key in MACOS_INTEL_NAMES if key in previous["assets"])
         for key in keys:
             entry = previous["assets"].get(key)
             name = expected_name(tag, key)
@@ -693,6 +737,7 @@ def write_mirror_manifest(tag: str, release_json: Path, r2_dir: Path,
         if build_identity and name not in trusted:
             raise ReleaseArchiveError(f"build identity missing asset: {name}")
         assets[key] = _github_asset(release, name, r2_dir, trusted)
+    assets.update(_optional_macos_intel_assets(release, tag, r2_dir, trusted, bool(build_identity)))
     linux = _linux_asset(release, tag, r2_dir, trusted, bool(build_identity))
     if linux:
         assets[LINUX_KEY] = linux
