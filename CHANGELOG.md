@@ -5,6 +5,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Preserve the sanitized source EXIF (capture date/time, exposure, lens and
+  GPS) in Linear DNG and CFA DNG exports, matching PNG/TIFF/JPEG exports.
+  The strip-EXIF-on-export setting now applies to DNG output as well.
+
 ## [2.1.6] - 2026-12-08
 
 ### Added

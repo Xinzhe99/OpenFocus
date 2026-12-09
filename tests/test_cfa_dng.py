@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+from PIL import Image
 import pytest
 import rawpy
 import tifffile
@@ -149,6 +150,40 @@ def test_existing_linear_dng_remains_linear_and_libraw_readable(tmp_path):
         np.testing.assert_array_equal(tif.pages[0].asarray(), pixels[:, :, ::-1])
     with open(output, 'rb') as stream, rawpy.imread(stream) as raw:
         assert raw.postprocess(output_bps=16).shape == (128, 128, 3)
+
+
+def test_cfa_conversion_preserves_source_exif(tmp_path, monkeypatch):
+    sensor = Sensor(flip=6)
+    source = tmp_path / 'camera.nef'
+    source.write_bytes(b'synthetic camera container')
+    output = tmp_path / 'out.dng'
+    ex = Image.Exif()
+    ex.endian = '<'
+    ex[271] = 'Nikon'
+    ex[272] = 'Nikon Synthetic'
+    ex[306] = '2026:01:02 03:04:05'
+    ex[0x8769] = {0x829A: (1, 60), 0x829D: 5.6, 0x8827: 200,
+                  0x9003: '2026:01:02 03:04:05', 0x920A: 85.0, 0xA434: 'Nikkor 85',
+                  0x927C: b'Holder', 40962: 6000}
+    with monkeypatch.context() as context:
+        _patch_sensor(context, sensor)
+        context.setattr(linear_dng, '_source_exif_bytes', lambda _path: ex.tobytes())
+        linear_dng.convert_raw_to_dng(output, source)
+    with tifffile.TiffFile(output) as tif:
+        page = tif.pages[0]
+        assert page.tags[274].value == 6  # CFA orientation stays metadata
+        assert page.tags[306].value == '2026:01:02 03:04:05'
+        exif = page.tags[34665].value
+        assert exif['DateTimeOriginal'] == '2026:01:02 03:04:05'
+        assert exif['ExposureTime'] == (1, 60)
+        assert exif['FNumber'] == pytest.approx(5.6)
+        assert exif['ISOSpeedRatings'] == 200
+        assert exif['LensModel'] == 'Nikkor 85'
+        assert 'MakerNote' not in exif and 'PixelXDimension' not in exif
+        np.testing.assert_array_equal(page.asarray(), sensor.raw_image_visible)
+    with open(output, 'rb') as stream, rawpy.imread(stream) as decoded:
+        np.testing.assert_array_equal(decoded.raw_image, sensor.raw_image_visible)
+        assert decoded.sizes.flip == 6
 
 
 def test_cfa_strip_cancellation_removes_unpublished_outputs(tmp_path, monkeypatch):
