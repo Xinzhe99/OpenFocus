@@ -11,51 +11,51 @@ LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "
 RELEASE_NOTES = {
     "2.1.7": {
         "en": """- Method Compare opens with a large preview you can resize by dragging the splitter; the settings stay in their own scrolling area. Zooming out on the main canvas now keeps your panned position.
-- Rendering and registration are faster. Precision is bit-exact by default; pass `--precision fast` to opt into approximate shortcuts.
+- Rendering and registration are faster. Precision is bit-exact by default; pass `--precision fast` to enable approximate computing.
 - Native macOS Intel (x86-64) builds are available for the first time as full downloads.
 - Eligible OpenFocus 2.1.6 installations on Windows x64, macOS with Apple silicon, and Linux x86-64 can update in the app with a smaller download. Intel Macs use the full package in this release.""",
         "zh": """- 方法对比默认显示大面积预览，可拖动分隔条调整设置区高度；设置区独立滚动。主画布缩小后不再弹回中心，保留平移位置。
-- 渲染与配准速度更快。默认采用 bit-exact 精度；使用 `--precision fast` 可显式启用近似加速。
+- 渲染与配准速度更快。默认采用 bit-exact 精度；使用 `--precision fast` 可显式启用近似计算。
 - macOS Intel（x86-64）首次提供完整安装包与便携包下载。
 - Windows x64、Apple 芯片 Mac 和 Linux x86-64 上符合条件的 OpenFocus 2.1.6 可在应用内下载体积更小的增量包。Intel Mac 本次使用完整包更新。""",
         "ja": """- 方法比較は大きいプレビューで開き、区切りバーをドラッグして高さを調整できます。設定は独立してスクロールします。メインキャンバスを縮小しても、移動した位置が中心に戻らなくなります。
-- レンダリングと位置合わせが高速化しました。精度はデフォルトで bit-exact です。近似ショートカットを使う場合は `--precision fast` を明示してください。
+- レンダリングと位置合わせが高速化しました。精度はデフォルトで bit-exact です。近似計算を使う場合は `--precision fast` を明示してください。
 - macOS Intel（x86-64）版が初めて完全パッケージとして提供されます。
 - 対応する Windows x64、Apple シリコン搭載 Mac、Linux x86-64 の OpenFocus 2.1.6 では、アプリ内から容量の小さい差分更新を利用できます。Intel Mac では完全パッケージで更新します。""",
         "es": """- La comparación de métodos se abre con una vista previa grande que puedes redimensionar arrastrando el divisor; los ajustes se desplazan en su propia área. Al reducir el zoom en el lienzo principal, la posición desplazada se conserva.
-- La renderización y el registro son más rápidos. La precisión es bit-exact por defecto; pasa `--precision fast` para activar los atajos aproximados.
+- La renderización y el registro son más rápidos. La precisión es bit-exact por defecto; pasa `--precision fast` para activar los cálculos aproximados.
 - Las compilaciones nativas para macOS Intel (x86-64) están disponibles por primera vez como paquetes completos.
 - Las instalaciones compatibles de OpenFocus 2.1.6 en Windows x64, macOS con Apple Silicon y Linux x86-64 pueden actualizarse desde la aplicación con una descarga más pequeña. En esta versión, los Mac Intel usan el paquete completo.""",
         "de": """- Der Methodenvergleich öffnet mit einer großen Vorschau, deren Höhe sich per Trennleiste anpassen lässt; die Einstellungen scrollen in ihrem eigenen Bereich. Beim Herauszoomen bleibt die verschobene Ansicht auf der Hauptfläche erhalten.
-- Rendern und Ausrichtung sind schneller. Die Standardpräzision ist bit-exact; mit `--precision fast` aktivierst du explizit die angenäherten Abkürzungen.
+- Rendern und Ausrichtung sind schneller. Die Standardpräzision ist bit-exact; mit `--precision fast` aktivierst du explizit die angenäherten Berechnungen.
 - Native macOS-Intel-Builds (x86-64) sind erstmals als vollständige Downloads verfügbar.
 - Geeignete OpenFocus-2.1.6-Installationen unter Windows x64, macOS mit Apple-Chip und Linux x86-64 können sich in der App mit einem kleineren Download aktualisieren. Intel-Macs verwenden in dieser Version das vollständige Paket.""",
         "fr": """- La comparaison des méthodes s’ouvre sur un grand aperçu redimensionnable en faisant glisser le séparateur ; les réglages défilent dans leur propre zone. En zoomant arrière sur le canevas principal, la position déplacée est conservée.
-- Le rendu et l’alignement sont plus rapides. La précision par défaut est bit-exact ; passe `--precision fast` pour activer explicitement les raccourcis approximatifs.
+- Le rendu et l’alignement sont plus rapides. La précision par défaut est bit-exact ; passe `--precision fast` pour activer explicitement les calculs approximatifs.
 - Les builds natifs macOS Intel (x86-64) sont disponibles pour la première fois en téléchargements complets.
 - Les installations compatibles d’OpenFocus 2.1.6 sous Windows x64, macOS avec puce Apple et Linux x86-64 peuvent se mettre à jour depuis l’application avec un téléchargement plus léger. Cette version utilise le paquet complet sur Mac Intel.""",
         "ru": """- Сравнение методов открывается с большой областью предпросмотра, высоту которой можно менять перетаскиванием разделителя; настройки прокручиваются в своей области. При уменьшении масштаба на главном холсте смещённое положение сохраняется.
-- Рендеринг и выравнивание стали быстрее. Точность по умолчанию — bit-exact; передайте `--precision fast`, чтобы явно включить приближённые ускорения.
+- Рендеринг и выравнивание стали быстрее. Точность по умолчанию — bit-exact; передайте `--precision fast`, чтобы явно включить приближённые вычисления.
 - Нативные сборки для macOS Intel (x86-64) впервые доступны в виде полных пакетов.
 - Совместимые установки OpenFocus 2.1.6 на Windows x64, macOS с чипом Apple и Linux x86-64 можно обновить из приложения с меньшим объёмом загрузки. В этой версии Mac Intel обновляются полным пакетом.""",
         "ko": """- 방법 비교는 큰 미리보기로 열리며 구분선을 끌어 높이를 조절할 수 있습니다. 설정은 별도 영역에서 스크롤됩니다. 메인 캔버스에서 축소해도 이동한 위치가 유지됩니다.
-- 렌더링과 정합 속도가 빨라졌습니다. 기본 정밀도는 bit-exact이며, 근사 가속을 쓰려면 `--precision fast`를 명시하세요.
+- 렌더링과 정합 속도가 빨라졌습니다. 기본 정밀도는 bit-exact이며, 근사 계산을 쓰려면 `--precision fast`를 명시하세요.
 - macOS Intel(x86-64)용 네이티브 빌드가 완전 패키지로 처음 제공됩니다.
 - Windows x64, Apple Silicon Mac, Linux x86-64의 지원되는 OpenFocus 2.1.6 설치에서는 앱 안에서 더 작은 파일을 내려받아 업데이트할 수 있습니다. 이번 버전에서 Intel Mac은 전체 패키지를 사용합니다.""",
         "pt": """- A comparação de métodos abre com uma prévia grande que você pode redimensionar arrastando o divisor; os ajustes rolam em sua própria área. Ao reduzir o zoom na tela principal, a posição deslocada é mantida.
-- A renderização e o alinhamento estão mais rápidos. A precisão padrão é bit-exact; passe `--precision fast` para ativar explicitamente os atalhos aproximados.
+- A renderização e o alinhamento estão mais rápidos. A precisão padrão é bit-exact; passe `--precision fast` para ativar explicitamente os cálculos aproximados.
 - Compilações nativas para macOS Intel (x86-64) estão disponíveis pela primeira vez como downloads completos.
 - As instalações compatíveis do OpenFocus 2.1.6 no Windows x64, macOS com Apple Silicon e Linux x86-64 podem ser atualizadas pelo aplicativo com um download menor. Nesta versão, Macs Intel usam o pacote completo.""",
         "it": """- Il confronto tra metodi si apre con un'anteprima grande ridimensionabile trascinando il divisore; le impostazioni scorrono nella propria area. Riducendo lo zoom sulla tela principale, la posizione spostata viene mantenuta.
-- Rendering e allineamento sono più veloci. La precisione predefinita è bit-exact; passa `--precision fast` per attivare esplicitamente le scorciatoie approssimate.
+- Rendering e allineamento sono più veloci. La precisione predefinita è bit-exact; passa `--precision fast` per attivare esplicitamente i calcoli approssimativi.
 - Le build native per macOS Intel (x86-64) sono disponibili per la prima volta come download completi.
 - Le installazioni compatibili di OpenFocus 2.1.6 su Windows x64, macOS con chip Apple e Linux x86-64 possono aggiornarsi dall’app con un download più piccolo. In questa versione i Mac Intel usano il pacchetto completo.""",
         "nl": """- Methodevergelijking opent met een grote preview die je kunt aanpassen door de scheidingsbalk te slepen; instellingen scrollen in hun eigen gebied. Bij uitzoomen op het hoofdcanvas blijft de verschoven positie behouden.
-- Renderen en uitlijnen zijn sneller. De standaardprecisie is bit-exact; geef `--precision fast` op om de approximatieve snelkoppelingen expliciet in te schakelen.
+- Renderen en uitlijnen zijn sneller. De standaardprecisie is bit-exact; geef `--precision fast` op om de benaderende berekeningen expliciet in te schakelen.
 - Native macOS Intel-builds (x86-64) zijn voor het eerst beschikbaar als volledige downloads.
 - Geschikte installaties van OpenFocus 2.1.6 op Windows x64, macOS met Apple silicon en Linux x86-64 kunnen vanuit de app bijwerken met een kleinere download. Intel-Macs gebruiken in deze versie het volledige pakket.""",
         "pl": """- Porównanie metod otwiera się z dużym podglądem, którego wysokość można regulować, przeciągając rozdzielacz; ustawienia przewijają się we własnym obszarze. Przy oddalaniu na głównym płótnie zachowana zostaje przesunięta pozycja.
-- Renderowanie i wyrównywanie są szybsze. Domyślna precyzja to bit-exact; przekaż `--precision fast`, aby jawnie włączyć przybliżone skróty.
+- Renderowanie i wyrównywanie są szybsze. Domyślna precyzja to bit-exact; przekaż `--precision fast`, aby jawnie włączyć obliczenia przybliżone.
 - Natywne kompilacje macOS Intel (x86-64) są po raz pierwszy dostępne jako pełne pakiety do pobrania.
 - Zgodne instalacje OpenFocus 2.1.6 w systemach Windows x64, macOS z układem Apple i Linux x86-64 można zaktualizować z aplikacji, pobierając mniejszy pakiet. W tej wersji komputery Mac Intel korzystają z pełnego pakietu.""",
     },

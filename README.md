@@ -56,7 +56,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.7** speeds up rendering and registration, keeps bit-exact precision by default (`--precision fast` opts into approximate shortcuts), and opens Method Compare on a large, resizable preview. Native macOS Intel builds arrive for the first time, and eligible OpenFocus 2.1.6 installations on Windows x64, macOS with Apple silicon, and Linux x86-64 can update with a smaller download. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
+> **OpenFocus 2.1.7** speeds up rendering and registration and opens Method Compare on a large, resizable preview. Native macOS Intel builds arrive for the first time, and eligible OpenFocus 2.1.6 installations on Windows x64, macOS with Apple silicon, and Linux x86-64 can update with a smaller download. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
 
 📸 If you publish images created with OpenFocus, please consider adding a note such as:
 
