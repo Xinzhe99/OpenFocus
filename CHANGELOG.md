@@ -11,10 +11,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   website downloads and `install.sh` support.
 
 ### Fixed
-- Refuse to download an in-place update package when its SHA-256 is not known.
-  An update started for a tag or address other than the one the release check
-  offered skipped the size and SHA-256 checks; it now stops with the
-  "download the installer instead" message.
+- Require a valid SHA-256 before downloading an in-place update package.
+- Fix conflicting onnxruntime requirements for `pip install openfocus` on
+  Intel macOS with Python 3.10, 3.11 or 3.13.
 - Prevent an occasional crash at the start of a RAW render. The render
   process's decode threads could each create the settings store at the same
   moment the first time they read RAW develop settings, which could corrupt
