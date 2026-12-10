@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PyQt6.QtCore import QPoint, Qt
 from PyQt6.QtGui import QColor, QImage, QPixmap
-from PyQt6.QtTest import QTest
+from PyQt6.QtTest import QSignalSpy, QTest
 from PyQt6.QtWidgets import QFrame, QLabel, QPushButton
 
 from tests._support import FakeClock
@@ -395,12 +395,14 @@ def test_fullscreen_screensaver_always_on_top_toast_and_esc_exit(qapp):
         closed_count += 1
 
     win.closed.connect(_on_closed)
+    toast_fade_finished = QSignalSpy(win._toast_fade.finished)
     win.launch()
     qapp.processEvents()
     assert win.isVisible() and win.showcase.slide_timer.isActive() and win.lbl_exit_toast.isVisible()
     assert "ESC" in win.lbl_exit_toast.text()
 
-    QTest.qWait(140)
+    if not toast_fade_finished:
+        assert toast_fade_finished.wait(1000)
     qapp.processEvents()
     assert win.lbl_exit_toast.isVisible() is False
 
