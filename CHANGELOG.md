@@ -5,7 +5,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Ship native macOS Intel (x86-64) desktop builds alongside Apple Silicon:
+  separate DMG and portable ZIP assets, Intel update deltas, and matching
+  website downloads and `install.sh` support.
+
 ### Fixed
+- Require a valid SHA-256 before downloading an in-place update package.
+- Fix conflicting onnxruntime requirements for `pip install openfocus` on
+  Intel macOS with Python 3.10, 3.11 or 3.13.
 - Prevent an occasional crash at the start of a RAW render. The render
   process's decode threads could each create the settings store at the same
   moment the first time they read RAW develop settings, which could corrupt

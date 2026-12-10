@@ -24,6 +24,12 @@ After building `OpenFocus.app`, run
 `python packaging/configure_macos_bundle.py dist/OpenFocus.app` before signing
 it. The metadata lets Finder and Dock send project and source files to the app.
 
+The release builds macOS on both `macos-latest` (Apple Silicon) and
+`macos-15-intel`, exporting `MACOSX_DEPLOYMENT_TARGET=14.0` to match the
+bundled PyQt6 wheels. On Intel, `requirements.txt` pins `rawpy==0.25.1` and
+`numba<0.63` because later releases publish Apple Silicon wheels only, and
+`opencv-python<5.1` because newer OpenCV wheels require macOS 15.
+
 ## Linux desktop package
 
 Use a clean Python environment for Linux builds. `requirements.txt` selects

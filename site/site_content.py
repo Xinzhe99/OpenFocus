@@ -16,6 +16,8 @@ RELEASE = {
     "windows_zip": f"{ORIGIN}/download/latest/windows-zip",
     "macos_dmg": f"{ORIGIN}/download/latest/macos-dmg",
     "macos_zip": f"{ORIGIN}/download/latest/macos-zip",
+    "macos_intel_dmg": f"{ORIGIN}/download/latest/macos-intel-dmg",
+    "macos_intel_zip": f"{ORIGIN}/download/latest/macos-intel-zip",
     "pypi": "https://pypi.org/project/openfocus/",
 }
 DESKTOP_PACKAGES = (
@@ -23,6 +25,8 @@ DESKTOP_PACKAGES = (
     ("Windows 10/11 · x64", "zip", "windows-zip"),
     ("macOS Apple Silicon", "disk_image", "macos-dmg"),
     ("macOS Apple Silicon", "zip", "macos-zip"),
+    ("macOS Intel (x86-64)", "disk_image", "macos-intel-dmg"),
+    ("macOS Intel (x86-64)", "zip", "macos-intel-zip"),
 )
 
 

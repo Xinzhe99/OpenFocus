@@ -207,14 +207,13 @@
       }
       document.querySelectorAll('a[data-kind]').forEach((a) => {
         const asset = data.assets?.[a.dataset.kind];
-        if (!asset?.url) return;
+        if (!asset) { a.hidden = true; return; }
         a.href = '/download/latest/' + a.dataset.kind;
         const size = a.querySelector('span');
         if (size && asset.size) size.textContent += ' · ' + Math.max(1, Math.round(asset.size / 1000000)) + ' MB';
       });
       dlButtons.forEach((btn) => {
         if (data.assets?.['windows-setup']) btn.dataset.urlWin = '/download/latest/windows-setup';
-        if (data.assets?.['macos-dmg']) btn.dataset.urlMac = '/download/latest/macos-dmg';
       });
       applyDownload();
       void enableVerifiedSave(data.tag).catch(() => {});

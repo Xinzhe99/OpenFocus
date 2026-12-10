@@ -30,7 +30,7 @@
     "cta_linux": "Linux 데스크톱",
     "cta_github": "GitHub에서 보기",
     "desktop_label": "데스크톱 안정 버전 다운로드",
-    "meta": "Windows 10/11 · macOS(Apple Silicon) · Linux x86-64 데스크톱 및 CLI",
+    "meta": "Windows 10/11 · macOS(Apple Silicon / Intel) · Linux x86-64 데스크톱 및 CLI",
     "shot_alt": "OpenFocus 작업 화면: 29프레임 2K 데모 스택(© 悦悦GAKU) 및 실시간 A/B 와이프 비교."
   },
   "why": {

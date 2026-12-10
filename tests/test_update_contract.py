@@ -647,7 +647,8 @@ def test_mac_missing_executable_is_not_ready(tmp_path, monkeypatch):
     assert not self_update.verify_staged_app(str(tmp_path))
 
 
-def test_macos_patch_requires_valid_code_signature(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform", ["macos-arm64", "macos-x86_64"])
+def test_macos_patch_requires_valid_code_signature(tmp_path, monkeypatch, platform):
     bundle = str(tmp_path / "OpenFocus.app")
     monkeypatch.setattr(self_update, "_valid_macos_bundle", lambda path: path == bundle)
     calls = []
@@ -657,9 +658,9 @@ def test_macos_patch_requires_valid_code_signature(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=1)
 
     monkeypatch.setattr(self_update.subprocess, "run", verify)
-    assert self_update.verify_update_candidate(bundle, "macos-arm64")
+    assert self_update.verify_update_candidate(bundle, platform)
     assert not calls
-    assert not self_update.verify_update_candidate(bundle, "macos-arm64", patch=True)
+    assert not self_update.verify_update_candidate(bundle, platform, patch=True)
     assert calls == [["/usr/bin/codesign", "--verify", "--deep", "--strict", bundle]]
 
 
@@ -759,6 +760,7 @@ def test_stage_retry_reuses_downloaded_zip(manager, monkeypatch, tmp_path):
     package = tmp_path / "complete.zip"
     package.write_bytes(b"complete ZIP retained after a preparation failure")
     manager.tag, manager.zip_url = "v999", "https://invalid.test/payload.zip"
+    manager.zip_digest = "sha256:" + "a" * 64
     manager._staged_zip = str(package)
     monkeypatch.setattr(manager, "can_self_update", lambda: True)
     monkeypatch.setattr(manager, "install_is_writable", lambda **kw: True)
@@ -770,6 +772,61 @@ def test_stage_retry_reuses_downloaded_zip(manager, monkeypatch, tmp_path):
     assert manager.download(manager.tag, manager.zip_url)
     assert prepared[0][0] == str(package)
     assert manager._download is None
+
+
+@pytest.mark.parametrize("url_source", ["other_url", "known_url_without_digest",
+                                        "same_url_other_tag", "malformed_digest"])
+def test_download_refuses_package_without_sha256(manager, monkeypatch, tmp_path, url_source):
+    """A package whose SHA-256 is unknown must never be downloaded or staged.
+
+    Offers from the release feed always carry a digest, but download() used to
+    accept any tag/URL pair and then skip the integrity check when it had no
+    digest for it."""
+    manager.tag, manager.zip_url = "v999", "https://invalid.test/known.zip"
+    manager.zip_digest = "sha256:" + "a" * 64 if url_source != "known_url_without_digest" else ""
+    if url_source == "malformed_digest":
+        manager.zip_digest = "not-a-sha256-digest"
+    url = "https://invalid.test/other.zip" if url_source == "other_url" else manager.zip_url
+    tag = "v1000" if url_source == "same_url_other_tag" else "v999"
+    pairing = (manager.tag, manager.zip_url, manager.zip_digest)
+    monkeypatch.setattr(manager, "can_self_update", lambda: True)
+    monkeypatch.setattr(manager, "install_is_writable", lambda **kw: True)
+    monkeypatch.setattr(self_update, "staging_root_for", lambda tag: str(tmp_path / "stage"))
+    monkeypatch.setattr(self_update, "staged_ready", lambda tag: False)
+    started, failures = [], []
+    monkeypatch.setattr(manager, "_start_package", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(manager, "_fail", lambda key, detail="": failures.append(key))
+    assert manager.download(tag, url, manual=True) is False
+    assert not started
+    assert failures == ["msg_update_stage_failed"]
+    assert manager.state == um.STATE_FAILED
+    assert (manager.tag, manager.zip_url, manager.zip_digest) == pairing
+    assert not (tmp_path / "stage").exists()
+
+
+def test_download_uses_full_offer_when_delta_digest_is_missing(manager, monkeypatch, tmp_path):
+    """A delta without a digest must not be selected over the verified full package."""
+    full_url = "https://invalid.test/full.zip"
+    valid_digest = "sha256:" + "b" * 64
+    delta = updater.DeltaOffer("delta.zip", "https://invalid.test/delta.zip", 128, "", "v2.0.0", "windows-x64")
+    manager._offer = updater.UpdateOffer("v999", full_url, valid_digest, 1024, delta)
+    monkeypatch.setattr(manager, "can_self_update", lambda: True)
+    monkeypatch.setattr(manager, "install_is_writable", lambda **kw: True)
+    monkeypatch.setattr(self_update, "staging_root_for", lambda tag: str(tmp_path / "stage"))
+    monkeypatch.setattr(self_update, "staged_ready", lambda tag: False)
+    monkeypatch.setattr(self_update, "installed_update_root", lambda: str(tmp_path))
+    monkeypatch.setattr(self_update, "full_package_path",
+                        lambda tag: str(tmp_path / "full.zip"))
+    launched = []
+    monkeypatch.setattr(manager, "_launch_worker",
+                        lambda attr, thread, state, tag: launched.append((thread, state)))
+    assert manager.download("v999", full_url, manual=False) is True
+    assert len(launched) == 1
+    thread, state = launched[0]
+    assert thread._url == full_url
+    assert thread._digest == valid_digest
+    assert thread._size == 1024
+    assert state == um.STATE_DOWNLOADING
 
 
 def test_notes_follow_language_changed_during_and_after_background_check(manager, qapp, monkeypatch):

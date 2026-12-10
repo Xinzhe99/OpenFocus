@@ -30,7 +30,7 @@
     "cta_linux": "Aplikacja na Linuxa",
     "cta_github": "Zobacz na GitHubie",
     "desktop_label": "Stabilne wersje aplikacji do pobrania:",
-    "meta": "Windows 10/11 · macOS na Apple Silicon · Linux x86-64: aplikacja i CLI",
+    "meta": "Windows 10/11 · macOS (Apple Silicon / Intel) · Linux x86-64: aplikacja i CLI",
     "shot_alt": "Okno OpenFocus: stos demo 2K z 29 klatek (© 悦悦GAKU) z aktywnym porównaniem A/B."
   },
   "why": {

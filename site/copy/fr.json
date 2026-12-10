@@ -30,7 +30,7 @@
     "cta_linux": "Application Linux",
     "cta_github": "Voir sur GitHub",
     "desktop_label": "Versions stables de l’application",
-    "meta": "Windows 10/11 · macOS Apple Silicon · Linux x86-64 avec interface graphique et ligne de commande",
+    "meta": "Windows 10/11 · macOS (Apple Silicon / Intel) · Linux x86-64 avec interface graphique et ligne de commande",
     "shot_alt": "Espace de travail OpenFocus : pile démo 2K de 29 images (© 悦悦GAKU) et comparaison par volet A/B."
   },
   "why": {

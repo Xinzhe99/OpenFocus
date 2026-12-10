@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -78,6 +78,8 @@ jobs:
           python -m pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Build native C++ extension
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
         run: |
           python -m pip install "cmake>=3.18" ninja "nanobind>=2.0"
           python tools/build_native.py
@@ -109,7 +111,7 @@ jobs:
       - name: Run test suite
         id: pytest
         shell: bash
-        timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 30 }}
+        timeout-minutes: ${{ runner.os == 'macOS' && 60 || 30 }}
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONFAULTHANDLER: '1'
@@ -155,7 +157,7 @@ jobs:
         if: ${{ failure() && runner.os == 'macOS' }}
         uses: actions/upload-artifact@v4
         with:
-          name: macos-crash-${{ github.run_id }}-${{ github.run_attempt }}
+          name: macos-crash-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ~/Library/Application Support/OpenFocus/logs/openfocus-*.crash.txt
             ~/Library/Application Support/OpenFocus/logs/openfocus-*.log
@@ -177,12 +179,12 @@ jobs:
         shell: bash
         env:
           EXPECTED_SHA: ${{ inputs.ref }}
-        run: printf '%s\n' "$EXPECTED_SHA" > "$RUNNER_TEMP/release-test-$RUNNER_OS"
+        run: printf '%s\n' "$EXPECTED_SHA" > "$RUNNER_TEMP/release-test-${{ matrix.os }}"
       - uses: actions/upload-artifact@v5
         if: ${{ inputs.ref != '' }}
         with:
-          name: release-test-${{ runner.os }}
-          path: ${{ runner.temp }}/release-test-${{ runner.os }}
+          name: release-test-${{ matrix.os }}
+          path: ${{ runner.temp }}/release-test-${{ matrix.os }}
           if-no-files-found: error
           overwrite: true
 
@@ -237,7 +239,7 @@ jobs:
           test "$RUN_SUITE" = true
           test "$TEST_RESULT" = success
           test "$WHEEL_RESULT" = success
-          for platform in Linux Windows macOS; do
+          for platform in ubuntu-latest windows-latest macos-latest macos-15-intel; do
             test "$(cat "release-test-results/release-test-$platform")" = "$EXPECTED_SHA"
           done
 

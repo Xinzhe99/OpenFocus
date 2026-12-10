@@ -58,6 +58,11 @@ per pack version. Windows Setup can also open this screen.
 | Linux x86-64 | PyTorch 2.6 CUDA | glibc 2.17+, NVIDIA CUDA 12.4 driver support and a supported Maxwell through Hopper GPU | 3.13 GB | 8 GiB |
 | macOS arm64 | PyTorch 2.6 MPS | Apple Silicon, macOS 13 or later | 116 MB | 1 GiB |
 
+Intel Macs (x86-64) have no MPS backend: AI inference runs on the bundled
+ONNX Runtime CPU provider, while OpenFocus B uses OpenCL when the macOS driver
+exposes a usable GPU. The native C++ kernels use AVX2 with a scalar fallback on
+CPUs without it.
+
 OpenFocus tries an installed native engine, a compatible ONNX Runtime
 accelerator and CPU in that order. The Windows pack prefers TensorRT for
 StackMFF V1–V3 and PyTorch CUDA for V4. Windows includes DirectML, and macOS uses

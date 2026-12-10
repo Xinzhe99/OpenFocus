@@ -30,7 +30,7 @@
     "cta_linux": "Linux 桌面版",
     "cta_github": "查看源码",
     "desktop_label": "稳定版桌面下载：",
-    "meta": "Windows 10/11 · macOS Apple Silicon · Linux x86-64 桌面版与命令行",
+    "meta": "Windows 10/11 · macOS (Apple Silicon / Intel) · Linux x86-64 桌面版与命令行",
     "shot_alt": "OpenFocus 主窗口：29 帧 2K 示例图像栈（© 悦悦GAKU）与实时 A/B 滑动对比。"
   },
   "why": {

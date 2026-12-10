@@ -260,7 +260,7 @@ def verify_remote_assets(release, desktop, identity_name, token):
 def required_jobs_success(attempt_jobs, sha):
     """Check the most recent attempt of every required desktop job."""
     required = {f"release-tests / pytest ({os_name})" for os_name in
-                ("ubuntu-latest", "windows-latest", "macos-latest")}
+                ("ubuntu-latest", "windows-latest", "macos-latest", "macos-15-intel")}
     required.update({"release-tests / Installed wheel without GUI",
                      "release-tests / Release test summary", "Publish GitHub Release"})
     found = {}

@@ -135,7 +135,7 @@ In **Save As**, ordinary TIFF saves the result as a single image; layered TIFF i
 ### Downloading and Starting the Application
 
 The [project website](https://openfocus.top/#download) offers Windows x64,
-macOS Apple Silicon and Linux x86-64 desktop builds. Previous versions are
+macOS (Apple Silicon and Intel) and Linux x86-64 desktop builds. Previous versions are
 available on [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases).
 Desktop updates use the stable channel unless beta updates are enabled. On
 Linux, download and extract a new desktop build to update it manually.

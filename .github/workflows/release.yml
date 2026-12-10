@@ -270,13 +270,40 @@ jobs:
           retention-days: 7
 
   build-macos:
-    name: Build macOS (Apple Silicon)
+    name: Build macOS (${{ matrix.display }})
     needs: prepare
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            display: Apple Silicon
+            platform: macos-arm64
+            zip_suffix: macos-arm64.zip
+            dmg_suffix: macos.dmg
+            deployment_target: "14.0"
+          - runner: macos-15-intel
+            display: Intel x86_64
+            platform: macos-x86_64
+            zip_suffix: macos-x86_64.zip
+            dmg_suffix: macos-x86_64.dmg
+            deployment_target: "14.0"
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deployment_target }}
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.prepare.outputs.sha }}
+
+      - name: Verify the runner architecture
+        shell: bash
+        run: |
+          case "${{ matrix.platform }}" in
+            macos-arm64) expected=arm64 ;;
+            macos-x86_64) expected=x86_64 ;;
+          esac
+          test "$(uname -m)" = "$expected" || { echo "::error::runner $(uname -m) is not $expected"; exit 1; }
 
       - uses: actions/setup-python@v6
         with:
@@ -289,8 +316,16 @@ jobs:
           pip install --only-binary=pyopencl -r requirements.txt
           pip install pyinstaller "cmake>=3.18" ninja "nanobind>=2.0"
 
+      - name: Verify ONNX Runtime providers
+        run: python -c "import onnxruntime as ort; providers = ort.get_available_providers(); print(providers); assert 'CPUExecutionProvider' in providers"
+
       - name: Build native C++ extension
         run: python tools/build_native.py
+
+      - name: Verify the native extension
+        run: |
+          file core/_openfocus_native*.so
+          python -c "from core import _native; print(_native.native_info()); assert _native.native_available()"
 
       - name: Generate .icns icon
         run: |
@@ -357,6 +392,17 @@ jobs:
       - name: Register macOS project and source types
         run: python packaging/configure_macos_bundle.py dist/OpenFocus.app
 
+      - name: Verify the packaged architecture
+        shell: bash
+        run: |
+          expected="${{ matrix.platform == 'macos-x86_64' && 'x86_64' || 'arm64' }}"
+          file dist/OpenFocus.app/Contents/MacOS/OpenFocus
+          file dist/OpenFocus.app/Contents/MacOS/OpenFocus | grep -q "$expected"
+          native="$(find dist/OpenFocus.app/Contents -name '_openfocus_native*.so' -print -quit)"
+          test -n "$native"
+          file "$native"
+          file "$native" | grep -q "$expected"
+
       - name: Verify bundled runtime resources
         run: python tools/verify_frozen_resources.py dist/OpenFocus.app/Contents/Resources
 
@@ -375,13 +421,13 @@ jobs:
         run: python tools/frozen_cli_smoke.py --executable dist/OpenFocus.app/Contents/MacOS/OpenFocus
 
       - name: Package zip (portable)
-        run: ditto -c -k --keepParent dist/OpenFocus.app "OpenFocus-${{ needs.prepare.outputs.label }}-macos-arm64.zip"
+        run: ditto -c -k --keepParent dist/OpenFocus.app "OpenFocus-${{ needs.prepare.outputs.label }}-${{ matrix.zip_suffix }}"
 
       - name: Build and verify macOS update deltas
         env:
           GH_TOKEN: ${{ github.token }}
         run: >-
-          python -m tools.publish_release --build-deltas --platform macos-arm64
+          python -m tools.publish_release --build-deltas --platform ${{ matrix.platform }}
           --label "${{ needs.prepare.outputs.label }}" --directory .
 
       - name: Create DMG installer image
@@ -396,7 +442,7 @@ jobs:
           ditto dist/OpenFocus.app "$STAGE/OpenFocus.app"
           ln -s /Applications "$STAGE/Applications" || true
           hdiutil detach /Volumes/OpenFocus 2>/dev/null || true
-          DMG="OpenFocus-${{ needs.prepare.outputs.label }}-macos.dmg"
+          DMG="OpenFocus-${{ needs.prepare.outputs.label }}-${{ matrix.dmg_suffix }}"
           for attempt in 1 2 3; do
             if hdiutil create -volname "OpenFocus" -srcfolder "$STAGE" \
                  -fs HFS+ -format UDZO -ov "$DMG"; then
@@ -414,23 +460,23 @@ jobs:
           python tools/packaging_report.py \
             --toc build/OpenFocus/Analysis-00.toc --toc build/OpenFocus/COLLECT-00.toc \
             --package dist/OpenFocus.app \
-            --package "OpenFocus-${{ needs.prepare.outputs.label }}-macos-arm64.zip" \
-            --package "OpenFocus-${{ needs.prepare.outputs.label }}-macos.dmg" \
+            --package "OpenFocus-${{ needs.prepare.outputs.label }}-${{ matrix.zip_suffix }}" \
+            --package "OpenFocus-${{ needs.prepare.outputs.label }}-${{ matrix.dmg_suffix }}" \
             --output "$RUNNER_TEMP/macos-packaging-report.json"
       - uses: actions/upload-artifact@v5
         with:
-          name: packaging-report-macos
+          name: packaging-report-${{ matrix.platform }}
           path: ${{ runner.temp }}/macos-packaging-report.json
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v5
         with:
-          name: OpenFocus-macos
+          name: OpenFocus-${{ matrix.platform }}
           path: |
-            OpenFocus-*-macos-arm64.zip
-            OpenFocus-*-macos-arm64-from-*.ofdelta.zip
-            OpenFocus-*-macos-arm64-patch-from-v2.0.0.zip
-            OpenFocus-*-macos.dmg
+            OpenFocus-*-${{ matrix.zip_suffix }}
+            OpenFocus-*-${{ matrix.platform }}-from-*.ofdelta.zip
+            OpenFocus-*-${{ matrix.platform }}-patch-from-v2.0.0.zip
+            OpenFocus-*-${{ matrix.dmg_suffix }}
           retention-days: 7
 
   build-linux:
@@ -585,6 +631,8 @@ jobs:
           | Windows 10/11 (64-bit) | site download, or `OpenFocus-*-windows-x64.zip[.partNNN]` | Portable (unzip and run) |
           | macOS Apple Silicon (M1/M2/M3/M4) | `OpenFocus-*-macos.dmg` | **Installer image** (recommended) |
           | macOS Apple Silicon (M1/M2/M3/M4) | `OpenFocus-*-macos-arm64.zip` | Portable (unzip) |
+          | macOS Intel (x86-64) | `OpenFocus-*-macos-x86_64.dmg` | **Installer image** (recommended) |
+          | macOS Intel (x86-64) | `OpenFocus-*-macos-x86_64.zip` | Portable (unzip) |
           | Linux x86-64 (glibc 2.35+) | `OpenFocus-*-linux-x86_64.tar.gz` | Desktop portable (extract and run) |
 
           ## Installation
@@ -618,7 +666,7 @@ jobs:
           The Linux build targets glibc 2.35 or newer and needs a graphical X11 or Wayland session and the corresponding system libraries. The independent PyPI `openfocus` package is a headless CLI.
 
           ### macOS (DMG)
-          1. Open `OpenFocus-*-macos.dmg`.
+          1. Open `OpenFocus-*-macos.dmg` (Apple Silicon) or `OpenFocus-*-macos-x86_64.dmg` (Intel).
           2. Drag `OpenFocus.app` into your `Applications` folder.
 
           The app is unsigned, so SmartScreen/Gatekeeper may warn on first launch:
@@ -681,6 +729,8 @@ jobs:
           for name in \
             "OpenFocus-${tag}-macos.dmg" \
             "OpenFocus-${tag}-macos-arm64.zip" \
+            "OpenFocus-${tag}-macos-x86_64.dmg" \
+            "OpenFocus-${tag}-macos-x86_64.zip" \
             "OpenFocus-${tag}-linux-x86_64.tar.gz" \
             "join-openfocus-parts.ps1" \
             "OpenFocus-${tag}-windows-assets.json"; do

@@ -21,7 +21,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078D7?logo=windows&logoColor=white" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon">
+  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-000000?logo=apple&logoColor=white" alt="macOS (Apple Silicon / Intel)">
   <img src="https://img.shields.io/badge/Linux-x86--64-FCC624?logo=linux&logoColor=black" alt="Linux x86-64 桌面版与 CLI">
   <a href="https://pypi.org/project/openfocus/"><img src="https://img.shields.io/badge/PyPI-openfocus-3775A9?logo=pypi&logoColor=white" alt="PyPI"></a>
 </p>
@@ -220,9 +220,9 @@
 <a id="install"></a>
 ## ⬇️ 安装
 
-在 [OpenFocus 官网](https://openfocus.top/#download) 或 [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases) 下载 Windows x64、macOS Apple Silicon 与 Linux x86-64 桌面版。桌面端默认接收稳定版更新，可在高级设置中开启测试版。
+在 [OpenFocus 官网](https://openfocus.top/#download) 或 [GitHub Releases](https://github.com/Xinzhe99/OpenFocus/releases) 下载 Windows x64、macOS (Apple Silicon / Intel) 与 Linux x86-64 桌面版。桌面端默认接收稳定版更新，可在高级设置中开启测试版。
 
-在 macOS（Apple Silicon）或 Linux（无界面 CLI）上通过终端安装：
+在 macOS（Apple Silicon / Intel）或 Linux（无界面 CLI）上通过终端安装：
 
 ```bash
 curl -fsSL https://openfocus.top/install.sh | sh

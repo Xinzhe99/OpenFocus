@@ -30,7 +30,7 @@
     "cta_linux": "Linux-desktop",
     "cta_github": "Bekijk op GitHub",
     "desktop_label": "Stabiele desktopversies om te downloaden:",
-    "meta": "Windows 10/11 · macOS met Apple Silicon · Linux x86-64 (desktop en CLI)",
+    "meta": "Windows 10/11 · macOS (Apple Silicon / Intel) · Linux x86-64 (desktop en CLI)",
     "shot_alt": "OpenFocus-werkruimte: 2K-demostapel van 29 frames (© 悦悦GAKU) met live A/B-veegvergelijking."
   },
   "why": {
