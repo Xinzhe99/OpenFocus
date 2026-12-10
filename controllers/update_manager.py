@@ -557,13 +557,6 @@ class UpdateManager(QObject):
             self._set_state(STATE_FAILED, tag, 0)
             return False
         safe_tag = self_update.sanitize_tag(tag)
-        try:
-            os.makedirs(self_update.staging_root_for(safe_tag), exist_ok=True)
-        except OSError:
-            if manual:
-                self._fail("msg_update_stage_failed")
-            self._set_state(STATE_FAILED, tag, 0)
-            return False
         if self_update.staged_ready(safe_tag):
             if self.tag != tag:
                 self._staged_zip = ""
@@ -575,11 +568,17 @@ class UpdateManager(QObject):
         if offer is None or (offer.tag, offer.url) != (tag, zip_url):
             digest = self.zip_digest if (tag, zip_url) == (self.tag, self.zip_url) else ""
             offer = UpdateOffer(tag, zip_url, digest)
-        if not SHA256_DIGEST_RE.fullmatch(offer.digest or ""):
-            # Never fetch a package that cannot be integrity-checked.
-            self._set_state(STATE_FAILED, tag, 0)
+        if not isinstance(offer.digest, str) or not SHA256_DIGEST_RE.fullmatch(offer.digest):
+            self._set_state(STATE_FAILED)
             if manual:
                 self._fail("msg_update_stage_failed")
+            return False
+        try:
+            os.makedirs(self_update.staging_root_for(safe_tag), exist_ok=True)
+        except OSError:
+            if manual:
+                self._fail("msg_update_stage_failed")
+            self._set_state(STATE_FAILED, tag, 0)
             return False
         self.tag = tag
         self._manual_download = manual
@@ -608,10 +607,16 @@ class UpdateManager(QObject):
     def _start_package(self, safe_tag: str, *, use_delta: bool, reuse: bool = True) -> None:
         offer = self._task_offer
         task_id = self._task_id
-        asset = (offer.delta if use_delta else None) or offer
+        delta = offer.delta if use_delta else None
+        if delta is not None and (
+            not isinstance(delta.digest, str) or not SHA256_DIGEST_RE.fullmatch(delta.digest)
+        ):
+            delta = None
+        use_delta = delta is not None
+        asset = delta if use_delta else offer
         dest = (self_update.full_package_path(safe_tag) if asset is offer
                 else self_update.delta_package_path(asset.name))
-        if reuse and (asset.digest or self._staged_zip == dest) and os.path.isfile(dest):
+        if reuse and os.path.isfile(dest):
             self._stage_zip(dest, self_update.staging_root_for(safe_tag), safe_tag, use_delta)
             return
         thread = _DownloadThread(asset.url, dest, size=asset.size, digest=asset.digest)
