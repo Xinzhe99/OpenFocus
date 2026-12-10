@@ -606,6 +606,11 @@ class TestOneClickUpdateFlow:
             main.OpenFocus._apply_update_and_restart.__get__(window))
         window._stage_and_restart = (
             main.OpenFocus._stage_and_restart.__get__(window))
+        # The release check's offer: the package URL with its size and SHA-256.
+        import hashlib
+        main.update_manager_for(window)._offer = updater.UpdateOffer(
+            "v9.9", "https://x/release.zip",
+            "sha256:" + hashlib.sha256(fake_zip.read_bytes()).hexdigest(), fake_zip.stat().st_size)
 
         def wait_for(predicate, timeout=30):
             deadline = time.monotonic() + timeout

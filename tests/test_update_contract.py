@@ -760,6 +760,7 @@ def test_stage_retry_reuses_downloaded_zip(manager, monkeypatch, tmp_path):
     package = tmp_path / "complete.zip"
     package.write_bytes(b"complete ZIP retained after a preparation failure")
     manager.tag, manager.zip_url = "v999", "https://invalid.test/payload.zip"
+    manager.zip_digest = "sha256:" + "a" * 64
     manager._staged_zip = str(package)
     monkeypatch.setattr(manager, "can_self_update", lambda: True)
     monkeypatch.setattr(manager, "install_is_writable", lambda **kw: True)
@@ -771,6 +772,29 @@ def test_stage_retry_reuses_downloaded_zip(manager, monkeypatch, tmp_path):
     assert manager.download(manager.tag, manager.zip_url)
     assert prepared[0][0] == str(package)
     assert manager._download is None
+
+
+@pytest.mark.parametrize("url_source", ["other_url", "known_url_without_digest"])
+def test_download_refuses_package_without_sha256(manager, monkeypatch, tmp_path, url_source):
+    """A package whose SHA-256 is unknown must never be downloaded or staged.
+
+    Offers from the release feed always carry a digest, but download() used to
+    accept any tag/URL pair and then skip the integrity check when it had no
+    digest for it."""
+    manager.tag, manager.zip_url = "v999", "https://invalid.test/known.zip"
+    manager.zip_digest = "sha256:" + "a" * 64 if url_source == "other_url" else ""
+    url = "https://invalid.test/other.zip" if url_source == "other_url" else manager.zip_url
+    monkeypatch.setattr(manager, "can_self_update", lambda: True)
+    monkeypatch.setattr(manager, "install_is_writable", lambda **kw: True)
+    monkeypatch.setattr(self_update, "staging_root_for", lambda tag: str(tmp_path / "stage"))
+    monkeypatch.setattr(self_update, "staged_ready", lambda tag: False)
+    started, failures = [], []
+    monkeypatch.setattr(manager, "_start_package", lambda *a, **k: started.append(a))
+    monkeypatch.setattr(manager, "_fail", lambda key, detail="": failures.append(key))
+    assert manager.download("v999", url, manual=True) is False
+    assert not started
+    assert failures == ["msg_update_stage_failed"]
+    assert manager.state == um.STATE_FAILED
 
 
 def test_notes_follow_language_changed_during_and_after_background_check(manager, qapp, monkeypatch):

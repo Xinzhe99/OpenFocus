@@ -11,6 +11,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   website downloads and `install.sh` support.
 
 ### Fixed
+- Refuse to download an in-place update package when its SHA-256 is not known.
+  An update started for a tag or address other than the one the release check
+  offered skipped the size and SHA-256 checks; it now stops with the
+  "download the installer instead" message.
 - Prevent an occasional crash at the start of a RAW render. The render
   process's decode threads could each create the settings store at the same
   moment the first time they read RAW develop settings, which could corrupt

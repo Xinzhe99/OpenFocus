@@ -9,7 +9,9 @@ from PyQt6.QtCore import QObject, QThread, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QApplication
 
 from utils import self_update
-from utils.updater import DownloadCancelled, DownloadIntegrityError, InstallerOffer, UpdateOffer, is_beta
+from utils.updater import (
+    SHA256_DIGEST_RE, DownloadCancelled, DownloadIntegrityError, InstallerOffer, UpdateOffer, is_beta,
+)
 
 _ORPHAN_THREADS: list = []
 
@@ -573,6 +575,12 @@ class UpdateManager(QObject):
         if offer is None or (offer.tag, offer.url) != (tag, zip_url):
             digest = self.zip_digest if (tag, zip_url) == (self.tag, self.zip_url) else ""
             offer = UpdateOffer(tag, zip_url, digest)
+        if not SHA256_DIGEST_RE.fullmatch(offer.digest or ""):
+            # Never fetch a package that cannot be integrity-checked.
+            self._set_state(STATE_FAILED, tag, 0)
+            if manual:
+                self._fail("msg_update_stage_failed")
+            return False
         self.tag = tag
         self._manual_download = manual
         self.zip_url, self.zip_digest = offer.url, offer.digest
