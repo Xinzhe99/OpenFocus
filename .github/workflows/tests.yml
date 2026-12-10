@@ -109,15 +109,13 @@ jobs:
         run: python -m pytest -o addopts='' tests/test_gui_lifecycle.py tests/test_control_channel.py::test_default_gui_launch_and_cross_process_client tests/test_activity_logging.py -x -q --timeout=90 --timeout-method=thread
 
       - name: Run latency-sensitive tests serially
+        if: runner.os == 'macOS'
         shell: bash
         timeout-minutes: 10
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONFAULTHANDLER: '1'
         run: |
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            export QT_QPA_FONTDIR="${SYSTEMROOT:-C:/Windows}/Fonts"
-          fi
           python -m pytest -o addopts='' -q --timeout=180 --timeout-method=thread \
             tests/test_retouch_macro_tools.py::test_45mp_16bit_macro_dab_latency_under_4ms \
             tests/test_source_list_interaction.py::test_real_window_1000_frames_swipe_select_and_batch_check_performance
@@ -137,9 +135,12 @@ jobs:
           # Consecutive slices of the suite, one pytest process per runner
           # core. The processes compete for the cores, so a test gets twice
           # the time limit that the single-process checks above use.
-          python tools/parallel_tests.py --capture=fd --durations=10 --timeout=180 --timeout-method=thread \
-            --deselect tests/test_retouch_macro_tools.py::test_45mp_16bit_macro_dab_latency_under_4ms \
-            --deselect tests/test_source_list_interaction.py::test_real_window_1000_frames_swipe_select_and_batch_check_performance \
+          parallel_args=(--capture=fd --durations=10 --timeout=180 --timeout-method=thread)
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            parallel_args+=(--deselect tests/test_retouch_macro_tools.py::test_45mp_16bit_macro_dab_latency_under_4ms)
+            parallel_args+=(--deselect tests/test_source_list_interaction.py::test_real_window_1000_frames_swipe_select_and_batch_check_performance)
+          fi
+          python tools/parallel_tests.py "${parallel_args[@]}" \
             --crash-selection "$RUNNER_TEMP/openfocus-pytest-crash.json"
           pytest_exit=$?
           echo "exit_code=$pytest_exit" >> "$GITHUB_OUTPUT"
