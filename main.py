@@ -315,8 +315,8 @@ _RESULT_PANEL_ATTRS = (
 )
 _RIGHT_PANEL_ATTRS = (
     ("right_splitter", "splitter"), "btn_reset", "btn_render", "btn_live_preview", "btn_enqueue",
-    "btn_render_queue", "btn_render_more", ("btn_compare_all", "btn_compare"), "btn_method_help",
-    "btn_reg_help", "btn_context_help", "combo_fusion", "combo_align", "chk_base_correct",
+    "btn_render_queue", "btn_render_more", ("btn_compare_all", "btn_compare"),
+    "btn_context_help", "combo_fusion", "combo_align", "chk_base_correct",
     "chk_exposure_match", "chk_exposure_match_rgb", "chk_auto_defect_repair", "chk_sharpen_output",
     "chk_reverse_order", "fusion_parameter_panel", "registration_parameter_panel",
     "lbl_reg_align_area", "btn_reg_align_area", "btn_reg_clear_align_area", "source_images_label",

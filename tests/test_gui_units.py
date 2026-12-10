@@ -2071,7 +2071,6 @@ def test_old_comparison_timer_cannot_cancel_a_restarted_run(qapp, monkeypatch):
 def test_styles_status_bar_buttons_spinbox_padding_and_panel_caption_font(qapp, monkeypatch):
     from ui import styles
     from ui.image_panels import _panel_qss
-    from ui.right_panel import _MethodHelpButton
     from utils.design_tokens import ui_font_sizes
 
     for theme in ("light", "dark", "gray"):
@@ -2085,12 +2084,6 @@ def test_styles_status_bar_buttons_spinbox_padding_and_panel_caption_font(qapp, 
     assert f"font-size: {expected_caption}pt;" in panel_qss
     assert "font-size: 9pt;" not in panel_qss
 
-    help_btn = _MethodHelpButton(None, "help_method_title")
-    try:
-        assert help_btn.objectName() == "helpButton"
-        assert help_btn.styleSheet() == ""
-    finally:
-        help_btn.deleteLater()
 
 
 def test_crop_only_guards_substacks_compare_and_depth_map_in_main_window(qapp, monkeypatch):

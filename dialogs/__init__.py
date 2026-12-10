@@ -14,8 +14,6 @@ _LAZY_EXPORTS = {
     'EnvironmentInfoDialog': 'about',
     'ContactInfoDialog': 'about',
     'HelpDialog': 'help',
-    'RenderMethodHelpDialog': 'help',
-    'RegistrationHelpDialog': 'help',
     'TileHelpDialog': 'help',
     'DurationDialog': 'settings',
     'DownsampleDialog': 'settings',

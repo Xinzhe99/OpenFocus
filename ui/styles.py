@@ -256,7 +256,7 @@ def build_stylesheet(theme: str = "dark", *, font_size=FONT["body"]) -> str:
         ("QToolButton#paramDisclosureButton", f"background-color: {t['controlBg']}; color: {t['textMuted']}; border: 1px solid {t['controlBorder']}; border-radius: {r['sm']}px; padding: 4px 8px; min-height: 22px; font-size: {f['caption']}pt; font-weight: {WEIGHT['medium']};"),
         ("QToolButton#paramDisclosureButton:hover", f"background-color: {t['surfaceHover']}; color: {t['text']}; border-color: {t['borderStrong']};"),
         ("QToolButton#paramDisclosureButton:checked", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accent']};"),
-        ("QPushButton#contextHelpBeacon", f"background-color: {t['surface']}; color: {t['textMuted']}; border: 1px solid {t['controlBorder']}; border-radius: 12px; padding: 2px 10px; min-height: 22px; max-height: 24px; font-size: {f['caption']}pt; font-weight: {WEIGHT['semibold']};"),
+        ("QPushButton#contextHelpBeacon", f"background-color: {t['surface']}; color: {t['textMuted']}; border: 1px solid {t['controlBorder']}; border-radius: 12px; padding: 2px 10px; min-height: 22px; max-height: 24px; font-size: {f['caption']}pt;"),
         ("QPushButton#contextHelpBeacon:hover", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accent']};"),
         ("QPushButton#contextHelpBeacon:checked", f"background-color: {t['accent']}; color: {t['textOnAccent']}; border-color: {t['accent']};"),
         ('QSpinBox[compactSpin="true"], QDoubleSpinBox[compactSpin="true"]', "padding: 2px 3px 2px 6px; min-height: 18px; max-height: 26px;"),
