@@ -209,7 +209,7 @@ class TestMagnifierZoomAnchor:
             for _ in range(4):
                 _send_wheel(label, point, -120)
             scaled_w, scaled_h = label._display_size()
-            assert scaled_h <= label.height() < scaled_w
+            assert scaled_h <= label.height() and label.width() < scaled_w
             after = label._map_to_base(point)
             drift = ((after.x() - before.x()) ** 2
                      + (after.y() - before.y()) ** 2) ** 0.5

@@ -28,11 +28,11 @@ class _Canvas(QWidget):
 
     def _label(self, painter, theme, title=None):
         title, metrics = title or self._title, painter.fontMetrics()
-        width = min(self.width() - 12, metrics.horizontalAdvance(title) + 16)
+        width = min(self.width() - 12, metrics.horizontalAdvance(title) + 20)
         bar = QRect(self.width() - width - 6, 6, width, max(22, metrics.height() + 4))
         painter.fillRect(bar, QColor(theme["accent"]))
         painter.setPen(QColor(theme["textOnAccent"]))
-        painter.drawText(bar, Qt.AlignmentFlag.AlignCenter, metrics.elidedText(title, Qt.TextElideMode.ElideRight, max(0, width - 16)))
+        painter.drawText(bar, Qt.AlignmentFlag.AlignCenter, metrics.elidedText(title, Qt.TextElideMode.ElideRight, max(0, width - 12)))
 
     def _empty(self, painter, theme, status=""):
         painter.setPen(QColor(theme["canvasText"]))

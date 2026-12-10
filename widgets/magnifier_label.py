@@ -522,7 +522,8 @@ class MagnifierLabel(QLabel):
         else:
             self._interactive_transform = False
             self._refine_timer.stop()
-        self._update_scaled_pixmap()
+        # Pan was already clamped against the new zoom by _apply_zoom_anchor.
+        self._update_scaled_pixmap(clamp=False)
         if show_indicator and abs(new_zoom - old_zoom) > 1e-6:
             self._show_zoom_indicator()
         self.viewStateChanged.emit()

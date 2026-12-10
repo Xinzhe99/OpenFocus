@@ -168,7 +168,7 @@ def test_compare_preview_gets_majority_height_and_settings_splitter_drags(qapp):
         assert splitter.handleWidth() >= 8
         assert preview_pane.height() > settings_pane.height()
         preview_height, ref_top = preview_pane.height(), dialog.ref_canvas.geometry().top()
-        settings_scroll = settings_pane
+        settings_scroll = dialog.settings_scroll
         settings_scroll.verticalScrollBar().setValue(settings_scroll.verticalScrollBar().maximum())
         qapp.processEvents()
         assert preview_pane.height() == preview_height
@@ -177,6 +177,29 @@ def test_compare_preview_gets_majority_height_and_settings_splitter_drags(qapp):
         qapp.processEvents()
         assert preview_pane.height() > preview_height + 40
         assert settings_pane.height() < preview_pane.height()
+
+
+def test_compare_toolbar_stays_fixed_and_registration_panel_uses_natural_width(qapp):
+    host = _make_workspace_host(alignment="ecc", fusion_method="openfocus_a")
+    with _open_compare(qapp, host) as dialog:
+        dialog.resize(980, 650)
+        qapp.processEvents()
+        toolbar = dialog.settings_toolbar
+        parent = toolbar.parentWidget()
+        while parent is not None and parent is not dialog.settings_scroll:
+            parent = parent.parentWidget()
+        assert parent is None
+        dialog.settings_scroll.verticalScrollBar().setValue(
+            dialog.settings_scroll.verticalScrollBar().maximum())
+        qapp.processEvents()
+        assert toolbar.isVisible()
+        toolbar_top = toolbar.mapTo(dialog, toolbar.rect().topLeft()).y()
+        assert 0 <= toolbar_top < dialog._settings_splitter.widget(0).height()
+        assert dialog.fit_button.text() == trans.t("retouch_fit")
+        assert dialog.actual_button.text() == trans.t("retouch_zoom_100")
+        panel = dialog.registration_parameter_panel
+        assert panel.width() <= panel.sizeHint().width() + 4
+        assert panel.geometry().left() == 0
 
 
 def test_compare_restores_layout_with_removed_screen(qapp, _isolated_compare_preferences):

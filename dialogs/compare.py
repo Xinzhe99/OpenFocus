@@ -282,11 +282,15 @@ class CompareDialog(QDialog):
 
     def _build_ui(self):
         outer = make_vbox(self)
+        settings_pane = QWidget()
+        settings_pane_layout = make_vbox(settings_pane, margins=0, spacing=8)
+        settings_pane.setMinimumHeight(110)
+        settings_pane.setMaximumHeight(360)
         settings_scroll = QScrollArea()
+        self.settings_scroll = settings_scroll
         settings_scroll.setWidgetResizable(True)
         settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        settings_scroll.setMinimumHeight(96)
-        settings_scroll.setMaximumHeight(340)
+        settings_scroll.setMinimumHeight(64)
         settings_scroll.viewport().installEventFilter(self)
         settings_content = QWidget()
         root = make_hbox(settings_content, margins=0, spacing=8)
@@ -349,19 +353,21 @@ class CompareDialog(QDialog):
             tooltip_key="compare_view_hint",
         )
         self.view_combo.currentIndexChanged.connect(self._view_changed)
-        source_label = trans.t("compare_reference")
-        self.fit_button = make_button(f'{source_label} · {trans.t("retouch_fit")}', tooltip=trans.t("compare_hint"))
-        self.actual_button = make_button(f'{source_label} · {trans.t("retouch_zoom_100")}', tooltip=trans.t("compare_hint"))
+        self.fit_button = make_button(trans.t("retouch_fit"), tooltip=trans.t("compare_hint"))
+        self.actual_button = make_button(trans.t("retouch_zoom_100"), tooltip=trans.t("compare_hint"))
         self.fullscreen_button = make_button(trans.t("compare_fullscreen"), self._toggle_fullscreen)
         settings.add(self.fullscreen_button)
         settings.add(self.btn_run)
-        right_settings_layout.addWidget(settings)
+        self.settings_toolbar = settings
+        settings_pane_layout.addWidget(settings)
+        settings_pane_layout.addWidget(settings_scroll, 1)
 
         self.registration_parameter_panel = AlgorithmParameterPanel(self)
         self.registration_parameter_panel.valuesChanged.connect(self._registration_parameters_changed)
         registration_page = QWidget()
         registration_layout = make_vbox(registration_page, margins=0, spacing=0)
-        registration_layout.addWidget(self.registration_parameter_panel)
+        registration_layout.addWidget(self.registration_parameter_panel, 0,
+                                      Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self._sync_registration_parameters()
 
         self.param_host = FlowPanel(h_spacing=12, v_spacing=6)
@@ -498,7 +504,7 @@ class CompareDialog(QDialog):
         self._settings_splitter = QSplitter(Qt.Orientation.Vertical)
         self._settings_splitter.setHandleWidth(10)
         self._settings_splitter.setChildrenCollapsible(False)
-        self._settings_splitter.addWidget(settings_scroll)
+        self._settings_splitter.addWidget(settings_pane)
         self._settings_splitter.addWidget(preview_pane)
         self._settings_splitter.setStretchFactor(0, 1)
         self._settings_splitter.setStretchFactor(1, 5)
