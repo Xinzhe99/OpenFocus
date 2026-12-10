@@ -2889,12 +2889,11 @@ def test_dng_socket_export_waits_for_writer_and_preserves_reply_order(
     entered, release_box = threading.Event(), []
     real_write = linear_dng.write_linear_dng
 
-    def delayed_write(path, pixels, profile, *, should_cancel=None, px_size_um=None):
+    def delayed_write(*args, **kwargs):
         entered.set()
         if not release_box[0].wait(10):
             raise TimeoutError('test did not release writer')
-        return real_write(path, pixels, profile, should_cancel=should_cancel,
-                          px_size_um=px_size_um)
+        return real_write(*args, **kwargs)
 
     with _dng_socket_export_env(server, control_window, monkeypatch, image, delayed_write) as (record, socket, release):
         release_box.append(release)
@@ -2931,7 +2930,7 @@ def test_dng_socket_disconnect_cancels_without_overwriting_target(
     image = np.zeros((8, 8, 3), np.uint16)
     entered, cancelled, release_box = threading.Event(), threading.Event(), []
 
-    def delayed_write(path, pixels, profile, *, should_cancel=None, px_size_um=None):
+    def delayed_write(path, _pixels, _profile, *, should_cancel, **_kwargs):
         entered.set()
         if not release_box[0].wait(10):
             raise TimeoutError('test did not release writer')
