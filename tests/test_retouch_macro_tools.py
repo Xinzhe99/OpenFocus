@@ -811,6 +811,10 @@ def test_45mp_16bit_macro_dab_latency_under_4ms():
     doc.set_clone_mode("pattern")
     doc.set_clone_origin(3600, 2500)
     assert doc.begin_stroke(4000, 2700)
+    doc.stroke_to(4016, 2700)
+    doc.cancel_stroke()
+
+    assert doc.begin_stroke(4000, 2700)
     clone_times = []
     for i in range(1, 16):
         t0 = time.perf_counter()
