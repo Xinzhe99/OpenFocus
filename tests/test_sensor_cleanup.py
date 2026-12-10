@@ -628,3 +628,37 @@ def test_native_sensor_repair_rejects_mismatched_mask_shape(which):
         src, dst, None, None, np.zeros(src.shape[:2], dtype=np.uint8), 3, 1,
         np.zeros(src.shape[:2], dtype=np.uint8))
     np.testing.assert_array_equal(dst, src)
+
+
+def test_native_admission_failure_falls_back_to_per_frame_path(monkeypatch):
+    from core import resource_policy
+    from utils import sensor_cleanup
+
+    base = np.full((6, 8, 3), 1000, dtype=np.uint16)
+    frames = [base[:, ::-1] for _ in range(3)]
+    assert not any(frame.flags.c_contiguous for frame in frames)
+    budgets = []
+
+    def require_memory(amount, *_args, **_kwargs):
+        budgets.append(amount)
+        if len(budgets) == 1:
+            raise resource_policy.ResourceLimitError('native sample working set does not fit')
+        return amount
+
+    monkeypatch.setattr(resource_policy, 'require_memory', require_memory)
+    monkeypatch.setattr(sensor_cleanup, '_native_verify_ready', lambda samples: True)
+    accumulate_calls = []
+
+    def accumulate(*args, **kwargs):
+        accumulate_calls.append(kwargs)
+        return (np.empty(0, dtype=np.intp), np.empty((0, 6), dtype=np.uint8), [])
+
+    monkeypatch.setattr(sensor_cleanup, '_accumulate_seed_votes', accumulate)
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 0
+    assert repaired is frames
+    assert len(budgets) == 2
+    assert budgets[0] - budgets[1] >= sum(frame.nbytes for frame in frames)
+    assert len(accumulate_calls) == 1
+    assert accumulate_calls[0].get('collect_votes') is True
+    assert accumulate_calls[0].get('return_nbr3') is True

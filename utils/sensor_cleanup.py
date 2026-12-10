@@ -89,6 +89,7 @@ def _verify_candidates_native(sites, samples, height, width, color_channels,
         isolated, cluster = verify(
             prepared, np.ascontiguousarray(sites, dtype=np.intp), channel_set.pop(),
             color_channels, use_median7, min_votes, _native_threads())
+    _check_cancel(should_cancel)
     isolated = np.asarray(isolated, dtype=np.intp)
     cluster = np.asarray(cluster, dtype=np.intp)
     if not isolated.size and not cluster.size:
@@ -904,7 +905,7 @@ def _find_dense_defects(samples, height, width, color_channels, min_votes, use_m
 
 
 def _find_persistent_defects(frames, should_cancel):
-    from core.resource_policy import require_memory
+    from core.resource_policy import ResourceLimitError, require_memory
     from core.source_frames import frame_resolution_bytes
 
     _check_cancel(should_cancel)
@@ -924,14 +925,27 @@ def _find_persistent_defects(frames, should_cancel):
     halo = 3 if use_median7 else 1
     halo_pixels = min(height, _DEFECT_TILE + 2 * halo) * min(width, _DEFECT_TILE + 2 * halo)
     pixels = height * width
+    decode_peaks = tuple(frame_resolution_bytes(frame) for frame in samples)
+    decode_peak = max(decode_peaks)
+    batch_bytes = 128 * min(pixels, _DEFECT_BATCH)
     native_ready = _native_verify_ready(samples)
-    site_limit = _SPARSE_DEFECT_LIMIT * (_NATIVE_SPARSE_DEFECT_FACTOR if native_ready else 1)
-    # The native verifier keeps flat per-site arrays (votes are uint32 there),
-    # so its admission is wider per candidate than the pure-Python filter.
-    sparse_bytes = (96 if native_ready else 24) * min(pixels, site_limit) \
-        + 128 * min(pixels, _DEFECT_BATCH)
-    require_memory(pixels + max(40 * halo_pixels, sparse_bytes)
-                   + max(frame_resolution_bytes(frame) for frame in samples))
+    if native_ready:
+        site_limit = _SPARSE_DEFECT_LIMIT * _NATIVE_SPARSE_DEFECT_FACTOR
+        # The native verifier keeps flat per-site arrays (votes are uint32 there),
+        # so its admission is wider per candidate than the pure-Python filter.
+        sparse_bytes = 96 * min(pixels, site_limit) + batch_bytes
+        retained_bytes = sum(frame.nbytes for frame, peak in zip(samples, decode_peaks) if peak)
+        copy_bytes = sum(frame.nbytes for frame in samples
+                         if not isinstance(frame, np.ndarray) or not frame.flags.c_contiguous)
+        try:
+            require_memory(pixels + max(40 * halo_pixels, sparse_bytes)
+                           + decode_peak + retained_bytes + copy_bytes)
+        except ResourceLimitError:
+            native_ready = False
+    if not native_ready:
+        site_limit = _SPARSE_DEFECT_LIMIT
+        sparse_bytes = 24 * min(pixels, site_limit) + batch_bytes
+        require_memory(pixels + max(40 * halo_pixels, sparse_bytes) + decode_peak)
     if native_ready:
         with ExitStack() as held:
             preopened = [held.enter_context(_open_frame_3d(frame, should_cancel))
