@@ -1819,6 +1819,9 @@ void sensor_repair_frame_py(
     const int64_t h = static_cast<int64_t>(src.shape(0));
     const int64_t w = static_cast<int64_t>(src.shape(1));
     const int64_t pc = static_cast<int64_t>(src.shape(2));
+    if (pc < 1 || pc > 4) {
+        throw std::invalid_argument("sensor source channel count must be between 1 and 4");
+    }
     const bool is_u16 = cpu_array_is_u16(src, "sensor source");
     if (cpu_array_is_u16(dst, "sensor output") != is_u16) {
         throw std::invalid_argument("sensor source and output dtypes must match");
@@ -1834,6 +1837,9 @@ void sensor_repair_frame_py(
         if (cluster_mask.ndim() != 2 || !packed_strides(cluster_mask)) {
             throw std::invalid_argument("cluster mask must be a C-contiguous 2-D array");
         }
+        if (cluster_mask.shape(0) != h || cluster_mask.shape(1) != w) {
+            throw std::invalid_argument("cluster mask shape must match sensor source height and width");
+        }
         cluster_mask_u16 = cpu_array_is_u16(cluster_mask, "cluster mask");
         cluster_mask_ptr = cluster_mask.data();
     }
@@ -1842,6 +1848,9 @@ void sensor_repair_frame_py(
     if (isolated_mask.is_valid()) {
         if (isolated_mask.ndim() != 2 || !packed_strides(isolated_mask)) {
             throw std::invalid_argument("isolated mask must be a C-contiguous 2-D array");
+        }
+        if (isolated_mask.shape(0) != h || isolated_mask.shape(1) != w) {
+            throw std::invalid_argument("isolated mask shape must match sensor source height and width");
         }
         isolated_mask_u16 = cpu_array_is_u16(isolated_mask, "isolated mask");
         isolated_mask_ptr = isolated_mask.data();

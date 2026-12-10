@@ -137,7 +137,7 @@ def test_bit_exact_and_unsupported_paths_keep_the_cpu_path():
     fusion = MultiFocusFusion(algorithm='openfocus_a', sort_mode='off', tile_enabled=False, base_frame='first')
     with precision_scope(BIT_EXACT):
         assert fusion._gpu_base_correction(frame.astype(np.float32), frame.astype(np.float32),
-                                          sharpen_strength=None, out_dtype=np.float32,
+                                          out_dtype=np.float32,
                                           should_cancel=None) is None
 
 
@@ -153,8 +153,10 @@ def test_fast_render_ingests_each_frame_once_and_reads_back_once(algorithm):
               for i in range(3)]
     fusion = MultiFocusFusion(algorithm=algorithm, base_frame="first", exposure_match=True,
                               sort_mode="off", tile_enabled=False, use_gpu=True)
+    from core.precision import FAST, precision_scope
     try:
-        output = fusion.fuse(frames, thread_count=1, sharpen_output=True)
+        with precision_scope(FAST):
+            output = fusion.fuse(frames, thread_count=1, sharpen_output=True)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the zero-roundtrip render: {exc}")
     assert output.shape == (height, width, 3)

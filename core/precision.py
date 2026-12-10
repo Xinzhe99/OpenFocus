@@ -1,10 +1,11 @@
 """Precision contract shared by render, registration and fusion paths.
 
-``fast`` (default) allows perceptually lossless shortcuts such as downsampled
-low-frequency blurs and warm-started solvers. ``bit-exact`` keeps the legacy
-0-LSB paths for regression and scientific reproducibility. The mode travels in
-a context variable so every stage sees it without widening constructor
-signatures, and in an environment variable so render subprocesses inherit it.
+``bit-exact`` is the default and keeps the legacy 0-LSB paths for regression
+and scientific reproducibility. ``fast`` must be chosen explicitly and allows
+approximate shortcuts such as downsampled low-frequency blurs and
+warm-started solvers. The mode travels in a context variable so every stage
+sees it without widening constructor signatures, and in an environment
+variable so render subprocesses inherit it.
 """
 from __future__ import annotations
 
@@ -21,9 +22,9 @@ _current: ContextVar[str | None] = ContextVar('openfocus_precision', default=Non
 
 
 def normalize_precision(value: str | None) -> str:
-    """Return a canonical mode name; ``None`` means the default ``fast``."""
+    """Return a canonical mode name; ``None`` means the default ``bit-exact``."""
     if value is None:
-        return FAST
+        return BIT_EXACT
     mode = str(value).strip().lower()
     if mode not in MODES:
         raise ValueError(f"Unknown precision mode {value!r}; expected one of {MODES}")

@@ -1113,6 +1113,7 @@ def _repair_persistent_sites(image, *, isolated_sites=None, cluster_sites=None,
             None if cluster_sites is None else np.ascontiguousarray(cluster_sites, dtype=np.intp),
             cluster_bad_mask, 3, _native_threads(),
             None if isolated_mask is None else isolated_mask._pixels)
+        _check_cancel(should_cancel)
         return result
     if isolated_sites is not None and isolated_sites.size:
         for start in range(0, isolated_sites.size, _DEFECT_BATCH):

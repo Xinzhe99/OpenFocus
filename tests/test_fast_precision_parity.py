@@ -21,21 +21,11 @@ import numpy as np
 import pytest
 
 from core.multi_focus_fusion import MultiFocusFusion
+from core.precision import BIT_EXACT, ENV_VAR, precision_mode, precision_scope
 from tools.synthetic_benchmark import make_depth, make_stack, make_texture
 
 ALGORITHMS = ("openfocus_a", "openfocus_b", "openfocus_c")
-_HEIGHT, _WIDTH, _FRAMES = 192, 256, 4
-
-# --- Precision hook ---------------------------------------------------------
-# The public API has no ``precision=`` kwarg yet; the mode currently travels
-# through ``core.precision.precision_scope``/``OPENFOCUS_PRECISION``.  Once a
-# ``precision=`` kwarg is exposed on ``MultiFocusFusion``, switch this gate from
-# "accelerated (use_gpu=True) vs CPU reference (use_gpu=False)" to the two
-# precision modes by adding ``{"precision": "bit-exact"}`` to the reference
-# case and ``{"precision": "fast"}`` to the accelerated case below.
-_ACCELERATED = {"use_gpu": True}
-_REFERENCE = {"use_gpu": False}
-# ---------------------------------------------------------------------------
+_HEIGHT, _WIDTH, _FRAMES = 257, 263, 4
 
 _SETTINGS = (
     pytest.param({}, id="plain"),
@@ -51,6 +41,11 @@ _GATES = {
     np.uint16: dict(data_range=65535.0, psnr=68.0, ssim=0.9997, p99_9=4.0),
 }
 _DEPTH_AGREEMENT_FLOOR = 0.995
+
+
+def test_precision_defaults_to_bit_exact(monkeypatch):
+    monkeypatch.delenv(ENV_VAR, raising=False)
+    assert precision_mode() == BIT_EXACT
 
 
 def _gpu_available() -> bool:
@@ -135,22 +130,18 @@ def _depth_index_agreement(reference: np.ndarray, accelerated: np.ndarray) -> fl
 
 def _fuse(options: dict, frames, capture_depth: bool):
     from core.resource_policy import ResourceLimitError
-    options = {key: value for key, value in options.items() if key != "sharpen_output"}
+    options = dict(options)
+    sharpen_output = bool(options.pop("sharpen_output", False))
     fusion = MultiFocusFusion(sort_mode="off", tile_enabled=False, **options)
     depths: list[np.ndarray] = []
     kwargs = {"focus_callback": lambda depth, _maximum: depths.append(np.array(depth))} if capture_depth else {}
+    if sharpen_output:
+        kwargs["sharpen_output"] = True
     try:
         result = fusion.fuse([frame.copy() for frame in frames], **kwargs)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for this parity case: {exc}")
     return fusion, result, (depths[-1] if depths else None)
-
-
-def _apply_render_settings(result: np.ndarray, settings: dict) -> np.ndarray:
-    if not settings.get("sharpen_output"):
-        return result
-    from utils.output_sharpen import sharpen_output
-    return sharpen_output(result, strength=100)
 
 
 @pytest.mark.parametrize("settings", _SETTINGS)
@@ -163,9 +154,11 @@ def test_openfocus_accelerated_matches_cpu(algorithm, dtype, settings):
     frames = _stack(dtype)
     capture_depth = algorithm == "openfocus_b"
 
-    _, reference, reference_depth = _fuse({**_REFERENCE, **settings}, frames, capture_depth)
-    accelerated_fusion, accelerated, accelerated_depth = _fuse(
-        {**_ACCELERATED, **settings}, frames, capture_depth)
+    with precision_scope(BIT_EXACT):
+        _, reference, reference_depth = _fuse(
+            {"algorithm": algorithm, "use_gpu": False, **settings}, frames, capture_depth)
+        accelerated_fusion, accelerated, accelerated_depth = _fuse(
+            {"algorithm": algorithm, "use_gpu": True, **settings}, frames, capture_depth)
 
     device = accelerated_fusion.get_info().get("device", "")
     if not device.startswith("OpenCL:"):
@@ -175,8 +168,6 @@ def test_openfocus_accelerated_matches_cpu(algorithm, dtype, settings):
         pytest.skip(f"accelerated {algorithm} path fell back to {device or 'CPU'} "
                     "(OpenCL unavailable or out of resources)")
 
-    reference = _apply_render_settings(reference, settings)
-    accelerated = _apply_render_settings(accelerated, settings)
     assert reference.shape == accelerated.shape
 
     gates = _GATES[dtype]
@@ -192,7 +183,27 @@ def test_openfocus_accelerated_matches_cpu(algorithm, dtype, settings):
     assert ssim >= gates["ssim"], f"SSIM {ssim:.6f} below {gates['ssim']}"
     assert p99_9 <= gates["p99_9"], f"P99.9(|diff|) {p99_9:.2f} above {gates['p99_9']:g}"
 
-    if capture_depth and reference_depth is not None and accelerated_depth is not None:
+    if capture_depth:
+        assert reference_depth is not None
+        assert accelerated_depth is not None
         agreement = _depth_index_agreement(reference_depth, accelerated_depth)
         assert agreement >= _DEPTH_AGREEMENT_FLOOR, (
             f"depth index agreement {agreement:.4%} below {_DEPTH_AGREEMENT_FLOOR:.1%}")
+
+
+def test_cpu_fuse_applies_sharpen_once():
+    from utils.output_sharpen import sharpen_output
+
+    frames = _stack(np.uint8)
+
+    def run(sharpen):
+        fusion = MultiFocusFusion(algorithm="openfocus_a", sort_mode="off", tile_enabled=False,
+                                  use_gpu=False, base_frame="none")
+        kwargs = {"sharpen_output": True, "sharpen_strength": 75} if sharpen else {}
+        with precision_scope(BIT_EXACT):
+            return fusion.fuse([frame.copy() for frame in frames], **kwargs)
+
+    unsharpened = run(False)
+    sharpened = run(True)
+    expected = sharpen_output(np.array(unsharpened, copy=True), strength=75)
+    np.testing.assert_array_equal(np.asarray(sharpened), np.asarray(expected))

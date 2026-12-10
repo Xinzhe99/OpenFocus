@@ -511,7 +511,8 @@ def find_transform_ecc_homography_pyramids(
                 and not str(native_mod.simd_info()).startswith('AVX2'):
             ok, final_cc, W_f32 = native_mod.ecc_refine_pyramids_fast(
                 tpl_pyr, src_pyr, W, float(rho_ident_full), int(max_iter), eps, int(num_threads))
-            return (float(final_cc), np.asarray(W_f32, dtype=np.float32)) if ok else (None, None)
+            if ok:
+                return float(final_cc), np.asarray(W_f32, dtype=np.float32)
     if native_mod is not None:
         ok, final_cc, W_f32 = native_mod.ecc_refine_pyramids(
             tpl_pyr, src_pyr, W, float(rho_ident_full), int(max_iter), eps, int(num_threads))

@@ -550,17 +550,27 @@ def _opencv_tiff_page(path, page_index, page, maxworkers):
             or _stored_tiff_layout(page) is not None
             or (orientation is not None and int(orientation.value) != 1)):
         return None
+    decode = getattr(cv2, 'imdecodemulti', None)
+    if decode is None:
+        return None
     try:
         with open(path, 'rb') as stream:
             mapped = np.memmap(stream, dtype=np.uint8, mode='r')
             try:
-                ok, pages = cv2.imdecodemulti(mapped, flags=cv2.IMREAD_UNCHANGED,
-                                              range=(page_index, page_index + 1))
+                ok, pages = decode(mapped, flags=cv2.IMREAD_UNCHANGED,
+                                   range=(page_index, page_index + 1))
             finally:
                 del mapped
     except (OSError, ValueError, cv2.error):
         return None
-    return pages[0] if ok and len(pages) == 1 else None
+    if not ok or len(pages) != 1:
+        return None
+    image = pages[0]
+    expected_shape = ((page.imagelength, page.imagewidth) if channels == 1
+                      else (page.imagelength, page.imagewidth, channels))
+    if image.shape != expected_shape or image.dtype != dtype:
+        return None
+    return image
 
 
 def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxworkers=None, tif=None):

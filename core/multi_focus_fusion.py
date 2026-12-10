@@ -587,8 +587,8 @@ class MultiFocusFusion:
         target = means[reference_index]
         return [_exposure_gain_for_means(m, target) for m in means]
 
-    def _gpu_base_correction(self, fused, base, *, sharpen_strength, out_dtype, should_cancel):
-        """Base-correct (+ optional sharpen) on the OpenCL device; ``None`` on fallback."""
+    def _gpu_base_correction(self, fused, base, *, out_dtype, should_cancel):
+        """Base-correct on the OpenCL device; ``None`` on fallback."""
         from core.precision import is_fast
         if not (is_fast() and self.use_gpu and openfocus_gpu_available()):
             return None
@@ -597,14 +597,14 @@ class MultiFocusFusion:
         try:
             return base_correction(fused, base, sigma=self.BASE_CORRECTION_SIGMA,
                                    scale=self.BASE_CORRECTION_DOWNSAMPLE,
-                                   sharpen_strength=sharpen_strength, out_dtype=out_dtype,
+                                   sharpen_strength=None, out_dtype=out_dtype,
                                    should_cancel=should_cancel)
         except GpuError as exc:
             log_fallback('OpenCL GPU post epilogue', exc)
             return None
 
     def _apply_base_correction(self, fused, input_source, exposure_gains=None, deferred_exposure=False, *,
-                               should_cancel=None, thread_count=None, exact=None, sharpen_strength=None):
+                               should_cancel=None, thread_count=None, exact=None):
         if fused is None or self.base_frame == "none":
             return fused
         import cv2
@@ -638,8 +638,8 @@ class MultiFocusFusion:
             # An 8-bit fused buffer quantizes on the device so only the final
             # uint8 plane crosses PCIe; everything else stays float32.
             gpu_dtype = np.uint8 if fused.dtype == np.uint8 else np.float32
-            corrected = self._gpu_base_correction(out, gpu_base, sharpen_strength=sharpen_strength,
-                                                  out_dtype=gpu_dtype, should_cancel=should_cancel)
+            corrected = self._gpu_base_correction(out, gpu_base, out_dtype=gpu_dtype,
+                                                  should_cancel=should_cancel)
             if corrected is not None:
                 return corrected if corrected.dtype == fused.dtype else corrected.astype(fused.dtype, copy=False)
         _check_cancel(should_cancel)
@@ -699,7 +699,8 @@ class MultiFocusFusion:
         """Fuse under one cancellable lease, including preparation and publication."""
         from core.registration import deferred_alignment_timer, deferred_ecc_warp_accelerator
         from utils.logging_setup import image_result_details, log_operation
-        self.fusion_details, inference = None, nullcontext()
+        self.fusion_details = self.device_transfer_counts = None
+        inference = nullcontext()
         if self.descriptor.neural:
             from fusion_methods import neural_runtime
             inference = neural_runtime.inference_job(on_cpu_fallback=cpu_fallback_callback)
@@ -1015,6 +1016,14 @@ class MultiFocusFusion:
             kwargs['focus_callback'] = lambda positions, scale: mask_focus.__setitem__(slice(None), [positions, scale])
         if unknown := set(kwargs) - {'thread_count', 'model_path', 'execution_plan', 'block_size', 'focus_callback', 'live_preview', 'sharpen_output', 'sharpen_strength'}:
             raise ValueError(f'Unknown fusion parameters: {sorted(unknown)}')
+        sharpen_output = bool(kwargs.pop('sharpen_output', False))
+        sharpen_strength_value = kwargs.pop('sharpen_strength', None)
+        if sharpen_output:
+            from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
+            sharpen_strength = (DEFAULT_SHARPEN_STRENGTH if sharpen_strength_value is None
+                                else validate_sharpen_strength(sharpen_strength_value))
+        else:
+            sharpen_strength = 0
         live_preview, parameters = kwargs.pop('live_preview', None), resolve_fusion_parameters(self.algorithm, values)
         kwargs.update(parameters)
         is_dct = self.descriptor.runner == get_fusion('dct').runner
@@ -1148,9 +1157,6 @@ class MultiFocusFusion:
                 except GpuError:
                     chain = None
                 if chain is not None:
-                    sharpen_strength = ((kwargs['sharpen_strength']
-                                         if kwargs.get('sharpen_strength') is not None else 100)
-                                        if kwargs.get('sharpen_output') else 0)
                     kwargs['device_ingest'] = DeviceIngestPlan(chain=chain)
                     device_epilogue_plan = DeviceEpiloguePlan(
                         base_frame_index=count - 1 if self.base_frame == 'last' else 0,
@@ -1183,16 +1189,12 @@ class MultiFocusFusion:
                 spec, input_source, img_resize, first, h, w, count, mask_regions,
                 single_pass_native_reuse, streaming_sources, should_cancel, progress_callback, live_preview, kwargs)
         _check_cancel(should_cancel)
-        if device_epilogue_plan is not None and device_epilogue_plan.applied:
-            # The GPU pipeline already ran base correction + sharpen + quantization.
-            pass
-        else:
+        epilogue_applied = device_epilogue_plan is not None and device_epilogue_plan.applied
+        if not epilogue_applied:
             with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('base_correction'):
                 result = self._apply_base_correction(
                     result, input_source, exposure_gains_, deferred_exposure, should_cancel=should_cancel,
-                    thread_count=kwargs.get('thread_count'),
-                    sharpen_strength=((kwargs['sharpen_strength'] if kwargs.get('sharpen_strength') is not None else 100)
-                                      if kwargs.get('sharpen_output') else None))
+                    thread_count=kwargs.get('thread_count'))
         if mask_regions:
             from core.masked_fusion import compose_masked_fusion
             with _profile().stage('fusion_masks', resources=True):
@@ -1208,6 +1210,10 @@ class MultiFocusFusion:
         if native_cache is not None:
             self.prepared_cache = (native_cache if native_cache.matches(
                 source_frames.NativePreparedCache.source_identities(identity_sources, should_cancel)) else None)
+        if sharpen_strength and result is not None and not epilogue_applied:
+            from utils import output_sharpen
+            result = output_sharpen.sharpen_output(result, should_cancel, strength=sharpen_strength,
+                                                   thread_count=kwargs.get('thread_count'))
         result = result if is_mapped_frame(result) else store_frame(result)
         options = [('exposure_match', self.exposure_match), ('base_frame', self.base_frame)]
         if exposure_reference is not None:

@@ -600,3 +600,31 @@ def test_sensor_denoise_respects_process_budget_and_bit_parity(monkeypatch):
     src_f = image.astype(np.float32)
     ref = np.rint(np.where(np.abs(src_f - blurred) <= 1028.0, (src_f + blurred) * 0.5, src_f)).astype(np.uint16)
     assert np.array_equal(out, ref)
+
+
+def _require_sensor_repair_native():
+    from core._native import load_native
+
+    native = load_native()
+    if native is None or not hasattr(native, 'sensor_repair_frame_cpp'):
+        pytest.skip("native extension not built")
+    return native
+
+
+@pytest.mark.parametrize('which', ['cluster', 'isolated'])
+def test_native_sensor_repair_rejects_mismatched_mask_shape(which):
+    native = _require_sensor_repair_native()
+    src = np.full((6, 8, 3), 90, dtype=np.uint8)
+    dst = np.empty_like(src)
+    mismatched = np.zeros((2, 3), dtype=np.uint8)
+    kwargs = dict(cluster_mask=mismatched, isolated_mask=None) if which == 'cluster' \
+        else dict(cluster_mask=None, isolated_mask=mismatched)
+    with pytest.raises(ValueError, match='shape must match'):
+        native.sensor_repair_frame_cpp(
+            src, dst, None, None, kwargs['cluster_mask'], 3, 1, kwargs['isolated_mask'])
+    # Matching mask shapes take the native path without raising.
+    dst = src.copy()
+    native.sensor_repair_frame_cpp(
+        src, dst, None, None, np.zeros(src.shape[:2], dtype=np.uint8), 3, 1,
+        np.zeros(src.shape[:2], dtype=np.uint8))
+    np.testing.assert_array_equal(dst, src)
