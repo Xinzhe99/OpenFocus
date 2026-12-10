@@ -9,8 +9,27 @@
 #include <limits>
 #include <vector>
 
+#if defined(__clang__) && (defined(__x86_64__) || defined(__i386__))
+#define OF_ECC_AVX2 1
+#define OF_ECC_AVX2_TARGET __attribute__((target("avx2")))
+#elif defined(__AVX2__)
+#define OF_ECC_AVX2 1
+#define OF_ECC_AVX2_TARGET
+#else
+#define OF_ECC_AVX2 0
+#define OF_ECC_AVX2_TARGET
+#endif
+
+#if OF_ECC_AVX2
+#include <immintrin.h>
+#endif
+
 namespace openfocus {
 namespace {
+
+std::tuple<double, int64_t> eval_rho_warped_impl(
+    const GrayView& tpl, const GrayView& src, const double W[9],
+    int y0, int y1, int x0, int x1, bool all_in, int num_threads, bool allow_simd);
 
 inline void mat3_mul(const double A[9], const double B[9], double C[9]) {
     for (int r = 0; r < 3; ++r) {
@@ -284,7 +303,7 @@ struct PreparedLevel {
     double H[64]{};
 };
 
-template <int P>
+template <int P, bool FAST>
 void prepare_level_impl(
     const GrayView& tpl,
     int y0,
@@ -466,7 +485,7 @@ struct IcPassAccum {
     double oob_jt[P]{};
 };
 
-template <int P>
+template <int P, bool FAST>
 IcPassAccum<P> ic_pass_impl(
     const PreparedLevel& lvl,
     const GrayView& src,
@@ -509,6 +528,110 @@ IcPassAccum<P> ic_pass_impl(
             double rs_iw = 0.0;
             double rs_iw2 = 0.0;
             double rs_tiw = 0.0;
+
+            if constexpr (FAST) {
+                float sx, sy, dsx, dsy, den_f = 0.0f, d_den_f = 0.0f, nsx_f = 0.0f, nsy_f = 0.0f, d_nsx_f = 0.0f, d_nsy_f = 0.0f;
+                if constexpr (P == 6) {
+                    sx = static_cast<float>((m00 * u0 + m01 * v + m02) * s + cx);
+                    sy = static_cast<float>((m10 * u0 + m11 * v + m12) * s + cy);
+                    dsx = static_cast<float>(m00);
+                    dsy = static_cast<float>(m10);
+                } else {
+                    const double d_den = m20 * inv_s;
+                    const double d_nsx = m00 + cx * d_den;
+                    const double d_nsy = m10 + cy * d_den;
+                    den_f = static_cast<float>(m20 * u0 + m21 * v + m22);
+                    nsx_f = static_cast<float>((m00 * u0 + m01 * v + m02) * s + cx * den_f);
+                    nsy_f = static_cast<float>((m10 * u0 + m11 * v + m12) * s + cy * den_f);
+                    d_den_f = static_cast<float>(d_den);
+                    d_nsx_f = static_cast<float>(d_nsx);
+                    d_nsy_f = static_cast<float>(d_nsy);
+                    sx = nsx_f / den_f;
+                    sy = nsy_f / den_f;
+                }
+                float uf = static_cast<float>(u0);
+                const float inv_sf = static_cast<float>(inv_s);
+                const float vf = static_cast<float>(v);
+                const float w_max_f = static_cast<float>(w_max);
+                const float h_max_f = static_cast<float>(h_max);
+                for (int rx = 0; rx < rw; ++rx) {
+                    const float t0 = t0_row[rx];
+                    const float gx = gx_row[rx];
+                    const float gy = gy_row[rx];
+                    bool valid = true;
+                    if constexpr (P == 8) {
+                        if (!all_in && !(den_f > 1e-7f)) {
+                            valid = false;
+                        }
+                    }
+                    if (valid && !all_in && !(sx >= 0.0f && sx <= w_max_f && sy >= 0.0f && sy <= h_max_f)) {
+                        valid = false;
+                    }
+                    if (valid) {
+                        int ix = static_cast<int>(sx);
+                        int iy = static_cast<int>(sy);
+                        if (ix >= w - 1) ix = w - 2; else if (ix < 0) ix = 0;
+                        if (iy >= h - 1) iy = h - 2; else if (iy < 0) iy = 0;
+                        const float fx = sx - static_cast<float>(ix);
+                        const float fy = sy - static_cast<float>(iy);
+                        const float* p0 = src.data + static_cast<int64_t>(iy) * w + ix;
+                        const float* p1 = p0 + w;
+                        const float iw = (p0[0] + fx * (p0[1] - p0[0])) * (1.0f - fy)
+                                       + (p1[0] + fx * (p1[1] - p1[0])) * fy;
+                        const float gxw = gx * iw;
+                        const float gyw = gy * iw;
+                        rs_iw += static_cast<double>(iw);
+                        rs_iw2 += static_cast<double>(iw) * static_cast<double>(iw);
+                        rs_tiw += static_cast<double>(t0) * static_cast<double>(iw);
+                        float J[P];
+                        if constexpr (P == 6) {
+                            J[0] = gxw * uf; J[1] = gyw * uf; J[2] = gxw * vf;
+                            J[3] = gyw * vf; J[4] = gxw;      J[5] = gyw;
+                        } else {
+                            const float guvw = gxw * uf + gyw * vf;
+                            J[0] = gxw * uf; J[1] = gyw * uf; J[2] = -uf * guvw;
+                            J[3] = gxw * vf; J[4] = gyw * vf; J[5] = -vf * guvw;
+                            J[6] = gxw;      J[7] = gyw;
+                        }
+                        for (int k = 0; k < P; ++k) {
+                            local.raw_g[k] += static_cast<double>(J[k]);
+                        }
+                        local.cnt += 1;
+                    } else {
+                        float J[P];
+                        if constexpr (P == 6) {
+                            J[0] = gx * uf; J[1] = gy * uf; J[2] = gx * vf;
+                            J[3] = gy * vf; J[4] = gx;      J[5] = gy;
+                        } else {
+                            const float guv = gx * uf + gy * vf;
+                            J[0] = gx * uf; J[1] = gy * uf; J[2] = -uf * guv;
+                            J[3] = gx * vf; J[4] = gy * vf; J[5] = -vf * guv;
+                            J[6] = gx;      J[7] = gy;
+                        }
+                        local.oob_t += static_cast<double>(t0);
+                        local.oob_t2 += static_cast<double>(t0) * static_cast<double>(t0);
+                        for (int k = 0; k < P; ++k) {
+                            local.oob_j[k] += static_cast<double>(J[k]);
+                            local.oob_jt[k] += static_cast<double>(J[k]) * static_cast<double>(t0);
+                        }
+                    }
+                    if constexpr (P == 6) {
+                        sx += dsx;
+                        sy += dsy;
+                    } else {
+                        nsx_f += d_nsx_f;
+                        nsy_f += d_nsy_f;
+                        den_f += d_den_f;
+                        sx = nsx_f / den_f;
+                        sy = nsy_f / den_f;
+                    }
+                    uf += inv_sf;
+                }
+                local.sum_iw += rs_iw;
+                local.sum_iw2 += rs_iw2;
+                local.sum_tiw += rs_tiw;
+                continue;
+            }
 
             if constexpr (P == 6) {
                 double sx = (m00 * u0 + m01 * v + m02) * s + cx;
@@ -737,7 +860,7 @@ IcPassAccum<P> ic_pass_impl(
     return tot;
 }
 
-template <int P>
+template <int P, bool FAST>
 void solve_level_impl(
     const GrayView& tpl,
     const GrayView& src,
@@ -763,7 +886,7 @@ void solve_level_impl(
     }
 
     PreparedLevel lvl;
-    prepare_level_impl<P>(tpl, y0, y1, x0, x1, cx, cy, s, inv_s, num_threads, lvl);
+    prepare_level_impl<P, FAST>(tpl, y0, y1, x0, x1, cx, cy, s, inv_s, num_threads, lvl);
     if (lvl.norm_T2 <= 1e-12) {
         return;
     }
@@ -838,7 +961,7 @@ void solve_level_impl(
         }
 
         const bool vector_pass = iter_all_in && use_avx2;
-        auto acc = ic_pass_impl<P>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
+        auto acc = ic_pass_impl<P, FAST>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
                                    iter_all_in, vector_pass, num_threads);
         if (acc.cnt * 4 < n_pix || acc.cnt <= 0) {
             break;
@@ -847,7 +970,7 @@ void solve_level_impl(
         double mean_iw = acc.sum_iw / n_f;
         double var_iw = acc.sum_iw2 - acc.sum_iw * mean_iw;
         if (vector_pass && std::abs(var_iw - min_variance) <= variance_error_scale * acc.sum_iw2) {
-            acc = ic_pass_impl<P>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
+            acc = ic_pass_impl<P, FAST>(lvl, src, M, y0, x0, cx, cy, s, inv_s,
                                   iter_all_in, false, num_threads);
             mean_iw = acc.sum_iw / n_f;
             var_iw = acc.sum_iw2 - acc.sum_iw * mean_iw;
@@ -987,8 +1110,8 @@ void solve_level_impl(
                 W_last[k] *= inv22;
             }
             const bool last_all_in = roi_all_in(W_last, w, h, y0, y1, x0, x1);
-            auto [rho_last, valid_last] = ecc_eval_rho_warped_cpp(
-                tpl, src, W_last, y0, y1, x0, x1, last_all_in);
+            auto [rho_last, valid_last] = eval_rho_warped_impl(
+                tpl, src, W_last, y0, y1, x0, x1, last_all_in, num_threads, false);
             if (valid_last > 0 && (rho_last > best_rho || (converged && rho_last >= best_rho - 5e-3))) {
                 best_rho = rho_last;
                 std::memcpy(best_M, M, sizeof(double) * 9);
@@ -1126,7 +1249,64 @@ IdenticalStatsResult ecc_check_identical_and_stats_cpp(
     return {true, true, false, rho_ident};
 }
 
-std::tuple<double, int64_t> ecc_eval_rho_warped_cpp(
+namespace {
+
+struct RhoBandAccum {
+    double st = 0.0;
+    double st2 = 0.0;
+    double sw = 0.0;
+    double sw2 = 0.0;
+    double stw = 0.0;
+    int64_t cnt = 0;
+};
+
+#if OF_ECC_AVX2
+
+inline int ecc_popcount(unsigned int m) {
+    int c = 0;
+    while (m != 0u) {
+        m &= m - 1u;
+        ++c;
+    }
+    return c;
+}
+
+OF_ECC_AVX2_TARGET
+inline double ecc_hsum_pd4(__m256d v) {
+    const __m128d lo = _mm256_castpd256_pd128(v);
+    const __m128d hi = _mm256_extractf128_pd(v, 1);
+    __m128d s = _mm_add_pd(lo, hi);
+    s = _mm_hadd_pd(s, s);
+    return _mm_cvtsd_f64(s);
+}
+
+
+OF_ECC_AVX2_TARGET
+inline __m256d ecc_inside_mask(
+    __m256d sx, __m256d sy, __m256d v_zero, __m256d v_wmax, __m256d v_hmax
+) {
+    return _mm256_and_pd(
+        _mm256_cmp_pd(sx, v_zero, _CMP_GE_OQ),
+        _mm256_and_pd(
+            _mm256_cmp_pd(sx, v_wmax, _CMP_LE_OQ),
+            _mm256_and_pd(_mm256_cmp_pd(sy, v_zero, _CMP_GE_OQ),
+                          _mm256_cmp_pd(sy, v_hmax, _CMP_LE_OQ))));
+}
+
+OF_ECC_AVX2_TARGET
+inline void ecc_gather4_f32(
+    const float* src, __m256i base, __m256i wv,
+    __m256& v00, __m256& v01, __m256& v10, __m256& v11
+) {
+    const __m256i one = _mm256_set1_epi32(1);
+    v00 = _mm256_i32gather_ps(src, base, 4);
+    v01 = _mm256_i32gather_ps(src, _mm256_add_epi32(base, one), 4);
+    v10 = _mm256_i32gather_ps(src, _mm256_add_epi32(base, wv), 4);
+    v11 = _mm256_i32gather_ps(src, _mm256_add_epi32(base, _mm256_add_epi32(wv, one)), 4);
+}
+
+OF_ECC_AVX2_TARGET
+static RhoBandAccum eval_band_avx2(
     const GrayView& tpl,
     const GrayView& src,
     const double W[9],
@@ -1135,6 +1315,257 @@ std::tuple<double, int64_t> ecc_eval_rho_warped_cpp(
     int x0,
     int x1,
     bool all_in
+) {
+    RhoBandAccum out;
+    const int h = src.height;
+    const int w = src.width;
+    const int tw = tpl.width;
+    const double w00 = W[0], w01 = W[1], w02 = W[2];
+    const double w10 = W[3], w11 = W[4], w12 = W[5];
+    const double w20 = W[6], w21 = W[7], w22 = W[8];
+    const double w_max = static_cast<double>(w - 1);
+    const double h_max = static_cast<double>(h - 1);
+    const bool is_affine = std::abs(w20) < 1e-13 && std::abs(w21) < 1e-13
+        && std::abs(w22 - 1.0) < 1e-12;
+
+    __m256d st = _mm256_setzero_pd();
+    __m256d st2 = _mm256_setzero_pd();
+    __m256d sw = _mm256_setzero_pd();
+    __m256d sw2 = _mm256_setzero_pd();
+    __m256d stw = _mm256_setzero_pd();
+    int64_t cnt = 0;
+
+    const __m256d offs_lo = _mm256_setr_pd(0.0, 1.0, 2.0, 3.0);
+    const __m256d offs_hi = _mm256_setr_pd(4.0, 5.0, 6.0, 7.0);
+    const __m256d v_zero = _mm256_setzero_pd();
+    const __m256d v_one = _mm256_set1_pd(1.0);
+    const __m256d v_wmax = _mm256_set1_pd(w_max);
+    const __m256d v_hmax = _mm256_set1_pd(h_max);
+    const __m256d v_eps = _mm256_set1_pd(1e-7);
+    const __m128i vi_zero = _mm_setzero_si128();
+    const __m128i vi_wm2 = _mm_set1_epi32(std::max(0, w - 2));
+    const __m128i vi_hm2 = _mm_set1_epi32(std::max(0, h - 2));
+    const __m256i vw8 = _mm256_set1_epi32(w);
+
+    for (int y = y0; y < y1; ++y) {
+        const float* trow = tpl.data + static_cast<int64_t>(y) * tw;
+        const double yf = static_cast<double>(y);
+        if (is_affine) {
+            const double sxb = w00 * static_cast<double>(x0) + w01 * yf + w02;
+            const double syb = w10 * static_cast<double>(x0) + w11 * yf + w12;
+            __m256d sx_lo = _mm256_add_pd(_mm256_set1_pd(sxb), _mm256_mul_pd(offs_lo, _mm256_set1_pd(w00)));
+            __m256d sx_hi = _mm256_add_pd(_mm256_set1_pd(sxb), _mm256_mul_pd(offs_hi, _mm256_set1_pd(w00)));
+            __m256d sy_lo = _mm256_add_pd(_mm256_set1_pd(syb), _mm256_mul_pd(offs_lo, _mm256_set1_pd(w10)));
+            __m256d sy_hi = _mm256_add_pd(_mm256_set1_pd(syb), _mm256_mul_pd(offs_hi, _mm256_set1_pd(w10)));
+            const __m256d step_x = _mm256_set1_pd(8.0 * w00);
+            const __m256d step_y = _mm256_set1_pd(8.0 * w10);
+            for (int x = x0; x < x1; x += 8) {
+                const int rem = x1 - x;
+                const __m128i ix_lo = _mm_min_epi32(_mm_max_epi32(_mm256_cvttpd_epi32(sx_lo), vi_zero), vi_wm2);
+                const __m128i ix_hi = _mm_min_epi32(_mm_max_epi32(_mm256_cvttpd_epi32(sx_hi), vi_zero), vi_wm2);
+                const __m128i iy_lo = _mm_min_epi32(_mm_max_epi32(_mm256_cvttpd_epi32(sy_lo), vi_zero), vi_hm2);
+                const __m128i iy_hi = _mm_min_epi32(_mm_max_epi32(_mm256_cvttpd_epi32(sy_hi), vi_zero), vi_hm2);
+                const __m256i ix = _mm256_set_m128i(ix_hi, ix_lo);
+                const __m256i iy = _mm256_set_m128i(iy_hi, iy_lo);
+                const __m256i base = _mm256_add_epi32(_mm256_mullo_epi32(iy, vw8), ix);
+                __m256 v00, v01, v10, v11;
+                ecc_gather4_f32(src.data, base, vw8, v00, v01, v10, v11);
+
+                const __m256d fx_lo = _mm256_sub_pd(sx_lo, _mm256_cvtepi32_pd(ix_lo));
+                const __m256d fx_hi = _mm256_sub_pd(sx_hi, _mm256_cvtepi32_pd(ix_hi));
+                const __m256d fy_lo = _mm256_sub_pd(sy_lo, _mm256_cvtepi32_pd(iy_lo));
+                const __m256d fy_hi = _mm256_sub_pd(sy_hi, _mm256_cvtepi32_pd(iy_hi));
+
+
+                const __m256d v00_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v00));
+                const __m256d v00_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v00, 1));
+                const __m256d v01_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v01));
+                const __m256d v01_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v01, 1));
+                const __m256d v10_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v10));
+                const __m256d v10_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v10, 1));
+                const __m256d v11_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v11));
+                const __m256d v11_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v11, 1));
+
+                const __m256d top_lo = _mm256_add_pd(v00_lo, _mm256_mul_pd(fx_lo, _mm256_sub_pd(v01_lo, v00_lo)));
+                const __m256d bot_lo = _mm256_add_pd(v10_lo, _mm256_mul_pd(fx_lo, _mm256_sub_pd(v11_lo, v10_lo)));
+                const __m256d top_hi = _mm256_add_pd(v00_hi, _mm256_mul_pd(fx_hi, _mm256_sub_pd(v01_hi, v00_hi)));
+                const __m256d bot_hi = _mm256_add_pd(v10_hi, _mm256_mul_pd(fx_hi, _mm256_sub_pd(v11_hi, v10_hi)));
+                const __m256d iw_lo = _mm256_add_pd(_mm256_mul_pd(top_lo, _mm256_sub_pd(v_one, fy_lo)),
+                                                   _mm256_mul_pd(bot_lo, fy_lo));
+                const __m256d iw_hi = _mm256_add_pd(_mm256_mul_pd(top_hi, _mm256_sub_pd(v_one, fy_hi)),
+                                                   _mm256_mul_pd(bot_hi, fy_hi));
+
+                __m256d tv_lo;
+                if (rem >= 4) {
+                    tv_lo = _mm256_cvtps_pd(_mm_loadu_ps(trow + x));
+                } else {
+                    const __m128i lm = _mm_cmpgt_epi32(
+                        _mm_set1_epi32(rem), _mm_setr_epi32(0, 1, 2, 3));
+                    tv_lo = _mm256_cvtps_pd(_mm_maskload_ps(trow + x, lm));
+                }
+                __m256d tv_hi;
+                if (rem >= 8) {
+                    tv_hi = _mm256_cvtps_pd(_mm_loadu_ps(trow + x + 4));
+                } else {
+                    const __m256i hm = _mm256_cmpgt_epi32(
+                        _mm256_set1_epi32(rem - 4), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+                    const __m128i hm_hi = _mm256_extracti128_si256(hm, 1);
+                    tv_hi = _mm256_cvtps_pd(_mm_maskload_ps(trow + x + 4, hm_hi));
+                }
+
+                __m256d mask_lo = _mm256_cmp_pd(offs_lo, _mm256_set1_pd(static_cast<double>(rem)), _CMP_LT_OQ);
+                __m256d mask_hi = _mm256_cmp_pd(offs_hi, _mm256_set1_pd(static_cast<double>(rem)), _CMP_LT_OQ);
+                if (!all_in) {
+                    mask_lo = _mm256_and_pd(mask_lo, ecc_inside_mask(sx_lo, sy_lo, v_zero, v_wmax, v_hmax));
+                    mask_hi = _mm256_and_pd(mask_hi, ecc_inside_mask(sx_hi, sy_hi, v_zero, v_wmax, v_hmax));
+                }
+                const __m256d tvm_lo = _mm256_and_pd(tv_lo, mask_lo);
+                const __m256d tvm_hi = _mm256_and_pd(tv_hi, mask_hi);
+                const __m256d iwm_lo = _mm256_and_pd(iw_lo, mask_lo);
+                const __m256d iwm_hi = _mm256_and_pd(iw_hi, mask_hi);
+                st = _mm256_add_pd(st, _mm256_add_pd(tvm_lo, tvm_hi));
+                st2 = _mm256_add_pd(st2, _mm256_add_pd(_mm256_mul_pd(tvm_lo, tvm_lo),
+                                                      _mm256_mul_pd(tvm_hi, tvm_hi)));
+                sw = _mm256_add_pd(sw, _mm256_add_pd(iwm_lo, iwm_hi));
+                sw2 = _mm256_add_pd(sw2, _mm256_add_pd(_mm256_mul_pd(iwm_lo, iwm_lo),
+                                                      _mm256_mul_pd(iwm_hi, iwm_hi)));
+                stw = _mm256_add_pd(stw, _mm256_add_pd(_mm256_mul_pd(tvm_lo, iwm_lo),
+                                                      _mm256_mul_pd(tvm_hi, iwm_hi)));
+                cnt += ecc_popcount(static_cast<unsigned>(_mm256_movemask_pd(mask_lo)))
+                     + ecc_popcount(static_cast<unsigned>(_mm256_movemask_pd(mask_hi)));
+                sx_lo = _mm256_add_pd(sx_lo, step_x);
+                sx_hi = _mm256_add_pd(sx_hi, step_x);
+                sy_lo = _mm256_add_pd(sy_lo, step_y);
+                sy_hi = _mm256_add_pd(sy_hi, step_y);
+            }
+        } else {
+            const double nxb = w00 * static_cast<double>(x0) + w01 * yf + w02;
+            const double nyb = w10 * static_cast<double>(x0) + w11 * yf + w12;
+            const double ndb = w20 * static_cast<double>(x0) + w21 * yf + w22;
+            __m256d nx_lo = _mm256_add_pd(_mm256_set1_pd(nxb), _mm256_mul_pd(offs_lo, _mm256_set1_pd(w00)));
+            __m256d nx_hi = _mm256_add_pd(_mm256_set1_pd(nxb), _mm256_mul_pd(offs_hi, _mm256_set1_pd(w00)));
+            __m256d ny_lo = _mm256_add_pd(_mm256_set1_pd(nyb), _mm256_mul_pd(offs_lo, _mm256_set1_pd(w10)));
+            __m256d ny_hi = _mm256_add_pd(_mm256_set1_pd(nyb), _mm256_mul_pd(offs_hi, _mm256_set1_pd(w10)));
+            __m256d nd_lo = _mm256_add_pd(_mm256_set1_pd(ndb), _mm256_mul_pd(offs_lo, _mm256_set1_pd(w20)));
+            __m256d nd_hi = _mm256_add_pd(_mm256_set1_pd(ndb), _mm256_mul_pd(offs_hi, _mm256_set1_pd(w20)));
+            const __m256d step_nx = _mm256_set1_pd(8.0 * w00);
+            const __m256d step_ny = _mm256_set1_pd(8.0 * w10);
+            const __m256d step_nd = _mm256_set1_pd(8.0 * w20);
+            for (int x = x0; x < x1; x += 8) {
+                const int rem = x1 - x;
+                const __m256d inv_lo = _mm256_div_pd(v_one, nd_lo);
+                const __m256d inv_hi = _mm256_div_pd(v_one, nd_hi);
+                const __m256d sx_lo = _mm256_mul_pd(nx_lo, inv_lo);
+                const __m256d sx_hi = _mm256_mul_pd(nx_hi, inv_hi);
+                const __m256d sy_lo = _mm256_mul_pd(ny_lo, inv_lo);
+                const __m256d sy_hi = _mm256_mul_pd(ny_hi, inv_hi);
+                const __m128i ix_lo = _mm_min_epi32(_mm_max_epi32(_mm256_cvttpd_epi32(sx_lo), vi_zero), vi_wm2);
+                const __m128i ix_hi = _mm_min_epi32(_mm_max_epi32(_mm256_cvttpd_epi32(sx_hi), vi_zero), vi_wm2);
+                const __m128i iy_lo = _mm_min_epi32(_mm_max_epi32(_mm256_cvttpd_epi32(sy_lo), vi_zero), vi_hm2);
+                const __m128i iy_hi = _mm_min_epi32(_mm_max_epi32(_mm256_cvttpd_epi32(sy_hi), vi_zero), vi_hm2);
+                const __m256i ix = _mm256_set_m128i(ix_hi, ix_lo);
+                const __m256i iy = _mm256_set_m128i(iy_hi, iy_lo);
+                const __m256i base = _mm256_add_epi32(_mm256_mullo_epi32(iy, vw8), ix);
+                __m256 v00, v01, v10, v11;
+                ecc_gather4_f32(src.data, base, vw8, v00, v01, v10, v11);
+
+                const __m256d fx_lo = _mm256_sub_pd(sx_lo, _mm256_cvtepi32_pd(ix_lo));
+                const __m256d fx_hi = _mm256_sub_pd(sx_hi, _mm256_cvtepi32_pd(ix_hi));
+                const __m256d fy_lo = _mm256_sub_pd(sy_lo, _mm256_cvtepi32_pd(iy_lo));
+                const __m256d fy_hi = _mm256_sub_pd(sy_hi, _mm256_cvtepi32_pd(iy_hi));
+
+
+                const __m256d v00_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v00));
+                const __m256d v00_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v00, 1));
+                const __m256d v01_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v01));
+                const __m256d v01_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v01, 1));
+                const __m256d v10_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v10));
+                const __m256d v10_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v10, 1));
+                const __m256d v11_lo = _mm256_cvtps_pd(_mm256_castps256_ps128(v11));
+                const __m256d v11_hi = _mm256_cvtps_pd(_mm256_extractf128_ps(v11, 1));
+
+                const __m256d top_lo = _mm256_add_pd(v00_lo, _mm256_mul_pd(fx_lo, _mm256_sub_pd(v01_lo, v00_lo)));
+                const __m256d bot_lo = _mm256_add_pd(v10_lo, _mm256_mul_pd(fx_lo, _mm256_sub_pd(v11_lo, v10_lo)));
+                const __m256d top_hi = _mm256_add_pd(v00_hi, _mm256_mul_pd(fx_hi, _mm256_sub_pd(v01_hi, v00_hi)));
+                const __m256d bot_hi = _mm256_add_pd(v10_hi, _mm256_mul_pd(fx_hi, _mm256_sub_pd(v11_hi, v10_hi)));
+                const __m256d iw_lo = _mm256_add_pd(_mm256_mul_pd(top_lo, _mm256_sub_pd(v_one, fy_lo)),
+                                                   _mm256_mul_pd(bot_lo, fy_lo));
+                const __m256d iw_hi = _mm256_add_pd(_mm256_mul_pd(top_hi, _mm256_sub_pd(v_one, fy_hi)),
+                                                   _mm256_mul_pd(bot_hi, fy_hi));
+
+                __m256d tv_lo;
+                if (rem >= 4) {
+                    tv_lo = _mm256_cvtps_pd(_mm_loadu_ps(trow + x));
+                } else {
+                    const __m128i lm = _mm_cmpgt_epi32(
+                        _mm_set1_epi32(rem), _mm_setr_epi32(0, 1, 2, 3));
+                    tv_lo = _mm256_cvtps_pd(_mm_maskload_ps(trow + x, lm));
+                }
+                __m256d tv_hi;
+                if (rem >= 8) {
+                    tv_hi = _mm256_cvtps_pd(_mm_loadu_ps(trow + x + 4));
+                } else {
+                    const __m256i hm = _mm256_cmpgt_epi32(
+                        _mm256_set1_epi32(rem - 4), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+                    const __m128i hm_hi = _mm256_extracti128_si256(hm, 1);
+                    tv_hi = _mm256_cvtps_pd(_mm_maskload_ps(trow + x + 4, hm_hi));
+                }
+
+                __m256d mask_lo = _mm256_cmp_pd(offs_lo, _mm256_set1_pd(static_cast<double>(rem)), _CMP_LT_OQ);
+                __m256d mask_hi = _mm256_cmp_pd(offs_hi, _mm256_set1_pd(static_cast<double>(rem)), _CMP_LT_OQ);
+                mask_lo = _mm256_and_pd(mask_lo, _mm256_cmp_pd(nd_lo, v_eps, _CMP_GT_OQ));
+                mask_hi = _mm256_and_pd(mask_hi, _mm256_cmp_pd(nd_hi, v_eps, _CMP_GT_OQ));
+                if (!all_in) {
+                    mask_lo = _mm256_and_pd(mask_lo, ecc_inside_mask(sx_lo, sy_lo, v_zero, v_wmax, v_hmax));
+                    mask_hi = _mm256_and_pd(mask_hi, ecc_inside_mask(sx_hi, sy_hi, v_zero, v_wmax, v_hmax));
+                }
+                const __m256d tvm_lo = _mm256_and_pd(tv_lo, mask_lo);
+                const __m256d tvm_hi = _mm256_and_pd(tv_hi, mask_hi);
+                const __m256d iwm_lo = _mm256_and_pd(iw_lo, mask_lo);
+                const __m256d iwm_hi = _mm256_and_pd(iw_hi, mask_hi);
+                st = _mm256_add_pd(st, _mm256_add_pd(tvm_lo, tvm_hi));
+                st2 = _mm256_add_pd(st2, _mm256_add_pd(_mm256_mul_pd(tvm_lo, tvm_lo),
+                                                      _mm256_mul_pd(tvm_hi, tvm_hi)));
+                sw = _mm256_add_pd(sw, _mm256_add_pd(iwm_lo, iwm_hi));
+                sw2 = _mm256_add_pd(sw2, _mm256_add_pd(_mm256_mul_pd(iwm_lo, iwm_lo),
+                                                      _mm256_mul_pd(iwm_hi, iwm_hi)));
+                stw = _mm256_add_pd(stw, _mm256_add_pd(_mm256_mul_pd(tvm_lo, iwm_lo),
+                                                      _mm256_mul_pd(tvm_hi, iwm_hi)));
+                cnt += ecc_popcount(static_cast<unsigned>(_mm256_movemask_pd(mask_lo)))
+                     + ecc_popcount(static_cast<unsigned>(_mm256_movemask_pd(mask_hi)));
+                nx_lo = _mm256_add_pd(nx_lo, step_nx);
+                nx_hi = _mm256_add_pd(nx_hi, step_nx);
+                ny_lo = _mm256_add_pd(ny_lo, step_ny);
+                ny_hi = _mm256_add_pd(ny_hi, step_ny);
+                nd_lo = _mm256_add_pd(nd_lo, step_nd);
+                nd_hi = _mm256_add_pd(nd_hi, step_nd);
+            }
+        }
+    }
+    out.st = ecc_hsum_pd4(st);
+    out.st2 = ecc_hsum_pd4(st2);
+    out.sw = ecc_hsum_pd4(sw);
+    out.sw2 = ecc_hsum_pd4(sw2);
+    out.stw = ecc_hsum_pd4(stw);
+    out.cnt = cnt;
+    return out;
+}
+
+
+#endif  // OF_ECC_AVX2
+
+
+std::tuple<double, int64_t> eval_rho_warped_impl(
+    const GrayView& tpl,
+    const GrayView& src,
+    const double W[9],
+    int y0,
+    int y1,
+    int x0,
+    int x1,
+    bool all_in,
+    int num_threads,
+    bool allow_simd
 ) {
     const int h = src.height;
     const int w = src.width;
@@ -1146,72 +1577,31 @@ std::tuple<double, int64_t> ecc_eval_rho_warped_cpp(
     const double h_max = static_cast<double>(h - 1);
     const bool is_affine = std::abs(w20) < 1e-13 && std::abs(w21) < 1e-13 && std::abs(w22 - 1.0) < 1e-12;
 
-    double st = 0.0, st2 = 0.0, sw = 0.0, sw2 = 0.0, stw = 0.0;
-    int64_t cnt = 0;
+    const int64_t band = 64;
+    const int64_t n_tasks = (y1 - y0 + band - 1) / band;
+    const int threads = (static_cast<int64_t>(y1 - y0) * (x1 - x0) >= 32768) ? num_threads : 1;
+    std::vector<RhoBandAccum> bands(static_cast<size_t>(n_tasks));
 
-    for (int y = y0; y < y1; ++y) {
-        const double yf = static_cast<double>(y);
-        const float* trow = tpl.data + static_cast<int64_t>(y) * tw;
-        if (is_affine) {
-            double sx = w00 * static_cast<double>(x0) + w01 * yf + w02;
-            double sy = w10 * static_cast<double>(x0) + w11 * yf + w12;
-            if (all_in) {
-                for (int x = x0; x < x1; ++x) {
-                    int ix = static_cast<int>(sx);
-                    int iy = static_cast<int>(sy);
-                    if (ix >= w - 1) ix = w - 2; else if (ix < 0) ix = 0;
-                    if (iy >= h - 1) iy = h - 2; else if (iy < 0) iy = 0;
-                    const double fx = sx - static_cast<double>(ix);
-                    const double fy = sy - static_cast<double>(iy);
-                    const float* p0 = src.data + static_cast<int64_t>(iy) * w + ix;
-                    const float* p1 = p0 + w;
-                    const double v00 = p0[0], v01 = p0[1];
-                    const double v10 = p1[0], v11 = p1[1];
-                    const double iw = (v00 + fx * (v01 - v00)) * (1.0 - fy)
-                                    + (v10 + fx * (v11 - v10)) * fy;
-                    const double tv = static_cast<double>(trow[x]);
-                    st += tv; st2 += tv * tv;
-                    sw += iw; sw2 += iw * iw;
-                    stw += tv * iw;
-                    cnt += 1;
-                    sx += w00;
-                    sy += w10;
-                }
-            } else {
-                for (int x = x0; x < x1; ++x) {
-                    if (sx >= 0.0 && sx <= w_max && sy >= 0.0 && sy <= h_max) {
-                        int ix = static_cast<int>(sx);
-                        int iy = static_cast<int>(sy);
-                        if (ix >= w - 1) ix = w - 2;
-                        if (iy >= h - 1) iy = h - 2;
-                        const double fx = sx - static_cast<double>(ix);
-                        const double fy = sy - static_cast<double>(iy);
-                        const float* p0 = src.data + static_cast<int64_t>(iy) * w + ix;
-                        const float* p1 = p0 + w;
-                        const double v00 = p0[0], v01 = p0[1];
-                        const double v10 = p1[0], v11 = p1[1];
-                        const double iw = (v00 + fx * (v01 - v00)) * (1.0 - fy)
-                                        + (v10 + fx * (v11 - v10)) * fy;
-                        const double tv = static_cast<double>(trow[x]);
-                        st += tv; st2 += tv * tv;
-                        sw += iw; sw2 += iw * iw;
-                        stw += tv * iw;
-                        cnt += 1;
-                    }
-                    sx += w00;
-                    sy += w10;
-                }
-            }
-        } else {
-            double nx = w00 * static_cast<double>(x0) + w01 * yf + w02;
-            double ny = w10 * static_cast<double>(x0) + w11 * yf + w12;
-            double nd = w20 * static_cast<double>(x0) + w21 * yf + w22;
-            for (int x = x0; x < x1; ++x) {
-                if (nd > 1e-7) {
-                    const double inv_d = 1.0 / nd;
-                    const double sx = nx * inv_d;
-                    const double sy = ny * inv_d;
-                    if (all_in || (sx >= 0.0 && sx <= w_max && sy >= 0.0 && sy <= h_max)) {
+    const bool use_avx2 = allow_simd && (OF_ECC_AVX2 != 0) && (x1 - x0 >= 8) && simd::use_avx2();
+    openfocus::parallel_bands(y1 - y0, band, threads, [&](int64_t start, int64_t stop) {
+#if OF_ECC_AVX2
+        if (use_avx2) {
+            bands[static_cast<size_t>(start / band)] = eval_band_avx2(
+                tpl, src, W, y0 + static_cast<int>(start), y0 + static_cast<int>(stop),
+                x0, x1, all_in);
+            return;
+        }
+#endif
+        RhoBandAccum acc;
+        for (int64_t yy = start; yy < stop; ++yy) {
+            const int y = y0 + static_cast<int>(yy);
+            const double yf = static_cast<double>(y);
+            const float* trow = tpl.data + static_cast<int64_t>(y) * tw;
+            if (is_affine) {
+                double sx = w00 * static_cast<double>(x0) + w01 * yf + w02;
+                double sy = w10 * static_cast<double>(x0) + w11 * yf + w12;
+                if (all_in) {
+                    for (int x = x0; x < x1; ++x) {
                         int ix = static_cast<int>(sx);
                         int iy = static_cast<int>(sy);
                         if (ix >= w - 1) ix = w - 2; else if (ix < 0) ix = 0;
@@ -1225,34 +1615,117 @@ std::tuple<double, int64_t> ecc_eval_rho_warped_cpp(
                         const double iw = (v00 + fx * (v01 - v00)) * (1.0 - fy)
                                         + (v10 + fx * (v11 - v10)) * fy;
                         const double tv = static_cast<double>(trow[x]);
-                        st += tv; st2 += tv * tv;
-                        sw += iw; sw2 += iw * iw;
-                        stw += tv * iw;
-                        cnt += 1;
+                        acc.st += tv; acc.st2 += tv * tv;
+                        acc.sw += iw; acc.sw2 += iw * iw;
+                        acc.stw += tv * iw;
+                        acc.cnt += 1;
+                        sx += w00;
+                        sy += w10;
+                    }
+                } else {
+                    for (int x = x0; x < x1; ++x) {
+                        if (sx >= 0.0 && sx <= w_max && sy >= 0.0 && sy <= h_max) {
+                            int ix = static_cast<int>(sx);
+                            int iy = static_cast<int>(sy);
+                            if (ix >= w - 1) ix = w - 2;
+                            if (iy >= h - 1) iy = h - 2;
+                            const double fx = sx - static_cast<double>(ix);
+                            const double fy = sy - static_cast<double>(iy);
+                            const float* p0 = src.data + static_cast<int64_t>(iy) * w + ix;
+                            const float* p1 = p0 + w;
+                            const double v00 = p0[0], v01 = p0[1];
+                            const double v10 = p1[0], v11 = p1[1];
+                            const double iw = (v00 + fx * (v01 - v00)) * (1.0 - fy)
+                                            + (v10 + fx * (v11 - v10)) * fy;
+                            const double tv = static_cast<double>(trow[x]);
+                            acc.st += tv; acc.st2 += tv * tv;
+                            acc.sw += iw; acc.sw2 += iw * iw;
+                            acc.stw += tv * iw;
+                            acc.cnt += 1;
+                        }
+                        sx += w00;
+                        sy += w10;
                     }
                 }
-                nx += w00;
-                ny += w10;
-                nd += w20;
+            } else {
+                double nx = w00 * static_cast<double>(x0) + w01 * yf + w02;
+                double ny = w10 * static_cast<double>(x0) + w11 * yf + w12;
+                double nd = w20 * static_cast<double>(x0) + w21 * yf + w22;
+                for (int x = x0; x < x1; ++x) {
+                    if (nd > 1e-7) {
+                        const double inv_d = 1.0 / nd;
+                        const double sx = nx * inv_d;
+                        const double sy = ny * inv_d;
+                        if (all_in || (sx >= 0.0 && sx <= w_max && sy >= 0.0 && sy <= h_max)) {
+                            int ix = static_cast<int>(sx);
+                            int iy = static_cast<int>(sy);
+                            if (ix >= w - 1) ix = w - 2; else if (ix < 0) ix = 0;
+                            if (iy >= h - 1) iy = h - 2; else if (iy < 0) iy = 0;
+                            const double fx = sx - static_cast<double>(ix);
+                            const double fy = sy - static_cast<double>(iy);
+                            const float* p0 = src.data + static_cast<int64_t>(iy) * w + ix;
+                            const float* p1 = p0 + w;
+                            const double v00 = p0[0], v01 = p0[1];
+                            const double v10 = p1[0], v11 = p1[1];
+                            const double iw = (v00 + fx * (v01 - v00)) * (1.0 - fy)
+                                            + (v10 + fx * (v11 - v10)) * fy;
+                            const double tv = static_cast<double>(trow[x]);
+                            acc.st += tv; acc.st2 += tv * tv;
+                            acc.sw += iw; acc.sw2 += iw * iw;
+                            acc.stw += tv * iw;
+                            acc.cnt += 1;
+                        }
+                    }
+                    nx += w00;
+                    ny += w10;
+                    nd += w20;
+                }
             }
         }
+        bands[static_cast<size_t>(start / band)] = acc;
+    });
+
+    RhoBandAccum tot;
+    for (const auto& b : bands) {
+        tot.st += b.st;
+        tot.st2 += b.st2;
+        tot.sw += b.sw;
+        tot.sw2 += b.sw2;
+        tot.stw += b.stw;
+        tot.cnt += b.cnt;
     }
 
     const int64_t total = static_cast<int64_t>(y1 - y0) * (x1 - x0);
-    if (cnt == 0 || cnt * 4 < total) {
+    if (tot.cnt == 0 || tot.cnt * 4 < total) {
         return {-2.0, 0};
     }
-    const double inv_n = 1.0 / static_cast<double>(cnt);
-    const double var_t = st2 - st * st * inv_n;
-    const double var_w = sw2 - sw * sw * inv_n;
+    const double inv_n = 1.0 / static_cast<double>(tot.cnt);
+    const double var_t = tot.st2 - tot.st * tot.st * inv_n;
+    const double var_w = tot.sw2 - tot.sw * tot.sw * inv_n;
     if (var_t <= 1e-12 || var_w <= 1e-12) {
-        return {-2.0, cnt};
+        return {-2.0, tot.cnt};
     }
-    const double cov = stw - st * sw * inv_n;
-    return {cov / std::sqrt(var_t * var_w), cnt};
+    const double cov = tot.stw - tot.st * tot.sw * inv_n;
+    return {cov / std::sqrt(var_t * var_w), tot.cnt};
 }
 
-std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
+}  // namespace
+
+std::tuple<double, int64_t> ecc_eval_rho_warped_cpp(
+    const GrayView& tpl,
+    const GrayView& src,
+    const double W[9],
+    int y0,
+    int y1,
+    int x0,
+    int x1,
+    bool all_in
+) {
+    return eval_rho_warped_impl(tpl, src, W, y0, y1, x0, x1, all_in, 1, true);
+}
+
+template <bool FAST>
+static std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_impl(
     const std::vector<GrayView>& tpl_pyr,
     const std::vector<GrayView>& src_pyr,
     const double W_coarsest_init[9],
@@ -1283,9 +1756,9 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
         double W_next[9];
         double rho_lvl = -2.0;
         if (is_affine) {
-            solve_level_impl<6>(tl, sl, W, lvl_iter, lvl_eps, num_threads, W_next, rho_lvl);
+            solve_level_impl<6, FAST>(tl, sl, W, lvl_iter, lvl_eps, num_threads, W_next, rho_lvl);
         } else {
-            solve_level_impl<8>(tl, sl, W, lvl_iter, lvl_eps, num_threads, W_next, rho_lvl);
+            solve_level_impl<8, FAST>(tl, sl, W, lvl_iter, lvl_eps, num_threads, W_next, rho_lvl);
         }
         if (homography_plausible(W_next, wl, hl)) {
             std::memcpy(W, W_next, sizeof(double) * 9);
@@ -1305,7 +1778,8 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
         return {false, -2.0, out_mat};
     }
     const bool final_all_in = roi_all_in(W, w, h, 0, h, 0, w);
-    auto [final_cc, valid_final] = ecc_eval_rho_warped_cpp(t0, s0, W, 0, h, 0, w, final_all_in);
+    auto [final_cc, valid_final] = eval_rho_warped_impl(
+        t0, s0, W, 0, h, 0, w, final_all_in, num_threads, true);
     if (valid_final == 0 || !std::isfinite(final_cc)) {
         return {false, -2.0, out_mat};
     }
@@ -1319,6 +1793,32 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
         out_mat[static_cast<size_t>(k)] = static_cast<float>(W[k]);
     }
     return {true, final_cc, out_mat};
+}
+
+std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
+    const std::vector<GrayView>& tpl_pyr,
+    const std::vector<GrayView>& src_pyr,
+    const double W_coarsest_init[9],
+    double rho_ident_full,
+    int max_iter,
+    double eps,
+    int num_threads
+) {
+    return ecc_refine_pyramids_impl<false>(
+        tpl_pyr, src_pyr, W_coarsest_init, rho_ident_full, max_iter, eps, num_threads);
+}
+
+std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_fast_cpp(
+    const std::vector<GrayView>& tpl_pyr,
+    const std::vector<GrayView>& src_pyr,
+    const double W_coarsest_init[9],
+    double rho_ident_full,
+    int max_iter,
+    double eps,
+    int num_threads
+) {
+    return ecc_refine_pyramids_impl<true>(
+        tpl_pyr, src_pyr, W_coarsest_init, rho_ident_full, max_iter, eps, num_threads);
 }
 
 }

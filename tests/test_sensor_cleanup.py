@@ -399,6 +399,11 @@ def test_scan_seed_candidates_aborts_early_past_sparse_limit(monkeypatch):
     from core.source_frames import resolve_frame
     from utils import sensor_cleanup
 
+    # This test pins the CPU tile loop's early abort, so keep the GPU seed
+    # scan out of the way; the GPU path has its own over-limit test.
+    monkeypatch.setattr(sensor_cleanup, '_gpu_scan_candidates',
+                        lambda *args, **kwargs: sensor_cleanup._GPU_SCAN_UNAVAILABLE)
+
     monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', 1024)
     tile_calls = 0
     orig_tile_flags = sensor_cleanup._tile_outlier_flags
@@ -520,6 +525,8 @@ def test_dense_many_isolated_defects_bounded_memory_and_exact_repair(monkeypatch
 
     requests = []
     monkeypatch.setattr(resource_policy, 'require_memory', lambda n, *_a, **_k: requests.append(n))
+    from utils import sensor_cleanup
+    monkeypatch.setattr(sensor_cleanup, '_NATIVE_SPARSE_DEFECT_FACTOR', 1)
 
     frames = []
     for _ in range(4):
@@ -593,3 +600,75 @@ def test_sensor_denoise_respects_process_budget_and_bit_parity(monkeypatch):
     src_f = image.astype(np.float32)
     ref = np.rint(np.where(np.abs(src_f - blurred) <= 1028.0, (src_f + blurred) * 0.5, src_f)).astype(np.uint16)
     assert np.array_equal(out, ref)
+
+
+def _require_sensor_repair_native():
+    from core._native import load_native
+
+    native = load_native()
+    if native is None or not hasattr(native, 'sensor_repair_frame_cpp'):
+        pytest.skip("native extension not built")
+    return native
+
+
+@pytest.mark.parametrize('which', ['cluster', 'isolated'])
+def test_native_sensor_repair_rejects_mismatched_mask_shape(which):
+    native = _require_sensor_repair_native()
+    src = np.full((6, 8, 3), 90, dtype=np.uint8)
+    dst = np.empty_like(src)
+    mismatched = np.zeros((2, 3), dtype=np.uint8)
+    kwargs = dict(cluster_mask=mismatched, isolated_mask=None) if which == 'cluster' \
+        else dict(cluster_mask=None, isolated_mask=mismatched)
+    with pytest.raises(ValueError, match='shape must match'):
+        native.sensor_repair_frame_cpp(
+            src, dst, None, None, kwargs['cluster_mask'], 3, 1, kwargs['isolated_mask'])
+    # Matching mask shapes take the native path without raising.
+    dst = src.copy()
+    native.sensor_repair_frame_cpp(
+        src, dst, None, None, np.zeros(src.shape[:2], dtype=np.uint8), 3, 1,
+        np.zeros(src.shape[:2], dtype=np.uint8))
+    np.testing.assert_array_equal(dst, src)
+
+
+def test_native_admission_failure_falls_back_to_per_frame_path(monkeypatch):
+    from core import resource_policy
+    from utils import sensor_cleanup
+
+    base = np.full((6, 8, 3), 1000, dtype=np.uint16)
+    budgets = []
+    allowed = None
+
+    def require_memory(amount, *_args, **_kwargs):
+        budgets.append(amount)
+        if allowed is not None and amount > allowed:
+            raise resource_policy.ResourceLimitError('native sample working set does not fit')
+        return amount
+
+    monkeypatch.setattr(resource_policy, 'require_memory', require_memory)
+    monkeypatch.setattr(sensor_cleanup, '_native_verify_ready', lambda samples: True)
+    accumulate_calls = []
+
+    def accumulate(*args, **kwargs):
+        accumulate_calls.append(kwargs)
+        return (np.empty(0, dtype=np.intp), np.empty((0, 6), dtype=np.uint8), [])
+
+    monkeypatch.setattr(sensor_cleanup, '_accumulate_seed_votes', accumulate)
+    continuous = [base.copy() for _ in range(3)]
+    repaired, report = repair_persistent_defects(continuous, return_report=True)
+    assert report.count == 0
+    assert len(budgets) == 1
+    allowed = budgets[0]
+    budgets.clear()
+    accumulate_calls.clear()
+
+    frames = [base[:, ::-1] for _ in range(3)]
+    assert not any(frame.flags.c_contiguous for frame in frames)
+    repaired, report = repair_persistent_defects(frames, return_report=True)
+    assert report.count == 0
+    assert repaired is frames
+    assert len(budgets) == 2
+    assert budgets[0] == allowed + sum(frame.nbytes for frame in frames)
+    assert budgets[1] <= allowed
+    assert len(accumulate_calls) == 1
+    assert accumulate_calls[0].get('collect_votes') is True
+    assert accumulate_calls[0].get('return_nbr3') is True

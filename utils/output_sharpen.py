@@ -30,7 +30,7 @@ def sharpen_output(image, should_cancel=None, *, strength=DEFAULT_SHARPEN_STRENG
         blurred = cv2.GaussianBlur(color, (0, 0), 1.0)
         _check_cancel(should_cancel)
         amount = strength / 200
-        sharpened = cv2.addWeighted(color, 1.0 + amount, blurred, -amount, 0)
+        sharpened = cv2.addWeighted(color, 1.0 + amount, blurred, -amount, 0, dst=blurred)
     _check_cancel(should_cancel)
     if sharpened.shape != color.shape:
         sharpened = sharpened.reshape(color.shape)

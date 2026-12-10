@@ -196,14 +196,17 @@ def _up_horizontal(source, output, origin):
                     vo = np.float32(vo + np.float32(s2 * _E2))
                     output[row, x + 1, c] = np.float32(np.float32(vo + np.float32(s3 * _E1)) + np.float32(s4 * _E0))
         else:
-            for x in range(ix_start, pair_stop):
-                weights = _ODD if x % 2 else _EVEN
+            for x in range(ix_start, pair_stop, 2):
                 left = x // 2 - 2
                 for c in range(channels):
-                    value = np.float32(0)
-                    for k in range(5):
-                        value = np.float32(value + np.float32(source[y, left + k, c] * weights[k]))
-                    output[row, x, c] = value
+                    s0, s1 = source[y, left, c], source[y, left + 1, c]
+                    s2, s3, s4 = source[y, left + 2, c], source[y, left + 3, c], source[y, left + 4, c]
+                    ve = np.float32(np.float32(_ZERO + np.float32(s0 * _E0)) + np.float32(s1 * _E1))
+                    ve = np.float32(ve + np.float32(s2 * _E2))
+                    output[row, x, c] = np.float32(np.float32(ve + np.float32(s3 * _E3)) + np.float32(s4 * _ZERO))
+                    vo = np.float32(np.float32(_ZERO + np.float32(s0 * _ZERO)) + np.float32(s1 * _E3))
+                    vo = np.float32(vo + np.float32(s2 * _E2))
+                    output[row, x + 1, c] = np.float32(np.float32(vo + np.float32(s3 * _E1)) + np.float32(s4 * _E0))
         _up_h_border(source, output, row, y, pair_stop, out_w, width, channels)
 
 
@@ -305,16 +308,22 @@ def _detail_weight_impl(horizontal, src, target, weight, coarse_height, factor, 
             for x in range(width):
                 weight[y, x] = 0
         elif first == 0 and last == 5 and channels == 3 and width > 2 and not is_y_border:
-            r1, r2, r3, r4 = r0 + 1, r0 + 2, r0 + 3, r0 + 4
+            if odd:
+                rr, wa, wb, wc, wd = r0 + 1, w1, w2, w3, w4
+            else:
+                rr, wa, wb, wc, wd = r0, w0, w1, w2, w3
             if target is not None:
                 for c in range(3):
-                    lo = _lo5_3d(horizontal, r0, r1, r2, r3, r4, 0, c, w0, w1, w2, w3, w4)
+                    lo = _lo5_3d(horizontal, r0, r0 + 1, r0 + 2, r0 + 3, r0 + 4, 0, c, w0, w1, w2, w3, w4)
                     target[y, 0, c] = np.float32(np.float32(src[y, 0, c] - lo) / np.float32(lo + _POINT_ONE))
             weight[y, 0] = 0
             for x in range(1, width - 1):
                 strength = _ZERO
                 for c in range(3):
-                    lo = _lo5_3d(horizontal, r0, r1, r2, r3, r4, x, c, w0, w1, w2, w3, w4)
+                    lo = np.float32(np.float32(_ZERO + np.float32(horizontal[rr, x, c] * wa))
+                                    + np.float32(horizontal[rr + 1, x, c] * wb))
+                    lo = np.float32(lo + np.float32(horizontal[rr + 2, x, c] * wc))
+                    lo = np.float32(lo + np.float32(horizontal[rr + 3, x, c] * wd))
                     sv = np.float32(src[y, x, c]) * factor if is_raw else src[y, x, c]
                     v = np.float32(np.float32(sv - lo) / np.float32(lo + _POINT_ONE))
                     if target is not None:
@@ -324,13 +333,17 @@ def _detail_weight_impl(horizontal, src, target, weight, coarse_height, factor, 
             xm = width - 1
             if target is not None:
                 for c in range(3):
-                    lo = _lo5_3d(horizontal, r0, r1, r2, r3, r4, xm, c, w0, w1, w2, w3, w4)
+                    lo = _lo5_3d(horizontal, r0, r0 + 1, r0 + 2, r0 + 3, r0 + 4, xm, c, w0, w1, w2, w3, w4)
                     target[y, xm, c] = np.float32(np.float32(src[y, xm, c] - lo) / np.float32(lo + _POINT_ONE))
             weight[y, xm] = 0
         else:
             total = np.float32(0)
             for k in range(first, last):
                 total = np.float32(total + weights[k])
+            interior = first == 0 and last == 5 and width > 2
+            rr, wa, wb, wc, wd = top - origin, w0, w1, w2, w3
+            if interior and odd:
+                rr, wa, wb, wc, wd = top - origin + 1, w1, w2, w3, w4
             for x in range(width):
                 x_border = width > 2 and (x == 0 or x == width - 1)
                 if is_raw and x_border:
@@ -338,7 +351,13 @@ def _detail_weight_impl(horizontal, src, target, weight, coarse_height, factor, 
                     continue
                 strength = np.float32(0)
                 for c in range(channels):
-                    lower = _lo_weighted_col(horizontal, top, origin, x, c, first, last, weights, total)
+                    if interior and not x_border:
+                        lower = np.float32(np.float32(_ZERO + np.float32(horizontal[rr, x, c] * wa))
+                                           + np.float32(horizontal[rr + 1, x, c] * wb))
+                        lower = np.float32(lower + np.float32(horizontal[rr + 2, x, c] * wc))
+                        lower = np.float32(np.float32(lower + np.float32(horizontal[rr + 3, x, c] * wd)) / total)
+                    else:
+                        lower = _lo_weighted_col(horizontal, top, origin, x, c, first, last, weights, total)
                     sv = np.float32(src[y, x, c]) * factor if is_raw else src[y, x, c]
                     value = np.float32(np.float32(sv - lower) / np.float32(lower + _POINT_ONE))
                     if target is not None:

@@ -77,7 +77,7 @@ _opencl_pci_address = _base._opencl_pci_address_impl
 _MERGE_KERNEL_NAMES = (
     'activity', 'merge', 'merge_u8_i64', 'merge_u16_u16', 'merge_u8_u16',
     'merge_bgr_rev', 'merge_u8_i64_bgr_rev', 'merge_u16_u16_bgr_rev', 'merge_u8_u16_bgr_rev',
-    'merge_out_u8',
+    'merge_out_u8', 'merge_acc_to_f32',
 )
 _DEPTH_KERNEL_NAMES = (
     'gray_u8', 'gray_u16', 'detail_pool', 'detail_smooth', 'detail_smooth_h',
@@ -323,6 +323,11 @@ __kernel void merge_out_u8(__global const ushort *acc, __global uchar *dst,
     size_t i = get_global_id(0);
     if (i < count) dst[i] = (uchar)(acc[offset + i] >> 8);
 }
+__kernel void merge_acc_to_f32(__global const ushort *acc, __global float *dst,
+                               const int n, const int u8) {
+    size_t i = get_global_id(0);
+    if (i < n) dst[i] = u8 ? (float)(acc[i] >> 8) : (float)acc[i] * (1.0f / 257.0f);
+}
 '''
 
 _MERGE_KERNEL_ATTRS = (
@@ -332,13 +337,14 @@ _MERGE_KERNEL_ATTRS = (
     ('merge_u8_i64_bgr_rev_kernel', 'merge_u8_i64_bgr_rev'),
     ('merge_u16_u16_bgr_rev_kernel', 'merge_u16_u16_bgr_rev'),
     ('merge_u8_u16_bgr_rev_kernel', 'merge_u8_u16_bgr_rev'), ('merge_out_u8_kernel', 'merge_out_u8'),
+    ('merge_acc_to_f32_kernel', 'merge_acc_to_f32'),
 )
 
 
 class Merge:
     """A bounded merge workspace on the process's OpenCL context."""
 
-    def __init__(self, width, channels):
+    def __init__(self, width, channels, *, device_ingest=None, device_epilogue=None):
         try:
             import pyopencl as cl
             from core import resource_policy
@@ -365,6 +371,9 @@ class Merge:
             self._reset_merge_state()
             self.rows = rows
             self.failed = self.used = False
+            self.device_ingest, self.device_epilogue = device_ingest, device_epilogue
+            self._device_work = self._device_codes = self._device_base = None
+            self._device_epi = self._device_out = None
         except GpuError:
             raise
         except Exception as exc:
@@ -553,7 +562,9 @@ class Merge:
         required = pixels * (depth_bytes + 4 * channels)
         host = min(int(memory_budget_bytes()),
                    int(resource_policy.ram_ceiling(resource_policy.probe_resources())))
-        host_staging = pixels * max(depth_bytes, 6 * channels) + _WORKSPACE_RESERVE_BYTES
+        # One source slot beside the depth codes is the minimum host staging; a
+        # second slot only enables overlapped uploads and is taken when it fits.
+        host_staging = pixels * max(depth_bytes, 2 * channels) + _WORKSPACE_RESERVE_BYTES
         if host_staging > host or pixels * max(depth_bytes, 2 * channels) > int(self.device.max_mem_alloc_size):
             return False
         self.acquire(should_cancel)
@@ -580,6 +591,21 @@ class Merge:
                                           hostbuf=codes)
             self._merge_acc = cl.Buffer(self.context, cl.mem_flags.READ_WRITE, pixels * channels * 2)
             self._merge_shape, self._merge_u16_depth = shape, u16_depth
+            if self.device_ingest is not None and self.device_ingest.chain is not None:
+                if self.device_ingest.dst_shape(height, width) != (height, width):
+                    self.device_ingest = self.device_epilogue = None
+                else:
+                    chain = self.device_ingest.chain
+                    self._device_work = chain._buffer(pixels * channels * 4, chain.mf.READ_WRITE)
+                    self._device_codes = chain._buffer(pixels * channels * 2, chain.mf.READ_WRITE)
+                    if self.device_epilogue is not None:
+                        self._device_epi = chain._buffer(pixels * channels * 4, chain.mf.READ_WRITE)
+                        out_itemsize = np.dtype(self.device_epilogue.out_dtype).itemsize
+                        self._device_out = chain._buffer(pixels * channels * out_itemsize,
+                                                        chain.mf.WRITE_ONLY)
+                        if self.device_epilogue.base_frame_index is not None:
+                            bh, bw, bc = self.device_epilogue.base_small_shape(height, width, channels)
+                            self._device_base = chain._buffer(bh * bw * bc * 4, chain.mf.READ_WRITE)
             return True
         except BaseException as exc:
             if hasattr(self, 'cl') and isinstance(exc, (self.cl.Error, MemoryError)):
@@ -655,8 +681,28 @@ class Merge:
                 wait_upload = None
             height, width = self._merge_shape[:2]
             channels = 1 if image.ndim == 2 else image.shape[2]
+            img_buf = src_buf
+            if self.device_ingest is not None:
+                chain = self.device_ingest.chain
+                chain.note_frame_upload()
+                chain.ingest_to_device_buffer(
+                    self.queue, src_buf, self._device_work,
+                    src_shape=(image.shape[0], image.shape[1], channels),
+                    dst_shape=(height, width), src_dtype=image.dtype,
+                    matrix=self.device_ingest.matrix(index), gain=self.device_ingest.gain(index),
+                    interpolation=self.device_ingest.interpolation, wait_for=wait_upload)
+                if (self._device_base is not None and self.device_epilogue is not None
+                        and self.device_epilogue.base_frame_index == index):
+                    chain.downsample_base_on_device(
+                        self.queue, self._device_work, self._device_base, height, width,
+                        channels, scale=self.device_epilogue.base_scale, value_scale=255.0)
+                chain.pack_to_codes(self.queue, self._device_work, self._device_codes,
+                                    pixels=height * width, channels=channels,
+                                    dtype=np.uint8 if is_u8 else np.uint16, reverse=bgr_rev)
+                img_buf = self._device_codes
+                kern = getattr(self, kern_table[0 if is_u8 else 1])
             event = _enqueue_kernel(
-                kern, self.queue, (height * width,), None, self._merge_acc, src_buf, self._merge_depth,
+                kern, self.queue, (height * width,), None, self._merge_acc, img_buf, self._merge_depth,
                 np.int32(width), np.int32(channels), np.int32(65535 // max(1, count - 1)),
                 np.int32(index), np.int32(scale), np.int32(index == 0), wait_for=wait_upload,
             )
@@ -692,6 +738,39 @@ class Merge:
         if not direct:
             result[...] = output
 
+
+    def finish_merge_device(self, output):
+        """Run base correction + sharpen + quantize on the merge accumulator.
+
+        The quantized output is read back exactly once into ``output``.
+        """
+        plan = self.device_epilogue
+        chain = plan.chain
+        try:
+            self._flush_merge_slots()
+            _release_buffers(self._merge_src, self._merge_src_alt)
+            self._merge_src = self._merge_src_alt = None
+            self._merge_src_bytes = self._merge_src_alt_bytes = 0
+            height, width = self._merge_shape[:2]
+            channels = 1 if len(self._merge_shape) == 2 else self._merge_shape[2]
+            samples = height * width * channels
+            is_u8 = np.dtype(output.dtype) == np.uint8
+            self._merge_needs_drain = True
+            self.merge_acc_to_f32_kernel(
+                self.queue, (samples,), None, self._merge_acc, self._device_epi,
+                np.int32(samples), np.int32(1 if is_u8 else 0))
+            chain.apply_epilogue_on_device(
+                self.queue, self._device_epi, self._device_base, self._device_out,
+                height=height, width=width, channels=channels, sigma=plan.base_sigma,
+                scale=plan.base_scale, sharpen_strength=plan.sharpen_strength,
+                out_dtype=output.dtype)
+            self.cl.enqueue_copy(self.queue, output.reshape(-1), self._device_out, is_blocking=True)
+            chain.readbacks += 1
+            plan.applied = True
+            self._merge_needs_drain = False
+        except Exception as exc:
+            self._merge_needs_drain = False
+            self._handle_gpu_error(exc, 'OpenCL GPU merge epilogue failed')
     def finish_merge_u8(self, output):
         dst_buf = None
         try:
@@ -725,7 +804,11 @@ class Merge:
         if getattr(self, '_merge_uploader', None) is not None:
             self._merge_uploader.close()
         _release_buffers(self._merge_acc, self._merge_depth, self._merge_src,
-                         getattr(self, '_merge_src_alt', None))
+                         getattr(self, '_merge_src_alt', None),
+                         self._device_work, self._device_codes, self._device_base,
+                         self._device_epi, self._device_out)
+        self._device_work = self._device_codes = self._device_base = None
+        self._device_epi = self._device_out = None
         self._reset_merge_state()
         self.release()
 
@@ -783,7 +866,7 @@ __kernel void snap(__global ushort* depth, __global const long* lut, const int s
     int hh = step >> 1;
     long block = (long)depth[i], total = (long)hh + block, snapped = total - total % (long)step, d = block - snapped;
     long sv = ((abs(d) << 10) / (long)hh) * ((d < 0) ? -1L : 1L);
-    long corr = (long)hh * lut[(int)min(1024L, abs(sv))] * ((sv > 0) ? 1L : -1L);
+    long corr = (long)hh * lut[(int)min(1024L, (long)abs(sv))] * ((sv > 0) ? 1L : -1L);
     corr = (corr >= 0) ? (corr >> 10) : -((-corr) >> 10);
     depth[i] = (ushort)((snapped + corr) & 65535L);
 }
@@ -797,7 +880,7 @@ __kernel void detail_pool(__global const ushort* gray, __global ushort* out,
     long mean = (a + b + c + d) / 4, vals[4] = {a, b, c, d}, energy = 0;
     for (int k = 0; k < 4; k++) {
         long v = vals[k], denom = ((max(v, mean) * 100L * 0x80008001L) >> 32) >> 15;
-        energy += min(65535L, 110L * abs(v - mean) / (denom + 10L));
+        energy += min(65535L, 110L * (long)abs(v - mean) / (denom + 10L));
     }
     out[(size_t)y * OW + x] = (ushort)(energy / 4);
 }

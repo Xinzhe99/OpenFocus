@@ -193,7 +193,7 @@ def test_tiled_transpose_u16_parity(shape):
     rng = np.random.default_rng(700 + h * 31 + w)
     arr = rng.integers(0, 65536, size=(h, w), dtype=np.uint16)
 
-    src_buf = flt_tiled._upload(arr)
+    src_buf = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=arr)
     dst_tiled = cl.Buffer(ctx, mf.READ_WRITE, arr.nbytes)
     dst_naive = cl.Buffer(ctx, mf.READ_WRITE, arr.nbytes)
     try:
@@ -291,6 +291,9 @@ def _make_fake_merge():
     m._merge_src_bytes = 0
     m._merge_u16_depth = False
     m._merge_needs_drain = False
+    m.device_ingest = m.device_epilogue = None
+    m._device_work = m._device_codes = m._device_base = None
+    m._device_epi = m._device_out = None
     m.acquire = lambda should_cancel=None: None
     m.release = lambda: None
     return m

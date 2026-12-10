@@ -354,7 +354,8 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
 def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, thread_count: int = None,
                      depth_smoothing: float = 1.44, should_cancel=None, depth_override=None, progress_callback=None,
                      *, feather: int = 0, use_gpu: bool = True, device_callback=None, focus_callback=None,
-                     live_preview=None, _depth_override_is_codes=False):
+                     live_preview=None, _depth_override_is_codes=False,
+                     device_ingest=None, device_epilogue=None):
     """Fuse source codes, optionally accelerating ordered merge on an OpenCL GPU."""
     _validate_feather(feather)
     from core import resource_policy, source_frames
@@ -374,7 +375,12 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     if use_gpu:
         from fusion_methods._openfocus_gpu import Merge
         try:
-            gpu = Merge(shape[1], 1 if len(shape) == 2 else shape[2])
+            merge_plans = {}
+            if device_ingest is not None:
+                merge_plans['device_ingest'] = device_ingest
+            if device_epilogue is not None:
+                merge_plans['device_epilogue'] = device_epilogue
+            gpu = Merge(shape[1], 1 if len(shape) == 2 else shape[2], **merge_plans)
         except GpuError as exc:
             log_fallback(exc)
     gpu_state = gpu
@@ -477,11 +483,20 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             active = _active_sources(depth, count, should_cancel)
             source_frames.SOURCE_CACHE.clear()
             direct_u8 = is_8bit and hasattr(gpu, 'finish_merge_u8')
-            if not direct_u8:
+            device_epi = (
+                device_epilogue is not None and gpu is not None
+                and getattr(gpu, 'device_epilogue', None) is device_epilogue
+                and (device_epilogue.base_frame_index is None
+                     or bool(active[device_epilogue.base_frame_index]))
+            )
+            if not direct_u8 and not device_epi:
                 result = create_frame(shape, np.uint16)
             if (failure := merge_sources(True)) is None:
                 try:
-                    if direct_u8:
+                    if device_epi:
+                        output = create_frame(shape, np.dtype(device_epilogue.out_dtype))
+                        gpu.finish_merge_device(output)
+                    elif direct_u8:
                         output = create_frame(shape, np.uint8)
                         gpu.finish_merge_u8(output)
                     else:
@@ -530,7 +545,8 @@ def _pyramid_levels(height, width):
 @execution_job
 def openfocus_c_impl(input_source, img_resize=None, thread_count: int = None, blend_smoothing: float = 2.4,
                      should_cancel=None, progress_callback=None, use_gpu: bool = True,
-                     device_callback=None, focus_callback=None, *, live_preview=None):
+                     device_callback=None, focus_callback=None, *, live_preview=None,
+                     device_ingest=None, device_epilogue=None):
     """Fuse source frames using a streaming weighted detail pyramid."""
     from core import source_frames
     frames, shape = _inputs(input_source, img_resize, should_cancel)
@@ -546,7 +562,13 @@ def openfocus_c_impl(input_source, img_resize=None, thread_count: int = None, bl
             try:
                 gpu = GpuC()
                 args = (frames, shape, img_resize, smoothing * (5.0 / 3.0), should_cancel, progress_callback, focus_callback)
-                result = gpu.fuse(*args) if live_preview is None else gpu.fuse(*args, live_preview=live_preview)
+                extra = {}
+                if device_ingest is not None:
+                    extra['device_ingest'] = device_ingest
+                if device_epilogue is not None:
+                    extra['device_epilogue'] = device_epilogue
+                result = (gpu.fuse(*args, **extra) if live_preview is None
+                          else gpu.fuse(*args, live_preview=live_preview, **extra))
             except GpuError as exc:
                 cause = f': {exc.__cause__}' if exc.__cause__ is not None else ''
                 get_logger(__name__).warning('OpenFocus C GPU fallback to CPU for shape=%s device=%s: %s%s',

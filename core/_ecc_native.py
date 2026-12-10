@@ -424,11 +424,21 @@ def build_ecc_pyramid(img: np.ndarray) -> list[np.ndarray]:
     return pyr
 
 
-def _coarsest_initial_warp(tc: np.ndarray, sc: np.ndarray, native_mod) -> np.ndarray:
+def _coarsest_initial_warp(tc: np.ndarray, sc: np.ndarray, native_mod,
+                          W_warm: np.ndarray | None = None) -> np.ndarray:
     hc, wc = tc.shape
     W = np.eye(3, 3, dtype=np.float64)
     eval_rho = native_mod.ecc_eval_rho_warped if native_mod is not None else _eval_rho_warped
     best_rho_c, _ = eval_rho(tc, sc, W, 1, hc - 1, 1, wc - 1, True)
+    if W_warm is not None:
+        W_warm = np.asarray(W_warm, dtype=np.float64)
+        if (np.all(np.isfinite(W_warm)) and abs(W_warm[2, 2]) > 1e-9
+                and _homography_plausible(W_warm, wc, hc)):
+            W_warm = W_warm / W_warm[2, 2]
+            y0, y1, x0, x1, all_in = _inscribed_roi(W_warm, wc, hc)
+            rho_warm, valid_warm = eval_rho(tc, sc, W_warm, y0, y1, x0, x1, all_in)
+            if valid_warm > 0 and rho_warm > best_rho_c:
+                best_rho_c, W = float(rho_warm), W_warm
     if best_rho_c < 0.995:
         dx, dy, response = _phase_correlate_np(tc, sc)
         if np.isfinite(dx) and np.isfinite(dy) and max(abs(dx), abs(dy)) <= 0.38 * max(wc, hc) and response > 0.02:
@@ -456,8 +466,15 @@ def _validate_and_stats(tpl: np.ndarray, src: np.ndarray, num_threads: int):
 def find_transform_ecc_homography_pyramids(
     tpl_pyr: list[np.ndarray], src_pyr: list[np.ndarray], *,
     max_iter: int = 50, eps: float = 1e-4, num_threads: int = 1, _prechecked=None,
+    w_init: np.ndarray | None = None, fast: bool = False, use_gpu: bool = False,
 ) -> tuple[float | None, np.ndarray | None]:
-    """Estimate 3x3 ECC homography from prebuilt float32 pyramids."""
+    """Estimate 3x3 ECC homography from prebuilt float32 pyramids.
+
+    ``w_init`` optionally seeds the coarsest level with a full-resolution 3x3
+    homography; it is compared against identity by coarsest-level rho.
+    ``fast`` selects the FP32 fast path (OpenCL when ``use_gpu``, otherwise the
+    native FP32 row kernels) with a clean fallback to the exact solver.
+    """
     if not tpl_pyr or len(tpl_pyr) != len(src_pyr):
         return None, None
     tpl_f, src_f = tpl_pyr[0], src_pyr[0]
@@ -470,11 +487,36 @@ def find_transform_ecc_homography_pyramids(
     if is_identical:
         return 1.0, np.eye(3, 3, dtype=np.float32)
     h, w = tpl_f.shape
-    W, eps = _coarsest_initial_warp(tpl_pyr[-1], src_pyr[-1], native_mod), float(eps)
+    W_warm = None
+    if w_init is not None:
+        arr = np.asarray(w_init, dtype=np.float64)
+        if arr.shape != (3, 3):
+            raise ValueError("w_init must have shape (3, 3)")
+        if np.all(np.isfinite(arr)) and abs(arr[2, 2]) > 1e-9:
+            ch, cw = tpl_pyr[-1].shape
+            W_warm = _scale_homography(arr / arr[2, 2], cw / float(w), ch / float(h))
+    W, eps = _coarsest_initial_warp(tpl_pyr[-1], src_pyr[-1], native_mod, W_warm), float(eps)
+    if fast:
+        if use_gpu:
+            try:
+                from core._ecc_gpu import find_transform_ecc_homography_pyramids_gpu
+                gpu_cc, gpu_W = find_transform_ecc_homography_pyramids_gpu(
+                    tpl_pyr, src_pyr, max_iter=max_iter, eps=eps,
+                    W_coarsest_init=W, rho_ident_full=float(rho_ident_full))
+            except (ImportError, RuntimeError):
+                gpu_cc = gpu_W = None
+            if gpu_cc is not None and gpu_W is not None:
+                return gpu_cc, gpu_W
+        if native_mod is not None and hasattr(native_mod, 'ecc_refine_pyramids_fast') \
+                and not str(native_mod.simd_info()).startswith('AVX2'):
+            ok, final_cc, W_f32 = native_mod.ecc_refine_pyramids_fast(
+                tpl_pyr, src_pyr, W, float(rho_ident_full), int(max_iter), eps, int(num_threads))
+            if ok:
+                return float(final_cc), np.asarray(W_f32, dtype=np.float32)
     if native_mod is not None:
         ok, final_cc, W_f32 = native_mod.ecc_refine_pyramids(
             tpl_pyr, src_pyr, W, float(rho_ident_full), int(max_iter), eps, int(num_threads))
-        return (float(final_cc), np.array(W_f32, copy=True)) if ok else (None, None)
+        return (float(final_cc), np.asarray(W_f32, dtype=np.float32)) if ok else (None, None)
     n_levels = len(tpl_pyr)
     for lvl in range(n_levels - 1, -1, -1):
         tl, sl = tpl_pyr[lvl], src_pyr[lvl]

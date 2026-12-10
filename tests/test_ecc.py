@@ -552,6 +552,38 @@ def test_ecc_cpp_matches_numba_fallback_and_pyramid_api(monkeypatch):
     assert _corner_error(w_cpp, w_nb, 480, 320) < 0.01
 
 
+def test_fast_ecc_refine_failure_falls_back_to_exact_solver(monkeypatch):
+    from core import _ecc_native
+
+    matrix = np.eye(3, dtype=np.float64)
+    matrix[0, 2] = 1.25
+
+    class FakeNative:
+        def __init__(self):
+            self.calls = []
+
+        def simd_info(self):
+            return "Scalar"
+
+        def ecc_refine_pyramids_fast(self, *args):
+            self.calls.append("fast")
+            return False, 0.0, matrix
+
+        def ecc_refine_pyramids(self, *args):
+            self.calls.append("exact")
+            return True, 0.99, matrix
+
+    fake_native = FakeNative()
+    monkeypatch.setattr(_ecc_native, "_coarsest_initial_warp",
+                        lambda *args, **kwargs: np.eye(3, dtype=np.float64))
+    plane = np.zeros((32, 32), dtype=np.float32)
+    cc, warp = _ecc_native.find_transform_ecc_homography_pyramids(
+        [plane], [plane], _prechecked=(fake_native, (True, True, False, 0.5)), fast=True)
+    assert fake_native.calls == ["fast", "exact"]
+    assert cc == 0.99
+    np.testing.assert_array_equal(warp, matrix.astype(np.float32))
+
+
 @pytest.mark.parametrize("accelerate_ecc", [False, True])
 def test_jpeg_ecc_dct_fast_path_and_file_fingerprint_roundtrip(tmp_path, monkeypatch, accelerate_ecc):
     from PIL import Image

@@ -1645,15 +1645,38 @@ def exposure_gains(frames, *, reference_index=0, match_rgb=False):
     return [_exposure_gain_for_means(mean, target) for mean in means]
 
 
-def apply_exposure_gain(frame, gain, *, copy=True):
-    """Apply one scalar gain or B/G/R gains, preserving dtype and alpha."""
-    if gain == 1.0 or frame is None:
+def _exposure_lut(gain_f, dtype, limit):
+    """Precompute the integer transfer table used by repeated scalar gains."""
+    codes = np.arange(65536 if dtype == np.uint16 else 256, dtype=np.float32)
+    codes *= gain_f
+    np.clip(codes, 0.0, limit, out=codes)
+    return codes.astype(dtype)
+
+
+def apply_exposure_gain(frame, gain, *, copy=True, out=None, lut=None):
+    """Apply one scalar gain or B/G/R gains, preserving dtype and alpha.
+
+    ``out`` receives the result (same shape and dtype as ``frame``); ``lut`` may
+    supply a precomputed ``_exposure_lut`` table for repeated scalar gains.
+    """
+    if frame is None:
         return frame
+    if gain == 1.0:
+        if out is None:
+            return frame
+        np.copyto(out, frame, casting='unsafe')
+        return out
+    if out is not None and (out.shape != frame.shape or out.dtype != frame.dtype):
+        raise ValueError('out must match the frame shape and dtype')
     dtype = frame.dtype
     limit = 65535.0 if dtype == np.uint16 else 255.0
     if isinstance(gain, tuple):
-        out = frame.astype(np.float32, copy=copy)
-        color = out[:, :, :3]
+        if out is not None and out.dtype == np.float32:
+            dest = out
+            np.copyto(dest, frame, casting='unsafe')
+        else:
+            dest = frame.astype(np.float32, copy=copy)
+        color = dest[:, :, :3]
         gains = np.asarray(gain, dtype=np.float32)
         if (color.size >= 4096 and color.flags.c_contiguous and color.flags.writeable
                 and gains.shape == (3,) and np.isfinite(gains).all()):
@@ -1661,47 +1684,60 @@ def apply_exposure_gain(frame, gain, *, copy=True):
         else:
             color *= gains
         np.clip(color, 0.0, limit, out=color)
-        return out.astype(dtype) if dtype in (np.uint8, np.uint16) else out
+        if dtype not in (np.uint8, np.uint16):
+            return dest
+        if out is None:
+            return dest.astype(dtype)
+        np.copyto(out, dest, casting='unsafe')
+        return out
     gain_f = float(gain)
     if (frame.ndim in (2, 3) and frame.size > 0 and dtype in (np.uint8, np.uint16, np.float32)
             and math.isfinite(gain_f) and dtype.isnative):
         from core._native import load_native
         native = load_native()
         if native is not None and hasattr(native, 'of_apply_exposure_gain'):
-            out = frame if (not copy and dtype == np.float32) else np.empty(frame.shape, dtype=dtype)
-            native.of_apply_exposure_gain(_ndarray_view(frame), _ndarray_view(out), gain_f, 0, int(frame.shape[0]))
-            return out
+            dest = out if out is not None else (
+                frame if (not copy and dtype == np.float32) else np.empty(frame.shape, dtype=dtype))
+            native.of_apply_exposure_gain(_ndarray_view(frame), _ndarray_view(dest), gain_f, 0, int(frame.shape[0]))
+            return dest
         threshold = 4096 if dtype == np.uint8 else (131072 if dtype == np.uint16 else 262144)
         if frame.size >= threshold and (kernels := _load_image_kernels()) is not None:
             height = frame.shape[0]
             workers = kernels.worker_count(frame.size, height, 128, 4)
             if dtype in (np.uint8, np.uint16):
-                codes = np.arange(65536 if dtype == np.uint16 else 256, dtype=np.float32)
-                codes *= gain_f
-                np.clip(codes, 0.0, limit, out=codes)
-                lut, out = codes.astype(dtype), np.empty(frame.shape, dtype=dtype)
+                lut = lut if lut is not None else _exposure_lut(gain_f, dtype, limit)
+                dest = out if out is not None else np.empty(frame.shape, dtype=dtype)
                 if frame.ndim == 3 and frame.shape[2] == 4:
-                    fn, src, dst = kernels.apply_lut_bgra_rows, frame, out
+                    fn, src, dst = kernels.apply_lut_bgra_rows, frame, dest
                 elif frame.ndim == 2 or frame.flags.c_contiguous:
-                    fn, src, dst = kernels.apply_lut_2d_rows, _2d_view(frame), _2d_view(out)
+                    fn, src, dst = kernels.apply_lut_2d_rows, _2d_view(frame), _2d_view(dest)
                 elif _is_bgr_rev(frame):
-                    fn, src, dst = kernels.apply_lut_bgr_rev_rows, frame[..., ::-1], out
+                    fn, src, dst = kernels.apply_lut_bgr_rev_rows, frame[..., ::-1], dest
                 else:
-                    fn, src, dst = kernels.apply_lut_3d_rows, frame, out
+                    fn, src, dst = kernels.apply_lut_3d_rows, frame, dest
                 if kernels.run_image_bands(height, 128, fn, src, lut, dst, workers=workers) is not None:
-                    return out
-                del dst, out, lut, codes
+                    return dest
+                del dst, dest
             elif frame.ndim == 2 or frame.flags.c_contiguous or frame.shape[2] == 4:
-                out = np.empty(frame.shape, dtype=np.float32)
+                dest = out if out is not None else np.empty(frame.shape, dtype=np.float32)
                 if frame.ndim == 3 and frame.shape[2] == 4:
-                    fn, src, dst = kernels.scale_clip_f32_bgra_rows, frame, out
+                    fn, src, dst = kernels.scale_clip_f32_bgra_rows, frame, dest
                 else:
-                    fn, src, dst = kernels.scale_clip_f32_2d_rows, _2d_view(frame), _2d_view(out)
+                    fn, src, dst = kernels.scale_clip_f32_2d_rows, _2d_view(frame), _2d_view(dest)
                 if kernels.run_image_bands(height, 128, fn, src, gain_f, limit, dst, workers=workers) is not None:
-                    return out
-                del dst, out
-    out = frame.astype(np.float32, copy=copy)
-    target = out[:, :, :3] if (out.ndim == 3 and out.shape[2] == 4) else out
+                    return dest
+                del dst, dest
+    if out is not None and out.dtype == np.float32:
+        work = out
+        np.copyto(work, frame, casting='unsafe')
+    else:
+        work = frame.astype(np.float32, copy=copy if out is None else True)
+    target = work[:, :, :3] if (work.ndim == 3 and work.shape[2] == 4) else work
     target *= gain_f
     np.clip(target, 0.0, limit, out=target)
-    return out.astype(dtype) if dtype in (np.uint8, np.uint16) else out
+    if dtype not in (np.uint8, np.uint16):
+        return work
+    if out is None:
+        return work.astype(dtype)
+    np.copyto(out, work.astype(dtype))
+    return out

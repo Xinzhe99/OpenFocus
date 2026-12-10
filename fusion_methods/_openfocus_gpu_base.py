@@ -29,8 +29,16 @@ _device_lock, _context_lock, _cache_lock = Lock(), Lock(), Lock()
 _transfer_queue_lock, _nvml_lock = Lock(), Lock()
 _SHARED_CONTEXT = _TRANSFER_QUEUE_CACHE = _nvml_state = None
 _nvml_atexit_registered = False
+_pool_atexit_registered = False
 _READBACK_BUFFER_BYTES = 8 * 1024 * 1024
 _WORKSPACE_RESERVE_BYTES = 16 * 1024 * 1024
+# Process-wide device buffer cache: bounded by the smaller of a flat cap and a
+# quarter of the free VRAM reading, keyed by rounded size and memory flags.
+_POOL_MAX_BYTES = 1024 * 1024 * 1024
+_POOL_VRAM_FRACTION = 0.25
+_POOL_BUCKET_BYTES = 1024 * 1024
+_FAST_PRECISION = 'fast'
+_FAST_BUILD_OPTIONS = ('-cl-mad-enable', '-cl-no-signed-zeros', '-cl-fast-relaxed-math')
 
 _PREVIEW_KERNEL = r'''
 __kernel void sample_focus_plane(__global const {type}* plane, __global {type}* sample,
@@ -121,29 +129,72 @@ __kernel void NAME(__global const int* idx, __global uint* wins, \
 '''
 
 _FILTER_K_BODY = r'''
+#define FILT_PREFETCH 16
+
 __kernel void filt(__global const ushort* src, __global ushort* out,
                    __global ushort* first, const int H, const int W,
                    const int count, const uint q, const uint t)
 {
     int x = get_global_id(0);
     if (x >= W) return;
-    uint mask = 0xffffffffu;
+    const uint mask = 0xffffffffu;
+    const uint it = 16u * t;
     uint acc = 0;
     for (int y = 0; y < count; ++y) acc += (uint)src[(size_t)y*W + x];
     acc = (acc << 4) / (uint)count;
     acc *= (t + q);
-    for (int y = 0; y < H; ++y) {
+    // One work-item owns one column and walks it top-down then bottom-up.  The
+    // recurrence is serial, so the only latency to hide is the source load of
+    // the next rows: fetch FILT_PREFETCH rows into registers first, then run
+    // their arithmetic while the next block's loads are in flight.
+    int y = 0;
+    for (; y + FILT_PREFETCH <= H; y += FILT_PREFETCH) {
+        uint v[FILT_PREFETCH];
+        #pragma unroll
+        for (int i = 0; i < FILT_PREFETCH; ++i) v[i] = (uint)src[(size_t)(y + i)*W + x];
+        #pragma unroll
+        for (int i = 0; i < FILT_PREFETCH; ++i) {
+            uint innovation = (v[i] * it) & mask;
+            uint state = ((acc + 2048u + innovation) & mask) >> 12;
+            first[(size_t)(y + i)*W + x] = (ushort)(((state + 4u) >> 4) & 0xffffu);
+            acc = (state * q + innovation) & mask;
+        }
+    }
+    for (; y < H; ++y) {
         uint value = (uint)src[(size_t)y*W + x];
-        uint innovation = (value * 16u * t) & mask;
+        uint innovation = (value * it) & mask;
         uint state = ((acc + 2048u + innovation) & mask) >> 12;
         first[(size_t)y*W + x] = (ushort)(((state + 4u) >> 4) & 0xffffu);
         acc = (state * q + innovation) & mask;
     }
     acc = (uint)first[(size_t)(H-1)*W + x] << 4;
     acc *= (t + q);
-    for (int y = H - 1; y >= 0; --y) {
+    y = H - 1;
+    int rem = H % FILT_PREFETCH;
+    for (int i = 0; i < rem; ++i, --y) {
         uint value = (uint)src[(size_t)y*W + x];
-        uint innovation = (value * 16u * t) & mask;
+        uint innovation = (value * it) & mask;
+        uint state = ((acc + 2048u + innovation) & mask) >> 12;
+        out[(size_t)y*W + x] = (ushort)(((((state + 3u) >> 4) + 1u
+            + (uint)first[(size_t)y*W + x]) >> 1) & 0xffffu);
+        acc = (state * q + innovation) & mask;
+    }
+    for (; y >= FILT_PREFETCH - 1; y -= FILT_PREFETCH) {
+        uint v[FILT_PREFETCH];
+        #pragma unroll
+        for (int i = 0; i < FILT_PREFETCH; ++i) v[i] = (uint)src[(size_t)(y - i)*W + x];
+        #pragma unroll
+        for (int i = 0; i < FILT_PREFETCH; ++i) {
+            uint innovation = (v[i] * it) & mask;
+            uint state = ((acc + 2048u + innovation) & mask) >> 12;
+            out[(size_t)(y - i)*W + x] = (ushort)(((((state + 3u) >> 4) + 1u
+                + (uint)first[(size_t)(y - i)*W + x]) >> 1) & 0xffffu);
+            acc = (state * q + innovation) & mask;
+        }
+    }
+    for (; y >= 0; --y) {
+        uint value = (uint)src[(size_t)y*W + x];
+        uint innovation = (value * it) & mask;
         uint state = ((acc + 2048u + innovation) & mask) >> 12;
         out[(size_t)y*W + x] = (ushort)(((((state + 3u) >> 4) + 1u
             + (uint)first[(size_t)y*W + x]) >> 1) & 0xffffu);
@@ -157,31 +208,92 @@ __kernel void filt_guided(__global const ushort* src, __global const ushort* gui
                           const uint tm, const uint tl)
 {
     int x=get_global_id(0); if(x>=W)return;
-    uint mask=0xffffffffu;
+    const uint mask=0xffffffffu;
     uint acc=0;
     for(int y=0;y<count;++y) acc += (uint)src[(size_t)y*W+x];
     acc=(acc<<4)/(uint)count;
-    for(int y=0;y<H;++y){
+    // Same serial-per-column shape as filt: prefetch a block of source and
+    // guide rows into registers, then run the recurrence on them.
+    int y=0;
+    uint prev=(uint)src[x];
+    for(;y+FILT_PREFETCH<=H;y+=FILT_PREFETCH){
+        uint v[FILT_PREFETCH], g[FILT_PREFETCH];
+        #pragma unroll
+        for(int i=0;i<FILT_PREFETCH;++i){
+            v[i]=(uint)src[(size_t)(y+i)*W+x];
+            g[i]=(uint)guide[(size_t)(y+i)*W+x];
+        }
+        #pragma unroll
+        for(int i=0;i<FILT_PREFETCH;++i){
+            uint value=v[i];
+            uint strength=g[i];
+            uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
+            uint previous=(i==0)?prev:v[i-1];
+            uint state=((((4096u-2u*amount)*acc+2048u
+                +(value+previous)*(amount<<4))&mask)>>12);
+            acc=state;
+            first[(size_t)(y+i)*W+x]=(state+4u)>>4;
+            prev=value;
+        }
+    }
+    for(;y<H;++y){
         uint value=(uint)src[(size_t)y*W+x];
         uint strength=(uint)guide[(size_t)y*W+x];
         uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
         uint previous=(y==0)?value:(uint)src[(size_t)(y-1)*W+x];
-        uint state=((((4096u-2u*amount)*(uint)acc+2048u
+        uint state=((((4096u-2u*amount)*acc+2048u
             +(value+previous)*(amount<<4))&mask)>>12);
         acc=state;
         first[(size_t)y*W+x]=(state+4u)>>4;
     }
     acc=(uint)first[(size_t)(H-1)*W+x]<<4;
-    for(int y=H-1;y>=0;--y){
+    y=H-1;
+    uint next=(uint)first[(size_t)y*W+x];
+    int rem=H%FILT_PREFETCH;
+    for(int i=0;i<rem;++i,--y){
         uint value=(uint)src[(size_t)y*W+x];
         uint strength=(uint)guide[(size_t)y*W+x];
         uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
-        uint previous=(y==H-1)?(uint)first[(size_t)(H-1)*W+x]:(uint)src[(size_t)(y+1)*W+x];
-        uint state=((((4096u-2u*amount)*(uint)acc+2048u
+        uint previous=(y==H-1)?(uint)first[(size_t)y*W+x]:next;
+        uint state=((((4096u-2u*amount)*acc+2048u
             +(value+previous)*(amount<<4))&mask)>>12);
         acc=state;
         out[(size_t)y*W+x]=(ushort)(((((state+3u)>>4)+1u
             +first[(size_t)y*W+x])>>1)&0xffffu);
+        next=value;
+    }
+    for(;y>=FILT_PREFETCH-1;y-=FILT_PREFETCH){
+        uint v[FILT_PREFETCH], g[FILT_PREFETCH];
+        #pragma unroll
+        for(int i=0;i<FILT_PREFETCH;++i){
+            v[i]=(uint)src[(size_t)(y-i)*W+x];
+            g[i]=(uint)guide[(size_t)(y-i)*W+x];
+        }
+        #pragma unroll
+        for(int i=0;i<FILT_PREFETCH;++i){
+            uint value=v[i];
+            uint strength=g[i];
+            uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
+            uint previous=(i==0)?next:v[i-1];
+            uint state=((((4096u-2u*amount)*acc+2048u
+                +(value+previous)*(amount<<4))&mask)>>12);
+            acc=state;
+            out[(size_t)(y-i)*W+x]=(ushort)(((((state+3u)>>4)+1u
+                +first[(size_t)(y-i)*W+x])>>1)&0xffffu);
+            next=value;
+        }
+    }
+    for(;y>=0;--y){
+        uint value=(uint)src[(size_t)y*W+x];
+        uint strength=(uint)guide[(size_t)y*W+x];
+        uint amount=((((65536u-strength)*tl+strength*tm)&mask)>>16);
+        uint previous=(y==H-1)?(uint)first[(size_t)y*W+x]:next;
+        uint state=((((4096u-2u*amount)*acc+2048u
+            +(value+previous)*(amount<<4))&mask)>>12);
+        acc=state;
+        out[(size_t)y*W+x]=(ushort)(((((state+3u)>>4)+1u
+            +first[(size_t)y*W+x])>>1)&0xffffu);
+        next=value;
     }
 }
 '''
@@ -298,12 +410,18 @@ def _release_buffers(*items):
         if isinstance(item, (dict, list, tuple)):
             for value in (item.values() if isinstance(item, dict) else item):
                 _walk(value)
-        elif callable(release := getattr(item, 'release', None)) and id(item) not in seen:
+        elif id(item) not in seen:
             seen.add(id(item))
-            try:
-                release()
-            except Exception:
-                _LOG.debug('OpenCL resource release failed', exc_info=True)
+            pool = getattr(item, '_pool', None)
+            if pool is not None:
+                pool.release(item)
+                return
+            release = getattr(item, 'release', None)
+            if callable(release):
+                try:
+                    release()
+                except Exception:
+                    _LOG.debug('OpenCL resource release failed', exc_info=True)
 
     for entry in items:
         _walk(entry)
@@ -527,6 +645,12 @@ def _read_ahead_item(items, index):
 
 def _iter_prefetched_pool(keys, prepare_item_fn, *, slots: int, max_workers: int,
                           should_cancel=None, timing_pipeline=None, on_yield=None, use_native_limit: bool = True):
+    """Prepare up to ``slots`` items ahead in a bounded, cancellable thread pool.
+
+    The consumer (the GPU frame loop) keeps running while workers decode the
+    next items, so decode of frame k+1 overlaps compute of frame k. The window
+    never exceeds the slot count, and closing the iterator cancels pending work.
+    """
     total = len(keys)
     if total == 0:
         return
@@ -541,13 +665,24 @@ def _iter_prefetched_pool(keys, prepare_item_fn, *, slots: int, max_workers: int
             del result
         return
 
+    from core.source_frames import source_tiff_workers
     from fusion_methods._openfocus_execution import _worker_native_limit
     stop = Event()
     cancelled = lambda: stop.is_set() or (should_cancel is not None and should_cancel())  # noqa: E731
     wrapped = timing_pipeline.wrap_producer(prepare_item_fn) if timing_pipeline is not None else prepare_item_fn
-    submit_item = lambda pool, pos, key: pool.submit(contextvars.copy_context().run, wrapped, pos, key, cancelled)  # noqa: E731
+    workers = min(slots, max_workers)
+    # Frames already decode in parallel across workers. Two strip-decode threads
+    # per frame is where the codec pool engages without oversubscribing the
+    # cores; one would disable the parallel strip reader entirely.
+    inner_tiff = min(2, max(1, (os.cpu_count() or 2) // max(1, workers))) if workers > 1 else None
+
+    def run_item(pos, key):
+        with source_tiff_workers(inner_tiff):
+            return wrapped(pos, key, cancelled)
+
+    submit_item = lambda pool, pos, key: pool.submit(contextvars.copy_context().run, run_item, pos, key)  # noqa: E731
     _check_cancel(should_cancel)
-    pool_kw = {'max_workers': min(slots, max_workers), **({'initializer': _worker_native_limit} if use_native_limit else {})}
+    pool_kw = {'max_workers': workers, **({'initializer': _worker_native_limit} if use_native_limit else {})}
     with ThreadPoolExecutor(**pool_kw) as pool:
         pending, next_pos = deque(), 0
         try:
@@ -620,32 +755,41 @@ def _device_cache_key(device):
 
 
 def _get_shared_context(cl, device):
-    owner, key, factory = _state_owner(), _device_cache_key(device), cl.Context
+    # A pooled ``cl`` wrapper delegates to the real module; the context cache
+    # keys on the real module's identity so wrapping must not split it.
+    real_cl = getattr(cl, '_cl', cl)
+    owner, key, factory = _state_owner(), _device_cache_key(device), real_cl.Context
     with _context_lock:
         shared = getattr(owner, '_SHARED_CONTEXT', None)
         if shared is not None:
             ck, ccl, cfac, cdev, ctx = shared
-            if ck == key and ccl is cl and cfac is factory and (key[0] is not None or cdev is device):
+            if ck == key and ccl is real_cl and cfac is factory and (key[0] is not None or cdev is device):
                 return ctx
         try:
             ctx = factory(devices=[device])
         except TypeError:
             ctx = factory([device])
-        owner._SHARED_CONTEXT = (key, cl, factory, device, ctx)
+        owner._SHARED_CONTEXT = (key, real_cl, factory, device, ctx)
         return ctx
 
 
 def _invalidate_shared_context(context=None):
     owner = _state_owner()
     if context is not None:
+        closed = None
         with _context_lock:
             shared = getattr(owner, '_SHARED_CONTEXT', None)
             if shared is not None and shared[-1] is context:
                 owner._SHARED_CONTEXT = None
+            pools = getattr(owner, '_BUFFER_POOLS', None)
+            if pools is not None:
+                closed = pools.pop(id(context), None)
         with _transfer_queue_lock:
             tq_cache = getattr(owner, '_TRANSFER_QUEUE_CACHE', None)
             if tq_cache is not None and tq_cache[0][1] == id(context):
                 owner._TRANSFER_QUEUE_CACHE = None
+        if closed is not None:
+            closed.close()
 
 
 class ModuleProgramCache:
@@ -653,8 +797,8 @@ class ModuleProgramCache:
         self._g, self._kernel_names, self._source_fn = mod_globals, kernel_names, source_fn
         self._filter_program, self._fp32_options, self._lock = filter_program, fp32_options, Lock()
 
-    def get_or_build(self, cl, device):
-        key = _device_cache_key(device)
+    def get_or_build(self, cl, device, variant=None):
+        key = (_device_cache_key(device), variant)
         with self._lock:
             ctx = _get_shared_context(cl, device)
             cached = self._g.get('_PROGRAM_CACHE')
@@ -662,6 +806,8 @@ class ModuleProgramCache:
                 return cached[1:]
             queue = cl.CommandQueue(ctx, device=device)
             options = _hook('_fp32_build_options', _fp32_build_options_impl)(cl, device) if self._fp32_options else None
+            if variant is not None and _normalize_precision(variant) == _FAST_PRECISION:
+                options = [*(options or []), *_FAST_BUILD_OPTIONS]
             source = self._source_fn(options) if callable(self._source_fn) else self._source_fn
             if self._filter_program:
                 program, tiled = _build_filter_program(cl, device, ctx, source, options=options)
@@ -1021,6 +1167,251 @@ def _round_up(value, multiple):
     return ((value + multiple - 1) // multiple) * multiple
 
 
+def _normalize_precision(value):
+    from core.precision import normalize_precision
+    return normalize_precision(value)
+
+
+class _OpenClBufferPool:
+    """Process-wide cache of OpenCL device buffers.
+
+    Buffers are handed out per ``(size bucket, memory flags)`` and returned by
+    :func:`_release_buffers` instead of being destroyed, so consecutive renders
+    reuse the same device allocations.  The cache is bounded by
+    ``min(_POOL_MAX_BYTES, _POOL_VRAM_FRACTION * free VRAM)`` and drains itself
+    on memory pressure and at process exit.
+    """
+
+    def __init__(self, cl, context, device=None, *, cap_bytes=None):
+        self._cl, self._context, self._device = cl, context, device
+        self._lock = Lock()
+        self._free, self._order, self._queued = {}, deque(), set()
+        self._free_bytes = 0
+        self._cap = None if cap_bytes is None else max(0, int(cap_bytes))
+        self._closed = False
+
+    @property
+    def closed(self):
+        return self._closed
+
+    @property
+    def device(self):
+        return self._device
+
+    @device.setter
+    def device(self, value):
+        self._device = value
+
+    @property
+    def cached_bytes(self):
+        with self._lock:
+            return self._free_bytes
+
+    def capacity(self):
+        with self._lock:
+            return self._capacity_locked()
+
+    def _capacity_locked(self):
+        if self._cap is not None:
+            return self._cap
+        free = None
+        if self._device is not None:
+            try:
+                reading = _hook('_free_vram', _free_vram_impl)(self._device)
+            except Exception:
+                reading = None
+            if reading:
+                free = int(reading[0])
+        if free is None and self._device is not None:
+            free = int(getattr(self._device, 'global_mem_size', 0) or 0)
+        self._cap = (_POOL_MAX_BYTES if free is None
+                     else max(0, min(_POOL_MAX_BYTES, int(free * _POOL_VRAM_FRACTION))))
+        return self._cap
+
+    def acquire(self, context, flags, size=0, hostbuf=None):
+        flags = int(flags)
+        if hostbuf is not None:
+            return self._cl.Buffer(context, flags, int(size or 0), hostbuf=hostbuf)
+        need = max(1, int(size))
+        bucket = _round_up(need, _POOL_BUCKET_BYTES)
+        with self._lock:
+            if not self._closed:
+                buf = self._take_locked(bucket, flags, need)
+                if buf is not None:
+                    return buf
+        try:
+            buf = self._cl.Buffer(context, flags, need)
+        except Exception:
+            self.trim()
+            raise
+        self._tag(buf, bucket, flags)
+        return buf
+
+    def _take_locked(self, bucket, flags, need):
+        for key in sorted(self._free):
+            key_bucket, key_flags = key
+            if key_flags != flags or key_bucket < bucket:
+                continue
+            entries = self._free[key]
+            while entries:
+                buf = entries.pop()
+                size = int(getattr(buf, 'size', 0) or 0)
+                self._free_bytes -= size
+                if size < need:
+                    buf._pool_state = 'released'
+                    self._release_raw(buf)
+                    continue
+                if not entries:
+                    del self._free[key]
+                buf._pool_state = 'leased'
+                return buf
+            del self._free[key]
+        return None
+
+    def _tag(self, buf, bucket, flags):
+        try:
+            buf._pool = self
+            buf._pool_bucket, buf._pool_flags, buf._pool_state = bucket, flags, 'leased'
+        except AttributeError:
+            pass
+
+    def release(self, buf):
+        if getattr(buf, '_pool', None) is not self:
+            return False
+        with self._lock:
+            if getattr(buf, '_pool_state', None) != 'leased':
+                return True
+            size = int(getattr(buf, 'size', 0) or 0)
+            if self._closed or size <= 0:
+                buf._pool_state = 'released'
+                self._release_raw(buf)
+                return True
+            cap = self._capacity_locked()
+            if size > cap:
+                buf._pool_state = 'released'
+                self._release_raw(buf)
+                return True
+            while self._order and self._free_bytes + size > cap:
+                if not self._evict_one_locked():
+                    break
+            if self._free_bytes + size > cap:
+                buf._pool_state = 'released'
+                self._release_raw(buf)
+                return True
+            key = (getattr(buf, '_pool_bucket', _POOL_BUCKET_BYTES), getattr(buf, '_pool_flags', 0))
+            buf._pool_state = 'free'
+            entries = self._free.setdefault(key, [])
+            if not entries and key not in self._queued:
+                self._order.append(key)
+                self._queued.add(key)
+            entries.append(buf)
+            self._free_bytes += size
+            return True
+
+    def _evict_one_locked(self):
+        while self._order:
+            key = self._order.popleft()
+            self._queued.discard(key)
+            entries = self._free.get(key)
+            if not entries:
+                continue
+            buf = entries.pop(0)
+            if entries:
+                self._order.append(key)
+                self._queued.add(key)
+            else:
+                del self._free[key]
+            self._free_bytes -= int(getattr(buf, 'size', 0) or 0)
+            buf._pool_state = 'released'
+            self._release_raw(buf)
+            return True
+        return False
+
+    def trim(self):
+        """Drop every cached device buffer (memory pressure)."""
+        with self._lock:
+            while self._evict_one_locked():
+                pass
+
+    @staticmethod
+    def _release_raw(buf):
+        try:
+            buf.release()
+        except Exception:
+            _LOG.debug('OpenCL buffer release failed', exc_info=True)
+
+    def close(self):
+        """Release every cached buffer."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            while self._evict_one_locked():
+                pass
+            for entries in self._free.values():
+                for buf in entries:
+                    buf._pool_state = 'released'
+                    self._release_raw(buf)
+            self._free.clear()
+            self._order.clear()
+            self._queued.clear()
+            self._free_bytes = 0
+
+
+class _PooledCL:
+    """The pyopencl module with ``Buffer`` allocations served by a pool."""
+
+    __slots__ = ('_cl', '_pool')
+
+    def __init__(self, cl, pool):
+        self._cl, self._pool = cl, pool
+
+    def __getattr__(self, name):
+        return getattr(self._cl, name)
+
+    def Buffer(self, context, flags, size=0, hostbuf=None):
+        return self._pool.acquire(context, flags, size, hostbuf=hostbuf)
+
+
+def _register_pool_atexit():
+    global _pool_atexit_registered
+    if not _pool_atexit_registered:
+        _pool_atexit_registered = True
+        atexit.register(_shutdown_buffer_pools)
+
+
+def _shutdown_buffer_pools():
+    owner = _state_owner()
+    with _context_lock:
+        pools = getattr(owner, '_BUFFER_POOLS', None)
+        if pools is None:
+            return
+        owner._BUFFER_POOLS = None
+        items = list(pools.values())
+    for pool in items:
+        pool.close()
+
+
+def _get_buffer_pool(cl, context, device=None):
+    """The process-wide pool attached to ``context`` (created on demand)."""
+    if context is None:
+        return None
+    real_cl = getattr(cl, '_cl', cl)
+    owner = _state_owner()
+    with _context_lock:
+        pools = getattr(owner, '_BUFFER_POOLS', None)
+        if pools is None:
+            pools = owner._BUFFER_POOLS = {}
+        pool = pools.get(id(context))
+        if pool is None or pool.closed:
+            pool = _OpenClBufferPool(real_cl, context, device)
+            pools[id(context)] = pool
+            _register_pool_atexit()
+        elif device is not None and pool.device is None:
+            pool.device = device
+    return pool
+
+
 _reflect_span = reflect_span
 _gf_active_bounds = gf_bounds
 
@@ -1181,7 +1572,7 @@ def _readback_chunks(cl, q, dst_buf, flat_out, total_items, chunk_items,
 class GpuBase:
     _invalidate_cache = staticmethod(_invalidate_shared_context)
 
-    def _init_device(self, cache, label, *, min_wg=0, min_local=0, discover_only=False):
+    def _init_device(self, cache, label, *, min_wg=0, min_local=0, discover_only=False, variant=None):
         try:
             import pyopencl as cl
         except (ImportError, OSError) as exc:
@@ -1196,11 +1587,15 @@ class GpuBase:
                 raise GpuError('OpenCL GPU lacks required workgroup local memory')
             self.cl, self.device, self.device_name, self.mf = cl, device, opencl_device_name(device), cl.mem_flags
             if not discover_only:
-                built = cache.get_or_build(cl, device)
+                built = cache.get_or_build(cl, device, variant)
                 self.ctx, self.q, self.k = built[:3]
                 if len(built) > 3:
                     self._tiled_transpose = built[3]
                 self.tq = _get_transfer_queue(cl, device, self.ctx)
+                self._buffer_pool = _get_buffer_pool(cl, self.ctx, device)
+                if self._buffer_pool is not None:
+                    # Route this instance's buffer allocations through the pool.
+                    self.cl = _PooledCL(cl, self._buffer_pool)
         except GpuError:
             raise
         except Exception as exc:
@@ -1209,6 +1604,13 @@ class GpuBase:
     def _run(self, kernel, gsize, *args, lsize=None, wait_for=None):
         return _enqueue_kernel(kernel, self.q, gsize if isinstance(gsize, tuple) else (gsize,),
                                (lsize,) if isinstance(lsize, int) else lsize, *args, wait_for=wait_for)
+
+    def _buffer(self, size, flags, hostbuf=None):
+        """Allocate (or reuse) a device buffer from the process-wide pool."""
+        return self.cl.Buffer(self.ctx, flags, int(size), hostbuf=hostbuf)
+
+    def _release_buffer(self, buf):
+        _release_buffers(buf)
 
     def _drain_queue(self):
         ctx, tq, q = getattr(self, 'ctx', None), getattr(self, 'tq', None), getattr(self, 'q', None)

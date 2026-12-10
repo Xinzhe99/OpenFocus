@@ -241,7 +241,8 @@ def _try_native_hard_a(frames, frame0, radius, band, n_threads, decode_peak,
 def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, thread_count: int = None,
                      blend_smoothing: float = 2.0, blend_mode: str = 'hard', soft_gamma: float = 1.0,
                      feather_theta: float = 0.9, should_cancel=None, progress_callback=None,
-                     use_gpu: bool = True, device_callback=None, *, live_preview=None):
+                     use_gpu: bool = True, device_callback=None, *, live_preview=None,
+                     device_ingest=None, device_epilogue=None):
     """Fuse with the Burt-pyramid focus response."""
     from core.source_frames import without_source_cache_growth
     from fusion_methods import openfocus_ab
@@ -254,6 +255,10 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     if hard and use_gpu:
         from fusion_methods._openfocus_gpu_a import GpuA
         kw = {'live_preview': live_preview} if live_preview is not None else {}
+        if device_ingest is not None:
+            kw['device_ingest'] = device_ingest
+        if device_epilogue is not None:
+            kw['device_epilogue'] = device_epilogue
         if (gpu_res := try_gpu_fuse(GpuA, frames, img_resize, radius, should_cancel, progress_callback,
                                     device_callback=device_callback, **kw)) is not None:
             return gpu_res

@@ -46,4 +46,14 @@ std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_cpp(
     int num_threads
 );
 
+std::tuple<bool, double, std::vector<float>> ecc_refine_pyramids_fast_cpp(
+    const std::vector<GrayView>& tpl_pyr,
+    const std::vector<GrayView>& src_pyr,
+    const double W_coarsest_init[9],
+    double rho_ident_full,
+    int max_iter,
+    double eps,
+    int num_threads
+);
+
 }

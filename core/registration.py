@@ -558,19 +558,21 @@ def _crop_proxy_roi(proxy, roi, w_orig, h_orig):
 
 
 def _resolve_with_identity(source, should_cancel, *, large_stack, area_gpu=None,
-                           clamp_threads=False, need_pixels=True):
+                           clamp_threads=False, need_pixels=True, want_identity=True):
     from core.openfocus_alignment import _can_use_file_digest
     from core.source_frames import resolve_frame, source_area_resizer, without_source_cache_growth
 
-    identity = _perspective_source_file(source, should_cancel) if _can_use_file_digest(source) else None
-    if identity is not None and not need_pixels:
-        return None, identity
+    identity = None
+    if want_identity:
+        identity = _perspective_source_file(source, should_cancel) if _can_use_file_digest(source) else None
+        if identity is not None and not need_pixels:
+            return None, identity
     cache_scope = without_source_cache_growth() if large_stack else nullcontext()
     resize_scope = source_area_resizer(area_gpu) if area_gpu is not None else nullcontext()
     thread_scope = deferred_warp_threads(1) if clamp_threads else nullcontext()
     with cache_scope, resize_scope, thread_scope:
         pixels = resolve_frame(source, should_cancel=should_cancel)
-    if identity is None:
+    if want_identity and identity is None:
         identity = _perspective_source(source, pixels, should_cancel)
     return (pixels if need_pixels else None), identity
 
@@ -935,7 +937,7 @@ def _plan_jpeg_ecc(source, downscale_width, *, metadata_only=False):
     return _JpegEccPreparation((width, height), scale, flag, encoded, workspace)
 
 
-def _decode_jpeg_ecc(source, plan, should_cancel):
+def _decode_jpeg_ecc(source, plan, should_cancel, *, want_identity=True):
     from core.source_frames import _admit_source_decode, _orient
 
     source.validate_source()
@@ -945,7 +947,8 @@ def _decode_jpeg_ecc(source, plan, should_cancel):
         if len(encoded) != plan.encoded_bytes:
             raise OSError(f'Source changed since it was opened; reopen the stack: {source.path}')
         _check_cancel(should_cancel)
-        identity = _perspective_source_file(source, should_cancel, sha256=hashlib.sha256(encoded).hexdigest())
+        identity = (_perspective_source_file(source, should_cancel, sha256=hashlib.sha256(encoded).hexdigest())
+                    if want_identity else None)
         _check_cancel(should_cancel)
         gray = cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8),
                             plan.flags | cv2.IMREAD_IGNORE_ORIENTATION | cv2.IMREAD_ANYDEPTH)
@@ -1483,11 +1486,43 @@ class PerspectiveAlignmentPlan:
         return cls(stages, data['parameters'], data['downscale_width'])
 
 
+class _DescriptorSource:
+    """Source identity backed only by descriptor metadata.
+
+    Used when no consumer needs a content digest: the warps are applied from
+    frames already resolved by this call, so no new pixel or file hash is owed.
+    """
+    __slots__ = ('shape', 'dtype', 'sha256', 'path', 'page', 'file_stamp', 'context', 'digest_kind')
+
+    def __init__(self, frame):
+        from core.openfocus_alignment import _source_context, _source_file_identity
+        self.shape = tuple(frame.shape)
+        self.dtype = np.dtype(frame.dtype).str
+        self.sha256 = '0' * 64
+        self.path, self.page, self.file_stamp = _source_file_identity(frame)
+        self.context = _source_context(frame)
+        self.digest_kind = 'descriptor'
+
+    def validate_file(self):
+        pass
+
+    def validate_direct_source(self, source_frame, should_cancel=None):
+        return False
+
+    def validate_pixels(self, image, should_cancel=None, *, source=None):
+        _check_cancel(should_cancel)
+        if tuple(image.shape) != self.shape or np.dtype(image.dtype).str != self.dtype:
+            raise ValueError('Alignment source shape or dtype changed')
+
+
 def _apply_perspective_warps(images, matrices, crop, dsize, workers,
                              should_cancel, defer_warps, *, method, sources,
                              bounds, plan_callback=None, interpolation='lanczos'):
     """Keep every stage's resampling, matrix precision and crop."""
     final = tuple(crop @ matrix if crop is not None else matrix.copy() for matrix in matrices)
+    if any(source is None for source in sources):
+        sources = tuple(_DescriptorSource(frame) if source is None else source
+                        for frame, source in zip(images, sources))
     stage = PerspectiveStage(
         method, tuple(sources),
         tuple(tuple(float(v) for v in matrix.flat) for matrix in final),
@@ -2006,6 +2041,28 @@ def _align_ecc_impl(
     recent_pairs_lock = threading.Lock()
     from core.frame_resolution_cache import within_retention_limit
     large_stack = not within_retention_limit(images)
+    need_identity = defer_warps or plan_callback is not None
+
+    def _gpu_stage1(pixels, target_h, target_w):
+        """Device-resident ECC pyramid for ``pixels``, or None when it cannot run."""
+        if not (use_gpu and fast_mode and use_pyr_reuse):
+            return None
+        if pixels.dtype not in (np.uint8, np.uint16):
+            return None
+        from core import _ecc_gpu
+        if not _ecc_gpu.gpu_available():
+            return None
+        from core.openfocus_alignment import _is_bgr_rev
+        coeffs = None
+        if pixels.ndim == 3 and pixels.shape[2] >= 3 and _is_bgr_rev(pixels):
+            pixels = pixels[..., ::-1]
+            coeffs = (0.299, 0.587, 0.114)
+        try:
+            return _ecc_gpu.stage1_pyramid(
+                pixels, out_w=int(target_w), out_h=int(target_h), coeffs=coeffs)
+        except Exception:
+            logger.debug('ECC GPU stage1 failed; using the CPU preprocess', exc_info=True)
+            return None
 
     def preprocess(source):
         from core.openfocus_alignment import _is_bgr_rev
@@ -2015,7 +2072,7 @@ def _align_ecc_impl(
             stage_budget.jpeg_inputs.get(id(source)) if stage_budget is not None
             else _plan_jpeg_ecc(source, downscale_width))
         if jpeg is not None:
-            pixels, identity = _decode_jpeg_ecc(source, jpeg, should_cancel)
+            pixels, identity = _decode_jpeg_ecc(source, jpeg, should_cancel, want_identity=need_identity)
             scale = jpeg.scale
         else:
             raw_proxy = None
@@ -2024,7 +2081,8 @@ def _align_ecc_impl(
             if (roi is None or roi[2] > downscale_width) and w_orig > raw_target_w:
                 raw_proxy = decode_raw_luma_proxy(source, raw_target_w, dtype=np.uint16, should_cancel=should_cancel)
             if raw_proxy is not None:
-                _, identity = _resolve_with_identity(source, should_cancel, large_stack=large_stack, need_pixels=False)
+                _, identity = _resolve_with_identity(source, should_cancel, large_stack=large_stack,
+                                                     need_pixels=False, want_identity=need_identity)
                 if roi is not None:
                     pixels = _crop_proxy_roi(raw_proxy, roi, w_orig, h_orig)
                     target_h, target_w, scale = _ecc_resize_geometry(roi[2:][::-1], downscale_width)
@@ -2032,10 +2090,14 @@ def _align_ecc_impl(
                     pixels = raw_proxy
                     target_h, target_w, scale = _ecc_resize_geometry(source.shape, downscale_width)
                 if pixels.shape[:2] != (target_h, target_w):
+                    device = _gpu_stage1(pixels, target_h, target_w)
+                    if device is not None:
+                        return device, scale, None, identity
                     pixels = cv2.resize(pixels, (target_w, target_h), interpolation=cv2.INTER_AREA)
             else:
                 pixels, identity = _resolve_with_identity(
                     source, should_cancel, large_stack=large_stack, area_gpu=area_gpu,
+                    want_identity=need_identity,
                 )
                 is_rgb = False
                 if roi is not None:
@@ -2043,6 +2105,9 @@ def _align_ecc_impl(
                     pixels = pixels[ry:ry + rh, rx:rx + rw]
                 target_height, _, scale = _ecc_resize_geometry(pixels.shape, downscale_width)
                 if scale < 1.0:
+                    device = _gpu_stage1(pixels, target_height, downscale_width)
+                    if device is not None:
+                        return device, scale, None, identity
                     resized = (
                         area_gpu.resize(pixels, (downscale_width, target_height))
                         if (area_gpu is not None and target_height > 0
@@ -2061,12 +2126,21 @@ def _align_ecc_impl(
                         pixels = cv2.resize(pixels, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                     del resized
                 pixels = _registration_gray(pixels, is_rgb=is_rgb)
+        device = _gpu_stage1(pixels, pixels.shape[0], pixels.shape[1])
+        if device is not None:
+            return device, scale, None, identity
         pixels = cv2.GaussianBlur(pixels, (5, 5), 0)
         gray = np.divide(pixels, 65535.0 if pixels.dtype == np.uint16 else 255.0, dtype=np.float32)
         del pixels
-        key = (gray.shape, hashlib.blake2b(memoryview(gray), digest_size=16).digest()) if recent_pairs is not None else None
+        if recent_pairs is None:
+            key = None
+        else:
+            key = (gray.shape, hashlib.blake2b(memoryview(gray), digest_size=16).digest())
         return (pyr_builder(gray) if use_pyr_reuse else gray), scale, key, identity
 
+    from core.precision import is_fast as _is_fast
+    fast_mode = _is_fast()
+    warm_warp = [None]
     logger.info("Aligning %d images using ECC (Parallel Optimized)...", len(images))
     max_workers = _worker_count(thread_count)
     source_identities = []
@@ -2074,7 +2148,8 @@ def _align_ecc_impl(
     def _compute_pair_transform(pair):
         idx, prev_gray, curr_gray, scale_factor, previous_key, current_key = pair
         key = previous_key, current_key
-        if recent_pairs is not None:
+        cacheable = recent_pairs is not None and previous_key is not None and current_key is not None
+        if cacheable:
             with recent_pairs_lock:
                 cached = recent_pairs.get(key)
                 if cached is not None:
@@ -2083,8 +2158,36 @@ def _align_ecc_impl(
         cc = warp_matrix = None
         try:
             if use_pyr_reuse:
-                cc, warp_matrix = pyr_solver(prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
-                                             num_threads=max_workers if len(images) == 2 else 1)
+                from fusion_methods._openfocus_gpu_base import GpuError
+                from core._ecc_gpu import DevicePyramid
+                if isinstance(prev_gray, DevicePyramid) and isinstance(curr_gray, DevicePyramid):
+                    from core._ecc_native import _scale_homography
+                    from core._ecc_gpu import find_transform_ecc_homography_device_gpu
+                    warm = warm_warp[0] if (max_workers == 1 and fast_mode) else None
+                    device_init = None
+                    if warm is not None and np.all(np.isfinite(warm)) and abs(warm[2, 2]) > 1e-9:
+                        ch, cw = prev_gray.level_shape(len(prev_gray) - 1)
+                        h0, w0 = prev_gray.shape
+                        device_init = _scale_homography(warm / warm[2, 2], cw / float(w0), ch / float(h0))
+                    try:
+                        cc, warp_matrix = find_transform_ecc_homography_device_gpu(
+                            prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
+                            W_coarsest_init=device_init)
+                    except GpuError:
+                        cc = warp_matrix = None
+                    if cc is None or warp_matrix is None:
+                        cc, warp_matrix = pyr_solver(
+                            prev_gray.host_levels(),
+                            curr_gray.host_levels(),
+                            max_iter=iterations, eps=epsilon,
+                            num_threads=max_workers if len(images) == 2 else 1,
+                            fast=fast_mode, use_gpu=use_gpu, w_init=warm)
+                else:
+                    cc, warp_matrix = pyr_solver(
+                        prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
+                        num_threads=max_workers if len(images) == 2 else 1,
+                        fast=fast_mode, use_gpu=use_gpu,
+                        w_init=warm_warp[0] if (max_workers == 1 and use_gpu and fast_mode) else None)
             elif ecc_native is not None:
                 cc, warp_matrix = ecc_native(prev_gray, curr_gray, max_iter=iterations, eps=epsilon)
             if cc is None or warp_matrix is None:
@@ -2099,6 +2202,8 @@ def _align_ecc_impl(
                 if failure_policy == 'fail':
                     raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge')
                 return None, None
+            if max_workers == 1 and use_gpu and fast_mode and warp_matrix is not None:
+                warm_warp[0] = np.array(warp_matrix, dtype=np.float64, copy=True)
             warp_matrix[0, 2] /= scale_factor
             warp_matrix[1, 2] /= scale_factor
             warp_matrix[2, 0] *= scale_factor
@@ -2113,7 +2218,7 @@ def _align_ecc_impl(
                 raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge') from exc
             return None, None
         result = warp_matrix, cc
-        if recent_pairs is not None and cc is not None and np.isfinite(cc):
+        if cacheable and cc is not None and np.isfinite(cc):
             with recent_pairs_lock:
                 recent_pairs[key] = result
                 recent_pairs.move_to_end(key)
@@ -2425,6 +2530,7 @@ class ImageRegistration:
             self.auto_crop = bool(self.parameters['auto_crop'])
         if self.openfocus_interpolation is not None:
             interpolation_flag(self.openfocus_interpolation)
+        self._downscale_width_explicit = downscale_width is not None
         self.downscale_width = int(downscale_width) if downscale_width is not None else 1024
         self.brightness_reference = brightness_reference if brightness_reference in ('first', 'last') else 'first'
         self.use_gpu = bool(use_gpu)
@@ -2640,10 +2746,15 @@ class ImageRegistration:
                      auto_crop=True, interpolation='lanczos', iterations=50,
                      epsilon=1e-4) -> List[np.ndarray]:
         roi = self.alignment_roi if self._active_stage_roi is self._UNSET_STAGE_ROI else self._active_stage_roi
+        from core.precision import FAST, precision_mode
+        # fast mode narrows only the DEFAULT working width; an explicit request
+        # from the caller is always honored, and bit-exact keeps legacy widths.
+        ecc_width = (800 if (precision_mode() == FAST and not self._downscale_width_explicit
+                             and self.downscale_width > 800) else self.downscale_width)
         try:
             with _serial_ecc_native_threads() if stage_budget is not None else nullcontext():
                 return _align_ecc_impl(
-                    input_source, output_path, downscale_width=self.downscale_width,
+                    input_source, output_path, downscale_width=ecc_width,
                     thread_count=thread_count, should_cancel=should_cancel, use_gpu=self.use_gpu,
                     failure_policy=failure_policy, defer_warps=self.defer_warps,
                     plan_callback=self._perspective_stages.append, accelerate_ecc=self.accelerate_ecc,

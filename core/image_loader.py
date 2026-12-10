@@ -2,6 +2,7 @@
 
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime
 import math
@@ -49,6 +50,8 @@ _TIFF_EXTENSIONS = ('.tif', '.tiff')
 _EXIF_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.webp')
 _PARALLEL_DECODE_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.webp'}
 _MAX_DECODE_WORKERS = 8
+# Small pages still amortize a bounded strip pool: 1024x768 LZW decodes ~2x faster in parallel.
+_PARALLEL_STRIP_MIN_PIXELS = 1 << 18
 _TIFF_SWAP_BAND_BYTES = 4 << 20
 _OPENCV_DECODE_MAX_DIMENSION = 1 << 20
 _OPENCV_DECODE_MAX_PIXELS = 1 << 30
@@ -493,7 +496,7 @@ def _parallel_strip_page(page, size):
             or int(page.planarconfig) != 1 or int(page.fillorder) != 1 or photometric not in (1, 2)
             or page.samplesperpixel != (3 if photometric == 2 else 1) or page.extrasamples
             or page.dtype not in (np.uint8, np.uint16) or page.bitspersample != page.dtype.itemsize * 8
-            or rows * width < 1_000_000 or not _within_opencv_decode_limits(width, rows) or page.rowsperstrip < 1):
+            or rows * width < _PARALLEL_STRIP_MIN_PIXELS or not _within_opencv_decode_limits(width, rows) or page.rowsperstrip < 1):
         return False
     strips = (rows + page.rowsperstrip - 1) // page.rowsperstrip
     return not (strips < 4 or len(offsets) != strips or len(counts) != strips
@@ -527,10 +530,57 @@ def _decode_compressed_tiff_page(tif, page, maxworkers):
     return _orient_tiff_pixels(page, image)
 
 
-def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxworkers=None):
-    """Decode a validated display TIFF page, applying its orientation exactly once."""
+def _opencv_tiff_page(path, page_index, page, maxworkers):
+    """Decode one page with OpenCV's libtiff reader when it is the faster equal path.
+
+    OpenCV releases the GIL inside libtiff, so it scales across frames while the
+    Python strip runner barely does. Only layouts verified pixel-equal to the
+    existing decoders are admitted, and only when a parallel strip decode was
+    requested; every other page keeps the existing path.
+    """
+    if page_index < 0 or maxworkers is None or int(maxworkers) <= 1:
+        return None
+    dtype, channels = page.dtype, int(page.samplesperpixel)
+    orientation = page.tags.get('Orientation')
+    if (dtype not in (np.uint8, np.uint16) or not dtype.isnative
+            or int(page.bitspersample) != dtype.itemsize * 8
+            or int(page.planarconfig) != 1 or int(page.fillorder) != 1
+            or int(page.photometric) not in (0, 1, 2) or channels not in (1, 3, 4)
+            or not _within_opencv_decode_limits(page.imagewidth, page.imagelength)
+            or _stored_tiff_layout(page) is not None
+            or (orientation is not None and int(orientation.value) != 1)):
+        return None
+    decode = getattr(cv2, 'imdecodemulti', None)
+    if decode is None:
+        return None
+    try:
+        with open(path, 'rb') as stream:
+            mapped = np.memmap(stream, dtype=np.uint8, mode='r')
+            try:
+                ok, pages = decode(mapped, flags=cv2.IMREAD_UNCHANGED,
+                                   range=(page_index, page_index + 1))
+            finally:
+                del mapped
+    except (OSError, ValueError, cv2.error):
+        return None
+    if not ok or len(pages) != 1:
+        return None
+    image = pages[0]
+    expected_shape = ((page.imagelength, page.imagewidth) if channels == 1
+                      else (page.imagelength, page.imagewidth, channels))
+    if image.shape != expected_shape or image.dtype != dtype:
+        return None
+    return image
+
+
+def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxworkers=None, tif=None):
+    """Decode a validated display TIFF page, applying its orientation exactly once.
+
+    ``tif`` reuses an already-open ``TiffFile`` handle; the caller keeps ownership.
+    """
     import tifffile
-    with tifffile.TiffFile(path) as tif:
+    context = tifffile.TiffFile(path) if tif is None else nullcontext(tif)
+    with context as tif:
         page_index, page = next(tiff_source_pages(tif)) if page_index is None else (page_index, tif.pages[page_index])
         cmyk = validate_tiff_page(path, page)
         if int(page.photometric) == 3:
@@ -555,6 +605,11 @@ def decode_tiff_page(path, page_index=None, *, preserve_grayscale=False, maxwork
             if int(page.photometric) == 0:
                 gray = np.iinfo(gray.dtype).max - gray
             return _orient_tiff_pixels(page, _normalize_bgr(gray, preserve_grayscale=preserve_grayscale))
+        if (opencv := _opencv_tiff_page(path, page_index, page, maxworkers)) is not None:
+            _validate_depth(path, opencv.dtype)
+            if _has_transparency(opencv):
+                raise UnsupportedTransparency(f"Transparent TIFF pages are unsupported: {path}")
+            return _normalize_bgr(opencv, preserve_grayscale=preserve_grayscale)
         stored = _stored_tiff_layout(page) if page_index >= 0 else None
         image = _read_stored_tiff_page(tif.filehandle, stored) if stored is not None else None
         if image is None and page_index >= 0:

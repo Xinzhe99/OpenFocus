@@ -33,10 +33,16 @@ nanobind_add_module(
   cpp/alignment_kernels.cpp
   cpp/lanczos_warp.cpp
   cpp/raw_kernels.cpp
+  cpp/sensor_cleanup.cpp
   cpp/simd_avx2.cpp
+  cpp/simd_avx512.cpp
 )
 
 target_include_directories(_openfocus_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/cpp")
+
+# The SIMD implementation files keep their own AVX2/AVX-512 symbol names; every
+# other translation unit dispatches to them through simd_dispatch.hpp.
+set_property(SOURCE cpp/simd_avx2.cpp cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_DEFINITIONS OPENFOCUS_SIMD_IMPL_TU)
 
 if(MSVC)
   target_compile_options(_openfocus_native PRIVATE /O2 /fp:precise /EHsc)
@@ -48,10 +54,18 @@ if(MSVC)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     # SIMD and scalar kernels use separate rounding for multiply and add.
     set_property(SOURCE cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
+    if(MSVC_VERSION GREATER_EQUAL 1937)
+      set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /arch:AVX512)
+    endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
       set_property(SOURCE cpp/openfocus_ab.cpp cpp/lanczos_warp.cpp cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+      if(NOT MSVC_VERSION GREATER_EQUAL 1937)
+        set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-mavx512f /clang:-mavx512bw /clang:-mavx512vl)
+      endif()
+      set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
     else()
       set_property(SOURCE cpp/openfocus_ab.cpp cpp/lanczos_warp.cpp cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+      set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
     endif()
   endif()
 else()
@@ -61,6 +75,10 @@ else()
   set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     set_property(SOURCE cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS -mavx2 -ffp-contract=off)
+    # Only the AVX-512 file is built for the wide target; runtime CPUID decides
+    # whether its entry points are used. Contraction stays off so every lane
+    # rounds exactly like the AVX2 and scalar kernels.
+    set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS -mavx512f -mavx512bw -mavx512vl -ffp-contract=off)
   endif()
 endif()
 

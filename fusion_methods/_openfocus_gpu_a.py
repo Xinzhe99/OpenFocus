@@ -34,7 +34,7 @@ from fusion_methods.openfocus_ab import _check_cancel
 _KERNEL_NAMES = (
     'a_down2_u8', 'a_down2_u16', 'a_down2', 'a_laplacian',
     'a_select_u8', 'a_select_u16', 'a_select_u8_bgr_rev', 'a_select_u16_bgr_rev',
-    'a_blend_low', 'a_out_u8', 'a_out_f32', 'sample_focus_plane',
+    'a_blend_low', 'a_out_u8', 'a_out_f32', 'a_out_f32_u8', 'sample_focus_plane',
 )
 
 _PROGRAM_CACHE = None
@@ -257,6 +257,17 @@ __kernel void a_out_f32(__global const ushort* src, __global float* dst,
     if (i >= n) return;
     dst[i] = (float)src[start + i] * (1.0f / 257.0f);
 }
+
+__kernel void a_out_f32_u8(__global const ushort* src, __global float* dst,
+                           const int start, const int n, const int C)
+{
+    int i = get_global_id(0);
+    if (i >= n) return;
+    int sample = start + i;
+    int v = (int)src[sample] >> 8;
+    if (C != 4 || (sample % 4) != 3) v = max(v - 1, 0);
+    dst[i] = (float)v;
+}
 '''
 
 _CACHE = ModuleProgramCache(
@@ -294,15 +305,21 @@ class GpuA(GpuBase):
         self._init_device(_CACHE, 'OpenCL GPU A')
 
     def fuse(self, frames, img_resize, radius, should_cancel=None, progress_callback=None,
-             *, live_preview=None):
+             *, live_preview=None, device_ingest=None, device_epilogue=None):
         def body(wrap_cb):
             args = (frames, img_resize, radius, should_cancel, wrap_cb(progress_callback))
-            return (self._fuse_locked(*args) if live_preview is None
-                    else self._fuse_locked(*args, live_preview=live_preview))
+            kwargs = {}
+            if live_preview is not None:
+                kwargs['live_preview'] = live_preview
+            if device_ingest is not None:
+                kwargs['device_ingest'] = device_ingest
+            if device_epilogue is not None:
+                kwargs['device_epilogue'] = device_epilogue
+            return self._fuse_locked(*args, **kwargs)
         return self._execute_locked(should_cancel, body, 'OpenCL GPU A')
 
     def _fuse_locked(self, frames, img_resize, radius, should_cancel, progress_callback,
-                     *, live_preview=None):
+                     *, live_preview=None, device_ingest=None, device_epilogue=None):
         from core import resource_policy
         from core.source_frames import resolve_frame, without_source_cache_growth
 
@@ -322,11 +339,20 @@ class GpuA(GpuBase):
         pyr_shapes = _hard_pyramid_shapes((height, width), radius)
         levels_count = len(pyr_shapes) - 1
         is_u8 = all(getattr(source, 'dtype', None) == np.uint8 for source in frames)
+        from core.precision import is_fast
+        device_path = (
+            device_ingest is not None and device_ingest.chain is not None and is_fast()
+            and img_resize is None and live_preview is None and channels <= 4
+            and device_ingest.dst_shape(height, width) == (height, width)
+        )
+        device_base_index = (device_epilogue.base_frame_index
+                             if device_path and device_epilogue is not None else None)
         native_upload = img_resize is None
         snapshot = resource_policy.probe_memory()
         host_budget = resource_policy.ram_ceiling(snapshot)
         samples = n * channels
-        out_dtype = np.dtype(np.uint8 if is_u8 else np.float32)
+        out_dtype = np.dtype((device_epilogue.out_dtype if device_path and device_epilogue is not None
+                              else (np.uint8 if is_u8 else np.float32)))
         out_bytes = samples * out_dtype.itemsize
         readback_bytes = min(out_bytes, _READBACK_BUFFER_BYTES)
         source_peak = 0
@@ -342,12 +368,19 @@ class GpuA(GpuBase):
         gray_sizes = [h * w * 4 for h, w in pyr_shapes[1:4]]
         lap_bytes = sum(h * w * 4 for h, w in pyr_shapes[1:-1])
         src_bytes = samples * (1 if native_upload and is_u8 else 2)
+        device_extra = (samples * 8 + samples * 2 + samples * out_dtype.itemsize) if device_path else 0
+        base_small_bytes = 0
+        if device_path and device_base_index is not None and device_epilogue is not None:
+            bh, bw, bc = device_epilogue.base_small_shape(height, width, channels)
+            base_small_bytes = bh * bw * bc * 4
         need = (sum(gray_sizes) + lap_bytes + n * 4 * 3 + n * channels * 6
-                + max(src_bytes, readback_bytes) + _WORKSPACE_RESERVE_BYTES)
+                + max(src_bytes, readback_bytes) + device_extra + base_small_bytes
+                + _WORKSPACE_RESERVE_BYTES)
         limit, _ = _admit_workspace(self.device, snapshot, host_budget, staging, need,
                                     max(n * channels * 4, n * 4), 'OpenFocus A GPU')
 
         gray_bufs = lap_buf = best_buf = out_buf = acc_buf = wt_buf = stat_buf = dst_buf = None
+        device_work = device_codes = base_small = epi_in = out_dev = None
         src_bufs = ()
         reader = prepared_iter = uploader = None
         in_flight = False
@@ -366,6 +399,13 @@ class GpuA(GpuBase):
                              for _ in range(2 if ping_pong else 1))
             if ping_pong:
                 uploader = _PinnedUploader(self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes)
+            if device_path:
+                device_work = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, samples * 4))
+                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, samples * 2))
+                if base_small_bytes:
+                    base_small = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, base_small_bytes)
+                epi_in = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, samples * 4))
+                out_dev = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, out_bytes))
             if live_preview is not None:
                 reader = _PreviewPlaneReader(self.cl, self.ctx, self.q, self.k['sample_focus_plane'],
                                              (height, width), np.int32)
@@ -397,6 +437,25 @@ class GpuA(GpuBase):
                 slot, src_buf, wait_upload, upload = ring.begin(index, host_src)
                 in_flight = True
                 _check_cancel(should_cancel)
+                if device_path:
+                    chain = device_ingest.chain
+                    chain.note_frame_upload()
+                    chain.ingest_to_device_buffer(
+                        self.q, src_buf, device_work,
+                        src_shape=(height, width, channels), dst_shape=(height, width),
+                        src_dtype=host_src.dtype, matrix=device_ingest.matrix(index),
+                        gain=device_ingest.gain(index),
+                        interpolation=device_ingest.interpolation, wait_for=wait_upload)
+                    if (base_small is not None and device_base_index is not None
+                            and index == device_base_index):
+                        chain.downsample_base_on_device(
+                            self.q, device_work, base_small, height, width, channels,
+                            scale=device_epilogue.base_scale, value_scale=255.0)
+                    chain.pack_to_codes(self.q, device_work, device_codes, pixels=n,
+                                        channels=channels,
+                                        dtype=np.uint8 if src_is_u8 else np.uint16,
+                                        reverse=bgr_rev)
+                    src_buf, bgr_rev = device_codes, False
                 rh, rw = pyr_shapes[1]
                 down2 = self.k['a_down2_u8'] if src_is_u8 else self.k['a_down2_u16']
                 self._run(down2, (rw, rh), src_buf, gray_bufs[0], np.int32(height), np.int32(width),
@@ -449,11 +508,29 @@ class GpuA(GpuBase):
                       np.int32(n), np.int32(channels))
 
             out = np.empty(shape, dtype=out_dtype)
-            dst_buf = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, readback_bytes)
-            chunk = readback_bytes // out_dtype.itemsize
-            kernel = self.k['a_out_u8'] if is_u8 else self.k['a_out_f32']
-            _readback_chunks(self.cl, self.q, dst_buf, out.reshape(-1), samples, chunk, kernel,
-                             self._run, out_buf, should_cancel, (np.int32(channels),) if is_u8 else ())
+            if device_path and device_epilogue is not None:
+                chain = device_epilogue.chain or device_ingest.chain
+                if is_u8:
+                    self._run(self.k['a_out_f32_u8'], (samples,), out_buf, epi_in,
+                              np.int32(0), np.int32(samples), np.int32(channels))
+                else:
+                    self._run(self.k['a_out_f32'], (samples,), out_buf, epi_in,
+                              np.int32(0), np.int32(samples))
+                chain.apply_epilogue_on_device(
+                    self.q, epi_in, base_small, out_dev,
+                    height=height, width=width, channels=channels,
+                    sigma=device_epilogue.base_sigma, scale=device_epilogue.base_scale,
+                    sharpen_strength=device_epilogue.sharpen_strength,
+                    out_dtype=out_dtype)
+                self.cl.enqueue_copy(self.q, out.reshape(-1), out_dev, is_blocking=True)
+                chain.readbacks += 1
+                device_epilogue.applied = True
+            else:
+                dst_buf = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, readback_bytes)
+                chunk = readback_bytes // out_dtype.itemsize
+                kernel = self.k['a_out_u8'] if is_u8 else self.k['a_out_f32']
+                _readback_chunks(self.cl, self.q, dst_buf, out.reshape(-1), samples, chunk, kernel,
+                                 self._run, out_buf, should_cancel, (np.int32(channels),) if is_u8 else ())
             in_flight = False
             _check_cancel(should_cancel)
             return out
@@ -465,4 +542,5 @@ class GpuA(GpuBase):
             for obj in (uploader, prepared_iter, reader):
                 if obj is not None:
                     obj.close()
-            _release_buffers(gray_bufs, lap_buf, best_buf, out_buf, acc_buf, wt_buf, stat_buf, src_bufs, dst_buf)
+            _release_buffers(gray_bufs, lap_buf, best_buf, out_buf, acc_buf, wt_buf, stat_buf,
+                             src_bufs, dst_buf, device_work, device_codes, base_small, epi_in, out_dev)
