@@ -145,11 +145,11 @@ def test_release_inventory_includes_linux_and_preserves_legacy(tmp_path, tag, re
 
     zip_file, setup_file, recovery = (tmp_path / n for n in (f'OpenFocus-{tag}-windows-x64.zip', f'OpenFocus-{tag}-setup.exe', 'join-openfocus-parts.ps1'))
     for path in (zip_file, setup_file, recovery):
-        path.write_bytes(b'asset')
+        path.write_bytes(b'asset' * 4096 if tag == 'v2.1.7' else b'asset')
     directory = tmp_path / 'release'
     stage_windows(tag, zip_file, setup_file, directory, recovery)
     for suffix in ('macos.dmg', 'macos-arm64.zip'):
-        (directory / f'OpenFocus-{tag}-{suffix}').write_bytes(b'macos')
+        (directory / f'OpenFocus-{tag}-{suffix}').write_bytes(b'macos' * 4096 if tag == 'v2.1.7' else b'macos')
     if tag == 'v2.1.7':
         with pytest.raises(ValueError, match='macOS Intel assets must be staged together'):
             publisher.local_assets(directory, tag)
@@ -164,12 +164,30 @@ def test_release_inventory_includes_linux_and_preserves_legacy(tmp_path, tag, re
     with pytest.raises(ValueError, match='macOS Intel assets must be staged together'):
         publisher.local_assets(directory, tag)
     intel_zip.write_bytes(b'intel zip')
-    linux.write_bytes(b'linux desktop')
+    linux.write_bytes(b'linux desktop' * 4096 if tag == 'v2.1.7' else b'linux desktop')
+    if tag == 'v2.1.7':
+        from tools.build_update_delta import build_delta
+        from utils.release_delta import EXECUTABLES, delta_name
+
+        base_dir, target_dir = tmp_path / 'delta-base', tmp_path / 'delta-target'
+        for executable in EXECUTABLES.values():
+            for path, content in ((base_dir, b'base'), (target_dir, b'target')):
+                entry = path / executable
+                entry.parent.mkdir(parents=True, exist_ok=True)
+                entry.write_bytes(content)
+                entry.chmod(0o755)
+        for platform in ('windows-x64', 'macos-arm64', 'linux-x86_64'):
+            build_delta(base_dir, target_dir, directory / delta_name(tag, 'v2.1.6', platform),
+                        base_tag='v2.1.6', target_tag=tag, platform=platform)
     assert publisher.record(linux) in publisher.local_assets(directory, tag)
     assert publisher.record(intel_zip) in publisher.local_assets(directory, tag)
     linux.write_bytes(b'')
-    with pytest.raises(ValueError, match='missing or empty asset'):
-        publisher.local_assets(directory, tag)
+    if tag == 'v2.1.7':
+        with pytest.raises(ValueError, match='delta is not smaller than full asset'):
+            publisher.local_assets(directory, tag)
+    else:
+        with pytest.raises(ValueError, match='missing or empty asset'):
+            publisher.local_assets(directory, tag)
 
 
 def test_direct_bases_exclude_same_newer_draft_and_unrelated_beta():
