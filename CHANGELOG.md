@@ -16,6 +16,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   magnifier the retouch canvas no longer has.
 
 ### Fixed
+- Fix conflicting onnxruntime requirements for `pip install openfocus` on
+  Intel macOS with Python 3.10, 3.11 or 3.13.
 - Prevent an occasional crash at the start of a RAW render. The render
   process's decode threads could each create the settings store at the same
   moment the first time they read RAW develop settings, which could corrupt
