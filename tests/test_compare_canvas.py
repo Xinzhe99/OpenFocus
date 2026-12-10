@@ -340,10 +340,13 @@ def test_detail_missing_pixels_never_shift_the_requested_crop(host, qapp, region
 
 
 def test_detail_label_keeps_method_tail_on_narrow_canvas(host, qapp):
-    from PyQt6.QtGui import QFontMetrics, QImage
+    from PyQt6.QtGui import QFont, QFontMetrics, QImage
 
     def label_bytes(title, size):
         canvas = DetailCanvas(title, host)
+        font = QFont(canvas.font())
+        font.setPointSize(20)
+        canvas.setFont(font)
         canvas.setFixedSize(size, size)
         host.show()
         canvas.show()
@@ -362,7 +365,7 @@ def test_detail_label_keeps_method_tail_on_narrow_canvas(host, qapp):
     # the trailing A/B/C distinguishable instead of truncating all three
     # to the same right-elided prefix.
     narrow = {suffix: label_bytes(f"OpenFocus - {suffix}", 160)[1] for suffix in "ABC"}
-    assert narrow["A"] != narrow["B"] != narrow["C"]
+    assert len(set(narrow.values())) == 3
     # At the default width the full title fits without elision.
     metrics = QFontMetrics(DetailCanvas("OpenFocus - A", host).font())
     title = "OpenFocus - A"
