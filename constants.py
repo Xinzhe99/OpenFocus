@@ -1,4 +1,4 @@
-APP_VERSION = "2.1.6"
+APP_VERSION = "2.1.7"
 CLI_SUBCOMMANDS = frozenset(('ctl', 'gui', 'describe', 'version', 'recipe', 'retouch'))
 LANGUAGE_PACK_ORDER = ("en", "zh", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl", "ja")
 

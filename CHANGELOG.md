@@ -5,12 +5,31 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.7] - 2026-12-10
+
 ### Added
-- Ship native macOS Intel (x86-64) desktop builds alongside Apple Silicon:
-  separate DMG and portable ZIP assets, Intel update deltas, and matching
-  website downloads and `install.sh` support.
+- Ship native macOS Intel (x86-64) desktop builds alongside Apple Silicon
+  for the first time. Full DMG and portable ZIP downloads are available
+  with matching website downloads and `install.sh` support. Intel Macs
+  use the full package to update to this release.
+
+### Changed
+- Rendering and registration are faster, including ECC alignment, TIFF
+  loading, sensor repair and render post-processing. Precision defaults
+  to bit-exact. Pass `--precision fast` or set
+  `OPENFOCUS_PRECISION=fast` to enable approximate computing.
+- Method Compare opens with the preview taking most of the window. Drag
+  the splitter to give the settings more or less height. The settings
+  scroll independently with the common toolbar fixed above them. The
+  original image and A/B/C results sit side by side when they fit.
+- OpenFocus 2.1.6 installations on Windows x64, macOS with Apple silicon
+  and Linux x86-64 can update to this release with a smaller in-app
+  download. The full package is downloaded when the smaller update
+  cannot be used.
 
 ### Fixed
+- Zooming out on the main canvas preserves the point under the cursor
+  after panning.
 - Require a valid SHA-256 before downloading an in-place update package.
 - Fix conflicting onnxruntime requirements for `pip install openfocus` on
   Intel macOS with Python 3.10, 3.11 or 3.13.

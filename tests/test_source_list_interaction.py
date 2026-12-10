@@ -876,7 +876,9 @@ def test_real_window_1000_frames_swipe_select_and_batch_check_performance(contro
     window.image_icc_profiles = [b""] * count
     window.excluded_frames = set()
     window.current_display_index = 0
-    manager.update_file_list(names, [QPixmap()] * count)
+    thumbnail = QPixmap(16, 16)
+    thumbnail.fill(Qt.GlobalColor.darkGray)
+    manager.update_file_list(names, [thumbnail] * count)
     QApplication.processEvents()
 
     row_changes: list[int] = []

@@ -128,6 +128,65 @@ def _image(shape=(320, 420, 3)):
     return np.full(shape, 140, np.uint8)
 
 
+@pytest.fixture(autouse=True)
+def _watermark_hierarchies_die_on_gui_thread(qapp, monkeypatch):
+    """Destroy this test's dialog hierarchies explicitly on the GUI thread.
+
+    Hold strong references to the _DialogHost/WatermarkDialog pairs created
+    here; tests drop them without closing, leaving a Python cycle for the
+    cyclic GC to reclaim on an arbitrary thread. Teardown rejects the
+    dialogs, waits for their workers to exit, then deleteLater-flushes the
+    survivors, skipping objects the test already destroyed.
+    """
+    from PyQt6 import sip
+    from PyQt6.QtCore import QEvent
+
+    from dialogs.watermark import WatermarkDialog
+
+    hosts, dialogs = [], []
+
+    original_host_init = _DialogHost.__init__
+
+    def host_init(self, *args, **kwargs):
+        original_host_init(self, *args, **kwargs)
+        hosts.append(self)
+
+    monkeypatch.setattr(_DialogHost, "__init__", host_init)
+
+    original_dialog_init = WatermarkDialog.__init__
+
+    def dialog_init(self, *args, **kwargs):
+        original_dialog_init(self, *args, **kwargs)
+        dialogs.append(self)
+
+    monkeypatch.setattr(WatermarkDialog, "__init__", dialog_init)
+    yield
+
+    live_dialogs = [dialog for dialog in dialogs if not sip.isdeleted(dialog)]
+    for dialog in live_dialogs:
+        if not sip.isdeleted(dialog):
+            dialog.reject()
+
+    def workers_clear():
+        for dialog in live_dialogs:
+            if sip.isdeleted(dialog):
+                continue
+            for worker in (dialog._pixel_worker, dialog._region_worker):
+                if worker is not None and not sip.isdeleted(worker):
+                    return False
+        return True
+
+    _wait_watermark(qapp, workers_clear)
+    for dialog in live_dialogs:
+        if not sip.isdeleted(dialog):
+            dialog.deleteLater()
+            qapp.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
+    for host in hosts:
+        if not sip.isdeleted(host):
+            host.deleteLater()
+            qapp.sendPostedEvents(host, QEvent.Type.DeferredDelete)
+
+
 def _wait_watermark(qapp, predicate):
     from time import monotonic
     from PyQt6.QtTest import QTest
