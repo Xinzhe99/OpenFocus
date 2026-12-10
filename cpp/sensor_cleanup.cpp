@@ -192,18 +192,23 @@ void eval_sites_typed(const T* image, int64_t h, int64_t w,
                 if (use_median7) {
                     const int64_t cr = std::clamp<int64_t>(r, 3, h - 4);
                     const int64_t cc = std::clamp<int64_t>(c, 3, w - 4);
-                    uint8_t patch[49];
-                    int k = 0;
+                    const int center_high = high_byte(image[center_offset + ch]);
+                    // hot/cold only need the 25th smallest value against the
+                    // center, so count tails instead of sorting the 7x7 patch.
+                    const int hot_level = center_high - 32;
+                    const int cold_level = center_high + 32;
+                    int hot_count = 0;
+                    int cold_count = 0;
                     for (int dy = -3; dy <= 3; ++dy) {
                         const T* rowp = image + ((cr + dy) * w) * pc + ch;
                         for (int dx = -3; dx <= 3; ++dx) {
-                            patch[k++] = static_cast<uint8_t>(high_byte(rowp[(cc + dx) * pc]));
+                            const int v = high_byte(rowp[(cc + dx) * pc]);
+                            hot_count += v <= hot_level;
+                            cold_count += v >= cold_level;
                         }
                     }
-                    std::nth_element(patch, patch + 24, patch + 49);
-                    const int diff = high_byte(image[center_offset + ch]) - static_cast<int>(patch[24]);
-                    hot = diff >= 32;
-                    cold = diff <= -32;
+                    hot = hot_count >= 25;
+                    cold = cold_count >= 25;
                 }
                 if (!use_median7 || is_u16) {
                     int max_nbr = 0;
@@ -553,7 +558,366 @@ SensorComponents sensor_filter_components(const int64_t* sites, int64_t count,
     }
     return result;
 }
+namespace {
 
+void eval_frame_sites(const SensorFrameView& frame, const int64_t* sites, int64_t count,
+                      int channels, int color_channels, bool use_median7,
+                      bool high_byte_diff, int num_threads, uint8_t* out) {
+    if (count <= 0) {
+        return;
+    }
+    if (frame.is_u16) {
+        eval_sites_typed<uint16_t>(static_cast<const uint16_t*>(frame.data), frame.height,
+                                   frame.width, sites, count, channels, frame.pixel_channels,
+                                   color_channels, use_median7, high_byte_diff, num_threads, out);
+    } else {
+        eval_sites_typed<uint8_t>(static_cast<const uint8_t*>(frame.data), frame.height,
+                                  frame.width, sites, count, channels, frame.pixel_channels,
+                                  color_channels, use_median7, high_byte_diff, num_threads, out);
+    }
+}
+
+struct SingleCandidate {
+    int64_t site = 0;
+    uint8_t hot = 0;
+    uint8_t cold = 0;
+};
+
+struct ClusterCandidate {
+    int64_t y0 = 0;
+    int64_t y1 = 0;
+    int64_t x0 = 0;
+    int64_t x1 = 0;
+    int64_t bh = 0;
+    int64_t bw = 0;
+    int64_t mask_r = 0;
+    int64_t mask_c = 0;
+    std::vector<uint8_t> mask;
+    std::vector<uint8_t> ring;
+    std::array<bool, 3> hot{};
+    std::array<bool, 3> cold{};
+    std::vector<int64_t> payload;
+};
+
+}  // namespace
+
+SensorVerifyResult sensor_verify_candidates(
+    const std::vector<SensorFrameView>& frames, const int64_t* sites, int64_t count,
+    int channels, int color_channels, bool use_median7, int min_votes, int num_threads) {
+    SensorVerifyResult result;
+    if (count <= 0 || frames.empty()) {
+        return result;
+    }
+    const int64_t height = frames.front().height;
+    const int64_t width = frames.front().width;
+    if (height <= 0 || width <= 0) {
+        throw std::invalid_argument("sensor frames must be non-empty");
+    }
+    if (channels < 1 || channels > 3) {
+        throw std::invalid_argument("sensor channel count must be 1..3");
+    }
+    if (use_median7 && (height < 7 || width < 7)) {
+        throw std::invalid_argument("median7 requires frames of at least 7x7");
+    }
+    for (const auto& frame : frames) {
+        if (frame.height != height || frame.width != width) {
+            throw std::invalid_argument("sensor frames must share one resolution");
+        }
+        if (frame.pixel_channels < channels) {
+            throw std::invalid_argument("sensor frame has fewer planes than requested channels");
+        }
+    }
+    // Aggregate polarity votes. A site is dropped as soon as even perfect
+    // agreement on the remaining frames cannot reach min_votes (exact pruning).
+    std::vector<uint32_t> votes(static_cast<size_t>(count * 6), 0);
+    std::vector<uint8_t> flags(static_cast<size_t>(count));
+    std::vector<int64_t> order(static_cast<size_t>(count));
+    std::iota(order.begin(), order.end(), 0);
+    std::vector<int64_t> frame_sites(static_cast<size_t>(count));
+    for (size_t f = 0; f < frames.size(); ++f) {
+        const int64_t current = static_cast<int64_t>(order.size());
+        for (int64_t i = 0; i < current; ++i) {
+            frame_sites[static_cast<size_t>(i)] = sites[order[static_cast<size_t>(i)]];
+        }
+        eval_frame_sites(frames[f], frame_sites.data(), current, channels, color_channels,
+                         use_median7, false, num_threads, flags.data());
+        parallel_bands(current, 1024, num_threads, [&](int64_t b0, int64_t b1) {
+            for (int64_t i = b0; i < b1; ++i) {
+                const uint8_t fbits = flags[static_cast<size_t>(i)];
+                if (!fbits) {
+                    continue;
+                }
+                uint32_t* row = votes.data() + static_cast<size_t>(order[static_cast<size_t>(i)]) * 6;
+                for (int bit = 0; bit < 6; ++bit) {
+                    if ((fbits >> bit) & 1u) {
+                        ++row[bit];
+                    }
+                }
+            }
+        });
+        const int64_t remaining = static_cast<int64_t>(frames.size()) - 1 - static_cast<int64_t>(f);
+        if (remaining > 0) {
+            int64_t kept = 0;
+            for (int64_t i = 0; i < current; ++i) {
+                const uint32_t* row = votes.data() + static_cast<size_t>(order[static_cast<size_t>(i)]) * 6;
+                uint32_t best = 0;
+                for (int bit = 0; bit < 6; ++bit) {
+                    best = std::max(best, row[bit]);
+                }
+                if (static_cast<int64_t>(best) + remaining >= min_votes) {
+                    order[static_cast<size_t>(kept++)] = order[static_cast<size_t>(i)];
+                }
+            }
+            order.resize(static_cast<size_t>(kept));
+        }
+    }
+    // Active candidates: at least one polarity bit reached min_votes.
+    std::vector<int64_t> active_sites;
+    std::vector<uint8_t> active_hot;
+    std::vector<uint8_t> active_cold;
+    active_sites.reserve(static_cast<size_t>(count));
+    for (int64_t i = 0; i < count; ++i) {
+        const uint32_t* row = votes.data() + static_cast<size_t>(i) * 6;
+        uint8_t hot = 0;
+        uint8_t cold = 0;
+        for (int ch = 0; ch < 3; ++ch) {
+            if (row[2 * ch] >= static_cast<uint32_t>(min_votes)) {
+                hot = static_cast<uint8_t>(hot | (1u << ch));
+            }
+            if (row[2 * ch + 1] >= static_cast<uint32_t>(min_votes)) {
+                cold = static_cast<uint8_t>(cold | (1u << ch));
+            }
+        }
+        if (hot | cold) {
+            active_sites.push_back(sites[i]);
+            active_hot.push_back(hot);
+            active_cold.push_back(cold);
+        }
+    }
+    if (active_sites.empty()) {
+        return result;
+    }
+    const SensorComponents comps = sensor_filter_components(
+        active_sites.data(), static_cast<int64_t>(active_sites.size()), height, width);
+    const int64_t raw_limit = std::max<int64_t>(1, (height * width) / 2);
+    int64_t raw_total = 0;
+    std::vector<SingleCandidate> singles;
+    std::vector<ClusterCandidate> clusters;
+    const int64_t comp_count = static_cast<int64_t>(comps.offsets.size()) - 1;
+    for (int64_t k = 0; k < comp_count; ++k) {
+        const int64_t begin = comps.offsets[static_cast<size_t>(k)];
+        const int64_t end = comps.offsets[static_cast<size_t>(k + 1)];
+        uint8_t hot = 0;
+        uint8_t cold = 0;
+        for (int64_t j = begin; j < end; ++j) {
+            const int64_t pos = comps.indices[static_cast<size_t>(j)];
+            hot = static_cast<uint8_t>(hot | active_hot[static_cast<size_t>(pos)]);
+            cold = static_cast<uint8_t>(cold | active_cold[static_cast<size_t>(pos)]);
+        }
+        if (hot & cold) {
+            continue;
+        }
+        raw_total += end - begin;
+        if (raw_total > raw_limit) {
+            return result;
+        }
+        if (end - begin == 1) {
+            singles.push_back({active_sites[static_cast<size_t>(comps.indices[static_cast<size_t>(begin)])],
+                               hot, cold});
+            continue;
+        }
+        ClusterCandidate cand;
+        const int64_t min_r = comps.min_r[static_cast<size_t>(k)];
+        const int64_t max_r = comps.max_r[static_cast<size_t>(k)];
+        const int64_t min_c = comps.min_c[static_cast<size_t>(k)];
+        const int64_t max_c = comps.max_c[static_cast<size_t>(k)];
+        cand.bh = max_r - min_r + 1;
+        cand.bw = max_c - min_c + 1;
+        cand.mask_r = min_r;
+        cand.mask_c = min_c;
+        cand.mask.assign(static_cast<size_t>(cand.bh * cand.bw), 0);
+        for (int64_t j = begin; j < end; ++j) {
+            const int64_t site = active_sites[static_cast<size_t>(comps.indices[static_cast<size_t>(j)])];
+            cand.mask[static_cast<size_t>((site / width - min_r) * cand.bw + (site % width - min_c))] = 1;
+            cand.payload.push_back(site);
+        }
+        cand.y0 = std::max<int64_t>(0, min_r - 1);
+        cand.y1 = std::min<int64_t>(height, max_r + 2);
+        cand.x0 = std::max<int64_t>(0, min_c - 1);
+        cand.x1 = std::min<int64_t>(width, max_c + 2);
+        const int64_t pad_h = cand.y1 - cand.y0;
+        const int64_t pad_w = cand.x1 - cand.x0;
+        cand.ring.assign(static_cast<size_t>(pad_h * pad_w), 0);
+        for (int64_t j = begin; j < end; ++j) {
+            const int64_t site = active_sites[static_cast<size_t>(comps.indices[static_cast<size_t>(j)])];
+            const int64_t r = site / width;
+            const int64_t c = site % width;
+            for (int step = 0; step < 8; ++step) {
+                const int64_t nr = r + kNeighborDy[step];
+                const int64_t nc = c + kNeighborDx[step];
+                if (nr < 0 || nr >= height || nc < 0 || nc >= width) {
+                    continue;
+                }
+                if (nr >= min_r && nr <= max_r && nc >= min_c && nc <= max_c
+                        && cand.mask[static_cast<size_t>((nr - min_r) * cand.bw + (nc - min_c))]) {
+                    continue;
+                }
+                cand.ring[static_cast<size_t>((nr - cand.y0) * pad_w + (nc - cand.x0))] = 1;
+            }
+        }
+        cand.hot = {static_cast<bool>(hot & 1u), static_cast<bool>(hot & 2u), static_cast<bool>(hot & 4u)};
+        cand.cold = {static_cast<bool>(cold & 1u), static_cast<bool>(cold & 2u), static_cast<bool>(cold & 4u)};
+        clusters.push_back(std::move(cand));
+    }
+    // Isolated singles: nbr3 flags per frame, counted against their polarity bits.
+    const int64_t single_count = static_cast<int64_t>(singles.size());
+    if (single_count > 0) {
+        std::vector<int64_t> single_sites(static_cast<size_t>(single_count));
+        std::vector<uint8_t> single_hot(static_cast<size_t>(single_count));
+        std::vector<uint8_t> single_cold(static_cast<size_t>(single_count));
+        for (int64_t i = 0; i < single_count; ++i) {
+            single_sites[static_cast<size_t>(i)] = singles[static_cast<size_t>(i)].site;
+            single_hot[static_cast<size_t>(i)] = singles[static_cast<size_t>(i)].hot;
+            single_cold[static_cast<size_t>(i)] = singles[static_cast<size_t>(i)].cold;
+        }
+        std::vector<uint32_t> single_votes(static_cast<size_t>(single_count * 6), 0);
+        std::vector<uint8_t> single_flags(static_cast<size_t>(single_count));
+        for (const auto& frame : frames) {
+            eval_frame_sites(frame, single_sites.data(), single_count, channels, 3, false,
+                             true, num_threads, single_flags.data());
+            parallel_bands(single_count, 512, num_threads, [&](int64_t b0, int64_t b1) {
+                for (int64_t i = b0; i < b1; ++i) {
+                    const uint8_t f = single_flags[static_cast<size_t>(i)];
+                    if (!f) {
+                        continue;
+                    }
+                    const uint8_t hot = single_hot[static_cast<size_t>(i)];
+                    const uint8_t cold = single_cold[static_cast<size_t>(i)];
+                    uint32_t* row = single_votes.data() + static_cast<size_t>(i) * 6;
+                    for (int ch = 0; ch < 3; ++ch) {
+                        if (((hot >> ch) & 1u) && ((f >> (2 * ch)) & 1u)) {
+                            ++row[2 * ch];
+                        }
+                        if (((cold >> ch) & 1u) && ((f >> (2 * ch + 1)) & 1u)) {
+                            ++row[2 * ch + 1];
+                        }
+                    }
+                }
+            });
+        }
+        for (int64_t i = 0; i < single_count; ++i) {
+            const uint32_t* row = single_votes.data() + static_cast<size_t>(i) * 6;
+            uint32_t best = 0;
+            for (int bit = 0; bit < 6; ++bit) {
+                best = std::max(best, row[bit]);
+            }
+            if (best >= static_cast<uint32_t>(min_votes)) {
+                result.isolated.push_back(single_sites[static_cast<size_t>(i)]);
+            }
+        }
+    }
+    // Compact clusters: per frame, the component must stand out from its ring
+    // for at least one active polarity mode.
+    const int64_t cluster_count = static_cast<int64_t>(clusters.size());
+    if (cluster_count > 0) {
+        std::vector<uint8_t> kept(static_cast<size_t>(cluster_count), 0);
+        parallel_bands(cluster_count, 1, num_threads, [&](int64_t b0, int64_t b1) {
+            for (int64_t idx = b0; idx < b1; ++idx) {
+                const ClusterCandidate& cand = clusters[static_cast<size_t>(idx)];
+                std::vector<int> mode_ch;
+                std::vector<uint8_t> mode_hot;
+                for (int ch = 0; ch < 3; ++ch) {
+                    if (cand.hot[static_cast<size_t>(ch)]) {
+                        mode_ch.push_back(ch);
+                        mode_hot.push_back(1);
+                    }
+                    if (cand.cold[static_cast<size_t>(ch)]) {
+                        mode_ch.push_back(ch);
+                        mode_hot.push_back(0);
+                    }
+                }
+                bool ring_present = false;
+                for (uint8_t v : cand.ring) {
+                    if (v) {
+                        ring_present = true;
+                        break;
+                    }
+                }
+                if (mode_ch.empty() || !ring_present) {
+                    continue;
+                }
+                std::vector<int> counts(mode_ch.size(), 0);
+                const int64_t pad_w = cand.x1 - cand.x0;
+                for (const auto& frame : frames) {
+                    const int64_t pc = frame.pixel_channels;
+                    for (size_t m = 0; m < mode_ch.size(); ++m) {
+                        const int plane = channels == 1 ? 0 : mode_ch[m];
+                        const uint8_t* base8 = static_cast<const uint8_t*>(frame.data) + plane;
+                        const uint16_t* base16 = static_cast<const uint16_t*>(frame.data) + plane;
+                        auto at = [&](int64_t y, int64_t x) -> int {
+                            const int64_t offset = (y * width + x) * pc;
+                            return frame.is_u16 ? static_cast<int>(base16[offset])
+                                                : static_cast<int>(base8[offset]);
+                        };
+                        int comp_min = std::numeric_limits<int>::max();
+                        int comp_max = std::numeric_limits<int>::min();
+                        for (int64_t yy = 0; yy < cand.bh; ++yy) {
+                            for (int64_t xx = 0; xx < cand.bw; ++xx) {
+                                if (!cand.mask[static_cast<size_t>(yy * cand.bw + xx)]) {
+                                    continue;
+                                }
+                                const int v = at(cand.mask_r + yy, cand.mask_c + xx);
+                                comp_min = std::min(comp_min, v);
+                                comp_max = std::max(comp_max, v);
+                            }
+                        }
+                        int ring_min = std::numeric_limits<int>::max();
+                        int ring_max = std::numeric_limits<int>::min();
+                        for (int64_t yy = 0; yy < cand.y1 - cand.y0; ++yy) {
+                            for (int64_t xx = 0; xx < pad_w; ++xx) {
+                                if (!cand.ring[static_cast<size_t>(yy * pad_w + xx)]) {
+                                    continue;
+                                }
+                                const int v = at(cand.y0 + yy, cand.x0 + xx);
+                                ring_min = std::min(ring_min, v);
+                                ring_max = std::max(ring_max, v);
+                            }
+                        }
+                        const int a_val = mode_hot[m] ? comp_max : ring_min;
+                        const int b_val = mode_hot[m] ? ring_max : comp_min;
+                        const bool hit = frame.is_u16
+                            ? (a_val - b_val >= 32 * 257 || ((a_val >> 8) - (b_val >> 8) >= 32))
+                            : (a_val - b_val >= 32);
+                        if (hit) {
+                            ++counts[m];
+                        }
+                    }
+                }
+                int best = 0;
+                for (int v : counts) {
+                    best = std::max(best, v);
+                }
+                if (best >= min_votes) {
+                    kept[static_cast<size_t>(idx)] = 1;
+                }
+            }
+        });
+        for (int64_t idx = 0; idx < cluster_count; ++idx) {
+            if (!kept[static_cast<size_t>(idx)]) {
+                continue;
+            }
+            const std::vector<int64_t>& payload = clusters[static_cast<size_t>(idx)].payload;
+            result.cluster.insert(result.cluster.end(), payload.begin(), payload.end());
+        }
+    }
+    std::sort(result.isolated.begin(), result.isolated.end());
+    std::sort(result.cluster.begin(), result.cluster.end());
+    const int64_t max_total = std::max<int64_t>(1, (height * width) / 10);
+    if (static_cast<int64_t>(result.isolated.size() + result.cluster.size()) > max_total) {
+        return SensorVerifyResult{};
+    }
+    return result;
+}
 void sensor_repair_frame(const void* src, void* dst, int64_t height, int64_t width,
                          int pixel_channels, int channels, bool is_u16,
                          const int64_t* isolated, int64_t isolated_count,

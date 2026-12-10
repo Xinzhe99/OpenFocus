@@ -55,4 +55,29 @@ void sensor_repair_frame(const void* src, void* dst, int64_t height, int64_t wid
                          const void* isolated_mask, bool isolated_mask_u16,
                          int radius, int num_threads);
 
+// One frame handed to the batched candidate verification.
+struct SensorFrameView {
+    const void* data = nullptr;
+    int64_t height = 0;
+    int64_t width = 0;
+    int pixel_channels = 1;
+    bool is_u16 = false;
+};
+
+// Cross-frame verdict for defect candidates: confirmed isolated single pixels
+// and confirmed compact clusters, both sorted ascending.
+struct SensorVerifyResult {
+    std::vector<int64_t> isolated;
+    std::vector<int64_t> cluster;
+};
+
+// Verify defect candidates in one batched pass. `sites` holds sorted unique
+// flat pixel indices; each frame is (height, width, pixel_channels). Votes are
+// accumulated per polarity bit across frames, candidates are split into the
+// compact-cluster contract, and isolated points and clusters are kept only
+// when enough frames agree. Mirrors the Python sparse filter exactly.
+SensorVerifyResult sensor_verify_candidates(
+    const std::vector<SensorFrameView>& frames, const int64_t* sites, int64_t count,
+    int channels, int color_channels, bool use_median7, int min_votes, int num_threads);
+
 }

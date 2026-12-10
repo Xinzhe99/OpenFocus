@@ -1856,6 +1856,42 @@ void sensor_repair_frame_py(
     }
 }
 
+std::tuple<nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>,
+           nb::ndarray<nb::numpy, int64_t, nb::ndim<1>>>
+sensor_verify_candidates_py(
+    nb::list frames,
+    nb::ndarray<const int64_t, nb::ro, nb::ndim<1>, nb::c_contig, nb::device::cpu> sites,
+    int64_t channels, int64_t color_channels, bool use_median7,
+    int64_t min_votes, int64_t num_threads) {
+    std::vector<openfocus::SensorFrameView> views;
+    views.reserve(static_cast<size_t>(frames.size()));
+    for (nb::handle item : frames) {
+        ConstAnyCpuArray frame = nb::cast<ConstAnyCpuArray>(item);
+        if (frame.ndim() < 2 || frame.ndim() > 3) {
+            throw std::invalid_argument("sensor frame must be 2-D or 3-D");
+        }
+        if (!packed_strides(frame)) {
+            throw std::invalid_argument("sensor frame must be C-contiguous");
+        }
+        openfocus::SensorFrameView view;
+        view.data = frame.data();
+        view.height = static_cast<int64_t>(frame.shape(0));
+        view.width = static_cast<int64_t>(frame.shape(1));
+        view.pixel_channels = frame.ndim() == 3 ? static_cast<int>(frame.shape(2)) : 1;
+        view.is_u16 = cpu_array_is_u16(frame, "sensor frame");
+        views.push_back(view);
+    }
+    openfocus::SensorVerifyResult result;
+    {
+        nb::gil_scoped_release release;
+        result = openfocus::sensor_verify_candidates(
+            views, sites.data(), static_cast<int64_t>(sites.shape(0)),
+            static_cast<int>(channels), static_cast<int>(color_channels), use_median7,
+            static_cast<int>(min_votes), static_cast<int>(num_threads));
+    }
+    return {numpy_1d(std::move(result.isolated)), numpy_1d(std::move(result.cluster))};
+}
+
 NB_MODULE(_openfocus_native, m) {
     m.doc() = "OpenFocus C++17 native compute kernels";
     m.def("abi_version", []() { return kAbiVersion; });
@@ -2169,6 +2205,10 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("src"), nb::arg("dst"), nb::arg("isolated_rc").none(),
           nb::arg("cluster_rc").none(), nb::arg("bad_mask").none(),
           nb::arg("radius"), nb::arg("num_threads"), nb::arg("isolated_mask").none());
+    m.def("sensor_verify_candidates_cpp", &sensor_verify_candidates_py,
+          nb::arg("frames"), nb::arg("candidate_sites"), nb::arg("channels"),
+          nb::arg("color_channels"), nb::arg("use_median7"), nb::arg("min_votes"),
+          nb::arg("num_threads"));
     m.def("_shutdown_thread_pool", &openfocus::shutdown_thread_pool);
     try {
         nb::module_::import_("atexit").attr("register")(m.attr("_shutdown_thread_pool"));

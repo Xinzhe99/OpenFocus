@@ -291,6 +291,9 @@ def _make_fake_merge():
     m._merge_src_bytes = 0
     m._merge_u16_depth = False
     m._merge_needs_drain = False
+    m.device_ingest = m.device_epilogue = None
+    m._device_work = m._device_codes = m._device_base = None
+    m._device_epi = m._device_out = None
     m.acquire = lambda should_cancel=None: None
     m.release = lambda: None
     return m

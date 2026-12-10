@@ -525,6 +525,8 @@ def test_dense_many_isolated_defects_bounded_memory_and_exact_repair(monkeypatch
 
     requests = []
     monkeypatch.setattr(resource_policy, 'require_memory', lambda n, *_a, **_k: requests.append(n))
+    from utils import sensor_cleanup
+    monkeypatch.setattr(sensor_cleanup, '_NATIVE_SPARSE_DEFECT_FACTOR', 1)
 
     frames = []
     for _ in range(4):

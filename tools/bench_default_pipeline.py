@@ -13,11 +13,20 @@ Usage::
         --methods openfocus_a openfocus_b openfocus_c --repeat 3
     python tools/bench_default_pipeline.py --waterfall --with-ecc --with-settings --quick
 
+    python tools/bench_default_pipeline.py --memory-ring --sizes 1024x768 --dtype uint16
+    python tools/bench_default_pipeline.py --memory-ring --ring-frames 12 --sizes 7680x4320 --with-disk
+
 ``--sizes`` is ``WIDTHxHEIGHT``.  When ``--sizes`` and ``--frames`` have the
 same length they are paired, otherwise their cartesian product is used.
 Large stacks are streamed to temporary TIFF files (and passed to the pipeline
 as a directory) so the benchmark itself never holds an 8K x 100 stack in RAM;
 the temporary directory is removed afterwards.
+``--memory-ring`` measures pure compute instead of I/O: it keeps an in-memory
+ring of frames (default 8, shrunk to the memory budget; ``--ring-frames``
+overrides it and is refused when it would not fit) and feeds that ring through
+the pipeline ``--cycles`` times (default 100) with no disk I/O.
+``--with-disk`` additionally runs the regular disk-streamed benchmark for
+``--sizes``/``--frames``.
 
 ``--waterfall`` profiles a render stage by stage instead of reporting a
 single wall time.  It runs two scenarios per method/backend: a warm
@@ -70,6 +79,15 @@ QUICK_REPEAT = 2
 FULL_SIZES = ("1920x1080", "3840x2160", "7680x4320")
 FULL_FRAMES = (16, 50, 100)
 FULL_REPEAT = 1
+RING_DEFAULT_FRAMES = 8
+RING_DEFAULT_CYCLES = 100
+RING_WARMUP_CYCLES = 1
+# The ring template is generated at a bounded edge and upscaled: an 8K
+# float32 template would otherwise cost hundreds of MB of setup scratch.
+_RING_TEMPLATE_MAX_EDGE = 1920
+_RING_BAND = 0.10
+# Kept free beside the ring so the machine never starts swapping.
+_RING_SYSTEM_RESERVE_BYTES = 512 * 1024 ** 2
 
 WATERFALL_STAGES = (
     "io_decode_ms", "host_alloc_and_hash_ms", "gpu_program_init_ms", "defect_detect_ms",
@@ -140,6 +158,11 @@ def _current_rss() -> int:
         return int(usage * (1024 if sys.platform != "darwin" else 1))
     except Exception:
         return 0
+
+
+def _format_bytes(value) -> str:
+    value = float(value)
+    return f"{value / 1024 ** 2:.1f} MB" if value < 1024 ** 3 else f"{value / 1024 ** 3:.2f} GB"
 
 
 class PeakRss:
@@ -247,6 +270,120 @@ def _prepare_stack(height: int, width: int, count: int, dtype: np.dtype, seed: i
 
 
 # --------------------------------------------------------------------------
+# Memory ring: resident frames cycled through the pipeline (no disk I/O)
+# --------------------------------------------------------------------------
+def _ring_template(height: int, width: int):
+    """Return ``(base, depth)`` for the resident ring frames.
+
+    The texture/depth model matches ``_stream_stack`` but is generated at a
+    bounded resolution and upscaled, so 8K setup needs a few hundred MB rather
+    than a few GB of float32 scratch.
+    """
+    import cv2
+    scale = min(1.0, _RING_TEMPLATE_MAX_EDGE / max(height, width))
+    gh, gw = max(1, int(round(height * scale))), max(1, int(round(width * scale)))
+    texture, depth = make_texture(gh, gw), make_depth(gh, gw)
+    if (gh, gw) != (height, width):
+        texture = cv2.resize(texture, (width, height), interpolation=cv2.INTER_CUBIC)
+        depth = cv2.resize(depth, (width, height), interpolation=cv2.INTER_LINEAR)
+    base = np.clip(texture, 0, 255).astype(np.uint8)
+    del texture
+    return base, np.ascontiguousarray(depth, dtype=np.float32)
+
+
+def _fill_ring_frame(slot: np.ndarray, base: np.ndarray, depth: np.ndarray, z: float) -> None:
+    """Write one focus-band frame: sharp where ``depth == z``, blurred elsewhere."""
+    blurred = _blur_level(base, _MAX_BLUR_SIGMA * (0.25 + 0.75 * abs(2.0 * z - 1.0)))
+    weight = np.exp(-((depth - z) ** 2) / (2.0 * _RING_BAND ** 2)).astype(np.float32)
+    inverse = 1.0 - weight
+    channel = np.empty(depth.shape, np.float32)
+    for index in range(3):
+        np.multiply(blurred[..., index], inverse, out=channel)
+        channel += base[..., index] * weight
+        np.clip(channel, 0, 255, out=channel)
+        if slot.dtype == np.uint16:
+            channel *= 257
+        slot[..., index] = channel
+
+
+def _build_ring(height: int, width: int, count: int, dtype: np.dtype) -> list:
+    """Allocate the resident ring and fill it with a deterministic focus stack."""
+    base, depth = _ring_template(height, width)
+    ring = []
+    try:
+        for z in np.linspace(0, 1, count):
+            slot = np.empty((height, width, 3), dtype)
+            _fill_ring_frame(slot, base, depth, float(z))
+            ring.append(slot)
+    except BaseException:
+        ring.clear()
+        raise
+    finally:
+        del base, depth
+        gc.collect()
+    return ring
+
+
+def _ring_plan(height: int, width: int, dtype: np.dtype, requested_frames) -> dict:
+    """Decide the ring size, refusing sizes that would push the machine into swap.
+
+    The budget is physical free memory minus a fixed safety margin.  It has to
+    cover the resident ring, the pipeline working set for one cycle and the
+    setup scratch used while generating the ring.
+    """
+    from core import resource_policy
+    from core.multi_focus_fusion import estimate_peak_bytes
+
+    itemsize = np.dtype(dtype).itemsize
+    pixels = int(height) * int(width)
+    frame_bytes = pixels * 3 * itemsize
+    snapshot = resource_policy.probe_memory()
+    available = int(snapshot.available_ram)
+    budget = max(0, available - _RING_SYSTEM_RESERVE_BYTES) if available else 0
+    probe = np.broadcast_to(np.zeros((1, 1, 3), dtype), (height, width, 3))
+    pipeline_peak = max(estimate_peak_bytes(method, [probe] * RING_DEFAULT_FRAMES,
+                                           height=height, width=width) for method in METHODS)
+    template_peak = pixels * 3 * 4 + pixels * 3
+    generation_scratch = 2 * frame_bytes + 3 * pixels * 4
+    setup_bytes = max(template_peak, generation_scratch)
+    peak_extra = max(pipeline_peak, setup_bytes)
+    plan = {
+        "frame_bytes": frame_bytes, "requested_frames": requested_frames,
+        "adaptive": requested_frames is None, "pipeline_peak_bytes": int(pipeline_peak),
+        "setup_bytes": int(setup_bytes), "available_ram_bytes": available,
+        "ram_budget_bytes": budget,
+    }
+    if not available:
+        count = requested_frames or RING_DEFAULT_FRAMES
+        print("warning: available memory could not be probed; the ring size is not verified",
+              file=sys.stderr)
+        plan.update(ring_frames=count, ring_bytes=count * frame_bytes, verified=False)
+        return plan
+    headroom = max(0, budget - peak_extra)
+    if requested_frames is not None:
+        if requested_frames * frame_bytes > headroom:
+            raise SystemExit(
+                f"memory ring does not fit: {requested_frames} frames x {_format_bytes(frame_bytes)} = "
+                f"{_format_bytes(requested_frames * frame_bytes)} requested, but only {_format_bytes(headroom)} "
+                f"is available after reserving {_format_bytes(peak_extra)} for the pipeline or ring setup "
+                f"(available {_format_bytes(available)}, "
+                f"budget {_format_bytes(budget)}, dtype {np.dtype(dtype).name}). Lower --ring-frames, "
+                f"use a smaller --dtype or --sizes, or free memory.")
+        count = requested_frames
+    else:
+        fits = headroom // frame_bytes
+        if fits < 2:
+            raise SystemExit(
+                f"memory ring does not fit: even 2 frames x {_format_bytes(frame_bytes)} exceeds the "
+                f"{_format_bytes(headroom)} left after reserving {_format_bytes(peak_extra)} for the pipeline "
+                f"or ring setup (available {_format_bytes(available)}, "
+                f"budget {_format_bytes(budget)}). Use a smaller --sizes or free memory.")
+        count = min(RING_DEFAULT_FRAMES, int(fits))
+    plan.update(ring_frames=count, ring_bytes=count * frame_bytes, verified=True)
+    return plan
+
+
+# --------------------------------------------------------------------------
 # Pipeline runs
 # --------------------------------------------------------------------------
 def _gpu_info() -> dict:
@@ -292,6 +429,97 @@ def _warmup(method: str, backend: str) -> None:
         MultiFocusFusion(algorithm=method, use_gpu=(backend == "gpu")).fuse(frames)
     except Exception:
         pass
+
+
+def _run_ring(method: str, backend: str, ring: list, cycles: int) -> dict:
+    """Cycle the resident ring through one pipeline, timing every cycle."""
+    from core.multi_focus_fusion import MultiFocusFusion
+
+    entry = {"method": method, "backend": backend, "cycles": cycles,
+             "warmup_cycles": RING_WARMUP_CYCLES}
+    times: list[float] = []
+    sampler, fusion = PeakRss(), None
+    try:
+        fusion = MultiFocusFusion(algorithm=method, use_gpu=(backend == "gpu"))
+        with sampler:
+            for _ in range(RING_WARMUP_CYCLES):
+                output = fusion.fuse(ring)
+                del output
+            for _ in range(cycles):
+                started = time.perf_counter()
+                output = fusion.fuse(ring)
+                times.append(time.perf_counter() - started)
+                del output
+        entry.update(sampler.report())
+        entry["cycles_completed"] = len(times)
+        entry["seconds_total"] = round(sum(times), 3)
+        entry["seconds_per_cycle"] = round(statistics.fmean(times), 4)
+        entry["ms_per_cycle"] = round(statistics.fmean(times) * 1000.0, 3)
+        entry["seconds_min"] = round(min(times), 4)
+        entry["seconds_median"] = round(statistics.median(times), 4)
+        entry["seconds_max"] = round(max(times), 4)
+        device = fusion.get_info().get("device", "")
+        entry["device"] = device
+        entry["status"] = "fallback" if backend == "gpu" and device == "CPU" else "ok"
+    except Exception as exc:  # noqa: BLE001 - a failed run is recorded, not fatal
+        entry.update(sampler.report())
+        entry["cycles_completed"] = len(times)
+        if times:
+            entry["seconds_total"] = round(sum(times), 3)
+            entry["seconds_per_cycle"] = round(statistics.fmean(times), 4)
+            entry["ms_per_cycle"] = round(statistics.fmean(times) * 1000.0, 3)
+        entry["status"] = "error"
+        entry["error"] = f"{type(exc).__name__}: {exc}"
+    return entry
+
+
+def _run_memory_ring(args, dtype: np.dtype, gpu: dict) -> dict:
+    """Measure pure compute by feeding a resident ring through the pipeline."""
+    if "gpu" in args.backends and not gpu["available"]:
+        print("OpenCL GPU is unavailable; skipping the gpu backend", file=sys.stderr)
+    backends = [backend for backend in args.backends if backend != "gpu" or gpu["available"]]
+    section = {"cycles": args.cycles, "warmup_cycles": RING_WARMUP_CYCLES,
+               "dtype": args.dtype, "sizes": [], "summary": []}
+    warmed: set[tuple[str, str]] = set()
+    for width, height in args.sizes:
+        plan = _ring_plan(height, width, dtype, args.ring_frames)
+        print(f"\nmemory ring {width}x{height} x{plan['ring_frames']} frames ({args.dtype}, "
+              f"{_format_bytes(plan['ring_bytes'])} resident; available "
+              f"{_format_bytes(plan['available_ram_bytes'])}, budget {_format_bytes(plan['ram_budget_bytes'])}, "
+              f"pipeline reserve {_format_bytes(plan['pipeline_peak_bytes'])}, setup "
+              f"{_format_bytes(plan['setup_bytes'])})")
+        ring = _build_ring(height, width, plan["ring_frames"], dtype)
+        try:
+            entries = []
+            print(f"  {'method':<12} {'backend':<8} {'cycles':>7} {'total s':>9} {'ms/cycle':>10} "
+                  f"{'min ms':>9} {'median ms':>10} status")
+            for method in args.methods:
+                for backend in backends:
+                    if (method, backend) not in warmed:
+                        _warmup(method, backend)
+                        warmed.add((method, backend))
+                    entry = _run_ring(method, backend, ring, args.cycles)
+                    entry.update({"ring_frames": plan["ring_frames"], "shape": [height, width],
+                                  "dtype": args.dtype, "ring_bytes": plan["ring_bytes"]})
+                    entries.append(entry)
+                    min_ms, median_ms = entry.get("seconds_min"), entry.get("seconds_median")
+                    print(f"  {method:<12} {backend:<8} {entry['cycles_completed']:>7} "
+                          f"{entry.get('seconds_total', 0.0):>9.3f} {entry.get('ms_per_cycle', 0.0):>10.3f} "
+                          f"{1000.0 * min_ms if min_ms is not None else 0.0:>9.3f} "
+                          f"{1000.0 * median_ms if median_ms is not None else 0.0:>10.3f} {entry['status']}"
+                          + (f"  {entry['error']}" if entry["status"] == "error" else ""), flush=True)
+                    gc.collect()
+            section["sizes"].append({"shape": [height, width], **plan, "runs": entries})
+            section["summary"].extend(
+                {"method": entry["method"], "backend": entry["backend"], "shape": [height, width],
+                 "ring_frames": plan["ring_frames"], "dtype": args.dtype,
+                 "cycles": entry["cycles_completed"], "ms_per_cycle": entry.get("ms_per_cycle"),
+                 "seconds_total": entry.get("seconds_total"), "status": entry["status"]}
+                for entry in entries if entry["status"] in ("ok", "fallback"))
+        finally:
+            del ring
+            gc.collect()
+    return section
 
 
 def _summarize(runs: list[dict]) -> list[dict]:
@@ -687,6 +915,14 @@ def _parse_args(argv=None):
                         help="waterfall: run the ECC registration pre-pass")
     parser.add_argument("--with-settings", action="store_true",
                         help="waterfall: enable exposure match, base frame 'first', output sharpen and auto defect repair")
+    parser.add_argument("--memory-ring", action="store_true",
+                        help="measure pure compute: cycle a resident in-memory frame ring through the pipeline (no disk I/O)")
+    parser.add_argument("--ring-frames", type=int, default=None,
+                        help="memory-ring: resident frame count (default: adaptive, at most 8; an explicit value must fit in RAM)")
+    parser.add_argument("--cycles", type=int, default=None,
+                        help=f"memory-ring: pipeline cycles over the resident ring (default {RING_DEFAULT_CYCLES})")
+    parser.add_argument("--with-disk", action="store_true",
+                        help="memory-ring: also run the regular disk-streamed benchmark for --sizes/--frames")
     args = parser.parse_args(argv)
     sizes_given, frames_given = args.sizes is not None, args.frames is not None
     full = bool(args.full)
@@ -697,6 +933,16 @@ def _parse_args(argv=None):
         parser.error("--repeat must be at least 1")
     if any(count < 1 for count in args.frames):
         parser.error("--frames values must be at least 1")
+    if args.waterfall and args.memory_ring:
+        parser.error("--waterfall and --memory-ring are separate modes")
+    if args.ring_frames is not None and args.ring_frames < 2:
+        parser.error("--ring-frames must be at least 2")
+    explicit_cycles = args.cycles is not None
+    args.cycles = RING_DEFAULT_CYCLES if args.cycles is None else args.cycles
+    if args.cycles < 1:
+        parser.error("--cycles must be at least 1")
+    if not args.memory_ring and (args.ring_frames is not None or args.with_disk or explicit_cycles):
+        parser.error("--ring-frames, --cycles and --with-disk require --memory-ring")
     args.waterfall_all_pairs = bool(sizes_given or frames_given)
     return args
 
@@ -728,6 +974,17 @@ def main(argv=None) -> int:
         },
         "runs": [],
     }
+
+    if args.memory_ring:
+        report["mode"] = "memory-ring"
+        report["config"].update({"ring_frames": args.ring_frames, "cycles": args.cycles,
+                                 "with_disk": args.with_disk})
+        report["memory_ring"] = _run_memory_ring(args, dtype, gpu)
+        if not args.with_disk:
+            report["summary"] = []
+            write_json(args.out, report)
+            print(f"\nwrote {args.out}")
+            return 0
 
     if args.waterfall:
         report["mode"] = "waterfall"

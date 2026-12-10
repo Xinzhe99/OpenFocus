@@ -1,6 +1,6 @@
 """Opt-in sensor-coordinate defect correction and mild spatial denoising."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from io import BytesIO
@@ -25,6 +25,7 @@ _DEFECT_TILE = 256
 _DEFECT_BATCH = 4096
 _VERIFY_CHUNK = 2048
 _SPARSE_DEFECT_LIMIT = 32768
+_NATIVE_SPARSE_DEFECT_FACTOR = 4
 _MAX_DEFECT_CLUSTER_SPAN = 5
 _MAX_DEFECT_CLUSTER_AREA = 20
 _NEIGHBOR_OFFSETS = ((-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1))
@@ -52,6 +53,59 @@ def _open_frame_3d(frame, should_cancel):
     from core.source_frames import resolve_frame
     with frame_region(resolve_frame(frame, should_cancel=should_cancel)) as image:
         yield image[..., None] if image.ndim == 2 else image
+
+@contextmanager
+def _open_frames_3d(frames, should_cancel):
+    """Borrow every frame of a stack at once (mapped regions stay file-backed)."""
+    with ExitStack() as stack:
+        images = [stack.enter_context(_open_frame_3d(frame, should_cancel)) for frame in frames]
+        yield images
+
+
+_NATIVE_VERIFY_UNAVAILABLE = object()
+
+
+def _native_verify_candidates():
+    from core._native import load_native
+    native = load_native()
+    return None if native is None else getattr(native, 'sensor_verify_candidates_cpp', None)
+
+
+def _verify_candidates_native(sites, samples, height, width, color_channels,
+                              use_median7, min_votes, should_cancel, preopened=None):
+    """One batched native verification, or a sentinel when the Python path must run."""
+    verify = _native_verify_candidates()
+    if verify is None or not sites.size or not samples:
+        return _NATIVE_VERIFY_UNAVAILABLE
+    with ExitStack() as stack:
+        images = [preopened[i] if preopened is not None and i < len(preopened)
+                  else stack.enter_context(_open_frame_3d(frame, should_cancel))
+                  for i, frame in enumerate(samples)]
+        channel_set = {_sensor_channels(image) for image in images}
+        if len(channel_set) != 1 or any(image.shape[:2] != (height, width) for image in images):
+            return _NATIVE_VERIFY_UNAVAILABLE
+        prepared = [image if image.flags.c_contiguous else np.ascontiguousarray(image)
+                    for image in images]
+        isolated, cluster = verify(
+            prepared, np.ascontiguousarray(sites, dtype=np.intp), channel_set.pop(),
+            color_channels, use_median7, min_votes, _native_threads())
+    isolated = np.asarray(isolated, dtype=np.intp)
+    cluster = np.asarray(cluster, dtype=np.intp)
+    if not isolated.size and not cluster.size:
+        return None
+    all_arr = (np.sort(np.concatenate([isolated, cluster])) if isolated.size and cluster.size
+               else (cluster if cluster.size else isolated))
+    return all_arr, isolated, cluster
+
+
+def _native_verify_ready(samples):
+    """True when the native verifier can carry the whole sample stack."""
+    if _native_verify_candidates() is None or not samples:
+        return False
+    try:
+        return len({_sensor_channels(frame) for frame in samples}) == 1
+    except (TypeError, ValueError):
+        return False
 
 
 def validate_sensor_source_orientation(paths, cancel_callback=None):
@@ -341,7 +395,7 @@ def _eval_sites_flags(sites, image, channels, color_channels, use_median7, shoul
 _GPU_SCAN_UNAVAILABLE = object()
 
 
-def _gpu_scan_candidates(image, channels, color_channels, use_median7, should_cancel):
+def _gpu_scan_candidates(image, channels, color_channels, use_median7, should_cancel, limit=None):
     """GPU seed scan, ``None`` for an over-limit scan, or the unavailable sentinel."""
     from core._native import load_native
     if load_native() is None:
@@ -352,14 +406,17 @@ def _gpu_scan_candidates(image, channels, color_channels, use_median7, should_ca
             return _GPU_SCAN_UNAVAILABLE
         _check_cancel(should_cancel)
         return _sensor_cleanup_gpu.scan_seed_candidates(
-            image, channels, color_channels, use_median7, _SPARSE_DEFECT_LIMIT)
+            image, channels, color_channels, use_median7,
+            _SPARSE_DEFECT_LIMIT if limit is None else limit)
     except Exception:
         _LOG.debug('GPU seed scan unavailable; using the CPU path', exc_info=True)
         return _GPU_SCAN_UNAVAILABLE
 
 
-def _scan_seed_candidates(image, height, width, channels, color_channels, use_median7, should_cancel):
-    scanned = _gpu_scan_candidates(image, channels, color_channels, use_median7, should_cancel)
+def _scan_seed_candidates(image, height, width, channels, color_channels, use_median7,
+                          should_cancel, limit=None):
+    limit = _SPARSE_DEFECT_LIMIT if limit is None else limit
+    scanned = _gpu_scan_candidates(image, channels, color_channels, use_median7, should_cancel, limit)
     if scanned is not _GPU_SCAN_UNAVAILABLE:
         return scanned
     is_uint16, halo = image.dtype == np.uint16, 3 if use_median7 else 1
@@ -374,7 +431,7 @@ def _scan_seed_candidates(image, height, width, channels, color_channels, use_me
         dy, dx = np.nonzero(flags)
         if dy.size:
             total_found += int(dy.size)
-            if total_found > _SPARSE_DEFECT_LIMIT:
+            if total_found > limit:
                 return None
             band_sites.append((y + dy.astype(np.intp)) * width + dx.astype(np.intp))
             band_flags.append(flags[dy, dx])
@@ -428,37 +485,62 @@ def _add_bit_votes(votes, row_selector, flags):
 
 
 def _accumulate_seed_votes(samples, seed_frames, height, width, color_channels,
-                           use_median7, should_cancel, *, return_nbr3=False):
+                           use_median7, should_cancel, *, return_nbr3=False, site_limit=None,
+                           collect_votes=True, preopened=None):
+    site_limit = _SPARSE_DEFECT_LIMIT if site_limit is None else site_limit
+    def _scan_image(image, channels):
+        scanned = _scan_seed_candidates(
+            image, height, width, channels, color_channels, use_median7, should_cancel,
+            site_limit)
+        if scanned is None:
+            return None
+        s_idx, s_flags = scanned
+        s_nbr3 = (_eval_sites_flags(s_idx, image, channels, color_channels, False,
+                                    should_cancel, high_byte_diff=True)
+                  if return_nbr3 else None)
+        return s_idx, s_flags, s_nbr3
+
     def _scan_one(index):
         _check_cancel(should_cancel)
         frame = samples[index]
         channels = _sensor_channels(frame)
+        if preopened is not None and index < len(preopened):
+            return _scan_image(preopened[index], channels)
         with _open_frame_3d(frame, should_cancel) as image:
-            scanned = _scan_seed_candidates(
-                image, height, width, channels, color_channels, use_median7, should_cancel)
-            if scanned is None:
-                return None
-            s_idx, s_flags = scanned
-            s_nbr3 = (_eval_sites_flags(s_idx, image, channels, color_channels, False,
-                                        should_cancel, high_byte_diff=True)
-                      if return_nbr3 else None)
-        return s_idx, s_flags, s_nbr3
+            return _scan_image(image, channels)
 
-    seed_records, seed_nbr3, seen = [], [], set()
-    for res in _map_sample_indices(range(seed_frames), samples, _scan_one,
-                                   should_cancel, 'openfocus-defect-seed'):
+    seed_records, seed_nbr3, site_blocks = [], [], []
+    # Few seed frames: each scan already saturates the native thread pool, so a
+    # Python worker pool only adds startup cost.
+    results = ((_scan_one(index) for index in range(seed_frames)) if seed_frames <= 4
+               else _map_sample_indices(range(seed_frames), samples, _scan_one,
+                                        should_cancel, 'openfocus-defect-seed'))
+    for res in results:
         if res is None:
             return None
         s_idx, s_flags, s_nbr3 = res
-        seed_records.append((s_idx, s_flags))
+        if collect_votes:
+            seed_records.append((s_idx, s_flags))
         seed_nbr3.append((s_idx, s_nbr3))
-        seen.update(s_idx.tolist())
-        if len(seen) > _SPARSE_DEFECT_LIMIT:
-            return None
-    if not seen:
+        site_blocks.append(s_idx)
+    if not site_blocks:
         empty = (np.empty(0, dtype=np.intp), np.empty((0, 6), dtype=np.uint8))
         return (*empty, []) if return_nbr3 else empty
-    sites = np.array(sorted(seen), dtype=np.intp)
+    # Deduplicate once at the end: the union is what bounds the sparse path,
+    # and sort plus an adjacent-difference mask beats set/sorted or unique.
+    all_sites = np.concatenate(site_blocks).astype(np.intp, copy=False)
+    all_sites.sort()
+    if all_sites.size > 1:
+        keep = np.empty(all_sites.size, dtype=bool)
+        keep[0] = True
+        np.not_equal(all_sites[1:], all_sites[:-1], out=keep[1:])
+        sites = all_sites[keep]
+    else:
+        sites = all_sites
+    if sites.size > site_limit:
+        return None
+    if not collect_votes:
+        return (sites, None, seed_nbr3) if return_nbr3 else (sites, None)
     votes = np.zeros((sites.size, 6), dtype=np.uint8)
     for s_idx, s_flags in seed_records:
         if s_idx.size:
@@ -842,11 +924,66 @@ def _find_persistent_defects(frames, should_cancel):
     halo = 3 if use_median7 else 1
     halo_pixels = min(height, _DEFECT_TILE + 2 * halo) * min(width, _DEFECT_TILE + 2 * halo)
     pixels = height * width
-    sparse_bytes = 24 * min(pixels, _SPARSE_DEFECT_LIMIT) + 128 * min(pixels, _DEFECT_BATCH)
+    native_ready = _native_verify_ready(samples)
+    site_limit = _SPARSE_DEFECT_LIMIT * (_NATIVE_SPARSE_DEFECT_FACTOR if native_ready else 1)
+    # The native verifier keeps flat per-site arrays (votes are uint32 there),
+    # so its admission is wider per candidate than the pure-Python filter.
+    sparse_bytes = (96 if native_ready else 24) * min(pixels, site_limit) \
+        + 128 * min(pixels, _DEFECT_BATCH)
     require_memory(pixels + max(40 * halo_pixels, sparse_bytes)
                    + max(frame_resolution_bytes(frame) for frame in samples))
+    if native_ready:
+        with ExitStack() as held:
+            preopened = [held.enter_context(_open_frame_3d(frame, should_cancel))
+                         for frame in samples[:seed_frames]]
+            seeded = _accumulate_seed_votes(
+                samples, seed_frames, height, width, color_channels, use_median7,
+                should_cancel, site_limit=site_limit, collect_votes=False,
+                preopened=preopened)
+            if seeded is None:
+                held.close()
+                return _find_dense_defects(
+                    samples, height, width, color_channels, min_votes, use_median7, should_cancel)
+            sites = seeded[0]
+            if not sites.size:
+                return None
+            native = _verify_candidates_native(
+                sites, samples, height, width, color_channels, use_median7, min_votes,
+                should_cancel, preopened=preopened)
+            if native is not _NATIVE_VERIFY_UNAVAILABLE:
+                if native is None:
+                    return None
+                for arr in native:
+                    arr.flags.writeable = False
+                return native, native[0].size
+            # A mixed-channel or mismatched stack fell back: rebuild the aggregate
+            # votes for every frame and finish with the Python filter.
+            votes = np.zeros((sites.size, 6), dtype=np.uint8)
+            for index in range(sample_count):
+                channels = _sensor_channels(samples[index])
+                if index < len(preopened):
+                    flags = _eval_sites_flags(
+                        sites, preopened[index], channels, color_channels, use_median7,
+                        should_cancel)
+                else:
+                    with _open_frame_3d(samples[index], should_cancel) as image:
+                        flags = _eval_sites_flags(
+                            sites, image, channels, color_channels, use_median7, should_cancel)
+                _add_bit_votes(votes, None, flags)
+            reachable = votes.max(axis=1) >= min_votes
+            if not np.any(reachable):
+                return None
+            if not np.all(reachable):
+                sites, votes = sites[reachable], votes[reachable]
+            filtered = _filter_sparse_components(sites, votes, samples, height, width, min_votes, should_cancel)
+            if filtered is None:
+                return None
+            for arr in filtered:
+                arr.flags.writeable = False
+            return filtered, filtered[0].size
     seeded = _accumulate_seed_votes(
-        samples, seed_frames, height, width, color_channels, use_median7, should_cancel, return_nbr3=True)
+        samples, seed_frames, height, width, color_channels, use_median7, should_cancel,
+        return_nbr3=True, site_limit=site_limit, collect_votes=True)
     if seeded is None:
         return _find_dense_defects(
             samples, height, width, color_channels, min_votes, use_median7, should_cancel)

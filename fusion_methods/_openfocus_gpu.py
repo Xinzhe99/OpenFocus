@@ -562,7 +562,9 @@ class Merge:
         required = pixels * (depth_bytes + 4 * channels)
         host = min(int(memory_budget_bytes()),
                    int(resource_policy.ram_ceiling(resource_policy.probe_resources())))
-        host_staging = pixels * max(depth_bytes, 6 * channels) + _WORKSPACE_RESERVE_BYTES
+        # One source slot beside the depth codes is the minimum host staging; a
+        # second slot only enables overlapped uploads and is taken when it fits.
+        host_staging = pixels * max(depth_bytes, 2 * channels) + _WORKSPACE_RESERVE_BYTES
         if host_staging > host or pixels * max(depth_bytes, 2 * channels) > int(self.device.max_mem_alloc_size):
             return False
         self.acquire(should_cancel)

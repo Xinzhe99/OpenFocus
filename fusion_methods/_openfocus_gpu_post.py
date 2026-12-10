@@ -35,13 +35,14 @@ _TILE = 16
 _HALO = 4
 _EDGE = _TILE + 2 * _HALO
 _MAX_CHANNELS = 4
-_LOCAL_MEM = _MAX_CHANNELS * (_EDGE * _EDGE + _EDGE * _TILE) * 4
+_LOCAL_MEM = (_EDGE * _EDGE + _EDGE * _TILE) * 4
+_EPILOGUE_KERNELS = ('k_opencl_post_epilogue', 'k_opencl_post_epilogue_u8',
+                     'k_opencl_post_epilogue_u16')
 
 _KERNELS = r'''
 #define TILE 16
 #define HALO 4
 #define EDGE (TILE + 2 * HALO)
-#define MAXC 4
 
 static int reflect101(int p, int n) {
     if (n <= 1) return 0;
@@ -145,26 +146,51 @@ __kernel void k_opencl_exposure_mean(__global const float* src, __global float* 
     if (lid == 0) partials[get_group_id(0)] = scratch[0];
 }
 
-// Exact INTER_AREA box average (fractional weights at the far edges).
-__kernel void k_down_area(__global const float* src, __global float* dst,
-                          const int H, const int W, const int C, const int DH, const int DW,
-                          const float mul) {
+// Exact INTER_AREA box average (fractional weights at the far edges), split
+// into two coalesced passes: rows first, then columns with the weight divide.
+__kernel void k_area_h(__global const float* src, __global float* tmp,
+                       const int H, const int W, const int C, const int DW) {
+    // A 256-thread group streams 256 contiguous source pixels into local
+    // memory (fully coalesced) and reduces them into 32 output pixels.
+    __local float buf[256 + 9];
+    int seg = get_group_id(0), y = get_group_id(1), c = get_group_id(2);
+    int lid = get_local_id(0);
+    int base = seg * 256;
+    for (int i = lid; i < 256 + 9; i += 256) {
+        int xx = base + i;
+        buf[i] = xx < W ? src[((size_t)y * W + xx) * C + c] : 0.0f;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    int x = seg * 32 + lid;
+    if (lid >= 32 || x >= DW) return;
+    float sx0 = (float)x * W / DW, sx1 = (float)(x + 1) * W / DW;
+    float acc = 0.0f;
+    for (int xx = (int)sx0; xx < (int)ceil(sx1); ++xx) {
+        float wx = fmin(sx1, xx + 1.0f) - fmax(sx0, (float)xx);
+        if (wx <= 0.0f) continue;
+        acc += wx * buf[xx - base];
+    }
+    tmp[((size_t)y * DW + x) * C + c] = acc;
+}
+
+__kernel void k_area_v(__global const float* tmp, __global float* dst,
+                       const int H, const int W, const int C, const int DH, const int DW,
+                       const float mul) {
     int x = get_global_id(0), y = get_global_id(1), c = get_global_id(2);
     if (x >= DW || y >= DH) return;
-    float sy0 = (float)y * H / DH, sy1 = (float)(y + 1) * H / DH;
     float sx0 = (float)x * W / DW, sx1 = (float)(x + 1) * W / DW;
-    float acc = 0.0f, wsum = 0.0f;
+    float wsum_x = 0.0f;
+    for (int xx = (int)sx0; xx < (int)ceil(sx1); ++xx)
+        wsum_x += fmin(sx1, xx + 1.0f) - fmax(sx0, (float)xx);
+    float sy0 = (float)y * H / DH, sy1 = (float)(y + 1) * H / DH;
+    float acc = 0.0f, wsum_y = 0.0f;
     for (int yy = (int)sy0; yy < (int)ceil(sy1); ++yy) {
         float wy = fmin(sy1, yy + 1.0f) - fmax(sy0, (float)yy);
         if (wy <= 0.0f) continue;
-        for (int xx = (int)sx0; xx < (int)ceil(sx1); ++xx) {
-            float wx = fmin(sx1, xx + 1.0f) - fmax(sx0, (float)xx);
-            if (wx <= 0.0f) continue;
-            acc += wx * wy * src[((size_t)yy * W + xx) * C + c];
-            wsum += wx * wy;
-        }
+        acc += wy * tmp[((size_t)yy * DW + x) * C + c];
+        wsum_y += wy;
     }
-    dst[((size_t)y * DW + x) * C + c] = acc / wsum * mul;
+    dst[((size_t)y * DW + x) * C + c] = acc / (wsum_x * wsum_y) * mul;
 }
 
 __kernel void k_blur_h(__global const float* src, __global float* dst, __constant float* kern,
@@ -192,88 +218,98 @@ __kernel void k_delta(__global float* base, __global float* fused, const int N) 
     if (i < N) fused[i] = base[i] - fused[i];
 }
 
-// cv2.resize(.., INTER_LINEAR) coordinate mapping with edge clamping.
-static float sample_delta(__global const float* delta, int SW, int SH, int C, int c,
-                          float gx, float gy, float scale_x, float scale_y) {
-    float sx = (gx + 0.5f) * scale_x - 0.5f;
-    float sy = (gy + 0.5f) * scale_y - 0.5f;
-    int ix = (int)floor(sx), iy = (int)floor(sy);
-    float fx = sx - (float)ix, fy = sy - (float)iy;
-    if (ix < 0) { ix = 0; fx = 0.0f; }
-    if (iy < 0) { iy = 0; fy = 0.0f; }
-    if (ix >= SW - 1) { ix = SW - 1; fx = 0.0f; }
-    if (iy >= SH - 1) { iy = SH - 1; fy = 0.0f; }
-    int ix1 = min(ix + 1, SW - 1), iy1 = min(iy + 1, SH - 1);
-    float v00 = delta[((size_t)iy * SW + ix) * C + c];
-    float v01 = delta[((size_t)iy * SW + ix1) * C + c];
-    float v10 = delta[((size_t)iy1 * SW + ix) * C + c];
-    float v11 = delta[((size_t)iy1 * SW + ix1) * C + c];
-    float top = v00 + (v01 - v00) * fx;
-    float bottom = v10 + (v11 - v10) * fx;
-    return top + (bottom - top) * fy;
+
+// Final quantization fused into the register-resident epilogue store: the
+// float32 intermediate buffer and the separate quantize dispatch disappear.
+// Kept identical to the former k_quantize rounding (u16 factor 65535/255 = 257).
+#define EPI_STORE_F32(v) (v)
+#define EPI_STORE_U8(v) ((uchar)clamp(rint(v), 0.0f, 255.0f))
+#define EPI_STORE_U16(v) ((ushort)clamp(rint((v) * 257.0f), 0.0f, 65535.0f))
+
+// One channel at a time reuses a single EDGE x EDGE tile plus the horizontal
+// scratch block, so shared memory is ~3.8 KB instead of C * that.
+#define DEFINE_EPILOGUE(NAME, T, STORE) \
+__kernel __attribute__((reqd_work_group_size(TILE, TILE, 1))) void NAME(__global const float* fused, __global const float* delta, \
+                   __global T* out, __constant float* kern, \
+                   const int H, const int W, const int C, \
+                   const int SH, const int SW, \
+                   const float scale_x, const float scale_y, \
+                   const int has_delta, const float amount) { \
+    __local float tile[EDGE][EDGE]; \
+    __local float htmp[EDGE][TILE]; \
+    __local int dxi[EDGE], dyi[EDGE]; \
+    __local float dxf[EDGE], dyf[EDGE]; \
+    int lx = get_local_id(0), ly = get_local_id(1); \
+    int gx0 = get_group_id(0) * TILE, gy0 = get_group_id(1) * TILE; \
+    int tid = ly * TILE + lx; \
+    int x = gx0 + lx, y = gy0 + ly; \
+    int inside = (x < W && y < H); \
+    if (has_delta) { \
+        if (tid < EDGE) { \
+            float sx = (gx0 + tid - HALO + 0.5f) * scale_x - 0.5f; \
+            int ix = (int)floor(sx); \
+            float fx = sx - (float)ix; \
+            if (ix < 0) { ix = 0; fx = 0.0f; } \
+            if (ix >= SW - 1) { ix = SW - 1; fx = 0.0f; } \
+            dxi[tid] = ix; dxf[tid] = fx; \
+            float sy = (gy0 + tid - HALO + 0.5f) * scale_y - 0.5f; \
+            int iy = (int)floor(sy); \
+            float fy = sy - (float)iy; \
+            if (iy < 0) { iy = 0; fy = 0.0f; } \
+            if (iy >= SH - 1) { iy = SH - 1; fy = 0.0f; } \
+            dyi[tid] = iy; dyf[tid] = fy; \
+        } \
+        barrier(CLK_LOCAL_MEM_FENCE); \
+    } \
+    for (int c = 0; c < C; ++c) { \
+        for (int i = tid; i < EDGE * EDGE; i += TILE * TILE) { \
+            int dy = i / EDGE, dx = i - dy * EDGE; \
+            int gx = gx0 + dx - HALO, gy = gy0 + dy - HALO; \
+            int rx = (gx >= 0 && gx < W) ? gx : reflect101(gx, W); \
+            int ry = (gy >= 0 && gy < H) ? gy : reflect101(gy, H); \
+            float v = fused[((size_t)ry * W + rx) * C + c]; \
+            if (has_delta) { \
+                int ix = dxi[dx], iy = dyi[dy]; \
+                int ix1 = min(ix + 1, SW - 1), iy1 = min(iy + 1, SH - 1); \
+                float fx = dxf[dx], fy = dyf[dy]; \
+                float v00 = delta[((size_t)iy * SW + ix) * C + c]; \
+                float v01 = delta[((size_t)iy * SW + ix1) * C + c]; \
+                float v10 = delta[((size_t)iy1 * SW + ix) * C + c]; \
+                float v11 = delta[((size_t)iy1 * SW + ix1) * C + c]; \
+                float top = v00 + (v01 - v00) * fx; \
+                float bottom = v10 + (v11 - v10) * fx; \
+                v = clamp(v + top + (bottom - top) * fy, 0.0f, 255.0f); \
+            } \
+            tile[dy][dx] = v; \
+        } \
+        barrier(CLK_LOCAL_MEM_FENCE); \
+        if (amount != 0.0f) { \
+            for (int i = tid; i < EDGE * TILE; i += TILE * TILE) { \
+                int dy = i / TILE, tx = i - dy * TILE; \
+                float acc = 0.0f; \
+                for (int d = -HALO; d <= HALO; ++d) \
+                    acc += kern[d + HALO] * tile[dy][tx + HALO + d]; \
+                htmp[dy][tx] = acc; \
+            } \
+            barrier(CLK_LOCAL_MEM_FENCE); \
+        } \
+        if (inside) { \
+            float v = tile[ly + HALO][lx + HALO]; \
+            if (amount != 0.0f) { \
+                float blur = 0.0f; \
+                for (int d = -HALO; d <= HALO; ++d) \
+                    blur += kern[d + HALO] * htmp[ly + HALO + d][lx]; \
+                v = v + amount * (v - blur); \
+            } \
+            out[((size_t)y * W + x) * C + c] = STORE(v); \
+        } \
+        barrier(CLK_LOCAL_MEM_FENCE); \
+    } \
 }
 
-__kernel void k_opencl_post_epilogue(__global const float* fused, __global const float* delta,
-                                     __global float* out, __constant float* kern,
-                                     const int H, const int W, const int C,
-                                     const int SH, const int SW,
-                                     const float scale_x, const float scale_y,
-                                     const int has_delta, const float amount) {
-    __local float tile[MAXC][EDGE][EDGE];
-    __local float htmp[MAXC][EDGE][TILE];
-    int lx = get_local_id(0), ly = get_local_id(1);
-    int gx0 = get_group_id(0) * TILE, gy0 = get_group_id(1) * TILE;
-    int tid = ly * TILE + lx;
-    for (int i = tid; i < C * EDGE * EDGE; i += TILE * TILE) {
-        int c = i / (EDGE * EDGE);
-        int rem = i - c * (EDGE * EDGE);
-        int dy = rem / EDGE, dx = rem - dy * EDGE;
-        int gx = gx0 + dx - HALO, gy = gy0 + dy - HALO;
-        int rx = reflect101(gx, W), ry = reflect101(gy, H);
-        float v = fused[((size_t)ry * W + rx) * C + c];
-        if (has_delta) {
-            v += sample_delta(delta, SW, SH, C, c, (float)gx, (float)gy, scale_x, scale_y);
-            v = clamp(v, 0.0f, 255.0f);
-        }
-        tile[c][dy][dx] = v;
-    }
-    barrier(CLK_LOCAL_MEM_FENCE);
-    if (amount != 0.0f) {
-        for (int i = tid; i < C * EDGE * TILE; i += TILE * TILE) {
-            int c = i / (EDGE * TILE);
-            int rem = i - c * (EDGE * TILE);
-            int dy = rem / TILE, x = rem - dy * TILE;
-            float acc = 0.0f;
-            for (int d = -HALO; d <= HALO; ++d)
-                acc += kern[d + HALO] * tile[c][dy][x + HALO + d];
-            htmp[c][dy][x] = acc;
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
-    int x = gx0 + lx, y = gy0 + ly;
-    if (x >= W || y >= H) return;
-    for (int c = 0; c < C; ++c) {
-        float v = tile[c][ly + HALO][lx + HALO];
-        if (amount != 0.0f) {
-            float blur = 0.0f;
-            for (int d = -HALO; d <= HALO; ++d)
-                blur += kern[d + HALO] * htmp[c][ly + HALO + d][lx];
-            v = v + amount * (v - blur);
-        }
-        size_t o = ((size_t)y * W + x) * C + c;
-        out[o] = v;
-    }
-}
-
-__kernel void k_quantize_u8(__global const float* src, __global uchar* dst, const int N) {
-    int i = get_global_id(0);
-    if (i < N) dst[i] = (uchar)clamp(rint(clamp(src[i], 0.0f, 255.0f)), 0.0f, 255.0f);
-}
-
-__kernel void k_quantize_u16(__global const float* src, __global ushort* dst, const int N) {
-    int i = get_global_id(0);
-    if (i < N) dst[i] = (ushort)clamp(rint(clamp(src[i], 0.0f, 255.0f) * (65535.0f / 255.0f)), 0.0f, 65535.0f);
-}
+DEFINE_EPILOGUE(k_opencl_post_epilogue, float, EPI_STORE_F32)
+DEFINE_EPILOGUE(k_opencl_post_epilogue_u8, uchar, EPI_STORE_U8)
+DEFINE_EPILOGUE(k_opencl_post_epilogue_u16, ushort, EPI_STORE_U16)
 
 // Device-only bridge from the normalized ingest buffer back to the fused
 // source code representation the A/B/C kernels already consume.
@@ -295,8 +331,8 @@ DEFINE_PACK(k_pack_u16, ushort, 65535.0f)
 
 _KERNEL_NAMES = (
     'k_opencl_ingest_u8', 'k_opencl_ingest_u16', 'k_opencl_ingest_f32',
-    'k_opencl_exposure_mean', 'k_down_area', 'k_blur_h', 'k_blur_v', 'k_delta',
-    'k_opencl_post_epilogue', 'k_quantize_u8', 'k_quantize_u16',
+    'k_opencl_exposure_mean', 'k_area_h', 'k_area_v', 'k_blur_h', 'k_blur_v', 'k_delta',
+    'k_opencl_post_epilogue', 'k_opencl_post_epilogue_u8', 'k_opencl_post_epilogue_u16',
     'k_pack_u8', 'k_pack_u16',
 )
 
@@ -478,17 +514,35 @@ class GpuPostChain(GpuBase):
                             src_dev_buf, dst_dev_buf, np.int32(pixels), np.int32(channels),
                             np.int32(1 if reverse else 0), wait_for=wait_for)
 
+    def _area_downsample(self, queue, src_buf, dst_buf, height, width, channels,
+                         scale=8, *, value_scale=1.0, wait_for=None):
+        """Exact INTER_AREA 1/scale downsample as two coalesced device passes."""
+        height, width, channels = int(height), int(width), int(channels)
+        small_w = max(1, width // int(scale))
+        small_h = max(1, height // int(scale))
+        tmp = self._buffer(max(1, height * small_w * channels * 4), self.mf.READ_WRITE)
+        try:
+            event = self._run_on(queue, self.k['k_area_h'],
+                                 (((small_w + 31) // 32) * 256, height, channels),
+                                 src_buf, tmp,
+                                 np.int32(height), np.int32(width), np.int32(channels),
+                                 np.int32(small_w), lsize=(256, 1, 1), wait_for=wait_for)
+            return self._run_on(queue, self.k['k_area_v'],
+                                (small_w, small_h, channels), tmp, dst_buf,
+                                np.int32(height), np.int32(width), np.int32(channels),
+                                np.int32(small_h), np.int32(small_w),
+                                np.float32(value_scale), wait_for=[event])
+        finally:
+            self._release_buffer(tmp)
+
     def downsample_base_on_device(self, queue, frame_dev_buf, base_small_dev_buf,
                                   height, width, channels, scale=8, *, value_scale=1.0,
                                   wait_for=None):
         """Queue the 1/scale area downsample of the base frame, no readback."""
         self._ensure_device()
-        small_w, small_h = max(1, int(width) // int(scale)), max(1, int(height) // int(scale))
-        return self._run_on(queue, self.k['k_down_area'], (small_w, small_h, int(channels)),
-                            frame_dev_buf, base_small_dev_buf,
-                            np.int32(height), np.int32(width), np.int32(channels),
-                            np.int32(small_h), np.int32(small_w), np.float32(value_scale),
-                            wait_for=wait_for)
+        return self._area_downsample(queue, frame_dev_buf, base_small_dev_buf,
+                                     height, width, channels, scale,
+                                     value_scale=value_scale, wait_for=wait_for)
 
     def apply_epilogue_on_device(self, queue, fused_dev_buf, base_small_dev_buf,
                                  out_dev_buf, *, height, width, channels,
@@ -500,8 +554,7 @@ class GpuPostChain(GpuBase):
         out_mode = (0 if np.dtype(out_dtype).kind == 'f'
                     else (1 if np.dtype(out_dtype) == np.uint8 else 2))
         small_w, small_h = max(1, width // int(scale)), max(1, height // int(scale))
-        element_count = height * width * channels
-        fused_small = scratch = kern_buf = sharpen_buf = stage_buf = None
+        fused_small = scratch = kern_buf = sharpen_buf = None
         wait = wait_for
         try:
             has_delta = base_small_dev_buf is not None
@@ -514,10 +567,8 @@ class GpuPostChain(GpuBase):
                 kern_buf = self._buffer(kern.nbytes, self.mf.READ_ONLY | self.mf.COPY_HOST_PTR,
                                         hostbuf=kern)
                 gsize_down = (small_w, small_h, channels)
-                self._run_on(queue, self.k['k_down_area'], gsize_down, fused_dev_buf, fused_small,
-                             np.int32(height), np.int32(width), np.int32(channels),
-                             np.int32(small_h), np.int32(small_w), np.float32(1.0),
-                             wait_for=wait)
+                self._area_downsample(queue, fused_dev_buf, fused_small,
+                                      height, width, channels, scale, wait_for=wait)
                 for src in (fused_small, base_small_dev_buf):
                     self._run_on(queue, self.k['k_blur_h'], gsize_down, src, scratch, kern_buf,
                                  np.int32(radius), np.int32(small_h), np.int32(small_w),
@@ -536,31 +587,20 @@ class GpuPostChain(GpuBase):
             sharpen_buf = self._buffer(sharpen_taps.nbytes,
                                        self.mf.READ_ONLY | self.mf.COPY_HOST_PTR,
                                        hostbuf=sharpen_taps)
-            # The post kernel reads a halo around every tile, so writing in place
-            # would race neighbouring workgroups: quantized output needs a stage.
-            if out_mode == 0:
-                target = out_dev_buf
-            else:
-                stage_buf = self._buffer(element_count * 4, self.mf.READ_WRITE)
-                target = stage_buf
             event = self._run_on(
-                queue, self.k['k_opencl_post_epilogue'],
+                queue, self.k[_EPILOGUE_KERNELS[out_mode]],
                 (int(math.ceil(width / _TILE)) * _TILE, int(math.ceil(height / _TILE)) * _TILE),
-                fused_dev_buf, fused_small if has_delta else target, target, sharpen_buf,
+                fused_dev_buf, fused_small if has_delta else out_dev_buf, out_dev_buf,
+                sharpen_buf,
                 np.int32(height), np.int32(width), np.int32(channels),
                 np.int32(small_h), np.int32(small_w),
                 np.float32(small_w / width), np.float32(small_h / height),
                 np.int32(1 if has_delta else 0), np.float32(amount),
                 lsize=(_TILE, _TILE))
-            if out_mode:
-                event = self._run_on(queue, self.k['k_quantize_u8' if out_mode == 1 else 'k_quantize_u16'],
-                                     (element_count,), stage_buf, out_dev_buf,
-                                     np.int32(element_count))
             self.epilogue_applied = True
             return event
         finally:
-            for buf in (fused_small, scratch, kern_buf, sharpen_buf,
-                        stage_buf if out_mode else None):
+            for buf in (fused_small, scratch, kern_buf, sharpen_buf):
                 self._release_buffer(buf)
 
     def note_frame_upload(self):
@@ -696,10 +736,9 @@ class GpuPostChain(GpuBase):
         small_w, small_h = max(1, width // scale), max(1, height // scale)
         out_dtype = np.float32 if out_mode == 0 else (np.uint8 if out_mode == 1 else np.uint16)
         out_host = np.empty(shape, out_dtype)
-        element_count = height * width * channels
         fused_buf = self._buffer(fused.nbytes, self.mf.READ_ONLY)
-        stage_buf = self._buffer(element_count * 4, self.mf.READ_WRITE)
-        out_buf = stage_buf if out_mode == 0 else self._buffer(max(1, int(out_host.nbytes)), self.mf.WRITE_ONLY)
+        out_buf = self._buffer(max(1, int(out_host.nbytes)),
+                               self.mf.READ_WRITE if out_mode == 0 else self.mf.WRITE_ONLY)
         self.cl.enqueue_copy(self.q, fused_buf, fused)
         fused_small = base_small = scratch = kern_buf = sharpen_buf = None
         try:
@@ -713,9 +752,8 @@ class GpuPostChain(GpuBase):
                 kern = _gaussian_kernel(radius, sigma_small)
                 kern_buf = self._buffer(kern.nbytes, self.mf.READ_ONLY | self.mf.COPY_HOST_PTR, hostbuf=kern)
                 gsize_down = (small_w, small_h, channels)
-                self._run(self.k['k_down_area'], gsize_down, fused_buf, fused_small,
-                          np.int32(height), np.int32(width), np.int32(channels),
-                          np.int32(small_h), np.int32(small_w), np.float32(1.0))
+                self._area_downsample(self.q, fused_buf, fused_small,
+                                      height, width, channels, scale)
                 base_arr = np.asarray(base, np.float32)
                 if base_arr.shape[:2] != (height, width):
                     raise GpuError('base image shape does not match the fused output')
@@ -729,9 +767,8 @@ class GpuPostChain(GpuBase):
                 base_buf = self._buffer(base_arr.nbytes, self.mf.READ_ONLY)
                 self.cl.enqueue_copy(self.q, base_buf, base_arr)
                 self.epilogue_uploads += 1
-                self._run(self.k['k_down_area'], gsize_down, base_buf, base_small,
-                          np.int32(height), np.int32(width), np.int32(channels),
-                          np.int32(small_h), np.int32(small_w), np.float32(1.0))
+                self._area_downsample(self.q, base_buf, base_small,
+                                      height, width, channels, scale)
                 self._release_buffer(base_buf)
                 for src in (fused_small, base_small):
                     self._run(self.k['k_blur_h'], gsize_down, src, scratch, kern_buf, np.int32(radius),
@@ -747,25 +784,21 @@ class GpuPostChain(GpuBase):
                 sharpen_taps[_HALO - radius_s:_HALO + radius_s + 1] = _gaussian_kernel(radius_s, 1.0)
             sharpen_buf = self._buffer(sharpen_taps.nbytes, self.mf.READ_ONLY | self.mf.COPY_HOST_PTR,
                                        hostbuf=sharpen_taps)
-            self._run(self.k['k_opencl_post_epilogue'],
+            self._run(self.k[_EPILOGUE_KERNELS[out_mode]],
                       (int(math.ceil(width / _TILE)) * _TILE, int(math.ceil(height / _TILE)) * _TILE),
-                      fused_buf, fused_small if has_delta else stage_buf, stage_buf,
+                      fused_buf, fused_small if has_delta else out_buf, out_buf,
                       sharpen_buf,
                       np.int32(height), np.int32(width), np.int32(channels),
                       np.int32(small_h), np.int32(small_w),
                       np.float32(small_w / width), np.float32(small_h / height),
                       np.int32(1 if has_delta else 0), np.float32(amount),
                       lsize=(_TILE, _TILE))
-            if out_mode:
-                self._run(self.k['k_quantize_u8' if out_mode == 1 else 'k_quantize_u16'],
-                          (element_count,), stage_buf, out_buf, np.int32(element_count))
             self.cl.enqueue_copy(self.q, out_host, out_buf)
             self.q.finish()
             self.readbacks += 1
             return out_host
         finally:
-            for buf in (fused_buf, stage_buf, out_buf if out_buf is not stage_buf else None,
-                        fused_small, base_small, scratch, kern_buf, sharpen_buf):
+            for buf in (fused_buf, out_buf, fused_small, base_small, scratch, kern_buf, sharpen_buf):
                 self._release_buffer(buf)
 
 
