@@ -54,15 +54,22 @@ def test_the_ai_stack_is_a_base_dependency():
     for required in ("onnxruntime", "onnxruntime-directml", "numpy", "opencv-python-headless", "scipy"):
         assert required in names, f"{required} must be declared for the supported platforms"
     runtime = [Requirement(d) for d in deps if d.startswith("onnxruntime")]
-    for platform, machine, expected in (
-        ("win32", "AMD64", "onnxruntime-directml"),
-        ("win32", "ARM64", "onnxruntime"),
-        ("darwin", "arm64", "onnxruntime"),
-        ("linux", "x86_64", "onnxruntime"),
-    ):
-        environment = {"sys_platform": platform, "platform_machine": machine}
-        selected = [req.name for req in runtime if req.marker.evaluate(environment)]
-        assert selected == [expected], (environment, selected)
+    for python in ("3.10", "3.11", "3.12", "3.13"):
+        intel_mac_floor = "1.23" if python == "3.12" else "1.22"
+        for platform, machine, expected, floor in (
+            ("win32", "AMD64", "onnxruntime-directml", "1.23.0"),
+            ("win32", "ARM64", "onnxruntime", "1.23"),
+            ("darwin", "arm64", "onnxruntime", "1.23"),
+            ("darwin", "x86_64", "onnxruntime", intel_mac_floor),
+            ("linux", "x86_64", "onnxruntime", "1.23"),
+        ):
+            environment = {"sys_platform": platform, "platform_machine": machine,
+                           "python_version": python}
+            # Exactly one requirement per environment: two with disjoint
+            # version ranges cannot be resolved by pip.
+            selected = [req for req in runtime if req.marker.evaluate(environment)]
+            assert [req.name for req in selected] == [expected], (environment, selected)
+            assert selected[0].specifier.contains(floor), (environment, selected)
 
 
 def test_dynamic_onnx_checkpoints_are_packaged():

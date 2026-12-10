@@ -11,6 +11,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   website downloads and `install.sh` support.
 
 ### Fixed
+- Let `pip install openfocus` resolve on Intel macOS with Python 3.10, 3.11
+  or 3.13. Both the onnxruntime 1.22 fallback and the general onnxruntime 1.23
+  requirement applied there, and no version satisfies both.
 - Prevent an occasional crash at the start of a RAW render. The render
   process's decode threads could each create the settings store at the same
   moment the first time they read RAW develop settings, which could corrupt
