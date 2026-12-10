@@ -155,6 +155,30 @@ def test_compare_reopens_with_windowed_size_and_result_splitter(qapp, close_full
         qapp.processEvents()
 
 
+def test_compare_preview_gets_majority_height_and_settings_splitter_drags(qapp):
+    host = _make_workspace_host(alignment="ecc", fusion_method="openfocus_a")
+    with _open_compare(qapp, host) as dialog:
+        for method in ("openfocus_a", "openfocus_b", "openfocus_c"):
+            dialog._checks[method].setChecked(True)
+        dialog._preview_timer.stop()
+        qapp.processEvents()
+        splitter = dialog._settings_splitter
+        settings_pane = splitter.widget(0)
+        preview_pane = splitter.widget(1)
+        assert splitter.handleWidth() >= 8
+        assert preview_pane.height() > settings_pane.height()
+        preview_height, ref_top = preview_pane.height(), dialog.ref_canvas.geometry().top()
+        settings_scroll = settings_pane
+        settings_scroll.verticalScrollBar().setValue(settings_scroll.verticalScrollBar().maximum())
+        qapp.processEvents()
+        assert preview_pane.height() == preview_height
+        assert dialog.ref_canvas.geometry().top() == ref_top
+        splitter.moveSplitter(110, 1)
+        qapp.processEvents()
+        assert preview_pane.height() > preview_height + 40
+        assert settings_pane.height() < preview_pane.height()
+
+
 def test_compare_restores_layout_with_removed_screen(qapp, _isolated_compare_preferences):
     parent = QWidget()
     old = QWidget()
@@ -228,6 +252,7 @@ def test_parameter_cards_stack_headers_and_wrap(dialog, qapp):
     for method in methods:
         dialog._checks[method].setChecked(True)
     dialog._preview_timer.stop()
+    dialog.settings_tabs.setCurrentIndex(1)
     qapp.processEvents()
 
     cards = [dialog._param_rows[method] for method in methods]

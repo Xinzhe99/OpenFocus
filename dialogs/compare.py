@@ -8,7 +8,7 @@ from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QFrame, QGridLayout,
     QLabel, QProgressBar, QScrollArea, QSizePolicy, QSlider, QSplitter,
-    QStackedWidget, QToolTip, QWidget,
+    QStackedWidget, QTabWidget, QToolTip, QWidget,
 )
 
 from controllers.output_manager import workspace_fusions
@@ -166,6 +166,9 @@ class CompareDialog(QDialog):
         if isinstance(splitter_state := settings.value("compare/splitter"), QByteArray):
             self.split.restoreState(splitter_state)
             self.split.setChildrenCollapsible(False)
+        if isinstance(vertical_state := settings.value("compare/settings_splitter"), QByteArray):
+            self._settings_splitter.restoreState(vertical_state)
+            self._settings_splitter.setChildrenCollapsible(False)
         self._update_source_summary()
         method = (window_main.current_fusion_method()
                   if hasattr(window_main, "current_fusion_method") else FUSION_DEFAULT)
@@ -182,7 +185,6 @@ class CompareDialog(QDialog):
         elif box is not None and box.isEnabled():
             box.setChecked(True)
         elif box is not None:
-            self.param_scroll.setVisible(False)
             self.btn_run.setEnabled(False)
             self.status_label.setText(box.property("unavailableReason"))
         for ctrl in ("btn_run", "btn_adopt_params", "btn_adopt_output", "btn_retry", "btn_verify",
@@ -280,15 +282,18 @@ class CompareDialog(QDialog):
 
     def _build_ui(self):
         outer = make_vbox(self)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        content = QWidget()
-        root = make_vbox(content, margins=0, spacing=8)
-        scroll.setWidget(content)
-        outer.addWidget(scroll, 1)
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        settings_scroll.setMinimumHeight(96)
+        settings_scroll.setMaximumHeight(340)
+        settings_scroll.viewport().installEventFilter(self)
+        settings_content = QWidget()
+        root = make_hbox(settings_content, margins=0, spacing=8)
+        settings_scroll.setWidget(settings_content)
 
-        methods_row = make_hbox()
+        settings_left = QWidget()
+        left_settings_layout = make_vbox(settings_left, margins=0, spacing=8)
         methods_host = QWidget()
         methods_layout = make_vbox(methods_host, margins=0, spacing=4)
         methods_layout.addWidget(QLabel(trans.t("compare_pick")))
@@ -312,15 +317,18 @@ class CompareDialog(QDialog):
                 flow.add(box)
                 self._checks[spec.id] = box
         self._apply_method_availability()
-        methods_row.addWidget(methods_host, 1)
+        left_settings_layout.addWidget(methods_host, 1)
         self.btn_run = make_button(trans.t("compare_run"), self.run_comparison, object_name="primaryButton")
-        methods_row.addWidget(self.btn_run, 0, Qt.AlignmentFlag.AlignTop)
-        root.addLayout(methods_row)
 
         self.source_summary = QLabel("")
         self.source_summary.setObjectName("mutedLabel")
         self.source_summary.setWordWrap(True)
-        root.addWidget(self.source_summary)
+        left_settings_layout.addWidget(self.source_summary)
+        root.addWidget(settings_left)
+
+        settings_right = QWidget()
+        right_settings_layout = make_vbox(settings_right, margins=0, spacing=8)
+        root.addWidget(settings_right, 1)
 
         settings = FlowPanel(h_spacing=12, v_spacing=6)
         self.align_combo = self._add_combo_setting(settings, "group_registration", ())
@@ -334,6 +342,8 @@ class CompareDialog(QDialog):
             tooltip_key="compare_mode_hint",
         )
         self.mode_combo.currentIndexChanged.connect(self._mode_changed)
+        self.mode_combo.setToolTip("\n\n".join(
+            text for text in (self.mode_combo.toolTip(), trans.t("compare_preview_note")) if text))
         self.view_combo = self._add_combo_setting(
             settings, "compare_view", [(trans.t("compare_view_full"), "full"), (trans.t("compare_view_detail"), "detail")],
             tooltip_key="compare_view_hint",
@@ -343,30 +353,26 @@ class CompareDialog(QDialog):
         self.fit_button = make_button(f'{source_label} · {trans.t("retouch_fit")}', tooltip=trans.t("compare_hint"))
         self.actual_button = make_button(f'{source_label} · {trans.t("retouch_zoom_100")}', tooltip=trans.t("compare_hint"))
         self.fullscreen_button = make_button(trans.t("compare_fullscreen"), self._toggle_fullscreen)
-        for btn in (self.fit_button, self.actual_button, self.fullscreen_button):
-            settings.add(btn)
-        root.addWidget(settings)
+        settings.add(self.fullscreen_button)
+        settings.add(self.btn_run)
+        right_settings_layout.addWidget(settings)
 
         self.registration_parameter_panel = AlgorithmParameterPanel(self)
         self.registration_parameter_panel.valuesChanged.connect(self._registration_parameters_changed)
-        root.addWidget(self.registration_parameter_panel)
+        registration_page = QWidget()
+        registration_layout = make_vbox(registration_page, margins=0, spacing=0)
+        registration_layout.addWidget(self.registration_parameter_panel)
         self._sync_registration_parameters()
 
         self.param_host = FlowPanel(h_spacing=12, v_spacing=6)
-        self.param_scroll = QScrollArea()
-        self.param_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.param_scroll.setWidgetResizable(True)
-        self.param_scroll.setWidget(self.param_host)
-        self.param_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.param_scroll.viewport().installEventFilter(self)
-        root.addWidget(self.param_scroll)
+        self.settings_tabs = QTabWidget()
+        self.settings_tabs.addTab(registration_page, trans.t("group_registration"))
+        self.settings_tabs.addTab(self.param_host, trans.t("group_fusion"))
+        right_settings_layout.addWidget(self.settings_tabs)
         self._build_param_rows()
 
-        self.preview_note = QLabel(trans.t("compare_preview_note"))
-        self.preview_note.setWordWrap(True)
-        self.preview_note.setObjectName("mutedLabel")
-        self.preview_note.setVisible(False)
-        root.addWidget(self.preview_note)
+        preview_pane = QWidget()
+        preview_root = make_vbox(preview_pane, margins=0, spacing=8)
 
         self.split = QSplitter(Qt.Orientation.Horizontal)
         self.split.setChildrenCollapsible(False)
@@ -381,6 +387,11 @@ class CompareDialog(QDialog):
         self.actual_button.clicked.connect(self.ref_canvas.actual_size)
         QShortcut(QKeySequence("F"), self).activated.connect(self.ref_canvas.fit)
         QShortcut(QKeySequence("F11"), self).activated.connect(self._toggle_fullscreen)
+        source_tools = make_hbox()
+        source_tools.addWidget(self.fit_button)
+        source_tools.addWidget(self.actual_button)
+        source_tools.addStretch(1)
+        left_layout.addLayout(source_tools)
         left_layout.addWidget(self.ref_canvas, 1)
 
         navigation = make_hbox()
@@ -451,11 +462,11 @@ class CompareDialog(QDialog):
         self._inspected_method, self._inspected_pixels = "", None
         right_layout.addWidget(self.result_views, 1)
         self.split.addWidget(right)
-        self.split.setStretchFactor(0, 2)
+        self.split.setStretchFactor(0, 1)
         self.split.setStretchFactor(1, 3)
-        self.split.setSizes([480, 740])
+        self.split.setSizes([340, 900])
         self.split.splitterMoved.connect(lambda *_: self._layout_timer.start(0))
-        root.addWidget(self.split, 1)
+        preview_root.addWidget(self.split, 1)
 
         for method in self._checks:
             canvas = DetailCanvas(_method_label(method), self.grid_host)
@@ -482,7 +493,19 @@ class CompareDialog(QDialog):
         self.progress.setMaximumWidth(180)
         self.progress.hide()
         footer.addWidget(self.progress)
-        root.addLayout(footer)
+        preview_root.addLayout(footer)
+
+        self._settings_splitter = QSplitter(Qt.Orientation.Vertical)
+        self._settings_splitter.setHandleWidth(10)
+        self._settings_splitter.setChildrenCollapsible(False)
+        self._settings_splitter.addWidget(settings_scroll)
+        self._settings_splitter.addWidget(preview_pane)
+        self._settings_splitter.setStretchFactor(0, 1)
+        self._settings_splitter.setStretchFactor(1, 5)
+        preview_pane.setMinimumHeight(220)
+        self._settings_splitter.setSizes([210, 560])
+        self._settings_splitter.splitterMoved.connect(lambda *_: self._layout_timer.start(0))
+        outer.addWidget(self._settings_splitter, 1)
 
         actions_row = make_hbox()
         actions = FlowPanel(h_spacing=8, v_spacing=4)
@@ -507,7 +530,7 @@ class CompareDialog(QDialog):
         outer.addLayout(actions_row)
 
         for topic, widgets in (
-            ("compare_methods", (methods_host, self.btn_run, self.align_combo, self.param_scroll)),
+            ("compare_methods", (methods_host, self.btn_run, self.align_combo, self.settings_tabs)),
             ("registration", (self.registration_parameter_panel,)),
             ("compare_view", (self.mode_combo, self.view_combo, self.ref_canvas,
                               self.preview_size_slider, self.preview_size_spin, self.result_scroll)),
@@ -571,7 +594,6 @@ class CompareDialog(QDialog):
         selected = self._selected_methods()
         for method, group in self._param_rows.items():
             group.setVisible(method in selected)
-        self.param_scroll.setVisible(any(method in self._param_rows for method in selected))
         self.param_host.relayout()
         self._layout_timer.start(0)
 
@@ -656,7 +678,6 @@ class CompareDialog(QDialog):
 
     def _mode_changed(self, _index):
         roi = bool(self.mode_combo.currentData())
-        self.preview_note.setVisible(roi)
         if self._closing:
             return
         self._revision += 1
@@ -1847,8 +1868,6 @@ class CompareDialog(QDialog):
         if self._closing:
             return
         self._refresh_panes()
-        param_w = max(1, self.param_scroll.viewport().width())
-        self.param_scroll.setFixedHeight(max(48, min(210, self.param_host.heightForWidth(param_w) + 4)))
         selected = tuple(self._selected_methods())
         width, spacing = max(1, self.result_scroll.viewport().width()), self.grid.spacing()
         columns = max(1, (width + spacing) // (self._detail_size + spacing))
@@ -1871,6 +1890,7 @@ class CompareDialog(QDialog):
         if (geometry := self._windowed_geometry if self.isFullScreen() else self.saveGeometry()) is not None:
             settings.setValue("compare/geometry", geometry)
         settings.setValue("compare/splitter", self.split.saveState())
+        settings.setValue("compare/settings_splitter", self._settings_splitter.saveState())
         self._closing, self._close_code, self._auto_enabled = True, result, False
         self._revision += 1
         self._preview_timer.stop()
