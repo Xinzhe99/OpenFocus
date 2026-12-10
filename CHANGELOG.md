@@ -10,11 +10,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   separate DMG and portable ZIP assets, Intel update deltas, and matching
   website downloads and `install.sh` support.
 
-### Changed
-- Remove the unused `retouch_intro` and `scalebar_enable` strings from every
-  language catalog. No window shows them, and the retouch text described a
-  magnifier the retouch canvas no longer has.
-
 ### Fixed
 - Fix conflicting onnxruntime requirements for `pip install openfocus` on
   Intel macOS with Python 3.10, 3.11 or 3.13.
