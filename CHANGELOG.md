@@ -11,6 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   website downloads and `install.sh` support.
 
 ### Fixed
+- Require a valid SHA-256 before downloading an in-place update package.
 - Fix conflicting onnxruntime requirements for `pip install openfocus` on
   Intel macOS with Python 3.10, 3.11 or 3.13.
 - Prevent an occasional crash at the start of a RAW render. The render
