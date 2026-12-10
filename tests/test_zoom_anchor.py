@@ -116,8 +116,8 @@ class TestMagnifierZoomAnchor:
 
     def test_cursor_over_canvas_anchors_on_the_image(self, qapp):
         """With the cursor over empty canvas there is no image point to keep
-        fixed; the zoom must fall back to the image centre instead of
-        dragging the canvas (the 378 px case)."""
+        fixed; the image centre must keep its current display position
+        instead of being dragged to the pointer or window centre."""
         label = self._label(qapp)
         try:
             _pan(label, 360, 260)
@@ -126,12 +126,95 @@ class TestMagnifierZoomAnchor:
             pix = label._base_pixmap
             assert not (0 <= before.x() <= pix.width()), (
                 "test setup: cursor should be outside the image")
+            centre = QPointF(pix.width() / 2, pix.height() / 2)
+            before_centre = label._map_from_base(centre)
+            window_centre = QPointF(label.width() / 2, label.height() / 2)
+            assert before_centre != point
+            assert before_centre != window_centre
             _send_wheel(label, point, 120)
-            # the image must still cover the viewport centre
-            centre_base = label._map_to_base(
-                QPointF(label.width() / 2, label.height() / 2))
-            assert 0 <= centre_base.x() <= pix.width()
-            assert 0 <= centre_base.y() <= pix.height()
+            after_centre = label._map_from_base(centre)
+            drift = ((after_centre.x() - before_centre.x()) ** 2
+                     + (after_centre.y() - before_centre.y()) ** 2) ** 0.5
+            assert drift < 2.0, drift
+            assert label._pan_offset != QPointF(0, 0)
+        finally:
+            label.close()
+
+    @pytest.mark.parametrize("kind", ["mouse", "ctrl_touchpad"])
+    def test_zoom_out_past_fit_keeps_cursor_anchor(self, qapp, kind):
+        label = self._label(qapp)
+        try:
+            label.set_view_zoom(2.0)
+            _pan(label, 175, 110)
+            point = QPointF(200, 150)
+            before = label._map_to_base(point)
+
+            def zoom_out():
+                if kind == "mouse":
+                    _send_wheel(label, point, -120)
+                else:
+                    _send_wheel(label, point, -18, pixels=QPoint(0, -12), control=True,
+                                phase=Qt.ScrollPhase.ScrollUpdate)
+
+            for _ in range(80):
+                zoom_out()
+                scaled_w, scaled_h = label._display_size()
+                if scaled_w <= label.width() and scaled_h <= label.height():
+                    break
+            scaled_w, scaled_h = label._display_size()
+            assert scaled_w <= label.width() and scaled_h <= label.height()
+            after = label._map_to_base(point)
+            drift = ((after.x() - before.x()) ** 2
+                     + (after.y() - before.y()) ** 2) ** 0.5
+            assert drift < 2.0, drift
+            assert label._pan_offset != QPointF(0, 0)
+            # Already smaller than the viewport: further zoom-out stays anchored.
+            zoom_out()
+            zoom_out()
+            after = label._map_to_base(point)
+            drift = ((after.x() - before.x()) ** 2
+                     + (after.y() - before.y()) ** 2) ** 0.5
+            assert drift < 2.0, drift
+            assert label._pan_offset != QPointF(0, 0)
+        finally:
+            label.close()
+
+    def test_view_zoom_out_past_fit_keeps_centre_anchor(self, qapp):
+        label = self._label(qapp)
+        try:
+            label.set_view_zoom(2.0)
+            _pan(label, 175, 110)
+            centre = QPointF(label.width() / 2, label.height() / 2)
+            before = label._map_to_base(centre)
+            for _ in range(12):
+                label.zoom_view(False)
+                scaled_w, scaled_h = label._display_size()
+                if scaled_w <= label.width() and scaled_h <= label.height():
+                    break
+            after = label._map_to_base(centre)
+            drift = ((after.x() - before.x()) ** 2
+                     + (after.y() - before.y()) ** 2) ** 0.5
+            assert drift < 2.0, drift
+            assert label._pan_offset != QPointF(0, 0)
+        finally:
+            label.close()
+
+    def test_zoom_out_when_one_dimension_fits_first_keeps_anchor(self, qapp):
+        label = self._label(qapp, image=(4000, 1000))
+        try:
+            label.set_view_zoom(2.0)
+            _pan(label, 175, 40)
+            point = QPointF(200, 150)
+            before = label._map_to_base(point)
+            for _ in range(4):
+                _send_wheel(label, point, -120)
+            scaled_w, scaled_h = label._display_size()
+            assert scaled_h <= label.height() < scaled_w
+            after = label._map_to_base(point)
+            drift = ((after.x() - before.x()) ** 2
+                     + (after.y() - before.y()) ** 2) ** 0.5
+            assert drift < 2.0, drift
+            assert label._pan_offset != QPointF(0, 0)
         finally:
             label.close()
 

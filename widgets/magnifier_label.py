@@ -501,6 +501,13 @@ class MagnifierLabel(QLabel):
         """Return the displayed percentage relative to 1:1 actual pixels."""
         return self._fit_scale() * self._zoom_factor * self.devicePixelRatioF() * 100.0 if self._has_pixmap() else 0.0
 
+    def _apply_zoom_anchor(self, new_zoom: float, base_point: QPointF, anchor: QPointF) -> None:
+        """Zoom keeping ``base_point`` at ``anchor``, then clamp pan to the visible bounds."""
+        self._zoom_factor = new_zoom
+        projected = self._map_from_base(base_point)
+        self._pan_offset += anchor - projected
+        self._clamp_pan_offset()
+
     def set_view_zoom(self, target_zoom: float, *, interactive: bool = False, show_indicator: bool = True) -> None:
         """Set fit-relative zoom anchored at viewport center."""
         old_zoom, minimum, maximum, available = self.view_zoom_state()
@@ -509,11 +516,7 @@ class MagnifierLabel(QLabel):
         new_zoom = min(max(float(target_zoom), minimum), maximum)
         centre = QPointF(self.width() / 2.0, self.height() / 2.0)
         base_point = self._map_to_base(centre)
-        self._zoom_factor = new_zoom
-        self._pan_offset += centre - self._map_from_base(base_point)
-        scaled_w, scaled_h = self._display_size()
-        if scaled_w <= self.width() and scaled_h <= self.height():
-            self._pan_offset = QPointF(0, 0)
+        self._apply_zoom_anchor(new_zoom, base_point, centre)
         if interactive:
             self._begin_interactive_transform()
         else:
@@ -628,17 +631,12 @@ class MagnifierLabel(QLabel):
         if new_zoom != old_zoom:
             mouse_pos = event.position()
             base_point = self._map_to_base(mouse_pos)
+            anchor = mouse_pos
             if not (0 <= base_point.x() <= self._source_size.width() and 0 <= base_point.y() <= self._source_size.height()):
                 base_point = QPointF(self._source_size.width() / 2.0, self._source_size.height() / 2.0)
-            self._zoom_factor = new_zoom
-            self._clamp_pan_offset()
-            after = self._map_from_base(base_point)
-            self._pan_offset = QPointF(self._pan_offset.x() + mouse_pos.x() - after.x(), self._pan_offset.y() + mouse_pos.y() - after.y())
-            scaled_w, scaled_h = self._display_size()
+                anchor = self._map_from_base(base_point)
+            self._apply_zoom_anchor(new_zoom, base_point, anchor)
             self._begin_interactive_transform()
-            if scaled_w <= self.width() and scaled_h <= self.height():
-                self._pan_offset = QPointF(0, 0)
-                self._clamp_pan_offset()
             self._composite_key = None
             self._request_source_regions()
             self.update()
