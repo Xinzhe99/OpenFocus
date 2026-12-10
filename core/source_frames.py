@@ -14,6 +14,7 @@ import mmap
 import os
 import struct
 import threading
+import time
 import weakref
 import zlib
 
@@ -147,6 +148,46 @@ def source_area_resizer(backend):
 
 def source_tiff_workers(maxworkers):
     return _contextvar_scope(_tiff_workers, maxworkers)
+
+class DecodeBreakdown:
+    """Thread-safe io_decode sub-stage accumulator: metadata, decompression, copies."""
+
+    PHASES = ('file_open_meta', 'pixel_decompress', 'dtype_copy')
+
+    def __init__(self):
+        self._lock, self._seconds = threading.Lock(), dict.fromkeys(self.PHASES, 0.0)
+
+    def add(self, phase, seconds):
+        with self._lock:
+            self._seconds[phase] += seconds
+
+    def report(self) -> dict:
+        with self._lock:
+            return {f'{phase}_ms': round(seconds * 1000.0, 3) for phase, seconds in self._seconds.items()}
+
+
+_decode_breakdown = ContextVar('source_decode_breakdown', default=None)
+
+
+@contextmanager
+def decode_breakdown():
+    """Collect io_decode sub-stage timings for every source resolved in this context.
+
+    The accumulator is copied into the worker contexts of ``resolve_frames_in_order``,
+    so parallel resolution reports its phases too.
+    """
+    state = DecodeBreakdown()
+    token = _decode_breakdown.set(state)
+    try:
+        yield state
+    finally:
+        _decode_breakdown.reset(token)
+
+
+def _record_decode_phase(phase, started):
+    state = _decode_breakdown.get()
+    if state is not None:
+        state.add(phase, time.perf_counter() - started)
 
 
 def without_source_cache_growth():
@@ -1358,7 +1399,7 @@ class SourceFrame(_FrameViewMixin):
         from utils.performance_profile import current as current_profile
         with log_operation('source_decode', path=self.path, page=self.page, scale=self.scale, cancel_on=(RegistrationCancelled,)), \
                 current_profile().stage('source_decode'):
-            scaled_at_decode = False
+            scaled_at_decode, started = False, time.perf_counter()
             if self.linear_metadata is not None:
                 from utils.linear_dng import load_linear_raw
                 image, metadata = load_linear_raw(self.path, scale_factor=self.scale)
@@ -1379,9 +1420,11 @@ class SourceFrame(_FrameViewMixin):
                 else:
                     kw['allow_transparent_png'] = True
                 image = decode_image(self.path, **kw)
+            _record_decode_phase('pixel_decompress', started)
             _check_resolution_cancel(should_cancel)
             if image is None:
                 raise ValueError(f'Could not decode source: {self.path}')
+            started = time.perf_counter()
             if self.shape[-1] == 4 and image.ndim == 3 and image.shape[2] == 3:
                 image = cv2.cvtColor(image, cv2.COLOR_BGR2BGRA)
                 _check_resolution_cancel(should_cancel)
@@ -1392,6 +1435,7 @@ class SourceFrame(_FrameViewMixin):
                 _check_resolution_cancel(should_cancel)
                 image = _operation(image, operation)
                 _check_resolution_cancel(should_cancel)
+            _record_decode_phase('dtype_copy', started)
             if image.shape != self.shape or image.dtype != self.dtype:
                 raise ValueError(f'Source header does not match decoded pixels: {self.path}: {image.shape}/{image.dtype}, expected {self.shape}/{self.dtype}')
             _check_resolution_cancel(should_cancel)
@@ -2250,9 +2294,9 @@ def scratch_source_headers(paths, should_cancel=None):
     return headers
 
 
-def _resolve_with_threads(frame, threads, should_cancel):
+def _resolve_with_threads(frame, threads, should_cancel, tiff_workers=None):
     from core.registration import deferred_warp_threads
-    with deferred_warp_threads(threads):
+    with deferred_warp_threads(threads), _contextvar_scope(_tiff_workers, tiff_workers):
         return resolve_frame(frame, should_cancel=should_cancel)
 
 
@@ -2266,6 +2310,10 @@ def resolve_frames_in_order(frames, workers, *, should_cancel=None, thread_count
     workers = max(1, int(workers))
     inner_threads = max(1, max(1, policy.native_thread_ceiling(resource_preference, thread_count or 0)) // workers)
     previous_cv_threads = exchange_opencv_threads(0)
+    # Parallel resolution already spreads frames across workers. Two strip-decode
+    # threads per frame is the point where the codec pool engages without
+    # oversubscribing the cores; one would disable the parallel strip reader.
+    tiff_workers = min(2, inner_threads) if workers > 1 else _tiff_workers.get()
     pending, iterator = deque(), iter(frames)
     try:
         with threadpool_limits(limits=inner_threads):
@@ -2277,7 +2325,7 @@ def resolve_frames_in_order(frames, workers, *, should_cancel=None, thread_count
                     while not exhausted and len(pending) < workers:
                         if (frame := next(iterator, None)) is None and (exhausted := True):
                             break
-                        pending.append((frame, pool.submit(copy_context().run, _resolve_with_threads, frame, inner_threads, should_cancel)))
+                        pending.append((frame, pool.submit(copy_context().run, _resolve_with_threads, frame, inner_threads, should_cancel, tiff_workers)))
                     if not pending:
                         break
                     for _, future in pending:
@@ -2354,7 +2402,7 @@ def materialize_frames(frames, should_cancel=None, *, staging_bytes=0, preferred
                     select_scratch((0 if frame_has_mapped_pixels(frame) else frame.nbytes) + staging_bytes,
                                    [frame.path] if isinstance(frame, SourceFrame) else ())
                     staging_bytes = 0
-                append(_resolve_with_threads(frame, threads, should_cancel))
+                append(_resolve_with_threads(frame, threads, should_cancel, _tiff_workers.get()))
         else:
             with closing(resolve_frames_in_order(frames, workers, should_cancel=should_cancel,
                                                  thread_count=thread_count, resource_preference=resource_preference)) as resolved:
@@ -2876,12 +2924,18 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
     if tiff_source or (extension == '.dng' and is_raw_source(path) and is_dng_file(path)):
         import tifffile
         tif_context = tifffile.TiffFile(path)
-    with tif_context as tif:
-        raw_source = bool(tif.is_dng) if tiff_source else is_raw_source(path)
-        if tiff_source and not raw_source:
-            frames = _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel, metadata_out, px_size_out, profiles_out)
-        if raw_source:
-            frames.append(_scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, should_cancel, metadata_out, px_size_out, profiles_out))
+    started = time.perf_counter()
+    try:
+        with tif_context as tif:
+            raw_source = bool(tif.is_dng) if tiff_source else is_raw_source(path)
+            if tiff_source and not raw_source:
+                frames = _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel, metadata_out, px_size_out, profiles_out)
+            if raw_source:
+                frames.append(_scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, should_cancel, metadata_out, px_size_out, profiles_out))
+    finally:
+        if header_only:
+            # A header-only scan is pure file/metadata work: no preview or pixel decode runs here.
+            _record_decode_phase('file_open_meta', started)
     if not raw_source and not tiff_source:
         frames.append(_scan_pil_source(path, stamp, scale, extension, header_only, should_cancel, metadata_out, profiles_out))
     _check_preview_cancel(should_cancel)

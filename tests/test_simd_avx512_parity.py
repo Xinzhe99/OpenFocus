@@ -6,9 +6,10 @@ AVX-512F/BW/VL. ``OPENFOCUS_SIMD_BACKEND=avx2`` pins the AVX2 entry points and
 uses the dispatched row functions can be run three ways and compared byte for
 byte.
 
-The kernels covered here are the separable pyramid filters (horizontal and
-vertical downsample, horizontal upsample for one and three channels) and the
-pyramid output quantization.
+Only the horizontal upsample (one and three channels) and the u8 pyramid output
+quantization are dispatched to AVX-512; the downsample rows and the f32 output
+row always run on AVX2. Every public kernel that reaches a row function is run
+with each backend pinned and once in scalar code and compared byte for byte.
 """
 
 import ctypes
@@ -64,7 +65,7 @@ def _run_backends(mod, monkeypatch, run):
         for name in ("avx512", "avx2"):
             monkeypatch.setenv(_BACKEND_ENV, name)
             results[name] = run()
-        monkeypatch.delenv(_BACKEND_ENV, raising=False)
+        monkeypatch.setenv(_BACKEND_ENV, "scalar")
         mod.set_force_scalar(True)
         results["scalar"] = run()
     finally:
@@ -116,8 +117,8 @@ def test_pyramid_kernels_avx512_vs_avx2_vs_scalar(monkeypatch, w):
 
 
 @pytest.mark.parametrize("w", [17, 129, 2049])
-def test_pyramid_down_f32_avx512_vs_avx2_vs_scalar(monkeypatch, w):
-    """The horizontal 3-channel and vertical downsample kernels, 1 and 3 channels."""
+def test_pyramid_down_f32_backends_match_scalar(monkeypatch, w):
+    """The downsample rows are AVX2-only; pinning AVX-512 must change nothing."""
     mod = _require_avx512()
     rng = np.random.default_rng(1234 + w)
     h = 15
@@ -138,8 +139,8 @@ def test_pyramid_down_f32_avx512_vs_avx2_vs_scalar(monkeypatch, w):
 
 
 @pytest.mark.parametrize("w", [9, 129, 2049])
-def test_pyramid_reconstruct_and_output_avx512_vs_avx2_vs_scalar(monkeypatch, w):
-    """The horizontal upsample kernels (1c/3c) and both output quantizations."""
+def test_pyramid_reconstruct_and_output_backends_match_scalar(monkeypatch, w):
+    """The up kernels and u8 output are AVX-512 dispatched; the f32 output is AVX2."""
     mod = _require_avx512()
     rng = np.random.default_rng(4321 + w)
     h = 11

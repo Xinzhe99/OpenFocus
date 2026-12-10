@@ -19,6 +19,7 @@ kernel fails, so callers can fall back to their CPU path.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -27,6 +28,7 @@ from fusion_methods._openfocus_gpu_base import (
     GpuError,
     ModuleProgramCache,
     _check_cancel,
+    _enqueue_kernel,
 )
 
 _TILE = 16
@@ -145,7 +147,8 @@ __kernel void k_opencl_exposure_mean(__global const float* src, __global float* 
 
 // Exact INTER_AREA box average (fractional weights at the far edges).
 __kernel void k_down_area(__global const float* src, __global float* dst,
-                          const int H, const int W, const int C, const int DH, const int DW) {
+                          const int H, const int W, const int C, const int DH, const int DW,
+                          const float mul) {
     int x = get_global_id(0), y = get_global_id(1), c = get_global_id(2);
     if (x >= DW || y >= DH) return;
     float sy0 = (float)y * H / DH, sy1 = (float)(y + 1) * H / DH;
@@ -161,7 +164,7 @@ __kernel void k_down_area(__global const float* src, __global float* dst,
             wsum += wx * wy;
         }
     }
-    dst[((size_t)y * DW + x) * C + c] = acc / wsum;
+    dst[((size_t)y * DW + x) * C + c] = acc / wsum * mul;
 }
 
 __kernel void k_blur_h(__global const float* src, __global float* dst, __constant float* kern,
@@ -271,12 +274,30 @@ __kernel void k_quantize_u16(__global const float* src, __global ushort* dst, co
     int i = get_global_id(0);
     if (i < N) dst[i] = (ushort)clamp(rint(clamp(src[i], 0.0f, 255.0f) * (65535.0f / 255.0f)), 0.0f, 65535.0f);
 }
+
+// Device-only bridge from the normalized ingest buffer back to the fused
+// source code representation the A/B/C kernels already consume.
+#define DEFINE_PACK(NAME, T, MAXV) \
+__kernel void NAME(__global const float* src, __global T* dst, \
+                   const int n, const int C, const int reverse) { \
+    int k = get_global_id(0); \
+    if (k >= n) return; \
+    for (int c = 0; c < C; ++c) { \
+        int sc = (reverse && C == 3) ? (2 - c) : c; \
+        float v = rint(src[(size_t)k * C + sc] * (MAXV)); \
+        dst[(size_t)k * C + c] = (T)clamp(v, 0.0f, (MAXV)); \
+    } \
+}
+
+DEFINE_PACK(k_pack_u8, uchar, 255.0f)
+DEFINE_PACK(k_pack_u16, ushort, 65535.0f)
 '''
 
 _KERNEL_NAMES = (
     'k_opencl_ingest_u8', 'k_opencl_ingest_u16', 'k_opencl_ingest_f32',
     'k_opencl_exposure_mean', 'k_down_area', 'k_blur_h', 'k_blur_v', 'k_delta',
     'k_opencl_post_epilogue', 'k_quantize_u8', 'k_quantize_u16',
+    'k_pack_u8', 'k_pack_u16',
 )
 
 
@@ -330,18 +351,221 @@ def _dtype_tag(dtype) -> str:
     raise GpuError(f'Unsupported frame dtype {dtype}')
 
 
+@dataclass
+class DeviceIngestPlan:
+    """Per-frame warp/exposure work handed to the resident GPU fusion kernels."""
+
+    matrices: list = field(default_factory=list)       # 3x3 inverse homographies (crop -> source)
+    crop_rect: tuple | None = None                     # (x, y, w, h) or None for the full frame
+    exposure_gains: list = field(default_factory=list)
+    interpolation: str = 'bicubic'
+    chain: GpuPostChain | None = None
+
+    def matrix(self, index: int):
+        if not self.matrices:
+            return None
+        return self.matrices[min(index, len(self.matrices) - 1)]
+
+    def gain(self, index: int):
+        if not self.exposure_gains:
+            return None
+        return self.exposure_gains[min(index, len(self.exposure_gains) - 1)]
+
+    def dst_shape(self, height: int, width: int) -> tuple:
+        if self.crop_rect is None:
+            return int(height), int(width)
+        return int(self.crop_rect[3]), int(self.crop_rect[2])
+
+
+@dataclass
+class DeviceEpiloguePlan:
+    """Base correction, sharpening and quantization kept on the device."""
+
+    base_frame_index: int | None = None
+    base_sigma: float = 32.0
+    base_scale: int = 8
+    sharpen_strength: int = 0
+    out_dtype: np.dtype = np.dtype(np.uint8)
+    chain: GpuPostChain | None = None
+    applied: bool = False
+
+    def out_mode(self) -> int:
+        dtype = np.dtype(self.out_dtype)
+        if dtype.kind == 'f':
+            return 0
+        return 1 if dtype == np.uint8 else 2
+
+    def base_small_shape(self, height: int, width: int, channels: int) -> tuple:
+        scale = max(1, int(self.base_scale))
+        return max(1, int(height) // scale), max(1, int(width) // scale), int(channels)
+
+
 class GpuPostChain(GpuBase):
     """Device-resident ingest -> exposure-mean -> epilogue chain with transfer counters."""
 
     def __init__(self):
         self.frame_uploads = 0
+        self.frames_seen = 0
         self.epilogue_uploads = 0
         self.readbacks = 0
+        self.epilogue_applied = False
         self._init_device(_CACHE, 'OpenCL GPU post', min_local=_LOCAL_MEM)
+
+    @property
+    def gpu_upload_count_per_frame(self) -> float:
+        """Raw-frame uploads per ingested frame (1.0 on the zero-roundtrip path)."""
+        return self.frame_uploads / self.frames_seen if self.frames_seen else 0.0
+
+    @property
+    def gpu_readback_count(self) -> int:
+        """Host readbacks issued by this chain (1 for a whole render)."""
+        return self.readbacks
 
     def _ensure_device(self):
         if getattr(self, 'ctx', None) is None:
             self._init_device(_CACHE, 'OpenCL GPU post', min_local=_LOCAL_MEM)
+
+    def _run_on(self, queue, kernel, gsize, *args, lsize=None, wait_for=None):
+        """Enqueue on the caller's queue so A/B/C and the chain stay ordered."""
+        return _enqueue_kernel(kernel, queue if queue is not None else self.q,
+                               gsize if isinstance(gsize, tuple) else (gsize,),
+                               (lsize,) if isinstance(lsize, int) else lsize, *args,
+                               wait_for=wait_for)
+
+    def ingest_to_device_buffer(self, queue, src_dev_buf, dst_dev_buf, *,
+                                src_shape, dst_shape, src_dtype,
+                                matrix=None, gain=None, interpolation='bicubic',
+                                wait_for=None):
+        """Warp + expose + normalize one raw device frame into a working buffer.
+
+        ``src_dev_buf`` holds the raw frame already uploaded to this chain's
+        context; ``dst_dev_buf`` is the float32 fusion working buffer.  Nothing
+        crosses PCIe and no NumPy array is accepted or returned.
+        """
+        self._ensure_device()
+        src_dtype = np.dtype(src_dtype)
+        height, width, channels = (int(v) for v in src_shape)
+        dst_height, dst_width = (int(v) for v in dst_shape)
+        if channels < 1 or channels > _MAX_CHANNELS:
+            raise GpuError(f'Unsupported channel count {channels}')
+        matrix_arr = np.ascontiguousarray(np.asarray(
+            _identity_matrix() if matrix is None else matrix, np.float32)).reshape(-1)
+        if matrix_arr.size != 9:
+            raise GpuError('ingest matrix must be a 3x3 homography')
+        m_buf = self._buffer(36, self.mf.READ_ONLY | self.mf.COPY_HOST_PTR, hostbuf=matrix_arr)
+        try:
+            # Normalize the raw integer range into [0, 1] on the way through.
+            peak = 1.0 if src_dtype.kind == 'f' else float(np.iinfo(src_dtype).max)
+            gain_vec = _gain_vector(gain) / np.float32(peak)
+            event = self._run_on(
+                queue, self.k[f'k_opencl_ingest_{_dtype_tag(src_dtype)}'], (dst_width, dst_height),
+                src_dev_buf, dst_dev_buf, m_buf, gain_vec,
+                np.int32(height), np.int32(width), np.int32(channels),
+                np.int32(dst_width), np.int32(dst_height),
+                np.int32(0 if interpolation == 'linear' else 1), np.float32(1.0),
+                wait_for=wait_for)
+            self.frames_seen += 1
+            return event
+        finally:
+            self._release_buffer(m_buf)
+
+    def pack_to_codes(self, queue, src_dev_buf, dst_dev_buf, *, pixels, channels,
+                      dtype=np.uint8, reverse=False, wait_for=None):
+        """Quantize the normalized working buffer back to the A/B/C code layout."""
+        self._ensure_device()
+        tag = 'u8' if np.dtype(dtype) == np.uint8 else 'u16'
+        return self._run_on(queue, self.k[f'k_pack_{tag}'], (int(pixels),),
+                            src_dev_buf, dst_dev_buf, np.int32(pixels), np.int32(channels),
+                            np.int32(1 if reverse else 0), wait_for=wait_for)
+
+    def downsample_base_on_device(self, queue, frame_dev_buf, base_small_dev_buf,
+                                  height, width, channels, scale=8, *, value_scale=1.0,
+                                  wait_for=None):
+        """Queue the 1/scale area downsample of the base frame, no readback."""
+        self._ensure_device()
+        small_w, small_h = max(1, int(width) // int(scale)), max(1, int(height) // int(scale))
+        return self._run_on(queue, self.k['k_down_area'], (small_w, small_h, int(channels)),
+                            frame_dev_buf, base_small_dev_buf,
+                            np.int32(height), np.int32(width), np.int32(channels),
+                            np.int32(small_h), np.int32(small_w), np.float32(value_scale),
+                            wait_for=wait_for)
+
+    def apply_epilogue_on_device(self, queue, fused_dev_buf, base_small_dev_buf,
+                                 out_dev_buf, *, height, width, channels,
+                                 sigma=32.0, scale=8, sharpen_strength=0,
+                                 out_dtype=np.uint8, wait_for=None):
+        """Base-correct + sharpen + quantize ``fused_dev_buf`` in place on the device."""
+        self._ensure_device()
+        height, width, channels = int(height), int(width), int(channels)
+        out_mode = (0 if np.dtype(out_dtype).kind == 'f'
+                    else (1 if np.dtype(out_dtype) == np.uint8 else 2))
+        small_w, small_h = max(1, width // int(scale)), max(1, height // int(scale))
+        element_count = height * width * channels
+        fused_small = scratch = kern_buf = sharpen_buf = stage_buf = None
+        wait = wait_for
+        try:
+            has_delta = base_small_dev_buf is not None
+            if has_delta:
+                fused_small = self._buffer(small_w * small_h * channels * 4, self.mf.READ_WRITE)
+                scratch = self._buffer(small_w * small_h * channels * 4, self.mf.READ_WRITE)
+                sigma_small = float(sigma) / int(scale)
+                radius = _gaussian_radius(sigma_small)
+                kern = _gaussian_kernel(radius, sigma_small)
+                kern_buf = self._buffer(kern.nbytes, self.mf.READ_ONLY | self.mf.COPY_HOST_PTR,
+                                        hostbuf=kern)
+                gsize_down = (small_w, small_h, channels)
+                self._run_on(queue, self.k['k_down_area'], gsize_down, fused_dev_buf, fused_small,
+                             np.int32(height), np.int32(width), np.int32(channels),
+                             np.int32(small_h), np.int32(small_w), np.float32(1.0),
+                             wait_for=wait)
+                for src in (fused_small, base_small_dev_buf):
+                    self._run_on(queue, self.k['k_blur_h'], gsize_down, src, scratch, kern_buf,
+                                 np.int32(radius), np.int32(small_h), np.int32(small_w),
+                                 np.int32(channels))
+                    self._run_on(queue, self.k['k_blur_v'], gsize_down, scratch, src, kern_buf,
+                                 np.int32(radius), np.int32(small_h), np.int32(small_w),
+                                 np.int32(channels))
+                self._run_on(queue, self.k['k_delta'], (small_w * small_h * channels,),
+                             base_small_dev_buf, fused_small,
+                             np.int32(small_w * small_h * channels))
+            amount = 0.0 if not sharpen_strength else float(sharpen_strength) / 200.0
+            sharpen_taps = np.zeros(2 * _HALO + 1, np.float32)
+            if amount:
+                radius_s = _gaussian_radius(1.0, eight_bit=False)
+                sharpen_taps[_HALO - radius_s:_HALO + radius_s + 1] = _gaussian_kernel(radius_s, 1.0)
+            sharpen_buf = self._buffer(sharpen_taps.nbytes,
+                                       self.mf.READ_ONLY | self.mf.COPY_HOST_PTR,
+                                       hostbuf=sharpen_taps)
+            # The post kernel reads a halo around every tile, so writing in place
+            # would race neighbouring workgroups: quantized output needs a stage.
+            if out_mode == 0:
+                target = out_dev_buf
+            else:
+                stage_buf = self._buffer(element_count * 4, self.mf.READ_WRITE)
+                target = stage_buf
+            event = self._run_on(
+                queue, self.k['k_opencl_post_epilogue'],
+                (int(math.ceil(width / _TILE)) * _TILE, int(math.ceil(height / _TILE)) * _TILE),
+                fused_dev_buf, fused_small if has_delta else target, target, sharpen_buf,
+                np.int32(height), np.int32(width), np.int32(channels),
+                np.int32(small_h), np.int32(small_w),
+                np.float32(small_w / width), np.float32(small_h / height),
+                np.int32(1 if has_delta else 0), np.float32(amount),
+                lsize=(_TILE, _TILE))
+            if out_mode:
+                event = self._run_on(queue, self.k['k_quantize_u8' if out_mode == 1 else 'k_quantize_u16'],
+                                     (element_count,), stage_buf, out_dev_buf,
+                                     np.int32(element_count))
+            self.epilogue_applied = True
+            return event
+        finally:
+            for buf in (fused_small, scratch, kern_buf, sharpen_buf,
+                        stage_buf if out_mode else None):
+                self._release_buffer(buf)
+
+    def note_frame_upload(self):
+        """Record one raw-frame upload feeding :meth:`ingest_to_device_buffer`."""
+        self.frame_uploads += 1
 
     def ingest_one(self, frame, matrix=None, gain=None, *, interpolation='linear',
                    clamp_max=255.0, should_cancel=None):
@@ -491,7 +715,7 @@ class GpuPostChain(GpuBase):
                 gsize_down = (small_w, small_h, channels)
                 self._run(self.k['k_down_area'], gsize_down, fused_buf, fused_small,
                           np.int32(height), np.int32(width), np.int32(channels),
-                          np.int32(small_h), np.int32(small_w))
+                          np.int32(small_h), np.int32(small_w), np.float32(1.0))
                 base_arr = np.asarray(base, np.float32)
                 if base_arr.shape[:2] != (height, width):
                     raise GpuError('base image shape does not match the fused output')
@@ -507,7 +731,7 @@ class GpuPostChain(GpuBase):
                 self.epilogue_uploads += 1
                 self._run(self.k['k_down_area'], gsize_down, base_buf, base_small,
                           np.int32(height), np.int32(width), np.int32(channels),
-                          np.int32(small_h), np.int32(small_w))
+                          np.int32(small_h), np.int32(small_w), np.float32(1.0))
                 self._release_buffer(base_buf)
                 for src in (fused_small, base_small):
                     self._run(self.k['k_blur_h'], gsize_down, src, scratch, kern_buf, np.int32(radius),

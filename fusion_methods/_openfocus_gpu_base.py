@@ -657,6 +657,12 @@ def _read_ahead_item(items, index):
 
 def _iter_prefetched_pool(keys, prepare_item_fn, *, slots: int, max_workers: int,
                           should_cancel=None, timing_pipeline=None, on_yield=None, use_native_limit: bool = True):
+    """Prepare up to ``slots`` items ahead in a bounded, cancellable thread pool.
+
+    The consumer (the GPU frame loop) keeps running while workers decode the
+    next items, so decode of frame k+1 overlaps compute of frame k. The window
+    never exceeds the slot count, and closing the iterator cancels pending work.
+    """
     total = len(keys)
     if total == 0:
         return
@@ -671,13 +677,24 @@ def _iter_prefetched_pool(keys, prepare_item_fn, *, slots: int, max_workers: int
             del result
         return
 
+    from core.source_frames import source_tiff_workers
     from fusion_methods._openfocus_execution import _worker_native_limit
     stop = Event()
     cancelled = lambda: stop.is_set() or (should_cancel is not None and should_cancel())  # noqa: E731
     wrapped = timing_pipeline.wrap_producer(prepare_item_fn) if timing_pipeline is not None else prepare_item_fn
-    submit_item = lambda pool, pos, key: pool.submit(contextvars.copy_context().run, wrapped, pos, key, cancelled)  # noqa: E731
+    workers = min(slots, max_workers)
+    # Frames already decode in parallel across workers. Two strip-decode threads
+    # per frame is where the codec pool engages without oversubscribing the
+    # cores; one would disable the parallel strip reader entirely.
+    inner_tiff = min(2, max(1, (os.cpu_count() or 2) // max(1, workers))) if workers > 1 else None
+
+    def run_item(pos, key):
+        with source_tiff_workers(inner_tiff):
+            return wrapped(pos, key, cancelled)
+
+    submit_item = lambda pool, pos, key: pool.submit(contextvars.copy_context().run, run_item, pos, key)  # noqa: E731
     _check_cancel(should_cancel)
-    pool_kw = {'max_workers': min(slots, max_workers), **({'initializer': _worker_native_limit} if use_native_limit else {})}
+    pool_kw = {'max_workers': workers, **({'initializer': _worker_native_limit} if use_native_limit else {})}
     with ThreadPoolExecutor(**pool_kw) as pool:
         pending, next_pos = deque(), 0
         try:

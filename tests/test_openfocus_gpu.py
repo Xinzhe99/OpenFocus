@@ -896,6 +896,9 @@ def test_openfocus_b_resident_frame_reuses_upload_buffer():
     gpu._merge_u16_depth = False
     gpu._merge_needs_drain = False
     gpu.used = False
+    gpu.device_ingest = gpu.device_epilogue = None
+    gpu._device_work = gpu._device_codes = gpu._device_base = None
+    gpu._device_epi = gpu._device_out = None
     gpu.merge_u8_i64_kernel = lambda *args: FakeEvent()
     gpu.kernel = lambda *args: FakeEvent()
 

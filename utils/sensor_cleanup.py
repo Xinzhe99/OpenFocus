@@ -16,6 +16,9 @@ import numpy as np
 
 from core.registration import RegistrationCancelled
 from utils.image_utils import read_image_exif
+from utils.logging_setup import get_logger
+
+_LOG = get_logger(__name__)
 
 _AUTO_DEFECT_SAMPLES = 9
 _DEFECT_TILE = 256
@@ -335,7 +338,30 @@ def _eval_sites_flags(sites, image, channels, color_channels, use_median7, shoul
     return flags
 
 
+_GPU_SCAN_UNAVAILABLE = object()
+
+
+def _gpu_scan_candidates(image, channels, color_channels, use_median7, should_cancel):
+    """GPU seed scan, ``None`` for an over-limit scan, or the unavailable sentinel."""
+    from core._native import load_native
+    if load_native() is None:
+        return _GPU_SCAN_UNAVAILABLE
+    try:
+        from core import _sensor_cleanup_gpu
+        if not _sensor_cleanup_gpu.gpu_available():
+            return _GPU_SCAN_UNAVAILABLE
+        _check_cancel(should_cancel)
+        return _sensor_cleanup_gpu.scan_seed_candidates(
+            image, channels, color_channels, use_median7, _SPARSE_DEFECT_LIMIT)
+    except Exception:
+        _LOG.debug('GPU seed scan unavailable; using the CPU path', exc_info=True)
+        return _GPU_SCAN_UNAVAILABLE
+
+
 def _scan_seed_candidates(image, height, width, channels, color_channels, use_median7, should_cancel):
+    scanned = _gpu_scan_candidates(image, channels, color_channels, use_median7, should_cancel)
+    if scanned is not _GPU_SCAN_UNAVAILABLE:
+        return scanned
     is_uint16, halo = image.dtype == np.uint16, 3 if use_median7 else 1
     band_sites, band_flags, total_found, cols = [], [], 0, slice(0, width)
     for y in range(0, height, _DEFECT_TILE):

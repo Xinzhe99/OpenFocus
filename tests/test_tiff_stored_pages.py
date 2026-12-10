@@ -371,7 +371,7 @@ def test_reduced_source_keeps_the_generic_decode_bound(tmp_path):
         1101 * 1003 * 3 * 2 * 4 + frame.nbytes + path.stat().st_size * 2)
 
 
-def test_many_strip_lzw_page_decodes_in_parallel_without_libtiff(tmp_path, libtiff_decodes):
+def test_many_strip_lzw_page_decodes_in_parallel_via_libtiff(tmp_path, libtiff_decodes):
     rgb = _samples((1101, 1003, 3), np.uint16, 11)
     path = tmp_path / 'lzw.tif'
     tifffile.imwrite(path, rgb, photometric='rgb', compression='lzw', predictor=2, rowsperstrip=1)
@@ -379,7 +379,8 @@ def test_many_strip_lzw_page_decodes_in_parallel_without_libtiff(tmp_path, libti
     np.testing.assert_array_equal(decoded, _opencv_page(path))
     np.testing.assert_array_equal(decoded, rgb[..., ::-1])
     assert decoded.flags.c_contiguous and decoded.flags.writeable
-    assert libtiff_decodes == []
+    # A parallel strip decode request now lets OpenCV's GIL-releasing reader win.
+    assert libtiff_decodes == [(0, 1)]
 
 
 def test_damaged_strip_keeps_the_decoders_verdict(tmp_path, libtiff_decodes):

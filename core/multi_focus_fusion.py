@@ -420,6 +420,7 @@ class MultiFocusFusion:
         self.algorithm, self.use_gpu = algorithm, bool(use_gpu)
         self.fusion_parameters = resolve_fusion_parameters(algorithm, fusion_parameters)
         self.fusion_details = self._actual_device = self.prepared_cache = self.ecc_warp_device = None
+        self.device_transfer_counts = None
         self._fallback_reasons, self._device_lock, self.registration_warp_devices = (), threading.Lock(), {}
         self.tile_enabled, self.tile_block_size = bool(tile_enabled), int(tile_block_size)
         self.tile_overlap, self.tile_threshold = int(tile_overlap), int(tile_threshold)
@@ -452,6 +453,9 @@ class MultiFocusFusion:
                    progress_callback=kwargs.get('progress_callback'), device_callback=self._record_openfocus_device)
         if with_gpu:
             out['use_gpu'] = self.use_gpu
+        for key in ('device_ingest', 'device_epilogue'):
+            if kwargs.get(key) is not None:
+                out[key] = kwargs[key]
         return out
 
     def _neural_kwargs(self, model_path, default_weights, should_cancel, progress_callback, kwargs):
@@ -1130,6 +1134,32 @@ class MultiFocusFusion:
                 tile_source, tile_resize = self._resize_tile_sources(input_source, img_resize, should_cancel), None
         _check_cancel(should_cancel)
         source_all_uint8 = all(dtype == np.uint8 for _, dtype in frame_specs)
+        device_epilogue_plan = None
+        if (self.use_gpu and not tiling and not mask_regions and img_resize is None
+                and self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
+                and self.base_frame != 'none' and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS):
+            from core.precision import is_fast
+            if is_fast() and ensure_openfocus_gpu_available():
+                from fusion_methods._openfocus_gpu_base import GpuError
+                from fusion_methods._openfocus_gpu_post import (
+                    DeviceEpiloguePlan, DeviceIngestPlan, GpuPostChain)
+                try:
+                    chain = GpuPostChain()
+                except GpuError:
+                    chain = None
+                if chain is not None:
+                    sharpen_strength = ((kwargs['sharpen_strength']
+                                         if kwargs.get('sharpen_strength') is not None else 100)
+                                        if kwargs.get('sharpen_output') else 0)
+                    kwargs['device_ingest'] = DeviceIngestPlan(chain=chain)
+                    device_epilogue_plan = DeviceEpiloguePlan(
+                        base_frame_index=count - 1 if self.base_frame == 'last' else 0,
+                        base_sigma=self.BASE_CORRECTION_SIGMA,
+                        base_scale=self.BASE_CORRECTION_DOWNSAMPLE,
+                        sharpen_strength=sharpen_strength,
+                        out_dtype=np.dtype(np.uint8 if source_all_uint8 else np.float32),
+                        chain=chain)
+                    kwargs['device_epilogue'] = device_epilogue_plan
         if self.algorithm == 'stackmffv2' and tiling:
             result = self._fuse_stackmffv2(
                 tile_source, tile_resize, should_cancel=should_cancel, progress_callback=progress_callback,
@@ -1153,12 +1183,16 @@ class MultiFocusFusion:
                 spec, input_source, img_resize, first, h, w, count, mask_regions,
                 single_pass_native_reuse, streaming_sources, should_cancel, progress_callback, live_preview, kwargs)
         _check_cancel(should_cancel)
-        with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('base_correction'):
-            result = self._apply_base_correction(
-                result, input_source, exposure_gains_, deferred_exposure, should_cancel=should_cancel,
-                thread_count=kwargs.get('thread_count'),
-                sharpen_strength=((kwargs['sharpen_strength'] if kwargs.get('sharpen_strength') is not None else 100)
-                                  if kwargs.get('sharpen_output') else None))
+        if device_epilogue_plan is not None and device_epilogue_plan.applied:
+            # The GPU pipeline already ran base correction + sharpen + quantization.
+            pass
+        else:
+            with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('base_correction'):
+                result = self._apply_base_correction(
+                    result, input_source, exposure_gains_, deferred_exposure, should_cancel=should_cancel,
+                    thread_count=kwargs.get('thread_count'),
+                    sharpen_strength=((kwargs['sharpen_strength'] if kwargs.get('sharpen_strength') is not None else 100)
+                                      if kwargs.get('sharpen_output') else None))
         if mask_regions:
             from core.masked_fusion import compose_masked_fusion
             with _profile().stage('fusion_masks', resources=True):
@@ -1182,6 +1216,15 @@ class MultiFocusFusion:
             options.append(('reverse_order', self.sort_mode == 'desc'))
         self.fusion_details = FusionDetails(self.algorithm, (width, height), tuple(parameters.items()), tuple(options),
                                             self._tile_grid, tile_request=(self.tile_block_size, self.tile_overlap) if self._tile_grid else None)
+        if device_epilogue_plan is not None:
+            chain = device_epilogue_plan.chain
+            self.device_transfer_counts = {
+                'gpu_upload_count_per_frame': chain.gpu_upload_count_per_frame,
+                'gpu_readback_count': chain.gpu_readback_count,
+                'frame_uploads': chain.frame_uploads,
+                'frames': chain.frames_seen,
+                'epilogue_applied': device_epilogue_plan.applied,
+            }
         return result
 
     def _fuse_guided_filter(self, input_source, img_resize=None, kernel_size: int = 31, **kwargs) -> np.ndarray:

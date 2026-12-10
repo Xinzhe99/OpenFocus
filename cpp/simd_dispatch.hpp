@@ -379,19 +379,15 @@ void ecc_ic_pass_all_in_row_p8_avx2(
 
 // AVX-512 runtime dispatch ---------------------------------------------------
 //
-// simd_avx512.cpp provides 512-bit versions of the hot float row kernels. The
-// inline dispatchers below redirect the AVX2 entry points to them when the CPU
-// supports AVX-512F/BW/VL at runtime; otherwise the AVX2 code runs unchanged.
+// simd_avx512.cpp provides 512-bit versions of only the row kernels where the
+// measured Zen 4 result is a net win: the horizontal upsample (1c and 3c) and
+// the u8 output quantization. The downsample rows and the f32 output row stay
+// on AVX2 because 512-bit code is neutral or slower there. The inline
+// dispatchers below redirect those three entry points when the CPU supports
+// AVX-512F/BW/VL at runtime; otherwise the AVX2 code runs unchanged.
 // OPENFOCUS_SIMD_IMPL_TU is defined for the SIMD implementation files, whose
 // own definitions keep the AVX2 names and therefore skip the redirection.
 bool use_avx512();
-
-void pyr_down_vertical_row_f32_avx512(
-    const float* p0, const float* p1, const float* p2, const float* p3,
-    float* dst, int64_t elems, float d0, float d1);
-
-void pyr_down_horiz_f32_3c_row_avx512(
-    const float* sr, float* h_row, int64_t ix_stop, float d0, float d1);
 
 void pyr_up_horiz_1c_row_avx512(
     const float* sr, float* dr, int64_t ix_start, int64_t pair_stop,
@@ -402,30 +398,8 @@ void pyr_up_horiz_3c_row_avx512(
     float e0, float e1, float e2, float e3);
 
 void pyr_output_f32_to_u8_row_avx512(const float* sr, uint8_t* dr, int64_t elems);
-void pyr_output_f32_to_f32_row_avx512(const float* sr, float* dr, int64_t elems);
 
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(OPENFOCUS_SIMD_IMPL_TU)
-inline void pyr_down_vertical_row_f32_dispatch(
-    const float* p0, const float* p1, const float* p2, const float* p3,
-    float* dst, int64_t elems, float d0, float d1
-) {
-    if (use_avx512()) {
-        pyr_down_vertical_row_f32_avx512(p0, p1, p2, p3, dst, elems, d0, d1);
-    } else {
-        pyr_down_vertical_row_f32_avx2(p0, p1, p2, p3, dst, elems, d0, d1);
-    }
-}
-
-inline void pyr_down_horiz_f32_3c_row_dispatch(
-    const float* sr, float* h_row, int64_t ix_stop, float d0, float d1
-) {
-    if (use_avx512()) {
-        pyr_down_horiz_f32_3c_row_avx512(sr, h_row, ix_stop, d0, d1);
-    } else {
-        pyr_down_horiz_f32_3c_row_avx2(sr, h_row, ix_stop, d0, d1);
-    }
-}
-
 inline void pyr_up_horiz_1c_row_dispatch(
     const float* sr, float* dr, int64_t ix_start, int64_t pair_stop,
     float e0, float e1, float e2, float e3
@@ -456,22 +430,11 @@ inline void pyr_output_f32_to_u8_row_dispatch(const float* sr, uint8_t* dr, int6
     }
 }
 
-inline void pyr_output_f32_to_f32_row_dispatch(const float* sr, float* dr, int64_t elems) {
-    if (use_avx512()) {
-        pyr_output_f32_to_f32_row_avx512(sr, dr, elems);
-    } else {
-        pyr_output_f32_to_f32_row_avx2(sr, dr, elems);
-    }
-}
-
 // Redirect call sites to the dispatchers. simd_avx2.cpp and simd_avx512.cpp are
 // compiled with OPENFOCUS_SIMD_IMPL_TU, so their own definitions keep the names.
-#define pyr_down_vertical_row_f32_avx2 pyr_down_vertical_row_f32_dispatch
-#define pyr_down_horiz_f32_3c_row_avx2 pyr_down_horiz_f32_3c_row_dispatch
 #define pyr_up_horiz_1c_row_avx2 pyr_up_horiz_1c_row_dispatch
 #define pyr_up_horiz_3c_row_avx2 pyr_up_horiz_3c_row_dispatch
 #define pyr_output_f32_to_u8_row_avx2 pyr_output_f32_to_u8_row_dispatch
-#define pyr_output_f32_to_f32_row_avx2 pyr_output_f32_to_f32_row_dispatch
 #endif
 }
 }

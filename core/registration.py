@@ -2062,6 +2062,27 @@ def _align_ecc_impl(
     large_stack = not within_retention_limit(images)
     need_identity = defer_warps or plan_callback is not None
 
+    def _gpu_stage1(pixels, target_h, target_w):
+        """Device-resident ECC pyramid for ``pixels``, or None when it cannot run."""
+        if not (use_gpu and fast_mode and use_pyr_reuse):
+            return None
+        if pixels.dtype not in (np.uint8, np.uint16):
+            return None
+        from core import _ecc_gpu
+        if not _ecc_gpu.gpu_available():
+            return None
+        from core.openfocus_alignment import _is_bgr_rev
+        coeffs = None
+        if pixels.ndim == 3 and pixels.shape[2] >= 3 and _is_bgr_rev(pixels):
+            pixels = pixels[..., ::-1]
+            coeffs = (0.299, 0.587, 0.114)
+        try:
+            return _ecc_gpu.stage1_pyramid(
+                pixels, out_w=int(target_w), out_h=int(target_h), coeffs=coeffs)
+        except Exception:
+            logger.debug('ECC GPU stage1 failed; using the CPU preprocess', exc_info=True)
+            return None
+
     def preprocess(source):
         from core.openfocus_alignment import _is_bgr_rev
         from core.raw_proxy import decode_raw_luma_proxy
@@ -2088,6 +2109,9 @@ def _align_ecc_impl(
                     pixels = raw_proxy
                     target_h, target_w, scale = _ecc_resize_geometry(source.shape, downscale_width)
                 if pixels.shape[:2] != (target_h, target_w):
+                    device = _gpu_stage1(pixels, target_h, target_w)
+                    if device is not None:
+                        return device, scale, None, identity
                     pixels = cv2.resize(pixels, (target_w, target_h), interpolation=cv2.INTER_AREA)
             else:
                 pixels, identity = _resolve_with_identity(
@@ -2100,6 +2124,9 @@ def _align_ecc_impl(
                     pixels = pixels[ry:ry + rh, rx:rx + rw]
                 target_height, _, scale = _ecc_resize_geometry(pixels.shape, downscale_width)
                 if scale < 1.0:
+                    device = _gpu_stage1(pixels, target_height, downscale_width)
+                    if device is not None:
+                        return device, scale, None, identity
                     resized = (
                         area_gpu.resize(pixels, (downscale_width, target_height))
                         if (area_gpu is not None and target_height > 0
@@ -2118,6 +2145,9 @@ def _align_ecc_impl(
                         pixels = cv2.resize(pixels, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
                     del resized
                 pixels = _registration_gray(pixels, is_rgb=is_rgb)
+        device = _gpu_stage1(pixels, pixels.shape[0], pixels.shape[1])
+        if device is not None:
+            return device, scale, None, identity
         pixels = cv2.GaussianBlur(pixels, (5, 5), 0)
         gray = np.divide(pixels, 65535.0 if pixels.dtype == np.uint16 else 255.0, dtype=np.float32)
         del pixels
@@ -2139,7 +2169,8 @@ def _align_ecc_impl(
     def _compute_pair_transform(pair):
         idx, prev_gray, curr_gray, scale_factor, previous_key, current_key = pair
         key = previous_key, current_key
-        if recent_pairs is not None:
+        cacheable = recent_pairs is not None and previous_key is not None and current_key is not None
+        if cacheable:
             with recent_pairs_lock:
                 cached = recent_pairs.get(key)
                 if cached is not None:
@@ -2148,11 +2179,36 @@ def _align_ecc_impl(
         cc = warp_matrix = None
         try:
             if use_pyr_reuse:
-                cc, warp_matrix = pyr_solver(
-                    prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
-                    num_threads=max_workers if len(images) == 2 else 1,
-                    fast=fast_mode, use_gpu=use_gpu,
-                    w_init=warm_warp[0] if (max_workers == 1 and use_gpu and fast_mode) else None)
+                from fusion_methods._openfocus_gpu_base import GpuError
+                from core._ecc_gpu import DevicePyramid
+                if isinstance(prev_gray, DevicePyramid) and isinstance(curr_gray, DevicePyramid):
+                    from core._ecc_native import _scale_homography
+                    from core._ecc_gpu import find_transform_ecc_homography_device_gpu
+                    warm = warm_warp[0] if (max_workers == 1 and fast_mode) else None
+                    device_init = None
+                    if warm is not None and np.all(np.isfinite(warm)) and abs(warm[2, 2]) > 1e-9:
+                        ch, cw = prev_gray.level_shape(len(prev_gray) - 1)
+                        h0, w0 = prev_gray.shape
+                        device_init = _scale_homography(warm / warm[2, 2], cw / float(w0), ch / float(h0))
+                    try:
+                        cc, warp_matrix = find_transform_ecc_homography_device_gpu(
+                            prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
+                            W_coarsest_init=device_init)
+                    except GpuError:
+                        cc = warp_matrix = None
+                    if cc is None or warp_matrix is None:
+                        cc, warp_matrix = pyr_solver(
+                            prev_gray.host_levels(),
+                            curr_gray.host_levels(),
+                            max_iter=iterations, eps=epsilon,
+                            num_threads=max_workers if len(images) == 2 else 1,
+                            fast=fast_mode, use_gpu=use_gpu, w_init=warm)
+                else:
+                    cc, warp_matrix = pyr_solver(
+                        prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
+                        num_threads=max_workers if len(images) == 2 else 1,
+                        fast=fast_mode, use_gpu=use_gpu,
+                        w_init=warm_warp[0] if (max_workers == 1 and use_gpu and fast_mode) else None)
             elif ecc_native is not None:
                 cc, warp_matrix = ecc_native(prev_gray, curr_gray, max_iter=iterations, eps=epsilon)
             if cc is None or warp_matrix is None:
@@ -2183,7 +2239,7 @@ def _align_ecc_impl(
                 raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge') from exc
             return None, None
         result = warp_matrix, cc
-        if recent_pairs is not None and cc is not None and np.isfinite(cc):
+        if cacheable and cc is not None and np.isfinite(cc):
             with recent_pairs_lock:
                 recent_pairs[key] = result
                 recent_pairs.move_to_end(key)

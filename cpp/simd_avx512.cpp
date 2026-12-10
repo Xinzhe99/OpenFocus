@@ -104,74 +104,6 @@ bool use_avx512() {
 
 #if OPENFOCUS_AVX512_COMPILED
 
-void pyr_down_vertical_row_f32_avx512(
-    const float* p0, const float* p1, const float* p2, const float* p3,
-    float* dst, int64_t elems, float d0, float d1
-) {
-    const __m512 vd0 = _mm512_set1_ps(d0);
-    const __m512 vd1 = _mm512_set1_ps(d1);
-    int64_t i = 0;
-    // Two independent blocks per iteration hide the add-chain latency.
-    for (; i + 32 <= elems; i += 32) {
-        __m512 a = _mm512_mul_ps(_mm512_loadu_ps(p0 + i), vd0);
-        __m512 b = _mm512_mul_ps(_mm512_loadu_ps(p0 + i + 16), vd0);
-        a = _mm512_add_ps(a, _mm512_mul_ps(_mm512_loadu_ps(p1 + i), vd1));
-        b = _mm512_add_ps(b, _mm512_mul_ps(_mm512_loadu_ps(p1 + i + 16), vd1));
-        a = _mm512_add_ps(a, _mm512_mul_ps(_mm512_loadu_ps(p2 + i), vd1));
-        b = _mm512_add_ps(b, _mm512_mul_ps(_mm512_loadu_ps(p2 + i + 16), vd1));
-        a = _mm512_add_ps(a, _mm512_mul_ps(_mm512_loadu_ps(p3 + i), vd0));
-        b = _mm512_add_ps(b, _mm512_mul_ps(_mm512_loadu_ps(p3 + i + 16), vd0));
-        _mm512_storeu_ps(dst + i, a);
-        _mm512_storeu_ps(dst + i + 16, b);
-    }
-    for (; i + 16 <= elems; i += 16) {
-        __m512 v = _mm512_mul_ps(_mm512_loadu_ps(p0 + i), vd0);
-        v = _mm512_add_ps(v, _mm512_mul_ps(_mm512_loadu_ps(p1 + i), vd1));
-        v = _mm512_add_ps(v, _mm512_mul_ps(_mm512_loadu_ps(p2 + i), vd1));
-        v = _mm512_add_ps(v, _mm512_mul_ps(_mm512_loadu_ps(p3 + i), vd0));
-        _mm512_storeu_ps(dst + i, v);
-    }
-    for (; i < elems; ++i) {
-        float v = p0[i] * d0;
-        v += p1[i] * d1;
-        v += p2[i] * d1;
-        dst[i] = v + p3[i] * d0;
-    }
-}
-
-void pyr_down_horiz_f32_3c_row_avx512(
-    const float* sr, float* h_row, int64_t ix_stop, float d0, float d1
-) {
-    const __m512 vd0 = _mm512_set1_ps(d0);
-    const __m512 vd1 = _mm512_set1_ps(d1);
-    // Lane l holds the result for pixel x + l / 6, channel l % 3, for l = 6k,
-    // 6k + 1, 6k + 2; the remaining lanes are compacted away before the store.
-    const __m512i kCompact = _mm512_setr_epi32(0, 1, 2, 6, 7, 8, 12, 13, 14, 0, 0, 0, 0, 0, 0, 0);
-    int64_t x = 1;
-    for (; x + 3 < ix_stop; x += 3) {
-        const float* p = sr + (2 * x - 1) * 3;
-        const __m512 w0 = _mm512_loadu_ps(p);
-        const __m512 w1 = _mm512_loadu_ps(p + 3);
-        const __m512 w2 = _mm512_loadu_ps(p + 6);
-        const __m512 w3 = _mm512_loadu_ps(p + 9);
-        __m512 v = _mm512_mul_ps(w0, vd0);
-        v = _mm512_add_ps(v, _mm512_mul_ps(w1, vd1));
-        v = _mm512_add_ps(v, _mm512_mul_ps(w2, vd1));
-        v = _mm512_add_ps(v, _mm512_mul_ps(w3, vd0));
-        _mm512_mask_storeu_ps(h_row + x * 3, 0x0FFF, _mm512_permutexvar_ps(kCompact, v));
-    }
-    for (; x < ix_stop; ++x) {
-        const float* p = sr + (2 * x - 1) * 3;
-        float* dst = h_row + x * 3;
-        for (int64_t c = 0; c < 3; ++c) {
-            float v = p[c] * d0;
-            v += p[3 + c] * d1;
-            v += p[6 + c] * d1;
-            dst[c] = v + p[9 + c] * d0;
-        }
-    }
-}
-
 void pyr_up_horiz_1c_row_avx512(
     const float* sr, float* dr, int64_t ix_start, int64_t pair_stop,
     float e0, float e1, float e2, float e3
@@ -278,41 +210,7 @@ void pyr_output_f32_to_u8_row_avx512(const float* sr, uint8_t* dr, int64_t elems
     }
 }
 
-void pyr_output_f32_to_f32_row_avx512(const float* sr, float* dr, int64_t elems) {
-    constexpr float kInv257 = static_cast<float>(1.0 / 257.0);
-    const __m512 v_zero = _mm512_setzero_ps();
-    const __m512 v_one = _mm512_set1_ps(1.0f);
-    const __m512 v_65535 = _mm512_set1_ps(65535.0f);
-    const __m512 v_inv257 = _mm512_set1_ps(kInv257);
-    int64_t i = 0;
-    for (; i + 16 <= elems; i += 16) {
-        __m512 v = _mm512_loadu_ps(sr + i);
-        v = _mm512_mask_blend_ps(_mm512_cmp_ps_mask(v, v_zero, _CMP_LT_OQ), v, v_zero);
-        v = _mm512_mask_blend_ps(_mm512_cmp_ps_mask(v, v_one, _CMP_GT_OQ), v, v_one);
-        const __m512 rounded = _mm512_roundscale_ps(
-            _mm512_mul_ps(v, v_65535), _MM_FROUND_CUR_DIRECTION | _MM_FROUND_NO_EXC);
-        _mm512_storeu_ps(dr + i, _mm512_mul_ps(rounded, v_inv257));
-    }
-    for (; i < elems; ++i) {
-        const float v = sr[i] < 0.0f ? 0.0f : (sr[i] > 1.0f ? 1.0f : sr[i]);
-        dr[i] = std::nearbyintf(v * 65535.0f) * kInv257;
-    }
-}
-
 #else
-
-void pyr_down_vertical_row_f32_avx512(
-    const float* p0, const float* p1, const float* p2, const float* p3,
-    float* dst, int64_t elems, float d0, float d1
-) {
-    pyr_down_vertical_row_f32_avx2(p0, p1, p2, p3, dst, elems, d0, d1);
-}
-
-void pyr_down_horiz_f32_3c_row_avx512(
-    const float* sr, float* h_row, int64_t ix_stop, float d0, float d1
-) {
-    pyr_down_horiz_f32_3c_row_avx2(sr, h_row, ix_stop, d0, d1);
-}
 
 void pyr_up_horiz_1c_row_avx512(
     const float* sr, float* dr, int64_t ix_start, int64_t pair_stop,
@@ -330,10 +228,6 @@ void pyr_up_horiz_3c_row_avx512(
 
 void pyr_output_f32_to_u8_row_avx512(const float* sr, uint8_t* dr, int64_t elems) {
     pyr_output_f32_to_u8_row_avx2(sr, dr, elems);
-}
-
-void pyr_output_f32_to_f32_row_avx512(const float* sr, float* dr, int64_t elems) {
-    pyr_output_f32_to_f32_row_avx2(sr, dr, elems);
 }
 
 #endif

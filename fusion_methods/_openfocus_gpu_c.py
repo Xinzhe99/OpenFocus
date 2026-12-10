@@ -504,19 +504,25 @@ class GpuC(GpuBase):
         self._filt(weight, weight, scratch, h, w, count_v, q, t)
 
     def fuse(self, frames, shape, img_resize, smoothing,
-             should_cancel=None, progress_callback=None, focus_callback=None, *, live_preview=None):
+             should_cancel=None, progress_callback=None, focus_callback=None, *,
+             live_preview=None, device_ingest=None, device_epilogue=None):
         def body(wrap_cb):
             kwargs = {}
             if focus_callback is not None:
                 kwargs['focus_callback'] = wrap_cb(focus_callback)
             if live_preview is not None:
                 kwargs['live_preview'] = live_preview
+            if device_ingest is not None:
+                kwargs['device_ingest'] = device_ingest
+            if device_epilogue is not None:
+                kwargs['device_epilogue'] = device_epilogue
             return self._fuse_locked(frames, shape, img_resize, smoothing,
                                      should_cancel, wrap_cb(progress_callback), **kwargs)
         return self._execute_locked(should_cancel, body, 'OpenCL GPU C')
 
     def _fuse_locked(self, frames, shape, img_resize, smoothing,
-                     should_cancel, progress_callback, focus_callback=None, *, live_preview=None):
+                     should_cancel, progress_callback, focus_callback=None, *,
+                     live_preview=None, device_ingest=None, device_epilogue=None):
         from dataclasses import replace
         from core import resource_policy
         from core.source_frames import (
@@ -538,6 +544,19 @@ class GpuC(GpuBase):
         parameter = np.float32(max(0.0, (float(smoothing) - 1.0) / 5.0))
         out_dtype = np.uint8 if is_u8 else np.float32
         out_bytes = 1 if is_u8 else 4
+
+        from core.precision import is_fast
+        device_path = (
+            device_ingest is not None and device_ingest.chain is not None and is_fast()
+            and img_resize is None and focus_callback is None and live_preview is None
+            and bool(detail_levels) and channels <= 4
+            and device_ingest.dst_shape(height, width) == (height, width)
+        )
+        device_base_index = (device_epilogue.base_frame_index
+                             if device_path and device_epilogue is not None else None)
+        if device_path and device_epilogue is not None:
+            out_dtype = np.dtype(device_epilogue.out_dtype)
+            out_bytes = out_dtype.itemsize
 
         snapshot = resource_policy.probe_resources()
         host_budget = resource_policy.ram_ceiling(snapshot)
@@ -579,12 +598,19 @@ class GpuC(GpuBase):
         keep_winner = focus_callback is not None and bool(detail_levels)
         weight_size = full_size if (use_filter and count > 1) else 0
         upload_bytes = n * in_bytes
+        device_extra = (
+            (full_size * channels * 4 + full_size * channels * in_bytes + n * out_bytes)
+            if device_path else 0)
+        base_small_bytes = 0
+        if device_path and device_base_index is not None and device_epilogue is not None:
+            bh, bw, bc = device_epilogue.base_small_shape(height, width, channels)
+            base_small_bytes = bh * bw * bc * 4
         buffers = (
             *(4 * channels * size for size in (*detail_sizes, *rolling_sizes, coarsest_size)),
             *(2 * size for size in detail_sizes),
             *((2 * weight_size,) if weight_size else ()),
             *((2 * full_size,) * (filter_planes + keep_winner)),
-            max(upload_bytes, readback_bytes),
+            max(upload_bytes, readback_bytes) + device_extra + base_small_bytes,
         )
         need = sum(buffers) + _WORKSPACE_RESERVE_BYTES
         largest = max(buffers)
@@ -619,6 +645,7 @@ class GpuC(GpuBase):
                   total_vram_bytes=total_vram, staging_bytes=staging, host_budget_bytes=host_budget)
 
         accumulators = maxima = coarsest = rolling = weight = winner = filter_scratch = dst = None
+        device_work = device_codes = base_small = out_dev = None
         srcs, reader, prepared_iter, uploader, in_flight = (), None, None, None, False
         try:
             accumulators = [self._f32(size, channels) for size in detail_sizes]
@@ -645,6 +672,12 @@ class GpuC(GpuBase):
                 source_peak, enabled=bool(detail_levels),
             )
             srcs, uploader = _alloc_upload_ring(self, upload_bytes, ping_pong)
+            if device_path:
+                device_work = self._f32(full_size, channels)
+                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * in_bytes))
+                if base_small_bytes:
+                    base_small = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, base_small_bytes)
+                out_dev = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, n * out_bytes))
             if live_preview is not None and detail_levels:
                 reader = _PreviewPlaneReader(self.cl, self.ctx, self.q, self.k['sample_focus_plane'],
                                              (height, width), np.uint16)
@@ -679,6 +712,26 @@ class GpuC(GpuBase):
                 in_flight = True
                 packing = (np.float32(scale / (65280.0 if is_u8 else 65535.0)),
                            np.int32(pix_u8), np.int32(bgr_rev))
+                if device_path:
+                    chain = device_ingest.chain
+                    chain.note_frame_upload()
+                    chain.ingest_to_device_buffer(
+                        self.q, src, device_work,
+                        src_shape=(height, width, channels), dst_shape=(height, width),
+                        src_dtype=codes.dtype, matrix=device_ingest.matrix(index),
+                        gain=device_ingest.gain(index),
+                        interpolation=device_ingest.interpolation, wait_for=wait_upload)
+                    if (base_small is not None and device_base_index is not None
+                            and index == device_base_index):
+                        chain.downsample_base_on_device(
+                            self.q, device_work, base_small, height, width, channels,
+                            scale=device_epilogue.base_scale, value_scale=255.0)
+                    chain.pack_to_codes(self.q, device_work, device_codes, pixels=full_size,
+                                        channels=channels,
+                                        dtype=np.uint8 if pix_u8 else np.uint16,
+                                        reverse=bgr_rev)
+                    src = device_codes
+                    packing = packing[:2] + (np.int32(0),)
                 last_event = src_done_event = None
                 if not detail_levels:
                     last_event = src_done_event = self._run(
@@ -762,9 +815,28 @@ class GpuC(GpuBase):
                 result = detail
 
             out = np.empty((height, width, channels), out_dtype)
-            dst = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, readback_bytes)
-            _readback_chunks(self.cl, self.q, dst, out.reshape(-1), n, max(1, readback_bytes // out_bytes),
-                             self.k['c_out_u8' if is_u8 else 'c_out_f32'], self._run, result, should_cancel)
+            if device_path and device_epilogue is not None:
+                chain = device_epilogue.chain or device_ingest.chain
+                # The C pyramid accumulates normalized values; the epilogue works
+                # on the 0..255 fused scale, so convert on the device first.
+                epi_in = self._f32(full_size, channels)
+                try:
+                    self._run(self.k['c_out_f32'], (n,), result, epi_in, np.int32(0), np.int32(n))
+                    chain.apply_epilogue_on_device(
+                        self.q, epi_in, base_small, out_dev,
+                        height=height, width=width, channels=channels,
+                        sigma=device_epilogue.base_sigma, scale=device_epilogue.base_scale,
+                        sharpen_strength=device_epilogue.sharpen_strength,
+                        out_dtype=out_dtype)
+                finally:
+                    _release_buffers(epi_in)
+                self.cl.enqueue_copy(self.q, out.reshape(-1), out_dev, is_blocking=True)
+                chain.readbacks += 1
+                device_epilogue.applied = True
+            else:
+                dst = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, readback_bytes)
+                _readback_chunks(self.cl, self.q, dst, out.reshape(-1), n, max(1, readback_bytes // out_bytes),
+                                 self.k['c_out_u8' if is_u8 else 'c_out_f32'], self._run, result, should_cancel)
             if focus_callback is not None:
                 from core.frame_storage import create_transient_frame
                 positions = create_transient_frame((height, width), np.uint16)
@@ -787,4 +859,5 @@ class GpuC(GpuBase):
             for obj in (uploader, prepared_iter, reader):
                 if obj is not None:
                     obj.close()
-            _release_buffers(accumulators, maxima, coarsest, rolling, weight, winner, filter_scratch, srcs, dst)
+            _release_buffers(accumulators, maxima, coarsest, rolling, weight, winner, filter_scratch,
+                             srcs, dst, device_work, device_codes, base_small, out_dev)

@@ -139,3 +139,27 @@ def test_bit_exact_and_unsupported_paths_keep_the_cpu_path():
         assert fusion._gpu_base_correction(frame.astype(np.float32), frame.astype(np.float32),
                                           sharpen_strength=None, out_dtype=np.float32,
                                           should_cancel=None) is None
+
+
+@pytest.mark.parametrize("algorithm", ["openfocus_a", "openfocus_b", "openfocus_c"])
+def test_fast_render_ingests_each_frame_once_and_reads_back_once(algorithm):
+    """ECC-prepared A/B/C render with exposure, base correction and sharpen."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.resource_policy import ResourceLimitError
+
+    rng = np.random.default_rng(29)
+    height, width = 256, 320
+    frames = [np.roll((rng.random((height, width, 3)) * 255).astype(np.uint8), i * 3, axis=1)
+              for i in range(3)]
+    fusion = MultiFocusFusion(algorithm=algorithm, base_frame="first", exposure_match=True,
+                              sort_mode="off", tile_enabled=False, use_gpu=True)
+    try:
+        output = fusion.fuse(frames, thread_count=1, sharpen_output=True)
+    except (ResourceLimitError, MemoryError) as exc:
+        pytest.skip(f"not enough memory for the zero-roundtrip render: {exc}")
+    assert output.shape == (height, width, 3)
+    counts = fusion.device_transfer_counts
+    assert counts is not None and counts["epilogue_applied"]
+    assert counts["gpu_upload_count_per_frame"] == 1, counts
+    assert counts["gpu_readback_count"] == 1, counts
+    assert counts["frame_uploads"] == counts["frames"] == len(frames), counts

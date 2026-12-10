@@ -399,6 +399,11 @@ def test_scan_seed_candidates_aborts_early_past_sparse_limit(monkeypatch):
     from core.source_frames import resolve_frame
     from utils import sensor_cleanup
 
+    # This test pins the CPU tile loop's early abort, so keep the GPU seed
+    # scan out of the way; the GPU path has its own over-limit test.
+    monkeypatch.setattr(sensor_cleanup, '_gpu_scan_candidates',
+                        lambda *args, **kwargs: sensor_cleanup._GPU_SCAN_UNAVAILABLE)
+
     monkeypatch.setattr(sensor_cleanup, '_SPARSE_DEFECT_LIMIT', 1024)
     tile_calls = 0
     orig_tile_flags = sensor_cleanup._tile_outlier_flags

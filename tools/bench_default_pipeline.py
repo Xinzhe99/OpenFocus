@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+
+import os
 import gc
 from pathlib import Path
 import platform
@@ -82,6 +84,12 @@ _WATERFALL_ACCOUNTED = (
     "io_decode_ms", "host_alloc_and_hash_ms", "defect_detect_ms", "exposure_stats_ms",
     "fusion_compute_ms", "post_base_and_sharpen_ms", "readback_and_encode_ms",
 )
+
+# Sub-stages of the cold io_decode column, reported beside the waterfall.
+WATERFALL_DECODE_DETAIL = ("file_open_meta_ms", "pixel_decompress_ms", "dtype_copy_ms")
+# OpenCV TIFF compression codes; "default" keeps cv2's own default (LZW).
+TIFF_COMPRESSION = {"default": None, "lzw": 5, "deflate": 8, "uncompressed": 1}
+_MAX_DECODE_WORKERS = 8
 
 try:  # optional: preferred RSS source
     import psutil
@@ -193,7 +201,14 @@ def _blur_level(image: np.ndarray, sigma: float) -> np.ndarray:
     return image if sigma < 1e-3 else cv2.GaussianBlur(image, (0, 0), float(sigma))
 
 
-def _stream_stack(directory: Path, height: int, width: int, count: int, dtype: np.dtype) -> None:
+def _tiff_write_params(compression) -> list:
+    code = TIFF_COMPRESSION.get(compression) if isinstance(compression, str) else compression
+    import cv2
+    return [] if code is None else [cv2.IMWRITE_TIFF_COMPRESSION, int(code)]
+
+
+def _stream_stack(directory: Path, height: int, width: int, count: int, dtype: np.dtype,
+                  compression="default") -> None:
     """Write a deterministic focus stack one frame at a time.
 
     A true focus stack needs the whole multi-level blur bank, which does not
@@ -211,11 +226,11 @@ def _stream_stack(directory: Path, height: int, width: int, count: int, dtype: n
         frame *= 1.0 - weight
         frame += gt * weight
         np.clip(frame, 0, 255, out=frame)
-        cv2.imwrite(str(directory / f"frame_{index:04d}.tif"), _cast_frame(frame, dtype))
+        cv2.imwrite(str(directory / f"frame_{index:04d}.tif"), _cast_frame(frame, dtype), _tiff_write_params(compression))
 
 
 def _prepare_stack(height: int, width: int, count: int, dtype: np.dtype, seed: int,
-                   workdir: Path):
+                   workdir: Path, compression="default"):
     """Return ``(input_source, cleanup_dir, stack_model)`` for one stack."""
     bank_bytes = _STACK_LEVELS * height * width * 3 * np.dtype(np.float32).itemsize
     if bank_bytes <= _BLUR_BANK_LIMIT_BYTES:
@@ -224,7 +239,7 @@ def _prepare_stack(height: int, width: int, count: int, dtype: np.dtype, seed: i
         return frames, None, "blur-bank"
     directory = Path(tempfile.mkdtemp(prefix="stack-", dir=str(workdir)))
     try:
-        _stream_stack(directory, height, width, count, dtype)
+        _stream_stack(directory, height, width, count, dtype, compression)
     except BaseException:
         shutil.rmtree(directory, ignore_errors=True)
         raise
@@ -313,22 +328,57 @@ def _stage_total(report: dict, path: str):
     return None if entry is None else float(entry["total_ms"])
 
 
-def _write_stack_files(directory: Path, frames) -> list[Path]:
+def _write_stack_files(directory: Path, frames, compression="default") -> list[Path]:
     import cv2
     directory.mkdir(parents=True, exist_ok=True)
+    params = _tiff_write_params(compression)
     paths = []
     for index, frame in enumerate(frames):
         path = directory / f"frame_{index:04d}.tif"
-        if not cv2.imwrite(str(path), frame):
+        if not cv2.imwrite(str(path), frame, params):
             raise RuntimeError(f"failed to write {path}")
         paths.append(path)
     return paths
 
 
-def _decode_stack(paths) -> list:
-    """Decode files through the production source path (used by the cold scenario)."""
+def _decode_stack(paths, should_cancel=None) -> list:
+    """Decode files through the production source path (used by the cold scenario).
+
+    The scan is header-only: display previews are import-time UI work and the
+    benchmark only consumes full-resolution pixels. Header parsing and ordered
+    resolution both run in a bounded pool, so file decode overlaps across frames
+    the same way the GPU frame loop overlaps decode with compute.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from contextvars import copy_context
     from core import source_frames
-    return [source_frames.resolve_frame(source_frames.scan_source(str(path))[0]) for path in paths]
+    if not paths:
+        return []
+    workers = min(_MAX_DECODE_WORKERS, max(1, (os.cpu_count() or 2) // 2), len(paths))
+
+    def scan(path):
+        return source_frames.scan_source(str(path), header_only=True, should_cancel=should_cancel)[0]
+
+    # copy_context() must run on the submitting thread so the decode breakdown
+    # (and cancellation scope) reaches the workers.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(copy_context().run, scan, path) for path in paths]
+        sources = [future.result() for future in futures]
+    from core import resource_policy
+    frames_bytes = max((int(np.prod(source.shape)) * source.dtype.itemsize for source in sources), default=0)
+    shape = sources[0].shape if sources else (0, 0)
+    plan = resource_policy.plan_execution(resource_policy.Workload(
+        algorithm="decode", frames=len(sources), height=shape[0], width=shape[1] if len(shape) > 1 else 0,
+        channels=shape[2] if len(shape) > 2 else 1, itemsize=sources[0].dtype.itemsize if sources else 1,
+        per_worker_bytes=frames_bytes * 3, outer_tasks=min(_MAX_DECODE_WORKERS, len(sources))))
+    workers = max(1, min(workers, plan.workers, plan.max_in_flight))
+    # Admission enforces the desktop-reserve ceiling per decode, not per batch;
+    # keep the batch inside it so parallel decodes do not drain each other.
+    ceiling = resource_policy.ram_ceiling(resource_policy.probe_memory())
+    if frames_bytes:
+        workers = max(1, min(workers, ceiling // (frames_bytes * 2)))
+    with source_frames.source_tiff_workers(2):
+        return list(source_frames.resolve_frames_in_order(sources, workers, should_cancel=should_cancel))
 
 
 def _ecc_align(frames, use_gpu: bool):
@@ -368,11 +418,13 @@ def _waterfall_measure(method: str, backend: str, *, preloaded, paths, cold: boo
     # independent and stays outside the profiled region.
     source = None if cold else [frame.copy() if isinstance(frame, np.ndarray) else frame
                                 for frame in preloaded]
-    profile = PerformanceProfile()
+    from core import source_frames
+    profile, decode_detail = PerformanceProfile(), None
     with active(profile):
         if cold:
-            with profile.stage("io_decode"):
+            with profile.stage("io_decode"), source_frames.decode_breakdown() as breakdown:
                 frames = _decode_stack(paths)
+            decode_detail = breakdown.report()
         else:
             frames = source
         if args.with_settings:
@@ -389,7 +441,10 @@ def _waterfall_measure(method: str, backend: str, *, preloaded, paths, cold: boo
                 result = _sharpen_output(result)
         with profile.stage("encode"):
             _encode_output(result)
-    return profile.report("ok")
+    report = profile.report("ok")
+    if decode_detail is not None:
+        report["io_decode_breakdown"] = decode_detail
+    return report
 
 
 def _waterfall_fields(report: dict, *, scenario: str, args, program_init) -> tuple[dict, dict]:
@@ -471,24 +526,29 @@ def _waterfall_fields(report: dict, *, scenario: str, args, program_init) -> tup
     put("readback_and_encode_ms", _stage_total(report, "encode"),
         reason="output encode recorded no stage",
         note="output encode only; GPU readback happens inside fusion_compute (the fusion API returns a host array)")
-    return fields, notes
+    breakdown = report.get("io_decode_breakdown") or {}
+    detail = {name: breakdown.get(name) for name in WATERFALL_DECODE_DETAIL} if scenario == "cold" else {}
+    return fields, notes, detail
 
 
 def _waterfall_median(reports: list[dict], *, scenario: str, args, program_init) -> dict:
     per_run = [_waterfall_fields(report, scenario=scenario, args=args, program_init=program_init)
                for report in reports]
-    stages, notes = {}, {}
+    stages, notes, detail = {}, {}, {}
     for name in WATERFALL_STAGES:
-        numbers = [fields[name] for fields, _ in per_run if fields.get(name) is not None]
+        numbers = [fields[name] for fields, _, _ in per_run if fields.get(name) is not None]
         stages[name] = round(statistics.median(numbers), 3) if numbers else None
-        note = next((run_notes[name] for _, run_notes in reversed(per_run) if name in run_notes), None)
+        note = next((run_notes[name] for _, run_notes, _ in reversed(per_run) if name in run_notes), None)
         if stages[name] is None:
             notes[name] = note or "not measured"
         elif note and len(numbers) < len(per_run):
             notes[name] = f"{note}; {len(numbers)}/{len(per_run)} runs measured"
         elif note:
             notes[name] = note
-    return {"stages": stages, "notes": notes, "runs": len(reports),
+    for name in WATERFALL_DECODE_DETAIL:
+        numbers = [run_detail[name] for _, _, run_detail in per_run if run_detail.get(name) is not None]
+        detail[name] = round(statistics.median(numbers), 3) if numbers else None
+    return {"stages": stages, "notes": notes, "decode_detail": detail or None, "runs": len(reports),
             "wall_ms": round(statistics.median(float(r.get("wall_ms", 0.0)) for r in reports), 3)}
 
 
@@ -531,6 +591,9 @@ def _print_waterfall(header: str, warm: dict, cold: dict) -> None:
     print(f"  {'accounted_ms':<26} {warm_total:>12.3f} {cold_total:>12.3f}")
     print(f"  {'unaccounted_ms':<26} {max(0.0, warm['wall_ms'] - warm_total):>12.3f} "
           f"{max(0.0, cold['wall_ms'] - cold_total):>12.3f}")
+    if warm.get("decode_detail") or cold.get("decode_detail"):
+        print(f"  io_decode detail (cold): "
+              + " ".join(f"{name}={_format_ms(value)}" for name, value in (cold.get("decode_detail") or {}).items()))
     notes = []
     for name in WATERFALL_STAGES:
         for label, summary in (("warm", warm), ("cold", cold)):
@@ -555,13 +618,14 @@ def _run_waterfall(args, dtype: np.dtype, gpu: dict, workdir: Path) -> list[dict
     entries = []
     for size, count in pairs:
         width, height = size
-        frames, cleanup, stack_model = _prepare_stack(height, width, count, dtype, args.seed, workdir)
+        frames, cleanup, stack_model = _prepare_stack(height, width, count, dtype, args.seed, workdir,
+                                                      args.tiff_compression)
         stack_dir = workdir / "waterfall" / f"{width}x{height}x{count}"
         try:
             if isinstance(frames, str):
                 paths, preloaded = sorted(Path(frames).glob("*.tif")), None
             else:
-                paths, preloaded = _write_stack_files(stack_dir, frames), frames
+                paths, preloaded = _write_stack_files(stack_dir, frames, args.tiff_compression), frames
             for method in args.methods:
                 for backend in backends:
                     summaries = {}
@@ -613,6 +677,8 @@ def _parse_args(argv=None):
     parser.add_argument("--frames", nargs="+", type=int, help="frame counts")
     parser.add_argument("--repeat", type=int, help="timed repetitions per configuration")
     parser.add_argument("--dtype", choices=("uint8", "uint16"), default="uint8")
+    parser.add_argument("--tiff-compression", choices=tuple(TIFF_COMPRESSION), default="default",
+                        help="compression for the benchmark TIFF stack (default: OpenCV's own default, LZW)")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", type=Path, default=ROOT / ".tmp" / "bench" / "default_pipeline.json")
     parser.add_argument("--waterfall", action="store_true",
@@ -680,7 +746,8 @@ def main(argv=None) -> int:
     warmed: set[tuple[str, str]] = set()
     for size, count in pairs:
         width, height = size
-        frames, cleanup, stack_model = _prepare_stack(height, width, count, dtype, args.seed, workdir)
+        frames, cleanup, stack_model = _prepare_stack(height, width, count, dtype, args.seed, workdir,
+                                                      args.tiff_compression)
         try:
             for method in args.methods:
                 for backend in args.backends:
