@@ -28,8 +28,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cannot be used.
 
 ### Fixed
-- Zooming out on the main canvas keeps the panned position instead of
-  snapping the image back to the centre.
+- Zooming out on the main canvas preserves the point under the cursor
+  after panning.
 - Require a valid SHA-256 before downloading an in-place update package.
 - Fix conflicting onnxruntime requirements for `pip install openfocus` on
   Intel macOS with Python 3.10, 3.11 or 3.13.
