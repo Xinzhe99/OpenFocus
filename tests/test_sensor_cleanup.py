@@ -635,13 +635,12 @@ def test_native_admission_failure_falls_back_to_per_frame_path(monkeypatch):
     from utils import sensor_cleanup
 
     base = np.full((6, 8, 3), 1000, dtype=np.uint16)
-    frames = [base[:, ::-1] for _ in range(3)]
-    assert not any(frame.flags.c_contiguous for frame in frames)
     budgets = []
+    allowed = None
 
     def require_memory(amount, *_args, **_kwargs):
         budgets.append(amount)
-        if len(budgets) == 1:
+        if allowed is not None and amount > allowed:
             raise resource_policy.ResourceLimitError('native sample working set does not fit')
         return amount
 
@@ -654,11 +653,22 @@ def test_native_admission_failure_falls_back_to_per_frame_path(monkeypatch):
         return (np.empty(0, dtype=np.intp), np.empty((0, 6), dtype=np.uint8), [])
 
     monkeypatch.setattr(sensor_cleanup, '_accumulate_seed_votes', accumulate)
+    continuous = [base.copy() for _ in range(3)]
+    repaired, report = repair_persistent_defects(continuous, return_report=True)
+    assert report.count == 0
+    assert len(budgets) == 1
+    allowed = budgets[0]
+    budgets.clear()
+    accumulate_calls.clear()
+
+    frames = [base[:, ::-1] for _ in range(3)]
+    assert not any(frame.flags.c_contiguous for frame in frames)
     repaired, report = repair_persistent_defects(frames, return_report=True)
     assert report.count == 0
     assert repaired is frames
     assert len(budgets) == 2
-    assert budgets[0] - budgets[1] >= sum(frame.nbytes for frame in frames)
+    assert budgets[0] == allowed + sum(frame.nbytes for frame in frames)
+    assert budgets[1] <= allowed
     assert len(accumulate_calls) == 1
     assert accumulate_calls[0].get('collect_votes') is True
     assert accumulate_calls[0].get('return_nbr3') is True
