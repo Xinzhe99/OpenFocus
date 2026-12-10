@@ -16,6 +16,7 @@ from threading import Lock
 
 import numpy as np
 
+from core.frame_storage import async_upload_view
 from fusion_methods._openfocus_gpu_base import GpuError
 from utils.logging_setup import get_logger
 
@@ -720,7 +721,7 @@ class _Workspace:
     def precompute(self, tpl, y0, y1, x0, x1, mean_t, g_scale, cx, cy, inv_s, P):
         cl, q = self._cl, self._queue
         tpl_buf = self._buf('tpl', tpl.nbytes, cl.mem_flags.READ_ONLY)
-        cl.enqueue_copy(q, tpl_buf, tpl.reshape(-1), is_blocking=False)
+        cl.enqueue_copy(q, tpl_buf, async_upload_view(tpl.reshape(-1)), is_blocking=False)
         return self._precompute_run(
             tpl_buf, tpl.shape[1], tpl.shape[0], y0, y1, x0, x1, mean_t, g_scale, cx, cy, inv_s, P)
 

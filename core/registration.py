@@ -1991,25 +1991,6 @@ def _can_relax_ecc_scale(pair_inverse, composed, shape, center):
     return bottom > top and right > left and (bottom - top) * (right - left) >= h * w * 0.20
 
 
-def _stack_may_repeat(images):
-    """Cheap descriptor-level check before paying for content hashes.
-
-    The pair cache can only hit when two frames share content. Distinct
-    descriptors make a repeat implausible; a miss only re-runs the
-    deterministic solver, so the output cannot change.
-    """
-    from core.openfocus_alignment import _source_file_identity
-
-    seen = set()
-    for frame in images:
-        path, page, stamp = _source_file_identity(frame)
-        key = (path, page, stamp) if path else id(frame)
-        if key in seen:
-            return True
-        seen.add(key)
-    return False
-
-
 def _align_ecc_impl(
     input_source, output_path=None, img_filenames=None, downscale_width=1000,
     thread_count: int = 4, should_cancel=None, use_gpu: bool = False,
@@ -2056,7 +2037,7 @@ def _align_ecc_impl(
                 use_pyr_reuse = True
                 pyr_builder, pyr_solver = _build_ecc_pyramid, _solve_ecc_pyramids
 
-    recent_pairs = OrderedDict() if len(images) > 2 and _stack_may_repeat(images) else None
+    recent_pairs = OrderedDict() if len(images) > 2 else None
     recent_pairs_lock = threading.Lock()
     from core.frame_resolution_cache import within_retention_limit
     large_stack = not within_retention_limit(images)
@@ -2153,8 +2134,6 @@ def _align_ecc_impl(
         del pixels
         if recent_pairs is None:
             key = None
-        elif identity is not None:
-            key = (gray.shape, identity)
         else:
             key = (gray.shape, hashlib.blake2b(memoryview(gray), digest_size=16).digest())
         return (pyr_builder(gray) if use_pyr_reuse else gray), scale, key, identity

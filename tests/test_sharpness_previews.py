@@ -294,8 +294,7 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
                               store_preview(pattern(value)), ())
                   for name, value in zip(names, (10, 20, 30))]
         replacement = store_preview(pattern(40))
-    assert calls == [10, 20, 30, 40]
-    calls.clear()
+    assert calls == []
     window.raw_images = list(frames)
     window.image_filenames = names.copy()
     window.excluded_frames = {1}
@@ -306,7 +305,8 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
 
     assert window.transform_manager.reload_image_stack(initial_index=1)
     original = list(curve._values)
-    assert calls == []
+    assert calls == [10, 30]
+    calls.clear()
     assert view.item(2).toolTip()
     assert view.item(1).checkState() == Qt.CheckState.Unchecked
 
@@ -335,7 +335,7 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
     assert calls == []
     assert curve._values == [original[1]]
     view.item(1).setCheckState(Qt.CheckState.Checked)
-    assert calls == []
+    assert calls == [40]
     assert curve._values[1] > original[1]
 
 
