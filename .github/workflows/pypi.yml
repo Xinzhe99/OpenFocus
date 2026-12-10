@@ -91,7 +91,6 @@ jobs:
             cibw_build: "cp310-* cp311-* cp312-* cp313-*"
           - os: macos-15-intel
             macos_arch: x86_64
-            # onnxruntime ships Intel macOS wheels only for cp312
             cibw_build: "cp312-*"
     steps:
       - uses: actions/checkout@v4

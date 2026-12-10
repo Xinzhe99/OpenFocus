@@ -48,28 +48,29 @@ def test_there_are_no_optional_dependency_groups():
 
 
 def test_the_ai_stack_is_a_base_dependency():
-    deps = _project()["dependencies"]
-    names = {d.split(";")[0].split("=")[0].split(">")[0].split("<")[0].strip().lower()
-             for d in deps}
+    deps = [Requirement(dep) for dep in _project()["dependencies"]]
+    names = {dep.name for dep in deps}
     for required in ("onnxruntime", "onnxruntime-directml", "numpy", "opencv-python-headless", "scipy"):
         assert required in names, f"{required} must be declared for the supported platforms"
-    runtime = [Requirement(d) for d in deps if d.startswith("onnxruntime")]
-    for python in ("3.10", "3.11", "3.12", "3.13"):
-        intel_mac_floor = "1.23" if python == "3.12" else "1.22"
-        for platform, machine, expected, floor in (
-            ("win32", "AMD64", "onnxruntime-directml", "1.23.0"),
-            ("win32", "ARM64", "onnxruntime", "1.23"),
-            ("darwin", "arm64", "onnxruntime", "1.23"),
-            ("darwin", "x86_64", "onnxruntime", intel_mac_floor),
-            ("linux", "x86_64", "onnxruntime", "1.23"),
-        ):
-            environment = {"sys_platform": platform, "platform_machine": machine,
-                           "python_version": python}
-            # Exactly one requirement per environment: two with disjoint
-            # version ranges cannot be resolved by pip.
-            selected = [req for req in runtime if req.marker.evaluate(environment)]
-            assert [req.name for req in selected] == [expected], (environment, selected)
-            assert selected[0].specifier.contains(floor), (environment, selected)
+    runtime = [dep for dep in deps if dep.name.startswith("onnxruntime")]
+    for platform, machine, expected in (
+        ("win32", "AMD64", "onnxruntime-directml"),
+        ("win32", "ARM64", "onnxruntime"),
+        ("darwin", "arm64", "onnxruntime"),
+        ("darwin", "x86_64", "onnxruntime"),
+        ("linux", "x86_64", "onnxruntime"),
+    ):
+        for python_version in ("3.10", "3.11", "3.12", "3.13"):
+            environment = {
+                "sys_platform": platform,
+                "platform_machine": machine,
+                "python_version": python_version,
+            }
+            selected = [
+                dep for dep in runtime if dep.marker is None or dep.marker.evaluate(environment)
+            ]
+            assert [dep.name for dep in selected] == [expected], (environment, selected)
+            assert "1.23.0" in selected[0].specifier, (environment, selected)
 
 
 def test_dynamic_onnx_checkpoints_are_packaged():
