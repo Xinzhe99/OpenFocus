@@ -597,8 +597,7 @@ class MultiFocusFusion:
         try:
             return base_correction(fused, base, sigma=self.BASE_CORRECTION_SIGMA,
                                    scale=self.BASE_CORRECTION_DOWNSAMPLE,
-                                   sharpen_strength=None, out_dtype=out_dtype,
-                                   should_cancel=should_cancel)
+                                   out_dtype=out_dtype, should_cancel=should_cancel)
         except GpuError as exc:
             log_fallback('OpenCL GPU post epilogue', exc)
             return None

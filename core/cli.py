@@ -145,7 +145,7 @@ _POST_VIDEO_OPTIONS = (
     (("--sort",), {"default": "asc", "choices": ["asc", "desc", "off"],
                    "help": "Frame order for openfocus_a/b/c: 'asc' keeps file order (default), 'desc' reverses it, 'off' leaves it unchanged"}),
     (("--precision",), {"default": None, "choices": ["fast", "bit-exact"],
-                        "help": "Numeric contract for render and alignment: 'bit-exact' (default) keeps the legacy 0-LSB paths; 'fast' enables approximate shortcuts"}),
+                        "help": "'bit-exact' is the default and keeps the legacy 0-LSB paths. 'fast' enables approximate shortcuts."}),
     (("--dust-map",), {"default": None, "metavar": "WHITE", "help": argparse.SUPPRESS}),
     (("--defect-mask-path",), {"default": None, "metavar": "MASK",
                                "help": "Sensor-coordinate defect mask; nonzero pixels are repaired before registration"}),

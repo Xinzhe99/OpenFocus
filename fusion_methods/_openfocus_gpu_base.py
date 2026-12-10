@@ -37,7 +37,6 @@ _WORKSPACE_RESERVE_BYTES = 16 * 1024 * 1024
 _POOL_MAX_BYTES = 1024 * 1024 * 1024
 _POOL_VRAM_FRACTION = 0.25
 _POOL_BUCKET_BYTES = 1024 * 1024
-_POOL_RING_SLOTS = 3
 _FAST_PRECISION = 'fast'
 _FAST_BUILD_OPTIONS = ('-cl-mad-enable', '-cl-no-signed-zeros', '-cl-fast-relaxed-math')
 
@@ -592,8 +591,7 @@ class _PinnedUploader:
         self._tq = transfer_q if transfer_q is not None else compute_q
         self._slots, self._max_bytes = max(1, int(slots)), max(0, int(max_bytes))
         self._dma_events = [None] * self._slots
-        self._pool = _get_buffer_pool(cl, ctx) if use_pinned else None
-        self.pinned = self._pool is not None
+        self.pinned = False
 
     @property
     def separate_queue(self):
@@ -603,24 +601,14 @@ class _PinnedUploader:
         if self._dma_events[slot] is not None:
             _wait_event(self._dma_events[slot], cancel)
             self._dma_events[slot] = None
-        source = host_array
-        if self.pinned:
-            try:
-                flat = np.ascontiguousarray(host_array).reshape(-1).view(np.uint8)
-                stage = self._pool.host_slot(slot, flat.size)
-                np.copyto(stage, flat)
-                source = stage
-            except (ValueError, TypeError, MemoryError):
-                _LOG.debug('Pinned host staging copy failed', exc_info=True)
-                source = host_array
         wait_list = wait_for if (wait_for and self.separate_queue) else None
         try:
-            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(source), is_blocking=False, wait_for=wait_list)
+            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(host_array), is_blocking=False, wait_for=wait_list)
         except TypeError:
             if wait_list:
                 for item in wait_list:
                     _wait_event(item, cancel)
-            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(source), is_blocking=False)
+            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(host_array), is_blocking=False)
         self._dma_events[slot] = ev
         if self.separate_queue and hasattr(self._tq, 'flush'):
             self._tq.flush()
@@ -1185,7 +1173,7 @@ def _normalize_precision(value):
 
 
 class _OpenClBufferPool:
-    """Process-wide cache of OpenCL device buffers and pinned host staging.
+    """Process-wide cache of OpenCL device buffers.
 
     Buffers are handed out per ``(size bucket, memory flags)`` and returned by
     :func:`_release_buffers` instead of being destroyed, so consecutive renders
@@ -1201,9 +1189,6 @@ class _OpenClBufferPool:
         self._free_bytes = 0
         self._cap = None if cap_bytes is None else max(0, int(cap_bytes))
         self._closed = False
-        self._host_ring = [None] * _POOL_RING_SLOTS
-        self._host_maps = []
-        self._host_queue = None
 
     @property
     def closed(self):
@@ -1348,60 +1333,6 @@ class _OpenClBufferPool:
             while self._evict_one_locked():
                 pass
 
-    def host_slot(self, slot, nbytes):
-        """One of three reusable pinned host staging arrays, keyed by slot."""
-        nbytes = max(1, int(nbytes))
-        index = int(slot) % _POOL_RING_SLOTS
-        with self._lock:
-            if self._closed:
-                return np.empty(nbytes, np.uint8)
-            arr = self._host_ring[index]
-            if arr is not None and arr.size >= nbytes:
-                return arr[:nbytes]
-            if arr is not None:
-                self._drop_host_locked(arr)
-            arr = self._pinned_locked(nbytes)
-            self._host_ring[index] = arr
-            return arr
-
-    def _drop_host_locked(self, arr):
-        for pos, (buf, mapped, queue) in enumerate(self._host_maps):
-            if mapped is not arr:
-                continue
-            self._host_maps.pop(pos)
-            self._unmap(buf, mapped, queue)
-            return
-
-    def _pinned_locked(self, nbytes):
-        cl = self._cl
-        try:
-            if self._host_queue is None:
-                queue = cl.CommandQueue(self._context, device=self._device) if self._device is not None else cl.CommandQueue(self._context)
-                self._host_queue = queue
-            flags = cl.mem_flags.ALLOC_HOST_PTR | cl.mem_flags.READ_WRITE
-            buf = cl.Buffer(self._context, flags, nbytes)
-            mapped, _ = cl.enqueue_map_buffer(
-                self._host_queue, buf, cl.map_flags.READ | cl.map_flags.WRITE, 0,
-                (nbytes,), np.uint8, order='C', is_blocking=True)
-            self._host_maps.append((buf, mapped, self._host_queue))
-            return mapped
-        except Exception:
-            _LOG.debug('Pinned host staging unavailable', exc_info=True)
-            return np.empty(nbytes, np.uint8)
-
-    @staticmethod
-    def _unmap(buf, mapped, queue):
-        try:
-            base = getattr(mapped, 'base', None)
-            if base is not None and hasattr(base, 'release'):
-                base.release()
-        except Exception:
-            _LOG.debug('Pinned host unmap failed', exc_info=True)
-        try:
-            buf.release()
-        except Exception:
-            _LOG.debug('Pinned host buffer release failed', exc_info=True)
-
     @staticmethod
     def _release_raw(buf):
         try:
@@ -1410,7 +1341,7 @@ class _OpenClBufferPool:
             _LOG.debug('OpenCL buffer release failed', exc_info=True)
 
     def close(self):
-        """Release every cached buffer and pinned staging array."""
+        """Release every cached buffer."""
         with self._lock:
             if self._closed:
                 return
@@ -1425,10 +1356,6 @@ class _OpenClBufferPool:
             self._order.clear()
             self._queued.clear()
             self._free_bytes = 0
-            hosts, self._host_maps = self._host_maps, []
-            self._host_ring = [None] * _POOL_RING_SLOTS
-        for buf, mapped, queue in hosts:
-            self._unmap(buf, mapped, queue)
 
 
 class _PooledCL:
@@ -1684,11 +1611,6 @@ class GpuBase:
 
     def _release_buffer(self, buf):
         _release_buffers(buf)
-
-    def _host_staging(self, slot, nbytes):
-        """A reusable pinned host staging array for an upload ring slot."""
-        pool = getattr(self, '_buffer_pool', None)
-        return pool.host_slot(slot, nbytes) if pool is not None else np.empty(int(nbytes), np.uint8)
 
     def _drain_queue(self):
         ctx, tq, q = getattr(self, 'ctx', None), getattr(self, 'tq', None), getattr(self, 'q', None)
