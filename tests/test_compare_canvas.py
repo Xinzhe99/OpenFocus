@@ -339,6 +339,37 @@ def test_detail_missing_pixels_never_shift_the_requested_crop(host, qapp, region
     assert _pixel_at(canvas.grab().toImage(), QPoint(50, 100)) != QColor(Qt.GlobalColor.green)
 
 
+def test_detail_label_keeps_method_tail_on_narrow_canvas(host, qapp):
+    from PyQt6.QtGui import QFontMetrics, QImage
+
+    def label_bytes(title, size):
+        canvas = DetailCanvas(title, host)
+        canvas.setFixedSize(size, size)
+        host.show()
+        canvas.show()
+        qapp.processEvents()
+        image = canvas.grab().toImage().convertToFormat(QImage.Format.Format_RGB32)
+        bar = image.copy(max(0, size - 160), 0, min(160, size), 36)
+        canvas.hide()
+        samples = []
+        for y in (6, 14, 22, 30):
+            for x in range(0, bar.width(), 2):
+                color = _pixel_at(bar, QPoint(x, y))
+                samples.append((color.red(), color.green(), color.blue()))
+        return bar, tuple(samples)
+
+    # At the 160 px minimum the full name cannot fit; middle elision keeps
+    # the trailing A/B/C distinguishable instead of truncating all three
+    # to the same right-elided prefix.
+    narrow = {suffix: label_bytes(f"OpenFocus - {suffix}", 160)[1] for suffix in "ABC"}
+    assert narrow["A"] != narrow["B"] != narrow["C"]
+    # At the default width the full title fits without elision.
+    metrics = QFontMetrics(DetailCanvas("OpenFocus - A", host).font())
+    title = "OpenFocus - A"
+    bar_width = min(340 - 12, metrics.horizontalAdvance(title) + 20)
+    assert metrics.elidedText(title, Qt.TextElideMode.ElideMiddle, max(0, bar_width - 12)) == title
+
+
 def test_scaled_display_keeps_image_coordinates_and_explicit_full_identity(host):
     canvas = DetailCanvas('Method', host)
     canvas.set_result(_pixmap(50, 25), (100, 200, 400, 200), full=False)

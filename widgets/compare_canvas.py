@@ -26,13 +26,13 @@ class _Canvas(QWidget):
         painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
         return theme
 
-    def _label(self, painter, theme, title=None):
+    def _label(self, painter, theme, title=None, elide_mode=Qt.TextElideMode.ElideRight):
         title, metrics = title or self._title, painter.fontMetrics()
         width = min(self.width() - 12, metrics.horizontalAdvance(title) + 20)
         bar = QRect(self.width() - width - 6, 6, width, max(22, metrics.height() + 4))
         painter.fillRect(bar, QColor(theme["accent"]))
         painter.setPen(QColor(theme["textOnAccent"]))
-        painter.drawText(bar, Qt.AlignmentFlag.AlignCenter, metrics.elidedText(title, Qt.TextElideMode.ElideRight, max(0, width - 12)))
+        painter.drawText(bar, Qt.AlignmentFlag.AlignCenter, metrics.elidedText(title, elide_mode, max(0, width - 12)))
 
     def _empty(self, painter, theme, status=""):
         painter.setPen(QColor(theme["canvasText"]))
@@ -420,5 +420,5 @@ class DetailCanvas(_Canvas):
             self._draw_outline(painter, self.rect().adjusted(1, 1, -2, -2), QColor(theme["accent"]), 3)
         if self.hasFocus():
             self._draw_outline(painter, self.rect().adjusted(5, 5, -6, -6), QColor(theme["accent"]), 2, Qt.PenStyle.DashLine)
-        self._label(painter, theme)
+        self._label(painter, theme, elide_mode=Qt.TextElideMode.ElideMiddle)
         painter.end()
