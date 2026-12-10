@@ -73,22 +73,27 @@ def host(qapp):
     return window
 
 
-@pytest.fixture
-def export_window(qapp):
+def _destroy_export_window(window, qapp):
     from PyQt6.QtCore import QCoreApplication, QEvent
 
-    window = host(qapp)
-    yield window
     window._shutting_down = True
-    manager = window.output_manager
-    manager.cancel_stack_thumbnails()
-    worker = manager._stack_thumbnail_worker
-    if worker is not None:
-        assert worker.wait(5000), 'Stack thumbnail did not finish'
-        qapp.processEvents()
+    manager = getattr(window, 'output_manager', None)
+    if manager is not None:
+        manager.cancel_stack_thumbnails()
+        worker = manager._stack_thumbnail_worker
+        if worker is not None:
+            assert worker.wait(5000), 'Stack thumbnail did not finish'
+            qapp.processEvents()
     window.close()
     window.deleteLater()
     QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+
+@pytest.fixture
+def export_window(qapp):
+    window = host(qapp)
+    yield window
+    _destroy_export_window(window, qapp)
 
 
 def make_stack(path, names=('img1.png', 'img2.png'), dtype=np.uint16):
@@ -136,11 +141,9 @@ def _slow_frame(pixels):
     return ProcessedFrame(pixels, slow, pixels.shape, pixels.dtype), entered, release
 
 
-def _transform_window(qapp, *, magnifier=False):
+def _transform_window(window, *, magnifier=False):
     from PyQt6.QtGui import QAction
     from controllers.label_manager import LabelManager
-
-    window = host(qapp)
     if magnifier:
         window.lbl_result_img = MagnifierLabel(parent=window)
         window.lbl_result_img.resize(16, 12)
@@ -256,12 +259,12 @@ def test_derived_copy_names_keep_real_user_files():
     assert derived_aligned_source('registered.jpg') == ''
 
 
-def test_batch_output_panel_lists_folders_only_without_fusion(qapp, tmp_path):
+def test_batch_output_panel_lists_folders_only_without_fusion(export_window, tmp_path):
     """Fusion runs show their fused result alone; align-only runs show the
     stack folders, labelled with the directory that exists on disk."""
     from controllers.batch_manager import BatchManager
 
-    window = host(qapp)
+    window = export_window
     window.slider_smooth = window.combo_fusion = window.combo_align = window.btn_reset = None
     manager = BatchManager(window)
     shown = []
@@ -286,10 +289,10 @@ def test_batch_output_panel_lists_folders_only_without_fusion(qapp, tmp_path):
 
 
 @pytest.mark.parametrize('outcome', ['finished', 'error'])
-def test_batch_summary_releases_previous_progress_dialog(qapp, outcome):
+def test_batch_summary_releases_previous_progress_dialog(export_window, outcome):
     from controllers.batch_manager import BatchManager
 
-    window = host(qapp)
+    window = export_window
     manager = BatchManager(window)
     manager._initialise_progress_dialog(1)
     previous = manager._progress_dialog
@@ -309,7 +312,6 @@ def test_batch_summary_releases_previous_progress_dialog(qapp, outcome):
     assert manager._progress_dialog is replacements[0]
     assert not replacements[0].isHidden()
     manager._close_progress_dialog()
-    window.close()
 
 
 @pytest.mark.parametrize('mode', ['multiple_folders', 'single_folder', 'ome_tiff'])
@@ -590,6 +592,8 @@ def test_both_batch_entries_export_same_scaled_16bit_fusion(qapp, tmp_path):
 
 
 def test_batch_dialog_applies_the_workspace_exposure_reference(qapp, tmp_path):
+    from PyQt6.QtCore import QCoreApplication, QEvent
+
     from dialogs.batch import BatchProcessingDialog
 
     stack = tmp_path / 'stack'
@@ -617,7 +621,9 @@ def test_batch_dialog_applies_the_workspace_exposure_reference(qapp, tmp_path):
         assert abs(float(pixels.mean()) - float((image * 3).mean())) < 2
     finally:
         dialog.close()
-        window.close()
+        dialog.deleteLater()
+        QCoreApplication.sendPostedEvents(dialog, QEvent.Type.DeferredDelete)
+        _destroy_export_window(window, qapp)
 
 
 def test_aligned_publication_is_memory_only_and_exports_once(export_window, tmp_path):
@@ -686,7 +692,7 @@ def test_export_records_keeps_folder_artifact_and_baked_pixels(export_window, tm
 
 
 @pytest.mark.parametrize('strip_exif', [False, True], ids=['copy', 'strip-exif'])
-def test_export_all_preserves_saved_jpeg_when_no_rewrite_is_needed(qapp, tmp_path, monkeypatch, strip_exif):
+def test_export_all_preserves_saved_jpeg_when_no_rewrite_is_needed(export_window, tmp_path, monkeypatch, strip_exif):
     from PIL import Image
     from PyQt6.QtCore import QSettings
     from controllers.output_manager import FileDialog
@@ -694,7 +700,7 @@ def test_export_all_preserves_saved_jpeg_when_no_rewrite_is_needed(qapp, tmp_pat
 
     settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
     monkeypatch.setattr(settings_store, 'get_settings', lambda: settings)
-    window = host(qapp)
+    window = export_window
     window.strip_exif_on_export = strip_exif
     settings_store.set_drag_export_format(window, '.jpg')
     source = tmp_path / 'source'
@@ -728,7 +734,7 @@ def test_export_all_preserves_saved_jpeg_when_no_rewrite_is_needed(qapp, tmp_pat
     ('.webp', '.webp', 'WEBP'),
     ('.tif', '.tif', 'TIFF'),
 ])
-def test_export_all_writes_persisted_format(qapp, tmp_path, monkeypatch, preference, suffix, encoding):
+def test_export_all_writes_persisted_format(export_window, tmp_path, monkeypatch, preference, suffix, encoding):
     from PIL import Image
     from PyQt6.QtCore import QSettings
     from controllers.output_manager import FileDialog
@@ -738,7 +744,7 @@ def test_export_all_writes_persisted_format(qapp, tmp_path, monkeypatch, prefere
     monkeypatch.setattr(settings_store, 'get_settings', lambda: settings)
     if preference is not None:
         settings_store.set_drag_export_format(SimpleNamespace(), preference)
-    window = host(qapp)
+    window = export_window
     settings_store.load_drag_export_format(window)
     image = np.full((16, 16, 3), 80, np.uint8)
     if preference is None:
@@ -809,14 +815,14 @@ def test_gif_cancel_does_not_replace_previous_file(qapp, tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def checked_export_stack(qapp, tmp_path, monkeypatch):
+def checked_export_stack(export_window, tmp_path, monkeypatch):
     from PIL import Image
     from controllers import export_manager
     from controllers.label_manager import LabelManager
     from utils.label_model import Label
     from utils.validators import LabelAdder, LabelConfig
 
-    window = host(qapp)
+    window = export_window
     window.raw_images = tuple(np.full((12, 16, 3), value, np.uint8) for value in (20, 80, 140))
     window.image_filenames = ['a_page_001.tif', 'b.tif', 'c.tif']
     window.current_folder_path = str(tmp_path / 'source')
@@ -857,7 +863,6 @@ def checked_export_stack(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(export_manager, 'show_error_box', lambda *a: errors.append(a[1:]))
     monkeypatch.setattr(export_manager, 'show_message_box', lambda *a: errors.append(a[1:]))
     yield window
-    window.close()
     assert not errors
 
 
@@ -1009,7 +1014,7 @@ def test_multipage_tiff_skips_unchecked_frames_and_keeps_page_metadata(
 @pytest.mark.parametrize('target', ['input', 'registered'])
 @pytest.mark.parametrize('ext', ['tif', 'gif', 'avi'])
 def test_stack_exports_burn_macros_for_the_exported_source_frames(
-        qapp, tmp_path, monkeypatch, gif_export_settings, target, ext):
+        qapp, export_window, tmp_path, monkeypatch, gif_export_settings, target, ext):
     from PIL import Image, ImageSequence
     from PyQt6.QtCore import QTimer
     from controllers import export_manager
@@ -1017,7 +1022,7 @@ def test_stack_exports_burn_macros_for_the_exported_source_frames(
     from core.stack_video_export import VideoExportOptions
     from utils import watermark
 
-    window = host(qapp)
+    window = export_window
     shape = (800, 1408, 3) if ext == 'gif' else (150, 220, 3)
     window.raw_images = tuple(np.full(shape, level, np.uint8) for level in (40, 80, 120))
     window.image_filenames = ['20261203T133634.tif', '20261203T140302.tif', '20261203T141202.tif']
@@ -1099,7 +1104,6 @@ def test_stack_exports_burn_macros_for_the_exported_source_frames(
         if worker is not None and worker.isRunning():
             worker.cancel()
             worker.wait()
-        window.close()
 
 
 def test_input_tiff_proposes_a_name_from_the_exported_pages(tmp_path, monkeypatch, checked_export_stack):
@@ -1188,9 +1192,9 @@ def test_all_unchecked_preserves_existing_stack_export(
     assert set(tmp_path.rglob('*')) == before
 
 
-def test_batch_cancellation_keeps_controls_until_worker_finishes(qapp):
+def test_batch_cancellation_keeps_controls_until_worker_finishes(export_window):
     from controllers.batch_manager import BatchManager
-    window = host(qapp)
+    window = export_window
     manager = BatchManager(window)
     calls = []
     manager._worker = SimpleNamespace(cancel=lambda: calls.append('cancel'))
@@ -1218,8 +1222,8 @@ def test_export_preserves_confirmed_filename_and_writes_that_file(tmp_path, suff
     assert other.read_bytes() == b'untouched'
 
 
-def test_source_paths_cannot_be_export_targets(qapp, tmp_path):
-    window = host(qapp)
+def test_source_paths_cannot_be_export_targets(export_window, tmp_path):
+    window = export_window
     source = make_stack(tmp_path / 'source')
     path = source / 'img1.png'
     original = path.read_bytes()
@@ -1281,12 +1285,12 @@ def test_cancelled_loader_never_publishes_decoded_frames(qapp, tmp_path):
     assert results == [(False, 'CANCELLED', [], [])]
 
 
-def test_export_annotation_edits_and_undo_restore_saved_state(qapp, tmp_path, monkeypatch):
+def test_export_annotation_edits_and_undo_restore_saved_state(export_window, tmp_path, monkeypatch):
     from controllers.label_manager import LabelManager
     from utils.label_model import Label
     import controllers.output_manager as module
 
-    window = host(qapp)
+    window = export_window
     window.label_manager = LabelManager(window)
     record = OutputRecord.create(np.full((64, 96, 3), 90, np.uint8), 'result', kind='compare')
     item = window.output_manager._insert_output(record.image, record.label, record)
@@ -1322,11 +1326,11 @@ def test_export_annotation_edits_and_undo_restore_saved_state(qapp, tmp_path, mo
     assert (tmp_path / 'result.png').read_bytes() == saved_bytes
 
 
-def test_baked_output_stays_saved_when_workspace_annotations_change(qapp, tmp_path, monkeypatch):
+def test_baked_output_stays_saved_when_workspace_annotations_change(export_window, tmp_path, monkeypatch):
     from controllers.label_manager import LabelManager
     from utils.label_model import Label
     import controllers.output_manager as module
-    window = host(qapp)
+    window = export_window
     window.label_manager = LabelManager(window)
     record = OutputRecord.create(np.full((16, 16, 3), 80, np.uint8), 'batch', kind='batch', exported=True)
     record.annotations_baked = True
@@ -1482,11 +1486,11 @@ def test_grouped_batch_cancellation_is_reported(qapp, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('keep_history', [False, True])
-def test_stack_change_discards_draft_and_preserves_only_history(qapp, monkeypatch, keep_history):
+def test_stack_change_discards_draft_and_preserves_only_history(export_window, monkeypatch, keep_history):
     from controllers.transform_manager import TransformManager
     import controllers.export_manager as exporter
 
-    window = _transform_window(qapp)
+    window = _transform_window(export_window)
     full = np.full((12, 16, 3), 40000, np.uint16)
     if keep_history:
         record = OutputRecord.create(full, 'full')
@@ -1509,11 +1513,11 @@ def test_stack_change_discards_draft_and_preserves_only_history(qapp, monkeypatc
         assert len(warnings) == 1
 
 
-def test_aligned_history_remains_navigable_after_stack_change(qapp):
+def test_aligned_history_remains_navigable_after_stack_change(export_window):
     from controllers.transform_manager import TransformManager
     from utils.image_utils import to_display_uint8
 
-    window = _transform_window(qapp, magnifier=True)
+    window = _transform_window(export_window, magnifier=True)
     frames = tuple(np.full((12, 16, 3), value, np.uint16) for value in (1000, 60000))
     record = OutputRecord.create(None, 'aligned', kind='aligned')
     record.aligned_frames = frames
@@ -1584,13 +1588,13 @@ def test_aligned_preview_cannot_publish_after_invalidation(preview_window, inval
 
 
 @pytest.mark.parametrize('running', [False, True])
-def test_stack_reset_releases_completed_sources_and_keeps_inflight_sources(qapp, running):
+def test_stack_reset_releases_completed_sources_and_keeps_inflight_sources(export_window, running):
     import gc
     import weakref
     from controllers.transform_manager import TransformManager
     from core.render_context import build_render_context
 
-    window = _transform_window(qapp)
+    window = _transform_window(export_window)
 
     def completed_source():
         source = np.full((12, 16, 3), 40000, np.uint16)
@@ -1608,13 +1612,13 @@ def test_stack_reset_releases_completed_sources_and_keeps_inflight_sources(qapp,
     assert (captured() is not None) is running
 
 
-def test_retouch_child_keeps_original_sources_after_replacement_and_parent_removal(qapp):
+def test_retouch_child_keeps_original_sources_after_replacement_and_parent_removal(export_window):
     from controllers.label_manager import LabelManager
     from controllers.transform_manager import TransformManager
     from core.render_context import build_render_context
     from utils.retouch import RetouchDocument
 
-    window = _transform_window(qapp)
+    window = _transform_window(export_window)
     window.lbl_result_img.set_display_pixmap = window.lbl_result_img.setPixmap
     window.label_manager = LabelManager(window)
     source = np.full((12, 16, 3), 40000, np.uint16)
@@ -1752,11 +1756,11 @@ def test_aligned_output_switch_rejects_late_other_record(preview_window):
     assert window.lbl_result_img._base_pixmap.toImage().pixelColor(0, 0).red() == 30
 
 
-def test_aligned_tooltip_preserves_result_provenance_after_source_changes(qapp, monkeypatch):
+def test_aligned_tooltip_preserves_result_provenance_after_source_changes(export_window, monkeypatch):
     from locales import trans
     from core.algorithms import get_registration
 
-    window = host(qapp)
+    window = export_window
     window.registration_frame_ids = ['old-a', 'old-b']
     window.registered_source_indices = [1, 3]
     frames = [np.zeros((24, 36, 3), np.uint16), np.zeros((24, 36, 3), np.uint16)]
@@ -1778,10 +1782,10 @@ def test_aligned_tooltip_preserves_result_provenance_after_source_changes(qapp, 
     assert record.aligned_source_indices == (1, 3)
 
 
-def test_fused_tooltip_keeps_render_details_after_export(qapp):
+def test_fused_tooltip_keeps_render_details_after_export(export_window):
     from locales import trans
 
-    window = host(qapp)
+    window = export_window
     pixels = np.zeros((21, 34, 3), np.uint8)
     record = OutputRecord.create(pixels, 'result')
     record.tooltip_details = ('method: example', 'time: 1.2s')
@@ -1840,12 +1844,12 @@ def test_tiff_capture_times_form_expected_batch_groups(tmp_path):
     assert [[Path(entry[0]).name for entry in group] for group in groups] == [['0.tif', '1.tif'], ['2.tif']]
 
 
-def test_historical_aligned_exports_use_each_record_identity(qapp, tmp_path, monkeypatch):
+def test_historical_aligned_exports_use_each_record_identity(export_window, tmp_path, monkeypatch):
     from controllers.label_manager import LabelManager
     from utils.label_model import Label
     from utils.validators import LabelAdder, LabelConfig
 
-    window = host(qapp)
+    window = export_window
     window.registration_frame_ids = ['B', 'A']
     window.label_manager = LabelManager(window)
     config = LabelConfig()
