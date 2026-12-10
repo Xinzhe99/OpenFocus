@@ -740,6 +740,8 @@ class OpenFocus(QMainWindow):
         self.recent_projects = getattr(self, 'recent_projects', [])
 
         self.render_manager = _resolve_lazy('RenderManager')(self)
+        self.render_manager.signals.render_finished.connect(
+            lambda produced: self._focus_canvas_for_state(result=True) if produced else None)
         from core.render_queue import RenderQueueManager
         from controllers.render_queue_store import RenderQueueStore
         from utils.app_paths import user_data_dir
@@ -3895,6 +3897,32 @@ class OpenFocus(QMainWindow):
 
     def on_splitter_moved(self, pos, index):
         self._refresh_image_views()
+
+    def _focus_canvas_for_state(self, *, result: bool) -> None:
+        """Bias the source/result splitter toward the canvas holding the work.
+
+        Called only when that state changes—a fusion result was produced,
+        or a stack finished loading without one—so manual splitter drags
+        are never fought between transitions. Wipe compare owns the
+        splitter while active and is left alone.
+        """
+        if getattr(self, "wipe_active", False):
+            return
+        splitter = getattr(self, "view_splitter", None)
+        if splitter is None or sip.isdeleted(splitter) or splitter.count() < 2:
+            return
+        total = sum(splitter.sizes())
+        if total <= 0:
+            return
+
+        def _min_width(widget) -> int:
+            return max(widget.minimumWidth(), widget.minimumSizeHint().width()) if widget else 0
+
+        source_width = round(total * (0.24 if result else 0.78))
+        source_min, result_min = _min_width(splitter.widget(0)), _min_width(splitter.widget(1))
+        if source_min + result_min < total:
+            source_width = max(source_min, min(source_width, total - result_min))
+        splitter.setSizes([source_width, total - source_width])
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

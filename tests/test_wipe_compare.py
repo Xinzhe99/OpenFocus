@@ -254,6 +254,39 @@ def test_main_wipe_borrows_source_width_and_restores_normal_layout(qapp, tmp_pat
     assert settings.value(settings_store.RIGHT_SPLITTER_KEY) == saved_right
 
 
+def test_canvas_splitter_focuses_source_then_result_at_state_changes(qapp, tmp_path, monkeypatch):
+    from tests.test_control_channel import _destroy_main_window, _new_main_window
+
+    monkeypatch.setattr(OpenFocus, '_probe_stackmff_availability_async', lambda self: None)
+    monkeypatch.setattr(OpenFocus, '_probe_device_kind_async', lambda self: None)
+    window = _new_main_window(qapp, tmp_path, monkeypatch, use_gpu=False)
+    splitter = window.view_splitter
+    try:
+        window.resize(1440, 800)
+        qapp.processEvents()
+        total = sum(splitter.sizes())
+        assert total > 0
+
+        window._focus_canvas_for_state(result=False)
+        source, _result = splitter.sizes()
+        assert source / total > 0.6
+
+        window.render_manager.signals.render_finished.emit(True)
+        qapp.processEvents()
+        source, result = splitter.sizes()
+        assert result / total > 0.6
+
+        window.render_manager.signals.render_finished.emit(False)
+        qapp.processEvents()
+        assert splitter.sizes() == [source, result]
+
+        window.wipe_active = True
+        window._focus_canvas_for_state(result=False)
+        assert splitter.sizes() == [source, result]
+    finally:
+        _destroy_main_window(qapp, window)
+
+
 def test_wipe_remembers_the_divider_and_steps_only_while_focused(qapp, tmp_path, monkeypatch):
     from PyQt6.QtCore import QPoint, QSettings
     from PyQt6.QtGui import QColor, QPixmap

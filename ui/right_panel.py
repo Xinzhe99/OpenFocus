@@ -481,40 +481,80 @@ class RightPanelComponents:
     lbl_status_memory: QLabel
     btn_context_help: Optional[ContextHelpBeacon] = None
     context_help_host: Optional[QWidget] = None
+    _last_output_count: int = 0
+    _fit_output_changed: bool = False
     btn_render_more: Optional[IconActionButton] = None
     lbl_reg_align_area: QLabel = None
     btn_reg_align_area: QPushButton = None
     btn_reg_clear_align_area: QPushButton = None
 
-    def schedule_fit_configuration(self) -> None:
+    def schedule_fit_configuration(self, *, output_changed: bool = False) -> None:
         if sip.isdeleted(self.widget):
             return
+        self._fit_output_changed = self._fit_output_changed or output_changed
         if (timer := getattr(self, "_fit_config_timer", None)) is None:
             timer = QTimer(self.widget)
             timer.setSingleShot(True)
-            timer.timeout.connect(self.fit_configuration)
+            timer.timeout.connect(self._run_scheduled_fit)
             self._fit_config_timer = timer
         if not timer.isActive():
             timer.start(0)
 
-    def fit_configuration(self, *, restored: bool | None = None) -> None:
+    def _run_scheduled_fit(self) -> None:
+        output_changed = self._fit_output_changed
+        self._fit_output_changed = False
+        self.fit_configuration(output_changed=output_changed)
+
+    def _output_target_height(self, count: int, output_min: int, sizes, config_height: int) -> int:
+        """Output-section height for *count* outputs, capped level with the source list."""
+        if count <= 0:
+            return output_min
+        row = self.output_list.sizeHintForRow(0)
+        if row <= 0:
+            row = self.output_list.iconSize().height() + 8
+        list_total = sum(sizes) - config_height
+        return max(output_min, min(output_min + (count - 1) * row, list_total // 2))
+
+    def fit_configuration(self, *, restored: bool | None = None, output_changed: bool = False) -> None:
         if not self.widget.isVisible():
             return
         config = self.config_scroll.widget()
         config.layout().activate()
         preferred = config.sizeHint().height()
-        if restored is None and preferred == self.config_scroll.maximumHeight():
+        count = self.output_list.count()
+        if restored is None and not output_changed and preferred == self.config_scroll.maximumHeight():
+            self._last_output_count = count
             return
 
         sizes = self.splitter.sizes()
         self.config_scroll.setMaximumHeight(preferred)
         if restored and sizes[0] <= preferred:
+            self._last_output_count = count
             return
 
         source_min = self.splitter.widget(1).minimumSizeHint().height()
         output_min = self.splitter.widget(2).minimumSizeHint().height()
         available = max(0, sum(sizes) - source_min - output_min)
         config_height = min(preferred, available)
+        if output_changed:
+            # The output count just changed: size the output section to its
+            # rows (growing only, capped level with the source list), or
+            # back down when outputs were removed. Plain config fits keep
+            # the proportional split below so manual drags are respected.
+            target = self._output_target_height(count, output_min, sizes, config_height)
+            if count == 0:
+                output_height = output_min
+            elif count >= self._last_output_count:
+                output_height = max(sizes[2], target)
+            else:
+                output_height = min(sizes[2], target)
+            list_total = sum(sizes) - config_height
+            output_height = max(output_min, min(output_height, list_total - source_min))
+            self._last_output_count = count
+            self.splitter.setSizes([config_height, list_total - output_height, output_height])
+            return
+
+        self._last_output_count = count
         extra = available - config_height
         source_extra, output_extra = max(0, sizes[1] - source_min), max(0, sizes[2] - output_min)
         source_share = (3 * extra // 5) if (restored is False or not (source_extra or output_extra)) else (
@@ -764,6 +804,9 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         **chks,
     )
     config_widget.layoutChanged.connect(components.schedule_fit_configuration)
+    output_model = output_list.model()
+    for signal in (output_model.rowsInserted, output_model.rowsRemoved, output_model.modelReset):
+        signal.connect(lambda *_a: components.schedule_fit_configuration(output_changed=True))
     return components
 
 

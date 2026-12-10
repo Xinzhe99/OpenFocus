@@ -637,6 +637,48 @@ def test_right_panel_method_groups_resolve_to_context_help_topics(qapp, make_hel
         parts.registration_group, "registration")
 
 
+def test_output_list_height_follows_count_until_level_with_sources(qapp, make_help_window):
+    window = make_help_window("en")
+    parts = window.right_panel_components
+    window.resize(1440, 900)
+    qapp.processEvents()
+    splitter = parts.splitter
+    output_min = splitter.widget(2).minimumSizeHint().height()
+
+    def pump():
+        for _ in range(40):
+            qapp.processEvents()
+            timer = getattr(parts, "_fit_config_timer", None)
+            if timer is None or not timer.isActive():
+                break
+            QTest.qWait(5)
+
+    parts.fit_configuration(output_changed=True)
+    qapp.processEvents()
+    assert splitter.sizes()[2] == output_min
+    assert splitter.sizes()[1] > splitter.sizes()[2]
+
+    for i in range(2):
+        parts.output_list.addItem(f"output-{i}")
+    pump()
+    assert splitter.sizes()[2] > output_min
+
+    for i in range(2, 40):
+        parts.output_list.addItem(f"output-{i}")
+    pump()
+    capped = splitter.sizes()
+    assert abs(capped[2] - capped[1]) <= 2
+
+    for i in range(40, 45):
+        parts.output_list.addItem(f"output-{i}")
+    pump()
+    assert splitter.sizes()[2] == capped[2]
+
+    parts.output_list.clear()
+    pump()
+    assert splitter.sizes()[2] == output_min
+
+
 def test_help_beacon_mounts_in_menubar_corner_and_retranslates_without_clipping(qapp, make_help_window):
     window = make_help_window("zh")
     beacon = window.btn_context_help
