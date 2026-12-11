@@ -5,6 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- RAW files the bundled LibRaw cannot open now convert to JPEG from the
+  camera's embedded preview instead of failing, and folder imports show
+  their previews again. Linear RAW and DNG output still require sensor
+  data LibRaw can read.
+
 ## [2.1.7] - 2026-12-10
 
 ### Added

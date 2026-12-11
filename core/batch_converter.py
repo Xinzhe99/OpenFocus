@@ -212,15 +212,29 @@ def estimate_job(path, page=0, ext=None):
         existing_dng, is_cfa = _probe_raw_dng_header(path) if ext == '.dng' else (False, False)
         if existing_dng:
             return 64 * 1024**2, compressed + 1024**2
-        with image_loader.rawpy.RawPy() as raw:
-            raw.open_file(os.fspath(path))
-            width, height = raw.sizes.raw_width, raw.sizes.raw_height
-            if width <= 0 or height <= 0:
-                raise ValueError('Invalid image dimensions.')
-            if ext == '.dng' and is_cfa:
-                cdesc, ncolors = getattr(raw, 'color_desc', None), getattr(raw, 'num_colors', None)
-                if (cdesc is not None and not cdesc) or (ncolors is not None and int(ncolors) not in (1, 3, 4)):
-                    is_cfa = False
+        try:
+            with image_loader.rawpy.RawPy() as raw:
+                raw.open_file(os.fspath(path))
+                width, height = raw.sizes.raw_width, raw.sizes.raw_height
+                if width <= 0 or height <= 0:
+                    raise ValueError('Invalid image dimensions.')
+                if ext == '.dng' and is_cfa:
+                    cdesc, ncolors = getattr(raw, 'color_desc', None), getattr(raw, 'num_colors', None)
+                    if (cdesc is not None and not cdesc) or (ncolors is not None and int(ncolors) not in (1, 3, 4)):
+                        is_cfa = False
+        except (InterruptedError, MemoryError):
+            raise
+        except Exception:
+            # LibRaw cannot unpack this RAW variant; admission falls back to
+            # the embedded preview bounds (the decode fallback below produces
+            # the same pixels). DNG output needs sensor data, so it stays strict.
+            if ext == '.dng':
+                raise
+            preview = _embedded_raw_full_bgr(path)
+            if preview is None:
+                raise
+            width, height = int(preview.shape[1]), int(preview.shape[0])
+            del preview
         if ext == '.dng':
             pixels = width * height
             if is_cfa:
@@ -355,6 +369,74 @@ def _decode_fallback(header, data):
                         cv2.COLOR_RGBA2BGRA if alpha else cv2.COLOR_RGB2BGR)
 
 
+def _embedded_raw_preview_bgr(path):
+    """Preview-sized display BGR pixels from a RAW embedded preview, or None.
+
+    LibRaw-independent (tifffile/container JPEG ranges), for RAW files the
+    bundled LibRaw cannot unpack or develop.
+    """
+    from core.source_frames import _UnavailablePreview, _raw_preview
+    try:
+        preview = _raw_preview(None, 1, path)
+    except (InterruptedError, MemoryError):
+        raise
+    except Exception:
+        return None
+    if preview is None or isinstance(preview, _UnavailablePreview):
+        return None
+    return preview
+
+
+def _decode_full_embedded_jpeg(encoded):
+    """Decode one embedded JPEG at full resolution to BGR, or None."""
+    from io import BytesIO
+    from PIL import ImageOps
+    try:
+        with Image.open(BytesIO(encoded)) as image:
+            image.load()
+            width, height = image.size
+            if width <= 0 or height <= 0:
+                return None
+            resource_policy.require_memory(width * height * 4)
+            image = ImageOps.exif_transpose(image)
+            return cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR)
+    except (InterruptedError, MemoryError):
+        raise
+    except Exception:
+        return None
+
+
+def _embedded_raw_full_bgr(path):
+    """Full-resolution BGR from a RAW embedded JPEG, or None when unavailable.
+
+    Converter fallback for RAW files LibRaw cannot open/develop: cameras
+    store a finished JPEG alongside the sensor data, and that JPEG is the
+    largest LibRaw-independent rendering available. Falls back to the
+    preview-sized rendering when no full JPEG range is exposed.
+    """
+    for encoded in _embedded_raw_jpegs(path):
+        if (image := _decode_full_embedded_jpeg(encoded)) is not None:
+            return image
+    from core import raw_container_previews as containers
+    try:
+        with open(path, 'rb') as stream:
+            if stream.read(4) == containers.RW2_MAGIC:
+                size = os.fstat(stream.fileno()).st_size
+                for offset, length in containers.rw2_jpeg_ranges(stream, size, None):
+                    if not (0 < length <= 32 * 1024 * 1024 and 0 <= offset <= size - length):
+                        continue
+                    stream.seek(offset)
+                    encoded = stream.read(length)
+                    if len(encoded) == length and encoded[:2] == b'\xff\xd8' \
+                            and (image := _decode_full_embedded_jpeg(encoded)) is not None:
+                        return image
+    except (InterruptedError, MemoryError):
+        raise
+    except OSError:
+        pass
+    return _embedded_raw_preview_bgr(path)
+
+
 def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_settings=None):
     ext = Path(path).suffix.lower()
     if tiff_page is not None:
@@ -365,36 +447,47 @@ def _decode(path, page, tiff_page=None, *, max_edge=None, scale=1.0, raw_setting
     if ext in image_loader.RAW_FORMATS or image_loader._is_dng_tiff(path):
         from core.raw_develop import build_rawpy_postprocess_kwargs, open_raw_with_dng_fallback
         cfg = _raw_cfg(raw_settings)
-        with open_raw_with_dng_fallback(path, cfg, rawpy_module=image_loader.rawpy) as (raw, _opened):
-            if (not (sizes := getattr(raw, 'sizes', None))
-                    or (width := int(getattr(sizes, 'width', 0) or 0)) <= 0
-                    or (height := int(getattr(sizes, 'height', 0) or 0)) <= 0):
-                target, eff_scale = None, float(scale)
-            else:
-                aspect = float(getattr(sizes, 'pixel_aspect', 1.0) or 1.0)
-                if aspect < 1:
-                    height = round(height / aspect)
-                elif aspect > 1:
-                    width = round(width * aspect)
-                if getattr(sizes, 'flip', 0) in (4, 5, 6, 7):
-                    width, height = height, width
-                target = _target_size(width, height, max_edge, scale) if (max_edge is not None or scale != 1) else None
-                eff_scale = min(target[0] / width, target[1] / height) if target is not None else float(scale)
-            try:
-                half_size = bool(image_loader._raw_half_size(raw, eff_scale))
-            except Exception:
-                half_size = False
-            cam_wb = getattr(raw, 'camera_whitebalance', None) if cfg.wb_mode == 'custom' else None
-            rgb = raw.postprocess(**build_rawpy_postprocess_kwargs(
-                cfg, bps=16, half_size=half_size, camera_wb=cam_wb, rawpy_module=image_loader.rawpy))
-        if target is not None and (rgb.shape[1], rgb.shape[0]) != target:
-            rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
-        if (rgb.ndim == 3 and rgb.shape[2] == 3 and rgb.dtype in (np.uint8, np.uint16)
-                and rgb.flags.c_contiguous and rgb.flags.writeable and hasattr(image_loader, '_exchange_red_blue')):
-            image_loader._exchange_red_blue(rgb)
-            image = rgb
+        try:
+            with open_raw_with_dng_fallback(path, cfg, rawpy_module=image_loader.rawpy) as (raw, _opened):
+                if (not (sizes := getattr(raw, 'sizes', None))
+                        or (width := int(getattr(sizes, 'width', 0) or 0)) <= 0
+                        or (height := int(getattr(sizes, 'height', 0) or 0)) <= 0):
+                    target, eff_scale = None, float(scale)
+                else:
+                    aspect = float(getattr(sizes, 'pixel_aspect', 1.0) or 1.0)
+                    if aspect < 1:
+                        height = round(height / aspect)
+                    elif aspect > 1:
+                        width = round(width * aspect)
+                    if getattr(sizes, 'flip', 0) in (4, 5, 6, 7):
+                        width, height = height, width
+                    target = _target_size(width, height, max_edge, scale) if (max_edge is not None or scale != 1) else None
+                    eff_scale = min(target[0] / width, target[1] / height) if target is not None else float(scale)
+                try:
+                    half_size = bool(image_loader._raw_half_size(raw, eff_scale))
+                except Exception:
+                    half_size = False
+                cam_wb = getattr(raw, 'camera_whitebalance', None) if cfg.wb_mode == 'custom' else None
+                rgb = raw.postprocess(**build_rawpy_postprocess_kwargs(
+                    cfg, bps=16, half_size=half_size, camera_wb=cam_wb, rawpy_module=image_loader.rawpy))
+        except (InterruptedError, MemoryError):
+            raise
+        except Exception as exc:
+            image = _embedded_raw_full_bgr(path)
+            if image is None:
+                raise
+            log_action('converter.raw_preview_fallback', source=os.fspath(path), error=type(exc).__name__)
+            if max_edge is not None or scale != 1:
+                image = _resize_pixels(image, max_edge, scale)
         else:
-            image = image_loader.rgb_to_bgr(rgb)
+            if target is not None and (rgb.shape[1], rgb.shape[0]) != target:
+                rgb = cv2.resize(rgb, target, interpolation=cv2.INTER_AREA)
+            if (rgb.ndim == 3 and rgb.shape[2] == 3 and rgb.dtype in (np.uint8, np.uint16)
+                    and rgb.flags.c_contiguous and rgb.flags.writeable and hasattr(image_loader, '_exchange_red_blue')):
+                image_loader._exchange_red_blue(rgb)
+                image = rgb
+            else:
+                image = image_loader.rgb_to_bgr(rgb)
     elif ext in ('.heic', '.heif'):
         import pillow_heif
         heif = pillow_heif.open_heif(path, convert_hdr_to_8bit=False, bgr_mode=True)
@@ -919,10 +1012,17 @@ def thumbnail_rgb(path, size=(96, 72)):
 
     if image_loader.is_raw_source(path):
         from core.source_frames import _UnavailablePreview, _raw_preview
-        with image_loader.rawpy.RawPy() as raw:
-            raw.open_file(os.fspath(path))
-            flip = raw.sizes.flip
-            pixels = _raw_preview(raw, (1, 2, 4, 3, 5, 8, 6, 7)[flip] if flip in range(8) else 1, path)
+        try:
+            with image_loader.rawpy.RawPy() as raw:
+                raw.open_file(os.fspath(path))
+                flip = raw.sizes.flip
+                pixels = _raw_preview(raw, (1, 2, 4, 3, 5, 8, 6, 7)[flip] if flip in range(8) else 1, path)
+        except (InterruptedError, MemoryError):
+            raise
+        except Exception:
+            pixels = _embedded_raw_preview_bgr(path)
+            if pixels is None:
+                raise
         if isinstance(pixels, _UnavailablePreview):
             raise ValueError('No bounded embedded RAW preview is available')
         return render(Image.fromarray(cv2.cvtColor(to_display_uint8(pixels), cv2.COLOR_BGR2RGB)), orientation=1)

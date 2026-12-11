@@ -692,7 +692,10 @@ class BatchConverterDialog(QDialog):
             "failed" if result["scheduler_error"] or counts["failed"] or counts["partial"]
             else "cancelled" if result.get("user_cancelled", False) else "success"
         )
-        record_feature_event(feature="batch_converter", outcome=outcome, source="gui")
+        error_code = result["scheduler_error"] or None
+        if error_code is None and outcome == "failed":
+            error_code = next((rec["errors"][-1] for rec in result["items"] if rec.get("errors")), None)
+        record_feature_event(feature="batch_converter", outcome=outcome, source="gui", error_code=error_code)
         summary = " · ".join(f"{trans.t('converter_status_' + s)}: {counts[s]}" for s in _TERMINAL_STATUSES)
         if result["scheduler_error"]:
             summary += "\n" + trans.t("converter_scheduler_error").format(error=result["scheduler_error"])
