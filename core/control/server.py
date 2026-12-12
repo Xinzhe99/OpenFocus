@@ -743,8 +743,6 @@ class ControlServer(QObject):
         "watermark": ("dialogs.watermark", "WatermarkDialog"),
         "converter": ("dialogs.batch_converter", "BatchConverterDialog"),
         "mosaic": ("dialogs.mosaic", "MosaicDialog"),
-        "method_help": ("dialogs.help", "RenderMethodHelpDialog"),
-        "registration_help": ("dialogs.help", "RegistrationHelpDialog"),
         "environment": ("dialogs.about", "EnvironmentInfoDialog"),
         "contact": ("dialogs.about", "ContactInfoDialog"),
     }

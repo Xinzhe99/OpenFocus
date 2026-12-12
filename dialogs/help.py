@@ -1,53 +1,9 @@
 """Help and information dialogs."""
-from html import escape
-from html.parser import HTMLParser
-
 from PyQt6 import sip
 from PyQt6.QtGui import QTextOption
 from PyQt6.QtWidgets import QApplication, QDialog, QPushButton, QTextBrowser, QVBoxLayout
 
-from core.algorithms import registration_algorithms
 from locales import trans
-from utils.design_tokens import palette
-
-
-class _FirstParagraph(HTMLParser):
-    """Extract introductory prose from translated help HTML."""
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.in_paragraph = self.done = False
-        self.parts = []
-
-    def handle_starttag(self, tag, attrs):
-        if tag == 'p' and not self.done:
-            self.in_paragraph = True
-
-    def handle_endtag(self, tag):
-        if tag == 'p' and self.in_paragraph:
-            self.in_paragraph = False
-            self.done = True
-
-    def handle_data(self, data):
-        if self.in_paragraph:
-            self.parts.append(data)
-
-
-def _method_help(title, sections, parent, intro=''):
-    """Build a themed, wrapping document from translated registry metadata."""
-    from ui import styles
-
-    c = palette(styles.widget_theme(parent))
-    parts = [f'<h1 style="color:{c["text"]}; margin-bottom:12px;">{escape(title)}</h1>']
-    if intro:
-        parts.append(f'<p style="color:{c["textMuted"]}; margin-bottom:20px;">{escape(intro)}</p>')
-    for heading, methods in sections:
-        if heading:
-            parts.append(f'<h2 style="color:{c["accentSoftText"]}; margin-top:20px; margin-bottom:10px;">{escape(heading)}</h2>')
-        for label, hint in methods:
-            hint_html = f'<br/><span style="color:{c["textMuted"]};">{escape(hint)}</span>' if hint else ''
-            parts.append(f'<p style="margin-top:12px; margin-bottom:16px; color:{c["text"]};"><b>{escape(label)}</b>{hint_html}</p>')
-    return ''.join(parts)
 
 
 class HelpDialog(QDialog):
@@ -95,38 +51,6 @@ class HelpDialog(QDialog):
         elif valid_anchor:
             center = anchor.frameGeometry().center()
             self.move(center.x() - w // 2, center.y() - h // 2)
-
-
-class RenderMethodHelpDialog(HelpDialog):
-    """Fusion methods, grouped in the same order as the method selector."""
-
-    def __init__(self, parent=None):
-        from ui.algorithm_combo import fusion_label, fusion_method_groups, visible_fusion_algorithms
-
-        sections = [(None, [(trans.t('radio_no_fusion'), trans.t('radio_no_fusion_hint'))])]
-        for label, members in fusion_method_groups(visible_fusion_algorithms(parent)):
-            sections.append((label, [(fusion_label(s), trans.t(s.hint_key) if s.hint_key else '') for s in members]))
-        title = trans.t('help_render_title')
-        super().__init__(title, _method_help(title, sections, parent), parent)
-        self.resize(620, 560)
-
-
-class RegistrationHelpDialog(HelpDialog):
-    """Registration choices, including composite registry methods."""
-
-    def __init__(self, parent=None):
-        from ui.algorithm_combo import alignment_label
-
-        intro = _FirstParagraph()
-        intro.feed(trans.t('help_registration_body'))
-        methods = [
-            (alignment_label(s), trans.t(s.hint_key) if s.hint_key else '')
-            for s in registration_algorithms()
-        ]
-        methods.append((trans.t('action_center_crop_stack'), trans.t('action_center_crop_stack_hint')))
-        title = trans.t('help_registration_title')
-        super().__init__(title, _method_help(title, [(None, methods)], parent, ''.join(intro.parts)), parent)
-        self.resize(620, 520)
 
 
 class TileHelpDialog(HelpDialog):

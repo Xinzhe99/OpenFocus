@@ -116,8 +116,6 @@ def _dialogs(app, win, out_dir, made):
     specs = (
         ("environment", lambda: about.EnvironmentInfoDialog(win)),
         ("contact", lambda: about.ContactInfoDialog(win)),
-        ("help_render", lambda: help_dlg.RenderMethodHelpDialog(win)),
-        ("help_registration", lambda: help_dlg.RegistrationHelpDialog(win)),
         ("help_tile", lambda: help_dlg.TileHelpDialog(win)),
         ("roi", lambda: roi.ROIRenderOptionsDialog(3, win)),
         ("scalebar", lambda: scalebar.ScaleBarDialog(win)),

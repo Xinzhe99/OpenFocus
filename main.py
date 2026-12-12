@@ -315,8 +315,8 @@ _RESULT_PANEL_ATTRS = (
 )
 _RIGHT_PANEL_ATTRS = (
     ("right_splitter", "splitter"), "btn_reset", "btn_render", "btn_live_preview", "btn_enqueue",
-    "btn_render_queue", "btn_render_more", ("btn_compare_all", "btn_compare"), "btn_method_help",
-    "btn_reg_help", "btn_context_help", "combo_fusion", "combo_align", "chk_base_correct",
+    "btn_render_queue", "btn_render_more", ("btn_compare_all", "btn_compare"),
+    "btn_context_help", "combo_fusion", "combo_align", "chk_base_correct",
     "chk_exposure_match", "chk_exposure_match_rgb", "chk_auto_defect_repair", "chk_sharpen_output",
     "chk_reverse_order", "fusion_parameter_panel", "registration_parameter_panel",
     "lbl_reg_align_area", "btn_reg_align_area", "btn_reg_clear_align_area", "source_images_label",
@@ -740,6 +740,8 @@ class OpenFocus(QMainWindow):
         self.recent_projects = getattr(self, 'recent_projects', [])
 
         self.render_manager = _resolve_lazy('RenderManager')(self)
+        self.render_manager.signals.render_finished.connect(
+            lambda produced: self._focus_canvas_for_state(result=True) if produced else None)
         from core.render_queue import RenderQueueManager
         from controllers.render_queue_store import RenderQueueStore
         from utils.app_paths import user_data_dir
@@ -3895,6 +3897,32 @@ class OpenFocus(QMainWindow):
 
     def on_splitter_moved(self, pos, index):
         self._refresh_image_views()
+
+    def _focus_canvas_for_state(self, *, result: bool) -> None:
+        """Bias the source/result splitter toward the canvas holding the work.
+
+        Called only when that state changes—a fusion result was produced,
+        or a stack finished loading without one—so manual splitter drags
+        are never fought between transitions. Wipe compare owns the
+        splitter while active and is left alone.
+        """
+        if getattr(self, "wipe_active", False):
+            return
+        splitter = getattr(self, "view_splitter", None)
+        if splitter is None or sip.isdeleted(splitter) or splitter.count() < 2:
+            return
+        total = sum(splitter.sizes())
+        if total <= 0:
+            return
+
+        def _min_width(widget) -> int:
+            return max(widget.minimumWidth(), widget.minimumSizeHint().width()) if widget else 0
+
+        source_width = round(total * (0.24 if result else 0.78))
+        source_min, result_min = _min_width(splitter.widget(0)), _min_width(splitter.widget(1))
+        if source_min + result_min < total:
+            source_width = max(source_min, min(source_width, total - result_min))
+        splitter.setSizes([source_width, total - source_width])
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
