@@ -400,23 +400,6 @@ class IconActionButton(ElidingButton):
             painter.drawEllipse(QPointF(self.width() - 6.5, 6.5), 3.2, 3.2)
 
 
-class _MethodHelpButton(QPushButton):
-    def __init__(self, parent, title_key):
-        super().__init__("?", parent)
-        self._title_key = title_key
-        self.setObjectName("helpButton")
-        self.setFixedSize(26, 26)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
-        trans.languageChanged.connect(self._retranslate)
-        self._retranslate()
-
-    @pyqtSlot()
-    def _retranslate(self):
-        title = trans.t(self._title_key)
-        self.setToolTip(title)
-        self.setAccessibleName(title)
-
-
 def _make_workspace_parameter_panel(group_layout, header_row_layout, control_id):
     # Imported lazily so importing ui.right_panel does not pull ui.context_help -> dialogs.help during ui.__init__.
     from ui.algorithm_parameters import AlgorithmParameterPanel
@@ -496,44 +479,82 @@ class RightPanelComponents:
     lbl_status_resolution: QLabel
     lbl_status_gpu: QLabel
     lbl_status_memory: QLabel
-    btn_method_help: QPushButton
-    btn_reg_help: QPushButton
     btn_context_help: Optional[ContextHelpBeacon] = None
     context_help_host: Optional[QWidget] = None
+    _last_output_count: int = 0
+    _fit_output_changed: bool = False
     btn_render_more: Optional[IconActionButton] = None
     lbl_reg_align_area: QLabel = None
     btn_reg_align_area: QPushButton = None
     btn_reg_clear_align_area: QPushButton = None
 
-    def schedule_fit_configuration(self) -> None:
+    def schedule_fit_configuration(self, *, output_changed: bool = False) -> None:
         if sip.isdeleted(self.widget):
             return
+        self._fit_output_changed = self._fit_output_changed or output_changed
         if (timer := getattr(self, "_fit_config_timer", None)) is None:
             timer = QTimer(self.widget)
             timer.setSingleShot(True)
-            timer.timeout.connect(self.fit_configuration)
+            timer.timeout.connect(self._run_scheduled_fit)
             self._fit_config_timer = timer
         if not timer.isActive():
             timer.start(0)
 
-    def fit_configuration(self, *, restored: bool | None = None) -> None:
+    def _run_scheduled_fit(self) -> None:
+        output_changed = self._fit_output_changed
+        self._fit_output_changed = False
+        self.fit_configuration(output_changed=output_changed)
+
+    def _output_target_height(self, count: int, output_min: int, sizes, config_height: int) -> int:
+        """Output-section height for *count* outputs, capped level with the source list."""
+        if count <= 0:
+            return output_min
+        row = self.output_list.sizeHintForRow(0)
+        if row <= 0:
+            row = self.output_list.iconSize().height() + 8
+        list_total = sum(sizes) - config_height
+        return max(output_min, min(output_min + (count - 1) * row, list_total // 2))
+
+    def fit_configuration(self, *, restored: bool | None = None, output_changed: bool = False) -> None:
         if not self.widget.isVisible():
             return
         config = self.config_scroll.widget()
         config.layout().activate()
         preferred = config.sizeHint().height()
-        if restored is None and preferred == self.config_scroll.maximumHeight():
+        count = self.output_list.count()
+        if restored is None and not output_changed and preferred == self.config_scroll.maximumHeight():
+            self._last_output_count = count
             return
 
         sizes = self.splitter.sizes()
         self.config_scroll.setMaximumHeight(preferred)
         if restored and sizes[0] <= preferred:
+            self._last_output_count = count
             return
 
         source_min = self.splitter.widget(1).minimumSizeHint().height()
         output_min = self.splitter.widget(2).minimumSizeHint().height()
         available = max(0, sum(sizes) - source_min - output_min)
         config_height = min(preferred, available)
+        if output_changed:
+            # The output count just changed: size the output section to its
+            # rows (growing only, capped level with the source list), or
+            # back down when outputs were removed. Plain config fits keep
+            # the proportional split below so manual drags are respected.
+            target = self._output_target_height(count, output_min, sizes, config_height)
+            if count == 0:
+                output_height = output_min
+            elif count >= self._last_output_count:
+                output_height = max(sizes[2], target)
+            else:
+                output_height = min(sizes[2], target)
+            list_total = sum(sizes) - config_height
+            output_height = max(output_min, min(output_height, list_total - source_min))
+            self._last_output_count = count
+            self.splitter.setSizes([config_height, list_total - output_height, output_height])
+            return
+
+        self._last_output_count = count
         extra = available - config_height
         source_extra, output_extra = max(0, sizes[1] - source_min), max(0, sizes[2] - output_min)
         source_share = (3 * extra // 5) if (restored is False or not (source_extra or output_extra)) else (
@@ -542,7 +563,7 @@ class RightPanelComponents:
         self.splitter.setSizes([config_height, source_min + source_share, output_min + extra - source_share])
 
 
-def _create_method_group(title_key: str, populate_fn, default_id: str, param_control_id: str, help_title_key: str):
+def _create_method_group(title_key: str, populate_fn, default_id: str, param_control_id: str):
     group, layout = make_group(trans.t(title_key), margins=8, spacing=6)
     combo = QComboBox()
     populate_fn(combo)
@@ -555,9 +576,7 @@ def _create_method_group(title_key: str, populate_fn, default_id: str, param_con
     row.addWidget(combo, 1)
     layout.addLayout(row)
     param_panel = _make_workspace_parameter_panel(layout, row, param_control_id)
-    btn_help = _MethodHelpButton(group, help_title_key)
-    row.addWidget(btn_help)
-    return group, layout, combo, param_panel, btn_help
+    return group, layout, combo, param_panel
 
 
 def _wrap_list_section(list_widget: QListWidget, *, object_name: str, tooltip_key: str, header_widget: QWidget):
@@ -607,15 +626,15 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     beacon_row.addWidget(btn_context_help)
     config_layout.addWidget(context_help_host)
 
-    method_group, _, combo_fusion, fusion_parameter_panel, btn_method_help = _create_method_group(
+    method_group, _, combo_fusion, fusion_parameter_panel = _create_method_group(
         "group_fusion",
         lambda c: fill_fusion_combo(c, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint", window=window),
-        FUSION_DEFAULT, "fusion_parameters_toggle", "help_render_title",
+        FUSION_DEFAULT, "fusion_parameters_toggle",
     )
-    registration_group, registration_layout, combo_align, registration_parameter_panel, btn_reg_help = _create_method_group(
+    registration_group, registration_layout, combo_align, registration_parameter_panel = _create_method_group(
         "group_registration", lambda c: fill_alignment_combo(
             c, window, include_current=getattr(window, "_preferred_alignment_method", None), crop_only=True),
-        ALIGN_DEFAULT, "registration_parameters_toggle", "help_registration_title",
+        ALIGN_DEFAULT, "registration_parameters_toggle",
     )
 
     align_area_row = QWidget(registration_group)
@@ -748,8 +767,8 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     control_widgets = {
         "combo_fusion": combo_fusion, "combo_align": combo_align,
         "fusion_parameter_panel": fusion_parameter_panel, "registration_parameter_panel": registration_parameter_panel,
-        "btn_reset": btn_reset, "btn_render": btn_render, "btn_method_help": btn_method_help,
-        "btn_reg_help": btn_reg_help, "btn_live_preview": btn_live_preview, "btn_render_more": btn_render_more,
+        "btn_reset": btn_reset, "btn_render": btn_render,
+        "btn_live_preview": btn_live_preview, "btn_render_more": btn_render_more,
         "btn_enqueue": btn_enqueue, "btn_render_queue": btn_render_queue, "btn_render_settings": btn_render_settings,
         "btn_compare": btn_compare, "file_list": file_list, "output_list": output_list, **chks,
     }
@@ -758,8 +777,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
 
     register_help_target(registration_group, "registration")
     register_help_target(method_group, "fusion")
-    register_help_target(btn_reg_help, "registration")
-    register_help_target(btn_method_help, "fusion")
     register_help_target(align_area_row, "align_area")
     register_help_target(btn_render, "render_action")
     register_help_target(btn_live_preview, "live_preview")
@@ -781,13 +798,15 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         output_label=output_label, output_list=output_list,
         lbl_status_loaded=lbl_status_loaded, lbl_status_resolution=lbl_status_resolution,
         lbl_status_gpu=lbl_status_gpu, lbl_status_memory=lbl_status_memory,
-        btn_method_help=btn_method_help, btn_reg_help=btn_reg_help,
         btn_context_help=btn_context_help, context_help_host=context_help_host,
         btn_render_more=btn_render_more, lbl_reg_align_area=lbl_reg_align_area,
         btn_reg_align_area=btn_reg_align_area, btn_reg_clear_align_area=btn_reg_clear_align_area,
         **chks,
     )
     config_widget.layoutChanged.connect(components.schedule_fit_configuration)
+    output_model = output_list.model()
+    for signal in (output_model.rowsInserted, output_model.rowsRemoved, output_model.modelReset):
+        signal.connect(lambda *_a: components.schedule_fit_configuration(output_changed=True))
     return components
 
 
@@ -799,12 +818,6 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
     def remember_selection(combo, attribute):
         setattr(window, attribute, combo.currentData())
         window.persist_settings()
-
-    def _open_help_dialog(cls_name: str) -> None:
-        from dialogs import help as help_mod
-        dialog = getattr(help_mod, cls_name)(window)
-        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        dialog.exec()
 
     def _show_render_settings():
         from dialogs.render_settings import RenderSettingsDialog
@@ -826,8 +839,6 @@ def bind_right_panel(window, components: RightPanelComponents) -> None:
         (components.chk_auto_defect_repair.toggled, window.set_auto_defect_repair),
         (components.chk_sharpen_output.toggled, window.set_sharpen_output),
         (components.chk_reverse_order.toggled, window.set_reverse_order),
-        (components.btn_method_help.clicked, lambda: _open_help_dialog("RenderMethodHelpDialog")),
-        (components.btn_reg_help.clicked, lambda: _open_help_dialog("RegistrationHelpDialog")),
         (components.btn_render.clicked, lambda: window.render_manager.start_render()),
         (components.btn_live_preview.clicked, lambda: getattr(window, "open_live_preview", lambda: None)()),
         (components.btn_enqueue.clicked, lambda: getattr(window, "enqueue_render_job", lambda: None)()),

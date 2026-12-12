@@ -32,12 +32,12 @@ def test_openfocus_a_hides_noop_smoothing_while_preserving_value(qapp):
         qapp.processEvents()
 
 
-def test_registration_help_dialog_marks_archived_methods(qapp):
+def test_registration_context_help_marks_archived_methods(qapp):
     from core.algorithms import registration_algorithms
-    from dialogs.help import RegistrationHelpDialog
     from locales import trans
+    from ui.context_help import IllustratedHelpDialog
 
-    dialog = RegistrationHelpDialog()
+    dialog = IllustratedHelpDialog("registration")
     try:
         lines = {line.strip() for line in dialog.text_browser.document().toPlainText().splitlines()}
         archived = trans.t("legacy_label")

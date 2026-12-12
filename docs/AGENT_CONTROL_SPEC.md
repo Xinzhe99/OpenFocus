@@ -281,7 +281,7 @@ blank path is invalid.
 | `dialog.color` | `color`, `index?` | answers a `QColorDialog` with `#rrggbb` |
 
 Names: `settings`, `batch`, `compare`, `depth`, `feedback`, `scalebar`,
-`watermark`, `converter`, `retouch`, `welcome`, `method_help`, `registration_help`,
+`watermark`, `converter`, `retouch`, `welcome`,
 `environment`, `contact`, `mosaic` (Stitch Images). Opening `mosaic` requires
 **Enable experimental features** in **Settings → Advanced Settings… → General**.
 `dialog.open` returns `invalid_argument` for `mosaic` when experimental features

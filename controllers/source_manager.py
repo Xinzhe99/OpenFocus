@@ -896,6 +896,11 @@ class SourceManager(QObject):
                 worker._load_revision = getattr(window, "source_revision", 0)
                 if on_success is not None:
                     on_success()
+                if load_is_current() and getattr(window, "fusion_result", None) is None \
+                        and not getattr(window, "fusion_results", None):
+                    _call_if(window, "_focus_canvas_for_state", result=False)
+                    _call_if(getattr(window, "right_panel_components", None),
+                             "schedule_fit_configuration", output_changed=True)
                 self._remember_last_stack(folder, video, appended=append_target is not None)
                 from utils.image_utils import set_source_exif
                 set_source_exif(getattr(window.image_loader, "source_exif", b""))
