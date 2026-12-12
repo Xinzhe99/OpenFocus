@@ -185,6 +185,18 @@ for the scene and parameters of interest. Scene content, stack length,
 parameters and hardware affect the results; no universal quality or speed
 ranking is implied.
 
+To compare A, B and C on the same registered inputs, run
+`python tools/synthetic_benchmark.py --scene layered --frames 5`.
+The scene blurs three layers independently before combining them, so a
+foreground edge can obscure a sharp background. The report separates errors
+along those boundaries and fine filaments from noise in a flat area.
+Try `--variant holdout --bit-depth 16 --noise 2 --json-output results.json`
+for different geometry and texture. Noise is expressed on a 0–255 scale.
+Mean absolute errors use the output bit depth. The percentage column counts
+pixels with any channel off by more than 12 on the 0–255 scale. The benchmark
+uses one CPU thread with exposure matching enabled. Use `--no-exposure-match`
+to isolate fusion from brightness correction.
+
 See [Performance](PERFORMANCE.md) for resource management and historical
 measurements. See the [user manual](USER_MANUAL_EN.md) for controls, workflow,
 and output options.
