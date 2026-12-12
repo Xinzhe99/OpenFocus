@@ -21,7 +21,7 @@ import tifffile
 from core import image_loader, resource_policy
 from locales import trans
 from utils.image_utils import export_exif, imwrite_auto, read_image_exif, to_display_uint8
-from utils.logging_setup import log_action, log_operation
+from utils.logging_setup import get_logger, log_action, log_operation
 from utils.memory import InsufficientMemoryError, available_memory_bytes
 
 INPUT_EXTENSIONS = image_loader.RAW_FORMATS | {
@@ -381,6 +381,7 @@ def _embedded_raw_preview_bgr(path):
     except (InterruptedError, MemoryError):
         raise
     except Exception:
+        get_logger(__name__).debug('Embedded RAW thumbnail failed', exc_info=True)
         return None
     if preview is None or isinstance(preview, _UnavailablePreview):
         return None
@@ -393,16 +394,15 @@ def _decode_full_embedded_jpeg(encoded):
     from PIL import ImageOps
     try:
         with Image.open(BytesIO(encoded)) as image:
-            image.load()
             width, height = image.size
             if width <= 0 or height <= 0:
                 return None
-            resource_policy.require_memory(width * height * 4)
+            resource_policy.require_memory(width * height * 16)
             image = ImageOps.exif_transpose(image)
             return cv2.cvtColor(np.asarray(image.convert('RGB')), cv2.COLOR_RGB2BGR)
     except (InterruptedError, MemoryError):
         raise
-    except Exception:
+    except (OSError, ValueError, Image.DecompressionBombError):
         return None
 
 

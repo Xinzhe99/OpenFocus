@@ -2848,6 +2848,7 @@ def _raw_embedded_fallback(path, tif, header_only, should_cancel):
         except (InterruptedError, MemoryError):
             raise
         except Exception:
+            logger.debug('Embedded RAW preview decode failed', exc_info=True)
             return None, (), 0, 0, 1
         if preview is None or isinstance(preview, _UnavailablePreview):
             return None, (), 0, 0, 1
@@ -2865,6 +2866,7 @@ def _raw_embedded_fallback(path, tif, header_only, should_cancel):
     except (InterruptedError, MemoryError):
         raise
     except Exception:
+        logger.debug('Embedded RAW header scan failed', exc_info=True)
         return None, (), 0, 0, 1
     finally:
         if close_tif and tif is not None:
@@ -2895,6 +2897,8 @@ def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, 
             _check_preview_cancel(should_cancel)
             with _contextvar_scope(_raw_preview_open_tif, tif):
                 preview = None if header_only else _raw_preview(raw, orientation, path, should_cancel)
+    except InterruptedError:
+        raise
     except (rawpy.LibRawError, OSError, ValueError):
         if linear:
             raise
