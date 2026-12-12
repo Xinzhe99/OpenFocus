@@ -2834,6 +2834,45 @@ def _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_canc
     return metadata
 
 
+def _raw_embedded_fallback(path, tif, header_only, should_cancel):
+    """Embedded-preview scan result when LibRaw cannot open the RAW file.
+
+    Returns (preview, sensor_shape, width, height, orientation); width/height
+    are 0 when no usable embedded representation exists. Header-only scans
+    read dimensions from TIFF pages without decoding pixels.
+    """
+    if not header_only:
+        try:
+            with _contextvar_scope(_raw_preview_open_tif, tif):
+                preview = _raw_preview(None, 1, path, should_cancel)
+        except (InterruptedError, MemoryError):
+            raise
+        except Exception:
+            logger.debug('Embedded RAW preview decode failed', exc_info=True)
+            return None, (), 0, 0, 1
+        if preview is None or isinstance(preview, _UnavailablePreview):
+            return None, (), 0, 0, 1
+        return preview, (), int(preview.shape[1]), int(preview.shape[0]), 1
+    import tifffile
+    close_tif = False
+    try:
+        if tif is None:
+            tif, close_tif = tifffile.TiffFile(path), True
+        page = next(iter(tif.pages), None)
+        if page is None:
+            return None, (), 0, 0, 1
+        width, height = _orient_dims(int(page.imagewidth), int(page.imagelength), 1)
+        return None, (), width, height, 1
+    except (InterruptedError, MemoryError):
+        raise
+    except Exception:
+        logger.debug('Embedded RAW header scan failed', exc_info=True)
+        return None, (), 0, 0, 1
+    finally:
+        if close_tif and tif is not None:
+            tif.close()
+
+
 def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, should_cancel, metadata_out, px_size_out, profiles_out):
     import rawpy
     from core.image_loader import _raw_oriented_size, _raw_output_icc_profile, _read_safe_exif, _safe_exif_bytes
@@ -2845,17 +2884,33 @@ def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, 
         from utils.linear_dng import _read_linear_dng_header_from_tif
         metadata, direct_info = _read_linear_dng_header_from_tif(tif)
         raw_kind = 'linear_direct' if direct_info is not None else 'cfa'
-    with rawpy.RawPy() as raw:
-        raw.open_file(path)
-        _check_preview_cancel(should_cancel)
-        sensor_shape = raw_sensor_shape(raw.sizes)
-        width, height = _raw_oriented_size(raw.sizes)
-        orientation = (1, 2, 4, 3, 5, 8, 6, 7)[raw.sizes.flip] if raw.sizes.flip in range(8) else 1
-        if linear and metadata is None:
-            metadata = _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_cancel)
-        _check_preview_cancel(should_cancel)
-        with _contextvar_scope(_raw_preview_open_tif, tif):
-            preview = None if header_only else _raw_preview(raw, orientation, path, should_cancel)
+    frame_dtype = np.dtype(np.uint16)
+    try:
+        with rawpy.RawPy() as raw:
+            raw.open_file(path)
+            _check_preview_cancel(should_cancel)
+            sensor_shape = raw_sensor_shape(raw.sizes)
+            width, height = _raw_oriented_size(raw.sizes)
+            orientation = (1, 2, 4, 3, 5, 8, 6, 7)[raw.sizes.flip] if raw.sizes.flip in range(8) else 1
+            if linear and metadata is None:
+                metadata = _scan_linear_raw_calibration(path, raw, generation, tiff_source, should_cancel)
+            _check_preview_cancel(should_cancel)
+            with _contextvar_scope(_raw_preview_open_tif, tif):
+                preview = None if header_only else _raw_preview(raw, orientation, path, should_cancel)
+    except InterruptedError:
+        raise
+    except (rawpy.LibRawError, OSError, ValueError):
+        if linear:
+            raise
+        # The bundled LibRaw cannot unpack this RAW variant, but the file may
+        # still carry a displayable embedded preview. Linear sensor scans stay
+        # strict above because a preview is not sensor data.
+        preview, sensor_shape, width, height, orientation = _raw_embedded_fallback(
+            path, tif, header_only, should_cancel)
+        if width <= 0 or height <= 0 or (not header_only and preview is None):
+            raise
+        if preview is not None:
+            frame_dtype = preview.dtype
     _check_preview_cancel(should_cancel)
     _append_tiff_px_size(tif, px_size_out, append_none=True)
     if metadata_out is not None or profiles_out is not None:
@@ -2875,7 +2930,7 @@ def _scan_raw_source(tif, path, stamp, scale, linear, header_only, tiff_source, 
             else:
                 raw_exif = _read_safe_exif(path)
         _record_scan_metadata(metadata_out, profiles_out, raw_exif, raw_profile)
-    return _make_source_frame(path, 0, height, width, 3, np.dtype(np.uint16), preview, stamp, scale, orientation,
+    return _make_source_frame(path, 0, height, width, 3, frame_dtype, preview, stamp, scale, orientation,
                               linear_metadata=metadata, preview_is_display=True, raw_sensor_shape=sensor_shape, _raw_kind=raw_kind)
 
 

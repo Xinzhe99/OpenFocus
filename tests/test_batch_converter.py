@@ -758,6 +758,46 @@ def test_raw_development_uses_srgb_and_embeds_profile(tmp_path):
     assert converter.image_loader.common_icc_profile([str(source)]) == srgb_icc_profile()
 
 
+def _libraw_unsupported_raw(tmp_path, *, with_preview=True, name='unsupported.cr2'):
+    """TIFF in a RAW container LibRaw rejects, optionally carrying a JPEG preview."""
+    from io import BytesIO
+    path = tmp_path / name
+    with tifffile.TiffWriter(path) as writer:
+        writer.write(np.zeros((2, 2, 3), np.uint8), photometric='rgb',
+                     extratags=[(513, 'I', 1, (0,), False), (514, 'I', 1, (0,), False)])
+    if with_preview:
+        with BytesIO() as out:
+            Image.new('RGB', (8, 6), (41, 91, 161)).save(out, format='JPEG')
+            payload = out.getvalue()
+        with path.open('ab') as stream:
+            offset = stream.tell()
+            stream.write(payload)
+        with tifffile.TiffFile(path, mode='r+b') as tif:
+            tif.pages[0].tags['JPEGInterchangeFormat'].overwrite((offset,))
+            tif.pages[0].tags['JPEGInterchangeFormatLength'].overwrite((len(payload),))
+    return path
+
+
+def test_raw_libraw_unsupported_converts_from_embedded_preview(tmp_path):
+    pytest.importorskip('rawpy')
+    source = _libraw_unsupported_raw(tmp_path)
+    result = converter.convert_one(str(source), str(tmp_path), '.jpg')
+    with Image.open(result) as output:
+        assert output.size == (8, 6)
+        pixel = np.array(output.convert('RGB'))[3, 4].astype(int)
+    assert np.max(np.abs(pixel - (41, 91, 161))) <= 3
+    assert converter.thumbnail_rgb(str(source)).shape == (6, 8, 3)
+
+
+def test_raw_libraw_unsupported_without_preview_still_fails(tmp_path, monkeypatch):
+    pytest.importorskip('rawpy')
+    source = _libraw_unsupported_raw(tmp_path, with_preview=False)
+    monkeypatch.setattr('core.source_frames._raw_preview', lambda *a, **k: None)
+    with pytest.raises(Exception):
+        converter.convert_one(str(source), str(tmp_path), '.jpg')
+    assert not list(tmp_path.glob('*.jpg'))
+
+
 def test_lzw_tiff_pages_and_per_page_admission(tmp_path, monkeypatch):
     source = tmp_path / '压缩.tif'
     first = np.arange(64, dtype=np.uint16).reshape(8, 8) * 1000

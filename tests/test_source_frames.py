@@ -1026,6 +1026,34 @@ def test_embedded_raw_jpegs_cancel_before_reading_any_range(tmp_path):
         next(batch_converter._embedded_raw_jpegs(path, should_cancel=lambda: True))
 
 
+def test_scan_raw_libraw_unsupported_falls_back_to_embedded_preview(tmp_path):
+    payload = _preview_jpeg()
+    path, ranges = _interchange_tiff(tmp_path, [payload], name='unsupported.cr2')
+    _set_interchange_tags(path, (ranges[0][0],), (ranges[0][1],))
+    frames = sources.scan_source(str(path))
+    assert len(frames) == 1
+    assert frames[0].preview_is_available
+    assert frames[0].shape == (6, 8, 3)
+    assert sources.ensure_preview(frames[0]).shape == (6, 8, 3)
+
+
+def test_scan_raw_libraw_unsupported_header_only_uses_tiff_dimensions(tmp_path):
+    payload = _preview_jpeg()
+    path, ranges = _interchange_tiff(tmp_path, [payload], name='unsupported.cr2')
+    _set_interchange_tags(path, (ranges[0][0],), (ranges[0][1],))
+    frames = sources.scan_source(str(path), header_only=True)
+    assert len(frames) == 1
+    assert frames[0].shape == (2, 2, 3)
+
+
+def test_scan_linear_raw_libraw_unsupported_stays_strict(tmp_path):
+    payload = _preview_jpeg()
+    path, ranges = _interchange_tiff(tmp_path, [payload], name='unsupported.cr2')
+    _set_interchange_tags(path, (ranges[0][0],), (ranges[0][1],))
+    with pytest.raises(Exception):
+        sources.scan_source(str(path), linear=True)
+
+
 def _multiple_raw_jpegs(tmp_path, monkeypatch):
     """Real progressive and baseline JPEG strips in a RAW TIFF container."""
     from io import BytesIO
