@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from core.frame_storage import (
-    capture_scratch, create_frame, create_transient_frame, run_with_scratch, store_frame,
+    capture_scratch, create_frame, create_transient_frame, frame_region, run_with_scratch, store_frame,
 )
 from fusion_methods._cpu_common import check_cancel, normalized_pixels, resolve_uncached, try_gpu_fuse
 from fusion_methods._dtcwt_kernels import _magnitude_scratch
@@ -427,9 +427,10 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel, execution_plan,
             def _pass1_stream():
                 for i, image in frame_iter:
                     check_cancel(should_cancel)
-                    nonfinite = engine.extract_luma_parallel(image, ws.buf_a, row_pool, row_workers)
-                    maps = _legacy_activity_maps(image, N) if nonfinite else engine.forward_activity_parallel(
-                        ws, N, row_pool, row_workers, p1_scratches)
+                    with frame_region(image) as pixels:
+                        nonfinite = engine.extract_luma_parallel(pixels, ws.buf_a, row_pool, row_workers)
+                        maps = _legacy_activity_maps(pixels, N) if nonfinite else engine.forward_activity_parallel(
+                            ws, N, row_pool, row_workers, p1_scratches)
                     del image
                     yield i, nonfinite, maps
         else:
@@ -439,8 +440,11 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel, execution_plan,
                 check_cancel(should_cancel)
                 ws_loc = _get_thread_ws(engine, h, w, N, False, state, serial_ws)
                 image = resolve_uncached(images[index], should_cancel=should_cancel)
-                nonfinite = engine.extract_luma(image, ws_loc.buf_a)
-                return index, nonfinite, (_legacy_activity_maps(image, N) if nonfinite else engine.forward_activity_into(ws_loc, N))
+                with frame_region(image) as pixels:
+                    nonfinite = engine.extract_luma(pixels, ws_loc.buf_a)
+                    maps = _legacy_activity_maps(pixels, N) if nonfinite else engine.forward_activity_into(ws_loc, N)
+                del image
+                return index, nonfinite, maps
 
             frame_iter = _iter_ordered(_pass1_worker, range(n_frames), workers=workers, should_cancel=should_cancel)
             _pass1_stream = lambda: frame_iter  # noqa: E731
@@ -500,17 +504,19 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel, execution_plan,
                         for idx, image in pass2_iter:
                             check_cancel(should_cancel)
                             if frame_nonfinite[idx]:
-                                payload = _legacy_group_pyramids(image, group, N)
+                                with frame_region(image) as pixels:
+                                    payload = _legacy_group_pyramids(pixels, group, N)
                                 del image
                                 yield idx, True, payload
                             else:
                                 lp_curs = []
-                                for c_pos, ch in enumerate(group):
-                                    check_cancel(should_cancel)
-                                    engine.extract_channel_parallel(image, ch, ws.buf_a, row_pool, row_workers)
-                                    lp_curs.append(engine.forward_select_parallel(
-                                        ws, N, max_level[idx], active_lp[idx], win_counts[idx], decisions, idx,
-                                        fused_highs[c_pos], row_pool, row_workers, p2_scratches))
+                                with frame_region(image) as pixels:
+                                    for c_pos, ch in enumerate(group):
+                                        check_cancel(should_cancel)
+                                        engine.extract_channel_parallel(pixels, ch, ws.buf_a, row_pool, row_workers)
+                                        lp_curs.append(engine.forward_select_parallel(
+                                            ws, N, max_level[idx], active_lp[idx], win_counts[idx], decisions, idx,
+                                            fused_highs[c_pos], row_pool, row_workers, p2_scratches))
                                 del image
                                 yield idx, False, lp_curs
                 else:
@@ -519,22 +525,26 @@ def _dtcwt_native_cpu(engine, images, N, workers, should_cancel, execution_plan,
                     def _pass2_worker(index, state=None, _group=group):
                         check_cancel(should_cancel)
                         image = resolve_uncached(images[index], should_cancel=should_cancel)
-                        if frame_nonfinite[index]:
-                            return index, True, _legacy_group_pyramids(image, _group, N)
-                        ws_loc = _get_thread_ws(engine, h, w, N, True, state, pass2_ws)
-                        active_row, need_lp_i, max_lvl_i, results = win_counts[index], active_lp[index], max_level[index], []
-                        for c_pos, ch in enumerate(_group):
-                            check_cancel(should_cancel)
-                            engine.extract_channel(image, ch, ws_loc.buf_a)
-                            if is_packed:
-                                targets = [np.empty((win_counts[index, lvl], 1, 6), dtype=np.complex64)
-                                           if win_counts[index, lvl] > 0 else _EMPTY_PACKED_HP for lvl in range(N)]
-                                results.append((targets, engine.forward_select_into(
-                                    ws_loc, N, max_lvl_i, need_lp_i, active_row, decisions, index, targets, is_packed=True)))
+                        with frame_region(image) as pixels:
+                            if frame_nonfinite[index]:
+                                result = (index, True, _legacy_group_pyramids(pixels, _group, N))
                             else:
-                                results.append(engine.forward_select_into(
-                                    ws_loc, N, max_lvl_i, need_lp_i, active_row, decisions, index, fused_highs[c_pos], is_packed=False))
-                        return index, False, results
+                                ws_loc = _get_thread_ws(engine, h, w, N, True, state, pass2_ws)
+                                active_row, need_lp_i, max_lvl_i, results = win_counts[index], active_lp[index], max_level[index], []
+                                for c_pos, ch in enumerate(_group):
+                                    check_cancel(should_cancel)
+                                    engine.extract_channel(pixels, ch, ws_loc.buf_a)
+                                    if is_packed:
+                                        targets = [np.empty((win_counts[index, lvl], 1, 6), dtype=np.complex64)
+                                                   if win_counts[index, lvl] > 0 else _EMPTY_PACKED_HP for lvl in range(N)]
+                                        results.append((targets, engine.forward_select_into(
+                                            ws_loc, N, max_lvl_i, need_lp_i, active_row, decisions, index, targets, is_packed=True)))
+                                    else:
+                                        results.append(engine.forward_select_into(
+                                            ws_loc, N, max_lvl_i, need_lp_i, active_row, decisions, index, fused_highs[c_pos], is_packed=False))
+                                result = (index, False, results)
+                        del image
+                        return result
 
                     pass2_iter = _iter_ordered(_pass2_worker, active_indices, workers=workers, should_cancel=should_cancel)
                     _pass2_stream = lambda: pass2_iter  # noqa: E731
@@ -653,9 +663,19 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
         progress(0, total_steps)
     _resolve = lambda index: (check_cancel(should_cancel), resolve_uncached(images[index], should_cancel=should_cancel))[1]  # noqa: E731
 
+    def _legacy_luma(index):
+        image = _resolve(index)
+        with frame_region(image) as pixels:
+            return _extract_legacy_luma(pixels)
+
+    def _legacy_channel(index, ch):
+        image = _resolve(index)
+        with frame_region(image) as pixels:
+            return _extract_legacy_channel(pixels, ch)
+
     transform = dtcwt.Transform2d()
     best_activity, frame_indices = [None] * N, [None] * N
-    pyramids = _iter_forward(transform, (_extract_legacy_luma(_resolve(i)) for i in range(n_frames)), N,
+    pyramids = _iter_forward(transform, (_legacy_luma(i) for i in range(n_frames)), N,
                              workers=activity_workers, should_cancel=should_cancel, transform_factory=dtcwt.Transform2d)
     try:
         for i, pyr in enumerate(pyramids):
@@ -684,7 +704,7 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
         check_cancel(should_cancel)
         channel_pyramids = _iter_forward(
             transform, range(n_frames), N, workers=channel_workers, should_cancel=should_cancel,
-            transform_factory=dtcwt.Transform2d, prepare=lambda index, _c=c: _extract_legacy_channel(_resolve(index), _c),
+            transform_factory=dtcwt.Transform2d, prepare=lambda index, _c=c: _legacy_channel(index, _c),
         )
         try:
             for i, pyr in enumerate(channel_pyramids):
