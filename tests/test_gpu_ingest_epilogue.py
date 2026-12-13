@@ -167,6 +167,38 @@ def test_fast_render_ingests_each_frame_once_and_reads_back_once(algorithm):
     assert counts["frame_uploads"] == counts["frames"] == len(frames), counts
 
 
+@pytest.mark.parametrize("algorithm", ["openfocus_a", "openfocus_b", "openfocus_c"])
+def test_base_frame_none_device_epilogue_matches_cpu(algorithm):
+    """L3: base_frame='none' keeps the chain on, so the device epilogue (sharpen
+    + quantize, no base delta) must reproduce the CPU quantize+sharpen path."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.precision import FAST, precision_scope
+    from core.resource_policy import ResourceLimitError
+
+    rng = np.random.default_rng(31)
+    height, width = 256, 320
+    frames = [np.roll((rng.random((height, width, 3)) * 255).astype(np.uint8), i * 3, axis=1)
+              for i in range(3)]
+    options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False)
+    cpu = MultiFocusFusion(use_gpu=False, **options)
+    gpu = MultiFocusFusion(use_gpu=True, **options)
+    try:
+        with precision_scope(FAST):
+            expected = cpu.fuse([frame.copy() for frame in frames], thread_count=1, sharpen_output=True)
+            actual = gpu.fuse([frame.copy() for frame in frames], thread_count=1, sharpen_output=True)
+    except (ResourceLimitError, MemoryError) as exc:
+        pytest.skip(f"not enough memory for the zero-roundtrip render: {exc}")
+    counts = gpu.device_transfer_counts
+    assert counts is not None and counts["epilogue_applied"], counts
+    assert counts["gpu_readback_count"] == 1, counts
+    # The device epilogue quantizes the float32 accumulator (codes / 257); the
+    # CPU path quantizes u16 codes (native /257 with the .so, python >>8
+    # without).  0.5-strength sharpening amplifies that sub-LSB domain offset to
+    # at most 2 - the established device-epilogue tolerance.
+    delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
+    assert delta <= 2, f"device epilogue differs from CPU by {delta}"
+
+
 # ---------------------------------------------------------------------------
 # Device workspace boundaries.  Admission is decided from metadata before any
 # OpenCL buffer is created, so a fake device plus an allocating stub exercises

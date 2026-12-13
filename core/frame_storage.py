@@ -869,15 +869,44 @@ def async_upload_view(image):
 
 def read_ahead(image):
     """Start reading a mapped frame from disk without waiting for it."""
-    if not hasattr(os, 'posix_fadvise') or (extent := _mapped_extent(image)) is None:
+    if (extent := _mapped_extent(image)) is None:
         return False
     from core.resource_policy import probe_memory, ram_budget
     if ram_budget(probe_memory()) < 2 * extent[2]:
         return False
+    if hasattr(os, 'posix_fadvise'):
+        try:
+            _read_ahead_worker().put_nowait(extent)
+            return True
+        except queue.Full:
+            return False
+    return _prefetch_windows(image, extent)
+
+def _prefetch_windows(image, extent):
+    """Best-effort PrefetchVirtualMemory hint for a mapped frame (Windows 8+)."""
     try:
-        _read_ahead_worker().put_nowait(extent)
-        return True
-    except queue.Full:
+        import ctypes
+
+        class _Win32MemoryRangeEntry(ctypes.Structure):
+            _fields_ = [("VirtualAddress", ctypes.c_void_p), ("NumberOfBytes", ctypes.c_size_t)]
+
+        low, high = _byte_span(int(image.__array_interface__['data'][0]), image.dtype.itemsize,
+                               image.shape, image.strides)
+        if high <= low:
+            return False
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        prefetch = kernel32.PrefetchVirtualMemory
+        try:
+            prefetch.argtypes = [ctypes.c_void_p, ctypes.c_size_t,
+                                 ctypes.POINTER(_Win32MemoryRangeEntry), ctypes.c_uint32]
+            prefetch.restype = ctypes.c_int
+        except (AttributeError, TypeError):
+            pass
+        entry = _Win32MemoryRangeEntry(ctypes.c_void_p(low), ctypes.c_size_t(high - low))
+        return bool(prefetch(ctypes.c_void_p(kernel32.GetCurrentProcess()), ctypes.c_size_t(1),
+                             ctypes.byref(entry), ctypes.c_uint32(0)))
+    except (AttributeError, OSError, ValueError, KeyError):
         return False
 
 def _mapped_offset(image, mapped):

@@ -886,3 +886,44 @@ def test_openfocus_a_spills_background_to_admit_next_decode(monkeypatch, tmp_pat
         actual = openfocus_a_impl([first, second], use_gpu=False, thread_count=1)
     np.testing.assert_array_equal(actual, expected)
     assert not list(tmp_path.rglob("openfocus-frame-*"))
+
+
+def test_perspective_overlap_bands_are_byte_identical(monkeypatch):
+    """L6a: the double-buffered band schedule writes the same bytes as the
+    single-buffer schedule, so the warped result must be identical."""
+    from core import _perspective_gpu
+    if not _openfocus_gpu.gpu_available():
+        pytest.skip('No OpenCL GPU is available')
+    worker = _perspective_gpu.ExactPerspectiveGpu()
+    if not worker._initialize():
+        worker.close()
+        pytest.skip('ExactPerspectiveGpu declined the CPU/OpenCL contract')
+    # The warp's output admission reads available RAM; a machine sitting near
+    # the desktop reserve would decline it for memory reasons, not geometry.
+    real_probe = resource_policy.probe_memory
+
+    def _roomy():
+        snapshot = real_probe()
+        return replace(snapshot, available_ram=max(snapshot.available_ram, 6 * 1024 ** 3))
+
+    monkeypatch.setattr(resource_policy, 'probe_memory', _roomy)
+    rng = np.random.default_rng(5)
+    size = 1088  # the warp gate declines regions below _MIN_PIXELS (1024 ** 2)
+    image = (rng.random((size, size, 3)) * 255).astype(np.uint8)
+    theta = np.deg2rad(6.0)
+    cosine, sine = np.cos(theta), np.sin(theta)
+    matrix = np.array([[cosine, -sine, size * (1 - cosine) + size * sine],
+                       [sine, cosine, size * (1 - sine) - size * cosine],
+                       [0.0, 0.0, 1.0]], np.float64)
+    cancel = lambda: False
+    # Force several bands and bypass the machine-level OpenCV-exactness gates so
+    # the test exercises the band schedule, not the cv2-parity self-check.
+    monkeypatch.setattr(_perspective_gpu, '_BAND_ROWS', (128,))
+    monkeypatch.setattr(_perspective_gpu, '_self_check', lambda *args, **kwargs: None)
+    monkeypatch.setattr(cv2.ipp, 'useIPP_NotExact', lambda: False)
+    overlapped = worker.warp(image, matrix, (size, size), cancel)
+    monkeypatch.setattr(_perspective_gpu.ExactPerspectiveGpu, '_overlap_bands', False)
+    single = worker.warp(image, matrix, (size, size), cancel)
+    worker.close()
+    assert overlapped is not None and single is not None, 'warp declined the geometry'
+    np.testing.assert_array_equal(overlapped, single)

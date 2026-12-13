@@ -253,6 +253,8 @@ def warm_programs():
 class ExactPerspectiveGpu:
     """One scope's device buffers and dispatch counts."""
 
+    _overlap_bands = True
+
     def __init__(self):
         self._cl = self._device = self._buffers = self._buffer_context = self._vram_cache = self._round_mode = None
         self._disabled, self.device_name, self.gpu_warps, self.cpu_warps = False, '', 0, 0
@@ -413,23 +415,44 @@ class ExactPerspectiveGpu:
         d_src, d_dst, d_repair = self._workspace(context, cl, src_bytes, dst_bytes)
         kernel = kernels[(itemsize, channels, bgr_rev)]
         cl.enqueue_fill_buffer(queue, d_repair, np.int32(0), 0, 4)
-        for ly0, rows, sx0, sy0, sx1, sy1 in bands:
-            _check_cancel(should_cancel)
-            if sx0 >= sx1 or sy0 >= sy1:
-                result[ly0:ly0 + rows] = 0
-                continue
-            band = image[sy0:sy1]
-            if sx0 > 0 or sx1 < src_w:
-                shape = (sy1 - sy0, sx1 - sx0, channels) if image.ndim == 3 else (sy1 - sy0, sx1 - sx0)
-                band = stage[:(sy1 - sy0) * (sx1 - sx0) * channels].reshape(shape)
-                np.copyto(band, image[sy0:sy1, sx0:sx1])
-            upload = cl.enqueue_copy(queue, d_src, async_upload_view(band), is_blocking=False)
-            kernel(queue, (width, rows), None, d_src, d_dst, weights, d_repair,
-                   np.int32(src_w), np.int32(src_h), np.int32(sx1 - sx0), np.int32(sx0), np.int32(sy0),
-                   np.int32(width), np.int32(dsize[0]), np.int32(y0 + ly0), np.int32(x0),
-                   np.float64(tolerance), *inverse.flat)
-            cl.enqueue_copy(queue, result[ly0:ly0 + rows], d_dst, is_blocking=True)
-            del upload, band
+        # A second destination buffer lets band i+1 upload and compute overlap
+        # band i's readback. Both hold the same bytes, so the result is identical.
+        alt, dst, pending = d_dst, d_dst, []
+        if self._overlap_bands and len(bands) > 1 and dst_bytes:
+            try:
+                alt = cl.Buffer(context, cl.mem_flags.WRITE_ONLY, dst_bytes)
+            except (cl.Error, MemoryError):
+                alt = d_dst
+        try:
+            prev_upload = None
+            for ly0, rows, sx0, sy0, sx1, sy1 in bands:
+                _check_cancel(should_cancel)
+                if sx0 >= sx1 or sy0 >= sy1:
+                    result[ly0:ly0 + rows] = 0
+                    continue
+                band = image[sy0:sy1]
+                staged_band = sx0 > 0 or sx1 < src_w
+                if staged_band:
+                    # The shared stage buffer is reused; the previous band's
+                    # async upload must have drained it before this copyto.
+                    if prev_upload is not None:
+                        prev_upload.wait()
+                    shape = (sy1 - sy0, sx1 - sx0, channels) if image.ndim == 3 else (sy1 - sy0, sx1 - sx0)
+                    band = stage[:(sy1 - sy0) * (sx1 - sx0) * channels].reshape(shape)
+                    np.copyto(band, image[sy0:sy1, sx0:sx1])
+                upload = cl.enqueue_copy(queue, d_src, async_upload_view(band), is_blocking=False)
+                kernel(queue, (width, rows), None, d_src, dst, weights, d_repair,
+                       np.int32(src_w), np.int32(src_h), np.int32(sx1 - sx0), np.int32(sx0), np.int32(sy0),
+                       np.int32(width), np.int32(dsize[0]), np.int32(y0 + ly0), np.int32(x0),
+                       np.float64(tolerance), *inverse.flat)
+                pending.append(cl.enqueue_copy(queue, result[ly0:ly0 + rows], dst, is_blocking=False))
+                dst = alt if dst is d_dst else d_dst
+                prev_upload = upload if staged_band else None
+                del upload, band
+        finally:
+            # A mid-loop cancel must not leave OpenCL writing freed result/alt.
+            if pending:
+                cl.wait_for_events(pending)
         edges = np.empty(_REPAIR_LIMIT + 1, np.int32)
         cl.enqueue_copy(queue, edges, d_repair, is_blocking=True)
         _check_cancel(should_cancel)

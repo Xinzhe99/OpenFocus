@@ -1156,7 +1156,7 @@ class MultiFocusFusion:
         device_epilogue_plan = None
         if (self.use_gpu and not tiling and not mask_regions and img_resize is None
                 and self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
-                and self.base_frame != 'none' and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS):
+                and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS):
             from core.precision import is_fast
             if is_fast() and ensure_openfocus_gpu_available():
                 from fusion_methods._openfocus_gpu_base import GpuError
@@ -1169,7 +1169,7 @@ class MultiFocusFusion:
                 if chain is not None:
                     kwargs['device_ingest'] = DeviceIngestPlan(chain=chain)
                     device_epilogue_plan = DeviceEpiloguePlan(
-                        base_frame_index=count - 1 if self.base_frame == 'last' else 0,
+                        base_frame_index=None if self.base_frame == 'none' else (count - 1 if self.base_frame == 'last' else 0),
                         base_sigma=self.BASE_CORRECTION_SIGMA,
                         base_scale=self.BASE_CORRECTION_DOWNSAMPLE,
                         sharpen_strength=sharpen_strength,
