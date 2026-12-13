@@ -1354,14 +1354,16 @@ class BatchImportWorker(_BaseWorker):
             for folder in self.folder_paths:
                 if self.is_cancelled:
                     break
-                source, first, error = 'folder', None, None
+                source, first, error, candidates = 'folder', None, None, None
                 try:
                     if os.path.isfile(folder) and is_video_file(folder):
                         video_session = video_session or stack.enter_context(VideoDecodeSession())
                         source, first = 'video', extract_video_thumbnail(
                             folder, self.scale_factor, lambda: self.is_cancelled, session=video_session, max_edge=60)
                     else:
-                        for _, path in sorted(loader.folder_image_files(folder, excluded), key=lambda item: natural_sort_key(item[0])):
+                        listing = sorted(loader.folder_image_files(folder, excluded), key=lambda item: natural_sort_key(item[0]))
+                        candidates = len(listing)
+                        for _, path in listing:
                             if self.is_cancelled:
                                 break
                             first, decode_error = self._decode_bounded_thumbnail(path)
@@ -1373,7 +1375,11 @@ class BatchImportWorker(_BaseWorker):
                     first, error = None, exc
                 if first is None:
                     if failed_count == 0 or (failure is None and error is not None):
-                        failure, self._load_failure_details = error, {'load_outcome': 'preview_failed', 'source': source}
+                        details = {'load_outcome': 'no_supported_files' if candidates == 0 else 'preview_failed',
+                                   'source': source}
+                        if candidates is not None:
+                            details['file_count'] = candidates
+                        failure, self._load_failure_details = error, details
                     failed_count += 1
                 results.append((folder, first))
                 if not self.is_cancelled:
@@ -1470,6 +1476,7 @@ class BatchWorker(_BaseWorker):
             self.processing_settings.get('defect_mask_path', ''), *previous_artifacts))
         self._strip_exif = bool(self.processing_settings.get('strip_exif', False))
         self.written_paths, self.aligned_stacks, self.task_results, self._task_artifacts, self._task_failures = [], [], [], [], []
+        self._folder_load_outcome = None
         self._source_icc_profile, self._linear_dng_metadata = b"", None
         self.import_mode, self.split_method, self.split_param = import_mode, split_method, split_param
         self.single_folder_images_with_times, self.use_gpu = single_folder_images_with_times or [], bool(use_gpu)
@@ -1620,6 +1627,7 @@ class BatchWorker(_BaseWorker):
                     if self.is_cancelled:
                         continue
                     self._task_artifacts, self._task_failures, self._linear_dng_metadata = task['artifacts'], task['failures'], None
+                    self._folder_load_outcome = None
                     self._task_progress = (index, total)
                     self.progress_updated.emit(index, total, trans_batch_progress(index + 1, total, name))
                     group = data if ome and isinstance(data, OmeGroup) else None
@@ -1655,7 +1663,13 @@ class BatchWorker(_BaseWorker):
                             folder_op.cancel()
                             self.is_cancelled, task['status'] = True, 'cancelled'
                         except Exception as exc:
-                            folder_op.fail()
+                            from utils.report_bundle import LOAD_OUTCOMES
+                            details = {}
+                            if (outcome := self._folder_load_outcome) in LOAD_OUTCOMES:
+                                details['load_outcome'] = outcome
+                                if (failed := getattr(self.image_loader, 'failed_count', 0)) > 0:
+                                    details['failed_count'] = failed
+                            folder_op.fail(exc, **details)
                             task['status'] = 'partial' if task['artifacts'] else 'failed'
                             task['error'] = str(exc) + (f'\n{exc.source_name}' if isinstance(exc, RejectedAlignmentFrame) and exc.source_name else '')
                             if split:
@@ -1760,6 +1774,7 @@ class BatchWorker(_BaseWorker):
         ok, msg, images, names = self.image_loader.load_linear_raw_stack(
             raw_paths, scale_factor=scale, thread_count=self.thread_count,
             resource_preference=getattr(self, 'resource_preference', 'balanced'))
+        self._folder_load_outcome = getattr(self.image_loader, 'last_load_outcome', None)
         self._raise_if_cancelled()
         if not ok or not images or getattr(self.image_loader, 'linear_dng_metadata', None) is None:
             raise ValueError(msg or 'Linear DNG export requires matching camera RAW frames')
@@ -1955,6 +1970,7 @@ class BatchWorker(_BaseWorker):
                 folder_path, scale_factor=scale, thread_count=self.thread_count,
                 resource_preference=getattr(self, 'resource_preference', 'balanced'), exclude_paths=self._excluded_frame_paths)
             self._raise_if_cancelled()
+            self._folder_load_outcome = getattr(self.image_loader, 'last_load_outcome', None)
             if getattr(self.image_loader, 'failed_count', 0) or not success or not images:
                 raise ValueError(message)
             self._source_icc_profile = getattr(self.image_loader, 'source_icc_profile', b'')

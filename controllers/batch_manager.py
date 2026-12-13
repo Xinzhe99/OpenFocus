@@ -205,7 +205,9 @@ class BatchManager:
             self._close_progress_dialog()
             return
         from utils.logging_setup import log_action
-        log_action("batch_finished", **{k: results.get(k) for k in ("success", "total", "cancelled")})
+        counts = results.get("counts") or {}
+        log_action("batch_finished", **{k: results.get(k) for k in ("success", "total", "cancelled")},
+                   failed_count=counts.get("failed", 0), partial_count=counts.get("partial", 0))
         self._finishing_batch = True
         self._close_progress_dialog()
         try:

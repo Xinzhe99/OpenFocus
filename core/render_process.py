@@ -104,6 +104,25 @@ def _bounded_exit_code(code):
     return code if code < 2**31 else None
 
 
+def _error_kind(exc):
+    cls = type(exc)
+    name = getattr(cls, '__name__', '') or ''
+    module = getattr(cls, '__module__', '') or ''
+    qualified = f'{module}.{name}'
+    return qualified if module and module != 'builtins' and len(qualified) <= 64 else name
+
+
+def _error_cause(exc):
+    cause = getattr(exc, '__cause__', None)
+    if not isinstance(cause, BaseException) or cause is exc:
+        return None
+    out = {'kind': _error_kind(cause)}
+    code = getattr(cause, 'code', None)
+    if type(code) is int and -(2**31) <= code < 2**31:
+        out['code'] = code
+    return out
+
+
 def _capture_error_details(exc):
     details = {}
     if isinstance(exc, ResourceLimitError):
@@ -112,7 +131,7 @@ def _capture_error_details(exc):
     try:
         frames = ((frame.f_code.co_filename, line, frame.f_code.co_name)
                   for frame, line in traceback.walk_tb(exc.__traceback__))
-        error = safe_exception(type(exc).__name__, frames)
+        error = safe_exception(_error_kind(exc), frames, message=str(exc), cause=_error_cause(exc))
         if error['stack_lines']:
             details['error'] = error
     except Exception:
@@ -138,7 +157,7 @@ def _validated_error(error):
                 or len(function) > 64 or type(line) is not int or line not in remaining):
             return None
         frames.append((file, line, function))
-    safe = safe_exception(kind, frames)
+    safe = safe_exception(kind, frames, message=error.get('message', ''), cause=error.get('cause'))
     if safe['kind'] != kind or safe.get('stack', []) != stack:
         return None
     safe['stack_lines'] = list(lines)

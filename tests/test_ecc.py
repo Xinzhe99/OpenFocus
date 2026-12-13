@@ -450,8 +450,9 @@ def test_registration_flat_frame_and_monkeypatch_hooks(monkeypatch):
     tex_bgr = np.stack([tex_u8, tex_u8, tex_u8], axis=2)
     flat_bgr = np.full_like(tex_bgr, 128)
 
-    with pytest.raises(RejectedAlignmentFrame):
+    with pytest.raises(RejectedAlignmentFrame) as rejected:
         _align_ecc_impl([tex_bgr, flat_bgr], thread_count=1, failure_policy="fail")
+    assert str(rejected.value) == "ECC alignment failed at frame 2: ECC failed to converge"
 
     report = []
     token = alignment_report.set(report)
