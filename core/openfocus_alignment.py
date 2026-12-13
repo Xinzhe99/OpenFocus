@@ -32,6 +32,10 @@ from core._alignment_refine import (
     _sample_val,
 )
 
+from core._alignment_fingerprint import (
+    SourceFingerprint, _build_file_source_fingerprint, _build_source_fingerprint,
+)
+
 logger = get_logger(__name__)
 
 _F32 = np.float32
@@ -311,147 +315,6 @@ def _can_use_file_digest(frame, *, allow_mapped_tiff=False):
     return (type(frame) is SourceFrame and not frame.transforms and frame.scale == 1.0
             and bool(frame.path) and bool(frame.fingerprint)
             and (allow_mapped_tiff or not is_direct_rgb_tiff(frame)))
-
-
-def _build_file_source_fingerprint(frame, should_cancel, *, include_context=True):
-    """Build a file-backed SourceFingerprint without requiring decoded pixels."""
-    path, page, file_stamp = _source_file_identity(frame)
-    context = _source_context(frame) if include_context else ''
-    from core import frame_resolution_cache
-    digest = frame_resolution_cache.file_digest(
-        frame, lambda: _file_digest(path, should_cancel))
-    identity = SourceFingerprint(tuple(frame.shape), np.dtype(frame.dtype).str,
-                                 digest, path, page, file_stamp, context, digest_kind='file')
-    identity.validate_file()
-    return identity
-
-
-def _build_source_fingerprint(frame, image, should_cancel, *, include_context=True):
-    """Build a pixel identity or use encoded bytes for an unmodified file source."""
-    if _can_use_file_digest(frame):
-        return _build_file_source_fingerprint(frame, should_cancel, include_context=True)
-    path, page, file_stamp = _source_file_identity(frame)
-    context = _source_context(frame) if include_context else ''
-    identity = SourceFingerprint(tuple(image.shape), image.dtype.str,
-                                 _pixel_digest(image, should_cancel, source=frame),
-                                 path, page, file_stamp, context)
-    identity.validate_file()
-    return identity
-
-
-@dataclass(frozen=True)
-class SourceFingerprint:
-    """Decoded pixel identity plus the descriptor's file identity, if present."""
-
-    shape: tuple
-    dtype: str
-    sha256: str
-    path: str = ''
-    page: int = 0
-    file_stamp: tuple = ()
-    context: str = ''
-    digest_kind: str = 'pixel'
-
-    @classmethod
-    def from_dict(cls, source, *, geometry_validator=None):
-        shape, dtype = tuple(source['shape']), np.dtype(source['dtype'])
-        if geometry_validator is not None:
-            from types import SimpleNamespace
-            geometry_validator(SimpleNamespace(shape=shape, dtype=dtype, path=source['path']))
-        digest = source['sha256']
-        if len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
-            raise ValueError('Invalid source digest')
-        return cls(
-            shape, dtype.str, digest, source['path'], int(source['page']),
-            tuple(source['file_stamp']), source.get('context', ''),
-            source.get('digest_kind', 'pixel'),
-        )
-
-    def validate_file(self):
-        if self.path and self.file_stamp:
-            stat = os.stat(self.path)
-            if (stat.st_size, stat.st_mtime_ns) != self.file_stamp:
-                raise OSError(f'Source changed since alignment: {self.path}')
-
-    def _matches_descriptor(self, source):
-        return (tuple(source.shape) == self.shape
-                and np.dtype(source.dtype).str == self.dtype
-                and _source_file_identity(source) == (self.path, self.page, self.file_stamp)
-                and (not self.context or _source_context(source) == self.context))
-
-    def _validate_file_digest(self, should_cancel, source=None):
-        from core import frame_resolution_cache
-        compute = lambda: _file_digest(self.path, should_cancel)
-        digest = compute() if source is None else frame_resolution_cache.file_digest(source, compute)
-        if digest != self.sha256:
-            raise ValueError('Alignment source pixels changed')
-        self.validate_file()
-
-    def _validate_file_descriptor(self, source, should_cancel):
-        if not _can_use_file_digest(source, allow_mapped_tiff=True) or not self._matches_descriptor(source):
-            raise ValueError('Alignment source identity changed')
-        source.validate_source()
-        self._validate_file_digest(should_cancel, source)
-
-    def validate_direct_source(self, source_frame, should_cancel=None):
-        """Validate a direct-mapped RGB TIFF source via render-scope digest if cached."""
-        _check_cancel(should_cancel)
-        from core import frame_resolution_cache
-        from core.source_frames import is_direct_rgb_tiff
-        if not is_direct_rgb_tiff(source_frame):
-            return False
-        if not self._matches_descriptor(source_frame):
-            raise ValueError('Alignment source identity changed')
-        if self.digest_kind == 'file':
-            self._validate_file_descriptor(source_frame, should_cancel)
-            return True
-        digest = frame_resolution_cache.get_source_digest(source_frame)
-        if digest is None:
-            return False
-        if digest != self.sha256:
-            raise ValueError('Alignment source pixels changed')
-        return True
-
-    def validate_pixels(self, image, should_cancel=None, *, source=None):
-        _check_cancel(should_cancel)
-        self.validate_file()
-        if tuple(image.shape) != self.shape or np.dtype(image.dtype).str != self.dtype:
-            raise ValueError('Alignment source shape or dtype changed')
-        if self.digest_kind == 'file' and self.path:
-            if source is not None:
-                self._validate_file_descriptor(source, should_cancel)
-                return
-            from core.image_loader import decode_image, decode_tiff_page
-            self._validate_file_digest(should_cancel)
-            resource_policy.require_memory(math.prod(self.shape[:2]) * 32 + self.file_stamp[0] * 2)
-            gray = len(self.shape) == 2
-            has_linear = False
-            if self.context:
-                import json
-                try:
-                    has_linear = bool(json.loads(self.context).get('linear_metadata'))
-                except (ValueError, TypeError, AttributeError):
-                    has_linear = False
-            if has_linear:
-                from utils.linear_dng import load_linear_raw
-                disk_pixels, _ = load_linear_raw(self.path)
-            elif os.path.splitext(self.path)[1].lower() in ('.tif', '.tiff'):
-                disk_pixels = decode_tiff_page(self.path, self.page, preserve_grayscale=gray)
-            else:
-                disk_pixels = decode_image(self.path, allow_transparent_png=True, preserve_grayscale=gray)
-            _check_cancel(should_cancel)
-            if disk_pixels is not None and self.shape[2:] == (4,) and disk_pixels.shape[2:] == (3,):
-                import cv2
-                disk_pixels = cv2.cvtColor(disk_pixels, cv2.COLOR_BGR2BGRA)
-            if (disk_pixels is None or disk_pixels.shape != self.shape
-                    or disk_pixels.dtype.str != self.dtype
-                    or not _alignment_pixels_equal(image, disk_pixels, should_cancel)):
-                raise ValueError('Alignment source pixels changed')
-            self.validate_file()
-            return
-        if _pixel_digest(image, should_cancel, source=source) != self.sha256:
-            raise ValueError('Alignment source pixels changed')
-        self.validate_file()
 
 
 def _first_valid_index(length, predicate):
@@ -2138,6 +2001,43 @@ def _map_f8_est(f8, dx, dy, sx=1.0, sy=1.0, *, to_full=False):
     )
 
 
+def _jpeg_alignment_dct_scale(sources, w, h):
+    """Largest DCT factor whose scaled decode still reaches the refinement cap.
+
+    Pure single-scan JPEG frames without transforms or a pre-scaled raster
+    qualify; the decoded long side must stay at least _REFINE_LEVEL_CAP and the
+    short side at least 512 so neither the wide search nor the gated refinement
+    under-samples. A stack whose frames disagree falls back to full resolution.
+    """
+    from core.image_loader import is_scaled_jpeg
+    from core.source_frames import SourceFrame
+    scale = 1.0
+    for den in (2, 4, 8):
+        dw, dh = int(w / den), int(h / den)
+        if not all(type(f) is SourceFrame and is_scaled_jpeg(f.path, 1.0 / den)
+                   and not f.transforms and f.scale == 1.0 and f.linear_metadata is None
+                   and f._jpeg_single_scan and max(dw, dh) >= _REFINE_LEVEL_CAP
+                   and min(dw, dh) >= 512 for f in sources):
+            break
+        scale = 1.0 / den
+    return scale
+
+
+def _decode_jpeg_dct(path, scale, orientation, should_cancel):
+    """imagecodecs DCT-scaled JPEG decode plus the full-path orientation fix."""
+    import imagecodecs
+    from core.image_loader import _apply_orientation_value
+    _check_cancel(should_cancel)
+    with open(path, 'rb') as stream:
+        raw = stream.read(os.fstat(stream.fileno()).st_size)
+    img = imagecodecs.jpeg8_decode(raw, outcolorspace='BGR', scale=(1, round(1.0 / scale)))
+    del raw
+    _check_cancel(should_cancel)
+    if img is None:
+        return None
+    return _apply_orientation_value(img, orientation)
+
+
 def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                             rotation=0., magnification=3., should_cancel=None,
                             progress_callback=None, failure_policy='fail',
@@ -2193,7 +2093,14 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             proxy_h, proxy_w = proxy_ref_full.shape[:2]
             scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
 
-    est_h, est_w = (proxy_h, proxy_w) if use_raw_proxy else (h, w)
+    jpeg_dct_scale = _jpeg_alignment_dct_scale(sources, w, h) if not use_raw_proxy else 1.0
+    use_jpeg_proxy = jpeg_dct_scale < 1.0
+    if use_jpeg_proxy:
+        proxy_h, proxy_w = max(2, int(h * jpeg_dct_scale)), max(2, int(w * jpeg_dct_scale))
+        scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
+    use_proxy_dims = use_raw_proxy or use_jpeg_proxy
+
+    est_h, est_w = (proxy_h, proxy_w) if use_proxy_dims else (h, w)
     if use_raw_proxy:
         sensor_pixels = max((math.prod(frame.raw_sensor_shape) if getattr(frame, 'raw_sensor_shape', ())
                              else est_h * est_w) for frame in sources)
@@ -2244,7 +2151,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                              else max(_HASH_CHUNK_BYTES, est_w * 16))
             per_prefetch = max(decode_peak + est_h * est_w * 2 + scratch_bytes,
                                _alignment_pyramid_bytes(est_h, est_w) + est_w * 64)
-            cache_growth = 0 if use_raw_proxy else source_cache_growth_bytes(sources)
+            cache_growth = 0 if use_proxy_dims else source_cache_growth_bytes(sources)
             prefetch_workers = max(0, min(4, len(sources) - 1, align_workers // 2,
                                           (host_budget - needed - cache_growth) // per_prefetch))
             if prefetch_workers:
@@ -2268,7 +2175,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         roi_span = float(max(rw, rh))
         h_pct = min(50.0, (w * rx / roi_span) * 100.0) if rx > 0 else 0.0
         v_pct = min(50.0, (h * ry / roi_span) * 100.0) if ry > 0 else 0.0
-        if use_raw_proxy:
+        if use_proxy_dims:
             rx0_p = max(0, min(proxy_w - 2, int(round(rx0 / scale_x))))
             ry0_p = max(0, min(proxy_h - 2, int(round(ry0 / scale_y))))
             rw_p = max(2, min(proxy_w - rx0_p, int(round(rw / scale_x))))
@@ -2308,6 +2215,20 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             )
             gray, uniform = _gray16_uniform(gray, cancelled, spillable=False)
             uniform = min(gray.shape) >= 2 and uniform
+            return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True),
+                                  gray, uniform, cancelled)
+
+        if use_jpeg_proxy:
+            with without_source_cache_growth() if low_ram_spill else nullcontext():
+                image = _decode_jpeg_dct(frame.path, jpeg_dct_scale, frame.orientation, cancelled)
+            if image is None:
+                with without_source_cache_growth() if low_ram_spill else nullcontext():
+                    image = resolve_frame(frame, should_cancel=cancelled)
+            _check_cancel(cancelled)
+            region_img = image[ry0_p:ry0_p + rh_p, rx0_p:rx0_p + rw_p] if roi is not None else image
+            gray, uniform = _gray16_uniform(region_img, cancelled, spillable=low_ram_spill)
+            uniform = min(gray.shape) >= 2 and uniform
+            del image, region_img
             return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True),
                                   gray, uniform, cancelled)
 
@@ -2366,11 +2287,11 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                     fut.cancel()
                 pending.clear()
 
-    proxy_scale = max(scale_x, scale_y) if use_raw_proxy else 1.0
-    map_x_off = rx0_p if use_raw_proxy else rx0
-    map_y_off = ry0_p if use_raw_proxy else ry0
-    map_sx = scale_x if use_raw_proxy else 1.0
-    map_sy = scale_y if use_raw_proxy else 1.0
+    proxy_scale = max(scale_x, scale_y) if use_proxy_dims else 1.0
+    map_x_off = rx0_p if use_proxy_dims else rx0
+    map_y_off = ry0_p if use_proxy_dims else ry0
+    map_sx = scale_x if use_proxy_dims else 1.0
+    map_sy = scale_y if use_proxy_dims else 1.0
 
     def _identity_source(index, identity, reference):
         transforms[index] = AlignmentTransform(

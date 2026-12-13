@@ -135,8 +135,7 @@ def _gf_host_staging(frames, shape, img_resize, out_bytes, readback_bytes, label
     return snapshot, host_budget, source_peak, src_bytes, staging
 
 
-def _prepare_gf_upload(source, height, width, img_resize, resize, label, cancelled,
-                       *, force_f32=False, scale_u16=False):
+def _prepare_gf_upload(source, height, width, img_resize, resize, label, cancelled):
     """Resolve, validate, and optionally resize one frame for OpenCL upload."""
     from core.source_frames import resolve_frame, without_source_cache_growth
     from fusion_methods.openfocus_ab import _check_cancel
@@ -147,10 +146,8 @@ def _prepare_gf_upload(source, height, width, img_resize, resize, label, cancell
     _check_cancel(cancelled)
     _check_float_frame(raw)
     if resize:
-        if scale_u16 and raw.dtype == np.uint16:
-            raw = raw.astype(np.float32) * (255.0 / 65535.0)
-        host_src = _prepare_resized_f32(raw, img_resize, force_f32=force_f32)
-        return host_src, 3, ('f32' if force_f32 else _upload_kind(host_src.dtype)), 0
+        host_src = _prepare_resized_f32(raw, img_resize)
+        return host_src, 3, _upload_kind(host_src.dtype), 0
     channels, dtype = _validate_and_normalize_dtype(raw, height, width, label)
     host_src, bgr_rev = _prepare_gpu_upload(raw, dtype)
     del raw
