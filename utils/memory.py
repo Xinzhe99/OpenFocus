@@ -100,11 +100,11 @@ def _macos_memory():
     task = ctypes.c_uint.in_dll(libc, "mach_task_self_").value
     host = libc.mach_host_self()
     if not host:
-        return 0, total_bytes
+        return 0, 0
     try:
         page_size = ctypes.c_size_t()
         if libc.host_page_size(host, ctypes.byref(page_size)) != 0 or not page_size.value:
-            return 0, total_bytes
+            return 0, 0
         argtypes = (ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint))
         for fn, flavor, n_ints in ((getattr(libc, "host_statistics64", None), 4, 40), (libc.host_statistics, 2, 15)):
             if fn is None:
@@ -114,7 +114,7 @@ def _macos_memory():
             count = ctypes.c_uint(n_ints)
             if fn(host, flavor, stats, ctypes.byref(count)) == 0 and 3 <= count.value <= n_ints:
                 return min(total_bytes, (stats[0] + stats[2]) * page_size.value), total_bytes
-        return 0, total_bytes
+        return 0, 0
     finally:
         libc.mach_port_deallocate(task, host)
 

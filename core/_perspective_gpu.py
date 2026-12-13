@@ -273,7 +273,10 @@ class ExactPerspectiveGpu:
         if (device is None or not device.endian_little or 'cl_khr_fp64' not in device.extensions.split()
                 or not (device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST)):
             return False
-        self._round_mode = ctypes.CDLL('ucrtbase').fegetround
+        try:
+            self._round_mode = ctypes.CDLL('ucrtbase').fegetround
+        except OSError:
+            self._round_mode = ctypes.CDLL(None).fegetround
         self._cl, self._device = cl, device
         return True
 

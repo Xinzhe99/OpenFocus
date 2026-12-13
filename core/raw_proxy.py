@@ -628,6 +628,35 @@ def _decode_raw_proxy(
             is_cfa = raw.raw_type == rawpy.RawType.Flat
             if is_luma:
                 layout = _bayer_rgb_layout(raw)
+                if (layout is None and is_cfa and int(raw.num_colors) == 1
+                        and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0
+                        and math.isclose(float(sizes.pixel_aspect), 1.0, abs_tol=1e-6)
+                        and (vis := np.asarray(raw.raw_image_visible)).shape == (int(sizes.height), int(sizes.width))
+                        and vis.dtype == np.uint16):
+                    black_arr = np.asarray(raw.black_level_per_channel, dtype=np.float64)
+                    black_val = float(black_arr[0]) if black_arr.size and math.isfinite(float(black_arr[0])) else 0.0
+                    white_val = float(raw.white_level)
+                    if not math.isfinite(white_val) or white_val <= black_val:
+                        white_val = 65535.0
+                    if source.linear_metadata is not None:
+                        gamma_a, gamma_b, exp_shift = 1.0, 0.0, 1.0
+                    else:
+                        gamma_a, gamma_b = _COLOR_SPACE_GAMMA.get(cfg.output_color, (2.4, 12.92))
+                        exp_shift = float(2.0 ** cfg.exposure_ev) if abs(cfg.exposure_ev) > 1e-6 else 1.0
+                    pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
+                    mono = vis if pre_w > (int(sizes.width) // 2) else vis[::2, ::2]
+                    require_memory(mono.size * 4)
+                    linear = np.clip((mono.astype(np.float32) - np.float32(black_val))
+                                     * np.float32(exp_shift / max(1.0, white_val - black_val)), 0.0, 1.0)
+                    mono = _luma_lut(0, 65535, gamma_a, gamma_b, 1.0, out_dtype.str)[
+                        np.rint(linear * np.float32(65535.0)).astype(np.uint16)]
+                    del linear
+                    if (mono.shape[0], mono.shape[1]) != (pre_h, pre_w):
+                        mono = cv2.resize(mono, (pre_w, pre_h), interpolation=cv2.INTER_AREA)
+                    if orientation != 1:
+                        mono = _apply_orientation_value(mono, orientation)
+                    _check_cancel(should_cancel)
+                    return mono
                 if (layout is not None and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0
                         and math.isclose(float(sizes.pixel_aspect), 1.0, abs_tol=1e-6) and is_cfa):
                     vis = np.asarray(raw.raw_image_visible)

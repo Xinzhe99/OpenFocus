@@ -1,4 +1,5 @@
 """Independent snapshots and bounded RAM scratch whose lifetime follows views."""
+import atexit
 import contextlib
 import contextvars
 import errno
@@ -593,9 +594,28 @@ def restore_storage_directory(path):
 def _file_key(path):
     return os.path.normcase(os.path.abspath(os.fsdecode(os.fspath(path))))
 
+_deferred_removals: set = set()
+
+def _retry_deferred_removals():
+    for path in tuple(_deferred_removals):
+        try:
+            os.unlink(path)
+            _deferred_removals.discard(path)
+        except FileNotFoundError:
+            _deferred_removals.discard(path)
+        except OSError:
+            pass
+
 def _remove(path):
-    with contextlib.suppress(FileNotFoundError):
+    _retry_deferred_removals()
+    try:
         os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except PermissionError:
+        _deferred_removals.add(path)
+
+atexit.register(_retry_deferred_removals)
 
 def _remove_dir(path):
     with contextlib.suppress(OSError):
@@ -880,7 +900,26 @@ def read_ahead(image):
             return True
         except queue.Full:
             return False
+    if sys.platform == 'darwin':
+        return _prefetch_macos(extent)
     return _prefetch_windows(image, extent)
+
+def _prefetch_macos(extent):
+    """Best-effort F_RDADVISE read hint for a mapped frame on macOS."""
+    path, offset, length = extent
+    try:
+        import fcntl
+        import struct
+        if not hasattr(fcntl, 'F_RDADVISE'):
+            return False
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            fcntl.fcntl(fd, fcntl.F_RDADVISE, struct.pack('qi', offset, min(length, 0x7FFFFFFF)))
+            return True
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, struct.error):
+        return False
 
 def _prefetch_windows(image, extent):
     """Best-effort PrefetchVirtualMemory hint for a mapped frame (Windows 8+)."""
