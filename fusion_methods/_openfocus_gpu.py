@@ -674,6 +674,7 @@ class Merge:
             if ping_pong and uploader is None:
                 uploader = self._merge_uploader = _PinnedUploader(
                     cl, self.context, self.queue, getattr(self, 'transfer_queue', None), 2, image.nbytes,
+                    use_pinned=not getattr(self.device, 'host_unified_memory', False),
                 )
             self._merge_needs_drain = True
             if uploader is not None:
@@ -786,7 +787,7 @@ class Merge:
             direct, dest = _direct_output_target(output, np.uint8, self._merge_shape)
             flat = dest.reshape(-1)
             total = int(flat.size)
-            chunk_bytes = min(max(1, total), 8 * 1024 * 1024)
+            chunk_bytes = min(max(1, total), _base._READBACK_BUFFER_BYTES)
             dst_buf = self.cl.Buffer(self.context, self.cl.mem_flags.WRITE_ONLY, chunk_bytes)
             kern, self._merge_needs_drain = self.merge_out_u8_kernel, True
             for start in range(0, total, chunk_bytes):
@@ -1257,6 +1258,7 @@ class _GpuB:
             if ping_pong:
                 uploader = _PinnedUploader(
                     self.cl, self.ctx, self.q, getattr(self.gpu, 'transfer_queue', None), 2, max_upload,
+                    use_pinned=not getattr(self.gpu.device, 'host_unified_memory', False),
                 )
             if live_preview is not None:
                 reader = _PreviewPlaneReader(self.cl, self.ctx, self.q,
