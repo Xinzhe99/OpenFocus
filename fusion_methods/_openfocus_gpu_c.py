@@ -685,7 +685,13 @@ class GpuC(GpuBase):
             def prepare_frame(index, frame, cancelled):
                 _check_cancel(cancelled)
                 with without_source_cache_growth():
-                    pixels, scale = _source_codes(frame, img_resize, cancelled)
+                    if device_ingest is not None and device_ingest.passthrough and img_resize is None \
+                            and frame.dtype in (np.uint8, np.uint16):
+                        from core._device_ingest_handoff import raw_source_pixels
+                        pixels = raw_source_pixels(frame, should_cancel=cancelled)
+                        scale = 256 if frame.dtype == np.uint8 else 1
+                    else:
+                        pixels, scale = _source_codes(frame, img_resize, cancelled)
                 if tuple(pixels.shape) != tuple(shape):
                     raise ValueError('OpenFocus C requires frames with matching shapes')
                 if not detail_levels and index > 0:

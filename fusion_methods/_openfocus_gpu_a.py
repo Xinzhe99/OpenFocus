@@ -414,7 +414,11 @@ class GpuA(GpuBase):
             def prepare_frame(_index, source, cancelled):
                 _check_cancel(cancelled)
                 with without_source_cache_growth():
-                    raw = resolve_frame(source, should_cancel=cancelled)
+                    if device_ingest is not None and device_ingest.passthrough:
+                        from core._device_ingest_handoff import raw_source_pixels
+                        raw = raw_source_pixels(source, should_cancel=cancelled)
+                    else:
+                        raw = resolve_frame(source, should_cancel=cancelled)
                 if native_upload and source.dtype in (np.uint8, np.uint16):
                     _check_cancel(cancelled)
                     if tuple(raw.shape) != tuple(shape):

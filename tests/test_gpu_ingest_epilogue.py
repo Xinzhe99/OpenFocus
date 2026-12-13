@@ -11,9 +11,12 @@ against their CPU references (OpenCV warp/resize/blur + the exposure helpers):
 
 Every test skips cleanly when OpenCL is unavailable.
 """
+from functools import partial
+
 import numpy as np
 import pytest
 
+from core.openfocus_alignment import apply_alignment
 from fusion_methods import _openfocus_gpu_post
 
 _HEIGHT, _WIDTH, _FRAMES = 64, 80, 3
@@ -197,6 +200,139 @@ def test_base_frame_none_device_epilogue_matches_cpu(algorithm):
     # at most 2 - the established device-epilogue tolerance.
     delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
     assert delta <= 2, f"device epilogue differs from CPU by {delta}"
+
+
+def _alignment_stack(count=3, height=256, width=256):
+    """ProcessedFrames carrying a real rotation+scale alignment processor."""
+    from core.openfocus_alignment import _pixel_digest, AlignmentTransform, SourceFingerprint
+    from core.source_frames import process_frame, resolve_frame
+
+    rng = np.random.default_rng(31)
+    sources = [(rng.random((height, width, 3)) * 255).astype(np.uint8) for _ in range(count)]
+    frames, matrices = [], []
+    for source in sources:
+        tx, ty, cx, cy, rot, mx, my = width / 2 + 0.75, height / 2 - 0.4, width / 2, height / 2, 3.5, 1.04, 0.98
+        fingerprint = SourceFingerprint(source.shape, source.dtype.str, _pixel_digest(source, None))
+        transform = AlignmentTransform(1, (tx, ty, cx, cy, rot, mx, my, 1.0),
+                                       (tx, ty, cx, cy, rot, mx, my, 1.0), fingerprint, 0)
+        frames.append(process_frame(source, partial(apply_alignment, transform=transform,
+                                                     interpolation='lanczos')))
+        matrices.append(np.asarray(transform.inverse_matrix, np.float64))
+    return frames, matrices, sources, resolve_frame
+
+
+def test_device_ingest_handoff_geometry_and_fallback():
+    """L5a: alignment / perspective geometry extraction and safe fallback."""
+    from types import SimpleNamespace
+
+    from core._device_ingest_handoff import (
+        build_device_ingest_plan, extract_frame_geometry, extract_frame_geometry_safe)
+    from core.openfocus_alignment import _pixel_digest, AlignmentTransform, SourceFingerprint
+    from core.registration import PerspectiveWarp
+    from core.source_frames import process_frame
+
+    rng = np.random.default_rng(7)
+    source = (rng.random((256, 256, 3)) * 255).astype(np.uint8)
+    fingerprint = SourceFingerprint(source.shape, source.dtype.str, _pixel_digest(source, None))
+
+    def transform(f8):
+        return AlignmentTransform(1, f8, f8, fingerprint, 0)
+
+    full = (128.75, 127.6, 128, 128, 3.5, 1.04, 0.98, 1.0)
+    # 'alignment': inverse_matrix is taken directly.
+    aligned = process_frame(source, partial(apply_alignment, transform=transform(full),
+                                            interpolation='lanczos'))
+    raw, inverse, interpolation, _top, has_alignment = extract_frame_geometry(aligned)
+    assert raw is source and interpolation == 'lanczos' and has_alignment
+    np.testing.assert_allclose(inverse, transform(full).inverse_matrix, atol=1e-12)
+
+    # 'perspective': warp.matrix is src->dst and gets inverted.
+    src_to_dst = np.array([[1.04, 0.05, 2.0], [-0.03, 0.98, -1.0], [0.0, 0.0, 1.0]], np.float64)
+    persp = process_frame(source, PerspectiveWarp(source=source, matrix=tuple(src_to_dst.reshape(-1)),
+                                                  matrix_dtype='float64', dsize=(256, 256)))
+    _raw, p_inv, p_interp, _p_aligned = extract_frame_geometry_safe(persp)
+    assert p_interp == 'lanczos' and _p_aligned
+    np.testing.assert_allclose(p_inv, np.linalg.inv(src_to_dst), atol=1e-12)
+
+    # float32 source -> passthrough off.
+    f16 = process_frame(source.astype(np.float32), partial(apply_alignment, transform=transform(full),
+                                                            interpolation='lanczos'))
+    assert extract_frame_geometry_safe(f16) is None
+
+    # An unknown (ROI/tile/color) processor -> passthrough off.
+    roi = process_frame(source, lambda image: image)
+    assert extract_frame_geometry_safe(roi) is None
+
+    # A bare source (no alignment processor) is still full-frame but not aligned,
+    # so the stack keeps passthrough off.
+    plan_chain = SimpleNamespace(device=None)
+    assert not build_device_ingest_plan(plan_chain, [aligned, aligned]).passthrough
+
+
+def _roomy_probe(monkeypatch):
+    """Lift the desktop reserve floor so the tiny 128x128 stack is admitted even
+    on a host that is otherwise low on free RAM."""
+    from dataclasses import replace
+
+    from core import resource_policy
+
+    real_probe = resource_policy.probe_memory
+    monkeypatch.setattr(resource_policy, 'probe_memory',
+                        lambda: replace(real_probe(), available_ram=6 * 1024 ** 3))
+
+
+@pytest.mark.parametrize("algorithm", ["openfocus_a", "openfocus_c"])
+def test_gpu_lanczos_zero_copy_passthrough_a_and_c(algorithm, monkeypatch):
+    """L5a: the raw aligned frame is uploaded once and warped on the device;
+    the output matches the classic baked path within 1 code."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.precision import FAST, precision_scope
+    from core.resource_policy import ResourceLimitError
+
+    _roomy_probe(monkeypatch)
+    frames, _matrices, sources, resolve_frame = _alignment_stack()
+    options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
+                   exposure_match=False, use_gpu=True)
+    gpu = MultiFocusFusion(**options)
+    baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
+                             tile_enabled=False, exposure_match=False, use_gpu=False)
+    try:
+        with precision_scope(FAST):
+            actual = gpu.fuse(frames, thread_count=1)
+            expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
+    except (ResourceLimitError, MemoryError) as exc:
+        pytest.skip(f"not enough memory for the zero-copy render: {exc}")
+    counts = gpu.device_transfer_counts
+    assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
+    assert counts["gpu_readback_count"] == 1, counts
+    delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
+    print(f"\nL5a {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
+          f"readback={counts['gpu_readback_count']} max|diff|={delta}")
+    assert delta <= 1, f"{algorithm} passthrough differs by {delta}"
+
+
+@pytest.mark.parametrize("algorithm", ["openfocus_b"])
+def test_gpu_lanczos_zero_copy_passthrough_b(algorithm, monkeypatch):
+    """L5a: OpenFocus B uploads each raw frame once with one whole-stack readback."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.precision import FAST, precision_scope
+    from core.resource_policy import ResourceLimitError
+
+    _roomy_probe(monkeypatch)
+    frames, _matrices, _sources, _resolve = _alignment_stack()
+    options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
+                   exposure_match=False, use_gpu=True)
+    gpu = MultiFocusFusion(**options)
+    try:
+        with precision_scope(FAST):
+            actual = gpu.fuse(frames, thread_count=1)
+    except (ResourceLimitError, MemoryError) as exc:
+        pytest.skip(f"not enough memory for the zero-copy render: {exc}")
+    counts = gpu.device_transfer_counts
+    assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
+    assert counts["gpu_readback_count"] == 1, counts
+    print(f"\nL5a {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
+          f"readback={counts['gpu_readback_count']} shape={actual.shape}")
 
 
 # ---------------------------------------------------------------------------
