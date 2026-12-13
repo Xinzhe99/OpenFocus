@@ -522,7 +522,7 @@ class GpuGfg(GpuBase):
         resize = (img_resize is not None and (int(first_shape[1]), int(first_shape[0])) != img_resize)
         exact_div4 = (height % _GF_SUB == 0) and (width % _GF_SUB == 0)
         prepare_upload = lambda _i, src, c: _prepare_gf_upload(
-            src, height, width, img_resize, resize, 'GFG-FGF', c, scale_u16=True,
+            src, height, width, img_resize, resize, 'GFG-FGF', c,
         )
 
         def emit_progress(base, upto):

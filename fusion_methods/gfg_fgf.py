@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace as _dc_replace
 from functools import partial
 import os
 
@@ -26,6 +27,7 @@ from fusion_methods._cpu_common import (
 )
 from fusion_methods.dct import _ensure_color_image
 from utils.image_utils import fuse_output_dtype
+from utils.logging_setup import get_logger
 
 
 def _load_kernels():
@@ -34,7 +36,9 @@ def _load_kernels():
     try:
         from fusion_methods import _gfg_kernels
         return _gfg_kernels
-    except (ImportError, ResourceLimitError):
+    except (ImportError, ResourceLimitError) as error:
+        get_logger(__name__).warning('GFG-FGF: Numba kernels unavailable (%s); '
+                                     'falling back to single-threaded OpenCV bands', error)
         return None
 
 
@@ -202,6 +206,7 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
     from core.source_frames import process_frame, resolve_frame, without_source_cache_growth
 
     if img_resize is not None and (stack_ori[0].shape[1], stack_ori[0].shape[0]) != img_resize:
+        source_frames = stack_ori
         shape = (img_resize[1], img_resize[0], 3)
         stack_ori = [
             (check_cancel(), process_frame(
@@ -210,6 +215,8 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
             ))[1]
             for img in stack_ori
         ]
+        for pos, (frame, source) in enumerate(zip(stack_ori, source_frames)):
+            stack_ori[pos] = _dc_replace(frame, source=source)
 
     num_imgs = len(stack_ori)
     total_steps = num_imgs if _focus_only else num_imgs * 2

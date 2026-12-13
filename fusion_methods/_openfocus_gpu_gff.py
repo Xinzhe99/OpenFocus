@@ -480,7 +480,7 @@ class GpuGff(GpuBase):
         in_flight = False
         cancel_fn = lambda: _check_cancel(should_cancel)
         prepare_upload = lambda _i, src, c: _prepare_gf_upload(
-            src, height, width, img_resize, img_resize is not None, 'Guided Filter', c, force_f32=True,
+            src, height, width, img_resize, img_resize is not None, 'Guided Filter', c,
         )
 
         try:

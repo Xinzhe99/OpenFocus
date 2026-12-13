@@ -24,6 +24,7 @@ from fusion_methods._cpu_common import (
 )
 from fusion_methods.dct import _ensure_color_image
 from utils.image_utils import fuse_output_dtype
+from utils.logging_setup import get_logger
 
 # Reference: Li S, Kang X, Hu J. Image fusion with guided filtering[J]. IEEE TIP, 2013, 22(7): 2864-2875.
 
@@ -34,7 +35,9 @@ def _load_kernels():
     try:
         from fusion_methods import _gff_kernels
         return _gff_kernels
-    except (ImportError, ResourceLimitError):
+    except (ImportError, ResourceLimitError) as error:
+        get_logger(__name__).warning('guided_filter: Numba kernels unavailable (%s); '
+                                     'falling back to single-threaded OpenCV bands', error)
         return None
 
 
@@ -220,7 +223,11 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
         def contributes(k):
             if wins[k]:
                 return True
-            if np.dtype(stack_ori[k].dtype) in (np.uint8, np.uint16):
+            source = stack_ori[k]
+            dtype = getattr(source, 'dtype', None)
+            if dtype is None:
+                dtype = source.dtype
+            if dtype in (np.uint8, np.uint16):
                 return False
             frame = _resolve_raw(k)
             if frame.dtype in (np.uint8, np.uint16):
