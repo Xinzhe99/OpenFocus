@@ -1956,9 +1956,8 @@ class MultiFocusFusion:
         return fused
 
     def _fuse_tiled_stackmffv4(self, imgs, img_dir, h, w, channels, block_size, overlap, **kwargs):
-        from fusion_methods.stackmffv4 import DEFAULT_WEIGHTS, normalize_mode
-        return self._fuse_tiled_neural(imgs, img_dir, h, w, channels, block_size, overlap, label="StackMFF V4",
-                                       default_weights=self.descriptor.weights or DEFAULT_WEIGHTS, mode_normalizer=normalize_mode, **kwargs)
+        from fusion_methods._stackmff_v4_sparse import fuse_tiled_stackmffv4_sparse
+        return fuse_tiled_stackmffv4_sparse(self, imgs, img_dir, h, w, channels, block_size, overlap, **kwargs)
 
     def _fuse_tiled_ai_batched(self, imgs, img_dir, h, w, channels, block_size, overlap, **kwargs):
         from fusion_methods.stackmffv3 import normalize_mode
