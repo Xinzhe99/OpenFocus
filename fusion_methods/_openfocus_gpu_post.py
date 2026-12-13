@@ -395,6 +395,7 @@ class DeviceIngestPlan:
     crop_rect: tuple | None = None                     # (x, y, w, h) or None for the full frame
     exposure_gains: list = field(default_factory=list)
     interpolation: str = 'bicubic'
+    passthrough: bool = False
     chain: GpuPostChain | None = None
 
     def matrix(self, index: int):
@@ -518,6 +519,17 @@ class GpuPostChain(GpuBase):
         dst_height, dst_width = (int(v) for v in dst_shape)
         if channels < 1 or channels > _MAX_CHANNELS:
             raise GpuError(f'Unsupported channel count {channels}')
+        if interpolation == 'lanczos' and matrix is not None and src_dtype in (np.uint8, np.uint16) \
+                and 1 <= channels <= _MAX_CHANNELS:
+            # Exact Lanczos4: device warp + exposure into the [0, 1] working plane.
+            peak = float(np.iinfo(np.dtype(src_dtype)).max)
+            gain_vec = _gain_vector(gain) / np.float32(peak)
+            from fusion_methods._openfocus_gpu_lanczos import run_lanczos_ingest
+            event = run_lanczos_ingest(self, queue, src_dev_buf, dst_dev_buf,
+                                       src_shape=src_shape, dst_shape=dst_shape, src_dtype=src_dtype,
+                                       matrix=matrix, gain=gain_vec, hi=np.float32(1.0), wait_for=wait_for)
+            self.frames_seen += 1
+            return event
         matrix_arr = np.ascontiguousarray(np.asarray(
             _identity_matrix() if matrix is None else matrix, np.float32)).reshape(-1)
         if matrix_arr.size != 9:

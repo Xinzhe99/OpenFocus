@@ -422,6 +422,11 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 source_frames.validate_frame_source(source)
             return None
         with source_frames.without_source_cache_growth():
+            if device_ingest is not None and device_ingest.passthrough and source.dtype in (np.uint8, np.uint16):
+                from core._device_ingest_handoff import raw_source_pixels
+                pixels = raw_source_pixels(source, should_cancel=cancelled)
+                if pixels is not None:
+                    return pixels, 256 if pixels.dtype == np.uint8 else 1
             if index and tiles is not None and gpu is None and img_resize is None:
                 pixels = source_frames.resolve_active_tiles(source, tiles[:, :, index], _MERGE_TILE, cancelled)
                 if pixels is not None:

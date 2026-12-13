@@ -1160,14 +1160,14 @@ class MultiFocusFusion:
             from core.precision import is_fast
             if is_fast() and ensure_openfocus_gpu_available():
                 from fusion_methods._openfocus_gpu_base import GpuError
-                from fusion_methods._openfocus_gpu_post import (
-                    DeviceEpiloguePlan, DeviceIngestPlan, GpuPostChain)
+                from fusion_methods._openfocus_gpu_post import DeviceEpiloguePlan, GpuPostChain
+                from core._device_ingest_handoff import build_device_ingest_plan
                 try:
                     chain = GpuPostChain()
                 except GpuError:
                     chain = None
                 if chain is not None:
-                    kwargs['device_ingest'] = DeviceIngestPlan(chain=chain)
+                    kwargs['device_ingest'] = build_device_ingest_plan(chain, input_source, exposure_gains_)
                     device_epilogue_plan = DeviceEpiloguePlan(
                         base_frame_index=None if self.base_frame == 'none' else (count - 1 if self.base_frame == 'last' else 0),
                         base_sigma=self.BASE_CORRECTION_SIGMA,
