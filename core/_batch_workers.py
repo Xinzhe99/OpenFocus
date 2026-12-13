@@ -390,7 +390,7 @@ class BatchWorker(_BaseWorker):
                     tasks = self._build_ome_tasks(listing_errors, missing_groups)
                 elif self._retry_tasks is not None:
                     tasks = [(t.name, t.data) for t in self._retry_tasks]
-                    source = self._retry_tasks[0].split_source if split else None
+                    source = self._retry_tasks[0].split_source if (split and self._retry_tasks) else None
                 elif split:
                     stacks = self._split_images_for_processing()
                     source = os.path.dirname(stacks[0][0][0]) if stacks and stacks[0] else ''
@@ -406,11 +406,11 @@ class BatchWorker(_BaseWorker):
                     self.task_results.append(task)
                     if self.is_cancelled:
                         continue
-                    self._task_artifacts, self._task_failures, self._linear_dng_metadata, self._folder_load_outcome = task['artifacts'], task['failures'], None, None
-                    self._task_progress = (index, total)
+                    self._task_artifacts, self._task_failures, self._linear_dng_metadata, self._folder_load_outcome, self._task_progress = task['artifacts'], task['failures'], None, None, (index, total)
                     self.progress_updated.emit(index, total, trans_batch_progress(index + 1, total, name))
                     group = data if ome and isinstance(data, OmeGroup) else None
-                    source_path = group.series.source if group else (source if split else data)
+                    task_source = self._retry_tasks[index].split_source if split and self._retry_tasks and index < len(self._retry_tasks) else source
+                    source_path = group.series.source if group else (task_source if split else data)
                     with log_operation("batch_folder", task_name=name, folder=source_path, index=index, total=total) as folder_op:
                         try:
                             if not split and source_path in listing_errors:
@@ -423,7 +423,7 @@ class BatchWorker(_BaseWorker):
                                         self._source_icc_profile = b''
                                     else:
                                         self._sync_loader_metadata(list(dict.fromkeys(item[0] for item in data)))
-                                    self._process_single_stack(data, self._get_output_path_for_single_folder(source), name, index)
+                                    self._process_single_stack(data, self._get_output_path_for_single_folder(task_source), name, index)
                                 elif group is not None:
                                     if source_path != ome_reader_path:
                                         ome_readers.close()
@@ -449,7 +449,7 @@ class BatchWorker(_BaseWorker):
                             task['error'] = str(exc) + (f'\n{exc.source_name}' if isinstance(exc, RejectedAlignmentFrame) and exc.source_name else '')
                             if split:
                                 if data and all(item[0] for item in data):
-                                    retry_tasks.append(_BatchRetryTask(name, data, tuple(dict.fromkeys(item[0] for item in data)), split_source=source))
+                                    retry_tasks.append(_BatchRetryTask(name, data, tuple(dict.fromkeys(item[0] for item in data)), split_source=task_source))
                             else:
                                 retry_tasks.append(_BatchRetryTask(name, data, (source_path,), not ome and (not is_video_file(source_path) or os.path.isdir(source_path))))
                     self.progress_updated.emit(index + 1, total, trans_batch_progress(index + 1, total, name))

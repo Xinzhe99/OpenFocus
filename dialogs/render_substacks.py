@@ -49,11 +49,20 @@ class RenderSubstacksDialog(QDialog):
                 included_indices = inc
 
         self._frame_count = max(MIN_SUBSTACK_SIZE, int(frame_count))
-        self._included_indices = (
-            tuple(int(i) for i in included_indices)
-            if included_indices is not None and len(included_indices) == self._frame_count
-            else tuple(range(self._frame_count))
-        )
+        if included_indices is None:
+            self._included_indices = tuple(range(self._frame_count))
+        elif len(included_indices) == self._frame_count:
+            self._included_indices = tuple(int(i) for i in included_indices)
+        else:
+            effective = parent.effective_stack()[2] if (parent is not None
+                    and callable(getattr(parent, 'effective_stack', None))) else None
+            if effective is not None and len(effective) == self._frame_count:
+                self._included_indices = tuple(int(i) for i in effective)
+            else:
+                raise ValueError(
+                    f'included_indices length {len(included_indices)} does not match '
+                    f'frame_count {self._frame_count} and cannot be resynced from the effective stack'
+                )
         self._fusion_method = fusion_method or (
             parent.current_fusion_method()
             if parent is not None and callable(getattr(parent, "current_fusion_method", None)) else "openfocus_b"
