@@ -26,6 +26,9 @@ def prefetch_window(host_budget: int, host_staging: int, frame_bytes: int, count
                 max(0, int(host_budget) - int(host_staging)) // int(frame_bytes))
     if thread_count is not None and int(thread_count) > 0:
         slots = min(slots, int(thread_count) - 1)
+    if slots > 0:
+        from core.resource_policy import available_decode_budget, probe_memory
+        slots = min(slots, max(1, available_decode_budget(probe_memory()) // int(frame_bytes)))
     return slots if slots > 0 else 0
 
 
@@ -56,7 +59,8 @@ def _read_ahead_item(items, index):
 
 
 def _iter_prefetched_pool(keys, prepare_item_fn, *, slots: int, max_workers: int,
-                          should_cancel=None, timing_pipeline=None, on_yield=None, use_native_limit: bool = True):
+                          should_cancel=None, timing_pipeline=None, on_yield=None, use_native_limit: bool = True,
+                          item_bytes: int = 0):
     """Prepare up to ``slots`` items ahead in a bounded, cancellable thread pool.
 
     The consumer (the GPU frame loop) keeps running while workers decode the
@@ -77,6 +81,7 @@ def _iter_prefetched_pool(keys, prepare_item_fn, *, slots: int, max_workers: int
             del result
         return
 
+    from core.resource_policy import reserve_decode_bytes
     from core.source_frames import source_tiff_workers
     from fusion_methods._openfocus_execution import _worker_native_limit
     stop = Event()
@@ -89,7 +94,7 @@ def _iter_prefetched_pool(keys, prepare_item_fn, *, slots: int, max_workers: int
     inner_tiff = min(2, max(1, (os.cpu_count() or 2) // max(1, workers))) if workers > 1 else None
 
     def run_item(pos, key):
-        with source_tiff_workers(inner_tiff):
+        with source_tiff_workers(inner_tiff), reserve_decode_bytes(item_bytes):
             return wrapped(pos, key, cancelled)
 
     submit_item = lambda pool, pos, key: pool.submit(contextvars.copy_context().run, run_item, pos, key)  # noqa: E731
@@ -156,6 +161,6 @@ def _iter_prefetched(items, prepare_fn, *, enabled: bool, should_cancel=None, ma
                                          should_cancel=should_cancel, timing_pipeline=timing_pipeline, on_yield=hint_next)
 
 
-def _iter_prefetched_indices(indices, prepare_fn, *, slots: int, should_cancel=None):
+def _iter_prefetched_indices(indices, prepare_fn, *, slots: int, should_cancel=None, item_bytes: int = 0):
     yield from _iter_prefetched_pool(indices, lambda _pos, idx, cancel: prepare_fn(idx, cancel),
-                                     slots=slots, max_workers=6, should_cancel=should_cancel)
+                                     slots=slots, max_workers=6, should_cancel=should_cancel, item_bytes=item_bytes)

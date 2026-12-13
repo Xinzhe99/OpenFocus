@@ -317,7 +317,7 @@ def _prepare_raw_prefetch_sources(frames, should_cancel, *, image_shape: Tuple[i
 
 
 def _materialize_streaming_stack(frames, should_cancel):
-    if not (pending := [idx for idx, _ in _uncached_raw_targets(frames, _frc.current(), should_cancel)]):
+    if not (pending := [idx for idx, _ in _uncached_raw_targets(frames, _frc.current(), should_cancel)]) or sum(source_frames.frame_resolution_bytes(frames[i], metadata_only=True) for i in pending) > policy.frame_ram_budget(policy.probe_memory()) // 2:
         return frames
     per_worker = max(1, max((source_frames.frame_resolution_bytes(frames[i], metadata_only=True) for i in pending), default=0)
                      + max((int(getattr(frames[i], 'nbytes', 0)) for i in pending), default=0))

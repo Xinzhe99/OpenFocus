@@ -587,6 +587,37 @@ def frame_ram_budget(snapshot: ResourceSnapshot) -> int:
         cap = min(cap, max(0, int(_ACTIVE_PROCESS_BUDGET.frame_ram)))
     return max(0, int(cap))
 
+_INFLIGHT_DECODE_LOCK = threading.Lock()
+_INFLIGHT_DECODE_BYTES = 0
+
+def _inflight_decode_bytes() -> int:
+    with _INFLIGHT_DECODE_LOCK:
+        return _INFLIGHT_DECODE_BYTES
+
+@contextmanager
+def reserve_decode_bytes(nbytes: int):
+    """Ledger one active decode/prefetch window against the shared frame-RAM pool.
+
+    Concurrent prefetchers converge on what is left instead of each opening its
+    own full window; a reservation never refuses, it only informs.
+    """
+    global _INFLIGHT_DECODE_BYTES
+    nbytes = max(0, int(nbytes))
+    if nbytes == 0:
+        yield 0
+        return
+    with _INFLIGHT_DECODE_LOCK:
+        _INFLIGHT_DECODE_BYTES += nbytes
+    try:
+        yield nbytes
+    finally:
+        with _INFLIGHT_DECODE_LOCK:
+            _INFLIGHT_DECODE_BYTES -= nbytes
+
+def available_decode_budget(snapshot: ResourceSnapshot) -> int:
+    """Frame-RAM headroom left for new decode windows after in-flight reservations."""
+    return max(0, frame_ram_budget(snapshot) - _inflight_decode_bytes())
+
 def registration_working_set(height, width, worker_bytes):
     """Reference gray buffer and one active pair-estimation workspace."""
     return height * width * 4, worker_bytes

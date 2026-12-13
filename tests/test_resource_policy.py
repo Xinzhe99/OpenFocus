@@ -784,3 +784,38 @@ def test_issue679_admission_context_is_safe_and_additive():
                               snap, ram_budget_override=100)
     assert (plan_c.value.admission['estimator'], plan_c.value.admission['method'],
             plan_c.value.admission['frames']) == ('fusion_plan', 'openfocus_b', 4)
+
+
+def test_inflight_decode_ledger_accounts_and_never_goes_negative(monkeypatch):
+    monkeypatch.setattr(policy, "frame_ram_budget", lambda snap: 100 * MiB)
+    snap = _snapshot()
+    assert policy.available_decode_budget(snap) == 100 * MiB
+    with policy.reserve_decode_bytes(40 * MiB):
+        assert policy._inflight_decode_bytes() == 40 * MiB
+        assert policy.available_decode_budget(snap) == 60 * MiB
+        with policy.reserve_decode_bytes(200 * MiB):
+            assert policy.available_decode_budget(snap) == 0
+        assert policy._inflight_decode_bytes() == 40 * MiB
+    assert policy._inflight_decode_bytes() == 0
+    with policy.reserve_decode_bytes(0):
+        assert policy._inflight_decode_bytes() == 0
+    assert policy.available_decode_budget(snap) == 100 * MiB
+
+
+def test_inflight_decode_ledger_concurrent_reserve_release():
+    hold, release = threading.Barrier(8), threading.Barrier(8)
+    seen = []
+
+    def worker():
+        with policy.reserve_decode_bytes(100 * MiB):
+            hold.wait()
+            seen.append(policy._inflight_decode_bytes())
+            release.wait()
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert seen == [800 * MiB] * 8
+    assert policy._inflight_decode_bytes() == 0
