@@ -23,6 +23,7 @@ VRAM_RESERVE_RATIO = 0.15
 VRAM_RESERVE_BYTES = 512 * 1024 ** 2
 # OpenCL device workspace headroom, distinct from the host/VRAM admission reserves above.
 OPENCL_WORKSPACE_RESERVE_BYTES = 16 * 1024 * 1024
+# OpenCL VRAM reads reuse the GPU-base device probe when a context can be made cheaply.
 VRAM_BUDGET_RATIO = 0.70
 PREFERENCE_BALANCED, PREFERENCE_RESPONSIVE, PREFERENCE_MAXIMUM = "balanced", "responsive", "maximum"
 PREFERENCES = (PREFERENCE_BALANCED, PREFERENCE_RESPONSIVE, PREFERENCE_MAXIMUM)
@@ -300,11 +301,33 @@ def probe_memory() -> ResourceSnapshot:
                             process_rss=int(memory.process_rss_bytes() or 0),
                             commit_headroom=commit_headroom, process_commit_headroom=process_commit_headroom)
 
+def _opencl_memory() -> tuple:
+    """OpenCL device VRAM without compiling kernels or building a context."""
+    try:
+        cl = __import__('pyopencl')
+        from fusion_methods import _openfocus_gpu_base as base
+        for platform in cl.get_platforms():
+            try:
+                devices = platform.get_devices(device_type=cl.device_type.GPU)
+            except Exception:
+                continue
+            for device in devices:
+                try:
+                    reading = base._hook('_free_vram', base._free_vram_impl)(device)
+                except Exception:
+                    continue
+                if reading and reading[1] > 0:
+                    return reading
+    except (ImportError, OSError, RuntimeError):
+        pass
+    return 0, 0
+
 def probe_resources(device_kind: Optional[str] = None) -> ResourceSnapshot:
     """Read the machine once. Every field may be zero when unknowable."""
     cores, logical, limit, topology_known = cpu_limits()
     ram, kind = probe_memory(), str(device_kind or "CPU").upper()
     free_vram, total_vram = (_directml_memory() if kind == 'DIRECTML'
+                             else _opencl_memory() if kind == 'OPENCL'
                              else _gpu_memory(kind) if kind in ('CUDA', 'ROCM', 'XPU', 'OPENVINO', 'TENSORRT', 'TORCH_CUDA')
                              else (0, 0))
     return replace(ram, physical_cores=max(1, int(cores)), logical_cpus=max(1, int(logical)),

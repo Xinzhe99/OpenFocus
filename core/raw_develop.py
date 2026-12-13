@@ -405,8 +405,21 @@ _RAW_PREVIEW_CACHE: OrderedDict[tuple[Any, ...], _LinearPreviewEntry] = OrderedD
 _RAW_PREVIEW_CACHE_LOCK = threading.Lock()
 _RAW_PREVIEW_CACHE_MAX_ENTRIES = 6
 _RAW_PREVIEW_CACHE_MAX_BYTES = 32 * 1024 * 1024
+_RAW_PREVIEW_CEILING_MIN_BYTES = 32 * 1024 * 1024
+_RAW_PREVIEW_CEILING_MAX_BYTES = 512 * 1024 * 1024
 _RAW_REGION_CACHE_LOCK = threading.Lock()
 _RAW_REGION_CACHE_ENTRY: Optional[tuple[tuple[Any, ...], np.ndarray, Any]] = None
+
+def _raw_preview_cache_ceiling() -> int:
+    """Dynamic preview-cache ceiling: the 32 MiB floor unless more frame RAM is
+    available, capped at 512 MiB so one huge 8K frame cannot monopolise memory."""
+    try:
+        from core.resource_policy import frame_ram_budget, probe_memory
+        budget = frame_ram_budget(probe_memory())
+    except Exception:
+        budget = 0
+    return max(_RAW_PREVIEW_CEILING_MIN_BYTES,
+               min(_RAW_PREVIEW_CEILING_MAX_BYTES, int(budget) // 8))
 
 def clear_raw_develop_region_cache() -> None:
     """Evict the bounded single-entry 1:1 RAW inspect full-frame cache."""
@@ -669,12 +682,13 @@ def _render_from_linear_entry(entry: _LinearPreviewEntry, cfg: RawDevelopSetting
     return np.ascontiguousarray(cv2.cvtColor(out.astype(np.uint8), cv2.COLOR_RGB2BGR))
 
 def _store_raw_preview_entry(key: tuple[Any, ...], entry: _LinearPreviewEntry) -> None:
+    max_bytes = _raw_preview_cache_ceiling()
     with _RAW_PREVIEW_CACHE_LOCK:
         _RAW_PREVIEW_CACHE.pop(key, None)
         _RAW_PREVIEW_CACHE[key] = entry
         total_bytes = sum(item.nbytes for item in _RAW_PREVIEW_CACHE.values())
         while len(_RAW_PREVIEW_CACHE) > _RAW_PREVIEW_CACHE_MAX_ENTRIES or (
-            len(_RAW_PREVIEW_CACHE) > 1 and total_bytes > _RAW_PREVIEW_CACHE_MAX_BYTES
+            len(_RAW_PREVIEW_CACHE) > 1 and total_bytes > max_bytes
         ):
             total_bytes -= _RAW_PREVIEW_CACHE.popitem(last=False)[1].nbytes
 

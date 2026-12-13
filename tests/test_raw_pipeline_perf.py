@@ -1555,3 +1555,24 @@ def test_openfocus_exposure_match_on_ndarray_and_homography_in_render_scope(tmp_
                 base_frame="first",
             ).fuse(aligned, thread_count=2)
             assert fused_homog is not None and fused_homog.shape == aligned[0].shape
+
+
+def test_raw_preview_cache_ceiling_adapts_to_frame_budget(monkeypatch) -> None:
+    from core import resource_policy, raw_develop
+
+    entry = SimpleNamespace(nbytes=100 * 1024 * 1024)
+    key = ('path', 'cfg', 720)
+    monkeypatch.setattr(resource_policy, 'probe_memory',
+                        lambda: SimpleNamespace(available_ram=4 * 1024 ** 3, total_ram=8 * 1024 ** 3))
+    monkeypatch.setattr(resource_policy, 'frame_ram_budget', lambda _s: 6 * 1024 ** 3)
+    raw_develop.clear_raw_develop_preview_cache()
+    raw_develop._store_raw_preview_entry(key, entry)
+    assert raw_develop._raw_preview_cache_ceiling() == 512 * 1024 * 1024
+    assert key in raw_develop._RAW_PREVIEW_CACHE
+    raw_develop.clear_raw_develop_preview_cache()
+
+    monkeypatch.setattr(resource_policy, 'frame_ram_budget', lambda _s: 64 * 1024 * 1024)
+    assert raw_develop._raw_preview_cache_ceiling() == 32 * 1024 * 1024
+    raw_develop._store_raw_preview_entry(key, entry)
+    assert key in raw_develop._RAW_PREVIEW_CACHE
+    raw_develop.clear_raw_develop_preview_cache()

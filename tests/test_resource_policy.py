@@ -733,3 +733,24 @@ def test_stack_import_surfaces_localized_zero_ceiling_explanation(qapp, tmp_path
     assert ok is False and imgs == [] and names == []
     assert all(tok in msg for tok in ("0 MB", "1.65 GB", "2.35 GB"))
     assert expected_snippet in (msg.lower() if lang == "en" else msg)
+
+
+def test_opencl_vram_probe_uses_free_vram_hook(monkeypatch):
+    from types import SimpleNamespace as NS
+    from fusion_methods import _openfocus_gpu_base as gpu_base
+
+    fake_cl = NS(device_type=NS(GPU=1), get_platforms=lambda: [NS(
+        get_devices=lambda device_type: [object()])])
+    monkeypatch.setitem(__import__('sys').modules, 'pyopencl', fake_cl)
+    monkeypatch.setattr(gpu_base, '_hook',
+                        lambda _name, _default: (lambda _device: (2 * GiB, 8 * GiB)))
+    assert policy._opencl_memory() == (2 * GiB, 8 * GiB)
+    snapshot = policy.probe_resources("OPENCL")
+    assert (snapshot.device_kind, snapshot.free_vram, snapshot.total_vram) == ("OPENCL", 2 * GiB, 8 * GiB)
+
+    monkeypatch.setattr(fake_cl, 'get_platforms',
+                        lambda: (_ for _ in ()).throw(RuntimeError("no platform")))
+    assert policy._opencl_memory() == (0, 0)
+
+    monkeypatch.setitem(__import__('sys').modules, 'pyopencl', None)
+    assert policy._opencl_memory() == (0, 0)
