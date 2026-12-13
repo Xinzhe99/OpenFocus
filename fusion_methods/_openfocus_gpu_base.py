@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 
 from core.frame_storage import async_upload_view
+from fusion_methods._pinned_host import PinnedStagingRing
 from core.render_device import RenderDevice
 from core.resource_policy import OPENCL_WORKSPACE_RESERVE_BYTES
 from fusion_methods import _frame_prefetch
@@ -31,7 +32,7 @@ _transfer_queue_lock, _nvml_lock = Lock(), Lock()
 _SHARED_CONTEXT = _TRANSFER_QUEUE_CACHE = _nvml_state = None
 _nvml_atexit_registered = False
 _pool_atexit_registered = False
-_READBACK_BUFFER_BYTES = 8 * 1024 * 1024
+_READBACK_BUFFER_BYTES = 32 * 1024 * 1024
 _WORKSPACE_RESERVE_BYTES = OPENCL_WORKSPACE_RESERVE_BYTES
 # Process-wide device buffer cache: bounded by the smaller of a flat cap and a
 # quarter of the free VRAM reading, keyed by rounded size and memory flags.
@@ -565,29 +566,22 @@ def _drain_command_queue(queue, context=None, invalidate_fn=None):
 
 class _PinnedUploader:
     def __init__(self, cl, ctx, compute_q, transfer_q, slots, max_bytes, *, use_pinned=False):
-        self._cl, self._ctx, self._compute_q = cl, ctx, compute_q
+        self._cl, self._compute_q = cl, compute_q
         self._tq = transfer_q if transfer_q is not None else compute_q
-        self._slots, self._max_bytes = max(1, int(slots)), max(0, int(max_bytes))
-        self._dma_events = [None] * self._slots
-        self.pinned = False
+        self._ring = PinnedStagingRing(cl, self._tq, ctx, slots, max_bytes) if use_pinned else None
+        self._dma_events = self._ring._events if self._ring is not None else [None] * max(1, int(slots))
+        self.pinned = self._ring is not None and self._ring.pinned
 
     @property
     def separate_queue(self):
         return self._tq is not self._compute_q
 
     def upload(self, slot, dev_buf, host_array, *, wait_for=None, cancel=None):
-        if self._dma_events[slot] is not None:
-            _wait_event(self._dma_events[slot], cancel)
-            self._dma_events[slot] = None
         wait_list = wait_for if (wait_for and self.separate_queue) else None
-        try:
+        if self._ring is not None:
+            ev = self._ring.upload(slot, dev_buf, host_array, wait_for=wait_list)
+        else:
             ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(host_array), is_blocking=False, wait_for=wait_list)
-        except TypeError:
-            if wait_list:
-                for item in wait_list:
-                    _wait_event(item, cancel)
-            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(host_array), is_blocking=False)
-        self._dma_events[slot] = ev
         if self.separate_queue and hasattr(self._tq, 'flush'):
             self._tq.flush()
         return ev
@@ -1443,6 +1437,9 @@ class _SlotRing:
         if self.uploader is not None:
             upload = self.uploader.upload(slot, src_buf, host_src, wait_for=_event_wait_list(prev_ev), cancel=self.cancel_fn)
             return slot, src_buf, (_event_wait_list(upload) if self.uploader.separate_queue else None), upload
+        if getattr(self.uploader, '_ring', None) is not None:
+            upload = self.uploader._ring.upload(slot, src_buf, host_src, wait_for=_event_wait_list(prev_ev))
+            return slot, src_buf, None, upload
         upload = self.cl.enqueue_copy(self.q, src_buf, async_upload_view(host_src), is_blocking=False)
         return slot, src_buf, None, upload
 

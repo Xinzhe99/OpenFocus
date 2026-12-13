@@ -12,6 +12,9 @@ from fusion_methods.openfocus_depth import _as_nd, _validate_feather, depth_map
 
 _MERGE_TILE = 128
 _MAX_MERGE_MASK_BYTES = 4 * 1024 * 1024
+_JPEG_DEPTH_PROXY_MIN_PIXELS = 8_000_000
+
+
 
 def _row_workers() -> int:
     job = _current.get()
@@ -213,31 +216,60 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     from core.multi_focus_fusion import _SlidingRawPrefetcher, memory_budget_bytes
     from core.raw_proxy import (
         apply_proxy_geometry_ops, decode_raw_luma_proxy, decode_raw_rgb_proxy,
-        estimate_raw_proxy_decode_bytes, unwrap_raw_geometry_chain,
+        estimate_raw_proxy_decode_bytes, unwrap_jpeg_geometry_chain, unwrap_jpeg_proxy_source,
+        unwrap_raw_geometry_chain,
     )
     from core.resource_policy import ResourceLimitError, require_memory
     from core.source_frames import ProcessedFrame, _matched_strip
     from utils.image_utils import _exposure_gain_for_means, _exposure_mean, apply_exposure_gain
 
-    scope, chains = _frc.current(), []
+    scope = _frc.current()
     for frame in frames:
         if isinstance(frame, np.ndarray) or (
                 (scope is not None and scope.get(frame, should_cancel=should_cancel) is not None)
                 or (hasattr(frame, 'cached_pixels') and frame.cached_pixels() is not None)):
             return None
-        if (chain := unwrap_raw_geometry_chain(frame)) is None:
-            return None
-        chains.append(chain)
+    jpeg_proxy = (shape[0] * shape[1] >= _JPEG_DEPTH_PROXY_MIN_PIXELS
+                  and all(unwrap_jpeg_proxy_source(frame) is not None for frame in frames))
+    chains = [unwrap_jpeg_geometry_chain(frame) if jpeg_proxy else unwrap_raw_geometry_chain(frame)
+              for frame in frames]
+    if any(chain is None for chain in chains):
+        return None
 
     half_h, half_w = max(1, shape[0] // 2), max(1, shape[1] // 2)
     dummy, inner_frames = np.empty((0,), dtype=np.uint16), []
 
     for frame, (root_source, ops) in zip(frames, chains):
-        def _resolve_proxy(_unused, *, _root=root_source, _ops=ops):
+        def _resolve_proxy(_unused, *, _root=root_source, _ops=ops, _is_jpeg=jpeg_proxy):
             import cv2
+            from core.openfocus_alignment import _decode_jpeg_dct
             from fusion_methods._openfocus_pixels import frame_gray_codes
             exp_idx = next((i for i, (kind, _p, _s) in enumerate(_ops) if kind == 'exposure'), None)
-            if exp_idx is not None:
+            if _is_jpeg:
+                rgb = _decode_jpeg_dct(_root.path, 0.5, _root.orientation, should_cancel)
+                if rgb is None:
+                    return None
+                if exp_idx is not None:
+                    _kind, proc, _out_shape = _ops[exp_idx]
+                    cur = apply_proxy_geometry_ops(rgb, _root.shape, _ops[:exp_idx], should_cancel=should_cancel)
+                    if cur is None:
+                        return None
+                    gain = proc.gain
+                    if gain is None:
+                        mean = _exposure_mean(cur, should_cancel, normalize_uint16=True, match_rgb=isinstance(proc.target, tuple))
+                        gain = _exposure_gain_for_means(mean, proc.target)
+                    if gain != 1.0:
+                        cur = (_matched_strip if proc.target is not None else apply_exposure_gain)(cur, gain)
+                    if _ops[exp_idx + 1:]:
+                        cur = apply_proxy_geometry_ops(cur, _ops[exp_idx][2], _ops[exp_idx + 1:], should_cancel=should_cancel)
+                        if cur is None:
+                            return None
+                else:
+                    cur = apply_proxy_geometry_ops(rgb, _root.shape, _ops, should_cancel=should_cancel)
+                    if cur is None:
+                        return None
+                gray = frame_gray_codes(cur, None, should_cancel, depth_color=True)
+            elif exp_idx is not None:
                 _kind, proc, _out_shape = _ops[exp_idx]
                 rgb = decode_raw_rgb_proxy(_root, half_w, dtype=_root.dtype, should_cancel=should_cancel)
                 cur = None if rgb is None else apply_proxy_geometry_ops(rgb, _root.shape, _ops[:exp_idx], should_cancel=should_cancel)
@@ -284,9 +316,10 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     if len(inner_frames) < 2 or thread_count == 1:
         return _DepthProxyList(inner_frames)
     budget, per_proxy_bytes = memory_budget_bytes(), max(1, half_h * half_w * 8)
-    decode_workspace = max(
-        (estimate_raw_proxy_decode_bytes(root_source, half_w, is_luma=not any(k == 'exposure' for k, _, _ in ops))
-         for root_source, ops in chains),
+    decode_workspace = max([
+        (root_source.shape[0] * root_source.shape[1] * 3 // 2 + half_h * half_w * 8) if is_jpeg
+         else estimate_raw_proxy_decode_bytes(root_source, half_w, is_luma=not any(k == 'exposure' for k, _, _ in ops))
+         for (root_source, ops), is_jpeg in zip(chains, [jpeg_proxy] * len(chains))],
         default=per_proxy_bytes)
     per_slot_bytes = per_proxy_bytes + max(per_proxy_bytes, decode_workspace)
     depth = min(4, len(inner_frames), max(1, int(thread_count or 4)), max(1, budget // per_slot_bytes))
@@ -451,7 +484,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             fixed_host = per_slot + (result.nbytes if result is not None else 0) + (depth.nbytes if depth is not None else 0) + (tiles.nbytes if tiles is not None else 0)
             slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
         if slots and gpu is None and _frame_prefetch._row_parallel_warp(frames):
-            slots = 0
+            slots = min(slots, 1)
         prepared_iter = _iter_active_merge_sources(frames, active, slots, prepare_merge_source, thread_count, should_cancel)
         try:
             for index, prepared in prepared_iter:
