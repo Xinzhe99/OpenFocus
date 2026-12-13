@@ -409,7 +409,7 @@ class RenderManager:
             opts.get("alignment_roi", getattr(window, "alignment_roi", None)),
             opts.get("reg_downscale_width", getattr(window, "reg_downscale_width", None)),
             brightness, reverse_order,
-            bool(opts.get("defect_mask_path", getattr(window, "defect_mask_path", "")) or opts.get("sensor_denoise", getattr(window, "sensor_denoise", False))),
+            bool(opts.get("defect_mask_path", getattr(window, "defect_mask_path", ""))),
             tuple(opts["raw_develop"].items()) if include_raw_develop and "raw_develop" in opts else None,
             auto_defect_repair, "reverse-registration-v1" if reverse_registration else None,
         )
@@ -1510,7 +1510,7 @@ class RenderManager:
 
         mask_path = "" if is_stack_outputs else setting("defect_mask_path", "")
         sensor_denoise = not is_stack_outputs and bool(setting("sensor_denoise", False))
-        manual_cleanup = bool(mask_path or sensor_denoise)
+        manual_cleanup = bool(mask_path)
         auto_defect_repair = not is_stack_outputs and bool(setting("auto_defect_repair", False))
         cleanup = manual_cleanup or auto_defect_repair
         if manual_cleanup:

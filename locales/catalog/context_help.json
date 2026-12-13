@@ -312,7 +312,7 @@
     ],
     "sensor_cleanup": [
       "Sensor Defect Mask & Hot-Pixel Denoise",
-      "Applies a grayscale/binary dust or hot-pixel defect mask and optional raw-sensor denoising consistently across every slice before alignment.",
+      "Repairs known hot or dead pixels with a grayscale/binary defect mask on every sensor-coordinate slice before alignment; the optional conservative denoise runs once on the fused output frame.",
       "• Changes save globally and apply on the next alignment or render.|• Generate a clean gain mask from Tool -> Dust Removal Map."
     ],
     "dust_map": [
@@ -784,7 +784,7 @@
     ],
     "sensor_cleanup": [
       "传感器坏点/灰尘掩膜与降噪",
-      "在对齐与融合之前，按传感器灰尘坏点掩膜文件自动修复污点，并可选开启传感器空间降噪。",
+      "配准前按传感器坐标坏点掩膜逐帧修复已知热/死像素；可选的保守降噪在融合后的输出帧上运行一次。",
       "• 该设置全局保存并对所有后续堆栈生效；可通过“工具 → 生成灰尘修复图”快速提取掩膜。"
     ],
     "dust_map": [

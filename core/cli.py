@@ -150,7 +150,7 @@ _POST_VIDEO_OPTIONS = (
     (("--defect-mask-path",), {"default": None, "metavar": "MASK",
                                "help": "Sensor-coordinate defect mask; nonzero pixels are repaired before registration"}),
     (("--sensor-denoise",), {"action": "store_true",
-                             "help": "Apply conservative sensor denoising before registration"}),
+                             "help": "Apply conservative sensor denoising to the fused output frame"}),
     (("--kernel", "-k"), {"type": int, "default": None,
                           "help": "Odd kernel size for methods with a kernel_size parameter; use --param radius=8 for OpenFocus A/B"}),
     (("--threads", "-t"), {"type": int, "default": 0,
@@ -1023,16 +1023,11 @@ def _fuse_stack_admitted_body(images, args):
     if not streaming_sources:
         images = materialize_frames(images, should_cancel)
     images, transparent = _transparent_region(images, args)
-    if getattr(args, "defect_mask_path", None) or getattr(args, "sensor_denoise", False):
-        from utils.sensor_cleanup import cleanup_sensor_image, require_sensor_cleanup_stack
-        require_sensor_cleanup_stack(images, getattr(args, "defect_mask_path", None),
-                                     getattr(args, "sensor_denoise", False), disk_backed=True)
+    from utils.sensor_cleanup import cleanup_sensor_image, denoise_fused_frame, require_sensor_cleanup_stack
+    if getattr(args, "defect_mask_path", None):
+        require_sensor_cleanup_stack(images, getattr(args, "defect_mask_path", None), disk_backed=True)
         mask = _sensor_mask(args)
-        images = _map_frames(
-            images,
-            lambda img: cleanup_sensor_image(img, mask, getattr(args, 'sensor_denoise', False), cancel_callback=should_cancel),
-            streaming_sources, should_cancel,
-        )
+        images = _map_frames(images, lambda img: cleanup_sensor_image(img, mask, cancel_callback=should_cancel), streaming_sources, should_cancel)
     dust_white = getattr(args, "dust_map", None)
     if dust_white:
         from utils.dust_map import compute_flat_field, apply_flat_field, load_flat_field_reference
@@ -1145,6 +1140,7 @@ def _fuse_stack_admitted_body(images, args):
     args._telemetry_gpu_fallback = bool(getattr(fusion_details, "cpu_fallback", False))
     if fused is None:
         raise RuntimeError("Fusion returned no result")
+    fused = denoise_fused_frame(fused, is_16bit=is_16bit, should_cancel=should_cancel) if getattr(args, "sensor_denoise", False) else fused
     if getattr(args, "sharpen_output", False):
         from utils.output_sharpen import sharpen_output
         fused = sharpen_output(fused, should_cancel, strength=sharpen_strength, thread_count=args.threads)
@@ -1211,19 +1207,16 @@ def _fuse_grouped(paths, args):
         gain = grouped_flat_field_gain(args.dust_map)
     preprocess = None
     mask = None
-    if gain is not None or getattr(args, "defect_mask_path", None) or getattr(args, "sensor_denoise", False):
+    if gain is not None or getattr(args, "defect_mask_path", None):
         def preprocess(image):
             nonlocal mask
-            if getattr(args, "defect_mask_path", None) or getattr(args, "sensor_denoise", False):
+            if getattr(args, "defect_mask_path", None):
                 from utils.sensor_cleanup import cleanup_sensor_image, require_sensor_cleanup_stack
                 mask_path = getattr(args, "defect_mask_path", None)
-                require_sensor_cleanup_stack([image], mask if mask is not None else mask_path,
-                                             getattr(args, "sensor_denoise", False))
+                require_sensor_cleanup_stack([image], mask if mask is not None else mask_path)
                 if mask is None and mask_path:
                     mask = _sensor_mask(args)
-                image = cleanup_sensor_image(image, mask,
-                                             getattr(args, "sensor_denoise", False),
-                                             cancel_callback=getattr(args, "_should_cancel", None))
+                image = cleanup_sensor_image(image, mask, cancel_callback=getattr(args, "_should_cancel", None))
             if gain is not None:
                 from utils.dust_map import apply_flat_field
                 image = apply_flat_field(image, gain)
@@ -1248,6 +1241,9 @@ def _fuse_grouped(paths, args):
                           should_cancel=getattr(args, "_should_cancel", None),
                           progress=progress, preprocess=preprocess,
                           color_preparation=color_preparation)
+    if getattr(args, "sensor_denoise", False) and result is not None:
+        from utils.sensor_cleanup import denoise_fused_frame
+        result = denoise_fused_frame(result, is_16bit=True, should_cancel=getattr(args, "_should_cancel", None))
     args._telemetry_device = (
         getattr(group_args, "_telemetry_device", None)
         or ("cpu" if getattr(args, "cpu", False) else None)

@@ -52,7 +52,8 @@ def _image_write_failure_text(exc):
     return str(exc)
 
 
-def _finalize_fused_output(result, *, sharpen, strength, thread_count, is_16bit, transparent, should_cancel):
+def _finalize_fused_output(result, *, denoise=False, sharpen, strength, thread_count, is_16bit, transparent, should_cancel):
+    result = sensor_cleanup.denoise_fused_frame(result, is_16bit=is_16bit, should_cancel=should_cancel) if denoise and result is not None else result
     result = _apply_optional_sharpen(result, sharpen, strength, thread_count, should_cancel)
     return restore_transparent_canvas(quantize_fuse_output(result, is_16bit), transparent)
 
@@ -624,11 +625,9 @@ class BatchWorker(_BaseWorker):
                 reference, has_method = settings.get('flat_field_path', ''), bool(method and method != 'none')
                 lazy_fusion = ((not has_method or get_fusion(method).streaming_sources) and all(s in ('openfocus', 'homography', 'ecc') for s in steps))
                 aligned_images = (list(images) if lazy_fusion else _materialize_pipeline_stack(
-                    images, images, lambda: self.is_cancelled, need_fusion=has_method,
-                    exposure_match=self.exposure_match, steps_count=len(steps), manual_cleanup=bool(mask_path or denoise or reference)))
+                    images, images, lambda: self.is_cancelled, need_fusion=has_method, exposure_match=self.exposure_match, steps_count=len(steps), manual_cleanup=bool(mask_path or reference)))
                 _preflight_defect_mask(mask_path, scale, original_paths, lambda: self.is_cancelled)
-                if mask_path or denoise:
-                    aligned_images = _apply_manual_sensor_cleanup(aligned_images, mask_path, denoise, lambda: self.is_cancelled, lazy=lazy_fusion)
+                if mask_path: aligned_images = _apply_manual_sensor_cleanup(aligned_images, mask_path, lambda: self.is_cancelled, lazy=lazy_fusion)
                 if reference and any(img.ndim == 3 and img.shape[2] == 4 for img in images):
                     raise ValueError('Flat-field correction is not supported for transparent input')
                 if reference:
@@ -666,7 +665,7 @@ class BatchWorker(_BaseWorker):
                         registration_width=registration_width if steps else None, prepare_cancel=lambda: self.is_cancelled,
                         log_extra={'reverse_registration': reverse_reg if steps else False})
                     result = _finalize_fused_output(
-                        fused, sharpen=sharpen, strength=self.sharpen_strength, thread_count=self.thread_count,
+                        fused, denoise=denoise, sharpen=sharpen, strength=self.sharpen_strength, thread_count=self.thread_count,
                         is_16bit=is_16bit, transparent=transparent, should_cancel=lambda: self.is_cancelled)
                 else:
                     save_aligned = True
@@ -820,8 +819,8 @@ class BatchWorker(_BaseWorker):
         reference = settings.get('flat_field_path', '')
         gain = dust_map.grouped_flat_field_gain(reference, scale=scale, should_cancel=lambda: self.is_cancelled) if reference else None
         def preprocess(image):
-            if mask_path or denoise:
-                image = sensor_cleanup.cleanup_sensor_image(image, defect_mask_path=mask, sensor_denoise=denoise, cancel_callback=lambda: self.is_cancelled)
+            if mask_path:
+                image = sensor_cleanup.cleanup_sensor_image(image, defect_mask_path=mask, cancel_callback=lambda: self.is_cancelled)
             return dust_map.apply_flat_field(image, gain) if reference else image
         group_number = 0
         def fuse_group(images):
@@ -841,8 +840,9 @@ class BatchWorker(_BaseWorker):
         color_preparation = prepare_grouped_colors(paths, should_cancel=lambda: self.is_cancelled)
         result = grouped_fuse(paths, size, overlap, fuse_group, scale_factor=scale, thread_count=self.thread_count,
                               resource_preference=self.resource_preference, should_cancel=lambda: self.is_cancelled,
-                              progress=progress, preprocess=preprocess if (mask_path or denoise or reference) else None,
+                              progress=progress, preprocess=preprocess if (mask_path or reference) else None,
                               color_preparation=color_preparation)
+        result = sensor_cleanup.denoise_fused_frame(result, is_16bit=True, should_cancel=lambda: self.is_cancelled) if denoise and result is not None else result
         if runtime.get('sharpen_output', False) and self.sharpen_strength:
             frames, is_16bit = normalize_fuse_input([result])
             result = quantize_fuse_output(_apply_optional_sharpen(

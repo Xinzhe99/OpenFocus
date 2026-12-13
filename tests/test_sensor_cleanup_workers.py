@@ -92,7 +92,7 @@ def test_render_admits_full_cleanup_stack_before_mask_or_processing(qapp, tmp_pa
     assert cv2.imwrite(str(source), image)
     frames = [image, image.copy()]
     seen = []
-    def reject(images, mask_path, denoise, *, disk_backed=False):
+    def reject(images, mask_path, denoise=False, *, disk_backed=False):
         seen.append((list(images), mask_path, denoise, disk_backed))
         raise MemoryError('cleanup budget')
     def unexpected(*args, **kwargs):
@@ -109,7 +109,7 @@ def test_render_admits_full_cleanup_stack_before_mask_or_processing(qapp, tmp_pa
     for admitted, original in zip(seen[0][0], frames):
         assert admitted.shape == original.shape and admitted.dtype == original.dtype
         np.testing.assert_array_equal(admitted, original)
-    assert seen[0][1:] == (str(path), True, True)
+    assert seen[0][1:] == (str(path), False, True)
 
 
 def test_batch_admits_cleanup_before_mask_decode(qapp, tmp_path, monkeypatch):
@@ -121,7 +121,7 @@ def test_batch_admits_cleanup_before_mask_decode(qapp, tmp_path, monkeypatch):
     for index in range(2):
         assert cv2.imwrite(str(source / f'{index}.png'), image)
     admitted = []
-    def reject(images, mask_path, denoise, *, disk_backed=False):
+    def reject(images, mask_path, denoise=False, *, disk_backed=False):
         admitted.append((len(images), mask_path, denoise, disk_backed))
         raise MemoryError('cleanup budget')
     def unexpected(*args, **kwargs):
@@ -134,7 +134,7 @@ def test_batch_admits_cleanup_before_mask_decode(qapp, tmp_path, monkeypatch):
     outcome = {}
     worker.finished.connect(outcome.update)
     worker.run()
-    assert admitted == [(2, str(path), True, True)]
+    assert admitted == [(2, str(path), False, True)]
     assert outcome['success'] == 0
 
 
@@ -334,3 +334,85 @@ def test_batch_rejects_reference_in_frozen_plan_before_output(qapp, tmp_path, re
     with pytest.raises(ValueError, match='correction reference'):
         worker._split_images_for_processing()
     assert not output.exists()
+
+
+def _run_render_with_denoise(monkeypatch, frames, **kwargs):
+    import utils.sensor_cleanup as sensor
+    from core.workers import RenderWorker
+    calls = []
+    cleanup = sensor.cleanup_sensor_image
+    def record(image, *args, **kw):
+        calls.append(kw.get('defect_mask_path'))
+        return cleanup(image, *args, **kw)
+    monkeypatch.setattr(sensor, 'cleanup_sensor_image', record)
+    worker = RenderWorker([frame.copy() for frame in frames], algorithm='dct', need_fusion=True, **kwargs)
+    results = []
+    worker.finished_signal.connect(lambda _frames, result, *_: results.append(result))
+    worker.run()
+    return results[0], calls
+
+
+def test_render_denoises_the_fused_frame_once_after_registration(qapp, monkeypatch):
+    import utils.sensor_cleanup as sensor
+    from core.workers import RenderWorker
+
+    noise = (np.arange(16 * 16 * 3).reshape(16, 16, 3) * 7919 % 5).astype(np.uint16)
+    frames = [np.full((16, 16, 3), 10001, dtype=np.uint16) + noise,
+              np.full((16, 16, 3), 10001, dtype=np.uint16) + noise]
+    frames[1][8, 8] = 60000
+
+    def run(denoise):
+        worker = RenderWorker([frame.copy() for frame in frames], algorithm='dct',
+                              need_fusion=True, sensor_denoise=denoise)
+        results = []
+        worker.finished_signal.connect(lambda _frames, result, *_: results.append(result))
+        worker.run()
+        return results[0]
+
+    baseline = run(False)
+    assert baseline.dtype == np.uint16
+    expected = sensor.cleanup_sensor_image(baseline, sensor_denoise=True)
+    denoised, calls = _run_render_with_denoise(monkeypatch, frames, sensor_denoise=True)
+    assert calls == [None]
+    assert not np.array_equal(denoised, baseline)
+    np.testing.assert_array_equal(denoised, expected)
+
+
+def test_render_mask_repairs_sources_and_denoise_runs_after_fusion(qapp, tmp_path, monkeypatch):
+    import utils.sensor_cleanup as sensor
+    from core.workers import RenderWorker
+    path, image = _inputs(tmp_path)
+    source = tmp_path / 'frame.png'
+    assert cv2.imwrite(str(source), image)
+    denoised, calls = _run_render_with_denoise(monkeypatch, [image, image.copy()],
+                                               defect_mask_path=str(path), sensor_denoise=True,
+                                               source_paths=[str(source)] * 2)
+    assert calls[-1] is None and len(calls) >= 3
+    assert all(call is not None for call in calls[:-1])
+    assert denoised.dtype == np.uint16
+
+
+@pytest.mark.parametrize('grouped', [False, True])
+def test_batch_denoises_the_fused_frame_once_after_registration(qapp, tmp_path, monkeypatch, grouped):
+    import utils.sensor_cleanup as sensor
+    from core.workers import BatchWorker
+    source = tmp_path / 'source'
+    source.mkdir()
+    bright = np.full((16, 16, 3), 10001, dtype=np.uint16)
+    bright[8, 8] = 60000
+    assert cv2.imwrite(str(source / '0.png'), bright)
+    assert cv2.imwrite(str(source / '1.png'), np.full((16, 16, 3), 10001, dtype=np.uint16))
+    calls = []
+    cleanup = sensor.cleanup_sensor_image
+    def record(image, *args, **kw):
+        calls.append(kw.get('defect_mask_path'))
+        return cleanup(image, *args, **kw)
+    monkeypatch.setattr(sensor, 'cleanup_sensor_image', record)
+    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'),
+                         {'format': 'png', 'fusion_method': 'dct', 'alignment': 'none',
+                          'sensor_denoise': True, 'group_size': 2 if grouped else 0}, use_gpu=False)
+    outcome = {}
+    worker.finished.connect(outcome.update)
+    worker.run()
+    assert outcome['success'] == 1
+    assert calls == [None]

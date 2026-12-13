@@ -313,7 +313,7 @@
   "sensor_source_orientation": "Impossible d’utiliser le masque de défauts avec {path} : son orientation est non neutre ou impossible à vérifier. Utilisez des images en orientation capteur avec une orientation EXIF neutre et un masque adapté, ou désactivez le masque.",
   "sensor_history_unsupported": "Le nettoyage du capteur est impossible après rotation, retournement, correction de champ plat ou autre modification des sources. Rechargez les images originales ou désactivez le nettoyage.",
   "sensor_roi_unsupported": "Le nettoyage du capteur ne peut pas utiliser des images alignées avant le nettoyage. Quittez le mode ROI et traitez toute la pile.",
-  "sensor_settings_scope": "Ces réglages concernent la session et les projets enregistrés, pas les préférences générales.",
+  "sensor_settings_scope": "Le masque de défauts répare les pixels en coordonnées capteur avant l'alignement ; la réduction de bruit s'applique une fois à l'image fusionnée. Ces réglages concernent la session et les projets enregistrés, pas les préférences générales.",
   "sensor_mask_checking": "Vérification du masque de défauts… Patientez.",
   "sensor_mask": "Masque de défauts",
   "sensor_mask_none": "Aucun masque de défauts",

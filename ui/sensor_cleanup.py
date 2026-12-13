@@ -57,14 +57,17 @@ class SensorCleanupControls(QWidget):
         self._stopped = False
 
         layout = make_vbox(self, margins=0)
+        self._show_scope = bool(show_scope)
         row = make_hbox()
-        row.addWidget(QLabel(trans.t('sensor_mask')))
+        self._mask_label = QLabel(trans.t('sensor_mask'))
+        row.addWidget(self._mask_label)
         self.path = QLineEdit(path or '')
         self.path.setPlaceholderText(trans.t('sensor_mask_none'))
         mask_hint = trans.t('sensor_mask_hint') + ('\n\n' + trans.t('sensor_settings_scope') if show_scope else '')
         self.path.setToolTip(mask_hint)
         row.addWidget(self.path, 1)
-        row.addWidget(make_button(trans.t('dust_browse'), self._browse, tooltip=mask_hint))
+        self._browse_button = make_button(trans.t('dust_browse'), self._browse, tooltip=mask_hint)
+        row.addWidget(self._browse_button)
         layout.addLayout(row)
         self.extent = QLabel()
         self.extent.setWordWrap(True)
@@ -161,6 +164,29 @@ class SensorCleanupControls(QWidget):
         self._reset_results()
         if self._worker is not None:
             self._worker.requestInterruption()
+
+    def set_values(self, path, denoise):
+        self.path.setText(path or '')
+        self.denoise.setChecked(bool(denoise))
+        self._inspect()
+
+    def retranslate(self):
+        hint = trans.t('sensor_mask_hint') + ('\n\n' + trans.t('sensor_settings_scope') if self._show_scope else '')
+        self._mask_label.setText(trans.t('sensor_mask'))
+        self.path.setPlaceholderText(trans.t('sensor_mask_none'))
+        self.path.setToolTip(hint)
+        self._browse_button.setText(trans.t('dust_browse'))
+        self._browse_button.setToolTip(hint)
+        self.denoise.setText(trans.t('sensor_denoise'))
+        if self._show_scope:
+            self.denoise.setToolTip(trans.t('sensor_settings_scope'))
+        if not self.path.text().strip():
+            self.extent.setText(trans.t('sensor_mask_none'))
+        elif self.error:
+            self.extent.setText(trans.t('sensor_mask_invalid').format(error=self.error))
+        elif self.mask is not None:
+            self.extent.setText(trans.t('sensor_mask_extent').format(
+                width=self.mask.width, height=self.mask.height, coverage=self.mask.coverage * 100))
 
     def closeEvent(self, event):
         self.stop_inspection()
