@@ -2,6 +2,7 @@
 from math import ceil
 
 DEPTH_KERNEL_STARTUP_BYTES = 256 * 1024 * 1024
+_V4_WHOLEFRAME_MAX_EDGE = 16384
 
 
 def _frame_hw(frames, height, width):
@@ -153,7 +154,8 @@ def attention_needs_tiles(frames, threshold, *, height=None, width=None, device=
     """Keep whole-frame inference only when its host and device budgets fit."""
     from core.multi_focus_fusion import _stack_footprint_exceeds
     h, w = _frame_hw(frames, height, width)
-    if max(h, w) > threshold:
+    if max(h, w) > threshold and not (linear_layers and str(device).upper() == 'TORCH_CUDA'
+                                       and max(h, w) <= _V4_WHOLEFRAME_MAX_EDGE):
         return True
     if not (linear_layers and str(device).upper() == 'TORCH_CUDA'):
         if _stack_footprint_exceeds(frames, threshold, height=h, width=w):
