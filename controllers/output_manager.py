@@ -31,13 +31,13 @@ from core.source_frames import SourceFrame, crop_frame, resolve_frame
 from locales import trans
 from ui.progress import show_waiting
 from utils import (
-    scalebar, settings_store, show_error_box, show_message_box,
+    _export_guards, scalebar, settings_store, show_error_box, show_message_box,
     show_success_box, show_warning_box, watermark,  # noqa: F401
 )
 from utils.export_paths import unique_path
 from utils.file_dialogs import FileDialog
 from utils.file_manager import select_in_file_manager
-from utils.frame_pixels import is_qobject_alive, preview_pixels as source_display_image, run_pixel_worker, safe_disconnect
+from utils.frame_pixels import PixelProgress, is_qobject_alive, preview_pixels as source_display_image, run_pixel_worker, safe_disconnect
 from utils.image_utils import (
     ImageWriteError, composite_transparent_for_display, cv2_to_pixmap, imwrite_auto,
     srgb_icc_profile, thumbnail_bgr, to_display_uint8,
@@ -1202,11 +1202,11 @@ class OutputManager:
 
     def _write_record(self, record, path, labels, *, float32_tiff: bool = False):
         self._validate_export_path(path, record)
+        progress = PixelProgress()
         cfg, calibration, state = scalebar.export_cfg(self.window, record=record), scalebar.calibration_px_um(self.window, record), self._annotation_state(record, labels)
-        return run_pixel_worker(
-            self.window, trans.t("action_save"),
-            lambda: self._write_record_pixels(record, path, labels, cfg, calibration, state, float32_tiff=float32_tiff),
-        )
+        return run_pixel_worker(self.window, trans.t("action_save"),
+            lambda: self._write_record_pixels(record, path, labels, cfg, calibration, state, should_cancel=lambda: progress.cancelled, float32_tiff=float32_tiff),
+            progress=progress, cancellable=True)
 
     def _record_export_exif(self, record):
         if getattr(self.window, "strip_exif_on_export", False):
@@ -1216,9 +1216,9 @@ class OutputManager:
 
     def _write_record_pixels(self, record, path, labels, cfg, calibration, state, *, should_cancel=None, float32_tiff: bool = False):
         image = resolve_frame(record.image, should_cancel=should_cancel)
-        if image is None:
-            raise ValueError(trans.t("msg_no_valid_image_text"))
+        if image is None: raise ValueError(trans.t("msg_no_valid_image_text"))
         metadata, ext = record.linear_dng_metadata, os.path.splitext(path)[1].lower()
+        _export_guards.admit_export_pipeline(image, has_scalebar=bool(state["scale"]), has_labels=bool(state["labels"]), has_linear_meta=metadata is not None)
         if ext == ".dng":
             if metadata is None or record.annotations_baked or record.watermark_baked:
                 raise ValueError(trans.t("linear_dng_export_failed"))
@@ -1252,7 +1252,7 @@ class OutputManager:
             profile = getattr(record_context, "icc_profile", b"") or getattr(record, "icc_profile", b"")
         if metadata is not None:
             profile = srgb_icc_profile()
-        if not imwrite_auto(path, image, get_imwrite_params(ext), exif=exif, icc_profile=profile, strip_exif=strip_exif, float32_output=bool(float32_tiff and ext in (".tif", ".tiff"))):
+        if not imwrite_auto(path, image, get_imwrite_params(ext), exif=exif, icc_profile=profile, strip_exif=strip_exif, should_cancel=should_cancel, float32_output=bool(float32_tiff and ext in (".tif", ".tiff"))):
             raise OSError(trans.t("msg_save_failed_info_write"))
 
     def _mark_record_exported(self, record, image, path, annotations=None):
