@@ -55,6 +55,10 @@ def _normalize_image_stack(images: Sequence[np.ndarray], check_cancel=None) -> T
         normalized.append(process_frame(img, prepare, shape=(target_h, target_w, 3), should_cancel=check_cancel))
     return normalized, (target_h, target_w)
 
+def _contiguous_kernel_input(arr):
+    """Native kernels index raw buffers; negative-stride views must be copied."""
+    return arr if arr.flags.c_contiguous else np.ascontiguousarray(arr)
+
 def _load_kernels():
     from core.resource_policy import ResourceLimitError
     try:
@@ -154,7 +158,7 @@ def dct_focus_stack_fusion(
         check_cancel()
         if use_fused_bgr and image.dtype == np.uint8 and image.ndim == 3 and image.shape[2] >= 3:
             var_map = np.empty((map_h, map_w), dtype=np.float32)
-            kernels.block_variance_bgr_u8(image, orig_h, orig_w, block_size, var_map)
+            kernels.block_variance_bgr_u8(_contiguous_kernel_input(image), orig_h, orig_w, block_size, var_map)
             del image
             return var_map
         gray = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY if image.shape[2] == 4 else cv2.COLOR_BGR2GRAY) if (image.ndim == 3 and image.shape[2] >= 3) else image
@@ -164,9 +168,11 @@ def dct_focus_stack_fusion(
         if kernels is not None:
             var_map = np.empty((map_h, map_w), dtype=np.float32)
             if gray.dtype == np.uint8:
-                kernels.block_variance_u8(gray, orig_h, orig_w, block_size, var_map)
+                kernels.block_variance_u8(_contiguous_kernel_input(gray), orig_h, orig_w, block_size, var_map)
             else:
-                kernels.block_variance_f32(gray if gray.dtype == np.float32 else gray.astype(np.float32), orig_h, orig_w, block_size, var_map)
+                kernels.block_variance_f32(
+                    _contiguous_kernel_input(gray if gray.dtype == np.float32 else gray.astype(np.float32)),
+                    orig_h, orig_w, block_size, var_map)
             del gray
             return var_map
         if pad_rows or pad_cols:
@@ -227,7 +233,7 @@ def dct_focus_stack_fusion(
         if kernels is not None and source_layer.ndim == 3 and source_layer.shape[2] >= 3:
             is_u16 = source_layer.dtype == np.uint16
             src_arr = source_layer if (is_u16 or (out_dtype == np.uint8 and source_layer.dtype == np.uint8)) else source_layer.astype(np.float32, copy=False)
-            kernels.copy_selected_blocks(src_arr, final_index_map, fused_image, orig_h, orig_w, block_size, idx, is_u16)
+            kernels.copy_selected_blocks(_contiguous_kernel_input(src_arr), final_index_map, fused_image, orig_h, orig_w, block_size, idx, is_u16)
             return
         if source_layer.dtype == np.uint16:
             source_layer = source_layer.astype(np.float32) * (255.0 / 65535.0)

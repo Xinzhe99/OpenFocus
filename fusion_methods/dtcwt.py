@@ -214,7 +214,7 @@ def _choose_channel_groups(all_gray: bool, plans, execution_plan, has_lazy: bool
     if has_lazy and single_workspace:
         cap = min(1600 * 1024 * 1024, max(0, (budget * 3) // 5))
     elif has_lazy:
-        cap = min(1600 * 1024 * 1024, max(0, budget // 3))
+        cap = min(768 * 1024 * 1024, max(0, budget // 3))
     else:
         cap = min(96 * 1024 * 1024, max(0, budget // 6))
     return ((0, 1, 2),) if extra_2ch <= cap else ((0,), (1,), (2,))
@@ -597,9 +597,11 @@ def _resolve_native_row_workers(h: int, w: int, cap: int, execution_plan, thread
     reasons = tuple(getattr(execution_plan, "reasons", ()) or ())
     if "tiled child" in reasons:
         return 1
+    if thread_count == 1:
+        return 1
     plan_workers, plan_nt = int(getattr(execution_plan, "workers", 1) or 1), int(getattr(execution_plan, "native_threads", 1) or 1)
     memory_capped = any(str(r).startswith("memory:") for r in reasons)
-    if not (plan_workers > 1 or plan_nt > 1 or memory_capped):
+    if not (plan_workers > 1 or plan_nt > 1 or memory_capped or h * w >= 1024 * 1024):
         return 1
     if thread_count is not None and not memory_capped and cap > 1:
         return max(1, min(cpu_cap, max(cap, plan_nt)))
@@ -633,6 +635,19 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
                                  row_workers=_resolve_native_row_workers(h, w, cap, execution_plan, thread_count))
 
     activity_workers, channel_workers = max(1, min(_DTCWT_ACTIVITY_WORKERS, _DTCWT_MAX_WORKERS, cap)), max(1, min(_DTCWT_MAX_WORKERS, cap, n_frames))
+    # The legacy path keeps one float64/complex128 pyramid per in-flight frame,
+    # so cap concurrency by the plan budget before 8K frames blow the ceiling.
+    shapes, (low_h, low_w) = pyramid_shape_envelope(h, w, N)
+    legacy_pyr_bytes = sum(rh * rw * 6 * 16 for rh, rw in shapes) + low_h * low_w * 8 + h * w * 8
+    budget = int(getattr(execution_plan, "ram_budget", 0) or 0)
+    if budget <= 0:
+        from core import resource_policy as policy
+        snap = policy.probe_memory()
+        budget = policy.ram_ceiling(snap) if snap.ram_known else 0
+    if budget > 0:
+        mem_workers = max(1, (budget // 3) // max(1, legacy_pyr_bytes))
+        activity_workers = min(activity_workers, mem_workers)
+        channel_workers = min(channel_workers, mem_workers)
     total_steps = 2 * n_frames + 1
     if progress is not None:
         progress(0, total_steps)

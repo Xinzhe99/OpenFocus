@@ -896,3 +896,24 @@ def test_dtcwt_gpu_grayscale_fast_path_and_multi_level_parity(monkeypatch, dtype
     tol = 1 if dtype == np.uint8 else 1.0
     cmp_dt = np.int16 if dtype == np.uint8 else np.float32
     assert np.max(np.abs(actual.astype(cmp_dt) - expected.astype(cmp_dt))) <= tol
+
+
+def test_native_row_workers_gate():
+    plan = SimpleNamespace(workers=1, native_threads=1, reasons=())
+    assert module._resolve_native_row_workers(1024, 1024, 4, plan, None) > 1
+    assert module._resolve_native_row_workers(8192, 5464, 4, plan, None) > 1
+    assert module._resolve_native_row_workers(1024, 1024, 1, plan, 1) == 1
+    assert module._resolve_native_row_workers(768, 768, 4, plan, None) == 1
+    tiled = SimpleNamespace(workers=1, native_threads=1, reasons=("tiled child",))
+    assert module._resolve_native_row_workers(1024, 1024, 4, tiled, None) == 1
+
+
+def test_legacy_fallback_caps_channel_workers_by_budget(monkeypatch):
+    from core.resource_policy import ExecutionPlan
+    state = _observe_forward_threads(monkeypatch)
+    monkeypatch.setattr(module, "_use_native_cpu", lambda n: None)
+    plan = ExecutionPlan(workers=2, native_threads=1, max_in_flight=2, device_kind="CPU",
+                         ram_budget=1024 * 1024)
+    module._dtcwt_impl(_focus_stack(count=6, shape=(66, 78), seed=7), None, 3, False,
+                       thread_count=4, execution_plan=plan)
+    assert state["peak"] <= 1
