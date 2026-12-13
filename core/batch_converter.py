@@ -716,7 +716,7 @@ def _resolve_batch_dest(source, record, output_mode, directory, custom_dir, prev
 
 
 def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_mode='custom',
-                  max_edge=None, scale=1.0, skip_same_format=False, recovery_paths=None):
+                  max_edge=None, scale=1.0, skip_same_format=False, recovery_paths=None, raw_settings=None):
     """Publish each input independently, optionally skipping unchanged same-format jobs."""
     from core.registration import RegistrationCancelled
     records = [dict(index=i, source=s, status='pending', outputs=[], errors=[], stop_reason=None)
@@ -742,6 +742,8 @@ def convert_batch(sources, directory, ext, cancelled, item, progress, *, output_
                 if cancelled():
                     raise InterruptedError()
                 options, custom_dir, volumes = _resize_options(ext, max_edge, scale), None, {}
+                if raw_settings is not None:
+                    options['raw_settings'] = raw_settings
                 if output_mode == 'custom' and recovery_paths is None:
                     custom_dir = output_directory(None, 'custom', directory)
                     if not skip_same_format:
@@ -913,6 +915,9 @@ def _tiff_tag_integers(tag):
     return None if any(i < 0 for i in integers) else integers
 
 
+_TIFF_RAW_JPEG_SUFFIXES = frozenset({'.nef', '.nrw', '.arw', '.srf', '.sr2', '.cr2', '.pef', '.srw', '.dng'})
+
+
 def _embedded_raw_jpegs(path, should_cancel=None):
     def payload(offset, length):
         if should_cancel is not None and should_cancel():
@@ -931,7 +936,8 @@ def _embedded_raw_jpegs(path, should_cancel=None):
             encoded = stream.read(length)
         return encoded if len(encoded) == length else None
 
-    if Path(path).suffix.lower() == '.raf':
+    suffix = Path(path).suffix.lower()
+    if suffix == '.raf':
         with open(path, 'rb') as stream:
             header = stream.read(92)
         if len(header) == 92 and header.startswith(b'FUJIFILMCCD-RAW'):
@@ -944,6 +950,7 @@ def _embedded_raw_jpegs(path, should_cancel=None):
             signature, size = stream.read(12), os.fstat(stream.fileno()).st_size
             ranges = (containers.orf_jpeg_ranges(stream, size, should_cancel) if signature[:4] in containers.ORF_MAGIC
                       else containers.cr3_jpeg_ranges(stream, size, should_cancel) if signature[4:12] == b'ftypcrx '
+                      else (containers.tiff_raw_jpeg_ranges(path, should_cancel) or None) if suffix in _TIFF_RAW_JPEG_SUFFIXES and signature[:4] in (b'II*\x00', b'MM\x00*')
                       else None)
     except InterruptedError:
         raise

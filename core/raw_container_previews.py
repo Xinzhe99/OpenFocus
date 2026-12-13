@@ -156,3 +156,69 @@ def rw2_jpeg_ranges(stream, size, should_cancel=None):
     except (_Malformed, struct.error):
         pass
     return ranges
+
+
+_TIFF_IFD_LIMIT = 16
+
+
+def _ifd_offsets(reader, entry, bo):
+    """Return one or more uint32 IFD offsets from a TIFF tag (e.g. SubIFDs tag 330)."""
+    if entry is None:
+        return ()
+    kind, items, field = entry
+    if kind not in (4, 13) or items < 1:
+        return ()
+    if items == 1:
+        return (struct.unpack(bo + 'I', field)[0],)
+    count = min(items, _TIFF_IFD_LIMIT)
+    arr_off = struct.unpack(bo + 'I', field)[0]
+    raw = reader.read(arr_off, 4 * count)
+    return struct.unpack(f'{bo}{count}I', raw)
+
+
+def tiff_raw_jpeg_ranges(path, should_cancel=None):
+    """Preview JPEG ranges from the IFD0 chain and SubIFDs of a classic TIFF RAW container.
+
+    NEF/NRW, ARW/SRF/SR2, CR2, PEF, SRW and DNG keep their embedded previews at
+    IFD tags 513/514 across the IFD0/IFD1 chain and SubIFD arrays; the walk reads
+    only IFD headers and the two-byte JPEG magic, never pixel data, and returns
+    the ranges longest-first.
+    """
+    ranges = []
+    try:
+        with open(path, 'rb') as stream:
+            reader = _Reader(stream, stream.seek(0, 2), should_cancel)
+            header = reader.read(0, 8)
+            bo = '<' if header[:4] == b'II*\x00' else '>' if header[:4] == b'MM\x00*' else None
+            if bo is None:
+                return ()
+            visited, queue = set(), [struct.unpack(bo + 'I', header[4:8])[0]]
+            while queue and len(visited) < _TIFF_IFD_LIMIT:
+                offset = queue.pop(0)
+                if offset in visited:
+                    continue
+                visited.add(offset)
+                if not 0 < offset < reader.size:
+                    continue
+                try:
+                    entries = reader.ifd(offset, bo)
+                    count, = struct.unpack(bo + 'H', reader.read(offset, 2))
+                    next_off, = struct.unpack(bo + 'I', reader.read(offset + 2 + 12 * count, 4))
+                    if next_off:
+                        queue.append(next_off)
+                    jpeg_off = _scalar(entries.get(513), bo)
+                    jpeg_len = _scalar(entries.get(514), bo)
+                    if (jpeg_off is not None and jpeg_len is not None and jpeg_len > 1024
+                            and 0 < jpeg_off and jpeg_off + jpeg_len <= reader.size
+                            and (jpeg_off, jpeg_len) not in ranges
+                            and reader.read(jpeg_off, 2) == b'\xff\xd8'):
+                        ranges.append((jpeg_off, jpeg_len))
+                    for sub_off in _ifd_offsets(reader, entries.get(330), bo):
+                        if sub_off:
+                            queue.append(sub_off)
+                except (_Malformed, struct.error):
+                    continue
+            ranges.sort(key=lambda item: item[1], reverse=True)
+    except (OSError, _Malformed, struct.error):
+        return ()
+    return tuple(ranges)

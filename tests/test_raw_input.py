@@ -583,3 +583,70 @@ def test_raw_inplace_swap_linear_scratch_and_102mp_deferred_admission(tmp_path, 
     scratch = registration._perspective_scratch_bytes(fr0, warp, fr0.shape)
     assert scratch is not None and fr0.nbytes < scratch < fr0.nbytes + 128 * MiB
     assert _source_staging_bytes(fr0, fr0.shape, None, native_upload=True) == source_frames.frame_resolution_bytes(fr0) + fr0.nbytes
+
+
+def _tiff_raw_bytes(bo, *, small_len=2048, large_len=4096):
+    """Minimal classic TIFF RAW container: IFD0 thumbnail plus a SubIFD preview."""
+    u16 = lambda value: struct.pack(bo + 'H', value)
+    u32 = lambda value: struct.pack(bo + 'I', value)
+    small_off, subifd_off = 80, 50
+    large_off = small_off + small_len
+    ifd0 = (u16(3) + u16(513) + u16(4) + u32(1) + u32(small_off)
+            + u16(514) + u16(4) + u32(1) + u32(small_len)
+            + u16(330) + u16(4) + u32(1) + u32(subifd_off) + u32(0))
+    subifd = (u16(2) + u16(513) + u16(4) + u32(1) + u32(large_off)
+              + u16(514) + u16(4) + u32(1) + u32(large_len) + u32(0))
+    header = (b'II*\x00' if bo == '<' else b'MM\x00*') + u32(8)
+    jpeg = lambda length: b'\xff\xd8' + bytes(length - 4) + b'\xff\xd9'
+    return header + ifd0 + subifd + jpeg(small_len) + jpeg(large_len)
+
+
+def test_tiff_raw_jpeg_ranges_extracts_subifd_previews(tmp_path):
+    for bo, name in (('<', 'le'), ('>', 'be')):
+        path = tmp_path / f'raw_{name}.bin'
+        path.write_bytes(_tiff_raw_bytes(bo))
+        assert containers.tiff_raw_jpeg_ranges(str(path)) == ((80 + 2048, 4096), (80, 2048))
+
+
+def test_tiff_raw_jpeg_ranges_rejects_malformed_containers(tmp_path):
+    u16 = lambda value: struct.pack('<H', value)
+    u32 = lambda value: struct.pack('<I', value)
+    no_soi = (b'II*\x00' + u32(8) + (u16(2) + u16(513) + u16(4) + u32(1) + u32(22)
+                                     + u16(514) + u16(4) + u32(1) + u32(2048) + u32(0)) + bytes(2048))
+    for payload in (b'', b'II*\x00', b'XXXX' + u32(8) + bytes(64), no_soi):
+        path = tmp_path / 'bad.bin'
+        path.write_bytes(payload)
+        assert containers.tiff_raw_jpeg_ranges(str(path)) == ()
+
+
+def test_tiff_raw_jpeg_ranges_survives_subifd_cycles(tmp_path):
+    u16 = lambda value: struct.pack('<H', value)
+    u32 = lambda value: struct.pack('<I', value)
+    ifd0 = (u16(3) + u16(513) + u16(4) + u32(1) + u32(50)
+            + u16(514) + u16(4) + u32(1) + u32(2048)
+            + u16(330) + u16(4) + u32(1) + u32(8) + u32(0))
+    path = tmp_path / 'cycle.bin'
+    path.write_bytes(b'II*\x00' + u32(8) + ifd0 + b'\xff\xd8' + bytes(2046))
+    assert containers.tiff_raw_jpeg_ranges(str(path)) == ((50, 2048),)
+
+
+def test_tiff_raw_jpeg_ranges_walks_next_ifd_and_multi_subifd(tmp_path):
+    u16 = lambda value: struct.pack('<H', value)
+    u32 = lambda value: struct.pack('<I', value)
+    # Layout: header(8) + ifd0(2+12+4=18 @8) + sub_arr(8 @26) + sub1(2+24+4=30 @34)
+    #         + sub2(30 @64) + ifd1(30 @94) + jpeg1(2048 @128) + jpeg2(6144 @2176) + jpeg3(4096 @8320)
+    sub_arr_off, sub1_off, sub2_off, ifd1_off = 26, 34, 64, 94
+    j1_off, j2_off, j3_off = 128, 128 + 2048, 128 + 2048 + 6144
+    ifd0 = u16(1) + u16(330) + u16(4) + u32(2) + u32(sub_arr_off) + u32(ifd1_off)
+    sub_arr = u32(sub1_off) + u32(sub2_off)
+    mk_ifd = lambda off, ln: (u16(2) + u16(513) + u16(4) + u32(1) + u32(off)
+                              + u16(514) + u16(4) + u32(1) + u32(ln) + u32(0))
+    jpeg = lambda ln: b'\xff\xd8' + bytes(ln - 4) + b'\xff\xd9'
+    blob = (b'II*\x00' + u32(8) + ifd0 + sub_arr
+            + mk_ifd(j1_off, 2048) + mk_ifd(j2_off, 6144) + mk_ifd(j3_off, 4096)
+            + bytes(4) + jpeg(2048) + jpeg(6144) + jpeg(4096))
+    path = tmp_path / 'multi.nef'
+    path.write_bytes(blob)
+    assert containers.tiff_raw_jpeg_ranges(str(path)) == (
+        (j2_off, 6144), (j3_off, 4096), (j1_off, 2048),
+    )

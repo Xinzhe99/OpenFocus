@@ -17,6 +17,7 @@ from core.batch_converter import (
     INPUT_EXTENSIONS, OUTPUT_EXTENSIONS, OUTPUT_FORMAT_ORDER,
     convert_batch, output_directory, same_output_format, thumbnail_rgb,
 )
+from core.raw_develop import load_raw_develop_settings
 from core.resource_policy import heavy_job
 from dialogs._converter_recovery import load_workspace, save_workspace
 from locales import trans
@@ -50,12 +51,13 @@ class ConverterWorker(QThread):
         self.output_mode, self.max_edge, self.scale, self.retries = output_mode, max_edge, scale, retries
 
     def run(self):
+        raw_settings = load_raw_develop_settings()
         if self.retries is None:
             result = convert_batch(
                 self.sources, self.directory, self.ext,
                 self.isInterruptionRequested, self.item.emit, self.progress.emit,
                 output_mode=self.output_mode, max_edge=self.max_edge, scale=self.scale,
-                skip_same_format=True, recovery_paths=(None,) * len(self.sources),
+                skip_same_format=True, recovery_paths=(None,) * len(self.sources), raw_settings=raw_settings,
             )
             spec = (self.output_mode, self.directory, self.ext, self.max_edge, self.scale)
             for record in result["items"]:
@@ -76,6 +78,7 @@ class ConverterWorker(QThread):
                 tuple(self.sources[i] for i in indices), directory, ext,
                 self.isInterruptionRequested, emit, lambda p: self.progress.emit(offset + p),
                 output_mode=mode, max_edge=max_edge, scale=scale, skip_same_format=True, recovery_paths=paths,
+                raw_settings=raw_settings,
             )
             for index, record in zip(indices, result["items"]):
                 record["index"], record["spec"] = index, spec
