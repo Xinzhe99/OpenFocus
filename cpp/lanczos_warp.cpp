@@ -4,6 +4,7 @@
 #include <climits>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 #include <vector>
 
 #include "simd_dispatch.hpp"
@@ -93,40 +94,56 @@ void scalar_pixel(const uint16_t* src, int64_t sstep, int64_t sw, int64_t sh, in
     }
 }
 
+void scalar_pixel(const uint8_t* src, int64_t sstep, int64_t sw, int64_t sh, int cn,
+                  int64_t sx, int64_t sy, const int16_t* weights, uint8_t* out) {
+    int sums[4] = {};
+    const int left = static_cast<int>(std::max<int64_t>(0, -sx));
+    const int right = static_cast<int>(std::min<int64_t>(8, sw - sx));
+    for (int64_t i = std::max<int64_t>(0, -sy); i < std::min<int64_t>(8, sh - sy); ++i) {
+        const auto* row = src + (sy + i) * sstep;
+        for (int j = left; j < right; ++j) {
+            const auto* pixel = row + (sx + j) * cn;
+            for (int k = 0; k < cn; ++k) sums[k] += pixel[k] * weights[i * 8 + j];
+        }
+    }
+    for (int k = 0; k < cn; ++k) {
+        out[k] = static_cast<uint8_t>(std::clamp((sums[k] + (1 << 14)) >> 15, 0, 255));
+    }
+}
+
 bool packed_pixels(const ArrayView& v, int cn) {
-    if (v.itemsize != 2 || v.is_float || v.is_signed) return false;
+    if ((v.itemsize != 1 && v.itemsize != 2) || v.is_float || v.is_signed) return false;
     if (v.ndim == 2) return cn == 1 && v.stride[1] == 1;
     return v.ndim == 3 && v.shape[2] == cn && v.stride[2] == 1 && v.stride[1] == cn;
 }
 
-}
-
-void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
-                                   const double* minv, const float* wtab,
-                                   int64_t row_start, int64_t row_stop, bool allow_simd) {
+template <typename Pixel, typename Weight>
+void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, const Weight* wtab,
+               int64_t row_start, int64_t row_stop, bool allow_simd,
+               const uint8_t* tiles, int64_t tile_size) {
     const int cn = src.ndim == 3 ? static_cast<int>(src.shape[2]) : 1;
-    if (cn < 1 || cn > 4 || !packed_pixels(src, cn) || !packed_pixels(dst, cn)) {
-        throw std::invalid_argument("lanczos4 warp: uint16 images with packed 1-4 channel pixels required");
+    if (cn < 1 || cn > 4 || src.itemsize != dst.itemsize || !packed_pixels(src, cn) || !packed_pixels(dst, cn)) {
+        throw std::invalid_argument("lanczos4 warp: matching packed 1-4 channel pixels required");
     }
     const int64_t sh = src.shape[0], sw = src.shape[1], dh = dst.shape[0], dw = dst.shape[1];
     if (src.stride[0] < sw * cn || dst.stride[0] < dw * cn || sh < 1 || sw < 1 || dh < 1 || dw < 1) {
         throw std::invalid_argument("lanczos4 warp: invalid image geometry");
     }
-    if (byte_ranges_overlap(src.data, static_cast<uint64_t>(((sh - 1) * src.stride[0] + sw * cn) * 2),
-                            dst.data, static_cast<uint64_t>(((dh - 1) * dst.stride[0] + dw * cn) * 2))) {
+    if (byte_ranges_overlap(src.data, ((sh - 1) * src.stride[0] + sw * cn) * sizeof(Pixel),
+                            dst.data, ((dh - 1) * dst.stride[0] + dw * cn) * sizeof(Pixel))) {
         throw std::invalid_argument("lanczos4 warp: source and destination overlap");
     }
     row_start = std::max<int64_t>(0, row_start);
     row_stop = std::min<int64_t>(dh, row_stop);
-    const auto* s = static_cast<const uint16_t*>(src.data);
-    auto* d = static_cast<uint16_t*>(dst.data);
+    const auto* s = static_cast<const Pixel*>(src.data);
+    auto* d = static_cast<Pixel*>(dst.data);
     const int64_t sstep = src.stride[0];
 
     const int bh0 = static_cast<int>(std::min<int64_t>(16, dh));
     const int bw0 = static_cast<int>(std::min<int64_t>(1024 / bh0, dw));
     const bool simd = allow_simd && cn == 3 && simd::use_avx2();
     std::vector<float> wtab_t;
-    if (simd) {
+    if (simd && std::is_same_v<Pixel, uint16_t>) {
         wtab_t.resize(static_cast<size_t>(kTabSize) * kTabSize * 64);
         for (int p = 0; p < kTabSize * kTabSize; ++p) {
             for (int r = 0; r < 8; ++r) {
@@ -138,9 +155,15 @@ void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
     uint16_t phase[1024];
     int interior[1024];
     for (int64_t y = row_start; y < row_stop; ++y) {
-        uint16_t* out_row = d + y * dst.stride[0];
+        Pixel* out_row = d + y * dst.stride[0];
+        const uint8_t* tile_row = tiles ? tiles + (y / tile_size) * (1 + (dw - 1) / tile_size) : nullptr;
         for (int64_t x = 0; x < dw; x += bw0) {
             const int bw = static_cast<int>(std::min<int64_t>(bw0, dw - x));
+            // Skip whole OpenCV blocks without rebasing the projective coordinates.
+            if (tile_row && !tile_row[x / tile_size]) {
+                std::fill_n(out_row + x * cn, bw * cn, Pixel{});
+                continue;
+            }
             if (simd) {
                 simd::lanczos4_block_positions_avx2(minv, x, y, bw, xy, phase);
             } else {
@@ -156,11 +179,29 @@ void of_lanczos4_warp_u16_rows_cpp(const ArrayView& src, const ArrayView& dst,
                                  out_row + (x + x1) * cn);
                 }
             }
-            if (n > 0 && !simd::lanczos4_strips_c3_u16_avx2(s, sstep, xy, phase, wtab_t.data(), interior, n,
-                                                            out_row + x * 3)) {
+            if (!n) continue;
+            if constexpr (std::is_same_v<Pixel, uint8_t>) {
+                simd::lanczos4_interior_c3_u8_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3);
+            } else if (!simd::lanczos4_strips_c3_u16_avx2(s, sstep, xy, phase, wtab_t.data(), interior, n,
+                                                         out_row + x * 3)) {
                 simd::lanczos4_interior_c3_u16_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3);
             }
         }
+    }
+}
+
+}
+
+void of_lanczos4_warp_rows_cpp(const ArrayView& src, const ArrayView& dst,
+                               const double* minv, const void* wtab,
+                               int64_t row_start, int64_t row_stop, bool allow_simd,
+                               const uint8_t* tiles, int64_t tile_size) {
+    if (src.itemsize == 1) {
+        warp_rows<uint8_t>(src, dst, minv, static_cast<const int16_t*>(wtab), row_start, row_stop,
+                           allow_simd, tiles, tile_size);
+    } else {
+        warp_rows<uint16_t>(src, dst, minv, static_cast<const float*>(wtab), row_start, row_stop,
+                            allow_simd, tiles, tile_size);
     }
 }
 

@@ -47,8 +47,9 @@ def test_opencl_status_uses_the_same_selected_adapter_as_render_jobs(monkeypatch
     (np.uint16, 3, None, True),
     (np.float32, 3, None, False),
 ])
+@pytest.mark.parametrize('radius', [7, 8, 9])
 def test_openfocus_a_gpu_matches_cpu_and_reports_device(
-        dtype, channels, resize, low_detail, monkeypatch):
+        dtype, channels, resize, low_detail, radius, monkeypatch):
     from fusion_methods import _openfocus_gpu
     if not _openfocus_gpu.gpu_available():
         pytest.skip('No OpenCL GPU is available')
@@ -70,8 +71,8 @@ def test_openfocus_a_gpu_matches_cpu_and_reports_device(
                    base_frame='none', sort_mode='off')
     cpu = MultiFocusFusion(use_gpu=False, **options)
     gpu = MultiFocusFusion(use_gpu=True, **options)
-    expected = cpu.fuse(lazy, img_resize=resize, thread_count=1, radius=8)
-    actual = gpu.fuse(lazy, img_resize=resize, thread_count=1, radius=8)
+    expected = cpu.fuse(lazy, img_resize=resize, thread_count=1, radius=radius)
+    actual = gpu.fuse(lazy, img_resize=resize, thread_count=1, radius=radius)
     assert cpu.get_info()['device'] == 'CPU'
     assert gpu.get_info()['device'].startswith('OpenCL: ')
     np.testing.assert_array_equal(actual, expected)
@@ -898,7 +899,7 @@ def test_openfocus_b_resident_frame_reuses_upload_buffer():
     gpu.used = False
     gpu.device_ingest = gpu.device_epilogue = None
     gpu._device_work = gpu._device_codes = gpu._device_base = None
-    gpu._device_epi = gpu._device_out = None
+    gpu._device_out = None
     gpu.merge_u8_i64_kernel = lambda *args: FakeEvent()
     gpu.kernel = lambda *args: FakeEvent()
 
@@ -1011,3 +1012,233 @@ def test_nvml_free_vram_reuses_session_and_recovers_on_error(monkeypatch):
     finally:
         _openfocus_gpu._nvml_state = prev_state
         _openfocus_gpu._nvml_atexit_registered = prev_atexit
+
+
+def _nvml_card_lib(cards, *, by_pci=True, pci_failures=0):
+    """Fake NVML over cards = [(name, total, free, bus_id_bytes)], index order.
+
+    ``pci_failures`` makes that many initial PCI lookups fail.
+    """
+    calls = {'init': 0, 'shutdown': 0, 'pci': 0, 'pci_failures': pci_failures}
+
+    class _Fn:
+        def __init__(self, fn):
+            self._fn = fn
+            self.argtypes = None
+
+        def __call__(self, *args):
+            return self._fn(*args)
+
+    class FakeNvml:
+        def __init__(self):
+            self.nvmlDeviceGetCount_v2 = _Fn(self._count)
+            self.nvmlDeviceGetHandleByIndex_v2 = _Fn(self._handle)
+            self.nvmlDeviceGetName = _Fn(self._name)
+            self.nvmlDeviceGetMemoryInfo = _Fn(self._mem)
+            if by_pci:
+                self.nvmlDeviceGetHandleByPciBusId_v2 = _Fn(self._by_pci)
+
+        def nvmlInit_v2(self):
+            calls['init'] += 1
+            return 0
+
+        def nvmlShutdown(self):
+            calls['shutdown'] += 1
+            return 0
+
+        @staticmethod
+        def _count(ref):
+            ref._obj.value = len(cards)
+            return 0
+
+        @staticmethod
+        def _handle(idx, ref):
+            ref._obj.value = 0x1000 + idx
+            return 0
+
+        def _by_pci(self, bus_id, ref):
+            calls['pci'] += 1
+            if calls['pci'] <= calls['pci_failures']:
+                return 1
+            for i, card in enumerate(cards):
+                if card[3] == bus_id:
+                    ref._obj.value = 0x1000 + i
+                    return 0
+            return 1
+
+        @staticmethod
+        def _name(handle, buf, size):
+            buf.value = cards[handle.value - 0x1000][0].encode('utf-8')
+            return 0
+
+        @staticmethod
+        def _mem(handle, ref):
+            _, total, free, _ = cards[handle.value - 0x1000]
+            ref._obj.total = total
+            ref._obj.free = free
+            ref._obj.used = total - free
+            return 0
+
+    return FakeNvml(), calls
+
+
+def _install_fake_nvml(monkeypatch, lib):
+    import ctypes
+    from fusion_methods import _openfocus_gpu
+    prev_state = _openfocus_gpu._nvml_state
+    prev_atexit = _openfocus_gpu._nvml_atexit_registered
+    monkeypatch.setattr(ctypes, 'CDLL', lambda name: lib)
+    _openfocus_gpu._nvml_state = None
+    _openfocus_gpu._nvml_atexit_registered = True
+
+    def restore():
+        _openfocus_gpu._nvml_state = prev_state
+        _openfocus_gpu._nvml_atexit_registered = prev_atexit
+
+    return restore
+
+
+def test_nvml_pci_address_selects_the_addressed_card(monkeypatch):
+    from types import SimpleNamespace
+    from fusion_methods import _openfocus_gpu
+
+    gib = 1024 ** 3
+    cards = [('Fake RTX PRO', 8 * gib, 6 * gib, b'0000:01:00.0'),
+             ('Fake RTX PRO', 8 * gib, 3 * gib, b'0000:02:00.0')]
+    lib, calls = _nvml_card_lib(cards)
+    restore = _install_fake_nvml(monkeypatch, lib)
+    dev = SimpleNamespace(name='Fake RTX PRO', global_mem_size=8 * gib)
+    try:
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 1, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(dev) == (6 * gib, 8 * gib)
+        # The session is reused and the other address picks the other card.
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 2, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(dev) == (3 * gib, 8 * gib)
+        assert calls['init'] == 1 and calls['pci'] == 2
+    finally:
+        restore()
+
+
+def test_nvml_ambiguous_cards_reject_without_identifier(monkeypatch):
+    from types import SimpleNamespace
+    from fusion_methods import _openfocus_gpu
+
+    gib = 1024 ** 3
+    dev = SimpleNamespace(name='Fake RTX PRO', global_mem_size=8 * gib)
+    try:
+        # No identifier: two identical-name cards stay ambiguous and the
+        # probe rejects instead of reporting the other card's free memory.
+        cards = [('Fake RTX PRO', 8 * gib, 6 * gib, b'0000:01:00.0'),
+                 ('Fake RTX PRO', 8 * gib, 3 * gib, b'0000:02:00.0')]
+        lib, calls = _nvml_card_lib(cards)
+        restore = _install_fake_nvml(monkeypatch, lib)
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: None, raising=False)
+        assert _openfocus_gpu._nvml_free_vram(dev) is None
+        assert calls['pci'] == 0
+        restore()
+        # An explicit address resolving to a different card is a conflict:
+        # the name match must not guess.
+        cards2 = [('Fake RTX PRO', 8 * gib, 6 * gib, b'0000:01:00.0'),
+                  ('Fake RTX PRO', 16 * gib, 9 * gib, b'0000:02:00.0')]
+        lib2, _ = _nvml_card_lib(cards2)
+        restore2 = _install_fake_nvml(monkeypatch, lib2)
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 2, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(dev) is None
+        restore2()
+    finally:
+        restore()
+
+
+def test_nvml_old_library_falls_back_to_unique_match(monkeypatch):
+    from types import SimpleNamespace
+    from fusion_methods import _openfocus_gpu
+
+    gib = 1024 ** 3
+    try:
+        # Identical cards and a library without the v2 entry: enumeration
+        # stays ambiguous even with an address present.
+        cards = [('Fake RTX PRO', 8 * gib, 6 * gib, b'0000:01:00.0'),
+                 ('Fake RTX PRO', 8 * gib, 3 * gib, b'0000:02:00.0')]
+        lib, calls = _nvml_card_lib(cards, by_pci=False)
+        restore = _install_fake_nvml(monkeypatch, lib)
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 1, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(SimpleNamespace(
+            name='Fake RTX PRO', global_mem_size=8 * gib)) is None
+        assert calls['pci'] == 0
+        restore()
+        # Different totals disambiguate the enumeration without the v2 entry.
+        cards2 = [('Fake RTX PRO', 8 * gib, 6 * gib, b'0000:01:00.0'),
+                  ('Fake RTX PRO', 16 * gib, 9 * gib, b'0000:02:00.0')]
+        lib2, _ = _nvml_card_lib(cards2, by_pci=False)
+        restore2 = _install_fake_nvml(monkeypatch, lib2)
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 1, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(SimpleNamespace(
+            name='Fake RTX PRO', global_mem_size=16 * gib)) == (9 * gib, 16 * gib)
+        restore2()
+    finally:
+        restore()
+
+
+def test_nvml_pci_total_slack_accepts_reporting_diff(monkeypatch):
+    from types import SimpleNamespace
+    from fusion_methods import _openfocus_gpu
+
+    gib, mib = 1024 ** 3, 1024 ** 2
+    dev = SimpleNamespace(name='Fake RTX PRO', global_mem_size=8 * gib)
+    try:
+        # NVML and OpenCL can report different totals for the same card; a
+        # 100 MiB difference is inside max(64 MiB, 2%) and the card is kept.
+        cards = [('Fake RTX PRO', 8 * gib - 100 * mib, 5 * gib, b'0000:01:00.0')]
+        lib, _ = _nvml_card_lib(cards)
+        restore = _install_fake_nvml(monkeypatch, lib)
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 1, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(dev) == (5 * gib, 8 * gib - 100 * mib)
+        restore()
+        # A 2 GiB same-name difference exceeds the slack: a conflict, not a
+        # reporting artifact, so the probe rejects instead of guessing.
+        cards2 = [('Fake RTX PRO', 6 * gib, 5 * gib, b'0000:01:00.0')]
+        lib2, _ = _nvml_card_lib(cards2)
+        restore2 = _install_fake_nvml(monkeypatch, lib2)
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 1, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(dev) is None
+        restore2()
+    finally:
+        restore()
+
+
+def test_nvml_pci_lookup_failure_retries_and_recovers(monkeypatch):
+    from types import SimpleNamespace
+    from fusion_methods import _openfocus_gpu
+
+    gib = 1024 ** 3
+    cards = [('Fake RTX PRO', 8 * gib, 6 * gib, b'0000:01:00.0'),
+             ('Fake RTX PRO', 8 * gib, 3 * gib, b'0000:02:00.0')]
+    dev = SimpleNamespace(name='Fake RTX PRO', global_mem_size=8 * gib)
+    try:
+        # A transient lookup failure tears the session down and the retry
+        # resolves the addressed card.
+        lib, calls = _nvml_card_lib(cards, pci_failures=1)
+        restore = _install_fake_nvml(monkeypatch, lib)
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 2, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(dev) == (3 * gib, 8 * gib)
+        assert calls['init'] == 2 and calls['shutdown'] == 1 and calls['pci'] == 2
+        restore()
+        # A persistent failure rejects after both attempts.
+        lib2, calls2 = _nvml_card_lib(cards, pci_failures=99)
+        restore2 = _install_fake_nvml(monkeypatch, lib2)
+        monkeypatch.setattr(_openfocus_gpu, '_opencl_pci_address',
+                            lambda d: (0, 2, 0, 0), raising=False)
+        assert _openfocus_gpu._nvml_free_vram(dev) is None
+        assert calls2['init'] == 2 and calls2['pci'] == 2
+        restore2()
+    finally:
+        restore()

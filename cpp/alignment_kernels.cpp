@@ -387,6 +387,63 @@ void of_align_down_half_rows_cpp(
     }
 }
 
+void of_align_blur5_cpp(const ArrayView& src, const ArrayView& dst) {
+    const int64_t h = src.shape[0], w = src.shape[1];
+    const auto* input = static_cast<const uint16_t*>(src.data);
+    auto* output = static_cast<uint16_t*>(dst.data);
+    std::vector<uint32_t> row(w + 4);
+    auto reflect = [h](int64_t y) {
+        return y < 0 ? -y : (y >= h ? 2 * h - 2 - y : y);
+    };
+    for (int64_t y = 0; y < h; ++y) {
+        const auto* a = input + reflect(y - 2) * src.stride[0];
+        const auto* b = input + reflect(y - 1) * src.stride[0];
+        const auto* c = input + y * src.stride[0];
+        const auto* d = input + reflect(y + 1) * src.stride[0];
+        const auto* e = input + reflect(y + 2) * src.stride[0];
+        for (int64_t x = 0; x < w; ++x) {
+            const int64_t i = x * src.stride[1];
+            row[x + 2] = a[i] + e[i] + 4u * (b[i] + d[i]) + 6u * c[i];
+        }
+        row[0] = row[4];
+        row[1] = row[3];
+        row[w + 2] = row[w];
+        row[w + 3] = row[w - 1];
+        auto* dest = output + y * dst.stride[0];
+        for (int64_t x = 0; x < w; ++x) {
+            const uint32_t sum = row[x] + row[x + 4] + 4u * (row[x + 1] + row[x + 3]) + 6u * row[x + 2];
+            dest[x * dst.stride[1]] = static_cast<uint16_t>((sum + 128u) >> 8);
+        }
+    }
+}
+
+void of_align_sample_gradient_cpp(
+    const ArrayView& image, const float* u, const float* v, int64_t n, double* out
+) {
+    const auto* src = static_cast<const uint16_t*>(image.data);
+    auto sample = [&](float x, float y) -> double {
+        if (!(x >= 0 && x < image.shape[1] && y >= 0 && y < image.shape[0])) return 0.;
+        int32_t ix, jx, iy, jy;
+        uint32_t fx, fy;
+        bool invalid;
+        axis_sample(x, image.shape[1], ix, jx, fx, invalid);
+        axis_sample(y, image.shape[0], iy, jy, fy, invalid);
+        const auto* a = src + iy * image.stride[0];
+        const auto* b = src + jy * image.stride[0];
+        const int64_t lo = ix * image.stride[1], hi = jx * image.stride[1];
+        const uint32_t top = a[lo] * (256u - fx) + a[hi] * fx;
+        const uint32_t bottom = b[lo] * (256u - fx) + b[hi] * fx;
+        // Keep the fractional intensity until after the central differences.
+        return (top * (256u - fy) + bottom * fy) / 65536.;
+    };
+    for (int64_t i = 0; i < n; ++i) {
+        const float x = u[i], y = v[i];
+        out[i] = sample(x, y);
+        out[n + i] = (sample(x + 1.f, y) - sample(x - 1.f, y)) * .5;
+        out[2 * n + i] = (sample(x, y + 1.f) - sample(x, y - 1.f)) * .5;
+    }
+}
+
 void of_align_fast_downsize_u16_rows_cpp(
     const ArrayView& img, const ArrayView& out, int64_t oy_start, int64_t oy_stop
 ) {
@@ -936,20 +993,8 @@ void of_align_score_grid_4d_slice_cpp(
         const float p0c_k = p08_k;
         const float p1c_k = p18_k;
 
-        const float c_u = (tx0 - (cx_k * p18_k)) - (cy_k * p0c_k);
-        const float c_v = (ty0 - (cy_k * p1c_k)) - (cx_k * p08_k);
-
-        const float aux0 = p18_k * x_lo, aux1 = p18_k * x_hi;
-        const float buy0 = p0c_k * y_lo, buy1 = p0c_k * y_hi;
-        const float u_lo = ((aux0 < aux1 ? aux0 : aux1) + (buy0 < buy1 ? buy0 : buy1)) + c_u;
-        const float u_hi = ((aux0 > aux1 ? aux0 : aux1) + (buy0 > buy1 ? buy0 : buy1)) + c_u;
-
-        const float avx0 = p1c_k * x_lo, avx1 = p1c_k * x_hi;
-        const float bvy0 = p08_k * y_lo, bvy1 = p08_k * y_hi;
-        const float v_lo = ((avx0 < avx1 ? avx0 : avx1) + (bvy0 < bvy1 ? bvy0 : bvy1)) + c_v;
-        const float v_hi = ((avx0 > avx1 ? avx0 : avx1) + (bvy0 > bvy1 ? bvy0 : bvy1)) + c_v;
-
-        if (!(u_hi >= 0.0f && u_lo < wf && v_hi >= 0.0f && v_lo < hf)) {
+        if (!alignment_grid_overlaps(x_lo, x_hi, y_lo, y_hi, cx_k, cy_k, tx0, ty0,
+                                     p08_k, p18_k, wf, hf)) {
             continue;
         }
 

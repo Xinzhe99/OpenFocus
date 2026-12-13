@@ -260,7 +260,7 @@ def _dtcwt_prefetch_slots(images, has_lazy: bool, execution_plan) -> int:
 
 def _iter_prefetched_frames(images, indices, slots: int, should_cancel):
     from core.registration import carry_warp_accelerator
-    from fusion_methods._openfocus_gpu import _iter_prefetched
+    from fusion_methods import _frame_prefetch
     scratch = capture_scratch()
 
     @carry_warp_accelerator
@@ -268,8 +268,8 @@ def _iter_prefetched_frames(images, indices, slots: int, should_cancel):
         check_cancel(cancelled)
         return run_with_scratch(scratch, resolve_uncached, images[indices[pos]], cancelled)
 
-    pref = _iter_prefetched(indices, _decode, enabled=slots > 0 and len(indices) > 1,
-                            should_cancel=should_cancel, max_in_flight=max(1, min(2, slots)))
+    pref = _frame_prefetch._iter_prefetched(indices, _decode, enabled=slots > 0 and len(indices) > 1,
+                                            should_cancel=should_cancel, max_in_flight=max(1, min(2, slots)))
     try:
         for pos, image in pref:
             yield indices[pos], image

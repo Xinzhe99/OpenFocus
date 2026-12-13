@@ -67,16 +67,18 @@ def _synthetic_stack(shape, dtype, *, count=4, bgr_rev=False, seed=42):
 ])
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
 @pytest.mark.parametrize('disable_bg', [False, True])
-def test_cpp_openfocus_a_matches_numba(monkeypatch, shape, bgr_rev, dtype, disable_bg):
+@pytest.mark.parametrize('radius', [7, 8, 9])
+def test_cpp_openfocus_a_matches_numba(monkeypatch, shape, bgr_rev, dtype, disable_bg, radius):
     from fusion_methods import openfocus_a
 
     _require_native()
     frames = _synthetic_stack(shape, dtype, count=4, bgr_rev=bgr_rev, seed=101)
     if disable_bg:
         monkeypatch.setattr(openfocus_a, '_BACKGROUND_RAM_LIMIT_BYTES', 0)
-    out_cpp = openfocus_a.openfocus_a_impl(frames, thread_count=2)
+    options = dict(kernel_size=2 * radius + 1, thread_count=2, use_gpu=False)
+    out_cpp = openfocus_a.openfocus_a_impl(frames, **options)
     monkeypatch.setattr(_native, 'load_native', lambda: None)
-    out_nb = openfocus_a.openfocus_a_impl(frames, thread_count=2)
+    out_nb = openfocus_a.openfocus_a_impl(frames, **options)
     assert out_cpp.dtype == out_nb.dtype and out_cpp.shape == out_nb.shape
     assert int(np.abs(out_cpp.astype(np.int64) - out_nb.astype(np.int64)).max()) <= 1
 
@@ -118,7 +120,7 @@ def test_cpp_openfocus_b_matches_numba(monkeypatch, shape, bgr_rev, dtype, smoot
 
     _require_native()
     frames = _synthetic_stack(shape, dtype, count=5, bgr_rev=bgr_rev, seed=202)
-    kwargs = dict(thread_count=2, kernel_size=7, depth_smoothing=smoothing, feather=feather)
+    kwargs = dict(thread_count=2, kernel_size=7, depth_smoothing=smoothing, feather=feather, use_gpu=False)
     out_cpp = openfocus_bc.openfocus_b_impl(frames, **kwargs)
     monkeypatch.setattr(_native, 'load_native', lambda: None)
     out_nb = openfocus_bc.openfocus_b_impl(frames, **kwargs)
@@ -336,7 +338,7 @@ def test_cpp_table_rows_matches_numba(monkeypatch, dtype, shape, bgr_rev):
     (32, 64, True), (48, 97, True), (50, 101, True),
 ])
 def test_cpp_axis_plan_fill_matches_numba_exact(monkeypatch, src_len, dst_len, linear):
-    from fusion_methods import _openfocus_resample as resample
+    from fusion_methods import _openfocus_axes as resample
 
     _require_native()
     plan_cpp = resample._axis_plan(src_len, dst_len, linear=linear)
@@ -512,7 +514,8 @@ def test_cpp_tile_reduce_and_finalize_matches_fallback(monkeypatch, tile_dtype):
         np.testing.assert_allclose(out_cpp, out_fb, rtol=1e-5, atol=1e-3)
 
 
-def test_default_fusion_triggers_zero_numba_jit_when_native_loaded():
+def test_native_fusion_under_compiler_startup_budget():
+    _require_native()
     result = _run_py_subprocess('''
         import json
         import sys
@@ -524,31 +527,24 @@ def test_default_fusion_triggers_zero_numba_jit_when_native_loaded():
         policy.probe_resources = lambda *a, **k: policy.ResourceSnapshot(
             available_ram=4 * 1024 ** 3, total_ram=8 * 1024 ** 3,
             physical_cores=4, logical_cpus=4, cpu_limit=4, physical_cores_known=True,
+            process_commit_headroom=128 * 1024 ** 2,
         )
 
         from core.multi_focus_fusion import MultiFocusFusion
-        from fusion_methods import _depth_kernel, _openfocus_kernels, _openfocus_resample
-
-        frames = [np.random.default_rng(99).integers(0, 256, size=(64, 64, 3), dtype=np.uint8)
-                  for _ in range(3)]
+        from fusion_methods._depth_warmup import depth_cache_revision
+        from fusion_methods._openfocus_axes import half_gray_axes
+        assert depth_cache_revision() is None
+        rng = np.random.default_rng(99)
+        frames = [rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8) for _ in range(3)]
+        assert half_gray_axes(65, 67)[1].indices.shape == (33, 8)
         for algo in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
             out = MultiFocusFusion(algorithm=algo, use_gpu=False, exposure_match=True).fuse(frames, thread_count=2)
-            assert out.shape == (64, 64, 3)
-
-        print(json.dumps({
-            'axis_block': len(_depth_kernel.axis_block.signatures),
-            'resample_rows': len(_openfocus_resample._resample_rows.signatures),
-            'fill_half': len(_openfocus_resample._fill_half_axis.signatures),
-            'fill_linear': len(_openfocus_resample._fill_linear_axis.signatures),
-            'table_rows': len(_openfocus_kernels._nb_table_rows.signatures),
-            'image_kernels_loaded': 'utils._image_kernels' in sys.modules,
-        }))
+            assert out.shape == (64, 64, 3) and out.std() > 1
+        print(json.dumps([name for name in ('numba', 'fusion_methods._depth_kernel', 'utils._image_kernels')
+                          if name in sys.modules]))
     ''')
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(result.stdout.splitlines()[-1]) == {
-        'axis_block': 0, 'resample_rows': 0, 'fill_half': 0,
-        'fill_linear': 0, 'table_rows': 0, 'image_kernels_loaded': False,
-    }
+    assert json.loads(result.stdout.splitlines()[-1]) == []
 
 
 def test_import_openfocus_kernels_defers_numba_and_depth_kernel():

@@ -1884,7 +1884,8 @@ def _crop_cached_frame(cache, target_frame, x, y, width, height, channels, borro
     return crop if borrow else _copy_region_pixels(crop, should_cancel)
 
 
-def _try_resolve_region_direct(frame, x, y, width, height, *, channels=None, should_cancel=None, borrow=False):
+def _try_resolve_region_direct(frame, x, y, width, height, *, channels=None, should_cancel=None, borrow=False,
+                               tile_mask=None):
     from core import frame_resolution_cache as _resolution_cache
     from core import openfocus_alignment as _oa
     from core.registration import PerspectiveWarp, _ORIGINAL_PERSPECTIVE_CALL, _merge_cancel_callbacks
@@ -1902,6 +1903,11 @@ def _try_resolve_region_direct(frame, x, y, width, height, *, channels=None, sho
     _check_resolution_cancel(should_cancel)
     if target is not frame and (cached := _crop_cached_frame(cache, target, tx, ty, tw, th, tc, borrow, should_cancel)) is not None:
         return cached
+    if tile_mask is not None and not (
+            type(target) is ProcessedFrame and isinstance(target.processor, partial)
+            and target.processor.func is _oa._ORIGINAL_APPLY_ALIGNMENT
+            and target.processor.keywords.get('interpolation') == 'lanczos'):
+        return None
     if is_direct_rgb_tiff(target):
         return _read_direct_rgb_tiff_region(target, tx, ty, tw, th, channels=tc, should_cancel=should_cancel)
     if _is_uncompressed_contiguous_linear_dng(target) and (
@@ -1933,7 +1939,8 @@ def _try_resolve_region_direct(frame, x, y, width, height, *, channels=None, sho
         region = target_obj.warp_region(target.source, tx, ty, tw, th, channels=tc, should_cancel=should_cancel)
     elif kind == 'alignment' and processor.func is _oa.apply_alignment and _oa.apply_alignment is _oa._ORIGINAL_APPLY_ALIGNMENT:
         region = _oa.apply_alignment_region(target.source, target_obj, tx, ty, tw, th, channels=tc, interpolation=interp,
-                                            should_cancel=_merge_cancel_callbacks(should_cancel, proc_cancel))
+                                            should_cancel=_merge_cancel_callbacks(should_cancel, proc_cancel),
+                                            tile_mask=tile_mask)
     elif kind == 'translation' and processor.func is _oa.apply_translation and _oa.apply_translation is _oa._ORIGINAL_APPLY_TRANSLATION:
         region = _oa.apply_translation_region(target.source, target_obj, tx, ty, tw, th, channels=tc,
                                               should_cancel=_merge_cancel_callbacks(should_cancel, proc_cancel))
@@ -1941,6 +1948,36 @@ def _try_resolve_region_direct(frame, x, y, width, height, *, channels=None, sho
         return None
     _check_resolution_cancel(should_cancel)
     return region
+
+
+def resolve_active_tiles(frame, tiles, tile_size, should_cancel):
+    """Borrow cached pixels or resample contributing tiles without caching a partial frame."""
+    from core import frame_resolution_cache
+    from core.registration import _merge_cancel_callbacks
+
+    cache = frame_resolution_cache.current()
+    if (type(frame) is not ProcessedFrame or not getattr(cache, 'read_only', False)
+            or frame.shape[0] < 16 or frame.shape[2:] != (3,)
+            or frame.dtype not in (np.uint8, np.uint16) or tiles.all()):
+        return None
+    should_cancel = _merge_cancel_callbacks(should_cancel, frame.should_cancel)
+    exposure = frame.processor if type(frame.processor) is _ExposureGain else None
+    if exposure is not None:
+        if (hit := cache.get(frame, should_cancel=should_cancel)) is not None:
+            return hit
+        # The depth pass must already have measured the entire aligned frame.
+        if exposure.gain is None or exposure.normalize:
+            return None
+        frame = frame.source
+    h, w = frame.shape[:2]
+    mask = np.ascontiguousarray(tiles, dtype=np.bool_).view(np.uint8)
+    pixels = _try_resolve_region_direct(frame, 0, 0, w, h, should_cancel=should_cancel,
+                                        borrow=True, tile_mask=(mask, tile_size))
+    if pixels is None or exposure is None:
+        return pixels
+    from core.resource_policy import require_memory
+    require_memory(pixels.nbytes + _exposure_workspace_bytes(frame))
+    return exposure._apply(pixels, should_cancel)
 
 
 def read_rgb_tiff_rows(frame, y0, y1, dest_buf, *, should_cancel=None):
@@ -2092,6 +2129,11 @@ def exposure_frames(frames, gains, should_cancel=None, *, normalize=False):
 
 def _matched_strip(strip, gain):
     from utils.image_utils import apply_exposure_gain, normalize_fuse_input, quantize_fuse_output
+    if strip.dtype == np.uint8:
+        # Truncating a gain just below one darkens every nonzero sample.
+        adjusted = apply_exposure_gain(strip.astype(np.float32), gain, copy=False)
+        np.rint(adjusted, out=adjusted)
+        return adjusted.astype(np.uint8)
     if strip.dtype == np.uint16:
         normalized, _ = normalize_fuse_input([strip])
         adjusted = apply_exposure_gain(normalized[0], gain)

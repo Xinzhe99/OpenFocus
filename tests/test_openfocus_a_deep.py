@@ -24,7 +24,8 @@ def _burt_numerator(plane, shape, level):
 
 
 @pytest.mark.parametrize('shape,radius', [((1, 1), 64), ((1, 17), 64), ((23, 1), 64),
-                                          ((32, 34), 1), ((41, 39), 32)])
+                                          ((32, 34), 1), ((41, 39), 32), ((21, 31), 7),
+                                          ((81, 95), 7), ((125, 131), 9), ((259, 273), 50)])
 def test_a_streamed_rows_match_exact_burt_response(shape, radius):
     from fusion_methods._openfocus_kernels import select_rows
 
@@ -41,11 +42,15 @@ def test_a_streamed_rows_match_exact_burt_response(shape, radius):
 
     expected = np.zeros(shape, np.int64)
     plane = gray.astype(np.int64)
-    for level in range(int(np.floor(np.log2(radius))) + 3):
+    full = int(np.log2(radius)) + 3
+    for level in range(int(np.ceil(np.log2(radius))) + 3):
         padded = np.pad(plane, ((0, plane.shape[0] % 2), (0, plane.shape[1] % 2)), mode='edge')
         reduced = (padded[::2, ::2] + padded[1::2, ::2]
                    + padded[::2, 1::2] + padded[1::2, 1::2]) // 4
         laplacian = np.abs(plane * 16 - _burt_numerator(reduced, plane.shape, 1))
+        if level == full:
+            weight = round(2048 * np.log2(radius / (1 << (full - 3))))
+            laplacian = (laplacian * weight + 1024) // 2048
         if level == 0:
             expected += laplacian
         else:

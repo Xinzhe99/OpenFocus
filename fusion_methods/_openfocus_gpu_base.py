@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import atexit
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
-import contextvars
 from dataclasses import replace
 import hashlib
 import math
@@ -13,12 +11,13 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import NamedTemporaryFile
-from threading import Event, Lock
+from threading import Lock
 
 import cv2
 import numpy as np
 
 from core.frame_storage import async_upload_view
+from fusion_methods import _frame_prefetch
 from fusion_methods._cpu_common import gf_bounds, reflect_span
 from fusion_methods.dct import _ensure_color_image
 from fusion_methods.openfocus_ab import _check_cancel
@@ -516,29 +515,6 @@ def _build_filter_program(cl, device, context, extra_source, *, options=None):
     return program, tiled
 
 
-def _bounded_prefetch(host_budget: int, host_staging: int, frame_bytes: int, count: int, slot_cap: int, thread_count) -> int:
-    if count < 2 or thread_count == 1 or frame_bytes <= 0 or host_staging + frame_bytes > host_budget:
-        return 0
-    return max(0, min(slot_cap, int(max(0, int(host_budget) - int(host_staging)) // int(frame_bytes)), int(count) - 1))
-
-
-def _prefetch_window_impl(host_budget: int, host_staging: int, frame_bytes: int, count: int,
-                          *, max_slots: int = 3, thread_count=None) -> int:
-    if thread_count is None:
-        from fusion_methods._openfocus_execution import _current
-        thread_count = getattr(_current.get(), 'thread_count', None)
-    slot_cap = min(int(max_slots), max(1, (os.cpu_count() or 2) // 2))
-    if thread_count is not None and thread_count > 0:
-        slot_cap = min(slot_cap, thread_count - 1)
-    return _bounded_prefetch(host_budget, host_staging, frame_bytes, count, slot_cap, thread_count)
-
-
-def _prefetch_slots_cap6(host_budget: int, host_staging: int, frame_bytes: int, count: int) -> int:
-    from fusion_methods._openfocus_execution import _current
-    tc = getattr(_current.get(), 'thread_count', None)
-    return _bounded_prefetch(host_budget, host_staging, frame_bytes, count, max(1, min(6, (os.cpu_count() or 2) // 2)), tc)
-
-
 def _wait_event(event, cancel=None) -> None:
     if cancel is not None:
         cancel()
@@ -631,124 +607,6 @@ class _PinnedUploader:
             self._dma_events[slot] = None
 
 
-def _read_ahead_item(items, index):
-    if index < len(items):
-        from core.frame_storage import read_ahead
-        from core.source_frames import mapped_pixels
-        try:
-            pixels = mapped_pixels(items[index])
-            if pixels is not None:
-                read_ahead(pixels)
-        except Exception:
-            get_logger(__name__).debug('frame read-ahead hint failed', exc_info=True)
-
-
-def _iter_prefetched_pool(keys, prepare_item_fn, *, slots: int, max_workers: int,
-                          should_cancel=None, timing_pipeline=None, on_yield=None, use_native_limit: bool = True):
-    """Prepare up to ``slots`` items ahead in a bounded, cancellable thread pool.
-
-    The consumer (the GPU frame loop) keeps running while workers decode the
-    next items, so decode of frame k+1 overlaps compute of frame k. The window
-    never exceeds the slot count, and closing the iterator cancels pending work.
-    """
-    total = len(keys)
-    if total == 0:
-        return
-    if slots <= 0 or total < 2:
-        for pos, key in enumerate(keys):
-            _check_cancel(should_cancel)
-            result = prepare_item_fn(pos, key, should_cancel)
-            _check_cancel(should_cancel)
-            if on_yield is not None:
-                on_yield(pos, key)
-            yield key, result
-            del result
-        return
-
-    from core.source_frames import source_tiff_workers
-    from fusion_methods._openfocus_execution import _worker_native_limit
-    stop = Event()
-    cancelled = lambda: stop.is_set() or (should_cancel is not None and should_cancel())  # noqa: E731
-    wrapped = timing_pipeline.wrap_producer(prepare_item_fn) if timing_pipeline is not None else prepare_item_fn
-    workers = min(slots, max_workers)
-    # Frames already decode in parallel across workers. Two strip-decode threads
-    # per frame is where the codec pool engages without oversubscribing the
-    # cores; one would disable the parallel strip reader entirely.
-    inner_tiff = min(2, max(1, (os.cpu_count() or 2) // max(1, workers))) if workers > 1 else None
-
-    def run_item(pos, key):
-        with source_tiff_workers(inner_tiff):
-            return wrapped(pos, key, cancelled)
-
-    submit_item = lambda pool, pos, key: pool.submit(contextvars.copy_context().run, run_item, pos, key)  # noqa: E731
-    _check_cancel(should_cancel)
-    pool_kw = {'max_workers': workers, **({'initializer': _worker_native_limit} if use_native_limit else {})}
-    with ThreadPoolExecutor(**pool_kw) as pool:
-        pending, next_pos = deque(), 0
-        try:
-            while next_pos < min(slots, total):
-                pending.append((next_pos, keys[next_pos], submit_item(pool, next_pos, keys[next_pos])))
-                next_pos += 1
-            while pending:
-                pos, key, future = pending[0]
-                while not future.done():
-                    _check_cancel(should_cancel)
-                    if timing_pipeline is not None:
-                        with timing_pipeline.wait_scope():
-                            wait((future,), timeout=0.05)
-                    else:
-                        wait((future,), timeout=0.05)
-                _check_cancel(should_cancel)
-                pending.popleft()
-                result = future.result()
-                if on_yield is not None:
-                    on_yield(pos, key)
-                while next_pos < total and len(pending) < slots:
-                    pending.append((next_pos, keys[next_pos], submit_item(pool, next_pos, keys[next_pos])))
-                    next_pos += 1
-                yield key, result
-                del result
-        finally:
-            stop.set()
-            for _, _, future in pending:
-                future.cancel()
-
-
-def _iter_prefetched(items, prepare_fn, *, enabled: bool, should_cancel=None, max_in_flight: int = 1, read_ahead_mask=None):
-    from core.registration import deferred_alignment_pipeline
-    from fusion_methods._openfocus_execution import _current
-
-    total = len(items)
-    if total == 0:
-        return
-    next_hint = 0
-
-    def hint_next(_pos, index):
-        nonlocal next_hint
-        if next_hint > index:
-            return
-        next_hint = index + 1
-        if read_ahead_mask is not None:
-            while next_hint < total and not read_ahead_mask[next_hint]:
-                next_hint += 1
-        _read_ahead_item(items, next_hint)
-
-    job = _current.get() if enabled else None
-    slots = max(0, min(int(max_in_flight), total - 1)) if (enabled and not (job is not None and job.thread_count == 1)) else 0
-    prep = lambda _pos, index, cancel: prepare_fn(index, items[index], cancel)  # noqa: E731
-    if slots <= 0 or total < 2:
-        yield from _iter_prefetched_pool(range(total), prep, slots=0, max_workers=1, should_cancel=should_cancel, on_yield=hint_next)
-        return
-    with deferred_alignment_pipeline() as timing_pipeline:
-        yield from _iter_prefetched_pool(range(total), prep, slots=slots, max_workers=3,
-                                         should_cancel=should_cancel, timing_pipeline=timing_pipeline, on_yield=hint_next)
-
-
-def _iter_prefetched_indices(indices, prepare_fn, *, slots: int, should_cancel=None):
-    yield from _iter_prefetched_pool(list(indices), lambda _pos, idx, cancel: prepare_fn(idx, cancel),
-                                     slots=slots, max_workers=6, should_cancel=should_cancel)
-
-
 def _device_cache_key(device):
     return (getattr(device, 'int_ptr', None), *(str(getattr(device, k, '')) for k in ('name', 'vendor', 'driver_version')),
             int(getattr(device, 'global_mem_size', 0)))
@@ -770,7 +628,9 @@ def _get_shared_context(cl, device):
         except TypeError:
             ctx = factory([device])
         owner._SHARED_CONTEXT = (key, real_cl, factory, device, ctx)
-        return ctx
+    if shared is not None and shared[-1] is not ctx:
+        _invalidate_shared_context(shared[-1])
+    return ctx
 
 
 def _invalidate_shared_context(context=None):
@@ -872,13 +732,19 @@ def _device_impl(cl):
     ranked = sorted(candidates, key=lambda item: _device_rank(item[1], item[0]), reverse=True)
     discrete = [device for index, device in ranked if _device_rank(device, index)[0]]
     if len(discrete) > 1:
+        from core import resource_policy
         free_vram_fn = _hook('_free_vram', _free_vram_impl)
         for device in discrete:
             try:
-                if free_vram_fn(device) is not None:
-                    return device
+                memory = free_vram_fn(device)
             except Exception:
                 _LOG.debug('OpenCL device VRAM probe skipped', exc_info=True)
+                continue
+            if memory is not None:
+                free, total = memory
+                snapshot = resource_policy.ResourceSnapshot(free_vram=free, total_vram=total)
+                if resource_policy.vram_budget(snapshot) > _WORKSPACE_RESERVE_BYTES:
+                    return device
     return ranked[0][1]
 
 
@@ -932,6 +798,9 @@ def _load_nvml_state_locked():
     get_handle.argtypes = (ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))
     get_name.argtypes = (ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint)
     get_mem.argtypes = (ctypes.c_void_p, ctypes.POINTER(_MemInfo))
+    get_by_pci = getattr(lib, 'nvmlDeviceGetHandleByPciBusId_v2', None)
+    if get_by_pci is not None:
+        get_by_pci.argtypes = (ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p))
     try:
         if init() != 0:
             return None
@@ -941,7 +810,7 @@ def _load_nvml_state_locked():
     if not getattr(owner, '_nvml_atexit_registered', False):
         atexit.register(_shutdown_nvml)
         owner._nvml_atexit_registered = True
-    owner._nvml_state = (shutdown, get_count, get_handle, get_name, get_mem, _MemInfo)
+    owner._nvml_state = (shutdown, get_count, get_handle, get_name, get_mem, _MemInfo, get_by_pci)
     return owner._nvml_state
 
 
@@ -950,20 +819,56 @@ def _match_vram(matches, name, free_bytes, total_bytes, target_name, target_tota
         matches.append((free_bytes, total_bytes))
 
 
+def _pci_bus_id(pci_address):
+    """Full 'domain:bus:device.function' BDF for the NVML PCI handle lookup.
+
+    NVML accepts the complete address only; a partial (AMD-style, domain-less)
+    topology is not promoted and falls back to the enumeration path.
+    """
+    domain, bus, slot, function = pci_address
+    if domain is None or not (0 <= bus <= 0xff and 0 <= slot <= 0x1f and 0 <= function <= 7):
+        return None
+    return f'{domain:04x}:{bus:02x}:{slot:02x}.{function:x}'.encode('ascii')
+
+
 def _nvml_free_vram_impl(device):
     import ctypes
     target_name, target_total = str(device.name).strip(), int(device.global_mem_size)
+    pci_address = _hook('_opencl_pci_address', _opencl_pci_address_impl)(device)
+    bus_id = _pci_bus_id(pci_address) if pci_address is not None else None
     with _nvml_lock:
         for _ in range(2):
             state = _load_nvml_state_locked()
             if state is None:
                 return None
-            _, get_count, get_handle, get_name, get_mem, mem_info_cls = state
+            _, get_count, get_handle, get_name, get_mem, mem_info_cls, get_by_pci = state
             try:
                 count = ctypes.c_uint()
                 if get_count(ctypes.byref(count)) != 0:
                     _shutdown_nvml_locked()
                     continue
+                if bus_id is not None and get_by_pci is not None:
+                    # An explicit PCI address resolves the card exactly. A
+                    # conflict (the addressed card is not the target) or a
+                    # lookup failure rejects instead of guessing among
+                    # identical-name adapters.
+                    handle, buf, info = (ctypes.c_void_p(), ctypes.create_string_buffer(256),
+                                         mem_info_cls())
+                    if (get_by_pci(bus_id, ctypes.byref(handle)) != 0
+                            or get_name(handle, buf, len(buf)) != 0
+                            or get_mem(handle, ctypes.byref(info)) != 0):
+                        _shutdown_nvml_locked()
+                        continue
+                    name = buf.value.decode('utf-8', errors='replace').strip()
+                    total = int(info.total)
+                    # NVML and OpenCL can report different totals for the same
+                    # card (535 MiB apart on a 47 GiB Blackwell), so the PCI
+                    # branch allows a relative slack; a genuinely different
+                    # card differs by far more.
+                    slack = max(64 * 1024 * 1024, target_total // 50)
+                    if name != target_name or abs(total - target_total) > slack:
+                        return None
+                    return (int(info.free), total)
                 matches, buf, info = [], ctypes.create_string_buffer(256), mem_info_cls()
                 for idx in range(count.value):
                     handle = ctypes.c_void_p()
@@ -1399,6 +1304,10 @@ def _get_buffer_pool(cl, context, device=None):
     real_cl = getattr(cl, '_cl', cl)
     owner = _state_owner()
     with _context_lock:
+        # A concurrent device switch can retire this context during compilation.
+        shared = getattr(owner, '_SHARED_CONTEXT', None)
+        if shared is None or shared[-1] is not context:
+            return None
         pools = getattr(owner, '_BUFFER_POOLS', None)
         if pools is None:
             pools = owner._BUFFER_POOLS = {}
@@ -1498,13 +1407,13 @@ def _admit_workspace(device, snapshot, host_budget, staging, need, largest, labe
 
 
 def _compute_ping_pong(device, count, need, upload_bytes, limit, host_budget,
-                       staging, source_peak, *, cap6=False, enabled=True):
+                       staging, source_peak, *, max_slots=3, enabled=True):
     unified_memory = device.host_unified_memory
     prefetch_budget = host_budget - need if unified_memory else host_budget
     if not enabled:
         return prefetch_budget, 0, False
-    fn = _prefetch_slots_cap6 if cap6 else _hook('_prefetch_window', _prefetch_window_impl)
-    prefetch_slots = fn(prefetch_budget, staging, source_peak, count)
+    prefetch_slots = _frame_prefetch.prefetch_window(prefetch_budget, staging, source_peak, count,
+                                                     max_slots=max_slots)
     ping_pong = (
         count >= 2 and (need + upload_bytes) <= limit
         and (staging + prefetch_slots * source_peak + 2 * upload_bytes

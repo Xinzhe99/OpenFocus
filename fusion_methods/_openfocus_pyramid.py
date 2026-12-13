@@ -667,8 +667,10 @@ def _compute_prefetch_slots(frames, shape, img_resize, source_codes_fn,
     from core import resource_policy
     from core.multi_focus_fusion import memory_budget_bytes
     from core.source_frames import frame_resolution_bytes
-    from fusion_methods._openfocus_gpu import _prefetch_window
+    from fusion_methods import _frame_prefetch
 
+    if _frame_prefetch._row_parallel_warp(frames):
+        return 0
     host_budget = min(memory_budget_bytes(), resource_policy.ram_ceiling(resource_policy.probe_memory()))
     samples = prod(shape)
     per_slot = max(
@@ -679,7 +681,7 @@ def _compute_prefetch_slots(frames, shape, img_resize, source_codes_fn,
     unique_rolling = [rolling[1]] if stream_raw_l0 else (rolling or ())
     planes = [*accumulators, *maxima, coarsest, *unique_rolling, workspace, winner]
     fixed_host = per_slot + sum(plane.nbytes for plane in planes if plane is not None)
-    return _prefetch_window(host_budget, fixed_host, per_slot, len(frames), max_slots=2)
+    return _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, len(frames), max_slots=2)
 
 
 def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_callback=None,
@@ -769,7 +771,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     if progress_callback is not None:
         progress_callback(0, total)
 
-    from fusion_methods._openfocus_gpu import _iter_prefetched
+    from fusion_methods import _frame_prefetch
     slots = _compute_prefetch_slots(frames, shape, img_resize, _source_codes, accumulators, maxima,
                                     coarsest, rolling, workspace, winner, stream_raw_l0)
 
@@ -778,8 +780,8 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
         with without_source_cache_growth():
             return _source_codes(frame, img_resize, cancelled)
 
-    prepared_iter = _iter_prefetched(frames, prepare_pyramid_source, enabled=slots > 0,
-                                     should_cancel=should_cancel, max_in_flight=max(1, slots))
+    prepared_iter = _frame_prefetch._iter_prefetched(frames, prepare_pyramid_source, enabled=slots > 0,
+                                                     should_cancel=should_cancel, max_in_flight=max(1, slots))
     fine = None
     win_nd = _as_ndarray(winner)
     raw_native = native if use_native_pyr else None

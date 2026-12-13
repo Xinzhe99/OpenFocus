@@ -312,8 +312,7 @@ def apply_proxy_geometry_ops(
                 scale = np.float32(255.0 / 65535.0) if cur.dtype == np.uint16 else np.float32(1.0)
                 cur = cur.astype(np.float32) * scale
             if payload.gain != 1.0:
-                from utils.image_utils import apply_exposure_gain
-                cur = apply_exposure_gain(cur, payload.gain)
+                cur = payload.preview(cur, is_display=False, linear_metadata=None)
             cur_full_h, cur_full_w = int(out_shape[0]), int(out_shape[1])
         else:
             return None

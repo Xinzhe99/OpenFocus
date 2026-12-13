@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from scipy.ndimage import median_filter
 
+from fusion_methods import _frame_prefetch
 from fusion_methods._openfocus_gpu_base import (
     _WORKSPACE_RESERVE_BYTES,
     GpuBase,
@@ -15,8 +16,6 @@ from fusion_methods._openfocus_gpu_base import (
     _admit_workspace,
     _check_float_frame,
     _compute_ping_pong,
-    _iter_prefetched_indices,
-    _prefetch_slots_cap6,
     _prepare_resized_f32,
     _release_buffers,
     _source_staging_bytes_common,
@@ -300,7 +299,7 @@ class GpuDct(GpuBase):
         cancel_fn = lambda: _check_cancel(should_cancel)  # noqa: E731
         try:
             prefetch_budget, prefetch_slots, ping_pong = _compute_ping_pong(
-                self.device, count, need, src_bytes, limit, host_budget, staging, source_peak, cap6=True)
+                self.device, count, need, src_bytes, limit, host_budget, staging, source_peak, max_slots=6)
             src_bufs = tuple(self.cl.Buffer(self.ctx, self.mf.READ_ONLY, max(1, src_bytes)) for _ in range(2 if ping_pong else 1))
             max_var_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 4 * n_blocks))
             idx_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 4 * n_blocks))
@@ -308,7 +307,7 @@ class GpuDct(GpuBase):
                 uploader = _PinnedUploader(self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes)
 
             use_b8 = (block_size == 8) and bool(getattr(self, '_b8_local', False))
-            pass1_iter = _iter_prefetched_indices(range(count), prepare_upload, slots=prefetch_slots, should_cancel=should_cancel)
+            pass1_iter = _frame_prefetch._iter_prefetched_indices(range(count), prepare_upload, slots=prefetch_slots, should_cancel=should_cancel)
             ring = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
             for index, (h_src, ch, kind) in pass1_iter:
                 slot, src_buf, wait_upload, upload = ring.begin(index, h_src)
@@ -369,8 +368,8 @@ class GpuDct(GpuBase):
             out_buf = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, out_bytes))
             in_flight = True
             self.cl.enqueue_fill_buffer(self.q, out_buf, np.uint8(0) if is_u8_out else np.float32(0.0), 0, out_bytes)
-            pass3_slots = _prefetch_slots_cap6(prefetch_budget, staging, source_peak, len(active_indices))
-            pass3_iter = _iter_prefetched_indices(active_indices, prepare_upload, slots=pass3_slots, should_cancel=should_cancel)
+            pass3_slots = _frame_prefetch.prefetch_window(prefetch_budget, staging, source_peak, len(active_indices), max_slots=6)
+            pass3_iter = _frame_prefetch._iter_prefetched_indices(active_indices, prepare_upload, slots=pass3_slots, should_cancel=should_cancel)
             ring3, next_progress = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn), 0
             for step_pos, (index, (h_src, ch, kind)) in enumerate(pass3_iter):
                 slot, src_buf, wait_upload, upload = ring3.begin(step_pos, h_src)

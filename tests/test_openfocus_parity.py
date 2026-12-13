@@ -17,7 +17,8 @@ from core.registration import ImageRegistration, RegistrationCancelled, alignmen
 from fusion_methods import _openfocus_pyramid as pyr
 from fusion_methods import _openfocus_resample as resample
 from fusion_methods._depth_kernel import _pack_rows_T, _unpack_rows_T, axis_block
-from fusion_methods._openfocus_resample import _axis_plan, _fma_f32, _repeated_columns, half_gray, half_gray_axes
+from fusion_methods._openfocus_axes import _axis_plan, half_gray_axes
+from fusion_methods._openfocus_resample import _fma_f32, _repeated_columns, half_gray
 from fusion_methods.openfocus_a import openfocus_a_impl
 from fusion_methods.openfocus_depth import _filter
 from utils import align_cache

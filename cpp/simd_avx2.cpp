@@ -1,3 +1,4 @@
+#include "alignment_kernels.hpp"
 #include "simd_dispatch.hpp"
 #include "thread_scratch.hpp"
 
@@ -4279,20 +4280,8 @@ void align_score_grid_4d_packed_avx2(
         const float p0c_k = p08_k;
         const float p1c_k = p18_k;
 
-        const float c_u = (tx0 - (cx_k * p18_k)) - (cy_k * p0c_k);
-        const float c_v = (ty0 - (cy_k * p1c_k)) - (cx_k * p08_k);
-
-        const float aux0 = p18_k * x_lo, aux1 = p18_k * x_hi;
-        const float buy0 = p0c_k * y_lo, buy1 = p0c_k * y_hi;
-        const float u_lo = ((aux0 < aux1 ? aux0 : aux1) + (buy0 < buy1 ? buy0 : buy1)) + c_u;
-        const float u_hi = ((aux0 > aux1 ? aux0 : aux1) + (buy0 > buy1 ? buy0 : buy1)) + c_u;
-
-        const float avx0 = p1c_k * x_lo, avx1 = p1c_k * x_hi;
-        const float bvy0 = p08_k * y_lo, bvy1 = p08_k * y_hi;
-        const float v_lo = ((avx0 < avx1 ? avx0 : avx1) + (bvy0 < bvy1 ? bvy0 : bvy1)) + c_v;
-        const float v_hi = ((avx0 > avx1 ? avx0 : avx1) + (bvy0 > bvy1 ? bvy0 : bvy1)) + c_v;
-
-        if (!(u_hi >= 0.0f && u_lo < wf && v_hi >= 0.0f && v_lo < hf)) {
+        if (!alignment_grid_overlaps(x_lo, x_hi, y_lo, y_hi, cx_k, cy_k, tx0, ty0,
+                                     p08_k, p18_k, wf, hf)) {
             continue;
         }
 
@@ -6523,6 +6512,51 @@ void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int
     }
 }
 
+void lanczos4_interior_c3_u8_avx2(const uint8_t* src, int64_t sstep, const int16_t* xy,
+                                   const uint16_t* phase, const int16_t* wtab, const int* idx, int n,
+                                   uint8_t* out) {
+    const __m128i kHalf0 = _mm_setr_epi8(0, 3, 1, 4, 2, 5, -1, -1, 6, 9, 7, 10, 8, 11, -1, -1);
+    const __m128i kHalf1 = _mm_setr_epi8(4, 7, 5, 8, 6, 9, -1, -1, 10, 13, 11, 14, 12, 15, -1, -1);
+    const __m256i kWeights0 = _mm256_setr_epi8(
+        0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3,
+        4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7, 4, 5, 6, 7);
+    const __m256i kWeights1 = _mm256_setr_epi8(
+        8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11,
+        12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15, 12, 13, 14, 15);
+    for (int i0 = 0; i0 < n; i0 += 8) {
+        const int m = std::min(8, n - i0);
+        for (int j = 0; j < m; ++j) {
+            const int x1 = idx[i0 + j];
+            const uint8_t* s = src + (xy[2 * x1 + 1] - 3) * sstep + (xy[2 * x1] - 3) * 3;
+            const int16_t* w = wtab + static_cast<size_t>(phase[x1]) * 64;
+            __m256i acc0 = _mm256_setzero_si256();
+            __m256i acc1 = _mm256_setzero_si256();
+            for (int ky = 0; ky < 8; ++ky) {
+                const uint8_t* row = s + static_cast<int64_t>(ky) * sstep;
+                const __m256i px0 = _mm256_cvtepu8_epi16(
+                    _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(row)), kHalf0));
+                const __m256i px1 = _mm256_cvtepu8_epi16(
+                    _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(row + 8)), kHalf1));
+                const __m256i wv = _mm256_broadcastsi128_si256(
+                    _mm_loadu_si128(reinterpret_cast<const __m128i*>(w + ky * 8)));
+                acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(px0, _mm256_shuffle_epi8(wv, kWeights0)));
+                acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(px1, _mm256_shuffle_epi8(wv, kWeights1)));
+            }
+            const __m256i merged = _mm256_add_epi32(acc0, acc1);
+            const __m128i sum = _mm_add_epi32(_mm256_castsi256_si128(merged),
+                                              _mm256_extracti128_si256(merged, 1));
+            const __m128i q = _mm_srai_epi32(_mm_add_epi32(sum, _mm_set1_epi32(16384)), 15);
+            const __m128i p16 = _mm_packs_epi32(q, q);
+            const __m128i packed = _mm_packus_epi16(p16, p16);
+            const uint32_t v = static_cast<uint32_t>(_mm_cvtsi128_si32(packed));
+            uint8_t* d = out + static_cast<int64_t>(x1) * 3;
+            d[0] = static_cast<uint8_t>(v & 0xFFu);
+            d[1] = static_cast<uint8_t>((v >> 8) & 0xFFu);
+            d[2] = static_cast<uint8_t>((v >> 16) & 0xFFu);
+        }
+    }
+}
+
 namespace {
 
 constexpr int kStripBands = 4;
@@ -6732,6 +6766,7 @@ void ecc_prepare_level_row_avx2(const float*, const float*, const float*, int, i
 void ecc_ic_pass_all_in_row_p6_avx2(const float*, int, int, const float*, const float*, const float*, int, double, double, double, double, double, double, double, double&, double&, double&, double*) {}
 void ecc_ic_pass_all_in_row_p8_avx2(const float*, int, int, const float*, const float*, const float*, int, double, double, double, double, double, double, double, double, double, double&, double&, double&, double*) {}
 void lanczos4_interior_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*) {}
+void lanczos4_interior_c3_u8_avx2(const uint8_t*, int64_t, const int16_t*, const uint16_t*, const int16_t*, const int*, int, uint8_t*) {}
 void lanczos4_block_positions_avx2(const double*, int64_t, int64_t, int, int16_t*, uint16_t*) {}
 bool lanczos4_strips_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*) { return false; }
 
