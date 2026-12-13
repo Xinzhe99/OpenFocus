@@ -226,7 +226,7 @@ class _SlidingRawPrefetcher:
 
     def _decode_one(self, orig_frame):
         def _run():
-            with raw_proxy.raw_decode_openmp_scope(self._omp_workers):
+            with policy.reserve_decode_bytes(raw_proxy.estimate_raw_full_decode_bytes(orig_frame)), raw_proxy.raw_decode_openmp_scope(self._omp_workers):
                 return source_frames.resolve_frame(orig_frame, should_cancel=self._cancelled)
         return run_with_scratch(self._scratch, _run)
 
@@ -292,7 +292,7 @@ def _prepare_raw_prefetch_sources(frames, should_cancel, *, image_shape: Tuple[i
         max_depth = min(2 if (h * w >= 30_000_000 and use_gpu) else 3, max(1, int(requested_thread_count))) if requested_thread_count is not None else (2 if (h * w >= 30_000_000 and use_gpu) else 3)
         budget = memory_budget_bytes()
         slot_cost = max(per_slot + decode_workspace, 64 * 1024 * 1024)
-        depth = min(max_depth, len(targets), max(1, max(0, budget - min(512 * 1024 * 1024, budget // 4)) // slot_cost))
+        depth = min(max_depth, len(targets), max(1, max(0, budget - min(512 * 1024 * 1024, budget // 4)) // slot_cost), max(1, policy.available_decode_budget(policy.probe_memory()) // slot_cost))
         while depth > 1:
             try:
                 policy.require_memory(depth * max(slot_cost, 1), user_limit=budget)

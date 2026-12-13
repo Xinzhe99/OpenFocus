@@ -737,7 +737,7 @@ def test_native_demosaic_verdict_gates_and_decode_threads(tmp_path, monkeypatch)
         for cam in (("OpenFocus", "Linear RAW"), ("", "Camera"), ("Example", " ")):
             assert dev(a, cam=cam)[1] == [1] and rnd._verdicts == {}
 
-        # Env / DNG name / DNG flag / post-develop session gates
+        # Env opt-out only; DNG name/flag qualify now (first-frame verdict guards parity)
         for setting in ("env", "dng_name", "dng_flag"):
             with monkeypatch.context() as mp:
                 if setting == "env":
@@ -745,7 +745,8 @@ def test_native_demosaic_verdict_gates_and_decode_threads(tmp_path, monkeypatch)
                 gp = _write_native_dng(tifffile, tmp_path / ("g.dng" if setting == "dng_name" else "g.nef"),
                                        _mosaic_scene(40, 56, 1, black=(64,) * 4))
                 with rawpy.imread(str(gp)) as raw:
-                    assert rnd._plan_native(raw, gp, lk, is_dng=(setting == "dng_flag"), rawpy_module=rawpy) is None
+                    plan = rnd._plan_native(raw, gp, lk, is_dng=(setting == "dng_flag"), rawpy_module=rawpy)
+                    assert plan is None if setting == "env" else plan
         with rawpy.imread(str(a)) as raw:
             assert rnd._plan_native(raw, a, lk, is_dng=False, rawpy_module=rawpy)
             raw.postprocess(**lk)
