@@ -42,8 +42,7 @@ logger = get_logger(__name__)
 
 RAW_FORMATS = {
     '.3fr', '.arw', '.bay', '.cap', '.cr2', '.cr3', '.crw', '.dc2', '.dcr', '.dng', '.erf', '.fff', '.gpr', '.iiq', '.k25', '.kc2',
-    '.kdc', '.mdc', '.mef', '.mos', '.mrw', '.nef', '.nrw', '.orf', '.ori', '.pef', '.raf', '.raw', '.rdc', '.rw2', '.rwl', '.srf',
-    '.sr2', '.srw', '.sti', '.x3f',
+    '.kdc', '.mdc', '.mef', '.mos', '.mrw', '.nef', '.nrw', '.orf', '.ori', '.pef', '.raf', '.raw', '.rdc', '.rw2', '.rwl', '.srf', '.sr2', '.srw', '.sti', '.x3f',
 }
 _JPEG_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif')
 _TIFF_EXTENSIONS = ('.tif', '.tiff')
