@@ -887,8 +887,8 @@ class OutputManager:
 
     def _trim_history(self) -> None:
         window = self.window
-        while window.output_list.count() > self.MAX_HISTORY:
-            candidates = (row for row in range(window.output_list.count() - 1, -1, -1) if (rec := self.record_for_row(row)) is None or not rec.protected)
+        while window.output_list.count() > self.MAX_HISTORY or (window.output_list.count() > 1 and _export_guards.output_history_over_budget(window.fusion_results)):
+            candidates = (row for row in range(window.output_list.count() - 1, (1 if window.output_list.count() <= self.MAX_HISTORY else 0) - 1, -1) if (rec := self.record_for_row(row)) is None or not rec.protected)
             row = min(candidates, default=-1, key=lambda i: window.output_list.item(i).data(_OUTPUT_INSERTION_ROLE) or 0)
             if row == -1:
                 break

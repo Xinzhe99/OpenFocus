@@ -129,3 +129,81 @@ def test_write_record_cancellable_and_forwards_should_cancel(qapp, tmp_path, mon
     assert captured["worker"]["cancellable"] is True
     assert isinstance(captured["worker"]["progress"], PixelProgress)
     assert callable(captured["write"]["should_cancel"])
+
+def test_output_history_over_budget_single_frame_is_kept():
+    from utils import _export_guards
+    big = np.zeros((1024, 1024), np.uint8)
+    assert _export_guards.output_history_over_budget([big], limit_bytes=1024) is False
+
+
+def test_output_history_over_budget_dedupes_and_counts():
+    from utils import _export_guards
+    a = np.zeros((1024, 1024), np.uint8)
+    b = np.zeros((512, 512), np.uint8)
+    assert _export_guards.output_history_over_budget([a, a], limit_bytes=1024 * 1024 + 1) is False
+    assert _export_guards.output_history_over_budget([a, b], limit_bytes=1024 * 1024 + 1) is True
+    assert _export_guards.output_history_over_budget([a, b], limit_bytes=2 * 1024 * 1024) is False
+
+
+def test_output_history_over_budget_skips_mapped_frames(monkeypatch):
+    import core.frame_storage as frame_storage
+    from utils import _export_guards
+    monkeypatch.setattr(frame_storage, 'is_mapped_frame', lambda image: image.shape == (2, 2))
+    ram, mapped = np.zeros((1024, 1024), np.uint8), np.zeros((2, 2), np.uint8)
+    assert _export_guards.output_history_over_budget([ram, mapped], limit_bytes=1024) is False
+
+
+def test_trim_history_byte_budget_keeps_newest_and_protected(monkeypatch):
+    from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputManager, OutputRecord, _OUTPUT_INSERTION_ROLE
+    from utils import _export_guards
+    monkeypatch.setattr(_export_guards, 'output_history_ram_limit', lambda: 1024)
+
+    class _List:
+        def __init__(self, items): self._items = items
+        def count(self): return len(self._items)
+        def item(self, row): return self._items[row]
+        def takeItem(self, row): self._items.pop(row)
+
+    class _Item:
+        def __init__(self, record, insertion): self._record, self._insertion = record, insertion
+        def data(self, role): return self._record if role == OUTPUT_RECORD_ROLE else self._insertion
+
+    class _Manager:
+        MAX_HISTORY = 20
+        _trim_history = OutputManager._trim_history
+        _remove_row = OutputManager._remove_row
+        record_for_row = OutputManager.record_for_row
+        record_for_item = OutputManager.record_for_item
+
+        def __init__(self, window): self.window = window
+
+        def _forget_registration_previews(self, record): pass
+
+        def _evict_result_preview(self, image): pass
+
+        def update_output_count(self): pass
+
+    def _rows(insertions, kinds):
+        items, results = [], []
+        for i, (insertion, kind) in enumerate(zip(insertions, kinds)):
+            image = np.zeros((1024, 1024), np.uint8)
+            record = OutputRecord(output_id=f'r{i}', image=image, label='l', kind=kind)
+            items.append(_Item(record, insertion))
+            results.append(image)
+        return _Manager(SimpleNamespace(output_list=_List(items), fusion_results=results)), items
+
+    manager, items = _rows([3, 2, 1], ['fusion', 'fusion', 'fusion'])
+    manager._trim_history()
+    assert [item._insertion for item in items] == [3]
+    assert len(manager.window.fusion_results) == 1
+
+    manager, items = _rows([3, 2, 1], ['fusion', 'retouch', 'fusion'])
+    manager._trim_history()
+    assert [item._insertion for item in items] == [3, 2]
+    assert len(manager.window.fusion_results) == 2
+
+    manager, items = _rows([3, 2, 1], ['fusion', 'fusion', 'fusion'])
+    manager.MAX_HISTORY = 2
+    monkeypatch.setattr(_export_guards, 'output_history_ram_limit', lambda: 10 ** 12)
+    manager._trim_history()
+    assert [item._insertion for item in items] == [3, 2]

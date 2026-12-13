@@ -2,8 +2,12 @@
 
 import os
 
+import numpy as np
+
 JPEG_MAX_DIMENSION = 65500
 WEBP_MAX_DIMENSION = 16383
+OUTPUT_HISTORY_RAM_CAP_BYTES = 2 * 1024 ** 3
+OUTPUT_HISTORY_RAM_FLOOR_BYTES = 512 * 1024 ** 2
 
 _SMALL_EXPORT_BYTES = 16 * 1024 ** 2
 _ADMISSION_SAFETY_BYTES = 64 * 1024 ** 2
@@ -45,3 +49,25 @@ def admit_export_pipeline(image, *, has_scalebar=False, has_labels=False, has_li
     copies = 1 + int(has_scalebar) + int(has_labels) + int(has_linear_meta)
     from core.resource_policy import require_memory
     require_memory(nbytes * copies + _ADMISSION_SAFETY_BYTES)
+
+
+def output_history_ram_limit() -> int:
+    """RAM a multi-result history may retain before eviction kicks in."""
+    from core.resource_policy import frame_ram_budget, probe_memory
+    return min(
+        OUTPUT_HISTORY_RAM_CAP_BYTES,
+        max(OUTPUT_HISTORY_RAM_FLOOR_BYTES, frame_ram_budget(probe_memory()) // 2),
+    )
+
+
+def output_history_over_budget(images, limit_bytes=None) -> bool:
+    """True when more than one unmapped history result exceeds the RAM budget."""
+    from core.frame_storage import is_mapped_frame
+    seen, count, total = set(), 0, 0
+    for image in images:
+        if not isinstance(image, np.ndarray) or is_mapped_frame(image) or id(image) in seen:
+            continue
+        seen.add(id(image))
+        count += 1
+        total += image.nbytes
+    return count > 1 and total > (output_history_ram_limit() if limit_bytes is None else limit_bytes)
