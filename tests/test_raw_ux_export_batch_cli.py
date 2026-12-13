@@ -1402,3 +1402,27 @@ def test_batch_converter_probe_raw_dng_header_handles_int_photometric(tmp_path, 
         pixels * 4 + compressed + strip + 96 * 1024**2,
         pixels * 2 + 4 * 1024**2,
     )
+
+
+def test_watch_folder_config_raw_develop_roundtrip():
+    import json
+    from dataclasses import asdict
+    from core.watch_folder import WatchFolderConfig
+    config = WatchFolderConfig(watch_dir="w", output_dir="o",
+                               raw_develop={"wb_mode": "tungsten", "exposure_ev": 0.5})
+    restored = WatchFolderConfig(**json.loads(json.dumps(asdict(config))))
+    assert dict(restored.raw_develop) == {"wb_mode": "tungsten", "exposure_ev": 0.5}
+    assert dict(WatchFolderConfig(watch_dir="w", output_dir="o").raw_develop) == {}
+
+
+def test_converter_worker_passes_raw_settings(monkeypatch, tmp_path):
+    from dialogs.batch_converter import ConverterWorker
+    captured = {}
+    sentinel = RawDevelopSettings(wb_mode="tungsten")
+    monkeypatch.setattr("dialogs.batch_converter.load_raw_develop_settings", lambda: sentinel)
+    monkeypatch.setattr("dialogs.batch_converter.convert_batch",
+                        lambda *a, **kw: (captured.update(kw), {"items": [], "counts": {},
+                                                                "scheduler_error": None})[1])
+    ConverterWorker([str(tmp_path / "a.nef")], str(tmp_path), "tiff",
+                    output_mode="tiff", max_edge=0, scale=1.0).run()
+    assert captured["raw_settings"] is sentinel
