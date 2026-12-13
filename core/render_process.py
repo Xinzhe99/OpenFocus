@@ -39,6 +39,7 @@ logger = get_logger(__name__)
 _CANCEL_GRACE_SECONDS = 3.0
 _V4_CUDA_IDLE_SECONDS = 120.0
 _LIVE_PREVIEW_EDGE = 512
+_PREVIEW_RGB_MODE = 3  # mirrors fusion_live_preview.PREVIEW_MODE_RGB
 _ERROR_STATE_FIELDS = (
     'alignment_reused', 'alignment_computed', 'alignment_report',
     'alignment_report_provenance', 'performance_report',
@@ -164,28 +165,33 @@ class _LivePreviewMailbox:
 
     def __init__(self, shared):
         self._pixels, self._metadata, self._lock = self.shared = shared
-        self._last_read = (0, 0)
+        self._last_read, self._seq = 0, 0
 
     @classmethod
     def create(cls, context):
-        return cls((context.RawArray('B', _LIVE_PREVIEW_EDGE ** 2), context.RawArray('q', 5), context.Lock()))
+        return cls((context.RawArray('B', _LIVE_PREVIEW_EDGE ** 2 * 3), context.RawArray('q', 6), context.Lock()))
 
     def reset(self):
         with self._lock:
-            self._metadata[:] = (0, 0, 0, 0, 0)
-            self._last_read = (0, 0)
+            self._metadata[:] = (0, 0, 0, 0, 0, 0)
+            self._last_read = 0
 
     def publish(self, gray, done, total, blending):
-        height, width = gray.shape
+        height, width = gray.shape[:2]
+        channels = 3 if int(blending) == _PREVIEW_RGB_MODE else 1
         if not (0 < width <= _LIVE_PREVIEW_EDGE and 0 < height <= _LIVE_PREVIEW_EDGE and 0 < done <= total):
             return
         view = memoryview(gray)
         payload = view.cast('B') if view.c_contiguous else memoryview(view.tobytes())
+        size = width * height * channels
+        if len(payload) < size:
+            return
         if not self._lock.acquire(False):
             return
         try:
-            memoryview(self._pixels).cast('B')[:width * height] = payload
-            self._metadata[:] = (width, height, done, total, int(blending))
+            self._seq += 1
+            memoryview(self._pixels).cast('B')[:size] = payload
+            self._metadata[:] = (width, height, done, total, int(blending), self._seq)
         finally:
             self._lock.release()
 
@@ -193,12 +199,12 @@ class _LivePreviewMailbox:
         if not self._lock.acquire(False):
             return None
         try:
-            width, height, done, total, mode = self._metadata[:]
-            position = (mode, done)
-            if position <= self._last_read:
+            width, height, done, total, mode, seq = self._metadata[:]
+            if seq <= self._last_read:
                 return None
-            gray = bytes(memoryview(self._pixels)[:width * height])
-            self._last_read = position
+            size = width * height * (3 if mode == _PREVIEW_RGB_MODE else 1)
+            gray = bytes(memoryview(self._pixels)[:size])
+            self._last_read = seq
             return gray, width, height, done, total, (mode if mode >= 2 else bool(mode))
         finally:
             self._lock.release()

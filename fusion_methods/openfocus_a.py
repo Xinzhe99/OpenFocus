@@ -269,7 +269,8 @@ def _try_native_hard_a(frames, radius, band, n_threads, decode_peak,
             del frame, pixels
             if live_preview is not None:
                 _check_cancel(should_cancel)
-                live_preview.update_best(best, index, len(frames))
+                if not live_preview.show_rgb(output, index, len(frames)):
+                    live_preview.update_best(best, index, len(frames))
             _writeback_selection(best, output)
             if progress_callback is not None:
                 progress_callback(index + 1, len(frames))
@@ -523,7 +524,8 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                           workspace=lambda: np.empty(width, np.int32))
                 if live_preview is not None:
                     _check_cancel(should_cancel)
-                    live_preview.update_best(best, index, len(frames))
+                    if not live_preview.show_rgb(output, index, len(frames)):
+                        live_preview.update_best(best, index, len(frames))
                 del frame, pyramid
                 _writeback_selection(best, output)
                 if progress_callback is not None:
