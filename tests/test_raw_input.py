@@ -583,3 +583,9 @@ def test_raw_inplace_swap_linear_scratch_and_102mp_deferred_admission(tmp_path, 
     scratch = registration._perspective_scratch_bytes(fr0, warp, fr0.shape)
     assert scratch is not None and fr0.nbytes < scratch < fr0.nbytes + 128 * MiB
     assert _source_staging_bytes(fr0, fr0.shape, None, native_upload=True) == source_frames.frame_resolution_bytes(fr0) + fr0.nbytes
+
+
+def test_is_raw_source_covers_gpr_and_ori_extensions():
+    assert il.is_raw_source('clip.gpr') and il.is_raw_source('shot.ori')
+    assert il.is_raw_source('CLIP.GPR') and il.is_raw_source('SHOT.ORI')
+    assert not il.is_raw_source('photo.jpg')

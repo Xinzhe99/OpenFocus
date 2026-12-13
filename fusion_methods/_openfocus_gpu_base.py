@@ -1050,11 +1050,9 @@ def _free_vram_impl(device):
         return dxgi
     if vid == 0x10de:
         try:
-            res = subprocess.run(
-                ['nvidia-smi', '--query-gpu=name,memory.free,memory.total', '--format=csv,noheader,nounits'],
-                capture_output=True, text=True, timeout=3, check=True,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-            )
+            res = subprocess.run(['nvidia-smi', '--query-gpu=name,memory.free,memory.total',
+                                  '--format=csv,noheader,nounits'], capture_output=True, text=True,
+                                 timeout=3, check=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             matches, target_name, target_total = [], str(device.name).strip(), int(device.global_mem_size)
             for line in res.stdout.splitlines():
                 name, free, total = (part.strip() for part in line.rsplit(',', 2))
@@ -1063,6 +1061,8 @@ def _free_vram_impl(device):
                 return matches[0]
         except (OSError, ValueError, subprocess.SubprocessError):
             _LOG.debug('nvidia-smi VRAM probe failed', exc_info=True)
+    if sys.platform == 'darwin' and (total := int(getattr(device, 'global_mem_size', 0) or 0)) > 0:
+        return total, total
     return _hook('_linux_drm_free_vram', _linux_drm_free_vram_impl)(device) if sys.platform.startswith('linux') else None
 
 

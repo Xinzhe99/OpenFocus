@@ -2377,7 +2377,7 @@ class OpenFocus(QMainWindow):
                     os.startfile(str(installer))
                 else:
                     import subprocess
-                    subprocess.Popen(['open', str(installer)])
+                    subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(installer)])
             except (OSError, RuntimeError, ValueError) as exc:
                 shutil.rmtree(staging_dir, ignore_errors=True)
                 show_warning_box(self, trans.t('update_check_failed_title'), str(exc))

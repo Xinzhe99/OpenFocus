@@ -1634,3 +1634,49 @@ def test_prefetch_windows_hints_the_real_mapping(mapped):
     _path, array = mapped
     assert frame_storage._prefetch_windows(array, ('f', 0, array.nbytes)) is True
     assert frame_storage._prefetch_windows(array[::-1], ('f', 0, array.nbytes)) is True
+
+
+def test_remove_defers_windows_lock_and_retries(monkeypatch):
+    attempts = []
+
+    def fake_unlink(path):
+        attempts.append(path)
+        if path == 'locked' and attempts.count('locked') == 1:
+            raise PermissionError(13, 'mapping still open')
+
+    monkeypatch.setattr(frame_storage.os, 'unlink', fake_unlink)
+    frame_storage._deferred_removals.clear()
+    frame_storage._remove('locked')
+    assert frame_storage._deferred_removals == {'locked'}
+    frame_storage._remove('free')
+    assert frame_storage._deferred_removals == set()
+    assert attempts == ['locked', 'locked', 'free']
+    frame_storage._deferred_removals.clear()
+
+
+def test_prefetch_macos_sends_bounded_rdadvise(monkeypatch):
+    import struct
+    import types
+    calls = []
+
+    def fake_fcntl(fd, command, arg):
+        calls.append((fd, command, arg))
+        return 0
+
+    fake = types.ModuleType('fcntl')
+    fake.F_RDADVISE = 42
+    fake.fcntl = fake_fcntl
+    monkeypatch.setitem(sys.modules, 'fcntl', fake)
+    monkeypatch.setattr(frame_storage.os, 'open', lambda *_args: 7)
+    monkeypatch.setattr(frame_storage.os, 'close', lambda _fd: None)
+
+    assert frame_storage._prefetch_macos(('/tmp/x.bin', 4096, 1 << 20)) is True
+    assert calls[0] == (7, 42, struct.pack('qi', 4096, 1 << 20))
+    assert frame_storage._prefetch_macos(('/tmp/x.bin', 0, 1 << 40)) is True
+    assert struct.unpack('qi', calls[1][2])[1] == 0x7FFFFFFF
+
+    def failing(*_args):
+        raise OSError(5, 'io')
+
+    fake.fcntl = failing
+    assert frame_storage._prefetch_macos(('/tmp/x.bin', 0, 1)) is False
