@@ -1,8 +1,10 @@
 """The version 1 Advanced Settings profile format and its background file IO."""
 import json
+import os
+import tempfile
 from pathlib import Path
 
-from PyQt6.QtCore import QIODevice, QObject, QRunnable, QSaveFile, pyqtSignal
+from PyQt6.QtCore import QObject, QRunnable, pyqtSignal
 
 from constants import (
     RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES,
@@ -116,14 +118,19 @@ def _write_profile(path, snapshot):
     fields = _validated_fields(snapshot)
     payload = (json.dumps({'version': PROFILE_VERSION, 'settings': fields},
                           ensure_ascii=False, indent=2) + '\n').encode('utf-8')
-    output = QSaveFile(path)
-    if not output.open(QIODevice.OpenModeFlag.WriteOnly):
-        raise ProfileError('settings_profile_write_error')
-    if output.write(payload) != len(payload):
-        output.cancelWriting()
-        raise ProfileError('settings_profile_write_error')
-    if not output.commit():
-        raise ProfileError('settings_profile_write_error')
+    target = Path(path)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode='wb', dir=target.parent, prefix=f'.{target.name}.', suffix='.tmp', delete=False,
+        ) as stream:
+            tmp_path = Path(stream.name)
+            stream.write(payload)
+        os.replace(tmp_path, target)
+    except OSError as exc:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise ProfileError('settings_profile_write_error') from exc
 
 
 class ProfileSignals(QObject):
