@@ -307,7 +307,7 @@ class GpuDct(GpuBase):
                 uploader = _PinnedUploader(self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes)
 
             use_b8 = (block_size == 8) and bool(getattr(self, '_b8_local', False))
-            pass1_iter = _frame_prefetch._iter_prefetched_indices(range(count), prepare_upload, slots=prefetch_slots, should_cancel=should_cancel)
+            pass1_iter = _frame_prefetch._iter_prefetched_indices(range(count), prepare_upload, slots=prefetch_slots, item_bytes=src_bytes, should_cancel=should_cancel)
             ring = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
             for index, (h_src, ch, kind) in pass1_iter:
                 slot, src_buf, wait_upload, upload = ring.begin(index, h_src)
@@ -369,7 +369,7 @@ class GpuDct(GpuBase):
             in_flight = True
             self.cl.enqueue_fill_buffer(self.q, out_buf, np.uint8(0) if is_u8_out else np.float32(0.0), 0, out_bytes)
             pass3_slots = _frame_prefetch.prefetch_window(prefetch_budget, staging, source_peak, len(active_indices), max_slots=6)
-            pass3_iter = _frame_prefetch._iter_prefetched_indices(active_indices, prepare_upload, slots=pass3_slots, should_cancel=should_cancel)
+            pass3_iter = _frame_prefetch._iter_prefetched_indices(active_indices, prepare_upload, slots=pass3_slots, item_bytes=src_bytes, should_cancel=should_cancel)
             ring3, next_progress = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn), 0
             for step_pos, (index, (h_src, ch, kind)) in enumerate(pass3_iter):
                 slot, src_buf, wait_upload, upload = ring3.begin(step_pos, h_src)

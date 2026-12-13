@@ -733,3 +733,38 @@ def test_stack_import_surfaces_localized_zero_ceiling_explanation(qapp, tmp_path
     assert ok is False and imgs == [] and names == []
     assert all(tok in msg for tok in ("0 MB", "1.65 GB", "2.35 GB"))
     assert expected_snippet in (msg.lower() if lang == "en" else msg)
+
+
+def test_inflight_decode_ledger_accounts_and_never_goes_negative(monkeypatch):
+    monkeypatch.setattr(policy, "frame_ram_budget", lambda snap: 100 * MiB)
+    snap = _snapshot()
+    assert policy.available_decode_budget(snap) == 100 * MiB
+    with policy.reserve_decode_bytes(40 * MiB):
+        assert policy._inflight_decode_bytes() == 40 * MiB
+        assert policy.available_decode_budget(snap) == 60 * MiB
+        with policy.reserve_decode_bytes(200 * MiB):
+            assert policy.available_decode_budget(snap) == 0
+        assert policy._inflight_decode_bytes() == 40 * MiB
+    assert policy._inflight_decode_bytes() == 0
+    with policy.reserve_decode_bytes(0):
+        assert policy._inflight_decode_bytes() == 0
+    assert policy.available_decode_budget(snap) == 100 * MiB
+
+
+def test_inflight_decode_ledger_concurrent_reserve_release():
+    hold, release = threading.Barrier(8), threading.Barrier(8)
+    seen = []
+
+    def worker():
+        with policy.reserve_decode_bytes(100 * MiB):
+            hold.wait()
+            seen.append(policy._inflight_decode_bytes())
+            release.wait()
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert seen == [800 * MiB] * 8
+    assert policy._inflight_decode_bytes() == 0

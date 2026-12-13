@@ -786,7 +786,7 @@ class GpuDtcwt(GpuBase):
             best_idx = [_rw_buf(self, sp.hp_h * sp.hp_w * 4) for sp in specs]
 
             pass1_iter = _frame_prefetch._iter_prefetched_indices(range(count), prepare_upload,
-                                                                  slots=prefetch_slots, should_cancel=should_cancel)
+                                                                  slots=prefetch_slots, item_bytes=src_bytes, should_cancel=should_cancel)
             ring1 = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
             for index, (h_src, ch, kind) in pass1_iter:
                 slot, src_buf, wait_upload, upload = ring1.begin(index, h_src)
@@ -849,7 +849,7 @@ class GpuDtcwt(GpuBase):
                 self.cl.enqueue_fill_buffer(self.q, w_sum_buf, zero_f32, 0, lp_buf_bytes)
 
                 pass2_iter = _frame_prefetch._iter_prefetched_indices(active_indices, prepare_upload,
-                                                                      slots=p2_slots, should_cancel=should_cancel)
+                                                                      slots=p2_slots, item_bytes=src_bytes, should_cancel=should_cancel)
                 ring2 = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
                 next_progress = 0
 

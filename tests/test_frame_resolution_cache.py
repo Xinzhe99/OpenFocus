@@ -555,3 +555,26 @@ def test_expensive_decode_with_budget_still_does_not_stage_over_cap(tmp_path, mo
         before = _scratch_files(directory)
         MultiFocusFusion(**options).fuse(frames, thread_count=1)
         assert _scratch_files(directory) == before
+
+
+def test_retained_frame_limit_adapts_to_ram_budget(monkeypatch):
+    from core import resource_policy as policy
+    MiB, GiB = 1024 ** 2, 1024 ** 3
+    monkeypatch.setattr(policy, "probe_memory", lambda: SimpleNamespace())
+    cases = ((512 * MiB, 256 * MiB), (1 * GiB, 256 * MiB), (2 * GiB, 512 * MiB),
+             (8 * GiB, 2 * GiB), (64 * GiB, 2 * GiB))
+    for budget, expected in cases:
+        monkeypatch.setattr(policy, "ram_budget", lambda snap, b=budget: b)
+        assert cache_module._retained_frame_limit() == expected
+
+
+def test_within_retention_limit_uses_adaptive_cap(monkeypatch):
+    from core import resource_policy as policy
+    MiB, GiB = 1024 ** 2, 1024 ** 3
+    monkeypatch.setattr(policy, "probe_memory", lambda: SimpleNamespace())
+    monkeypatch.setattr(policy, "ram_budget", lambda snap: 2 * GiB)  # cap -> 512 MiB
+    small = SimpleNamespace(nbytes=400 * MiB)
+    big = SimpleNamespace(nbytes=600 * MiB)
+    assert cache_module.within_retention_limit([small]) is True
+    assert cache_module.within_retention_limit([small, small]) is False
+    assert cache_module.within_retention_limit([big], limit_bytes=GiB) is True

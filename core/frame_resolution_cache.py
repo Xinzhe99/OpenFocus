@@ -16,6 +16,11 @@ logger = get_logger(__name__)
 RETAINED_FRAME_LIMIT_BYTES = 2 * 1024 ** 3
 NATIVE_PREPARED_FRAME_LIMIT_BYTES = 16 * 1024 ** 3
 
+def _retained_frame_limit() -> int:
+    """R4: the 2 GiB retention ceiling adapted to the machine/job RAM budget."""
+    from core.resource_policy import probe_memory, ram_budget
+    return min(RETAINED_FRAME_LIMIT_BYTES, max(256 * 1024 ** 2, ram_budget(probe_memory()) // 4))
+
 _active = []
 _active_lock = threading.RLock()
 _published_retained = weakref.WeakKeyDictionary()
@@ -28,7 +33,7 @@ def current():
 
 def within_retention_limit(frames, limit_bytes=None):
     """Whether a stack is small enough for retain_aligned_frames to keep."""
-    limit = RETAINED_FRAME_LIMIT_BYTES if limit_bytes is None else limit_bytes
+    limit = _retained_frame_limit() if limit_bytes is None else limit_bytes
     return sum(frame.nbytes for frame in frames) <= limit
 
 def retain_aligned_frames(frames, should_cancel=None, *, limit_bytes=None):
