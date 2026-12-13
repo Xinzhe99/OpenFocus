@@ -22,6 +22,8 @@ RESERVE_RATIO = 0.15
 RESERVE_CAP_BYTES = 1536 * 1024 * 1024  # available_ram already nets out running processes; 1.5 GiB cap avoids over-rejecting 16 GB+ machines with 3-4 GB free (<=10 GiB machines and the 1 GiB floor unchanged)
 VRAM_RESERVE_RATIO = 0.15
 VRAM_RESERVE_BYTES = 512 * 1024 ** 2
+# OpenCL device workspace headroom, distinct from the host/VRAM admission reserves above.
+OPENCL_WORKSPACE_RESERVE_BYTES = 16 * 1024 * 1024
 VRAM_BUDGET_RATIO = 0.70
 PREFERENCE_BALANCED, PREFERENCE_RESPONSIVE, PREFERENCE_MAXIMUM = "balanced", "responsive", "maximum"
 PREFERENCES = (PREFERENCE_BALANCED, PREFERENCE_RESPONSIVE, PREFERENCE_MAXIMUM)

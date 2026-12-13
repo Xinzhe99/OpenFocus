@@ -18,7 +18,7 @@ from locales import trans
 from ui import styles as ui_styles
 from ui._qt_builders import button_bar, make_group, make_vbox
 from ui.context_help import register_help_target
-from ui.right_panel import ALIGN_DEFAULT
+from constants import ALIGN_DEFAULT
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 
 

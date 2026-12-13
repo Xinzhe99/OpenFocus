@@ -1088,7 +1088,7 @@ class RenderManager:
             raw_images = [develop_linear(resolve_frame(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)]
 
         from core.substack_utils import prepare_output_images_for_stacking
-        from ui.right_panel import ALIGN_DEFAULT
+        from constants import ALIGN_DEFAULT
 
         prepared_images, needs_alignment = prepare_output_images_for_stacking(raw_images)
         frame_profiles = tuple(

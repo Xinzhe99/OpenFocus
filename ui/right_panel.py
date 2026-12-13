@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from constants import ALIGN_DEFAULT
 from core.algorithms import FUSION_DEFAULT, fusion_algorithms
 from locales import trans
 from ui._qt_builders import make_card, make_group, make_hbox, make_vbox
@@ -42,7 +43,6 @@ PANEL_TEXT_WIDTH = 300
 PANEL_MIN_WIDTH = 280
 _PANEL_H_MARGIN = 20
 _LABEL_CHROME = 28
-ALIGN_DEFAULT = "openfocus"
 _SourceListWidget = SourceListWidget
 
 

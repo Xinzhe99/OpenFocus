@@ -20,6 +20,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+from constants import ALIGN_DEFAULT
 
 __all__ = [
     "PREVIEW_SIZES", "DEFAULT_PREVIEW_SIZE", "LIVE_PREVIEW_METHODS", "LivePreviewCancelled",
@@ -801,7 +802,7 @@ def _lru_put(cache: OrderedDict, key: Any, val: Any, max_entries: int) -> Any:
 class LivePreviewSession:
     """Aligned compact proxy stack + lazy method caches for real-time color preview."""
 
-    def __init__(self, sources: Sequence[Any], *, size: str | int = DEFAULT_PREVIEW_SIZE, align_method: str = "openfocus",
+    def __init__(self, sources: Sequence[Any], *, size: str | int = DEFAULT_PREVIEW_SIZE, align_method: str = ALIGN_DEFAULT,
                  cached_transforms: Any = None, aligned_frames: Sequence[Any] | None = None,
                  cancel_check: Callable[[], bool] | None = None, progress_cb: Callable[[int, int, str], None] | None = None,
                  max_workers: int | None = None, max_cache_bytes: int | None = None) -> None:

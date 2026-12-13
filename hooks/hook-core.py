@@ -23,6 +23,10 @@ def _exports():
 hiddenimports = _exports() | {
     'core.stack_video_export',
     'core.html_animation_export',
+    # Resolved through the core.workers PEP 562 facade; static analysis cannot see them.
+    'core._batch_workers',
+    'core._export_workers',
+    'core._preview_workers',
 }
 if any(_package.glob('_openfocus_native*.pyd')) or any(_package.glob('_openfocus_native*.so')):
     hiddenimports.add('core._openfocus_native')
