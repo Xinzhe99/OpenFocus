@@ -1600,3 +1600,37 @@ def test_a_failed_hint_never_stops_a_pass(tmp_path, monkeypatch):
                         lambda _image: (_ for _ in ()).throw(AttributeError('hint failed')))
     got = list(_frame_prefetch._iter_prefetched(frames, lambda index, _item, _c: index, enabled=False))
     assert got == [(0, 0), (1, 1), (2, 2)]
+
+
+def test_read_ahead_is_safe_for_mapped_frames(mapped, monkeypatch):
+    """L6b: read_ahead never raises for a mapped frame on any platform. POSIX
+    queues a fadvise hint; Windows issues a PrefetchVirtualMemory hint."""
+    _path, array = mapped
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 2 * array.nbytes)
+    assert frame_storage.read_ahead(array) in (True, False)
+    assert frame_storage.read_ahead(np.zeros((40, 30, 3), np.uint16)) is False
+
+
+@pytest.mark.skipif(not hasattr(__import__('ctypes'), 'WinDLL'), reason='ctypes.WinDLL is Windows-only')
+def test_prefetch_windows_swallows_a_missing_api(mapped, monkeypatch):
+    """L6b: a kernel32 without PrefetchVirtualMemory (or any call failure)
+    degrades to False instead of raising."""
+    import ctypes
+
+    _path, array = mapped
+
+    class _NoPrefetch:
+        def GetCurrentProcess(self):
+            return None
+
+    monkeypatch.setattr(ctypes, 'WinDLL', lambda *_a, **_k: _NoPrefetch())
+    assert frame_storage._prefetch_windows(array, ('f', 0, array.nbytes)) is False
+
+
+@pytest.mark.skipif(not hasattr(__import__('ctypes'), 'WinDLL'), reason='ctypes.WinDLL is Windows-only')
+def test_prefetch_windows_hints_the_real_mapping(mapped):
+    """L6b: on Windows the real PrefetchVirtualMemory call succeeds for the
+    mapped frame and for a negative-stride view of it."""
+    _path, array = mapped
+    assert frame_storage._prefetch_windows(array, ('f', 0, array.nbytes)) is True
+    assert frame_storage._prefetch_windows(array[::-1], ('f', 0, array.nbytes)) is True
