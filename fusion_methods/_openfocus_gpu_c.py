@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from fusion_methods import _frame_prefetch
 from fusion_methods._openfocus_gpu import _alloc_upload_ring, _run_transpose
 from fusion_methods._openfocus_gpu_base import (
     _PREVIEW_KERNEL,
@@ -15,7 +16,6 @@ from fusion_methods._openfocus_gpu_base import (
     _compute_ping_pong,
     _free_vram_impl,
     _hook,
-    _iter_prefetched,
     _prepare_gpu_upload,
     _readback_chunks,
     _release_buffers,
@@ -598,19 +598,18 @@ class GpuC(GpuBase):
         keep_winner = focus_callback is not None and bool(detail_levels)
         weight_size = full_size if (use_filter and count > 1) else 0
         upload_bytes = n * in_bytes
-        device_extra = (
-            (full_size * channels * 4 + full_size * channels * in_bytes + n * out_bytes)
-            if device_path else 0)
-        base_small_bytes = 0
-        if device_path and device_base_index is not None and device_epilogue is not None:
-            bh, bw, bc = device_epilogue.base_small_shape(height, width, channels)
-            base_small_bytes = bh * bw * bc * 4
+        from fusion_methods._openfocus_gpu_post import device_workspace_sizes
+        ws = device_workspace_sizes(device_ingest if device_path else None,
+                                    device_epilogue if device_path else None,
+                                    height, width, channels, in_bytes)
+        base_small_bytes = ws[3] if len(ws) > 3 else 0
         buffers = (
             *(4 * channels * size for size in (*detail_sizes, *rolling_sizes, coarsest_size)),
             *(2 * size for size in detail_sizes),
             *((2 * weight_size,) if weight_size else ()),
             *((2 * full_size,) * (filter_planes + keep_winner)),
-            max(upload_bytes, readback_bytes) + device_extra + base_small_bytes,
+            max(upload_bytes, readback_bytes),
+            *ws,
         )
         need = sum(buffers) + _WORKSPACE_RESERVE_BYTES
         largest = max(buffers)
@@ -674,10 +673,11 @@ class GpuC(GpuBase):
             srcs, uploader = _alloc_upload_ring(self, upload_bytes, ping_pong)
             if device_path:
                 device_work = self._f32(full_size, channels)
-                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * in_bytes))
+                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, ws[1]))
                 if base_small_bytes:
                     base_small = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, base_small_bytes)
-                out_dev = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, n * out_bytes))
+                if device_epilogue is not None:
+                    out_dev = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, ws[2]))
             if live_preview is not None and detail_levels:
                 reader = _PreviewPlaneReader(self.cl, self.ctx, self.q, self.k['sample_focus_plane'],
                                              (height, width), np.uint16)
@@ -696,7 +696,7 @@ class GpuC(GpuBase):
                 del pixels
                 return codes, scale, pix_u8, bgr_rev
 
-            prepared_iter = _iter_prefetched(
+            prepared_iter = _frame_prefetch._iter_prefetched(
                 frames, prepare_frame, enabled=prefetch_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
             )
@@ -819,17 +819,15 @@ class GpuC(GpuBase):
                 chain = device_epilogue.chain or device_ingest.chain
                 # The C pyramid accumulates normalized values; the epilogue works
                 # on the 0..255 fused scale, so convert on the device first.
-                epi_in = self._f32(full_size, channels)
-                try:
-                    self._run(self.k['c_out_f32'], (n,), result, epi_in, np.int32(0), np.int32(n))
-                    chain.apply_epilogue_on_device(
-                        self.q, epi_in, base_small, out_dev,
-                        height=height, width=width, channels=channels,
-                        sigma=device_epilogue.base_sigma, scale=device_epilogue.base_scale,
-                        sharpen_strength=device_epilogue.sharpen_strength,
-                        out_dtype=out_dtype)
-                finally:
-                    _release_buffers(epi_in)
+                # device_work (its per-frame ingest use is finished once the ring
+                # drained) doubles as the epilogue input on the same ordered queue.
+                self._run(self.k['c_out_f32'], (n,), result, device_work, np.int32(0), np.int32(n))
+                chain.apply_epilogue_on_device(
+                    self.q, device_work, base_small, out_dev,
+                    height=height, width=width, channels=channels,
+                    sigma=device_epilogue.base_sigma, scale=device_epilogue.base_scale,
+                    sharpen_strength=device_epilogue.sharpen_strength,
+                    out_dtype=out_dtype)
                 self.cl.enqueue_copy(self.q, out.reshape(-1), out_dev, is_blocking=True)
                 chain.readbacks += 1
                 device_epilogue.applied = True

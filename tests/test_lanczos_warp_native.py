@@ -48,9 +48,10 @@ def _reference(src, M, dsize, flags):
 @pytest.mark.parametrize('dtype', [np.float64, np.float32])
 @pytest.mark.parametrize('name', sorted(MATRICES))
 @pytest.mark.parametrize('shape', [(117, 89, 3), (64, 9, 3), (40, 50, 1), (33, 31, 4)])
-def test_kernel_matches_cv2_bytes(shape, name, dtype, allow_simd):
+@pytest.mark.parametrize('pixels', [np.uint8, np.uint16])
+def test_kernel_matches_cv2_bytes(shape, name, dtype, allow_simd, pixels):
     rng = np.random.default_rng(zlib.crc32(repr((shape, name)).encode()))
-    src = rng.integers(0, 65536, shape, dtype=np.uint16)
+    src = rng.integers(0, np.iinfo(pixels).max + 1, shape, dtype=pixels)
     if shape[2] == 1:
         src = src[..., 0]
     M = MATRICES[name].astype(dtype)
@@ -74,9 +75,10 @@ def test_short_outputs_use_opencvs_block_widths(rows):
 
 @x86_parity
 @native
-def test_every_phase_and_saturation():
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+def test_every_phase_and_saturation(dtype):
     # A 33/32 scale visits all 32 phases on both axes; the extremes exercise clamping.
-    src = np.where(np.random.default_rng(3).random((70, 70, 3)) < 0.5, 0, 65535).astype(np.uint16)
+    src = np.where(np.random.default_rng(3).random((70, 70, 3)) < 0.5, 0, np.iinfo(dtype).max).astype(dtype)
     M = np.array(((33 / 32, 0, 0), (0, 33 / 32, 0), (0, 0, 1.0)))
     flags = cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP
     np.testing.assert_array_equal(lw.native_warp(src, M, (66, 66), flags), _reference(src, M, (66, 66), flags))
@@ -103,7 +105,7 @@ def test_source_row_bands_and_column_spans_around_the_kernel_limits(slope, scale
 def test_gate_passes_and_the_native_path_runs(monkeypatch):
     assert lw.self_check()
     calls = []
-    monkeypatch.setattr(lw, '_run', lambda *a, **k: calls.append(1) or lw._native().of_lanczos4_warp_u16_rows(
+    monkeypatch.setattr(lw, '_run', lambda *a, **k: calls.append(1) or lw._native().of_lanczos4_warp_rows(
         a[1], a[2], a[3], lw.weight_table(), int(a[4]), int(a[5]), True))
     src = np.random.default_rng(5).integers(0, 65536, (600, 700, 3), dtype=np.uint16)
     M = MATRICES['near']
@@ -133,9 +135,10 @@ def test_perspective_warp_uses_it_with_cv2s_result(monkeypatch, M, flags):
 
 @native
 @pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
-def test_destination_is_filled():
-    src = np.random.default_rng(7).integers(0, 65536, (200, 210, 3), dtype=np.uint16)
-    dst = np.zeros((190, 205, 3), np.uint16)
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+def test_destination_is_filled(dtype):
+    src = np.random.default_rng(7).integers(0, np.iinfo(dtype).max + 1, (200, 210, 3), dtype=dtype)
+    dst = np.zeros((190, 205, 3), dtype)
     out = lw.warp(src, MATRICES['rotation'], (205, 190), cv2.INTER_LANCZOS4, destination=dst)
     assert out is dst
     np.testing.assert_array_equal(dst, _reference(src, MATRICES['rotation'], (205, 190), cv2.INTER_LANCZOS4))
@@ -209,7 +212,8 @@ def test_declines_what_it_does_not_reproduce():
     assert lw.warp(src, M, (120, 100), cv2.INTER_LINEAR) is None
     assert lw.warp(src, M, (120, 100), cv2.INTER_LANCZOS4 | cv2.WARP_FILL_OUTLIERS) is None
     assert lw.warp(src[..., 0], M, (120, 100), cv2.INTER_LANCZOS4) is None
-    assert lw.warp(src.astype(np.uint8), M, (120, 100), cv2.INTER_LANCZOS4) is None
+    assert lw.warp(src.astype(np.float32), M, (120, 100), cv2.INTER_LANCZOS4) is None
+    assert lw.warp(src, M, (120, 100), cv2.INTER_LANCZOS4, destination=src.astype(np.uint8)) is None
     assert lw.warp(src[..., ::-1], M, (120, 100), cv2.INTER_LANCZOS4) is None
     assert lw.warp(src, np.full((3, 3), np.nan), (120, 100), cv2.INTER_LANCZOS4) is None
     assert lw.warp(src, np.zeros((3, 3)), (120, 100), cv2.INTER_LANCZOS4) is None  # singular
@@ -219,13 +223,14 @@ def test_declines_what_it_does_not_reproduce():
 
 
 @native
-def test_failed_self_check_falls_back_to_cv2(monkeypatch):
-    monkeypatch.setitem(lw._state, 'ok', None)
-    wrong = lw.weight_table().copy()
-    wrong[5, 27] += np.float32(1e-3)
-    monkeypatch.setitem(lw._state, 'table', wrong)
-    assert lw.self_check() is False
-    src = np.random.default_rng(9).integers(0, 65536, (100, 120, 3), dtype=np.uint16)
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+def test_failed_self_check_falls_back_to_cv2(monkeypatch, dtype):
+    monkeypatch.setitem(lw._state, ('ok', np.dtype(dtype)), None)
+    wrong = lw.weight_table(dtype).copy()
+    wrong[5] = 0
+    monkeypatch.setitem(lw._state, ('table', np.dtype(dtype)), wrong)
+    assert lw.self_check(dtype) is False
+    src = np.random.default_rng(9).integers(0, np.iinfo(dtype).max + 1, (100, 120, 3), dtype=dtype)
     assert lw.warp(src, MATRICES['near'], (120, 100), cv2.INTER_LANCZOS4) is None
 
 
@@ -242,9 +247,10 @@ def test_forced_scalar_turns_the_path_off():
 
 @native
 @pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
-def test_cancellation_stops_between_bands():
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+def test_cancellation_stops_between_bands(dtype):
     from core.registration import RegistrationCancelled
-    src = np.random.default_rng(11).integers(0, 65536, (1100, 1100, 3), dtype=np.uint16)
+    src = np.random.default_rng(11).integers(0, np.iinfo(dtype).max + 1, (1100, 1100, 3), dtype=dtype)
     with pytest.raises(RegistrationCancelled):
         lw.warp(src, MATRICES['near'], (1100, 1100), cv2.INTER_LANCZOS4, threads=2, should_cancel=lambda: True)
 
@@ -257,6 +263,21 @@ def test_other_platforms_keep_cv2():
 
 
 @native
+@pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+def test_cropped_tile_mask_preserves_phases_at_odd_edges(dtype):
+    src = np.random.default_rng(16).integers(0, np.iinfo(dtype).max + 1, (301, 421, 3), dtype=dtype)
+    mask = np.array([[0, 1, 0, 1], [1, 0, 1, 0], [0, 1, 0, 1]], dtype=np.uint8)
+    size, matrix, flags = (397, 263), MATRICES['near'], cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP
+    expected = _reference(src, matrix, size, flags)
+    expected[mask.repeat(128, 0).repeat(128, 1)[:263, :397] == 0] = 0
+    actual = lw.warp(src, matrix, size, flags, threads=3, should_cancel=lambda: False, tile_mask=(mask, 128))
+    np.testing.assert_array_equal(actual, expected)
+    with pytest.raises(ValueError, match='tile mask'):
+        lw.warp(src, matrix, size, flags, tile_mask=(mask[:2], 128))
+
+
+@native
 def test_binding_rejects_bad_layouts():
     mod = lw._native()
     src = np.zeros((40, 50, 3), np.uint16)
@@ -264,9 +285,9 @@ def test_binding_rejects_bad_layouts():
     minv = np.eye(3).reshape(9)
     overlapping = np.lib.stride_tricks.as_strided(lw.weight_table(), shape=(512, 128), strides=(64 * 4, 4))
     with pytest.raises(ValueError):
-        mod.of_lanczos4_warp_u16_rows(src, out, minv, overlapping, 0, 40, True)
+        mod.of_lanczos4_warp_rows(src, out, minv, overlapping, 0, 40, True)
     with pytest.raises(ValueError):
-        mod.of_lanczos4_warp_u16_rows(src, src, minv, lw.weight_table(), 0, 40, True)  # overlap
+        mod.of_lanczos4_warp_rows(src, src, minv, lw.weight_table(), 0, 40, True)  # overlap
 
 
 
@@ -294,7 +315,7 @@ def test_binding_rejects_misaligned_arrays(which):
     original = args[which]
     args[which] = _misaligned(original.shape, original.dtype, original)
     with pytest.raises(ValueError, match='aligned'):
-        mod.of_lanczos4_warp_u16_rows(args['src'], args['dst'], args['minv'], args['wtab'], 0, 40, True)
+        mod.of_lanczos4_warp_rows(args['src'], args['dst'], args['minv'], args['wtab'], 0, 40, True)
 
 @native
 def test_declines_rows_shorter_than_one_row():

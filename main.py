@@ -3252,6 +3252,7 @@ class OpenFocus(QMainWindow):
             raise ValueError(f"Registration method is not in the selector: {code}")
         if not getattr(self, '_applying_alignment_default', False):
             self._alignment_choice_explicit = True
+            self._preferred_alignment_method = code
         if index != self.combo_align.currentIndex():
             self.combo_align.setCurrentIndex(index)
             self._mark_project_setting_changed()
@@ -3320,9 +3321,10 @@ class OpenFocus(QMainWindow):
     def refresh_algorithm_parameters(self, *_args) -> None:
         method = self.current_fusion_method()
         if getattr(self, 'combo_align', None) is not None and not getattr(self, '_alignment_choice_explicit', False):
+            from ui.right_panel import ALIGN_DEFAULT
             self._applying_alignment_default = True
             try:
-                self.set_alignment_method('ecc')
+                self.set_alignment_method(ALIGN_DEFAULT)
             finally:
                 self._applying_alignment_default = False
         spec = None if method == "none" else get_fusion(method)

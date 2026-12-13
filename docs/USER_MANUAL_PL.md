@@ -33,7 +33,7 @@ Umieść w jednym folderze co najmniej dwa zdjęcia tego samego obiektu, każde 
 
 1. Przeciągnij folder do obszaru roboczego, wybierz **Pojedynczy stos obrazów (wczytaj jako jeden stos)** i kliknij **OK**. W oknie **Ustawienia zmniejszania** pozostaw domyślną skalę wczytywania i kliknij **OK**.
 2. Wybierz po prawej metodę łączenia zdjęć. Za pierwszym razem wystarczy domyślna **OpenFocus B**.
-3. Zostaw wyrównywanie (wyrównywanie zdjęć względem siebie) na domyślnym **ECC**.
+3. Zostaw wyrównywanie (wyrównywanie zdjęć względem siebie) na domyślnym **OpenFocus (szybko)**.
 4. Kliknij **Rozpocznij renderowanie** i poczekaj na zakończenie.
 5. Wybierz wynik z listy wyników po prawej i zapisz go przez **Plik → Zapisz**.
 
@@ -126,7 +126,7 @@ Przy pierwszym uruchomieniu otwiera się okno powitalne, w którym można wybra�
 
 1. Zaimportuj sekwencję obrazów (**Plik → Otwórz folder** lub przeciągnij)
 2. Wybierz metodę fuzji na prawym panelu. Domyślnie wybrana jest metoda **OpenFocus B**.
-3. Wybierz metodę rejestracji; domyślnie wybrany jest **ECC**. Jeśli stos jest już wyrównany, wybierz **Bez wyrównania**
+3. Wybierz metodę rejestracji; domyślnie wybrany jest **OpenFocus (szybko)**. Jeśli stos jest już wyrównany, wybierz **Bez wyrównania**
 4. W razie potrzeby zmień parametry wybranej metody
 5. *(opcjonalnie)* Otwórz **Podgląd na żywo** na pasku akcji, aby dostroić OpenFocus A/B/C na zmniejszonym podglądzie w kolorze
 6. Kliknij **Rozpocznij renderowanie**
@@ -408,7 +408,7 @@ W pojedynczym, niegrupowanym przebiegu CLI z rejestracją opcja `--alignment-rep
 2. Wybierz jedną metodę z listy rozwijanej: **Bez wyrównania**, **OpenFocus (szybko)**, **ECC**, **Homografia** lub **Homografia → ECC**
 3. Klatkę odniesienia i granice wyszukiwania OpenFocus ustawisz w **Ustawienia → Ustawienia zaawansowane → Rejestracja**.
 
-Domyślnie wybrane jest **ECC**. Jeśli stos jest już wyrównany, na przykład pochodzi ze sztywnego stanowiska, wybierz **Bez wyrównania**: jest szybciej i unika zbędnych przekształceń.
+Domyślnie wybrane jest **OpenFocus (szybko)**. Jeśli stos jest już wyrównany, na przykład pochodzi ze sztywnego stanowiska, wybierz **Bez wyrównania**: jest szybciej i unika zbędnych przekształceń.
 
 ### Kiedy stosować rejestrację
 
@@ -429,7 +429,7 @@ Dodatkowe parametry otwiera **Ustawienia → Ustawienia zaawansowane → Rejestr
 
 ## 8. Metody fuzji obrazów
 
-Nowy profil aplikacji desktopowej używa **OpenFocus B** z rejestracją **ECC**. W **Ustawienia → Ustawienia zaawansowane → Ogólne** wybierz **Włącz funkcje eksperymentalne** dla StackMFF V4 lub eksperymentalnej rejestracji oraz **Włącz starsze funkcje** dla StackMFF V1/V2/V3. W CLI użyj `--experimental` dla V4 i `--legacy` dla V1–V3.
+Nowy profil aplikacji desktopowej używa **OpenFocus B** z rejestracją OpenFocus (szybko). W **Ustawienia → Ustawienia zaawansowane → Ogólne** wybierz **Włącz funkcje eksperymentalne** dla StackMFF V4 lub eksperymentalnej rejestracji oraz **Włącz starsze funkcje** dla StackMFF V1/V2/V3. W CLI użyj `--experimental` dla V4 i `--legacy` dla V1–V3.
 
 StackMFF V4 przetwarza obraz strumieniowo i obsługuje mieszanie ważone, wybór źródła dla każdego piksela oraz mapy głębi.
 

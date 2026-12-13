@@ -5,7 +5,33 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- OpenFocus alignment is the new desktop default. It stays available in
+  projects, recipes and saved preferences that selected it before, and an
+  older project keeps whichever alignment method it saved. ECC, Homography
+  and Homography → ECC remain available; the two Homography combinations
+  keep the legacy opt-in.
+- OpenFocus A now adjusts focus weights between powers of two as you change
+  the radius. The default radius of 8 keeps its previous weights.
+- OpenFocus alignment refines motion on textured areas, samples large levels
+  away from their blurred rim, and checks each fit on a separate set of image
+  points before applying it.
+- Large A, B and C renders can reuse cached frames without reserving temporary
+  storage for another decoded copy of the entire stack.
+
 ### Fixed
+- Avoid reserving compiler memory for native depth processing, so small
+  renders can still run when memory is tight.
+- Prevent slight exposure corrections from darkening every nonzero 8-bit
+  sample in OpenFocus A, B and C.
+- Keep linear and cubic OpenFocus alignment samples consistent between the
+  full image and cropped regions.
+- Retain valid matches on tall or wide images when aligning large vertical
+  movements or rotated frames.
+- Distinguish matching NVIDIA GPUs by PCI address when available and try
+  another discrete GPU when the preferred card has no usable memory budget.
+- Keep chain registration from fitting spurious scale on tall frames whose
+  previous warp leaves zero-filled borders.
 - RAW files the bundled LibRaw cannot open now convert to JPEG from the
   camera's embedded preview instead of failing, and folder imports show
   their previews again. Linear RAW and DNG output still require sensor

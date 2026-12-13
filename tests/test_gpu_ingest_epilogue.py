@@ -165,3 +165,123 @@ def test_fast_render_ingests_each_frame_once_and_reads_back_once(algorithm):
     assert counts["gpu_upload_count_per_frame"] == 1, counts
     assert counts["gpu_readback_count"] == 1, counts
     assert counts["frame_uploads"] == counts["frames"] == len(frames), counts
+
+
+# ---------------------------------------------------------------------------
+# Device workspace boundaries.  Admission is decided from metadata before any
+# OpenCL buffer is created, so a fake device plus an allocating stub exercises
+# the same code path the real render uses.
+# ---------------------------------------------------------------------------
+
+class _AllocationReached(Exception):
+    """Raised by the fake buffer factory once the workspace is admitted."""
+
+
+def _stub_frame(height, width, channels=3, dtype=np.uint8):
+    class _HeaderStub:
+        shape = (height, width, channels)
+        ndim = 3
+
+        def __init__(self):
+            self.dtype = np.dtype(dtype)
+            self.nbytes = height * width * channels * self.dtype.itemsize
+            self.size = height * width * channels
+
+    return _HeaderStub()
+
+
+def _fake_gpu(cls, max_allocation):
+    from types import SimpleNamespace
+
+    def allocate(*args, **kwargs):
+        raise _AllocationReached()
+
+    gpu = cls.__new__(cls)
+    gpu.cl = SimpleNamespace(Buffer=allocate)
+    gpu.ctx = None
+    gpu.mf = SimpleNamespace(READ_ONLY=1, READ_WRITE=2, WRITE_ONLY=4, COPY_HOST_PTR=8)
+    gpu.device = SimpleNamespace(global_mem_size=16 * 1024 ** 3,
+                                 max_mem_alloc_size=max_allocation,
+                                 host_unified_memory=False)
+    return gpu
+
+
+def _patch_workspace_env(monkeypatch, free_mib):
+    from core import resource_policy
+    from fusion_methods import _openfocus_gpu
+
+    def snapshot():
+        return resource_policy.ResourceSnapshot(available_ram=8 * 1024 ** 3,
+                                                total_ram=16 * 1024 ** 3)
+
+    monkeypatch.setattr(resource_policy, 'probe_memory', snapshot)
+    monkeypatch.setattr(resource_policy, 'probe_resources', snapshot)
+    monkeypatch.setattr('core.precision.is_fast', lambda: True)
+    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
+                        lambda _: (free_mib * 1024 ** 2, 8188 * 1024 ** 2))
+
+
+def test_device_workspace_sizes_layout():
+    from fusion_methods._openfocus_gpu_post import (
+        DeviceEpiloguePlan, DeviceIngestPlan, device_workspace_sizes)
+
+    n = _HEIGHT * _WIDTH * 3
+    small = (_HEIGHT // 8) * (_WIDTH // 8) * 3 * 4
+    chain = object()
+    assert device_workspace_sizes(None, None, _HEIGHT, _WIDTH, 3, 2) == ()
+    assert device_workspace_sizes(DeviceIngestPlan(chain=None), None,
+                                  _HEIGHT, _WIDTH, 3, 2) == ()
+    ingest = DeviceIngestPlan(chain=chain)
+    assert device_workspace_sizes(ingest, None, _HEIGHT, _WIDTH, 3, 2) == (n * 4, n * 2)
+    plain = DeviceEpiloguePlan(base_frame_index=None, out_dtype=np.dtype(np.float32), chain=chain)
+    assert device_workspace_sizes(ingest, plain, _HEIGHT, _WIDTH, 3, 2) == (n * 4, n * 2, n * 4)
+    based = DeviceEpiloguePlan(base_frame_index=0, out_dtype=np.dtype(np.uint8), chain=chain)
+    assert device_workspace_sizes(ingest, based, _HEIGHT, _WIDTH, 3, 1) == \
+        (n * 4, n, n, small, small, small)
+
+
+@pytest.mark.parametrize("max_allocation,free_mib,error", [
+    # The ~0.9 GiB sum exceeds the 250 MiB cap while every single buffer
+    # (largest 192 MiB) fits it: admitted — the sum is not one allocation.
+    (250 * 1024 ** 2, 7000, None),
+    # A single buffer above the cap: refused.
+    (150 * 1024 ** 2, 7000, r"exceeds the device budget"),
+    # Low VRAM: the need exceeds the policy limit.
+    (250 * 1024 ** 2, 800, r"exceeds the device budget"),
+])
+def test_gpu_a_workspace_sum_is_not_a_single_allocation(monkeypatch, max_allocation, free_mib, error):
+    from fusion_methods import _openfocus_gpu_a
+    from fusion_methods._openfocus_gpu_post import DeviceEpiloguePlan, DeviceIngestPlan
+
+    _patch_workspace_env(monkeypatch, free_mib)
+    gpu = _fake_gpu(_openfocus_gpu_a.GpuA, max_allocation)
+    frames = [_stub_frame(4096, 4096)] * 8
+    ingest = DeviceIngestPlan(chain=object())
+    epilogue = DeviceEpiloguePlan(base_frame_index=7, out_dtype=np.dtype(np.uint8), chain=object())
+    with pytest.raises(_AllocationReached if error is None else _openfocus_gpu_a.GpuError,
+                       match=error):
+        gpu._fuse_locked(frames, None, 8, None, None,
+                         device_ingest=ingest, device_epilogue=epilogue)
+
+
+@pytest.mark.parametrize("max_allocation,free_mib,error", [
+    # Device buffers now enter the budget individually: the 1,221,083,136-byte
+    # working plane fits the 1300 MiB cap while the ~3.25 GiB sum does not.
+    (1300 * 1024 ** 2, 7000, None),
+    (1100 * 1024 ** 2, 7000, r"needs a 1,221,083,136-byte buffer"),
+    (1300 * 1024 ** 2, 2000, r"verified free VRAM"),
+])
+def test_gpu_c_workspace_sum_is_not_a_single_allocation(monkeypatch, max_allocation, free_mib, error):
+    from fusion_methods import _openfocus_gpu_c
+    from fusion_methods._openfocus_gpu_post import DeviceEpiloguePlan, DeviceIngestPlan
+
+    _patch_workspace_env(monkeypatch, free_mib)
+    gpu = _fake_gpu(_openfocus_gpu_c.GpuC, max_allocation)
+    shape = (8736, 11648, 3)
+    frames = [_stub_frame(*shape)] * 29
+    ingest = DeviceIngestPlan(chain=object())
+    epilogue = DeviceEpiloguePlan(base_frame_index=28, out_dtype=np.dtype(np.uint8), chain=object())
+    with pytest.raises(_AllocationReached if error is None else _openfocus_gpu_c.GpuError,
+                       match=error):
+        gpu._fuse_locked(frames, shape, None, 4.0, None, None,
+                         device_ingest=ingest, device_epilogue=epilogue)

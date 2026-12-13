@@ -123,6 +123,35 @@ def test_c_parallel_matches_serial_on_odd_dimensions(resources, dtype):
         np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize('method', [openfocus_a.openfocus_a_impl, openfocus_bc.openfocus_b_impl,
+                                    openfocus_bc.openfocus_c_impl])
+def test_deferred_alignment_keeps_one_row_budget_through_exposure(resources, monkeypatch, method):
+    from functools import partial
+    from core import openfocus_alignment as alignment, registration
+
+    frames = []
+    for i, image in enumerate(_stack(np.uint8, 525, 531)):
+        fp = alignment._build_source_fingerprint(image, image, None)
+        fields = (0., 0., .7 * i, -1.3 * i, 0., 1., 1., 1.)
+        transform = alignment.AlignmentTransform(i, fields, fields, fp, 0)
+        warp = partial(alignment.apply_alignment, transform=transform, interpolation='lanczos')
+        frames.append(source_frames.crop_frame(source_frames.process_frame(image, warp), 3, 4, 521, 517))
+    matched = source_frames.match_exposure_frames(frames)
+    expected = method([source_frames.resolve_frame(f) for f in matched], thread_count=1, use_gpu=False)
+    budgets = []
+    original = alignment._warp_alignment_cv_region
+
+    def observe(*args, **kwargs):
+        budgets.append((threading.get_ident(), registration._warp_thread_budget()))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(alignment, '_warp_alignment_cv_region', observe)
+    monkeypatch.setattr(registration, '_active_backend_bounds_threads', lambda: True)
+    actual = method(matched, thread_count=4, use_gpu=False)
+    np.testing.assert_array_equal(actual, expected)
+    assert set(budgets) == {(threading.get_ident(), 4)}
+
+
 @pytest.mark.parametrize('thread_count,expected', [(0, 2), (1, 1), (2, 2), (9, 2)])
 def test_passes_obey_affinity_and_user_bounds_and_keep_scratch(
         resources, monkeypatch, thread_count, expected):

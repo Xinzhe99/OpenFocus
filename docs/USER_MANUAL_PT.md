@@ -33,7 +33,7 @@ Coloque na mesma pasta pelo menos duas fotos do mesmo assunto, cada uma com o fo
 
 1. Arraste a pasta para a área de trabalho, selecione **Pilha de imagens única (carregar como uma pilha)** e clique em **OK**. Em **Configurações de redução**, mantenha a escala de carregamento padrão e clique em **OK**.
 2. Escolha um método de fusão no painel da direita. Na primeira vez, basta o padrão **OpenFocus B**.
-3. Deixe o alinhamento (alinhar as fotos umas às outras) no padrão **ECC**.
+3. Deixe o alinhamento (alinhar as fotos umas às outras) no padrão **OpenFocus (rápido)**.
 4. Clique em **Iniciar renderização** e aguarde o término.
 5. Selecione o resultado na lista de saída à direita e salve com **Arquivo → Salvar**.
 
@@ -113,7 +113,7 @@ A primeira inicialização abre a janela de boas-vindas, onde você pode escolhe
 
 1. Importe a sequência de imagens (Arquivo → Abrir pasta ou arrastar e soltar)
 2. Configure as opções de fusão no painel direito
-3. O registro começa em **ECC**; escolha **Sem alinhamento** se os quadros já estiverem alinhados
+3. O registro começa em **OpenFocus (rápido)**; escolha **Sem alinhamento** se os quadros já estiverem alinhados
 4. Ajuste o tamanho do kernel, se preciso
 5. *(opcional)* Abra **Prévia ao vivo** na barra de ações para ajustar OpenFocus A/B/C em uma prévia colorida reduzida
 6. Clique em **Iniciar renderização** para começar o processamento
@@ -389,7 +389,7 @@ Em uma execução individual da CLI com registro e sem grupos, `--alignment-repo
 ### Ativar o registro
 
 1. No painel direito, localize o grupo **Registro**
-2. Escolha **Sem alinhamento** ou **Alinhar (ECC)**. Com os recursos experimentais ativados, também é possível escolher **OpenFocus (rápido)**, **Alinhar (homografia)** ou **Homografia → ECC** (encadeado)
+2. Escolha **OpenFocus (rápido)**, **Sem alinhamento** ou **Alinhar (ECC)**. Com os recursos legados ativados, também é possível escolher **Alinhar (homografia)** ou **Homografia → ECC** (encadeado)
 3. Ajuste o quadro de referência e os limites de busca do OpenFocus em **Configurações → Configurações avançadas → Registro**.
 
 ### Quando usar registro
@@ -411,7 +411,7 @@ As configurações adicionais ficam em **Configurações → Configurações ava
 
 ## 8. Métodos de fusão de imagens
 
-Um novo perfil no aplicativo desktop usa **OpenFocus B** com registro **ECC**. Em **Configurações → Configurações avançadas → Geral**, selecione **Ativar recursos experimentais** para StackMFF V4 e **Ativar recursos legados** para StackMFF V1/V2/V3. Na CLI, use `--experimental` para V4 e `--legacy` para V1–V3.
+Um novo perfil no aplicativo desktop usa **OpenFocus B** com registro OpenFocus (rápido). Em **Configurações → Configurações avançadas → Geral**, selecione **Ativar recursos experimentais** para StackMFF V4 e **Ativar recursos legados** para StackMFF V1/V2/V3. Na CLI, use `--experimental` para V4 e `--legacy` para V1–V3.
 
 StackMFF V4 usa inferência em fluxo e oferece mistura ponderada, seleção de um quadro por pixel e mapas de profundidade.
 
@@ -485,7 +485,7 @@ CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=
 
 A igualação de exposição usa por padrão o primeiro quadro processado em todos os métodos. Clique com o botão direito na prévia de origem para escolher outro quadro de referência. As configurações salvas são mantidas. A correção de deriva de brilho permanece desativada por padrão. Na CLI, `--no-exposure-match` desativa a igualação.
 
-O registro padrão para A/B/C continua sendo ECC mesmo com os recursos experimentais ativados. Para usar o alinhamento OpenFocus, selecione-o explicitamente. Seus valores padrão são deslocamento de 0,03 e ampliação de 5%.
+O registro padrão para A/B/C é OpenFocus (rápido); o ECC continua disponível. A homografia e Homografia → ECC exigem os recursos legados ativados. Seus valores padrão são deslocamento de 0,03 e ampliação de 5%.
 
 **Nitidez da saída fundida** aplica uma máscara de nitidez suave após a fusão, antes de o resultado ser convertido para sua profundidade de saída. Fica desativada por padrão e pode ser ativada em **Configurações de renderização** ou nas opções do lote; o sinalizador equivalente da CLI é `--sharpen-output`. Afeta a imagem fundida, não os quadros registrados nem os mapas de profundidade. Pode tornar as bordas mais distintas, mas amplificar ruído e halos. É salva com o projeto e lembrada entre sessões.
 

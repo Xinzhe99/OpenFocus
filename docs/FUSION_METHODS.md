@@ -29,6 +29,8 @@ Exposure matching scales frame means to the first processed frame by default.
 The desktop source preview lets you choose a reference. The optional
 **Inter-frame RGB balancing** mode computes a gain for each color channel
 against that same reference. Both modes compute gains before tiling.
+OpenFocus A, B and C round matched 8-bit samples to the nearest level,
+with halfway values rounded to the even level. Alpha is preserved.
 OpenFocus A/B/C input can be sorted with `--sort asc|desc|off`. StackMFF V2
 keeps its original focus order. The pipeline
 supports 8-bit and 16-bit output. The depth-map dialog uses the shared B/C
@@ -64,7 +66,9 @@ Bounded rows and frame windows control memory within that domain.
 A computes an equal-channel integer mean, excluding alpha. Eight-bit source
 values enter the code domain as `v << 8`; sixteen-bit values retain their
 original code. Radius `R = max(1, kernel_size // 2)` chooses
-`floor(log2(R)) + 3` Burt-pyramid levels. Each level uses a truncated 2×2 mean
+`floor(log2(R)) + 3` full Burt-pyramid levels. Between powers of two, the
+fractional part of `log2(R)` weights the next coarser Laplacian before
+expansion, if that level exists. Each level uses a truncated 2×2 mean
 with replicated odd edges and bilinear expansion at phase −0.5. Absolute
 Laplacians are bilinearly expanded to the source canvas, rounded in Q4 and
 summed with saturation at 65535. Smoothing does not change A's response.
@@ -184,6 +188,18 @@ quality or speed of the current high-frequency energy selector. Use
 for the scene and parameters of interest. Scene content, stack length,
 parameters and hardware affect the results; no universal quality or speed
 ranking is implied.
+
+To compare A, B and C on the same registered inputs, run
+`python tools/synthetic_benchmark.py --scene layered --frames 5`.
+The scene blurs three layers independently before combining them, so a
+foreground edge can obscure a sharp background. The report separates errors
+along those boundaries and fine filaments from noise in a flat area.
+Try `--variant holdout --bit-depth 16 --noise 2 --json-output results.json`
+for different geometry and texture. Noise is expressed on a 0–255 scale.
+Mean absolute errors use the output bit depth. The percentage column counts
+pixels with any channel off by more than 12 on the 0–255 scale. The benchmark
+uses one CPU thread with exposure matching enabled. Use `--no-exposure-match`
+to isolate fusion from brightness correction.
 
 See [Performance](PERFORMANCE.md) for resource management and historical
 measurements. See the [user manual](USER_MANUAL_EN.md) for controls, workflow,

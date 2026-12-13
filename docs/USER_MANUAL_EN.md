@@ -34,7 +34,7 @@ Put at least two photos of the same subject in one folder, each focused at a dif
 
 1. Drag the folder into the workspace, select **Single Image Stack (load as one stack)**, and click **OK**. In **Downsample Settings**, keep the default loading scale and click **OK**.
 2. Pick a fusion method in the right panel. For your first try, keep the default, **OpenFocus B**.
-3. Leave alignment (lining the photos up) on the default, **ECC**. Choose **No alignment** only if the photos already line up perfectly.
+3. Leave alignment (lining the photos up) on the default, **OpenFocus alignment**. Choose **No alignment** only if the photos already line up perfectly.
 4. Click **Start Render** and wait for it to finish.
 5. Select the result in the output list on the right and choose **File → Save**.
 
@@ -203,7 +203,7 @@ Put at least two photos of the same subject in one folder, each focused at a dif
 
 1. **Add your photos.** Drag the folder into the workspace, select **Single Image Stack (load as one stack)**, and click **OK**. In **Downsample Settings**, keep the default loading scale and click **OK**.
 2. **Pick a method**: choose a fusion method on the right. For a first try, keep the default, OpenFocus B.
-3. **Line up**: leave alignment on the default, ECC. Choose **No alignment** only if the photos already line up.
+3. **Line up**: leave alignment on the default, OpenFocus alignment. Choose **No alignment** only if the photos already line up.
 4. **Start**: click **Start Render** and wait. To preview roughly first, use **Live Preview** in the action bar to try OpenFocus A/B/C on a small color preview.
 5. **Save**: select the result in the output list on the right and choose **File → Save**.
 
@@ -909,7 +909,7 @@ Wipe mode and ROI mode share the result panel, so entering one exits the other. 
 
 > **What "alignment" means:** moving the photos so they line up on top of each other. **Read it when:** results look ghosted or shifted. For a first result, keep the default and skip ahead.
 
-Alignment (registration) lines your photos up: handheld shots shift and tilt a little each time, and the app nudges them into the same position before combining. Without it, the result shows double images (ghosting). For a first result, keep the default ECC and come back here only if the result looks doubled.
+Alignment (registration) lines your photos up: handheld shots shift and tilt a little each time, and the app nudges them into the same position before combining. Without it, the result shows double images (ghosting). For a first result, keep the default and come back here only if the result looks doubled.
 
 Hover over an output to see the registration device and the fusion device.
 The details also identify GPU-assisted ECC resizing and registration reused
@@ -917,12 +917,12 @@ from the session or cache.
 
 ### Registration Methods
 
-The workspace shows **No alignment**, **ECC**, and **Match Frame Sizes (Crop Only)** by default.
-For **Homography**, **OpenFocus alignment**, or **Homography → ECC**, go to
+The workspace shows **No alignment**, **ECC**, **OpenFocus (fast)**, and **Match Frame Sizes (Crop Only)** by default.
+For **Homography** or **Homography → ECC**, go to
 **Settings → Advanced Settings → General**, check **Enable legacy features**, and click **OK**.
-An older project or template keeps its saved alignment choice and parameters. Its archived method stays locked until you enable legacy features. Turning legacy features off while the workspace uses an archived method switches that workspace to ECC.
+An older project or template keeps its saved alignment choice and parameters. Its archived method stays locked until you enable legacy features. Turning legacy features off while the workspace uses an archived method switches that workspace to OpenFocus alignment.
 
-#### ECC (default — try this first)
+#### ECC (accurate, a bit slower)
 
 Nudges one frame at a time until it lines up with the reference frame. Good for the small movements of handheld shots; more accurate, a bit slower.
 
@@ -932,7 +932,7 @@ During desktop fusion, ECC can relax a positive scale-change limit when a transf
 
 Finds matching features in the photos first, then straightens each photo. Faster than ECC at first alignment when there is a clear perspective change (for example, shooting a tabletop at an angle). If there are few clear features, use ECC instead.
 
-#### OpenFocus (fast, advanced)
+#### OpenFocus alignment (default — try this first)
 
 This fast method shifts photos horizontally and vertically, rotates them and adjusts their size to correct modest misalignment. It crops the edges by default.
 The search range defaults to 3% of the frame width horizontally and 3% of its height vertically. Use `--align-shift-limit` to change the range in the CLI. Successive shifts can add up beyond that range. For larger changes in perspective, try Homography.
@@ -948,7 +948,7 @@ For a single, non-grouped CLI render with registration, `--alignment-report FILE
 ### Enabling Registration
 
 1. In the right panel, locate the **Registration** group
-2. Choose **ECC**, **No alignment**, or **Match Frame Sizes (Crop Only)**. With legacy features enabled, you can also choose **Homography (Legacy)**, **OpenFocus (fast) (Legacy)** or **Homography → ECC (Legacy)**.
+2. Choose **OpenFocus (fast)**, **ECC**, **No alignment**, or **Match Frame Sizes (Crop Only)**. With legacy features enabled, you can also choose **Homography (Legacy)** or **Homography → ECC (Legacy)**.
 3. Adjust the OpenFocus reference frame and search limits in **Settings → Advanced Settings → Registration**.
 
 ### When to Use Registration
@@ -985,7 +985,7 @@ OpenFocus A, B and C, Guided Filter, GFG-FGF, DCT and DTCWT are the stable
 fusion methods. In **Settings → Advanced Settings → General**, select
 **Enable experimental features** for StackMFF V4 or **Enable legacy features**
 for StackMFF V1/V2/V3. Use `--experimental` for V4 and `--legacy` for V1–V3 in
-the CLI. A fresh desktop profile uses **OpenFocus B** with **ECC** registration.
+the CLI. A fresh desktop profile uses **OpenFocus B** with **OpenFocus alignment** registration.
 
 ### Which method should I pick? (plain-English version)
 
@@ -1127,7 +1127,7 @@ Each neural tile uses every frame. Source frames and alignment scratch can be di
   a saved level is fractional, the field shows the nearest integer and its tooltip
   gives the exact value. Rendering and saving use that value until you edit Smoothing.
 
-ECC is the default registration method for A/B/C. OpenFocus alignment is available after enabling legacy features.
+OpenFocus alignment is the default registration method for A/B/C. ECC is always available; Homography and Homography → ECC require legacy features.
 
 Each method remembers its own settings. For example, use `--method openfocus_b
 --param radius=8 --param smoothing=4 --param feather=3` in the CLI. Existing

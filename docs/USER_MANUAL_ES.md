@@ -33,7 +33,7 @@ Reúna en una carpeta al menos dos fotos del mismo motivo, cada una enfocada a u
 
 1. Arrastre la carpeta al área de trabajo, seleccione **Una pila de imágenes (cargar como una sola)** y haga clic en **OK**. En **Ajustes de reducción**, mantenga la escala de carga predeterminada y pulse **OK**.
 2. Elija a la derecha un método de fusión. Para la primera vez basta el predeterminado, **OpenFocus B**.
-3. Deje la alineación (registrar las fotos para que coincidan) en el valor predeterminado, **ECC**.
+3. Deje la alineación (registrar las fotos para que coincidan) en el valor predeterminado, **OpenFocus (rápida)**.
 4. Haga clic en **Iniciar renderizado** y espere a que termine.
 5. Seleccione el resultado en la lista de salidas de la derecha y guárdelo con **Archivo → Guardar**.
 
@@ -113,7 +113,7 @@ El primer arranque abre el diálogo de bienvenida, donde puedes elegir el tema y
 
 1. Importa tu secuencia de imágenes (Archivo → Abrir carpeta o arrastrar y soltar)
 2. Configura los ajustes de fusión en el panel derecho
-3. El registro empieza en **ECC**; elige **Sin alineación** si los fotogramas ya están alineados
+3. El registro empieza en **OpenFocus (rápida)**; elige **Sin alineación** si los fotogramas ya están alineados
 4. Ajusta el tamaño de núcleo si hace falta
 5. *(opcional)* Abre **Vista previa en vivo** en la barra de acciones para ajustar OpenFocus A/B/C con una vista previa reducida en color
 6. Pulsa **Iniciar renderizado** para empezar el procesamiento
@@ -389,7 +389,7 @@ En una ejecución individual de la CLI con registro y sin grupos, `--alignment-r
 ### Activar el registro
 
 1. En el panel derecho, localiza el grupo **Registro**
-2. Elige **Sin alineación** o **Alinear (ECC)**. Si activas las funciones experimentales, también puedes elegir **OpenFocus (rápida)**, **Alinear (homografía)** u **Homografía → ECC** (encadenado)
+2. Elige **OpenFocus (rápida)**, **Sin alineación** o **Alinear (ECC)**. Si activas las funciones heredadas, también puedes elegir **Alinear (homografía)** u **Homografía → ECC** (encadenado)
 3. Ajusta el fotograma de referencia y los límites de búsqueda de OpenFocus en **Ajustes → Ajustes avanzados → Registro**.
 
 ### Cuándo usar el registro
@@ -411,7 +411,7 @@ Accede a los ajustes adicionales en **Ajustes → Ajustes avanzados → Registro
 
 ## 8. Métodos de fusión de imágenes
 
-Un perfil nuevo de escritorio usa **OpenFocus B** con registro **ECC**. En **Ajustes → Ajustes avanzados → General**, selecciona **Activar funciones experimentales** para StackMFF V4 y **Habilitar funciones heredadas** para StackMFF V1/V2/V3. En la CLI, usa `--experimental` para V4 y `--legacy` para V1–V3.
+Un perfil nuevo de escritorio usa **OpenFocus B** con registro OpenFocus (rápida). En **Ajustes → Ajustes avanzados → General**, selecciona **Activar funciones experimentales** para StackMFF V4 y **Habilitar funciones heredadas** para StackMFF V1/V2/V3. En la CLI, usa `--experimental` para V4 y `--legacy` para V1–V3.
 
 StackMFF V4 procesa las imágenes con inferencia en flujo y admite mezcla ponderada, selección de una imagen por píxel y mapas de profundidad.
 
@@ -485,7 +485,7 @@ CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=
 
 La igualación de exposición usa el primer fotograma procesado por defecto para todos los métodos. Para elegir otro fotograma de referencia, haz clic derecho en la vista previa de origen. Se conservan las opciones guardadas. La corrección de deriva de brillo permanece desactivada por defecto. En la CLI, `--no-exposure-match` desactiva la igualación.
 
-El registro predeterminado para A/B/C sigue siendo ECC aunque actives las funciones experimentales. Para usar la alineación OpenFocus, selecciónala explícitamente. Sus valores predeterminados son un desplazamiento de 0,03 y un aumento del 5 %.
+El registro predeterminado para A/B/C es OpenFocus (rápida); ECC siempre está disponible. La homografía y Homografía → ECC requieren funciones heredadas activas. Sus valores predeterminados son un desplazamiento de 0,03 y un aumento del 5 %.
 
 **Nitidear la salida fusionada** aplica una máscara de enfoque suave después de la fusión, antes de convertir el resultado a su profundidad de salida. Está desactivado por defecto y se puede activar en **Ajustes de renderizado** o en las opciones del lote; la opción equivalente de la CLI es `--sharpen-output`. Afecta a la imagen fusionada, no a los fotogramas registrados ni a los mapas de profundidad. Puede hacer más distintos los bordes, pero también amplificar el ruido y los halos. Se guarda con el proyecto y se recuerda entre sesiones.
 

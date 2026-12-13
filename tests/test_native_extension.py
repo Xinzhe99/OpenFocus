@@ -49,6 +49,17 @@ def test_native_extension_loads_releases_gil_and_falls_back():
         importlib.invalidate_caches()
 
 
+def test_incompatible_native_extension_uses_fallback(monkeypatch):
+    mod = _native.load_native()
+    if mod is None:
+        pytest.skip('C++17 _openfocus_native module not compiled')
+    monkeypatch.setattr(mod, 'abi_version', lambda: 1)
+    monkeypatch.setattr(_native, '_loaded', False)
+    monkeypatch.setattr(_native, '_module', None)
+    assert _native.native_info() == {'available': False}
+    assert _native.load_native() is None
+
+
 @pytest.mark.parametrize('graph', ['stackmff_final', 'stackmff_v2_final', 'stackmff_v3_final'])
 def test_released_logits_agree_with_dense_attention(torch_cpu, monkeypatch, graph):
     torch = torch_cpu

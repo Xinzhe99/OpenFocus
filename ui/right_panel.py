@@ -42,7 +42,7 @@ PANEL_TEXT_WIDTH = 300
 PANEL_MIN_WIDTH = 280
 _PANEL_H_MARGIN = 20
 _LABEL_CHROME = 28
-ALIGN_DEFAULT = "ecc"
+ALIGN_DEFAULT = "openfocus"
 _SourceListWidget = SourceListWidget
 
 

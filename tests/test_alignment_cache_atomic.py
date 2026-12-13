@@ -131,6 +131,25 @@ def test_byte_limit_evicts_oldest_cache_and_preserves_unrelated_files(stack):
     assert (unrelated / 'keep.txt').read_text(encoding='utf-8') == 'unrelated'
 
 
+def test_previous_openfocus_plan_backend_is_not_reused(plan_stack, monkeypatch):
+    folder, names, images, plan = plan_stack
+    signature = align_cache._plan_signature(folder, names, images, {'revision': 1})
+    align_cache.save_alignment_plan(folder, names, plan, images, identity={'revision': 1})
+    old = _plan_path(plan_stack, 1)
+    manifest = json.loads(old.read_text(encoding='utf-8'))
+    manifest['backend'] = 'openfocus-wide4d-v3'
+    manifest['signature'] = signature
+    manifest['plan']['version'] = align_cache.PLAN_CACHE_VERSION
+    old.write_text(json.dumps(manifest), encoding='utf-8')
+    os.utime(old, (1, 1))
+    assert _load_plan(plan_stack, 1) is None
+    monkeypatch.setattr(align_cache, '_plan_signature',
+                        lambda *args: 'b' * 32)
+    assert _load_plan(plan_stack, 2) is None
+    align_cache.save_alignment_plan(folder, names, plan, images, identity={'revision': 2})
+    assert _load_plan(plan_stack, 2) is not None
+
+
 def test_previous_cache_version_is_evicted_after_alignment_change(stack, monkeypatch):
     current_version = align_cache.CACHE_FORMAT_VERSION
     monkeypatch.setattr(align_cache, 'CACHE_FORMAT_VERSION', 3)
@@ -205,7 +224,7 @@ def _write_dummy_plan_manifest(directory: Path):
     manifest.write_text(json.dumps({
         'version': align_cache.PLAN_CACHE_VERSION,
         'signature': directory.name,
-        'backend': 'openfocus-wide4d-v3',
+        'backend': 'openfocus-wide4d-v6',
         'count': 1,
     }), encoding='utf-8')
     return manifest

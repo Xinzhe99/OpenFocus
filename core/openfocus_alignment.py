@@ -17,6 +17,7 @@ import threading
 
 import numpy as np
 
+from constants import OPENFOCUS_WIDE_ALIGNMENT_BACKEND
 from core import resource_policy
 from core import _alignment_kernels as _native_kernels
 from core.source_frames import resolve_frame, source_cache_growth_bytes, without_source_cache_growth
@@ -37,11 +38,28 @@ _WEIGHTS = (12, 64, 37, 2)
 _HASH_CHUNK_BYTES = 4 * 1024 * 1024
 _BGR_HASH_CHUNK_BYTES = _HASH_CHUNK_BYTES // 2
 _PARALLEL_PIXEL_THRESHOLD = 512 * 512
-_MAX_ALIGNMENT_WORKERS = 16
+_MAX_ALIGNMENT_WORKERS = min(16, os.cpu_count() or 1)
 _PARALLEL_BATCH_LOCK = threading.Lock()
 _ALIGNMENT_POOL = None
 _IDENTITY_F8 = (0., 0., 0., 0., 0., 1., 1., 1.)
 ALIGNMENT_PLAN_VERSION = 2
+_OPENFOCUS_WIDE_ALIGNMENT_BACKEND = OPENFOCUS_WIDE_ALIGNMENT_BACKEND
+_REFINE_LEVEL_CAP = 1024
+_REFINE_CORR_GATE = 0.9928
+_REFINE_SUPPORT_GATE = 0.5
+_REFINE_COND_LIMIT = 1.e5
+_REFINE_MIN_SAMPLES = 50
+_REFINE_TEXTURE_SHARE = 1.e-3
+_REFINE_MIN_LEVEL = 32
+_REFINE_GRID_X = 80
+_REFINE_GRID_Y = 64
+_REFINE_RIM = 4
+_REFINE_RIM_LONG_SIDE = 768
+_REFINE_MAX_STEPS = 6
+_REFINE_STEP_CORR_FLOOR = 0.5
+_REFINE_CHANGE_MIN = 0.004
+_REFINE_CHANGE_MAX = 3.0
+_REFINE_TOP_MIN_SIDE = 192
 
 
 def _measure_deferred_alignment():
@@ -118,12 +136,13 @@ def _run_parallel_ranges(fn, args, ranges, trailing=()):
     )
 
 
-def _run_row_bands(rows, band, should_cancel, fn, *args, parallel_pixels=0, workers=None):
+def _run_row_bands(rows, band, should_cancel, fn, *args, parallel_pixels=0, workers=None,
+                   min_pixels=_PARALLEL_PIXEL_THRESHOLD):
     """Run a row-bounded native kernel, checking cancellation between batches."""
     if rows <= 0:
         _check_cancel(should_cancel)
         return
-    if rows <= band or parallel_pixels < _PARALLEL_PIXEL_THRESHOLD:
+    if rows <= band or parallel_pixels < min_pixels:
         workers = 1
     elif workers is None:
         workers = _alignment_workers(parallel_pixels)
@@ -550,6 +569,11 @@ def _alloc_alignment_plane(shape, dtype, *, spillable: bool = False):
     return np.empty(shape, dtype=dt)
 
 
+def _band_is_uniform(band):
+    """Exact scalar range of one bounded gray band without a full mask."""
+    return band.size == 0 or bool(np.min(band) == np.max(band))
+
+
 def _alignment_gray16(image, should_cancel, *, spillable: bool = False):
     if image.dtype.kind != 'f':
         return _gray16(image, should_cancel, spillable=spillable)
@@ -570,6 +594,18 @@ def _alignment_gray16(image, should_cancel, *, spillable: bool = False):
         )
     _check_cancel(should_cancel)
     return gray
+
+
+def _gray16_uniform(image, should_cancel, *, spillable: bool = False):
+    """Convert once with the established path, then verify bounded gray bands."""
+    gray = _alignment_gray16(image, should_cancel, spillable=spillable)
+    rows = max(1, min(128, gray.shape[0]))
+    for start in range(0, len(gray), rows):
+        _check_cancel(should_cancel)
+        if not _band_is_uniform(gray[start:start + rows]):
+            return gray, False
+    _check_cancel(should_cancel)
+    return gray, True
 
 
 def _resolution_bytes(frame, geometry_fn):
@@ -973,7 +1009,7 @@ def _dispatch_region_warp(source_or_image, image, direct_tiff, src_shape, src_dt
 
 
 def _admit_region_bounds(out_shape, src_shape, src_dtype, src_h, src_w, direct_tiff,
-                         width, height, u_lo, u_hi, v_lo, v_hi, pad_bounds, pad_band):
+                         width, height, u_lo, u_hi, v_lo, v_hi, pad_bounds, pad_band, *, scratch_bytes=0):
     if u_hi < -pad_bounds or u_lo >= src_w + pad_bounds or v_hi < -pad_bounds or v_lo >= src_h + pad_bounds:
         resource_policy.require_memory(math.prod(out_shape) * src_dtype.itemsize)
         return None
@@ -982,7 +1018,7 @@ def _admit_region_bounds(out_shape, src_shape, src_dtype, src_h, src_w, direct_t
     full_ch = src_shape[2] if len(src_shape) == 3 else 1
     out_bytes = height * width * full_ch * src_dtype.itemsize
     band_bytes = (src_y1 - src_y0) * src_w * full_ch * src_dtype.itemsize if direct_tiff else 0
-    resource_policy.require_memory(out_bytes + band_bytes)
+    resource_policy.require_memory(out_bytes + band_bytes + scratch_bytes)
     return src_y0, src_y1
 
 
@@ -1161,46 +1197,35 @@ def _grid_4d_tables(cfg8, cnts, steps, M):
     n0, n1, n2, n3 = (int(c) for c in cnts)
     cfg = np.asarray(cfg8, dtype=np.float32)
     step0, step1, step2, step3 = (F32(x) for x in steps)
-    cx_tab = np.ascontiguousarray(
-        _centered_coord(n0, np.arange(n0, dtype=np.int64).astype(np.float32), step0, cfg[2], M),
-        dtype=np.float32,
-    )
-    cy_tab = np.ascontiguousarray(
-        _centered_coord(n1, np.arange(n1, dtype=np.int64).astype(np.float32), step1, cfg[3], M),
-        dtype=np.float32,
-    )
-    mag_tab = _centered_coord(
-        n2, np.arange(n2, dtype=np.int64).astype(np.float32), step2, cfg[5],
-    ).astype(np.float32)
-    rot_tab = _centered_coord(
-        n3, np.arange(n3, dtype=np.int64).astype(np.float32), step3, cfg[4],
-    ).astype(np.float32)
+    cx_tab = _centered_coord(n0, np.arange(n0, dtype=np.float32), step0, cfg[2], M)
+    cy_tab = _centered_coord(n1, np.arange(n1, dtype=np.float32), step1, cfg[3], M)
+    mag_tab = _centered_coord(n2, np.arange(n2, dtype=np.float32), step2, cfg[5])
+    rot_tab = _centered_coord(n3, np.arange(n3, dtype=np.float32), step3, cfg[4])
     s_tab, c_tab = _rot_trig_f32(rot_tab[:, None])
     mag_row = mag_tab[None, :]
     return (
-        cx_tab, cy_tab,
-        np.ascontiguousarray(_div_f32_safe(s_tab, mag_row), dtype=np.float32),
-        np.ascontiguousarray(_div_f32_safe(c_tab, mag_row), dtype=np.float32),
+        cx_tab, cy_tab, mag_tab, rot_tab,
+        _div_f32_safe(s_tab, mag_row), _div_f32_safe(c_tab, mag_row),
     )
 
 
 def _score_chunk(img_a, img_b, xs, ys, cand, *, _ref=None):
     """Score candidate transforms over a uint16 level with oob-skip semantics."""
     fields = gpu_params(cand)
+    # Grid candidates carry magx==magy, so P0C==P08 and P1C==P18.
     x_lo, x_hi = np.float32(xs[0]), np.float32(xs[-1])
     y_lo, y_hi = np.float32(ys[0]), np.float32(ys[-1])
-    a_u, b_u = fields["P18"], fields["P0C"]
-    c_u = (fields["tx"] - fields["cx"] * a_u - fields["cy"] * b_u).astype(np.float32)
-    a_v, b_v = fields["P1C"], fields["P08"]
-    c_v = (fields["ty"] - fields["cy"] * a_v - fields["cx"] * b_v).astype(np.float32)
+    dx0, dx1 = x_lo - fields['cx'], x_hi - fields['cx']
+    dy0, dy1 = y_lo - fields['cy'], y_hi - fields['cy']
 
-    def _span(a, b, c):
-        lo = (np.minimum(a * x_lo, a * x_hi) + np.minimum(b * y_lo, b * y_hi) + c).astype(np.float32)
-        hi = (np.maximum(a * x_lo, a * x_hi) + np.maximum(b * y_lo, b * y_hi) + c).astype(np.float32)
-        return lo, hi
+    def _span(a, b, origin):
+        ax0, ax1 = dx0 * a, dx1 * a
+        by0, by1 = dy0 * b, dy1 * b
+        return (np.minimum(ax0, ax1) + np.minimum(by0, by1) + origin,
+                np.maximum(ax0, ax1) + np.maximum(by0, by1) + origin)
 
-    u_lo, u_hi = _span(a_u, b_u, c_u)
-    v_lo, v_hi = _span(a_v, b_v, c_v)
+    u_lo, u_hi = _span(fields['P18'], fields['P0C'], fields['tx'])
+    v_lo, v_hi = _span(-fields['P08'], fields['P1C'], fields['ty'])
     W, Hh = np.float32(img_b.shape[1]), np.float32(img_b.shape[0])
     alive = (u_hi >= np.float32(0.0)) & (u_lo < W) & (v_hi >= np.float32(0.0)) & (v_lo < Hh)
 
@@ -1276,7 +1301,7 @@ def _cnt_step(rng, div, grid_half):
 
 def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
                   divisor=4, max_rounds=16, verbose=False, tag="", should_cancel=None,
-                  *, _div_scale=1.0):
+                  *, _div_scale=1.0, _init_f8=None):
     """Search a single pyramid level."""
     A = np.ascontiguousarray(img_a, dtype=np.uint16)
     B = np.ascontiguousarray(img_b, dtype=np.uint16)
@@ -1310,22 +1335,38 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
             break
         if N > 20_000_000:
             raise AlignmentEstimationError('Alignment candidate domain is too large')
-        x_step = int(max(1.0, math.sqrt(area / float(divisor))))
-        row_step = int(max(1.0, (float(area) / float(divisor)) / float(x_step)))
-        xs = np.arange(0, W, x_step, dtype=np.int64)
-        ys = np.arange(0, H, row_step, dtype=np.int64)
-        xs_f, ys_f = xs.astype(np.float32), ys.astype(np.float32)
+        if rnd == 0:
+            # The previous frame is already warped. Sampling its first row and
+            # column overweights the empty border when motion reverses.
+            x_step = max(1, int(math.sqrt(area / divisor)))
+            row_step = max(1, int(area / divisor / x_step))
+            x_start = min(W // 2, x_step // 2)
+            y_start = min(H // 2, row_step // 2)
+            xs = np.arange(x_start, W, x_step, dtype=np.int64)
+            ys = np.arange(y_start, H, row_step, dtype=np.int64)
+            # Chain warps leave zero borders the correlation can prefer; when the
+            # init maps the frame inside itself, sample only that valid box.
+            if _init_f8 is not None:
+                box = _valid_inscribed_box(_init_f8, W, H)
+                if box is not None:
+                    x_lo, x_hi, y_lo, y_hi = box
+                    x_start = max(x_start, x_lo)
+                    y_start = max(y_start, y_lo)
+                    if x_start < min(W, x_hi) and y_start < min(H, y_hi):
+                        xs = np.arange(x_start, min(W, x_hi), x_step, dtype=np.int64)
+                        ys = np.arange(y_start, min(H, y_hi), row_step, dtype=np.int64)
+            xs_f, ys_f = xs.astype(np.float32), ys.astype(np.float32)
+            samples = len(xs) * len(ys)
+            ref_grid = (np.ascontiguousarray(A[ys[:, None], xs[None, :]], dtype=np.uint16)
+                        if _native_kernels.available() else None)
 
         best_score = np.float32(np.inf)
         winner = None
-        samples = len(xs) * len(ys)
-        ref_grid = (np.ascontiguousarray(A[ys[:, None], xs[None, :]], dtype=np.uint16)
-                    if _native_kernels.available() else None)
         if (_native_kernels.available() and _score_chunk is _ORIGINAL_SCORE_CHUNK
                 and enumerate_candidates is _ORIGINAL_ENUMERATE_CANDIDATES
                 and A.dtype == np.uint16 and B.dtype == np.uint16 and samples > 0
                 and min(cnts) > 0):
-            cx_tab, cy_tab, p08_tab, p18_tab = _grid_4d_tables(base, cnts, steps, M)
+            cx_tab, cy_tab, mag_tab, rot_tab, p08_tab, p18_tab = _grid_4d_tables(base, cnts, steps, M)
             n0, n1, n2, n3 = (int(c) for c in cnts)
             total_workers = min(_alignment_workers(N * samples, min_items=32_768), max(1, N // 256))
             slice_limit = N if should_cancel is None else max(1, 1_048_576 // samples)
@@ -1355,7 +1396,11 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
                         best_score = np.float32(out_sc[s_idx])
                         best_k = int(out_k[s_idx])
             if best_k >= 0:
-                winner = enumerate_candidates(base, cnts, steps, M, best_k, best_k + 1)[1][0].copy()
+                rem, ix = divmod(best_k, n0)
+                rem, iy = divmod(rem, n1)
+                ir, im = divmod(rem, n2)
+                winner = np.array((base[0], base[1], cx_tab[ix], cy_tab[iy], rot_tab[ir],
+                                   mag_tab[im], mag_tab[im], _ONE_F32), dtype=np.float32)
         else:
             chunk = max(1, 65_536 // max(samples, 1))
             for lo in range(0, N, chunk):
@@ -1383,7 +1428,7 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
 def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
                     mag_pct=6.0, min_dim=64, divisor=100, grid_half=8,
                     max_rounds=24, verbose=False, should_cancel=None, initial_f8=None,
-                    *, _a_pyr=None, _b_pyr=None, _proxy_scale=1.0):
+                    *, _a_pyr=None, _b_pyr=None, _proxy_scale=1.0, _gated_refine=True):
     """Coarse-to-fine 4D search over the shared pyramid."""
     if min(ref_u16.shape) < 2:
         raise AlignmentEstimationError("Alignment requires at least two pixels per axis")
@@ -1400,6 +1445,7 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
         cx, cy = F32((ref_u16.shape[1] - 1) / 2), F32((ref_u16.shape[0] - 1) / 2)
         tx, ty = map_coords(gpu_params(base), cx, cy)
         base[:4] = (tx.item(), ty.item(), cx, cy)
+    init_f8 = base.copy()
     rounds_total = 0
     for lvl in range(n - 1, -1, -1):
         _check_cancel(should_cancel)
@@ -1423,10 +1469,14 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
             radius = F32(F32(max(sfx, sfy)) * F32(max(A.shape) // 2) * F32(2))
             level_grid = max(grid_half, math.ceil(float(radius)))
         div_scale = float(_proxy_scale) if (lvl == 0 and float(_proxy_scale) > 1.0) else 1.0
+        init_lvl = None
+        if initial_f8 is not None:
+            init_lvl = init_f8.copy()
+            init_lvl[:4] = [F32(init_f8[i] * s) for i in range(4)]
         f8, _r, rounds = grid_level_4d(
             A, B, base_lvl, rng, coef=1.0, grid_half=level_grid, divisor=divisor,
             max_rounds=max_rounds, verbose=verbose, tag=f"wide{lvl}",
-            should_cancel=should_cancel, _div_scale=div_scale,
+            should_cancel=should_cancel, _div_scale=div_scale, _init_f8=init_lvl,
         )
         rounds_total += rounds
         base = f8.copy()
@@ -1436,7 +1486,330 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
                          lvl, float(base[0] - base[2]), float(base[1] - base[3]),
                          float(base[4]), float(base[5]))
     _check_cancel(should_cancel)
+    if _gated_refine:
+        base = _refine_gated_levels(A_pyr, B_pyr, base, h_pct, v_pct, rot_deg, mag_pct,
+                                    init_f8, should_cancel)
     return base, rounds_total
+
+
+def _blur5(img):
+    """Separable binomial low-pass with reflected borders and one final rounding."""
+    h, w = img.shape
+    if h < 5 or w < 5:
+        return img
+    native = _native_kernels.blur5_u16(img)
+    if native is not None:
+        return native
+    import cv2
+
+    # Both integer passes and the rounding offset fit exactly in float32.
+    kernel = np.array([1, 4, 6, 4, 1], np.float32)
+    rows = min(h, max(1, (512 * 1024) // (4 * w)))
+    scratch = np.empty((min(h, rows + 4), w), np.float32)
+    result = np.empty((h, w), np.uint16)
+    for start in range(0, h, rows):
+        stop = min(h, start + rows)
+        top, bottom = max(0, start - 2), min(h, stop + 2)
+        cv2.sepFilter2D(img[top:bottom], cv2.CV_32F, kernel, kernel,
+                        dst=scratch[:bottom - top], borderType=cv2.BORDER_REFLECT_101)
+        band = scratch[start - top:stop - top]
+        band += 128
+        band *= 1 / 256
+        result[start:stop] = band
+    return result
+
+
+def _sample_val(image, u, v):
+    """One bilinear tap in float64; out-of-range points read zero."""
+    ix, jx, fx, invalid_x = _axis_samples(u, image.shape[1])
+    iy, jy, fy, invalid_y = _axis_samples(v, image.shape[0])
+    return _bilinear_accumulate(
+        image, iy, jy, ix, jx, np.uint32(256) - fx, fx, np.uint32(256) - fy, fy,
+        invalid_x | invalid_y, floating=True)
+
+
+def _sample5(image, u, v):
+    """Point values and central differences at the refinement grid coordinates."""
+    native = _native_kernels.sample_gradient_u16(image, u, v)
+    if native is not None:
+        return native
+    return (_sample_val(image, u, v),
+            (_sample_val(image, u + 1, v) - _sample_val(image, u - 1, v)) * .5,
+            (_sample_val(image, u, v + 1) - _sample_val(image, u, v - 1)) * .5)
+
+
+def _refine_params(f8, scale, x0, y0):
+    """Level-relative (c, s, u0, v0) projection of one f8 at one pyramid scale."""
+    tx, ty, cx, cy, theta, m = (float(v) for v in f8[:6])
+    c, s = math.cos(math.radians(theta)) / m, math.sin(math.radians(theta)) / m
+    offset = (scale - 1) * .5
+    dx = (x0 * scale + offset - cx) / scale
+    dy = (y0 * scale + offset - cy) / scale
+    return c, s, (tx - offset) / scale + c * dx - s * dy, (ty - offset) / scale + s * dx + c * dy
+
+
+def _valid_inscribed_box(f8, w, h, pad=2):
+    """Axis-aligned box inside the warped frame, for sampling the search grid."""
+    f8 = np.asarray(f8, dtype=np.float64)
+    tx, ty, cx, cy = (float(v) for v in f8[:4])
+    theta, mx, my = (float(v) for v in f8[4:7])
+    if tx == cx and ty == cy and theta == 0. and mx == 1. and my == 1.:
+        return None
+    fields = gpu_params(f8.astype(np.float32))
+    m = np.array([[fields['P18'], -fields['P08'], fields['tx'] - fields['cx'] * fields['P18'] + fields['cy'] * fields['P08']],
+                  [fields['P0C'], fields['P1C'], fields['ty'] - fields['cx'] * fields['P0C'] - fields['cy'] * fields['P1C']],
+                  [0., 0., 1.]], dtype=np.float64)
+    try:
+        fwd = np.linalg.inv(m)
+    except np.linalg.LinAlgError:
+        return None
+    corners = [(0., 0.), (float(w - 1), 0.), (0., float(h - 1)), (float(w - 1), float(h - 1))]
+    mapped = []
+    for px, py in corners:
+        q = fwd @ np.array([px, py, 1.0])
+        if abs(q[2]) < 1e-12:
+            return None
+        mapped.append((q[0] / q[2], q[1] / q[2]))
+    (tlx, tly), (trx, tr_y), (blx, bly), (brx, bry) = mapped
+    x_lo = max(0, math.ceil(max(tlx, blx)) + pad)
+    x_hi = min(w, math.floor(min(trx, brx)) - pad + 1)
+    y_lo = max(0, math.ceil(max(tly, tr_y)) + pad)
+    y_hi = min(h, math.floor(min(bly, bry)) - pad + 1)
+    if x_hi - x_lo < 8 or y_hi - y_lo < 8:
+        return None
+    return (x_lo, x_hi, y_lo, y_hi)
+
+
+def _refine_gated(a, b, f, hx, hy, rot, mag, scale, init, long_side, range_box,
+                  should_cancel=None):
+    """Gauss-Newton refinement of one blurred pyramid level (no LM damping).
+
+    The fit grid drives the steps; acceptance is judged on an independent
+    grid offset by half a step: correlation, support, per-axis texture,
+    Jacobian conditioning and the range against the chain initial f8.
+    Returns (f8 | None, diagnostics); None means keep the input transform.
+    """
+    h, w = a.shape
+    diag = {'accept': False, 'reason': 'small', 'score': -1., 'support': 0.,
+            'steps': 0, 'range': True, 'r_eval': -1., 'r_wide': -1., 'cond': -1.}
+    if min(h, w) < _REFINE_MIN_LEVEL:
+        return None, diag
+    x0, y0 = (w - 1) * .5, (h - 1) * .5
+    tx, ty, cx, cy, theta, m = (float(v) for v in f[:6])
+    offset = (scale - 1) * .5
+    c, s, u0, v0 = _refine_params(f, scale, x0, y0)
+    stepx = max(1, math.ceil(w / _REFINE_GRID_X))
+    stepy = max(1, math.ceil(h / _REFINE_GRID_Y))
+    # A fixed 4 px rim lets the acceptance grid straddle the blurred border on
+    # large levels; keep the rim proportional there.
+    margin = max(_REFINE_RIM, min(h, w) // 16) if long_side > _REFINE_RIM_LONG_SIDE else _REFINE_RIM
+    yy, xx = np.mgrid[margin + stepy // 2:h - margin:stepy, margin + stepx // 2:w - margin:stepx]
+    xx = np.ascontiguousarray(xx, dtype=np.float32).ravel()
+    yy = np.ascontiguousarray(yy, dtype=np.float32).ravel()
+    x, y = xx - x0, yy - y0
+    a0 = _sample5(a, xx, yy)
+    rad = max(x0, y0)
+    best = None
+    score = -1.
+    for step in range(_REFINE_MAX_STEPS):
+        _check_cancel(should_cancel)
+        u, v = u0 + c * x - s * y, v0 + s * x + c * y
+        ok = (u >= 3) & (v >= 3) & (u < w - 3) & (v < h - 3)
+        if ok.sum() < _REFINE_MIN_SAMPLES:
+            break
+        av, ax, ay = a0[0][ok], a0[1][ok], a0[2][ok]
+        bv, bx, by = _sample5(b, u[ok], v[ok])
+        av -= av.mean()
+        bv -= bv.mean()
+        aa = av @ av
+        bb = bv @ bv
+        if aa < 1 or bb < 1:
+            break
+        correlation = (av @ bv) / math.sqrt(aa * bb)
+        if not math.isfinite(correlation) or correlation < _REFINE_STEP_CORR_FLOOR or correlation <= score:
+            break
+        best = (c, s, u0, v0)
+        score = correlation
+        diag['score'] = score
+        diag['steps'] = step + 1
+        diag['support'] = float(ok.sum()) / float(ok.size)
+        if step == _REFINE_MAX_STEPS - 1:
+            break
+        gain = math.sqrt(aa / bb)
+        r = av - bv * gain
+        gx = (bx * gain + (c * ax - s * ay) / (c * c + s * s)) * .5
+        gy = (by * gain + (s * ax + c * ay) / (c * c + s * s)) * .5
+        cols = []
+        if hx:
+            cols.append(gx)
+        if hy:
+            cols.append(gy)
+        if mag:
+            cols.append((gx * x[ok] + gy * y[ok]) / rad)
+        if rot:
+            cols.append((gy * x[ok] - gx * y[ok]) / rad)
+        if not cols:
+            break
+        j = np.array(cols)
+        j -= j.mean(axis=1)[:, None]
+        gram = j @ j.T
+        cond = float(np.linalg.cond(gram))
+        if not math.isfinite(cond) or cond > _REFINE_COND_LIMIT:
+            break
+        z = np.linalg.solve(gram, j @ r)
+        picks = iter(z)
+        du, dv = next(picks) if hx else 0., next(picks) if hy else 0.
+        dc, ds = next(picks) / rad if mag else 0., next(picks) / rad if rot else 0.
+        change = math.hypot(du, dv) + math.hypot(dc, ds) * rad
+        if not _REFINE_CHANGE_MIN <= change <= _REFINE_CHANGE_MAX:
+            break
+        u0 += du
+        v0 += dv
+        c += dc
+        s += ds
+        if not mag:
+            norm = math.hypot(c, s) * m
+            if norm <= 0:
+                break
+            c /= norm
+            s /= norm
+        if not rot:
+            s = math.tan(math.radians(theta)) * c
+    _check_cancel(should_cancel)
+    if best is None:
+        diag['reason'] = 'no-improvement'
+        return None, diag
+    c, s, u0, v0 = best
+    r = math.degrees(math.atan2(s, c))
+    zoom = 1 / math.hypot(c, s)
+    bnd_x, bnd_y, rot_bound, mag_bound = range_box
+    uc = (tx - offset) / scale - u0
+    vc = (ty - offset) / scale - v0
+    out_cx = (x0 + (c * uc + s * vc) / (c * c + s * s)) * scale + offset if hx else cx
+    out_cy = (y0 + (c * vc - s * uc) / (c * c + s * s)) * scale + offset if hy else cy
+    out = np.array([tx, ty, out_cx, out_cy,
+                    r if rot else theta, zoom if mag else m, zoom if mag else m, 1.],
+                   dtype=np.float32)
+    if not np.isfinite(out).all():
+        diag['reason'] = 'nonfinite'
+        return None, diag
+    range_ok = (abs(out[2] - init[2]) <= bnd_x * long_side + 1e-6
+                and abs(out[3] - init[3]) <= bnd_y * long_side + 1e-6
+                and abs(out[4] - init[4]) <= rot_bound + 1e-6
+                and abs(out[5] - init[5]) <= mag_bound + 1e-6)
+    diag['range'] = range_ok
+    if not range_ok:
+        diag['reason'] = 'range'
+        return None, diag
+    # Same phase as the fit grid: an integer offset keeps both grids off the
+    # half-pixel interpolation seam.
+    exx, eyy = xx + max(.5, stepx // 2), yy + max(.5, stepy // 2)
+    a0e = _sample5(a, exx, eyy)
+    xe, ye = exx - x0, eyy - y0
+    ec, es, eu0, ev0 = _refine_params(out, scale, x0, y0)
+    ue = eu0 + ec * xe - es * ye
+    ve = ev0 + es * xe + ec * ye
+    oke = (ue >= 3) & (ve >= 3) & (ue < w - 3) & (ve < h - 3)
+    wc, ws, wu0, wv0 = _refine_params(f, scale, x0, y0)
+    uw = wu0 + wc * xe - ws * ye
+    vw = wv0 + ws * xe + wc * ye
+    okw = (uw >= 3) & (vw >= 3) & (uw < w - 3) & (vw < h - 3)
+    both = oke & okw
+    if both.sum() < _REFINE_MIN_SAMPLES:
+        diag['reason'] = 'coverage'
+        return None, diag
+    support = float(both.sum()) / float(both.size)
+    diag['support'] = support
+    if support < _REFINE_SUPPORT_GATE:
+        diag['reason'] = 'coverage'
+        return None, diag
+    ave = a0e[0][both]
+    bve = _sample5(b, ue[both], ve[both])
+    bvw = _sample_val(b, uw[both], vw[both])
+    ave = ave - ave.mean()
+    bv_ref = bve[0] - bve[0].mean()
+    bv_wide = bvw - bvw.mean()
+    aa = ave @ ave
+    rr = bv_ref @ bv_ref
+    rw = bv_wide @ bv_wide
+    if aa < 1 or rr < 1 or rw < 1:
+        diag['reason'] = 'texture'
+        return None, diag
+    r_eval = float((ave @ bv_ref) / math.sqrt(aa * rr))
+    r_wide = float((ave @ bv_wide) / math.sqrt(aa * rw))
+    diag['r_eval'] = r_eval
+    diag['r_wide'] = r_wide
+    ex = float(a0e[1][both] @ a0e[1][both])
+    ey = float(a0e[2][both] @ a0e[2][both])
+    total = ex + ey
+    if total <= 0 or (hx and ex < _REFINE_TEXTURE_SHARE * total) \
+            or (hy and ey < _REFINE_TEXTURE_SHARE * total):
+        diag['reason'] = 'texture'
+        return None, diag
+    gain = math.sqrt(aa / rr)
+    xe, ye = xe[both], ye[both]
+    gx = (bve[1] * gain + (c * a0e[1][both] - s * a0e[2][both]) / (c * c + s * s)) * .5
+    gy = (bve[2] * gain + (s * a0e[1][both] + c * a0e[2][both]) / (c * c + s * s)) * .5
+    cols = []
+    if hx:
+        cols.append(gx)
+    if hy:
+        cols.append(gy)
+    if mag:
+        cols.append((gx * xe + gy * ye) / rad)
+    if rot:
+        cols.append((gy * xe - gx * ye) / rad)
+    if not cols:
+        diag['reason'] = 'singular'
+        return None, diag
+    j = np.array(cols)
+    j -= j.mean(axis=1)[:, None]
+    cond = float(np.linalg.cond(j @ j.T))
+    diag['cond'] = cond
+    if not math.isfinite(cond) or cond > _REFINE_COND_LIMIT:
+        diag['reason'] = 'singular'
+        return None, diag
+    accept = r_eval >= _REFINE_CORR_GATE and r_eval > r_wide
+    diag['accept'] = bool(accept)
+    diag['reason'] = '' if accept else 'correlation'
+    _check_cancel(should_cancel)
+    return (out, diag) if accept else (None, diag)
+
+
+def _refine_gated_levels(A_pyr, B_pyr, base, h_pct, v_pct, rot_deg, mag_pct,
+                         init, should_cancel=None):
+    """Gated refinement over the bounded levels, coarsest first."""
+    n = len(A_pyr)
+    if n == 0 or min(A_pyr[0].shape) < _REFINE_MIN_LEVEL:
+        return base
+    lvl = 0
+    while lvl + 1 < n and max(A_pyr[lvl].shape) > _REFINE_LEVEL_CAP:
+        lvl += 1
+    if max(A_pyr[lvl].shape) > _REFINE_LEVEL_CAP:
+        # Extreme aspect ratio: the coarsest level still exceeds the cap, so no
+        # level participates and refinement keeps the input transform.
+        return base
+    top = lvl + 1 if (lvl + 1 < n and min(A_pyr[lvl].shape) >= _REFINE_TOP_MIN_SIDE) else lvl
+    long_side = float(max(A_pyr[0].shape))
+    rot_cov = float(np.sin(np.radians(float(rot_deg)))) * .5
+    fixed_center = h_pct == 0 and v_pct == 0
+    bnd_x = 0. if fixed_center else max(h_pct / 100., rot_cov)
+    bnd_y = 0. if fixed_center else max(v_pct / 100., rot_cov)
+    range_box = (bnd_x, bnd_y, float(rot_deg), mag_pct / 100.)
+    f = np.array(base, np.float32)
+    for i in range(top, lvl - 1, -1):
+        _check_cancel(should_cancel)
+        out, _diag = _refine_gated(_blur5(A_pyr[i]), _blur5(B_pyr[i]), f,
+                                   h_pct > 0, v_pct > 0, rot_deg > 0, mag_pct > 0,
+                                   2.0 ** i, init, long_side, range_box, should_cancel)
+        if out is not None:
+            f = out
+        elif _diag['reason'] != 'correlation' or _diag['r_wide'] < _REFINE_CORR_GATE:
+            # A structural rejection or an acceptable wide fit ends the chain;
+            # two weak candidates justify one finer level.
+            break
+    _check_cancel(should_cancel)
+    return f
 
 
 def _source_context(frame):
@@ -1647,6 +2020,10 @@ def _alignment_memory(height, width, decode_peak, plane_limit=None):
     planes = height * width * 16
     if plane_limit is not None:
         planes = min(planes, plane_limit)
+    # width*1024 + 16MiB is the shared wide-search/hash scratch. Gated refinement
+    # runs serially after it inside the same headroom: its two uint16 planes peak
+    # at 4MiB (1024 level cap), the sepFilter2D band at 512KiB+4 rows, and each
+    # 80x64 grid vector at a few MiB.
     return planes + decode_peak + width * 1024 + 16 * 1024 * 1024
 
 
@@ -1711,6 +2088,39 @@ def _warp_alignment(image, f8, should_cancel, *, spillable: bool = False):
     return output
 
 
+_REMAP_ROWS = 16
+
+
+def _remap_similarity(src, matrix, x, y, width, height, src_y0, interpolation, should_cancel):
+    """Use the same absolute sample coordinates for full frames, crops and TIFF bands."""
+    import cv2
+
+    output = np.empty((height, width, *src.shape[2:]), src.dtype)
+    columns = np.arange(x, x + width, dtype=np.float64)
+    u0 = matrix[0, 0] * columns + matrix[0, 2]
+    v0 = matrix[1, 0] * columns + matrix[1, 2]
+    del columns
+    rows = min(height, _REMAP_ROWS)
+    maps = np.empty((2, rows, width), np.float32)
+    # Float-map remap can round 16-bit samples differently at a SIMD row tail.
+    # Use the same integer interpolation phases for every crop width.
+    coords = np.empty((rows, width, 2), np.int16)
+    phases = np.empty((rows, width), np.uint16)
+    for start in range(0, height, rows):
+        _check_cancel(should_cancel)
+        stop = min(start + rows, height)
+        yy = np.arange(y + start, y + stop, dtype=np.float64)[:, None]
+        u, v = maps[:, :stop - start]
+        np.add(u0, yy * matrix[0, 1], out=u)
+        np.add(v0, yy * matrix[1, 1], out=v)
+        xy, phase = coords[:stop - start], phases[:stop - start]
+        cv2.convertMaps(u, v, cv2.CV_16SC2, xy, phase)
+        if src_y0:
+            xy[..., 1] -= src_y0
+        cv2.remap(src, xy, phase, interpolation, dst=output[start:stop], borderMode=cv2.BORDER_CONSTANT)
+    return output
+
+
 def _warp_cv_band(src, dst, m3, flags, start, stop):
     import cv2
 
@@ -1738,7 +2148,7 @@ def _warp_alignment_opencl(source, inverse, x, y, width, height, bgr_rev, should
 
 
 def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolation,
-                              should_cancel, *, src_y0=0, bgr_rev=False):
+                              should_cancel, *, src_y0=0, bgr_rev=False, tile_mask=None):
     import cv2
     from core.registration import _warp_thread_budget, interpolation_flag
 
@@ -1751,29 +2161,28 @@ def _warp_alignment_cv_region(image, transform, x, y, width, height, interpolati
     singleton = src.ndim == 3 and src.shape[2] == 1
     work_src = src[:, :, 0] if singleton else src
 
-    m3 = transform.inverse_matrix.astype(np.float64, copy=True)
-    full_map = m3.copy() if x or y else m3
-    if x or y:
-        m3[0, 2] += m3[0, 0] * float(x) + m3[0, 1] * float(y)
-        m3[1, 2] += m3[1, 0] * float(x) + m3[1, 1] * float(y)
-    if src_y0:
-        m3[1, 2] -= float(src_y0)
-        backend = None
-    elif singleton or interpolation != 'lanczos':
-        backend = None
+    m3 = transform.inverse_matrix.copy()
+    mode = interpolation_flag(interpolation)
+    backend = None
+    if mode in (cv2.INTER_LINEAR, cv2.INTER_CUBIC):
+        output = _remap_similarity(work_src, m3, x, y, width, height, src_y0, mode, should_cancel)
     else:
-        accelerated, backend = _warp_alignment_opencl(
-            work_src, full_map, x, y, width, height, is_bgr_rev, should_cancel)
-        if accelerated is not None:
-            return accelerated
+        from core import _lanczos_warp
 
-    from core import _lanczos_warp
-
-    flags = interpolation_flag(interpolation) | cv2.WARP_INVERSE_MAP
-    threads = _warp_thread_budget()
-    output = _lanczos_warp.warp(
-        work_src, m3, (width, height), flags, threads=threads, should_cancel=should_cancel,
-    )
+        if not src_y0 and not singleton:
+            accelerated, backend = _warp_alignment_opencl(
+                work_src, m3, x, y, width, height, is_bgr_rev, should_cancel)
+            if accelerated is not None:
+                return accelerated
+        m3[0, 2] += m3[0, 0] * x + m3[0, 1] * y
+        m3[1, 2] += m3[1, 0] * x + m3[1, 1] * y
+        m3[1, 2] -= src_y0
+        flags = mode | cv2.WARP_INVERSE_MAP
+        threads = _warp_thread_budget()
+        output = _lanczos_warp.warp(
+            work_src, m3, (width, height), flags, threads=threads, should_cancel=should_cancel,
+            tile_mask=tile_mask,
+        )
     if output is None:
         out_shape = (height, width) if work_src.ndim == 2 else (height, width, work_src.shape[2])
         output = np.empty(out_shape, dtype=work_src.dtype)
@@ -1852,21 +2261,21 @@ def _warp_alignment_region_np(band, x, y, width, height, src_h, src_w, src_y0, f
 
 
 def apply_alignment_region(source_or_image, transform, x, y, width, height, *,
-                           channels=None, should_cancel=None, interpolation=None):
-    """Compute a single rectangular similarity-warped crop bit-identical to apply_alignment."""
+                           channels=None, should_cancel=None, interpolation=None, tile_mask=None):
+    """Warp a crop. With a tile mask, only marked output tiles are defined."""
     direct_tiff, image = _prepare_region_request(
         source_or_image, transform, AlignmentTransform, x, y, width, height, should_cancel,
     )
     with _measure_deferred_alignment():
         return _apply_alignment_region_resolved(
             source_or_image, image, direct_tiff, transform, x, y, width, height,
-            channels=channels, should_cancel=should_cancel, interpolation=interpolation,
+            channels=channels, should_cancel=should_cancel, interpolation=interpolation, tile_mask=tile_mask,
         )
 
 
 def _apply_alignment_region_resolved(source_or_image, image, direct_tiff, transform,
                                      x, y, width, height, *, channels=None, should_cancel=None,
-                                     interpolation=None):
+                                     interpolation=None, tile_mask=None):
     src_h, src_w = transform.source.shape[:2]
     src_shape, src_dtype, out_shape = _resolve_region_source(
         source_or_image, image, direct_tiff, transform, width, height, channels,
@@ -1886,11 +2295,15 @@ def _apply_alignment_region_resolved(source_or_image, image, direct_tiff, transf
     cx_corners = np.array([x, x + width - 1, x + width - 1, x], dtype=np.float32)
     cy_corners = np.array([y, y, y + height - 1, y + height - 1], dtype=np.float32)
     u_c, v_c = map_coords(fields, cx_corners, cy_corners)
+    # Scratch = per-row remap planes (14 bytes/px, _REMAP_ROWS cap) + 16 bytes
+    # per row of staging; only the two fixed-point bilinear/cubic backends use it.
     pad = (5 if interpolation == 'lanczos' else 4 if interpolation == 'cubic' else 2)
     span = _admit_region_bounds(
         out_shape, src_shape, src_dtype, src_h, src_w, direct_tiff,
         width, height, float(np.min(u_c)), float(np.max(u_c)),
         float(np.min(v_c)), float(np.max(v_c)), pad, pad,
+        scratch_bytes=(width * (14 * min(height, _REMAP_ROWS) + 32) + 16 * _REMAP_ROWS
+                       if str(interpolation).lower() in ('linear', 'cubic') else 0),
     )
     if span is None:
         return np.zeros(out_shape, dtype=src_dtype)
@@ -1902,13 +2315,13 @@ def _apply_alignment_region_resolved(source_or_image, image, direct_tiff, transf
                 source_or_image, src_shape, src_dtype,
                 lambda rgb_band: _warp_alignment_cv_region(
                     rgb_band[..., ::-1], transform, x, y, width, height,
-                    interpolation, should_cancel, src_y0=src_y0, bgr_rev=True,
+                    interpolation, should_cancel, src_y0=src_y0, bgr_rev=True, tile_mask=tile_mask,
                 ),
                 y0=src_y0, y1=src_y1,
             )
         else:
             output = _warp_alignment_cv_region(
-                image, transform, x, y, width, height, interpolation, should_cancel,
+                image, transform, x, y, width, height, interpolation, should_cancel, tile_mask=tile_mask,
             )
     else:
         kernel_std = (
@@ -2103,6 +2516,12 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     transforms = [None] * len(sources)
     previous = anchor = prev_pyr = anchor_pyr = None
     previous_index = ref
+    # The reference frame opens the chain as the requested coordinate origin.
+    # A bounded gray plane supplies no relative motion: it keeps an identity
+    # slot, the chain passes through it, and the first textured frame after a
+    # flat origin reseeds the chain instead of aligning against the plane.
+    anchor_source = ref
+    ref_uniform = prev_uniform = False
 
     if roi is not None:
         rx0, ry0, rw, rh = roi
@@ -2121,10 +2540,10 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         rw_p, rh_p = est_w, est_h
         h_pct, v_pct = rx * 100.0, ry * 100.0
 
-    def _finish_source(identity, gray, cancelled):
-        pyr = (build_pyramid(gray, 64, cancelled, spillable=False)
-               if (prefetch_workers and active_search and min(gray.shape) >= 2) else None)
-        return identity, gray, pyr
+    def _finish_source(identity, gray, uniform, cancelled):
+        needs_pyramid = bool(prefetch_workers and active_search and not uniform and min(gray.shape) >= 2)
+        return identity, gray, uniform, (build_pyramid(gray, 64, cancelled, spillable=False)
+                                         if needs_pyramid else None)
 
     def prepare_source(source_index, cancelled):
         nonlocal proxy_ref_full
@@ -2147,7 +2566,10 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             gray = np.ascontiguousarray(
                 proxy_full[ry0_p:ry0_p + rh_p, rx0_p:rx0_p + rw_p] if roi is not None else proxy_full
             )
-            return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True), gray, cancelled)
+            gray, uniform = _gray16_uniform(gray, cancelled, spillable=False)
+            uniform = min(gray.shape) >= 2 and uniform
+            return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True),
+                                  gray, uniform, cancelled)
 
         with without_source_cache_growth() if low_ram_spill else nullcontext():
             image = resolve_frame(frame, should_cancel=cancelled)
@@ -2160,9 +2582,10 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                 raise UnsupportedTransparency('Registration of transparent images is unsupported')
         identity = _build_source_fingerprint(frame, image, cancelled, include_context=True)
         region_img = image[ry0:ry0 + roi[3], rx0:rx0 + roi[2]] if roi is not None else image
-        gray = _alignment_gray16(region_img, cancelled, spillable=low_ram_spill)
+        gray, uniform = _gray16_uniform(region_img, cancelled, spillable=low_ram_spill)
+        uniform = min(gray.shape) >= 2 and uniform
         del image, region_img
-        return _finish_source(identity, gray, cancelled)
+        return _finish_source(identity, gray, uniform, cancelled)
 
     def iter_prepared():
         if prefetch_workers <= 0:
@@ -2208,17 +2631,25 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     map_y_off = ry0_p if use_raw_proxy else ry0
     map_sx = scale_x if use_raw_proxy else 1.0
     map_sy = scale_y if use_raw_proxy else 1.0
-    with search_threads, closing(iter_prepared()) as prepared_stream:
-        for done, index in enumerate(order):
-            _check_cancel(should_cancel)
-            if has_right_chain and index == ref + 1:
-                previous, previous_index, prev_pyr = anchor, ref, anchor_pyr
-                anchor = anchor_pyr = None
-            identity, gray, curr_pyr = next(prepared_stream)
-            pair = np.array(_IDENTITY_F8, np.float32)
-            rounds, failure = 0, ''
-            if (index != ref and active_search
-                    and not _alignment_pixels_equal(previous, gray, should_cancel)):
+
+    def _identity_source(index, identity, reference):
+        transforms[index] = AlignmentTransform(
+            index, _IDENTITY_F8, _IDENTITY_F8, identity, reference, 0, '',
+        )
+
+    def _choose_anchor(index, identity, gray, curr_pyr):
+        """Open the chain at the reference frame's coordinate origin."""
+        nonlocal anchor_source, previous, previous_index, prev_pyr
+        anchor_source = index
+        previous, previous_index, prev_pyr = gray, index, curr_pyr
+        _identity_source(index, identity, index)
+
+    def _solve(index, identity, gray, curr_pyr):
+        nonlocal previous, anchor, prev_pyr, anchor_pyr, prev_uniform
+        pair = np.array(_IDENTITY_F8, np.float32)
+        rounds, failure = 0, ''
+        if index != anchor_source and active_search and not prev_uniform:
+            if not _alignment_pixels_equal(previous, gray, should_cancel):
                 if prev_pyr is None:
                     prev_pyr = build_pyramid(previous, 64, should_cancel, spillable=low_ram_spill)
                 if has_right_chain and index == ref - 1 and previous_index == ref:
@@ -2241,20 +2672,48 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                         raise failure from error
                     failure = str(error)
                     pair = np.array(_IDENTITY_F8, np.float32)
-            total = pair.copy()
-            if not failure and previous_index != ref and transforms[previous_index].failure:
-                failure = 'reference alignment fell back'
-            transforms[index] = AlignmentTransform(
-                index, tuple(float(v) for v in total), tuple(float(v) for v in pair),
-                identity, previous_index, rounds, failure,
-            )
-            warp_f8 = _map_f8_est(total, map_x_off, map_y_off, map_sx, map_sy)
-            previous = _warp_alignment(gray, warp_f8, should_cancel, spillable=low_ram_spill)
-            prev_pyr = curr_pyr if previous is gray else None
-            if index == ref and has_right_chain:
-                anchor, anchor_pyr = previous, prev_pyr
-            del gray, curr_pyr
+        total = pair.copy()
+        if not failure and previous_index != anchor_source and transforms[previous_index].failure:
+            failure = 'reference alignment fell back'
+        transforms[index] = AlignmentTransform(
+            index, tuple(float(v) for v in total), tuple(float(v) for v in pair),
+            identity, previous_index, rounds, failure,
+        )
+        if index == order[-1]:
+            previous = anchor = prev_pyr = anchor_pyr = None
+            return
+        warp_f8 = _map_f8_est(total, map_x_off, map_y_off, map_sx, map_sy)
+        previous = _warp_alignment(gray, warp_f8, should_cancel, spillable=low_ram_spill)
+        prev_pyr = curr_pyr if previous is gray else None
+        prev_uniform = False
+
+    with search_threads, closing(iter_prepared()) as prepared_stream:
+        for done, index in enumerate(order):
+            _check_cancel(should_cancel)
+            identity, gray, uniform, curr_pyr = next(prepared_stream)
+            if has_right_chain and index == ref + 1 and not ref_uniform:
+                previous, previous_index, prev_pyr = anchor, ref, anchor_pyr
+                anchor = anchor_pyr = None
+            if uniform and index != ref:
+                # A bounded gray plane supplies no relative motion: it keeps an
+                # identity slot and the chain passes through it unchanged.
+                _identity_source(index, identity, previous_index)
+                del gray, curr_pyr
+                if progress_callback is not None:
+                    progress_callback(done + 1, len(sources))
+                continue
+            if previous is None:
+                _choose_anchor(index, identity, gray, curr_pyr)
+                ref_uniform = prev_uniform = uniform
+                if not uniform:
+                    anchor, anchor_pyr = previous, prev_pyr
+                del gray, curr_pyr
+                if progress_callback is not None:
+                    progress_callback(done + 1, len(sources))
+                continue
+            _solve(index, identity, gray, curr_pyr)
             previous_index = index
+            del gray, curr_pyr
             if progress_callback is not None:
                 progress_callback(done + 1, len(sources))
     _check_cancel(should_cancel)

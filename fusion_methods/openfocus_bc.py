@@ -311,8 +311,7 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
 def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, thread_count, should_cancel):
     from core.raw_proxy import raw_decode_openmp_scope
     from core.registration import carry_warp_accelerator, deferred_alignment_pipeline
-    from fusion_methods._openfocus_gpu import _read_ahead_item
-    from fusion_methods._openfocus_gpu_base import _iter_prefetched_pool
+    from fusion_methods import _frame_prefetch
 
     total_frames = len(frames)
     if total_frames == 0:
@@ -326,7 +325,7 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
         next_hint = idx + 1
         while next_hint < total_frames and not active[next_hint]:
             next_hint += 1
-        _read_ahead_item(frames, next_hint)
+        _frame_prefetch._read_ahead_item(frames, next_hint)
 
     job = _current.get() if max_slots > 0 else None
     effective_slots = (0 if (job is not None and job.thread_count == 1) or thread_count == 1
@@ -341,11 +340,11 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
         return prepare_fn(idx, frames[idx], cancelled)
 
     if effective_slots <= 0 or total_frames < 2:
-        yield from _iter_prefetched_pool(range(total_frames), prepare_bounded, slots=0, max_workers=1,
-                                         should_cancel=should_cancel, on_yield=hint_next, use_native_limit=False)
+        yield from _frame_prefetch._iter_prefetched_pool(range(total_frames), prepare_bounded, slots=0, max_workers=1,
+                                                        should_cancel=should_cancel, on_yield=hint_next, use_native_limit=False)
         return
     with deferred_alignment_pipeline() as timing_pipeline:
-        yield from _iter_prefetched_pool(
+        yield from _frame_prefetch._iter_prefetched_pool(
             range(total_frames), carry_warp_accelerator(prepare_bounded), slots=effective_slots, max_workers=workers,
             should_cancel=should_cancel, timing_pipeline=timing_pipeline, on_yield=hint_next, use_native_limit=False,
         )
@@ -360,7 +359,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     _validate_feather(feather)
     from core import resource_policy, source_frames
     from core.multi_focus_fusion import memory_budget_bytes
-    from fusion_methods._openfocus_gpu import GpuError, _prefetch_window, log_fallback
+    from fusion_methods import _frame_prefetch
+    from fusion_methods._openfocus_gpu import GpuError, log_fallback
     from fusion_methods.openfocus_ab import _check_cancel
 
     frames, shape = _inputs(input_source, img_resize, should_cancel)
@@ -422,6 +422,10 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 source_frames.validate_frame_source(source)
             return None
         with source_frames.without_source_cache_growth():
+            if index and tiles is not None and gpu is None and img_resize is None:
+                pixels = source_frames.resolve_active_tiles(source, tiles[:, :, index], _MERGE_TILE, cancelled)
+                if pixels is not None:
+                    return pixels, 256 if pixels.dtype == np.uint8 else 1
             frame, source_scale = _source_codes(source, img_resize, cancelled)
         if frame.shape != shape:
             raise ValueError('OpenFocus B requires frames with matching shapes')
@@ -437,10 +441,12 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             for f in frames)
         if resident_flag:
             fixed_host = per_slot * (2 if getattr(gpu, '_merge_ping_pong', False) else 1) + getattr(gpu, '_merge_unified_bytes', 0) + (result.nbytes if result is not None else 0)
-            slots = _prefetch_window(host_budget, fixed_host, per_slot, count, thread_count=thread_count)
+            slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, thread_count=thread_count)
         else:
             fixed_host = per_slot + (result.nbytes if result is not None else 0) + (depth.nbytes if depth is not None else 0) + (tiles.nbytes if tiles is not None else 0)
-            slots = _prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
+            slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
+        if slots and gpu is None and _frame_prefetch._row_parallel_warp(frames):
+            slots = 0
         prepared_iter = _iter_active_merge_sources(frames, active, slots, prepare_merge_source, thread_count, should_cancel)
         try:
             for index, prepared in prepared_iter:
@@ -458,6 +464,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                                 gpu = _merge_codes(result, pixels, depth, index, count, should_cancel,
                                                    source_scale=source_scale, gpu=gpu,
                                                    tiles=None if tiles is None else tiles[:, :, index])
+                            del pixels
                     finally:
                         del frame, prepared
                 if live_preview is not None:

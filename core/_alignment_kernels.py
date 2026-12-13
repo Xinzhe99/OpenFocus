@@ -340,7 +340,6 @@ def _nb_score_grid_4d_slice(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_ta
     f256, zero_f = np.float32(256), np.float32(0.0)
     nyy, nxx = ys.shape[0], xs.shape[0]
     x_lo, x_hi = xs[0], xs[nxx - 1]
-    y_lo, y_hi = ys[0], ys[nyy - 1]
 
     best_sc = np.float32(np.inf)
     best_k = np.int64(-1)
@@ -371,15 +370,15 @@ def _nb_score_grid_4d_slice(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_ta
 
     for k in range(k_start, k_stop):
         cx_k = cx_tab[t0]
-        c_u = np.float32(np.float32(tx0 - np.float32(cx_k * p18_k)) - np.float32(cy_k * p08_k))
-        c_v = np.float32(np.float32(ty0 - np.float32(cy_k * p18_k)) - np.float32(cx_k * p08_k))
-
-        ax0, ax1 = np.float32(p18_k * x_lo), np.float32(p18_k * x_hi)
-        by0, by1 = np.float32(p08_k * y_lo), np.float32(p08_k * y_hi)
-        u_lo = np.float32(np.float32(min(ax0, ax1) + min(by0, by1)) + c_u)
-        u_hi = np.float32(np.float32(max(ax0, ax1) + max(by0, by1)) + c_u)
-        v_lo = np.float32(np.float32(min(ax0, ax1) + min(by0, by1)) + c_v)
-        v_hi = np.float32(np.float32(max(ax0, ax1) + max(by0, by1)) + c_v)
+        dx0, dx1 = x_lo - cx_k, x_hi - cx_k
+        ux0, ux1 = dx0 * p18_k, dx1 * p18_k
+        vx0, vx1 = dx0 * p08_k, dx1 * p08_k
+        uy0, uy1 = u_dy_row[0], u_dy_row[nyy - 1]
+        vy0, vy1 = v_dy_row[0], v_dy_row[nyy - 1]
+        u_lo = min(ux0, ux1) + min(uy0, uy1) + tx0
+        u_hi = max(ux0, ux1) + max(uy0, uy1) + tx0
+        v_lo = min(vy0, vy1) - max(vx0, vx1) + ty0
+        v_hi = max(vy0, vy1) - min(vx0, vx1) + ty0
 
         if u_hi >= zero_f and u_lo < w_f and v_hi >= zero_f and v_lo < h_f:
             for ix_i in range(nxx):
@@ -660,6 +659,24 @@ def gray16_u16_rows(image, out, y_start, y_stop):
 def gray16_u16(image, out=None):
     out = np.empty(image.shape[:2], dtype=np.uint16) if out is None else out
     return gray16_u16_rows(image, out, 0, image.shape[0])
+
+
+def blur5_u16(image):
+    mod = _native()
+    if mod is None or not hasattr(mod, 'of_align_blur5'):
+        return None
+    result = np.empty(image.shape, dtype=np.uint16)
+    mod.of_align_blur5(_as_ndarray(image), result)
+    return result
+
+
+def sample_gradient_u16(image, u, v):
+    mod = _native()
+    if mod is None or not hasattr(mod, 'of_align_sample_gradient'):
+        return None
+    result = np.empty((3, u.size), dtype=np.float64)
+    mod.of_align_sample_gradient(_as_ndarray(image), u, v, result)
+    return result
 
 
 def down_half_rows(src, out, oy_start, oy_stop):

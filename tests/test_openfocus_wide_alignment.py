@@ -18,6 +18,12 @@ def _image(size=96, dtype=np.uint16):
     return rng.integers(0, 65536, (size, size), dtype=np.uint16).astype(dtype)
 
 
+def _common_crop(plan):
+    bounds = [t.valid_bounds for t in plan.transforms]
+    return (max(b[0] for b in bounds), max(b[1] for b in bounds),
+            min(b[2] for b in bounds), min(b[3] for b in bounds))
+
+
 def _transform(image, f8):
     source = alignment.SourceFingerprint(image.shape, image.dtype.str,
         hashlib.sha256(image.tobytes()).hexdigest())
@@ -151,6 +157,138 @@ def test_zero_shift_rotation_and_magnification_disable_alignment():
                                               rotation=0, magnification=0)
     assert plan.transforms[1].is_identity
     assert alignment.apply_alignment(moved, plan.transforms[1]) is moved
+
+
+@pytest.mark.parametrize('dtype,value', [(np.uint16, 1000), (np.uint8, 200)])
+@pytest.mark.parametrize('kind', ['uniform', 'cross-row', 'block', 'gray-texture', 'rgb'])
+def test_alignment_gray16_preserves_conversion_and_detects_nonuniform_band(monkeypatch, dtype, value, kind):
+    planes = []
+    original_alloc = alignment._alloc_alignment_plane
+
+    def track_planes(shape, dt, *, spillable=False):
+        out = original_alloc(shape, dt, spillable=spillable)
+        planes.append(out.nbytes)
+        return out
+
+    monkeypatch.setattr(alignment, '_alloc_alignment_plane', track_planes)
+    image = np.full((300, 384), value, dtype)
+    if kind == 'cross-row':
+        image[128, 7] = value + 1
+    elif kind == 'block':
+        image[200:202, 11:13] = value + 1
+    elif kind == 'gray-texture':
+        image[::3, ::5] = value + 1
+    elif kind == 'rgb':
+        image = np.repeat(image[:, :, None], 3, axis=2)
+        image[128, 7] = value + 1
+    expected = alignment._gray16(image, None)
+    planes.clear()
+    gray, uniform = alignment._gray16_uniform(image, None)
+    assert gray.dtype == np.uint16 and gray.flags.c_contiguous
+    assert np.array_equal(gray, expected)
+    assert uniform == (int(expected.min()) == int(expected.max()))
+    assert planes == [expected.nbytes]
+
+
+@pytest.mark.parametrize('reference', [1, 3])
+@pytest.mark.parametrize('policy', ['fail', 'continue'])
+def test_uniform_frame_between_textured_frames_never_supplies_motion(reference, policy):
+    """A flat frame keeps its identity slot; the textured frames chain across it."""
+    from core.registration import apply_alignment_plan
+    base = _image(96)
+    texture_a = cv2.GaussianBlur(base, (0, 0), .7)
+    texture_b = np.roll(texture_a, (5, 3), axis=(0, 1))
+    plain = np.full_like(texture_a, 1000, np.uint16)
+    images = [texture_a, plain, texture_b]
+    plan = alignment.estimate_alignment_plan(
+        images, max_shift_ratio=.08, magnification=0, reference_frame=reference,
+        failure_policy=policy)
+    aligned = apply_alignment_plan(images, plan, defer_warps=False)
+    ref, far = reference - 1, 2 if reference == 1 else 0
+    assert [t.reference_index for t in plan.transforms] == [ref, ref, ref]
+    assert plan.transforms[ref].is_identity and plan.transforms[1].is_identity
+    assert plan.transforms[1].rounds == 0 and not any(t.failure for t in plan.transforms)
+    assert plan.transforms[far].rounds > 0 and not plan.transforms[far].is_identity
+    left, top, right, bottom = _common_crop(plan)
+    assert np.array_equal(aligned[ref], images[ref][top:bottom, left:right])
+    assert np.array_equal(aligned[1], images[1][top:bottom, left:right])
+    assert aligned[far].shape == (bottom - top, right - left)
+
+
+@pytest.mark.parametrize('reference', [1, 3])
+def test_uniform_first_textured_reference_keeps_later_chain(reference):
+    """The first textured frame after a flat origin reseeds the chain."""
+    from core.registration import apply_alignment_plan
+    texture_a = cv2.GaussianBlur(_image(96), (0, 0), .7)
+    texture_b = np.roll(texture_a, 4, axis=1)
+    plain = np.full_like(texture_a, 1000, np.uint16)
+    images = [plain, texture_a, texture_b] if reference == 1 else [texture_a, plain, texture_b]
+    plan = alignment.estimate_alignment_plan(
+        images, max_shift_ratio=.08, magnification=0, reference_frame=reference,
+        failure_policy='fail')
+    aligned = apply_alignment_plan(images, plan, defer_warps=False)
+    if reference == 1:
+        references, identities, estimated = [0, 0, 1], (0, 1), 2
+    else:
+        references, identities, estimated = [2, 2, 2], (1, 2), 0
+    assert [t.reference_index for t in plan.transforms] == references
+    for i in identities:
+        assert plan.transforms[i].is_identity and plan.transforms[i].rounds == 0
+    assert plan.transforms[estimated].rounds > 0 and not plan.transforms[estimated].is_identity
+    left, top, right, bottom = _common_crop(plan)
+    for i in identities:
+        assert np.array_equal(aligned[i], images[i][top:bottom, left:right])
+    assert aligned[estimated].shape == (bottom - top, right - left)
+
+
+def test_uniform_reference_does_not_erase_adjacent_texture_anchor():
+    """The right chain links through the left origin instead of the flat reference."""
+    from core.registration import apply_alignment_plan
+    texture = cv2.GaussianBlur(_image(96), (0, 0), .7)
+    left_frame = np.roll(texture, 3, axis=1)
+    right_frame = np.roll(left_frame, 4, axis=1)
+    plain = np.full_like(texture, 1000, np.uint16)
+    images = [left_frame, plain, right_frame]
+    plan = alignment.estimate_alignment_plan(
+        images, max_shift_ratio=.08, magnification=0, reference_frame=2,
+        failure_policy='fail')
+    aligned = apply_alignment_plan(images, plan, defer_warps=False)
+    assert [t.reference_index for t in plan.transforms] == [1, 1, 0]
+    assert plan.transforms[0].is_identity and plan.transforms[1].is_identity
+    assert plan.transforms[0].rounds == 0 and plan.transforms[1].rounds == 0
+    assert plan.transforms[2].rounds > 0 and not plan.transforms[2].is_identity
+    left, top, right, bottom = _common_crop(plan)
+    assert np.array_equal(aligned[0], images[0][top:bottom, left:right])
+    assert np.array_equal(aligned[1], images[1][top:bottom, left:right])
+    assert aligned[2].shape == (bottom - top, right - left)
+
+
+def test_uniform_frame_does_not_crop_or_warp_a_neighbor():
+    """A flat frame's neighbor chains past it instead of aligning against it."""
+    from core.registration import apply_alignment_plan
+    texture = cv2.GaussianBlur(_image(64), (0, 0), .7)
+    plain = np.full_like(texture, 1000, np.uint16)
+    moved = np.roll(texture, 3, axis=1)
+    # Flat reference: the far frame links through the left origin. Textured
+    # reference: the flat frame passes through to the last textured frame.
+    for images, identities, estimated, references in (
+            ([texture, plain, moved], (0, 1), 2, [1, 1, 0]),
+            ([moved, plain, texture], (0, 1), 2, [1, 1, 0]),
+            ([plain, texture, moved], (0, 1), 2, [1, 1, 1]),
+            ([texture, moved, plain], (1, 2), 0, [1, 1, 1])):
+        plan = alignment.estimate_alignment_plan(
+            images, max_shift_ratio=.12, magnification=0, reference_frame=2,
+            failure_policy='fail')
+        aligned = apply_alignment_plan(images, plan, defer_warps=False)
+        assert [t.reference_index for t in plan.transforms] == references
+        for i in identities:
+            assert plan.transforms[i].is_identity and plan.transforms[i].rounds == 0
+        assert plan.transforms[estimated].rounds > 0 and not plan.transforms[estimated].is_identity
+        left, top, right, bottom = _common_crop(plan)
+        for i in identities:
+            assert np.array_equal(aligned[i], images[i][top:bottom, left:right])
+        assert aligned[estimated].shape == (bottom - top, right - left)
+
 
 @pytest.mark.parametrize('count,reference,ends', [(21, 0, (20,)), (41, 20, (0, 40))])
 def test_alignment_tracks_cumulative_magnification_across_stack(count, reference, ends):
@@ -353,7 +491,7 @@ def test_plan_cache_warm_reuse_never_decodes_sources(cached_plan, monkeypatch):
 def test_alignment_cache_separates_estimator_versions(cached_plan, monkeypatch):
     folder, names, sources, plan, identity = cached_plan
     with monkeypatch.context() as old:
-        old.setattr(align_cache, '_plan_backend', lambda _identity: 'openfocus-wide4d-v2')
+        old.setattr(align_cache, '_plan_backend', lambda _identity: 'openfocus-wide4d-v3')
         assert align_cache.load_alignment_plan(folder, names, sources, identity=identity) is None
     assert align_cache.load_alignment_plan(folder, names, sources, identity=identity) == plan
 
@@ -621,3 +759,227 @@ def test_wide_kernels_cancel_promptly_between_row_bands():
     with pytest.raises(RegistrationCancelled):
         alignment.alignment_valid_mask(transform, should_cancel=cancelled)
     assert calls == 3
+
+def _refine_texture(h=160, w=192, seed=7):
+    rng = np.random.default_rng(seed)
+    low = rng.integers(0, 65536, (h // 8 + 1, w // 8 + 1), dtype=np.uint16)
+    up = cv2.resize(low, (w, h), interpolation=cv2.INTER_CUBIC).astype(np.int32)
+    fine = rng.integers(0, 2048, (h, w), dtype=np.int32) - 1024
+    return np.clip(up + fine, 0, 65535).astype(np.uint16)
+
+
+def _shift_pair(dx, dy, h=160, w=192, seed=7):
+    """test[p] = ref[p + (dx, dy)]: the GT map has tx - cx = -dx, ty - cy = -dy."""
+    full = _refine_texture(h + 8, w + 8, seed)
+    ref = full[4:4 + h, 4:4 + w]
+    test = full[4 + dy:4 + dy + h, 4 + dx:4 + dx + w]
+    return ref, test
+
+
+def _refine_range(h_pct=12.0, v_pct=12.0, rot_deg=6.0, mag_pct=6.0):
+    rot_cov = float(np.sin(np.radians(rot_deg))) * .5
+    return (max(h_pct / 100., rot_cov), max(v_pct / 100., rot_cov), rot_deg, mag_pct / 100.)
+
+
+def test_refine_gated_corrects_perturbed_shift():
+    dx, dy = 3, 2
+    ref, test = _shift_pair(dx, dy)
+    seed = np.array([0., 0., dx - .7, dy - .6, 0., 1., 1., 1.], np.float32)
+    out, diag = alignment._refine_gated(
+        alignment._blur5(ref), alignment._blur5(test), seed,
+        True, True, False, False, 1., seed, 192., _refine_range())
+    assert out is not None and diag['accept']
+    assert diag['r_eval'] >= alignment._REFINE_CORR_GATE
+    assert abs((out[0] - out[2]) + dx) < .3
+    assert abs((out[1] - out[3]) + dy) < .3
+
+
+def test_refine_gated_rejects_single_direction_texture():
+    dx, dy = 2, 1
+    h, w = 160, 192
+    cols = np.random.default_rng(3).integers(0, 65536, w + 8).astype(np.uint16)
+    full = np.repeat(cols[None, :], h + 8, axis=0)
+    ref = full[4:4 + h, 4:4 + w]
+    test = full[4 + dy:4 + dy + h, 4 + dx:4 + dx + w]
+    seed = np.array([0., 0., dx - .7, dy - .7, 0., 1., 1., 1.], np.float32)
+    out, diag = alignment._refine_gated(
+        alignment._blur5(ref), alignment._blur5(test), seed,
+        True, True, False, False, 1., seed, float(w), _refine_range())
+    assert out is None
+    assert diag['reason'] == 'texture'
+
+
+def test_refine_gated_range_gate_against_init():
+    dx, dy = 30, 2
+    ref, test = _shift_pair(dx, dy)
+    seed = np.array([0., 0., dx - .7, dy - .6, 0., 1., 1., 1.], np.float32)
+    identity = np.array(alignment._IDENTITY_F8, np.float32)
+    out, diag = alignment._refine_gated(
+        alignment._blur5(ref), alignment._blur5(test), seed,
+        True, True, False, False, 1., identity, 192., _refine_range(h_pct=5.0, v_pct=5.0))
+    assert out is None
+    assert diag['reason'] == 'range'
+
+
+def test_refine_gated_disabled_axis_keeps_center():
+    dx, dy = 3, 2
+    ref, test = _shift_pair(dx, dy)
+    seed = np.array([0., 0., dx - .4, dy - .7, 0., 1., 1., 1.], np.float32)
+    out, diag = alignment._refine_gated(
+        alignment._blur5(ref), alignment._blur5(test), seed,
+        False, True, False, False, 1., seed, 192., _refine_range())
+    assert out is not None and diag['accept']
+    assert out[2] == seed[2]
+    assert abs((out[0] - out[2]) + dx) < .6
+    assert abs((out[1] - out[3]) + dy) < .3
+
+
+def test_refine_gated_small_image_skips():
+    ref, test = _shift_pair(1, 1, h=28, w=40)
+    seed = np.array(alignment._IDENTITY_F8, np.float32)
+    out, diag = alignment._refine_gated(
+        alignment._blur5(ref), alignment._blur5(test), seed,
+        True, True, False, False, 1., seed, 40., _refine_range())
+    assert out is None
+    assert diag['reason'] == 'small'
+
+
+def test_refine_gated_levels_selects_bounded_levels(monkeypatch):
+    img = _refine_texture(768, 1024, seed=11)
+    pyr = alignment.build_pyramid(img, 64)
+    n = len(pyr)
+    while n > 1 and min(pyr[n - 1].shape) < 64:
+        n -= 1
+    calls = []
+
+    def fake(a, b, f, hx, hy, rot, mag, scale, init, long_side, range_box,
+             should_cancel=None):
+        calls.append(scale)
+        return f, {'accept': True}
+
+    monkeypatch.setattr(alignment, '_refine_gated', fake)
+    identity = np.array(alignment._IDENTITY_F8, np.float32)
+    alignment._refine_gated_levels(pyr[:n], pyr[:n], identity,
+                                   12., 12., 6., 6., identity)
+    lvl = 0
+    while lvl + 1 < n and max(pyr[lvl].shape) > alignment._REFINE_LEVEL_CAP:
+        lvl += 1
+    top = lvl + 1 if (lvl + 1 < n and min(pyr[lvl].shape) >= 192) else lvl
+    assert calls == [2. ** i for i in range(top, lvl - 1, -1)]
+
+
+def test_refine_gated_levels_cancels():
+    pyr = [_refine_texture(160, 192)]
+    identity = np.array(alignment._IDENTITY_F8, np.float32)
+    with pytest.raises(RegistrationCancelled):
+        alignment._refine_gated_levels(pyr, pyr, identity,
+                                       12., 12., 6., 6., identity,
+                                       should_cancel=lambda: True)
+
+
+def test_refine_gated_levels_extreme_aspect_returns_base():
+    pyr = [_refine_texture(128, 2048), _refine_texture(64, 2048)]
+    identity = np.array(alignment._IDENTITY_F8, np.float32)
+    assert alignment._refine_gated_levels(pyr, pyr, identity,
+                                          12., 12., 6., 6., identity) is identity
+
+
+def test_reversing_rotation_with_breathing_and_defocus_keeps_the_reference_origin():
+    h, w = 321, 517
+    base = _refine_texture(h, w, seed=81)
+    corners = np.array([[0, w - 1, w - 1, 0], [0, 0, h - 1, h - 1], [1, 1, 1, 1]])
+    frames, expected = [base], []
+    for angle, zoom, dx, dy, blur in ((1.2, 1.004, -2.1, 1.55, 0.),
+                                      (-1., .997, 1.1, -1.2, 1.25),
+                                      (.9, 1.003, 2.7, -1.8, 0.)):
+        motion = cv2.getRotationMatrix2D(((w - 1) / 2, (h - 1) / 2), angle, zoom)
+        motion[:, 2] += (dx, dy)
+        image = cv2.warpAffine(base, motion, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT)
+        frames.append(cv2.GaussianBlur(image, (0, 0), blur) if blur else image)
+        expected.append(motion @ corners)
+    plan = alignment.estimate_alignment_plan(frames, max_shift_ratio=.03, rotation=3., magnification=5.)
+    for transform, target in zip(plan.transforms[1:], expected):
+        error = np.linalg.norm(transform.inverse_matrix[:2] @ corners - target, axis=0)
+        assert error.max() < .5
+
+
+def test_align_pair_wide_gated_refine_improves_shift():
+    dx, dy = 3, 2
+    ref, test = _shift_pair(dx, dy)
+    kwargs = dict(h_pct=6., v_pct=6., rot_deg=3., mag_pct=3.)
+    refined, _ = alignment.align_pair_wide(ref, test, **kwargs)
+    plain, _ = alignment.align_pair_wide(ref, test, _gated_refine=False, **kwargs)
+    err_plain = abs((plain[0] - plain[2]) + dx) + abs((plain[1] - plain[3]) + dy)
+    err_refined = abs((refined[0] - refined[2]) + dx) + abs((refined[1] - refined[3]) + dy)
+    assert err_refined <= err_plain + 1e-3
+    assert err_refined < 1.0
+
+
+def _refine_level_calls(monkeypatch, first):
+    pyr = alignment.build_pyramid(_refine_texture(1536, 2048), 64)
+    n = len(pyr)
+    while n > 1 and min(pyr[n - 1].shape) < 64:
+        n -= 1
+    lvl = 0
+    while lvl + 1 < n and max(pyr[lvl].shape) > alignment._REFINE_LEVEL_CAP:
+        lvl += 1
+    top = lvl + 1 if (lvl + 1 < n and min(pyr[lvl].shape) >= 192) else lvl
+    scales = [2.0 ** i for i in range(top, lvl - 1, -1)]
+    assert len(scales) == 2
+    calls = []
+
+    def fake(a, b, f, hx, hy, rot, mag, scale, init, long_side, range_box,
+             should_cancel=None):
+        calls.append(scale)
+        return None, first
+
+    monkeypatch.setattr(alignment, '_refine_gated', fake)
+    identity = np.array(alignment._IDENTITY_F8, np.float32)
+    alignment._refine_gated_levels(pyr[:n], pyr[:n], identity,
+                                   12., 12., 6., 6., identity)
+    return calls
+
+
+@pytest.mark.parametrize('first,expected', [
+    ({'reason': 'range'}, 1),
+    ({'reason': 'texture'}, 1),
+    ({'reason': 'correlation', 'r_wide': 0.5}, 1),
+    ({'reason': 'correlation', 'r_wide': 0.999}, 2),
+])
+def test_refine_gated_levels_retry_rule(monkeypatch, first, expected):
+    assert len(_refine_level_calls(monkeypatch, first)) == expected
+
+
+def test_align_pair_wide_refines_large_frames_within_half_a_pixel():
+    ref, test = _shift_pair(3, 2, h=768, w=1024)
+    kwargs = dict(h_pct=6., v_pct=6., rot_deg=3., mag_pct=3.)
+    refined, _ = alignment.align_pair_wide(ref, test, **kwargs)
+    plain, _ = alignment.align_pair_wide(ref, test, _gated_refine=False, **kwargs)
+    err_plain = abs((plain[0] - plain[2]) + 3) + abs((plain[1] - plain[3]) + 2)
+    err_refined = abs((refined[0] - refined[2]) + 3) + abs((refined[1] - refined[3]) + 2)
+    assert err_refined <= err_plain + 1e-3
+    assert err_refined < 0.5
+
+
+def _portrait_stack(h=384, w=256, seed=23):
+    """Three portrait frames: frame 0 identity, then a large shift and a pullback."""
+    full = _refine_texture(h + 48, w + 48, seed)
+    f0 = full[16:16 + h, 16:16 + w]
+    f1 = full[16 + int(.034 * h):16 + int(.034 * h) + h,
+              16 + int(.025 * w):16 + int(.025 * w) + w]
+    f2 = full[16 + int(.045 * h):16 + int(.045 * h) + h,
+              16 + int(.010 * w):16 + int(.010 * w) + w]
+    return [f0, f1, f2]
+
+
+def test_chain_registration_avoids_zero_border_scale():
+    frames = _portrait_stack()
+    plan = alignment.estimate_alignment_plan(frames, reference_frame=1)
+    corners = np.array([[0., 0.], [255., 0.], [0., 383.], [255., 383.]], dtype=np.float64)
+    for i in (1, 2):
+        f8 = np.asarray(plan.transforms[i].f8, dtype=np.float64)
+        u, v = alignment.map_coords(alignment.gpu_params(f8), corners[:, 0], corners[:, 1])
+        est = np.column_stack([np.asarray(u).ravel(), np.asarray(v).ravel()])
+        gt = corners - f8[2:4]
+        assert float(np.abs(est - gt).max()) < 0.5
+    assert align_cache._OPENFOCUS_PLAN_BACKEND == alignment.OPENFOCUS_WIDE_ALIGNMENT_BACKEND

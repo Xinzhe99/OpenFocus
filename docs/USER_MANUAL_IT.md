@@ -33,7 +33,7 @@ Metti in una cartella almeno due foto dello stesso soggetto, ognuna messa a fuoc
 
 1. Trascina la cartella nell’area di lavoro, seleziona **Stack di immagini singolo (carica come un unico stack)** e fai clic su **OK**. In **Impostazioni di ridimensionamento**, lascia la scala di caricamento predefinita e fai clic su **OK**.
 2. Scegli un metodo di fusione nel pannello di destra. Per la prima volta basta il valore predefinito, **OpenFocus B**.
-3. Lascia l'allineamento (allineare le foto tra loro) sul valore predefinito, **ECC**.
+3. Lascia l'allineamento (allineare le foto tra loro) sul valore predefinito, **OpenFocus (veloce)**.
 4. Fai clic su **Avvia render** e attendi il completamento.
 5. Seleziona il risultato nell'elenco di output a destra e salvalo con **File → Salva**.
 
@@ -113,7 +113,7 @@ Il primo avvio apre la finestra di benvenuto, dove puoi scegliere il tema e cari
 
 1. Importa la sequenza di immagini (File → Apri cartella o trascina e rilascia)
 2. Configura le impostazioni di fusione nel pannello destro
-3. La registrazione parte su **ECC**; scegli **Nessun allineamento** se i fotogrammi sono già allineati
+3. La registrazione parte su **OpenFocus (veloce)**; scegli **Nessun allineamento** se i fotogrammi sono già allineati
 4. Regola la dimensione del kernel se necessario
 5. *(facoltativo)* Apri **Anteprima live** nella barra delle azioni per regolare OpenFocus A/B/C su un’anteprima a colori ridotta
 6. Fai clic su **Avvia render** per iniziare l'elaborazione
@@ -389,7 +389,7 @@ Per una singola esecuzione CLI con registrazione e senza gruppi, `--alignment-re
 ### Attivazione della registrazione
 
 1. Nel pannello destro, individua il gruppo **Registrazione**
-2. Scegli **Nessun allineamento** o **Allinea (ECC)**. Se attivi le funzioni sperimentali, puoi scegliere anche **OpenFocus (veloce)**, **Allinea (omografia)** o **Omografia → ECC** (concatenato)
+2. Scegli **OpenFocus (veloce)**, **Nessun allineamento** o **Allinea (ECC)**. Se attivi le funzionalità legacy, puoi scegliere anche **Allinea (omografia)** o **Omografia → ECC** (concatenato)
 3. Regola il fotogramma di riferimento e i limiti di ricerca di OpenFocus in **Impostazioni → Impostazioni avanzate → Registrazione**.
 
 ### Quando usare la registrazione
@@ -411,7 +411,7 @@ Le impostazioni aggiuntive si trovano in **Impostazioni → Impostazioni avanzat
 
 ## 8. Metodi di fusione delle immagini
 
-Un nuovo profilo desktop usa **OpenFocus B** con registrazione **ECC**. In **Impostazioni → Impostazioni avanzate → Generali**, seleziona **Attiva funzioni sperimentali** per StackMFF V4 o **Abilita funzionalità legacy** per StackMFF V1/V2/V3. Nella CLI usa `--experimental` per V4 e `--legacy` per V1–V3.
+Un nuovo profilo desktop usa **OpenFocus B** con registrazione OpenFocus (veloce). In **Impostazioni → Impostazioni avanzate → Generali**, seleziona **Attiva funzioni sperimentali** per StackMFF V4 o **Abilita funzionalità legacy** per StackMFF V1/V2/V3. Nella CLI usa `--experimental` per V4 e `--legacy` per V1–V3.
 
 StackMFF V4 usa inferenza in streaming e offre fusione ponderata, selezione di un fotogramma per pixel e mappe di profondità.
 
@@ -485,7 +485,7 @@ CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=
 
 L’uniformazione dell’esposizione usa per impostazione predefinita il primo fotogramma elaborato per tutti i metodi. Fai clic destro nell’anteprima sorgente per scegliere un altro fotogramma di riferimento. Le scelte salvate vengono mantenute. La correzione della deriva di luminosità resta disattivata per impostazione predefinita. Nella CLI, `--no-exposure-match` disattiva l’uniformazione.
 
-ECC resta la registrazione predefinita per A/B/C anche quando le funzioni sperimentali sono attive. Per usare l’allineamento OpenFocus, selezionalo esplicitamente. I valori predefiniti sono uno spostamento di 0,03 e un ingrandimento del 5%.
+La registrazione predefinita per A/B/C è OpenFocus (veloce); ECC resta sempre disponibile. L’omografia e Omografia → ECC richiedono le funzionalità legacy attive. I valori predefiniti sono uno spostamento di 0,03 e un ingrandimento del 5%.
 
 **Nitidezza dell'output fuso** applica una leggera maschera di contrasto dopo la fusione, prima che il risultato venga convertito nella profondità di output. È disattivata per impostazione predefinita e può essere attivata in **Impostazioni di rendering** o nelle opzioni batch; il flag CLI equivalente è `--sharpen-output`. Influisce sull'immagine fusa, non sui fotogrammi registrati né sulle mappe di profondità. Può rendere i bordi più distinti, ma può amplificare rumore e aloni. Viene salvata con il progetto e ricordata tra le sessioni.
 

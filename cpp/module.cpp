@@ -29,7 +29,7 @@ namespace nb = nanobind;
 
 namespace {
 
-constexpr int kAbiVersion = 1;
+constexpr int kAbiVersion = 2;
 
 std::string compiler_info() {
 #if defined(_MSC_VER)
@@ -550,6 +550,7 @@ void of_a_process_frame_py(
     AnyCpuArray laplacians,
     nb::ndarray<int32_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> coarse_scratch,
     int levels,
+    int last_weight,
     AnyCpuArray best,
     AnyCpuArray output,
     AnyCpuArray background,
@@ -568,7 +569,7 @@ void of_a_process_frame_py(
     const int64_t n_slots = static_cast<int64_t>(band_state.shape(0));
     nb::gil_scoped_release release;
     openfocus::of_a_process_frame_cpp(
-        iv, hgv, lv, coarse_scratch.data(), levels,
+        iv, hgv, lv, coarse_scratch.data(), levels, last_weight,
         bv, ov, bgv, band_state.data(), n_slots, band, scale, first, num_threads);
 }
 
@@ -1282,6 +1283,7 @@ using ConstI64_1D = nb::ndarray<const int64_t, nb::ndim<1>, nb::c_contig, nb::de
 using I64_1D = nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using F32_1D = nb::ndarray<float, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 using ConstF64_2D = nb::ndarray<const double, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+using F64_2D = nb::ndarray<double, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
 
 void of_align_swap_rgb_to_bgr_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
                                       int64_t y_start, int64_t y_stop) {
@@ -1313,6 +1315,27 @@ void of_align_down_half_rows_py(ConstAnyCpuArray src, AnyCpuArray out,
     openfocus::of_align_down_half_rows_cpp(sv, ov, oy_start, oy_stop);
 }
 
+void of_align_blur5_py(ConstU16_2D src, U16_2D dst) {
+    if (src.shape(0) < 5 || src.shape(1) < 5 ||
+        src.shape(0) != dst.shape(0) || src.shape(1) != dst.shape(1)) {
+        throw std::invalid_argument("Expected matching images of at least 5 by 5 pixels");
+    }
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::of_align_blur5_cpp(sv, dv);
+}
+
+void of_align_sample_gradient_py(ConstU16_2D image, ConstF32_1D u, ConstF32_1D v, F64_2D out) {
+    if (image.shape(0) < 2 || image.shape(1) < 2 || u.shape(0) != v.shape(0) ||
+        out.shape(0) != 3 || out.shape(1) != u.shape(0)) {
+        throw std::invalid_argument("Expected a 2D image, paired coordinates and a 3 by N result");
+    }
+    const auto iv = make_array_view(image);
+    nb::gil_scoped_release release;
+    openfocus::of_align_sample_gradient_cpp(iv, u.data(), v.data(), u.shape(0), out.data());
+}
+
 void of_align_fast_downsize_u16_rows_py(ConstAnyCpuArray img, AnyCpuArray out,
                                         int64_t oy_start, int64_t oy_stop) {
     const auto iv = make_array_view(img);
@@ -1330,26 +1353,39 @@ void of_align_warp_int_rows_py(ConstAnyCpuArray image, AnyCpuArray out,
     openfocus::of_align_warp_int_rows_cpp(iv, ov, dx, dy, y_start, y_stop, bgr_rev);
 }
 
-void of_lanczos4_warp_u16_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
-                                  ConstAnyCpuArray minv, ConstAnyCpuArray wtab,
-                                  int64_t row_start, int64_t row_stop, bool allow_simd) {
+void of_lanczos4_warp_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
+                             ConstAnyCpuArray minv, ConstAnyCpuArray wtab,
+                             int64_t row_start, int64_t row_stop, bool allow_simd,
+                             nb::ndarray<const uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> tiles,
+                             int64_t tile_size) {
     if (minv.dtype() != nb::dtype<double>() || minv.size() != 9 || minv.ndim() != 1 || minv.stride(0) != 1) {
         throw std::invalid_argument("lanczos4 warp: minv must be 9 contiguous float64 values");
     }
-    if (wtab.dtype() != nb::dtype<float>() || wtab.ndim() != 2 || wtab.shape(0) != 1024 || wtab.shape(1) != 64
-            || wtab.stride(1) != 1 || wtab.stride(0) != 64) {
-        throw std::invalid_argument("lanczos4 warp: wtab must be a contiguous 1024x64 float32 table");
+    const bool u8 = src.dtype() == nb::dtype<uint8_t>();
+    if ((!u8 && src.dtype() != nb::dtype<uint16_t>()) || dst.dtype() != src.dtype()) {
+        throw std::invalid_argument("lanczos4 warp: matching uint8 or uint16 images required");
     }
-    if (!naturally_aligned<uint16_t>(src.data()) || !naturally_aligned<uint16_t>(dst.data())
-            || !naturally_aligned<double>(minv.data()) || !naturally_aligned<float>(wtab.data())) {
+    if (wtab.dtype() != (u8 ? nb::dtype<int16_t>() : nb::dtype<float>()) || wtab.ndim() != 2
+            || wtab.shape(0) != 1024 || wtab.shape(1) != 64 || wtab.stride(1) != 1 || wtab.stride(0) != 64) {
+        throw std::invalid_argument("lanczos4 warp: a matching contiguous 1024x64 weight table is required");
+    }
+    if ((!u8 && (!naturally_aligned<uint16_t>(src.data()) || !naturally_aligned<uint16_t>(dst.data())))
+            || !naturally_aligned<double>(minv.data())
+            || !(u8 ? naturally_aligned<int16_t>(wtab.data()) : naturally_aligned<float>(wtab.data()))) {
         throw std::invalid_argument("lanczos4 warp: arrays must be aligned to their element size");
     }
     const auto sv = make_array_view(src);
     const auto dv = make_array_view(dst);
     const auto* m = static_cast<const double*>(minv.data());
-    const auto* w = static_cast<const float*>(wtab.data());
+    const auto* w = wtab.data();
+    const auto* mask = tiles.is_valid() ? tiles.data() : nullptr;
+    if (tiles.is_valid() && (!mask || dv.shape[0] < 16 || dv.shape[1] < 1 || tile_size <= 0 || tile_size % 64
+            || tiles.shape(0) != static_cast<size_t>(1 + (dv.shape[0] - 1) / tile_size)
+            || tiles.shape(1) != static_cast<size_t>(1 + (dv.shape[1] - 1) / tile_size))) {
+        throw std::invalid_argument("lanczos4 warp: tile mask must cover the output in whole 64-column blocks");
+    }
     nb::gil_scoped_release release;
-    openfocus::of_lanczos4_warp_u16_rows_cpp(sv, dv, m, w, row_start, row_stop, allow_simd);
+    openfocus::of_lanczos4_warp_rows_cpp(sv, dv, m, w, row_start, row_stop, allow_simd, mask, tile_size);
 }
 
 void of_align_warp_alignment_int_rows_py(
@@ -2174,10 +2210,15 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_align_swap_bgr_inplace_rows", &of_align_swap_bgr_inplace_rows_py);
     m.def("of_align_gray16_rows", &of_align_gray16_rows_py);
     m.def("of_align_down_half_rows", &of_align_down_half_rows_py);
+    m.def("of_align_blur5", &of_align_blur5_py);
+    m.def("of_align_sample_gradient", &of_align_sample_gradient_py);
     m.def("of_align_fast_downsize_u16_rows", &of_align_fast_downsize_u16_rows_py);
     m.def("of_align_warp_int_rows", &of_align_warp_int_rows_py);
     m.def("of_align_warp_alignment_int_rows", &of_align_warp_alignment_int_rows_py);
-    m.def("of_lanczos4_warp_u16_rows", &of_lanczos4_warp_u16_rows_py);
+    m.def("of_lanczos4_warp_rows", &of_lanczos4_warp_rows_py,
+          nb::arg("src").noconvert(), nb::arg("dst").noconvert(), nb::arg("minv").noconvert(),
+          nb::arg("wtab").noconvert(), nb::arg("row_start"), nb::arg("row_stop"), nb::arg("allow_simd"),
+          nb::arg("tiles").none().noconvert() = nb::none(), nb::arg("tile_size") = 0);
     m.def("of_align_warp_alignment_float_rows", &of_align_warp_alignment_float_rows_py);
     m.def("of_align_valid_mask_rows", &of_align_valid_mask_rows_py);
     m.def("of_align_refine_level", &of_align_refine_level_py);

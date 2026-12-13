@@ -1,4 +1,6 @@
 """OpenFocus A: Burt response with low-detail background blending."""
+import contextvars
+import math
 import os
 import sys
 
@@ -16,6 +18,7 @@ from fusion_methods.openfocus_depth import _as_nd
 _DEFAULT_BACKGROUND_RAM_LIMIT = 32 * 1024 * 1024
 _BACKGROUND_RAM_LIMIT_BYTES = _DEFAULT_BACKGROUND_RAM_LIMIT
 _A_BACKGROUND = 2
+_pf_window_open = contextvars.ContextVar("openfocus_a_pf_window", default=False)
 
 def _a_native_hooks_default():
     km = sys.modules.get('fusion_methods._openfocus_kernels')
@@ -62,7 +65,8 @@ def _response(code, radius, should_cancel, check_cancel, *, u8=False):
     height, width = gray.shape
     response = create_frame((height, width), np.float64)
     response[...] = 0
-    for level in range(int(np.floor(np.log2(max(1, radius)))) + 3):
+    shapes, last_weight = _pyramid_plan(gray.shape, radius)
+    for level in range(len(shapes) - 1):
         check_cancel(should_cancel)
         reduced = _down2(gray, should_cancel, check_cancel)
         laplacian = _expand_burt(reduced, gray.shape, should_cancel, check_cancel)
@@ -74,6 +78,9 @@ def _response(code, radius, should_cancel, check_cancel, *, u8=False):
             np.abs(laplacian[rows], out=laplacian[rows])
 
         run_bands(gray.shape[0], 128, difference)
+        if level == len(shapes) - 2 and last_weight != 2048:
+            # Float fallback scales without Q11 rounding; integer/native/GPU paths round (v * w + 1024) >> 11.
+            laplacian *= last_weight / 2048
         factor = 1 << level
         columns = np.arange(width) // factor
 
@@ -87,19 +94,23 @@ def _response(code, radius, should_cancel, check_cancel, *, u8=False):
     run_bands(height, 128, lambda s, e: (check_cancel(should_cancel), np.minimum(response[s:e], 65535, out=response[s:e])))
     return response
 
-def _hard_pyramid_shapes(shape, radius):
+def _pyramid_plan(shape, radius):
+    """Weight only the extra octave. Q11 keeps a weighted Q4 sample in int32."""
+    octaves = math.log2(max(1, radius))
+    full = int(octaves) + 3
+    fraction = round((octaves - int(octaves)) * 2048)
     shapes = [shape]
-    for _ in range(int(np.floor(np.log2(max(1, radius)))) + 3):
+    for _ in range(full + bool(fraction)):
         h, w = shapes[-1]
         reduced = ((h + 1) // 2, (w + 1) // 2)
         shapes.append(reduced)
         if reduced == (1, 1):
             break
-    return shapes
+    return shapes, fraction if len(shapes) - 1 > full else 2048
 
 def _hard_pyramid(gray, radius, should_cancel, check_cancel):
     from fusion_methods._openfocus_kernels import burt_laplacian_rows, down2_rows
-    shapes = _hard_pyramid_shapes(gray.shape, radius)
+    shapes, last_weight = _pyramid_plan(gray.shape, radius)
     lap_size = sum(h * w for h, w in shapes[1:-1])
     laplacians = create_frame((lap_size,), np.int32) if lap_size else np.empty(0, np.int32)
     offset, current = 0, gray
@@ -113,6 +124,10 @@ def _hard_pyramid(gray, radius, should_cancel, check_cancel):
             end = offset + current.size
             laplacian = laplacians[offset:end].reshape(current.shape)
             run_bands(current.shape[0], 128, lambda s, e: (check_cancel(should_cancel), burt_laplacian_rows(current, reduced, laplacian, s, e)), width=current.shape[1])
+            if level == len(shapes) - 2 and last_weight != 2048:
+                laplacian *= last_weight
+                laplacian += 1024
+                laplacian >>= 11
             offset = end
         current = reduced
     return half_gray, laplacians, len(shapes) - 1
@@ -145,9 +160,9 @@ def _soft_log_cache(response, frames, img_resize, workers):
     except MemoryError:
         return None
 
-def _remaining_decode_bytes(frames):
+def _peak_decode_bytes(frames):
     from core.source_frames import frame_resolution_bytes
-    return max((frame_resolution_bytes(frames[i], metadata_only=True) for i in range(1, len(frames))), default=0)
+    return max(frame_resolution_bytes(frame, metadata_only=True) for frame in frames)
 
 def _ram_background_plane(shape, nbytes, decode_bytes, *, working_bytes=0):
     from core import resource_policy as policy
@@ -178,18 +193,19 @@ def _writeback_selection(*planes):
         for plane in planes:
             flush_mapped_frame(plane)
 
-def _try_native_hard_a(frames, frame0, radius, band, n_threads, decode_peak,
+def _try_native_hard_a(frames, radius, band, n_threads, decode_peak,
                        should_cancel, progress_callback, live_preview, device_callback):
     from core._native import load_native
     from core.source_frames import SOURCE_CACHE
     from fusion_methods.openfocus_ab import _check_cancel
 
     native = load_native()
-    if native is None or not hasattr(native, 'of_a_process_frame') or frame0.dtype not in (np.uint8, np.uint16) or frame0.ndim not in (2, 3):
+    shape = frames[0].shape
+    if native is None or len(shape) not in (2, 3):
         return None
-    height, width = frame0.shape[:2]
-    channels = 1 if frame0.ndim == 2 else frame0.shape[2]
-    shapes = _hard_pyramid_shapes((height, width), radius)
+    height, width = shape[:2]
+    channels = 1 if len(shape) == 2 else shape[2]
+    shapes, last_weight = _pyramid_plan((height, width), radius)
     levels, (half_height, half_width), lap_size = len(shapes) - 1, shapes[1], sum(h * w for h, w in shapes[1:-1])
     h1, w1 = shapes[2] if levels > 1 else (1, 1)
     coarse_size, band_count = max(1, 2 * h1 * w1), (height + band - 1) // band
@@ -202,21 +218,54 @@ def _try_native_hard_a(frames, frame0, radius, band, n_threads, decode_peak,
     if background is None:
         return None
 
-    output, best = create_frame(frame0.shape, np.uint16), create_frame((height, width), np.int32)
+    output, best = create_frame(shape, np.uint16), create_frame((height, width), np.int32)
     half_gray, lap_alloc = np.empty(shapes[1], np.int32), np.empty((max(1, lap_size),), np.int32)
     coarse_scratch, band_state_arr = np.empty((coarse_size,), np.int32), np.full((band_count,), _A_BACKGROUND, dtype=np.int32)
     out_nd, best_nd, bg_nd = _as_nd(output), _as_nd(best), _as_nd(background)
+
+    # Reserve the consumer's current frame separately from in-flight decodes.
+    pf_slots, pf_gen = 0, None
+    if row_workers >= 3 and not _pf_window_open.get():
+        from core import resource_policy as policy
+        from core.multi_focus_fusion import memory_budget_bytes
+        from core.raw_proxy import raw_decode_openmp_scope
+        from core.registration import deferred_warp_threads
+        from core.source_frames import ProcessedFrame, SourceFrame, source_tiff_workers
+        from fusion_methods import _frame_prefetch
+
+        pending = [i for i, frame in enumerate(frames) if isinstance(frame, (SourceFrame, ProcessedFrame))]
+        if len(pending) >= 3 and not _frame_prefetch._row_parallel_warp(frames):
+            frame_bytes = max(frames[i].nbytes for i in pending)
+            slots = _frame_prefetch.prefetch_window(
+                host_budget=min(memory_budget_bytes(), policy.ram_ceiling(policy.probe_memory())),
+                host_staging=working_bytes + background.nbytes + frame_bytes,
+                frame_bytes=decode_peak + frame_bytes, count=len(pending), max_slots=2, thread_count=n_threads)
+            if slots >= 2:
+                pf_slots = slots
+
+                def prepare(index, cancelled):
+                    with deferred_warp_threads(1), source_tiff_workers(1), raw_decode_openmp_scope(1):
+                        return resolve_uncached(frames[index], should_cancel=cancelled)
+
+                pf_gen = _frame_prefetch._iter_prefetched_indices(
+                    pending, prepare, slots=slots, should_cancel=should_cancel)
+    pf_consumer_threads = n_threads - pf_slots
+    pf_token = _pf_window_open.set(True) if pf_gen is not None else None
+
     try:
-        for index in range(len(frames)):
+        for index, source in enumerate(frames):
             _check_cancel(should_cancel)
-            frame = frame0 if index == 0 else resolve_uncached(frames[index], should_cancel=should_cancel)
+            if pf_gen is not None and isinstance(source, (SourceFrame, ProcessedFrame)):
+                frame = next(pf_gen)[1]
+            else:
+                frame = resolve_uncached(source, should_cancel=should_cancel)
             _check_cancel(should_cancel)
             if frame.shape != output.shape:
                 raise ValueError("OpenFocus A requires frames with matching shapes")
             with frame_region(frame) as pixels:
                 native.of_a_process_frame(_as_nd(pixels), half_gray, lap_alloc[:lap_size], coarse_scratch,
-                                          int(levels), best_nd, out_nd, bg_nd, band_state_arr,
-                                          int(band), 256 if frame.dtype == np.uint8 else 1, bool(index == 0), int(n_threads))
+                                          levels, last_weight, best_nd, out_nd, bg_nd, band_state_arr,
+                                          int(band), 256 if frame.dtype == np.uint8 else 1, bool(index == 0), int(pf_consumer_threads))
             del frame, pixels
             if live_preview is not None:
                 _check_cancel(should_cancel)
@@ -226,9 +275,13 @@ def _try_native_hard_a(frames, frame0, radius, band, n_threads, decode_peak,
                 progress_callback(index + 1, len(frames))
             _check_cancel(should_cancel)
     finally:
+        if pf_gen is not None:
+            pf_gen.close()
+        if pf_token is not None:
+            _pf_window_open.reset(pf_token)
         del half_gray, lap_alloc, coarse_scratch
     if bool((band_state_arr == _A_BACKGROUND).any()):
-        native.of_a_blend_background_parallel(out_nd, best_nd, bg_nd, band_state_arr, int(band), int(n_threads))
+        native.of_a_blend_background_parallel(out_nd, best_nd, bg_nd, band_state_arr, int(band), int(pf_consumer_threads))
         _writeback_selection(output)
     del best, best_nd, background, bg_nd, band_state_arr, out_nd
     SOURCE_CACHE.clear()
@@ -267,20 +320,16 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     if progress_callback is not None:
         progress_callback(0, len(frames))
     _check_cancel(should_cancel)
-    resolved_frame0, decode_peak, band = None, (_remaining_decode_bytes(frames) if hard else 0), 128
+    decode_peak, band = _peak_decode_bytes(frames) if hard else 0, 128
 
     if native_hard and _a_native_hooks_default() and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in frames):
         from fusion_methods._openfocus_execution import _current
         job = _current.get()
         n_threads = job.workers if (job is not None and job.row_mode) else max(1, int(workers))
         _check_cancel(should_cancel)
-        frame0 = resolve_uncached(frames[0], should_cancel=should_cancel)
-        _check_cancel(should_cancel)
-        if (native_res := _try_native_hard_a(frames, frame0, radius, band, n_threads, decode_peak,
+        if (native_res := _try_native_hard_a(frames, radius, band, n_threads, decode_peak,
                                              should_cancel, progress_callback, live_preview, device_callback)) is not None:
             return native_res
-        resolved_frame0 = frame0
-        del frame0
 
     def produce_response(index, cancelled):
         source = frames[index]
@@ -289,14 +338,10 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         return _response(code, radius, cancelled, _check_cancel, u8=source.dtype == np.uint8)
 
     def produce(index, cancelled):
-        nonlocal resolved_frame0
         source = frames[index]
         if native_hard and source.dtype in (np.uint8, np.uint16):
             _check_cancel(cancelled)
-            if index == 0 and resolved_frame0 is not None:
-                frame, resolved_frame0 = resolved_frame0, None
-            else:
-                frame = resolve_uncached(source, should_cancel=cancelled)
+            frame = resolve_uncached(source, should_cancel=cancelled)
             _check_cancel(cancelled)
             gray = frame_gray_codes(frame, None, cancelled)
             return frame, (gray, *_hard_pyramid(gray, radius, cancelled, _check_cancel))

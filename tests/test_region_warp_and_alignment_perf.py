@@ -56,6 +56,22 @@ def _direct_rgb_tiff_frames(tmp_path: Path, rgb_list: list[np.ndarray], prefix: 
     return mapped, paths
 
 
+@pytest.mark.parametrize('interpolation', ['linear', 'cubic'])
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+def test_similarity_crop_uses_full_frame_coordinates_across_bands(tmp_path, interpolation, dtype):
+    rgb = _textured_rgb(641, 224, dtype=dtype, seed=67)
+    (frame,), _ = _direct_rgb_tiff_frames(tmp_path, [rgb])
+    image = resolve_frame(frame)
+    fp = oa._build_source_fingerprint(frame, image, None)
+    f8 = (0., 0., -0.72430688, 2.60312271, -1.19925511, 0.98522937, 0.98522937, 1.)
+    tf = oa.AlignmentTransform(1, f8, f8, fp, 0)
+    full = oa.apply_alignment(image, tf, interpolation=interpolation)
+    for source in (image, frame):
+        crop = oa.apply_alignment_region(source, tf, 20, 18, 127, 567,
+                                         interpolation=interpolation, should_cancel=lambda: False)
+        np.testing.assert_array_equal(crop, full[18:585, 20:147])
+
+
 def test_direct_rgb_tiff_digest_lifecycle_and_cancellation(tmp_path, monkeypatch):
     rgb = _textured_rgb(96, 128, dtype=np.uint16, seed=17)
     (frame,), (tiff_path,) = _direct_rgb_tiff_frames(tmp_path, [rgb])
@@ -138,6 +154,33 @@ def test_direct_tiff_crop_cancellation_validation_and_cache_regions(tmp_path):
         np.testing.assert_array_equal(resolve_frame(crop_frame(pixels, 1, 2, 7, 8)), rgb[2:10, 1:8, ::-1])
         np.testing.assert_array_equal(resolve_region(pixels, 1, 2, 7, 8), rgb[2:10, 1:8, ::-1])
         assert scope.enabled
+
+
+@pytest.mark.parametrize('backend', ['native', 'numba', 'numpy'])
+@pytest.mark.parametrize('divisor', [128, 1024])
+@pytest.mark.parametrize('rotate', [False, True])
+def test_rectangular_grid_retains_vertical_overlap(monkeypatch, backend, divisor, rotate):
+    if backend == 'native' and kernels.load_native() is None:
+        pytest.skip('C++ alignment kernels unavailable')
+    if backend == 'numba':
+        monkeypatch.setattr(kernels, 'load_native', lambda: None)
+        if not kernels.available():
+            pytest.skip('Numba alignment kernels unavailable')
+    if backend == 'numpy':
+        monkeypatch.setattr(kernels, 'available', lambda: False)
+    rng = np.random.default_rng(23)
+    if rotate:
+        image = rng.integers(0, 65536, (32, 128), dtype=np.uint16)
+        reference = np.zeros_like(image)
+        reference[:, 48:80] = np.rot90(image[:, 1:33])
+        base = (16., 16., 64., 16., 90., 1., 1., 1.)
+    else:
+        image = rng.integers(0, 65536, (128, 32), dtype=np.uint16)
+        reference = np.zeros_like(image)
+        reference[64:] = image[:64]
+        base = (0., 0., 0., 64., 0., 1., 1., 1.)
+    best, _, _ = oa.grid_level_4d(reference, image, base, (0, .01, 0, 0), divisor=divisor)
+    np.testing.assert_array_equal(best, base)
 
 
 def test_score_grid_4d_slice_matches_chunk_fallback_and_signed_ranges(monkeypatch):

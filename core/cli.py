@@ -39,7 +39,7 @@ from core.algorithms import (FUSION_DEFAULT, fusion_algorithms, registration_alg
                              resolve_registration_parameters, alignment_steps)
 from core.cli_i18n import CliArgumentParser, LANGUAGE_OPTION, Message, format_error, selected_language, text
 from constants import (CLI_SUBCOMMANDS, LANGUAGE_PACK_ORDER, TILE_BLOCK_SIZE, TILE_OVERLAP,
-                       app_display_version)
+                       TILE_THRESHOLD, app_display_version)
 from utils.logging_setup import (setup_logging, log_session_start, log_operation,
                                  log_action, get_logger, frame_details)
 
@@ -980,22 +980,18 @@ def _fuse_stack(images, args):
 
 
 def _fuse_stack_admitted(images, args):
-    from core.algorithms import alignment_steps, get_fusion
-    from core.frame_resolution_cache import (mandatory_staging_bytes,
-                                             render_scope)
-    frames = list(images) if isinstance(images, (list, tuple)) else []
-    mandatory = 0
-    if frames:
-        steps = (len(alignment_steps(args.align))
-                 if getattr(args, "align", "none") != "none" else 0)
-        mandatory = mandatory_staging_bytes(
-            frames, alignment_steps=steps,
-            exposure_match=bool(getattr(args, "exposure_match", True)),
-            deferred=bool(get_fusion(args.method).streaming_sources))
+    from core.frame_resolution_cache import mandatory_staging_bytes, render_scope
+    from core.storage_preflight import stream_without_snapshots
+    frames = images if isinstance(images, (list, tuple)) else ()
+    spec = get_fusion(args.method)
+    reuse_only = stream_without_snapshots(frames, spec, _storage_tile_threshold(args))
+    mandatory = mandatory_staging_bytes(
+        frames, alignment_steps=len(alignment_steps(getattr(args, 'align', 'none'))),
+        exposure_match=bool(getattr(args, 'exposure_match', True)), deferred=spec.streaming_sources)
     from core.resource_policy import log_render_resources
     log_render_resources('start', getattr(args, "resource_preference", "balanced"))
     try:
-        with render_scope(frames, mandatory_bytes=mandatory,
+        with render_scope(frames, mandatory_bytes=mandatory, reuse_only=reuse_only,
                           should_cancel=getattr(args, '_should_cancel', None)), \
                 performance_profile.current().stage('render', resources=True):
             return _fuse_stack_admitted_body(images, args)
@@ -2450,6 +2446,13 @@ def _run_with_logging(argv: List[str]) -> int:
                 _machine_event(state, **done)
 
 
+def _storage_tile_threshold(args):
+    if not getattr(args, 'tile_enabled', True):
+        return None
+    threshold = getattr(args, 'tile_threshold', None)
+    return TILE_THRESHOLD if threshold is None else threshold
+
+
 def _warn_low_storage(args, paths, *, folder=None, frames=None):
     """Print a stderr warning when temporary storage looks low; never blocks."""
     try:
@@ -2459,7 +2462,7 @@ def _warn_low_storage(args, paths, *, folder=None, frames=None):
             from core.source_frames import scan_source
             frames = [frame for path in paths for frame in scan_source(path, header_only=True)]
         minimum, expected, optional, sources = render_storage_estimate(
-            frames, algorithm=args.method, alignment=args.align,
+            frames, algorithm=args.method, alignment=args.align, tile_threshold=_storage_tile_threshold(args),
             exposure_match=bool(getattr(args, "exposure_match", False)),
             cleanup=bool(args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair))
         assessment = assess_scratch(minimum, expected, optional, sources)

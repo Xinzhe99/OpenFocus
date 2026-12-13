@@ -82,9 +82,9 @@ def test_openfocus_default_alignment_respects_explicit_selection(algorithm_host)
     window = algorithm_host
     window._alignment_choice_explicit = False
     window.set_fusion_method('openfocus_a')
-    assert window.current_alignment_method() == 'ecc'
+    assert window.current_alignment_method() == 'openfocus'
     window.set_fusion_method('guided_filter')
-    assert window.current_alignment_method() == 'ecc'
+    assert window.current_alignment_method() == 'openfocus'
     window.set_alignment_method('ecc')
     window.set_fusion_method('openfocus_b')
     assert window.current_alignment_method() == 'ecc'
@@ -102,7 +102,7 @@ def test_fresh_panel_defaults_and_recommended_labels(qapp):
     parts = create_right_panel()
     try:
         assert parts.combo_fusion.currentData() == "openfocus_b"
-        assert parts.combo_align.currentData() == "ecc"
+        assert parts.combo_align.currentData() == "openfocus"
         assert trans.t("recommended") in parts.combo_fusion.currentText()
         assert trans.t("recommended") in parts.combo_align.currentText()
         assert parts.chk_exposure_match.isChecked()
@@ -326,7 +326,7 @@ def test_exposure_defaults_on_preserves_choice_and_reset(algorithm_host):
     host.lbl_result_img = SimpleNamespace(reset_view=lambda: None)
     OpenFocus.reset_to_default(host)
     assert host.current_fusion_method() == "openfocus_b"
-    assert host.current_alignment_method() == "ecc"
+    assert host.current_alignment_method() == "openfocus"
     assert host.chk_exposure_match.isChecked()
     assert not any(option.isChecked() for option in (
         host.chk_reverse_order,

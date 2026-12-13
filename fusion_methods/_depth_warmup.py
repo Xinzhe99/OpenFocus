@@ -6,6 +6,9 @@ import sys
 
 def depth_cache_revision():
     """Identify the cache warmup for this installation and compiler setup."""
+    from core._native import load_native
+    if hasattr(load_native(), 'of_depth_axis_iir'):
+        return None
     program = Path(sys.executable) if getattr(sys, 'frozen', False) else Path(__file__).with_name('_depth_kernel.py')
     try:
         stat = program.stat()

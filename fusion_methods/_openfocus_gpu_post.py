@@ -436,6 +436,40 @@ class DeviceEpiloguePlan:
         return max(1, int(height) // scale), max(1, int(width) // scale), int(channels)
 
 
+def device_workspace_sizes(ingest, epilogue, height: int, width: int, channels: int,
+                           code_bytes: int) -> tuple[int, ...]:
+    """One entry per independent device workspace buffer, in allocation order.
+
+    The ABC device paths ingest every frame into a shared float32 working
+    plane, pack the fused codes into an encoded plane and optionally keep
+    base correction + sharpening + quantization on the device.  Returns ``()``
+    when the device path is off (no ingest plan or no chain).  Otherwise, with
+    ``n = height * width * channels``:
+
+    * ``n * 4`` — the float32 working plane;
+    * ``n * code_bytes`` — the encoded code plane (A passes 2, C its per-sample
+      input byte count);
+    * ``n * out_dtype.itemsize`` — the quantized output plane, epilogue only;
+    * three small planes of ``prod(base_small_shape(...)) * 4`` bytes each
+      (base, fused_small, scratch), only when a base frame exists.
+
+    Callers budget the sum against the VRAM policy and check the maximum
+    against the OpenCL single-allocation limit — the sum is not one
+    allocation.  The tiny Gaussian kernels and ingest matrices stay covered by
+    the workspace reserve.
+    """
+    if ingest is None or ingest.chain is None:
+        return ()
+    n = int(height) * int(width) * int(channels)
+    sizes = [n * 4, n * int(code_bytes)]
+    if epilogue is not None:
+        sizes.append(n * int(np.dtype(epilogue.out_dtype).itemsize))
+        if epilogue.base_frame_index is not None:
+            small = math.prod(epilogue.base_small_shape(height, width, channels)) * 4
+            sizes.extend((small, small, small))
+    return tuple(sizes)
+
+
 class GpuPostChain(GpuBase):
     """Device-resident ingest -> exposure-mean -> epilogue chain with transfer counters."""
 

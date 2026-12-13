@@ -1088,6 +1088,7 @@ class RenderManager:
             raw_images = [develop_linear(resolve_frame(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)]
 
         from core.substack_utils import prepare_output_images_for_stacking
+        from ui.right_panel import ALIGN_DEFAULT
 
         prepared_images, needs_alignment = prepare_output_images_for_stacking(raw_images)
         frame_profiles = tuple(
@@ -1095,7 +1096,7 @@ class RenderManager:
             for rec, meta in zip(valid_records, linear_metas)
         )
         ws_align = _queue_item.align_method if _queue_item is not None else window.current_alignment_method()
-        effective_alignment = (ws_align if ws_align != "none" and not alignment_is_locked(window, ws_align) else "ecc") if needs_alignment else "none"
+        effective_alignment = (ws_align if ws_align != "none" and not alignment_is_locked(window, ws_align) else ALIGN_DEFAULT) if needs_alignment else "none"
         source_names = tuple(rec.label or f"output_{idx + 1}" for idx, rec in enumerate(valid_records))
         source_ids = tuple(str(getattr(rec, "output_id", "") or "") for rec in valid_records if getattr(rec, "output_id", ""))
         spec = {
