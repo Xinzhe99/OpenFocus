@@ -902,7 +902,7 @@ def _try_fast_reduced_jpeg(
     ):
         return None
     frame.validate_source()
-    if frame.cached_pixels() is not None:
+    if frame.cached_pixels() is not None or not out_w or not out_h or out_w <= 0 or out_h <= 0:
         return None
 
     src_h, src_w = int(frame.shape[0]), int(frame.shape[1])
@@ -911,7 +911,7 @@ def _try_fast_reduced_jpeg(
         flag, factor = cv2.IMREAD_REDUCED_COLOR_8, 8
     elif ratio >= 5.0:
         flag, factor = cv2.IMREAD_REDUCED_COLOR_4, 4
-    elif ratio >= 2.5:
+    elif ratio >= 2.0:
         flag, factor = cv2.IMREAD_REDUCED_COLOR_2, 2
     else:
         return None
