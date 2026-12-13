@@ -4,6 +4,8 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 > Every backticked repository file or directory path in this document (outside fenced code blocks) is checked automatically by `OF-DOCS-001` in `tools/check_arch.py`. Update this map in the same PR when adding, moving, or retiring modules.
 
+> Layer boundaries, import rules, and the pipeline data flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). `widgets/` holds reusable Qt display widgets (overlays, showcases, magnifiers) consumed by controllers and dialogs; each maps under the feature section that owns it.
+
 ## 1. Main Workspace, Source Loading & Stack Management
 
 - **Source Modules**: `main.py`, `controllers/source_manager.py`, `controllers/transform_manager.py`, `core/image_loader.py`, `core/source_frames.py`, `core/source_previews.py`, `core/raw_develop.py`, `core/video_import.py`, `ui/image_panels.py`, `ui/menus.py`, `ui/status_bar.py`
@@ -12,13 +14,13 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 2. Registration, Fusion Algorithms & Neural Runtime
 
-- **Source Modules**: `core/algorithms.py`, `core/registration.py`, `core/openfocus_alignment.py`, `core/multi_focus_fusion.py`, `core/workers.py`, `controllers/render_manager.py`, `fusion_methods/openfocus_ab.py`, `fusion_methods/openfocus_bc.py`, `fusion_methods/dct.py`, `fusion_methods/dtcwt.py`, `fusion_methods/gff.py`, `fusion_methods/gfg_fgf.py`, `fusion_methods/neural_runtime.py`, `fusion_methods/stackmffv4.py`, `core/models/stackmff_v4/network.py`, `core/inference_worker.py`, `utils/sensor_cleanup.py`
+- **Source Modules**: `core/algorithms.py`, `core/registration.py`, `core/openfocus_alignment.py`, `core/multi_focus_fusion.py`, `core/live_preview.py`, `core/background_fill.py`, `core/workers.py`, `controllers/render_manager.py`, `fusion_methods/openfocus_ab.py`, `fusion_methods/openfocus_bc.py`, `fusion_methods/dct.py`, `fusion_methods/dtcwt.py`, `fusion_methods/gff.py`, `fusion_methods/gfg_fgf.py`, `fusion_methods/neural_runtime.py`, `fusion_methods/_openfocus_gpu_base.py`, `fusion_methods/_openfocus_gpu.py`, `fusion_methods/stackmffv4.py`, `core/models/stackmff_v4/network.py`, `core/inference_worker.py`, `utils/sensor_cleanup.py`
 - **Agent Control (`ctl`)**: `method.set`, `method.parameters`, `align.set`, `render.start`, `render.cancel`, `render.state`
 - **Primary Tests**: `tests/test_algorithms.py`, `tests/test_fusion_methods.py`, `tests/test_stackmffv4.py`, `tests/test_sensor_cleanup.py`
 
 ## 3. Outputs, Export, Projects, Recovery & Annotations
 
-- **Source Modules**: `controllers/output_manager.py`, `controllers/export_manager.py`, `controllers/label_manager.py`, `utils/image_utils.py`, `utils/project_file.py`, `utils/recovery.py`, `utils/scalebar.py`, `utils/watermark.py`, `core/psd_export.py`, `core/ome_tiff.py`, `core/stack_video_export.py`, `dialogs/stack_video_export.py`, `dialogs/scalebar.py`, `dialogs/watermark.py`, `dialogs/roi.py`
+- **Source Modules**: `controllers/output_manager.py`, `controllers/export_manager.py`, `controllers/label_manager.py`, `utils/image_utils.py`, `utils/project_file.py`, `utils/recovery.py`, `utils/scalebar.py`, `utils/watermark.py`, `core/psd_export.py`, `core/ome_tiff.py`, `core/stack_video_export.py`, `dialogs/stack_video_export.py`, `dialogs/scalebar.py`, `dialogs/watermark.py`, `widgets/magnifier_label.py`, `dialogs/roi.py`
 - **Agent Control (`ctl`)**: `output.list`, `output.select`, `output.export`, `project.save`, `project.open`
 - **Primary Tests**: `tests/test_atomic_image_export.py`, `tests/test_stack_video_export.py`, `tests/test_workflow_project_contract.py`, `tests/test_labels.py`, `tests/test_watermark.py`
 
@@ -37,7 +39,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 6. Community Gallery, Account, Feedback & Self-Update
 
-- **Source Modules**: `controllers/gallery_controller.py`, `controllers/update_manager.py`, `dialogs/gallery_hub.py`, `dialogs/account.py`, `dialogs/account_center.py`, `dialogs/feedback.py`, `core/gallery_cache.py`, `core/gallery_state.py`, `ui/desktop_access.py`, `ui/desktop_trial.py`, `utils/gallery_client.py`, `utils/account_client.py`, `utils/updater.py`, `utils/self_update.py`
+- **Source Modules**: `controllers/gallery_controller.py`, `controllers/update_manager.py`, `dialogs/gallery_hub.py`, `widgets/gallery_showcase.py`, `widgets/danmaku_overlay.py`, `dialogs/account.py`, `dialogs/account_center.py`, `dialogs/feedback.py`, `core/gallery_cache.py`, `core/gallery_state.py`, `ui/desktop_access.py`, `ui/desktop_trial.py`, `utils/gallery_client.py`, `utils/account_client.py`, `utils/updater.py`, `utils/self_update.py`
 - **Primary Tests**: `tests/test_gallery_hub_dialog.py`, `tests/test_gallery_cache.py`, `tests/test_account_center_dialog.py`, `tests/test_required_account.py`, `tests/test_desktop_trial.py`, `tests/test_updater.py`
 
 ## 7. Desktop UI Shell, Design Tokens, Themes, i18n & Context Help

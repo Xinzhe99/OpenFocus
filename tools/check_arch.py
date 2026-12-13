@@ -87,7 +87,7 @@ _RULE_META: dict[str, tuple[str, str, str]] = {
                        "Use QueuedConnection signals or keep QEventLoop wait helpers strictly inside tests/."),
     "cycle": ("OF-ARCH-001", "Top-level import cycles make module import order fragile and break standalone submodule imports.",
               "Break the cycle with direct leaf submodule imports (e.g. 'import ui.styles as styles') or extract shared primitives."),
-    "ratchet": ("OF-BASELINE-RATCHET", "tools/arch_baseline.json is ratchet-only: legacy counts may only shrink toward zero, never grow.",
+    "ratchet": ("OF-BASELINE-RATCHET", "tools/arch_baseline.json is ratchet-only: legacy counts may only shrink toward zero, never grow; line budgets only seed at or below the default ceiling and shrink.",
                 "Remove the new violation in code and keep arch_baseline.json <= base commit counts."),
 }
 
@@ -1050,8 +1050,9 @@ def check_baseline_ratchet(old_baseline_path: Path, new_baseline_path: Path) -> 
     """Ensure tools/arch_baseline.json never increases counts or adds new exempt files.
 
     A file absent from the old baseline may appear when the bucket total stays
-    put, so counts can migrate between files during a split; the line-budget
-    bucket seeds once and ratchets down like every other bucket afterwards.
+    put, so counts can migrate between files during a split. The line-budget
+    bucket seeds per file instead: existing budgets only ratchet down, and a
+    fresh anchor may only sit at or below the default ceiling (tightening only).
     """
     old_data, new_data = _load_json_dict(old_baseline_path), _load_json_dict(new_baseline_path)
     violations: list[Violation] = []
@@ -1063,7 +1064,12 @@ def check_baseline_ratchet(old_baseline_path: Path, new_baseline_path: Path) -> 
             if (old_count := old_map.get(rel)) is not None and int(new_count) > int(old_count):
                 violations.append(_err("ratchet", rel, 0, f"baseline '{bucket}' inflated from {old_count} to {new_count}."))
         fresh = sorted(rel for rel in new_map if rel not in old_map)
-        if fresh and sum(int(c) for c in new_map.values()) > sum(int(c) for c in old_map.values()):
+        if bucket == "file_line_budgets":
+            loose = [rel for rel in fresh if int(new_map[rel]) > _FILE_LINE_BUDGET]
+            if loose:
+                violations.append(_err("ratchet", loose[0], 0,
+                                       f"baseline 'file_line_budgets' anchored {len(loose)} new files above the {_FILE_LINE_BUDGET}-line default ceiling."))
+        elif fresh and sum(int(c) for c in new_map.values()) > sum(int(c) for c in old_map.values()):
             violations.append(_err("ratchet", fresh[0], 0,
                                    f"baseline '{bucket}' grew through {len(fresh)} new file entries beyond the old total."))
     violations.sort(key=lambda v: (v.rule_id, v.path, v.summary))
