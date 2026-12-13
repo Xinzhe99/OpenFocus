@@ -113,6 +113,15 @@ def test_dct_cpu_matches_reference_exact(dtype, channels, shape, block_size, ker
         np.testing.assert_array_equal(actual_t4, actual_t1)
 
 
+def test_dct_negative_stride_view_matches_contiguous_copy():
+    frames = _stack(np.uint8, 3, shape=(33, 39), count=3)
+    views = [frame[:, :, ::-1] for frame in frames]
+    expected = dct.dct_focus_stack_fusion(
+        [np.ascontiguousarray(view) for view in views], block_size=8, kernel_size=7, thread_count=2)
+    actual = dct.dct_focus_stack_fusion(views, block_size=8, kernel_size=7, thread_count=2)
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_dct_cpu_numba_unavailable_fallback_bit_exact(monkeypatch):
     frames = _stack(np.uint8, 3, shape=(33, 39))
     expected = _dct_reference(frames, block_size=8, kernel_size=7)
