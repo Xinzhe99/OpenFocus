@@ -18,7 +18,8 @@ from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
 UNIDENTIFIED_CAMERAS = frozenset({("OpenFocus", "Linear RAW")})
-TESTED_LIBRAW_VERSIONS, TESTED_MACHINES = frozenset({(0, 22)}), frozenset({"x86_64", "amd64"})
+TESTED_LIBRAW_VERSIONS = frozenset({(0, 21), (0, 22), (0, 23)})
+TESTED_MACHINES = frozenset({"x86_64", "amd64", "arm64", "aarch64"})
 _decode_threads: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar(
     "openfocus_raw_decode_threads", default=None)
 _MAX_THREADS = 64
@@ -249,8 +250,7 @@ def develop_linear_ahd(raw, path, post_kwargs: dict, libraw_develop: Callable[[]
     return reference
 
 def _plan_native(raw, path, post_kwargs, *, is_dng, rawpy_module):
-    if (os.environ.get("OPENFOCUS_NATIVE_AHD", "").strip() == "0" or is_dng
-            or os.path.splitext(os.fspath(path))[1].lower() == ".dng"
+    if (os.environ.get("OPENFOCUS_NATIVE_AHD", "").strip() == "0"
             or not supported_platform(rawpy_module) or not _linear_ahd_kwargs(post_kwargs, rawpy_module)):
         return None
     kernel = _native_kernel()

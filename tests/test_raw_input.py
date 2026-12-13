@@ -4,6 +4,7 @@ from io import BytesIO
 import os
 import struct
 from types import SimpleNamespace
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -583,3 +584,54 @@ def test_raw_inplace_swap_linear_scratch_and_102mp_deferred_admission(tmp_path, 
     scratch = registration._perspective_scratch_bytes(fr0, warp, fr0.shape)
     assert scratch is not None and fr0.nbytes < scratch < fr0.nbytes + 128 * MiB
     assert _source_staging_bytes(fr0, fr0.shape, None, native_upload=True) == source_frames.frame_resolution_bytes(fr0) + fr0.nbytes
+
+
+def test_raw_proxy_xtrans_luma_site_skips_postprocess(tmp_path):
+    import rawpy
+    from core import raw_proxy
+    from tests.test_raw_pipeline_perf import _XTRANS, _make_textured_rgb_u16, _spy_rawpy_factory, _write_cfa_dng
+
+    rgb_x = _make_textured_rgb_u16(192, 240, seed=13)
+    cfa_x = np.empty((192, 240), dtype=np.uint16)
+    for r in range(6):
+        for c in range(6):
+            ch = int(_XTRANS[r, c])
+            cfa_x[r::6, c::6] = np.clip(rgb_x[r::6, c::6, ch].astype(np.int32) + 64, 0, 16383).astype(np.uint16)
+    frame = source_frames.scan_source(
+        str(_write_cfa_dng(tmp_path / "xtrans.dng", cfa_x, pattern=_XTRANS)), linear=False)[0]
+    seen: list = []
+    with mock.patch.object(rawpy, "RawPy", _spy_rawpy_factory(seen)):
+        luma = raw_proxy.decode_raw_luma_proxy(frame, 120, dtype=np.uint8)
+    assert luma is not None and luma.shape == (96, 120) and luma.dtype == np.uint8
+    assert seen == []
+
+
+def test_raw_proxy_bayer_rgb_site_skips_postprocess(tmp_path):
+    import rawpy
+    from core import raw_proxy
+    from tests.test_raw_pipeline_perf import _make_textured_rgb_u16, _mosaic_rggb, _spy_rawpy_factory, _write_cfa_dng
+
+    frame = source_frames.scan_source(
+        str(_write_cfa_dng(tmp_path / "bayer.dng", _mosaic_rggb(_make_textured_rgb_u16(256, 384, seed=7)))),
+        linear=False)[0]
+    seen: list = []
+    with mock.patch.object(rawpy, "RawPy", _spy_rawpy_factory(seen)):
+        proxy = raw_proxy.decode_raw_rgb_proxy(frame, 192, dtype=np.uint8)
+    assert proxy is not None and proxy.shape[:2] == (128, 192) and proxy.shape[2] == 3 and proxy.dtype == np.uint8
+    assert seen == []
+
+
+def test_raw_proxy_honors_per_frame_develop_override(tmp_path, monkeypatch):
+    from core import raw_proxy
+    from core.raw_develop import RawDevelopSettings
+
+    rgb = np.random.default_rng(5).integers(200, 15000, size=(128, 160, 3)).astype(np.uint16)
+    _write_bayer_dng(tmp_path / "override.dng", rgb)
+    frame = source_frames.scan_source(str(tmp_path / "override.dng"), linear=False)[0]
+    monkeypatch.setattr("core.raw_develop.load_raw_develop_settings", lambda: RawDevelopSettings())
+    baseline = raw_proxy.decode_raw_luma_proxy(frame, 64, dtype=np.uint8)
+    monkeypatch.setattr("core.raw_develop.load_raw_develop_settings", lambda: pytest.fail("frame override must win"))
+    developed = raw_proxy.decode_raw_luma_proxy(
+        replace(frame, _raw_develop_override=RawDevelopSettings(exposure_ev=2.0)), 64, dtype=np.uint8)
+    assert baseline is not None and developed is not None
+    assert not np.array_equal(baseline, developed)

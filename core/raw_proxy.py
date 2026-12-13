@@ -579,6 +579,86 @@ def _bayer_luma_proxy(
     return out
 
 
+def _proxy_gamma_exp(source, cfg):
+    """(gamma_a, gamma_b, exposure shift) for a proxy decode under ``cfg``."""
+    if source.linear_metadata is not None:
+        return 1.0, 0.0, 1.0
+    from core.raw_develop import _COLOR_SPACE_GAMMA
+    gamma_a, gamma_b = _COLOR_SPACE_GAMMA.get(cfg.output_color, (2.4, 12.92))
+    return gamma_a, gamma_b, float(2.0 ** cfg.exposure_ev) if abs(cfg.exposure_ev) > 1e-6 else 1.0
+
+
+def _xtrans_colors(raw) -> Optional[np.ndarray]:
+    """Channel indices (0=R, 1=G, 2=B) of a 6x6 X-Trans pattern, or None."""
+    try:
+        if raw.raw_type != raw.raw_type.Flat or int(raw.num_colors) != 3:
+            return None
+    except (AttributeError, TypeError, ValueError):
+        return None
+    pattern = getattr(raw, "raw_pattern", None)
+    if pattern is None or np.shape(pattern) != (6, 6):
+        return None
+    desc_raw = getattr(raw, "color_desc", b"")
+    desc = desc_raw.decode("ascii", errors="ignore") if isinstance(desc_raw, bytes) else str(desc_raw)
+    colors = np.empty((6, 6), dtype=np.uint8)
+    for row in range(6):
+        for col in range(6):
+            index = int(pattern[row, col])
+            if not (0 <= index < len(desc)) or desc[index] not in "RGB":
+                return None
+            colors[row, col] = "RGB".index(desc[index])
+    return colors
+
+
+def _xtrans_luma_proxy(
+    vis: np.ndarray, colors: np.ndarray, blacks: tuple[float, float, float], white_val: float,
+    wb_rgb: tuple[float, float, float], exp_shift: float, gamma_a: float, gamma_b: float,
+    out_dtype: np.dtype, *, require_memory_fn,
+) -> np.ndarray:
+    """Half-resolution Rec.601 luma from 2x2-block channel means of an X-Trans mosaic."""
+    h, w = vis.shape
+    gh, gw = h // 2, w // 2
+    require_memory_fn(h * w * 8)
+    blocks = vis[:gh * 2, :gw * 2].reshape(gh, 2, gw, 2).astype(np.float32)
+    chan = np.tile(colors, (gh // 3 + 1, gw // 3 + 1))[:h, :w][:gh * 2, :gw * 2].reshape(gh, 2, gw, 2)
+    sums, counts = [], []
+    for channel in range(3):
+        selected = chan == channel
+        sums.append(np.where(selected, blocks, 0.0).sum(axis=(1, 3)))
+        counts.append(selected.sum(axis=(1, 3)))
+    green_mean = sums[1] / np.maximum(counts[1], 1)
+    luma = np.float32(0.0)
+    for channel, weight in enumerate((np.float32(0.299), np.float32(0.587), np.float32(0.114))):
+        mean = np.where(counts[channel] > 0, sums[channel] / np.maximum(counts[channel], 1), green_mean)
+        mean = (mean - np.float32(blacks[channel])) * np.float32(
+            wb_rgb[channel] * exp_shift / max(1.0, white_val - blacks[channel]))
+        luma += weight * np.clip(mean, 0.0, 1.0)
+    np.clip(luma, 0.0, 1.0, out=luma)
+    srgb_lut = _luma_lut(0, 65535, gamma_a, gamma_b, 1.0, out_dtype.str)
+    return srgb_lut[np.rint(luma * np.float32(65535.0)).astype(np.uint16)]
+
+
+def _bayer_rgb_proxy(
+    vis: np.ndarray, layout: tuple, blacks: tuple[float, float, float, float], white_val: float,
+    wb_rgb: tuple[float, float, float], exp_shift: float, gamma_a: float, gamma_b: float,
+    out_dtype: np.dtype, *, require_memory_fn,
+) -> np.ndarray:
+    """Half-resolution BGR site proxy of a 2x2 Bayer mosaic, matching postprocess channel order."""
+    from core.image_loader import _exchange_red_blue
+    require_memory_fn(vis.size * 12)
+    srgb_lut = _luma_lut(0, 65535, gamma_a, gamma_b, 1.0, out_dtype.str)
+
+    def _plane(site, blk, wb):
+        return np.clip((vis[site[0]::2, site[1]::2].astype(np.float32) - np.float32(blk))
+                       * np.float32(wb * exp_shift / max(1.0, white_val - blk)), 0.0, 1.0)
+
+    green = (_plane(layout[1], blacks[1], 1.0) + _plane(layout[2], blacks[2], 1.0)) * np.float32(0.5)
+    planes = [_plane(layout[0], blacks[0], wb_rgb[0]), green, _plane(layout[3], blacks[3], wb_rgb[2])]
+    rgb = np.stack([srgb_lut[np.rint(plane * np.float32(65535.0)).astype(np.uint16)] for plane in planes], axis=-1)
+    _exchange_red_blue(rgb)
+    return rgb
+
+
 def _convert_u8_u16(arr: np.ndarray, out_dtype: np.dtype) -> np.ndarray:
     if arr.dtype == out_dtype:
         return arr
@@ -609,7 +689,7 @@ def _decode_raw_proxy(
     )
     from core.resource_policy import raw_decode_bytes, raw_sensor_shape, require_memory
 
-    cfg = load_raw_develop_settings()
+    cfg = getattr(source, '_raw_develop_override', None) or load_raw_develop_settings()
     try:
         with open_raw_with_dng_fallback(source.path, cfg, rawpy_module=rawpy) as (raw, opened_path):
             _check_cancel(should_cancel)
@@ -626,8 +706,8 @@ def _decode_raw_proxy(
             raw.unpack()
             _check_cancel(should_cancel)
             is_cfa = raw.raw_type == rawpy.RawType.Flat
+            layout = _bayer_rgb_layout(raw) if is_cfa else None
             if is_luma:
-                layout = _bayer_rgb_layout(raw)
                 if (layout is not None and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0
                         and math.isclose(float(sizes.pixel_aspect), 1.0, abs_tol=1e-6) and is_cfa):
                     vis = np.asarray(raw.raw_image_visible)
@@ -660,6 +740,53 @@ def _decode_raw_proxy(
                             green = _apply_orientation_value(green, orientation)
                         _check_cancel(should_cancel)
                         return green
+                if (is_cfa and int(raw.num_colors) == 3 and np.shape(raw.raw_pattern) == (6, 6)
+                        and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0
+                        and math.isclose(float(sizes.pixel_aspect), 1.0, abs_tol=1e-6)):
+                    vis = np.asarray(raw.raw_image_visible)
+                    if vis.shape == (int(sizes.height), int(sizes.width)) and vis.dtype == np.uint16 \
+                            and (colors := _xtrans_colors(raw)) is not None:
+                        black_arr = np.asarray(raw.black_level_per_channel, dtype=np.float64)
+                        blacks = tuple(float(black_arr[c]) if c < black_arr.size and math.isfinite(float(black_arr[c])) else 0.0 for c in range(3))
+                        white_val = float(raw.white_level)
+                        if not math.isfinite(white_val) or white_val <= max(blacks):
+                            white_val = 65535.0
+                        gamma_a, gamma_b, exp_shift = _proxy_gamma_exp(source, cfg)
+                        wb_rgb = _bayer_wb_multipliers(raw, cfg, linear_mode=(source.linear_metadata is not None))
+                        pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
+                        luma = _xtrans_luma_proxy(vis, colors, blacks, white_val, wb_rgb, exp_shift, gamma_a, gamma_b, out_dtype, require_memory_fn=require_memory)
+                        if (luma.shape[0], luma.shape[1]) != (pre_h, pre_w):
+                            luma = cv2.resize(luma, (pre_w, pre_h), interpolation=cv2.INTER_AREA)
+                        if orientation != 1:
+                            luma = _apply_orientation_value(luma, orientation)
+                        _check_cancel(should_cancel)
+                        return luma
+            else:
+                if (layout is not None and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0
+                        and math.isclose(float(sizes.pixel_aspect), 1.0, abs_tol=1e-6)):
+                    vis = np.asarray(raw.raw_image_visible)
+                    if vis.shape == (int(sizes.height), int(sizes.width)) and vis.dtype == np.uint16:
+                        black_arr = np.asarray(raw.black_level_per_channel, dtype=np.float64)
+
+                        def _site_black(pos: tuple[int, int]) -> float:
+                            ch_idx = int(raw.raw_pattern[pos[0], pos[1]])
+                            return float(black_arr[ch_idx]) if ch_idx < black_arr.size and math.isfinite(float(black_arr[ch_idx])) else 0.0
+
+                        blacks = (_site_black(layout[0]), _site_black(layout[1]),
+                                  _site_black(layout[2]), _site_black(layout[3]))
+                        white_val = float(raw.white_level)
+                        if not math.isfinite(white_val) or white_val <= max(blacks):
+                            white_val = 65535.0
+                        gamma_a, gamma_b, exp_shift = _proxy_gamma_exp(source, cfg)
+                        wb_rgb = _bayer_wb_multipliers(raw, cfg, linear_mode=(source.linear_metadata is not None))
+                        pre_h, pre_w = (out_w, out_h) if orientation in (5, 6, 7, 8) else (out_h, out_w)
+                        rgb = _bayer_rgb_proxy(vis, layout, blacks, white_val, wb_rgb, exp_shift, gamma_a, gamma_b, out_dtype, require_memory_fn=require_memory)
+                        if (rgb.shape[0], rgb.shape[1]) != (pre_h, pre_w):
+                            rgb = cv2.resize(rgb, (pre_w, pre_h), interpolation=cv2.INTER_AREA)
+                        if orientation != 1:
+                            rgb = _apply_orientation_value(rgb, orientation)
+                        _check_cancel(should_cancel)
+                        return rgb
             even_2x2 = (is_cfa and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0
                         and int(raw.num_colors) == 3)
             half_scale = ((even_2x2 and np.shape(raw.raw_pattern) == (2, 2))
