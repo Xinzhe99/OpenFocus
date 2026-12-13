@@ -334,6 +334,15 @@ Or run the parallel test runner used by CI:
 python tools/parallel_tests.py --timeout=180 --timeout-method=thread
 ```
 
+Unified verification gate (CI and agents):
+
+```bash
+python tools/verify.py arch            # static guardrails, ruff, mypy, manuals, static tests — no GUI
+python tools/verify.py fast --changed  # arch plus targeted tests for changed paths
+```
+
+Profiles: `arch`, `fast`, `headless`, `gui`, `full`; layer boundaries in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 On a headless host, set `QT_QPA_PLATFORM=offscreen`. Keep algorithm descriptors in `core/algorithms.py`, shared processing in `core`/`utils`, and UI orchestration in `controllers`.
 
 - Packaging with PyInstaller: [docs/BUILD_COMMANDS.md](./docs/BUILD_COMMANDS.md)

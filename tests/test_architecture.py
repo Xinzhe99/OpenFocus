@@ -175,6 +175,23 @@ def test_baseline_ratchet_blocks_inflation_and_allows_shrinking(tmp_path):
     assert any(v.rule_id == "OF-BASELINE-RATCHET" and v.path == "core/probe.py" for v in inflated)
 
 
+def test_baseline_ratchet_line_budgets_seed_tightening_only(tmp_path):
+    old_b = tmp_path / "old.json"
+    new_b = tmp_path / "new.json"
+    old_b.write_text(json.dumps({"file_line_budgets": {"core/a.py": 1600}}), encoding="utf-8")
+
+    new_b.write_text(json.dumps({"file_line_budgets": {"core/a.py": 1500, "core/b.py": 1484}}), encoding="utf-8")
+    assert check_arch.check_baseline_ratchet(old_b, new_b) == []
+
+    new_b.write_text(json.dumps({"file_line_budgets": {"core/a.py": 1500, "core/b.py": 1800}}), encoding="utf-8")
+    seeded = check_arch.check_baseline_ratchet(old_b, new_b)
+    assert any(v.rule_id == "OF-BASELINE-RATCHET" and v.path == "core/b.py" for v in seeded)
+
+    new_b.write_text(json.dumps({"file_line_budgets": {"core/a.py": 1700}}), encoding="utf-8")
+    grown = check_arch.check_baseline_ratchet(old_b, new_b)
+    assert any(v.rule_id == "OF-BASELINE-RATCHET" and v.path == "core/a.py" for v in grown)
+
+
 def test_of_docs_001_validates_feature_map_paths_and_ignores_commands_and_fences(tmp_path):
     repo = tmp_path / "repo"
     (repo / "core").mkdir(parents=True)
