@@ -309,7 +309,7 @@ class BatchWorker(_BaseWorker):
                 profile = b'' if is_dng else (self._source_icc_profile if icc_profile is None else icc_profile)
                 def write_image(staging):
                     return imwrite_auto(
-                        staging, image, params, exif=exif, icc_profile=profile, strip_exif=self._strip_exif,
+                        staging, image, params, exif=exif, icc_profile=profile, strip_exif=self._strip_exif, should_cancel=should_cancel,
                         linear_dng_metadata=self._linear_dng_metadata if is_dng else None,
                         linear_dng_px_size_um=getattr(self.image_loader, 'px_size_um', None) if is_dng else None)
                 if ome_metadata is not None and ext not in ('tif', 'tiff'):
