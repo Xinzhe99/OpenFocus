@@ -28,6 +28,7 @@ from locales import trans
 from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason, fusion_lock_reason
 from ui.progress import show_waiting
 from utils import recovery, show_message_box, show_warning_box
+from utils.frame_pixels import run_pixel_worker
 from utils.image_utils import cv2_to_pixmap, srgb_icc_profile
 from utils.logging_setup import get_logger, log_action
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
@@ -1084,13 +1085,12 @@ class RenderManager:
         else:
             shared_linear_metadata = None
             from utils.linear_dng import develop_linear
-
-            raw_images = [develop_linear(resolve_frame(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)]
+            raw_images = run_pixel_worker(self.window, "OpenFocus", lambda: [develop_linear(resolve_frame(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)])
 
         from core.substack_utils import prepare_output_images_for_stacking
         from constants import ALIGN_DEFAULT
 
-        prepared_images, needs_alignment = prepare_output_images_for_stacking(raw_images)
+        prepared_images, needs_alignment = run_pixel_worker(self.window, "OpenFocus", lambda: prepare_output_images_for_stacking(raw_images))
         frame_profiles = tuple(
             srgb_icc_profile() if meta is not None and shared_linear_metadata is None else getattr(rec, "icc_profile", b"") or b""
             for rec, meta in zip(valid_records, linear_metas)

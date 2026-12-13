@@ -42,6 +42,7 @@ from utils.image_utils import (
     ImageWriteError, composite_transparent_for_display, cv2_to_pixmap, imwrite_auto,
     srgb_icc_profile, thumbnail_bgr, to_display_uint8,
 )
+from utils.logging_setup import get_logger
 from utils.output_share import (
     encode_jpeg_preview, file_urls_mime_data, jpeg_mime_data, notify_saved_path,
     report_export_cancelled, report_export_saved, set_clipboard_payload,
@@ -52,6 +53,8 @@ from utils.settings_store import (
     remember_image_save, set_drag_export_format, set_last_dialog_dir,
 )
 from utils.ui_utils import style_message_box
+
+logger = get_logger(__name__)
 
 ALIGNED_DIR_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 OUTPUT_RECORD_ROLE = int(Qt.ItemDataRole.UserRole) + 2
@@ -858,8 +861,8 @@ class OutputManager:
                         thumbnail = cv2.resize(thumbnail, (max(1, int(w * factor)), max(1, int(h * factor))), interpolation=cv2.INTER_AREA)
                     thumbnail = develop_linear(thumbnail, record.linear_dng_metadata)
                 item.setIcon(QIcon(cv2_to_pixmap(_thumbnail_bgr(thumbnail, 40))))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Skipping linear thumbnail develop: %s", exc)
         window.output_list.insertItem(0, item)
         window.output_list.clearSelection()
         window.output_list.setCurrentRow(0)
@@ -921,10 +924,8 @@ class OutputManager:
             try:
                 if os.path.isfile(path):
                     valid_paths.append(path)
-            except OSError:
-                continue
-        if not valid_paths:
-            return 0
+            except OSError: continue
+        if not valid_paths: return 0
         from utils.frame_pixels import PixelProgress, invoke_pixel_worker
 
         progress = PixelProgress() if len(valid_paths) > 1 else None
@@ -942,11 +943,10 @@ class OutputManager:
                             frame = scan_source(path, page_index=0, linear=True)[0]
                             if not getattr(frame, "preview_is_available", True):
                                 ensure_display_preview(frame)
-                        except Exception:
-                            frame = None
+                        except Exception: frame = None
                     loaded.append((path, frame if frame is not None else scan_source(path, page_index=0)[0]))
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Failed to scan batch output %s: %s", path, exc)
                 if progress is not None:
                     progress.update(idx + 1, total)
             return loaded
@@ -966,8 +966,8 @@ class OutputManager:
                 record.export_path, record.exported_image = path, image
                 self._insert_output(image, record.label, record, tooltip=path)
                 added += 1
-            except Exception:
-                continue
+            except Exception as exc:
+                logger.warning("Failed to add batch output %s: %s", path, exc)
         if added:
             self.update_output_count()
             self.display_specific_fusion_result(window.fusion_results[0])
