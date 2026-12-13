@@ -124,15 +124,23 @@ bool use_avx2_fma() {
     return !g_force_scalar.load(std::memory_order_relaxed) && cpu_features().fma;
 }
 
+bool use_simd() {
+    return use_avx2() || use_neon();
+}
+
 void set_force_scalar(bool force) {
     g_force_scalar.store(force, std::memory_order_relaxed);
+}
+
+bool is_force_scalar() {
+    return g_force_scalar.load(std::memory_order_relaxed);
 }
 
 std::string simd_info() {
     if (use_avx2_fma()) {
         return "AVX2+FMA";
     }
-    return use_avx2() ? "AVX2" : "Scalar";
+    return use_avx2() ? "AVX2" : use_neon() ? "NEON" : "Scalar";
 }
 
 #if OPENFOCUS_X86_64

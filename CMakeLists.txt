@@ -36,13 +36,14 @@ nanobind_add_module(
   cpp/sensor_cleanup.cpp
   cpp/simd_avx2.cpp
   cpp/simd_avx512.cpp
+  cpp/simd_neon.cpp
 )
 
 target_include_directories(_openfocus_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/cpp")
 
 # The SIMD implementation files keep their own AVX2/AVX-512 symbol names; every
 # other translation unit dispatches to them through simd_dispatch.hpp.
-set_property(SOURCE cpp/simd_avx2.cpp cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_DEFINITIONS OPENFOCUS_SIMD_IMPL_TU)
+set_property(SOURCE cpp/simd_avx2.cpp cpp/simd_avx512.cpp cpp/simd_neon.cpp APPEND PROPERTY COMPILE_DEFINITIONS OPENFOCUS_SIMD_IMPL_TU)
 
 if(MSVC)
   target_compile_options(_openfocus_native PRIVATE /O2 /fp:precise /EHsc)
@@ -68,11 +69,15 @@ if(MSVC)
       set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
     endif()
   endif()
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|AARCH64|arm64|ARM64)$")
+    # The NEON file rounds multiply and add separately, like the AVX2 file.
+    set_property(SOURCE cpp/simd_neon.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+  endif()
 else()
   target_compile_options(_openfocus_native PRIVATE -O3 -fno-fast-math)
   set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   # Select A background blending and resampling round multiplication and addition separately.
-  set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+  set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/simd_neon.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     set_property(SOURCE cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS -mavx2 -ffp-contract=off)
     # Only the AVX-512 file is built for the wide target; runtime CPUID decides
