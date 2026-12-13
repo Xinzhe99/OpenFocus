@@ -961,6 +961,60 @@ def test_align_pair_wide_refines_large_frames_within_half_a_pixel():
     assert err_refined < 0.5
 
 
+def _write_jpeg(path, image, orientation=1):
+    from PIL import Image
+    pil = Image.fromarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
+    if orientation == 1:
+        pil.save(path, format='JPEG', quality=92)
+    else:
+        exif = Image.Exif()
+        exif[274] = orientation
+        pil.save(path, format='JPEG', quality=92, exif=exif)
+
+
+def _jpeg_frames(tmp_path, count, w=2560, h=1920, seed=31, orientation=1):
+    from core.source_frames import scan_source
+    gray = _refine_texture(h + 96, w + 96, seed)
+    full = np.repeat((gray >> 8).astype(np.uint8)[:, :, None], 3, axis=2)
+    frames = []
+    for i in range(count):
+        dx, dy = 2.5 * i, 3.4 * i
+        crop = full[48 + int(dy):48 + int(dy) + h, 48 + int(dx):48 + int(dx) + w]
+        path = tmp_path / f'frame_{i:02d}.jpg'
+        _write_jpeg(path, crop, orientation)
+        frames.extend(scan_source(path, scale=1.0))
+    return frames, [(2.5 * i, 3.4 * i) for i in range(count)]
+
+
+_JPEG_CORNERS = np.array([[0., 0.], [2559., 0.], [0., 1919.], [2559., 1919.]], dtype=np.float64)
+
+
+def _jpeg_corner_errors(frames, monkeypatch, scale):
+    monkeypatch.setattr(alignment, '_jpeg_alignment_dct_scale', lambda *args: scale)
+    plan = alignment.estimate_alignment_plan(frames, reference_frame=1)
+    errors = []
+    for transform in plan.transforms:
+        f8 = np.asarray(transform.f8, dtype=np.float64)
+        u, v = alignment.map_coords(alignment.gpu_params(f8), _JPEG_CORNERS[:, 0], _JPEG_CORNERS[:, 1])
+        errors.append((np.column_stack([np.asarray(u).ravel(), np.asarray(v).ravel()]), f8))
+    return errors
+
+
+def test_large_jpeg_stack_uses_dct_scaled_alignment(tmp_path, monkeypatch):
+    frames, _ = _jpeg_frames(tmp_path, 4)
+    assert alignment._jpeg_alignment_dct_scale(frames, 2560, 1920) == 0.5
+    dct = _jpeg_corner_errors(frames, monkeypatch, 0.5)
+    full = _jpeg_corner_errors(frames, monkeypatch, 1.0)
+    assert all(float(np.abs(d - f).max()) < 0.5 for (d, _), (f, _) in zip(dct, full))
+
+
+def test_exif_oriented_jpeg_stack_stays_aligned(tmp_path, monkeypatch):
+    frames, _ = _jpeg_frames(tmp_path, 3, orientation=6)
+    dct = _jpeg_corner_errors(frames, monkeypatch, 0.5)
+    full = _jpeg_corner_errors(frames, monkeypatch, 1.0)
+    assert all(float(np.abs(d - f).max()) < 0.5 for (d, _), (f, _) in zip(dct, full))
+
+
 def _portrait_stack(h=384, w=256, seed=23):
     """Three portrait frames: frame 0 identity, then a large shift and a pullback."""
     full = _refine_texture(h + 48, w + 48, seed)
