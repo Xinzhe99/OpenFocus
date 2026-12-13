@@ -705,3 +705,52 @@ def test_cached_transform_warp_emits_midstage_progress_before_frame16_finishes(m
     assert not err
     assert (8, 16, "warp") in events
     assert (16, 16, "warp") in events
+
+
+class TestAdaptiveProxyEdgeAndClassicMethods:
+    """Task 1.1-1.3: adaptive proxy floor, decode budget, classic methods, sensor denoise."""
+
+    def test_adaptive_proxy_edge_below_threshold_returns_requested(self):
+        from core._live_preview_helpers import adaptive_proxy_edge
+        assert adaptive_proxy_edge(29, 720, 16 * 1024 * 1024, 16 * 1024 * 1024, 64 * 64) == 720
+
+    def test_adaptive_proxy_edge_small_budget_floors_at_256(self):
+        from core._live_preview_helpers import adaptive_proxy_edge
+        edge = adaptive_proxy_edge(100, 1024, 1024 * 1024, 1024 * 1024, 64 * 64)
+        assert 256 <= edge < 1024
+        edge300 = adaptive_proxy_edge(300, 1024, 1024 * 1024, 1024 * 1024, 64 * 64)
+        assert 256 <= edge300 < 1024
+
+    def test_uniform_depth_histogram_shape_and_sum(self):
+        from core._live_preview_helpers import uniform_depth_histogram
+        hist = uniform_depth_histogram(10, 2, 6)
+        assert hist.shape == (10,)
+        assert float(hist.sum()) == pytest.approx(1.0)
+        assert float(hist[0]) == 0.0 and float(hist[9]) == 0.0
+
+    def test_deep_stack_guided_filter_renders_with_flat_histogram(self):
+        stack = [np.full((64, 64, 3), i, np.uint8) for i in range(100)]
+        with LivePreviewSession(stack, size='small', align_method='none', max_cache_bytes=16 * 1024 * 1024) as session:
+            result = session.render(LivePreviewRequest(method='guided_filter'))
+            assert result.image_bgr.dtype == np.uint8
+            assert result.image_bgr.shape[:2] == session.proxy_shape[:2]
+            assert result.depth_histogram.shape == (100,)
+            assert float(result.depth_histogram.sum()) == pytest.approx(1.0)
+
+    def test_gfgfgf_smoke_renders(self):
+        stack = [np.full((64, 64, 3), i, np.uint8) for i in range(8)]
+        with LivePreviewSession(stack, size='small', align_method='none') as session:
+            result = session.render(LivePreviewRequest(method='gfgfgf'))
+            assert result.image_bgr.dtype == np.uint8
+            assert result.depth_histogram.shape == (8,)
+
+    def test_sensor_denoise_request_field_and_render(self):
+        from core.live_preview import LivePreviewRequest
+        req = LivePreviewRequest(method='openfocus_b', sensor_denoise=True)
+        assert req.sensor_denoise is True
+        stack = [np.full((64, 64, 3), i, np.uint8) for i in range(5)]
+        with LivePreviewSession(stack, size='small', align_method='none') as session:
+            plain = session.render(LivePreviewRequest(method='openfocus_b'))
+            denoised = session.render(LivePreviewRequest(method='openfocus_b', sensor_denoise=True))
+            assert denoised.image_bgr.dtype == np.uint8
+            assert denoised.image_bgr.shape == plain.image_bgr.shape
