@@ -38,7 +38,7 @@ from core.source_frames import (
     scan_source,
     store_preview,
 )
-from fusion_methods import _openfocus_gpu
+from fusion_methods import _frame_prefetch
 from tests._support import wait_until
 from utils.image_utils import imwrite_auto
 
@@ -1588,7 +1588,7 @@ def test_frame_passes_hint_the_next_mapped_frame(tmp_path, monkeypatch, prefetch
     hinted = []
     monkeypatch.setattr(frame_storage, 'read_ahead', lambda image: hinted.append(image) or True)
     kwargs = dict(enabled=True, max_in_flight=1) if prefetch else dict(enabled=False)
-    seen = [(index, len(hinted)) for index, _ in _openfocus_gpu._iter_prefetched(items, lambda i, _it, _c: i, **kwargs)]
+    seen = [(index, len(hinted)) for index, _ in _frame_prefetch._iter_prefetched(items, lambda i, _it, _c: i, **kwargs)]
     assert seen == [(0, 0), (1, 1), (2, 2), (3, 2)]
     assert hinted[0] is frames[2] and hinted[1] is frames[3]
 
@@ -1598,5 +1598,5 @@ def test_a_failed_hint_never_stops_a_pass(tmp_path, monkeypatch):
               for index in range(3)]
     monkeypatch.setattr(frame_storage, 'read_ahead',
                         lambda _image: (_ for _ in ()).throw(AttributeError('hint failed')))
-    got = list(_openfocus_gpu._iter_prefetched(frames, lambda index, _item, _c: index, enabled=False))
+    got = list(_frame_prefetch._iter_prefetched(frames, lambda index, _item, _c: index, enabled=False))
     assert got == [(0, 0), (1, 1), (2, 2)]

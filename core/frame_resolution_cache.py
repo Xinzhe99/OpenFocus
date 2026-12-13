@@ -205,8 +205,10 @@ def _validate_source(frame):
     from core.source_frames import validate_frame_source
     validate_frame_source(frame)
 
-def planned_cache_bytes(frames):
+def planned_cache_bytes(frames, *, reuse_only=False):
     """What a render's cache asks for when planned: ``(bytes, source paths)``."""
+    if reuse_only:
+        return 0, _source_paths(frames)
     frames = list(frames)
     need, biggest = _lazy_frame_stats(frames)
     return (need + max(64 * 1024 * 1024, biggest) if need else 0), _source_paths(frames)
@@ -397,7 +399,7 @@ class ScopedCache:
 
     @contextlib.contextmanager
     def reuse_only(self):
-        """Borrow existing snapshots during a known single-pass stage."""
+        """Borrow existing snapshots without retaining more frames."""
         previous, self.read_only = self.read_only, True
         try:
             yield
@@ -477,15 +479,12 @@ class ScopedCache:
             cache.close()
 
 @contextlib.contextmanager
-def render_scope(frames, *, mandatory_bytes=0, should_cancel=None):
+def render_scope(frames, *, mandatory_bytes=0, should_cancel=None, reuse_only=False):
     """Bind one lazy resolution scope around a render."""
     from core.frame_storage import scratch_directory
 
-    scope = ScopedCache(frames, mandatory_bytes=mandatory_bytes, should_cancel=should_cancel)
-    try:
-        scope._frames = list(frames)
-    except TypeError:
-        scope._frames = []
+    scope = ScopedCache(() if reuse_only else frames, mandatory_bytes=mandatory_bytes, should_cancel=should_cancel)
+    scope.read_only = reuse_only
     with scratch_directory():
         with active(scope):
             try:

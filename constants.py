@@ -1,4 +1,6 @@
 APP_VERSION = "2.1.7"
+OPENFOCUS_WIDE_ALIGNMENT_BACKEND = 'openfocus-wide4d-v6'
+PERSPECTIVE_PLAN_BACKEND = 'opencv-perspective-v1'
 CLI_SUBCOMMANDS = frozenset(('ctl', 'gui', 'describe', 'version', 'recipe', 'retouch'))
 LANGUAGE_PACK_ORDER = ("en", "zh", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl", "ja")
 

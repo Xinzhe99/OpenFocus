@@ -10,7 +10,8 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from constants import DEFAULT_THREAD_COUNT, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from constants import (DEFAULT_THREAD_COUNT, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD,
+                       OPENFOCUS_WIDE_ALIGNMENT_BACKEND, PERSPECTIVE_PLAN_BACKEND)
 from core import frame_resolution_cache as _frc, frame_storage as _fs, image_loader, render_context, source_frames
 from core.algorithms import alignment_steps, desktop_registration_parameters, get_fusion, resolve_fusion_parameters
 from core.frame_storage import estimate_fusion_space, is_mapped_frame, scratch_directory, store_frame
@@ -21,7 +22,7 @@ from core.registration_errors import RejectedAlignmentFrame
 from core.render_context import RegistrationDetails
 from core.resource_policy import ResourceLimitError, cpu_facts, heavy_job, log_render_resources, require_memory
 from core.source_frames import materialize_frames, process_frame, processing_preview, resolve_frame
-from core.storage_preflight import defers_warps
+from core.storage_preflight import defers_warps, stream_without_snapshots
 from core.transparency import restore_transparent_canvas
 from locales import trans
 from utils import dust_map, export_paths, output_sharpen as _output_sharpen, performance_profile, resource_path, scalebar, sensor_cleanup, watermark
@@ -785,10 +786,16 @@ class RenderWorker(_BaseWorker):
             logger.warning('performance report unavailable', exc_info=True)
 
     def _run_admitted(self):
-        steps = len(alignment_steps(self.alignment)) if self.alignment else 0
+        steps = len(self.alignment)
+        tile_threshold = None if self.tile_enabled is False else (
+            TILE_THRESHOLD if self.tile_threshold is None else self.tile_threshold)
+        reuse_only = stream_without_snapshots(
+            self.raw_images, get_fusion(self.algorithm) if self.need_fusion else None,
+            tile_threshold)
         mandatory = _frc.mandatory_staging_bytes(
-            self.raw_images, alignment_steps=steps, exposure_match=self.exposure_match, deferred=bool(self._defer_warps))
-        planned, source_paths = _frc.planned_cache_bytes(self.raw_images)
+            self.raw_images, alignment_steps=steps, exposure_match=self.exposure_match,
+            deferred=self._defer_warps or (reuse_only and not steps))
+        planned, source_paths = _frc.planned_cache_bytes(self.raw_images, reuse_only=reuse_only)
         goal = planned + mandatory if planned else 0
         if goal and (state := _fs.capture_scratch()) is not None and state.directory is None:
             self._raise_if_cancelled()
@@ -797,7 +804,8 @@ class RenderWorker(_BaseWorker):
                 log_action('render.scratch', directory=directory, goal_bytes=int(goal), explicit=state.explicit_directory is not None)
             except (_fs.ScratchSpaceError, OSError):
                 logger.warning('could not choose a scratch volume for the whole render', exc_info=True)
-        with _frc.render_scope(self.raw_images, mandatory_bytes=mandatory, should_cancel=lambda: self.is_cancelled), \
+        with _frc.render_scope(self.raw_images, mandatory_bytes=mandatory, reuse_only=reuse_only,
+                               should_cancel=lambda: self.is_cancelled), \
                 performance_profile.current().stage('render', resources=True):
             return self._run_admitted_body()
 
@@ -1023,8 +1031,9 @@ class RenderWorker(_BaseWorker):
         identity['alignment_steps'], identity['registration_parameters'] = list(self.alignment), dict(self.registration_parameters)
         if self._defer_warps or 'openfocus' in self.alignment:
             identity['registration_backend'] = (
-                'openfocus-wide4d-v3' if (self.alignment == ('openfocus',) or (not self._defer_warps and 'openfocus' in self.alignment))
-                else 'opencv-perspective-v1')
+                OPENFOCUS_WIDE_ALIGNMENT_BACKEND
+                if (self.alignment == ('openfocus',) or (not self._defer_warps and 'openfocus' in self.alignment))
+                else PERSPECTIVE_PLAN_BACKEND)
         if self._defer_warps:
             identity.update(downscale_width=self.reg_downscale_width, scale_factor=request.get('scale_factor', 1.0),
                             frame_shape=request.get('frame_shape'), brightness_reference='last' if self.exposure_match else 'first')

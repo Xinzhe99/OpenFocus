@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from core._ecc_area_gpu import _cpu_contract
+from core._lanczos_warp import weight_table
 from core.frame_storage import async_upload_view
 from fusion_methods._openfocus_gpu import _device, _device_cache_key, _free_vram, opencl_device_name
 from utils.logging_setup import get_logger
@@ -99,30 +100,6 @@ _CHECK_MATRICES = (
     np.array(((.94, .08, -7.4), (-.06, 1.05, 6.7), (4e-4, -3e-4, 1))),
     np.array(((1., 0., 61.), (0., 1., 23.), (0., 0., 1.))),
 )
-
-def _phases():
-    impulse = np.zeros((25, 25), np.float32)
-    impulse[12, 12] = 1
-    coords = np.empty((32, 8, 2), np.int16)
-    coords[..., 0], coords[..., 1] = np.arange(15, 7, -1), 12
-    phases = np.broadcast_to(np.arange(32, dtype=np.uint16)[:, None], (32, 8)).copy()
-    return cv2.remap(impulse, coords, phases, cv2.INTER_LANCZOS4)
-
-def _coefficients():
-    one, table = _phases(), np.empty((32, 32, 8, 8), np.int16)
-    for y in range(32):
-        for x in range(32):
-            block = np.clip(np.rint(np.outer(one[y], one[x]) * 32768), -32768, 32767)
-            if delta := 32768 - int(block.sum()):
-                center = block[4:6, 4:6]
-                index = center.argmax() if delta > 0 else center.argmin()
-                center[index // 2, index % 2] += delta
-            table[y, x] = block
-    return table
-
-def _weights():
-    one = _phases()
-    return (one[:, None, :, None] * one[None, :, None, :]).astype(np.float32)
 
 def _rect_corners(x0, y0, width, height):
     return np.array(((x0, y0, 1), (x0 + width - 1, y0, 1),
@@ -235,8 +212,8 @@ def _verified_program(cl, device, *, inverse_map=False):
         kernels = {(2 if pixel == 'ushort' else 1, ch, rev): cl.Kernel(program, name)
                    for name, pixel, _, _, ch, rev in _VARIANTS}
         copy_host = cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR
-        weights = (cl.Buffer(context, copy_host, hostbuf=_coefficients()),
-                   cl.Buffer(context, copy_host, hostbuf=_weights()))
+        weights = (cl.Buffer(context, copy_host, hostbuf=weight_table(np.uint8)),
+                   cl.Buffer(context, copy_host, hostbuf=weight_table(np.uint16)))
         built = (context, queue, kernels, *weights)
         try:
             _self_check(cl, device, built)

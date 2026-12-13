@@ -18,6 +18,7 @@ from locales import trans
 from ui import styles as ui_styles
 from ui._qt_builders import button_bar, make_group, make_vbox
 from ui.context_help import register_help_target
+from ui.right_panel import ALIGN_DEFAULT
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 
 
@@ -59,7 +60,7 @@ class RenderSubstacksDialog(QDialog):
         )
         self._alignment_method = alignment_method or (
             parent.current_alignment_method()
-            if parent is not None and callable(getattr(parent, "current_alignment_method", None)) else "ecc"
+            if parent is not None and callable(getattr(parent, "current_alignment_method", None)) else ALIGN_DEFAULT
         )
         self._theme = theme or getattr(parent, "ui_theme", None) or ui_styles.CURRENT_THEME
         self._ranges: list[SubstackRange] = []

@@ -796,7 +796,7 @@ class MultiFocusFusion:
         return input_source, frame_specs, native_neural_tiles
 
     def _run_full_frame_with_plan(self, spec, input_source, img_resize, first, h, w, count,
-                                  mask_regions, single_pass_native_reuse, streaming_sources,
+                                 mask_regions, reuse_only, streaming_sources,
                                   should_cancel, progress_callback, live_preview, kwargs):
         req_threads = kwargs.get('thread_count')
         if not spec.neural:
@@ -843,7 +843,7 @@ class MultiFocusFusion:
         if streaming_sources and self.algorithm in ('openfocus_a', 'openfocus_c') and not mask_regions and req_threads != 1:
             run_input, prefetcher = _prepare_raw_prefetch_sources(
                 input_source, should_cancel, image_shape=(h, w), use_gpu=bool(self.use_gpu), allow_pool=True, requested_thread_count=req_threads)
-        with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('full_frame'):
+        with _reuse_only_ctx(reuse_only), _profile().stage('full_frame'):
             if prefetcher is not None:
                 prefetcher.start()
             try:
@@ -854,17 +854,17 @@ class MultiFocusFusion:
 
     def _apply_lease_exposure(self, input_source, *, native_codes, streaming_sources, deferred_exposure,
                               native_u16_backend, native_u16_algo, normalize_with_gain, processed_reference,
-                              normalized_owned, single_pass_native_reuse, requested_thread_count, should_cancel):
+                             normalized_owned, reuse_only, requested_thread_count, should_cancel):
         from core.registration import deferred_warp_threads
         scope_ctx = deferred_warp_threads(policy.native_thread_ceiling(self.resource_preference, requested_thread_count))
         if native_codes:
             scope = _frc.current()
-            with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('exposure_gains'), scope_ctx:
+            with _reuse_only_ctx(reuse_only), _profile().stage('exposure_gains'), scope_ctx:
                 ref = input_source[processed_reference] if processed_reference is not None and isinstance(input_source, list) else None
                 proxy_target = (_raw_proxy_exposure_mean(ref, should_cancel, normalize_uint16=True, match_rgb=self.exposure_match_rgb)
                                 if ref is not None and (scope is None or scope.get(ref, should_cancel=should_cancel) is None) else None)
                 if proxy_target is not None:
-                    store_src = _frc.within_retention_limit(input_source) and not single_pass_native_reuse
+                    store_src = _frc.within_retention_limit(input_source) and not reuse_only
                     input_source = [
                         source_frames.process_frame(
                             f, source_frames._ExposureGain(1.0 if f is ref else None, proxy_target, should_cancel),
@@ -909,7 +909,7 @@ class MultiFocusFusion:
 
     def _snapshot_native_sources(self, input_source, native_sources, preparation_options, spec,
                                  img_resize, h, w, height, width, count, needs_tiles,
-                                 can_proxy_b_depth, large_native_stack, progress_callback,
+                                can_proxy_b_depth, large_native_stack, over_native_cap, progress_callback,
                                  ecc_warp, kwargs, should_cancel):
         indices = [i for i, f in enumerate(input_source) if isinstance(_root_source_frame(f), source_frames.SourceFrame)]
         method_b = self.algorithm == 'openfocus_b'
@@ -929,11 +929,12 @@ class MultiFocusFusion:
                 method_b and img_resize is None and h >= 256 and w >= 256 and not self.retain_preparation
                 and all(raw_proxy.unwrap_raw_geometry_chain(f) is not None for f in input_source))
             stage = required if proxy_b else (required or has_disk or (
-                method_b and decode > expensive and any(source_frames.frame_resolution_bytes(input_source[i]) > expensive for i in indices)))
+                method_b and total_disk <= _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES
+                and decode > expensive and any(source_frames.frame_resolution_bytes(input_source[i]) > expensive for i in indices)))
         if indices and stage:
             sources = [input_source[i] for i in indices]
             try:
-                with (_reuse_only_ctx(large_native_stack or not self.retain_aligned_pixels),
+                with (_reuse_only_ctx(large_native_stack or over_native_cap or not self.retain_aligned_pixels),
                       source_frames.without_source_cache_growth(),
                       _profile().stage('snapshot_openfocus_b' if method_b else 'snapshot_native_sources')):
                     prepared = source_frames.materialize_for_repeated_access(
@@ -1037,8 +1038,10 @@ class MultiFocusFusion:
             input_source, img_resize, streaming_sources, should_cancel, kwargs.get('thread_count', 0))
         first, count = input_source[0], len(input_source)
         if not self.use_gpu and self.algorithm in ('openfocus_b', 'openfocus_c'):
-            from fusion_methods._depth_kernel import prepare_depth_kernel
-            prepare_depth_kernel(guided=kwargs['smoothing'] is None or kwargs['smoothing'] > 0, should_cancel=should_cancel)
+            from core._native import load_native
+            if not hasattr(load_native(), 'of_depth_axis_iir'):
+                from fusion_methods._depth_kernel import prepare_depth_kernel
+                prepare_depth_kernel(guided=kwargs['smoothing'] is None or kwargs['smoothing'] > 0, should_cancel=should_cancel)
         h, w = first.shape[:2]
         exposure_reference = self.exposure_reference_for(count)
         processed_reference = (count - 1 - exposure_reference
@@ -1072,7 +1075,10 @@ class MultiFocusFusion:
             with _profile().stage('sort'):
                 input_source = self._maybe_sort_input(input_source, should_cancel)
         reuse_preparation = reuse_native or (cached_preparation is not None and spec.neural and tiling and streaming_sources and (tile_raw_exposure or not native_neural_tiles))
-        before_snapshot, large_native_stack = input_source, native_codes and sum(f.nbytes for f in input_source) > _PREPARED_CACHE_BYTES
+        before_snapshot = input_source
+        native_stack_bytes = sum(f.nbytes for f in input_source)
+        large_native_stack = native_codes and native_stack_bytes > _PREPARED_CACHE_BYTES
+        over_native_cap = native_codes and native_stack_bytes > _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES
         if not reuse_preparation and (native_neural_tiles or large_native_stack or (streaming_sources and not native_codes)):
             with _profile().stage('prepare_tile_sources'):
                 input_source = source_frames.map_native_rgb_tiffs(input_source, should_cancel)
@@ -1108,7 +1114,11 @@ class MultiFocusFusion:
                 not isinstance(f, np.ndarray) and (_scope_now is None or _scope_now.get(f, should_cancel=should_cancel) is None)
                 and not (hasattr(f, 'cached_pixels') and f.cached_pixels() is not None)
                 and raw_proxy.unwrap_raw_geometry_chain(f) is not None for f in input_source))
-        single_pass_native_reuse = streaming_sources and not self.retain_aligned_pixels and (self.algorithm in ('openfocus_a', 'openfocus_c') or can_proxy_b_depth)
+        reuse_only = streaming_sources and not self.retain_aligned_pixels and (self.algorithm in ('openfocus_a', 'openfocus_c') or can_proxy_b_depth)
+        if over_native_cap and self.algorithm == 'openfocus_b':
+            # Beyond the native prepared cap the non-forced full-frame pass borrows
+            # cached frames under reuse_only instead of building a whole-stack copy.
+            reuse_only = True
         exposure_gains_ = cached_gains if reuse_preparation else None
         if not reuse_preparation and self.exposure_match:
             input_source, exposure_gains_ = self._apply_lease_exposure(
@@ -1116,7 +1126,7 @@ class MultiFocusFusion:
                 deferred_exposure=deferred_exposure, native_u16_backend=native_u16_backend,
                 native_u16_algo=native_u16_algo, normalize_with_gain=normalize_with_gain,
                 processed_reference=processed_reference, normalized_owned=normalized_owned,
-                single_pass_native_reuse=single_pass_native_reuse, requested_thread_count=req_threads, should_cancel=should_cancel)
+                reuse_only=reuse_only, requested_thread_count=req_threads, should_cancel=should_cancel)
         neural_streaming_tiles = spec.neural and tiling and streaming_sources
         if neural_streaming_tiles and not (reuse_preparation or native_neural_tiles):
             before_snapshot = input_source
@@ -1132,7 +1142,7 @@ class MultiFocusFusion:
         if native_codes and streaming_sources and not reuse_native:
             input_source, native_cache = self._snapshot_native_sources(
                 input_source, native_sources, preparation_options, spec, img_resize, h, w, height, width, count,
-                needs_tiles, can_proxy_b_depth, large_native_stack, progress_callback, ecc_warp, kwargs, should_cancel)
+                needs_tiles, can_proxy_b_depth, large_native_stack, over_native_cap, progress_callback, ecc_warp, kwargs, should_cancel)
         if streaming_sources and not native_codes and not spec.neural and not self.retain_aligned_pixels and not mask_regions and min(h, w) >= 256 and req_threads != 1:
             with _profile().stage('prepare_streaming_stack'):
                 input_source = _materialize_streaming_stack(input_source, should_cancel)
@@ -1186,11 +1196,11 @@ class MultiFocusFusion:
             _check_cancel(should_cancel)
             result = self._run_full_frame_with_plan(
                 spec, input_source, img_resize, first, h, w, count, mask_regions,
-                single_pass_native_reuse, streaming_sources, should_cancel, progress_callback, live_preview, kwargs)
+                reuse_only, streaming_sources, should_cancel, progress_callback, live_preview, kwargs)
         _check_cancel(should_cancel)
         epilogue_applied = device_epilogue_plan is not None and device_epilogue_plan.applied
         if not epilogue_applied:
-            with _reuse_only_ctx(single_pass_native_reuse), _profile().stage('base_correction'):
+            with _reuse_only_ctx(reuse_only), _profile().stage('base_correction'):
                 result = self._apply_base_correction(
                     result, input_source, exposure_gains_, deferred_exposure, should_cancel=should_cancel,
                     thread_count=kwargs.get('thread_count'))

@@ -598,6 +598,8 @@ def test_scheduler_cancellation_lease_budget_and_failure_isolation(monkeypatch, 
 @pytest.mark.parametrize('method', ['homography', 'ecc', 'openfocus'])
 def test_cancel_after_final_native_warp_and_failure_never_publish(method, monkeypatch, tmp_path):
     cancelled = Event()
+    from core import _lanczos_warp
+    monkeypatch.setattr(_lanczos_warp, 'warp', lambda *a, **k: None)
     target, fn = (oa, 'apply_alignment') if method == 'openfocus' else (cv2, 'warpPerspective')
     orig = getattr(target, fn)
     frames, _ = _shifted_stack(size=(96, 128), n=2)
@@ -628,6 +630,8 @@ def test_cancel_after_final_native_warp_and_failure_never_publish(method, monkey
 
 
 def test_direct_registration_holds_lease_until_native_work_finishes(monkeypatch):
+    from core import _lanczos_warp
+    monkeypatch.setattr(_lanczos_warp, 'warp', lambda *a, **k: None)
     frames, _ = _shifted_stack(size=(96, 128), n=2)
     entered, release, cancelled, s_started, s_acquired = Event(), Event(), Event(), Event(), Event()
     original, results, errors, lock, first_call = cv2.warpPerspective, [], [], Lock(), [True]

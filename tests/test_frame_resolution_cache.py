@@ -483,3 +483,75 @@ def test_cache_ignores_ndarray_keys_and_preserves_cancellation(tmp_path):
                 fn()
     finally:
         disk.close()
+
+
+def _textured_source(tmp_path, name, dtype, seed):
+    rng = np.random.default_rng(seed)
+    gradient = np.linspace(10, 220, 64, dtype=np.float32)
+    texture = np.clip(gradient[:, None] + rng.uniform(0, 60, (64, 64)), 0, 255)
+    image = np.repeat(texture[..., None], 3, axis=2)
+    if dtype is np.uint16:
+        image = image * 257
+    cv2.imwrite(str(tmp_path / name), image.astype(dtype))
+    return scan_source(str(tmp_path / name))[0]
+
+
+def _scratch_files(directory):
+    return sum(len(files) for _, _, files in os.walk(directory))
+
+
+@pytest.mark.parametrize("exposure", (False, True))
+def test_over_native_cap_b_reuses_cached_frames_without_new_disk_copies(tmp_path, monkeypatch, exposure):
+    from core.multi_focus_fusion import MultiFocusFusion
+    from utils.performance_profile import PerformanceProfile, active
+
+    frames = [_textured_source(tmp_path, f'tex-{i}.tif', np.uint16 if i % 2 else np.uint8, i)
+              for i in range(6)]
+    total = sum(frame.nbytes for frame in frames)
+    monkeypatch.setattr(cache_module, 'NATIVE_PREPARED_FRAME_LIMIT_BYTES', total // 2)
+    eager = [frame.full_resolution().copy() for frame in frames]
+    options = dict(algorithm='openfocus_b', use_gpu=False, exposure_match=exposure, tile_enabled=False)
+    expected = MultiFocusFusion(**options).fuse(eager, thread_count=1)
+    SOURCE_CACHE.clear()
+    profile = PerformanceProfile()
+    with active(profile), cache_module.render_scope(frames) as scope, frame_storage.scratch_directory() as scratch:
+        select_frame_scratch(frames)
+        frames[0].full_resolution()
+        directory = scratch.directory
+        assert directory
+        before = _scratch_files(directory)
+        with monkeypatch.context() as patch:
+            patch.setattr(SOURCE_CACHE, 'put',
+                          lambda *_a, **_kw: pytest.fail('whole-stack processed copy stored'))
+            actual = MultiFocusFusion(**options).fuse(frames, thread_count=1)
+        np.testing.assert_array_equal(actual, expected)
+        assert _scratch_files(directory) == before
+        np.testing.assert_array_equal(scope.get(frames[0]), frames[0].full_resolution())
+    # A cancelled run leaves the scope healthy and still readable.
+    with cache_module.render_scope(frames) as scope, frame_storage.scratch_directory():
+        select_frame_scratch(frames)
+        frames[0].full_resolution()
+        with pytest.raises(RegistrationCancelled):
+            MultiFocusFusion(**options).fuse(frames, thread_count=1, should_cancel=lambda: True)
+        assert scope.enabled is True
+        np.testing.assert_array_equal(scope.get(frames[0]), frames[0].full_resolution())
+
+
+def test_expensive_decode_with_budget_still_does_not_stage_over_cap(tmp_path, monkeypatch):
+    from core import source_frames
+    from core.multi_focus_fusion import MultiFocusFusion
+
+    frames = [_textured_source(tmp_path, f'big-{i}.tif', np.uint8, i) for i in range(6)]
+    total = sum(frame.nbytes for frame in frames)
+    monkeypatch.setattr(cache_module, 'NATIVE_PREPARED_FRAME_LIMIT_BYTES', total // 2)
+    monkeypatch.setattr(source_frames, 'frame_resolution_bytes', lambda _frame, **_kw: 512 * 1024 ** 2)
+    monkeypatch.setattr('core.multi_focus_fusion.memory_budget_bytes', lambda: 8 * 1024 ** 3)
+    options = dict(algorithm='openfocus_b', use_gpu=False, exposure_match=False, tile_enabled=False)
+    with cache_module.render_scope(frames) as scope, frame_storage.scratch_directory() as scratch:
+        select_frame_scratch(frames)
+        frames[0].full_resolution()
+        directory = scratch.directory
+        assert directory
+        before = _scratch_files(directory)
+        MultiFocusFusion(**options).fuse(frames, thread_count=1)
+        assert _scratch_files(directory) == before

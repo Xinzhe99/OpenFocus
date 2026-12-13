@@ -21,11 +21,14 @@ from typing import List, Optional, Tuple
 import cv2
 import numpy as np
 
+from constants import OPENFOCUS_WIDE_ALIGNMENT_BACKEND, PERSPECTIVE_PLAN_BACKEND
 from utils.image_utils import imwrite_auto
 
 CACHE_FORMAT_VERSION = 6
 PLAN_CACHE_VERSION = 3
 _PERSPECTIVE_ESTIMATOR_VERSION = 2
+_OPENFOCUS_PLAN_BACKEND = OPENFOCUS_WIDE_ALIGNMENT_BACKEND
+_PERSPECTIVE_PLAN_BACKEND = PERSPECTIVE_PLAN_BACKEND
 DEFAULT_CACHE_BYTES = 2 * 1024 ** 3
 _cache_lock = threading.Lock()
 _SIGNATURE_NAME = re.compile(r'[0-9a-f]{32}')
@@ -245,7 +248,7 @@ def _owned_entries(root):
                 children, size = set(os.listdir(directory)) - {'meta.json'}, info.st_size
                 if kind == 'plan':
                     if (children or meta.get('version') != PLAN_CACHE_VERSION
-                            or meta.get('backend') not in ('opencv-perspective-v1', 'openfocus-wide4d-v3')
+                            or meta.get('backend') not in (_PERSPECTIVE_PLAN_BACKEND, _OPENFOCUS_PLAN_BACKEND)
                             or not isinstance(meta.get('plan'), dict)
                             or not _CHECKSUM.fullmatch(meta.get('sha256', ''))):
                         continue
@@ -456,7 +459,9 @@ def save_aligned(folder: str, filenames: List[str], aligned_images: List[np.ndar
 
 
 def _plan_backend(identity):
-    return 'opencv-perspective-v1' if (identity or {}).get('registration_backend') == 'opencv-perspective-v1' else 'openfocus-wide4d-v3'
+    return (_PERSPECTIVE_PLAN_BACKEND
+            if (identity or {}).get('registration_backend') == _PERSPECTIVE_PLAN_BACKEND
+            else _OPENFOCUS_PLAN_BACKEND)
 
 
 def _reduced_raw_decode(source):
@@ -508,7 +513,7 @@ def _validate_plan_request(plan, identity):
                 or int(request.get('downscale_width') or 1024) != plan.downscale_width):
             raise ValueError('Perspective plan parameters differ from cache request')
         return
-    if _plan_backend(identity) != 'openfocus-wide4d-v3':
+    if _plan_backend(identity) != _OPENFOCUS_PLAN_BACKEND:
         raise ValueError('OpenFocus plan backend differs from cache request')
     parameters, req_roi = request.get('effective_params', {}), request.get('alignment_roi')
     req_roi_tuple = tuple(int(v) for v in req_roi) if req_roi is not None else None

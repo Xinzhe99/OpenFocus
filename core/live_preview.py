@@ -328,6 +328,9 @@ def _apply_proxy_exposure(image: np.ndarray, exposure_proc: Any, *, is_linear: b
         return image
     if not isinstance(gain, (int, float, tuple)):
         gain = tuple(float(v) for v in gain)
+    if target is not None:
+        from core.source_frames import _matched_strip
+        return _matched_strip(image, gain)
     from utils.image_utils import apply_exposure_gain
     return apply_exposure_gain(image, gain)
 
@@ -798,7 +801,7 @@ def _lru_put(cache: OrderedDict, key: Any, val: Any, max_entries: int) -> Any:
 class LivePreviewSession:
     """Aligned compact proxy stack + lazy method caches for real-time color preview."""
 
-    def __init__(self, sources: Sequence[Any], *, size: str | int = DEFAULT_PREVIEW_SIZE, align_method: str = "ecc",
+    def __init__(self, sources: Sequence[Any], *, size: str | int = DEFAULT_PREVIEW_SIZE, align_method: str = "openfocus",
                  cached_transforms: Any = None, aligned_frames: Sequence[Any] | None = None,
                  cancel_check: Callable[[], bool] | None = None, progress_cb: Callable[[int, int, str], None] | None = None,
                  max_workers: int | None = None, max_cache_bytes: int | None = None) -> None:
