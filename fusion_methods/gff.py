@@ -4,7 +4,7 @@ from functools import partial
 import cv2
 import numpy as np
 
-from core.frame_storage import capture_scratch, create_frame, run_with_scratch, store_frame
+from core.frame_storage import capture_scratch, create_frame, frame_region, run_with_scratch, store_frame
 from fusion_methods._cpu_common import (
     EMPTY_F32_LUT,
     ROW_PARALLEL_PIXELS as _ROW_PARALLEL_PIXELS,
@@ -139,22 +139,23 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 and raw.dtype in (np.uint8, np.uint16, np.float32, np.float64))
 
     def _compute_saliency_from_raw(raw, strip_exec):
-        if _can_use_native_raw(raw):
-            _check_shape(raw.shape)
-            mode, arr = norm_mode_and_array(raw)
-            lut = _U8_NORM_LUT if mode == 0 else EMPTY_F32_LUT
-            del raw
-            img_sum = np.empty((rows, cols), dtype=np.float32)
-            _dispatch_strips(strip_exec, row_workers, 0, rows,
-                             lambda s, e, c=arr, m=mode, lt=lut, o=img_sum: kernels.sum_to_f32_rows(c, lt, m, o, s, e),
-                             check_cancel)
-            del arr
-        else:
-            img = prepare_frame(raw)
-            del raw
-            _check_shape(img.shape)
-            img_sum = np.sum(img, axis=2)
-            del img
+        with frame_region(raw) as pixels:
+            if _can_use_native_raw(pixels):
+                _check_shape(pixels.shape)
+                mode, arr = norm_mode_and_array(pixels)
+                lut = _U8_NORM_LUT if mode == 0 else EMPTY_F32_LUT
+                img_sum = np.empty((rows, cols), dtype=np.float32)
+                _dispatch_strips(strip_exec, row_workers, 0, rows,
+                                 lambda s, e, c=arr, m=mode, lt=lut, o=img_sum:
+                                     kernels.sum_to_f32_rows(c, lt, m, o, s, e),
+                                 check_cancel)
+                del arr
+            else:
+                img = prepare_frame(pixels)
+                _check_shape(img.shape)
+                img_sum = np.sum(img, axis=2)
+                del img
+        del raw
         if rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS and num_images <= 65535:
             sal = cv2.resize(img_sum, (cols // 2, rows // 2), interpolation=cv2.INTER_AREA)
             lap = np.abs(cv2.Laplacian(sal, cv2.CV_32F, ksize=1, borderType=cv2.BORDER_REFLECT))
@@ -289,23 +290,33 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
 
         def _prep_bgr_roi(raw, roi_y0, roi_y1, roi_x0, roi_x1, strip_exec):
             rh, rw = roi_y1 - roi_y0, roi_x1 - roi_x0
-            if _can_use_native_raw(raw):
-                _check_shape(raw.shape)
-                mode, arr = norm_mode_and_array(raw)
-                lut = _U8_NORM_LUT if mode == 0 else EMPTY_F32_LUT
-                out_bgr = np.empty((rh, rw, 3), dtype=np.float32)
-                _dispatch_strips(strip_exec, row_workers, 0, rh,
-                                 lambda s, e, c=arr, m=mode, lt=lut, o=out_bgr:
-                                     kernels.prep_bgr_roi_rows(c, lt, m, o, roi_y0, roi_x0, s, e),
-                                 check_cancel)
-                del arr
-                return out_bgr
-            return np.ascontiguousarray(prepare_frame(raw)[roi_y0:roi_y1, roi_x0:roi_x1])
+            with frame_region(raw) as pixels:
+                if _can_use_native_raw(pixels):
+                    _check_shape(pixels.shape)
+                    mode, arr = norm_mode_and_array(pixels)
+                    lut = _U8_NORM_LUT if mode == 0 else EMPTY_F32_LUT
+                    out_bgr = np.empty((rh, rw, 3), dtype=np.float32)
+                    _dispatch_strips(strip_exec, row_workers, 0, rh,
+                                     lambda s, e, c=arr, m=mode, lt=lut, o=out_bgr:
+                                         kernels.prep_bgr_roi_rows(c, lt, m, o, roi_y0, roi_x0, s, e),
+                                     check_cancel)
+                    del arr
+                    return out_bgr
+                return np.ascontiguousarray(prepare_frame(pixels)[roi_y0:roi_y1, roi_x0:roi_x1])
 
         def _process_full_opencv(k, raw=None):
             check_cancel()
             p = (max_indices == k).astype(np.float32)
-            img_k = prepare_frame(raw if raw is not None else _resolve_raw(k))
+            if raw is not None:
+                with frame_region(raw) as pixels:
+                    img_k = prepare_frame(pixels)
+            else:
+                resolved = _resolve_raw(k)
+                try:
+                    with frame_region(resolved) as pixels:
+                        img_k = prepare_frame(pixels)
+                finally:
+                    del resolved
             base = cv2.blur(img_k, (average_filter_size, average_filter_size), borderType=cv2.BORDER_REFLECT)
             detail = img_k - base
             I = cv2.cvtColor(img_k, cv2.COLOR_BGR2GRAY)
