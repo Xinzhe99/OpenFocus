@@ -2138,6 +2138,43 @@ def _map_f8_est(f8, dx, dy, sx=1.0, sy=1.0, *, to_full=False):
     )
 
 
+def _jpeg_alignment_dct_scale(sources, w, h):
+    """Largest DCT factor whose scaled decode still reaches the refinement cap.
+
+    Pure single-scan JPEG frames without transforms or a pre-scaled raster
+    qualify; the decoded long side must stay at least _REFINE_LEVEL_CAP and the
+    short side at least 512 so neither the wide search nor the gated refinement
+    under-samples. A stack whose frames disagree falls back to full resolution.
+    """
+    from core.image_loader import is_scaled_jpeg
+    from core.source_frames import SourceFrame
+    scale = 1.0
+    for den in (2, 4, 8):
+        dw, dh = int(w / den), int(h / den)
+        if not all(type(f) is SourceFrame and is_scaled_jpeg(f.path, 1.0 / den)
+                   and not f.transforms and f.scale == 1.0 and f.linear_metadata is None
+                   and f._jpeg_single_scan and max(dw, dh) >= _REFINE_LEVEL_CAP
+                   and min(dw, dh) >= 512 for f in sources):
+            break
+        scale = 1.0 / den
+    return scale
+
+
+def _decode_jpeg_dct(path, scale, orientation, should_cancel):
+    """imagecodecs DCT-scaled JPEG decode plus the full-path orientation fix."""
+    import imagecodecs
+    from core.image_loader import _apply_orientation_value
+    _check_cancel(should_cancel)
+    with open(path, 'rb') as stream:
+        raw = stream.read(os.fstat(stream.fileno()).st_size)
+    img = imagecodecs.jpeg8_decode(raw, outcolorspace='BGR', scale=(1, round(1.0 / scale)))
+    del raw
+    _check_cancel(should_cancel)
+    if img is None:
+        return None
+    return _apply_orientation_value(img, orientation)
+
+
 def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                             rotation=0., magnification=3., should_cancel=None,
                             progress_callback=None, failure_policy='fail',
@@ -2193,7 +2230,14 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             proxy_h, proxy_w = proxy_ref_full.shape[:2]
             scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
 
-    est_h, est_w = (proxy_h, proxy_w) if use_raw_proxy else (h, w)
+    jpeg_dct_scale = _jpeg_alignment_dct_scale(sources, w, h) if not use_raw_proxy else 1.0
+    use_jpeg_proxy = jpeg_dct_scale < 1.0
+    if use_jpeg_proxy:
+        proxy_h, proxy_w = max(2, int(h * jpeg_dct_scale)), max(2, int(w * jpeg_dct_scale))
+        scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
+    use_proxy_dims = use_raw_proxy or use_jpeg_proxy
+
+    est_h, est_w = (proxy_h, proxy_w) if use_proxy_dims else (h, w)
     if use_raw_proxy:
         sensor_pixels = max((math.prod(frame.raw_sensor_shape) if getattr(frame, 'raw_sensor_shape', ())
                              else est_h * est_w) for frame in sources)
@@ -2244,7 +2288,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                              else max(_HASH_CHUNK_BYTES, est_w * 16))
             per_prefetch = max(decode_peak + est_h * est_w * 2 + scratch_bytes,
                                _alignment_pyramid_bytes(est_h, est_w) + est_w * 64)
-            cache_growth = 0 if use_raw_proxy else source_cache_growth_bytes(sources)
+            cache_growth = 0 if use_proxy_dims else source_cache_growth_bytes(sources)
             prefetch_workers = max(0, min(4, len(sources) - 1, align_workers // 2,
                                           (host_budget - needed - cache_growth) // per_prefetch))
             if prefetch_workers:
@@ -2268,7 +2312,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         roi_span = float(max(rw, rh))
         h_pct = min(50.0, (w * rx / roi_span) * 100.0) if rx > 0 else 0.0
         v_pct = min(50.0, (h * ry / roi_span) * 100.0) if ry > 0 else 0.0
-        if use_raw_proxy:
+        if use_proxy_dims:
             rx0_p = max(0, min(proxy_w - 2, int(round(rx0 / scale_x))))
             ry0_p = max(0, min(proxy_h - 2, int(round(ry0 / scale_y))))
             rw_p = max(2, min(proxy_w - rx0_p, int(round(rw / scale_x))))
@@ -2308,6 +2352,20 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             )
             gray, uniform = _gray16_uniform(gray, cancelled, spillable=False)
             uniform = min(gray.shape) >= 2 and uniform
+            return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True),
+                                  gray, uniform, cancelled)
+
+        if use_jpeg_proxy:
+            with without_source_cache_growth() if low_ram_spill else nullcontext():
+                image = _decode_jpeg_dct(frame.path, jpeg_dct_scale, frame.orientation, cancelled)
+            if image is None:
+                with without_source_cache_growth() if low_ram_spill else nullcontext():
+                    image = resolve_frame(frame, should_cancel=cancelled)
+            _check_cancel(cancelled)
+            region_img = image[ry0_p:ry0_p + rh_p, rx0_p:rx0_p + rw_p] if roi is not None else image
+            gray, uniform = _gray16_uniform(region_img, cancelled, spillable=low_ram_spill)
+            uniform = min(gray.shape) >= 2 and uniform
+            del image, region_img
             return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True),
                                   gray, uniform, cancelled)
 
@@ -2366,11 +2424,11 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                     fut.cancel()
                 pending.clear()
 
-    proxy_scale = max(scale_x, scale_y) if use_raw_proxy else 1.0
-    map_x_off = rx0_p if use_raw_proxy else rx0
-    map_y_off = ry0_p if use_raw_proxy else ry0
-    map_sx = scale_x if use_raw_proxy else 1.0
-    map_sy = scale_y if use_raw_proxy else 1.0
+    proxy_scale = max(scale_x, scale_y) if use_proxy_dims else 1.0
+    map_x_off = rx0_p if use_proxy_dims else rx0
+    map_y_off = ry0_p if use_proxy_dims else ry0
+    map_sx = scale_x if use_proxy_dims else 1.0
+    map_sy = scale_y if use_proxy_dims else 1.0
 
     def _identity_source(index, identity, reference):
         transforms[index] = AlignmentTransform(
