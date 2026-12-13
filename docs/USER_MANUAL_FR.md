@@ -33,7 +33,7 @@ Placez dans un même dossier au moins deux photos du même sujet, chacune mise a
 
 1. Faites glisser le dossier dans l’espace de travail, choisissez **Pile d'images unique (charger comme une seule pile)** et cliquez sur **OK**. Dans **Paramètres de réduction**, gardez l’échelle de chargement par défaut et cliquez sur **OK**.
 2. Choisissez à droite une méthode de fusion. Pour un premier essai, gardez la méthode par défaut, **OpenFocus B**.
-3. Laissez l'alignement (le « recalage » des photos) sur la valeur par défaut, **ECC**.
+3. Laissez l'alignement (le « recalage » des photos) sur la valeur par défaut, **OpenFocus (rapide)**.
 4. Cliquez sur **Lancer le rendu** et attendez la fin du calcul.
 5. Sélectionnez le résultat dans la liste de sortie à droite et enregistrez-le avec **Fichier → Enregistrer**.
 
@@ -113,7 +113,7 @@ Le premier lancement ouvre la boîte de bienvenue, où vous pouvez choisir le th
 
 1. Importez votre séquence d'images (Fichier → Ouvrir un dossier ou glisser-déposer)
 2. Configurez les réglages de fusion dans le panneau de droite
-3. Le recalage démarre sur **ECC** ; choisissez **Aucun alignement** si les images sont déjà alignées
+3. Le recalage démarre sur **OpenFocus (rapide)** ; choisissez **Aucun alignement** si les images sont déjà alignées
 4. Ajustez la taille du noyau si nécessaire
 5. *(facultatif)* Ouvrez **Aperçu en direct** dans la barre d’action pour régler OpenFocus A/B/C sur un aperçu couleur réduit
 6. Cliquez sur **Lancer le rendu** pour lancer le traitement
@@ -389,7 +389,7 @@ Pour un traitement individuel en ligne de commande avec recalage et sans groupes
 ### Activer le recalage
 
 1. Dans le panneau droit, repérez le groupe **Recalage**
-2. Choisissez **Aucun alignement** ou **Aligner (ECC)**. Si les fonctions expérimentales sont activées, vous pouvez aussi choisir **OpenFocus (rapide)**, **Aligner (homographie)** ou **Homographie → ECC** (enchaîné)
+2. Choisissez **OpenFocus (rapide)**, **Aucun alignement** ou **Aligner (ECC)**. Si les fonctions héritées sont activées, vous pouvez aussi choisir **Aligner (homographie)** ou **Homographie → ECC** (enchaîné)
 3. Réglez l’image de référence et les limites de recherche d’OpenFocus dans **Paramètres → Paramètres avancés → Recalage**.
 
 ### Quand utiliser le recalage
@@ -411,7 +411,7 @@ Les réglages supplémentaires se trouvent dans **Paramètres → Paramètres av
 
 ## 8. Méthodes de fusion d'images
 
-Un nouveau profil de bureau utilise **OpenFocus B** avec le recalage **ECC**. Dans **Paramètres → Paramètres avancés → Général**, sélectionnez **Activer les fonctions expérimentales** pour StackMFF V4 et **Activer les fonctions héritées** pour StackMFF V1/V2/V3. En ligne de commande, utilisez `--experimental` pour V4 et `--legacy` pour V1–V3.
+Un nouveau profil de bureau utilise **OpenFocus B** avec le recalage OpenFocus (rapide). Dans **Paramètres → Paramètres avancés → Général**, sélectionnez **Activer les fonctions expérimentales** pour StackMFF V4 et **Activer les fonctions héritées** pour StackMFF V1/V2/V3. En ligne de commande, utilisez `--experimental` pour V4 et `--legacy` pour V1–V3.
 
 StackMFF V4 utilise une inférence en flux. Il propose le mélange pondéré, la sélection d’une image par pixel et les cartes de profondeur.
 
@@ -485,7 +485,7 @@ CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=
 
 L’égalisation d’exposition utilise par défaut la première image traitée pour toutes les méthodes. Un clic droit dans l’aperçu source permet de choisir une autre image de référence. Les réglages enregistrés sont conservés. La correction de dérive de luminosité reste désactivée par défaut. Dans la CLI, `--no-exposure-match` désactive l’égalisation.
 
-ECC reste le recalage par défaut pour A/B/C, même si les fonctions expérimentales sont activées. Sélectionnez explicitement le recalage OpenFocus pour l’utiliser. Ses valeurs par défaut sont un décalage de 0,03 et un grossissement de 5 %.
+Le recalage par défaut pour A/B/C est OpenFocus (rapide) ; ECC reste toujours disponible. L’homographie et Homographie → ECC exigent les fonctions héritées activées. Ses valeurs par défaut sont un décalage de 0,03 et un grossissement de 5 %.
 
 **Accentuer la sortie fusionnée** applique un léger masque flou après la fusion, avant la conversion du résultat vers sa profondeur de sortie. Désactivé par défaut, il s'active dans les options de fusion principales ou du lot ; l'option CLI équivalente est `--sharpen-output`. Cela affecte l'image fusionnée, pas les images recalées ni les cartes de profondeur. Cela peut rendre les contours plus nets, mais aussi amplifier le bruit et les halos. Le réglage est enregistré avec le projet et mémorisé entre les sessions.
 

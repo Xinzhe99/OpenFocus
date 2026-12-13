@@ -29,6 +29,8 @@ Exposure matching scales frame means to the first processed frame by default.
 The desktop source preview lets you choose a reference. The optional
 **Inter-frame RGB balancing** mode computes a gain for each color channel
 against that same reference. Both modes compute gains before tiling.
+OpenFocus A, B and C round matched 8-bit samples to the nearest level,
+with halfway values rounded to the even level. Alpha is preserved.
 OpenFocus A/B/C input can be sorted with `--sort asc|desc|off`. StackMFF V2
 keeps its original focus order. The pipeline
 supports 8-bit and 16-bit output. The depth-map dialog uses the shared B/C
@@ -64,7 +66,9 @@ Bounded rows and frame windows control memory within that domain.
 A computes an equal-channel integer mean, excluding alpha. Eight-bit source
 values enter the code domain as `v << 8`; sixteen-bit values retain their
 original code. Radius `R = max(1, kernel_size // 2)` chooses
-`floor(log2(R)) + 3` Burt-pyramid levels. Each level uses a truncated 2×2 mean
+`floor(log2(R)) + 3` full Burt-pyramid levels. Between powers of two, the
+fractional part of `log2(R)` weights the next coarser Laplacian before
+expansion, if that level exists. Each level uses a truncated 2×2 mean
 with replicated odd edges and bilinear expansion at phase −0.5. Absolute
 Laplacians are bilinearly expanded to the source canvas, rounded in Q4 and
 summed with saturation at 65535. Smoothing does not change A's response.

@@ -33,7 +33,7 @@ Zet minstens twee foto's van hetzelfde onderwerp in één map, elk scherpgesteld
 
 1. Sleep de map naar de werkruimte, kies **Eén beeldstapel (laden als één stapel)** en klik op **OK**. Laat in **Downsample-instellingen** de standaardschaal voor het laden staan en klik op **OK**.
 2. Kies rechts een fusiemethode. Voor de eerste keer volstaat de standaard **OpenFocus B**.
-3. Laat de uitlijning (de foto's op elkaar leggen) op de standaard **ECC** staan.
+3. Laat de uitlijning (de foto's op elkaar leggen) op de standaard **OpenFocus (snel)** staan.
 4. Klik op **Renderen** en wacht tot de verwerking klaar is.
 5. Selecteer het resultaat in de uitvoerlijst rechts en sla het op met **Bestand → Opslaan**.
 
@@ -142,7 +142,7 @@ De eerste start opent het welkomstvenster, waar je het thema kiest en de demosta
 
 1. Importeer je beeldreeks (Bestand → Map openen of slepen en neerzetten)
 2. Stel de fusie-instellingen in op het rechterpaneel. **OpenFocus B** is de standaardmethode.
-3. De registratie start met **ECC**; kies **Geen uitlijning** als de frames al zijn uitgelijnd
+3. De registratie start met **OpenFocus (snel)**; kies **Geen uitlijning** als de frames al zijn uitgelijnd
 4. Pas de kernelgrootte of methodespecifieke parameters aan als dat nodig is
 5. *(optioneel)* Open **Live voorbeeld** in de actiebalk om OpenFocus A/B/C af te stellen op een verkleind kleurvoorbeeld
 6. Klik op **▶ Renderen** om de verwerking te starten
@@ -424,7 +424,7 @@ Bij één ongegroepeerde CLI-uitvoering met registratie schrijft `--alignment-re
 ### Registratie inschakelen
 
 1. Zoek in het rechterpaneel de groep **Registratie**
-2. Kies een methode in de vervolgkeuzelijst: **Geen uitlijning**, **OpenFocus (snel)**, **ECC**, **Homografie** of **Homografie → ECC**. Zonder opgeslagen keuze start een nieuwe sessie met ECC; de laatst gekozen methode wordt bewaard.
+2. Kies een methode in de vervolgkeuzelijst: **OpenFocus (snel)**, **Geen uitlijning**, **ECC**, **Homografie** of **Homografie → ECC**. Zonder opgeslagen keuze start een nieuwe sessie met OpenFocus (snel); de laatst gekozen methode wordt bewaard.
 3. Stel het referentiebeeld en de zoekgrenzen voor OpenFocus in via **Instellingen → Geavanceerde instellingen… → Registratie**.
 
 ### Wanneer registratie zinvol is
@@ -446,7 +446,7 @@ Meer instellingen via **Instellingen → Geavanceerde instellingen… → Regist
 
 ## 8. Fusiemethoden
 
-Een nieuw desktopprofiel start met **OpenFocus B** en **ECC**. Kies in **Instellingen → Geavanceerde instellingen → Algemeen** voor StackMFF V4 en experimentele registratie **Experimentele functies inschakelen** en voor StackMFF V1/V2/V3 **Verouderde functies inschakelen**. Gebruik in de CLI `--experimental` voor V4 en `--legacy` voor V1–V3.
+Een nieuw desktopprofiel start met **OpenFocus B** en **OpenFocus (snel)**. Kies in **Instellingen → Geavanceerde instellingen → Algemeen** voor StackMFF V4 en experimentele registratie **Experimentele functies inschakelen** en voor StackMFF V1/V2/V3 **Verouderde functies inschakelen**. Gebruik in de CLI `--experimental` voor V4 en `--legacy` voor V1–V3.
 
 StackMFF V4 gebruikt streaming-inferentie en ondersteunt gewogen menging, selectie van een bronframe per pixel en dieptekaarten.
 

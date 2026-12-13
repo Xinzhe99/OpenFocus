@@ -33,7 +33,7 @@ Legen Sie mindestens zwei Fotos desselben Motivs in einen Ordner. Stellen Sie be
 
 1. Ziehen Sie den Ordner in den Arbeitsbereich, wählen Sie **Einzelner Bildstapel (als ein Stack laden)** und klicken Sie auf **OK**. Lassen Sie in den **Downsampling-Einstellungen** die voreingestellte Ladegröße stehen und klicken Sie auf **OK**.
 2. Wählen Sie rechts ein Fusionsverfahren. Beim ersten Versuch reicht der Standard **OpenFocus B**.
-3. Lassen Sie die Ausrichtung (der Fachbegriff ist „Registrierung“) auf dem Standard **ECC**.
+3. Lassen Sie die Ausrichtung (der Fachbegriff ist „Registrierung“) auf dem Standard **OpenFocus (schnell)**.
 4. Klicken Sie auf **Rendern starten** und warten Sie, bis die Verarbeitung fertig ist.
 5. Wählen Sie das Ergebnis in der Ausgabeliste rechts und speichern Sie es mit **Datei → Speichern**.
 
@@ -142,7 +142,7 @@ Der erste Start öffnet den Willkommensdialog, in dem Sie das Design wählen und
 
 1. Bildsequenz importieren (Datei → Ordner öffnen oder per Drag-and-drop)
 2. Fusionseinstellungen im rechten Bereich konfigurieren
-3. Die Registrierung startet mit **ECC**; wählen Sie **Keine Ausrichtung**, wenn die Bilder bereits ausgerichtet sind
+3. Die Registrierung startet mit **OpenFocus (schnell)**; wählen Sie **Keine Ausrichtung**, wenn die Bilder bereits ausgerichtet sind
 4. Kernelgröße oder methodspezifische Parameter bei Bedarf ändern
 5. *(optional)* Öffnen Sie **Live-Vorschau** in der Aktionsleiste, um OpenFocus A/B/C anhand einer verkleinerten Farbvorschau einzustellen
 6. Auf **▶ Rendern starten** klicken, um die Verarbeitung zu beginnen
@@ -424,7 +424,7 @@ Für einen einzelnen, nicht gruppierten CLI-Lauf mit Registrierung schreibt `--a
 ### Registrierung aktivieren
 
 1. Im rechten Bereich die Gruppe **Registrierung** suchen
-2. Wählen Sie **Keine Ausrichtung** oder **ECC**. Mit aktivierten experimentellen Funktionen stehen auch **OpenFocus (schnell)**, **Homographie** und **Homographie → ECC** zur Auswahl. Ohne gespeicherte Auswahl startet eine neue Sitzung mit ECC.
+2. Wählen Sie **OpenFocus (schnell)**, **Keine Ausrichtung** oder **ECC**. Mit aktivierten Legacy-Funktionen stehen auch **Homographie** und **Homographie → ECC** zur Auswahl. Ohne gespeicherte Auswahl startet eine neue Sitzung mit OpenFocus (schnell).
 3. Referenzbild und Suchgrenzen für OpenFocus finden Sie unter **Einstellungen → Erweiterte Einstellungen… → Registrierung**.
 
 ### Wann Registrierung sinnvoll ist
@@ -446,7 +446,7 @@ Weitere Einstellungen über **Einstellungen → Erweiterte Einstellungen… → 
 
 ## 8. Fusionsmethoden
 
-Ein neues Desktop-Profil verwendet **OpenFocus B** mit **ECC**-Registrierung. Wählen Sie unter **Einstellungen → Erweiterte Einstellungen → Allgemein** für StackMFF V4 **Experimentelle Funktionen aktivieren** und für StackMFF V1/V2/V3 **Legacy-Funktionen aktivieren**. Verwenden Sie in der CLI `--experimental` für V4 und `--legacy` für V1–V3.
+Ein neues Desktop-Profil verwendet **OpenFocus B** mit OpenFocus-Registrierung. Wählen Sie unter **Einstellungen → Erweiterte Einstellungen → Allgemein** für StackMFF V4 **Experimentelle Funktionen aktivieren** und für StackMFF V1/V2/V3 **Legacy-Funktionen aktivieren**. Verwenden Sie in der CLI `--experimental` für V4 und `--legacy` für V1–V3.
 
 StackMFF V4 verarbeitet die Bildserie mit Streaming-Inferenz und unterstützt gewichtetes Überblenden, die Auswahl eines Quellbilds pro Pixel und Tiefenkarten.
 
@@ -519,7 +519,7 @@ CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=
 
 Der Belichtungsabgleich verwendet bei allen Methoden standardmäßig das erste verarbeitete Bild. Wählen Sie per Rechtsklick in der Quellvorschau ein anderes Referenzbild. Die Korrektur der Helligkeitsdrift bleibt standardmäßig aus. Gespeicherte Einstellungen bleiben erhalten. In der CLI lässt sich der Belichtungsabgleich mit `--no-exposure-match` ausschalten.
 
-ECC bleibt bei A/B/C auch mit aktivierten experimentellen Funktionen die Standardregistrierung. Wählen Sie die OpenFocus-Ausrichtung ausdrücklich aus, wenn Sie sie verwenden möchten. Ihre Vorgaben sind eine Verschiebung von 0,03 und eine Vergrößerung von 5 %.
+OpenFocus (schnell) bleibt bei A/B/C die Standardregistrierung; ECC ist jederzeit verfügbar. Homographie und Homographie → ECC erfordern aktivierte Legacy-Funktionen. Ihre Vorgaben sind eine Verschiebung von 0,03 und eine Vergrößerung von 5 %.
 
 **Fusionsergebnis schärfen** wendet nach der Fusion eine milde Unscharfmaskierung an, bevor das Ergebnis in seine Ausgabebittiefe überführt wird. Sie ist standardmäßig aus und kann in den Haupt-Fusionsoptionen oder den Stapeloptionen aktiviert werden; die entsprechende CLI-Option ist `--sharpen-output`. Sie betrifft das fusionierte Bild, nicht registrierte Bilder oder Tiefenkarten. Kanten können deutlicher werden, Rauschen und Halos aber ebenfalls zunehmen. Die Einstellung wird im Projekt gespeichert und zwischen Sitzungen gemerkt.
 
