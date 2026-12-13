@@ -627,7 +627,7 @@ void of_quantize_output_cpp(
     constexpr float kScaleF32 = static_cast<float>(65535.0 / 255.0);
     constexpr double kScaleF64 = 65535.0 / 255.0;
 
-    const bool use_avx2_q = simd::use_avx2() && row_elems >= 8;
+    const bool use_avx2_q = simd::use_simd() && row_elems >= 8;
 
     parallel_bands(height, 128, threads, [&](int64_t start, int64_t stop) {
 #ifdef OPENFOCUS_HAS_SSE2
