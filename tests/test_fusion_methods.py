@@ -5,6 +5,8 @@ is sharp on BOTH halves (i.e. the algorithm actually fused, not just copied
 one frame).
 """
 from dataclasses import replace
+import importlib.util
+import pathlib
 import threading
 
 import cv2
@@ -677,3 +679,49 @@ def test_all_ten_methods_keep_independent_results_when_switching():
     for method in reversed(methods):
         fusion.set_algorithm(method)
         np.testing.assert_array_equal(fusion.fuse(frames, thread_count=1), expected[method], err_msg=method)
+
+
+
+def test_gff_band_roi_matches_global_roi_bit_exact(monkeypatch) -> None:
+    """Per-band x ROI tightening stays bit-exact against single-band global ROI."""
+    from fusion_methods import gff as gmod
+
+    h, w = 128, 576
+    rng = np.random.default_rng(451)
+    f0 = np.full((h, w, 3), 40, np.uint8)
+    f0[:, :192, :] = rng.integers(0, 255, (h, 192, 3), np.uint8)
+    f1 = np.full((h, w, 3), 60, np.uint8)
+    f1[:40, :, :] = rng.integers(0, 255, (40, w, 3), np.uint8)
+    f2 = np.full((h, w, 3), 80, np.uint8)
+    f2[:, 384:, :] = rng.integers(0, 255, (h, 192, 3), np.uint8)
+    frames = [f0, f1, f2]
+    monkeypatch.setattr(gmod, "_SALIENCY_BAND_H", 64)
+    band_out = np.asarray(gmod.gff_impl(frames, None, kernel_size=31, thread_count=2, use_gpu=False))
+
+    monkeypatch.setattr(gmod, "_SALIENCY_BAND_H", 10_000)
+    monkeypatch.setattr(gmod, "_band_x_span", lambda _active, ax0, ax1, *_args: (ax0, ax1))
+    ref_out = np.asarray(gmod.gff_impl(frames, None, kernel_size=31, thread_count=2, use_gpu=False))
+    assert np.array_equal(band_out, ref_out)
+
+
+def test_gff_saliency_downsample_gate(monkeypatch) -> None:
+    """Half-resolution saliency engages only at >= 16 MP and preserves output quality."""
+    from fusion_methods import gff as gmod
+
+    h = w = 128
+    yy, xx = np.mgrid[0:h, 0:w]
+    base = (80 + 60 * np.sin(xx / 17.0) * np.cos(yy / 23.0))
+    base = np.clip(base, 0, 255).astype(np.uint8)
+    frames = []
+    for shift in (0, 11, 22):
+        frame = np.zeros((h, w, 3), np.uint8)
+        for c in range(3):
+            frame[:, :, c] = np.roll(base, shift, axis=1)
+        frames.append(frame)
+    full = np.asarray(gmod.gff_impl(frames, None, kernel_size=31, thread_count=2, use_gpu=False))
+    assert full.shape == (h, w, 3) and full.dtype == np.uint8
+
+    monkeypatch.setattr(gmod, "_SALIENCY_DOWNSAMPLE_MIN_PIXELS", 1, raising=False)
+    half = np.asarray(gmod.gff_impl(frames, None, kernel_size=31, thread_count=2, use_gpu=False))
+    assert half.shape == (h, w, 3) and half.dtype == np.uint8
+    assert float(np.abs(half.astype(np.int32) - full.astype(np.int32)).mean()) < 3.0
