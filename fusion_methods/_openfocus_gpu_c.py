@@ -598,6 +598,13 @@ class GpuC(GpuBase):
         keep_winner = focus_callback is not None and bool(detail_levels)
         weight_size = full_size if (use_filter and count > 1) else 0
         upload_bytes = n * in_bytes
+        raw_shape = None
+        if device_path and device_ingest.passthrough:
+            from core._device_ingest_handoff import raw_source_shape
+            raw_shape = max((rs for s in frames if (rs := raw_source_shape(s)) is not None),
+                            key=lambda hw: hw[0] * hw[1], default=None)
+            if raw_shape is not None and raw_shape != (height, width):
+                upload_bytes = raw_shape[0] * raw_shape[1] * channels * in_bytes
         from fusion_methods._openfocus_gpu_post import device_workspace_sizes
         ws = device_workspace_sizes(device_ingest if device_path else None,
                                     device_epilogue if device_path else None,
@@ -692,7 +699,11 @@ class GpuC(GpuBase):
                         scale = 256 if frame.dtype == np.uint8 else 1
                     else:
                         pixels, scale = _source_codes(frame, img_resize, cancelled)
-                if tuple(pixels.shape) != tuple(shape):
+                if raw_shape is not None:
+                    rh, rw = raw_shape
+                    if pixels.shape[0] < rh or pixels.shape[1] < rw or pixels.ndim < 2:
+                        raise ValueError('OpenFocus C passthrough needs a full raw frame')
+                elif tuple(pixels.shape) != tuple(shape):
                     raise ValueError('OpenFocus C requires frames with matching shapes')
                 if not detail_levels and index > 0:
                     del pixels
@@ -715,6 +726,7 @@ class GpuC(GpuBase):
                     continue
                 codes, scale, pix_u8, bgr_rev = item
                 slot, src, wait_upload, upload = ring.begin(index, codes)
+                up_h, up_w = codes.shape[:2]
                 in_flight = True
                 packing = (np.float32(scale / (65280.0 if is_u8 else 65535.0)),
                            np.int32(pix_u8), np.int32(bgr_rev))
@@ -723,7 +735,7 @@ class GpuC(GpuBase):
                     chain.note_frame_upload()
                     chain.ingest_to_device_buffer(
                         self.q, src, device_work,
-                        src_shape=(height, width, channels), dst_shape=(height, width),
+                        src_shape=(up_h, up_w, channels), dst_shape=(height, width),
                         src_dtype=codes.dtype, matrix=device_ingest.matrix(index),
                         gain=device_ingest.gain(index),
                         interpolation=device_ingest.interpolation, wait_for=wait_upload)

@@ -20,6 +20,8 @@ a non-identity transform must leave ``valid_bounds`` full-frame.
 """
 from __future__ import annotations
 
+from functools import partial
+
 import cv2
 import numpy as np
 
@@ -29,27 +31,56 @@ _PASSTHROUGH_INTERPOLATION = ('lanczos', 'linear', 'bicubic')
 
 
 def _processor_gain(frame):
-    """The scalar exposure gain baked on ``frame``'s top processor, else ``None``."""
-    from core.source_frames import _ExposureGain
+    """``(has_exposure, gain)`` for the ``_ExposureGain`` on ``frame``'s chain.
 
-    processor = getattr(frame, 'processor', None)
-    gain = getattr(processor, 'gain', None) if type(processor) is _ExposureGain else None
-    return float(gain) if isinstance(gain, (int, float, np.floating)) else None
+    ``has_exposure`` is ``False`` when no exposure processor is present (the
+    caller then leaves ``gain`` as ``None`` == no gain).  ``gain`` is the scalar
+    or per-channel tuple the processor carries, or ``None`` when present but not
+    yet resolved.
+    """
+    from core.source_frames import _ExposureGain, ProcessedFrame
+
+    node = frame
+    while isinstance(node, ProcessedFrame):
+        if type(node.processor) is _ExposureGain:
+            gain = getattr(node.processor, 'gain', None)
+            if isinstance(gain, (int, float, np.floating)):
+                return True, float(gain)
+            if isinstance(gain, (tuple, list, np.ndarray)):
+                return True, tuple(float(v) for v in gain)
+            return True, None
+        node = node.source
+    return False, None
+
+
+def raw_source_shape(frame):
+    """The un-cropped raw source ``frame`` warps from, as ``(height, width)``."""
+    from core.source_frames import ProcessedFrame
+
+    found = extract_frame_geometry(frame) if isinstance(frame, ProcessedFrame) else None
+    if found is None:
+        return None
+    raw = found[0]
+    return (int(raw.shape[0]), int(raw.shape[1])) if raw.ndim >= 2 else None
 
 
 def extract_frame_geometry(frame):
-    """Return ``(raw, dst_to_src, interpolation, top, aligned)`` for a frame chain.
+    """Return ``(raw, dst_to_src, interpolation, top, aligned, crop_offset)``.
 
-    Walks the ``ProcessedFrame`` chain, peeling alignment and exposure processors
-    off the top.  Recognizes ``'alignment'`` (take ``transform.inverse_matrix``
-    directly) and ``'perspective'`` (invert ``warp.matrix``); ``aligned`` reports
-    whether either was found.  Returns ``None`` when the chain carries an unknown
-    processor, a non-integer dtype, more than four channels, or a crop whose
-    shape differs from the underlying source.
+    Walks the ``ProcessedFrame`` chain, peeling alignment, exposure and crop
+    processors off the top.  Recognizes ``'alignment'`` (take
+    ``transform.inverse_matrix``) and ``'perspective'`` (invert ``warp.matrix``,
+    which is already ``T_crop @ H``); ``aligned`` reports whether either was
+    found.  A leading ``_crop_pixels`` processor sets ``crop_offset`` to its
+    ``(left, top)`` inset, which is then composed into the inverse as
+    ``inverse @ T_offset`` (dst -> crop canvas -> pre-crop aligned canvas).
+    Returns ``None`` on an unknown processor, a non-integer dtype or more than
+    four channels.
     """
-    from core.source_frames import _match_alignment_processor, _ExposureGain, ProcessedFrame
+    from core.source_frames import (_crop_pixels, _match_alignment_processor, _ExposureGain,
+                                    ProcessedFrame)
 
-    raw, interpolation, inverse, aligned = frame, 'lanczos', np.eye(3), False
+    raw, interpolation, inverse, aligned, crop_offset = frame, 'lanczos', np.eye(3), False, (0, 0)
     while isinstance(raw, ProcessedFrame):
         matched = _match_alignment_processor(raw.processor)
         if matched is not None and matched[0] == 'alignment':
@@ -71,23 +102,34 @@ def extract_frame_geometry(frame):
         if type(raw.processor) is _ExposureGain:
             raw = raw.source
             continue
-        return None  # ROI / tile / color-transform processor: not L5a-safe
+        if (isinstance(raw.processor, partial) and raw.processor.func is _crop_pixels):
+            kw = raw.processor.keywords
+            crop_offset = (int(kw['x']), int(kw['y']))
+            raw = raw.source
+            continue
+        return None  # ROI / tile / color-transform processor: not L5b-safe
+    if crop_offset != (0, 0):
+        left, top = crop_offset
+        inverse = inverse @ np.array([[1, 0, left], [0, 1, top], [0, 0, 1]], np.float64)
     shape = tuple(raw.shape)
     channels = 1 if len(shape) == 2 else int(shape[2])
     if channels not in (1, 2, 3, 4) or raw.dtype not in (np.uint8, np.uint16):
         return None
-    return raw, inverse, interpolation, frame, aligned
+    return raw, inverse, interpolation, frame, aligned, crop_offset
 
 
 def extract_frame_geometry_safe(frame):
-    """``extract_frame_geometry`` plus the no-crop guard (L5a)."""
+    """``extract_frame_geometry`` plus the crop guard (L5a no-crop, L5b inset crop)."""
     found = extract_frame_geometry(frame)
     if found is None:
         return None
-    raw, inverse, interpolation, top, aligned = found
-    if tuple(raw.shape) != tuple(top.shape):
-        return None  # auto_crop inset the raw source: L5b territory
-    return raw, inverse, interpolation, aligned
+    raw, inverse, interpolation, top, aligned, crop_offset = found
+    dst_h, dst_w = tuple(top.shape)[:2]
+    raw_h, raw_w = tuple(raw.shape)[:2]
+    if dst_h > raw_h or dst_w > raw_w:
+        return None  # crop larger than the source is not an L5b inset
+    cropped = (crop_offset != (0, 0)) or (dst_w, dst_h) != (raw_w, raw_h)
+    return raw, inverse, interpolation, aligned, (0, 0, dst_w, dst_h) if cropped else None
 
 
 def build_device_ingest_plan(chain, frames, gains=None):
@@ -110,11 +152,12 @@ def build_device_ingest_plan(chain, frames, gains=None):
     if not lanczos_ready:
         return empty
     matrices, exposure_gains, interpolation, aligned = [], [], None, False
+    crop_rect = None
     for index, frame in enumerate(frames):
         found = extract_frame_geometry_safe(frame)
         if found is None:
             return empty
-        _raw, inverse, frame_interp, has_alignment = found
+        _raw, inverse, frame_interp, has_alignment, frame_crop = found
         aligned = aligned or has_alignment
         if frame_interp not in _PASSTHROUGH_INTERPOLATION:
             return empty
@@ -122,17 +165,20 @@ def build_device_ingest_plan(chain, frames, gains=None):
             interpolation = frame_interp
         elif frame_interp != interpolation:
             return empty
+        if frame_crop is not None:
+            if crop_rect is not None and frame_crop != crop_rect:
+                return empty  # frames disagree on the crop rectangle
+            crop_rect = frame_crop
         matrices.append(inverse.astype(np.float64))
-        gain = gains[index] if gains is not None and index < len(gains) else None
-        if gain is None:
-            gain = _processor_gain(frame)
-            if gain is None:
-                return empty  # an exposure processor without a known gain cannot be device-applied
+        has_exp, proc_gain = _processor_gain(frame)
+        gain = gains[index] if gains is not None and index < len(gains) else proc_gain
+        if has_exp and gain is None:
+            return empty  # an exposure processor without a known gain cannot be device-applied
         exposure_gains.append(gain)
     if not aligned:
         return empty  # an unaligned stack has nothing for the device to warp
     return DeviceIngestPlan(chain=chain, matrices=matrices, exposure_gains=exposure_gains,
-                            interpolation=interpolation, crop_rect=None, passthrough=True)
+                            interpolation=interpolation, crop_rect=crop_rect, passthrough=True)
 
 
 def raw_source_pixels(frame, should_cancel=None):
@@ -143,4 +189,4 @@ def raw_source_pixels(frame, should_cancel=None):
     return resolve_frame(found[0] if found is not None else frame, should_cancel=should_cancel)
 
 __all__ = ['build_device_ingest_plan', 'extract_frame_geometry', 'extract_frame_geometry_safe',
-           'raw_source_pixels']
+           'raw_source_pixels', 'raw_source_shape']

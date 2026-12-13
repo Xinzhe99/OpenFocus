@@ -352,6 +352,13 @@ class GpuA(GpuBase):
         snapshot = resource_policy.probe_memory()
         host_budget = resource_policy.ram_ceiling(snapshot)
         samples = n * channels
+        raw_shape = None
+        if device_path and device_ingest.passthrough:
+            from core._device_ingest_handoff import raw_source_shape
+            raw_shape = max((rs for s in frames if (rs := raw_source_shape(s)) is not None),
+                            key=lambda hw: hw[0] * hw[1], default=None)
+            if raw_shape is None or raw_shape == (height, width):
+                raw_shape = None  # passthrough uploads the raw frame; no crop needs no extra slot
         out_dtype = np.dtype((device_epilogue.out_dtype if device_path and device_epilogue is not None
                               else (np.uint8 if is_u8 else np.float32)))
         out_bytes = samples * out_dtype.itemsize
@@ -368,7 +375,8 @@ class GpuA(GpuBase):
 
         gray_sizes = [h * w * 4 for h, w in pyr_shapes[1:4]]
         lap_bytes = sum(h * w * 4 for h, w in pyr_shapes[1:-1])
-        src_bytes = samples * (1 if native_upload and is_u8 else 2)
+        src_bytes = ((raw_shape[0] * raw_shape[1] * channels) if raw_shape is not None else samples) \
+            * (1 if native_upload and is_u8 else 2)
         from fusion_methods._openfocus_gpu_post import device_workspace_sizes
         ws = device_workspace_sizes(device_ingest if device_path else None,
                                     device_epilogue if device_path else None,
@@ -421,7 +429,11 @@ class GpuA(GpuBase):
                         raw = resolve_frame(source, should_cancel=cancelled)
                 if native_upload and source.dtype in (np.uint8, np.uint16):
                     _check_cancel(cancelled)
-                    if tuple(raw.shape) != tuple(shape):
+                    if raw_shape is not None:
+                        rh, rw = raw_shape
+                        if raw.shape[0] < rh or raw.shape[1] < rw or raw.ndim < 2:
+                            raise ValueError('OpenFocus A passthrough needs a full raw frame')
+                    elif tuple(raw.shape) != tuple(shape):
                         raise ValueError('OpenFocus A requires frames with matching shapes')
                     host_src, bgr_rev = _prepare_gpu_upload(raw)
                     del raw
@@ -441,6 +453,7 @@ class GpuA(GpuBase):
                              lambda: _check_cancel(should_cancel))
             for index, (host_src, src_is_u8, u8_gray, bgr_rev) in prepared_iter:
                 slot, src_buf, wait_upload, upload = ring.begin(index, host_src)
+                up_h, up_w = host_src.shape[:2]
                 in_flight = True
                 _check_cancel(should_cancel)
                 if device_path:
@@ -448,7 +461,7 @@ class GpuA(GpuBase):
                     chain.note_frame_upload()
                     chain.ingest_to_device_buffer(
                         self.q, src_buf, device_work,
-                        src_shape=(height, width, channels), dst_shape=(height, width),
+                        src_shape=(up_h, up_w, channels), dst_shape=(height, width),
                         src_dtype=host_src.dtype, matrix=device_ingest.matrix(index),
                         gain=device_ingest.gain(index),
                         interpolation=device_ingest.interpolation, wait_for=wait_upload)

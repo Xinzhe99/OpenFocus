@@ -226,7 +226,7 @@ def test_device_ingest_handoff_geometry_and_fallback():
     from types import SimpleNamespace
 
     from core._device_ingest_handoff import (
-        build_device_ingest_plan, extract_frame_geometry, extract_frame_geometry_safe)
+        build_device_ingest_plan, extract_frame_geometry, extract_frame_geometry_safe, raw_source_shape)
     from core.openfocus_alignment import _pixel_digest, AlignmentTransform, SourceFingerprint
     from core.registration import PerspectiveWarp
     from core.source_frames import process_frame
@@ -242,16 +242,16 @@ def test_device_ingest_handoff_geometry_and_fallback():
     # 'alignment': inverse_matrix is taken directly.
     aligned = process_frame(source, partial(apply_alignment, transform=transform(full),
                                             interpolation='lanczos'))
-    raw, inverse, interpolation, _top, has_alignment = extract_frame_geometry(aligned)
-    assert raw is source and interpolation == 'lanczos' and has_alignment
+    raw, inverse, interpolation, _top, has_alignment, _no_crop = extract_frame_geometry(aligned)
+    assert raw is source and interpolation == 'lanczos' and has_alignment and _no_crop == (0, 0)
     np.testing.assert_allclose(inverse, transform(full).inverse_matrix, atol=1e-12)
 
     # 'perspective': warp.matrix is src->dst and gets inverted.
     src_to_dst = np.array([[1.04, 0.05, 2.0], [-0.03, 0.98, -1.0], [0.0, 0.0, 1.0]], np.float64)
     persp = process_frame(source, PerspectiveWarp(source=source, matrix=tuple(src_to_dst.reshape(-1)),
                                                   matrix_dtype='float64', dsize=(256, 256)))
-    _raw, p_inv, p_interp, _p_aligned = extract_frame_geometry_safe(persp)
-    assert p_interp == 'lanczos' and _p_aligned
+    _raw, p_inv, p_interp, _p_aligned, _p_rect = extract_frame_geometry_safe(persp)
+    assert p_interp == 'lanczos' and _p_aligned and _p_rect is None
     np.testing.assert_allclose(p_inv, np.linalg.inv(src_to_dst), atol=1e-12)
 
     # float32 source -> passthrough off.
@@ -263,10 +263,32 @@ def test_device_ingest_handoff_geometry_and_fallback():
     roi = process_frame(source, lambda image: image)
     assert extract_frame_geometry_safe(roi) is None
 
+    # raw_source_shape reports the un-cropped raw size behind the frame.
+    assert raw_source_shape(aligned) == (256, 256)
+
+    # L5b: a leading _crop_pixels insets the output; the (left, top) offset is
+    # composed into the inverse and the plan records the crop rectangle.
+    from core.source_frames import crop_frame
+    cropped = crop_frame(aligned, 2, 3, 200, 180, channels=3, store_source=False)
+    _raw_c, c_inv, _c_interp, _c_top, _c_aligned, c_off = extract_frame_geometry(cropped)
+    t_offset = np.array([[1, 0, 2], [0, 1, 3], [0, 0, 1]], np.float64)
+    np.testing.assert_allclose(c_inv, transform(full).inverse_matrix @ t_offset, atol=1e-9)
+    assert c_off == (2, 3)  # the (left, top) inset the safe guard turns into a crop_rect
+    _raw_s, _s_inv, _s_interp, _s_aligned, s_rect = extract_frame_geometry_safe(cropped)
+    assert s_rect == (0, 0, 200, 180)
+    assert raw_source_shape(cropped) == (256, 256)  # the un-cropped raw, not the 200x180 crop
+
+    # An aligned stack (no exposure) enables passthrough on a lanczos-capable device.
+    import pyopencl as _cl
+    _device = _cl.get_platforms()[0].get_devices(_cl.device_type.GPU)[0]
+    plan = build_device_ingest_plan(SimpleNamespace(device=_device), [aligned, aligned])
+    assert plan.passthrough is True, plan
+    assert plan.crop_rect is None and plan.matrices
+
     # A bare source (no alignment processor) is still full-frame but not aligned,
     # so the stack keeps passthrough off.
-    plan_chain = SimpleNamespace(device=None)
-    assert not build_device_ingest_plan(plan_chain, [aligned, aligned]).passthrough
+    assert not build_device_ingest_plan(SimpleNamespace(device=_device),
+                                        [source, source]).passthrough
 
 
 def _roomy_probe(monkeypatch):
@@ -281,6 +303,44 @@ def _roomy_probe(monkeypatch):
                         lambda: replace(real_probe(), available_ram=6 * 1024 ** 3))
 
 
+def _auto_crop_stack(count=3, src_h=280, src_w=260, crop_h=256, crop_w=256):
+    """ProcessedFrames: rotation+scale alignment then a real ``_crop_pixels``
+    auto_crop inset, reproducing the deferred-warp alignment path."""
+    from core.openfocus_alignment import _pixel_digest, AlignmentTransform, SourceFingerprint
+    from core.source_frames import crop_frame, process_frame, resolve_frame
+
+    rng = np.random.default_rng(41)
+    sources = [(rng.random((src_h, src_w, 3)) * 255).astype(np.uint8) for _ in range(count)]
+    frames, matrices = [], []
+    for source in sources:
+        tx, ty, cx, cy, rot, mx, my = src_w / 2 + 0.75, src_h / 2 - 0.4, src_w / 2, src_h / 2, 3.5, 1.04, 0.98
+        fingerprint = SourceFingerprint(source.shape, source.dtype.str, _pixel_digest(source, None))
+        transform = AlignmentTransform(1, (tx, ty, cx, cy, rot, mx, my, 1.0),
+                                       (tx, ty, cx, cy, rot, mx, my, 1.0), fingerprint, 0)
+        aligned = process_frame(source, partial(apply_alignment, transform=transform,
+                                                interpolation='lanczos'))
+        cropped = crop_frame(aligned, 2, 2, crop_w, crop_h, channels=3, store_source=False)
+        frames.append(cropped)
+        matrices.append(np.asarray(transform.inverse_matrix, np.float64))
+    return frames, matrices, sources, resolve_frame
+
+
+def _count_lanczos_ingest(monkeypatch):
+    """Wrap ``run_lanczos_ingest`` at its module so the resident chain's lazy
+    import picks up the counter; the baked fallback path never calls it."""
+    from fusion_methods import _openfocus_gpu_lanczos
+
+    real = _openfocus_gpu_lanczos.run_lanczos_ingest
+    calls = {'n': 0}
+
+    def counted(*args, **kwargs):
+        calls['n'] += 1
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_openfocus_gpu_lanczos, 'run_lanczos_ingest', counted)
+    return calls
+
+
 @pytest.mark.parametrize("algorithm", ["openfocus_a", "openfocus_c"])
 def test_gpu_lanczos_zero_copy_passthrough_a_and_c(algorithm, monkeypatch):
     """L5a: the raw aligned frame is uploaded once and warped on the device;
@@ -290,6 +350,7 @@ def test_gpu_lanczos_zero_copy_passthrough_a_and_c(algorithm, monkeypatch):
     from core.resource_policy import ResourceLimitError
 
     _roomy_probe(monkeypatch)
+    lanczos = _count_lanczos_ingest(monkeypatch)
     frames, _matrices, sources, resolve_frame = _alignment_stack()
     options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
                    exposure_match=False, use_gpu=True)
@@ -305,9 +366,10 @@ def test_gpu_lanczos_zero_copy_passthrough_a_and_c(algorithm, monkeypatch):
     counts = gpu.device_transfer_counts
     assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
     assert counts["gpu_readback_count"] == 1, counts
+    assert lanczos['n'] == len(frames), f"device lanczos ran {lanczos['n']} times for {len(frames)} frames"
     delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
     print(f"\nL5a {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
-          f"readback={counts['gpu_readback_count']} max|diff|={delta}")
+          f"readback={counts['gpu_readback_count']} lanczos_calls={lanczos['n']} max|diff|={delta}")
     assert delta <= 1, f"{algorithm} passthrough differs by {delta}"
 
 
@@ -319,6 +381,7 @@ def test_gpu_lanczos_zero_copy_passthrough_b(algorithm, monkeypatch):
     from core.resource_policy import ResourceLimitError
 
     _roomy_probe(monkeypatch)
+    lanczos = _count_lanczos_ingest(monkeypatch)
     frames, _matrices, _sources, _resolve = _alignment_stack()
     options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
                    exposure_match=False, use_gpu=True)
@@ -331,8 +394,78 @@ def test_gpu_lanczos_zero_copy_passthrough_b(algorithm, monkeypatch):
     counts = gpu.device_transfer_counts
     assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
     assert counts["gpu_readback_count"] == 1, counts
+    assert lanczos['n'] == len(frames), f"device lanczos ran {lanczos['n']} times for {len(frames)} frames"
     print(f"\nL5a {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
-          f"readback={counts['gpu_readback_count']} shape={actual.shape}")
+          f"readback={counts['gpu_readback_count']} lanczos_calls={lanczos['n']} shape={actual.shape}")
+
+
+@pytest.mark.parametrize("algorithm", ["openfocus_a", "openfocus_c"])
+def test_gpu_lanczos_zero_copy_auto_crop_a_and_c(algorithm, monkeypatch):
+    """L5b: an aligned+auto-cropped stack takes the device passthrough; the raw
+    frame uploads once, is warped on the device into the crop, and the output
+    matches the classic baked path within 1 code."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.precision import FAST, precision_scope
+    from core.resource_policy import ResourceLimitError
+
+    _roomy_probe(monkeypatch)
+    lanczos = _count_lanczos_ingest(monkeypatch)
+    frames, _matrices, _sources, resolve_frame = _auto_crop_stack()
+    options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
+                   exposure_match=False, use_gpu=True)
+    gpu = MultiFocusFusion(**options)
+    baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
+                             tile_enabled=False, exposure_match=False, use_gpu=False)
+    try:
+        with precision_scope(FAST):
+            actual = gpu.fuse(frames, thread_count=1)
+            expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
+    except (ResourceLimitError, MemoryError) as exc:
+        pytest.skip(f"not enough memory for the auto-crop zero-copy render: {exc}")
+    counts = gpu.device_transfer_counts
+    assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
+    assert counts["gpu_readback_count"] == 1, counts
+    assert actual.shape[:2] == (256, 256), actual.shape
+    assert lanczos['n'] == len(frames), f"device lanczos ran {lanczos['n']} times for {len(frames)} frames"
+    delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
+    print(f"\nL5b {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
+          f"readback={counts['gpu_readback_count']} shape={actual.shape} "
+          f"lanczos_calls={lanczos['n']} max|diff|={delta}")
+    assert delta <= 1, f"{algorithm} auto-crop passthrough differs by {delta}"
+
+
+@pytest.mark.parametrize("algorithm", ["openfocus_b"])
+def test_gpu_lanczos_zero_copy_auto_crop_b(algorithm, monkeypatch):
+    """L5b: OpenFocus B uploads each raw frame once and reads the cropped
+    output back once, matching the baked path within 1 code."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.precision import FAST, precision_scope
+    from core.resource_policy import ResourceLimitError
+
+    _roomy_probe(monkeypatch)
+    lanczos = _count_lanczos_ingest(monkeypatch)
+    frames, _matrices, _sources, resolve_frame = _auto_crop_stack()
+    options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
+                   exposure_match=False, use_gpu=True)
+    gpu = MultiFocusFusion(**options)
+    baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
+                             tile_enabled=False, exposure_match=False, use_gpu=False)
+    try:
+        with precision_scope(FAST):
+            actual = gpu.fuse(frames, thread_count=1)
+            expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
+    except (ResourceLimitError, MemoryError) as exc:
+        pytest.skip(f"not enough memory for the auto-crop zero-copy render: {exc}")
+    counts = gpu.device_transfer_counts
+    assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
+    assert counts["gpu_readback_count"] == 1, counts
+    assert actual.shape[:2] == (256, 256), actual.shape
+    assert lanczos['n'] == len(frames), f"device lanczos ran {lanczos['n']} times for {len(frames)} frames"
+    delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
+    print(f"\nL5b {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
+          f"readback={counts['gpu_readback_count']} shape={actual.shape} "
+          f"lanczos_calls={lanczos['n']} max|diff|={delta}")
+    assert delta <= 1, f"{algorithm} auto-crop passthrough differs by {delta}"
 
 
 # ---------------------------------------------------------------------------
