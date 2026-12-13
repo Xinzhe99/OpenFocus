@@ -17,6 +17,8 @@ import cv2
 import numpy as np
 
 from core.frame_storage import async_upload_view
+from core.render_device import RenderDevice
+from core.resource_policy import OPENCL_WORKSPACE_RESERVE_BYTES
 from fusion_methods import _frame_prefetch
 from fusion_methods._cpu_common import gf_bounds, reflect_span
 from fusion_methods.dct import _ensure_color_image
@@ -30,7 +32,7 @@ _SHARED_CONTEXT = _TRANSFER_QUEUE_CACHE = _nvml_state = None
 _nvml_atexit_registered = False
 _pool_atexit_registered = False
 _READBACK_BUFFER_BYTES = 8 * 1024 * 1024
-_WORKSPACE_RESERVE_BYTES = 16 * 1024 * 1024
+_WORKSPACE_RESERVE_BYTES = OPENCL_WORKSPACE_RESERVE_BYTES
 # Process-wide device buffer cache: bounded by the smaller of a flat cap and a
 # quarter of the free VRAM reading, keyed by rounded size and memory flags.
 _POOL_MAX_BYTES = 1024 * 1024 * 1024
@@ -349,8 +351,8 @@ def log_fallback(error):
 
 def device_status(gpu):
     if gpu is None or not gpu.used:
-        return 'CPU'
-    return ('CPU + ' + gpu.device_name) if gpu.failed else gpu.device_name
+        return RenderDevice().display_name
+    return RenderDevice.from_opencl(gpu.device_name, cpu_shared=bool(gpu.failed), separator=' + ').display_name
 
 
 def opencl_device_name(device):

@@ -27,7 +27,7 @@ from core.algorithms import FUSION_DEFAULT, get_fusion, live_preview_fusion_ids,
 from locales import trans
 from ui import styles
 from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
-from ui.right_panel import ALIGN_DEFAULT
+from constants import ALIGN_DEFAULT
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes

@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 
 from core.multi_focus_fusion import MultiFocusFusion
+from core.render_device import RenderDevice
 from core.source_frames import process_frame
 
 
@@ -36,6 +37,17 @@ def test_opencl_status_uses_the_same_selected_adapter_as_render_jobs(monkeypatch
     assert mff.short_render_device_name(_openfocus_gpu.device_status(gpu)) == 'CPU + Intel Arc A380'
     assert _openfocus_gpu.opencl_device_name(SimpleNamespace()) == 'OpenCL'
     assert mff.short_render_device_name('OpenCL') == 'OpenCL'
+
+
+def test_render_device_display_name_contracts():
+    cpu = RenderDevice()
+    assert (cpu.display_name, cpu.is_gpu) == ('CPU', False)
+    assert RenderDevice.from_opencl('Intel Arc A380').display_name == 'OpenCL: Intel Arc A380'
+    assert RenderDevice.from_opencl('OpenCL: X').display_name == 'OpenCL: X'
+    assert RenderDevice.from_opencl(' OpenCL ').display_name == 'OpenCL'
+    assert RenderDevice.from_opencl('X', cpu_shared=True).display_name == 'CPU / OpenCL: X'
+    assert RenderDevice.from_opencl('X', cpu_shared=True, separator=' + ').display_name == 'CPU + OpenCL: X'
+    assert RenderDevice('CUDA', 'RTX 4090').is_gpu is True
 
 
 @pytest.mark.parametrize('dtype,channels,resize,low_detail', [

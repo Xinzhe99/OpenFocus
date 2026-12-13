@@ -207,7 +207,7 @@ from PyQt6.QtWidgets import (
     QMenu, QMessageBox, QProgressBar, QProgressDialog, QPushButton, QSplitter, QTextBrowser, QWidget,
 )
 from constants import (
-    AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP,
+    AI_BATCH_SIZE, ALIGN_DEFAULT, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP,
     TILE_THRESHOLD, WINDOW_HEIGHT, WINDOW_WIDTH,
 )
 from controllers.export_manager import ExportManager
@@ -1345,7 +1345,6 @@ class OpenFocus(QMainWindow):
                 [all_names[i] if i < len(all_names) else f"frame_{i + 1}" for i in idx], idx)
 
     def reset_to_default(self):
-        from ui.right_panel import ALIGN_DEFAULT
         with self._restore_scope():
             self.set_fusion_method(FUSION_DEFAULT)
             self.set_alignment_method(ALIGN_DEFAULT)
@@ -1553,7 +1552,6 @@ class OpenFocus(QMainWindow):
         if getattr(self, 'combo_fusion', None) is None or getattr(self, 'combo_align', None) is None:
             return
         if fallback_to_stable and not experimental_enabled(self):
-            from ui.right_panel import ALIGN_DEFAULT
             switched = []
             fusion, align = self.current_fusion_method(), self.current_alignment_method()
             switch_f = fusion != 'none' and get_fusion(fusion).experimental and not get_fusion(fusion).legacy
@@ -1578,7 +1576,6 @@ class OpenFocus(QMainWindow):
     def apply_legacy_features(self, *, fallback_to_modern: bool = False) -> None:
         if getattr(self, 'combo_fusion', None) is None or getattr(self, 'combo_align', None) is None:
             return
-        from ui.right_panel import ALIGN_DEFAULT
 
         if fallback_to_modern and not legacy_enabled(self):
             current_fusion, current_alignment = self.current_fusion_method(), self.combo_align.currentData()
@@ -3245,7 +3242,6 @@ class OpenFocus(QMainWindow):
         index = self.combo_align.findData(code)
         previous = self.combo_align.currentData()
         if index < 0 and alignment_is_legacy(code):
-            from ui.right_panel import ALIGN_DEFAULT
             fill_alignment_combo(self.combo_align, self, include_current=code, crop_only=True, recommended=ALIGN_DEFAULT)
             index = self.combo_align.findData(code)
         if index < 0:
@@ -3257,7 +3253,6 @@ class OpenFocus(QMainWindow):
             self.combo_align.setCurrentIndex(index)
             self._mark_project_setting_changed()
             if alignment_is_legacy(previous) and not legacy_enabled(self):
-                from ui.right_panel import ALIGN_DEFAULT
                 fill_alignment_combo(self.combo_align, self, crop_only=True, recommended=ALIGN_DEFAULT)
 
     def fusion_parameters_for(self, method: str, depth: bool = False) -> dict:
@@ -3321,7 +3316,6 @@ class OpenFocus(QMainWindow):
     def refresh_algorithm_parameters(self, *_args) -> None:
         method = self.current_fusion_method()
         if getattr(self, 'combo_align', None) is not None and not getattr(self, '_alignment_choice_explicit', False):
-            from ui.right_panel import ALIGN_DEFAULT
             self._applying_alignment_default = True
             try:
                 self.set_alignment_method(ALIGN_DEFAULT)

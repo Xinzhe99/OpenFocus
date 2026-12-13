@@ -17,6 +17,7 @@ from core.frame_storage import (capture_scratch, create_frame, create_transient_
                                 run_with_scratch, store_frame)
 from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
 from core.render_context import FusionDetails
+from core.render_device import RenderDevice
 from utils import memory
 from utils.image_utils import _exposure_lut, apply_exposure_gain, normalize_fuse_input
 from utils.logging_setup import get_logger, log_action, log_debug
@@ -420,7 +421,7 @@ class MultiFocusFusion:
         self.algorithm, self.use_gpu = algorithm, bool(use_gpu)
         self.fusion_parameters = resolve_fusion_parameters(algorithm, fusion_parameters)
         self.fusion_details = self._actual_device = self.prepared_cache = self.ecc_warp_device = None
-        self.device_transfer_counts = None
+        self.device_transfer_counts = {}
         self._fallback_reasons, self._device_lock, self.registration_warp_devices = (), threading.Lock(), {}
         self.tile_enabled, self.tile_block_size = bool(tile_enabled), int(tile_block_size)
         self.tile_overlap, self.tile_threshold = int(tile_overlap), int(tile_threshold)
@@ -698,7 +699,7 @@ class MultiFocusFusion:
         """Fuse under one cancellable lease, including preparation and publication."""
         from core.registration import deferred_alignment_timer, deferred_ecc_warp_accelerator
         from utils.logging_setup import image_result_details, log_operation
-        self.fusion_details = self.device_transfer_counts = None
+        self.fusion_details, self.device_transfer_counts = None, {}
         inference = nullcontext()
         if self.descriptor.neural:
             from fusion_methods import neural_runtime
@@ -736,11 +737,11 @@ class MultiFocusFusion:
                 diag = neural_runtime.device_diagnostics()
                 self._fallback_reasons, cpu_fallback = diag['fallback_reasons'], diag['fallback_cpu']
             if self.fusion_details is not None:
-                self.fusion_details = replace(self.fusion_details, device=self._actual_device or 'CPU',
+                self.fusion_details = replace(self.fusion_details, device=self._actual_device or RenderDevice().display_name,
                                               cpu_fallback=cpu_fallback, fallback_reasons=self._fallback_reasons)
             log_action('fusion_result', method=self.algorithm,
                        checkpoint=kwargs.get('model_path') or self.descriptor.weights,
-                       device=self._actual_device or 'CPU', **image_result_details(result))
+                       device=self._actual_device or RenderDevice().display_name, **image_result_details(result))
             return result
 
     def _resolve_lease_input(self, input_source, img_resize, streaming_sources, should_cancel, thread_count):
@@ -1977,7 +1978,7 @@ class MultiFocusFusion:
             from fusion_methods import neural_runtime
             device_name = self._actual_device or neural_runtime.display_name((neural_runtime.cached_device() if self.use_gpu else 'CPU') or 'N/A')
         else:
-            device_name = (self._actual_device or 'CPU') if self.descriptor.opencl else 'CPU'
+            device_name = self._actual_device or RenderDevice().display_name
         info = {'algorithm': self.algorithm, 'use_gpu': self.use_gpu, 'device': device_name}
         if self.descriptor.neural:
             info.update(mode=self.fusion_parameters.get('mode', 'soft'), fallback_reasons=self._fallback_reasons)
