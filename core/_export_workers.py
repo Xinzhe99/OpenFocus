@@ -39,7 +39,7 @@ class GifSaverWorker(_ExportMediaWorker):
     def run(self):
         import tempfile
         from PIL import GifImagePlugin, Image
-        from core.stack_video_export import RESOLUTION_PRESETS
+        from core.stack_video_export import RESOLUTION_PRESETS, _try_fast_reduced_jpeg
         temporary = None
         def _exec(_op):
             from core.workers import resolve_frame
@@ -53,7 +53,7 @@ class GifSaverWorker(_ExportMediaWorker):
             with source_frames.without_source_cache_growth(), open(temporary, 'wb') as writer:
                 for index, frame in enumerate(self.images):
                     self._raise_if_cancelled()
-                    image = resolve_frame(frame)
+                    image = resolve_frame(frame) if (image := _try_fast_reduced_jpeg(frame, max_edge, max_edge, has_annotations=bool(self.scale_cfg or self.watermark_cfg or self.label_manager), linear_dng_metadata=self.linear_dng_metadata)) is None else image
                     self._raise_if_cancelled()
                     _raise_if_alpha_disallowed((image,), True)
                     if self.linear_dng_metadata is not None:

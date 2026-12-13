@@ -678,13 +678,13 @@ def _depth_color_pixels(index, mask, options, values=None):
     if metadata is not None and base.dtype == np.uint16 and base.ndim == 3 and base.shape[2] == 3:
         from utils.linear_dng import develop_linear
         base = develop_linear(base, metadata)
-    base_f = to_display_uint8(base[:, :, :3] if base.ndim == 3 and base.shape[2] == 4 else base).astype(np.float32)
-    if base_f.ndim == 2:
-        base_f = cv2.cvtColor(base_f, cv2.COLOR_GRAY2BGR)
-    out = base_f * (1.0 - options["opacity"]) + colored.astype(np.float32) * options["opacity"]
+    base_u8 = to_display_uint8(base[:, :, :3] if base.ndim == 3 and base.shape[2] == 4 else base)
+    if base_u8.ndim == 2:
+        base_u8 = cv2.cvtColor(base_u8, cv2.COLOR_GRAY2BGR)
+    out = cv2.addWeighted(base_u8, 1.0 - options["opacity"], colored, float(options["opacity"]), 0.0)
     if mask is not None:
-        out[~mask] = base_f[~mask]
-    return np.clip(out, 0, 255).astype(np.uint8)
+        out[~mask] = base_u8[~mask]
+    return out
 
 
 def _stereo_color_texture(index, mask, options, size=None):
