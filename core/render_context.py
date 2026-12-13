@@ -458,8 +458,7 @@ class RenderContext:
                 and all((a.frame_id, a.name, a.aligned, a.width, a.height, a.offset_x, a.offset_y) ==
                         (b.frame_id, b.name, b.aligned, b.width, b.height, b.offset_x, b.offset_y)
                         for a, b in zip(self.frames, other.frames))
-                and all(self.parameters.get(k) == other.parameters.get(k) for k in (
-                    'defect_mask_path', 'sensor_denoise'))
+                and self.parameters.get('defect_mask_path') == other.parameters.get('defect_mask_path')
                 and bool(self.parameters.get('auto_defect_repair')) == bool(
                     other.parameters.get('auto_defect_repair'))
                 and not self.parameters.get('defect_mask_path')

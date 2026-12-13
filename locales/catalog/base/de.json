@@ -313,7 +313,7 @@
   "sensor_source_orientation": "Die Defektmaske kann für {path} nicht verwendet werden: Die Ausrichtung ist nicht neutral oder nicht prüfbar. Verwenden Sie Bilder in Sensorausrichtung mit neutraler EXIF-Ausrichtung und passender Maske oder deaktivieren Sie die Maske.",
   "sensor_history_unsupported": "Nach Drehung, Spiegelung, Flachfeldkorrektur oder anderen Änderungen der Quelldaten ist die Sensorbereinigung nicht möglich. Laden Sie die Originalbilder erneut oder deaktivieren Sie die Sensorbereinigung.",
   "sensor_roi_unsupported": "Die Sensorbereinigung kann keine zuvor ausgerichteten Bilder verwenden. Verlassen Sie den ROI-Modus und verarbeiten Sie den gesamten Stapel.",
-  "sensor_settings_scope": "Diese Einstellungen gelten für die Sitzung und gespeicherte Projekte, nicht für globale Einstellungen.",
+  "sensor_settings_scope": "Die Fehlermaske repariert Pixel in Sensorkoordinaten vor der Registrierung; die Rauschreduzierung läuft einmalig auf dem fusionierten Ausgabebild. Diese Einstellungen gelten für die Sitzung und gespeicherte Projekte, nicht für globale Einstellungen.",
   "sensor_mask_checking": "Defektmaske wird geprüft… Bitte warten.",
   "sensor_mask": "Defektmaske",
   "sensor_mask_none": "Keine Defektmaske",

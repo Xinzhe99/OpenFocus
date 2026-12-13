@@ -229,8 +229,8 @@ def _map_stack_frames(images, should_cancel, fn_for, *, lazy=False):
     return out
 
 
-def _apply_manual_sensor_cleanup(images, mask_path, denoise, should_cancel, *, lazy=False, preview=False, raw_images=None):
-    sensor_cleanup.require_sensor_cleanup_stack(images, mask_path, denoise, disk_backed=True)
+def _apply_manual_sensor_cleanup(images, mask_path, should_cancel, *, lazy=False, preview=False, raw_images=None):
+    sensor_cleanup.require_sensor_cleanup_stack(images, mask_path, disk_backed=True)
     mask = sensor_cleanup.load_sensor_defect_mask(mask_path, cancel_callback=should_cancel) if mask_path else None
     if preview and mask is not None and any(f.shape[:2] != (mask.height, mask.width) for f in raw_images):
         raise ValueError('Sensor defect mask dimensions do not match the image')
@@ -240,7 +240,7 @@ def _apply_manual_sensor_cleanup(images, mask_path, denoise, should_cancel, *, l
             h, w = image.shape[:2]
             pixels = (cv2.resize(mask._pixels.astype(np.float32), (w, h), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
             image_mask = sensor_cleanup.SensorDefectMask(w, h, float(pixels.mean()), pixels)
-        return partial(sensor_cleanup.cleanup_sensor_image, defect_mask_path=image_mask, sensor_denoise=denoise, cancel_callback=should_cancel)
+        return partial(sensor_cleanup.cleanup_sensor_image, defect_mask_path=image_mask, cancel_callback=should_cancel)
     return _map_stack_frames(images, should_cancel, _fn_for, lazy=lazy)
 
 
@@ -550,7 +550,7 @@ class RenderWorker(_BaseWorker):
         self._cache_source_images = self.raw_images
         self.disk_cache = deepcopy(disk_cache) if disk_cache and not self.auto_defect_repair else None
         if self.disk_cache is not None and (
-                self.registration_parameters or self.defect_mask_path or self.sensor_denoise or self._reverse_registration):
+                self.registration_parameters or self.defect_mask_path or self._reverse_registration):
             self.disk_cache['identity'] = dict(self.disk_cache.get('identity') or {})
         self._cache_identity_prepared = self.alignment_reused = self.alignment_computed = self._ecc_recovery_applied = False
         self.fusion_masks = dict(fusion_masks or {}) if self.need_fusion else {}
@@ -703,8 +703,7 @@ class RenderWorker(_BaseWorker):
                     resource_preference=self.resource_preference, progress_callback=self.progress_signal.emit)
         if manual_cleanup:
             processed_images = _apply_manual_sensor_cleanup(
-                processed_images, self.defect_mask_path, self.sensor_denoise, lambda: self.is_cancelled,
-                lazy=lazy_step, preview=self.preview, raw_images=self.raw_images)
+                processed_images, self.defect_mask_path, lambda: self.is_cancelled, lazy=lazy_step, preview=self.preview, raw_images=self.raw_images)
         self._cache_source_images = list(reversed(processed_images)) if self._reverse_registration else processed_images
         registration_performed = alignment_time = registration_time = 0.0
         if need_registration:
@@ -753,7 +752,7 @@ class RenderWorker(_BaseWorker):
     def _run_admitted_body(self):
         self._raise_if_cancelled()
         started, profile = time.monotonic(), performance_profile.current()
-        manual_cleanup, defect_repair = bool(self.defect_mask_path or self.sensor_denoise), self.roi_defect_repair
+        manual_cleanup, defect_repair = bool(self.defect_mask_path), self.roi_defect_repair
         _preflight_defect_mask(self.defect_mask_path, self.load_scale_factor, self.source_paths,
                                lambda: self.is_cancelled, require_matching_count=True, count=len(self.raw_images))
         alignment_time = registration_time = fusion_time = 0.0
@@ -895,7 +894,7 @@ class RenderWorker(_BaseWorker):
         request = self.disk_cache
         if (not request or (require_save and (not request.get("save", request.get("mode") == "save") or self.is_cancelled))
                 or (not require_save and request.get("mode") != "load")
-                or (self._defer_warps and (self.defect_mask_path or self.sensor_denoise or (require_save and self._alignment_plan is None)))):
+                or (self._defer_warps and (self.defect_mask_path or (require_save and self._alignment_plan is None)))):
             return None
         is_current = request.get("is_current", lambda: True)
         if require_save and not is_current():
@@ -1036,7 +1035,7 @@ class RenderWorker(_BaseWorker):
                                  reverse_registration=self._reverse_registration)
             fusion.prepared_cache, fusion.retain_preparation = self.prepared_cache, self.retain_preparation
             if (self.retain_aligned_pixels and not self.preview and self.roi_rect is None
-                    and not self.defect_mask_path and not self.sensor_denoise and self.alignment_report is None):
+                    and not self.defect_mask_path and self.alignment_report is None):
                 fusion.retain_aligned_pixels = _frc.within_retention_limit(images) and any(
                     isinstance(f, source_frames.ProcessedFrame) for f in images)
             profile = performance_profile.current()
@@ -1087,6 +1086,7 @@ class RenderWorker(_BaseWorker):
                     replace(s, warp=devices[s.method]) if s.method in devices else s for s in details.dispatch))
             elif details.reuse in ('session', 'disk_plan'):
                 self.registration_details = replace(details, applied_warp=fusion.ecc_warp_device)
+        result = sensor_cleanup.denoise_fused_frame(result, is_16bit=is_16bit, should_cancel=should_cancel) if self.sensor_denoise and result is not None else result
         if self.sharpen_output and result is not None:
             with profile.stage('sharpen'):
                 result = _apply_optional_sharpen(result, True, self.sharpen_strength, self.thread_count, should_cancel)

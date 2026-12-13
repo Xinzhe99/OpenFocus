@@ -254,7 +254,7 @@ def test_settings_pages_expose_translated_controls_and_privacy_defaults(settings
         ('advanced_tab_general', [dialog.chk_experimental_features, dialog.chk_auto_error_reports,
                                   dialog.chk_usage, dialog.storage_directory, dialog.output_prefix]),
         ('group_fusion', [dialog.manual_tile_disclosure,
-                          dialog.combo_resources, dialog.sensor_cleanup_disclosure, dialog.tile_status]),
+                          dialog.combo_resources, dialog.tile_status]),
         ('advanced_tab_registration', [dialog.spin_reg_width, dialog.registration_options_disclosure]),
         ('advanced_tab_other', [dialog.chk_restore, dialog.chk_ask_scale,
                                 dialog.chk_auto_update, dialog.chk_include_beta]),
@@ -278,7 +278,7 @@ def test_settings_pages_expose_translated_controls_and_privacy_defaults(settings
             assert all(control.isVisible() for control in controls)
             assert all(tabs.currentWidget().isAncestorOf(control) for control in controls)
         assert dialog.manual_tile_panel.isHidden()
-        assert dialog.sensor_cleanup.isHidden() and dialog.openfocus_registration_panel.isHidden()
+        assert dialog.openfocus_registration_panel.isHidden()
         keys = {key for key, _ in pages} | {'advanced_privacy', 'advanced_working_storage',
                                               'advanced_tile_memory_status', 'advanced_tile_manual',
                                               'advanced_tile_neural_status', 'gallery_settings_tab'}
@@ -373,13 +373,6 @@ def test_collapsing_optional_settings_preserves_edits(settings_window):
     assert dialog.tile_status.text() == status.format(method=method, block=768)
     QTest.keyClick(manual_tiles, Qt.Key.Key_Space)
     assert not manual_tiles.isChecked() and dialog.manual_tile_panel.isHidden()
-    toggle = dialog.sensor_cleanup_disclosure
-    toggle.setFocus()
-    QTest.keyClick(toggle, Qt.Key.Key_Space)
-    assert toggle.isChecked() and dialog.sensor_cleanup.isVisible()
-    dialog.sensor_cleanup.denoise.setChecked(True)
-    QTest.keyClick(toggle, Qt.Key.Key_Space)
-    assert not toggle.isChecked() and dialog.sensor_cleanup.isHidden()
     dialog.tabs.setCurrentIndex(2)
     dialog.registration_options_disclosure.click()
     editor = dialog.openfocus_registration_panel.editors['reference_frame']
@@ -388,7 +381,6 @@ def test_collapsing_optional_settings_preserves_edits(settings_window):
     dialog.registration_options_disclosure.click()
     dialog._apply()
     assert dialog.result() == QDialog.DialogCode.Accepted
-    assert settings_window.sensor_denoise
     assert settings_window.tile_enabled
     assert (settings_window.tile_block_size, settings_window.tile_overlap,
             settings_window.tile_threshold) == (768, 192, 4096)
@@ -396,20 +388,54 @@ def test_collapsing_optional_settings_preserves_edits(settings_window):
     dialog.deleteLater()
 
 
-def test_invalid_collapsed_sensor_control_is_revealed(settings_window, tmp_path):
-    from dialogs.advanced_settings import AdvancedSettingsDialog
+def _render_settings_window():
+    from PyQt6.QtWidgets import QCheckBox
 
-    dialog = AdvancedSettingsDialog(settings_window)
-    dialog.show()
-    dialog.sensor_cleanup.path.setText(str(tmp_path / 'missing-mask.png'))
-    dialog.tabs.setCurrentIndex(3)
-    dialog._apply()
-    assert dialog.isVisible() and dialog.status.text()
-    assert dialog.sensor_cleanup_disclosure.isChecked() and dialog.sensor_cleanup.path.isVisible()
-    assert dialog.focusWidget() is dialog.sensor_cleanup.path
-    assert not settings_window.saved
-    dialog.reject()
-    dialog.deleteLater()
+    window = QWidget()
+    window.sharpen_strength = 100
+    window.defect_mask_path, window.sensor_denoise = '', False
+    for name in ('chk_reverse_order', 'chk_exposure_match', 'chk_exposure_match_rgb',
+                 'chk_auto_defect_repair', 'chk_base_correct', 'chk_sharpen_output'):
+        setattr(window, name, QCheckBox(window))
+    return window
+
+
+def test_render_settings_blocks_accept_on_unverified_sensor_mask(qapp, tmp_path):
+    from dialogs.render_settings import RenderSettingsDialog
+
+    window = _render_settings_window()
+    dialog = RenderSettingsDialog(window)
+    try:
+        dialog.show()
+        dialog.sensor_cleanup.path.setText(str(tmp_path / 'missing-mask.png'))
+        dialog.accept()
+        assert dialog.isVisible() and dialog.sensor_cleanup.extent.text()
+        assert dialog.focusWidget() is dialog.sensor_cleanup.path
+    finally:
+        dialog.close()
+        window.deleteLater()
+
+
+def test_sensor_cleanup_controls_live_in_render_settings_only(qapp, settings_window):
+    from dialogs.advanced_settings import AdvancedSettingsDialog
+    from dialogs.render_settings import RenderSettingsDialog
+    from ui.sensor_cleanup import SensorCleanupControls
+
+    window = _render_settings_window()
+    render_dialog = RenderSettingsDialog(window)
+    advanced = AdvancedSettingsDialog(settings_window)
+    try:
+        assert isinstance(render_dialog.sensor_cleanup, SensorCleanupControls)
+        assert not any(isinstance(widget, SensorCleanupControls)
+                       for widget in advanced.findChildren(QWidget))
+        render_dialog.sensor_cleanup.denoise.setChecked(True)
+        render_dialog.accept()
+        assert window.sensor_denoise
+        assert render_dialog.result() == QDialog.DialogCode.Accepted
+    finally:
+        advanced.deleteLater()
+        render_dialog.close()
+        window.deleteLater()
 
 
 def test_apply_preserves_hidden_and_unedited_preferences(settings_window):

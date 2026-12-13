@@ -348,7 +348,7 @@
   "sensor_source_orientation": "无法对 {path} 使用缺陷掩码：其方向并非默认方向或无法检查。请使用传感器方向、EXIF 方向为默认值的静态图像及匹配的掩码，或关闭掩码。",
   "sensor_history_unsupported": "源图像旋转、翻转、平场校正或其他修改后无法进行传感器清理。请重新加载原始帧，或关闭传感器清理。",
   "sensor_roi_unsupported": "传感器清理无法使用清理前已对齐的帧。请退出 ROI 模式并渲染完整图像栈。",
-  "sensor_settings_scope": "这些设置适用于当前会话和保存的项目，不属于全局首选项。",
+  "sensor_settings_scope": "坏点蒙版在配准前修复传感器坐标像素；降噪在融合后的输出帧上运行一次。这些设置适用于当前会话和保存的项目，不属于全局首选项。",
   "sensor_mask_checking": "正在检查缺陷掩膜……请稍候。",
   "sensor_mask": "缺陷掩膜",
   "sensor_mask_none": "未选择缺陷掩膜",

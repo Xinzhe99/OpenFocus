@@ -313,7 +313,7 @@
   "sensor_source_orientation": "Não é possível usar a máscara de defeitos com {path}: a orientação não é neutra ou não pode ser verificada. Use imagens na orientação do sensor com orientação EXIF neutra e uma máscara correspondente, ou desative a máscara.",
   "sensor_history_unsupported": "A limpeza do sensor não pode ser aplicada após rotação, inversão, correção de campo plano ou outras alterações das fontes. Recarregue os quadros originais ou desative a limpeza.",
   "sensor_roi_unsupported": "A limpeza do sensor não pode usar quadros alinhados antes da limpeza. Saia do modo ROI e processe toda a pilha.",
-  "sensor_settings_scope": "Estas configurações se aplicam à sessão e aos projetos salvos, não às preferências globais.",
+  "sensor_settings_scope": "A máscara de defeitos repara pixels em coordenadas do sensor antes do registro; a redução de ruído é aplicada uma vez no quadro fundido. Estas configurações se aplicam à sessão e aos projetos salvos, não às preferências globais.",
   "sensor_mask_checking": "Verificando a máscara de defeitos… Aguarde.",
   "sensor_mask": "Máscara de defeitos",
   "sensor_mask_none": "Sem máscara de defeitos",

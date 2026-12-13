@@ -250,9 +250,8 @@ class AdvancedSettingsDialog(QDialog):
         root.addLayout(footer_row)
         ok_btn.setDefault(True)
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        for sig in (self.manual_tile_disclosure.toggled, self.sensor_cleanup_disclosure.toggled,
-                    self.registration_options_disclosure.toggled, self.ecc_registration_disclosure.toggled,
-                    self.chk_ask_scale.toggled):
+        for sig in (self.manual_tile_disclosure.toggled, self.registration_options_disclosure.toggled,
+                    self.ecc_registration_disclosure.toggled, self.chk_ask_scale.toggled):
             sig.connect(self._fit_page)
         self.settings_search.textChanged.connect(self._refresh_filter)
         self.chk_ask_scale.toggled.connect(self._refresh_active_filter)
@@ -687,12 +686,6 @@ class AdvancedSettingsDialog(QDialog):
         for sig in (self.chk_tile.toggled, self.spin_block.valueChanged, self.spin_threshold.valueChanged):
             sig.connect(update_tile_controls)
         update_tile_controls()
-
-        from ui.sensor_cleanup import SensorCleanupControls
-        self.sensor_cleanup = SensorCleanupControls(getattr(w, "defect_mask_path", ""), getattr(w, "sensor_denoise", False))
-        self.sensor_cleanup_disclosure = _disclosure(page_lay, trans.t("sensor_section"), "sensor_cleanup_disclosure", self.sensor_cleanup)
-        register_help_target(self.sensor_cleanup_disclosure, "sensor_cleanup")
-        self.finished.connect(lambda _result: self.sensor_cleanup.stop_inspection())
 
     def _build_registration(self, page_lay):
         from ui.algorithm_combo import alignment_label
@@ -1170,7 +1163,7 @@ class AdvancedSettingsDialog(QDialog):
     def _show_error(self, message, field):
         self.settings_search.clear()
         for panel, disclosure in (
-            (self.manual_tile_panel, self.manual_tile_disclosure), (self.sensor_cleanup, self.sensor_cleanup_disclosure),
+            (self.manual_tile_panel, self.manual_tile_disclosure),
             (self.ecc_registration_panel, self.ecc_registration_disclosure),
             (self.openfocus_registration_panel, self.registration_options_disclosure),
         ):
@@ -1189,10 +1182,7 @@ class AdvancedSettingsDialog(QDialog):
         field.setFocus()
 
     def _field_values(self):
-        values = {
-            "defect_mask_path": self.sensor_cleanup.path.text().strip(),
-            "sensor_denoise": self.sensor_cleanup.denoise.isChecked(),
-        }
+        values = {}
         for key, attr, kind in _FIELD_SPECS:
             w = getattr(self, attr)
             values[key] = (w.isChecked() if kind == "chk" else w.currentData() if kind == "combo" else
@@ -1216,9 +1206,6 @@ class AdvancedSettingsDialog(QDialog):
             spin.interpretText()
         if not valid_output_prefix(self.output_prefix.text()):
             self._show_error(trans.t("output_prefix_hint"), self.output_prefix)
-            return None
-        if sensor_error := self.sensor_cleanup.validate(w):
-            self._show_error(sensor_error, self.sensor_cleanup.path)
             return None
         if raw_dng := self.raw_dng_converter_path.text().strip():
             from core.raw_develop import validate_dng_converter_path

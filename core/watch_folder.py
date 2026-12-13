@@ -204,8 +204,8 @@ def _default_render_stack(
     from core.storage_preflight import defers_warps
     from core.workers import _ordered_openfocus_registration, _registration_process
     from utils.image_utils import get_imwrite_params, imwrite_auto, prepare_fusion_input, quantize_fuse_output
-    from utils.sensor_cleanup import (cleanup_sensor_image, load_sensor_defect_mask, repair_persistent_defects,
-                                      require_sensor_cleanup_stack, validate_sensor_source_orientation)
+    from utils.sensor_cleanup import (cleanup_sensor_image, denoise_fused_frame, load_sensor_defect_mask,
+                                      repair_persistent_defects, require_sensor_cleanup_stack, validate_sensor_source_orientation)
 
     if should_cancel():
         raise RegistrationCancelled()
@@ -243,11 +243,11 @@ def _default_render_stack(
         if config.auto_defect_repair:
             images = repair_persistent_defects(images, should_cancel)
         processed = list(images)
-        if config.defect_mask_path or config.sensor_denoise:
-            require_sensor_cleanup_stack(processed, config.defect_mask_path, config.sensor_denoise, disk_backed=True)
-            mask = load_sensor_defect_mask(config.defect_mask_path, cancel_callback=should_cancel) if config.defect_mask_path else None
+        if config.defect_mask_path:
+            require_sensor_cleanup_stack(processed, config.defect_mask_path, disk_backed=True)
+            mask = load_sensor_defect_mask(config.defect_mask_path, cancel_callback=should_cancel)
             processed = [process_frame(frame, lambda img: cleanup_sensor_image(
-                img, defect_mask_path=mask, sensor_denoise=config.sensor_denoise, cancel_callback=should_cancel),
+                img, defect_mask_path=mask, cancel_callback=should_cancel),
                 should_cancel=should_cancel) for frame in processed]
         if steps := alignment_steps(config.alignment_method):
             reverse_reg = _ordered_openfocus_registration(steps, config.fusion_method, config.sort_mode)
@@ -275,6 +275,8 @@ def _default_render_stack(
                 tile_threshold=config.tile_threshold, ai_batch_size=config.ai_batch_size)
             fusion_input, is_16bit = prepare_fusion_input(processed, should_cancel)
             fused = fusion.fuse(fusion_input, thread_count=config.thread_count, should_cancel=should_cancel)
+            if config.sensor_denoise:
+                fused = denoise_fused_frame(fused, is_16bit=is_16bit, should_cancel=should_cancel)
             if config.sharpen_output:
                 from utils.output_sharpen import sharpen_output
                 fused = sharpen_output(fused, should_cancel, strength=config.sharpen_strength, thread_count=config.thread_count)

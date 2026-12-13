@@ -232,7 +232,7 @@ The right panel contains all configuration options organized vertically:
 
 1. **Fusion Settings**: Choose a fusion method and open **Parameters** to adjust its settings.
 2. **Registration Settings**: Choose an alignment method and open **Parameters** when available. Parameter editors start collapsed, leaving more space for the source and output lists.
-3. **Action Buttons**: Start Render, plus reset, **Render settings**, and render all methods. The render settings dialog contains frame order, exposure matching, brightness drift removal, and output sharpening
+3. **Action Buttons**: Start Render, plus reset, **Render settings**, and render all methods. The render settings dialog contains frame order, exposure matching, brightness drift removal, output sharpening, and sensor cleanup
    These options are unchecked for new desktop settings and after reset. Saved choices are preserved.
 4. **Source Images List**: Shows all loaded images with filenames
 5. **Output List**: Shows generated results
@@ -1507,7 +1507,7 @@ unlocks experimental fusion methods. **Enable legacy features** unlocks StackMFF
 **Settings → Advanced Settings**
 
 - **General** — Experimental features, working storage and the output filename prefix. Under **Privacy**, automatic error reports and usage statistics have separate checkboxes. Both start checked. An explicit opt-out stays saved for each. Release builds send an automatic report after a session records an error if you accepted the reporting terms at sign-in or explicitly enabled reporting. A previous native crash requires confirmation.
-- **Fusion** — Choose the resource mode and tile settings. Select **Sensor cleanup** to expand its controls.
+- **Fusion** — Choose the resource mode and tile settings.
 - **Registration** — Set the downscale width. Select **OpenFocus (fast)** to expand the reference frame and search limits.
 - **Startup & updates** — Restore the previous stack, choose the import scale prompt and manage updates.
 
@@ -1539,9 +1539,10 @@ On Windows, the updater builds a separate candidate and moves the portable marke
 
 Flat-field correction requires a white reference image and is currently unavailable for new corrections. Older projects can replay their recorded correction when the original reference is available.
 
-Sensor cleanup is optional and runs on the original sensor-coordinate frames
-before registration. In the desktop application it lives in **Settings →
-Advanced Settings → Fusion → Sensor cleanup**; the batch dialog has the same controls.
+Sensor cleanup is optional. The defect mask repairs the original sensor-coordinate
+frames before registration, while denoising runs once on the fused output frame.
+In the desktop application both live in the **Render settings** dialog; the batch
+dialog has the same controls.
 Select an explicit defect mask to correct known hot or
 dead pixels; OpenFocus does not infer a mask from specimen images. The mask must
 be a single-channel 8-bit or 16-bit image with the same dimensions as the source:
@@ -1550,29 +1551,32 @@ Review its extent before processing. Masks covering more than 10% of the frame,
 or defects without an unmasked neighbor, are rejected. Keep the mask at the
 original resolution and do not select it as a source image.
 For GUI processing, load source frames at full scale when using a defect mask;
-the mask is never resized. Sensor cleanup (including denoise) cannot be applied
-to a GUI stack after a rotation, flip, flat-field correction, or other source
-change: reload the original frames or disable cleanup. This also applies to
-restored projects with such source histories. Pre-aligned ROI processing cannot
-be combined with sensor cleanup; leave ROI mode and render the full stack.
-Cleanup settings belong to the current session and saved project, not global
-application preferences. Batch and CLI process their original inputs separately,
-with sensor cleanup before registration.
+the mask is never resized. A defect mask cannot be applied to a GUI stack after
+a rotation, flip, flat-field correction, or other source change: reload the
+original frames or remove the mask. This also applies to restored projects with
+such source histories. Pre-aligned ROI processing cannot be combined with a
+defect mask; leave ROI mode and render the full stack. Denoising runs on the
+fused output and is unaffected by source history or ROI mode. Cleanup settings
+belong to the current session and saved project, not global application
+preferences. Batch and CLI process their original inputs separately, with mask
+repair before registration and denoising on the fused output.
 Defect masks require source files with neutral EXIF orientation. Oriented files,
 camera RAW files, and sources whose orientation cannot be established are
 rejected because their decoded pixels may no longer match sensor coordinates.
 Use source images and a mask in the same known pixel orientation, with neutral
 orientation metadata. Denoising alone does not require a defect mask.
 
-The optional sensor denoise is independent of the defect mask and is disabled
-by default. Inspect the result at full size to decide whether its smoothing is
-appropriate for the specimen. Sensor cleanup preserves the source files and
+The optional sensor denoise is independent of the defect mask, is disabled by
+default, and runs once on the final fused frame after quantization and before
+output sharpening. Inspect the result at full size to decide whether its
+smoothing is appropriate for the specimen. Sensor cleanup preserves the source
+files and
 8-bit or 16-bit image depth; it is separate from flat-field correction.
 The CLI accepts `--defect-mask-path MASK` and `--sensor-denoise`; recipes and
 the Python recipe API capture these options. Recipes record a mask fingerprint
 and reject a missing or changed mask. CLI cleanup cannot be combined with
-transparent input. Grouped processing applies cleanup to original frames, not
-to intermediate group results.
+transparent input. Grouped processing repairs masks on original frames and
+denoises the combined output, not intermediate group results.
 
 Recipes require their output location to be outside every input folder, and
 reject an explicitly selected input as output. Choose a separate output location
@@ -2166,7 +2170,7 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--sharpen-output` | Enable sharpening of the fused output (off by default) |
 | `--sharpen-strength PERCENT` | Set integer strength from 0 to 200 (default 100). Applies with `--sharpen-output`; 0 leaves the result unchanged. |
 | `--defect-mask-path MASK` | Sensor-coordinate defect mask repaired before registration |
-| `--sensor-denoise` | Conservative sensor denoising before registration |
+| `--sensor-denoise` | Conservative sensor denoising on the fused output frame |
 | `--kernel, -k` | Odd kernel size for methods that declare `kernel_size`; OpenFocus A/B use `--param radius=...` |
 | `--ai-mode {soft,hard}` | StackMFF V3/V4 output. Probability-weighted blend (default) or most probable frame per pixel. |
 | `--threads, -t` | Worker thread upper limit; `0` = automatic (default), positive values cap concurrency |

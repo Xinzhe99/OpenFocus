@@ -1313,3 +1313,14 @@ def cleanup_sensor_image(image, defect_mask_path=None, sensor_denoise=False, can
         del band_buf, blur_buf, diff_buf, cond_buf, inv_buf
     _check_cancel(cancel_callback)
     return result
+
+
+def denoise_fused_frame(frame, *, is_16bit, should_cancel):
+    """Denoise one fused output frame after quantization and before output sharpening."""
+    if frame.dtype not in (np.uint8, np.uint16):
+        from utils.image_utils import quantize_fuse_output
+        frame = quantize_fuse_output(frame, is_16bit)
+    if not isinstance(frame, np.ndarray):
+        from core.source_frames import resolve_frame
+        frame = resolve_frame(frame)
+    return cleanup_sensor_image(frame, sensor_denoise=True, cancel_callback=should_cancel)

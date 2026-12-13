@@ -1502,7 +1502,7 @@ def fuse_output_dtype(images) -> type:
 
 def quantize_fuse_output(result, is_16bit: bool):
     """Quantize 0-255 pixels using bounded chunks, including strided views."""
-    if result is None or (not is_16bit and result.dtype == np.uint8):
+    if result is None or result.dtype == (np.uint16 if is_16bit else np.uint8):
         return result
     from core.frame_storage import create_transient_frame
     from core._native import load_native

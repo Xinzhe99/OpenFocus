@@ -313,7 +313,7 @@
   "sensor_source_orientation": "Het defectmasker kan niet worden gebruikt met {path}: de oriëntatie is niet neutraal of kan niet worden gecontroleerd. Gebruik beelden in sensororiëntatie met neutrale EXIF-oriëntatie en een passend masker, of schakel het masker uit.",
   "sensor_history_unsupported": "Sensor opschonen kan niet na rotatie, spiegeling, vlakveldcorrectie of andere wijzigingen aan de bron. Laad de oorspronkelijke beelden opnieuw of schakel sensor opschonen uit.",
   "sensor_roi_unsupported": "Sensor opschonen kan geen eerder uitgelijnde beelden gebruiken. Verlaat de ROI-modus en verwerk de hele stapel.",
-  "sensor_settings_scope": "Deze instellingen gelden voor de sessie en opgeslagen projecten, niet voor globale voorkeuren.",
+  "sensor_settings_scope": "De defectmasker repareert pixels in sensorcoördinaten vóór registratie; ruisreductie draait eenmaal op het samengevoegde uitvoeringsframe. Deze instellingen gelden voor de sessie en opgeslagen projecten, niet voor globale voorkeuren.",
   "sensor_mask_checking": "Defectmasker controleren… Even geduld.",
   "sensor_mask": "Defectmasker",
   "sensor_mask_none": "Geen defectmasker",

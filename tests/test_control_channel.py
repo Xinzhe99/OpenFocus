@@ -709,7 +709,7 @@ def test_settings_tab_inventory_and_navigation(server):
             assert controls[control_id]["value"] == initial_options[option]
             assert not controls[control_id]["visible"]
 
-        page_controls = ("chk_experimental_features", "sensor_cleanup_disclosure",
+        page_controls = ("chk_experimental_features", "manual_tile_disclosure",
                          "registration_options_disclosure", "chk_include_beta",
                          "edit_developer_key")
         for index in (1, 2, 3, 4, 0):
@@ -743,7 +743,6 @@ def test_settings_tab_inventory_and_navigation(server):
 
 
 @pytest.mark.parametrize("index,disclosure,panel", [
-    (1, "sensor_cleanup_disclosure", {"class": "SensorCleanupControls"}),
     (2, "registration_options_disclosure", {"control_id": "openfocus_registration_panel"}),
 ])
 def test_settings_disclosures_via_control(server, index, disclosure, panel):
@@ -1681,8 +1680,8 @@ def test_wipe_clears_after_deleting_last_fusion_result(control_window, monkeypat
 
 
 def test_dialog_accept_reports_pending_mask_inspection(server):
-    assert call(server, "dialog.open", name="settings")["ok"]
-    dialog = server._dialogs["settings"]
+    assert call(server, "dialog.open", name="render_settings")["ok"]
+    dialog = server._dialogs["render_settings"]
     dialog.sensor_cleanup._pending = True
     try:
         result = call(server, "dialog.accept")
@@ -2220,6 +2219,7 @@ def test_render_start_reports_sensor_cleanup_validation(server, control_window, 
     control_window.image_filenames = ['a.tif', 'b.tif']
     control_window.excluded_frames = set()
     control_window.sensor_denoise = True
+    control_window.defect_mask_path = 'mask.png'
     control_window.roi_mode_active = roi
     control_window.roi_aligned_images = frames if roi else []
     control_window.source_transforms = [] if roi else [{'operation': 'flat_field'}]
