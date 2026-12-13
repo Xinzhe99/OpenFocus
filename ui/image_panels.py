@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.fusion_live_preview import PREVIEW_MODE_TILES
+from core.fusion_live_preview import PREVIEW_MODE_RGB, PREVIEW_MODE_TILES
 from locales import trans
 from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
 from ui.right_panel import ElidingLabel
@@ -217,7 +217,10 @@ class _LiveFusionPreviewPage(QWidget):
         trans.languageChanged.connect(self._update_status)
 
     def show_frame(self, gray, width, height, done, total, blending):
-        self._image = QImage(gray, width, height, width, QImage.Format.Format_Grayscale8)
+        if blending == PREVIEW_MODE_RGB:
+            self._image = QImage(gray, width, height, width * 3, QImage.Format.Format_BGR888)
+        else:
+            self._image = QImage(gray, width, height, width, QImage.Format.Format_Grayscale8)
         self._gray = gray
         self._progress = done, total, blending
         self._update_status()

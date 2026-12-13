@@ -75,7 +75,7 @@ _opencl_pci_address = _base._opencl_pci_address_impl
 _MERGE_KERNEL_NAMES = (
     'activity', 'merge', 'merge_u8_i64', 'merge_u16_u16', 'merge_u8_u16',
     'merge_bgr_rev', 'merge_u8_i64_bgr_rev', 'merge_u16_u16_bgr_rev', 'merge_u8_u16_bgr_rev',
-    'merge_out_u8', 'merge_acc_to_f32',
+    'merge_out_u8', 'merge_acc_to_f32', 'preview_sample',
 )
 _DEPTH_KERNEL_NAMES = (
     'gray_u8', 'gray_u16', 'detail_pool', 'detail_smooth', 'detail_smooth_h',
@@ -323,6 +323,25 @@ __kernel void merge_acc_to_f32(__global const ushort *acc, __global float *dst,
     size_t i = get_global_id(0);
     if (i < n) dst[i] = u8 ? (float)(acc[i] >> 8) : (float)acc[i] * (1.0f / 257.0f);
 }
+
+__kernel void preview_sample(__global const ushort *acc, __global uchar *dst,
+                             const int src_w, const int src_h, const int dst_w, const int dst_h,
+                             const int channels) {
+    int x = get_global_id(0), y = get_global_id(1);
+    if (x >= dst_w || y >= dst_h) return;
+    int x0 = (int)((long)x * src_w / dst_w), x1 = (int)((long)(x + 1) * src_w / dst_w);
+    int y0 = (int)((long)y * src_h / dst_h), y1 = (int)((long)(y + 1) * src_h / dst_h);
+    if (x1 <= x0) x1 = x0 + 1;
+    if (y1 <= y0) y1 = y0 + 1;
+    ulong total = (ulong)(x1 - x0) * (ulong)(y1 - y0);
+    for (int c = 0; c < channels; ++c) {
+        ulong sum = 0;
+        for (int yy = y0; yy < y1; ++yy)
+            for (int xx = x0; xx < x1; ++xx)
+                sum += acc[((ulong)yy * src_w + xx) * channels + c];
+        dst[((ulong)y * dst_w + x) * channels + c] = (uchar)min(255ul, (sum * 255ul) / (total * 65535ul));
+    }
+}
 '''
 
 _MERGE_KERNEL_ATTRS = (
@@ -333,6 +352,7 @@ _MERGE_KERNEL_ATTRS = (
     ('merge_u16_u16_bgr_rev_kernel', 'merge_u16_u16_bgr_rev'),
     ('merge_u8_u16_bgr_rev_kernel', 'merge_u8_u16_bgr_rev'), ('merge_out_u8_kernel', 'merge_out_u8'),
     ('merge_acc_to_f32_kernel', 'merge_acc_to_f32'),
+    ('preview_sample_kernel', 'preview_sample'),
 )
 
 
@@ -741,6 +761,28 @@ class Merge:
         if not direct:
             result[...] = output
 
+    def preview_sample(self, edge=512):
+        """Box-downsample the live accumulator into a small u8 plane for preview."""
+        shape = getattr(self, '_merge_shape', None)
+        if shape is None or getattr(self, '_merge_acc', None) is None:
+            return None
+        height, width = int(shape[0]), int(shape[1])
+        channels = 1 if len(shape) == 2 else int(shape[2])
+        scale = min(1.0, edge / max(width, height))
+        dst_w, dst_h = max(1, round(width * scale)), max(1, round(height * scale))
+        try:
+            out = np.empty((dst_h, dst_w, channels) if channels > 1 else (dst_h, dst_w), np.uint8)
+            buf = self.cl.Buffer(self.context, self.cl.mem_flags.WRITE_ONLY, out.nbytes)
+            _enqueue_kernel(
+                self.preview_sample_kernel, self.queue, (dst_w, dst_h), None,
+                self._merge_acc, buf, np.int32(width), np.int32(height),
+                np.int32(dst_w), np.int32(dst_h), np.int32(channels),
+            )
+            self.cl.enqueue_copy(self.queue, out, buf, is_blocking=True)
+            return out
+        except Exception:
+            _LOG.debug('OpenCL merge preview sample unavailable', exc_info=True)
+            return None
 
     def finish_merge_device(self, output):
         """Run base correction + sharpen + quantize on the merge accumulator.

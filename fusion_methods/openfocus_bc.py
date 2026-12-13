@@ -468,7 +468,12 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     finally:
                         del frame, prepared
                 if live_preview is not None:
-                    live_preview.show_blend(depth, index, count)
+                    emitted = False
+                    if live_preview.ready() and live_preview.publishes_rgb:
+                        sample = gpu.preview_sample() if resident_flag else result
+                        emitted = live_preview.show_rgb(sample, index, count) if sample is not None else False
+                    if not emitted:
+                        live_preview.show_blend(depth, index, count)
                 current = activity_steps + index + 1
                 if progress_callback is not None and current > merge_progress:
                     progress_callback(current, total)
