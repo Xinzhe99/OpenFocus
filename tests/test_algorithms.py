@@ -395,7 +395,7 @@ def test_algorithm_capability_descriptors_and_helpers(extension):
     assert algorithms.default_base_frame('unknown_method', True) == 'last'
 
     preview_ids = algorithms.live_preview_fusion_ids()
-    assert set(preview_ids) == {'openfocus_a', 'openfocus_b', 'openfocus_c'}
+    assert set(preview_ids) == {'openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'gfgfgf', 'dct', 'dtcwt'}
 
     for spec in algorithms.fusion_algorithms():
         assert spec.base_frame_side in ('first', 'last')
