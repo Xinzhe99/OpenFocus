@@ -211,7 +211,7 @@ def test_plan_execution_reserves_overrides_and_working_sets():
     assert policy.ram_budget(replace(res_snap, process_rss=GiB)) == GiB // 4
     big_snap = _snapshot(available_ram=11 * GiB, total_ram=64 * GiB)
     assert policy.ram_budget(big_snap) == int(0.45 * 11 * GiB)
-    assert policy.ram_budget(replace(big_snap, available_ram=5 * GiB)) == GiB
+    assert policy.ram_budget(replace(big_snap, available_ram=5 * GiB)) == int(0.45 * 5 * GiB)
 
     single_snap = _snapshot(available_ram=10 * GiB, total_ram=64 * GiB)
     assert policy.require_memory(GiB, single_snap) == policy.ram_budget(single_snap)
@@ -219,7 +219,7 @@ def test_plan_execution_reserves_overrides_and_working_sets():
     splan = policy.plan_execution(policy.Workload(fixed_bytes=4 * GiB, per_worker_bytes=GiB), single_snap)
     assert (splan.workers, splan.ram_budget) == (1, 5 * GiB)
     with pytest.raises(policy.ResourceLimitError):
-        policy.require_memory(6 * GiB + 1, single_snap)
+        policy.require_memory(9 * GiB, single_snap)
     with pytest.raises(policy.ResourceLimitError):
         policy.require_memory(5 * GiB, single_snap, user_limit=4 * GiB)
 
@@ -634,23 +634,23 @@ def test_raw_sensor_and_render_memory_estimates(monkeypatch, tmp_path):
 
 def test_memory_limit_messages_explanations_and_localization(monkeypatch):
     monkeypatch.setattr(trans, "current_lang", "en")
-    total_ram, avail_ram, commit = int(15.67 * GiB), int(1.65 * GiB), int(5.8 * GiB)
+    total_ram, avail_ram, commit = int(15.67 * GiB), int(1.2 * GiB), int(5.8 * GiB)
     zero_snap = _snapshot(available_ram=avail_ram, total_ram=total_ram, commit_headroom=commit)
     assert policy.ram_ceiling(zero_snap) == 0
     with pytest.raises(policy.ResourceLimitError) as caught:
         policy.require_memory(8 * MiB, zero_snap)
     txt = str(caught.value)
-    assert all(tok in txt for tok in ("8 MB", "0 MB", "1.65 GB", "2.35 GB"))
+    assert all(tok in txt for tok in ("8 MB", "0 MB", "1.20 GB", "1.50 GB"))
     assert all(w in txt.lower() for w in ("reserve", "close other applications", "retry")) and "page file" not in txt.lower()
     assert caught.value.admission == {"resource_status": "insufficient", "required_bytes": 8 * MiB,
                                       "available_ram_bytes": avail_ram, "total_ram_bytes": total_ram,
                                       "available_commit_bytes": commit, "ram_ceiling": 0}
 
-    tight = _snapshot(available_ram=int(2.50 * GiB), total_ram=total_ram, commit_headroom=commit)
+    tight = _snapshot(available_ram=int(1.65 * GiB), total_ram=total_ram, commit_headroom=commit)
     assert 0 < policy.ram_ceiling(tight) < 200 * MiB
     with pytest.raises(policy.ResourceLimitError) as tight_c:
         policy.require_memory(200 * MiB, tight)
-    assert all(tok in str(tight_c.value) for tok in ("200 MB", "153 MB", "2.50 GB", "2.35 GB"))
+    assert all(tok in str(tight_c.value) for tok in ("200 MB", "154 MB", "1.65 GB", "1.50 GB"))
     assert "allocate 0 MB" not in str(tight_c.value) and "close other applications" in str(tight_c.value).lower()
 
     for snap, req, limit, req_words, forbidden_words in (
@@ -676,8 +676,8 @@ def test_memory_limit_messages_explanations_and_localization(monkeypatch):
         assert c.value.admission["resource_status"] == "unknown"
 
     scenarios = [
-        (8 * MiB, zero_snap, None, ("8 MB", "0 MB", "1.65 GB", "2.35 GB")),
-        (200 * MiB, tight, None, ("200 MB", "2.50 GB", "2.35 GB")),
+        (8 * MiB, zero_snap, None, ("8 MB", "0 MB", "1.20 GB", "1.50 GB")),
+        (200 * MiB, tight, None, ("200 MB", "1.65 GB", "1.50 GB")),
         (8 * MiB, _snapshot(available_ram=8 * GiB, total_ram=16 * GiB, commit_headroom=0), None, ("8 MB", "0 MB", "8.00 GB")),
         (8 * MiB, _snapshot(available_ram=8 * GiB, total_ram=16 * GiB, commit_headroom=8 * GiB, process_commit_headroom=0),
          None, ("8 MB", "0 MB", "8.00 GB")),
@@ -721,7 +721,7 @@ def test_stack_import_surfaces_localized_zero_ceiling_explanation(qapp, tmp_path
     monkeypatch.setattr(trans, "current_lang", lang)
     img_path = tmp_path / "frame_001.png"
     Image.new("RGB", (128, 128), color=(40, 80, 120)).save(img_path)
-    monkeypatch.setattr(memory, "admission_memory_bytes", lambda: (int(1.65 * GiB), int(15.67 * GiB), int(5.8 * GiB), None))
+    monkeypatch.setattr(memory, "admission_memory_bytes", lambda: (int(1.2 * GiB), int(15.67 * GiB), int(5.8 * GiB), None))
     monkeypatch.setattr(memory, "process_rss_bytes", lambda: 0)
 
     results = []
@@ -731,5 +731,56 @@ def test_stack_import_surfaces_localized_zero_ceiling_explanation(qapp, tmp_path
     assert len(results) == 1
     ok, msg, imgs, names = results[0]
     assert ok is False and imgs == [] and names == []
-    assert all(tok in msg for tok in ("0 MB", "1.65 GB", "2.35 GB"))
+    assert all(tok in msg for tok in ("0 MB", "1.20 GB", "1.50 GB"))
     assert expected_snippet in (msg.lower() if lang == "en" else msg)
+
+
+def test_issue679_case_replays_and_reserve_cap():
+    # Production case 1 (report 08071f44): 17 GB machine, 3.18 GB free, 11.8 GB commit headroom.
+    case1 = _snapshot(available_ram=3183878144, total_ram=16995635200, commit_headroom=11765768192)
+    assert policy.ram_ceiling(case1) == 3183878144 - 1536 * 1024 * 1024
+    assert policy.require_memory(1061344264, case1) == int(0.45 * 3183878144)
+    # Production case 2 (report 8fe4a96e): 15.7 GB machine, 3.77 GB free.
+    case2 = _snapshot(available_ram=3774939136, total_ram=16844877820)
+    assert policy.ram_ceiling(case2) == 3774939136 - 1536 * 1024 * 1024
+    assert policy.require_memory(1298143890, case2) == int(0.45 * 3774939136)
+    # A <=10 GiB machine keeps the old reserve: 0.15 * 8 GiB = 1.2 GiB stays under the cap.
+    low = _snapshot(available_ram=2 * GiB, total_ram=8 * GiB)
+    assert policy.ram_ceiling(low) == 2 * GiB - int(0.15 * 8 * GiB)
+    # The 128 MiB cold-memory envelope still binds through the active process budget.
+    big = _snapshot(available_ram=8 * GiB)
+    with policy.process_budget(policy.ProcessBudget(comfortable_ram=128 * MiB, maximum_ram=128 * MiB,
+                                                    frame_ram=64 * MiB)):
+        assert policy.ram_ceiling(big) == 128 * MiB
+        assert policy.require_memory(128 * MiB, big) == 128 * MiB
+        with pytest.raises(policy.ResourceLimitError):
+            policy.require_memory(128 * MiB + 1, big)
+
+
+def test_issue679_admission_context_is_safe_and_additive():
+    snap = _snapshot(available_ram=3183878144, total_ram=16995635200, commit_headroom=11765768192)
+    with pytest.raises(policy.ResourceLimitError) as plain:
+        policy.require_memory(2 * GiB, snap)
+    assert "estimator" not in plain.value.admission and "[fusion_plan" not in str(plain.value)
+    with pytest.raises(policy.ResourceLimitError) as ctx:
+        policy.require_memory(2 * GiB, snap,
+                              context={'estimator': 'fusion_plan', 'method': 'openfocus_b', 'frames': 4})
+    admission = ctx.value.admission
+    assert (admission['estimator'], admission['method'], admission['frames']) == ('fusion_plan', 'openfocus_b', 4)
+    assert admission['required_bytes'] == plain.value.admission['required_bytes']
+    assert str(ctx.value) == str(plain.value) + " [fusion_plan: openfocus_b, 4 frames]"
+    # Unknown keys, bools and long strings are filtered; tuples of int survive.
+    with pytest.raises(policy.ResourceLimitError) as mixed:
+        policy.require_memory(2 * GiB, snap, context={'estimator': 'source_decode', 'path': '/tmp/frame.tif',
+                                                      'frames': True, 'shape': (6000, 4000), 'mode': 'tile',
+                                                      'note': 'x' * 100})
+    filtered = mixed.value.admission
+    assert (filtered['estimator'], filtered['shape'], filtered['mode']) == ('source_decode', (6000, 4000), 'tile')
+    assert 'path' not in filtered and 'note' not in filtered and 'frames' not in filtered
+    assert str(mixed.value).endswith(" [source_decode]")
+    # plan_execution stamps the fusion estimate with its safe context.
+    with pytest.raises(policy.ResourceLimitError) as plan_c:
+        policy.plan_execution(policy.Workload(algorithm="openfocus_b", frames=4, height=100, width=100),
+                              snap, ram_budget_override=100)
+    assert (plan_c.value.admission['estimator'], plan_c.value.admission['method'],
+            plan_c.value.admission['frames']) == ('fusion_plan', 'openfocus_b', 4)

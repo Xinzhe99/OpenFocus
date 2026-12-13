@@ -1,4 +1,5 @@
 """One execution plan for every heavy pipeline stage."""
+from collections.abc import Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import math
@@ -18,7 +19,7 @@ _DEFAULT_FRAME_RAM_BUDGET_BYTES = FRAME_RAM_BUDGET_BYTES
 BUDGET_RATIO = 0.45
 RESERVE_BYTES = 1024 ** 3
 RESERVE_RATIO = 0.15
-RESERVE_CAP_BYTES = 4 * 1024 ** 3
+RESERVE_CAP_BYTES = 1536 * 1024 * 1024  # available_ram already nets out running processes; 1.5 GiB cap avoids over-rejecting 16 GB+ machines with 3-4 GB free (<=10 GiB machines and the 1 GiB floor unchanged)
 VRAM_RESERVE_RATIO = 0.15
 VRAM_RESERVE_BYTES = 512 * 1024 ** 2
 VRAM_BUDGET_RATIO = 0.70
@@ -418,7 +419,43 @@ def _memory_limit_template(key: str) -> str:
         log_debug('memory_limit_translation_unavailable', key=key)
     return _MEMORY_LIMIT_FALLBACKS[key]
 
-def _format_memory_limit_error(required_bytes: int, snapshot: ResourceSnapshot, ceiling: int) -> str:
+_ADMISSION_CONTEXT_KEYS = ('estimator', 'method', 'frames', 'shape', 'mode')
+
+def _sanitize_admission_context(context: Optional[Mapping[str, object]]) -> dict:
+    """Keep only short, non-PII fields that are safe to embed in admission errors and reports."""
+    if not context:
+        return {}
+    safe: dict[str, Any] = {}
+    for key in _ADMISSION_CONTEXT_KEYS:
+        value = context.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, int):
+            safe[key] = value
+        elif isinstance(value, str) and 0 < len(value) <= 64:
+            safe[key] = value
+        elif isinstance(value, tuple) and value and all(
+                isinstance(item, int) and not isinstance(item, bool) for item in value):
+            safe[key] = value
+    return safe
+
+def _admission_context_suffix(safe: dict) -> str:
+    """Compact driver hint appended to the localized limit message; empty without context."""
+    if not safe:
+        return ""
+    estimator, details = safe.get('estimator'), []
+    if safe.get('method') is not None:
+        details.append(str(safe['method']))
+    if safe.get('frames') is not None:
+        details.append(f"{safe['frames']} frames")
+    if estimator is not None and details:
+        return f" [{estimator}: {', '.join(details)}]"
+    if estimator is not None:
+        return f" [{estimator}]"
+    return " [" + ", ".join(f"{key}={value!r}" for key, value in safe.items()) + "]"
+
+def _format_memory_limit_error(required_bytes: int, snapshot: ResourceSnapshot, ceiling: int,
+                               context: Optional[Mapping[str, object]] = None) -> str:
     if not snapshot.ram_known:
         return _memory_limit_template('memory_limit_unknown')
     reserve = _desktop_reserve(snapshot)
@@ -440,17 +477,19 @@ def _format_memory_limit_error(required_bytes: int, snapshot: ResourceSnapshot, 
         key = 'memory_limit_commit'
     else:
         key = 'memory_limit_desktop_reserve_zero' if physical_ceiling == 0 else 'memory_limit_physical'
+    suffix = _admission_context_suffix(_sanitize_admission_context(context))
     try:
-        return _memory_limit_template(key).format(**fields)
+        return _memory_limit_template(key).format(**fields) + suffix
     except (KeyError, ValueError, IndexError):
-        return _MEMORY_LIMIT_FALLBACKS[key].format(**fields)
+        return _MEMORY_LIMIT_FALLBACKS[key].format(**fields) + suffix
 
 _ADMISSION_BYTES_LIMIT = 10**15
 _ADMISSION_BYTE_FIELDS = frozenset((
     'required_bytes', 'available_ram_bytes', 'total_ram_bytes', 'available_commit_bytes',
     'process_commit_headroom_bytes', 'ram_ceiling'))
 
-def _memory_rejection_details(required_bytes, snapshot, ceiling):
+def _memory_rejection_details(required_bytes, snapshot, ceiling, context=None):
+    # Context keys live here and in the error message suffix only; report gates keep bytes.
     try:
         details: dict[str, Any] = {'resource_status': 'insufficient' if snapshot.ram_known else 'unknown'}
         values = {'required_bytes': required_bytes}
@@ -465,6 +504,8 @@ def _memory_rejection_details(required_bytes, snapshot, ceiling):
         if snapshot.ram_known:
             values['ram_ceiling'] = ceiling
         details.update({k: min(int(v), _ADMISSION_BYTES_LIMIT) for k, v in values.items() if v >= 0})
+        safe = _sanitize_admission_context(context)
+        details.update({k: v for k, v in safe.items() if k not in details})
     except Exception:
         return None
     try:
@@ -474,7 +515,8 @@ def _memory_rejection_details(required_bytes, snapshot, ceiling):
     return details
 
 def require_memory(required_bytes: int, snapshot: Optional[ResourceSnapshot] = None,
-                   user_limit: Optional[int] = None) -> int:
+                   user_limit: Optional[int] = None, *,
+                   context: Optional[Mapping[str, object]] = None) -> int:
     """Admit a known new allocation; return the RAM budget the stage may use."""
     if required_bytes < 0:
         raise ValueError("required_bytes must be nonnegative")
@@ -488,8 +530,8 @@ def require_memory(required_bytes: int, snapshot: Optional[ResourceSnapshot] = N
             return budget
         if ceiling > 0 and required_bytes <= ceiling:
             return max(1, int(required_bytes))
-    raise ResourceLimitError(_format_memory_limit_error(required_bytes, snapshot, ceiling),
-                             admission=_memory_rejection_details(required_bytes, snapshot, ceiling))
+    raise ResourceLimitError(_format_memory_limit_error(required_bytes, snapshot, ceiling, context),
+                             admission=_memory_rejection_details(required_bytes, snapshot, ceiling, context))
 
 def _adaptive_frame_ram_cap(snapshot: ResourceSnapshot) -> int:
     total_ram = getattr(snapshot, 'total_ram', 0) or 0
@@ -593,7 +635,9 @@ def plan_execution(workload: Workload, snapshot: Optional[ResourceSnapshot] = No
     capacity = cpu_capacity(snapshot, preference)
     ceiling = min(capacity, int(user_threads)) if user_threads is not None and user_threads > 0 else capacity
     fixed, per_worker = estimate_working_set(workload)
-    ram = require_memory(fixed + per_worker, snapshot, ram_budget_override)
+    ram = require_memory(fixed + per_worker, snapshot, ram_budget_override,
+                         context={'estimator': 'fusion_plan', 'method': workload.algorithm,
+                                  'frames': workload.frames})
     tasks = (workload.outer_tasks if workload.outer_tasks is not None
              else (ceiling if workload.block_size else max(1, workload.frames)))
     workers = 1 if workload.parallel_layer == "native" else min(ceiling, max(1, int(tasks)))
