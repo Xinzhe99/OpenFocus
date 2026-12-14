@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("PyQt6")
 cv2 = pytest.importorskip("cv2")
 
-from PyQt6.QtWidgets import QDialog, QWidget  # noqa: E402
+from PyQt6.QtWidgets import QDialog, QPushButton, QWidget  # noqa: E402
 
 from controllers.output_manager import OutputManager, OutputRecord  # noqa: E402
 from utils import watermark as wm  # noqa: E402
@@ -648,6 +648,7 @@ def test_numeric_controls_reserve_suffix_width(qapp, theme, font_delta):
         qapp.setStyleSheet(styles.get_theme_style(theme))
         dialog = WatermarkDialog(_DialogHost(source=_image()))
         dialog.show()
+        dialog.editor_tabs.setCurrentIndex(1)
         qapp.processEvents()
         for spin, slider, scale in ((dialog.size_spin, dialog.size_slider, 10),
                                     (dialog.opacity_spin, dialog.opacity_slider, 1),
@@ -696,6 +697,56 @@ def test_programmatic_text_updates_preview_and_apply(qapp):
     QTest.qWait(150)
     assert not dialog._ok_button.isEnabled()
     dialog.close()
+
+
+def test_watermark_scope_keeps_its_own_page_and_primary_apply(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from locales import trans
+
+    window = _DialogHost(source=_image())
+    dialog = WatermarkDialog(window)
+    try:
+        dialog.show()
+        qapp.processEvents()
+        titles = [dialog.editor_tabs.tabText(i) for i in range(dialog.editor_tabs.count())]
+        assert titles == [trans.t("label_group_text"), trans.t("label_group_look"),
+                          trans.t("watermark_section_targets")]
+        dialog.text_edit.setText("Creator")
+        for check in dialog.target_checks.values():
+            check.setChecked(False)
+        dialog._refresh_preview()
+        assert dialog.editor_tabs.currentIndex() == 2
+        assert not dialog._ok_button.isEnabled()
+        assert dialog.scope_summary.text() == "—"
+        dialog.target_checks["output"].setChecked(True)
+        dialog._refresh_preview()
+        assert dialog._ok_button.isEnabled()
+        assert dialog.scope_summary.text() == dialog.target_checks["output"].text()
+        assert dialog._ok_button.isDefault() and not any(
+            button.objectName() == "secondaryButton" and button.isDefault()
+            for button in dialog.findChildren(QPushButton))
+    finally:
+        dialog.close()
+
+
+def test_new_watermark_without_a_target_explains_why_apply_is_disabled(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from locales import trans
+
+    window = _DialogHost(source=_image())
+    dialog = WatermarkDialog(window)
+    try:
+        dialog.text_edit.setText('Creator')
+        for check in dialog.target_checks.values():
+            check.setChecked(False)
+        dialog._refresh_preview()
+        assert not dialog._ok_button.isEnabled()
+        assert dialog._error.text() == trans.t('watermark_choose_target')
+        dialog.target_checks['source'].setChecked(True)
+        dialog._refresh_preview()
+        assert dialog._ok_button.isEnabled() and not dialog._error.text()
+    finally:
+        dialog.close()
 
 
 def test_empty_text_keeps_apply_disabled(qapp):

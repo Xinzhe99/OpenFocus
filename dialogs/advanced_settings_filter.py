@@ -1,7 +1,31 @@
 """Filter the existing preference layouts without rebuilding their controls."""
 import unicodedata
 
-from PyQt6.QtWidgets import QAbstractButton, QFormLayout, QGridLayout, QLabel
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtWidgets import QAbstractButton, QComboBox, QFormLayout, QGridLayout, QLabel, QLineEdit
+
+from locales import trans
+
+
+class SettingsSearch(QLineEdit):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setProperty("controlId", "advanced_settings_search")
+        self.setAccessibleName(trans.t("settings_search"))
+        find = QKeySequence(QKeySequence.StandardKey.Find)
+        self.setPlaceholderText(f"{self.accessibleName()}  ·  {find.toString(QKeySequence.SequenceFormat.NativeText)}")
+        self.setMaxLength(256)
+        self.setClearButtonEnabled(True)
+        shortcut = QShortcut(find, parent)
+        shortcut.activated.connect(self.setFocus)
+        shortcut.activated.connect(self.selectAll)
+
+    def keyPressEvent(self, event):  # noqa: N802
+        if event.key() == Qt.Key.Key_Escape and self.text():
+            self.clear()
+        elif event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            super().keyPressEvent(event)
 
 
 def search_text(text):
@@ -20,6 +44,8 @@ def _row_text(widgets):
     for widget in widgets:
         if isinstance(widget, (QLabel, QAbstractButton)):
             yield widget.text()
+        elif isinstance(widget, QComboBox):
+            yield from (widget.itemText(i) for i in range(widget.count()))
         elif widget.layout() is not None:
             yield from (button.text() for button in widget.findChildren(QAbstractButton))
 

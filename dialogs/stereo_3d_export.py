@@ -212,14 +212,6 @@ class TurntableExportDialog(QDialog):
         self.format_combo = add_combo_row(
             form, "depth_3d_video_format", [(trans.t(f"depth_3d_video_format_{c}"), c) for c in self._FORMATS],
         )
-        self.motion_combo = add_combo_row(
-            form, "depth_3d_motion_mode",
-            [(trans.t(k), m) for k, m in (
-                ("depth_3d_motion_360", "turntable_360"),
-                ("depth_3d_motion_rock", "rock_25"),
-                ("depth_3d_motion_orbit_pitch", "orbit_pitch"),
-            )],
-        )
         self.res_combo = add_combo_row(
             form, "depth_3d_video_resolution",
             [("640 × 480", (640, 480)), ("800 × 600", (800, 600)),
@@ -228,13 +220,24 @@ class TurntableExportDialog(QDialog):
         )
         self.width_edit = _DimensionSpinBox(minimum=64, maximum=4096, step=2, decimals=0, value=800)
         self.height_edit = _DimensionSpinBox(minimum=64, maximum=4096, step=2, decimals=0, value=600)
+        for key, widget in (
+            ("depth_3d_video_width", self.width_edit), ("depth_3d_video_height", self.height_edit),
+        ):
+            form.addRow(trans.t(key), widget)
+        self.motion_combo = add_combo_row(
+            form, "depth_3d_motion_mode",
+            [(trans.t(k), m) for k, m in (
+                ("depth_3d_motion_360", "turntable_360"),
+                ("depth_3d_motion_rock", "rock_25"),
+                ("depth_3d_motion_orbit_pitch", "orbit_pitch"),
+            )],
+        )
         self.frames_spin = StepperSpinBox(minimum=12, maximum=360, step=6, value=48)
         self.fps_spin = StepperSpinBox(minimum=6, maximum=60, decimals=0, step=2, value=24)
         self.fps_spin.setSuffix(" FPS")
         for w in (self.width_edit, self.height_edit, self.fps_spin):
             w.setKeyboardTracking(True)
         for key, widget in (
-            ("depth_3d_video_width", self.width_edit), ("depth_3d_video_height", self.height_edit),
             ("depth_3d_video_frames", self.frames_spin), ("depth_3d_video_fps", self.fps_spin),
         ):
             form.addRow(trans.t(key), widget)

@@ -11,19 +11,19 @@ import numpy as np
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
 from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox, QFormLayout,
-    QGroupBox, QLabel, QLineEdit, QScrollArea, QSizePolicy,
-    QSlider, QSpinBox, QWidget,
+    QCheckBox, QComboBox, QDialog, QFontComboBox, QFormLayout, QLabel,
+    QLineEdit, QScrollArea, QSizePolicy, QSlider, QSpinBox, QTabWidget, QWidget,
 )
 
 from locales import trans
-from ui._qt_builders import make_button, make_group, make_hbox, make_vbox, set_confirmation_button_order
+from ui._qt_builders import make_button, make_group, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils import watermark
 from utils.design_tokens import SPACE
 from utils.frame_pixels import BoundedPreviewWorker, PREVIEW_MAX_SIDE
 from utils.image_utils import cv2_to_pixmap, to_display_uint8
 from utils.logging_setup import get_logger
+from widgets.annotation_editor import apply_buttons, editor_form, editor_page
 from widgets.magnifier_label import MagnifierLabel
 from widgets.preview_frame_slider import PreviewFrameSlider
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
@@ -57,17 +57,15 @@ class WatermarkDialog(QDialog):
         self._preview_timer.timeout.connect(self._refresh_preview)
 
         root = make_vbox(self, margins=(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["sm"]), spacing=SPACE["sm"])
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        form_host = QWidget()
-        form_col = make_vbox(form_host, margins=(0, 0, SPACE["xs"], 0), spacing=SPACE["sm"])
-        scroll.setWidget(form_host)
         workspace = WorkspaceSplitter()
-        workspace.addWidget(scroll)
+        self.editor_tabs = QTabWidget()
+        form_col = editor_page(self.editor_tabs, "label_group_text")
+        style_col = editor_page(self.editor_tabs, "label_group_look")
+        workspace.addWidget(self.editor_tabs)
         root.addWidget(workspace, 1)
         register_help_target(self, "watermark")
 
-        self._text_form = text_form = self._group(form_col, "watermark_section_text")
+        self._text_form = text_form = editor_form(form_col, "watermark_section_text")
         self.text_edit = QLineEdit(
             maxLength=watermark.MAX_TEXT_CHARS * 2,
             placeholderText=trans.t("watermark_text_placeholder"),
@@ -75,14 +73,12 @@ class WatermarkDialog(QDialog):
         )
         self.text_edit.setAccessibleName(trans.t("watermark_text"))
         self.text_edit.setToolTip(trans.t("watermark_text_hint"))
-        text_form.addRow(trans.t("watermark_text"), self.text_edit)
+        text_form.addRow(self.text_edit)
 
         from widgets.exif_macro_bar import ExifMacroChipBar, create_macro_preview_label
 
         self.macro_bar = ExifMacroChipBar(self.text_edit, parent=self)
         self.macro_preview_label = create_macro_preview_label(self)
-        text_form.addRow(self.macro_bar)
-        text_form.addRow(self.macro_preview_label)
 
         self.copyright_check = QCheckBox(trans.t("watermark_copyright"))
         self.copyright_check.setAccessibleName(trans.t("watermark_copyright"))
@@ -95,7 +91,10 @@ class WatermarkDialog(QDialog):
         )
         text_form.addRow(trans.t("watermark_copyright_position"), self.copyright_position_combo)
 
-        targets = self._group(form_col, "watermark_section_targets")
+        text_form.addRow(self.macro_bar)
+        text_form.addRow(self.macro_preview_label)
+        scope_col = editor_page(self.editor_tabs, "watermark_section_targets")
+        targets = editor_form(scope_col, "watermark_section_targets")
         targets_tip = "\n".join(trans.t(k) for k in (
             "watermark_target_hint", "watermark_export_hint", "watermark_derived_exports_hint",
         ))
@@ -111,7 +110,10 @@ class WatermarkDialog(QDialog):
             self.target_checks[target] = check
             targets.addRow(check)
 
-        appearance = self._group(form_col, "watermark_section_appearance")
+        scope_hint = QLabel(trans.t("watermark_target_hint"), wordWrap=True, objectName="mutedLabel")
+        targets.addRow(scope_hint)
+
+        appearance = editor_form(style_col, "watermark_section_appearance")
         for prefix, mn, mx, default, scale, dec, suffix, nkey, tkey, tip_only in (
             ("size", watermark.MIN_SIZE_PERCENT, watermark.MAX_SIZE_PERCENT,
              watermark.DEFAULT_SIZE_PERCENT, 10, 1, "%", "watermark_size", None, False),
@@ -150,8 +152,7 @@ class WatermarkDialog(QDialog):
         appearance.addRow(trans.t("watermark_density"), self.density_combo)
 
         self.reset_button = make_button(trans.t("watermark_reset_defaults"), self._reset_defaults, auto_default=False)
-        appearance.addRow(self.reset_button)
-        form_col.addStretch()
+        style_col.addWidget(self.reset_button, 0, Qt.AlignmentFlag.AlignLeft)
 
         preview_scroll = QScrollArea(widgetResizable=True)
         preview_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -159,10 +160,14 @@ class WatermarkDialog(QDialog):
         preview_scroll.setWidget(preview_box)
         workspace.addWidget(preview_scroll)
 
-        picker = self._form_layout()
+        picker = QFormLayout()
+        picker.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        picker.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         preview_col.addLayout(picker)
         self.preview_target_combo = self._make_combo(_TARGET_SPECS, "watermark_preview_target")
         picker.addRow(trans.t("watermark_preview_target"), self.preview_target_combo)
+        self.scope_summary = QLabel(wordWrap=True, objectName="mutedLabel")
+        picker.addRow(trans.t("watermark_section_targets"), self.scope_summary)
 
         self.output_combo = QComboBox(minimumContentsLength=14)
         self.output_combo.setAccessibleName(trans.t("watermark_target_output"))
@@ -191,8 +196,6 @@ class WatermarkDialog(QDialog):
         navigation.addStretch()
         navigation.addWidget(fit)
         navigation.addWidget(actual)
-        preview_col.addLayout(navigation)
-
         self.preview_lbl = MagnifierLabel(parent=self)
         self.preview_lbl.sourceRegionRequested.connect(self._request_region)
         self.preview_lbl.sourceRegionsReleased.connect(self._release_regions)
@@ -202,6 +205,7 @@ class WatermarkDialog(QDialog):
         preview_col.addWidget(self.preview_lbl, 1)
         self.frame_slider = PreviewFrameSlider(self.frame_index, self.prev_button, self.next_button)
         preview_col.addWidget(self.frame_slider)
+        preview_col.addLayout(navigation)
 
         self.header, self.preview_meta, self.font_note, self.baked_note = [
             self._muted_label(preview_col, txt) for txt in (self._header_text(), "", "", "")
@@ -209,21 +213,7 @@ class WatermarkDialog(QDialog):
         self._error = QLabel("", wordWrap=True, objectName="errorLabel")
         root.addWidget(self._error)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        set_confirmation_button_order(buttons)
-        buttons.setObjectName("dialogButtonBar")
-        buttons.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        buttons.setContentsMargins(SPACE["sm"], SPACE["xs"], SPACE["sm"], SPACE["xs"])
-        self._ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self._ok_button.setText(trans.t("label_apply_close"))
-        self._ok_button.setObjectName("primaryButton")
-        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
-        cancel_btn.setText(trans.t("btn_cancel"))
-        cancel_btn.setObjectName("secondaryButton")
-        buttons.accepted.connect(self._save_and_accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-        self._ok_button.setDefault(True)
+        self._ok_button = apply_buttons(root, self._save_and_accept, self.reject)
 
         self._rebuild_output_combo()
         self._apply_record = record = self._selected_record()
@@ -254,19 +244,6 @@ class WatermarkDialog(QDialog):
         workspace.fit_dialog(880, 670)
         self._initializing = False
         self._preview_target_changed()
-
-    @staticmethod
-    def _form_layout(box=None):
-        form = QFormLayout(box) if box is not None else QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        return form
-
-    @classmethod
-    def _group(cls, column, title_key):
-        box = QGroupBox(trans.t(title_key))
-        column.addWidget(box)
-        return cls._form_layout(box)
 
     @staticmethod
     def _make_combo(items, name_key, tip_key=None):
@@ -660,6 +637,9 @@ class WatermarkDialog(QDialog):
         self._sync_preview_navigation(reset=reset_navigation)
         self.font_note.clear()
         self._error.clear()
+        targets = self._checked_targets()
+        if not targets and not self._committed_targets and self.editor_tabs.currentIndex() != 2:
+            self.editor_tabs.setCurrentIndex(2)
         exif_meta = self._preview_exif_meta()
         if hasattr(self, "macro_bar"):
             self.macro_bar.update_sample_meta(exif_meta)
@@ -674,7 +654,14 @@ class WatermarkDialog(QDialog):
                 self.macro_preview_label.hide()
 
         targets = self._checked_targets()
-        self._ok_button.setEnabled(not targets and bool(self._committed_targets))
+        self.scope_summary.setText(", ".join(self.target_checks[name].text() for name in targets) or "—")
+        removing = not targets and bool(self._committed_targets)
+        self._ok_button.setText(trans.t("menu_watermark_remove" if removing else "label_apply_close"))
+        self._ok_button.setEnabled(removing)
+        if not targets and not removing:
+            self._error.setText(trans.t("watermark_choose_target"))
+        elif targets and raw_text and not raw_text.strip():
+            self._error.setText(trans.t("watermark_text_empty"))
         cfg = None
         if targets and raw_text.strip():
             try:

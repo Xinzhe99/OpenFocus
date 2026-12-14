@@ -1084,6 +1084,7 @@ Exitcodes: `0` succes, `1` verwerkingsfout, `2` gebruiksfout. `python main.py --
 | `Ctrl+T` | Resultaat retoucheren |
 | `Ctrl+M` | Dieptekaart |
 | `Ctrl+E` | Veegvergelijking in-/uitschakelen |
+| `Ctrl+K` | Opdracht zoeken |
 | `Ctrl+Shift+B` | Batchverwerking |
 | `Ctrl+Z` / `Ctrl+Y` | Ongedaan maken / opnieuw uitvoeren (stapelbewerkingen) |
 

@@ -212,15 +212,15 @@ class HtmlAnimationDialog(QDialog):
         self.fps_spin.setSuffix(" FPS")
         form.addRow(trans.t("html_anim_fps"), self.fps_spin)
 
-        self.title_edit = QLineEdit(default_title or "OpenFocus Interactive Focus Stack")
-        form.addRow(trans.t("html_anim_title_label"), self.title_edit)
-
         self.ping_pong_chk = QCheckBox(trans.t("html_anim_ping_pong"), checked=True)
         self.include_fused_chk = QCheckBox(trans.t("html_anim_include_fused"), checked=bool(has_fused))
         self.include_fused_chk.setEnabled(bool(has_fused))
         self.footer_chk = QCheckBox(trans.t("html_anim_show_footer"), checked=True)
-        for chk in (self.ping_pong_chk, self.include_fused_chk, self.footer_chk):
-            form.addRow("", chk)
+        form.addRow("", self.ping_pong_chk)
+        form.addRow("", self.include_fused_chk)
+        self.title_edit = QLineEdit(default_title or "OpenFocus Interactive Focus Stack")
+        form.addRow(trans.t("html_anim_title_label"), self.title_edit)
+        form.addRow("", self.footer_chk)
 
         self.frame_count, self.size_estimate = QLabel(), QLabel()
         for lbl in (self.frame_count, self.size_estimate):

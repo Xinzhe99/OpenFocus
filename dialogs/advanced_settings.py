@@ -4,8 +4,7 @@ from __future__ import annotations
 import os
 import threading
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QThreadPool, Qt, pyqtSignal
-from PyQt6.QtGui import QKeySequence, QShortcut
+from PyQt6.QtCore import QPoint, QRect, QThreadPool, Qt, pyqtSignal
 import PyQt6.QtWidgets as _qt_widgets
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
@@ -24,7 +23,7 @@ from core.algorithms import (
 )
 from core.frame_storage import configure_storage_directory, restore_storage_directory
 from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
-from dialogs.advanced_settings_filter import SettingsFilter
+from dialogs.advanced_settings_filter import SettingsFilter, SettingsSearch
 from dialogs.advanced_settings_profile import (
     PORTABLE_FIELDS, REG_WIDTH_MAX, REG_WIDTH_MIN, ProfileError,
     ProfileIO, ProfileSignals, validate_tile_values,
@@ -96,7 +95,7 @@ _FIELD_SPECS = (
 
 def _section(parent_layout, title=None) -> QFormLayout:
     if title:
-        head = QLabel(title)
+        head = QLabel(title, objectName="settingsSection")
         font = head.font()
         font.setBold(True)
         head.setFont(font)
@@ -122,7 +121,7 @@ def _note(parent_layout, text: str) -> QLabel:
 
 
 def _disclosure(layout, title, control_id, content):
-    button = QToolButton()
+    button = QToolButton(objectName="paramDisclosureButton")
     button.setText(title)
     button.setProperty("controlId", control_id)
     button.setCheckable(True)
@@ -160,17 +159,10 @@ class AdvancedSettingsDialog(QDialog):
         self._gallery_cache_cleared.connect(self._on_gallery_cache_cleared, Qt.ConnectionType.QueuedConnection)
         self._dev_key_verify_finished.connect(self._on_dev_key_verify_finished, Qt.ConnectionType.QueuedConnection)
         self.setWindowTitle(trans.t("advanced_settings_title"))
-        self.resize(min(700, self.screen().availableGeometry().width()), 400)
+        self.resize(min(780, self.screen().availableGeometry().width() - 24), 400)
 
         root = make_vbox(self)
-        self.settings_search = QLineEdit()
-        self.settings_search.setProperty("controlId", "advanced_settings_search")
-        self.settings_search.setAccessibleName(trans.t("settings_search"))
-        self.settings_search.setPlaceholderText(trans.t("settings_search"))
-        self.settings_search.setMaxLength(256)
-        self.settings_search.setClearButtonEnabled(True)
-        self.settings_search.installEventFilter(self)
-        QShortcut(QKeySequence.StandardKey.Find, self).activated.connect(self.settings_search.setFocus)
+        self.settings_search = SettingsSearch(self)
         root.addWidget(self.settings_search)
 
         self.tabs = QTabWidget()
@@ -204,7 +196,7 @@ class AdvancedSettingsDialog(QDialog):
         self.tabs.addTab(self._developer_scroll_page, trans.t("developer_options_tab"))
         self._initial_fields = self._field_values()
 
-        self._no_search_results = QLabel(trans.t("settings_search_empty"), self.tabs)
+        self._no_search_results = QLabel(trans.t("search_empty"), self.tabs)
         self._no_search_results.setObjectName("mutedLabel")
         self._no_search_results.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._no_search_results.setWordWrap(True)
@@ -343,12 +335,6 @@ class AdvancedSettingsDialog(QDialog):
             widget.setProperty("controlId", control_id)
         return widget
 
-    def eventFilter(self, watched, event):
-        if (watched is self.settings_search and event.type() == QEvent.Type.KeyPress
-                and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)):
-            return True
-        return super().eventFilter(watched, event)
-
     def _refresh_active_filter(self, *_args):
         if self._filters:
             self._refresh_filter()
@@ -368,6 +354,13 @@ class AdvancedSettingsDialog(QDialog):
                     page_filter.apply("", "")
                 self._filters.clear()
                 self._filter_matches.clear()
+            matches = [i for i in range(self.tabs.count()) if self._filter_matches.get(self.tabs.widget(i))]
+            for i in matches:
+                self.tabs.setTabVisible(i, True)
+            if matches and self.tabs.currentIndex() not in matches:
+                self.tabs.setCurrentIndex(matches[0])
+            for i in range(self.tabs.count()):
+                self.tabs.setTabVisible(i, not matches or i in matches)
         finally:
             self._filtering = False
         self._sync_search_feedback()
@@ -502,7 +495,7 @@ class AdvancedSettingsDialog(QDialog):
         if (overflow := self.frameGeometry().bottom() - available.bottom()) > 0:
             self.move(self.x(), max(available.top(), self.y() - overflow))
 
-    def _build_general(self, page_lay):
+    def _build_optional_and_privacy(self, page_lay):
         w = self.window_main
         analytics = getattr(w, "usage_analytics", None)
         optional_features = _section(page_lay, trans.t("adv_optional_features"))
@@ -527,6 +520,8 @@ class AdvancedSettingsDialog(QDialog):
             control_id="chk_usage", tooltip_key="usage_disclosure", help_topic="adv_privacy", form=privacy,
         )
 
+    def _build_general(self, page_lay):
+        w = self.window_main
         storage = _section(page_lay, trans.t("advanced_working_storage"))
         self.storage_directory, _ = self._path_row(
             getattr(w, "storage_directory", ""), placeholder=trans.t("advanced_storage_default"),
@@ -617,10 +612,11 @@ class AdvancedSettingsDialog(QDialog):
         )
         register_help_target(self.btn_open_raw_develop, "adv_raw_decode")
         raw_section.addRow("", self.btn_open_raw_develop)
+        self._build_optional_and_privacy(page_lay)
 
     def _build_fusion(self, page_lay):
         w = self.window_main
-        perf = _section(page_lay)
+        perf = _section(page_lay, trans.t("advanced_tab_performance"))
         self.combo_resources = self._combo(
             ((m, f"advanced_resource_{m}") for m in ("balanced", "responsive", "maximum")),
             getattr(w, "resource_preference", "balanced"), tooltip_key="advanced_resource_hint",
@@ -634,6 +630,7 @@ class AdvancedSettingsDialog(QDialog):
             1, 16, 1, getattr(w, "ai_batch_size", 2), control_id="spin_batch_size",
             help_topic="adv_resources", form=perf, label_key="action_ai_batch_settings",
         )
+        _note(page_lay, trans.t("advanced_resource_hint"))
         self.tile_status = _note(page_lay, "")
         self.tile_status.setProperty("controlId", "effective_tiling_status")
         register_help_target(self.tile_status, "tiles")
@@ -691,7 +688,7 @@ class AdvancedSettingsDialog(QDialog):
         from ui.algorithm_combo import alignment_label
 
         w = self.window_main
-        reg = _section(page_lay)
+        reg = _section(page_lay, trans.t("advanced_tab_registration"))
         self.spin_reg_width = self._spin(REG_WIDTH_MIN, REG_WIDTH_MAX, 64, getattr(w, "reg_downscale_width", 1024),
                                          tooltip_key="parameter_help_registration_width")
         self.spin_reg_width.setMinimumWidth(max(126, self.spin_reg_width.minimumSizeHint().width()))
@@ -736,7 +733,7 @@ class AdvancedSettingsDialog(QDialog):
 
     def _build_startup(self, page_lay):
         w, manager = self.window_main, getattr(self.window_main, "update_manager", None)
-        other = _section(page_lay)
+        other = _section(page_lay, trans.t("advanced_tab_other").replace("&&", "&"))
         self.chk_restore = self._checkbox("action_restore_last_stack", checked=getattr(w, "restore_last_stack", False),
                                           help_topic="adv_startup", form=other)
         self.chk_ask_scale = self._checkbox("action_ask_load_scale", checked=getattr(w, "ask_load_scale", True),

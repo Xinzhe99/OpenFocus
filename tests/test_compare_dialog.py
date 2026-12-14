@@ -1239,7 +1239,12 @@ def test_full_candidate_display_is_bounded_and_deselection_releases_it(dialog, q
     assert canvas.can_show_full()
     assert canvas._pixmap.width() <= round(canvas.width() * canvas.devicePixelRatioF())
     assert canvas._pixmap.height() <= round(canvas.height() * canvas.devicePixelRatioF())
+    dialog._select_method('openfocus_a')
+    assert dialog.btn_adopt_output.isVisible()
+    dialog.inspect_button.click()
     dialog._checks['openfocus_a'].setChecked(False)
+    assert dialog.empty_results.isVisible() and not dialog.btn_run.isEnabled()
+    assert not dialog.btn_adopt_output.isVisible() and not dialog.candidate_hint.isVisible()
     assert 'openfocus_a' not in dialog._results
     assert 'openfocus_a' not in dialog._full_results
     assert canvas._pixmap is None

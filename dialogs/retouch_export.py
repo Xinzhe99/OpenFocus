@@ -8,7 +8,7 @@ from PyQt6.QtCore import QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QDialog, QLabel, QProgressBar
 
 from locales import trans
-from ui._qt_builders import make_button, make_hbox, make_vbox
+from ui._qt_builders import button_bar, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.file_modes import apply_destination_mode
 
@@ -132,14 +132,17 @@ class MissingDataExportDialog(QDialog):
         self.progress.setRange(0, len(targets))
         self.progress.setTextVisible(False)
         self.count = QLabel(f"0 / {len(targets)}")
+        self.count.setObjectName("mutedLabel")
         row.addWidget(self.progress, 1)
         row.addWidget(self.count)
         layout.addLayout(row)
 
-        self.cancel_button = make_button(
-            trans.t("btn_cancel"), self.reject, control_id="retouch_map_export_cancel",
-        )
-        layout.addWidget(self.cancel_button)
+        btn_row, (self.cancel_button,) = button_bar((
+            (trans.t("btn_cancel"), self.reject, {
+                "object_name": "secondaryButton", "parent": self, "control_id": "retouch_map_export_cancel",
+            }),
+        ))
+        layout.addLayout(btn_row)
         register_help_target(self, "retouch_export")
 
         self.worker = _MissingDataExportWorker(image, missing, targets, self)

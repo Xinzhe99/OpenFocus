@@ -11,7 +11,7 @@ import PyQt6.QtWidgets as _qt_widgets
 from PyQt6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QLabel, QLineEdit,
     QListView, QListWidget, QListWidgetItem, QRadioButton, QScrollArea,
-    QSizePolicy, QSlider, QSpinBox, QSplitter, QTabWidget, QTreeWidget,
+    QSizePolicy, QSplitter, QTabWidget, QTreeWidget,
     QTreeWidgetItem, QWidget,
 )
 
@@ -21,6 +21,7 @@ from core.algorithms import (
     registration_parameter_specs, resolve_fusion_parameters,
 )
 from core.video_import import SUPPORTED_VIDEO_FORMATS, is_video_file
+from dialogs import batch_controls
 from locales import trans
 from ui._qt_builders import button_bar, labeled_row, make_button, make_group, make_hbox, make_vbox
 from ui.algorithm_combo import apply_method_availability, fill_alignment_combo, fill_fusion_combo, selected_item_enabled
@@ -80,59 +81,6 @@ def _set_checked_silent(widget, checked: bool) -> None:
 
 def _write_error(target: str) -> str:
     return f"{trans.t('msg_save_failed_info_write')}\n{target}"
-
-
-def _lbl(text: str = "", *, obj: Optional[str] = "mutedLabel", wrap: bool = False, visible: bool = True, tip_key: Optional[str] = None) -> QLabel:
-    lbl = QLabel(text)
-    if obj:
-        lbl.setObjectName(obj)
-    if wrap:
-        lbl.setWordWrap(True)
-    if tip_key:
-        lbl.setToolTip(trans.t(tip_key))
-    if not visible:
-        lbl.hide()
-    return lbl
-
-
-def _make_checkable(cls, text_key: str, slot=None, *, checked: bool = False, tooltip_key: str | None = None):
-    w = cls(trans.t(text_key))
-    if checked:
-        w.setChecked(True)
-    if tooltip_key:
-        w.setToolTip(trans.t(tooltip_key))
-    if slot is not None:
-        w.toggled.connect(slot)
-    return w
-
-
-def _make_spin(lo: int, hi: int, val: int, *, suffix: str = "", slot=None, tooltip_key: str | None = None) -> QSpinBox:
-    spin = QSpinBox()
-    spin.setRange(lo, hi)
-    spin.setKeyboardTracking(False)
-    spin.setValue(val)
-    if suffix:
-        spin.setSuffix(suffix)
-    if tooltip_key:
-        spin.setToolTip(trans.t(tooltip_key))
-    if slot is not None:
-        spin.valueChanged.connect(slot)
-    return spin
-
-
-def _pct_slider(lo: int, hi: int, val: int, *, step: int = 1, page: int = 10, width: Optional[int] = None, tip_key: Optional[str] = None) -> tuple[QSlider, QLabel]:
-    slider = QSlider(Qt.Orientation.Horizontal)
-    slider.setRange(lo, hi)
-    slider.setSingleStep(step)
-    slider.setPageStep(page)
-    slider.setValue(val)
-    if width is not None:
-        slider.setFixedWidth(width)
-    if tip_key:
-        slider.setToolTip(trans.t(tip_key))
-    val_lbl = QLabel(f"{val}%")
-    slider.valueChanged.connect(lambda v: val_lbl.setText(f"{v}%"))
-    return slider, val_lbl
 
 
 def _add_all(layout, *widgets) -> None:
@@ -208,7 +156,7 @@ class BatchProcessingDialog(QDialog):
 
     def _add_checkables(self, layout, cls, specs) -> None:
         for attr, key, slot, checked, tip in specs:
-            w = _make_checkable(cls, key, slot, checked=checked, tooltip_key=tip)
+            w = batch_controls.make_checkable(cls, key, slot, checked=checked, tooltip_key=tip)
             setattr(self, attr, w)
             layout.addWidget(w)
 
@@ -244,7 +192,7 @@ class BatchProcessingDialog(QDialog):
         sources = QWidget()
         layout = make_vbox(sources, margins=(14, 10, 10, 10))
         split.addWidget(self._settings_page(sources))
-        settings_tabs = QTabWidget()
+        settings_tabs = self.settings_tabs = QTabWidget()
         split.addWidget(settings_tabs)
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 1)
@@ -266,8 +214,9 @@ class BatchProcessingDialog(QDialog):
         self.path_input.returnPressed.connect(self.add_path_from_field)
         self.btn_add_folder = make_button(trans.t('batch_btn_add'), self.add_folders)
         self.btn_add_videos = make_button(trans.t('batch_btn_add_videos'), self.add_videos)
+        self.path_input.setAccessibleName(trans.t('batch_stack_folders'))
+        folder_lay.addWidget(self.path_input)
         add_row = make_hbox()
-        add_row.addWidget(self.path_input, 1)
         _add_all(add_row, self.btn_add_folder, self.btn_add_videos)
         folder_lay.addLayout(add_row)
         self.folder_list = QListWidget()
@@ -275,9 +224,12 @@ class BatchProcessingDialog(QDialog):
         self.folder_list.setIconSize(QSize(60, 60))
         self.folder_list.setAcceptDrops(False)
         self.setAcceptDrops(True)
-        self._folder_list_placeholder = _lbl(trans.t('batch_no_folders'), wrap=True)
+        self._folder_list_placeholder = batch_controls.label(trans.t('batch_no_folders'), wrap=True)
         self._folder_list_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._folder_list_placeholder.setContentsMargins(12, 12, 12, 12)
+        self._folder_list_placeholder.setObjectName('batchDropArea')
+        self._folder_list_placeholder.setMinimumHeight(96)
+        self._folder_list_placeholder.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         _add_all(folder_lay, self.folder_list, self._folder_list_placeholder)
         self._update_folder_placeholder()
         self.remove_folder_btn = make_button(trans.t('batch_btn_remove'), self.remove_selected_folders, enabled=False)
@@ -286,7 +238,7 @@ class BatchProcessingDialog(QDialog):
             sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             sc.activated.connect(self.remove_folder_btn.click)
         self.folder_list.itemSelectionChanged.connect(lambda: self.remove_folder_btn.setEnabled(bool(self.folder_list.selectedItems())))
-        self._thumbnail_status_label = _lbl(visible=False)
+        self._thumbnail_status_label = batch_controls.label(visible=False)
         remove_row = make_hbox()
         remove_row.addWidget(self._thumbnail_status_label)
         remove_row.addStretch()
@@ -295,7 +247,7 @@ class BatchProcessingDialog(QDialog):
 
         self.single_folder_group, single_lay = make_group(trans.t('batch_single_split_settings'))
         self.single_folder_group.setVisible(False)
-        self.single_folder_path_label = _lbl(trans.t('batch_folder_none'), wrap=True)
+        self.single_folder_path_label = batch_controls.label(trans.t('batch_folder_none'), wrap=True)
         single_lay.addWidget(self.single_folder_path_label)
         self.split_method_combo = QComboBox()
         for label_key, mode_id in _SPLIT_METHODS:
@@ -304,7 +256,7 @@ class BatchProcessingDialog(QDialog):
         self.split_method_combo.currentIndexChanged.connect(self.on_split_method_changed)
         split_row, _ = labeled_row(trans.t('batch_split_method'), self.split_method_combo)
         single_lay.addLayout(split_row)
-        self.adaptive_hint_label = _lbl(trans.t('batch_adaptive_hint'), wrap=True, visible=False)
+        self.adaptive_hint_label = batch_controls.label(trans.t('batch_adaptive_hint'), wrap=True, visible=False)
         self.param_row_widget = QWidget()
         param_lay = make_hbox(self.param_row_widget, margins=0)
         self.param_label = QLabel(trans.t('batch_images_per_stack'))
@@ -315,15 +267,15 @@ class BatchProcessingDialog(QDialog):
         self.param_unit_label = QLabel(trans.t('batch_unit_images'))
         _add_all(param_lay, self.param_label, self.param_spinbox, self.param_unit_label)
         param_lay.addStretch()
-        self.preview_label = _lbl(trans.t('batch_preview_default'), wrap=True)
-        self._stack_import_status_label = _lbl(visible=False)
+        self.preview_label = batch_controls.label(trans.t('batch_preview_default'), wrap=True)
+        self._stack_import_status_label = batch_controls.label(visible=False)
         self.btn_add_single_folder = make_button(trans.t('batch_btn_select_split'), self.add_single_folder)
         _add_all(single_lay, self.adaptive_hint_label, self.param_row_widget, self.preview_label, self._stack_import_status_label, self.btn_add_single_folder)
 
         self.ome_group, ome_lay = make_group(trans.t('batch_ome_sources'))
         self.ome_group.hide()
         self.ome_group.setToolTip(trans.t('batch_ome_grouping_hint'))
-        self.ome_summary = _lbl(trans.t('batch_ome_empty'), wrap=True)
+        self.ome_summary = batch_controls.label(trans.t('batch_ome_empty'), wrap=True)
         self.ome_list = QTreeWidget()
         self.ome_list.setHeaderLabels((trans.t('batch_ome_source_column'), trans.t('batch_ome_group_column')))
         self.ome_list.setColumnWidth(0, 175)
@@ -356,7 +308,7 @@ class BatchProcessingDialog(QDialog):
         self.format_combo.setToolTip(trans.t('export_depth_hint'))
         self.format_combo.currentTextChanged.connect(self.on_format_changed)
         self.quality_label = QLabel(trans.t('batch_quality_label'))
-        self.quality_slider, self.quality_value_label = _pct_slider(0, 100, 100, width=150)
+        self.quality_slider, self.quality_value_label = batch_controls.percent_slider(0, 100, 100, width=150)
         self.quality_value_label.setFixedWidth(40)
         self.quality_layout = make_hbox()
         for w in (self.quality_label, self.quality_slider, self.quality_value_label):
@@ -368,11 +320,11 @@ class BatchProcessingDialog(QDialog):
         fmt_row.addLayout(self.quality_layout)
         fmt_row.addStretch()
         fmt_card_lay.addLayout(fmt_row)
-        self.depth_hint = _lbl(trans.t('export_depth_hint'), wrap=True, visible=False)
+        self.depth_hint = batch_controls.label(trans.t('export_depth_hint'), wrap=True, visible=False)
         fmt_card_lay.addWidget(self.depth_hint)
 
         location_card, loc_lay = make_group(trans.t('batch_output_location'), spacing=8)
-        self.rb_subfolder = _make_checkable(QRadioButton, 'batch_out_subfolder', self.on_output_option_changed, checked=True)
+        self.rb_subfolder = batch_controls.make_checkable(QRadioButton, 'batch_out_subfolder', self.on_output_option_changed, checked=True)
         loc_lay.addWidget(self.rb_subfolder)
         self.subfolder_name = QLineEdit("OpenFocus_Output")
         self.subfolder_controls = self._indented_row(loc_lay, QLabel(trans.t('batch_subfolder_name')), self.subfolder_name)
@@ -384,8 +336,8 @@ class BatchProcessingDialog(QDialog):
         self.browse_btn = make_button(trans.t('batch_btn_browse'), self.browse_output_folder)
         self.custom_folder_controls = self._indented_row(loc_lay, self.custom_folder_path, self.browse_btn, visible=False)
         self._save_aligned_pref = False
-        self.save_aligned_cb = _make_checkable(QCheckBox, 'batch_save_aligned', self._remember_save_aligned, tooltip_key='batch_save_aligned_hint')
-        self.save_aligned_note = _lbl(wrap=True, visible=False)
+        self.save_aligned_cb = batch_controls.make_checkable(QCheckBox, 'batch_save_aligned', self._remember_save_aligned, tooltip_key='batch_save_aligned_hint')
+        self.save_aligned_note = batch_controls.label(wrap=True, visible=False)
         _add_all(loc_lay, self.save_aligned_cb, self.save_aligned_note)
         _add_all(output_lay, format_card, location_card)
 
@@ -401,7 +353,7 @@ class BatchProcessingDialog(QDialog):
         for key, combo in (('group_fusion', self.fusion_combo), ('group_registration', self.align_combo)):
             r, _ = labeled_row(trans.t(key), combo)
             m_lay.addLayout(r)
-        self.params_rule = _lbl(trans.t('batch_section_params'), obj="sectionRule")
+        self.params_rule = batch_controls.label(trans.t('batch_section_params'), obj="sectionRule")
         f = self.params_rule.font()
         f.setBold(True)
         self.params_rule.setFont(f)
@@ -423,9 +375,9 @@ class BatchProcessingDialog(QDialog):
             ('chk_base_correct', 'chk_base_correct', None, False, 'chk_base_correct_hint'),
         ))
         post_card, post_lay = make_group(trans.t('batch_options_postprocess'), spacing=8)
-        self.chk_sharpen_output = _make_checkable(QCheckBox, 'chk_sharpen_output', self._sync_sharpen_strength, tooltip_key='chk_sharpen_output_hint')
+        self.chk_sharpen_output = batch_controls.make_checkable(QCheckBox, 'chk_sharpen_output', self._sync_sharpen_strength, tooltip_key='chk_sharpen_output_hint')
         post_lay.addWidget(self.chk_sharpen_output)
-        self.sharpen_strength_spin = _make_spin(0, MAX_SHARPEN_STRENGTH, DEFAULT_SHARPEN_STRENGTH, suffix='%')
+        self.sharpen_strength_spin = batch_controls.make_spin(0, MAX_SHARPEN_STRENGTH, DEFAULT_SHARPEN_STRENGTH, suffix='%')
         strength_label = QLabel(trans.t('render_sharpen_strength'))
         strength_label.setBuddy(self.sharpen_strength_spin)
         self.sharpen_strength_row = self._indented_row(post_lay, strength_label, self.sharpen_strength_spin, stretch=True)
@@ -440,13 +392,29 @@ class BatchProcessingDialog(QDialog):
         self._fusion_has_specs = self._registration_has_specs = False
         self._sync_registration_controls()
         self._sync_method_controls()
-        for widget, key in ((self.options_group, 'batch_section_method'), (output_group, 'batch_output_group'), (advanced, 'batch_section_options')):
-            settings_tabs.addTab(self._settings_page(widget), trans.t(key))
+        settings_tabs.addTab(self._settings_page(self.options_group), trans.t('batch_section_method'))
+        self.output_page = self._settings_page(output_group)
+        settings_tabs.addTab(self.output_page, trans.t('batch_output_group'))
+        settings_tabs.addTab(self._settings_page(advanced), trans.t('batch_section_options'))
 
         btn_lay, (_cancel_btn, self.btn_start) = button_bar((
             (trans.t('batch_btn_cancel'), self.reject),
             (trans.t('batch_btn_start'), self.start_batch_processing, {"object_name": "primaryButton"}),
-        ), margins=(14, 8, 14, 10))
+        ), margins=(14, 8, 14, 10), stretch_before=False)
+        from ui.right_panel import ElidingButton
+        self.output_summary = ElidingButton()
+        self.output_summary.setAutoDefault(False)
+        self.output_summary._auto_tooltip = False
+        self.output_summary.setProperty('controlId', 'batch_output_summary')
+        self.output_summary.clicked.connect(self._show_output_settings)
+        btn_lay.insertWidget(0, self.output_summary, 1)
+        # Lambdas keep the settings alive: bound-slot receivers of this method were
+        # collected once the method returned, so later edits never reached the summary.
+        for signal in (self.format_combo.currentTextChanged, self.subfolder_name.textChanged,
+                       self.custom_folder_path.textChanged, self.rb_subfolder.toggled,
+                       self.rb_same_folder.toggled, self.rb_custom_folder.toggled):
+            signal.connect(lambda *_args: self._refresh_output_summary())
+        self._refresh_output_summary()
         bar_w = QWidget()
         bar_w.setLayout(btn_lay)
         bar_w.setObjectName("dialogButtonBar")
@@ -459,6 +427,7 @@ class BatchProcessingDialog(QDialog):
             (self.rb_ome_tiff, 'batch_ome'), (self.ome_group, 'batch_ome'),
             (self.split_method_combo, "batch_split"), (self.single_folder_group, "batch_split"),
             (self.folder_group, "batch_folders"), (self.format_combo, "batch_output_format"),
+            (self.output_summary, "batch_output_format"),
             (format_card, "batch_output_format"), (location_card, "batch_output_format"),
             (self.save_aligned_cb, "batch_output_format"), (method_card, "batch_methods"),
             (self.fusion_combo, "batch_methods"), (self.align_combo, "batch_methods"), (self.chk_grouping, "batch_grouping"),
@@ -473,21 +442,21 @@ class BatchProcessingDialog(QDialog):
         self._hidden_legacy_controls = QWidget(self)
         self._hidden_legacy_controls.hide()
         leg_lay = make_vbox(self._hidden_legacy_controls)
-        self.downscale_label = _lbl(trans.t('batch_downscale'), obj=None, tip_key='batch_downscale_hint')
-        self.downscale_slider, self.downscale_value = _pct_slider(20, 100, 100, step=5, page=10, tip_key='batch_downscale_hint')
+        self.downscale_label = batch_controls.label(trans.t('batch_downscale'), obj=None, tip_key='batch_downscale_hint')
+        self.downscale_slider, self.downscale_value = batch_controls.percent_slider(20, 100, 100, step=5, page=10, tip_key='batch_downscale_hint')
         self._grouping_pref, self._group_overlap_preference = False, 1
-        self.chk_grouping = _make_checkable(QCheckBox, 'batch_group_enable', self._grouping_changed, tooltip_key='batch_group_hint')
+        self.chk_grouping = batch_controls.make_checkable(QCheckBox, 'batch_group_enable', self._grouping_changed, tooltip_key='batch_group_hint')
         self.group_controls = QWidget()
         grp_row = make_hbox(self.group_controls, margins=0)
-        grp_lbl = _lbl(trans.t('batch_group_size'), obj=None, tip_key='batch_group_hint')
-        self.group_size_spin = _make_spin(2, 9999, 4, slot=self._group_size_changed, tooltip_key='batch_group_hint')
-        self.group_overlap_spin = _make_spin(0, 2, 1, slot=lambda v: setattr(self, '_group_overlap_preference', v))
+        grp_lbl = batch_controls.label(trans.t('batch_group_size'), obj=None, tip_key='batch_group_hint')
+        self.group_size_spin = batch_controls.make_spin(2, 9999, 4, slot=self._group_size_changed, tooltip_key='batch_group_hint')
+        self.group_overlap_spin = batch_controls.make_spin(0, 2, 1, slot=lambda v: setattr(self, '_group_overlap_preference', v))
         _add_all(grp_row, grp_lbl, self.group_size_spin, QLabel(trans.t('batch_group_overlap')), self.group_overlap_spin)
         grp_row.addStretch()
         self.group_controls.hide()
-        self.group_note = _lbl(wrap=True, visible=False)
+        self.group_note = batch_controls.label(wrap=True, visible=False)
         self.flat_field_group = QWidget()
-        make_hbox(self.flat_field_group, margins=0).addWidget(_lbl(f"{trans.t('dust_from_file')} ({trans.t('development_label')})", obj=None, tip_key='development_unavailable_hint'))
+        make_hbox(self.flat_field_group, margins=0).addWidget(batch_controls.label(f"{trans.t('dust_from_file')} ({trans.t('development_label')})", obj=None, tip_key='development_unavailable_hint'))
         self.flat_field_group.setEnabled(False)
         self.sensor_cleanup = SensorCleanupControls('', False, show_scope=False)
         self.sensor_cleanup.path.textChanged.connect(lambda: self.update_single_folder_preview())
@@ -915,6 +884,7 @@ class BatchProcessingDialog(QDialog):
     def on_output_option_changed(self):
         self.subfolder_controls.setVisible(self.rb_subfolder.isChecked())
         self.custom_folder_controls.setVisible(self.rb_custom_folder.isChecked())
+        self._refresh_output_summary()
 
     def _on_import_mode_selected(self, checked):
         if checked:
@@ -935,6 +905,7 @@ class BatchProcessingDialog(QDialog):
                 self._ome_format = self.format_combo.currentText()
                 self.format_combo.setCurrentText(self._folder_format)
             self._ome_format_active = ome
+        self._refresh_output_summary()
         self.btn_start.setText(trans.t('batch_ome_start') if ome else trans.t('batch_btn_start'))
         self._set_import_busy(self._import_busy)
 
@@ -1133,10 +1104,36 @@ class BatchProcessingDialog(QDialog):
         if fp := FileDialog.getExistingDirectory(self, trans.t('batch_out_custom'), ""):
             self.custom_folder_path.setText(fp)
 
+    def _show_output_settings(self):
+        self.settings_tabs.setCurrentWidget(self.output_page)
+        self.format_combo.setFocus()
+
+    def _update_output_summary(self, destination: str | None = None, supplied_path: str | None = None):
+        if destination is None:
+            destination, supplied_path = self.get_output_settings()
+        # Ampersands are literal here: text() escapes QRadioButton mnemonics, so read the source keys.
+        path = supplied_path or ''
+        if destination == 'same':
+            location = trans.t('batch_out_same')
+        elif destination == 'subfolder':
+            location = f"{path}  ·  {trans.t('batch_out_subfolder')}"
+        else:
+            location = path or trans.t('batch_out_custom')
+        text = f"{trans.t('batch_output_group')}  ·  {self.format_combo.currentText()}  ·  {location}"
+        summary = self.output_summary
+        summary.setText(text)
+        summary.setAccessibleName(text)
+        summary.setToolTip(text)
+
     def get_output_settings(self):
         if self.rb_subfolder.isChecked():
             return "subfolder", self.subfolder_name.text()
         return ("same", None) if self.rb_same_folder.isChecked() else ("custom", self.custom_folder_path.text())
+
+    def _refresh_output_summary(self) -> None:
+        # Stored output avoids recursion if a change handler reads the summary back.
+        destination, path = self.get_output_settings()
+        self._update_output_summary(destination, path)
 
     def _seed_from_parent(self):
         if (window := self.parent_window) is None:
@@ -1368,7 +1365,10 @@ class BatchProcessingDialog(QDialog):
             self._warn(trans.t("msg_no_folder_text"), "msg_no_folder_title")
             return
         if problem := self._validate_output_target(*self.get_output_settings()):
+            self._show_output_settings()
             self._warn(problem)
+            if not self.rb_same_folder.isChecked():
+                (self.subfolder_name if self.rb_subfolder.isChecked() else self.custom_folder_path).setFocus()
             return
         if import_mode == 'single_folder':
             if not self._adaptive_busy and (split_method != 'adaptive' or not self.single_folder_stacks):
@@ -1482,7 +1482,7 @@ class FolderImportDialog(QDialog):
             if subfolder_count is None:
                 subfolder_count = scanned_subfolders
         self.image_count, self.subfolder_count = image_count, subfolder_count
-        self.summary_label = _lbl(wrap=True)
+        self.summary_label = batch_controls.label(wrap=True)
         self.rb_single = QRadioButton(trans.t('import_option_single'))
         self.rb_single.setChecked(True)
         self.rb_single.setFocus()

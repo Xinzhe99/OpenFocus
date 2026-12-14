@@ -339,7 +339,9 @@ def test_unselected_invalid_draft_is_still_validated(manager, monkeypatch):
         manager._range_mode.setCurrentIndex(2)
         manager.range_edit.setText("x")
         manager._dialog_add_label()
+        manager._editor_tabs.setCurrentIndex(0)
         assert not manager._commit_dialog()
+        assert manager._editor_tabs.currentWidget().isAncestorOf(manager.range_edit)
         assert manager.range_edit.text() == "x"
         dialog.reject()
 

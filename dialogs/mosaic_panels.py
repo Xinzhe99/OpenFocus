@@ -4,8 +4,9 @@ from __future__ import annotations
 import os
 
 import cv2
-from PyQt6.QtCore import QThread, pyqtSignal
-from PyQt6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLabel, QSpinBox, QWidget
+from PyQt6.QtCore import QThread, Qt, pyqtSignal
+from PyQt6.QtGui import QPainter, QPalette
+from PyQt6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLabel, QListWidget, QSpinBox, QWidget
 
 from core.mosaic import BlendSpec, OutputSpec, RenderSpec
 from core.mosaic_hdr import HDRSpec
@@ -24,6 +25,26 @@ _CAM_FIELDS = (
     ('c', 'mosaic_lens_c', -100, 100, 0),
     ('shift_x', 'mosaic_lens_x', -1e9, 1e9, 0), ('shift_y', 'mosaic_lens_y', -1e9, 1e9, 0),
 )
+
+
+class MosaicSourceList(QListWidget):
+    """Paint the empty-state invitation without intercepting list events."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        trans.languageChanged.connect(self._refresh_hint)
+
+    def _refresh_hint(self):
+        self.viewport().update()
+
+    def paintEvent(self, event):  # noqa: N802
+        super().paintEvent(event)
+        if self.count():
+            return
+        painter = QPainter(self.viewport())
+        painter.setPen(self.palette().color(QPalette.ColorRole.PlaceholderText))
+        painter.drawText(self.viewport().rect().adjusted(14, 12, -14, -12),
+                         Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, trans.t("mosaic_drop_hint"))
 
 
 class MosaicSettingsPanel(QWidget):

@@ -1424,13 +1424,13 @@ class DepthMapDialog(QDialog):
             ("btn_save_3d", "depth_export_3d", "depth_export_3d_hint", self._export_3d, "mesh3d"),
             ("btn_save_html_3d", "depth_3d_export_html", "depth_3d_export_html_hint", self._export_html_3d, "html3d"),
         ):
-            btn = make_button(trans.t(title_key), slot, object_name="secondaryButton",
+            btn = make_button(trans.t(title_key), slot, object_name="secondaryButton", auto_default=False,
                               tooltip=trans.t(tip_key) if tip_key else None)
             btn.setIcon(_make_depth_export_icon(icon_kind, theme_name))
             btn.setIconSize(QSize(16, 16))
             _cfg_widget(btn, min_h=34, policy=(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed))
+            btn.setAccessibleName(btn.text())
             setattr(self, attr, btn)
-        self.btn_save_physical.setAccessibleName(trans.t("depth_save_physical"))
 
         def _make_export_card(title_key, buttons, extra_row=None):
             card, lay = make_card("card", margins=(12, 10, 12, 12), spacing=6)
@@ -1461,11 +1461,10 @@ class DepthMapDialog(QDialog):
         bind_fullscreen_button(self, self.btn_fullscreen, on_state_changed=self._on_window_state_changed)
         close_btn = make_button(trans.t("btn_close"), self.reject, object_name="secondaryButton", auto_default=False)
         footer_bar = make_hbox(margins=0, spacing=6)
-        for w in (self.compute_btn, self.cancel_btn):
-            footer_bar.addWidget(w)
+        footer_bar.addWidget(self.btn_fullscreen)
         footer_bar.addStretch(1)
-        for w in (self.btn_fullscreen, close_btn):
-            footer_bar.addWidget(w)
+        for button in (close_btn, self.cancel_btn, self.compute_btn):
+            footer_bar.addWidget(button)
         return footer_bar
 
     def _register_context_help(self):

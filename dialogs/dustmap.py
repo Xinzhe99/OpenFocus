@@ -156,16 +156,23 @@ class DustMapDialog(QDialog):
         lay.addWidget(self.rb_file)
         lay.addWidget(self.rb_stack)
 
-        pick_row = make_hbox()
+        self.file_row = QWidget()
+        pick_row = make_hbox(self.file_row, margins=0)
         self.btn_browse = make_button(trans.t("dust_browse"), self._browse)
         self.lbl_path = QLabel(trans.t("dust_no_file"))
+        self.lbl_path.setWordWrap(True)
+        self.lbl_path.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         pick_row.addWidget(self.btn_browse)
         pick_row.addWidget(self.lbl_path, 1)
-        lay.addLayout(pick_row)
+        lay.addWidget(self.file_row)
 
         self.combo_stack = QComboBox(enabled=False)
+        self.stack_row = QWidget()
+        stack_wrap = make_vbox(self.stack_row, margins=0)
         stack_row, _ = labeled_row(trans.t("dust_stack_frame"), self.combo_stack)
-        lay.addLayout(stack_row)
+        stack_wrap.addLayout(stack_row)
+        lay.addWidget(self.stack_row)
 
         self.combo_target = QComboBox(accessibleName=trans.t("dust_preview_frame"))
         target_row, self.lbl_target = labeled_row(trans.t("dust_preview_frame"), self.combo_target)
@@ -207,16 +214,19 @@ class DustMapDialog(QDialog):
         self.lbl_status = QLabel("", wordWrap=True)
         lay.addWidget(self.lbl_status)
 
-        btns, (self.btn_apply, self.btn_cancel, self.btn_close) = button_bar((
-            (trans.t("dust_apply"), self._apply, {"enabled": False}),
-            (trans.t("btn_cancel_compute"), self._cancel),
+        btns, (self.btn_close, self.btn_cancel, self.btn_apply) = button_bar((
             (trans.t("dialog_close"), self.reject),
+            (trans.t("btn_cancel_compute"), self._cancel),
+            (trans.t("dust_apply"), self._apply,
+             {"enabled": False, "object_name": "primaryButton", "auto_default": False}),
         ))
         self.btn_cancel.setVisible(False)
         outer.addLayout(btns)
 
         self.rb_file.toggled.connect(self._source_changed)
         self.rb_stack.toggled.connect(self._source_changed)
+        self.file_row.setVisible(self.rb_file.isChecked())
+        self.stack_row.setVisible(self.rb_stack.isChecked())
         register_help_target(self, "dust_map")
         self._fill_stack_combo()
         self.combo_stack.currentIndexChanged.connect(self._source_changed)
@@ -249,6 +259,8 @@ class DustMapDialog(QDialog):
 
     def _source_changed(self):
         from_file = self.rb_file.isChecked()
+        self.file_row.setVisible(from_file)
+        self.stack_row.setVisible(not from_file)
         self.btn_browse.setEnabled(from_file)
         self.lbl_path.setEnabled(from_file)
         self.combo_stack.setEnabled(not from_file)
