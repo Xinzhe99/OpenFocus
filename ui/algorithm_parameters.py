@@ -140,7 +140,7 @@ class AlgorithmParameterPanel(QWidget):
         resolved = {s.key: validate_parameter(s, supplied.get(s.key, s.default)) for s in specs}
         hidden = {s.key for s in specs
                   if (visible_parameters is not None and s.key not in visible_parameters)
-                  or s.hint_key == 'label_of_smoothing_a_hint'}
+                  or (visible_parameters is None and s.key == 'feather')}
         self._hidden_values = {key: resolved[key] for key in hidden}
         specs = tuple(s for s in specs if s.key not in hidden)
         if specs == self._specs:
