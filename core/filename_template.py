@@ -10,9 +10,9 @@ from utils.export_paths import prefix_output_name
 
 TEMPLATE_TOKENS: tuple[str, ...] = (
     "[SOURCE_FILE_NAME]", "[FIRST_FILE]", "[LAST_FILE]", "[FOLDER]", "[METHOD]", "[ALIGN]",
-    "[FRAMES]", "[DATE]", "[TIME]", "[WIDTH]", "[HEIGHT]", "[RADIUS]", "[SMOOTHING]",
+    "[FRAMES]", "[DATE]", "[TIME]", "[WIDTH]", "[HEIGHT]", "[RADIUS]", "[SMOOTHING]", "[PARAMS]",
 )
-DEFAULT_FILENAME_TEMPLATE = "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]"
+DEFAULT_FILENAME_TEMPLATE = "OpenFocus_[DATE]_[TIME]_[METHOD]_[PARAMS]_[ALIGN]"
 
 _TOKEN_PATTERN = re.compile(r"\[([A-Za-z0-9_]+)\]")
 _ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -83,6 +83,51 @@ def _lookup_ci(mapping: Mapping[str, Any], *keys: str) -> Any:
     return None
 
 
+def format_fusion_params_tag(method_id: Any, fusion_params: Mapping[str, Any] | None) -> str:
+    """Concise parameter tag (e.g. ``R8_S4``) for export names; empty when not applicable."""
+    if not method_id or str(method_id).strip().lower() == "none":
+        return ""
+    if not isinstance(fusion_params, Mapping) or not fusion_params:
+        return ""
+    parts: list[str] = []
+    radius = _format_number(_lookup_ci(fusion_params, "radius"))
+    if radius:
+        parts.append(f"R{radius}")
+    smoothing = _format_number(_lookup_ci(fusion_params, "smoothing", "depth_smoothing", "blend_smoothing"))
+    if smoothing:
+        parts.append(f"S{smoothing}")
+    else:
+        kernel = _format_number(_lookup_ci(fusion_params, "kernel_size"))
+        if kernel:
+            parts.append(f"K{kernel}")
+    levels = _format_number(_lookup_ci(fusion_params, "N", "levels"))
+    if levels:
+        parts.append(f"N{levels}")
+    mode = _lookup_ci(fusion_params, "mode")
+    if mode is not None and str(mode).strip():
+        parts.append(str(mode).strip())
+    scale = _lookup_ci(fusion_params, "inference_scale")
+    if scale is not None and str(scale).strip().lower() == "dual":
+        parts.append("dual")
+    return sanitize_filename_component("_".join(part for part in parts if part))
+
+
+def build_default_output_filename(
+    now: datetime.datetime,
+    method_tag: str,
+    align_tag: str,
+    *,
+    method_id: str = "",
+    fusion_params: Mapping[str, Any] | None = None,
+) -> str:
+    """Default export stem ``OpenFocus_<date>_<time>_<method>[_<params>]_<align>``."""
+    stamp = now.strftime("%Y%m%d_%H%M%S")
+    params_tag = format_fusion_params_tag(method_id, fusion_params)
+    if params_tag:
+        return f"OpenFocus_{stamp}_{method_tag}_{params_tag}_{align_tag}"
+    return f"OpenFocus_{stamp}_{method_tag}_{align_tag}"
+
+
 def _resolve_token_values(context: Mapping[str, Any] | None) -> dict[str, str]:
     ctx = context or {}
     now = _lookup_ci(ctx, "now", "timestamp")
@@ -109,12 +154,27 @@ def _resolve_token_values(context: Mapping[str, Any] | None) -> dict[str, str]:
     smoothing_val = _lookup_ci(ctx, "SMOOTHING", "smoothing")
     if smoothing_val is None:
         smoothing_val = _lookup_ci(params, "smoothing", "depth_smoothing", "blend_smoothing")
+    method_id = _lookup_ci(ctx, "method_id", "METHOD", "method", "fusion_method")
+    explicit_params = _lookup_ci(ctx, "PARAMS", "params")
+    params_tag = str(explicit_params).strip() if explicit_params is not None else ""
+    if not params_tag:
+        params_tag = format_fusion_params_tag(method_id, params)
+    if not params_tag and not params:
+        # Legacy previews only carry top-level RADIUS/SMOOTHING tokens.
+        legacy_params = {}
+        top_radius = _lookup_ci(ctx, "RADIUS", "radius")
+        top_smoothing = _lookup_ci(ctx, "SMOOTHING", "smoothing")
+        if top_radius is not None:
+            legacy_params["radius"] = top_radius
+        if top_smoothing is not None:
+            legacy_params["smoothing"] = top_smoothing
+        params_tag = format_fusion_params_tag(method_id, legacy_params)
     return {
         "SOURCE_FILE_NAME": source_file,
         "FIRST_FILE": first_file,
         "LAST_FILE": last_file,
         "FOLDER": _clean_path_base(_lookup_ci(ctx, "FOLDER", "folder", "folder_name", "folder_path")),
-        "METHOD": str(_lookup_ci(ctx, "METHOD", "method", "fusion_method") or "").strip(),
+        "METHOD": str(method_id or "").strip(),
         "ALIGN": str(_lookup_ci(ctx, "ALIGN", "align", "alignment", "align_method") or "").strip(),
         "FRAMES": _format_number(frames_val),
         "DATE": str(date_val).strip() if date_val is not None else now.strftime("%Y%m%d"),
@@ -123,6 +183,7 @@ def _resolve_token_values(context: Mapping[str, Any] | None) -> dict[str, str]:
         "HEIGHT": _format_number(_lookup_ci(ctx, "HEIGHT", "height")),
         "RADIUS": _format_number(radius_val),
         "SMOOTHING": _format_number(smoothing_val),
+        "PARAMS": params_tag,
     }
 
 

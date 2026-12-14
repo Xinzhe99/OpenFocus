@@ -497,19 +497,19 @@ class ExportManager:
         context: Optional[dict[str, Any]] = None,
     ) -> str:
         now = datetime.datetime.now()
+        w = self.window
         f_tag, a_tag = self._fusion_tag(fusion_method), self._align_tag(alignment_method)
-        default_name = f"OpenFocus_{now.strftime('%Y%m%d_%H%M%S')}_{f_tag}_{a_tag}"
-        prefix = getattr(self.window, "output_name_prefix", "")
-        template = (getattr(self.window, "output_filename_template", "") or "").strip()
+        method_id = fusion_method if fusion_method is not None else w.current_fusion_method()
+        params_getter = getattr(w, "fusion_parameters_for", None)
+        fusion_params = params_getter(method_id) if callable(params_getter) and method_id and method_id != "none" else {}
+        from core.filename_template import apply_output_naming, build_default_output_filename, build_template_context
+        default_name = build_default_output_filename(now, f_tag, a_tag, method_id=method_id, fusion_params=fusion_params)
+        prefix = getattr(w, "output_name_prefix", "")
+        template = (getattr(w, "output_filename_template", "") or "").strip()
         if not template:
             from utils.export_paths import prefix_output_name
             return prefix_output_name(prefix, default_name)
 
-        from core.filename_template import apply_output_naming, build_template_context
-        w = self.window
-        method_id = fusion_method if fusion_method is not None else w.current_fusion_method()
-        params_getter = getattr(w, "fusion_parameters_for", None)
-        fusion_params = params_getter(method_id) if callable(params_getter) and method_id and method_id != "none" else {}
         filenames = (context or {}).get("source_files")
         if filenames is None:
             filenames = getattr(w, "image_filenames", None) or getattr(w, "image_source_paths", None) or ()

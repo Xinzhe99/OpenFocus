@@ -301,7 +301,8 @@ def _render_stack_body(
         align_tag = "NoAlign" if not config.alignment_method or config.alignment_method == "none" else get_registration(config.alignment_method).file_tag
         ctx = build_template_context(filenames=filenames or [os.path.basename(p) for p in candidate.file_paths],
                                      folder_path=candidate.name, method=method_tag, align=align_tag,
-                                     frame_count=len(processed), width=w, height=h)
+                                     frame_count=len(processed), width=w, height=h,
+                                     fusion_params=getattr(config, "fusion_parameters", None))
         stem = apply_output_naming(candidate.name, template=config.filename_template, prefix=config.output_name_prefix, context=ctx)
         if not need_fusion:
             return _publish_aligned_stack(config.output_dir, stem, ext, processed, filenames, loader, should_cancel)
