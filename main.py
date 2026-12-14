@@ -5165,7 +5165,9 @@ class OpenFocus(QMainWindow):
             self.source_manager._load_worker = None
         if (manager := _peek_lazy_attr(self, 'update_manager', '_update_manager_instance')) is not None:
             manager.shutdown()
-        self.render_manager.worker = None
+        if hasattr(self, 'render_manager'):
+            self.render_manager.dismiss_live_preview()
+            self.render_manager.worker = None
         batch_manager = _peek_lazy_attr(self, 'batch_manager', '_batch_manager_instance')
         if batch_manager is not None and batch_manager._thread is not None:
             batch_manager._teardown_worker()
