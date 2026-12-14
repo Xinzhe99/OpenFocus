@@ -304,6 +304,19 @@ void of_b_active_sources_parallel_cpp(
     int num_threads
 );
 
+// Per-frame merge row spans [row_min, row_max). Frame 0 always covers [0, h)
+// because it initializes the accumulator; for k >= 1 the span covers every row
+// holding a pixel whose code floor-divided by `step` equals k or k - 1, the
+// only codes whose per-pixel merge test in of_merge_rows_cpp can write frame k.
+// Rows outside a span are provably no-ops for that frame.
+void of_b_active_row_spans_cpp(
+    const uint16_t* depth, int64_t d_sy,
+    int64_t h, int64_t w,
+    int64_t step,
+    int64_t* row_min, int64_t* row_max, int64_t count,
+    int num_threads
+);
+
 void of_b_merge_frame_parallel_cpp(
     const ArrayView& accumulator,
     const ArrayView& image,
