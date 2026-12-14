@@ -430,7 +430,7 @@ void fill_ring(const SaliencyCtx& ctx, int64_t y0, int64_t y1,
       acc -= 4.0f * c;
       acc += rgt;
       acc += pp[x];
-      lap[x] = std::fabsf(acc);
+      lap[x] = std::fabs(acc);
     }
 
     // Reflect-pad the Laplacian row, then the symmetric horizontal pass:
