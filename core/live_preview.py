@@ -61,104 +61,123 @@ def _resolve_fast_live_preview_engine(method: str) -> str | None:
     return next((b for b in LIVE_PREVIEW_METHODS if spec.runner == get_fusion(b).runner), None)
 
 
+_NUMBA_KERNEL_NAMES = ('_nb_update_max', '_nb_merge_max', '_nb_argmax_u8_chunk',
+                       '_nb_gather_indexed_band', '_nb_gather_continuous_band',
+                       '_nb_gather_normalized_detail_band')
+_NUMBA_LOCK = threading.Lock()
+_NUMBA_STATE = 0  # 0 untried, 1 compiled, 2 unavailable
 _HAS_NUMBA = False
-try:
+
+
+def _opt_njit(fn):
     from numba import njit as _numba_njit
+    try:
+        return _numba_njit(nogil=True, cache=True, fastmath=False)(fn)
+    except Exception:
+        return _numba_njit(nogil=True, cache=False, fastmath=False)(fn)
 
-    def _opt_njit(fn):
-        try:
-            return _numba_njit(nogil=True, cache=True, fastmath=False)(fn)
-        except Exception:
-            return _numba_njit(nogil=True, cache=False, fastmath=False)(fn)
 
-    @_opt_njit
-    def _nb_update_max(cur: np.ndarray, best: np.ndarray, win: np.ndarray, idx: int) -> None:
-        h, w = cur.shape
-        for y in range(h):
-            for x in range(w):
-                v = cur[y, x]
+def _ensure_numba() -> bool:
+    """Compile the optional preview kernels on first use; numba stays optional."""
+    global _HAS_NUMBA, _NUMBA_STATE
+    if _NUMBA_STATE:
+        return _HAS_NUMBA
+    with _NUMBA_LOCK:
+        if not _NUMBA_STATE:
+            try:
+                scope = globals()
+                for name in _NUMBA_KERNEL_NAMES:
+                    scope[name] = _opt_njit(scope[name])
+            except Exception:
+                _NUMBA_STATE = 2
+            else:
+                _NUMBA_STATE, _HAS_NUMBA = 1, True
+    return _HAS_NUMBA
+
+
+def _nb_update_max(cur: np.ndarray, best: np.ndarray, win: np.ndarray, idx: int) -> None:
+    h, w = cur.shape
+    for y in range(h):
+        for x in range(w):
+            v = cur[y, x]
+            if v > best[y, x]:
+                best[y, x] = v
+                win[y, x] = idx
+
+
+def _nb_merge_max(src_v: np.ndarray, src_i: np.ndarray, dst_v: np.ndarray, dst_i: np.ndarray) -> None:
+    h, w = src_v.shape
+    for y in range(h):
+        for x in range(w):
+            v = src_v[y, x]
+            if v > dst_v[y, x]:
+                dst_v[y, x] = v
+                dst_i[y, x] = src_i[y, x]
+
+
+def _nb_argmax_u8_chunk(w_sub: np.ndarray, c_s: int, c_e: int) -> tuple[np.ndarray, np.ndarray]:
+    lh, lw = w_sub.shape[1], w_sub.shape[2]
+    best = w_sub[c_s].copy()
+    win = np.full((lh, lw), c_s, dtype=np.int16)
+    for i in range(c_s + 1, c_e):
+        plane = w_sub[i]
+        for y in range(lh):
+            for x in range(lw):
+                v = plane[y, x]
                 if v > best[y, x]:
                     best[y, x] = v
-                    win[y, x] = idx
+                    win[y, x] = i
+    return best, win
 
-    @_opt_njit
-    def _nb_merge_max(src_v: np.ndarray, src_i: np.ndarray, dst_v: np.ndarray, dst_i: np.ndarray) -> None:
-        h, w = src_v.shape
-        for y in range(h):
-            for x in range(w):
-                v = src_v[y, x]
-                if v > dst_v[y, x]:
-                    dst_v[y, x] = v
-                    dst_i[y, x] = src_i[y, x]
 
-    @_opt_njit
-    def _nb_argmax_u8_chunk(w_sub: np.ndarray, c_s: int, c_e: int) -> tuple[np.ndarray, np.ndarray]:
-        lh, lw = w_sub.shape[1], w_sub.shape[2]
-        best = w_sub[c_s].copy()
-        win = np.full((lh, lw), c_s, dtype=np.int16)
-        for i in range(c_s + 1, c_e):
-            plane = w_sub[i]
-            for y in range(lh):
-                for x in range(lw):
-                    v = plane[y, x]
-                    if v > best[y, x]:
-                        best[y, x] = v
-                        win[y, x] = i
-        return best, win
+def _nb_gather_indexed_band(stack_bgr: np.ndarray, indices: np.ndarray, out: np.ndarray, rs: int, re: int) -> None:
+    m, _, w, _ = stack_bgr.shape
+    for y in range(rs, re):
+        for x in range(w):
+            idx = min(m - 1, max(0, int(indices[y, x])))
+            for c in range(3):
+                out[y, x, c] = stack_bgr[idx, y, x, c]
 
-    @_opt_njit
-    def _nb_gather_indexed_band(stack_bgr: np.ndarray, indices: np.ndarray, out: np.ndarray, rs: int, re: int) -> None:
-        m, _, w, _ = stack_bgr.shape
-        for y in range(rs, re):
-            for x in range(w):
-                idx = min(m - 1, max(0, int(indices[y, x])))
-                for c in range(3):
-                    out[y, x, c] = stack_bgr[idx, y, x, c]
 
-    @_opt_njit
-    def _nb_gather_continuous_band(stack_bgr: np.ndarray, depth: np.ndarray, out: np.ndarray, rs: int, re: int) -> None:
-        m, _, w, _ = stack_bgr.shape
-        max_f = np.float32(m - 1)
-        for y in range(rs, re):
-            for x in range(w):
-                d = depth[y, x]
-                if d <= 0.0:
-                    i0 = i1 = w1 = 0
-                elif d >= max_f:
-                    i0 = i1 = m - 1
-                    w1 = 0
-                else:
-                    i0 = int(d)
-                    i1 = i0 + 1
-                    w1 = int((d - i0) * 256.0 + 0.5)
-                w0 = 256 - w1
-                for c in range(3):
-                    out[y, x, c] = (int(stack_bgr[i0, y, x, c]) * w0 + int(stack_bgr[i1, y, x, c]) * w1 + 128) >> 8
+def _nb_gather_continuous_band(stack_bgr: np.ndarray, depth: np.ndarray, out: np.ndarray, rs: int, re: int) -> None:
+    m, _, w, _ = stack_bgr.shape
+    max_f = np.float32(m - 1)
+    for y in range(rs, re):
+        for x in range(w):
+            d = depth[y, x]
+            if d <= 0.0:
+                i0 = i1 = w1 = 0
+            elif d >= max_f:
+                i0 = i1 = m - 1
+                w1 = 0
+            else:
+                i0 = int(d)
+                i1 = i0 + 1
+                w1 = int((d - i0) * 256.0 + 0.5)
+            w0 = 256 - w1
+            for c in range(3):
+                out[y, x, c] = (int(stack_bgr[i0, y, x, c]) * w0 + int(stack_bgr[i1, y, x, c]) * w1 + 128) >> 8
 
-    @_opt_njit
-    def _nb_gather_normalized_detail_band(fine_stack: np.ndarray, coarse_stack: np.ndarray, winner: np.ndarray,
-                                          x0_arr: np.ndarray, x1_arr: np.ndarray, fx_arr: np.ndarray,
-                                          y0_arr: np.ndarray, y1_arr: np.ndarray, fy_arr: np.ndarray,
-                                          detail_out: np.ndarray, rs: int, re: int) -> None:
-        m, tw = coarse_stack.shape[0], fine_stack.shape[2]
-        inv255, eps01 = np.float32(1.0 / 255.0), np.float32(0.1)
-        for y in range(rs, re):
-            y0, y1, fy = y0_arr[y], y1_arr[y], fy_arr[y]
-            gy = np.float32(1.0) - fy
-            for x in range(tw):
-                idx = min(m - 1, max(0, int(winner[y, x])))
-                x0, x1, fx = x0_arr[x], x1_arr[x], fx_arr[x]
-                gx = np.float32(1.0) - fx
-                w00, w01, w10, w11 = gy * gx, gy * fx, fy * gx, fy * fx
-                for c in range(3):
-                    up = (np.float32(coarse_stack[idx, y0, x0, c]) * w00 + np.float32(coarse_stack[idx, y0, x1, c]) * w01
-                          + np.float32(coarse_stack[idx, y1, x0, c]) * w10 + np.float32(coarse_stack[idx, y1, x1, c]) * w11) * inv255
-                    fine = np.float32(fine_stack[idx, y, x, c]) * inv255
-                    detail_out[y, x, c] = (fine - up) / (up + eps01)
 
-    _HAS_NUMBA = True
-except Exception:
-    _HAS_NUMBA = False
+def _nb_gather_normalized_detail_band(fine_stack: np.ndarray, coarse_stack: np.ndarray, winner: np.ndarray,
+                                      x0_arr: np.ndarray, x1_arr: np.ndarray, fx_arr: np.ndarray,
+                                      y0_arr: np.ndarray, y1_arr: np.ndarray, fy_arr: np.ndarray,
+                                      detail_out: np.ndarray, rs: int, re: int) -> None:
+    m, tw = coarse_stack.shape[0], fine_stack.shape[2]
+    inv255, eps01 = np.float32(1.0 / 255.0), np.float32(0.1)
+    for y in range(rs, re):
+        y0, y1, fy = y0_arr[y], y1_arr[y], fy_arr[y]
+        gy = np.float32(1.0) - fy
+        for x in range(tw):
+            idx = min(m - 1, max(0, int(winner[y, x])))
+            x0, x1, fx = x0_arr[x], x1_arr[x], fx_arr[x]
+            gx = np.float32(1.0) - fx
+            w00, w01, w10, w11 = gy * gx, gy * fx, fy * gx, fy * fx
+            for c in range(3):
+                up = (np.float32(coarse_stack[idx, y0, x0, c]) * w00 + np.float32(coarse_stack[idx, y0, x1, c]) * w01
+                      + np.float32(coarse_stack[idx, y1, x0, c]) * w10 + np.float32(coarse_stack[idx, y1, x1, c]) * w11) * inv255
+                fine = np.float32(fine_stack[idx, y, x, c]) * inv255
+                detail_out[y, x, c] = (fine - up) / (up + eps01)
 
 
 class LivePreviewCancelled(InterruptedError):
@@ -553,7 +572,7 @@ def _run_row_bands(fn: Callable[[tuple[int, int]], None], h: int, w: int,
 
 
 def _update_max_plane(cur: np.ndarray, best: np.ndarray, win: np.ndarray, idx: int, mask_u8: np.ndarray, mask_bool: np.ndarray) -> None:
-    if _HAS_NUMBA:
+    if _ensure_numba():
         _nb_update_max(cur, best, win, idx)
     else:
         cv2.compare(cur, best, cv2.CMP_GT, dst=mask_u8)
@@ -566,12 +585,12 @@ def _merge_max_chunks(chunks: Sequence[tuple[np.ndarray, ...]]) -> tuple[np.ndar
     sum_acc = chunks[0][2] if len(chunks[0]) > 2 else None
     if len(chunks) == 1:
         return best_v, best_i, sum_acc
-    merge_mask = None if _HAS_NUMBA else np.empty(best_v.shape, dtype=np.uint8)
+    merge_mask = None if _ensure_numba() else np.empty(best_v.shape, dtype=np.uint8)
     merge_bool = None if merge_mask is None else merge_mask.view(bool)
     for part in chunks[1:]:
         if sum_acc is not None:
             sum_acc += part[2]
-        if _HAS_NUMBA:
+        if _ensure_numba():
             _nb_merge_max(part[0], part[1], best_v, best_i)
         else:
             assert merge_mask is not None and merge_bool is not None
@@ -584,7 +603,7 @@ def _merge_max_chunks(chunks: Sequence[tuple[np.ndarray, ...]]) -> tuple[np.ndar
 def _gather_color_indexed(stack_bgr: np.ndarray, indices: np.ndarray, pix_indices: np.ndarray | None = None,
                           *, pool: ThreadPoolExecutor | None = None, workers: int = 1) -> np.ndarray:
     m, h, w, c = stack_bgr.shape
-    if _HAS_NUMBA and c == 3:
+    if _ensure_numba() and c == 3:
         out = np.empty((h, w, 3), dtype=np.uint8)
         _run_row_bands(lambda r: _nb_gather_indexed_band(stack_bgr, indices, out, r[0], r[1]), h, w, pool, workers, 16384)
         return out
@@ -598,7 +617,7 @@ def _gather_color_continuous(stack_bgr: np.ndarray, depth: np.ndarray, pix_indic
     m, h, w, c = stack_bgr.shape
     if m == 1:
         return np.ascontiguousarray(stack_bgr[0])
-    if _HAS_NUMBA and c == 3:
+    if _ensure_numba() and c == 3:
         out = np.empty((h, w, 3), dtype=np.uint8)
         _run_row_bands(lambda r: _nb_gather_continuous_band(stack_bgr, depth if depth.dtype == np.float32 else depth.astype(np.float32), out, r[0], r[1]),
                        h, w, pool, workers, 16384)
@@ -623,7 +642,7 @@ def _gather_normalized_detail_parallel(fine_stack: np.ndarray, coarse_stack: np.
     fx, fy = np.clip(sx - x0_r, 0.0, 1.0).astype(np.float32), np.clip(sy - y0_r, 0.0, 1.0).astype(np.float32)
     x1, y1, x0, y0 = np.clip(x0_r + 1, 0, cw - 1), np.clip(y0_r + 1, 0, ch - 1), np.clip(x0_r, 0, cw - 1), np.clip(y0_r, 0, ch - 1)
     detail_out = np.empty((th, tw, channels), dtype=np.float32)
-    if _HAS_NUMBA and channels == 3:
+    if _ensure_numba() and channels == 3:
         _run_row_bands(lambda r: _nb_gather_normalized_detail_band(
             fine_stack, coarse_stack, winner, x0, x1, fx, y0, y1, fy, detail_out, r[0], r[1]), th, tw, pool, workers, 16384)
         return detail_out
@@ -1437,7 +1456,7 @@ class LivePreviewSession:
                                cancel_check: Callable[[], bool] | None) -> np.ndarray:
         m = w_sub.shape[0]
         if ksize == 1:
-            if _HAS_NUMBA:
+            if _ensure_numba():
                 return _merge_max_chunks(list(self._pool_map(
                     lambda r: _nb_argmax_u8_chunk(w_sub, r[0], r[1]), chunk_ranges(m, lvl_workers))))[1] if lvl_workers > 1 else _nb_argmax_u8_chunk(w_sub, 0, m)[1]
             if lvl_workers > 1 and lh >= lvl_workers:
