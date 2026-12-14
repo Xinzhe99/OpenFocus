@@ -255,7 +255,7 @@ def _dtcwt_prefetch_slots(images, has_lazy: bool, execution_plan) -> int:
         return 0
     h, w = images[0].shape[:2]
     ch = images[0].shape[2] if images[0].ndim == 3 else 1
-    return max(0, min(2, min(avail // 4, 400 * 1024 * 1024) // max(1, h * w * ch * np.dtype(images[0].dtype).itemsize)))
+    return max(0, min(4, min(avail // 4, 512 * 1024 * 1024) // max(1, h * w * ch * np.dtype(images[0].dtype).itemsize)))
 
 
 def _iter_prefetched_frames(images, indices, slots: int, should_cancel):
@@ -269,7 +269,7 @@ def _iter_prefetched_frames(images, indices, slots: int, should_cancel):
         return run_with_scratch(scratch, resolve_uncached, images[indices[pos]], cancelled)
 
     pref = _frame_prefetch._iter_prefetched(indices, _decode, enabled=slots > 0 and len(indices) > 1,
-                                            should_cancel=should_cancel, max_in_flight=max(1, min(2, slots)))
+                                            should_cancel=should_cancel, max_in_flight=max(1, min(4, slots)))
     try:
         for pos, image in pref:
             yield indices[pos], image
@@ -324,26 +324,48 @@ def _vote_levels(frame_indices, nlevels: int, should_cancel, *, row_pool=None, r
     return decisions, win_counts
 
 
+class _LazyLpWeights:
+    """O(1)-in-frame-count normalized lowpass weights for the fusion passes.
+
+    Only the summed weight plane is retained. Each consumer recomputes one
+    frame's blurred decision mask on the fly - a fraction of a millisecond at
+    lowpass resolution - and normalizes it by the retained sum, so no
+    per-frame weight plane or mapped file is held across the whole of Pass 2.
+    """
+
+    __slots__ = ("coarse_idx", "lp_size", "active_lp", "total_weight")
+
+    def __init__(self, coarse_idx, lp_size, active_lp, total_weight):
+        self.coarse_idx, self.lp_size = coarse_idx, lp_size
+        self.active_lp, self.total_weight = active_lp, total_weight
+
+    def __getitem__(self, k):
+        if self.active_lp is not None and not self.active_lp[k]:
+            return None
+        m = cv2.resize((self.coarse_idx == k).astype(np.float32), self.lp_size,
+                       interpolation=cv2.INTER_LINEAR)
+        weight = cv2.GaussianBlur(m, (0, 0), 1.5)
+        del m
+        np.divide(weight, np.asarray(self.total_weight), out=weight)
+        return weight
+
+
 def _compute_lp_weights(coarse_idx, n_frames: int, lp_shape, active_lp, should_cancel, *, transient: bool = False):
     frame_fn, lp_size = (create_transient_frame if transient else create_frame), (lp_shape[1], lp_shape[0])
-    lp_weights, total_weight = [None] * n_frames, frame_fn(lp_shape, np.float32)
-    total_weight[...] = 0
+    total_weight = frame_fn(lp_shape, np.float32)
     total_w_arr = np.asarray(total_weight)
+    total_w_arr[...] = 0
     for k in range(n_frames):
         if active_lp is not None and not active_lp[k]:
             continue
         check_cancel(should_cancel)
         m = cv2.resize((coarse_idx == k).astype(np.float32), lp_size, interpolation=cv2.INTER_LINEAR)
-        weight = store_frame(cv2.GaussianBlur(m, (0, 0), 1.5))
-        lp_weights[k] = weight
+        weight = cv2.GaussianBlur(m, (0, 0), 1.5)
+        del m
         total_w_arr += weight
-        del m, weight
+        del weight
     np.maximum(total_w_arr, 1e-6, out=total_w_arr)
-    for weight in lp_weights:
-        if weight is not None:
-            check_cancel(should_cancel)
-            np.divide(weight, total_w_arr, out=weight)
-    return lp_weights
+    return _LazyLpWeights(coarse_idx, lp_size, active_lp, total_weight)
 
 
 def _apply_legacy_pyr(pyr, decisions, idx: int, w_i, fused_hi, lp, nlevels: int, should_cancel):
@@ -357,10 +379,15 @@ def _apply_legacy_pyr(pyr, decisions, idx: int, w_i, fused_hi, lp, nlevels: int,
 
 
 def _write_reconstructed(fused_img, rec, h: int, w: int, ch: int, all_gray: bool, should_cancel):
+    # The uint8 exit rounds to nearest (a constant stack must not floor a level
+    # below); the float32 [0, 255] exit for uint16 stacks keeps full precision.
+    u8_exit = fused_img.dtype == np.uint8
     for start in range(0, h, 128):
         check_cancel(should_cancel)
         rows = slice(start, min(h, start + 128))
         vals = np.clip(rec[rows, :w] * 255.0, 0, 255)
+        if u8_exit:
+            vals = np.rint(vals)
         if all_gray:
             for c in range(3):
                 fused_img[rows, :, c] = vals

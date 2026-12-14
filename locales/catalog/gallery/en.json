@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "Community download folder",
   "gallery_settings_clear_cache": "Clear community cache",
   "gallery_settings_cache_cleared": "Cleared {files} cached files ({size_mb:.1f} MB freed).",
+  "gallery_settings_cache_clear_failed": "Could not clear the community cache. Close any files locking it and try again.",
   "gallery_settings_slide_interval": "Slideshow interval (seconds)",
   "gallery_hub_title": "OpenFocus Community",
   "gallery_tab_square": "Square",

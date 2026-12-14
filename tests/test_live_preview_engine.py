@@ -310,13 +310,13 @@ class TestFusionMethodsAndParameters:
         # All 5 vertical bands are equally sized, so every slice should contribute meaningfully.
         assert np.all(hist > 0.05)
 
-    def test_openfocus_a_radius_sensitivity_and_inert_smoothing(self, session: LivePreviewSession):
+    def test_openfocus_a_radius_and_smoothing_sensitivity(self, session: LivePreviewSession):
         r1 = session.render(LivePreviewRequest(method="openfocus_a", radius=2, smoothing=0.0))
         r2 = session.render(LivePreviewRequest(method="openfocus_a", radius=24, smoothing=0.0))
         r3 = session.render(LivePreviewRequest(method="openfocus_a", radius=24, smoothing=8.0))
         assert not np.array_equal(r1.image_bgr, r2.image_bgr)
-        # Smoothing is intentionally inert in OpenFocus A, matching fusion_methods/openfocus_a.py.
-        assert np.array_equal(r2.image_bgr, r3.image_bgr)
+        # Smoothing box-filters the OpenFocus A focus response during live preview.
+        assert not np.array_equal(r2.image_bgr, r3.image_bgr)
 
     def test_openfocus_b_parameter_sensitivity(self, session: LivePreviewSession):
         base = session.render(LivePreviewRequest(method="openfocus_b", radius=4, smoothing=2.0, feather=0))

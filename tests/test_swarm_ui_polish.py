@@ -183,7 +183,8 @@ def test_algorithm_parameter_spinboxes_bounded_width(qapp):
     from ui.algorithm_parameters import AlgorithmParameterPanel
 
     panel = AlgorithmParameterPanel()
-    panel.set_parameters(get_fusion("openfocus_b").parameters)
+    panel.set_parameters(get_fusion("openfocus_b").parameters,
+                         visible_parameters={"radius", "smoothing", "feather"})
     panel.resize(500, 200)
     panel.show()
     qapp.processEvents()

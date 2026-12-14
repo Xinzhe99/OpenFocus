@@ -1,6 +1,8 @@
 """Lazy backend translations and execution capability hooks."""
 from math import ceil
 
+import numpy as np
+
 DEPTH_KERNEL_STARTUP_BYTES = 256 * 1024 * 1024
 _V4_WHOLEFRAME_MAX_EDGE = 16384
 
@@ -67,17 +69,39 @@ def openfocus_c_resources(height, width, parameters, frames):
 
 
 def guided_resources(height, width, parameters, frames):
-    return height * width * 24, height * width * 8
+    """Guided filter: spill-backed accumulators plus a band-streamed resident window.
+
+    The fused accumulators are scratch mappings (like the OpenFocus family), so
+    resident RAM is the 512-row band window plus a bounded coefficient buffer,
+    and one frame's float workspace per worker -- not the full-frame accumulator
+    stack that used to push large lazy stacks into external tiling.
+    """
+    fixed = min(height, 512) * width * 32 + min(height * width * 8, 64 * 1024 * 1024)
+    return fixed, height * width * 12
 
 
 def gfg_resources(height, width, parameters, frames):
-    return height * width * 16, height * width * 8
+    """GFG/FGF: a full-resolution working frame plus a capped band-resident window.
+
+    The AFM accumulators stay spill-backed; the fixed window reserves one
+    full-resolution frame working set (12 bytes/pixel) plus the band buffer so
+    large stacks such as 8K GFG do not under-reserve.
+    """
+    fixed = height * width * 12 + min(height * width * 8, 64 * 1024 * 1024)
+    return fixed, height * width * 12
 
 
 def dct_resources(height, width, parameters, frames):
+    """DCT: only the tiny block maps stay resident; the fused image spills to scratch.
+
+    The variance and best-index maps hold ``(h/block) * (w/block) * 8`` bytes --
+    a few megabytes even at 8K -- so the fixed window is those maps plus a short
+    row band, and each worker keeps one frame's decode-plus-variance workspace.
+    """
     block = parameters.get('block_size', 8)
-    padded = (height + block) * (width + block)
-    return padded * 8, padded * 8
+    map_h, map_w = (height + block - 1) // block, (width + block - 1) // block
+    fixed = map_h * map_w * 8 + min(height, 128) * width * 12
+    return fixed, height * width * 12
 
 
 def dtcwt_resources(height, width, parameters, frames):
@@ -143,8 +167,20 @@ def dtcwt_needs_tiles(frames, threshold, **kwargs):
     return _spatial_needs_tiles('dtcwt', frames, threshold, size_trigger=False, **kwargs)
 
 
+def _stack_footprint_exceeds(frames, tile_threshold: int, height=None, width=None) -> bool:
+    if not frames:
+        return False
+    first, itemsize = frames[0], np.dtype(frames[0].dtype).itemsize
+    if first.ndim >= 2:
+        h = int(height) if height is not None else first.shape[0]
+        w = int(width) if width is not None else first.shape[1]
+        bytes_per_frame = itemsize * h * w * int(np.prod(first.shape[2:]))
+    else:
+        bytes_per_frame = itemsize * int(np.prod(first.shape)) if first.ndim else itemsize
+    return len(frames) * bytes_per_frame > (tile_threshold ** 2) * 3
+
+
 def neural_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs):
-    from core.multi_focus_fusion import _stack_footprint_exceeds
     h, w = _frame_hw(frames, height, width)
     return max(h, w) > threshold or _stack_footprint_exceeds(frames, threshold, height=h, width=w)
 
@@ -153,7 +189,6 @@ def attention_needs_tiles(frames, threshold, *, height=None, width=None, device=
                           linear_layers=False):
     """Keep whole-frame inference only when its host and device budgets fit."""
     from constants import TILE_THRESHOLD
-    from core.multi_focus_fusion import _stack_footprint_exceeds
     h, w = _frame_hw(frames, height, width)
     if max(h, w) > threshold and not (linear_layers and str(device).upper() == 'TORCH_CUDA'
                                        and threshold >= TILE_THRESHOLD
@@ -179,7 +214,6 @@ def stackmffv4_needs_tiles(frames, threshold, **kwargs):
 
 def stackmffv2_needs_tiles(frames, threshold, *, height=None, width=None, device=None, **_kwargs):
     """Tile when geometry or the attention working set exceeds its budget."""
-    from core.multi_focus_fusion import _stack_footprint_exceeds
     from core.resource_policy import ResourceLimitError
     from fusion_methods.stackmff_v2 import _prepare_inference
     h, w = _frame_hw(frames, height, width)

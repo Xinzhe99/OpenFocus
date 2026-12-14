@@ -972,7 +972,7 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
             budget = ram_budget(probe_memory()) - fixed_bytes
             physical, logical, cpu_limit, _ = cpu_limits()
             cpu_cap = min(physical, logical, int(cpu_limit)) if cpu_limit > 0 else min(physical, logical)
-            workers = max(1, min(8, cpu_cap, len(remaining_starts), budget // per_worker_bytes))
+            workers = max(1, min(6, cpu_cap, len(remaining_starts), budget // per_worker_bytes))
 
         def encode_strip(start):
             with frame_region(image, np.s_[start:start + rows]) as strip:
@@ -990,7 +990,7 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 window = deque()
                 try:
-                    for _ in range(workers):
+                    for _ in range(min(2 * workers, len(remaining_starts))):
                         _check_write_cancelled(should_cancel)
                         window.append(pool.submit(encode_strip, next(starts)))
                     while window:
@@ -1650,7 +1650,7 @@ def _exposure_lut(gain_f, dtype, limit):
     codes = np.arange(65536 if dtype == np.uint16 else 256, dtype=np.float32)
     codes *= gain_f
     np.clip(codes, 0.0, limit, out=codes)
-    return codes.astype(dtype)
+    return np.rint(codes).astype(dtype)
 
 
 def apply_exposure_gain(frame, gain, *, copy=True, out=None, lut=None):
@@ -1738,6 +1738,6 @@ def apply_exposure_gain(frame, gain, *, copy=True, out=None, lut=None):
     if dtype not in (np.uint8, np.uint16):
         return work
     if out is None:
-        return work.astype(dtype)
-    np.copyto(out, work.astype(dtype))
+        return np.rint(work).astype(dtype)  # matches the _exposure_lut rounding
+    np.copyto(out, np.rint(work).astype(dtype))
     return out

@@ -219,7 +219,16 @@ _CACHE = ModuleProgramCache(globals(), _KERNEL_NAMES, _DCT_K)
 _get_or_build_program, _invalidate_program_cache = _CACHE.get_or_build, _CACHE.invalidate
 
 def _source_staging_bytes(frame, shape):
-    return _source_staging_bytes_common(frame, tuple(frame.shape[:2]) != tuple(shape[:2]), int(shape[0]) * int(shape[1]) * 12)
+    resized = tuple(frame.shape[:2]) != tuple(shape[:2])
+    staging = _source_staging_bytes_common(frame, resized, int(shape[0]) * int(shape[1]) * 12)
+    if not resized and not isinstance(frame, np.ndarray):
+        from core.source_frames import ProcessedFrame
+        if isinstance(frame, ProcessedFrame):
+            # Processed wrappers (crops, scaled previews) can materialize
+            # the processed array and a packing copy for upload beside the
+            # parent decode estimate the resolution carries.
+            staging += frame.nbytes * 2
+    return staging
 
 def _frame_upload_bytes(frame, shape):
     channels = 3 if tuple(frame.shape[:2]) != tuple(shape[:2]) else (frame.shape[2] if frame.ndim == 3 else 1)

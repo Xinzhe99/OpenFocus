@@ -591,7 +591,7 @@ def test_both_batch_entries_export_same_scaled_16bit_fusion(qapp, tmp_path):
     np.testing.assert_array_equal(normal_pixels, split_pixels)
 
 
-def test_batch_dialog_applies_the_workspace_exposure_reference(qapp, tmp_path):
+def test_batch_dialog_does_not_leak_the_workspace_exposure_reference(qapp, tmp_path):
     from PyQt6.QtCore import QCoreApplication, QEvent
 
     from dialogs.batch import BatchProcessingDialog
@@ -603,7 +603,7 @@ def test_batch_dialog_applies_the_workspace_exposure_reference(qapp, tmp_path):
     for i, gain in enumerate((1, 2, 3), 1):
         assert imwrite_auto(str(stack / f'f{i}.png'), image * gain)
     window = QWidget()
-    window.exposure_reference_index = 2
+    window.exposure_reference_index = 20  # beyond every batch stack's frame count
     window.use_gpu = False
     window.current_fusion_method = lambda: 'openfocus_a'
     window.current_alignment_method = lambda: 'none'
@@ -612,13 +612,14 @@ def test_batch_dialog_applies_the_workspace_exposure_reference(qapp, tmp_path):
         dialog.format_combo.setCurrentText('PNG')
         dialog.chk_exposure_match.setChecked(True)
         settings = dialog.get_processing_settings()
+        assert settings['runtime_settings']['exposure_reference_index'] is None
         window.exposure_reference_index = 0
         result, _ = _exec_worker(BatchWorker(
             [str(stack)], 'custom', str(tmp_path / 'results'), settings,
             use_gpu=False, thread_count=1), check_errors=False)
         assert result['success'] == 1, result['failed']
         pixels = _read_image_any(result['outputs'][0])
-        assert abs(float(pixels.mean()) - float((image * 3).mean())) < 2
+        assert abs(float(pixels.mean()) - float(image.mean())) < 2
     finally:
         dialog.close()
         dialog.deleteLater()

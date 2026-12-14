@@ -1222,13 +1222,13 @@ class OutputManager:
                 raise ValueError(trans.t("linear_dng_export_failed"))
             if state["labels"] or state["scale"] or state.get("watermark"):
                 try:
-                    image = _linear_dng_annotated_image(record, labels, state)
+                    image = _linear_dng_annotated_image(record, labels, state, should_cancel=should_cancel)
                 except Exception as exc:
                     raise ValueError(f"{trans.t('linear_dng_annotations')}: {exc}") from exc
             try:
                 from utils.linear_dng import write_linear_dng
 
-                write_linear_dng(path, image, metadata, px_size_um=calibration, exif=self._record_export_exif(record))
+                write_linear_dng(path, image, metadata, should_cancel=should_cancel, px_size_um=calibration, exif=self._record_export_exif(record))
             except Exception as exc:
                 raise OSError(f"{trans.t('linear_dng_export_failed')}: {exc}") from exc
             return

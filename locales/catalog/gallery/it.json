@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "Cartella download della comunità",
   "gallery_settings_clear_cache": "Svuota cache della comunità",
   "gallery_settings_cache_cleared": "Rimossi {files} file dalla cache ({size_mb:.1f} MB liberati).",
+  "gallery_settings_cache_clear_failed": "Impossibile svuotare la cache della comunità. Chiudete i file che la bloccano e riprovate.",
   "gallery_settings_slide_interval": "Intervallo diapositive (secondi)",
   "gallery_hub_title": "Comunità OpenFocus",
   "gallery_tab_square": "Esplora",

@@ -11,7 +11,8 @@ from typing import Any, List, Optional, Tuple, Union
 import numpy as np
 
 from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
-from core import frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
+from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
+from core.algorithm_adapters import _stack_footprint_exceeds
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.frame_storage import (capture_scratch, create_frame, create_transient_frame, is_mapped_frame,
                                 run_with_scratch, store_frame)
@@ -151,33 +152,6 @@ def _root_source_frame(frame):
     while isinstance(frame, source_frames.ProcessedFrame):
         frame = frame.source
     return frame
-
-
-def _raw_proxy_exposure_mean(frame, should_cancel, *, normalize_uint16: bool, match_rgb: bool):
-    from utils.image_utils import _exposure_mean
-    if isinstance(frame, (np.ndarray, source_frames.RetainedFrame, source_frames.PreparedFrame)):
-        return None
-    if (chain := raw_proxy.unwrap_raw_geometry_chain(frame)) is None:
-        return None
-    root_source, ops = chain
-    if (proxy := raw_proxy.decode_raw_rgb_proxy(root_source, 1024, dtype=root_source.dtype, should_cancel=should_cancel)) is None:
-        return None
-    warped = raw_proxy.apply_proxy_geometry_ops(proxy, root_source.shape, ops, should_cancel=should_cancel)
-    del proxy
-    return None if warped is None else _exposure_mean(warped, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
-
-
-def _stack_footprint_exceeds(frames, tile_threshold: int, height=None, width=None) -> bool:
-    if not frames:
-        return False
-    first, itemsize = frames[0], np.dtype(frames[0].dtype).itemsize
-    if first.ndim >= 2:
-        h = int(height) if height is not None else first.shape[0]
-        w = int(width) if width is not None else first.shape[1]
-        bytes_per_frame = itemsize * h * w * int(np.prod(first.shape[2:]))
-    else:
-        bytes_per_frame = itemsize * int(np.prod(first.shape)) if first.ndim else itemsize
-    return len(frames) * bytes_per_frame > (tile_threshold ** 2) * 3
 
 
 def _tile_axis_starts(length, block, overlap, grid=1):
@@ -550,8 +524,12 @@ class MultiFocusFusion:
             if cached is not None:
                 with _fs.frame_region(cached) as pixels:
                     return _exposure_mean(pixels, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
-            if (pm := _raw_proxy_exposure_mean(frame, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)) is not None:
+            if (pm := exposure_proxy.raw_proxy_exposure_mean(frame, should_cancel,
+                                                             normalize_uint16=normalize_uint16, match_rgb=match_rgb)) is not None:
                 return pm
+            if (jm := exposure_proxy.fast_proxy_exposure_mean(frame, should_cancel,
+                                                              normalize_uint16=normalize_uint16, match_rgb=match_rgb)) is not None:
+                return jm
             with _reuse_only_ctx(large_stack or not isinstance(frame, source_frames.SourceFrame)), (
                     source_frames.without_source_cache_growth() if large_stack else nullcontext()), _fs.frame_region(
                     source_frames.resolve_frame(frame, should_cancel=should_cancel)) as pixels:
@@ -560,7 +538,10 @@ class MultiFocusFusion:
             req_threads = int(thread_count) if thread_count is not None else 0
         except (TypeError, ValueError):
             req_threads = 0
-        workers = 1 if (len(frames) == 1 or req_threads == 1) else min(4, len(frames), max(1, os.cpu_count() or 1))
+        # 1/8 thumbnails are a few megabytes, so an all-proxy stack may run wider.
+        proxy_ready = bool(frames) and all(exposure_proxy.is_jpeg_exposure_proxy(f) for f in frames)
+        worker_cap = max(4, min(8, (os.cpu_count() or 1) // 2)) if proxy_ready else 4
+        workers = 1 if (len(frames) == 1 or req_threads == 1) else min(worker_cap, len(frames), max(1, os.cpu_count() or 1))
         if workers > 1 and req_threads > 0:
             workers = min(workers, req_threads)
         if workers > 1:
@@ -569,6 +550,8 @@ class MultiFocusFusion:
                         scope is not None and scope.get(f, should_cancel=should_cancel) is not None) or (
                         isinstance(f, source_frames.SourceFrame) and f.cached_pixels() is not None):
                     return 0
+                if exposure_proxy.is_jpeg_exposure_proxy(f):
+                    return exposure_proxy.estimate_proxy_decode_bytes(f)
                 chain = raw_proxy.unwrap_raw_geometry_chain(f)
                 return max(raw_proxy.estimate_raw_proxy_decode_bytes(chain[0], 1024, is_luma=False),
                            raw_proxy.estimate_raw_full_decode_bytes(chain[0])) if chain is not None else source_frames.frame_resolution_bytes(f)
@@ -579,7 +562,10 @@ class MultiFocusFusion:
         else:
             scratch = capture_scratch()
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix='openfocus-exp') as pool:
-                futures = [pool.submit(run_with_scratch, scratch, _measure, f) for f in frames]
+                # Executor threads start from a blank context, so carry the
+                # submitting context (precision mode, retention flags) per frame.
+                futures = [pool.submit(run_with_scratch, scratch, context.run, _measure, f)
+                           for context, f in zip([contextvars.copy_context() for _ in frames], frames)]
                 try:
                     means = [(_check_cancel(should_cancel), fut.result())[1] for fut in futures]
                 finally:
@@ -862,7 +848,7 @@ class MultiFocusFusion:
             scope = _frc.current()
             with _reuse_only_ctx(reuse_only), _profile().stage('exposure_gains'), scope_ctx:
                 ref = input_source[processed_reference] if processed_reference is not None and isinstance(input_source, list) else None
-                proxy_target = (_raw_proxy_exposure_mean(ref, should_cancel, normalize_uint16=True, match_rgb=self.exposure_match_rgb)
+                proxy_target = (exposure_proxy.raw_proxy_exposure_mean(ref, should_cancel, normalize_uint16=True, match_rgb=self.exposure_match_rgb)
                                 if ref is not None and (scope is None or scope.get(ref, should_cancel=should_cancel) is None) else None)
                 if proxy_target is not None:
                     store_src = _frc.within_retention_limit(input_source) and not reuse_only
@@ -942,10 +928,11 @@ class MultiFocusFusion:
                         sources, should_cancel, thread_count=kwargs.get('thread_count', 0),
                         resource_preference=self.resource_preference, progress_callback=getattr(progress_callback, 'preparation', None),
                         required=required, staging_bytes=height * width * 48, parallel_processed=not large_native_stack)
-            except _fs.ScratchSpaceError:
+            except (_fs.ScratchSpaceError, policy.ResourceLimitError) as exc:
                 if required:
                     raise
-                log_debug('fusion_b_snapshots_skipped', reason='scratch write failed')
+                reason = 'scratch write failed' if isinstance(exc, _fs.ScratchSpaceError) else 'memory ceiling reached'
+                log_debug('fusion_b_snapshots_skipped', reason=reason)
                 prepared = sources
             if prepared is not sources:
                 if ecc_warp is not None:
@@ -1459,6 +1446,12 @@ class MultiFocusFusion:
         else:
             optimal = min(self._calculate_optimal_thread_count(
                 h, w, channels, num_images, block_size, thread_count, itemsize=np.dtype(src_dtype).itemsize), len(tile_coords))
+        if descriptor.streaming_sources and any(not source_frames.frame_has_mapped_pixels(f) for f in imgs):
+            # Every concurrent tile re-decodes the lazy full-resolution sources;
+            # keep two workers' worth of decode headroom apart.
+            if decode_peak := max(source_frames.frame_resolution_bytes(f) for f in imgs):
+                if budget := memory_budget_bytes():
+                    optimal = max(1, min(optimal, budget // (2 * decode_peak)))
         return 2 if (self.use_gpu and descriptor.opencl and optimal > 2 and ensure_openfocus_gpu_available()) else optimal
 
     def _compute_tiled_b_depth(self, imgs, img_dir, h, w, channels, normalize_16bit, exposure_gains,
@@ -1638,7 +1631,13 @@ class MultiFocusFusion:
                 acc, weight, x0, y0, fh, fw, fused_tile, weight2d, channels,
                 native_tile=native_tile, threads=optimal_threads)
         window, scratch, next_to_submit, process_tile = deque(), capture_scratch(), 0, carry_warp_accelerator(process_single_tile)
+        # A tiled lazy stack would otherwise retain one crop mapping per tile per
+        # frame; past the retention ceiling, stream tiles and reuse only cached snapshots.
+        reuse_lazy = (descriptor.streaming_sources and imgs is not None
+                      and any(not source_frames.frame_has_mapped_pixels(f) for f in imgs)
+                      and sum(f.nbytes for f in imgs) > _frc._retained_frame_limit())
         with (native_execution_scope() if native_codes else nullcontext()), \
+                _reuse_only_ctx(reuse_lazy), \
                 concurrent.futures.ThreadPoolExecutor(max_workers=optimal_threads, initializer=_worker_native_limit if native_codes else None) as executor:
             while next_to_submit < total_tiles or window:
                 _check_cancel(should_cancel)

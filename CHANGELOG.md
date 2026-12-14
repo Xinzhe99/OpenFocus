@@ -5,17 +5,47 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.1.9] - 2026-12-15
+
 ### Added
 - Find a command from the Tools menu or press Ctrl+K to search by name, menu
   path or shortcut and run an available command.
+- Native C++17 kernels accelerate Guided Filter, GFG-FGF, DTCWT, and OpenFocus B
+  fusion across Windows, macOS, and Linux.
+- Default output filenames now include compact fusion parameter tags (such as
+  `R`, `S`, `K`, and `N`) so rendered outputs can be distinguished at a glance.
 
 ### Changed
+- Bounded peak memory across Guided Filter, GFG-FGF, DTCWT, DCT, and neural
+  alignment so 8K and 300-frame stacks complete reliably without out-of-memory
+  failures, and sped up OpenFocus A CPU fusion and parallel JPEG stack loading.
+- Aligned OpenFocus A/B/C desktop parameter controls: OpenFocus A and B expose
+  Radius and Smoothing while OpenFocus C exposes Smoothing (legacy feather
+  settings remain compatible in recipes and CLI).
+- Normalized the bottom-left render progress denominator to the total frame
+  count (`0/N` to `N/N`) across every fusion algorithm.
 - Advanced Settings finds matching pages and choices as you type. Press Esc in
   the search field to clear the filter without discarding edits.
 - Labels, watermarks and scale bars keep the preview visible while you switch
   between content, placement and appearance controls.
 - Method comparison, batch processing, export and diagnostic dialogs group
   related choices and show their status closer to the actions they affect.
+- Incremental in-app updates now cover the five most recent published stable
+  releases: eligible OpenFocus 2.1.4–2.1.8 installations on Windows x64,
+  macOS Apple silicon, and Linux x86-64 (and 2.1.7–2.1.8 on macOS Intel) can
+  update to 2.1.9 with a smaller download. Older versions automatically fall
+  back to the full package.
+
+### Fixed
+- Eliminated milky dark-background blotches and 8-bit darkening in OpenFocus A,
+  and wired real smoothing across CPU, OpenCL GPU, and Live Preview.
+- Fixed the Live Preview "Large" mode resolution cap on 8K stacks and removed
+  serialized decode locking during preview image preparation.
+- Fixed batch exposure-reference leakage between jobs, made multi-page TIFF and
+  DNG exports cleanly cancellable, fixed HTML animation export progress,
+  reported gallery cache errors clearly, preserved EXIF metadata on padded
+  sequences, fixed depth-map legend updates, and hardened dialog shutdown
+  lifecycle guards.
 
 ## [2.1.8] - 2026-12-14
 

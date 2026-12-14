@@ -382,6 +382,10 @@ def _tiled_depth_under_lease(source, model_path, use_gpu, should_cancel=None, ex
                 _accumulate_tile(xs[i], y, planes)
                 del planes
     common.cancel(should_cancel)
+    if kernels is not None:
+        # The direct-RGB staging scratch is spent once the tiles are fused; free
+        # it before the full-canvas depth/index maps are allocated.
+        del worker_buffers, all_rows, all_cols
     if weight is not None:
         for start in range(0, h, _STRIP_ROWS):
             common.cancel(should_cancel)

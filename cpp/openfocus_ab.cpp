@@ -2972,6 +2972,104 @@ void of_b_active_sources_parallel_cpp(
     }
 }
 
+void of_b_active_row_spans_cpp(
+    const uint16_t* depth, int64_t d_sy,
+    int64_t h, int64_t w,
+    int64_t step,
+    int64_t* row_min, int64_t* row_max, int64_t count,
+    int num_threads
+) {
+    if (row_min == nullptr || row_max == nullptr || count <= 0) {
+        return;
+    }
+    // Empty initialization: the band reduction below keeps true minima and
+    // maxima, and frames no pixel touches restore the full span afterwards
+    // (frame 0 is never scanned because it initializes the accumulator).
+    for (int64_t c = 0; c < count; ++c) {
+        row_min[c] = h;
+        row_max[c] = -1;
+    }
+    if (h <= 0 || w <= 0 || count < 2 || step < 1) {
+        for (int64_t c = 0; c < count; ++c) {
+            row_min[c] = 0;
+            row_max[c] = h;
+        }
+        return;
+    }
+    // A pixel code q output-affects frame floor(q / step) always, and frame
+    // floor(q / step) + 1 only for a non-zero remainder; the exact-multiple
+    // boundary write of frame floor(q / step) - 1 is always overwritten by the
+    // next frame's replacement write. Frame 0 initializes the accumulator and
+    // already spans every row, so only frames 1..count-1 need scanning; every
+    // band keeps private minima.
+    const int threads = (h * w >= 65536) ? std::max(1, num_threads) : 1;
+    constexpr int64_t kBandRows = 128;
+    const int64_t n_bands = (h + kBandRows - 1) / kBandRows;
+    std::vector<int64_t> band_min(static_cast<size_t>(n_bands) * count, h);
+    std::vector<int64_t> band_max(static_cast<size_t>(n_bands) * count, -1);
+    const uint64_t recip48 = ((uint64_t{1} << 48) + static_cast<uint64_t>(step) - 1u)
+                             / static_cast<uint64_t>(step);
+    const uint64_t step64 = static_cast<uint64_t>(step);
+    parallel_bands(n_bands, 1, threads, [&](int64_t b0, int64_t b1) {
+        for (int64_t bi = b0; bi < b1; ++bi) {
+            const int64_t start = bi * kBandRows;
+            const int64_t stop = std::min(h, start + kBandRows);
+            int64_t* local_min = band_min.data() + bi * count;
+            int64_t* local_max = band_max.data() + bi * count;
+            for (int64_t y = start; y < stop; ++y) {
+                const uint16_t* drow = depth + y * d_sy;
+                for (int64_t x = 0; x < w; ++x) {
+                    const uint64_t code = drow[x];
+                    const int64_t raw_lower = static_cast<int64_t>((code * recip48) >> 48u);
+                    // Clamp the winner index onto the last frame, but keep the
+                    // unclamped value for the exact-multiple remainder test so
+                    // a code of count * step still reaches frame count - 1.
+                    const int64_t lower = std::min(raw_lower, count - 1);
+                    if (lower >= 1) {
+                        if (y < local_min[lower]) {
+                            local_min[lower] = y;
+                        }
+                        if (y > local_max[lower]) {
+                            local_max[lower] = y;
+                        }
+                    }
+                    if (code != static_cast<uint64_t>(raw_lower) * step64) {
+                        const int64_t upper = lower + 1;
+                        if (upper < count) {
+                            if (y < local_min[upper]) {
+                                local_min[upper] = y;
+                            }
+                            if (y > local_max[upper]) {
+                                local_max[upper] = y;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    for (int64_t bi = 0; bi < n_bands; ++bi) {
+        const int64_t* local_min = band_min.data() + bi * count;
+        const int64_t* local_max = band_max.data() + bi * count;
+        for (int64_t c = 1; c < count; ++c) {
+            if (local_max[c] >= 0) {
+                if (local_min[c] < row_min[c]) {
+                    row_min[c] = local_min[c];
+                }
+                if (local_max[c] + 1 > row_max[c]) {
+                    row_max[c] = local_max[c] + 1;
+                }
+            }
+        }
+    }
+    for (int64_t c = 0; c < count; ++c) {
+        if (row_max[c] <= row_min[c]) {
+            row_min[c] = 0;
+            row_max[c] = h;
+        }
+    }
+}
+
 void of_b_merge_frame_parallel_cpp(
     const ArrayView& accumulator,
     const ArrayView& image,

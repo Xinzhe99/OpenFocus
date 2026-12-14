@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "コミュニティ保存先フォルダー",
   "gallery_settings_clear_cache": "コミュニティキャッシュを削除",
   "gallery_settings_cache_cleared": "{files} 件のキャッシュを削除しました（{size_mb:.1f} MB 解放）。",
+  "gallery_settings_cache_clear_failed": "コミュニティキャッシュを削除できませんでした。キャッシュをロックしているファイルを閉じて、もう一度お試しください。",
   "gallery_settings_slide_interval": "スライド切替間隔（秒）",
   "gallery_hub_title": "OpenFocus コミュニティ",
   "gallery_tab_square": "スクエア",

@@ -32,6 +32,7 @@ try:
 except ImportError:
     RAWPY_AVAILABLE = False
 
+from core._jpeg_dct import _decode_jpeg_dct_scaled, decode_jpeg_reduced, is_scaled_jpeg  # noqa: F401 - re-exported
 from core.frame_storage import store_frame
 from utils.image_utils import SourceExifTooLarge, _sanitize_exif, export_exif, read_image_exif, to_display_uint8
 from utils.logging_setup import get_logger
@@ -105,10 +106,6 @@ class DecodedSource:
     path: str
     pages: List[np.ndarray] = field(default_factory=list)
     error: Optional[BaseException] = None
-
-
-def is_scaled_jpeg(path, scale_factor):
-    return 0 < scale_factor < 1 and os.path.splitext(path)[1].lower() in _JPEG_EXTENSIONS
 
 
 def _is_dng_tiff(path):
@@ -825,6 +822,9 @@ def decode_image(path: str, *, allow_transparent_png: bool = False, preserve_gra
             if (cmyk_img := _inspect_header(header)) is not None:
                 return cmyk_img
     if raw_bytes is not None:
+        if (dct_scaled := _decode_jpeg_dct_scaled(raw_bytes, jpeg_mode, jpeg_size, jpeg_scale,
+                                                  preserve_grayscale, area_resizer)) is not None:
+            return _apply_orientation_value(dct_scaled, orientation)
         img = (_decode_png_fast(path, raw_bytes, allow_transparent_png=allow_transparent_png, preserve_grayscale=preserve_grayscale)
                if png_fast else _decode_jpeg_fast(raw_bytes, jpeg_mode, preserve_grayscale) if jpeg_mode is not None else None)
         if img is not None:

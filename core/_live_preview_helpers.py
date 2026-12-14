@@ -10,6 +10,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 import math
+import os
 from typing import Any, Optional
 
 import cv2
@@ -21,6 +22,8 @@ __all__ = [
     "normalize_cached_transforms", "scale_matrix", "valid_crop_from_matrices", "normalize_hist_counts",
     "chunk_ranges", "lru_get", "lru_put", "uniform_depth_histogram", "adaptive_proxy_edge",
     "decode_lane_workers", "estimate_decode_slot_bytes", "reserve_decode_slot", "call_with_fallback",
+    "jpeg_dct_plan", "decode_jpeg_reduced", "prepare_slot_cost", "weber_laplacian_response",
+    "default_preview_cache_bytes",
     "session_proxy_size", "session_get_source_frame", "session_render", "unpack_render_result",
 ]
 
@@ -185,16 +188,25 @@ def uniform_depth_histogram(frame_count: int, start: int, end: int) -> np.ndarra
 
 
 def adaptive_proxy_edge(frame_count: int, requested_edge: int, max_cache_bytes: int,
-                        available_budget: int, src_pixels: int | None = None) -> int:
+                        available_budget: int, src_pixels: int | None = None, *,
+                        src_shape: Sequence[int] | None = None) -> int:
+    """Proxy long edge fitting the stack in budget; ``src_shape`` (h, w) supplies the aspect ratio.
+
+    ``src_pixels`` stays accepted for call compatibility; the aspect estimate comes from
+    ``src_shape`` when given, else the 0.67 default typical of camera sensors.
+    """
     if frame_count < ADAPTIVE_STACK_THRESHOLD:
         return requested_edge
     budget = max(1, min(int(max_cache_bytes), int(available_budget)))
-    per_px = 3 * frame_count + min(7 * frame_count, 336) + 8
+    per_px = 3 * frame_count + min(4 * frame_count, 256) + 8
     floor = min(ADAPTIVE_PROXY_MIN_EDGE, requested_edge)
-    if not src_pixels or src_pixels <= 0:
-        return max(floor, min(requested_edge, int(math.sqrt(budget / per_px))))
-    scale = math.sqrt(budget / (per_px * src_pixels))
-    return max(floor, min(requested_edge, int(requested_edge * scale)))
+    if src_shape is not None:
+        short_edge, long_edge = sorted((int(src_shape[0]), int(src_shape[1])))
+        aspect = short_edge / long_edge if long_edge > 0 and short_edge > 0 else 0.67
+    else:
+        aspect = 0.67
+    edge_limit = int(math.sqrt(budget / per_px / max(aspect, 1e-9)))
+    return max(floor, min(requested_edge, edge_limit))
 
 
 def decode_lane_workers(frame_count: int, slot_cost: int, available_budget: int, max_workers: int) -> int:
@@ -206,6 +218,62 @@ def decode_lane_workers(frame_count: int, slot_cost: int, available_budget: int,
 def estimate_decode_slot_bytes(frame: Any) -> int:
     from core.source_frames import frame_resolution_bytes
     return max(0, int(frame_resolution_bytes(frame, metadata_only=True)))
+
+
+_JPEG_FAST_EXTENSIONS = ('.jpg', '.jpeg')
+_JPEG_DCT_STEPS = ((8.0, 8), (4.0, 4), (2.0, 2))
+
+
+def jpeg_dct_plan(source: Any, target_edge: int) -> tuple[str, int, int] | None:
+    """(path, orientation, divisor) when a page-0 JPEG can decode straight at libjpeg DCT scale."""
+    from core.source_frames import SourceFrame
+    if not isinstance(source, SourceFrame) or getattr(source, 'page', 0) != 0:
+        return None
+    if getattr(source, 'linear_metadata', None) is not None or float(getattr(source, 'scale', 1.0)) != 1.0:
+        return None
+    path = os.fspath(source.path)
+    if os.path.splitext(path)[1].lower() not in _JPEG_FAST_EXTENSIONS:
+        return None
+    ratio = max(int(source.shape[0]), int(source.shape[1])) / float(max(1, int(target_edge)))
+    divisor = next((step for threshold, step in _JPEG_DCT_STEPS if ratio >= threshold), 0)
+    return None if not divisor else (path, int(getattr(source, 'orientation', 1) or 1), divisor)
+
+
+def decode_jpeg_reduced(source: Any, target_edge: int) -> np.ndarray | None:
+    """Unicode-safe JPEG decode at DCT scale (GIL-free); None when the standard path must run."""
+    if (plan := jpeg_dct_plan(source, target_edge)) is None:
+        return None
+    path, orientation, divisor = plan
+    try:
+        decoded = cv2.imdecode(np.fromfile(path, dtype=np.uint8), getattr(cv2, f'IMREAD_REDUCED_COLOR_{divisor}'))
+    except OSError:
+        return None
+    if decoded is None:
+        return None
+    if orientation != 1:
+        from core.image_loader import _apply_orientation_value
+        decoded = _apply_orientation_value(decoded, orientation)
+    return np.ascontiguousarray(decoded)
+
+
+def prepare_slot_cost(item: Any, target_edge: int) -> int:
+    """Decode admission cost per IO lane: reduced-DCT JPEGs cost decoded bytes, not full resolution."""
+    if (plan := jpeg_dct_plan(item, target_edge)) is not None:
+        h, w = max(1, int(item.shape[0]) // plan[2]), max(1, int(item.shape[1]) // plan[2])
+        return h * w * 3
+    return estimate_decode_slot_bytes(item)
+
+
+def weber_laplacian_response(gray: np.ndarray, expected: np.ndarray) -> np.ndarray:
+    """Weber-normalized Laplacian detail |g - exp| / (max(g, exp) + 12), stored as uint8 x255."""
+    g, e = gray.astype(np.float32), expected.astype(np.float32)
+    return np.clip(np.rint(np.abs(g - e) / (np.maximum(g, e) + np.float32(12.0)) * np.float32(255.0)),
+                   0.0, 255.0).astype(np.uint8)
+
+
+def default_preview_cache_bytes(frame_ram_budget_bytes: int, floor_bytes: int = 155 * 1024 * 1024) -> int:
+    """Default proxy cache size: half the frame RAM budget, clamped to [floor, 768 MiB]."""
+    return min(768 * 1024 * 1024, max(int(floor_bytes), int(frame_ram_budget_bytes) // 2))
 
 
 @contextmanager

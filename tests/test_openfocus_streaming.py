@@ -746,19 +746,37 @@ def test_native_parallel_result_matches_serial_with_odd_edges(resources, monkeyp
     fuse = lambda t: (openfocus_depth.depth_map(frames, None, 17, 6, None, thread_count=t, return_codes=True, use_gpu=False)
                       if method == "depth" else {"a": openfocus_a.openfocus_a_impl, "b": openfocus_bc.openfocus_b_impl}[method](frames, thread_count=t, use_gpu=False))
     serial = fuse(1)
-    mod, name = (_openfocus_depth_rows, "select_activity_rows") if method == "depth" else (_openfocus_kernels, "select_rows" if method == "a" else "merge_rows")
-    orig, lock, barrier, arrivals, ids = getattr(mod, name), threading.Lock(), threading.Barrier(4), 0, set()
+    lock, barrier, arrivals, ids = threading.Lock(), threading.Barrier(4), 0, set()
 
-    def native(*args):
+    def note():
         nonlocal arrivals
         with lock:
             slot, arrivals = arrivals, arrivals + 1
             ids.add(threading.get_ident())
         if slot < 4:
             barrier.wait(timeout=5)
-        return orig(*args)
 
-    monkeypatch.setattr(mod, name, native)
+    if method == "a":
+        # The fixed A hard path selects on the consumer thread and dispatches
+        # only its finalize bands through run_bands across the row pool.
+        orig_run_bands = openfocus_a.run_bands
+
+        def run_bands(length, band, function, **kwargs):
+            def band_fn(start, stop):
+                note()
+                return function(start, stop)
+            return orig_run_bands(length, band, band_fn, **kwargs)
+
+        monkeypatch.setattr(openfocus_a, "run_bands", run_bands)
+    else:
+        mod, name = (_openfocus_depth_rows, "select_activity_rows") if method == "depth" else (_openfocus_kernels, "merge_rows")
+        orig = getattr(mod, name)
+
+        def native(*args):
+            note()
+            return orig(*args)
+
+        monkeypatch.setattr(mod, name, native)
     np.testing.assert_array_equal(fuse(4), serial)
     assert len(ids) == 4
     for a, b in zip(frames, before):
@@ -804,7 +822,12 @@ def test_c_parallel_matches_serial_and_flat_ties(resources, dtype):
         tie_frames = [np.full((513, 515, 3), v, np.uint8) for v in (17, 201, 88)]
         for method, runner in [("a", openfocus_a.openfocus_a_impl), ("b", openfocus_bc.openfocus_b_impl), ("c", openfocus_c_impl)]:
             fwd, rev = runner(tie_frames, thread_count=4), runner(tie_frames[::-1], thread_count=4)
-            ef, er = (np.maximum(tie_frames[0].astype(np.int16) - 1, 0).astype(np.uint8), np.maximum(tie_frames[-1].astype(np.int16) - 1, 0).astype(np.uint8)) if method == "a" else (tie_frames[0], tie_frames[-1])
+            if method == "a":
+                # The fixed A decays tied responses to equal weights, so a
+                # flat stack exits as the mean of the tie frames.
+                ef = er = np.rint(np.asarray(tie_frames, np.float32).mean(axis=0)).astype(np.uint8)
+            else:
+                ef, er = tie_frames[0], tie_frames[-1]
             np.testing.assert_array_equal(fwd, ef)
             np.testing.assert_array_equal(rev, er)
 
@@ -903,29 +926,41 @@ def test_native_workers_join_before_cancel_or_error_escapes(resources, monkeypat
 
 
 def test_small_and_medium_fusion_thread_placement(resources, monkeypatch):
-    from fusion_methods import _openfocus_kernels
     small = _stack(np.uint8, 65, 67)
-    orig_sel, ids = _openfocus_kernels.select_rows, set()
+    orig_run_bands, ids = openfocus_a.run_bands, set()
+
+    def small_run_bands(length, band, function, **kwargs):
+        def band_fn(start, stop):
+            ids.add(threading.get_ident())
+            return function(start, stop)
+        return orig_run_bands(length, band, band_fn, **kwargs)
+
     with monkeypatch.context() as patch:
-        patch.setattr(_openfocus_kernels, "select_rows", lambda *a: (ids.add(threading.get_ident()), orig_sel(*a))[1])
+        patch.setattr(openfocus_a, "run_bands", small_run_bands)
         assert openfocus_a.openfocus_a_impl(small, thread_count=4, use_gpu=False).shape == small[0].shape
     assert ids == {threading.get_ident()}
 
     med = _stack(np.uint16, 257, 259)
     expected = openfocus_a.openfocus_a_impl(med, thread_count=1, use_gpu=False)
-    orig_red, barrier, lock, arrivals, prod, cons = _openfocus_kernels.down2_rows, threading.Barrier(2), threading.Lock(), 0, set(), set()
+    orig_response, barrier, lock, arrivals, prod, cons = openfocus_a._weber_burt_response, threading.Barrier(2), threading.Lock(), 0, set(), set()
 
-    def reduce_rows(*args):
+    def response(*args):
         nonlocal arrivals
         with lock:
             slot, arrivals = arrivals, arrivals + 1
             prod.add(threading.get_ident())
         if slot < 2:
             barrier.wait(timeout=5)
-        return orig_red(*args)
+        return orig_response(*args)
 
-    monkeypatch.setattr(_openfocus_kernels, "down2_rows", reduce_rows)
-    monkeypatch.setattr(_openfocus_kernels, "select_rows", lambda *a: (cons.add(threading.get_ident()), orig_sel(*a))[1])
+    def med_run_bands(length, band, function, **kwargs):
+        def band_fn(start, stop):
+            cons.add(threading.get_ident())
+            return function(start, stop)
+        return orig_run_bands(length, band, band_fn, **kwargs)
+
+    monkeypatch.setattr(openfocus_a, "_weber_burt_response", response)
+    monkeypatch.setattr(openfocus_a, "run_bands", med_run_bands)
     np.testing.assert_array_equal(openfocus_a.openfocus_a_impl(med, thread_count=4, use_gpu=False), expected)
     assert len(prod) == 2 and cons == {threading.get_ident()} and prod.isdisjoint(cons)
 
@@ -950,15 +985,29 @@ def test_real_explicit_tiles_finish_with_serial_and_parallel_workers(method):
         render = lambda t: MultiFocusFusion(method, use_gpu=False, exposure_match=False, resource_preference='maximum', tile_enabled=True, tile_threshold=32, tile_block_size=48, tile_overlap=16).fuse(frames, thread_count=t)
         serial = render(1)
         from fusion_methods import _openfocus_kernels as kernels
-        name = 'select_rows' if method == 'openfocus_a' else 'merge_rows'
-        orig, barrier, lock, entered, ids = getattr(kernels, name), threading.Barrier(2), threading.Lock(), 0, set()
-        def native(*args):
+        import fusion_methods.openfocus_a as openfocus_a
+        barrier, lock, entered, ids = threading.Barrier(2), threading.Lock(), 0, set()
+        def note():
             global entered
             with lock:
                 slot = entered; entered += 1; ids.add(threading.get_ident())
             if slot < 2: barrier.wait(timeout=10)
-            return orig(*args)
-        setattr(kernels, name, native)
+        if method == 'openfocus_a':
+            # The fixed A hard path selects on the consumer thread and
+            # dispatches only its finalize bands through run_bands.
+            orig_run_bands = openfocus_a.run_bands
+            def run_bands(length, band, function, **kwargs):
+                def band_fn(start, stop):
+                    note()
+                    return function(start, stop)
+                return orig_run_bands(length, band, band_fn, **kwargs)
+            openfocus_a.run_bands = run_bands
+        else:
+            orig = getattr(kernels, 'merge_rows')
+            def native(*args):
+                note()
+                return orig(*args)
+            setattr(kernels, 'merge_rows', native)
         parallel = render(2)
         np.testing.assert_array_equal(parallel, serial)
         assert parallel.shape == frame.shape and parallel.dtype == np.uint8 and parallel.mean() > 0 and len(ids) == 2
@@ -1161,7 +1210,11 @@ def test_gpu_zero_copy_bgr_rev_parity_vs_cpu_and_contig(tmp_path, alg, dtype):
         if out_cpu.dtype in (np.uint8, np.uint16):
             assert int(np.max(np.abs(out_gpu_r.astype(np.int64) - out_cpu.astype(np.int64)))) <= (1 if alg == "openfocus_c" else 0)
         else:
-            assert float(np.max(np.abs(out_gpu_r.astype(np.float64) - out_cpu.astype(np.float64)))) <= (1e-2 if alg == "openfocus_c" else 1e-4)
+            # OpenFocus A's uint16 stacks exit in the float32 [0, 255] domain,
+            # where the NumPy response mirror and the OpenCL kernels may differ
+            # by a few float32 ulps.
+            bound = {"openfocus_a": 1e-3, "openfocus_c": 1e-2}.get(alg, 1e-4)
+            assert float(np.max(np.abs(out_gpu_r.astype(np.float64) - out_cpu.astype(np.float64)))) <= bound
     finally:
         bgr_views.clear()
         refs.clear()
@@ -1402,4 +1455,7 @@ def test_multithread_single_strip_tiff_gpu_vs_cpu_parity(tmp_path, alg, exposure
     out_gpu = f_gpu.fuse(loaded_gpu)
     out_cpu = MultiFocusFusion(algorithm=alg, use_gpu=False, exposure_match=exposure_match, base_frame="none", sort_mode="off").fuse(loaded_cpu)
     assert f_gpu.get_info()["device"].startswith("OpenCL: ") and out_gpu.shape == out_cpu.shape
-    assert float(np.max(np.abs(out_gpu.astype(np.float64) - out_cpu.astype(np.float64)))) <= (1e-2 if alg == "openfocus_c" else 1e-4)
+    # OpenFocus A's float32 [0, 255] exit may differ from the OpenCL kernels by
+    # a few float32 ulps (the NumPy response mirror is not bit-identical).
+    bound = {"openfocus_a": 1e-3, "openfocus_c": 1e-2}.get(alg, 1e-4)
+    assert float(np.max(np.abs(out_gpu.astype(np.float64) - out_cpu.astype(np.float64)))) <= bound

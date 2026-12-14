@@ -1,0 +1,194 @@
+"""One-eighth JPEG decode proxies for exposure-mean measurement.
+
+Exposure matching on a large lazy stack used to decode every full-resolution
+frame just to reduce one scalar mean per frame. The RAW proxy decodes a 1024-pixel
+RGB preview; the JPEG proxy decodes a 1/8-scale thumbnail with
+``cv2.IMREAD_REDUCED_COLOR_8``, which tracks the full-resolution global mean
+closely while reading a small fraction of each file and holding a few megabytes
+instead of a full frame -- both let the measurement run on several workers at once.
+
+The proxy applies only when the frame is not already resident (callers resolve
+scope and source-cache hits first), the wrapper chain down to the root
+``SourceFrame`` is geometry-only (crop, warp, alignment, translation, or a
+pass-through exposure gain), and the root is a plain JPEG: uint8, three channels,
+no scaling or transforms, and at least 1024 pixels on its long edge. A bit-exact
+render opts out entirely so regression-comparison gains stay byte-identical. An
+explicit crop ROI below 75% of the frame area is mapped onto the thumbnail so
+the measured region still matches the full-resolution crop.
+"""
+from __future__ import annotations
+
+import math
+import os
+from typing import Any, Optional
+
+import numpy as np
+
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
+
+JPEG_PROXY_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif')
+_PROXY_MIN_EDGE = 1024
+_CROP_AREA_FRACTION = 0.75
+_REDUCTION_SHIFT = 3  # cv2.IMREAD_REDUCED_COLOR_* decodes at 1/8 linear scale
+
+
+def _jpeg_proxy_source(frame: Any):
+    """The root JPEG ``SourceFrame`` when its wrapper chain is geometry-only.
+
+    Mirrors the RAW proxy tail: a scaled, transformed, direct-TIFF, non-uint8,
+    or non-three-channel source would no longer mean the same thing after a
+    1/8 reduced decode.
+    """
+    from core.source_frames import SourceFrame
+    if type(frame) is not SourceFrame:
+        return None
+    if (frame.transforms or frame.scale != 1.0 or not frame.path or not frame.fingerprint
+            or frame._rgb_tiff_offset is not None or frame.linear_metadata is not None
+            or len(frame.shape) != 3 or frame.shape[2] != 3
+            or np.dtype(frame.dtype) != np.dtype(np.uint8)):
+        return None
+    if os.path.splitext(frame.path)[1].lower() not in JPEG_PROXY_EXTENSIONS:
+        return None
+    return frame
+
+
+def unwrap_jpeg_exposure_chain(frame: Any) -> Optional[tuple]:
+    """Geometry-only wrapper chain down to a JPEG ``SourceFrame``, else ``None``.
+
+    Uses the same processor safety rules as :func:`core.raw_proxy.unwrap_geometry_chain`
+    (retained/resolved rasters, warps, crops, alignment, translation, and
+    pass-through exposure gains); only the root type differs.
+    """
+    from core import raw_proxy
+    return raw_proxy.unwrap_geometry_chain(frame, _jpeg_proxy_source)
+
+
+def is_jpeg_exposure_proxy(frame: Any) -> bool:
+    """Whether ``fast_proxy_exposure_mean`` can serve this frame without a full decode."""
+    from core import precision
+    if not precision.is_fast():
+        return False
+    chain = unwrap_jpeg_exposure_chain(frame)
+    return chain is not None and max(int(chain[0].shape[0]), int(chain[0].shape[1])) >= _PROXY_MIN_EDGE
+
+
+def estimate_proxy_decode_bytes(frame: Any) -> int:
+    """Transient workspace for one proxy measurement: file buffer plus thumbnail."""
+    chain = unwrap_jpeg_exposure_chain(frame)
+    if chain is None:
+        return 0
+    source = chain[0]
+    try:
+        encoded = os.path.getsize(source.path)
+    except OSError:
+        encoded = 0
+    thumb_h = max(1, int(source.shape[0]) >> _REDUCTION_SHIFT)
+    thumb_w = max(1, int(source.shape[1]) >> _REDUCTION_SHIFT)
+    return encoded + thumb_h * thumb_w * 3 * 4 + 1024 * 1024
+
+
+def _decode_reduced_thumbnail(path: str) -> Optional[np.ndarray]:
+    """Decode a JPEG at 1/8 scale; ``np.fromfile`` keeps Unicode paths reliable."""
+    import cv2
+    try:
+        buffer = np.fromfile(path, dtype=np.uint8)
+    except OSError:
+        return None
+    if not buffer.size:
+        return None
+    return cv2.imdecode(buffer, cv2.IMREAD_REDUCED_COLOR_8)
+
+
+def _measured_mean(thumbnail: np.ndarray, ops, full_shape, should_cancel,
+                   *, normalize_uint16: bool, match_rgb: bool):
+    """Mean of the thumbnail, restricted to the mapped crop ROI when one is small."""
+    from utils.image_utils import _exposure_mean
+    full_h, full_w = int(full_shape[0]), int(full_shape[1])
+    x0, y0, x1, y1 = 0, 0, full_w, full_h
+    scalar_gain, channel_gains = 1.0, None
+    for kind, payload, _out_shape in ops:
+        if kind == 'crop':
+            x0, y0 = max(x0, int(payload['x'])), max(y0, int(payload['y']))
+            x1 = min(x1, int(payload['x']) + int(payload['width']))
+            y1 = min(y1, int(payload['y']) + int(payload['height']))
+        elif kind == 'exposure':
+            gain = payload.gain
+            if gain is None:  # deferred gain: the proxy cannot know it yet
+                return None
+            if isinstance(gain, tuple):
+                channel_gains = (tuple(float(value) for value in gain) if channel_gains is None
+                                 else tuple(a * b for a, b in zip(channel_gains, gain)))
+            else:
+                scalar_gain *= float(gain)
+    fraction = ((x1 - x0) * (y1 - y0)) / float(max(1, full_w * full_h))
+    thumb_h, thumb_w = thumbnail.shape[:2]
+    if x1 > x0 and y1 > y0 and fraction < _CROP_AREA_FRACTION:
+        # Map the crop rectangle onto the 1/8 thumbnail and average that region.
+        sx, sy = thumb_w / float(full_w), thumb_h / float(full_h)
+        px0 = min(max(0, int(round(x0 * sx))), thumb_w - 1)
+        py0 = min(max(0, int(round(y0 * sy))), thumb_h - 1)
+        px1 = min(thumb_w, max(px0 + 1, int(math.ceil(x1 * sx))))
+        py1 = min(thumb_h, max(py0 + 1, int(math.ceil(y1 * sy))))
+        region = thumbnail[py0:py1, px0:px1]
+    else:
+        region = thumbnail
+    mean = _exposure_mean(region, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+    if scalar_gain != 1.0 or channel_gains is not None:
+        # A uint8 JPEG proxy is never renormalized to [0, 1] (255/65535 applies
+        # to uint16 only), so an exposure wrapper just scales the mean by its gain.
+        if isinstance(mean, tuple):
+            mean = tuple(value * (channel_gains[index] if channel_gains else 1.0) * scalar_gain
+                         for index, value in enumerate(mean))
+        else:
+            mean = mean * scalar_gain
+    return mean
+
+
+def raw_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: bool, match_rgb: bool):
+    """Exposure mean of an unaltered RAW ``SourceFrame`` via its 1024-pixel RGB proxy."""
+    from core import raw_proxy, source_frames
+    from utils.image_utils import _exposure_mean
+    if isinstance(frame, (np.ndarray, source_frames.RetainedFrame, source_frames.PreparedFrame)):
+        return None
+    if (chain := raw_proxy.unwrap_raw_geometry_chain(frame)) is None:
+        return None
+    root_source, ops = chain
+    if (proxy := raw_proxy.decode_raw_rgb_proxy(root_source, 1024, dtype=root_source.dtype, should_cancel=should_cancel)) is None:
+        return None
+    warped = raw_proxy.apply_proxy_geometry_ops(proxy, root_source.shape, ops, should_cancel=should_cancel)
+    del proxy
+    return None if warped is None else _exposure_mean(warped, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+
+
+def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: bool = False,
+                             match_rgb: bool = False):
+    """Exposure mean of ``frame`` from a 1/8 JPEG thumbnail; ``None`` when the proxy cannot serve it.
+
+    Callers must have already resolved in-memory, scope-cached, and source-cached
+    pixels; this helper never decodes a frame that is already resident. A
+    bit-exact render returns ``None`` everywhere so gains stay byte-identical.
+    """
+    from core import precision
+    from core.registration import _check_cancel
+    if not precision.is_fast() or isinstance(frame, np.ndarray):
+        return None
+    chain = unwrap_jpeg_exposure_chain(frame)
+    if chain is None:
+        return None
+    source, ops = chain
+    if max(int(source.shape[0]), int(source.shape[1])) < _PROXY_MIN_EDGE:
+        return None
+    if any(kind not in ('crop', 'exposure') for kind, _payload, _shape in ops):
+        # A warp, alignment, or translation op changes pixel geometry the flat
+        # thumbnail cannot replay; the caller falls back to warped measurement.
+        return None
+    _check_cancel(should_cancel)
+    thumbnail = _decode_reduced_thumbnail(source.path)
+    _check_cancel(should_cancel)
+    if thumbnail is None or not thumbnail.size:
+        logger.debug('jpeg exposure proxy unavailable for %s', source.path)
+        return None
+    return _measured_mean(thumbnail, ops, source.shape, should_cancel,
+                          normalize_uint16=normalize_uint16, match_rgb=match_rgb)

@@ -9,6 +9,68 @@ import re
 LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl")
 
 RELEASE_NOTES = {
+    "2.1.9": {
+        "en": """- Bounded-memory 8K and 300-frame fusion with new native C++17 kernels across Guided Filter, GFG-FGF, DTCWT, and OpenFocus B, plus faster OpenFocus A CPU fusion and parallel JPEG loading.
+- Fixed OpenFocus A dark-background rendering with real smoothing on CPU, GPU, and Live Preview, streamlined OpenFocus A/B/C parameter controls, and added compact parameter tags to default output filenames.
+- Fixed the Live Preview Large-mode resolution cap and image-preparation bottleneck, normalized render progress to total frame count across all fusion methods, and fixed nine desktop and export reliability bugs.
+- Added Command Palette (Ctrl+K) and searchable Advanced Settings, and refined preview and status layout across dialogs.
+- Eligible OpenFocus 2.1.4–2.1.8 installations on Windows x64, macOS Apple silicon, and Linux x86-64 (and 2.1.7–2.1.8 on macOS Intel) can update in the app with a smaller incremental download.""",
+        "zh": """- Guided Filter、GFG-FGF、DTCWT 与 OpenFocus B 全面实现 8K/300 帧有界内存融合并新增原生 C++17 加速内核，同时大幅提升 OpenFocus A CPU 融合与并行 JPEG 加载速度。
+- 修复 OpenFocus A 暗部发灰斑块并在 CPU、GPU 与实时预览中接入真实平滑参数，统一 OpenFocus A/B/C 参数面板，默认导出文件名新增简明参数标签。
+- 修复实时预览“大”尺寸分辨率异常偏小与图像准备缓慢问题，统一全部融合算法左下角进度分母为总张数，并修复九项桌面端与导出稳定性问题。
+- 新增命令面板（Ctrl+K）与可搜索的高级设置，优化多个对话框的预览与状态布局。
+- Windows x64、Apple 芯片 Mac 与 Linux x86-64 上符合条件的 OpenFocus 2.1.4–2.1.8（以及 Intel Mac 上的 2.1.7–2.1.8）均可在应用内下载更小的增量更新包。""",
+        "ja": """- Guided Filter、GFG-FGF、DTCWT、OpenFocus B で 8K・300 枚スタックの有界メモリ処理とネイティブ C++17 カーネルを導入し、OpenFocus A の CPU 融合と並列 JPEG 読み込みも高速化しました。
+- OpenFocus A の暗部アーティファクトを修正して CPU・GPU・ライブプレビューで平滑化を有効化し、OpenFocus A/B/C の設定項目を整理するとともに、既定の出力ファイル名にパラメータタグを追加しました。
+- ライブプレビュー「大」サイズの解像度低下と準備遅延を修正し、すべての融合方式で進捗表示の分母を総枚数に統一したほか、デスクトップと書き出しの 9 件の不具合を修正しました。
+- コマンドパレット（Ctrl+K）と検索可能な詳細設定を追加し、各ダイアログのプレビューとステータス表示を改善しました。
+- 対応する Windows x64、Apple シリコン Mac、Linux x86-64 の OpenFocus 2.1.4–2.1.8（Intel Mac は 2.1.7–2.1.8）では、アプリ内から小さい差分更新を利用できます。""",
+        "es": """- Fusión con memoria acotada para pilas 8K de 300 fotogramas y nuevos núcleos nativos C++17 en Guided Filter, GFG-FGF, DTCWT y OpenFocus B, además de fusión CPU más rápida en OpenFocus A y carga JPEG en paralelo.
+- Corregido el renderizado de fondos oscuros en OpenFocus A con suavizado real en CPU, GPU y Vista previa en vivo, controles simplificados en OpenFocus A/B/C y etiquetas compactas de parámetros en los nombres de salida predeterminados.
+- Corregido el límite de resolución en el modo Grande de Vista previa en vivo y el cuello de botella al preparar imágenes, unificado el denominador de progreso al total de fotogramas en todos los métodos y resueltos nueve fallos de escritorio y exportación.
+- Añadida la paleta de comandos (Ctrl+K) y búsqueda en Ajustes avanzados, con diseño mejorado de vistas previas y estado en los diálogos.
+- Las instalaciones compatibles de OpenFocus 2.1.4–2.1.8 en Windows x64, macOS Apple Silicon y Linux x86-64 (y 2.1.7–2.1.8 en macOS Intel) pueden actualizarse desde la aplicación con una descarga incremental más pequeña.""",
+        "de": """- Begrenzter Speicherverbrauch bei 8K- und 300-Bilder-Stapeln mit neuen nativen C++17-Kernen für Guided Filter, GFG-FGF, DTCWT und OpenFocus B sowie schnellerer OpenFocus-A-CPU-Fusion und parallelem JPEG-Laden.
+- Fehlerhafte dunkle Hintergründe in OpenFocus A behoben und echte Glättung auf CPU, GPU und Live-Vorschau aktiviert, Parameter von OpenFocus A/B/C vereinheitlicht und kompakte Parameter-Tags zu den Standard-Dateinamen hinzugefügt.
+- Auflösungslimit im Modus „Groß“ der Live-Vorschau und Engpass bei der Bildvorbereitung behoben, den Fortschrittsnenner über alle Verfahren auf die Gesamtbildzahl vereinheitlicht und neun Desktop- sowie Exportfehler beseitigt.
+- Befehlspalette (Strg+K) und durchsuchbare Erweiterte Einstellungen hinzugefügt sowie Vorschau- und Statuslayout in Dialogen verfeinert.
+- Geeignete OpenFocus-Installationen 2.1.4–2.1.8 unter Windows x64, macOS Apple Silicon und Linux x86-64 (sowie 2.1.7–2.1.8 unter macOS Intel) können sich in der App mit einem kleineren inkrementellen Download aktualisieren.""",
+        "fr": """- Fusion à mémoire bornée pour les piles 8K de 300 images avec nouveaux noyaux C++17 natifs pour Guided Filter, GFG-FGF, DTCWT et OpenFocus B, ainsi qu’une fusion CPU OpenFocus A et un chargement JPEG parallèle plus rapides.
+- Correction des zones sombres délavées dans OpenFocus A avec lissage réel sur CPU, GPU et Aperçu en direct, contrôles unifiés pour OpenFocus A/B/C et ajout de balises compactes de paramètres dans les noms de fichiers par défaut.
+- Correction du plafond de résolution en mode Grand de l’Aperçu en direct et du ralentissement de préparation d’images, normalisation du dénominateur de progression au nombre total d’images pour toutes les méthodes et correction de neuf bogues bureau et export.
+- Ajout de la palette de commandes (Ctrl+K), de la recherche dans les Paramètres avancés et d’une mise en page affinée des boîtes de dialogue.
+- Les installations compatibles d’OpenFocus 2.1.4–2.1.8 sous Windows x64, macOS Apple Silicon et Linux x86-64 (et 2.1.7–2.1.8 sur macOS Intel) peuvent se mettre à jour depuis l’application avec un téléchargement incrémentiel plus léger.""",
+        "ru": """- Ограниченное потребление памяти на 8K-стеках из 300 кадров и новые нативные ядра C++17 для Guided Filter, GFG-FGF, DTCWT и OpenFocus B, а также ускорение CPU-слияния OpenFocus A и параллельной загрузки JPEG.
+- Исправлены светлые пятна на тёмном фоне в OpenFocus A с реальным сглаживанием на CPU, GPU и в живом предпросмотре, упорядочены параметры OpenFocus A/B/C и добавлены компактные теги параметров в имена выходных файлов по умолчанию.
+- Исправлено заниженное разрешение режима «Большой» в живом предпросмотре и замедление подготовки изображений, знаменатель прогресса приведён к общему числу кадров во всех алгоритмах, а также исправлено девять ошибок интерфейса и экспорта.
+- Добавлены палитра команд (Ctrl+K) и поиск в расширенных настройках, улучшена компоновка предпросмотра и статусов в диалогах.
+- Совместимые установки OpenFocus 2.1.4–2.1.8 на Windows x64, macOS Apple Silicon и Linux x86-64 (а также 2.1.7–2.1.8 на macOS Intel) можно обновить в приложении с помощью меньшего инкрементального пакета.""",
+        "ko": """- Guided Filter, GFG-FGF, DTCWT, OpenFocus B에 8K·300프레임 제한 메모리 융합과 네이티브 C++17 커널을 도입했으며 OpenFocus A CPU 융합과 병렬 JPEG 로딩도 빨라졌습니다.
+- OpenFocus A 어두운 배경 번짐 현상을 수정해 CPU·GPU·실시간 미리보기에 실제 스무딩을 적용하고, OpenFocus A/B/C 파라미터 구성을 정리했으며 기본 출력 파일명에 간결한 파라미터 태그를 추가했습니다.
+- 실시간 미리보기 ‘크게’ 모드의 해상도 저하와 이미지 준비 병목을 해결하고, 모든 융합 방식의 진행률 분모를 전체 프레임 수로 통일했으며 데스크톱 및 내보내기 오류 9건을 수정했습니다.
+- 명령 팔레트(Ctrl+K)와 검색 가능한 고급 설정을 추가하고 대화상자의 미리보기 및 상태 배치를 개선했습니다.
+- Windows x64, macOS Apple Silicon, Linux x86-64의 지원되는 OpenFocus 2.1.4–2.1.8 설치(macOS Intel은 2.1.7–2.1.8)에서는 앱 안에서 더 작은 증분 패키지로 업데이트할 수 있습니다.""",
+        "pt": """- Fusão com memória limitada para pilhas 8K de 300 quadros com novos núcleos nativos C++17 em Guided Filter, GFG-FGF, DTCWT e OpenFocus B, além de fusão CPU mais rápida no OpenFocus A e carregamento JPEG paralelo.
+- Corrigidos artefatos em fundos escuros no OpenFocus A com suavização real em CPU, GPU e Prévia ao Vivo, controles simplificados em OpenFocus A/B/C e rótulos compactos de parâmetros nos nomes de arquivo padrão.
+- Corrigido o limite de resolução no modo Grande da Prévia ao Vivo e o gargalo na preparação de imagens, padronizado o denominador de progresso para o total de quadros em todos os métodos e corrigidos nove erros de desktop e exportação.
+- Adicionadas a Paleta de Comandos (Ctrl+K) e busca nas Configurações Avançadas, com melhorias de prévia e status nos diálogos.
+- Instalações compatíveis do OpenFocus 2.1.4–2.1.8 no Windows x64, macOS Apple Silicon e Linux x86-64 (e 2.1.7–2.1.8 no macOS Intel) podem atualizar no aplicativo com um download incremental menor.""",
+        "it": """- Fusione a memoria limitata per stack 8K da 300 fotogrammi con nuovi kernel nativi C++17 per Guided Filter, GFG-FGF, DTCWT e OpenFocus B, oltre a fusione CPU più rapida per OpenFocus A e caricamento JPEG parallelo.
+- Risolte le macchie sugli sfondi scuri in OpenFocus A con levigatura reale su CPU, GPU e Anteprima dal vivo, semplificati i controlli di OpenFocus A/B/C e aggiunti tag compatti dei parametri nei nomi file predefiniti.
+- Risolti il limite di risoluzione in modalità Grande dell’Anteprima dal vivo e il collo di bottiglia nella preparazione immagini, uniformato il denominatore di avanzamento al numero totale di fotogrammi per tutti i metodi e corretti nove bug desktop ed export.
+- Aggiunta la tavolozza comandi (Ctrl+K) e la ricerca nelle Impostazioni avanzate, con anteprime e stati più chiari nei dialoghi.
+- Le installazioni compatibili di OpenFocus 2.1.4–2.1.8 su Windows x64, macOS Apple Silicon e Linux x86-64 (e 2.1.7–2.1.8 su macOS Intel) possono aggiornarsi dall’app con un download incrementale più piccolo.""",
+        "nl": """- Begrensd geheugengebruik voor 8K- en 300-beelds stacks met nieuwe native C++17-kernels voor Guided Filter, GFG-FGF, DTCWT en OpenFocus B, plus snellere OpenFocus A CPU-fusie en parallel JPEG-laden.
+- Melkachtige donkere achtergronden in OpenFocus A verholpen met echte verzachting op CPU, GPU en Live Preview, OpenFocus A/B/C-parameters vereenvoudigd en compacte parametertags toegevoegd aan standaard bestandsnamen.
+- De resolutiebeperking in de modus Groot van Live Preview en vertraging bij beeldvoorbereiding opgelost, de voortgangsnoemer over alle methoden gelijkgesteld aan het totaal aantal frames en negen desktop- en exportbugs verholpen.
+- Opdrachtenpalet (Ctrl+K) en doorzoekbare Geavanceerde instellingen toegevoegd, met verbeterde voorbeelden en statusweergave in dialoogvensters.
+- Geschikte installaties van OpenFocus 2.1.4–2.1.8 op Windows x64, macOS Apple Silicon en Linux x86-64 (en 2.1.7–2.1.8 op macOS Intel) kunnen in de app bijwerken met een kleinere incrementele download.""",
+        "pl": """- Fuzja z ograniczonym zużyciem pamięci dla stosów 8K po 300 klatek oraz nowe natywne jądra C++17 dla Guided Filter, GFG-FGF, DTCWT i OpenFocus B, a także szybsza fuzja CPU OpenFocus A i równoległe wczytywanie JPEG.
+- Naprawiono rozjaśnione plamy na ciemnym tle w OpenFocus A z rzeczywistym wygładzaniem na CPU, GPU i w Podglądzie na żywo, uproszczono parametry OpenFocus A/B/C oraz dodano zwięzłe znaczniki parametrów do domyślnych nazw plików.
+- Naprawiono zaniżoną rozdzielczość trybu Duży w Podglądzie na żywo oraz spowolnienie przygotowania obrazów, ujednolicono mianownik postępu do całkowitej liczby klatek we wszystkich metodach i usunięto dziewięć błędów interfejsu oraz eksportu.
+- Dodano paletę poleceń (Ctrl+K) i wyszukiwanie w Ustawieniach zaawansowanych oraz dopracowano układ podglądu i statusu w oknach dialogowych.
+- Zgodne instalacje OpenFocus 2.1.4–2.1.8 w systemach Windows x64, macOS Apple Silicon i Linux x86-64 (oraz 2.1.7–2.1.8 na macOS Intel) mogą aktualizować się z aplikacji za pomocą mniejszej paczki przyrostowej.""",
+    },
     "2.1.8": {
         "en": """- OpenFocus alignment is now the desktop default with refined accuracy and streaming memory efficiency, keeping ECC and archived Homography options available.
 - Major speed and memory reductions across OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT, and StackMFF V4 on 8K and multi-hundred-frame stacks, plus native ARM64 NEON SIMD on Apple silicon and Linux aarch64.

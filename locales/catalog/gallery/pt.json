@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "Pasta de downloads da comunidade",
   "gallery_settings_clear_cache": "Limpar cache da comunidade",
   "gallery_settings_cache_cleared": "{files} arquivos em cache removidos ({size_mb:.1f} MB liberados).",
+  "gallery_settings_cache_clear_failed": "Não foi possível limpar o cache da comunidade. Feche os arquivos que o bloqueiam e tente novamente.",
   "gallery_settings_slide_interval": "Intervalo de slides (segundos)",
   "gallery_hub_title": "Comunidade OpenFocus",
   "gallery_tab_square": "Explorar",

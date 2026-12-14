@@ -471,7 +471,8 @@ class _WipeBar(QWidget):
         self._label_b.setText(trans.t("wipe_side_b"))
         win = self._container.window()
         if getattr(win, "wipe_active", False) and hasattr(win, "_update_wipe_images"):
-            QTimer.singleShot(0, win._update_wipe_images)
+            from PyQt6 import sip
+            QTimer.singleShot(0, lambda: None if sip.isdeleted(win) else win._update_wipe_images())
 
 
 class _ExposureReferenceBadge(QLabel):

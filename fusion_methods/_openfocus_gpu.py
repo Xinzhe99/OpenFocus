@@ -458,11 +458,12 @@ class Merge:
             if img_resize is None and getattr(frame, 'dtype', None) in (np.uint8, np.uint16):
                 if isinstance(frame, np.ndarray):
                     packed = (frame.flags.c_contiguous
-                              or (frame.ndim == 3 and frame.shape[2] == 3
-                                  and frame[..., ::-1].flags.c_contiguous))
+                              or (frame.ndim == 3 and frame.shape[2] == 3 and frame[..., ::-1].flags.c_contiguous))
+                    working = frame.nbytes * (1 if packed else 2)
+                elif type(frame) is SourceFrame:
+                    working = 0 if frame._rgb_tiff_offset is None else frame.nbytes  # zero-copy upload from the resolution-carried decode buffer
                 else:
-                    packed = type(frame) is SourceFrame
-                working = frame.nbytes * (1 if packed else 2)
+                    working = frame.nbytes * 2  # lazy wrapper: processed buffer plus a possible packing copy
                 max_src_bytes = max(max_src_bytes, int(frame.nbytes))
             else:
                 channels = 1 if frame.ndim == 2 else int(frame.shape[2])
@@ -517,16 +518,18 @@ class Merge:
                 self.depth_program = depth_prog
                 prefetch_slots = _frame_prefetch.prefetch_window(host_budget, host_staging, source_peak, len(frames))
                 extra_host, extra_vram = max(max_src_bytes, pixels * 2), max_src_bytes + pixels * 2
-                ping_pong = (
-                    len(frames) >= 2
-                    and (host_staging + prefetch_slots * source_peak + 2 * extra_host
-                         + (extra_vram if unified else 0)) <= host_budget
-                    and (vram_need + extra_vram) <= vram_cap
-                )
+                vram_ok = (vram_need + extra_vram) <= vram_cap
+                enough = len(frames) >= 2
+                fits = lambda slots: enough and vram_ok and host_staging + slots * source_peak + 2 * extra_host + (extra_vram if unified else 0) <= host_budget
+                ping_pong = fits(prefetch_slots)
+                if not ping_pong and prefetch_slots >= 2 and fits(prefetch_slots - 1):
+                    prefetch_slots -= 1  # trade one prefetch slot to keep the double-buffered upload alive
+                    ping_pong = True
                 engine = _GpuB(self, img_resize, depth_kernels=depth_k, filter_kernels=filt_k,
                                resample_kernels=resamp_k, tiled_transpose=tiled)
                 engine._prefetch_slots, engine._ping_pong = prefetch_slots, ping_pong
                 engine._max_upload_bytes, engine._unified_memory = extra_host, unified
+                engine._decode_item_bytes = source_peak
                 kw = {'prefetch': prefetch_slots > 0, 'live_preview': live_preview}
                 if not preserve_detail:
                     kw['preserve_detail'] = False
@@ -1297,6 +1300,7 @@ class _GpuB:
                 _alloc(m_bytes) for _ in range(7)
             )
             max_upload = int(getattr(self, '_max_upload_bytes', height * width * 2))
+            decode_item_bytes = int(getattr(self, '_decode_item_bytes', max_upload))
             if ping_pong:
                 uploader = _PinnedUploader(
                     self.cl, self.ctx, self.q, getattr(self.gpu, 'transfer_queue', None), 2, max_upload,
@@ -1309,6 +1313,7 @@ class _GpuB:
                 frames, lambda _i, f, c: self._prepare_gray_input(f, c, height, width),
                 enabled=prefetch, should_cancel=should_cancel,
                 max_in_flight=max(1, max(1, int(prefetch_slots)) if prefetch else 0),
+                item_bytes=decode_item_bytes,
             )
             detail_tmp_buf = self.half._vb(oh, width) if preserve_detail else None
             use_sep_smooth = preserve_detail and 'detail_smooth_h' in self.kernels and 'detail_smooth_v' in self.kernels

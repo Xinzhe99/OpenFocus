@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,7 +26,10 @@ from core.filename_template import (
     DEFAULT_FILENAME_TEMPLATE,
     TEMPLATE_TOKENS,
     apply_output_naming,
+    build_default_output_filename,
     build_template_context,
+    example_template_context,
+    format_fusion_params_tag,
     format_output_filename,
 )
 from locales import trans
@@ -87,7 +91,7 @@ def test_filename_template_all_tokens():
     rendered = format_output_filename(full_template, ctx)
     assert rendered == (
         "IMG_0001_IMG_0001_IMG_0012_Beetle_Macro_OpenFocusB_ECC_"
-        "12_20261127_091530_4000_3000_8_4"
+        "12_20261127_091530_4000_3000_8_4_R8_S4"
     )
     # Case-insensitive matching
     assert format_output_filename("[folder]-[method]-[frames]", ctx) == "Beetle_Macro-OpenFocusB-12"
@@ -168,6 +172,141 @@ def test_export_manager_uses_template_and_prefix():
     window.output_filename_template = ""
     legacy = mgr.generate_default_filename()
     assert legacy.startswith("exp1_OpenFocus_")
+
+
+def test_format_fusion_params_tag_per_method():
+    assert format_fusion_params_tag("openfocus_a", {"radius": 1, "smoothing": 1}) == "R1_S1"
+    assert format_fusion_params_tag("openfocus_b", {"radius": 8, "smoothing": 4}) == "R8_S4"
+    assert format_fusion_params_tag("openfocus_c", {"smoothing": 4}) == "S4"
+    assert format_fusion_params_tag("guided_filter", {"kernel_size": 31}) == "K31"
+    assert format_fusion_params_tag("gfgfgf", {"kernel_size": 7}) == "K7"
+    assert format_fusion_params_tag("dct", {"kernel_size": 7}) == "K7"
+    assert format_fusion_params_tag("dtcwt", {"N": 4}) == "N4"
+    assert format_fusion_params_tag("stackmffv4", {"mode": "soft"}) == "soft"
+    assert format_fusion_params_tag(
+        "stackmffv3", {"mode": "soft", "inference_scale": "dual"}) == "soft_dual"
+    # single-scale inference is the default and stays out of the tag
+    assert format_fusion_params_tag(
+        "stackmffv3", {"mode": "hard", "inference_scale": "single"}) == "hard"
+
+
+def test_format_fusion_params_tag_omissions_and_formatting():
+    # Methods without parameters (or disabled fusion) yield an empty tag
+    assert format_fusion_params_tag("stackmff", {}) == ""
+    assert format_fusion_params_tag("stackmffv2", {"placeholder": 1, "unused": ""}) == ""
+    assert format_fusion_params_tag("none", {"radius": 8}) == ""
+    assert format_fusion_params_tag(None, {"radius": 8}) == ""
+    assert format_fusion_params_tag("", {"radius": 8}) == ""
+    # Non-mapping or missing params yield an empty tag
+    assert format_fusion_params_tag("openfocus_a", None) == ""
+    assert format_fusion_params_tag("openfocus_a", "radius=8") == ""
+    # Whole floats collapse to integers, fractional values keep precision
+    assert format_fusion_params_tag("openfocus_a", {"radius": 8.0, "smoothing": 4.0}) == "R8_S4"
+    assert format_fusion_params_tag("openfocus_a", {"radius": 8, "smoothing": 4.5}) == "R8_S4.5"
+    # Smoothing takes precedence over kernel_size, radius is always kept
+    assert format_fusion_params_tag("openfocus_b", {"radius": 6, "smoothing": 2, "kernel_size": 9}) == "R6_S2"
+    assert format_fusion_params_tag("guided_filter", {"kernel_size": 31, "levels": 3}) == "K31_N3"
+
+
+def test_default_output_filename_param_tags():
+    now = datetime.datetime(2026, 12, 14, 17, 2, 21)
+    stamp = "20261214_170221"
+    assert build_default_output_filename(
+        now, "OpenFocusA", "OpenFocusAlign",
+        method_id="openfocus_a", fusion_params={"radius": 1, "smoothing": 1}) == \
+        f"OpenFocus_{stamp}_OpenFocusA_R1_S1_OpenFocusAlign"
+    assert build_default_output_filename(
+        now, "OpenFocusB", "OpenFocusAlign",
+        method_id="openfocus_b", fusion_params={"radius": 8, "smoothing": 4}) == \
+        f"OpenFocus_{stamp}_OpenFocusB_R8_S4_OpenFocusAlign"
+    assert build_default_output_filename(
+        now, "OpenFocusC", "OpenFocusAlign",
+        method_id="openfocus_c", fusion_params={"smoothing": 4}) == \
+        f"OpenFocus_{stamp}_OpenFocusC_S4_OpenFocusAlign"
+    assert build_default_output_filename(
+        now, "GuidedFilter", "OpenFocusAlign",
+        method_id="guided_filter", fusion_params={"kernel_size": 31}) == \
+        f"OpenFocus_{stamp}_GuidedFilter_K31_OpenFocusAlign"
+    assert build_default_output_filename(
+        now, "GFGFGF", "NoAlign",
+        method_id="gfgfgf", fusion_params={"kernel_size": 7}) == \
+        f"OpenFocus_{stamp}_GFGFGF_K7_NoAlign"
+    assert build_default_output_filename(
+        now, "DCT", "NoAlign",
+        method_id="dct", fusion_params={"kernel_size": 7}) == \
+        f"OpenFocus_{stamp}_DCT_K7_NoAlign"
+    assert build_default_output_filename(
+        now, "DTCWT", "NoAlign",
+        method_id="dtcwt", fusion_params={"N": 4}) == \
+        f"OpenFocus_{stamp}_DTCWT_N4_NoAlign"
+    assert build_default_output_filename(
+        now, "StackMFFV4", "OpenFocusAlign",
+        method_id="stackmffv4", fusion_params={"mode": "soft"}) == \
+        f"OpenFocus_{stamp}_StackMFFV4_soft_OpenFocusAlign"
+    assert build_default_output_filename(
+        now, "StackMFFV3", "OpenFocusAlign",
+        method_id="stackmffv3", fusion_params={"mode": "soft", "inference_scale": "dual"}) == \
+        f"OpenFocus_{stamp}_StackMFFV3_soft_dual_OpenFocusAlign"
+
+
+def test_default_output_filename_omits_param_segment_cleanly():
+    now = datetime.datetime(2026, 12, 14, 17, 2, 21)
+    assert build_default_output_filename(now, "None", "NoAlign", method_id="none") == \
+        "OpenFocus_20261214_170221_None_NoAlign"
+    assert build_default_output_filename(
+        now, "StackMFF", "NoAlign", method_id="stackmff", fusion_params={}) == \
+        "OpenFocus_20261214_170221_StackMFF_NoAlign"
+    assert build_default_output_filename(
+        now, "StackMFFV2", "NoAlign", method_id="stackmffv2", fusion_params=None) == \
+        "OpenFocus_20261214_170221_StackMFFV2_NoAlign"
+    # No double underscores anywhere in the parameterless default
+    name = build_default_output_filename(now, "None", "NoAlign")
+    assert "__" not in name
+
+
+def test_params_token_resolution():
+    ctx = {"METHOD": "openfocus_b", "ALIGN": "ECC",
+           "fusion_params": {"radius": 8, "smoothing": 4}}
+    assert format_output_filename("[METHOD]_[PARAMS]_[ALIGN]", ctx) == "openfocus_b_R8_S4_ECC"
+    # Explicit PARAMS wins over derived tags
+    ctx_explicit = {"METHOD": "dct", "PARAMS": "custom_tag", "fusion_params": {"kernel_size": 7}}
+    assert format_output_filename("[METHOD]_[PARAMS]", ctx_explicit) == "dct_custom_tag"
+    # Parameterless methods render the token empty without doubling underscores
+    ctx_none = {"METHOD": "None", "fusion_params": {}}
+    assert format_output_filename("OpenFocus_[METHOD]_[PARAMS]_NoAlign", ctx_none) == \
+        "OpenFocus_None_NoAlign"
+    # Legacy preview contexts only carry top-level RADIUS/SMOOTHING tokens
+    assert format_output_filename("[PARAMS]", example_template_context()) == "R8_S4"
+    # The default template resolves cleanly through the full context builder
+    ctx_full = build_template_context(
+        filenames=["A_01.tif"], method="OpenFocusB", align="OpenFocusAlign",
+        fusion_params={"radius": 8, "smoothing": 4},
+        now=datetime.datetime(2026, 12, 14, 17, 2, 21))
+    assert format_output_filename(DEFAULT_FILENAME_TEMPLATE, ctx_full) == \
+        "OpenFocus_20261214_170221_OpenFocusB_R8_S4_OpenFocusAlign"
+
+
+def test_export_manager_default_filename_includes_param_tags():
+    from controllers.export_manager import ExportManager
+
+    window = SimpleNamespace(
+        current_fusion_method=lambda: "openfocus_b",
+        current_alignment_method=lambda: "ecc",
+        fusion_parameters_for=lambda _m: {"radius": 8, "smoothing": 4},
+        output_name_prefix="",
+        output_filename_template="",
+    )
+    mgr = ExportManager(window)
+    assert re.fullmatch(r"OpenFocus_\d{8}_\d{6}_OpenFocusB_R8_S4_ECC", mgr.generate_default_filename())
+
+    # Windows without a parameter provider omit the segment cleanly
+    del window.fusion_parameters_for
+    assert re.fullmatch(r"OpenFocus_\d{8}_\d{6}_OpenFocusB_ECC", mgr.generate_default_filename())
+
+    # Alignment-only exports never carry parameter tags
+    window.current_fusion_method = lambda: "none"
+    window.current_alignment_method = lambda: "none"
+    assert re.fullmatch(r"OpenFocus_\d{8}_\d{6}_None_NoAlign", mgr.generate_default_filename())
 
 
 def test_completion_sound_headless_and_force(monkeypatch):

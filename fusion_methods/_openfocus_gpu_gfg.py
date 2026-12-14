@@ -5,11 +5,12 @@ import math
 
 import numpy as np
 
-from core.frame_storage import async_upload_view
+from core.frame_storage import async_upload_view, create_frame
 from fusion_methods import _frame_prefetch
 from fusion_methods._openfocus_gpu import (
     _alloc_fill_bboxes,
     _alloc_upload_ring,
+    _gf_host_staging,
     _gf_prepare_run,
     _gf_readback_output,
     _prepare_gf_upload,
@@ -17,12 +18,15 @@ from fusion_methods._openfocus_gpu import (
 )
 from fusion_methods._openfocus_gpu_base import (
     _CL_PIXEL_LOAD_PRELUDE,
+    _READBACK_BUFFER_BYTES,
     _WORKSPACE_RESERVE_BYTES,
     GpuBase,
     GpuError,
     ModuleProgramCache,
     _SlotRing,
+    _admit_workspace,
     _cdiv,
+    _compute_ping_pong,
     _gf_active_bounds,
     _reflect101_span,
     _release_buffers,
@@ -37,6 +41,12 @@ _GF_SUB = 4
 _TIE_EPS = 1e-6
 _CHUNK = 64
 _LOCAL_IA_MAX_RAD = 8
+_STRIP_ALIGN = 16
+_STRIP_MIN_H = 64
+_READBACK_ROWS = 128
+# Test hook: when set, full-frame admission is skipped and macro-strip mode runs
+# with this VRAM planning budget instead of probing the device.
+_STRIP_LIMIT_OVERRIDE = None
 
 _GFG_K = _CL_PIXEL_LOAD_PRELUDE + r'''
 #define CHUNK 64
@@ -83,6 +93,27 @@ __kernel void gfg_scharr_sum(__global const float* gray, __global float* wg_sums
     float acc = 0.0f;
     for (int idx = gid; idx < inner; idx += stride) {
         int y = 1 + idx / iw, x = 1 + (idx - (y - 1) * iw);
+        size_t rm = (size_t)(y - 1) * W, r0 = (size_t)y * W, rp = (size_t)(y + 1) * W;
+        float a00 = gray[rm + x - 1], a01 = gray[rm + x], a02 = gray[rm + x + 1];
+        float a10 = gray[r0 + x - 1],                     a12 = gray[r0 + x + 1];
+        float a20 = gray[rp + x - 1], a21 = gray[rp + x], a22 = gray[rp + x + 1];
+        float gx = (-3.0f * a00 - 10.0f * a01 - 3.0f * a02) + (3.0f * a20 + 10.0f * a21 + 3.0f * a22);
+        float gy = (-3.0f * a00 + 3.0f * a02) + (-10.0f * a10 + 10.0f * a12) + (-3.0f * a20 + 3.0f * a22);
+        acc = acc + (gx * gx + gy * gy);
+    }
+    lsum[lid] = acc;
+    CL_REDUCE_256(lsum, lid);
+    if (lid == 0) wg_sums[get_group_id(0)] = lsum[0];
+}
+
+__kernel void gfg_scharr_sum_strip(__global const float* gray, __global float* wg_sums,
+                                   const int H, const int W, const int y_lo, const int y_hi) {
+    __local float lsum[256];
+    int lid = get_local_id(0), gid = get_global_id(0), stride = get_global_size(0);
+    int iw = W - 2, rows = y_hi - y_lo, inner = (rows > 0 && iw > 0) ? (rows * iw) : 0;
+    float acc = 0.0f;
+    for (int idx = gid; idx < inner; idx += stride) {
+        int y = y_lo + idx / iw, x = 1 + (idx - (y - y_lo) * iw);
         size_t rm = (size_t)(y - 1) * W, r0 = (size_t)y * W, rp = (size_t)(y + 1) * W;
         float a00 = gray[rm + x - 1], a01 = gray[rm + x], a02 = gray[rm + x + 1];
         float a10 = gray[r0 + x - 1],                     a12 = gray[r0 + x + 1];
@@ -394,6 +425,33 @@ __kernel void gfg_up_sobel_decision_local(__global const float2* mab, __global c
     }
 }
 
+__kernel void gfg_up_sobel_value_strip(__global const float2* mab, __global const float* gray,
+                                       __global float* val_out, __global float* sob_out,
+                                       const int H, const int W, const int hs, const int ws,
+                                       const int iy0, const int sh) {
+    __local float tile[18][18];
+    int lx = get_local_id(0), ly = get_local_id(1), tid = ly * 16 + lx;
+    int gx0 = get_group_id(0) * 16, gy0 = get_group_id(1) * 16;
+    for (int i = tid; i < 324; i += 256) {
+        int dy = i / 18, dx = i - dy * 18;
+        int yy = reflect101_idx(iy0 + gy0 + dy - 1, H), xx = reflect101_idx(gx0 + dx - 1, W);
+        float2 ab = sample_bilinear_roi(mab, hs, ws, 0, hs, 0, ws, ws, H, W, xx, yy);
+        tile[dy][dx] = ab.x * gray[(size_t)yy * W + xx] + ab.y;
+    }
+    barrier(CLK_LOCAL_MEM_FENCE);
+    int x = gx0 + lx, y = iy0 + gy0 + ly;
+    if (x >= W || y >= iy0 + sh) return;
+    float a00 = tile[ly][lx],     a01 = tile[ly][lx + 1],     a02 = tile[ly][lx + 2];
+    float a10 = tile[ly + 1][lx], a11 = tile[ly + 1][lx + 1], a12 = tile[ly + 1][lx + 2];
+    float a20 = tile[ly + 2][lx], a21 = tile[ly + 2][lx + 1], a22 = tile[ly + 2][lx + 2];
+    float gx = ((a02 - a00) + (a22 - a20)) + 2.0f * (a12 - a10);
+    float gy = ((a20 + a22) + 2.0f * a21) - ((a00 + a02) + 2.0f * a01);
+    float s = fabs(gx) + fabs(gy);
+    size_t pos = (size_t)(y - iy0) * W + x;
+    val_out[pos] = a11;
+    sob_out[pos] = s;
+}
+
 DEFINE_ACTIVE_BBOXES(gfg_active_bboxes)
 
 #define DEFINE_UP_ACCUM_ROI(NAME, SRC_T, CONV_FN) \
@@ -464,7 +522,8 @@ _KERNEL_NAMES = (
     'box1_h_scan', 'box1_v_ia_combine', 'gfg_area4_down_pair', 'gfg_area_down_pair',
     'gfg_area4_mask_roi_u8', 'gfg_area4_mask_roi_u16', 'gfg_area4_mask_roi_f32',
     'gfg_area_mask_roi_u8', 'gfg_area_mask_roi_u16', 'gfg_area_mask_roi_f32',
-    'gfg_fgf_sub_ab_roi', 'gfg_fgf_sub_mean_ab_roi', 'gfg_up_sobel_decision_local', 'gfg_active_bboxes',
+    'gfg_fgf_sub_ab_roi', 'gfg_fgf_sub_mean_ab_roi', 'gfg_up_sobel_decision_local',
+    'gfg_scharr_sum_strip', 'gfg_up_sobel_value_strip', 'gfg_active_bboxes',
     'gfg_up_accum_roi_u8', 'gfg_up_accum_roi_u16', 'gfg_up_accum_roi_f32', 'gfg_count_zero',
     'gfg_fill_zero_u8', 'gfg_fill_zero_u16', 'gfg_fill_zero_f32',
     'gfg_normalize_u8', 'gfg_normalize_f32',
@@ -474,6 +533,79 @@ _PROGRAM_CACHE = None
 _CACHE = ModuleProgramCache(globals(), _KERNEL_NAMES, _GFG_K)
 _get_or_build_program = _CACHE.get_or_build
 _invalidate_program_cache = _CACHE.invalidate
+
+
+def _gf_prepare_run_split(gpu, frames, height, width, img_resize, label, should_cancel,
+                          progress_callback, need_fn, largest_fn):
+    """``_gf_prepare_run`` variant that reports workspace overflow instead of raising.
+
+    Returns ``(run_info, None)`` when the full-frame workspace fits, or
+    ``(None, seed)`` when only the discrete-device workspace budget is exceeded,
+    so the caller can plan frame-outer macro strips. Host staging problems and
+    unified-memory rejections still raise: with unified memory the budget is
+    host-side, where row strips cannot shrink the working set.
+    """
+    shape, n, count = (height, width, 3), height * width, len(frames)
+    total_steps = count * 2
+    if progress_callback is not None:
+        progress_callback(0, total_steps)
+    _check_cancel(should_cancel)
+    from utils.image_utils import fuse_output_dtype
+
+    out_dtype = fuse_output_dtype(frames)
+    is_u8_out = out_dtype == np.uint8
+    out_itemsize = 1 if is_u8_out else 4
+    out_bytes = n * 3 * out_itemsize
+    readback_bytes = min(max(3 * out_itemsize, out_bytes), _READBACK_BUFFER_BYTES)
+    snapshot, host_budget, source_peak, src_bytes, staging = _gf_host_staging(
+        frames, shape, img_resize, out_bytes, readback_bytes, label, should_cancel,
+    )
+    need = need_fn(n, src_bytes, readback_bytes)
+    seed = (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize, readback_bytes,
+            src_bytes, snapshot, host_budget, staging, source_peak)
+    if _STRIP_LIMIT_OVERRIDE is not None:
+        return None, seed
+    unified = bool(getattr(gpu.device, 'host_unified_memory', False))
+    try:
+        limit, _unified = _admit_workspace(gpu.device, snapshot, host_budget, staging, need,
+                                           largest_fn(n, src_bytes, readback_bytes), label)
+    except GpuError:
+        if unified:
+            raise
+        return None, seed
+    _, prefetch_slots, ping_pong = _compute_ping_pong(
+        gpu.device, count, need, src_bytes, limit, host_budget, staging, source_peak,
+    )
+    return (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
+            readback_bytes, src_bytes, prefetch_slots, ping_pong), None
+
+
+def _macro_strip_limit(gpu, snapshot, host_budget, staging, label):
+    """VRAM budget the macro-strip planner targets (``_STRIP_LIMIT_OVERRIDE`` for tests)."""
+    if _STRIP_LIMIT_OVERRIDE is not None:
+        return int(_STRIP_LIMIT_OVERRIDE)
+    return _admit_workspace(gpu.device, snapshot, host_budget, staging, 1, 1, label)[0]
+
+
+def _plan_macro_strip_h(height, width, halo, limit, max_alloc):
+    """Largest 16-aligned strip height (<= height) whose padded strip fits ``limit``.
+
+    The Pass 2 working set is bounded by 32 bytes per padded-strip pixel-row
+    (source and index strips, the sub-resolution sub4/ab/mab windows and the
+    float4 accumulator), so the planner sizes the strip from that per-row budget.
+    Returns ``None`` when no usable strip (at least ``_STRIP_MIN_H`` rows) fits.
+    """
+    per_row = 32 * width
+    rows = (limit - _WORKSPACE_RESERVE_BYTES) // per_row
+    rows = min(rows, max_alloc // (16 * width))
+    if rows < _STRIP_ALIGN:
+        return None
+    if height < _STRIP_MIN_H:
+        return height if rows >= height else None
+    strip_h = min(height, rows - 2 * halo)
+    if strip_h < _STRIP_MIN_H:
+        return None
+    return (strip_h // _STRIP_ALIGN) * _STRIP_ALIGN
 
 
 class GpuGfg(GpuBase):
@@ -492,6 +624,371 @@ class GpuGfg(GpuBase):
                                               should_cancel, wrap_cb(progress_callback)),
             'OpenCL GPU GFG-FGF',
         )
+
+    def _active_bboxes_from_host(self, idx_host, count, height, width, should_cancel):
+        """Merge the active-bbox kernel over row bands of a host index map.
+
+        Runs the same kernel the full-frame pipeline uses on each uploaded band
+        and merges the per-band results, so wins and bounding boxes match the
+        full-frame kernel without materializing the index map on the device.
+        """
+        band_h = min(height, _READBACK_ROWS * 4)
+        bufs = tuple(_rw_buf(self, count * 4) for _ in range(5))
+        idx_buf = _rw_buf(self, band_h * width * 4)
+        host = tuple(np.empty(count, np.uint32) for _ in range(5))
+        active = np.zeros(count, bool)
+        ymin = np.full(count, height, np.int32)
+        ymax = np.full(count, -1, np.int32)
+        xmin = np.full(count, width, np.int32)
+        xmax = np.full(count, -1, np.int32)
+        try:
+            for by0 in range(0, height, band_h):
+                by1 = min(height, by0 + band_h)
+                _check_cancel(should_cancel)
+                for buf, fill in zip(bufs, (0, by1 - by0, 0, width, 0)):
+                    self.cl.enqueue_fill_buffer(self.q, buf, np.uint32(fill), 0, count * 4)
+                self.cl.enqueue_copy(self.q, idx_buf, async_upload_view(idx_host[by0:by1]), is_blocking=False)
+                self._run(self.k['gfg_active_bboxes'], (width, by1 - by0), idx_buf, *bufs,
+                          np.int32(by1 - by0), np.int32(width))
+                for buf, out in zip(bufs, host):
+                    self.cl.enqueue_copy(self.q, out, buf, is_blocking=True)
+                present = host[0] > 0
+                np.logical_or(active, present, out=active)
+                np.minimum(ymin, (by0 + host[1]).astype(np.int32), out=ymin, where=present)
+                np.maximum(ymax, (by0 + host[2]).astype(np.int32), out=ymax, where=present)
+                np.minimum(xmin, host[3].astype(np.int32), out=xmin, where=present)
+                np.maximum(xmax, host[4].astype(np.int32), out=xmax, where=present)
+        finally:
+            _release_buffers(*bufs, idx_buf)
+        return active, ymin, ymax, xmin, xmax
+
+    def _fuse_macro_strip(self, frames, height, width, img_resize, rad_mean, min_frame_focus,
+                          seed, should_cancel, progress_callback):
+        """Frame-outer horizontal macro-strip fusion for constrained device memory.
+
+        Every input frame is decoded and uploaded at most twice (once per pass);
+        each pass streams padded row strips through small GPU buffers while the
+        per-pixel state (focus decision, index map, float4 accumulator) lives in
+        disk-backed host frames. Interior rows of every strip run the full-frame
+        kernels at coordinates shifted by the 4-aligned pad origin, with halos
+        wide enough that no strip-edge reflection can reach them, so results
+        match the full-frame pipeline within float rounding.
+        """
+        if height % _GF_SUB or width % _GF_SUB:
+            raise GpuError('GFG-FGF GPU macro-strip requires 4-divisible dimensions')
+        (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
+         readback_bytes, src_bytes, snapshot, host_budget, staging, source_peak) = seed
+        halo = ((max(24, rad_mean + 16) + 3) // 4) * 4
+        limit = _macro_strip_limit(self, snapshot, host_budget, staging, 'GFG-FGF GPU')
+        strip_h = _plan_macro_strip_h(height, width, halo, limit, int(self.device.max_mem_alloc_size))
+        if strip_h is None:
+            raise GpuError('GFG-FGF GPU workspace exceeds the device budget')
+        ph = min(height, strip_h + 2 * halo)
+        hs_s, ws = ph // _GF_SUB, width // _GF_SUB
+        h_sub, w_sub = height // _GF_SUB, width // _GF_SUB
+        r_sub = max(1, _GF_RADIUS // _GF_SUB)
+        strips = [(s, min(height, s + strip_h)) for s in range(0, height, strip_h)]
+        resize = (img_resize is not None
+                  and (int(frames[0].shape[1]), int(frames[0].shape[0])) != img_resize)
+        prepare_upload = lambda _i, src, c: _prepare_gf_upload(
+            src, height, width, img_resize, resize, 'GFG-FGF', c,
+        )
+
+        def emit_progress(base, upto):
+            if progress_callback is not None:
+                for step in range(base, upto):
+                    progress_callback(step + 1, total_steps)
+
+        strip_need = 32 * ph * width + _WORKSPACE_RESERVE_BYTES
+        _, prefetch_slots, _ = _compute_ping_pong(
+            self.device, count, strip_need, 4 * ph * width, limit, host_budget, staging, source_peak,
+        )
+        in_flight = False
+        src_bufs = ()
+        src_full_buf = src_buf = idx_buf = gray_buf = ia_buf = t1_buf = None
+        sub4_buf = ab_buf = mab_buf = val_buf = sob_buf = wg_buf = acc_buf = None
+        val_host = sob_host = idx_host = acc_host = None
+        iters = []
+        try:
+            src_bufs, _ = _alloc_upload_ring(self, 4 * ph * width, False)
+            src_buf = src_bufs[0]
+            gray_buf = _rw_buf(self, 4 * ph * width)
+            ia_buf = _rw_buf(self, 4 * ph * width)
+            t1_buf = _rw_buf(self, 4 * ph * width) if rad_mean > _LOCAL_IA_MAX_RAD else None
+            sub4_buf = _rw_buf(self, 16 * hs_s * ws)
+            ab_buf = _rw_buf(self, 8 * hs_s * ws)
+            mab_buf = _rw_buf(self, 8 * hs_s * ws)
+            val_buf = _rw_buf(self, 4 * strip_h * width)
+            sob_buf = _rw_buf(self, 4 * strip_h * width)
+            wg_buf = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, 4096)
+            idx_buf = _rw_buf(self, 4 * ph * width)
+            acc_buf = _rw_buf(self, 16 * ph * width)
+            a11_host = np.empty((_READBACK_ROWS, width), np.float32)
+            sob_row = np.empty((_READBACK_ROWS, width), np.float32)
+            rb = np.empty((_READBACK_ROWS, width, 4), np.float32)
+            acc_band = np.empty((_READBACK_ROWS, width, 4), np.float32)
+
+            # Channel selection: one full-frame upload of frame 0, exactly as the full-frame pass.
+            red_groups = max(1, min(256, _cdiv(n, 256)))
+            host0, ch0, kind0, rev0 = prepare_upload(0, frames[0], should_cancel)
+            src_full_buf = self.cl.Buffer(self.ctx, self.mf.READ_ONLY, src_bytes)
+            in_flight = True
+            self.cl.enqueue_copy(self.q, src_full_buf, async_upload_view(host0), is_blocking=False)
+            self._run(self.k[f'gfg_chan_sum_{kind0}'], red_groups * 256,
+                      src_full_buf, wg_buf, np.int32(n), np.int32(ch0), np.int32(rev0), lsize=256)
+            wg4_host = np.empty((red_groups, 4), dtype=np.float32)
+            self.cl.enqueue_copy(self.q, wg4_host, wg_buf, is_blocking=True)
+            in_flight = False
+            channel_idx = int(np.argmax(wg4_host[:, :3].sum(axis=0, dtype=np.float64)))
+            _release_buffers(src_full_buf)
+            src_full_buf = None
+            del host0, wg4_host
+
+            scale = float(min_frame_focus)
+            focus_vals, max_focus = None, 1.0
+            if scale > 0.0:
+                sc_groups = max(1, min(256, _cdiv(max(1, (height - 2) * (width - 2)), 256)))
+                sc_host = np.empty(sc_groups, dtype=np.float64)
+                focus_vals = np.zeros(count, dtype=np.float32)
+                focus_iter = _frame_prefetch._iter_prefetched(
+                    frames, prepare_upload, enabled=False, should_cancel=should_cancel, max_in_flight=1)
+                iters.append(focus_iter)
+                for index, (host_src, cur_ch, cur_kind, cur_rev) in focus_iter:
+                    _check_cancel(should_cancel)
+                    total = 0.0
+                    for y0, y1 in strips:
+                        py0, py1 = max(0, y0 - halo), min(height, y1 + halo)
+                        strip_ph = py1 - py0
+                        in_flight = True
+                        self.cl.enqueue_copy(self.q, src_buf, async_upload_view(host_src[py0:py1]),
+                                             is_blocking=False)
+                        self._run(self.k[f'gfg_extract_{cur_kind}'], strip_ph * width, src_buf, gray_buf,
+                                  np.int32(strip_ph * width), np.int32(cur_ch), np.int32(channel_idx),
+                                  np.int32(cur_rev))
+                        self._run(self.k['gfg_scharr_sum_strip'], sc_groups * 256, gray_buf, wg_buf,
+                                  np.int32(strip_ph), np.int32(width),
+                                  np.int32(max(1, y0) - py0), np.int32(min(height - 1, y1) - py0), lsize=256)
+                        self.cl.enqueue_copy(self.q, sc_host[:sc_groups], wg_buf, is_blocking=True)
+                        in_flight = False
+                        total += float(sc_host[:sc_groups].sum(dtype=np.float64))
+                    focus_vals[index] = total / ((height - 2) * (width - 2))
+                max_focus = float(np.max(focus_vals)) or 1.0
+
+            # Pass 1: streamed focus decision; val/sob/idx live in host frames.
+            valid_indices = [idx for idx in range(count)
+                             if not (scale > 0.0 and focus_vals[idx] < scale * max_focus)]
+            val_host = create_frame((height, width), np.float32)
+            sob_host = create_frame((height, width), np.float32)
+            idx_host = create_frame((height, width), np.int32)
+            first_valid = True
+            prefetch = _frame_prefetch._iter_prefetched(
+                [frames[idx] for idx in valid_indices], prepare_upload, enabled=prefetch_slots > 0,
+                should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
+            )
+            iters.append(prefetch)
+            next_progress = 0
+            for pos, (host_src, cur_ch, cur_kind, cur_rev) in prefetch:
+                index = valid_indices[pos]
+                emit_progress(next_progress, index)
+                for y0, y1 in strips:
+                    py0, py1 = max(0, y0 - halo), min(height, y1 + halo)
+                    strip_ph = py1 - py0
+                    strip_hs = strip_ph // _GF_SUB
+                    iy0, sh = y0 - py0, y1 - y0
+                    in_flight = True
+                    self.cl.enqueue_copy(self.q, src_buf, async_upload_view(host_src[py0:py1]),
+                                         is_blocking=False)
+                    if rad_mean <= _LOCAL_IA_MAX_RAD:
+                        self._run(self.k[f'gfg_extract_ia_local_{cur_kind}'],
+                                  (_round_up(width, 16), _round_up(strip_ph, 16)), src_buf, gray_buf, ia_buf,
+                                  np.int32(strip_ph), np.int32(width), np.int32(cur_ch), np.int32(channel_idx),
+                                  np.int32(cur_rev), np.int32(rad_mean), np.float32(_GFG_THRESHOLD),
+                                  lsize=(16, 16))
+                    else:
+                        self._run(self.k[f'gfg_extract_{cur_kind}'], strip_ph * width, src_buf, gray_buf,
+                                  np.int32(strip_ph * width), np.int32(cur_ch), np.int32(channel_idx),
+                                  np.int32(cur_rev))
+                        self._run(self.k['box1_h_scan'], (_round_up(width, 128), strip_ph), gray_buf, t1_buf,
+                                  np.int32(strip_ph), np.int32(width), np.int32(rad_mean), lsize=(128, 1))
+                        self._run(self.k['box1_v_ia_combine'], (width, _cdiv(strip_ph, _CHUNK)), gray_buf,
+                                  t1_buf, ia_buf, np.int32(strip_ph), np.int32(width),
+                                  np.int32(rad_mean), np.float32(_GFG_THRESHOLD))
+                    self._run(self.k['gfg_area4_down_pair'], (ws, strip_hs), gray_buf, ia_buf, sub4_buf,
+                              np.int32(strip_ph), np.int32(width), np.int32(strip_hs), np.int32(ws))
+                    self._run(self.k['gfg_fgf_sub_ab_roi'], (ws, strip_hs), sub4_buf, ab_buf,
+                              np.int32(strip_hs), np.int32(ws), np.int32(0), np.int32(0), np.int32(ws),
+                              np.int32(0), np.int32(0), np.int32(strip_hs), np.int32(ws),
+                              np.int32(r_sub), np.float32(_GF_EPS))
+                    self._run(self.k['gfg_fgf_sub_mean_ab_roi'], (ws, strip_hs), ab_buf, mab_buf,
+                              np.int32(strip_hs), np.int32(ws), np.int32(0), np.int32(strip_hs),
+                              np.int32(0), np.int32(ws), np.int32(ws),
+                              np.int32(0), np.int32(0), np.int32(strip_hs), np.int32(ws), np.int32(r_sub))
+                    self._run(self.k['gfg_up_sobel_value_strip'], (_round_up(width, 16), _round_up(sh, 16)),
+                              mab_buf, gray_buf, val_buf, sob_buf, np.int32(strip_ph), np.int32(width),
+                              np.int32(strip_hs), np.int32(ws), np.int32(iy0), np.int32(sh), lsize=(16, 16))
+                    in_flight = False
+                    for rc in range(0, sh, _READBACK_ROWS):
+                        rc1 = min(sh, rc + _READBACK_ROWS)
+                        rows = rc1 - rc
+                        self.cl.enqueue_copy(self.q, a11_host[:rows].reshape(-1), val_buf,
+                                             src_offset=rc * width * 4, is_blocking=True)
+                        self.cl.enqueue_copy(self.q, sob_row[:rows].reshape(-1), sob_buf,
+                                             src_offset=rc * width * 4, is_blocking=True)
+                        block = slice(y0 + rc, y0 + rc1)
+                        if first_valid:
+                            val_host[block] = a11_host[:rows]
+                            sob_host[block] = sob_row[:rows]
+                            idx_host[block] = index
+                        else:
+                            diff = a11_host[:rows] - val_host[block]
+                            win = ((diff > _TIE_EPS)
+                                   | ((np.abs(diff) <= _TIE_EPS) & (sob_row[:rows] > sob_host[block])))
+                            np.copyto(val_host[block], a11_host[:rows], where=win)
+                            np.copyto(sob_host[block], sob_row[:rows], where=win)
+                            np.copyto(idx_host[block], index, where=win)
+                first_valid = False
+                emit_progress(index, index + 1)
+                next_progress = index + 1
+            emit_progress(next_progress, count)
+            if first_valid:
+                idx_host[...] = 0
+
+            # Pass 2: per active frame, only the strips overlapping its output band.
+            active, ymin, ymax, xmin, xmax = self._active_bboxes_from_host(
+                idx_host, count, height, width, should_cancel)
+            del val_host, sob_host
+            val_host = sob_host = None
+            acc_host = create_frame((height, width, 4), np.float32)
+            acc_host[...] = 0
+            active_indices = [idx for idx in range(count) if active[idx]]
+            act_slots = min(prefetch_slots, max(0, len(active_indices) - 1)) if active_indices else 0
+            prefetch = _frame_prefetch._iter_prefetched(
+                [frames[idx] for idx in active_indices], prepare_upload, enabled=act_slots > 0,
+                should_cancel=should_cancel, max_in_flight=max(1, act_slots),
+            )
+            iters.append(prefetch)
+            next_progress = 0
+            for pos, (host_src, cur_ch, cur_kind, cur_rev) in prefetch:
+                index = active_indices[pos]
+                emit_progress(count + next_progress, count + index)
+                y0_k, y1_k = int(ymin[index]), int(ymax[index])
+                x0_k, x1_k = int(xmin[index]), int(xmax[index])
+                win_sy0 = max(0, (y0_k * h_sub) // height)
+                win_sy1 = min(h_sub, ((y1_k + 1) * h_sub + height - 1) // height)
+                win_sx0 = max(0, (x0_k * w_sub) // width)
+                win_sx1 = min(w_sub, ((x1_k + 1) * w_sub + width - 1) // width)
+                say0, say1, smy0, smy1 = _gf_active_bounds(win_sy0, max(win_sy0, win_sy1 - 1), r_sub, h_sub)
+                sax0, sax1, smx0, smx1 = _gf_active_bounds(win_sx0, max(win_sx0, win_sx1 - 1), r_sub, w_sub)
+                out_y0 = max(0, int(math.floor((smy0 - 0.5) * height / h_sub)) - 1)
+                out_y1 = min(height, int(math.ceil((smy1 + 0.5) * height / h_sub)) + 1)
+                frame_strips = strips[max(0, out_y0 // strip_h):min(len(strips), (out_y1 - 1) // strip_h + 1)]
+                for y0, y1 in frame_strips:
+                    pad_y0 = max(0, y0 - halo)
+                    strip_ph = min(height, y1 + halo) - pad_y0
+                    iy0, iy1 = y0 - pad_y0, y1 - pad_y0
+                    strip_hs = strip_ph // _GF_SUB
+                    q_lo, q_hi = iy0 // _GF_SUB, iy1 // _GF_SUB
+                    m_lo, m_hi = max(0, q_lo - 1), min(strip_hs, q_hi + 1)
+                    a_lo, a_hi = max(0, q_lo - 2), min(strip_hs, q_hi + 2)
+                    s4_lo, s4_hi = max(0, q_lo - 3), min(strip_hs, q_hi + 3)
+                    in_flight = True
+                    self.cl.enqueue_copy(self.q, src_buf, async_upload_view(host_src[pad_y0:pad_y0 + strip_ph]),
+                                         is_blocking=False)
+                    self.cl.enqueue_copy(self.q, idx_buf, async_upload_view(idx_host[pad_y0:pad_y0 + strip_ph]),
+                                         is_blocking=False)
+                    self._run(self.k[f'gfg_area4_mask_roi_{cur_kind}'], (ws, s4_hi - s4_lo),
+                              src_buf, idx_buf, sub4_buf, np.int32(strip_ph), np.int32(width),
+                              np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev),
+                              np.int32(s4_lo), np.int32(0), np.int32(s4_hi - s4_lo), np.int32(ws),
+                              np.int32(index))
+                    self._run(self.k['gfg_fgf_sub_ab_roi'], (ws, a_hi - a_lo), sub4_buf, ab_buf,
+                              np.int32(strip_hs), np.int32(ws), np.int32(s4_lo), np.int32(0), np.int32(ws),
+                              np.int32(a_lo), np.int32(0), np.int32(a_hi - a_lo), np.int32(ws),
+                              np.int32(r_sub), np.float32(_GF_EPS))
+                    self._run(self.k['gfg_fgf_sub_mean_ab_roi'], (ws, m_hi - m_lo), ab_buf, mab_buf,
+                              np.int32(strip_hs), np.int32(ws), np.int32(a_lo), np.int32(a_hi),
+                              np.int32(0), np.int32(ws), np.int32(ws),
+                              np.int32(m_lo), np.int32(0), np.int32(m_hi - m_lo), np.int32(ws), np.int32(r_sub))
+                    self.cl.enqueue_fill_buffer(self.q, acc_buf, np.float32(0.0), iy0 * width * 16,
+                                                (iy1 - iy0) * width * 16)
+                    self._run(self.k[f'gfg_up_accum_roi_{cur_kind}'], (width, iy1 - iy0),
+                              mab_buf, src_buf, acc_buf, np.int32(strip_ph), np.int32(width),
+                              np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev),
+                              np.int32(strip_hs), np.int32(ws), np.int32(m_lo), np.int32(m_hi),
+                              np.int32(0), np.int32(ws), np.int32(ws),
+                              np.int32(iy0), np.int32(0), np.int32(iy1 - iy0), np.int32(width))
+                    in_flight = False
+                    for g in range(y0, y1, _READBACK_ROWS):
+                        g1 = min(y1, g + _READBACK_ROWS)
+                        self.cl.enqueue_copy(self.q, rb[:g1 - g].reshape(-1), acc_buf,
+                                             src_offset=(g - pad_y0) * width * 16, is_blocking=True)
+                        acc_host[g:g1] += rb[:g1 - g]
+                emit_progress(count + index, count + index + 1)
+                next_progress = index + 1
+            emit_progress(count + next_progress, count * 2)
+            _release_buffers(src_buf, idx_buf, gray_buf, ia_buf, t1_buf, val_buf, sob_buf, wg_buf, acc_buf)
+            src_buf = idx_buf = gray_buf = ia_buf = t1_buf = val_buf = sob_buf = wg_buf = acc_buf = None
+
+            # Zero-weight fallback and normalization in 128-row host bands.
+            zero_bands = []
+            for row in range(0, height, _READBACK_ROWS):
+                _check_cancel(should_cancel)
+                end = min(height, row + _READBACK_ROWS)
+                den = np.asarray(acc_host[row:end, :, 3])
+                zm = den <= 1e-6
+                if zm.any():
+                    zero_bands.append((row, end, np.unique(np.asarray(idx_host[row:end][zm]))))
+            if zero_bands:
+                src_z = self.cl.Buffer(self.ctx, self.mf.READ_ONLY, 4 * _READBACK_ROWS * width)
+                idx_z = _rw_buf(self, 4 * _READBACK_ROWS * width)
+                acc_z = _rw_buf(self, 16 * _READBACK_ROWS * width)
+                try:
+                    for row, end, winners in zero_bands:
+                        for k in winners:
+                            _check_cancel(should_cancel)
+                            host_src, cur_ch, cur_kind, cur_rev = prepare_upload(int(k), frames[int(k)],
+                                                                                 should_cancel)
+                            in_flight = True
+                            self.cl.enqueue_copy(self.q, src_z, async_upload_view(host_src[row:end]),
+                                                 is_blocking=True)
+                            self.cl.enqueue_copy(self.q, idx_z, async_upload_view(idx_host[row:end]),
+                                                 is_blocking=True)
+                            self.cl.enqueue_copy(self.q, acc_z, acc_band[:end - row], is_blocking=True)
+                            self._run(self.k[f'gfg_fill_zero_{cur_kind}'], (end - row) * width, src_z, idx_z,
+                                      acc_z, np.int32((end - row) * width), np.int32(cur_ch),
+                                      np.int32(cur_rev), np.int32(int(k)))
+                            self.cl.enqueue_copy(self.q, acc_band[:end - row].reshape(-1), acc_z,
+                                                 is_blocking=True)
+                            in_flight = False
+                            acc_host[row:end] = acc_band[:end - row]
+                            del host_src
+                finally:
+                    _release_buffers(src_z, idx_z, acc_z)
+            out = create_frame((height, width, 3), out_dtype)
+            for row in range(0, height, _READBACK_ROWS):
+                _check_cancel(should_cancel)
+                end = min(height, row + _READBACK_ROWS)
+                v = acc_host[row:end]
+                den = v[:, :, 3]
+                rgb = v[:, :, :3].astype(np.float32, copy=True)
+                np.divide(v[:, :, :3], den[:, :, None], out=rgb, where=(den > 1e-6)[:, :, None])
+                rgb *= np.float32(255.0)
+                np.clip(rgb, 0, 255, out=rgb)
+                out[row:end] = rgb.astype(out_dtype)
+            del idx_host, acc_host
+            _check_cancel(should_cancel)
+            if progress_callback is not None:
+                progress_callback(total_steps, total_steps)
+            return out
+        except BaseException:
+            if in_flight:
+                self._drain_queue()
+            raise
+        finally:
+            for prefetch in iters:
+                prefetch.close()
+            _release_buffers(src_bufs, src_full_buf, src_buf, idx_buf, gray_buf, ia_buf, t1_buf,
+                             sub4_buf, ab_buf, mab_buf, val_buf, sob_buf, wg_buf, acc_buf)
 
     def _fuse_locked(self, frames, img_resize, kernel_size, min_frame_focus,
                      should_cancel, progress_callback):
@@ -512,12 +1009,16 @@ class GpuGfg(GpuBase):
             raise GpuError('GFG-FGF GPU requires images at least 4x4')
         n_sub = h_sub * w_sub
         n_mult = 24 if rad_mean > _LOCAL_IA_MAX_RAD else 20
-        (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
-         readback_bytes, src_bytes, prefetch_slots, ping_pong) = _gf_prepare_run(
+        run, seed = _gf_prepare_run_split(
             self, frames, height, width, img_resize, 'GFG-FGF GPU', should_cancel, progress_callback,
             lambda n_px, sb, rb: n_mult * n_px + 32 * n_sub + max(sb, rb) + 5 * len(frames) * 4 + _WORKSPACE_RESERVE_BYTES,
             lambda n_px, sb, rb: max(16 * n_px, sb, rb),
         )
+        if run is None:
+            return self._fuse_macro_strip(frames, height, width, img_resize, rad_mean, min_frame_focus,
+                                          seed, should_cancel, progress_callback)
+        (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
+         readback_bytes, src_bytes, prefetch_slots, ping_pong) = run
 
         resize = (img_resize is not None and (int(first_shape[1]), int(first_shape[0])) != img_resize)
         exact_div4 = (height % _GF_SUB == 0) and (width % _GF_SUB == 0)

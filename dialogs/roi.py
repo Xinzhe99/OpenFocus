@@ -105,8 +105,17 @@ class ROIRenderOptionsDialog(QDialog):
             text += " " + trans.t("dialog_roi_size_px").format(w=size[0], h=size[1])
         self.lbl_output.setText(text)
         self.layout().activate()
-        width = self.width() if self.isVisible() else self.sizeHint().width()
+        if crop:
+            # The base row hides in crop mode: refit the narrower crop width so
+            # the wrapped hint label keeps the same height across mode switches.
+            width = self.sizeHint().width()
+        else:
+            width = self.width() if self.isVisible() else self.sizeHint().width()
         self.resize(width, self.layout().totalHeightForWidth(width))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_choice()
 
     def _cancel_previews(self, *_args):
         self._preview_key = self._pending_preview = None

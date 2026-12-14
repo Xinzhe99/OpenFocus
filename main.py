@@ -1237,11 +1237,9 @@ class OpenFocus(QMainWindow):
     def invalidate_annotation_caches(self) -> None:
         if (cache := getattr(self, "_wipe_pix_cache", None)) is not None:
             cache.clear()
-        if hasattr(self, "get_or_create_source_pixmap"):
-            try:
-                self.get_or_create_source_pixmap.cache_clear()
-            except Exception:
-                _log_suppressed("source pixmap cache_clear")
+        pixmap_cache = getattr(self, "get_or_create_source_pixmap", None)
+        if callable(getattr(pixmap_cache, "cache_clear", None)):
+            pixmap_cache.cache_clear()
 
     def push_undo(self) -> None:
         if not getattr(self, "_undo_guard", False):
@@ -5167,7 +5165,9 @@ class OpenFocus(QMainWindow):
             self.source_manager._load_worker = None
         if (manager := _peek_lazy_attr(self, 'update_manager', '_update_manager_instance')) is not None:
             manager.shutdown()
-        self.render_manager.worker = None
+        if (rm := getattr(self, 'render_manager', None)) is not None:
+            getattr(rm, 'dismiss_live_preview', lambda: None)()
+            rm.worker = None
         batch_manager = _peek_lazy_attr(self, 'batch_manager', '_batch_manager_instance')
         if batch_manager is not None and batch_manager._thread is not None:
             batch_manager._teardown_worker()

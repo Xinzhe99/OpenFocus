@@ -19,6 +19,7 @@ from fusion_methods._openfocus_gpu_base import (
     _compute_ping_pong,
     _get_transfer_queue,
     _release_buffers,
+    _source_staging_bytes_common,
     _upload_kind,
 )
 from fusion_methods.openfocus_ab import _check_cancel
@@ -587,12 +588,10 @@ def _estimate_vram_bytes(specs: list[_LevelSpec], count: int, src_bytes: int, ou
 
 
 def _source_staging_bytes(frame):
-    from core.source_frames import frame_has_mapped_pixels, frame_resolution_bytes
-    resolution = frame_resolution_bytes(frame)
-    if frame_has_mapped_pixels(frame):
-        resolution = max(resolution, frame.nbytes)
-    packed = 0 if isinstance(frame, np.ndarray) and frame.flags.c_contiguous else frame.nbytes
-    return resolution + packed + frame.nbytes
+    # Shared non-resized staging model (decode peak, packed copy, and one
+    # sample-width pass) so DTCWT cannot drift from the DCT/guided-filter
+    # pipelines; GPU DTCWT only admits uint8/uint16/float32 frames.
+    return _source_staging_bytes_common(frame, False, 0)
 
 
 class GpuDtcwt(GpuBase):

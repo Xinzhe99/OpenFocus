@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "Folder pobierania społeczności",
   "gallery_settings_clear_cache": "Wyczyść pamięć podręczną galerii",
   "gallery_settings_cache_cleared": "Usunięto {files} plików z pamięci podręcznej (zwolniono {size_mb:.1f} MB).",
+  "gallery_settings_cache_clear_failed": "Nie można wyczyścić pamięci podręcznej społeczności. Zamknij blokujące ją pliki i spróbuj ponownie.",
   "gallery_settings_slide_interval": "Czas wyświetlania slajdu (sekundy)",
   "gallery_hub_title": "Społeczność OpenFocus",
   "gallery_tab_square": "Odkrywaj",

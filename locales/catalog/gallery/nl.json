@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "Community-downloadmap",
   "gallery_settings_clear_cache": "Communitycache wissen",
   "gallery_settings_cache_cleared": "{files} cachebestanden gewist ({size_mb:.1f} MB vrijgemaakt).",
+  "gallery_settings_cache_clear_failed": "Kon de communitycache niet wissen. Sluit de bestanden die hem blokkeren en probeer het opnieuw.",
   "gallery_settings_slide_interval": "Diavoorstelling-interval (seconden)",
   "gallery_hub_title": "OpenFocus-community",
   "gallery_tab_square": "Plein",

@@ -139,8 +139,8 @@ def _disclosure(layout, title, control_id, content):
 class AdvancedSettingsDialog(QDialog):
     """Edit a single draft across independently scrollable preference pages."""
 
-    _gallery_cache_usage_ready = pyqtSignal(int, int)
-    _gallery_cache_cleared = pyqtSignal(int, int, int)
+    _gallery_cache_usage_ready = pyqtSignal(int, object)
+    _gallery_cache_cleared = pyqtSignal(int, object, object)
     _dev_key_verify_finished = pyqtSignal(int, object)
 
     def __init__(self, window, parent=None):
@@ -1075,14 +1075,18 @@ class AdvancedSettingsDialog(QDialog):
                 return (int(GalleryDiskCache(settings=get_settings()).usage_bytes() or 0),)
             except Exception:
                 logger.debug("Gallery cache usage scan failed", exc_info=True)
-                return (0,)
+                return (None,)
 
         self._spawn_gallery_task(_scan, self._gallery_cache_usage_ready)
 
-    def _on_gallery_cache_usage_ready(self, seq: int, used_bytes: int) -> None:
-        if seq == self._gallery_cache_scan_seq:
+    def _on_gallery_cache_usage_ready(self, seq: int, used_bytes) -> None:
+        if seq != self._gallery_cache_scan_seq:
+            return
+        if used_bytes is None:
+            self._gallery_cache_usage_bytes, self._gallery_cache_scanned = None, False
+        else:
             self._gallery_cache_usage_bytes, self._gallery_cache_scanned = max(0, int(used_bytes)), True
-            self._update_gallery_cache_usage_label()
+        self._update_gallery_cache_usage_label()
 
     def _clear_gallery_cache(self):
         self.btn_clear_gallery_cache.setEnabled(False)
@@ -1098,13 +1102,17 @@ class AdvancedSettingsDialog(QDialog):
                 return int(removed), int(freed)
             except Exception:
                 logger.debug("Gallery cache clear failed", exc_info=True)
-                return 0, 0
+                return None, None
 
         self._spawn_gallery_task(_clear, self._gallery_cache_cleared)
 
-    def _on_gallery_cache_cleared(self, seq: int, removed_files: int, freed_bytes: int) -> None:
+    def _on_gallery_cache_cleared(self, seq: int, removed_files, freed_bytes) -> None:
         self.btn_clear_gallery_cache.setEnabled(True)
         if seq != self._gallery_cache_scan_seq:
+            return
+        if removed_files is None or freed_bytes is None:
+            self.status.setText(trans.t("gallery_settings_cache_clear_failed"))
+            self.status.show()
             return
         self._gallery_cache_usage_bytes, self._gallery_cache_scanned = 0, True
         self._update_gallery_cache_usage_label()

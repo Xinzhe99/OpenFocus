@@ -809,8 +809,8 @@ class RenderWorker(_BaseWorker):
                 observer = source_frames.observe_resolved_frames(validity.capture)
             self._deferred_alignment_time = self._fusion_preparation_time = 0.0
             with observer:
-                fusion_result, device_name, fusion_time = self._run_fusion(
-                    fusion_images, should_cancel=lambda: self.is_cancelled, progress_callback=self._fusion_progress(),
+                    fusion_result, device_name, fusion_time = self._run_fusion(
+                        fusion_images, should_cancel=lambda: self.is_cancelled, progress_callback=self._fusion_progress(len(fusion_images)),
                     **({'depth_crop': roi_rect_int} if full_frame_roi and render_depth else {}))
             preparation_time += self._fusion_preparation_time
             alignment_time += self._deferred_alignment_time
@@ -873,7 +873,7 @@ class RenderWorker(_BaseWorker):
                 else PERSPECTIVE_PLAN_BACKEND)
         if self._defer_warps:
             identity.update(downscale_width=self.reg_downscale_width, scale_factor=request.get('scale_factor', 1.0),
-                            frame_shape=request.get('frame_shape'), brightness_reference='last' if self.exposure_match else 'first')
+                            frame_shape=request.get('frame_shape'))
             request['identity'], self._cache_identity_prepared = identity, True
             return
         request['align_options'] = self.alignment
@@ -1002,8 +1002,8 @@ class RenderWorker(_BaseWorker):
             raise ValueError(f"ROI ({rx}, {ry}, {rw}x{rh}) does not intersect the image {image_shape[1]}x{image_shape[0]}")
         return region
 
-    def _fusion_progress(self):
-        preparing = False
+    def _fusion_progress(self, frame_count: int | None = None):
+        preparing, target = False, int(frame_count or 0)
         def _emit(stage, flag, done, total):
             nonlocal preparing
             if flag is not None and preparing != flag:
@@ -1011,10 +1011,10 @@ class RenderWorker(_BaseWorker):
                 self.stage_signal.emit(stage)
             elif stage == 'mask' and done == 0:
                 self.stage_signal.emit('mask')
+            if target > 0 and (unit := int(total)) > 0: done, total = (0, target) if int(done) <= 0 else (target, target) if int(done) >= unit else (min(target - 1, int(done) * target // unit), target)
             self.progress_signal.emit(done, total)
         tiles = lambda done, total: _emit('fuse', False, done, total)
-        tiles.preparation = lambda done, total: _emit('prepare', True, done, total)
-        tiles.mask = lambda done, total: _emit('mask', None, done, total)
+        tiles.preparation, tiles.mask = (lambda done, total: _emit('prepare', True, done, total)), (lambda done, total: _emit('mask', None, done, total))
         return tiles
 
     def _run_fusion(self, images, should_cancel=None, progress_callback=None, depth_crop=None):

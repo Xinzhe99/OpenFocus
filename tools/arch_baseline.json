@@ -109,6 +109,9 @@
     "widgets/stepper.py": 1,
     "widgets/update_banner.py": 1
   },
+  "lock_serialized_decode": {
+    "utils/retouch.py": 1
+  },
   "prod_prints": {
     "core/inference_tensorrt.py": 3,
     "core/inference_worker.py": 2,

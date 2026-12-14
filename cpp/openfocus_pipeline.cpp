@@ -485,7 +485,9 @@ void of_apply_exposure_gain_cpp(
         uint8_t lut[256];
         for (int i = 0; i < 256; ++i) {
             const float v = std::clamp(static_cast<float>(i) * gain, 0.0f, limit);
-            lut[i] = static_cast<uint8_t>(static_cast<int32_t>(v));
+            // Round to nearest like the Python _exposure_lut tier so every
+            // exposure tier exits with the same transfer table.
+            lut[i] = static_cast<uint8_t>(std::nearbyintf(v));
         }
         parallel_bands(rows, 128, threads, [&](int64_t b0, int64_t b1) {
             const int64_t y0 = start + b0;
@@ -538,7 +540,7 @@ void of_apply_exposure_gain_cpp(
                     } else {
                         for (int64_t i = 0; i < row_elems; ++i) {
                             const float v = std::clamp(static_cast<float>(sr[i]) * gain, 0.0f, limit);
-                            dr[i] = static_cast<uint16_t>(static_cast<int32_t>(v));
+                            dr[i] = static_cast<uint16_t>(std::nearbyintf(v));
                         }
                     }
                 }
@@ -548,7 +550,7 @@ void of_apply_exposure_gain_cpp(
         std::vector<uint16_t> lut(65536);
         for (int i = 0; i < 65536; ++i) {
             const float v = std::clamp(static_cast<float>(i) * gain, 0.0f, limit);
-            lut[static_cast<size_t>(i)] = static_cast<uint16_t>(static_cast<int32_t>(v));
+            lut[static_cast<size_t>(i)] = static_cast<uint16_t>(std::nearbyintf(v));
         }
         parallel_bands(rows, 128, threads, [&](int64_t b0, int64_t b1) {
             const int64_t y0 = start + b0;

@@ -87,7 +87,11 @@ def test_openfocus_a_gpu_matches_cpu_and_reports_device(
     actual = gpu.fuse(lazy, img_resize=resize, thread_count=1, radius=radius)
     assert cpu.get_info()['device'] == 'CPU'
     assert gpu.get_info()['device'].startswith('OpenCL: ')
-    np.testing.assert_array_equal(actual, expected)
+    # The float32 device pipeline drifts from the CPU by box-blur rounding
+    # only; uint8 exits may flip one code level at rounding boundaries.
+    diff = np.abs(actual.astype(np.float64) - expected.astype(np.float64))
+    assert diff.max() <= (1.5 if expected.dtype == np.uint8 else 0.02)
+    assert diff.mean() < 0.3
 
 
 @pytest.mark.parametrize('shape', [(1, 2, 4), (1, 130, 4), (130, 1, 4)])
@@ -142,7 +146,7 @@ def test_openfocus_a_device_failure_falls_back_with_monotonic_progress(monkeypat
     def initialize(self):
         self.cl = SimpleNamespace(Error=DeviceError)
 
-    def fail(self, frames, resize, radius, cancel, progress):
+    def fail(self, frames, resize, radius, cancel, progress, blend_smoothing=4.0):
         progress(1, len(frames))
         raise DeviceError('device lost')
 

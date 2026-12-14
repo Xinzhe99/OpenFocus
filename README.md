@@ -56,7 +56,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.8** promotes OpenFocus alignment to the desktop default, accelerates all classical and AI fusion pipelines with substantially lower peak RAM on 8K and 300-frame stacks, expands Live Preview to all classical methods with progressive render previews, moves Sensor Cleanup to Render Settings with post-fusion denoising, and overhauls RAW handling and large-image export stability. Eligible OpenFocus 2.1.7 installations on Windows x64, macOS (Apple silicon and Intel), and Linux x86-64 can update in the app with a smaller download. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
+> **OpenFocus 2.1.9** adds bounded-memory 8K/300-frame fusion and native C++17 kernels for Guided Filter, GFG-FGF, DTCWT, and OpenFocus B, fixes OpenFocus A dark-background rendering with real smoothing and concise parameter tags in default output names, resolves Live Preview resolution/preparation bottlenecks, normalizes render progress to total frame count, adds Command Palette (`Ctrl+K`) and searchable Advanced Settings, and expands in-app incremental updates to the latest five stable releases (2.1.4–2.1.8 on Windows x64, macOS Apple silicon, and Linux x86-64; 2.1.7–2.1.8 on macOS Intel). [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
 
 📸 If you publish images created with OpenFocus, please consider adding a note such as:
 

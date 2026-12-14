@@ -397,7 +397,7 @@ def test_multipage_export_resolves_sequentially_and_preserves_uint16(tmp_path, m
               for index in range(3)]
     descriptors = [SimpleNamespace(nbytes=image.nbytes) for image in images]
     calls = []
-    def resolve(frame):
+    def resolve(frame, should_cancel=None):
         index = next(index for index, candidate in enumerate(descriptors) if candidate is frame)
         calls.append(index)
         return images[index]
@@ -417,7 +417,7 @@ def test_multipage_decode_failure_preserves_existing_target(tmp_path, monkeypatc
     image = np.full((10, 12, 3), 123, np.uint8)
     first = SimpleNamespace(nbytes=image.nbytes)
     second = SimpleNamespace(nbytes=image.nbytes)
-    def resolve(frame):
+    def resolve(frame, should_cancel=None):
         if frame is second:
             raise OSError("source unavailable")
         return image

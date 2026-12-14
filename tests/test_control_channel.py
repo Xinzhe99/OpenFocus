@@ -637,9 +637,14 @@ def test_render_all_names_outputs_after_the_method_used(server, stack_frames, mo
     assert wait_until(lambda: window.btn_render.isEnabled(), timeout=75)
     outputs = call(server, 'output.list')['result']['records']
     assert len(outputs) == 2
-    for output, tag in zip(outputs, ('OpenFocusB', 'OpenFocusA')):
+    from core.filename_template import format_fusion_params_tag
+    for output, method, tag in zip(outputs, ('openfocus_b', 'openfocus_a'), ('OpenFocusB', 'OpenFocusA')):
         name = output['label']
-        assert re.fullmatch(rf'Trial_OpenFocus_\d{{8}}_\d{{6}}_{tag}_NoAlign', name)
+        params_tag = format_fusion_params_tag(method, window.fusion_parameters_for(method))
+        stem = rf'Trial_OpenFocus_\d{{8}}_\d{{6}}_{tag}'
+        if params_tag:
+            stem += '_' + re.escape(params_tag)
+        assert re.fullmatch(stem + '_NoAlign', name)
         assert window.output_list.item(output['index']).text() == name
         call(server, 'output.select', index=output['index'])
         _, filename = window.export_manager.selected_output()

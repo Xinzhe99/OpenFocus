@@ -27,7 +27,11 @@ except ImportError:
 
 
 REQUIRED_DELTA_BASES = {'v2.1.4': 'v2.1.3', 'v2.1.5': 'v2.1.4', 'v2.1.6': 'v2.1.5',
-                        'v2.1.7': 'v2.1.6', 'v2.1.8': 'v2.1.7'}
+                        'v2.1.7': 'v2.1.6', 'v2.1.8': 'v2.1.7', 'v2.1.9': 'v2.1.8'}
+
+# Incremental update deltas ship for the most recent published stable releases
+# so upgraders jump through at most a handful of incremental steps.
+RECENT_DELTA_BASE_COUNT = 5
 
 
 def command(*args, check=True):
@@ -193,7 +197,9 @@ def download_identity(repo, tag, directory):
     return json.loads((directory / name).read_text(encoding='utf-8'))
 
 
-def select_delta_bases(releases, label, legacy_base):
+def select_delta_bases(releases, label, legacy_base, *, max_stable=RECENT_DELTA_BASE_COUNT):
+    """Delta bases for a release: the latest ``max_stable`` published stables,
+    newest first, plus the newest same-version beta when one exists."""
     if '-preview.' in label:
         return [legacy_base]
     target = delta_version(label)
@@ -209,7 +215,10 @@ def select_delta_bases(releases, label, legacy_base):
             stable.append((version, tag))
         elif release.get('prerelease') is True and not version[3] and version[:3] == target[:3]:
             beta.append((version, tag))
-    return [max(group)[1] for group in (stable, beta) if group]
+    bases = [tag for _version, tag in sorted(stable, reverse=True)[:max_stable]]
+    if beta:
+        bases.append(max(beta)[1])
+    return bases
 
 
 def _download_verified_base(repo, tag, asset, directory):

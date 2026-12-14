@@ -1866,11 +1866,13 @@ class RenderManager:
         self._live_preview_timer.start()
 
     def _poll_live_preview(self):
-        if not self._live_preview_timer.isActive():
+        if not (self._live_preview_timer and self._live_preview_timer.isActive()):
             return
         worker, context, window = self.worker, self._render_context, self.window
+        take_preview = getattr(worker, "take_live_preview", None)
         if (
-            worker is None or worker.is_cancelled or context is None or getattr(self, "_closing", False)
+            worker is None or not callable(take_preview) or getattr(worker, "is_cancelled", False)
+            or context is None or getattr(self, "_closing", False) or getattr(window, "_shutdown_complete", False)
             or window.raw_images is not context["source_ref"] or getattr(window, "source_revision", 0) != context["source_revision"]
             or window.wipe_active or getattr(window, "roi_mode_active", False)
         ):
@@ -1880,7 +1882,7 @@ class RenderManager:
         current_row = source_list.currentRow()
         if current_row != self._live_preview_row:
             self._live_preview_user_selected = True
-        frame = worker.take_live_preview()
+        frame = take_preview()
         if frame is not None:
             page = window.live_preview_page
             page.show_frame(*frame)

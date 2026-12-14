@@ -153,13 +153,13 @@ def test_gpu_zero_copy_bgr_rev_parity_vs_cpu_and_contig(tmp_path, alg, dtype):
 
         # bgr_rev zero-copy GPU path must be strictly bit-identical to contiguous GPU upload.
         np.testing.assert_array_equal(out_gpu_rev, out_gpu_contig)
-        # GPU vs CPU parity (exact for A/B; C float32 vs float64/exact check).
+        # GPU vs CPU parity (exact for B; A/C carry float smoothing drift).
         if out_cpu.dtype in (np.uint8, np.uint16):
             max_diff = int(np.max(np.abs(out_gpu_rev.astype(np.int64) - out_cpu.astype(np.int64))))
-            assert max_diff <= (1 if alg == "openfocus_c" else 0)
+            assert max_diff <= (1 if alg in ("openfocus_a", "openfocus_c") else 0)
         else:
             max_diff = float(np.max(np.abs(out_gpu_rev.astype(np.float64) - out_cpu.astype(np.float64))))
-            assert max_diff <= (1e-2 if alg == "openfocus_c" else 1e-4)
+            assert max_diff <= (1e-2 if alg in ("openfocus_a", "openfocus_c") else 1e-4)
     finally:
         bgr_views = []
         for mm in refs_to_close:
@@ -992,7 +992,7 @@ def test_multithread_single_strip_tiff_gpu_vs_cpu_parity(tmp_path, alg, exposure
     )
     out_cpu = f_cpu.fuse(loaded_cpu)
 
-    # Confirm bit-exact match for A/B and tight float parity for C.
+    # Confirm bit-exact match for B and tight float parity for A/C.
     assert out_gpu.shape == out_cpu.shape
     max_diff = float(np.max(np.abs(out_gpu.astype(np.float64) - out_cpu.astype(np.float64))))
-    assert max_diff <= (1e-2 if alg == "openfocus_c" else 1e-4)
+    assert max_diff <= (1e-2 if alg in ("openfocus_a", "openfocus_c") else 1e-4)

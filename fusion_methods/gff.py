@@ -31,6 +31,42 @@ from utils.logging_setup import get_logger
 
 _SALIENCY_DOWNSAMPLE_MIN_PIXELS = 16_000_000
 _SALIENCY_BAND_H = 512
+_FULL_BAND_H = 512
+_LARGE_FRAME_BYTES = 32 * 1024 * 1024
+_SERIAL_FRAME_PIXELS = 1_000_000
+
+
+def _stack_decode_bytes(frames):
+    from core.source_frames import frame_resolution_bytes
+    return max((frame_resolution_bytes(f, metadata_only=True) for f in frames), default=0)
+
+
+def needs_serial_frames(frames, pixels):
+    """True when frames decode large lazy parents or the image is at least 1 MPix,
+    so per-frame full-resolution work must stream one frame at a time."""
+    return pixels >= _SERIAL_FRAME_PIXELS or _stack_decode_bytes(frames) >= _LARGE_FRAME_BYTES
+
+
+def memory_bounded_frame_workers(frames, pixels, workers):
+    """Cap concurrent full-frame workers by the RAM ceiling and per-frame decode cost.
+
+    Each worker decodes a full parent frame and builds float32 intermediates, so
+    for large or lazy sources the worker count is bounded by the process RAM
+    ceiling over a per-worker slot (decode peak plus 32 B/px), hard-capped at 2
+    when any source decodes to at least 32 MiB.
+    """
+    if workers <= 1:
+        return 1
+    decode = _stack_decode_bytes(frames)
+    large = decode >= _LARGE_FRAME_BYTES
+    if not (large or pixels >= _SERIAL_FRAME_PIXELS):
+        return workers
+    from core import resource_policy
+    slot = decode + pixels * 32
+    budget = resource_policy.ram_ceiling(resource_policy.probe_memory())
+    workers = max(1, min(workers, budget // max(1, slot)))
+    return min(workers, 2) if large else workers
+
 
 def _band_x_span(band_active, ax0_b, ax1_b, rad, g1_x0, g1_x1, cols):
     """Tighten the guided-filter x window to the active band columns plus halo."""
@@ -40,6 +76,26 @@ def _band_x_span(band_active, ax0_b, ax1_b, rad, g1_x0, g1_x1, cols):
     lo = max(ax0_b, min(int(idx[0]) - rad, ax1_b))
     hi = max(lo, min(int(idx[-1]) + rad + 1, ax1_b))
     return lo, hi
+
+
+_FUSED_SALIENCY_DTYPES = (np.uint8, np.uint16, np.float32)
+
+
+def _resolve_fused_saliency():
+    """The fused C++ saliency+argmax entry point, or ``None``.
+
+    The native engine consumes raw uint8/uint16/float32 frames at full
+    resolution in cache-resident bands -- no full-frame float32 temporaries
+    and no >=16 MP saliency downsample -- and updates the running
+    best-saliency and winner maps in place with the same strict-``>`` tie
+    semantics as the Numba ``argmax_update_rows`` kernel. An upscaled stack
+    feeds the engine the resized pixels, so the fused and NumPy entry points
+    agree bit for bit.
+    """
+    from core._native import load_native
+    native = load_native()
+    entry = getattr(native, 'of_gff_fused_saliency_argmax', None) if native is not None else None
+    return entry if callable(entry) else None
 
 def _load_kernels():
     """Load cached Numba kernels when the startup compiler budget allows."""
@@ -86,6 +142,19 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
 
     out_dtype = fuse_output_dtype(stack_ori)
     kernels = _load_kernels()
+    fused_saliency = _resolve_fused_saliency()
+
+    def _fusable_saliency(raw):
+        return (fused_saliency is not None and raw.dtype in _FUSED_SALIENCY_DTYPES
+                and (raw.ndim == 2 or (raw.ndim == 3 and raw.shape[2] in (3, 4)))
+                and raw.flags.c_contiguous)
+
+    def _saliency_pixels(raw):
+        """The pixels the fused engine reads: the decoded frame, or its resize
+        when the stack is upscaled during fusion."""
+        if img_resize is None:
+            return raw
+        return cv2.resize(_ensure_color_image(np.ascontiguousarray(raw)), img_resize)
 
     @carry_warp_accelerator
     def _resolve_raw(index, cancel_fn=None):
@@ -126,6 +195,7 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
     pixels = rows * cols
     row_parallel = kernels is not None and pixels >= _ROW_PARALLEL_PIXELS and max_workers > 1
     frame_workers = 1 if (row_parallel or pixels >= 4_000_000) else min(max_workers, 8)
+    frame_workers = memory_bounded_frame_workers(stack_ori, pixels, frame_workers)
     row_workers = max_workers if row_parallel else 1
     prefetch_slots = (compute_prefetch_slots(num_images, pixels, 24, max_workers, max_slots=2)
                       if (row_parallel and num_images >= 2) else 0)
@@ -182,12 +252,20 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 fn(row, min(rows, row + 128))
 
         if row_parallel:
-            downsampled = rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS and num_images <= 65535
+            downsampled = (fused_saliency is None and rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS
+                           and num_images <= 65535)
             for k, raw in iter_prefetched_indices(
                 list(range(num_images)), stack_ori, prefetch_slots, scratch, _resolve_raw, should_cancel,
                 progress_callback=progress_callback, progress_offset=0,
                 total_steps=total_steps, total_items=num_images,
             ):
+                if _fusable_saliency(raw):
+                    if best_saliency is None:
+                        best_saliency = create_frame((rows, cols), np.float32)
+                    fused_saliency(_saliency_pixels(raw), best_saliency, max_indices, k)
+                    del raw
+                    check_cancel()
+                    continue
                 sal = _compute_saliency_from_raw(raw, strip_pool)
                 del raw
                 check_cancel()
@@ -212,17 +290,29 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 max_indices[...] = cv2.resize(max_indices_half, (cols, rows), interpolation=cv2.INTER_NEAREST)
                 del max_indices_half
         else:
-            downsampled = rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS and num_images <= 65535
+            downsampled = (fused_saliency is None and rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS
+                           and num_images <= 65535)
+
+            def _pass1_item(idx):
+                raw = _resolve_raw(idx)
+                if _fusable_saliency(raw):
+                    return None, _saliency_pixels(raw)
+                return _compute_saliency_from_raw(raw, None), None
+
             with concurrent.futures.ThreadPoolExecutor(max_workers=frame_workers) as executor:
                 for start in range(0, num_images, frame_workers):
                     check_cancel()
                     stop = min(num_images, start + frame_workers)
-                    for k, sal in zip(range(start, stop), executor.map(
-                            partial(run_with_scratch, scratch,
-                                    lambda idx: _compute_saliency_from_raw(_resolve_raw(idx), None)),
+                    for k, (sal, raw) in zip(range(start, stop), executor.map(
+                            partial(run_with_scratch, scratch, _pass1_item),
                             range(start, stop))):
                         check_cancel()
-                        if downsampled and best_saliency is None:
+                        if raw is not None:
+                            if best_saliency is None:
+                                best_saliency = create_frame((rows, cols), np.float32)
+                            fused_saliency(raw, best_saliency, max_indices, k)
+                            del raw
+                        elif downsampled and best_saliency is None:
                             best_saliency = store_frame(sal)
                             max_indices_half = np.zeros((rows // 2, cols // 2), np.uint16)
                         elif best_saliency is None:
@@ -304,37 +394,69 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                     return out_bgr
                 return np.ascontiguousarray(prepare_frame(pixels)[roi_y0:roi_y1, roi_x0:roi_x1])
 
-        def _process_full_opencv(k, raw=None):
-            check_cancel()
-            p = (max_indices == k).astype(np.float32)
-            if raw is not None:
+        def _prep_color_strip(pixels, py0, py1):
+            strip = _ensure_color_image(np.ascontiguousarray(pixels[py0:py1]))
+            if strip.dtype == np.uint16:
+                strip = strip.astype(np.float32) * (255.0 / 65535.0)
+            return strip.astype(np.float32) / 255.0
+
+        def _full_opencv_bands(k, raw):
+            """Yield ('full', y0, y1, base_num, base_den, detail_num, detail_den) row bands.
+
+            Streams the no-kernel full-frame pass in :data:`_FULL_BAND_H`-row bands.
+            Each band carries a halo of ``max(2 * DEFAULT_R1, average_filter_size // 2)``
+            rows so the chained box filters and the average blur see exactly the same
+            neighbor pixels (and the same true image borders) as a full-frame OpenCV
+            run, keeping interior rows bit-identical. Bands whose halo window holds no
+            wins of frame ``k`` contribute exact zeros and are skipped; floating-point
+            frames are always streamed in full so non-finite values keep propagating
+            exactly like the full-frame path.
+            """
+            halo = max(2 * DEFAULT_R1, average_filter_size // 2)
+            resolved = None
+            if raw is None:
+                raw = resolved = _resolve_raw(k)
+            try:
                 with frame_region(raw) as pixels:
-                    img_k = prepare_frame(pixels)
-            else:
-                resolved = _resolve_raw(k)
-                try:
-                    with frame_region(resolved) as pixels:
-                        img_k = prepare_frame(pixels)
-                finally:
-                    del resolved
-            base = cv2.blur(img_k, (average_filter_size, average_filter_size), borderType=cv2.BORDER_REFLECT)
-            detail = img_k - base
-            I = cv2.cvtColor(img_k, cv2.COLOR_BGR2GRAY)
-            Ip, I2 = I * p, I * I
+                    prepared = prepare_frame(pixels) if img_resize is not None else None
+                    try:
+                        skip_bands = wins[k] > 0 and np.dtype(pixels.dtype).kind != 'f'
+                        for y0 in range(0, rows, _FULL_BAND_H):
+                            check_cancel()
+                            y1 = min(rows, y0 + _FULL_BAND_H)
+                            if skip_bands and not (max_indices[max(0, y0 - 2 * DEFAULT_R1):
+                                                               min(rows, y1 + 2 * DEFAULT_R1)] == k).any():
+                                continue
+                            py0, py1 = max(0, y0 - halo), min(rows, y1 + halo)
+                            img_k = prepared[py0:py1] if prepared is not None else _prep_color_strip(pixels, py0, py1)
+                            base = cv2.blur(img_k, (average_filter_size, average_filter_size),
+                                            borderType=cv2.BORDER_REFLECT)
+                            detail = img_k - base
+                            I = cv2.cvtColor(img_k, cv2.COLOR_BGR2GRAY)
+                            p = (max_indices[py0:py1] == k).astype(np.float32)
+                            Ip, I2 = I * p, I * I
 
-            def run_gf(r, eps):
-                ksize = (2 * r + 1, 2 * r + 1)
-                mean_I = cv2.boxFilter(I, cv2.CV_32F, ksize)
-                mean_p = cv2.boxFilter(p, cv2.CV_32F, ksize)
-                cov_Ip = cv2.boxFilter(Ip, cv2.CV_32F, ksize) - mean_I * mean_p
-                var_I = cv2.boxFilter(I2, cv2.CV_32F, ksize) - mean_I * mean_I
-                a = cov_Ip / (var_I + eps)
-                return cv2.boxFilter(a, cv2.CV_32F, ksize) * I + cv2.boxFilter(mean_p - a * mean_I, cv2.CV_32F, ksize)
+                            def run_gf(r, eps, _I=I, _p=p, _Ip=Ip, _I2=I2):
+                                ksize = (2 * r + 1, 2 * r + 1)
+                                mean_I = cv2.boxFilter(_I, cv2.CV_32F, ksize)
+                                mean_p = cv2.boxFilter(_p, cv2.CV_32F, ksize)
+                                cov_Ip = cv2.boxFilter(_Ip, cv2.CV_32F, ksize) - mean_I * mean_p
+                                var_I = cv2.boxFilter(_I2, cv2.CV_32F, ksize) - mean_I * mean_I
+                                a = cov_Ip / (var_I + eps)
+                                return (cv2.boxFilter(a, cv2.CV_32F, ksize) * _I
+                                        + cv2.boxFilter(mean_p - a * mean_I, cv2.CV_32F, ksize))
 
-            wb = run_gf(DEFAULT_R1, DEFAULT_EPS1)
-            check_cancel()
-            wd = run_gf(DEFAULT_R2, DEFAULT_EPS2)
-            return ('full', base * wb[:, :, np.newaxis], wb, detail * wd[:, :, np.newaxis], wd)
+                            iy0, iy1 = y0 - py0, y1 - py0
+                            wb = run_gf(DEFAULT_R1, DEFAULT_EPS1)[iy0:iy1]
+                            check_cancel()
+                            wd = run_gf(DEFAULT_R2, DEFAULT_EPS2)[iy0:iy1]
+                            yield ('full', y0, y1, base[iy0:iy1] * wb[:, :, np.newaxis], wb,
+                                   detail[iy0:iy1] * wd[:, :, np.newaxis], wd)
+                            del base, detail, I, p, Ip, I2, img_k
+                    finally:
+                        del prepared
+            finally:
+                del resolved
 
         def _run_gf_roi(gray_roi, k, roi_y0, roi_x0, rad, eps,
                         ay0, ay1, ax0, ax1, qy0, qy1, qx0, qx1, strip_exec):
@@ -371,11 +493,12 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                             fused_detail_numerator, fused_detail_denominator, s, e),
                         check_cancel, min_rows=64)
                 else:
-                    _, bn, bd, dn, dd = it
-                    np.add(fused_base_numerator, bn, out=fused_base_numerator)
-                    np.add(fused_base_denominator, bd, out=fused_base_denominator)
-                    np.add(fused_detail_numerator, dn, out=fused_detail_numerator)
-                    np.add(fused_detail_denominator, dd, out=fused_detail_denominator)
+                    _, y0, y1, bn, bd, dn, dd = it
+                    block = slice(y0, y1)
+                    np.add(fused_base_numerator[block], bn, out=fused_base_numerator[block])
+                    np.add(fused_base_denominator[block], bd, out=fused_base_denominator[block])
+                    np.add(fused_detail_numerator[block], dn, out=fused_detail_numerator[block])
+                    np.add(fused_detail_denominator[block], dd, out=fused_detail_denominator[block])
 
         def _process_region_segmented(k, raw, strip_exec):
             check_cancel()
@@ -473,25 +596,50 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 if kernels is not None and wins[k] > 0:
                     _process_region_segmented(k, raw, strip_pool)
                 else:
-                    _accumulate_region_items((_process_full_opencv(k, raw),))
-        else:
-            def process_weight_fusion(k):
-                raw = _resolve_raw(k)
-                return (_process_full_opencv(k, raw) if (kernels is None or wins[k] == 0)
-                        else _process_region_segmented(k, raw, None))
-
-            with concurrent.futures.ThreadPoolExecutor(max_workers=frame_workers) as executor:
-                for start in range(0, num_images, frame_workers):
-                    check_cancel()
-                    stop = min(num_images, start + frame_workers)
-                    batch = [k for k in range(start, stop) if contributes(k)]
-                    for item in executor.map(partial(run_with_scratch, scratch, process_weight_fusion), batch):
-                        check_cancel()
-                        if item is not None:
-                            _accumulate_region_items((item,))
+                    for item in _full_opencv_bands(k, raw):
+                        _accumulate_region_items((item,))
                         del item
+        else:
+            def _weight_fusion_items(k):
+                """Yield Pass 2 contributions of frame ``k``: a region item or full bands."""
+                raw = _resolve_raw(k)
+                try:
+                    if kernels is None or wins[k] == 0:
+                        yield from _full_opencv_bands(k, raw)
+                    else:
+                        item = _process_region_segmented(k, raw, None)
+                        if item is not None:
+                            yield item
+                finally:
+                    del raw
+
+            if needs_serial_frames(stack_ori, pixels):
+                # Stream one frame at a time so peak RAM stays O(band), never O(stack).
+                for k in range(num_images):
+                    check_cancel()
+                    if contributes(k):
+                        for item in _weight_fusion_items(k):
+                            _accumulate_region_items((item,))
+                            del item
                     if progress_callback is not None:
-                        progress_callback(num_images + stop, total_steps)
+                        progress_callback(num_images + k + 1, total_steps)
+            else:
+                def process_weight_fusion(k):
+                    return list(_weight_fusion_items(k))
+
+                with concurrent.futures.ThreadPoolExecutor(max_workers=frame_workers) as executor:
+                    for start in range(0, num_images, frame_workers):
+                        check_cancel()
+                        stop = min(num_images, start + frame_workers)
+                        batch = [k for k in range(start, stop) if contributes(k)]
+                        for items in executor.map(partial(run_with_scratch, scratch, process_weight_fusion), batch):
+                            check_cancel()
+                            for item in items:
+                                _accumulate_region_items((item,))
+                                del item
+                            del items
+                        if progress_callback is not None:
+                            progress_callback(num_images + stop, total_steps)
 
         check_cancel()
         fused_img = create_frame((rows, cols, channels), out_dtype)

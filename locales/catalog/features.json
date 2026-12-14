@@ -226,73 +226,73 @@
         "Radius:",
         "Smoothing:",
         "Feather:",
-        "OpenFocus A does not currently use smoothing."
+        "Controls spatial smoothing of the focus response map and blend transitions (0 = sharpest, 8 = smoothest)."
       ],
       "zh": [
         "半径：",
         "平滑度：",
         "羽化：",
-        "OpenFocus A 目前不使用平滑度。"
+        "控制聚焦响应图与混合过渡的空间平滑（0 = 最锐利，8 = 最平滑）。"
       ],
       "ja": [
         "半径：",
         "平滑度：",
         "ぼかし：",
-        "OpenFocus A では現在、平滑度は使用されません。"
+        "応答マップとブレンド遷移の空間的な平滑化を制御します（0 = シャープ、8 = なめらか）。"
       ],
       "es": [
         "Radio:",
         "Suavizado:",
         "Desvanecimiento:",
-        "OpenFocus A aún no utiliza el suavizado."
+        "Controla el suavizado espacial del mapa de respuesta y de las transiciones de mezcla (0 = más nítido, 8 = más suave)."
       ],
       "de": [
         "Radius:",
         "Glättung:",
         "Weiche Kante:",
-        "OpenFocus A verwendet die Glättung derzeit nicht."
+        "Steuert die räumliche Glättung der Fokussierungsantwortkarte und der Blendübergänge (0 = schärfste, 8 = glätteste)."
       ],
       "fr": [
         "Rayon :",
         "Lissage :",
         "Contour progressif :",
-        "OpenFocus A n’utilise pas encore le lissage."
+        "Contrôle le lissage spatial de la carte de réponse et des transitions de fusion (0 = le plus net, 8 = le plus lissé)."
       ],
       "ru": [
         "Радиус:",
         "Сглаживание:",
         "Растушёвка:",
-        "OpenFocus A пока не использует сглаживание."
+        "Управляет пространственным сглаживанием карты отклика и переходов смешивания (0 = самое резкое, 8 = самое мягкое)."
       ],
       "ko": [
         "반경:",
         "평활화:",
         "페더:",
-        "OpenFocus A는 현재 평활화를 사용하지 않습니다."
+        "초점 응답 맵과 혼합 전환의 공간 평활화를 조절합니다(0 = 가장 선명, 8 = 가장 매끄러움)."
       ],
       "pt": [
         "Raio:",
         "Suavização:",
         "Difusão:",
-        "O OpenFocus A ainda não usa a suavização."
+        "Controla a suavização espacial do mapa de resposta e das transições de fusão (0 = mais nítido, 8 = mais suave)."
       ],
       "it": [
         "Raggio:",
         "Smussamento:",
         "Sfumatura:",
-        "OpenFocus A non usa ancora lo smussamento."
+        "Controlla lo smussamento spaziale della mappa di risposta e delle transizioni di fusione (0 = più nitido, 8 = più sfumato)."
       ],
       "nl": [
         "Straal:",
         "Vloeiend maken:",
         "Doezelaar:",
-        "OpenFocus A gebruikt vloeiend maken nog niet."
+        "Regelt de ruimtelijke vloeiendmaking van de responsmap en de mengovergangen (0 = scherpst, 8 = vloeiendst)."
       ],
       "pl": [
         "Promień:",
         "Wygładzanie:",
         "Wtapianie:",
-        "OpenFocus A nie używa jeszcze wygładzania."
+        "Steruje przestrzennym wygładzaniem mapy odpowiedzi i przejść mieszania (0 = najostrzejsze, 8 = najgładsze)."
       ]
     },
     "whole_level_hints": {

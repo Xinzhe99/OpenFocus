@@ -432,13 +432,16 @@ def test_openfocus_smoothing_edits_whole_levels(algorithm_host, method):
     assert editor.text() == '4' and host.fusion_parameters_for(method)['smoothing'] == 4
 
 
-def test_openfocus_a_omits_noop_smoothing_editor_and_preserves_saved_value(algorithm_host):
+def test_openfocus_a_exposes_smoothing_and_openfocus_b_hides_feather(algorithm_host):
     host = algorithm_host
     host.set_fusion_parameters('openfocus_a', {'smoothing': 6.0})
     host.set_fusion_method('openfocus_a')
     panel = host.fusion_parameter_panel
-    assert 'smoothing' not in panel.editors
+    assert panel.editors['smoothing'].text() == '6'
     assert panel.values()['smoothing'] == 6.0
+    host.set_fusion_method('openfocus_b')
+    assert 'feather' not in panel.editors
+    assert panel.values()['feather'] == 3
 
 
 def test_saved_fraction_survives_other_edits_and_method_switch(algorithm_host):
@@ -479,7 +482,8 @@ def test_compare_and_batch_edit_smoothing_locally(algorithm_host):
     try:
         widgets = compare.param_widgets[method]
         assert widgets['smoothing'].text() == '7'
-        widgets['feather'].stepUp()
+        assert 'feather' not in widgets
+        assert compare._method_params[method]['feather'] == 3
         assert compare._method_params[method]['smoothing'] == exact
         widgets['smoothing'].stepDown()
         assert compare._method_params[method]['smoothing'] == 6

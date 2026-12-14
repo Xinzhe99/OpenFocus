@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "커뮤니티 다운로드 폴더",
   "gallery_settings_clear_cache": "커뮤니티 캐시 비우기",
   "gallery_settings_cache_cleared": "캐시 파일 {files}개를 삭제했습니다 ({size_mb:.1f} MB 확보).",
+  "gallery_settings_cache_clear_failed": "커뮤니티 캐시를 비울 수 없습니다. 캐시를 잠그고 있는 파일을 닫은 후 다시 시도하세요.",
   "gallery_settings_slide_interval": "슬라이드 전환 간격 (초)",
   "gallery_hub_title": "OpenFocus 커뮤니티",
   "gallery_tab_square": "광장",

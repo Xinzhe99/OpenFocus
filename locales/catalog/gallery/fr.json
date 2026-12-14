@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "Dossier de téléchargement de la communauté",
   "gallery_settings_clear_cache": "Vider le cache de la communauté",
   "gallery_settings_cache_cleared": "{files} fichiers en cache supprimés ({size_mb:.1f} Mo libérés).",
+  "gallery_settings_cache_clear_failed": "Impossible de vider le cache de la communauté. Fermez les fichiers qui le bloquent et réessayez.",
   "gallery_settings_slide_interval": "Intervalle du diaporama (secondes)",
   "gallery_hub_title": "Communauté OpenFocus",
   "gallery_tab_square": "Explorer",

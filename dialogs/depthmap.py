@@ -2441,19 +2441,20 @@ class DepthMapDialog(QDialog):
                                 invert=self.invert_chk.isChecked(), gamma=self.gamma_spin.value(), custom_stops=stops)[0]
         except Exception:
             lut = cmap.get_lut(_DEFAULT_METHOD_COLORMAP)
-        frames = self._map_frames if self._index01 is not None else (self._images() or [])
-        labels = ["1", f"{(len(frames) + 1) / 2:g}", str(len(frames))]
-        if (self.physical_chk.isChecked() and self.z_mapping.isChecked()
+        frames = self._map_frames if self._index01 is not None else ()
+        labels = ["1", f"{(len(frames) + 1) / 2:g}", str(len(frames))] if len(frames) >= 2 else None
+        if labels is not None and (self.physical_chk.isChecked() and self.z_mapping.isChecked()
                 and self.z_step.value() > 0 and len(self._map_indices) >= 2):
             z0, step, direction = self._z_axis_params()
             positions = z0 + np.asarray(self._map_indices) * step * direction
             labels = [f"{v:g} µm" for v in np.interp([0, (len(positions) - 1) / 2, len(positions) - 1],
                                                      np.arange(len(positions)), positions)]
-        self.legend.set_lut(lut, labels[2], labels[0], labels[1])
+        if labels is None:
+            self.legend.set_lut(lut)  # no depth map yet: gradient only, no fabricated scale
+        else:
+            self.legend.set_lut(lut, labels[2], labels[0], labels[1])
         self._surface_lut = lut
         self.surface.set_colormap_lut(lut)
-        if self._index01 is None:
-            self.legend.update()
 
     def _map_only_view(self):
         return self._map_rendered and self.tabs.currentIndex() == 0

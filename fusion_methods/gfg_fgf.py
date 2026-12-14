@@ -26,6 +26,7 @@ from fusion_methods._cpu_common import (
     valid_raw_channels as _valid_raw_channels,
 )
 from fusion_methods.dct import _ensure_color_image
+from fusion_methods.gff import memory_bounded_frame_workers, needs_serial_frames
 from utils.image_utils import fuse_output_dtype
 from utils.logging_setup import get_logger
 
@@ -241,6 +242,9 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
     row_parallel = kernels is not None and pixels >= _ROW_PARALLEL_PIXELS and max_workers > 1
     row_workers = max_workers if row_parallel else 1
     frame_workers = 1 if (row_parallel or pixels >= 4_000_000) else min(max_workers, 8)
+    frame_workers = memory_bounded_frame_workers(stack_ori, pixels, frame_workers)
+    # ``pixels`` is rebound to a borrowed image region below; capture the flag now.
+    stream_serial = needs_serial_frames(stack_ori, pixels)
     prefetch_slots = (compute_prefetch_slots(num_imgs, pixels, 20, max_workers, max_slots=2)
                       if (row_parallel and num_imgs >= 2) else 0)
 
@@ -494,34 +498,52 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
                     _fuse_active_roi_frame(i, pixels, strip_pool)
                 del raw
         else:
-            def compute_fusion_component(i):
-                check_cancel()
-                if not wins[i]:
-                    return None
-                raw = _resolve_raw(i)
-                with frame_region(raw) as pixels:
-                    guide = _extract_channel_from_raw(pixels, channel_idx)
-                    fdm = _run_guided_filter(guide, (idm_map == i).astype(np.float32), g_gsz, g_eps)
-                    del guide
-                return i, raw, fdm
-
-            with ThreadPoolExecutor(max_workers=frame_workers) as executor:
-                for start in range(0, num_imgs, frame_workers):
+            if stream_serial:
+                # Stream one frame at a time so peak RAM stays O(frame), never O(stack).
+                for i in range(num_imgs):
                     check_cancel()
-                    stop = min(num_imgs, start + frame_workers)
-                    active = [i for i in range(start, stop) if wins[i]]
-                    for res in executor.map(partial(run_with_scratch, scratch, compute_fusion_component), active):
-                        check_cancel()
-                        if res is None:
-                            continue
-                        _i, raw, fdm_weight = res
+                    if wins[i]:
+                        raw = _resolve_raw(i)
+                        fdm = None
                         try:
                             with frame_region(raw) as pixels:
-                                _accumulate_raw(pixels, fdm_weight)
+                                guide = _extract_channel_from_raw(pixels, channel_idx)
+                                fdm = _run_guided_filter(guide, (idm_map == i).astype(np.float32), g_gsz, g_eps)
+                                del guide
+                                _accumulate_raw(pixels, fdm)
                         finally:
-                            del raw, res, fdm_weight
+                            del raw, fdm
                     if progress_callback is not None:
-                        progress_callback(num_imgs + stop, total_steps)
+                        progress_callback(num_imgs + i + 1, total_steps)
+            else:
+                def compute_fusion_component(i):
+                    check_cancel()
+                    if not wins[i]:
+                        return None
+                    raw = _resolve_raw(i)
+                    with frame_region(raw) as pixels:
+                        guide = _extract_channel_from_raw(pixels, channel_idx)
+                        fdm = _run_guided_filter(guide, (idm_map == i).astype(np.float32), g_gsz, g_eps)
+                        del guide
+                    return i, raw, fdm
+
+                with ThreadPoolExecutor(max_workers=frame_workers) as executor:
+                    for start in range(0, num_imgs, frame_workers):
+                        check_cancel()
+                        stop = min(num_imgs, start + frame_workers)
+                        active = [i for i in range(start, stop) if wins[i]]
+                        for res in executor.map(partial(run_with_scratch, scratch, compute_fusion_component), active):
+                            check_cancel()
+                            if res is None:
+                                continue
+                            _i, raw, fdm_weight = res
+                            try:
+                                with frame_region(raw) as pixels:
+                                    _accumulate_raw(pixels, fdm_weight)
+                            finally:
+                                del raw, res, fdm_weight
+                        if progress_callback is not None:
+                            progress_callback(num_imgs + stop, total_steps)
 
         def _fill_zero_fallback(zero_mask, i, raw):
             image = _ensure_color_image(raw)
