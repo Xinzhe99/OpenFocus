@@ -41,6 +41,31 @@ def test_import_main_loads_no_heavy_modules(tmp_path):
     assert _loaded_forbidden("import main", tmp_path) == []
 
 
+_WINDOW_CODE = (
+    "import sys\n"
+    "import main\n"
+    "from PyQt6.QtWidgets import QApplication\n"
+    "_app = QApplication([])\n"
+    "_window = main.OpenFocus()\n"
+    "print('HEAVY:' + ','.join(m for m in {forbidden!r} if m in sys.modules))\n"
+)
+
+_WINDOW_FORBIDDEN = ("numpy", "cv2", "scipy", "PIL", "pillow_heif", "rawpy",
+                     "onnxruntime", "numba", "llvmlite")
+
+
+def test_openfocus_window_construction_loads_no_heavy_modules(tmp_path):
+    """Full OpenFocus() construction must stay free of the heavy scientific/media stacks."""
+    proc = subprocess.run(
+        [sys.executable, "-c", _WINDOW_CODE.format(forbidden=_WINDOW_FORBIDDEN)],
+        capture_output=True, text=True, env=_isolated_env(tmp_path),
+        cwd=REPO_ROOT, timeout=300)
+    assert proc.returncode == 0, proc.stderr
+    heavy = [line for line in proc.stdout.splitlines() if line.startswith("HEAVY:")]
+    assert heavy, proc.stdout
+    assert [item for item in heavy[-1][len("HEAVY:"):].split(",") if item] == []
+
+
 @pytest.mark.parametrize("module_name", ("controllers.label_manager", "controllers.output_manager",
                                          "controllers.transform_manager"))
 def test_controller_imports_load_no_heavy_modules(module_name, tmp_path):
