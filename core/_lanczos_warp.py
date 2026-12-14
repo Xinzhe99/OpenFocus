@@ -1,6 +1,7 @@
 """Lanczos4 coefficients and verified native warps for packed RGB images."""
 import threading
 from math import isfinite, ulp
+from numbers import Real
 
 import cv2
 import numpy as np
@@ -126,8 +127,28 @@ def _eligible(src, dsize, flags, destination):
         return False
     return (mod := _native()) is not None and 'AVX2' in mod.simd_info() and self_check(src.dtype)
 
-def warp(src, M, dsize, flags, *, threads=1, destination=None, should_cancel=None, tile_mask=None):
-    """cv2's Lanczos4 warp result computed natively, or None when cv2 should do it."""
+def normalize_exposure_gain(exposure_gain):
+    """Validate a ``None``/scalar/BGR 3-tuple gain into ``None``, ``float`` or tuple.
+
+    ``None`` and an all-ones request mean "no gain", so callers keep their
+    untouched zero-overhead path.
+    """
+    if exposure_gain is None:
+        return None
+    if isinstance(exposure_gain, Real):
+        gains = (float(exposure_gain),) * 3
+    elif isinstance(exposure_gain, (tuple, list)) and len(exposure_gain) == 3:
+        gains = tuple(float(value) for value in exposure_gain)
+    else:
+        raise ValueError('exposure_gain must be a scalar or a 3-tuple of BGR gains')
+    if not all(isfinite(gain) for gain in gains):
+        raise ValueError('exposure_gain must be finite')
+    if all(gain == 1.0 for gain in gains):
+        return None
+    return gains[0] if len(set(gains)) == 1 else gains
+
+
+def _warp_rows(src, M, dsize, flags, threads, destination, should_cancel, tile_mask):
     if not _eligible(src, dsize, flags, destination):
         return None
     w, h = (int(v) for v in dsize)
@@ -146,3 +167,30 @@ def warp(src, M, dsize, flags, *, threads=1, destination=None, should_cancel=Non
     _run_row_bands(h, 64, should_cancel, run, parallel_pixels=h * w, workers=max(1, int(threads)),
                    min_pixels=128 * 128)
     return out
+
+
+def warp(src, M, dsize, flags, *, threads=1, destination=None, should_cancel=None, tile_mask=None, exposure_gain=None):
+    """cv2's Lanczos4 warp result computed natively, or None when cv2 should do it.
+
+    ``exposure_gain`` (``None``, a scalar, or BGR 3-tuple gains) folds the
+    exposure multiply into the returned pixels: the warp runs exactly as before
+    and the gain is applied to its result, so an exposure-matched caller never
+    pays for a second full-image pass of its own. With a gain the function
+    always answers (cv2 when the native kernel is not eligible); without one it
+    keeps returning ``None`` for cv2 to do.
+    """
+    gain = normalize_exposure_gain(exposure_gain)
+    if gain is None:
+        return _warp_rows(src, M, dsize, flags, threads, destination, should_cancel, tile_mask)
+    if src.dtype not in (np.uint8, np.uint16):
+        raise ValueError('exposure_gain is supported for uint8 and uint16 warps only')
+    if isinstance(gain, tuple) and not (src.ndim == 3 and src.shape[2] == 3):
+        raise ValueError('BGR 3-tuple exposure_gain requires a 3-channel image')
+    from utils.image_utils import apply_exposure_gain
+    warped = _warp_rows(src, M, dsize, flags, threads, None, should_cancel, tile_mask)
+    if warped is None:
+        warped = cv2.warpPerspective(src, M, dsize, flags=flags, borderMode=cv2.BORDER_CONSTANT)
+    if destination is not None:
+        apply_exposure_gain(warped, gain, out=destination)
+        return destination
+    return apply_exposure_gain(warped, gain)

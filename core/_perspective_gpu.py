@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from core._ecc_area_gpu import _cpu_contract
-from core._lanczos_warp import weight_table
+from core._lanczos_warp import normalize_exposure_gain, weight_table
 from core.frame_storage import async_upload_view
 from fusion_methods._openfocus_gpu import _device, _device_cache_key, _free_vram, opencl_device_name
 from utils.logging_setup import get_logger
@@ -33,7 +33,8 @@ __kernel void $name(__global const $pixel *src, __global $pixel *dst,
                     int sw, int sh, int bw, int bx, int by,
                     int dw, int full_w, int y0, int x0, double tolerance,
                     double a, double b, double c, double d, double e, double f,
-                    double g, double h, double i) {
+                    double g, double h, double i,
+                    float g0, float g1, float g2) {
     int lx = get_global_id(0), ly = get_global_id(1), x = x0 + lx, y = y0 + ly;
     double scale = 32.0 / ((h * y + i) + g * x);
     double fx = ((b * y + c) + a * x) * scale;
@@ -87,7 +88,14 @@ def _kernel_source(name, pixel, acc, coeff, channels, reverse):
     shift = ' >> 15' if acc == 'int' else ''
     rows = '\n'.join(('            ' + vec + ' r = ' if k == 0 else '            r += ')
                      + f'convert_{vec}({sample(k)}){swizzle} * w[{k}];' for k in range(8))
-    store = f'vstore{suffix}({result}(sum{shift}), 0, out);' if suffix else f'out[0] = {result}(sum{shift});'
+    # The exposure gain multiplies the already clamped channel value in
+    # registers; unit gains round-trip exactly, so the plain warp is unchanged.
+    plain = f'{result}(sum{shift})'
+    gain = ('g0' if channels == 1 else '(float3)(g0, g1, g2)' if channels == 3
+            else '(float4)(g0, g1, g2, 1.0f)')
+    outer = 'convert_' + ('uchar' if pixel == 'uchar' else 'ushort') + suffix + '_sat_rte'
+    store = (f'vstore{suffix}({outer}(convert_float{suffix}({plain}) * {gain}), 0, out);'
+             if suffix else f'out[0] = {outer}(convert_float({plain}) * {gain});')
     return Template(_BODY).substitute(
         name=name, pixel=pixel, coeff=coeff, ch=channels, vec=vec, sw=swizzle,
         sample=sample('xx - bx'), zero='1 << 14' if acc == 'int' else '0.0f', rows=rows, store=store)
@@ -148,7 +156,23 @@ def _band_plan(inverse, rect, src_size, channels, itemsize, budget, max_alloc, f
             return bands, src_bytes, rows_bytes, staged * channels
     return None
 
-def _repair_rounding_edges(image, inverse, result, coordinates, rect, dsize, should_cancel, *, bgr_rev=False):
+def _apply_exposure_row_gain(row, gains):
+    """Reproduce the fused kernel's clamped gain-and-round step on warp rows."""
+    scaled = row.astype(np.float32)
+    limit = 65535.0 if row.dtype == np.uint16 else 255.0
+    if scaled.ndim == 3:
+        color = scaled[..., :3]
+        color *= np.asarray(gains, np.float32)
+        np.clip(color, 0.0, limit, out=color)
+    else:
+        scaled *= gains[0]
+        np.clip(scaled, 0.0, limit, out=scaled)
+    np.rint(scaled, out=scaled)
+    return scaled.astype(row.dtype)
+
+
+def _repair_rounding_edges(image, inverse, result, coordinates, rect, dsize, should_cancel, *, bgr_rev=False,
+                           exposure_gain=None):
     from core.registration import _check_cancel
 
     x0, y0, width, _ = rect
@@ -164,6 +188,8 @@ def _repair_rounding_edges(image, inverse, result, coordinates, rect, dsize, sho
         row = cv2.warpPerspective(image, shifted, (cols, 1), flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP)
         if bgr_rev:
             row = row[..., ::-1]
+        if exposure_gain is not None:
+            row = _apply_exposure_row_gain(row, exposure_gain)
         left, right = max(x, x0), min(x + cols, x0 + width)
         result[y - y0, left - x0:right - x0] = row[0, left - x:right - x]
 
@@ -303,10 +329,16 @@ class ExactPerspectiveGpu:
             self._cpu_by_method[method] += 1
 
     def warp(self, image, matrix, dsize, should_cancel, *, bgr_rev=False, region=None, method='',
-             destination=None, inverse_map=False):
-        """Return exact pixels when the device, layout and geometry are admitted."""
+             destination=None, inverse_map=False, exposure_gain=None):
+        """Return exact pixels when the device, layout and geometry are admitted.
+
+        ``exposure_gain`` (``None``, a scalar, or BGR 3-tuple gains) folds the
+        exposure multiply into the kernel's final store: a few register FMAs,
+        no extra device or host memory, and no second pass over the frame.
+        """
         global _program
         from core.registration import RegistrationCancelled, _check_cancel
+        gains = normalize_exposure_gain(exposure_gain)
 
         width, height = dsize
         x0, y0, rw, rh = region if region is not None else (0, 0, width, height)
@@ -344,7 +376,8 @@ class ExactPerspectiveGpu:
                 program = _verified_program(self._cl, self._device, inverse_map=inverse_map)
                 queue = program[1]
                 result = self._dispatch(program, image, inverse, tolerance, bgr_rev,
-                                        (x0, y0, rw, rh), (width, height), should_cancel, destination=destination)
+                                        (x0, y0, rw, rh), (width, height), should_cancel, destination=destination,
+                                        exposure_gain=gains)
                 if result is None:
                     return None
                 if self.gpu_warps == 0:
@@ -394,7 +427,8 @@ class ExactPerspectiveGpu:
                 return plan
             cached = False
 
-    def _dispatch(self, program, image, inverse, tolerance, bgr_rev, rect, dsize, should_cancel, *, destination=None):
+    def _dispatch(self, program, image, inverse, tolerance, bgr_rev, rect, dsize, should_cancel, *, destination=None,
+                  exposure_gain=None):
         from core import resource_policy as policy
         from core.registration import _check_cancel
 
@@ -402,6 +436,10 @@ class ExactPerspectiveGpu:
         cl, (x0, y0, width, height), (src_h, src_w) = self._cl, rect, image.shape[:2]
         channels, itemsize = image.shape[2] if image.ndim == 3 else 1, image.dtype.itemsize
         weights = weights8 if itemsize == 1 else weights16
+        gains = normalize_exposure_gain(exposure_gain)
+        if isinstance(gains, float):
+            gains = (gains, gains, gains)
+        g0, g1, g2 = gains if gains is not None else (1.0, 1.0, 1.0)
         plan = self._plan_bands(inverse, rect, (src_h, src_w), channels, itemsize,
                                 weights8.size + weights16.size + _REPAIR_BYTES, allocate_output=destination is None)
         if plan is None:
@@ -447,7 +485,8 @@ class ExactPerspectiveGpu:
                 kernel(queue, (width, rows), None, d_src, dst, weights, d_repair,
                        np.int32(src_w), np.int32(src_h), np.int32(sx1 - sx0), np.int32(sx0), np.int32(sy0),
                        np.int32(width), np.int32(dsize[0]), np.int32(y0 + ly0), np.int32(x0),
-                       np.float64(tolerance), *inverse.flat)
+                       np.float64(tolerance), *inverse.flat,
+                       np.float32(g0), np.float32(g1), np.float32(g2))
                 dst_band = result[ly0:ly0 + rows]
                 pending.append(cl.enqueue_copy(queue, dst_band, dst, is_blocking=False))
                 dst = alt if dst is d_dst else d_dst
@@ -463,6 +502,7 @@ class ExactPerspectiveGpu:
         if edges[0] > _REPAIR_LIMIT:
             return None
         if edges[0]:
-            _repair_rounding_edges(image, inverse, result, edges[1:1 + edges[0]], rect, dsize, should_cancel, bgr_rev=bgr_rev)
+            _repair_rounding_edges(image, inverse, result, edges[1:1 + edges[0]], rect, dsize, should_cancel,
+                                   bgr_rev=bgr_rev, exposure_gain=gains)
             _check_cancel(should_cancel)
         return result
