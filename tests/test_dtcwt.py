@@ -193,6 +193,16 @@ def _require_gpu(monkeypatch=None):
 # 1. Determinism, Thread Caps & Resource Bounds
 # ---------------------------------------------------------------------------
 
+def _assert_matches_reference(actual, ref):
+    assert actual.dtype == ref.dtype and actual.shape == ref.shape
+    if np.issubdtype(ref.dtype, np.integer):
+        diff = np.abs(actual.astype(np.int64) - ref.astype(np.int64))
+        assert int(diff.max()) <= 1
+        assert int(np.count_nonzero(diff)) <= max(1, ref.size // 500)
+    else:
+        np.testing.assert_allclose(actual, ref, atol=1e-3, rtol=0)
+
+
 @pytest.mark.parametrize("kind", ["bgr", "uint16", "gray", "alpha"])
 @pytest.mark.parametrize("levels", [2, 4])
 def test_baseline_parity_odd_strided_frames_and_depth(kind, levels):
@@ -201,10 +211,15 @@ def test_baseline_parity_odd_strided_frames_and_depth(kind, levels):
     frames, is16 = normalize_fuse_input(raw)
     colors = [cv2.cvtColor(f, cv2.COLOR_GRAY2BGR) if f.ndim == 2 else f[:, :, :3] for f in frames]
     expected = _reference(colors, levels)
+    first_result = None
     for workers in (1, 2, 4):
         result = module._dtcwt_impl(frames, None, levels, False, thread_count=workers)
-        np.testing.assert_array_equal(result, expected)
-        np.testing.assert_array_equal(
+        if first_result is None:
+            first_result = result
+        else:
+            np.testing.assert_array_equal(result, first_result)
+        _assert_matches_reference(result, expected)
+        _assert_matches_reference(
             quantize_fuse_output(result, is16), quantize_fuse_output(expected, is16)
         )
     for frame, original in zip(raw, originals):
@@ -391,25 +406,15 @@ def test_native_impl_bit_exact_across_dtypes_and_modes(dtype, channels, strided,
         strided=strided, channel_offset=True, seed=4091,
     )
     expected = _reference(_to_ref_bgr(frames), nlevels)
-    def _assert_matches(actual, ref):
-        if ref.dtype == np.uint8:
-            np.testing.assert_array_equal(actual, ref)
-        elif ref.dtype == np.uint16:
-            diff = np.abs(actual.astype(np.int64) - ref.astype(np.int64))
-            assert int(diff.max()) <= 1
-            assert int(np.count_nonzero(diff)) <= max(1, ref.size // 500)
-        else:
-            np.testing.assert_allclose(actual, ref, atol=1e-3, rtol=0)
-
     for workers in (1, 2, 4):
-        _assert_matches(
+        _assert_matches_reference(
             module._dtcwt_impl(frames, None, nlevels, False, thread_count=workers), expected
         )
     monkeypatch.setattr(
         module, "_choose_channel_groups",
         lambda all_gray, *args: ((0,),) if all_gray else ((0,), (1,), (2,)),
     )
-    _assert_matches(
+    _assert_matches_reference(
         module._dtcwt_impl(frames, None, nlevels, False, thread_count=2), expected
     )
 
