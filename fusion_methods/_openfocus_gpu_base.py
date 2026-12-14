@@ -1336,14 +1336,13 @@ def _upload_kind(dtype):
 
 
 def _source_staging_bytes_common(frame, resized: bool, resized_bytes: int):
-    from core.source_frames import frame_has_mapped_pixels, frame_resolution_bytes
-    resolution = frame_resolution_bytes(frame)
-    if frame_has_mapped_pixels(frame):
-        resolution = max(resolution, frame.nbytes)
+    """Per-slot staging: resolution carries the decoded buffer and uploads are zero-copy; only a dtype conversion (itemsize > 4) or resizing adds more."""
+    from core.source_frames import frame_resolution_bytes
+    base = max(frame_resolution_bytes(frame), frame.nbytes)
     if resized:
-        return resolution + frame.nbytes * 4 + resized_bytes
-    packed = 0 if isinstance(frame, np.ndarray) and frame.flags.c_contiguous else frame.nbytes
-    return resolution + packed + frame.size * min(4, np.dtype(frame.dtype).itemsize)
+        return base + resized_bytes
+    itemsize = np.dtype(frame.dtype).itemsize
+    return base + (frame.size * min(4, itemsize) if itemsize > 4 else 0)
 
 
 def _gf_source_staging_bytes(frame, shape, img_resize):
@@ -1409,18 +1408,19 @@ def _admit_workspace(device, snapshot, host_budget, staging, need, largest, labe
 
 
 def _compute_ping_pong(device, count, need, upload_bytes, limit, host_budget,
-                       staging, source_peak, *, max_slots=3, enabled=True):
+                       staging, source_peak, *, max_slots=6, enabled=True):
     unified_memory = device.host_unified_memory
     prefetch_budget = host_budget - need if unified_memory else host_budget
     if not enabled:
         return prefetch_budget, 0, False
     prefetch_slots = _frame_prefetch.prefetch_window(prefetch_budget, staging, source_peak, count,
                                                      max_slots=max_slots)
-    ping_pong = (
-        count >= 2 and (need + upload_bytes) <= limit
-        and (staging + prefetch_slots * source_peak + 2 * upload_bytes
-             + (upload_bytes if unified_memory else 0)) <= prefetch_budget
-    )
+    device_ok = count >= 2 and (need + upload_bytes) <= limit
+    fits = lambda slots: device_ok and staging + slots * source_peak + (3 if unified_memory else 2) * upload_bytes <= prefetch_budget
+    ping_pong = fits(prefetch_slots)
+    if not ping_pong and prefetch_slots >= 2 and fits(prefetch_slots - 1):
+        prefetch_slots -= 1  # trade one prefetch slot to keep the double-buffered upload alive
+        ping_pong = True
     return prefetch_budget, prefetch_slots, ping_pong
 
 
