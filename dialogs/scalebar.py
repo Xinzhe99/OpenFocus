@@ -5,7 +5,7 @@ import math
 from typing import Optional
 
 import numpy as np
-from PyQt6.QtCore import QSignalBlocker, QTimer, Qt
+from PyQt6.QtCore import QRectF, QSignalBlocker, QTimer, Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFontComboBox, QGroupBox, QLabel,
@@ -20,8 +20,7 @@ from utils.design_tokens import SPACE
 from utils.frame_pixels import BoundedPreviewWorker
 from utils.image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
-from widgets.annotation_editor import apply_buttons, editor_form, editor_page
-from widgets.magnifier_label import MagnifierLabel
+from widgets.annotation_editor import apply_buttons, editor_form, editor_page, InteractiveAnnotationPreview
 from widgets.preview_frame_slider import PreviewFrameSlider
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
@@ -63,6 +62,9 @@ class ScaleBarDialog(QDialog):
         self._region_worker = self._displayed_record = self._registered_record = self._enable_owner = None
         self._region_pending, self._enable_drafts = {}, {}
         self._preview_revision = 0
+        self._overlay_bar_offset = (0.0, 0.0)
+        self._overlay_bar_size = (0.0, 0.0)
+        self._overlay_canvas_size = (0, 0)
         self._actual_view = self._closing = self._accept_pending = False
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -161,7 +163,7 @@ class ScaleBarDialog(QDialog):
         navigation.addStretch()
         navigation.addWidget(fit)
         navigation.addWidget(actual)
-        self.preview_lbl = MagnifierLabel(parent=self)
+        self.preview_lbl = InteractiveAnnotationPreview(parent=self)
         self.preview_lbl.setMinimumSize(200, 144)
         self.preview_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.preview_lbl.setObjectName("labelPreview")
@@ -277,6 +279,7 @@ class ScaleBarDialog(QDialog):
         self.frame_slider.frame_scrubbed.connect(self._schedule_preview_scrub)
         self.preview_lbl.sourceRegionRequested.connect(self._request_region)
         self.preview_lbl.sourceRegionsReleased.connect(self._release_regions)
+        self.preview_lbl.overlayDragged.connect(self._on_preview_dragged)
         self.target_combo.currentIndexChanged.connect(self._target_changed)
         self.output_combo.currentIndexChanged.connect(self._target_changed)
 
@@ -623,6 +626,10 @@ class ScaleBarDialog(QDialog):
         if self._closing:
             return
         self._preview_timer.stop()
+        # Disarm the drag overlay on every refresh; an in-flight repositioning drag
+        # keeps its own anchor because set_overlay_interaction(None) would drop it.
+        if self.preview_lbl._overlay_drag is None:
+            self.preview_lbl.set_overlay_interaction(None)
         enabled, target, record = self.enable_chk.isChecked(), self.target_combo.currentData(), self._target_record()
         baked = bool(record is not None and getattr(record, "annotations_baked", False))
         check_stack = target == "all" or (target != "output" and record is not None)
@@ -705,7 +712,44 @@ class ScaleBarDialog(QDialog):
                 self.preview_meta.setText(trans.t("scalebar_preview_meta").format(
                     length=scalebar.format_length(info["bar_um"]), px=info["bar_px"],
                 ))
+                bounds, bar_rect = info.get("bounds"), info.get("bar_rect")
+                if bounds is not None and bar_rect is not None:
+                    bx1, by1, bx2, by2 = bounds
+                    rx1, ry1, rpx, rth = bar_rect
+                    # ``_scale_bar_layout`` reports geometry in native canvas pixels
+                    # (the draw call passes ``canvas_size=(width, height)``), exactly
+                    # the preview label's source space, so the bounded display
+                    # raster's downscale cancels and boxes map through unchanged.
+                    self._overlay_bar_offset = (float(rx1 - bx1), float(ry1 - by1))
+                    self._overlay_bar_size = (float(rpx), float(rth))
+                    self._overlay_canvas_size = (width, height)
+                    self.preview_lbl.set_overlay_interaction(
+                        (float(bx1), float(by1), float(bx2 - bx1), float(by2 - by1)),
+                        draggable=True, wheel_resize=False, show_box=True)
         self._set_preview_pixmap(drawn, width, height, native_image, fallback_enable=True)
+
+    def _on_preview_dragged(self, box_left: float, box_top: float) -> None:
+        w, h = self._overlay_canvas_size
+        if w <= 0 or h <= 0:
+            return
+        off_x, off_y = self._overlay_bar_offset
+        bar_w, bar_h = self._overlay_bar_size
+        new_bar_x1 = box_left + off_x
+        new_bar_y1 = box_top + off_y
+        cx = max(0.0, min(1.0, new_bar_x1 / max(1.0, float(w) - bar_w)))
+        cy = max(0.0, min(1.0, new_bar_y1 / max(1.0, float(h) - bar_h)))
+        blockers = [QSignalBlocker(c) for c in (self.pos_combo, self.custom_x, self._custom_x_spin,
+                                                self.custom_y, self._custom_y_spin)]
+        if self.pos_combo.currentData() != "custom":
+            _set_combo_data(self.pos_combo, "custom")
+        self._sync_conditional_fields()
+        x_pct, y_pct = int(round(cx * 100)), int(round(cy * 100))
+        self.custom_x.setValue(x_pct)
+        self._custom_x_spin.setValue(x_pct)
+        self.custom_y.setValue(y_pct)
+        self._custom_y_spin.setValue(y_pct)
+        del blockers
+        self._refresh_preview()
 
     def _fit_size(self) -> None:
         self._actual_view = False

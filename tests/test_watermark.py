@@ -623,3 +623,174 @@ def test_spilled_watermark_export_succeeds_when_ram_snapshot_is_unavailable(monk
         exported = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_UNCHANGED)
         np.testing.assert_array_equal(exported, expected)
     np.testing.assert_array_equal(source, before)
+
+
+def test_single_mode_constants_and_defaults():
+    assert wm.MODES == ("tiled", "single")
+    assert wm.POSITIONS == ("bottom_right", "bottom_left", "top_right", "top_left", "center", "custom")
+    assert wm.DEFAULT_MODE == "tiled"
+    assert wm.DEFAULT_POSITION == "bottom_right"
+    assert (wm.DEFAULT_CUSTOM_X, wm.DEFAULT_CUSTOM_Y) == (0.95, 0.95)
+    cfg = wm.WatermarkConfig(text="Mark")
+    assert (cfg.mode, cfg.position) == ("tiled", "bottom_right")
+    assert (cfg.custom_x, cfg.custom_y) == (0.95, 0.95)
+    data = cfg.to_dict()
+    assert isinstance(data["custom_x"], float) and isinstance(data["custom_y"], float)
+    assert set(data) == set(wm.WatermarkConfig.__dataclass_fields__) == set(wm.ATTRS)
+    assert wm.ATTRS["mode"] == ("watermark_mode", wm.DEFAULT_MODE)
+    assert wm.ATTRS["position"] == ("watermark_position", wm.DEFAULT_POSITION)
+    assert wm.ATTRS["custom_x"] == ("watermark_custom_x", 0.95)
+    assert wm.ATTRS["custom_y"] == ("watermark_custom_y", 0.95)
+
+
+@pytest.mark.parametrize("field,value", [
+    ("mode", "diagonal"), ("mode", 5), ("mode", None),
+    ("position", "middle"), ("position", None), ("position", ["custom"]),
+    ("custom_x", -0.1), ("custom_x", 1.5), ("custom_x", "abc"), ("custom_x", None),
+    ("custom_y", 2.0), ("custom_y", float("nan")),
+])
+def test_single_mode_style_fields_reject_invalid_values(field, value):
+    values = {"text": "mark", field: value}
+    with pytest.raises(wm.WatermarkError) as excinfo:
+        wm.normalize_config(values)
+    assert excinfo.value.reason == "bad_config"
+    restored = wm.safe_config(values)
+    assert restored is not None and restored.text == "mark"
+    defaults = {"mode": wm.DEFAULT_MODE, "position": wm.DEFAULT_POSITION,
+                "custom_x": wm.DEFAULT_CUSTOM_X, "custom_y": wm.DEFAULT_CUSTOM_Y}
+    assert getattr(restored, field) == defaults[field]
+    assert restored.mode in wm.MODES and restored.position in wm.POSITIONS
+
+
+def test_single_mode_custom_bounds_are_inclusive():
+    cfg = wm.normalize_config({"text": "m", "mode": "single", "position": "custom",
+                               "custom_x": 0.0, "custom_y": 1.0})
+    assert (cfg.custom_x, cfg.custom_y) == (0.0, 1.0)
+
+
+@pytest.mark.parametrize("position,fx,fy", [
+    ("top_left", 0.0, 0.0), ("top_right", 1.0, 0.0),
+    ("bottom_left", 0.0, 1.0), ("bottom_right", 1.0, 1.0),
+])
+def test_single_mode_corners_honour_the_margin(position, fx, fy):
+    width, height = 800, 600
+    layout = wm.plan(_config(mode="single", position=position), width, height)
+    (cx, cy), = layout.cells
+    sw, sh = float(layout.stamp_width), float(layout.stamp_height)
+    margin = max(8, int(round(min(width, height) * 0.03)))  # 18 for an 800x600 canvas
+    assert sw + margin < width and sh + margin < height  # no clamping involved
+    left = fx * (width - margin - sw) + (1.0 - fx) * margin
+    top = fy * (height - margin - sh) + (1.0 - fy) * margin
+    assert cx == pytest.approx(left + sw / 2.0)
+    assert cy == pytest.approx(top + sh / 2.0)
+
+
+def test_single_mode_center_is_the_exact_canvas_center():
+    layout = wm.plan(_config(mode="single", position="center"), 800, 600)
+    (cx, cy), = layout.cells
+    assert (cx, cy) == pytest.approx((400.0, 300.0))
+
+
+def test_single_mode_custom_scales_within_the_free_space():
+    layout = wm.plan(_config(mode="single", position="custom", custom_x=0.25, custom_y=0.75), 800, 600)
+    (cx, cy), = layout.cells
+    sw, sh = float(layout.stamp_width), float(layout.stamp_height)
+    assert cx == pytest.approx(0.25 * (800.0 - sw) + sw / 2.0)
+    assert cy == pytest.approx(0.75 * (600.0 - sh) + sh / 2.0)
+
+
+def test_single_mode_ignores_density_and_reports_one_cell():
+    sparse = wm.plan(_config(mode="single", density="sparse"), 800, 600)
+    dense = wm.plan(_config(mode="single", density="dense"), 800, 600)
+    assert sparse.cells == dense.cells and len(sparse.cells) == 1
+    assert sparse.row_pitch == pytest.approx(float(sparse.stamp_height))
+    assert sparse.col_pitch == pytest.approx(float(sparse.stamp_width))
+    info = wm.analyze(_config(mode="single"), 640, 480)
+    assert info["ok"] and info["cells"] == 1
+
+
+def test_single_mode_angle_vectors_follow_the_stamp():
+    rising = wm.plan(_config(mode="single", angle=25.0), 800, 600)
+    falling = wm.plan(_config(mode="single", angle=-25.0), 800, 600)
+    assert rising.u[1] > 0 > falling.u[1]
+    assert len(rising.cells) == len(falling.cells) == 1
+
+
+def test_single_mode_clamps_an_oversized_stamp_to_the_origin():
+    layout = wm.plan(_config(text="W" * 20, size_percent=12.0, mode="single"), 60, 60)
+    (cx, cy), = layout.cells
+    sw = float(layout.stamp_width)
+    assert sw > 60  # wider than the canvas, so the left edge clamps to zero
+    assert cx == pytest.approx(sw / 2.0)
+    assert cy >= float(layout.stamp_height) / 2.0 - 1e-9  # the top edge never goes negative
+
+
+def test_single_mode_burn_touches_only_the_signature_region():
+    image = np.full((600, 800, 3), 127, np.uint8)
+    before = image.copy()
+    cfg = _config(mode="single", position="bottom_right")
+    result = wm.burn(image, cfg)
+    assert result is not image
+    np.testing.assert_array_equal(image, before)
+    layout = wm.plan(cfg, 800, 600)
+    (cx, cy), = layout.cells
+    assert cx > 400.0 and cy > 300.0  # the cell sits in the bottom-right quadrant
+    changed = np.any(result != image, axis=2)
+    assert changed.any()
+    assert not changed[:200, :].any()  # the top of the canvas stays clean
+    ys, xs = np.nonzero(changed)
+    slack = 1.0
+    assert xs.min() >= cx - layout.stamp_width / 2.0 - slack
+    assert xs.max() <= cx + layout.stamp_width / 2.0 + slack
+    assert ys.min() >= cy - layout.stamp_height / 2.0 - slack
+    assert ys.max() <= cy + layout.stamp_height / 2.0 + slack
+
+
+def test_single_mode_burn_differs_from_tiled_and_follows_position():
+    image = np.full((600, 800, 3), 127, np.uint8)
+    tiled = wm.burn(image, _config())
+    single = wm.burn(image, _config(mode="single"))
+    assert not np.array_equal(tiled, single)
+    top_left = wm.burn(image, _config(mode="single", position="top_left"))
+    bottom_right = wm.burn(image, _config(mode="single", position="bottom_right"))
+    assert not np.array_equal(top_left, bottom_right)
+
+
+def test_legacy_styles_and_positional_construction_stay_tiled():
+    legacy = {"text": "Sig", "size_percent": 6.0}
+    cfg = wm.safe_config(legacy)
+    assert (cfg.mode, cfg.position) == ("tiled", "bottom_right")
+    assert (cfg.custom_x, cfg.custom_y) == (wm.DEFAULT_CUSTOM_X, wm.DEFAULT_CUSTOM_Y)
+    old = wm.WatermarkConfig("Sig", "", 6.0, 0.28, "white", -25.0, "standard")
+    assert (old.mode, old.position) == ("tiled", "bottom_right")
+    image = np.full((300, 400, 3), 127, np.uint8)
+    np.testing.assert_array_equal(wm.burn(image, legacy), wm.burn(image, cfg))
+    np.testing.assert_array_equal(wm.burn(image, old), wm.burn(image, cfg))
+    np.testing.assert_array_equal(wm.burn(image, cfg), wm.burn(image, wm.replace_config(cfg)))
+
+
+def test_single_mode_round_trips_window_state_and_settings():
+    window = _Window()
+    window.watermark_text = "Sign"
+    window.watermark_mode = "single"
+    window.watermark_position = "center"
+    window.watermark_custom_x = 0.25
+    window.watermark_custom_y = 0.75
+    cfg = wm.draft_config(window)
+    assert (cfg.mode, cfg.position, cfg.custom_x, cfg.custom_y) == ("single", "center", 0.25, 0.75)
+    wm.set_target_config(window, "source", cfg)
+    snapshot = wm.capture_state(window)
+    window.watermark_mode = "tiled"
+    wm.restore_state(window, snapshot)
+    assert window.watermark_mode == "single"
+    assert window.watermark_position == "center"
+    assert wm.export_cfg(window, "source")["position"] == "center"
+    settings = wm.settings_from_window(window)
+    assert settings["mode"] == "single"
+    restored = _Window()
+    wm.apply_settings(restored, settings)
+    assert restored.watermark_mode == "single"
+    assert restored.watermark_custom_x == pytest.approx(0.25)
+    wm.reset_for_new_stack(window)
+    assert window.watermark_mode == "tiled"
+    assert window.watermark_custom_y == wm.DEFAULT_CUSTOM_Y

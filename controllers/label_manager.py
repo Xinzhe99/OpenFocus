@@ -900,6 +900,7 @@ class LabelManager:
         self.preview = _cfg_w(LabelPreview(), acc=trans.t("label_preview"))
         self.preview.setMinimumSize(164, 116)
         self.preview.position_changed.connect(self._move_preview_label)
+        self.preview.font_size_changed.connect(self._resize_preview_label)
         make_vbox(canvas, margins=0).addWidget(self.preview)
         preview_col.addWidget(canvas, 1)
 
@@ -1125,6 +1126,14 @@ class LabelManager:
         with QSignalBlocker(self.x_location_spin), QSignalBlocker(self.y_location_spin):
             self.x_location_spin.setValue(x)
             self.y_location_spin.setValue(y)
+        self._refresh_preview()
+
+    def _resize_preview_label(self, size: int) -> None:
+        if not self._editing_id or self._loading_editor:
+            return
+        self._new_label_anchors.pop(self._editing_id, None)
+        with QSignalBlocker(self.font_size_spin):
+            self.font_size_spin.setValue(max(1, int(size)))
         self._refresh_preview()
 
     def _set_preview_zoom(self, mode: str) -> None:

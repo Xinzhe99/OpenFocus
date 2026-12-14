@@ -308,6 +308,10 @@ def _scale_bar_layout(img, px_um, position, font_family, font_size, font_bold,
     shift = max(0, -lower) - max(0, upper - h)
     text_y, bar_y1, bar_y2 = text_y + shift, bar_y1 + shift, bar_y2 + shift
     text_x = max(stroke_w, min(int(text_x), w - text_w - stroke_w))
+    if _info is not None:
+        _info["bounds"] = (min(bar_x1 - stroke, text_x - stroke_w), min(bar_y1 - stroke, text_y - stroke_w),
+                           max(bar_x2 + stroke, text_x + text_w + stroke_w), max(bar_y2 + stroke, text_y + text_h + stroke_w))
+        _info["bar_rect"] = (bar_x1, bar_y1, bar_px, thickness)
     return (font, label, font_size, left, top, text_h, stroke_w, stroke, margin,
             thickness, bar_px, bar_x1, bar_x2, bar_y1, bar_y2, text_x, text_y)
 

@@ -45,6 +45,7 @@ class LabelPreview(QLabel):
     status_changed = pyqtSignal()
     fit_changed = pyqtSignal()
     position_changed = pyqtSignal(float, float)
+    font_size_changed = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -349,6 +350,23 @@ class LabelPreview(QLabel):
             self.cancel_drag()
             self._update_cursor(event.position())
         super().mouseReleaseEvent(event)
+
+    def wheelEvent(self, event):  # noqa: N802
+        config = self._adder.config
+        if (
+            self._fit_geometry(event.position()) is not None
+            and config is not None
+            and event.angleDelta().y() != 0
+        ):
+            cur = max(1, int(round(float(getattr(config, "font_size", 80)))))
+            delta = 1 if event.angleDelta().y() > 0 else -1
+            step = max(1, round(cur * 0.05))
+            new_size = max(1, cur + delta * step)
+            if new_size != cur:
+                self.font_size_changed.emit(new_size)
+            event.accept()
+            return
+        super().wheelEvent(event)
 
     def set_frame(self, frame) -> None:
         self.set_preview(frame, vars(self._adder.config), self._index)

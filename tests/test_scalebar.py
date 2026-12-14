@@ -1116,3 +1116,70 @@ def test_invalid_calibration_never_draws_a_physical_claim(value):
     from utils.scalebar import draw_scale_bar
     image = np.zeros((100, 200, 3), np.uint8)
     assert draw_scale_bar(image, value) is image
+
+
+def test_calibration_rows_do_not_vertically_overlap_in_manual_mode(qapp):
+    from dialogs.scalebar import ScaleBarDialog
+
+    host = _scale_dialog_host(np.zeros((240, 400, 3), np.uint8))
+    dialog = ScaleBarDialog(host)
+    dialog.resize(960, 660)
+    dialog.show()
+    _preview_scale(qapp, dialog)
+    assert dialog.calibration_mode() == "manual"
+    rows = (dialog.mode_combo, dialog.px_spin, dialog.detect_lbl, dialog.effective_lbl)
+    assert all(row.isVisible() for row in rows)
+    spans = [(row.mapTo(dialog, row.rect().topLeft()).y(), row.mapTo(dialog, row.rect().bottomRight()).y())
+             for row in rows]
+    for index, (top, bottom) in enumerate(spans):
+        for other_top, other_bottom in spans[index + 1:]:
+            assert min(bottom, other_bottom) <= max(top, other_top)
+    _close_scale(qapp, dialog)
+    host.deleteLater()
+
+
+def test_preview_drag_repositions_scale_bar_to_custom_position(qapp):
+    from PyQt6.QtCore import QPoint, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+    from dialogs.scalebar import ScaleBarDialog
+    from utils.image_utils import pixmap_to_cv2
+
+    image = np.full((240, 400, 3), 128, np.uint8)
+    host = _scale_dialog_host(image)
+    dialog = ScaleBarDialog(host)
+    dialog.resize(960, 660)
+    dialog.show()
+    _preview_scale(qapp, dialog)
+    label = dialog.preview_lbl
+    assert label._overlay_draggable and label._overlay_boxes
+    rect = label._source_box_to_widget_rect(label._overlay_boxes[0])
+    assert rect is not None and rect.width() > 0 and rect.height() > 0
+
+    def dark_bounds():
+        pixels = pixmap_to_cv2(label._base_pixmap)
+        xs, ys = np.nonzero(pixels.sum(axis=2, dtype=np.int64) < 200)
+        return int(xs.min()), int(ys.min())
+
+    before = dark_bounds()
+    start = rect.center().toPoint()
+
+    def send(etype, pos, buttons):
+        QApplication.sendEvent(label, QMouseEvent(
+            etype, QPointF(pos), QPointF(label.mapToGlobal(pos)),
+            Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier))
+
+    send(QMouseEvent.Type.MouseButtonPress, start, Qt.MouseButton.LeftButton)
+    moved = start - QPoint(60, 40)
+    send(QMouseEvent.Type.MouseMove, moved, Qt.MouseButton.LeftButton)
+    send(QMouseEvent.Type.MouseButtonRelease, moved, Qt.MouseButton.NoButton)
+
+    assert dialog.pos_combo.currentData() == "custom"
+    assert dialog._place_form.isRowVisible(dialog.custom_row)
+    assert label._overlay_drag is None
+    assert dialog.custom_x.value() < 95 and dialog.custom_y.value() < 95
+    assert dialog.custom_x.value() == dialog._custom_x_spin.value()
+    after = dark_bounds()
+    assert after[0] < before[0] and after[1] < before[1]
+    _close_scale(qapp, dialog)
+    host.deleteLater()

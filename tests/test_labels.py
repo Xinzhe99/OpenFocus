@@ -657,6 +657,49 @@ def test_preview_resize_and_zoom_do_not_rerender_or_mutate_frame(qapp, monkeypat
     preview.deleteLater()
 
 
+def test_wheel_over_label_box_resizes_font_size_spin(manager, monkeypatch):
+    from PyQt6.QtCore import QPoint, QPointF
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtWidgets import QApplication
+
+    manager.labels.add(caption())
+
+    def send_wheel(preview, pos, delta_y):
+        event = QWheelEvent(
+            pos, pos, QPoint(0, 0), QPoint(0, delta_y), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        event.ignore()
+        QApplication.sendEvent(preview, event)
+        return event
+
+    def inspect(_dialog):
+        preview = manager.preview
+        spin = manager.font_size_spin
+        assert spin.value() == 24
+        inside = outside = None
+        for y in range(0, preview.height(), 3):
+            for x in range(0, preview.width(), 3):
+                pos = QPointF(x, y)
+                if preview._fit_geometry(pos) is None:
+                    outside = pos
+                else:
+                    inside = pos
+                if inside is not None and outside is not None:
+                    break
+            if inside is not None and outside is not None:
+                break
+        assert inside is not None and outside is not None
+        event = send_wheel(preview, inside, 120)
+        assert event.isAccepted() and spin.value() == 25
+        event = send_wheel(preview, inside, -120)
+        assert event.isAccepted() and spin.value() == 24
+        event = send_wheel(preview, outside, 120)
+        assert spin.value() == 24 and not event.isAccepted()
+
+    edit_dialog(monkeypatch, manager, inspect)
+
+
 def test_draw_error_resets_after_position_is_corrected():
     adder = LabelAdder()
     adder.config.update_config(dict(format="A", font_size=24, x_location=9999, y_location=40))

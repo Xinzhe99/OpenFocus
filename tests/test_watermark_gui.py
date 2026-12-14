@@ -1421,3 +1421,168 @@ def test_selected_aligned_record_gets_the_registered_scope(qapp):
     # Unrelated foreign entries are not rewritten by the selected record.
     assert wm.record_export_cfg(foreign)["text"] == "FOREIGN"
     assert len(window.undone) == 1
+
+
+def test_mode_switch_toggles_rows_and_remembers_angles(qapp):
+    from dialogs.watermark import WatermarkDialog
+
+    window = _DialogHost(source=_image())
+    dialog = WatermarkDialog(window)
+    assert dialog.editor_tabs.count() == 3
+    assert dialog.mode_combo.currentData() == "tiled"
+    assert dialog._appearance_form.isRowVisible(dialog.density_combo)
+    assert not dialog._appearance_form.isRowVisible(dialog.position_combo)
+    assert dialog.angle_spin.value() == pytest.approx(wm.DEFAULT_ANGLE)
+
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    assert dialog.angle_spin.value() == 0.0
+    assert dialog.angle_slider.value() == 0
+    assert not dialog._appearance_form.isRowVisible(dialog.density_combo)
+    assert dialog._appearance_form.isRowVisible(dialog.position_combo)
+
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("tiled"))
+    assert dialog.angle_spin.value() == pytest.approx(wm.DEFAULT_ANGLE)
+
+    # Each mode remembers its own angle across switches.
+    dialog.angle_spin.setValue(12)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    assert dialog.angle_spin.value() == 0.0
+    dialog.angle_spin.setValue(-40)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("tiled"))
+    assert dialog.angle_spin.value() == pytest.approx(12)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    assert dialog.angle_spin.value() == pytest.approx(-40)
+
+
+def test_mode_and_position_combo_contents(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from locales import trans
+
+    window = _DialogHost(source=_image())
+    dialog = WatermarkDialog(window)
+    assert [dialog.mode_combo.itemData(i) for i in range(dialog.mode_combo.count())] == list(wm.MODES)
+    positions = [dialog.position_combo.itemData(i) for i in range(dialog.position_combo.count())]
+    assert positions == list(wm.POSITIONS)
+    assert dialog.mode_combo.itemText(0) == trans.t("watermark_mode_tiled")
+    assert dialog.mode_combo.itemText(1) == trans.t("watermark_mode_single")
+    assert dialog.position_combo.itemText(0) == trans.t("scalebar_pos_br")
+    assert dialog.position_combo.itemText(4) == trans.t("watermark_pos_center")
+    assert dialog.position_combo.itemText(5) == trans.t("scalebar_pos_custom")
+    assert dialog.position_combo.currentData() == wm.DEFAULT_POSITION
+
+
+def test_single_mode_preview_and_commit_honour_position(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from utils.image_utils import pixmap_to_cv2
+
+    image = _image()
+    window = _DialogHost(source=image)
+    dialog = WatermarkDialog(window)
+    dialog.text_edit.setText("Sign")
+    dialog.target_checks["source"].setChecked(True)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    dialog.position_combo.setCurrentIndex(dialog.position_combo.findData("center"))
+    cfg = dialog._draft_config()
+    assert (cfg.mode, cfg.position) == ("single", "center")
+    dialog._refresh_preview()
+    assert np.array_equal(pixmap_to_cv2(dialog.preview_lbl._base_pixmap), wm.burn(image, cfg))
+
+    dialog.position_combo.setCurrentIndex(dialog.position_combo.findData("bottom_left"))
+    dialog._refresh_preview()
+    moved = dialog._draft_config()
+    assert moved.position == "bottom_left"
+    assert np.array_equal(pixmap_to_cv2(dialog.preview_lbl._base_pixmap), wm.burn(image, moved))
+
+    dialog._save_and_accept()
+    committed = wm.config_for_target(window, "source")
+    assert committed is not None
+    assert (committed.mode, committed.position) == ("single", "bottom_left")
+    assert window.watermark_mode == "single"
+    reopened = WatermarkDialog(window)
+    assert reopened.mode_combo.currentData() == "single"
+    assert reopened.position_combo.currentData() == "bottom_left"
+    assert not reopened._appearance_form.isRowVisible(reopened.density_combo)
+    assert reopened._appearance_form.isRowVisible(reopened.position_combo)
+
+
+def test_wheel_over_preview_resizes_font_in_both_modes(qapp):
+    from dialogs.watermark import WatermarkDialog
+
+    image = _image()
+    window = _DialogHost(source=image)
+    dialog = WatermarkDialog(window)
+    dialog.text_edit.setText("Sign")
+    dialog.target_checks["source"].setChecked(True)
+    dialog._refresh_preview()
+
+    # Tiled: the visible tile grid feeds the wheel resize, no stamp is draggable.
+    assert dialog.preview_lbl._overlay_boxes
+    assert not dialog.preview_lbl._overlay_draggable
+    assert dialog.preview_lbl._overlay_wheel_resize
+    start = dialog.size_spin.value()
+    dialog.preview_lbl.overlayWheelResized.emit(1)
+    assert dialog.size_spin.value() == pytest.approx(start + 0.5)
+    dialog.preview_lbl.overlayWheelResized.emit(-1)
+    assert dialog.size_spin.value() == pytest.approx(start)
+
+    # The size clamps at both ends of the allowed range.
+    dialog.size_spin.setValue(wm.MAX_SIZE_PERCENT)
+    dialog.preview_lbl.overlayWheelResized.emit(1)
+    assert dialog.size_spin.value() == pytest.approx(wm.MAX_SIZE_PERCENT)
+    dialog.size_spin.setValue(wm.MIN_SIZE_PERCENT)
+    dialog.preview_lbl.overlayWheelResized.emit(-1)
+    assert dialog.size_spin.value() == pytest.approx(wm.MIN_SIZE_PERCENT)
+
+    # Single: the signature box itself accepts the same wheel resize.
+    dialog.size_spin.setValue(6.0)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    dialog._refresh_preview()
+    assert len(dialog.preview_lbl._overlay_boxes) == 1
+    assert dialog.preview_lbl._overlay_wheel_resize
+    dialog.preview_lbl.overlayWheelResized.emit(1)
+    assert dialog.size_spin.value() == pytest.approx(6.5)
+
+
+def test_drag_in_single_mode_selects_custom_position(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from utils.image_utils import pixmap_to_cv2
+
+    image = _image()
+    window = _DialogHost(source=image)
+    dialog = WatermarkDialog(window)
+    dialog.text_edit.setText("Sign")
+    dialog.target_checks["source"].setChecked(True)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    dialog._refresh_preview()
+    assert len(dialog.preview_lbl._overlay_boxes) == 1
+    assert dialog.preview_lbl._overlay_draggable
+
+    canvas_w, canvas_h, stamp_w, stamp_h = dialog._overlay_layout_dims
+    left = 0.5 * (canvas_w - stamp_w)
+    top = 0.25 * (canvas_h - stamp_h)
+    dialog.preview_lbl.overlayDragged.emit(left, top)
+    assert dialog.position_combo.currentData() == "custom"
+    assert dialog._custom_x == pytest.approx(0.5)
+    assert dialog._custom_y == pytest.approx(0.25)
+    cfg = dialog._draft_config()
+    assert (cfg.mode, cfg.position) == ("single", "custom")
+    layout = wm.plan(cfg, canvas_w, canvas_h)
+    (cx, cy), = layout.cells
+    assert cx == pytest.approx(left + stamp_w / 2.0)
+    assert cy == pytest.approx(top + stamp_h / 2.0)
+    # The live preview re-rendered at the dragged location.
+    assert np.array_equal(pixmap_to_cv2(dialog.preview_lbl._base_pixmap), wm.burn(image, cfg))
+
+    # Out-of-range drags clamp to the canvas edges.
+    dialog.preview_lbl.overlayDragged.emit(-100.0, 1e6)
+    assert dialog._custom_x == 0.0
+    assert dialog._custom_y == 1.0
+
+    # Tiled mode ignores drag signals entirely.
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("tiled"))
+    dialog._refresh_preview()
+    assert len(dialog.preview_lbl._overlay_boxes) > 1
+    assert not dialog.preview_lbl._overlay_draggable
+    before = (dialog._custom_x, dialog._custom_y, dialog.position_combo.currentData())
+    dialog.preview_lbl.overlayDragged.emit(30.0, 40.0)
+    assert (dialog._custom_x, dialog._custom_y, dialog.position_combo.currentData()) == before
