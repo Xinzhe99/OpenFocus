@@ -59,9 +59,9 @@ def _probe_code(body: str) -> str:
     return f"{body}{_heavy_dump()}"
 
 
-def _version_probe_code() -> str:
+def _version_probe_code(root: Path = REPO_ROOT) -> str:
     """Run ``main.py --version`` via runpy so heavy modules can be reported."""
-    main_py = (REPO_ROOT / "main.py").as_posix()
+    main_py = (root / "main.py").as_posix()
     return ("import runpy, sys\n"
             "sys.argv = ['main.py', '--version']\n"
             "try:\n"
@@ -77,10 +77,10 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-def _run_timed(args: list[str], env: dict[str, str]) -> tuple[float, list[str]]:
+def _run_timed(args: list[str], env: dict[str, str], root: Path = REPO_ROOT) -> tuple[float, list[str]]:
     started = time.perf_counter()
     try:
-        proc = subprocess.run(args, cwd=REPO_ROOT, env=env, capture_output=True,
+        proc = subprocess.run(args, cwd=root, env=env, capture_output=True,
                               text=True, timeout=_CHILD_TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(f"{' '.join(args[:3])} timed out after {_CHILD_TIMEOUT_S}s") from exc
@@ -101,14 +101,16 @@ def _metric(run_ms: list[float], heavy: list[str]) -> dict:
             "heavy_modules": heavy}
 
 
-def collect_measurements(runs: int, env: dict[str, str] | None = None) -> dict:
+def collect_measurements(runs: int, env: dict[str, str] | None = None,
+                         root: Path | None = None) -> dict:
     """Run every metric in fresh subprocesses and return the structured report."""
+    root = REPO_ROOT if root is None else Path(root).resolve()
     env = _child_env() if env is None else env
     version_ms: list[float] = []
     for _ in range(runs):
-        elapsed, _ = _run_timed([sys.executable, str(REPO_ROOT / "main.py"), "--version"], env)
+        elapsed, _ = _run_timed([sys.executable, str(root / "main.py"), "--version"], env, root)
         version_ms.append(elapsed)
-    _, version_heavy = _run_timed([sys.executable, "-c", _version_probe_code()], env)
+    _, version_heavy = _run_timed([sys.executable, "-c", _version_probe_code(root)], env, root)
     metrics = {"cli_version_ms": _metric(version_ms, version_heavy)}
     for name, body in (("import_cli_ms", "import core.cli\n"),
                        ("import_main_ms", "import main\n"),
@@ -116,7 +118,7 @@ def collect_measurements(runs: int, env: dict[str, str] | None = None) -> dict:
         run_ms: list[float] = []
         heavy: list[str] = []
         for _ in range(runs):
-            elapsed, heavy = _run_timed([sys.executable, "-c", _probe_code(body)], env)
+            elapsed, heavy = _run_timed([sys.executable, "-c", _probe_code(body)], env, root)
             run_ms.append(elapsed)
         metrics[name] = _metric(run_ms, heavy)
     return {"schema": 1, "runs": runs, "metrics": metrics}
@@ -153,10 +155,15 @@ def main(argv=None) -> int:
     parser.add_argument("--check-eager-imports", action="store_true",
                         help="exit non-zero when cli_version or import_cli loads "
                              "forbidden heavy modules")
+    parser.add_argument("--cwd", type=Path, default=None,
+                        help="repository root to measure (default: this checkout)")
     args = parser.parse_args(argv)
     if args.runs < 1:
         parser.error("--runs must be >= 1")
-    report = collect_measurements(args.runs)
+    if args.cwd is not None and not args.cwd.is_dir():
+        parser.error(f"--cwd is not a directory: {args.cwd}")
+    report = (collect_measurements(args.runs) if args.cwd is None
+              else collect_measurements(args.runs, root=args.cwd))
     print(_format_report(report))
     violations = eager_import_violations(report)
     report["eager_imports"] = {"checked": args.check_eager_imports,

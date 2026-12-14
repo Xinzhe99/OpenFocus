@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import os
 
-import cv2
-import numpy as np
 from PyQt6.QtCore import QByteArray, QLocale, QMimeData, Qt, QUrl
 from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from locales import trans
-from utils.image_utils import composite_transparent_for_display, to_display_uint8
+from utils.image_utils import _Deferred, composite_transparent_for_display, to_display_uint8
+
+cv2, np = _Deferred("cv2"), _Deferred("numpy")
 
 JPEG_QUALITY = 95
 

@@ -12,8 +12,6 @@ from typing import Any, Optional
 import uuid
 import weakref
 
-import cv2
-import numpy as np
 from PyQt6 import sip
 from PyQt6.QtCore import QItemSelectionModel, QPoint, QSignalBlocker, Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QAction, QActionGroup, QIcon, QImage
@@ -26,20 +24,15 @@ from controllers._manager_common import (
 from controllers.export_manager import _elapsed_ms, _window_unavailable, get_imwrite_params, image_write_error_text
 from core.algorithms import CROP_ONLY_ALIGNMENT, get_fusion, get_registration
 from core.display_profiles import display_profile_for
-from core.image_loader import _read_exif_bytes, _read_icc_profile, common_profile_values, stack_icc_profile
-from core.source_frames import SourceFrame, crop_frame, resolve_frame
 from locales import trans
 from ui.progress import show_waiting
-from utils import (
-    _export_guards, scalebar, settings_store, show_error_box, show_message_box,
-    show_success_box, show_warning_box, watermark,  # noqa: F401
-)
+from utils import settings_store, show_error_box, show_message_box, show_success_box, show_warning_box  # noqa: F401
 from utils.export_paths import unique_path
 from utils.file_dialogs import FileDialog
 from utils.file_manager import select_in_file_manager
 from utils.frame_pixels import PixelProgress, is_qobject_alive, preview_pixels as source_display_image, run_pixel_worker, safe_disconnect
 from utils.image_utils import (
-    ImageWriteError, composite_transparent_for_display, cv2_to_pixmap, imwrite_auto,
+    _Deferred, ImageWriteError, composite_transparent_for_display, cv2_to_pixmap, imwrite_auto,
     srgb_icc_profile, thumbnail_bgr, to_display_uint8,
 )
 from utils.logging_setup import get_logger
@@ -53,6 +46,11 @@ from utils.settings_store import (
     remember_image_save, set_drag_export_format, set_last_dialog_dir,
 )
 from utils.ui_utils import style_message_box
+
+# Heavy stacks (numpy, cv2, PIL, rawpy) resolve on first attribute use so `import main` stays light.
+cv2, np = _Deferred("cv2"), _Deferred("numpy")
+_image_loader, _source_frames = _Deferred("core.image_loader"), _Deferred("core.source_frames")
+_export_guards, scalebar, watermark = _Deferred("utils._export_guards"), _Deferred("utils.scalebar"), _Deferred("utils.watermark")
 
 logger = get_logger(__name__)
 
@@ -89,8 +87,8 @@ class _RegistrationPreviewWorker(QThread):
             else:
                 def full_preview():
                     pixels = (
-                        resolve_frame(self.frame, should_cancel=self.isInterruptionRequested)
-                        if isinstance(self.frame, SourceFrame) and not self.frame.preview_is_available
+                        _source_frames.resolve_frame(self.frame, should_cancel=self.isInterruptionRequested)
+                        if isinstance(self.frame, _source_frames.SourceFrame) and not self.frame.preview_is_available
                         else ensure_preview(self.frame, should_cancel=self.isInterruptionRequested)
                     )
                     return _small(pixels)
@@ -264,7 +262,7 @@ def _linear_dng_annotated_image(record, labels, state, should_cancel=None):
         if should_cancel is not None and should_cancel():
             raise RegistrationCancelled()
 
-    image = resolve_frame(record.image)
+    image = _source_frames.resolve_frame(record.image)
     metadata = record.linear_dng_metadata
     if getattr(metadata, "profile_tags", None):
         raise ValueError(trans.t("linear_dng_complex_annotations"))
@@ -340,7 +338,7 @@ class LinearDngExportWorker(QThread):
 
     def run(self):
         try:
-            image = resolve_frame(self.record.image)
+            image = _source_frames.resolve_frame(self.record.image)
             if self.annotation_state.get("labels") or self.annotation_state.get("scale") or self.annotation_state.get("watermark"):
                 try:
                     image = _linear_dng_annotated_image(self.record, self.labels, self.annotation_state, self._cancelled.is_set)
@@ -1215,7 +1213,7 @@ class OutputManager:
         return getattr(context, "source_exif", b"") or getattr(record, "source_exif", b"") or b""
 
     def _write_record_pixels(self, record, path, labels, cfg, calibration, state, *, should_cancel=None, float32_tiff: bool = False):
-        image = resolve_frame(record.image, should_cancel=should_cancel)
+        image = _source_frames.resolve_frame(record.image, should_cancel=should_cancel)
         if image is None: raise ValueError(trans.t("msg_no_valid_image_text"))
         metadata, ext = record.linear_dng_metadata, os.path.splitext(path)[1].lower()
         _export_guards.admit_export_pipeline(image, has_scalebar=bool(state["scale"]), has_labels=bool(state["labels"]), has_linear_meta=metadata is not None)
@@ -1245,7 +1243,7 @@ class OutputManager:
         strip_exif = bool(getattr(self.window, "strip_exif_on_export", False))
         baked_path = record.export_path if record.annotations_baked else ""
         if baked_path:
-            exif, profile = (b"" if strip_exif else _read_exif_bytes(baked_path)), _read_icc_profile(baked_path)
+            exif, profile = (b"" if strip_exif else _image_loader._read_exif_bytes(baked_path)), _image_loader._read_icc_profile(baked_path)
         else:
             record_context = getattr(record, "context", None)
             exif = b"" if strip_exif else (getattr(record_context, "source_exif", b"") or getattr(record, "source_exif", b"") or b"")
@@ -1352,7 +1350,7 @@ class OutputManager:
             or (record.exported_annotations != self._annotation_state(record) if record.exported_annotations is not None else not record.annotations_baked)
         ):
             return ""
-        if isinstance(record.image, SourceFrame):
+        if isinstance(record.image, _source_frames.SourceFrame):
             from utils.path_identity import same_path
 
             if same_path(path, record.image.path):
@@ -1363,7 +1361,7 @@ class OutputManager:
         return path
 
     def _share_preview_pixels(self, record, labels):
-        image = resolve_frame(record.image)
+        image = _source_frames.resolve_frame(record.image)
         if image is None:
             raise ValueError(trans.t("msg_no_valid_image_text"))
         if record.linear_dng_metadata is not None:
@@ -2203,7 +2201,7 @@ class OutputManager:
             show_warning_box(window, trans.t("action_center_crop_stack"), trans.t("center_crop_stack_empty"))
             return None
         height, width = min(f.shape[0] for f in frames), min(f.shape[1] for f in frames)
-        cropped = [f if f.shape[:2] == (height, width) else crop_frame(f, (f.shape[1] - width) // 2, (f.shape[0] - height) // 2, width, height) for f in frames]
+        cropped = [f if f.shape[:2] == (height, width) else _source_frames.crop_frame(f, (f.shape[1] - width) // 2, (f.shape[0] - height) // 2, width, height) for f in frames]
         n_raw = len(window.raw_images)
         exifs = restored.exifs if restored is not None else slice_by_indices(window.image_source_exifs, indices, n_raw)
         profiles = restored.profiles if restored is not None else slice_by_indices(window.image_icc_profiles, indices, n_raw)
@@ -2211,7 +2209,7 @@ class OutputManager:
             window, cropped, filenames=names,
             label=trans.t("output_center_crop_stack").format(n=len(cropped), width=width, height=height),
             frame_ids=() if restored is not None else slice_by_indices(window.label_manager.frame_ids("input"), indices, n_raw),
-            icc_profile=common_profile_values(profiles) if restored is not None else stack_icc_profile(window, indices),
+            icc_profile=_image_loader.common_profile_values(profiles) if restored is not None else _image_loader.stack_icc_profile(window, indices),
             linear_dng_metadata=restored.linear_metadata if restored is not None else window.linear_dng_metadata,
             alignment_options=(CROP_ONLY_ALIGNMENT,), source_frames=frames, source_indices=indices,
             source_revision=-1 if restored is not None else window.source_revision,
@@ -2250,7 +2248,7 @@ def publish_aligned_stack(
     if source_frames is not None and len(source_frames) == len(frames):
         record.aligned_source_frames, record.aligned_source_indices = tuple(source_frames), tuple(source_indices or range(len(frames)))
         record.aligned_source_revision, record.source_exif, record.frame_exif = source_revision, bytes(source_exif or b""), tuple(frame_exif or ())
-    record.icc_profile = stack_icc_profile(window, indices) if icc_profile is None else icc_profile
+    record.icc_profile = _image_loader.stack_icc_profile(window, indices) if icc_profile is None else icc_profile
     item = window.output_manager._insert_output(None, label, record)
     window.output_list.set_aligned_stack_icon(item)
     window.output_manager._queue_stack_thumbnail(record, frames[0])
