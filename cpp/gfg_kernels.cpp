@@ -307,17 +307,19 @@ void eval_upsample4_row(const ArrayView& ma, const ArrayView& mb, const ArrayVie
     const Up4YWeights wts = upsample4_y_weights(y, hs);
     const float wy0 = 1.0f - wts.wy1;
     const int64_t ms0 = ma.stride[0], ms1 = ma.stride[1];
+    const float* ma_base = static_cast<const float*>(ma.data);
+    const float* mb_base = static_cast<const float*>(mb.data);
     const float* gray_row = f32_row(gray, y);
     const int64_t gs1 = gray.stride[1];
     for (int64_t xs = 0; xs < ws; ++xs) {
         const int64_t xm = xs > 0 ? xs - 1 : 0;
         const int64_t xp = xs + 1 < ws ? xs + 1 : ws - 1;
-        const float a_l = ma[wts.y0 * ms0 + xm * ms1] * wy0 + ma[wts.y1 * ms0 + xm * ms1] * wts.wy1;
-        const float a_c = ma[wts.y0 * ms0 + xs * ms1] * wy0 + ma[wts.y1 * ms0 + xs * ms1] * wts.wy1;
-        const float a_r = ma[wts.y0 * ms0 + xp * ms1] * wy0 + ma[wts.y1 * ms0 + xp * ms1] * wts.wy1;
-        const float b_l = mb[wts.y0 * ms0 + xm * ms1] * wy0 + mb[wts.y1 * ms0 + xm * ms1] * wts.wy1;
-        const float b_c = mb[wts.y0 * ms0 + xs * ms1] * wy0 + mb[wts.y1 * ms0 + xs * ms1] * wts.wy1;
-        const float b_r = mb[wts.y0 * ms0 + xp * ms1] * wy0 + mb[wts.y1 * ms0 + xp * ms1] * wts.wy1;
+        const float a_l = ma_base[wts.y0 * ms0 + xm * ms1] * wy0 + ma_base[wts.y1 * ms0 + xm * ms1] * wts.wy1;
+        const float a_c = ma_base[wts.y0 * ms0 + xs * ms1] * wy0 + ma_base[wts.y1 * ms0 + xs * ms1] * wts.wy1;
+        const float a_r = ma_base[wts.y0 * ms0 + xp * ms1] * wy0 + ma_base[wts.y1 * ms0 + xp * ms1] * wts.wy1;
+        const float b_l = mb_base[wts.y0 * ms0 + xm * ms1] * wy0 + mb_base[wts.y1 * ms0 + xm * ms1] * wts.wy1;
+        const float b_c = mb_base[wts.y0 * ms0 + xs * ms1] * wy0 + mb_base[wts.y1 * ms0 + xs * ms1] * wts.wy1;
+        const float b_r = mb_base[wts.y0 * ms0 + xp * ms1] * wy0 + mb_base[wts.y1 * ms0 + xp * ms1] * wts.wy1;
         float a0, a1, a2, a3, b0, b1, b2, b3;
         interp4_x(a_l, a_c, a_r, xs > 0, xs + 1 < ws, &a0, &a1, &a2, &a3);
         interp4_x(b_l, b_c, b_r, xs > 0, xs + 1 < ws, &b0, &b1, &b2, &b3);

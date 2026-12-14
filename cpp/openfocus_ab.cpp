@@ -2982,11 +2982,18 @@ void of_b_active_row_spans_cpp(
     if (row_min == nullptr || row_max == nullptr || count <= 0) {
         return;
     }
+    // Empty initialization: the band reduction below keeps true minima and
+    // maxima, and frames no pixel touches restore the full span afterwards
+    // (frame 0 is never scanned because it initializes the accumulator).
     for (int64_t c = 0; c < count; ++c) {
-        row_min[c] = 0;
-        row_max[c] = h;
+        row_min[c] = h;
+        row_max[c] = -1;
     }
     if (h <= 0 || w <= 0 || count < 2 || step < 1) {
+        for (int64_t c = 0; c < count; ++c) {
+            row_min[c] = 0;
+            row_max[c] = h;
+        }
         return;
     }
     // A pixel code q output-affects frame floor(q / step) always, and frame
@@ -3013,8 +3020,12 @@ void of_b_active_row_spans_cpp(
                 const uint16_t* drow = depth + y * d_sy;
                 for (int64_t x = 0; x < w; ++x) {
                     const uint64_t code = drow[x];
-                    const int64_t lower = static_cast<int64_t>((code * recip48) >> 48u);
-                    if (lower >= 1 && lower < count) {
+                    const int64_t raw_lower = static_cast<int64_t>((code * recip48) >> 48u);
+                    // Clamp the winner index onto the last frame, but keep the
+                    // unclamped value for the exact-multiple remainder test so
+                    // a code of count * step still reaches frame count - 1.
+                    const int64_t lower = std::min(raw_lower, count - 1);
+                    if (lower >= 1) {
                         if (y < local_min[lower]) {
                             local_min[lower] = y;
                         }
@@ -3022,7 +3033,7 @@ void of_b_active_row_spans_cpp(
                             local_max[lower] = y;
                         }
                     }
-                    if (code != static_cast<uint64_t>(lower) * step64) {
+                    if (code != static_cast<uint64_t>(raw_lower) * step64) {
                         const int64_t upper = lower + 1;
                         if (upper < count) {
                             if (y < local_min[upper]) {
@@ -3049,6 +3060,12 @@ void of_b_active_row_spans_cpp(
                     row_max[c] = local_max[c] + 1;
                 }
             }
+        }
+    }
+    for (int64_t c = 0; c < count; ++c) {
+        if (row_max[c] <= row_min[c]) {
+            row_min[c] = 0;
+            row_max[c] = h;
         }
     }
 }

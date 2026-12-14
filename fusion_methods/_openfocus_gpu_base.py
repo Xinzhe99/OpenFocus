@@ -1339,10 +1339,9 @@ def _source_staging_bytes_common(frame, resized: bool, resized_bytes: int):
     """Per-slot staging: resolution carries the decoded buffer and uploads are zero-copy; only a dtype conversion (itemsize > 4) or resizing adds more."""
     from core.source_frames import frame_resolution_bytes
     base = max(frame_resolution_bytes(frame), frame.nbytes)
-    if resized:
-        return base + resized_bytes
     itemsize = np.dtype(frame.dtype).itemsize
-    return base + (frame.size * min(4, itemsize) if itemsize > 4 else 0)
+    conversion = frame.size * min(4, itemsize) if itemsize > 4 else 0
+    return base + (resized_bytes if resized else 0) + conversion
 
 
 def _gf_source_staging_bytes(frame, shape, img_resize):

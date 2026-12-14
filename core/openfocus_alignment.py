@@ -2019,20 +2019,32 @@ def _jpeg_alignment_dct_scale(sources, w, h):
 
     Pure single-scan JPEG frames without transforms qualify when the DCT factor
     does not exceed the frame's own load scale (so the proxy never grows past the
-    logical frame) and the scaled decode still reaches _REFINE_LEVEL_CAP on the
-    long side and 512 on the short side, measured on the real native raster. A
-    stack whose frames disagree falls back to full resolution.
+    logical frame), every frame shares one native raster, and the scaled decode
+    still reaches _REFINE_LEVEL_CAP on the long side and 512 on the short side,
+    measured on the real native raster. A frame that loads below a factor skips
+    that factor without disqualifying the smaller ones, so a stack loaded under
+    50% still reaches 1/4 DCT alignment; a stack whose frames disagree falls
+    back to full resolution.
     """
     from core.image_loader import is_scaled_jpeg
     from core.source_frames import SourceFrame
+    ref = sources[0]
+    ref_native = (tuple(ref.native_shape[:2]) if getattr(ref, 'native_shape', None)
+                  else tuple(ref.shape[:2]))
     scale = 1.0
     for den in (2, 4, 8):
         dct = 1.0 / den
         qualifies = True
         for f in sources:
             if not (type(f) is SourceFrame and is_scaled_jpeg(f.path, dct)
-                    and not f.transforms and dct <= f.scale
+                    and not f.transforms
                     and f.linear_metadata is None and f._jpeg_single_scan):
+                qualifies = False
+                break
+            if dct > f.scale:
+                continue
+            if ((tuple(f.native_shape[:2]) if f.native_shape else tuple(f.shape[:2]))
+                    != ref_native):
                 qualifies = False
                 break
             ph, pw = _jpeg_dct_proxy_dims(f, den)
@@ -2078,7 +2090,9 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     if max_rotation_deg is not None:
         rotation = max_rotation_deg
     if max_scale_change is not None:
-        magnification = float(max_scale_change) * 100.0
+        # The magnification range is half-open below 100 percent, so a full 1.0
+        # scale change clamps to the largest representable search width.
+        magnification = min(99.0, float(max_scale_change) * 100.0)
     rotation = _check_finite_range(rotation, 'rotation', 180, unit='degrees')
     magnification = _check_finite_range(magnification, 'magnification', 100, hi_closed=False, unit='percent')
     if failure_policy not in ('fail', 'continue'):
@@ -2133,9 +2147,13 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         proxy_decode = max((estimate_raw_proxy_decode_bytes(frame, None, is_luma=True) for frame in sources), default=0)
         decode_peak = max(int(sensor_pixels * 2 + est_h * est_w * 4), proxy_decode)
     elif use_jpeg_proxy:
-        # Only the DCT-scaled BGR decode and its gray conversion are staged, so
-        # bound the peak by the proxy buffer instead of the full-res raster.
-        decode_peak = est_h * est_w * 3 * 2
+        # The reduced decode holds the encoded file buffer alongside the BGR
+        # proxy and its gray conversion, so bound the peak by both.
+        try:
+            encoded = os.path.getsize(sources[0].path)
+        except OSError:
+            encoded = 0
+        decode_peak = encoded + est_h * est_w * 3 * 2
     else:
         decode_peak = max(_decode_bytes(frame) for frame in sources)
     needed = _alignment_memory(est_h, est_w, decode_peak)

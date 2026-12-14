@@ -181,7 +181,11 @@ def test_consistent_vote_without_numba():
     np.testing.assert_array_equal(actual, expected)
 
 
-def test_engine_unavailable_without_numba_or_native():
+def test_engine_unavailable_without_numba_or_native(monkeypatch):
+    from core import _native
+    # Block both compiler tiers: the DCT engine must degrade to pure NumPy even
+    # once the native extension exports the of_dtcwt_* kernels.
+    monkeypatch.setattr(_native, "load_native", lambda: None)
     with _numba_blocked():
         import fusion_methods._dtcwt_native as fresh_native
         assert fresh_native._NATIVE_KERNELS is None

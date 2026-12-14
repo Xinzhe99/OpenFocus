@@ -8,8 +8,8 @@ from core import image_loader as loader
 from core.precision import precision_scope
 from utils.image_utils import apply_exposure_gain
 
-# Odd edges make the DCT path's round() targets differ from the legacy int()
-# truncation, so a precision-mode switch is observable in the output shape.
+# Odd edges exercise the int() truncation both decode paths share for their
+# target sizes, while the DCT pixels still differ slightly from area resize.
 _W, _H = 1030, 1027
 
 
@@ -58,7 +58,7 @@ def test_decode_image_dct_scaled_parity(scene_jpegs, scale):
     full = loader.decode_image(color)
     with precision_scope('fast'):
         scaled = loader.decode_image(color, scale_factor=scale)
-    target = (max(1, round(_W * scale)), max(1, round(_H * scale)))
+    target = (max(1, int(_W * scale)), max(1, int(_H * scale)))
     assert scaled.shape == (target[1], target[0], 3) and scaled.dtype == np.uint8
     assert _mae(scaled, cv2.resize(full, target, interpolation=cv2.INTER_AREA)) < 2.0
 
@@ -93,7 +93,7 @@ def test_decode_image_grayscale_jpeg(scene_jpegs):
     with precision_scope('fast'):
         keep = loader.decode_image(gray_path, scale_factor=0.5, preserve_grayscale=True)
         color = loader.decode_image(gray_path, scale_factor=0.5)
-    target = (round(_W * 0.5), round(_H * 0.5))
+    target = (int(_W * 0.5), int(_H * 0.5))
     assert keep.shape == (target[1], target[0]) and color.shape == (target[1], target[0], 3)
     reference = cv2.resize(full, target, interpolation=cv2.INTER_AREA)
     assert _mae(keep, reference) < 2.0
@@ -113,11 +113,13 @@ def test_decode_image_oriented_jpeg_applies_orientation_once(tmp_path):
     assert loader.decode_image(path).shape == (_W, _H, 3)
     with precision_scope('fast'):
         scaled = loader.decode_image(path, scale_factor=0.5)
-    legacy = loader.decode_image(path, scale_factor=0.5)
-    # The reduced decode resizes the stored axes, then the turn happens once.
-    assert scaled.shape == (round(_W * 0.5), round(_H * 0.5), 3)
+    with precision_scope('bit-exact'):
+        legacy = loader.decode_image(path, scale_factor=0.5)
+    # The reduced decode resizes the stored axes, then the turn happens once;
+    # both precision modes truncate to the same target dimensions.
+    assert scaled.shape == (int(_W * 0.5), int(_H * 0.5), 3)
     assert legacy.shape == (int(_W * 0.5), int(_H * 0.5), 3)
-    target = (round(_W * 0.5), round(_H * 0.5))
+    target = (int(_W * 0.5), int(_H * 0.5))
     reference = loader._apply_orientation_value(
         cv2.resize(stored, (target[0], target[1]), interpolation=cv2.INTER_AREA), 6)
     assert _mae(scaled, reference) < 2.0

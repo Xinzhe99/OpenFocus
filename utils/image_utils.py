@@ -1650,7 +1650,7 @@ def _exposure_lut(gain_f, dtype, limit):
     codes = np.arange(65536 if dtype == np.uint16 else 256, dtype=np.float32)
     codes *= gain_f
     np.clip(codes, 0.0, limit, out=codes)
-    return codes.astype(dtype)
+    return np.rint(codes).astype(dtype)
 
 
 def apply_exposure_gain(frame, gain, *, copy=True, out=None, lut=None):
@@ -1738,6 +1738,6 @@ def apply_exposure_gain(frame, gain, *, copy=True, out=None, lut=None):
     if dtype not in (np.uint8, np.uint16):
         return work
     if out is None:
-        return work.astype(dtype)
-    np.copyto(out, work.astype(dtype))
+        return np.rint(work).astype(dtype)  # matches the _exposure_lut rounding
+    np.copyto(out, np.rint(work).astype(dtype))
     return out

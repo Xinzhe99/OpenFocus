@@ -77,6 +77,27 @@ def _band_x_span(band_active, ax0_b, ax1_b, rad, g1_x0, g1_x1, cols):
     hi = max(lo, min(int(idx[-1]) + rad + 1, ax1_b))
     return lo, hi
 
+
+_FUSED_SALIENCY_DTYPES = (np.uint8, np.uint16, np.float32)
+
+
+def _resolve_fused_saliency(img_resize):
+    """The fused C++ saliency+argmax entry point, or ``None``.
+
+    The native engine consumes raw uint8/uint16/float32 frames at full
+    resolution in cache-resident bands -- no full-frame float32 temporaries
+    and no >=16 MP saliency downsample -- and updates the running
+    best-saliency and winner maps in place with the same strict-``>`` tie
+    semantics as the Numba ``argmax_update_rows`` kernel. Resized stacks keep
+    the NumPy path because the engine reads each frame exactly as decoded.
+    """
+    if img_resize is not None:
+        return None
+    from core._native import load_native
+    native = load_native()
+    entry = getattr(native, 'of_gff_fused_saliency_argmax', None) if native is not None else None
+    return entry if callable(entry) else None
+
 def _load_kernels():
     """Load cached Numba kernels when the startup compiler budget allows."""
     from core.resource_policy import ResourceLimitError
@@ -122,6 +143,12 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
 
     out_dtype = fuse_output_dtype(stack_ori)
     kernels = _load_kernels()
+    fused_saliency = _resolve_fused_saliency(img_resize)
+
+    def _fusable_saliency(raw):
+        return (fused_saliency is not None and raw.dtype in _FUSED_SALIENCY_DTYPES
+                and (raw.ndim == 2 or (raw.ndim == 3 and raw.shape[2] in (3, 4)))
+                and raw.flags.c_contiguous)
 
     @carry_warp_accelerator
     def _resolve_raw(index, cancel_fn=None):
@@ -219,12 +246,20 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 fn(row, min(rows, row + 128))
 
         if row_parallel:
-            downsampled = rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS and num_images <= 65535
+            downsampled = (fused_saliency is None and rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS
+                           and num_images <= 65535)
             for k, raw in iter_prefetched_indices(
                 list(range(num_images)), stack_ori, prefetch_slots, scratch, _resolve_raw, should_cancel,
                 progress_callback=progress_callback, progress_offset=0,
                 total_steps=total_steps, total_items=num_images,
             ):
+                if _fusable_saliency(raw):
+                    if best_saliency is None:
+                        best_saliency = create_frame((rows, cols), np.float32)
+                    fused_saliency(raw, best_saliency, max_indices, k)
+                    del raw
+                    check_cancel()
+                    continue
                 sal = _compute_saliency_from_raw(raw, strip_pool)
                 del raw
                 check_cancel()
@@ -249,17 +284,29 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 max_indices[...] = cv2.resize(max_indices_half, (cols, rows), interpolation=cv2.INTER_NEAREST)
                 del max_indices_half
         else:
-            downsampled = rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS and num_images <= 65535
+            downsampled = (fused_saliency is None and rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS
+                           and num_images <= 65535)
+
+            def _pass1_item(idx):
+                raw = _resolve_raw(idx)
+                if _fusable_saliency(raw):
+                    return None, raw
+                return _compute_saliency_from_raw(raw, None), None
+
             with concurrent.futures.ThreadPoolExecutor(max_workers=frame_workers) as executor:
                 for start in range(0, num_images, frame_workers):
                     check_cancel()
                     stop = min(num_images, start + frame_workers)
-                    for k, sal in zip(range(start, stop), executor.map(
-                            partial(run_with_scratch, scratch,
-                                    lambda idx: _compute_saliency_from_raw(_resolve_raw(idx), None)),
+                    for k, (sal, raw) in zip(range(start, stop), executor.map(
+                            partial(run_with_scratch, scratch, _pass1_item),
                             range(start, stop))):
                         check_cancel()
-                        if downsampled and best_saliency is None:
+                        if raw is not None:
+                            if best_saliency is None:
+                                best_saliency = create_frame((rows, cols), np.float32)
+                            fused_saliency(raw, best_saliency, max_indices, k)
+                            del raw
+                        elif downsampled and best_saliency is None:
                             best_saliency = store_frame(sal)
                             max_indices_half = np.zeros((rows // 2, cols // 2), np.uint16)
                         elif best_saliency is None:

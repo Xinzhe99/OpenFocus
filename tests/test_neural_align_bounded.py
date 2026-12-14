@@ -5,6 +5,7 @@ and memory bound for pre-scaled (load scale below 1.0) stacks, sub-pixel
 alignment accuracy on a scaled JPEG stack, and the bounded staging invariants
 shared by the neural StackMFF back-ends.
 """
+import os
 from types import SimpleNamespace
 
 import cv2
@@ -111,9 +112,10 @@ def test_jpeg_proxy_decode_peak_is_bounded(tmp_path, monkeypatch):
     alignment.estimate_alignment_plan(frames, reference_frame=1)
 
     est_h, est_w, decode_peak = captured[0]
-    # The plan is sized for the DCT proxy, never the full-resolution raster.
+    # The plan is sized for the DCT proxy plus its encoded file buffer, never
+    # the full-resolution raster.
     assert (est_h, est_w) == alignment._jpeg_dct_proxy_dims(frames[0], 2)
-    assert decode_peak == est_h * est_w * 3 * 2
+    assert decode_peak == os.path.getsize(frames[0].path) + est_h * est_w * 3 * 2
     assert decode_peak < alignment._decode_bytes(frames[0])
 
 

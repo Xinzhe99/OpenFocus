@@ -223,7 +223,7 @@ def _source_staging_bytes(frame, shape):
     staging = _source_staging_bytes_common(frame, resized, int(shape[0]) * int(shape[1]) * 12)
     if not resized and not isinstance(frame, np.ndarray):
         from core.source_frames import ProcessedFrame
-        if type(frame) is ProcessedFrame:
+        if isinstance(frame, ProcessedFrame):
             # Processed wrappers (crops, scaled previews) can materialize
             # the processed array and a packing copy for upload beside the
             # parent decode estimate the resolution carries.

@@ -180,6 +180,10 @@ def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: boo
     source, ops = chain
     if max(int(source.shape[0]), int(source.shape[1])) < _PROXY_MIN_EDGE:
         return None
+    if any(kind not in ('crop', 'exposure') for kind, _payload, _shape in ops):
+        # A warp, alignment, or translation op changes pixel geometry the flat
+        # thumbnail cannot replay; the caller falls back to warped measurement.
+        return None
     _check_cancel(should_cancel)
     thumbnail = _decode_reduced_thumbnail(source.path)
     _check_cancel(should_cancel)

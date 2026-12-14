@@ -81,8 +81,13 @@ def guided_resources(height, width, parameters, frames):
 
 
 def gfg_resources(height, width, parameters, frames):
-    """GFG/FGF: spill-backed AFM accumulators plus a band-streamed resident window."""
-    fixed = min(height, 512) * width * 24 + min(height * width * 8, 64 * 1024 * 1024)
+    """GFG/FGF: a full-resolution working frame plus a capped band-resident window.
+
+    The AFM accumulators stay spill-backed; the fixed window reserves one
+    full-resolution frame working set (12 bytes/pixel) plus the band buffer so
+    large stacks such as 8K GFG do not under-reserve.
+    """
+    fixed = height * width * 12 + min(height * width * 8, 64 * 1024 * 1024)
     return fixed, height * width * 12
 
 

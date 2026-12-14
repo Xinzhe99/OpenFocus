@@ -197,9 +197,27 @@ def test_direct_bases_exclude_same_newer_draft_and_unrelated_beta():
     releases = [pub('v2.0.2'), pub('v2.0.0'), pub('v1.99.0'), pub('v2.0.1', draft=True),
                 pub('v2.0.1-beta.2', True), pub('v2.0.1-beta.3', True), pub('v2.0.1-beta.10', True),
                 pub('v2.0.0-beta.20', True), pub('v2.0.1-beta.11')]
-    assert publisher.select_delta_bases(releases, 'v2.0.1-beta.3', 'v2.0.0') == ['v2.0.0', 'v2.0.1-beta.2']
-    assert publisher.select_delta_bases(releases, 'v2.0.1', 'v2.0.0') == ['v2.0.0', 'v2.0.1-beta.10']
+    # Stables arrive newest first; the newest same-version beta rides along.
+    assert publisher.select_delta_bases(releases, 'v2.0.1-beta.3', 'v2.0.0') == [
+        'v2.0.0', 'v1.99.0', 'v2.0.1-beta.2']
+    assert publisher.select_delta_bases(releases, 'v2.0.1', 'v2.0.0') == ['v2.0.0', 'v1.99.0', 'v2.0.1-beta.10']
     assert publisher.select_delta_bases(releases, 'v2.0.0-preview.45', 'v2.0.0') == ['v2.0.0']
+
+
+def test_select_delta_bases_covers_five_recent_stables_newest_first():
+    def pub(tag, pre=False, draft=False):
+        return dict(tag_name=tag, prerelease=pre, draft=draft)
+
+    releases = [pub(f'v2.1.{minor}') for minor in (8, 7, 6, 5, 4, 3, 2)]
+    releases += [pub('v2.0.9'), pub('v2.1.9', draft=True), pub('v2.1.9-beta.4', True)]
+    bases = publisher.select_delta_bases(releases, 'v2.1.9', 'v2.0.0')
+    # The five most recent published stables, newest first, drop the older
+    # versions, and the same-version beta is appended last.
+    assert bases == ['v2.1.8', 'v2.1.7', 'v2.1.6', 'v2.1.5', 'v2.1.4', 'v2.1.9-beta.4']
+    assert publisher.RECENT_DELTA_BASE_COUNT == 5
+    assert publisher.REQUIRED_DELTA_BASES['v2.1.9'] == 'v2.1.8'
+    assert publisher.select_delta_bases(releases, 'v2.1.9', 'v2.0.0', max_stable=2) == [
+        'v2.1.8', 'v2.1.7', 'v2.1.9-beta.4']
 
 
 def test_downloaded_split_base_uses_github_digests_and_skips_setup(tmp_path, monkeypatch):

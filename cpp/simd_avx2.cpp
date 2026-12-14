@@ -1909,7 +1909,9 @@ void exposure_gain_u16_row_avx2(
         const __m256i u = _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(sr + i)));
         __m256 v = _mm256_mul_ps(_mm256_cvtepi32_ps(u), v_gain);
         v = _mm256_min_ps(_mm256_max_ps(v, v_zero), v_limit);
-        __m256i qi = _mm256_cvttps_epi32(v);
+        // cvtps rounds to nearest even, matching the scalar nearbyintf tail
+        // and the Python _exposure_lut tier.
+        __m256i qi = _mm256_cvtps_epi32(v);
         qi = _mm256_sub_epi32(qi, v_32768);
         __m256i p16 = _mm256_packs_epi32(qi, qi);
         p16 = _mm256_permute4x64_epi64(p16, 0xD8);
@@ -1918,7 +1920,7 @@ void exposure_gain_u16_row_avx2(
     }
     for (; i < elems; ++i) {
         const float v = std::clamp(static_cast<float>(sr[i]) * gain, 0.0f, limit);
-        dr[i] = static_cast<uint16_t>(static_cast<int32_t>(v));
+        dr[i] = static_cast<uint16_t>(std::nearbyintf(v));
     }
 }
 
@@ -1934,7 +1936,7 @@ void exposure_gain_u8_row_avx2(
         const __m256i u = _mm256_cvtepu8_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(sr + i)));
         __m256 v = _mm256_mul_ps(_mm256_cvtepi32_ps(u), v_gain);
         v = _mm256_min_ps(_mm256_max_ps(v, v_zero), v_limit);
-        __m256i qi = _mm256_cvttps_epi32(v);
+        __m256i qi = _mm256_cvtps_epi32(v);
         __m256i p16 = _mm256_packs_epi32(qi, qi);
         p16 = _mm256_permute4x64_epi64(p16, 0xD8);
         __m128i p8 = _mm_packus_epi16(_mm256_castsi256_si128(p16), _mm256_castsi256_si128(p16));
@@ -1942,7 +1944,7 @@ void exposure_gain_u8_row_avx2(
     }
     for (; i < elems; ++i) {
         const float v = std::clamp(static_cast<float>(sr[i]) * gain, 0.0f, limit);
-        dr[i] = static_cast<uint8_t>(static_cast<int32_t>(v));
+        dr[i] = static_cast<uint8_t>(std::nearbyintf(v));
     }
 }
 

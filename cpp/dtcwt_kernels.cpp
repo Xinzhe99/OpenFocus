@@ -1319,7 +1319,7 @@ void levelk_select_sparse_rows(const ArrayView& lolo, const ArrayView& lo_full, 
 // nanobind wrappers (views extracted, then the GIL is released)
 // ---------------------------------------------------------------------------
 
-void of_dtcwt_vote_rows_py(ConstAnyCpuArray labels, ConstAnyCpuArray output, int64_t start,
+void of_dtcwt_vote_rows_py(ConstAnyCpuArray labels, AnyCpuArray output, int64_t start,
                            int64_t stop) {
     const auto lv = make_array_view(labels);
     const auto ov = make_array_view(output);

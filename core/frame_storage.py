@@ -822,7 +822,11 @@ def _track_released_bytes(size):
         if _released_pages < _TRIM_BYTES:
             return
         _released_pages = 0
-    trim_working_set()
+    if not trim_working_set():
+        # Rate-limited or unsupported: keep the chunk as debt so the next
+        # tracked release re-attempts the trim once the interval has passed.
+        with _trim_lock:
+            _released_pages += size
 
 def release_frame_pages(frame) -> bool:
     """Advise the OS that a disk-backed frame's mapped pages can be reclaimed now.
@@ -864,7 +868,7 @@ def _trim_windows() -> bool:
 
 def _trim_linux() -> bool:
     import ctypes
-    libc = ctypes.CDLL('libc.so.6')
+    libc = ctypes.CDLL(None)  # the process-global symbol namespace
     trim = libc.malloc_trim
     trim.argtypes = [ctypes.c_void_p]
     trim.restype = ctypes.c_int

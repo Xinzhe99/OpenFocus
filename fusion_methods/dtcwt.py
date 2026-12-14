@@ -379,10 +379,15 @@ def _apply_legacy_pyr(pyr, decisions, idx: int, w_i, fused_hi, lp, nlevels: int,
 
 
 def _write_reconstructed(fused_img, rec, h: int, w: int, ch: int, all_gray: bool, should_cancel):
+    # The uint8 exit rounds to nearest (a constant stack must not floor a level
+    # below); the float32 [0, 255] exit for uint16 stacks keeps full precision.
+    u8_exit = fused_img.dtype == np.uint8
     for start in range(0, h, 128):
         check_cancel(should_cancel)
         rows = slice(start, min(h, start + 128))
         vals = np.clip(rec[rows, :w] * 255.0, 0, 255)
+        if u8_exit:
+            vals = np.rint(vals)
         if all_gray:
             for c in range(3):
                 fused_img[rows, :, c] = vals

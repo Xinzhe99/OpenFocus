@@ -343,6 +343,8 @@ class ExactPerspectiveGpu:
         width, height = dsize
         x0, y0, rw, rh = region if region is not None else (0, 0, width, height)
         channels = image.shape[2] if image.ndim == 3 else 1
+        if isinstance(gains, tuple) and channels != 3:
+            raise ValueError('BGR 3-tuple exposure_gain requires a 3-channel image')
         if (self._disabled or image.dtype not in (np.uint8, np.uint16) or image.ndim not in (2, 3)
                 or channels not in (1, 3, 4) or not image.flags.c_contiguous or (bgr_rev and channels != 3)
                 or rw * rh < _MIN_PIXELS or max(width, height, rw, rh, *image.shape[:2]) > _MAX_SIDE

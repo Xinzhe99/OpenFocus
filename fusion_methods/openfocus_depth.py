@@ -192,7 +192,9 @@ def _half_jpeg_source(frame):
             or source._jpeg_single_scan is not True
             or os.path.splitext(source.path)[1].lower() not in _JPEG_EXTENSIONS):
         return None
-    return source, tuple(ops)
+    # The chain unwinds outermost-first; reverse it so apply_proxy_geometry_ops
+    # replays the geometry in forward application order.
+    return source, tuple(reversed(ops))
 
 
 def _half_jpeg_pass_eligible(frame):
@@ -208,13 +210,15 @@ def _half_jpeg_pass_eligible(frame):
 def _try_resolve_half_jpeg_gray(frame, target_hw, should_cancel):
     """Half-resolution uint16 luma decoded straight from a large single-scan JPEG.
 
-    Reads the file with an ``IMREAD_REDUCED_*_2`` DCT-scaled decode (roughly an
-    order of magnitude less RAM than a full 8K decode), replays geometry-only
-    alignment operations at proxy scale, and returns luma of shape ``target_hw``
-    in the 0..65535 depth domain. Any frame that does not meet the fast-path
-    contract (bit-exact precision, non-JPEG or pixel-altered sources, cached
-    pixels, pending GPU alignment) yields ``None`` so the caller falls through
-    to the exact full-resolution path.
+    Reads the file with an ``IMREAD_REDUCED_COLOR_2`` DCT-scaled decode (roughly
+    an order of magnitude less RAM than a full 8K decode) and grays as
+    ``(R+G+B) * 85`` -- the decoder's own gray conversion applies ITU-R BT.601
+    weights and diverges from full-resolution OpenFocus B on chromatic pixels --
+    replays geometry-only alignment operations at proxy scale, and returns luma
+    of shape ``target_hw`` in the 0..65535 depth domain. Any frame that does not
+    meet the fast-path contract (bit-exact precision, non-JPEG or pixel-altered
+    sources, cached pixels, pending GPU alignment) yields ``None`` so the caller
+    falls through to the exact full-resolution path.
     """
     from core.precision import BIT_EXACT, precision_mode
 
@@ -238,12 +242,11 @@ def _try_resolve_half_jpeg_gray(frame, target_hw, should_cancel):
 
     target = (max(1, int(target_hw[0])), max(1, int(target_hw[1])))
     _check_cancel(should_cancel)
-    needs_color = any(kind == 'exposure' for kind, _payload, _shape in ops)
-    flag = cv2.IMREAD_REDUCED_COLOR_2 if needs_color else cv2.IMREAD_REDUCED_GRAYSCALE_2
     source.validate_source()
     with open(source.path, 'rb') as stream:
         raw = stream.read(os.fstat(stream.fileno()).st_size)
-    image = cv2.imdecode(np.frombuffer(raw, np.uint8), flag | cv2.IMREAD_IGNORE_ORIENTATION)
+    image = cv2.imdecode(np.frombuffer(raw, np.uint8),
+                         cv2.IMREAD_REDUCED_COLOR_2 | cv2.IMREAD_IGNORE_ORIENTATION)
     del raw
     _check_cancel(should_cancel)
     if image is None:
@@ -258,14 +261,9 @@ def _try_resolve_half_jpeg_gray(frame, target_hw, should_cancel):
         image = apply_proxy_geometry_ops(image, source.shape, ops, should_cancel=should_cancel)
         if image is None or image.dtype != np.uint8:
             return None
-    if image.ndim == 2:
-        if image.shape != target:
-            image = cv2.resize(image, (target[1], target[0]), interpolation=cv2.INTER_AREA)
-        gray = image.astype(np.uint16) << 8
-    else:
-        gray = (image[:, :, :3].sum(axis=2, dtype=np.int32) * 85).astype(np.uint16)
-        if gray.shape != target:
-            gray = cv2.resize(gray, (target[1], target[0]), interpolation=cv2.INTER_AREA)
+    gray = (image[:, :, :3].sum(axis=2, dtype=np.int32) * 85).astype(np.uint16)
+    if gray.shape != target:
+        gray = cv2.resize(gray, (target[1], target[0]), interpolation=cv2.INTER_AREA)
     return np.ascontiguousarray(gray, dtype=np.uint16)
 
 

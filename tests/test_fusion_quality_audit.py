@@ -4,15 +4,12 @@ Every fusion pipeline (OpenFocus A/B/C, guided filter, GFG-FGF, DCT, DTCWT) is
 checked for the invariants that the audit verified across CPU, the compiled
 kernels, and OpenCL:
 
-* constant-level fidelity, including the two documented systematic shifts:
-  OpenFocus A exits through ``output_codes(..., e37=True)`` which subtracts one
-  level from uint8 outputs, and DTCWT truncates (floors) its uint8 exit instead
-  of rounding;
+* constant-level fidelity: every pipeline rounds its uint8 exit, so constant
+  stacks preserve their levels exactly;
 * the uint16 -> float32 [0, 255] output domain shared by every pipeline and the
   exact ``quantize_fuse_output`` round trip back to uint16;
-* parameter effectivity for every declared parameter, including the
-  intentionally inert ``smoothing`` slider of OpenFocus A (its UI hint states
-  "this setting has no effect");
+* parameter effectivity for every declared parameter, including the spatial
+  ``smoothing`` slider of OpenFocus A, whose response path smooths with it;
 * dark-shadow fidelity on a synthetic bright-bokeh stress stack: hard-selection
   pipelines must not lift dark regions, blending pipelines stay bounded;
 * CPU vs OpenCL parity (bit-exact for the OpenFocus family, tolerance-bounded
@@ -34,8 +31,6 @@ from core.multi_focus_fusion import MultiFocusFusion  # noqa: E402
 
 ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter',
               'gfgfgf', 'dct', 'dtcwt')
-# Pipelines whose exit quantization is documented to shift or truncate levels.
-LOSSY_EXIT = {'openfocus_a', 'dtcwt'}
 HARD_SELECTION = ('openfocus_c', 'gfgfgf', 'dct')
 BLENDING = ('openfocus_a', 'openfocus_b', 'guided_filter', 'dtcwt')
 
@@ -133,18 +128,10 @@ def test_constant_stack_preserves_levels(algorithm):
     frames = [np.full((32, 32, 3), color, np.uint8) for _ in range(3)]
     out = _fuse(algorithm, frames)
     assert out.dtype == np.uint8 and out.shape == (32, 32, 3)
-    center = out[16, 16].astype(np.int64)
-    if algorithm in LOSSY_EXIT:
-        # OpenFocus A applies the E-37 one-level shift on uint8 exits and DTCWT
-        # truncates its reconstruction; both stay within one level of source.
-        assert np.all(np.abs(center - np.array(color)) <= 1)
-    else:
-        assert np.array_equal(center, np.array(color))
+    np.testing.assert_array_equal(out[16, 16], np.array(color))
     bright_frames = [np.full((32, 32, 3), (240, 245, 250), np.uint8) for _ in range(3)]
     out_bright = _fuse(algorithm, bright_frames)
-    center_bright = out_bright[16, 16].astype(np.int64)
-    bound = 1 if algorithm in LOSSY_EXIT else 0
-    assert np.all(np.abs(center_bright - np.array([240, 245, 250])) <= bound)
+    np.testing.assert_array_equal(out_bright[16, 16], np.array([240, 245, 250]))
 
 
 @pytest.mark.parametrize('algorithm', ALGORITHMS)
@@ -166,17 +153,9 @@ def test_uint16_domain_and_quantize_roundtrip(algorithm):
 # ---------------------------------------------------------------- parameters
 
 
-def test_openfocus_a_smoothing_slider_is_inert():
-    # Declared for openfocus_a but intentionally unused by its kernels; the UI
-    # hint (label_of_smoothing_a_hint) documents "this setting has no effect".
-    frames = _noisy_stack(6, 64, 64, np.uint8, 17)
-    low = _fuse('openfocus_a', frames, smoothing=0.0)
-    high = _fuse('openfocus_a', frames, smoothing=8.0)
-    assert np.array_equal(low, high)
-
-
 @pytest.mark.parametrize('algorithm,param,low,high', [
     ('openfocus_a', 'radius', 2, 20),
+    ('openfocus_a', 'smoothing', 0.0, 8.0),
     ('openfocus_b', 'radius', 2, 20),
     ('openfocus_b', 'smoothing', 0.0, 34.0),
     ('openfocus_b', 'feather', 0, 10),
@@ -258,7 +237,13 @@ def test_cpu_gpu_parity_uint16_and_gray(algorithm):
     from fusion_methods import _openfocus_gpu
     stack16 = [frame.astype(np.uint16) * 257 for frame in _noisy_stack(4, 64, 64, np.uint8, 41)]
     cpu16, gpu16 = _fuse(algorithm, stack16), _fuse(algorithm, stack16, use_gpu=True)
-    assert np.array_equal(cpu16, gpu16), f'{algorithm} uint16 CPU/OpenCL divergence'
+    if algorithm == 'openfocus_a':
+        # The fixed A exits uint16 stacks through the float32 [0, 255] domain;
+        # its NumPy response mirror may differ from the OpenCL kernels by a few
+        # float32 ulps.
+        np.testing.assert_allclose(cpu16, gpu16, rtol=1e-5, atol=1e-3)
+    else:
+        assert np.array_equal(cpu16, gpu16), f'{algorithm} uint16 CPU/OpenCL divergence'
     gray = [frame[:, :, 0] for frame in _noisy_stack(4, 64, 64, np.uint8, 43)]
     cpu_gray = _fuse(algorithm, gray)
     gpu_gray = _fuse(algorithm, gray, use_gpu=True)
@@ -326,7 +311,8 @@ def test_exposure_gain_identity_and_clipping():
     lut = _exposure_lut(2.0, np.uint8, 255.0)
     assert int(lut[200]) == 255 and int(lut[255]) == 255
     half = _exposure_lut(0.5, np.uint8, 255.0)
-    assert int(half[0]) == 0  # the LUT floors; documented truncation bias
+    assert int(half[0]) == 0  # black stays black under the halving LUT
+    assert int(_exposure_lut(0.75, np.uint8, 255.0)[34]) == 26  # 25.5 rounds half-to-even, never floors
     boosted = apply_exposure_gain(np.zeros((8, 8, 3), np.uint8), 3.0)
     assert int(boosted.max()) == 0  # multiplicative gain never lifts black
     clipped = apply_exposure_gain(np.full((8, 8, 3), 220, np.uint8), (1.3, 1.15, 1.05))

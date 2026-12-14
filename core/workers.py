@@ -873,7 +873,7 @@ class RenderWorker(_BaseWorker):
                 else PERSPECTIVE_PLAN_BACKEND)
         if self._defer_warps:
             identity.update(downscale_width=self.reg_downscale_width, scale_factor=request.get('scale_factor', 1.0),
-                            frame_shape=request.get('frame_shape'), brightness_reference='last' if self.exposure_match else 'first')
+                            frame_shape=request.get('frame_shape'))
             request['identity'], self._cache_identity_prepared = identity, True
             return
         request['align_options'] = self.alignment
