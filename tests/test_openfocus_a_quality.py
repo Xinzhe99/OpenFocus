@@ -23,6 +23,8 @@ def use_gpu(request):
 
 
 def _fuse(frames, use_gpu, **kwargs):
+    if use_gpu and not _gpu_available():
+        pytest.skip('No OpenCL GPU is available')
     devices = []
     out = openfocus_a_impl(frames, thread_count=1, use_gpu=use_gpu,
                            device_callback=devices.append, **kwargs)
