@@ -159,41 +159,21 @@ def _a_gray_f32(frame):
 def _a_down2_f32(gray):
     """Exact 2x2 box downsample with edge clamping, mirroring the GPU kernel."""
     height, width = gray.shape
-    shape = ((height + 1) // 2, (width + 1) // 2)
-    rows = (np.arange(shape[0]) * 2, np.minimum(np.arange(shape[0]) * 2 + 1, height - 1))
-    columns = (np.arange(shape[1]) * 2, np.minimum(np.arange(shape[1]) * 2 + 1, width - 1))
-    result = np.empty(shape, np.float32)
-    result[...] = (gray[np.ix_(rows[0], columns[0])] + gray[np.ix_(rows[0], columns[1])]
-                   + gray[np.ix_(rows[1], columns[0])] + gray[np.ix_(rows[1], columns[1])]) * np.float32(0.25)
-    return result
+    pad_y, pad_x = height & 1, width & 1
+    src = np.pad(gray, ((0, pad_y), (0, pad_x)), mode='edge') if (pad_y or pad_x) else gray
+    out = np.add(src[0::2, 0::2], src[0::2, 1::2], dtype=np.float32)
+    out += src[1::2, 0::2]
+    out += src[1::2, 1::2]
+    out *= np.float32(0.25)
+    return out
 
 
 def _a_bilinear_up(plane, shape):
     """Center-aligned bilinear resample mirroring the GPU expand kernels."""
-    plane_height, plane_width = plane.shape
     height, width = shape
-    result = np.empty(shape, np.float32)
-    scale_x = np.float32(plane_width) / np.float32(width)
-    source_x = np.clip((np.arange(width, dtype=np.float32) + np.float32(0.5)) * scale_x
-                       - np.float32(0.5), np.float32(0.0), np.float32(plane_width - 1))
-    x0 = np.floor(source_x)
-    fx = source_x - x0
-    x0 = x0.astype(np.intp)
-    x1 = np.minimum(x0 + 1, plane_width - 1)
-    scale_y = np.float32(plane_height) / np.float32(height)
-    source_y = np.clip((np.arange(height, dtype=np.float32) + np.float32(0.5)) * scale_y
-                       - np.float32(0.5), np.float32(0.0), np.float32(plane_height - 1))
-    y0 = np.floor(source_y)
-    fy = source_y - y0
-    y0 = y0.astype(np.intp)
-    y1 = np.minimum(y0 + 1, plane_height - 1)
-    one = np.float32(1.0)
-    wx0, wx1 = (one - fx)[None, :], fx[None, :]
-    wy0, wy1 = (one - fy)[:, None], fy[:, None]
-    top = plane[np.ix_(y0, x0)] * wx0 + plane[np.ix_(y0, x1)] * wx1
-    bottom = plane[np.ix_(y1, x0)] * wx0 + plane[np.ix_(y1, x1)] * wx1
-    result[...] = top * wy0 + bottom * wy1
-    return result
+    if plane.shape == (height, width):
+        return plane.copy()
+    return cv2.resize(plane, (width, height), interpolation=cv2.INTER_LINEAR)
 
 
 def _weber_burt_response(gray, radius, blend_smoothing, should_cancel, check_cancel):
@@ -629,8 +609,8 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     accum = factory(frame.shape, np.float32)
                 if frame.shape != accum.shape:
                     raise ValueError("OpenFocus A requires frames with matching shapes")
-                for start in range(0, frame.shape[0], 128):
-                    accumulate(start, min(start + 128, frame.shape[0]), frame, score, index == 0)
+                run_bands(frame.shape[0], 128, lambda s, e, _f=frame, _sc=score, _first=(index == 0): accumulate(s, e, _f, _sc, _first),
+                          scratch_bytes=min(128, frame.shape[0]) * frame.shape[1] * 32)
                 if live_preview is not None:
                     _check_cancel(should_cancel)
                     if live_preview.ready() and live_preview.publishes_rgb:
