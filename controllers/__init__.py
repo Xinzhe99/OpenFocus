@@ -1,10 +1,15 @@
-from controllers.source_manager import SourceManager
-from controllers.render_manager import RenderManager
-from controllers.export_manager import ExportManager
-from controllers.label_manager import LabelManager
-from controllers.output_manager import OutputManager
-from controllers.transform_manager import TransformManager
-from controllers.batch_manager import BatchManager
+"""Controller facade: manager classes resolve on first attribute use to keep startup light."""
+from importlib import import_module
+
+_EXPORTS = {
+    'SourceManager': ('controllers.source_manager', 'SourceManager'),
+    'RenderManager': ('controllers.render_manager', 'RenderManager'),
+    'ExportManager': ('controllers.export_manager', 'ExportManager'),
+    'LabelManager': ('controllers.label_manager', 'LabelManager'),
+    'OutputManager': ('controllers.output_manager', 'OutputManager'),
+    'TransformManager': ('controllers.transform_manager', 'TransformManager'),
+    'BatchManager': ('controllers.batch_manager', 'BatchManager'),
+}
 
 __all__ = [
     'SourceManager',
@@ -15,3 +20,17 @@ __all__ = [
     'TransformManager',
     'BatchManager',
 ]
+
+
+def __getattr__(name):
+    try:
+        module, attribute = _EXPORTS[name]
+    except KeyError:
+        raise AttributeError(name) from None
+    value = getattr(import_module(module), attribute)
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(__all__)

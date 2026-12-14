@@ -20,12 +20,11 @@ try:
 except ImportError:
     PIL_AVAILABLE = False
 
-try:
-    from pillow_heif import register_heif_opener
-    register_heif_opener()
-    HEIF_AVAILABLE = True
-except ImportError:
-    HEIF_AVAILABLE = False
+HEIF_AVAILABLE = __import__("importlib.util", fromlist=["find_spec"]).find_spec("pillow_heif") is not None
+def _heif_gate(path):  # side effect: register pillow-heif's PIL opener once, before the first .heic/.heif read
+    if not globals().get("_HEIF_OPENER_READY") and os.path.splitext(os.fspath(path))[1].lower() in ('.heic', '.heif'):
+        from pillow_heif import register_heif_opener
+        register_heif_opener(); globals()["_HEIF_OPENER_READY"] = True
 
 try:
     import rawpy
@@ -124,7 +123,7 @@ def _is_dng_tiff(path):
 
 
 def is_raw_source(path):
-    return os.path.splitext(os.fspath(path))[1].lower() in RAW_FORMATS or _is_dng_tiff(path)
+    return _heif_gate(path) or os.path.splitext(os.fspath(path))[1].lower() in RAW_FORMATS or _is_dng_tiff(path)
 
 
 def tiff_source_pages(tif):

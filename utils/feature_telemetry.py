@@ -14,19 +14,29 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Callable, Iterable, Mapping
-import urllib.error
-import urllib.parse
-import urllib.request
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
+
+if TYPE_CHECKING:
+    import urllib.request
 
 from constants import APP_VERSION, app_display_version
-from utils._http_client import LOOPBACK_HOSTS, detect_platform, user_agent
 from utils.logging_setup import get_logger
-from utils.tls import open_url
 
-_ORIG_OPEN_URL = open_url
 _logger = get_logger(__name__)
 _THREAD_LOCAL = threading.local()
+
+
+def __getattr__(name):
+    """Expose the transport seams (``open_url``, ``urllib``) lazily; import stays network-free."""
+    if name == "open_url":
+        from utils.tls import open_url as value
+    elif name == "urllib":
+        import urllib.request
+        value = urllib
+    else:
+        raise AttributeError(name)
+    globals()[name] = value
+    return value
 
 
 class _SendCancelled(Exception):
@@ -401,6 +411,9 @@ def normalize_event(
 
 
 def _resolve_base_url(base_url: str | None = None) -> str:
+    import urllib.parse
+    from utils._http_client import LOOPBACK_HOSTS
+
     candidate = base_url or (os.environ.get("OPENFOCUS_ACCOUNT_BASE_URL") or "").strip()
     if not candidate:
         try:
@@ -451,15 +464,17 @@ def _record_status_cooldown(status: Any, headers: Any) -> None:
 
 def _open_with_tls_guard(request: urllib.request.Request, *, timeout: float,
                          should_send: Callable[[], bool] | None) -> Any:
+    import urllib.request
     from utils import tls as _tls
 
     def _guard() -> None:
         if _send_aborted(should_send):
             raise _SendCancelled()
 
-    if open_url is not _ORIG_OPEN_URL or _tls.open_url is not _ORIG_OPEN_URL:
+    sender = globals().get("open_url", _tls.open_url)
+    if sender is not _tls.open_url:
         _guard()
-        return open_url(urllib.request.urlopen, request, timeout=timeout)
+        return sender(urllib.request.urlopen, request, timeout=timeout)
     raw = urllib.request.getproxies()
     routes = _tls._proxy_routes(raw)
     if ("all" in raw or "socks" in raw
@@ -474,6 +489,10 @@ def _open_with_tls_guard(request: urllib.request.Request, *, timeout: float,
 
 def _send(payload: Mapping[str, Any], *, base_url: str | None = None, timeout: float = TELEMETRY_HTTP_TIMEOUT_SECONDS,
           should_send: Callable[[], bool] | None = None) -> bool:
+    import urllib.error
+    import urllib.request
+    from utils._http_client import user_agent
+
     _THREAD_LOCAL.last_send = None
     if _send_aborted(should_send):
         return False
@@ -611,6 +630,8 @@ def _read_enabled_from_ini_candidates() -> bool:
 def build_batches(events: list[dict[str, Any]], *, app_version: str | None = None,
                   platform_name: str | None = None, max_events: int = TELEMETRY_MAX_EVENTS_PER_BATCH,
                   max_body_bytes: int = TELEMETRY_MAX_BODY_BYTES) -> list[dict[str, Any]]:
+    from utils._http_client import detect_platform
+
     plat = platform_name if platform_name is not None else detect_platform()
     if plat not in ALLOWED_PLATFORMS:
         return []
@@ -660,6 +681,8 @@ class FeatureTelemetry:
         enabled: bool | None = None, platform_provider: Callable[[], str | None] | None = None,
         version_provider: Callable[[], str] | None = None, clock: Callable[[], float] | None = None,
     ) -> None:
+        from utils._http_client import detect_platform
+
         self._lock = threading.Lock()
         self._state_cond = threading.Condition(self._lock)
         self._sender, self._base_url = sender, base_url
