@@ -40,6 +40,10 @@ added, so pruning never breaks ``tools/verify_frozen_resources.py`` or
   OpenCL driver compiles them, stray-source pruning never enters a pyopencl
   directory, and ``packaging/runtime_resources.json`` includes plus
   LICENSE/NOTICE/COPYING files always survive.
+* ``numba`` and ``llvmlite`` are excluded from every PyInstaller build:
+  the runtime surface is pure C++/NumPy. Any stray ``numba``/``llvmlite``
+  package tree or ``numba-*.dist-info``/``llvmlite-*.dist-info`` metadata
+  directory the analysis drags back in is pruned as ``numba-runtime``.
 """
 from __future__ import annotations
 
@@ -62,6 +66,7 @@ CATEGORIES = (
     "qt-translations",
     "qt-unused-modules",
     "scipy-subpackages",
+    "numba-runtime",
     "stray-dev-files",
 )
 
@@ -118,6 +123,12 @@ SCIPY_PRUNE_PACKAGES = frozenset({
     "stats", "interpolate", "integrate", "signal", "cluster",
     "odr", "datasets", "io", "misc",
 })
+
+# numba/llvmlite package directories and the dist-info metadata directories
+# that may accompany them. Both are build-time PyInstaller exclusions; the
+# pruner removes them at any depth in case an analysis hook pulls them in.
+NUMBA_RUNTIME_DIRS = frozenset({"numba", "llvmlite"})
+NUMBA_RUNTIME_DIST_INFO_PREFIXES = ("numba-", "llvmlite-")
 
 # Source/debug leftovers no runtime code path can load.
 STRAY_DEV_SUFFIXES = (".pdb", ".a", ".lib", ".h", ".hpp", ".pxd", ".pyx", ".c", ".cpp")
@@ -194,6 +205,15 @@ def _stem_protected(stem: str, platform: str) -> bool:
     return stem.startswith(prefixes)
 
 
+def _is_numba_runtime_dir(name: str) -> bool:
+    """True for a numba/llvmlite package or dist-info directory basename."""
+    lower = name.lower()
+    if lower in NUMBA_RUNTIME_DIRS:
+        return True
+    return (lower.endswith(".dist-info")
+            and lower.startswith(NUMBA_RUNTIME_DIST_INFO_PREFIXES))
+
+
 def _qm_locale_supported(name: str) -> bool:
     """True when a ``*.qm`` catalog belongs to a language OpenFocus ships."""
     segments = name[:-3].split("_")
@@ -242,6 +262,8 @@ def collect_removals(root: Path, platform: str):
                 subtree_dirs.append((child, "scipy-subpackages"))
             elif name in QT_UNUSED_PLUGIN_CATEGORIES and current.name == "plugins":
                 subtree_dirs.append((child, "qt-unused-modules"))
+            elif _is_numba_runtime_dir(name):
+                subtree_dirs.append((child, "numba-runtime"))
             else:
                 kept.append(name)
         dirnames[:] = kept

@@ -123,6 +123,8 @@ jobs:
             --exclude-module tkinter `
             --exclude-module IPython `
             --exclude-module pytest `
+            --exclude-module numba `
+            --exclude-module llvmlite `
             --exclude-module PyQt6.QtWebEngineCore `
             --exclude-module PyQt6.Qt3DCore `
             --exclude-module PyQt6.QtMultimedia `
@@ -420,6 +422,8 @@ jobs:
             --exclude-module tkinter \
             --exclude-module IPython \
             --exclude-module pytest \
+            --exclude-module numba \
+            --exclude-module llvmlite \
             --exclude-module PyQt6.QtWebEngineCore \
             --exclude-module PyQt6.Qt3DCore \
             --exclude-module PyQt6.QtMultimedia \
@@ -599,6 +603,7 @@ jobs:
             --exclude-module imageio_ffmpeg \
             --exclude-module torch --exclude-module matplotlib --exclude-module tkinter \
             --exclude-module IPython --exclude-module pytest \
+            --exclude-module numba --exclude-module llvmlite \
             --exclude-module PyQt6.QtWebEngineCore --exclude-module PyQt6.Qt3DCore \
             --exclude-module PyQt6.QtMultimedia --exclude-module PyQt6.QtBluetooth \
             --exclude-module PyQt6.QtDesigner --exclude-module PyQt6.QtQuick \

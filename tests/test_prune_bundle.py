@@ -186,6 +186,17 @@ def _build_bundle(tmp_path: Path, platform: str):
         _write(scipy_dir / dead / "__init__.py")
         _write(scipy_dir / dead / "module.py")
 
+    # numba/llvmlite are build-time exclusions; stray package trees and
+    # dist-info metadata dirs a PyInstaller hook might still drag in must go.
+    _write(payload / "numba" / "__init__.py")
+    _write(payload / "numba" / "core" / "__init__.py")
+    _write(payload / "numba" / "core" / "typeconv.c", "leftover")
+    _write(payload / "llvmlite" / "__init__.py")
+    _write(payload / "llvmlite" / "binding" / "__init__.py")
+    for name in ("numba-0.61.2.dist-info", "llvmlite-0.44.0.dist-info"):
+        _write(payload / name / "METADATA")
+        _write(payload / name / "RECORD")
+
     _write(payload / "numpy" / "__init__.py")
     _write(payload / "numpy" / "linalg" / "__init__.py")
     extension = "_cl.pyd" if platform == "windows" else "_cl.so"
@@ -307,6 +318,22 @@ def test_scipy_dead_subpackages_pruned_and_highs_chain_kept(tmp_path, platform):
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
+def test_numba_runtime_dirs_pruned_everywhere(tmp_path, platform):
+    root, payload = _build_bundle(tmp_path, platform)
+    summary = prune(root, platform)
+    for name in ("numba", "llvmlite",
+                 "numba-0.61.2.dist-info", "llvmlite-0.44.0.dist-info"):
+        assert not (payload / name).exists(), name
+    assert summary["numba-runtime"][0] == 9
+    # The exclusion is build-side only: the runtime surface must survive.
+    assert (payload / "numpy" / "linalg" / "__init__.py").exists()
+    assert (payload / "scipy" / "optimize" / "_highspy" / "_highs_wrapper.pyd").exists()
+    assert (payload / "pyopencl" / "cl" / "pyopencl-airy.cl").exists()
+    for name in SHIPPED_RESOURCES:
+        assert (payload / name).exists(), name
+
+
+@pytest.mark.parametrize("platform", PLATFORMS)
 def test_stray_dev_files_pruned_but_runtime_headers_kept(tmp_path, platform):
     root, payload = _build_bundle(tmp_path, platform)
     prune(root, platform)
@@ -424,6 +451,16 @@ def test_only_the_linux_build_strips_binaries():
     stripped = [command for command in _pyinstaller_commands() if "--strip" in command]
     assert len(stripped) == 1
     assert "--onedir" in stripped[0] and "--windowed" not in stripped[0]
+
+
+def test_numba_and_llvmlite_are_excluded_from_every_platform_build():
+    # Every Numba kernel is ported to core._openfocus_native, so the release
+    # builds drop numba/llvmlite entirely; each of the 3 PyInstaller
+    # invocations (Windows, macOS, Linux) must carry both exclusions.
+    commands = _pyinstaller_commands()
+    for command in commands:
+        assert "--exclude-module numba" in command
+        assert "--exclude-module llvmlite" in command
 
 
 def test_dead_scipy_subpackages_are_excluded_and_the_highs_chain_is_not():
