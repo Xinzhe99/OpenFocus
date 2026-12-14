@@ -40,7 +40,11 @@ LicenseFile={#LICENSE_FILE}
 OutputDir=installer
 OutputBaseFilename=OpenFocus-{#MyAppVersion}-setup
 SetupIconFile=assets\OpenFocus.ico
-Compression=lzma2/max
+; LZMA2 ultra64 with a 128 MiB dictionary; compressing in a separate process
+; keeps the 32-bit compiler inside its address space.
+Compression=lzma2/ultra64
+LZMAUseSeparateProcess=yes
+LZMADictionarySize=131072
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesInstallIn64BitMode=x64compatible

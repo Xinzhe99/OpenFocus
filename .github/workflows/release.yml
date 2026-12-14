@@ -129,9 +129,48 @@ jobs:
             --exclude-module PyQt6.QtBluetooth `
             --exclude-module PyQt6.QtDesigner `
             --exclude-module PyQt6.QtQuick `
+            --exclude-module PyQt6.QtQml `
+            --exclude-module PyQt6.QtQuickWidgets `
+            --exclude-module PyQt6.QtSql `
+            --exclude-module PyQt6.QtPrintSupport `
+            --exclude-module PyQt6.QtXml `
+            --exclude-module PyQt6.QtOpenGL `
+            --exclude-module PyQt6.QtOpenGLWidgets `
+            --exclude-module PyQt6.QtPdf `
+            --exclude-module PyQt6.QtSensors `
+            --exclude-module PyQt6.QtPositioning `
+            --exclude-module PyQt6.QtWebSockets `
+            --exclude-module PyQt6.QtMultimediaWidgets `
+            --exclude-module PyQt6.QtDBus `
+            --exclude-module doctest `
+            --exclude-module test `
+            --exclude-module idlelib `
+            --exclude-module turtledemo `
+            --exclude-module ensurepip `
+            --exclude-module pip `
+            --exclude-module setuptools `
+            --exclude-module xmlrpc `
+            --exclude-module curses `
+            --exclude-module venv `
+            --exclude-module scipy.stats `
+            --exclude-module scipy.interpolate `
+            --exclude-module scipy.integrate `
+            --exclude-module scipy.signal `
+            --exclude-module scipy.cluster `
+            --exclude-module scipy.odr `
+            --exclude-module scipy.datasets `
+            --exclude-module scipy.io `
+            --exclude-module scipy.misc `
             main.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Excludes are verified by a runtime import audit; pdb, pydoc,
+          # unittest and scipy.optimize._highspy must stay bundled.
 
+      - name: Prune unused runtime files
+        shell: pwsh
+        run: |
+          python tools/prune_bundle.py "dist/OpenFocus/_openfocus_runtime_${{ needs.prepare.outputs.label }}" --platform windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Remove incompatible ICU shadow library
         shell: pwsh
@@ -387,7 +426,44 @@ jobs:
             --exclude-module PyQt6.QtBluetooth \
             --exclude-module PyQt6.QtDesigner \
             --exclude-module PyQt6.QtQuick \
+            --exclude-module PyQt6.QtQml \
+            --exclude-module PyQt6.QtQuickWidgets \
+            --exclude-module PyQt6.QtSql \
+            --exclude-module PyQt6.QtPrintSupport \
+            --exclude-module PyQt6.QtXml \
+            --exclude-module PyQt6.QtOpenGL \
+            --exclude-module PyQt6.QtOpenGLWidgets \
+            --exclude-module PyQt6.QtPdf \
+            --exclude-module PyQt6.QtSensors \
+            --exclude-module PyQt6.QtPositioning \
+            --exclude-module PyQt6.QtWebSockets \
+            --exclude-module PyQt6.QtMultimediaWidgets \
+            --exclude-module PyQt6.QtDBus \
+            --exclude-module doctest \
+            --exclude-module test \
+            --exclude-module idlelib \
+            --exclude-module turtledemo \
+            --exclude-module ensurepip \
+            --exclude-module pip \
+            --exclude-module setuptools \
+            --exclude-module xmlrpc \
+            --exclude-module curses \
+            --exclude-module venv \
+            --exclude-module scipy.stats \
+            --exclude-module scipy.interpolate \
+            --exclude-module scipy.integrate \
+            --exclude-module scipy.signal \
+            --exclude-module scipy.cluster \
+            --exclude-module scipy.odr \
+            --exclude-module scipy.datasets \
+            --exclude-module scipy.io \
+            --exclude-module scipy.misc \
             main.py
+          # Excludes are verified by a runtime import audit; pdb, pydoc,
+          # unittest and scipy.optimize._highspy must stay bundled.
+
+      - name: Prune unused runtime files
+        run: python tools/prune_bundle.py dist/OpenFocus.app --platform macos
 
       - name: Register macOS project and source types
         run: python packaging/configure_macos_bundle.py dist/OpenFocus.app
@@ -442,10 +518,12 @@ jobs:
           ditto dist/OpenFocus.app "$STAGE/OpenFocus.app"
           ln -s /Applications "$STAGE/Applications" || true
           hdiutil detach /Volumes/OpenFocus 2>/dev/null || true
+          # ULMO compresses the image with LZMA (~25-30% smaller than the
+          # UDZO/zlib format); macOS 10.15+ mounts it and OpenFocus targets 14+.
           DMG="OpenFocus-${{ needs.prepare.outputs.label }}-${{ matrix.dmg_suffix }}"
           for attempt in 1 2 3; do
             if hdiutil create -volname "OpenFocus" -srcfolder "$STAGE" \
-                 -fs HFS+ -format UDZO -ov "$DMG"; then
+                 -fs HFS+ -format ULMO -ov "$DMG"; then
               echo "DMG created on attempt $attempt"
               break
             fi
@@ -509,7 +587,7 @@ jobs:
         run: python tools/release_metadata.py --write-build-identity build_identity.py
       - name: Build with PyInstaller
         run: |
-          pyinstaller --clean --noconfirm --onedir --noupx \
+          pyinstaller --clean --noconfirm --onedir --noupx --strip \
             --name OpenFocus --additional-hooks-dir hooks \
             --collect-submodules fusion_methods --hidden-import pyopencl \
             --collect-submodules locales \
@@ -523,7 +601,26 @@ jobs:
             --exclude-module IPython --exclude-module pytest \
             --exclude-module PyQt6.QtWebEngineCore --exclude-module PyQt6.Qt3DCore \
             --exclude-module PyQt6.QtMultimedia --exclude-module PyQt6.QtBluetooth \
-            --exclude-module PyQt6.QtDesigner --exclude-module PyQt6.QtQuick main.py
+            --exclude-module PyQt6.QtDesigner --exclude-module PyQt6.QtQuick \
+            --exclude-module PyQt6.QtQml --exclude-module PyQt6.QtQuickWidgets \
+            --exclude-module PyQt6.QtSql --exclude-module PyQt6.QtPrintSupport \
+            --exclude-module PyQt6.QtXml --exclude-module PyQt6.QtOpenGL \
+            --exclude-module PyQt6.QtOpenGLWidgets --exclude-module PyQt6.QtPdf \
+            --exclude-module PyQt6.QtSensors --exclude-module PyQt6.QtPositioning \
+            --exclude-module PyQt6.QtWebSockets --exclude-module PyQt6.QtMultimediaWidgets \
+            --exclude-module doctest --exclude-module test --exclude-module idlelib \
+            --exclude-module turtledemo --exclude-module ensurepip --exclude-module pip \
+            --exclude-module setuptools --exclude-module xmlrpc --exclude-module curses \
+            --exclude-module venv \
+            --exclude-module scipy.stats --exclude-module scipy.interpolate \
+            --exclude-module scipy.integrate --exclude-module scipy.signal \
+            --exclude-module scipy.cluster --exclude-module scipy.odr \
+            --exclude-module scipy.datasets --exclude-module scipy.io \
+            --exclude-module scipy.misc main.py
+          # Excludes are verified by a runtime import audit; pdb, pydoc,
+          # unittest and scipy.optimize._highspy must stay bundled.
+      - name: Prune unused runtime files
+        run: python tools/prune_bundle.py dist/OpenFocus/_internal --platform linux
       - name: Verify packaged resources and Qt plugins
         run: |
           python tools/verify_frozen_resources.py dist/OpenFocus/_internal
