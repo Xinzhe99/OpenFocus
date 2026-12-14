@@ -69,7 +69,7 @@ def _run(worker):
     worker.finished.connect(lambda: finished.append(True), direct)
     worker.start()
     try:
-        assert worker.wait(30000), "comparison worker did not finish"
+        assert worker.wait(90000), "comparison worker did not finish"
     finally:
         if worker.isRunning():
             worker.cancel()

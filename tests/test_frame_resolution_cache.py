@@ -514,7 +514,10 @@ def test_over_native_cap_b_reuses_cached_frames_without_new_disk_copies(tmp_path
     expected = MultiFocusFusion(**options).fuse(eager, thread_count=1)
     SOURCE_CACHE.clear()
     profile = PerformanceProfile()
-    with active(profile), cache_module.render_scope(frames) as scope, frame_storage.scratch_directory() as scratch:
+    scratch_dir = tmp_path / 'scratch'
+    scratch_dir.mkdir(exist_ok=True)
+    with active(profile), cache_module.render_scope(frames) as scope, frame_storage.scratch_directory(
+            separate=True, explicit_directory=str(scratch_dir)) as scratch:
         select_frame_scratch(frames)
         frames[0].full_resolution()
         directory = scratch.directory
@@ -528,7 +531,8 @@ def test_over_native_cap_b_reuses_cached_frames_without_new_disk_copies(tmp_path
         assert _scratch_files(directory) == before
         np.testing.assert_array_equal(scope.get(frames[0]), frames[0].full_resolution())
     # A cancelled run leaves the scope healthy and still readable.
-    with cache_module.render_scope(frames) as scope, frame_storage.scratch_directory():
+    with cache_module.render_scope(frames) as scope, frame_storage.scratch_directory(
+            separate=True, explicit_directory=str(scratch_dir)):
         select_frame_scratch(frames)
         frames[0].full_resolution()
         with pytest.raises(RegistrationCancelled):
@@ -547,7 +551,10 @@ def test_expensive_decode_with_budget_still_does_not_stage_over_cap(tmp_path, mo
     monkeypatch.setattr(source_frames, 'frame_resolution_bytes', lambda _frame, **_kw: 512 * 1024 ** 2)
     monkeypatch.setattr('core.multi_focus_fusion.memory_budget_bytes', lambda: 8 * 1024 ** 3)
     options = dict(algorithm='openfocus_b', use_gpu=False, exposure_match=False, tile_enabled=False)
-    with cache_module.render_scope(frames) as scope, frame_storage.scratch_directory() as scratch:
+    scratch_dir = tmp_path / 'scratch'
+    scratch_dir.mkdir(exist_ok=True)
+    with cache_module.render_scope(frames) as scope, frame_storage.scratch_directory(
+            separate=True, explicit_directory=str(scratch_dir)) as scratch:
         select_frame_scratch(frames)
         frames[0].full_resolution()
         directory = scratch.directory

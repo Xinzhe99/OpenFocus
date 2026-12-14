@@ -2024,13 +2024,17 @@ def _jpeg_alignment_dct_scale(sources, w, h):
 
 
 def _decode_jpeg_dct(path, scale, orientation, should_cancel):
-    """imagecodecs DCT-scaled JPEG decode plus the full-path orientation fix."""
-    import imagecodecs
+    """OpenCV/libjpeg DCT-scaled JPEG decode plus the full-path orientation fix."""
+    import cv2
     from core.image_loader import _apply_orientation_value
     _check_cancel(should_cancel)
+    flag = {2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4,
+            8: cv2.IMREAD_REDUCED_COLOR_8}.get(round(1.0 / scale))
+    if flag is None:
+        return None
     with open(path, 'rb') as stream:
         raw = stream.read(os.fstat(stream.fileno()).st_size)
-    img = imagecodecs.jpeg8_decode(raw, outcolorspace='BGR', scale=(1, round(1.0 / scale)))
+    img = cv2.imdecode(np.frombuffer(raw, np.uint8), flag | cv2.IMREAD_IGNORE_ORIENTATION)
     del raw
     _check_cancel(should_cancel)
     if img is None:
