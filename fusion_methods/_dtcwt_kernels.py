@@ -37,6 +37,13 @@ def _vote(labels, output, start, stop):
             output[y, x] = best_label
 
 
+def _native_vote():
+    """Return the C++17 3x3 vote kernel when the native extension provides it."""
+    from core._native import load_native
+    mod = load_native()
+    return getattr(mod, "of_dtcwt_vote_rows", None) if mod is not None else None
+
+
 @lru_cache(maxsize=1)
 def _compiled_vote():
     from fusion_methods._depth_kernel import njit
@@ -44,8 +51,10 @@ def _compiled_vote():
 
 
 def consistent_vote():
-    """Return the exact vote without requiring a compiler for CPU fallback."""
+    """Return the exact vote: C++17 native first, Numba when available, NumPy last."""
     from core.resource_policy import ResourceLimitError
+    if (native := _native_vote()) is not None:
+        return native
     try:
         return _compiled_vote()
     except (ImportError, ResourceLimitError):

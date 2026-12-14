@@ -1,9 +1,75 @@
-"""Module-level compiled CPU DTCWT kernels with Numba disk caching enabled."""
+"""Module-level CPU DTCWT kernels: C++17 native tier first, Numba tier second."""
 from functools import lru_cache
 from threading import Lock
+
 import numpy as np
-from fusion_methods._depth_kernel import njit
+
+from core._native import load_native
 from fusion_methods._dtcwt_kernels import _magnitude_scratch, make_reflect_table
+
+try:
+    from fusion_methods import _depth_kernel
+    _HAS_NUMBA = bool(getattr(_depth_kernel, "NUMBA_AVAILABLE", False))
+    njit = _depth_kernel.njit
+except ImportError:
+    # Frozen builds may exclude the optional compiler runtime; the C++17
+    # kernels then carry every band, and get_engine() keeps the legacy
+    # float64 path when neither compiled tier is available.
+    _depth_kernel, _HAS_NUMBA = None, False
+
+    def njit(*args, **kwargs):
+        if len(args) == 1 and not kwargs and callable(args[0]):
+            return args[0]
+        return lambda function: function
+
+
+_NATIVE = load_native()
+
+# The complete C++17 kernel set cpp/dtcwt_kernels.cpp binds. Either the whole
+# set loads and every entry point below aliases to native, or the Numba tier
+# stays untouched: Numba resolves a kernel's globals at first call, so a
+# mixed tier inside one call chain would fail to compile.
+_DTCWT_NATIVE_KERNELS = (
+    "of_dtcwt_extract_u8_rows",
+    "of_dtcwt_extract_num_rows",
+    "of_dtcwt_colfilter_v5_rows_span",
+    "of_dtcwt_colfilter_v7_rows_span",
+    "of_dtcwt_colfilter_v5_v7_strip",
+    "of_dtcwt_colfilter_h5_rows",
+    "of_dtcwt_colfilter_h_q2c_strip_local",
+    "of_dtcwt_coldfilt_v_rows_span",
+    "of_dtcwt_coldfilt_v_rows",
+    "of_dtcwt_coldfilt_h_rows",
+    "of_dtcwt_coldfilt_h_q2c_strip",
+    "of_dtcwt_sum6_strip",
+    "of_dtcwt_level0_select_sparse_rows",
+    "of_dtcwt_levelk_select_sparse_rows",
+    "of_dtcwt_max3x3_update_rows",
+    "of_dtcwt_max3x3_update",
+    "of_dtcwt_scan_count_decisions",
+    "of_dtcwt_scatter_hp",
+    "of_dtcwt_acc_weighted_lp",
+    "of_dtcwt_c2q_pair_rows",
+    "of_dtcwt_colifilt_v_add",
+    "of_dtcwt_colifilt_h_add_trim",
+    "of_dtcwt_colfilter_v_add0_rows",
+    "of_dtcwt_colfilter_h_add0_rows",
+)
+
+
+def _load_native_kernels():
+    if _NATIVE is None:
+        return None
+    kernels = {}
+    for name in _DTCWT_NATIVE_KERNELS:
+        fn = getattr(_NATIVE, name, None)
+        if fn is None:
+            return None
+        kernels[name] = fn
+    return kernels
+
+
+_NATIVE_KERNELS = _load_native_kernels()
 
 _SQRT_HALF_32 = np.float32(np.sqrt(0.5))
 _W_R, _W_G, _W_B, _INV_255, _U16_SCALE = np.float32(0.299), np.float32(0.587), np.float32(0.114), np.float32(255.0), np.float32(255.0 / 65535.0)
@@ -469,6 +535,40 @@ def _colfilter_h_add0_rows(src7, src5, dst, g0, g1, c, y_start, y_stop):
         for x in range(c):
             out[x] = _conv7_x(r7, x, c, g0) + _conv5_x(r5, x, c, g1)
 
+def _prefer_native(name: str, fallback):
+    """Return the C++17 kernel for ``name`` when the complete native set loaded."""
+    return fallback if _NATIVE_KERNELS is None else _NATIVE_KERNELS[name]
+
+
+_extract_u8_rows = _prefer_native("of_dtcwt_extract_u8_rows", _extract_u8_rows)
+_extract_num_rows = _prefer_native("of_dtcwt_extract_num_rows", _extract_num_rows)
+_colfilter_v5_rows_span = _prefer_native("of_dtcwt_colfilter_v5_rows_span", _colfilter_v5_rows_span)
+_colfilter_v7_rows_span = _prefer_native("of_dtcwt_colfilter_v7_rows_span", _colfilter_v7_rows_span)
+_colfilter_v5_v7_strip = _prefer_native("of_dtcwt_colfilter_v5_v7_strip", _colfilter_v5_v7_strip)
+_colfilter_h5_rows = _prefer_native("of_dtcwt_colfilter_h5_rows", _colfilter_h5_rows)
+_colfilter_h_q2c_strip_local = _prefer_native("of_dtcwt_colfilter_h_q2c_strip_local",
+                                              _colfilter_h_q2c_strip_local)
+_coldfilt_v_rows_span = _prefer_native("of_dtcwt_coldfilt_v_rows_span", _coldfilt_v_rows_span)
+_coldfilt_v_rows = _prefer_native("of_dtcwt_coldfilt_v_rows", _coldfilt_v_rows)
+_coldfilt_h_rows = _prefer_native("of_dtcwt_coldfilt_h_rows", _coldfilt_h_rows)
+_coldfilt_h_q2c_strip = _prefer_native("of_dtcwt_coldfilt_h_q2c_strip", _coldfilt_h_q2c_strip)
+_sum6_strip = _prefer_native("of_dtcwt_sum6_strip", _sum6_strip)
+_level0_select_sparse_rows = _prefer_native("of_dtcwt_level0_select_sparse_rows",
+                                            _level0_select_sparse_rows)
+_levelk_select_sparse_rows = _prefer_native("of_dtcwt_levelk_select_sparse_rows",
+                                            _levelk_select_sparse_rows)
+_max3x3_update_rows = _prefer_native("of_dtcwt_max3x3_update_rows", _max3x3_update_rows)
+_max3x3_update = _prefer_native("of_dtcwt_max3x3_update", _max3x3_update)
+_scan_count_decisions = _prefer_native("of_dtcwt_scan_count_decisions", _scan_count_decisions)
+_scatter_hp = _prefer_native("of_dtcwt_scatter_hp", _scatter_hp)
+_acc_weighted_lp = _prefer_native("of_dtcwt_acc_weighted_lp", _acc_weighted_lp)
+_c2q_pair_rows = _prefer_native("of_dtcwt_c2q_pair_rows", _c2q_pair_rows)
+_colifilt_v_add = _prefer_native("of_dtcwt_colifilt_v_add", _colifilt_v_add)
+_colifilt_h_add_trim = _prefer_native("of_dtcwt_colifilt_h_add_trim", _colifilt_h_add_trim)
+_colfilter_v_add0_rows = _prefer_native("of_dtcwt_colfilter_v_add0_rows", _colfilter_v_add0_rows)
+_colfilter_h_add0_rows = _prefer_native("of_dtcwt_colfilter_h_add0_rows", _colfilter_h_add0_rows)
+
+
 def _dispatch(pool, n_workers: int, total: int, min_parallel: int, fn):
     if total <= 0:
         return
@@ -759,7 +859,12 @@ class _NativeDtcwtEngine:
             self._warmed_keys.add(key)
 
 @lru_cache(maxsize=1)
-def get_engine() -> _NativeDtcwtEngine:
+def get_engine() -> _NativeDtcwtEngine | None:
+    if _NATIVE_KERNELS is None and not _HAS_NUMBA:
+        # Without the C++ kernels or the compiler runtime every kernel would
+        # run as plain Python, far slower than the legacy float64 transform;
+        # fusion falls back to dtcwt.Transform2d instead.
+        return None
     import dtcwt.coeffs as _coeffs
     h0o, g0o, h1o, g1o = (np.ascontiguousarray(np.asarray(c, dtype=np.float32).ravel()) for c in _coeffs.biort("near_sym_a"))
     h0a, h0b, g0a, g0b, h1a, h1b, g1a, g1b = (np.ascontiguousarray(np.asarray(c, dtype=np.float32).ravel()) for c in _coeffs.qshift("qshift_a"))
