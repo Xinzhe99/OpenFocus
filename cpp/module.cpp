@@ -24,6 +24,7 @@
 #include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
 #include "sensor_cleanup.hpp"
+#include "misc_kernels.hpp"
 
 namespace nb = nanobind;
 
@@ -1937,6 +1938,121 @@ sensor_verify_candidates_py(
     return {numpy_1d(std::move(result.isolated)), numpy_1d(std::move(result.cluster))};
 }
 
+void of_block_variance_u8_band_py(ConstAnyCpuArray src, int64_t orig_h, int64_t orig_w,
+                                  int64_t block_size, AnyCpuArray out_var,
+                                  int64_t by_start, int64_t by_stop, bool bgr) {
+    const auto sv = make_array_view(src);
+    const auto ov = make_array_view(out_var);
+    nb::gil_scoped_release release;
+    openfocus::misc::block_variance_u8_band(sv, orig_h, orig_w, block_size, ov, by_start, by_stop, bgr);
+}
+
+void of_block_variance_f32_py(ConstAnyCpuArray gray, int64_t orig_h, int64_t orig_w,
+                              int64_t block_size, AnyCpuArray out_var) {
+    const auto gv = make_array_view(gray);
+    const auto ov = make_array_view(out_var);
+    nb::gil_scoped_release release;
+    openfocus::misc::block_variance_f32(gv, orig_h, orig_w, block_size, ov);
+}
+
+void of_smf_pack_rgb_window_py(ConstAnyCpuArray src, int64_t y0, int64_t x0, int64_t h, int64_t w,
+                               AnyCpuArray dst, double gain, bool is_u16, bool to_f32) {
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::smf_pack_rgb_window(sv, y0, x0, h, w, dv, gain, is_u16, to_f32);
+}
+
+void of_smf_pack_rgb_indexed_py(ConstAnyCpuArray src, ConstAnyCpuArray rows, ConstAnyCpuArray cols,
+                                AnyCpuArray dst, double gain, bool is_u16, bool to_f32) {
+    const auto sv = make_array_view(src);
+    const auto rv = make_array_view(rows);
+    const auto cv = make_array_view(cols);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::smf_pack_rgb_indexed(sv, rv, cv, dv, gain, is_u16, to_f32);
+}
+
+void of_smf_rgb_u8_to_luma_window_py(ConstAnyCpuArray src, int64_t y0, int64_t x0, int64_t h, int64_t w,
+                                     AnyCpuArray dst) {
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::smf_rgb_u8_to_luma_window(sv, y0, x0, h, w, dv);
+}
+
+void of_smf_rgb_u8_to_luma_indexed_py(ConstAnyCpuArray src, ConstAnyCpuArray rows, ConstAnyCpuArray cols,
+                                      AnyCpuArray dst) {
+    const auto sv = make_array_view(src);
+    const auto rv = make_array_view(rows);
+    const auto cv = make_array_view(cols);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::smf_rgb_u8_to_luma_indexed(sv, rv, cv, dv);
+}
+
+void of_smf_u8_to_luma_rows_py(ConstAnyCpuArray src, AnyCpuArray dst,
+                               int64_t y_start, int64_t y_stop, bool rgb) {
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::smf_u8_to_luma_rows(sv, dv, y_start, y_stop, rgb);
+}
+
+void of_smf_pack_rows_f32_py(ConstAnyCpuArray src, int64_t y_start, int64_t y_stop,
+                             AnyCpuArray dst, bool rgb, bool is_u16) {
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::smf_pack_rows_f32(sv, y_start, y_stop, dv, rgb, is_u16);
+}
+
+double of_sum_u16_2d_norm_f64_py(ConstAnyCpuArray arr, int64_t start, int64_t stop) {
+    const auto av = make_array_view(arr);
+    nb::gil_scoped_release release;
+    return openfocus::misc::sum_u16_2d_norm_f64(av, start, stop);
+}
+
+double of_sum_u16_3ch_norm_f64_py(ConstAnyCpuArray arr, int64_t start, int64_t stop) {
+    const auto av = make_array_view(arr);
+    nb::gil_scoped_release release;
+    return openfocus::misc::sum_u16_3ch_norm_f64(av, start, stop);
+}
+
+void of_apply_lut_bgr_rev_rows_py(ConstAnyCpuArray src, ConstAnyCpuArray lut, AnyCpuArray dst,
+                                  int64_t start, int64_t stop) {
+    const auto sv = make_array_view(src);
+    const auto lv = make_array_view(lut);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::apply_lut_bgr_rev_rows(sv, lv, dv, start, stop);
+}
+
+void of_apply_lut_exchange_red_blue_rows_py(AnyCpuArray image, ConstAnyCpuArray lut,
+                                            int64_t start, int64_t stop) {
+    const auto iv = make_array_view(image);
+    const auto lv = make_array_view(lut);
+    nb::gil_scoped_release release;
+    openfocus::misc::apply_lut_exchange_red_blue_rows(iv, lv, start, stop);
+}
+
+void of_apply_lut_bgra_rows_py(ConstAnyCpuArray src, ConstAnyCpuArray lut, AnyCpuArray dst,
+                               int64_t start, int64_t stop) {
+    const auto sv = make_array_view(src);
+    const auto lv = make_array_view(lut);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::apply_lut_bgra_rows(sv, lv, dv, start, stop);
+}
+
+void of_u16_bgr_rev_to_display_u8_py(ConstAnyCpuArray src, AnyCpuArray dst,
+                                     int64_t start, int64_t stop) {
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::u16_bgr_rev_to_display_u8(sv, dv, start, stop);
+}
+
 NB_MODULE(_openfocus_native, m) {
     m.doc() = "OpenFocus C++17 native compute kernels";
     m.def("abi_version", []() { return kAbiVersion; });
@@ -2259,6 +2375,20 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("frames"), nb::arg("candidate_sites"), nb::arg("channels"),
           nb::arg("color_channels"), nb::arg("use_median7"), nb::arg("min_votes"),
           nb::arg("num_threads"));
+    m.def("of_block_variance_u8_band", &of_block_variance_u8_band_py);
+    m.def("of_block_variance_f32", &of_block_variance_f32_py);
+    m.def("of_smf_pack_rgb_window", &of_smf_pack_rgb_window_py);
+    m.def("of_smf_pack_rgb_indexed", &of_smf_pack_rgb_indexed_py);
+    m.def("of_smf_rgb_u8_to_luma_window", &of_smf_rgb_u8_to_luma_window_py);
+    m.def("of_smf_rgb_u8_to_luma_indexed", &of_smf_rgb_u8_to_luma_indexed_py);
+    m.def("of_smf_u8_to_luma_rows", &of_smf_u8_to_luma_rows_py);
+    m.def("of_smf_pack_rows_f32", &of_smf_pack_rows_f32_py);
+    m.def("of_sum_u16_2d_norm_f64", &of_sum_u16_2d_norm_f64_py);
+    m.def("of_sum_u16_3ch_norm_f64", &of_sum_u16_3ch_norm_f64_py);
+    m.def("of_apply_lut_bgr_rev_rows", &of_apply_lut_bgr_rev_rows_py);
+    m.def("of_apply_lut_exchange_red_blue_rows", &of_apply_lut_exchange_red_blue_rows_py);
+    m.def("of_apply_lut_bgra_rows", &of_apply_lut_bgra_rows_py);
+    m.def("of_u16_bgr_rev_to_display_u8", &of_u16_bgr_rev_to_display_u8_py);
     m.def("_shutdown_thread_pool", &openfocus::shutdown_thread_pool);
     try {
         nb::module_::import_("atexit").attr("register")(m.attr("_shutdown_thread_pool"));
