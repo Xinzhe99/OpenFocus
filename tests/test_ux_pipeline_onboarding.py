@@ -86,15 +86,14 @@ def test_advanced_settings_gates_openfocus_registration_and_clarifies_tiles(qapp
         dialog.registration_options_disclosure.setChecked(True)
         assert dialog.registration_options_disclosure.isChecked()
         dialog.openfocus_registration_panel.editors['max_shift_x_ratio'].setValue(.2)
-        dialog.openfocus_registration_panel.editors['rotation'].lineEdit().setText('')
         dialog.chk_legacy_features.setChecked(False)
-        assert not dialog.registration_options_disclosure.isChecked()
-        assert not dialog.registration_options_disclosure.isEnabled()
+        assert dialog.registration_options_disclosure.isChecked()
+        assert dialog.registration_options_disclosure.isEnabled()
         dialog.chk_restore.setChecked(True)
         dialog._apply()
         assert dialog.result() == QDialog.DialogCode.Accepted
         assert host.restore_last_stack
-        assert not hasattr(host, '_registration_parameters_by_method')
+        assert host._registration_parameters_by_method['openfocus']['max_shift_x_ratio'] == pytest.approx(.2)
     finally:
         dialog.reject()
         dialog.deleteLater()

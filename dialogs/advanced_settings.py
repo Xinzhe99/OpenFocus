@@ -723,8 +723,11 @@ class AdvancedSettingsDialog(QDialog):
         self._sync_legacy_registration_controls()
         self.chk_legacy_features.toggled.connect(self._sync_legacy_registration_controls)
 
+    def _openfocus_registration_unlocked(self):
+        return (not get_registration("openfocus").legacy) or self.chk_legacy_features.isChecked()
+
     def _sync_legacy_registration_controls(self, *_args):
-        enabled = self.chk_legacy_features.isChecked()
+        enabled = self._openfocus_registration_unlocked()
         self.registration_options_disclosure.setEnabled(enabled)
         self.openfocus_registration_panel.setEnabled(enabled)
         self.registration_options_disclosure.setToolTip("" if enabled else trans.t("legacy_alignment_locked_hint"))
@@ -1196,7 +1199,7 @@ class AdvancedSettingsDialog(QDialog):
         spins.extend(self.ecc_registration_panel.editors.values())
         if self._is_gallery_tab_visible():
             spins.extend([self.spin_danmaku_font_size, self.spin_danmaku_opacity, self.spin_gallery_cache_limit])
-        if self.chk_legacy_features.isChecked():
+        if self._openfocus_registration_unlocked():
             spins.extend(e for e in self.openfocus_registration_panel.editors.values() if isinstance(e, StepperSpinBox))
         for spin in spins:
             if not spin.lineEdit().hasAcceptableInput():
@@ -1217,7 +1220,7 @@ class AdvancedSettingsDialog(QDialog):
         for k, (editor, initial) in self._tile_fields.items():
             if (editor.isEnabled() or k in self._profile_tile_fields) and editor.value() != initial:
                 draft[k] = int(editor.value())
-        if self.chk_legacy_features.isChecked():
+        if self._openfocus_registration_unlocked():
             try:
                 of_vals = self.openfocus_registration_panel.values()
             except (TypeError, ValueError) as exc:

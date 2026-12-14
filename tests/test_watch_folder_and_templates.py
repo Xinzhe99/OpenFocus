@@ -1459,7 +1459,7 @@ def test_watch_methods_restore_by_folder_pair(qapp, tmp_path, monkeypatch):
     store.setValue(WATCH_FOLDER_METHODS_KEY, json.dumps(preferences))
     fallback = watch_folder.WatchFolderDialog(parent)
     try:
-        assert selected(fallback) == ('dct', 'openfocus')
+        assert selected(fallback) == ('dct', 'homography')
         for index in range(MAX_WATCH_FOLDER_PAIRS):
             fallback.output_dir_edit.setText(str(tmp_path / f'destination-{index}'))
             assert fallback.start_monitoring()

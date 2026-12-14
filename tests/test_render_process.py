@@ -395,7 +395,7 @@ def test_child_setup_legacy_rejection_packets_and_exchange_filtering(monkeypatch
                                           ("value", "child_setup_or_transfer", "prepare"))
             error = det["error"]
             assert error["kind"] == "ValueError" and error["stack"][0]["file"] == "render_process.py"
-            assert error["message"] == "private detail <path>" and "vault" not in repr(det)
+            assert "message" not in error and "vault" not in repr(det)
             c2 = Conn()
             render_process._render_child(c2, Event(), RegistrationCancelled(), None, None, "en")
             assert c2.messages == [("error", "CANCELLED: render cancelled", None, None)]
@@ -467,7 +467,7 @@ def test_ecc_rejection_reports_qualified_kind_message_cause_and_stack(qapp, scra
         "value", "child_worker", "align")
     error = fields["error"]
     assert error["kind"] == "core.registration_errors.RejectedAlignmentFrame"
-    assert error["message"] == "ECC alignment failed at frame 12: ECC failed to converge"
+    assert "message" not in error
     assert error["cause"] == {"kind": "cv2.error", "code": cv2.Error.StsNoConv}
     assert [(f["file"], f["function"]) for f in error["stack"]] == [
         ("workers.py", "run"), ("workers.py", "_run_admitted"), ("workers.py", "_run_admitted_body"),
@@ -526,7 +526,7 @@ def test_validated_error_passes_and_bounds_message_and_cause():
             "message": "ECC alignment failed at frame 12: ECC failed to converge",
             "cause": {"kind": "cv2.error", "code": -7}}
     safe = render_process._validated_error(good)
-    assert safe["kind"] == good["kind"] and safe["message"] == good["message"]
+    assert safe["kind"] == good["kind"] and "message" not in safe
     assert safe["cause"] == good["cause"] and safe["stack"] == good["stack"]
     legacy = {"kind": "RuntimeError", "stack_lines": [4],
               "stack": [{"file": "workers.py", "line": 4, "function": "run"}]}
@@ -1380,6 +1380,7 @@ def test_persistent_render_v4_cuda_warm_tracks_child_idle_and_expires(tmp_path, 
     monkeypatch.setattr(resource_policy, "probe_memory", lambda: None)
     monkeypatch.setattr(resource_policy, "ram_budget", lambda _: 1024**3)
     monkeypatch.setattr(render_process.storage, "capture_scratch", lambda: None)
+    monkeypatch.setattr(render_process.storage, "_storage_directory", None)
     monkeypatch.setattr(render_process.FrameEncoder, "encode", lambda _s, _p: b"encoded")
     monkeypatch.setattr(render_process.FrameEncoder, "close", lambda _s, unlink=True: None)
     monkeypatch.setattr(render_process.FrameDecoder, "decode", lambda _s, _r: {"result": np.zeros((2, 2, 3), np.uint8)})

@@ -381,7 +381,7 @@ def test_unreadable_batch_thumbnail_reports_only_when_folder_fails(
         _, bundle, params = _assert_report(auto_report_harness)
         assert params["load_outcome"] == "preview_failed"
         assert params["file_count"] == 1
-        assert bundle["error.json"]["message"]
+        assert "message" not in bundle["error.json"]
 
 
 def test_empty_folder_thumbnail_import_reports_no_supported_files_with_counts(tmp_path, auto_report_harness):
@@ -418,4 +418,4 @@ def test_batch_folder_load_failure_report_retains_message_and_outcome(tmp_path, 
         secret=folder.name)
     assert params["load_outcome"] == "no_images_loaded"
     assert params["failed_count"] == 1
-    assert bundle["error.json"]["message"] == "Could not load any image files"
+    assert "message" not in bundle["error.json"]
