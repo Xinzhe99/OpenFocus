@@ -339,7 +339,9 @@ def test_unselected_invalid_draft_is_still_validated(manager, monkeypatch):
         manager._range_mode.setCurrentIndex(2)
         manager.range_edit.setText("x")
         manager._dialog_add_label()
+        manager._editor_tabs.setCurrentIndex(0)
         assert not manager._commit_dialog()
+        assert manager._editor_tabs.currentWidget().isAncestorOf(manager.range_edit)
         assert manager.range_edit.text() == "x"
         dialog.reject()
 
@@ -655,6 +657,50 @@ def test_preview_resize_and_zoom_do_not_rerender_or_mutate_frame(qapp, monkeypat
     preview.deleteLater()
 
 
+def test_wheel_over_label_box_resizes_font_size_spin(manager, monkeypatch):
+    from PyQt6.QtCore import QPoint, QPointF
+    from PyQt6.QtGui import QWheelEvent
+    from PyQt6.QtWidgets import QApplication
+
+    manager.labels.add(caption())
+
+    def send_wheel(preview, pos, delta_y):
+        event = QWheelEvent(
+            pos, pos, QPoint(0, 0), QPoint(0, delta_y), Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        event.ignore()
+        QApplication.sendEvent(preview, event)
+        return event
+
+    def inspect(_dialog):
+        preview = manager.preview
+        spin = manager.font_size_spin
+        assert spin.value() == 24
+        inside = outside = None
+        for y in range(0, preview.height(), 3):
+            for x in range(0, preview.width(), 3):
+                pos = QPointF(x, y)
+                if preview._fit_geometry(pos) is None:
+                    outside = pos
+                else:
+                    inside = pos
+                if inside is not None and outside is not None:
+                    break
+            if inside is not None and outside is not None:
+                break
+        assert inside is not None and outside is not None
+        event = send_wheel(preview, inside, 120)
+        assert event.isAccepted() and spin.value() == 25
+        event = send_wheel(preview, inside, -120)
+        assert event.isAccepted() and spin.value() == 24
+        event = send_wheel(preview, outside, 120)
+        # Outside the label box the wheel zooms the fit view instead of the font.
+        assert spin.value() == 24 and preview._fit_zoom != 1.0
+
+    edit_dialog(monkeypatch, manager, inspect)
+
+
 def test_draw_error_resets_after_position_is_corrected():
     adder = LabelAdder()
     adder.config.update_config(dict(format="A", font_size=24, x_location=9999, y_location=40))
@@ -873,3 +919,121 @@ def test_label_range_validation_and_all_flags():
         assert not parse_label_range(spec).valid, spec
     for spec in ("All", "", "all"):
         assert parse_label_range(spec).all_frames
+
+
+def _preview_with_label(qapp):
+    from widgets.label_preview import LabelPreview
+
+    preview = LabelPreview()
+    preview.resize(280, 190)
+    preview.set_preview(np.full((180, 240, 3), 120, np.uint8), vars(caption().config), 0)
+    assert not preview._rendered.isNull()
+    return preview
+
+
+def _mouse_event(event_type, pos, button, buttons):
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QMouseEvent
+
+    return QMouseEvent(event_type, pos, QPointF(), button, buttons, Qt.KeyboardModifier.NoModifier)
+
+
+def test_preview_drag_outside_label_box_pans_immediately(qapp):
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+
+    preview = _preview_with_label(qapp)
+    left = Qt.MouseButton.LeftButton
+    pos = QPointF(4, 4)
+    assert preview._fit_geometry(pos) is None
+    preview.mousePressEvent(_mouse_event(QMouseEvent.Type.MouseButtonPress, pos, left, left))
+    assert preview._press_pos == pos and preview._loupe_hold_timer.isActive()
+    assert not preview._loupe_active
+    shift = QApplication.startDragDistance() + 4
+    moved = pos + QPointF(shift, 0)
+    preview.mouseMoveEvent(_mouse_event(QMouseEvent.Type.MouseMove, moved,
+                                        Qt.MouseButton.NoButton, left))
+    assert not preview._loupe_hold_timer.isActive() and not preview._loupe_active
+    assert preview._drag_start == moved
+    assert preview._fit_pan == QPointF(shift, 0)
+    preview.mouseReleaseEvent(_mouse_event(QMouseEvent.Type.MouseButtonRelease, moved,
+                                           left, Qt.MouseButton.NoButton))
+    assert preview._drag_start is None and preview._press_pos is None
+    assert not preview._loupe_active
+    preview.deleteLater()
+
+
+def test_preview_hold_outside_label_box_opens_loupe_and_release_closes(qapp):
+    from PyQt6.QtCore import QPoint, QPointF
+    from PyQt6.QtGui import QMouseEvent, QWheelEvent
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+    from widgets.label_preview import DEFAULT_MAGNIFIER_SIZE, DEFAULT_MAGNIFIER_ZOOM
+
+    preview = _preview_with_label(qapp)
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    pos = QPointF(4, 4)
+    preview._loupe_hold_timer.setInterval(1)
+    preview.mousePressEvent(_mouse_event(QMouseEvent.Type.MouseButtonPress, pos, left, left))
+    assert preview._press_pos == pos and preview._loupe_hold_timer.isActive()
+    for _ in range(200):
+        if preview._loupe_active:
+            break
+        QTest.qWait(2)
+    assert preview._loupe_active
+    moved = QPointF(140, 95)
+    preview.mouseMoveEvent(_mouse_event(QMouseEvent.Type.MouseMove, moved, none, left))
+    assert preview._loupe_pos == moved and preview._drag_start is None
+
+    def send_wheel(angle, ctrl=False):
+        event = QWheelEvent(moved, moved, QPoint(0, 0), QPoint(0, angle), Qt.MouseButton.NoButton,
+                            Qt.KeyboardModifier.ControlModifier if ctrl else Qt.KeyboardModifier.NoModifier,
+                            Qt.ScrollPhase.NoScrollPhase, False)
+        QApplication.sendEvent(preview, event)
+        return event
+
+    event = send_wheel(120)
+    assert event.isAccepted() and preview._loupe_zoom == pytest.approx(DEFAULT_MAGNIFIER_ZOOM * 1.2)
+    event = send_wheel(120, ctrl=True)
+    assert event.isAccepted() and preview._loupe_size == pytest.approx(DEFAULT_MAGNIFIER_SIZE * 1.1)
+    preview.show()
+    qapp.processEvents()
+    assert not preview.grab().isNull()
+    preview.mouseReleaseEvent(_mouse_event(QMouseEvent.Type.MouseButtonRelease, moved,
+                                           left, none))
+    assert not preview._loupe_active and preview._press_pos is None
+    assert not preview._loupe_hold_timer.isActive()
+    preview.deleteLater()
+
+
+def test_preview_press_inside_label_box_drags_label_without_loupe(qapp):
+    from PyQt6.QtCore import QPointF
+    from PyQt6.QtGui import QMouseEvent
+
+    preview = _preview_with_label(qapp)
+    inside = None
+    for y in range(0, preview.height(), 3):
+        for x in range(0, preview.width(), 3):
+            pos = QPointF(x, y)
+            if preview._fit_geometry(pos) is not None:
+                inside = pos
+                break
+        if inside is not None:
+            break
+    assert inside is not None
+    emitted = []
+    preview.position_changed.connect(lambda x, y: emitted.append((x, y)))
+    left = Qt.MouseButton.LeftButton
+    preview.mousePressEvent(_mouse_event(QMouseEvent.Type.MouseButtonPress, inside, left, left))
+    assert preview._placement_drag is not None
+    assert not preview._loupe_hold_timer.isActive() and preview._press_pos is None
+    moved = inside + QPointF(12, 0)
+    preview.mouseMoveEvent(_mouse_event(QMouseEvent.Type.MouseMove, moved,
+                                        Qt.MouseButton.NoButton, left))
+    # The label follows the drag: 12px on a 240px-wide source image is 12 source px.
+    assert emitted == [(20, 40)]
+    preview.mouseReleaseEvent(_mouse_event(QMouseEvent.Type.MouseButtonRelease, moved,
+                                           left, Qt.MouseButton.NoButton))
+    assert preview._placement_drag is None
+    preview.deleteLater()

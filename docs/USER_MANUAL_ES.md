@@ -1039,6 +1039,7 @@ Códigos de salida: `0` éxito, `1` error de procesamiento, `2` error de uso. Ej
 | `Ctrl+T` | Retocar resultado |
 | `Ctrl+M` | Mapa de profundidad |
 | `Ctrl+E` | Alternar comparación Wipe |
+| `Ctrl+K` | Buscar un comando |
 | `Ctrl+Shift+B` | Procesamiento por lotes |
 | `Ctrl+Z` / `Ctrl+Y` | Deshacer / Rehacer (ediciones de pila) |
 

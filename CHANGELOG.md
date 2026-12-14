@@ -3,6 +3,20 @@
 All notable changes to OpenFocus are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- Find a command from the Tools menu or press Ctrl+K to search by name, menu
+  path or shortcut and run an available command.
+
+### Changed
+- Advanced Settings finds matching pages and choices as you type. Press Esc in
+  the search field to clear the filter without discarding edits.
+- Labels, watermarks and scale bars keep the preview visible while you switch
+  between content, placement and appearance controls.
+- Method comparison, batch processing, export and diagnostic dialogs group
+  related choices and show their status closer to the actions they affect.
+
 ## [2.1.8] - 2026-12-14
 
 ### Added

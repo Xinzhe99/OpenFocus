@@ -650,7 +650,7 @@ class RetouchDialog(QDialog):
         side_outer = make_vbox(self.side_container, margins=0, spacing=4)
         side_outer.addWidget(self.side_scroll, 1)
         footer = QWidget()
-        footer_layout = make_vbox(footer, margins=(6, 0, 12, 0), spacing=4)
+        footer_layout = make_vbox(footer, margins=(6, 0, 12, 0), spacing=8)
         footer_layout.addWidget(self.btn_restore_all)
         footer_actions = make_hbox(margins=0, spacing=6)
         footer_actions.addWidget(self.btn_cancel, 1)
@@ -670,7 +670,10 @@ class RetouchDialog(QDialog):
         self._filmstrip = strip
         strip_layout = make_vbox(strip, margins=(4, 2, 4, 2), spacing=2)
         strip_row = make_hbox(spacing=4)
-        self.btn_prev = make_button("◀", self._prev_frame, object_name="retouchStripNav")
+        self.btn_prev = make_button(
+            "◀", self._prev_frame, object_name="retouchStripNav",
+            tooltip=trans.t("label_preview_prev"), auto_default=False)
+        self.btn_prev.setAccessibleName(trans.t("label_preview_prev"))
         self.btn_prev.setFixedWidth(32)
         self.frame_list = QListWidget()
         self.frame_list.setObjectName("retouchFilmstrip")
@@ -682,18 +685,23 @@ class RetouchDialog(QDialog):
         self.frame_list.setUniformItemSizes(True)
         self.frame_list.setToolTip(trans.t('retouch_filmstrip_size_hint'))
         self.frame_list.setAccessibleDescription(self.frame_list.toolTip())
+        self.frame_list.setAccessibleName(trans.t("label_preview_frame"))
         self._filmstrip_delegate = _FilmstripDelegate(self.frame_list, self.doc)
         self.frame_list.setItemDelegate(self._filmstrip_delegate)
         self.frame_list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.frame_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
         self.frame_list.currentRowChanged.connect(
             lambda r: None if (self._syncing_frames or r < 0) else self._select_frame(r))
-        self.btn_next = make_button("▶", self._next_frame, object_name="retouchStripNav")
+        self.btn_next = make_button(
+            "▶", self._next_frame, object_name="retouchStripNav",
+            tooltip=trans.t("label_preview_next"), auto_default=False)
+        self.btn_next.setAccessibleName(trans.t("label_preview_next"))
         self.btn_next.setFixedWidth(32)
         self.frame_spin = QSpinBox()
         self.frame_spin.setProperty("compactSpin", True)
         self.frame_spin.setRange(1, 1)
         self.frame_spin.setKeyboardTracking(False)
+        self.frame_spin.setAccessibleName(trans.t("label_preview_frame"))
         self.frame_spin.ensurePolished()
         self.frame_spin.setFixedWidth(self.frame_spin.minimumSizeHint().width())
         self.frame_spin.valueChanged.connect(
@@ -707,6 +715,7 @@ class RetouchDialog(QDialog):
         self.frame_slider.setSingleStep(1)
         self.frame_slider.setPageStep(1)
         self.frame_slider.setToolTip(trans.t("retouch_stack_hint"))
+        self.frame_slider.setAccessibleName(trans.t("label_preview_frame"))
         self.frame_slider.valueChanged.connect(
             lambda v: None if self._syncing_frames else self._select_frame(int(v)))
         strip_layout.addWidget(self.frame_slider)

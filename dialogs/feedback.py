@@ -4,7 +4,10 @@ import webbrowser
 
 from PyQt6.QtCore import Qt, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices, QFontDatabase
-from PyQt6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QRadioButton, QStackedWidget, QTabWidget, QWidget
+from PyQt6.QtWidgets import (
+    QDialog, QFrame, QLabel, QPlainTextEdit, QRadioButton, QScrollArea,
+    QStackedWidget, QTabWidget, QWidget,
+)
 
 from locales import trans
 from ui._qt_builders import button_bar, make_button, make_group, make_hbox, make_vbox
@@ -37,15 +40,12 @@ class FeedbackDialog(QDialog):
         self._export_path = ""
 
         root = make_vbox(self, margins=(14, 12, 14, 12), spacing=12)
-        tabs = QTabWidget()
+        self.tabs = tabs = QTabWidget()
         tabs.addTab(self._channels_page(), trans.t('feedback_tab_channels'))
         tabs.addTab(self._diagnostics_page(), trans.t('feedback_tab_diagnostics'))
         root.addWidget(tabs, 1)
 
-        footer, _ = button_bar((
-            (trans.t('menu_open_logs'), self._open_logs_folder),
-            (trans.t('btn_close'), self.reject),
-        ))
+        footer, _ = button_bar(((trans.t('btn_close'), self.reject),))
         root.addLayout(footer)
 
     def _channels_page(self):
@@ -73,11 +73,16 @@ class FeedbackDialog(QDialog):
 
         report, report_layout = make_group(trans.t('feedback_error_title'))
         report.setToolTip(trans.t('feedback_error_hint'))
-        review = make_button(trans.t('report_review'), self._review_report, tooltip=trans.t('feedback_error_hint'))
+        review_tip = trans.t('feedback_error_hint')
+        review = make_button(trans.t('report_review'), self._review_report, tooltip=review_tip)
         report_layout.addWidget(review, 0, Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(report)
         layout.addStretch()
-        return page
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(page)
+        return scroll
 
     def _diagnostics_page(self):
         page = QWidget()
@@ -104,13 +109,19 @@ class FeedbackDialog(QDialog):
         layout.addWidget(self.views, 1)
         self.log_path = _note(trans.t('feedback_log_hint').format(path=logging_setup.session_log_path()))
         self.log_path.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout.addWidget(self.log_path)
+        log_row = make_hbox()
+        log_row.addWidget(self.log_path, 1)
+        self.open_logs_button = make_button(trans.t('menu_open_logs'), self._open_logs_folder)
+        log_row.addWidget(self.open_logs_button)
+        layout.addLayout(log_row)
         facts.toggled.connect(self._show_facts)
 
-        export_actions, (_, self.open_folder_button) = button_bar((
-            (trans.t('feedback_export'), self._export_package, {'tooltip': trans.t('feedback_local_export_scope')}),
+        export_actions, (export_button, self.open_folder_button) = button_bar((
+            (trans.t('feedback_export'), self._export_package),
             (trans.t('feedback_open_export_folder'), self._open_export_folder),
         ), stretch_before=False, stretch_after=True)
+        export_button.setToolTip(trans.t('feedback_package_scope'))
+        export_button.setAccessibleName(f"{export_button.text()}. {export_button.toolTip()}")
         self.open_folder_button.hide()
         layout.addLayout(export_actions)
         self.diagnostic_status = _note()
@@ -122,6 +133,7 @@ class FeedbackDialog(QDialog):
         self.views.setCurrentWidget(self.facts_view if visible else self.log_view)
         self.copy_button.setVisible(not visible)
         self.log_path.setVisible(not visible)
+        self.open_logs_button.setVisible(not visible)
         if visible and self._facts_probe is None:
             from dialogs.about import _EnvironmentProbe
             self.facts_view.setPlainText(trans.t('msg_gif_processing_title'))

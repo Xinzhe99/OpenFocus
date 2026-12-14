@@ -149,8 +149,13 @@ class ElidingButton(_ElidingTextMixin, QPushButton):
         self.update()
 
     def setToolTip(self, text: str) -> None:  # noqa: N802
+        # An explicit tip stays visible even when the caption fits: callers use it to
+        # disclose a path the elided caption cannot show.
         self._explicit_tip = text or ""
-        self._update_tooltip()
+        if tip := text or "":
+            super().setToolTip(tip)
+        else:
+            self._update_tooltip()
 
     def _update_tooltip(self) -> None:
         tip = self._explicit_tip if self._explicit_tip != self._full_text else ""

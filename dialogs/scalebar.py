@@ -5,22 +5,22 @@ import math
 from typing import Optional
 
 import numpy as np
-from PyQt6.QtCore import QSignalBlocker, QTimer, Qt
+from PyQt6.QtCore import QRectF, QSignalBlocker, QTimer, Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox, QFormLayout,
-    QGroupBox, QLabel, QScrollArea, QSizePolicy, QSlider, QSpinBox, QWidget,
+    QCheckBox, QComboBox, QDialog, QFontComboBox, QGroupBox, QLabel,
+    QScrollArea, QSizePolicy, QSlider, QSpinBox, QTabWidget, QWidget,
 )
 
 from locales import trans
-from ui._qt_builders import make_button, make_hbox, make_vbox, set_confirmation_button_order
+from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils import scalebar
 from utils.design_tokens import SPACE
 from utils.frame_pixels import BoundedPreviewWorker
 from utils.image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
-from widgets.magnifier_label import MagnifierLabel
+from widgets.annotation_editor import apply_buttons, editor_form, editor_page, InteractiveAnnotationPreview
 from widgets.preview_frame_slider import PreviewFrameSlider
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
@@ -62,6 +62,9 @@ class ScaleBarDialog(QDialog):
         self._region_worker = self._displayed_record = self._registered_record = self._enable_owner = None
         self._region_pending, self._enable_drafts = {}, {}
         self._preview_revision = 0
+        self._overlay_bar_offset = (0.0, 0.0)
+        self._overlay_bar_size = (0.0, 0.0)
+        self._overlay_canvas_size = (0, 0)
         self._actual_view = self._closing = self._accept_pending = False
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -69,19 +72,16 @@ class ScaleBarDialog(QDialog):
         self._preview_timer.timeout.connect(self._refresh_preview)
 
         root = make_vbox(self, margins=(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["sm"]), spacing=SPACE["sm"])
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        form_host = QWidget()
-        form_col = make_vbox(form_host, margins=(0, 0, SPACE["xs"], 0), spacing=SPACE["sm"])
-        scroll.setWidget(form_host)
         workspace = WorkspaceSplitter()
-        workspace.addWidget(scroll)
+        tabs = QTabWidget()
+        form_col = editor_page(tabs, "scalebar_section_calibration")
+        style_col = editor_page(tabs, "label_group_look")
+        workspace.addWidget(tabs)
         root.addWidget(workspace, 1)
         register_help_target(self, "scalebar")
 
-        self._target_form = self._group(form_col, "scalebar_target")
-        self._calibration_form = form = self._group(form_col, "scalebar_section_calibration")
+        self._target_form = editor_form(form_col, "scalebar_target")
+        self._calibration_form = form = editor_form(form_col, "scalebar_section_calibration")
         self.mode_combo = self._combo(
             ((CALIBRATION_METADATA, "scalebar_mode_metadata"), (CALIBRATION_MANUAL, "scalebar_mode_manual")),
             CALIBRATION_MANUAL if stored_manual > 0 else CALIBRATION_METADATA, form=form, label_key="scalebar_calibration_mode",
@@ -98,7 +98,7 @@ class ScaleBarDialog(QDialog):
         )
         self.effective_lbl = self._muted_label("", form=form)
 
-        self._place_form = place_form = self._group(form_col, "scalebar_section_place")
+        self._place_form = place_form = editor_form(style_col, "scalebar_section_place")
         self.pos_combo = self._combo(
             _POSITION_OPTIONS, getattr(window, "scale_bar_position", "bottom-right"), form=place_form, label_key="scalebar_position",
         )
@@ -108,12 +108,13 @@ class ScaleBarDialog(QDialog):
         self.custom_y, self._custom_y_spin = self._percent_row(custom_lay, "Y", float(getattr(window, "scale_bar_custom_y", 0.95) or 0.0))
         place_form.addRow(self.custom_row)
 
-        text_form = self._group(form_col, "label_group_look")
+        text_form = editor_form(style_col, "scalebar_section_text")
         self.color_combo = self._combo(_COLOR_OPTIONS, getattr(window, "scale_bar_color", "auto"), form=text_form, label_key="scalebar_color")
         self.font_combo = QFontComboBox()
         self.font_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.font_combo.setMinimumContentsLength(14)
         self.font_combo.setCurrentFont(QFont((getattr(window, "scale_bar_font_family", "") or "") or self.font().family()))
+        self.font_combo.setMinimumWidth(self.font_combo.minimumSizeHint().width())
         text_form.addRow(trans.t("scalebar_font"), self.font_combo)
         self.size_spin = StepperSpinBox(minimum=0, maximum=400, decimals=0, step=2)
         self.size_spin.setValue(float(getattr(window, "scale_bar_font_size", 0.0) or 0.0))
@@ -137,7 +138,6 @@ class ScaleBarDialog(QDialog):
         self._target_form.addRow(self.target_combo)
         self._target_form.addRow(trans.t("label_target_output"), self.output_combo)
         self._target_form.addRow(self.enable_chk)
-        form_col.addStretch()
 
         preview_scroll = QScrollArea()
         preview_scroll.setWidgetResizable(True)
@@ -163,15 +163,14 @@ class ScaleBarDialog(QDialog):
         navigation.addStretch()
         navigation.addWidget(fit)
         navigation.addWidget(actual)
-        preview_col.addLayout(navigation)
-
-        self.preview_lbl = MagnifierLabel(parent=self)
+        self.preview_lbl = InteractiveAnnotationPreview(parent=self)
         self.preview_lbl.setMinimumSize(200, 144)
         self.preview_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.preview_lbl.setObjectName("labelPreview")
         preview_col.addWidget(self.preview_lbl, 1)
         self.frame_slider = PreviewFrameSlider(self.frame_index, self.prev_button, self.next_button)
         preview_col.addWidget(self.frame_slider)
+        preview_col.addLayout(navigation)
         self.header = self._muted_label(self._header_text())
         self.preview_meta = self._muted_label("")
         self.font_note = self._muted_label("")
@@ -183,19 +182,7 @@ class ScaleBarDialog(QDialog):
         self._error.setObjectName("errorLabel")
         root.addWidget(self._error)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        set_confirmation_button_order(buttons)
-        buttons.setObjectName("dialogButtonBar")
-        buttons.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        buttons.setContentsMargins(SPACE["sm"], SPACE["xs"], SPACE["sm"], SPACE["xs"])
-        self._ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self._ok_button.setText(trans.t("label_apply_close"))
-        self._ok_button.setObjectName("primaryButton")
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(trans.t("btn_cancel"))
-        buttons.accepted.connect(self._save_and_accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-        self._ok_button.setDefault(True)
+        self._ok_button = apply_buttons(root, self._save_and_accept, self.reject)
 
         self._wire_signals()
         self._drafts, self._draft_owner = {"stack": self._draft_values()}, None
@@ -292,6 +279,7 @@ class ScaleBarDialog(QDialog):
         self.frame_slider.frame_scrubbed.connect(self._schedule_preview_scrub)
         self.preview_lbl.sourceRegionRequested.connect(self._request_region)
         self.preview_lbl.sourceRegionsReleased.connect(self._release_regions)
+        self.preview_lbl.overlayDragged.connect(self._on_preview_dragged)
         self.target_combo.currentIndexChanged.connect(self._target_changed)
         self.output_combo.currentIndexChanged.connect(self._target_changed)
 
@@ -325,15 +313,6 @@ class ScaleBarDialog(QDialog):
         row.addWidget(spin)
         parent_layout.addLayout(row)
         return slider, spin
-
-    @staticmethod
-    def _group(column, title_key: str) -> QFormLayout:
-        box = QGroupBox(trans.t(title_key))
-        form = QFormLayout(box)
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        column.addWidget(box)
-        return form
 
     def _sync_conditional_fields(self) -> None:
         manual = self.calibration_mode() == CALIBRATION_MANUAL
@@ -647,6 +626,10 @@ class ScaleBarDialog(QDialog):
         if self._closing:
             return
         self._preview_timer.stop()
+        # Disarm the drag overlay on every refresh; an in-flight repositioning drag
+        # keeps its own anchor because set_overlay_interaction(None) would drop it.
+        if self.preview_lbl._overlay_drag is None:
+            self.preview_lbl.set_overlay_interaction(None)
         enabled, target, record = self.enable_chk.isChecked(), self.target_combo.currentData(), self._target_record()
         baked = bool(record is not None and getattr(record, "annotations_baked", False))
         check_stack = target == "all" or (target != "output" and record is not None)
@@ -729,7 +712,44 @@ class ScaleBarDialog(QDialog):
                 self.preview_meta.setText(trans.t("scalebar_preview_meta").format(
                     length=scalebar.format_length(info["bar_um"]), px=info["bar_px"],
                 ))
+                bounds, bar_rect = info.get("bounds"), info.get("bar_rect")
+                if bounds is not None and bar_rect is not None:
+                    bx1, by1, bx2, by2 = bounds
+                    rx1, ry1, rpx, rth = bar_rect
+                    # ``_scale_bar_layout`` reports geometry in native canvas pixels
+                    # (the draw call passes ``canvas_size=(width, height)``), exactly
+                    # the preview label's source space, so the bounded display
+                    # raster's downscale cancels and boxes map through unchanged.
+                    self._overlay_bar_offset = (float(rx1 - bx1), float(ry1 - by1))
+                    self._overlay_bar_size = (float(rpx), float(rth))
+                    self._overlay_canvas_size = (width, height)
+                    self.preview_lbl.set_overlay_interaction(
+                        (float(bx1), float(by1), float(bx2 - bx1), float(by2 - by1)),
+                        draggable=True, wheel_resize=False, show_box=True)
         self._set_preview_pixmap(drawn, width, height, native_image, fallback_enable=True)
+
+    def _on_preview_dragged(self, box_left: float, box_top: float) -> None:
+        w, h = self._overlay_canvas_size
+        if w <= 0 or h <= 0:
+            return
+        off_x, off_y = self._overlay_bar_offset
+        bar_w, bar_h = self._overlay_bar_size
+        new_bar_x1 = box_left + off_x
+        new_bar_y1 = box_top + off_y
+        cx = max(0.0, min(1.0, new_bar_x1 / max(1.0, float(w) - bar_w)))
+        cy = max(0.0, min(1.0, new_bar_y1 / max(1.0, float(h) - bar_h)))
+        blockers = [QSignalBlocker(c) for c in (self.pos_combo, self.custom_x, self._custom_x_spin,
+                                                self.custom_y, self._custom_y_spin)]
+        if self.pos_combo.currentData() != "custom":
+            _set_combo_data(self.pos_combo, "custom")
+        self._sync_conditional_fields()
+        x_pct, y_pct = int(round(cx * 100)), int(round(cy * 100))
+        self.custom_x.setValue(x_pct)
+        self._custom_x_spin.setValue(x_pct)
+        self.custom_y.setValue(y_pct)
+        self._custom_y_spin.setValue(y_pct)
+        del blockers
+        self._refresh_preview()
 
     def _fit_size(self) -> None:
         self._actual_view = False

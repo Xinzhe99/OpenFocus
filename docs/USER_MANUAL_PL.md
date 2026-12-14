@@ -1078,6 +1078,7 @@ Kody wyjścia: `0` — sukces, `1` — błąd przetwarzania, `2` — błąd uży
 | `Ctrl+T` | Retusz wyniku |
 | `Ctrl+M` | Mapa głębi |
 | `Ctrl+E` | Przełącz porównanie suwakiem |
+| `Ctrl+K` | Znajdź polecenie |
 | `Ctrl+Shift+B` | Przetwarzanie wsadowe |
 | `Ctrl+Z` / `Ctrl+Y` | Cofnij / ponów (zmiany stosu) |
 

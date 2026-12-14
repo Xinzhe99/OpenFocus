@@ -7,7 +7,7 @@ import threading
 import cv2
 import numpy as np
 from PyQt6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QIcon, QPainter, QPalette, QTransform
+from PyQt6.QtGui import QIcon, QPainter, QTransform
 import PyQt6.QtWidgets as _qt_widgets
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
@@ -25,7 +25,7 @@ from core.registration import RegistrationCancelled
 from core.resource_policy import heavy_job, require_memory
 from dialogs.mosaic_control_points import MosaicControlPointsDialog
 from dialogs.mosaic_mask import MosaicMaskDialog
-from dialogs.mosaic_panels import MosaicSettingsPanel
+from dialogs.mosaic_panels import MosaicSettingsPanel, MosaicSourceList
 from dialogs.mosaic_scan import MosaicScanPreview
 from locales import trans
 from ui._qt_builders import make_button, make_hbox, make_vbox, set_confirmation_button_order
@@ -248,31 +248,6 @@ class _Canvas(QGraphicsView):
         event.accept()
 
 
-class _MosaicList(QListWidget):
-    """Paint the empty-state invitation without intercepting list events."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        trans.languageChanged.connect(self._refresh_hint)
-
-    def _refresh_hint(self):
-        self.viewport().update()
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if self.count():
-            return
-        painter = QPainter(self.viewport())
-        font = self.font()
-        if font.pointSizeF() > 0:
-            font.setPointSizeF(max(8.0, font.pointSizeF() - 1.0))
-        font.setBold(False)
-        painter.setFont(font)
-        painter.setPen(self.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text))
-        painter.drawText(self.viewport().rect().adjusted(14, 12, -14, -12),
-                         Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap, trans.t("mosaic_drop_hint"))
-
-
 class MosaicDialog(QDialog):
     """Arrange fused images and calibrated microscope views independently of the source stack."""
 
@@ -323,7 +298,7 @@ class MosaicDialog(QDialog):
         panel = QWidget()
         panel.setMinimumWidth(220)
         left = make_vbox(panel, margins=0)
-        self.list = _MosaicList()
+        self.list = MosaicSourceList()
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.list.setDragDropMode(QAbstractItemView.DragDropMode.NoDragDrop)
         self.list.setMinimumHeight(120)
@@ -443,9 +418,9 @@ class MosaicDialog(QDialog):
 
         footer = make_hbox(margins=0)
         footer.addStretch(1)
-        for attr, key, slot in (("preview_button", "mosaic_preview", self._preview), ("cancel", "btn_cancel", self._cancel),
-                                ("save", "mosaic_save", self._save), ("close_button", "btn_close", self.close)):
-            btn = self._btn(key, slot)
+        for attr, key, slot in (("close_button", "btn_close", self.close), ("cancel", "btn_cancel", self._cancel),
+                                ("preview_button", "mosaic_preview", self._preview), ("save", "mosaic_save", self._save)):
+            btn = self._btn(key, slot, object_name="primaryButton" if attr == "save" else None)
             setattr(self, attr, btn)
             footer.addWidget(btn)
         self.cancel.setVisible(False)
@@ -737,6 +712,12 @@ class MosaicDialog(QDialog):
         layout.addWidget(choices)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         set_confirmation_button_order(buttons)
+        btn_ok = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        btn_ok.setText(trans.t("btn_ok"))
+        btn_ok.setObjectName("primaryButton")
+        btn_cancel = buttons.button(QDialogButtonBox.StandardButton.Cancel)
+        btn_cancel.setText(trans.t("btn_cancel"))
+        btn_cancel.setObjectName("secondaryButton")
         buttons.accepted.connect(picker.accept)
         buttons.rejected.connect(picker.reject)
         layout.addWidget(buttons)

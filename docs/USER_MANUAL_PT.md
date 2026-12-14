@@ -1036,6 +1036,7 @@ Códigos de saída: `0` sucesso, `1` erro de processamento, `2` erro de uso. Exe
 | `Ctrl+T` | Retocar resultado |
 | `Ctrl+M` | Mapa de profundidade |
 | `Ctrl+E` | Alternar comparação cortina |
+| `Ctrl+K` | Procurar comando |
 | `Ctrl+Shift+B` | Processamento em lote |
 | `Ctrl+Z` / `Ctrl+Y` | Desfazer / Refazer (edições de pilha) |
 

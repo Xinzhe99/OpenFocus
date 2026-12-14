@@ -1491,6 +1491,7 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `Ctrl+T` | 결과 리터치 |
 | `Ctrl+M` | 깊이 맵 |
 | `Ctrl+E` | 와이프 비교 전환 |
+| `Ctrl+K` | 명령 찾기 |
 | `Ctrl+Shift+B` | 배치 처리 |
 | `Ctrl+Z` / `Ctrl+Y` | 실행 취소 / 다시 실행(스택 편집) |
 

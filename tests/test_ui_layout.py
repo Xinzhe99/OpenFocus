@@ -696,8 +696,20 @@ def test_batch_queue_stays_visible_when_switching_from_method_to_output(qapp):
         output = next(i for i in range(tabs.count())
                       if tabs.tabText(i) == trans.t('batch_output_group'))
         assert output > tabs.currentIndex()
-        tabs.setCurrentIndex(output)
+        dlg.output_summary.click()
+        assert tabs.currentIndex() == output
         assert dlg.save_aligned_cb.isVisible() and dlg.path_input.isVisible()
+        # ElidingButton exposes its full caption through full_text(), not text().
+        dlg.format_combo.setCurrentText('TIFF')
+        dlg.rb_custom_folder.setChecked(True)
+        dlg.custom_folder_path.setText('photos/A&B')
+        assert 'TIFF' in dlg.output_summary.full_text() and 'photos/A&B' in dlg.output_summary.toolTip()
+        dlg.rb_same_folder.setChecked(True)
+        assert 'photos/A&B' not in dlg.output_summary.toolTip()
+        assert dlg.rb_same_folder.text() in dlg.output_summary.toolTip()
+        dlg.rb_subfolder.setChecked(True)
+        dlg.subfolder_name.setText('exports')
+        assert 'exports' in dlg.output_summary.text()
         assert not dlg.fusion_combo.isVisible()
     finally:
         dlg.deleteLater()

@@ -201,6 +201,9 @@ class StackVideoExportDialog(QDialog):
         timing_fields.addWidget(self.duration_spin, 1)
         form.addRow(_form_label(trans.t("video_export_timing_label")), timing_fields)
 
+        self.playback_combo = self._combo([(m, _PLAYBACK_KEYS[m]) for m in PLAYBACK_MODES], tip_key="video_export_playback_hint")
+        form.addRow(_form_label(trans.t("video_export_playback_label")), self.playback_combo)
+
         self.format_combo = self._combo(
             [(c, None, self._format_label(c)) for c in VIDEO_FORMAT_ORDER],
             tip_key="video_export_format_hint", name_key="video_export_format_label",
@@ -221,7 +224,7 @@ class StackVideoExportDialog(QDialog):
         quality_row = make_hbox()
         quality_row.addWidget(self.quality_combo, 1)
         quality_row.addWidget(self.custom_quality_button)
-        form.addRow(trans.t("video_export_quality_label"), quality_row)
+        form.addRow(_form_label(trans.t("video_export_quality_label")), quality_row)
 
         self.quality_mode_combo = self._combo(
             (("preset", "video_export_quality_preset"), ("crf", "video_export_quality_crf"), ("bitrate", "video_export_quality_bitrate")),
@@ -243,7 +246,7 @@ class StackVideoExportDialog(QDialog):
             [(r, _RESOLUTION_KEYS[r]) for r in RESOLUTION_ORDER] + [("custom", "video_res_custom")],
             tip_key="video_export_resolution_hint",
         )
-        form.addRow(trans.t("video_export_resolution_label"), self.resolution_combo)
+        form.addRow(_form_label(trans.t("video_export_resolution_label")), self.resolution_combo)
         self.max_edge_spin = _spin_box(self, 2, _CUSTOM_MAX_EDGE, "video_export_custom_resolution_hint", step=2)
         self.max_edge_spin.setAccessibleName(trans.t("video_export_long_edge"))
         form.addRow(_form_label(trans.t("video_export_long_edge")), self.max_edge_spin)
@@ -252,9 +255,6 @@ class StackVideoExportDialog(QDialog):
             form.setRowVisible(self.max_edge_spin, self.resolution_combo.currentData() == "custom")
             if self.isVisible():
                 size_dialog_to_content(self, self._scroll, preferred_width=max(540, self.width()))
-
-        self.playback_combo = self._combo([(m, _PLAYBACK_KEYS[m]) for m in PLAYBACK_MODES], tip_key="video_export_playback_hint")
-        form.addRow(trans.t("video_export_playback_label"), self.playback_combo)
 
         self.stride_spin = _spin_box(self, 1, VIDEO_STRIDE_MAX, "video_export_stride_hint")
         self.loops_spin = _spin_box(self, 1, VIDEO_LOOPS_MAX, "video_export_loops_hint")

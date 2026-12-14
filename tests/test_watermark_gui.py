@@ -7,7 +7,7 @@ import pytest
 pytest.importorskip("PyQt6")
 cv2 = pytest.importorskip("cv2")
 
-from PyQt6.QtWidgets import QDialog, QWidget  # noqa: E402
+from PyQt6.QtWidgets import QDialog, QPushButton, QWidget  # noqa: E402
 
 from controllers.output_manager import OutputManager, OutputRecord  # noqa: E402
 from utils import watermark as wm  # noqa: E402
@@ -648,6 +648,7 @@ def test_numeric_controls_reserve_suffix_width(qapp, theme, font_delta):
         qapp.setStyleSheet(styles.get_theme_style(theme))
         dialog = WatermarkDialog(_DialogHost(source=_image()))
         dialog.show()
+        dialog.editor_tabs.setCurrentIndex(1)
         qapp.processEvents()
         for spin, slider, scale in ((dialog.size_spin, dialog.size_slider, 10),
                                     (dialog.opacity_spin, dialog.opacity_slider, 1),
@@ -696,6 +697,56 @@ def test_programmatic_text_updates_preview_and_apply(qapp):
     QTest.qWait(150)
     assert not dialog._ok_button.isEnabled()
     dialog.close()
+
+
+def test_watermark_scope_keeps_its_own_page_and_primary_apply(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from locales import trans
+
+    window = _DialogHost(source=_image())
+    dialog = WatermarkDialog(window)
+    try:
+        dialog.show()
+        qapp.processEvents()
+        titles = [dialog.editor_tabs.tabText(i) for i in range(dialog.editor_tabs.count())]
+        assert titles == [trans.t("label_group_text"), trans.t("label_group_look"),
+                          trans.t("watermark_section_targets")]
+        dialog.text_edit.setText("Creator")
+        for check in dialog.target_checks.values():
+            check.setChecked(False)
+        dialog._refresh_preview()
+        assert dialog.editor_tabs.currentIndex() == 2
+        assert not dialog._ok_button.isEnabled()
+        assert dialog.scope_summary.text() == "—"
+        dialog.target_checks["output"].setChecked(True)
+        dialog._refresh_preview()
+        assert dialog._ok_button.isEnabled()
+        assert dialog.scope_summary.text() == dialog.target_checks["output"].text()
+        assert dialog._ok_button.isDefault() and not any(
+            button.objectName() == "secondaryButton" and button.isDefault()
+            for button in dialog.findChildren(QPushButton))
+    finally:
+        dialog.close()
+
+
+def test_new_watermark_without_a_target_explains_why_apply_is_disabled(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from locales import trans
+
+    window = _DialogHost(source=_image())
+    dialog = WatermarkDialog(window)
+    try:
+        dialog.text_edit.setText('Creator')
+        for check in dialog.target_checks.values():
+            check.setChecked(False)
+        dialog._refresh_preview()
+        assert not dialog._ok_button.isEnabled()
+        assert dialog._error.text() == trans.t('watermark_choose_target')
+        dialog.target_checks['source'].setChecked(True)
+        dialog._refresh_preview()
+        assert dialog._ok_button.isEnabled() and not dialog._error.text()
+    finally:
+        dialog.close()
 
 
 def test_empty_text_keeps_apply_disabled(qapp):
@@ -1370,3 +1421,240 @@ def test_selected_aligned_record_gets_the_registered_scope(qapp):
     # Unrelated foreign entries are not rewritten by the selected record.
     assert wm.record_export_cfg(foreign)["text"] == "FOREIGN"
     assert len(window.undone) == 1
+
+
+def test_mode_switch_toggles_rows_and_remembers_angles(qapp):
+    from dialogs.watermark import WatermarkDialog
+
+    window = _DialogHost(source=_image())
+    dialog = WatermarkDialog(window)
+    assert dialog.editor_tabs.count() == 3
+    assert dialog.mode_combo.currentData() == "tiled"
+    assert dialog._appearance_form.isRowVisible(dialog.density_combo)
+    assert not dialog._appearance_form.isRowVisible(dialog.position_combo)
+    assert dialog.angle_spin.value() == pytest.approx(wm.DEFAULT_ANGLE)
+
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    assert dialog.angle_spin.value() == 0.0
+    assert dialog.angle_slider.value() == 0
+    assert not dialog._appearance_form.isRowVisible(dialog.density_combo)
+    assert dialog._appearance_form.isRowVisible(dialog.position_combo)
+
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("tiled"))
+    assert dialog.angle_spin.value() == pytest.approx(wm.DEFAULT_ANGLE)
+
+    # Each mode remembers its own angle across switches.
+    dialog.angle_spin.setValue(12)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    assert dialog.angle_spin.value() == 0.0
+    dialog.angle_spin.setValue(-40)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("tiled"))
+    assert dialog.angle_spin.value() == pytest.approx(12)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    assert dialog.angle_spin.value() == pytest.approx(-40)
+
+
+def test_mode_and_position_combo_contents(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from locales import trans
+
+    window = _DialogHost(source=_image())
+    dialog = WatermarkDialog(window)
+    assert [dialog.mode_combo.itemData(i) for i in range(dialog.mode_combo.count())] == list(wm.MODES)
+    positions = [dialog.position_combo.itemData(i) for i in range(dialog.position_combo.count())]
+    assert positions == list(wm.POSITIONS)
+    assert dialog.mode_combo.itemText(0) == trans.t("watermark_mode_tiled")
+    assert dialog.mode_combo.itemText(1) == trans.t("watermark_mode_single")
+    assert dialog.position_combo.itemText(0) == trans.t("scalebar_pos_br")
+    assert dialog.position_combo.itemText(4) == trans.t("watermark_pos_center")
+    assert dialog.position_combo.itemText(5) == trans.t("scalebar_pos_custom")
+    assert dialog.position_combo.currentData() == wm.DEFAULT_POSITION
+
+
+def test_single_mode_preview_and_commit_honour_position(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from utils.image_utils import pixmap_to_cv2
+
+    image = _image()
+    window = _DialogHost(source=image)
+    dialog = WatermarkDialog(window)
+    dialog.text_edit.setText("Sign")
+    dialog.target_checks["source"].setChecked(True)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    dialog.position_combo.setCurrentIndex(dialog.position_combo.findData("center"))
+    cfg = dialog._draft_config()
+    assert (cfg.mode, cfg.position) == ("single", "center")
+    dialog._refresh_preview()
+    assert np.array_equal(pixmap_to_cv2(dialog.preview_lbl._base_pixmap), wm.burn(image, cfg))
+
+    dialog.position_combo.setCurrentIndex(dialog.position_combo.findData("bottom_left"))
+    dialog._refresh_preview()
+    moved = dialog._draft_config()
+    assert moved.position == "bottom_left"
+    assert np.array_equal(pixmap_to_cv2(dialog.preview_lbl._base_pixmap), wm.burn(image, moved))
+
+    dialog._save_and_accept()
+    committed = wm.config_for_target(window, "source")
+    assert committed is not None
+    assert (committed.mode, committed.position) == ("single", "bottom_left")
+    assert window.watermark_mode == "single"
+    reopened = WatermarkDialog(window)
+    assert reopened.mode_combo.currentData() == "single"
+    assert reopened.position_combo.currentData() == "bottom_left"
+    assert not reopened._appearance_form.isRowVisible(reopened.density_combo)
+    assert reopened._appearance_form.isRowVisible(reopened.position_combo)
+
+
+def test_wheel_over_preview_resizes_font_in_both_modes(qapp):
+    from dialogs.watermark import WatermarkDialog
+
+    image = _image()
+    window = _DialogHost(source=image)
+    dialog = WatermarkDialog(window)
+    dialog.text_edit.setText("Sign")
+    dialog.target_checks["source"].setChecked(True)
+    dialog._refresh_preview()
+
+    # Tiled: the visible tile grid feeds the wheel resize, no stamp is draggable.
+    assert dialog.preview_lbl._overlay_boxes
+    assert not dialog.preview_lbl._overlay_draggable
+    assert dialog.preview_lbl._overlay_wheel_resize
+    start = dialog.size_spin.value()
+    dialog.preview_lbl.overlayWheelResized.emit(1)
+    assert dialog.size_spin.value() == pytest.approx(start + 0.5)
+    dialog.preview_lbl.overlayWheelResized.emit(-1)
+    assert dialog.size_spin.value() == pytest.approx(start)
+
+    # The size clamps at both ends of the allowed range.
+    dialog.size_spin.setValue(wm.MAX_SIZE_PERCENT)
+    dialog.preview_lbl.overlayWheelResized.emit(1)
+    assert dialog.size_spin.value() == pytest.approx(wm.MAX_SIZE_PERCENT)
+    dialog.size_spin.setValue(wm.MIN_SIZE_PERCENT)
+    dialog.preview_lbl.overlayWheelResized.emit(-1)
+    assert dialog.size_spin.value() == pytest.approx(wm.MIN_SIZE_PERCENT)
+
+    # Single: the signature box itself accepts the same wheel resize.
+    dialog.size_spin.setValue(6.0)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    dialog._refresh_preview()
+    assert len(dialog.preview_lbl._overlay_boxes) == 1
+    assert dialog.preview_lbl._overlay_wheel_resize
+    dialog.preview_lbl.overlayWheelResized.emit(1)
+    assert dialog.size_spin.value() == pytest.approx(6.5)
+
+
+def test_drag_in_single_mode_selects_custom_position(qapp):
+    from dialogs.watermark import WatermarkDialog
+    from utils.image_utils import pixmap_to_cv2
+
+    image = _image()
+    window = _DialogHost(source=image)
+    dialog = WatermarkDialog(window)
+    dialog.text_edit.setText("Sign")
+    dialog.target_checks["source"].setChecked(True)
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("single"))
+    dialog._refresh_preview()
+    assert len(dialog.preview_lbl._overlay_boxes) == 1
+    assert dialog.preview_lbl._overlay_draggable
+
+    canvas_w, canvas_h, stamp_w, stamp_h = dialog._overlay_layout_dims
+    left = 0.5 * (canvas_w - stamp_w)
+    top = 0.25 * (canvas_h - stamp_h)
+    dialog.preview_lbl.overlayDragged.emit(left, top)
+    assert dialog.position_combo.currentData() == "custom"
+    assert dialog._custom_x == pytest.approx(0.5)
+    assert dialog._custom_y == pytest.approx(0.25)
+    cfg = dialog._draft_config()
+    assert (cfg.mode, cfg.position) == ("single", "custom")
+    layout = wm.plan(cfg, canvas_w, canvas_h)
+    (cx, cy), = layout.cells
+    assert cx == pytest.approx(left + stamp_w / 2.0)
+    assert cy == pytest.approx(top + stamp_h / 2.0)
+    # The live preview re-rendered at the dragged location.
+    assert np.array_equal(pixmap_to_cv2(dialog.preview_lbl._base_pixmap), wm.burn(image, cfg))
+
+    # Out-of-range drags clamp to the canvas edges.
+    dialog.preview_lbl.overlayDragged.emit(-100.0, 1e6)
+    assert dialog._custom_x == 0.0
+    assert dialog._custom_y == 1.0
+
+    # Tiled mode ignores drag signals entirely.
+    dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData("tiled"))
+    dialog._refresh_preview()
+    assert len(dialog.preview_lbl._overlay_boxes) > 1
+    assert not dialog.preview_lbl._overlay_draggable
+    before = (dialog._custom_x, dialog._custom_y, dialog.position_combo.currentData())
+    dialog.preview_lbl.overlayDragged.emit(30.0, 40.0)
+    assert (dialog._custom_x, dialog._custom_y, dialog.position_combo.currentData()) == before
+
+
+def _send_label_mouse(label, etype, pos, buttons):
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+    QApplication.sendEvent(label, QMouseEvent(
+        etype, QPointF(pos), QPointF(label.mapToGlobal(pos)),
+        Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier))
+
+
+def _label_press_point_outside_overlay(label):
+    """Widget-local point that misses every interactive annotation box."""
+    from PyQt6.QtCore import QPointF
+    rect = label.rect()
+    assert rect.width() > 40 and rect.height() > 40, "preview label lacks geometry"
+    for row in range(9):
+        for col in range(9):
+            point = QPointF(2 + (rect.width() - 5) * col / 8.0,
+                            2 + (rect.height() - 5) * row / 8.0)
+            if not label._hit_test_overlay(point):
+                return point.toPoint()
+    pytest.fail("no press point outside the annotation boxes")
+
+
+def test_watermark_preview_left_drag_pans_and_hold_opens_loupe_in_both_modes(qapp):
+    """Watermark preview mirrors the main window: drag pans, hold opens the loupe."""
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+    from dialogs.watermark import WatermarkDialog
+
+    image = _image()
+    window = _DialogHost(source=image)
+    dialog = WatermarkDialog(window)
+    dialog.text_edit.setText("Sign")
+    dialog.target_checks["source"].setChecked(True)
+    dialog.preview_lbl.setFixedSize(360, 260)
+    dialog.show()
+    for mode in ("single", "tiled"):
+        dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(mode))
+        dialog._refresh_preview()
+        _wait_watermark(qapp, lambda: dialog.preview_lbl._base_pixmap is not None)
+        label = dialog.preview_lbl
+        assert label._loupe_hold_timer is not None
+        # Same hold delay the main window's MagnifierLabel uses (0.5 s by default).
+        assert label._loupe_hold_timer.interval() == QApplication.startDragTime()
+        assert label._overlay_boxes
+        assert label._overlay_draggable == (mode == "single")
+        press = _label_press_point_outside_overlay(label)
+
+        # Left press away from the stamp arms the hold timer without opening the loupe.
+        _send_label_mouse(label, QMouseEvent.Type.MouseButtonPress, press, Qt.MouseButton.LeftButton)
+        assert label._loupe_hold_timer.isActive()
+        assert not label._magnifier_active and not label._is_panning
+
+        # Moving past the drag distance cancels the hold and pans instead.
+        moved = press + QPoint(QApplication.startDragDistance() + 4, 0)
+        _send_label_mouse(label, QMouseEvent.Type.MouseMove, moved, Qt.MouseButton.LeftButton)
+        assert not label._loupe_hold_timer.isActive()
+        assert label._is_panning and not label._magnifier_active
+        _send_label_mouse(label, QMouseEvent.Type.MouseButtonRelease, moved, Qt.MouseButton.NoButton)
+        assert not label._is_panning
+
+        # Pressing again and holding past the timer opens the loupe; release closes it.
+        _send_label_mouse(label, QMouseEvent.Type.MouseButtonPress, press, Qt.MouseButton.LeftButton)
+        assert label._loupe_hold_timer.isActive() and not label._magnifier_active
+        QTest.qWait(label._loupe_hold_timer.interval() + 100)
+        assert label._magnifier_active
+        _send_label_mouse(label, QMouseEvent.Type.MouseButtonRelease, press, Qt.MouseButton.NoButton)
+        assert not label._magnifier_active

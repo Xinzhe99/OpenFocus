@@ -179,10 +179,14 @@ class RawDevelopDialog(QDialog):
         self.lbl_preview_title.setObjectName("rawPreviewTitle")
         self.combo_sample = QComboBox(preview_card)
         self.combo_sample.setProperty("controlId", "combo_raw_sample")
-        self.combo_sample.setToolTip(trans.t("raw_develop_jpeg_bypass"))
         self.combo_sample.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.combo_sample.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_sample.setMinimumContentsLength(10)
         self.combo_sample.currentIndexChanged.connect(self._on_sample_changed)
+        self.lbl_preview_title.setBuddy(self.combo_sample)
+        self.combo_sample.setAccessibleName(self.lbl_preview_title.text())
         self.btn_choose_sample = make_button(trans.t("raw_develop_choose_sample"), self._browse_sample_raw,
+                                             auto_default=False,
                                              control_id="btn_raw_choose_sample", parent=preview_card)
         preview_header.addWidget(self.lbl_preview_title)
         preview_header.addWidget(self.combo_sample, 1)
@@ -195,6 +199,7 @@ class RawDevelopDialog(QDialog):
         self.chk_actual_pixels.setProperty("controlId", "chk_raw_actual_pixels")
         self.chk_actual_pixels.toggled.connect(self._on_preview_mode_changed)
         self.btn_cancel_preview = make_button(trans.t("cancel"), self._cancel_actual_preview, enabled=False,
+                                              auto_default=False,
                                               control_id="btn_raw_cancel_preview", parent=preview_card)
         mode_row.addWidget(self.chk_actual_pixels)
         mode_row.addStretch(1)
@@ -279,7 +284,8 @@ class RawDevelopDialog(QDialog):
         button_bar.setObjectName("dialogButtonBar")
         bar_lay = make_hbox(button_bar, margins=(SPACE["lg"], SPACE["sm"], SPACE["lg"], SPACE["sm"]), spacing=SPACE["sm"])
         self.btn_reset = make_button(trans.t("raw_develop_reset_defaults"), self._reset_defaults,
-                                     object_name="secondaryButton", control_id="btn_raw_reset", parent=button_bar)
+                                     object_name="secondaryButton", auto_default=False,
+                                     control_id="btn_raw_reset", parent=button_bar)
         self.btn_cancel = make_button(trans.t("btn_cancel"), self.reject,
                                       object_name="secondaryButton", control_id="btn_raw_cancel", parent=button_bar)
         self.btn_apply = make_button(trans.t("raw_develop_apply"), self._apply,
@@ -498,6 +504,9 @@ QLabel#rawStatusBadge[state="idle"] {{ background-color: {t['surfaceSunken']}; c
                 for path in self._raw_paths:
                     self.combo_sample.addItem(os.path.basename(path), path)
                 self.combo_sample.setCurrentIndex(max(0, self.combo_sample.findData(self._sample_path)))
+        hint = trans.t("raw_develop_jpeg_bypass")
+        path = self.combo_sample.currentData()
+        self.combo_sample.setToolTip(f"{path}\n{hint}" if path else hint)
 
     def set_sample_path(self, path: str) -> None:
         """Select a RAW file for live preview and immediately schedule decoding."""

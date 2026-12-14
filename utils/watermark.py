@@ -18,6 +18,11 @@ DENSITY_GAPS = {"sparse": 1.900, "standard": 1.400, "dense": 1.080}
 COLORS = ("white", "black")
 DEFAULT_FONT_FAMILY, DEFAULT_SIZE_PERCENT, DEFAULT_OPACITY = "", 3.5, 0.28
 DEFAULT_COLOR, DEFAULT_ANGLE, DEFAULT_DENSITY = "white", -25.0, "standard"
+MODES = ("tiled", "single")
+POSITIONS = ("bottom_right", "bottom_left", "top_right", "top_left", "center", "custom")
+DEFAULT_MODE = "tiled"
+DEFAULT_POSITION = "bottom_right"
+DEFAULT_CUSTOM_X, DEFAULT_CUSTOM_Y = 0.95, 0.95
 MIN_SIZE_PERCENT, MAX_SIZE_PERCENT = 1.0, 12.0
 MIN_OPACITY, MAX_OPACITY = 0.05, 0.90
 MIN_ANGLE, MAX_ANGLE = -60.0, 60.0
@@ -39,6 +44,10 @@ _ATTRS = {
     "angle": ("watermark_angle", DEFAULT_ANGLE), "density": ("watermark_density", DEFAULT_DENSITY),
     "copyright_enabled": ("watermark_copyright_enabled", False),
     "copyright_position": ("watermark_copyright_position", "prefix"),
+    "mode": ("watermark_mode", DEFAULT_MODE),
+    "position": ("watermark_position", DEFAULT_POSITION),
+    "custom_x": ("watermark_custom_x", DEFAULT_CUSTOM_X),
+    "custom_y": ("watermark_custom_y", DEFAULT_CUSTOM_Y),
 }
 _SCOPE_ATTRS = {
     "source": ("watermark_source_enabled", True),
@@ -79,10 +88,14 @@ class WatermarkConfig:
     density: str = DEFAULT_DENSITY
     copyright_enabled: bool = False
     copyright_position: str = "prefix"
+    mode: str = DEFAULT_MODE
+    position: str = DEFAULT_POSITION
+    custom_x: float = DEFAULT_CUSTOM_X
+    custom_y: float = DEFAULT_CUSTOM_Y
 
     def to_dict(self) -> dict:
         data = asdict(self)
-        for key in ("size_percent", "opacity", "angle"):
+        for key in ("size_percent", "opacity", "angle", "custom_x", "custom_y"):
             data[key] = float(data[key])
         return data
 
@@ -147,11 +160,16 @@ def _build_config(mapping: dict, *, strict: bool, fallback_color: bool = False) 
     density = _pick("density", DEFAULT_DENSITY, lambda v: isinstance(v, str) and v in DENSITY_GAPS)
     enabled = _pick("copyright_enabled", False, lambda v: isinstance(v, bool))
     position = _pick("copyright_position", "prefix", lambda v: isinstance(v, str) and v in ("prefix", "suffix"))
+    mode = _pick("mode", DEFAULT_MODE, lambda v: isinstance(v, str) and v in MODES)
+    layout_position = _pick("position", DEFAULT_POSITION,
+                            lambda v: isinstance(v, str) and v in POSITIONS)
     nums = {}
     for name, default, low, high in (
         ("size_percent", DEFAULT_SIZE_PERCENT, MIN_SIZE_PERCENT, MAX_SIZE_PERCENT),
         ("opacity", DEFAULT_OPACITY, MIN_OPACITY, MAX_OPACITY),
         ("angle", DEFAULT_ANGLE, MIN_ANGLE, MAX_ANGLE),
+        ("custom_x", DEFAULT_CUSTOM_X, 0.0, 1.0),
+        ("custom_y", DEFAULT_CUSTOM_Y, 0.0, 1.0),
     ):
         try:
             nums[name] = _number(mapping.get(name, default), name, low, high)
@@ -160,7 +178,8 @@ def _build_config(mapping: dict, *, strict: bool, fallback_color: bool = False) 
                 raise
             nums[name] = default
     return WatermarkConfig(text=text, font_family=family, color=color, density=density,
-                           copyright_enabled=enabled, copyright_position=position, **nums)
+                           copyright_enabled=enabled, copyright_position=position,
+                           mode=mode, position=layout_position, **nums)
 
 
 def normalize_config(config) -> WatermarkConfig:
@@ -394,6 +413,31 @@ def _plan_cached(config: WatermarkConfig, width: int, height: int) -> Layout:
         raise WatermarkError("too_small", f"stamp {stamp_w}x{stamp_h}")
     if stamp_w > longest:
         raise WatermarkError("text_too_long_for_image", f"{stamp_w} > 2.5 x {max(width, height)}")
+    if cfg.mode == "single":
+        margin = max(8, int(round(min(int(width), int(height)) * 0.03)))
+        max_x = max(0.0, float(width - stamp_w))
+        max_y = max(0.0, float(height - stamp_h))
+        if cfg.position == "bottom_right":
+            left, top = width - margin - stamp_w, height - margin - stamp_h
+        elif cfg.position == "bottom_left":
+            left, top = margin, height - margin - stamp_h
+        elif cfg.position == "top_right":
+            left, top = width - margin - stamp_w, margin
+        elif cfg.position == "top_left":
+            left, top = margin, margin
+        elif cfg.position == "center":
+            left, top = max_x / 2.0, max_y / 2.0
+        else:  # "custom"
+            left, top = cfg.custom_x * max_x, cfg.custom_y * max_y
+        left = max(0.0, min(max_x, float(left)))
+        top = max(0.0, min(max_y, float(top)))
+        cx, cy = left + stamp_w / 2.0, top + stamp_h / 2.0
+        rad = math.radians(cfg.angle)
+        u, v = (math.cos(rad), math.sin(rad)), (-math.sin(rad), math.cos(rad))
+        return Layout(config=cfg, width=int(width), height=int(height), font_px=font_px,
+                      stamp_width=stamp_w, stamp_height=stamp_h, row_pitch=float(stamp_h),
+                      col_pitch=float(stamp_w), u=u, v=v, cells=((cx, cy),),
+                      actual_family=actual, substituted=substituted)
     gap = DENSITY_GAPS[cfg.density]
     row_pitch, col_pitch = max(float(stamp_h) + 0.5, float(stamp_h) * gap), max(float(stamp_w) + 0.5, float(stamp_w) * gap)
     rad = math.radians(cfg.angle)

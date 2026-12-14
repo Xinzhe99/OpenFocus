@@ -244,6 +244,8 @@ The top menu bar provides access to all functions:
 - **File** groups import, projects, processing templates, result exports, stack exports, and closing commands.
 - **Edit** groups undo and redo, stack transforms, retouching, and reset.
 - **Tools** groups batch processing and queues, preview and analysis, image tools, and overlays.
+  Choose **Tools → Find a command…** or press **Ctrl+K**, then type a command name, menu name or shortcut. Use the arrow keys and press Enter to run it. Dimmed commands are unavailable.
+  In **Advanced Settings**, press **Ctrl+F** to search across pages and option names. Press **Esc** in the search field to clear the filter and keep your edits.
 - **Settings** groups processing and color, acceleration, appearance and language, and restoring defaults.
 - **Help** groups account access, learning, feedback and contact, and version information.
   Contact Us shows the published contact details and community links. Support Us loads the current payment codes.
@@ -521,6 +523,8 @@ writes the entire stack back into a single `.tif`, preserving 16-bit depth.
 Scale bar labels use true bold glyphs when the chosen font family provides them; otherwise a readable font from the same family is used.
 
 Tools → Scale Bar configures a scale bar burned into exported images.
+Choose the target and pixel size under **Calibration**. Use **Appearance** to
+adjust the position, colour and text style while watching the preview.
 The pixel size (µm/px) is auto-detected from TIFF or Linear DNG metadata —
 ImageJ's `unit=micron` convention, OME-TIFF's `PhysicalSizeX`, or an explicit
 centimetre resolution unit — so microscopy stacks (including multi-page
@@ -567,6 +571,10 @@ out in the rotated text coordinate system, anchored at the image centre and
 scaled from each output's own pixel rectangle, so equal-ratio resizes keep
 the same relative size, spacing and phase. Source files and in-memory arrays
 are never modified.
+
+Enter your text under **Content**. **Apply to** chooses the images it covers;
+the checked targets are also listed beside the preview. Use **Appearance**
+to change the style. Switching the preview does not change the checked targets.
 
 For a new watermark, **Add ©** is selected and places the symbol before the
 text. Turn it off or choose the position after the text. Existing watermarks
@@ -1198,6 +1206,7 @@ filename stems are retained, with the extension of the format you select.
 | OpenFocus C | Depends on stack | Depends on stack | Source blending using the final depth map |
 
 Open **Tools → Compare methods** to adjust several methods independently.
+The toolbar controls alignment and the area to process. The controls above the results change the view. Select a result to inspect it or adopt its settings.
 Each method's name, parameter labels and controls stay together when the window
 narrows. Changes update the preview automatically. **ROI preview (fast)** fuses
 the selected area with surrounding context; **Full-image fusion** checks the
@@ -1455,6 +1464,9 @@ Open **Tools → Labels** after loading images or producing a result. Each label
 has its own target: the source stack, the registered stack, or output results.
 Output labels can apply to all results or to the selected result by its name;
 renaming or reordering that result does not change the association.
+
+Use **Content** for the label list and text, **Apply to** for the target,
+frame range and numbering, and **Appearance** for the style and position.
 
 Use **Add** to create another label, select an entry to edit it, and use its
 checkbox to enable or disable it. Enter fixed text or insert `{value}` for a
@@ -1807,6 +1819,7 @@ Process multiple folders automatically:
      switches to multi-folder mode and the thumbnails appear as they decode
    - **Remove Folders**: Remove selected folders from the list
 3. Review the fusion and registration choices in **Method**. Grouping and sensor cleanup are in **Options**.
+   Select the format and destination shown beside **Start** to open **Output**. Your queued sources stay in view.
 4. Set the file format and destination in **Output**:
    - **Save to Subfolder**: Creates results in each input folder
    - **Save to Same Folder**: Saves alongside input while preserving existing files
@@ -2355,6 +2368,7 @@ Exit codes: `0` success, `1` processing error, `2` usage error. Running
 | `Ctrl+T` | Retouch Result |
 | `Ctrl+M` | Depth Map |
 | `Ctrl+E` | Toggle Wipe compare |
+| `Ctrl+K` | Find a command |
 | `Ctrl+Shift+B` | Batch Processing |
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo (stack edits) |
 

@@ -8771,7 +8771,6 @@
   "advanced_settings": {
     "en": {
       "settings_search": "Filter settings",
-      "settings_search_empty": "No matching settings on this tab.",
       "settings_profile_import": "Import profile…",
       "settings_profile_export": "Export profile…",
       "settings_profile_working": "Processing settings profile…",
@@ -8788,7 +8787,6 @@
     },
     "zh": {
       "settings_search": "筛选设置",
-      "settings_search_empty": "此选项卡没有匹配的设置。",
       "settings_profile_import": "导入配置…",
       "settings_profile_export": "导出配置…",
       "settings_profile_working": "正在处理设置配置…",
@@ -8805,7 +8803,6 @@
     },
     "es": {
       "settings_search": "Filtrar ajustes",
-      "settings_search_empty": "No hay ajustes coincidentes en esta pestaña.",
       "settings_profile_import": "Importar perfil…",
       "settings_profile_export": "Exportar perfil…",
       "settings_profile_working": "Procesando el perfil de ajustes…",
@@ -8822,7 +8819,6 @@
     },
     "de": {
       "settings_search": "Einstellungen filtern",
-      "settings_search_empty": "Keine passenden Einstellungen auf dieser Registerkarte.",
       "settings_profile_import": "Profil importieren…",
       "settings_profile_export": "Profil exportieren…",
       "settings_profile_working": "Einstellungsprofil wird verarbeitet…",
@@ -8839,7 +8835,6 @@
     },
     "fr": {
       "settings_search": "Filtrer les paramètres",
-      "settings_search_empty": "Aucun paramètre correspondant dans cet onglet.",
       "settings_profile_import": "Importer un profil…",
       "settings_profile_export": "Exporter le profil…",
       "settings_profile_working": "Traitement du profil de paramètres…",
@@ -8856,7 +8851,6 @@
     },
     "ru": {
       "settings_search": "Фильтр настроек",
-      "settings_search_empty": "На этой вкладке нет подходящих настроек.",
       "settings_profile_import": "Импорт профиля…",
       "settings_profile_export": "Экспорт профиля…",
       "settings_profile_working": "Обработка профиля настроек…",
@@ -8873,7 +8867,6 @@
     },
     "ko": {
       "settings_search": "설정 필터",
-      "settings_search_empty": "이 탭에 일치하는 설정이 없습니다.",
       "settings_profile_import": "프로필 가져오기…",
       "settings_profile_export": "프로필 내보내기…",
       "settings_profile_working": "설정 프로필 처리 중…",
@@ -8890,7 +8883,6 @@
     },
     "pt": {
       "settings_search": "Filtrar configurações",
-      "settings_search_empty": "Nenhuma configuração correspondente nesta aba.",
       "settings_profile_import": "Importar perfil…",
       "settings_profile_export": "Exportar perfil…",
       "settings_profile_working": "Processando o perfil de configurações…",
@@ -8907,7 +8899,6 @@
     },
     "it": {
       "settings_search": "Filtra impostazioni",
-      "settings_search_empty": "Nessuna impostazione corrispondente in questa scheda.",
       "settings_profile_import": "Importa profilo…",
       "settings_profile_export": "Esporta profilo…",
       "settings_profile_working": "Elaborazione del profilo delle impostazioni…",
@@ -8924,7 +8915,6 @@
     },
     "nl": {
       "settings_search": "Instellingen filteren",
-      "settings_search_empty": "Geen overeenkomende instellingen op dit tabblad.",
       "settings_profile_import": "Profiel importeren…",
       "settings_profile_export": "Profiel exporteren…",
       "settings_profile_working": "Instellingenprofiel verwerken…",
@@ -8941,7 +8931,6 @@
     },
     "pl": {
       "settings_search": "Filtruj ustawienia",
-      "settings_search_empty": "Brak pasujących ustawień na tej karcie.",
       "settings_profile_import": "Importuj profil…",
       "settings_profile_export": "Eksportuj profil…",
       "settings_profile_working": "Przetwarzanie profilu ustawień…",
@@ -8958,7 +8947,6 @@
     },
     "ja": {
       "settings_search": "設定を絞り込む",
-      "settings_search_empty": "このタブに一致する設定はありません。",
       "settings_profile_import": "プロファイルを読み込む…",
       "settings_profile_export": "プロファイルを書き出す…",
       "settings_profile_working": "設定プロファイルを処理中…",

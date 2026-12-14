@@ -1132,8 +1132,13 @@ class LivePreviewDialog(QDialog):
         self.btn_next_slice = make_button("▶", lambda: self._step_source_slice(1), object_name="stepButton", parent=stack_card)
         for b in (self.btn_prev_slice, self.btn_next_slice):
             b.setFixedSize(26, 26)
+        self.btn_prev_slice.setToolTip(trans.t("label_preview_prev"))
+        self.btn_prev_slice.setAccessibleName(trans.t("label_preview_prev"))
+        self.btn_next_slice.setToolTip(trans.t("label_preview_next"))
+        self.btn_next_slice.setAccessibleName(trans.t("label_preview_next"))
         self.stack_slider = QSlider(Qt.Orientation.Horizontal, stack_card)
         self.stack_slider.setProperty("controlId", "live_preview_stack_slider")
+        self.stack_slider.setAccessibleName(trans.t("label_preview_frame"))
         self.stack_slider.setRange(0, max(0, self._frame_count - 1))
         self.stack_slider.setValue(self._browse_index)
         self.stack_slider.valueChanged.connect(self._on_stack_slider_changed)
@@ -1181,16 +1186,22 @@ class LivePreviewDialog(QDialog):
 
         footer = QWidget(self)
         footer.setObjectName("dialogButtonBar")
-        footer_lay = make_hbox(footer, margins=(SPACE["md"], SPACE["sm"], SPACE["md"], SPACE["sm"]), spacing=SPACE["sm"])
+        footer_lay = make_vbox(footer, margins=(SPACE["md"], SPACE["sm"], SPACE["md"], SPACE["sm"]), spacing=SPACE["sm"])
+        self.lbl_status = _lbl(footer, "", object_name="mutedLabel", wrap=True)
+        self.lbl_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.lbl_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.lbl_status.hide()
+        action_row = make_hbox(margins=0, spacing=SPACE["sm"])
         self.btn_close = self._btn("btn_close", self.close, cid="live_preview_btn_close", parent=footer)
-        self.lbl_status = _lbl(footer, "", object_name="mutedLabel")
         self.btn_apply = self._btn("live_preview_btn_apply", self._on_apply_parameters, cid="live_preview_btn_apply", parent=footer)
         self.btn_enqueue = self._btn("live_preview_btn_enqueue", self._on_enqueue_render, cid="live_preview_btn_enqueue", parent=footer)
         self.btn_enqueue.setVisible(callable(getattr(self.window_main, "enqueue_render_job", None)))
         self.btn_apply_render = self._btn("live_preview_btn_apply_render", self._on_apply_and_render, obj="primaryButton", cid="live_preview_btn_apply_render", parent=footer, escape_amp=True)
-        footer_lay.addWidget(self.btn_close)
-        footer_lay.addWidget(self.lbl_status, 1)
-        _add_all(footer_lay, self.btn_apply, self.btn_enqueue, self.btn_apply_render)
+        action_row.addWidget(self.btn_close)
+        action_row.addStretch(1)
+        _add_all(action_row, self.btn_apply, self.btn_enqueue, self.btn_apply_render)
+        footer_lay.addWidget(self.lbl_status)
+        footer_lay.addLayout(action_row)
         for widget, topic in (
             (self.lbl_size, "live_preview_size"), (self.combo_size, "live_preview_size"),
             (self.btn_split_compare, "live_preview_split"), (method_card, "fusion"),
@@ -1287,13 +1298,17 @@ class LivePreviewDialog(QDialog):
                 row.set_range(int(p.minimum), int(p.maximum))
                 row.set_value(cast(params.get(key, p.default)))
 
+    def _show_status(self, text: str) -> None:
+        self.lbl_status.setText(text)
+        self.lbl_status.setVisible(bool(text))
+
     def _update_substack_ui(self) -> None:
         s, e = self._substack_range
         n, valid, warning = self._frame_count, (e - s >= 1), trans.t("live_preview_need_two_frames")
         if not valid:
-            self.lbl_status.setText(warning)
+            self._show_status(warning)
         elif self.lbl_status.text() == warning:
-            self.lbl_status.clear()
+            self._show_status("")
         for btn in (self.btn_apply, self.btn_apply_render, self.btn_enqueue):
             btn.setEnabled(valid)
         self.lbl_substack_range.setText(trans.t("live_preview_substack_range").format(start=s + 1, end=e + 1, total=n) if s <= e else "")
@@ -1435,7 +1450,7 @@ class LivePreviewDialog(QDialog):
     def _on_worker_failed(self, gen: int, message: str) -> None:
         if not self._closing and gen == self._prepare_gen:
             self.loading_overlay.hide()
-            self.lbl_status.setText(trans.t("live_preview_error").format(error=message))
+            self._show_status(trans.t("live_preview_error").format(error=message))
 
     def _on_preview_size_changed(self, _index: int) -> None:
         if (size_key := self.combo_size.currentData()) and size_key != self._preview_size:
@@ -1654,7 +1669,7 @@ class LivePreviewDialog(QDialog):
         if self.btn_apply.isEnabled():
             self._sync_to_main_window()
             self._record_applied_telemetry()
-            self.lbl_status.setText(trans.t("live_preview_applied_status"))
+            self._show_status(trans.t("live_preview_applied_status"))
 
     def _on_enqueue_render(self) -> None:
         if not self.btn_enqueue.isEnabled():
@@ -1664,7 +1679,7 @@ class LivePreviewDialog(QDialog):
         if self.window_main is not None and callable(enq := getattr(self.window_main, "enqueue_render_job", None)):
             if enq(method=payload["method"], align_method=self._alignment_method, method_params=payload["params"], align_params=dict(self._registration_params) if self._registration_params else None, frame_indices=payload["frame_indices"]) is None:
                 return
-        self.lbl_status.setText(trans.t("live_preview_enqueued_status"))
+        self._show_status(trans.t("live_preview_enqueued_status"))
 
     def _on_apply_and_render(self) -> None:
         if not self.btn_apply_render.isEnabled():

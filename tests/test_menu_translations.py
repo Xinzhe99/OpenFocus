@@ -91,6 +91,30 @@ def test_file_and_settings_menu_entries(qapp):
         assert calls == ["open", "export", "reset"]
 
 
+def test_find_command_respects_menu_path_shortcuts_and_availability(qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QKeySequence
+    from PyQt6.QtTest import QTest
+    from dialogs.command_finder import CommandFinder
+
+    calls = []
+    with _built_menu_window(qapp, lambda w: setattr(w, 'show_batch_processing_dialog', lambda: calls.append('batch'))) as window:
+        window.show()
+        window.ui_objs['action_find_command'].trigger()
+        qapp.processEvents()
+        finder = window.findChild(CommandFinder)
+        assert finder.isVisible()
+        finder.search.setText(window.ui_objs['action_save_folder_reg'].shortcut().toString(QKeySequence.SequenceFormat.NativeText))
+        assert finder.results.currentItem().text(1).endswith(window.ui_objs['menu_registered_stack'].menuAction().iconText())
+        finder.search.setText('xxxx-no-match')
+        assert not finder.run.isEnabled() and finder.hint.text() == trans.t('search_empty')
+        finder.search.setText(window.ui_objs['action_watermark_add'].iconText())
+        assert not finder.run.isEnabled()
+        finder.search.setText(trans.t('menu_tools') + ' ' + trans.t('action_batch_process'))
+        QTest.keyClick(finder.search, Qt.Key.Key_Return)
+        assert calls == ['batch']
+
+
 def test_required_translations_exist_in_every_language():
     required = (
         "menu_export_all", "usage_enabled", "usage_disclosure",

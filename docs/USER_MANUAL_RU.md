@@ -1082,6 +1082,7 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `Ctrl+T` | Ретушь результата |
 | `Ctrl+M` | Карта глубины |
 | `Ctrl+E` | Переключить сравнение «Шторка» |
+| `Ctrl+K` | Найти команду |
 | `Ctrl+Shift+B` | Пакетная обработка |
 | `Ctrl+Z` / `Ctrl+Y` | Отменить / повторить (изменения стека) |
 

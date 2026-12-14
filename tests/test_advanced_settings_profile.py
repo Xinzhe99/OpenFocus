@@ -88,6 +88,25 @@ def _profile_action(dialog, qapp, path, *, import_choice=None, export=False):
     assert len(confirmations) == (import_choice is not None)
 
 
+def test_search_finds_options_across_pages_and_escape_keeps_draft(settings_host, qapp):
+    dialog = _show(settings_host[0], qapp)
+    try:
+        dialog.output_prefix.setText('Edited_')
+        search = dialog.settings_search
+        search.setFocus()
+        search.setText(trans.t('advanced_resource_maximum'))
+        assert dialog.combo_resources.isVisible()
+        assert not dialog.tabs.isTabVisible(0)
+        search.setText(trans.t('advanced_reg_width'))
+        assert dialog.spin_reg_width.isVisible()
+        QTest.keyClick(search, Qt.Key.Key_Escape)
+        assert dialog.isVisible() and not search.text()
+        assert all(dialog.tabs.isTabVisible(i) for i in range(dialog.tabs.count()))
+        assert dialog.output_prefix.text() == 'Edited_'
+    finally:
+        dialog.close()
+
+
 def test_filter_uses_translated_rows_and_restores_disclosures(settings_host, qapp):
     host, _ = settings_host
     trans.current_lang = 'de'

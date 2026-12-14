@@ -11,20 +11,19 @@ import numpy as np
 from PyQt6.QtCore import QSignalBlocker, Qt, QTimer
 from PyQt6.QtGui import QFont, QFontMetrics
 from PyQt6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFontComboBox, QFormLayout,
-    QGroupBox, QLabel, QLineEdit, QScrollArea, QSizePolicy,
-    QSlider, QSpinBox, QWidget,
+    QCheckBox, QComboBox, QDialog, QFontComboBox, QFormLayout, QLabel,
+    QLineEdit, QScrollArea, QSizePolicy, QSlider, QSpinBox, QTabWidget, QWidget,
 )
 
 from locales import trans
-from ui._qt_builders import make_button, make_group, make_hbox, make_vbox, set_confirmation_button_order
+from ui._qt_builders import make_button, make_group, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils import watermark
 from utils.design_tokens import SPACE
 from utils.frame_pixels import BoundedPreviewWorker, PREVIEW_MAX_SIDE
 from utils.image_utils import cv2_to_pixmap, to_display_uint8
 from utils.logging_setup import get_logger
-from widgets.magnifier_label import MagnifierLabel
+from widgets.annotation_editor import InteractiveAnnotationPreview, apply_buttons, editor_form, editor_page
 from widgets.preview_frame_slider import PreviewFrameSlider
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
@@ -39,7 +38,7 @@ _TARGET_SPECS = (
 
 
 class WatermarkDialog(QDialog):
-    """Draft editor for the tiled text watermark."""
+    """Draft editor for the tiled or single-signature text watermark."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -51,23 +50,26 @@ class WatermarkDialog(QDialog):
         self._region_pending = {}
         self._preview_revision = 0
         self._actual_view = self._closing = False
+        self._custom_x = watermark.DEFAULT_CUSTOM_X
+        self._custom_y = watermark.DEFAULT_CUSTOM_Y
+        self._mode_angles = {"tiled": watermark.DEFAULT_ANGLE, "single": 0.0}
+        self._active_mode = watermark.DEFAULT_MODE
+        self._overlay_layout_dims = None
         self._close_result = QDialog.DialogCode.Rejected
         self._initializing = True
         self._preview_timer = QTimer(self, singleShot=True, interval=PREVIEW_DEBOUNCE_MS)
         self._preview_timer.timeout.connect(self._refresh_preview)
 
         root = make_vbox(self, margins=(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["sm"]), spacing=SPACE["sm"])
-        scroll = QScrollArea(widgetResizable=True)
-        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        form_host = QWidget()
-        form_col = make_vbox(form_host, margins=(0, 0, SPACE["xs"], 0), spacing=SPACE["sm"])
-        scroll.setWidget(form_host)
         workspace = WorkspaceSplitter()
-        workspace.addWidget(scroll)
+        self.editor_tabs = QTabWidget()
+        form_col = editor_page(self.editor_tabs, "label_group_text")
+        style_col = editor_page(self.editor_tabs, "label_group_look")
+        workspace.addWidget(self.editor_tabs)
         root.addWidget(workspace, 1)
         register_help_target(self, "watermark")
 
-        self._text_form = text_form = self._group(form_col, "watermark_section_text")
+        self._text_form = text_form = editor_form(form_col, "watermark_section_text")
         self.text_edit = QLineEdit(
             maxLength=watermark.MAX_TEXT_CHARS * 2,
             placeholderText=trans.t("watermark_text_placeholder"),
@@ -75,14 +77,12 @@ class WatermarkDialog(QDialog):
         )
         self.text_edit.setAccessibleName(trans.t("watermark_text"))
         self.text_edit.setToolTip(trans.t("watermark_text_hint"))
-        text_form.addRow(trans.t("watermark_text"), self.text_edit)
+        text_form.addRow(self.text_edit)
 
         from widgets.exif_macro_bar import ExifMacroChipBar, create_macro_preview_label
 
         self.macro_bar = ExifMacroChipBar(self.text_edit, parent=self)
         self.macro_preview_label = create_macro_preview_label(self)
-        text_form.addRow(self.macro_bar)
-        text_form.addRow(self.macro_preview_label)
 
         self.copyright_check = QCheckBox(trans.t("watermark_copyright"))
         self.copyright_check.setAccessibleName(trans.t("watermark_copyright"))
@@ -95,7 +95,10 @@ class WatermarkDialog(QDialog):
         )
         text_form.addRow(trans.t("watermark_copyright_position"), self.copyright_position_combo)
 
-        targets = self._group(form_col, "watermark_section_targets")
+        text_form.addRow(self.macro_bar)
+        text_form.addRow(self.macro_preview_label)
+        scope_col = editor_page(self.editor_tabs, "watermark_section_targets")
+        targets = editor_form(scope_col, "watermark_section_targets")
         targets_tip = "\n".join(trans.t(k) for k in (
             "watermark_target_hint", "watermark_export_hint", "watermark_derived_exports_hint",
         ))
@@ -111,7 +114,10 @@ class WatermarkDialog(QDialog):
             self.target_checks[target] = check
             targets.addRow(check)
 
-        appearance = self._group(form_col, "watermark_section_appearance")
+        scope_hint = QLabel(trans.t("watermark_target_hint"), wordWrap=True, objectName="mutedLabel")
+        targets.addRow(scope_hint)
+
+        self._appearance_form = appearance = editor_form(style_col, "watermark_section_appearance")
         for prefix, mn, mx, default, scale, dec, suffix, nkey, tkey, tip_only in (
             ("size", watermark.MIN_SIZE_PERCENT, watermark.MAX_SIZE_PERCENT,
              watermark.DEFAULT_SIZE_PERCENT, 10, 1, "%", "watermark_size", None, False),
@@ -149,9 +155,22 @@ class WatermarkDialog(QDialog):
         )
         appearance.addRow(trans.t("watermark_density"), self.density_combo)
 
+        self.position_combo = self._make_combo(
+            (("bottom_right", "scalebar_pos_br"), ("bottom_left", "scalebar_pos_bl"),
+             ("top_right", "scalebar_pos_tr"), ("top_left", "scalebar_pos_tl"),
+             ("center", "watermark_pos_center"), ("custom", "scalebar_pos_custom")),
+            "watermark_position",
+        )
+        appearance.addRow(trans.t("watermark_position"), self.position_combo)
+
+        self.mode_combo = self._make_combo(
+            (("tiled", "watermark_mode_tiled"), ("single", "watermark_mode_single")),
+            "watermark_layout_mode",
+        )
+        appearance.insertRow(0, trans.t("watermark_layout_mode"), self.mode_combo)
+
         self.reset_button = make_button(trans.t("watermark_reset_defaults"), self._reset_defaults, auto_default=False)
-        appearance.addRow(self.reset_button)
-        form_col.addStretch()
+        style_col.addWidget(self.reset_button, 0, Qt.AlignmentFlag.AlignLeft)
 
         preview_scroll = QScrollArea(widgetResizable=True)
         preview_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
@@ -159,10 +178,14 @@ class WatermarkDialog(QDialog):
         preview_scroll.setWidget(preview_box)
         workspace.addWidget(preview_scroll)
 
-        picker = self._form_layout()
+        picker = QFormLayout()
+        picker.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        picker.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         preview_col.addLayout(picker)
         self.preview_target_combo = self._make_combo(_TARGET_SPECS, "watermark_preview_target")
         picker.addRow(trans.t("watermark_preview_target"), self.preview_target_combo)
+        self.scope_summary = QLabel(wordWrap=True, objectName="mutedLabel")
+        picker.addRow(trans.t("watermark_section_targets"), self.scope_summary)
 
         self.output_combo = QComboBox(minimumContentsLength=14)
         self.output_combo.setAccessibleName(trans.t("watermark_target_output"))
@@ -191,17 +214,18 @@ class WatermarkDialog(QDialog):
         navigation.addStretch()
         navigation.addWidget(fit)
         navigation.addWidget(actual)
-        preview_col.addLayout(navigation)
-
-        self.preview_lbl = MagnifierLabel(parent=self)
+        self.preview_lbl = InteractiveAnnotationPreview(parent=self)
         self.preview_lbl.sourceRegionRequested.connect(self._request_region)
         self.preview_lbl.sourceRegionsReleased.connect(self._release_regions)
+        self.preview_lbl.overlayWheelResized.connect(self._on_preview_wheel_resize)
+        self.preview_lbl.overlayDragged.connect(self._on_preview_dragged)
         self.preview_lbl.setMinimumSize(200, 144)
         self.preview_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.preview_lbl.setObjectName("labelPreview")
         preview_col.addWidget(self.preview_lbl, 1)
         self.frame_slider = PreviewFrameSlider(self.frame_index, self.prev_button, self.next_button)
         preview_col.addWidget(self.frame_slider)
+        preview_col.addLayout(navigation)
 
         self.header, self.preview_meta, self.font_note, self.baked_note = [
             self._muted_label(preview_col, txt) for txt in (self._header_text(), "", "", "")
@@ -209,21 +233,7 @@ class WatermarkDialog(QDialog):
         self._error = QLabel("", wordWrap=True, objectName="errorLabel")
         root.addWidget(self._error)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        set_confirmation_button_order(buttons)
-        buttons.setObjectName("dialogButtonBar")
-        buttons.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        buttons.setContentsMargins(SPACE["sm"], SPACE["xs"], SPACE["sm"], SPACE["xs"])
-        self._ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self._ok_button.setText(trans.t("label_apply_close"))
-        self._ok_button.setObjectName("primaryButton")
-        cancel_btn = buttons.button(QDialogButtonBox.StandardButton.Cancel)
-        cancel_btn.setText(trans.t("btn_cancel"))
-        cancel_btn.setObjectName("secondaryButton")
-        buttons.accepted.connect(self._save_and_accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-        self._ok_button.setDefault(True)
+        self._ok_button = apply_buttons(root, self._save_and_accept, self.reject)
 
         self._rebuild_output_combo()
         self._apply_record = record = self._selected_record()
@@ -241,8 +251,10 @@ class WatermarkDialog(QDialog):
             self.text_edit.textChanged, self.copyright_check.toggled,
             self.copyright_position_combo.currentIndexChanged, self.font_combo.currentFontChanged,
             self.color_combo.currentIndexChanged, self.density_combo.currentIndexChanged,
+            self.position_combo.currentIndexChanged,
         ):
             signal.connect(self._schedule_preview)
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self.frame_slider.frame_edited.connect(self._schedule_frame_preview)
         self.frame_slider.frame_scrubbed.connect(self._schedule_frame_preview)
         self.preview_target_combo.currentIndexChanged.connect(self._preview_target_changed)
@@ -254,19 +266,6 @@ class WatermarkDialog(QDialog):
         workspace.fit_dialog(880, 670)
         self._initializing = False
         self._preview_target_changed()
-
-    @staticmethod
-    def _form_layout(box=None):
-        form = QFormLayout(box) if box is not None else QFormLayout()
-        form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        return form
-
-    @classmethod
-    def _group(cls, column, title_key):
-        box = QGroupBox(trans.t(title_key))
-        column.addWidget(box)
-        return cls._form_layout(box)
 
     @staticmethod
     def _make_combo(items, name_key, tip_key=None):
@@ -292,6 +291,22 @@ class WatermarkDialog(QDialog):
     def _sync_copyright_position(self, checked):
         self.copyright_position_combo.setEnabled(checked)
         self._text_form.setRowVisible(self.copyright_position_combo, checked)
+
+    def _sync_mode_fields(self) -> None:
+        single = self.mode_combo.currentData() == "single"
+        self._appearance_form.setRowVisible(self.position_combo, single)
+        self._appearance_form.setRowVisible(self.density_combo, not single)
+
+    def _on_mode_changed(self, *_args) -> None:
+        new_mode = self.mode_combo.currentData()
+        self._mode_angles[self._active_mode] = float(self.angle_spin.value())
+        self._active_mode = new_mode
+        target = self._mode_angles.get(new_mode, 0.0 if new_mode == "single" else watermark.DEFAULT_ANGLE)
+        with QSignalBlocker(self.angle_slider), QSignalBlocker(self.angle_spin):
+            self.angle_slider.setValue(int(round(target)))
+            self.angle_spin.setValue(target)
+        self._sync_mode_fields()
+        self._schedule_preview()
 
     def _slider_row(self, minimum, maximum, value, *, scale, decimals, suffix, name_key,
                     tip_key=None, spin_tip_only=False):
@@ -359,12 +374,19 @@ class WatermarkDialog(QDialog):
             self.text_edit, self.copyright_check, self.copyright_position_combo, self.font_combo,
             self.size_slider, self.size_spin, self.opacity_slider, self.opacity_spin,
             self.color_combo, self.angle_slider, self.angle_spin, self.density_combo,
+            self.mode_combo, self.position_combo,
         )]
         self.text_edit.setText(cfg.text)
         self.copyright_check.setChecked(cfg.copyright_enabled)
         self.copyright_position_combo.setCurrentIndex(max(0, self.copyright_position_combo.findData(cfg.copyright_position)))
         self._sync_copyright_position(cfg.copyright_enabled)
         self._apply_style_values(cfg.size_percent, cfg.opacity, cfg.angle, cfg.color, cfg.density, cfg.font_family)
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(cfg.mode)))
+        self.position_combo.setCurrentIndex(max(0, self.position_combo.findData(cfg.position)))
+        self._custom_x = cfg.custom_x
+        self._custom_y = cfg.custom_y
+        self._active_mode = cfg.mode
+        self._sync_mode_fields()
         del blockers
 
     def _populate_from_window(self) -> None:
@@ -605,6 +627,10 @@ class WatermarkDialog(QDialog):
             "color": self.color_combo.currentData(),
             "angle": float(self.angle_spin.value()),
             "density": self.density_combo.currentData(),
+            "mode": self.mode_combo.currentData(),
+            "position": self.position_combo.currentData(),
+            "custom_x": self._custom_x,
+            "custom_y": self._custom_y,
         })
 
     def _scope_sizes(self):
@@ -660,6 +686,9 @@ class WatermarkDialog(QDialog):
         self._sync_preview_navigation(reset=reset_navigation)
         self.font_note.clear()
         self._error.clear()
+        targets = self._checked_targets()
+        if not targets and not self._committed_targets and self.editor_tabs.currentIndex() != 2:
+            self.editor_tabs.setCurrentIndex(2)
         exif_meta = self._preview_exif_meta()
         if hasattr(self, "macro_bar"):
             self.macro_bar.update_sample_meta(exif_meta)
@@ -674,7 +703,14 @@ class WatermarkDialog(QDialog):
                 self.macro_preview_label.hide()
 
         targets = self._checked_targets()
-        self._ok_button.setEnabled(not targets and bool(self._committed_targets))
+        self.scope_summary.setText(", ".join(self.target_checks[name].text() for name in targets) or "—")
+        removing = not targets and bool(self._committed_targets)
+        self._ok_button.setText(trans.t("menu_watermark_remove" if removing else "label_apply_close"))
+        self._ok_button.setEnabled(removing)
+        if not targets and not removing:
+            self._error.setText(trans.t("watermark_choose_target"))
+        elif targets and raw_text and not raw_text.strip():
+            self._error.setText(trans.t("watermark_text_empty"))
         cfg = None
         if targets and raw_text.strip():
             try:
@@ -689,6 +725,7 @@ class WatermarkDialog(QDialog):
             if self._pixel_worker is not None:
                 self._pixel_worker.requestInterruption()
             self.preview_lbl.set_display_pixmap(None)
+            self.preview_lbl.set_overlay_interaction(None)
             self._error.setText(trans.t("watermark_preview_no_target"))
             return
         key, image, metadata, name, frame_label = target
@@ -709,17 +746,30 @@ class WatermarkDialog(QDialog):
         self.preview_meta.clear()
         if cfg is None:
             self._show_preview(key, image, metadata, display, None)
+            self.preview_lbl.set_overlay_interaction(None)
             return
         frame_val = self._active_frame_val()
         info = watermark.analyze(cfg, canvas_w, canvas_h, exif_meta=exif_meta, value=frame_val)
         if not info["ok"]:
             self._show_preview(key, image, metadata, display, None)
+            self.preview_lbl.set_overlay_interaction(None)
             self._error.setText(trans.t(info["message_key"]))
             return
         preview_record = self._preview_record()
         effective_cfg = None if (preview_record is not None and preview_record.watermark_baked) else cfg
         self._show_preview(key, image, metadata, display, effective_cfg, exif_meta=exif_meta, value=frame_val)
         layout = info["layout"]
+        self._overlay_layout_dims = (layout.width, layout.height, layout.stamp_width, layout.stamp_height)
+        if cfg.mode == "single" and layout.cells:
+            cx, cy = layout.cells[0]
+            box = (cx - layout.stamp_width / 2.0, cy - layout.stamp_height / 2.0,
+                   float(layout.stamp_width), float(layout.stamp_height))
+            self.preview_lbl.set_overlay_interaction(box, draggable=True, wheel_resize=True, show_box=True)
+        else:
+            sw, sh = float(layout.stamp_width), float(layout.stamp_height)
+            boxes = [(cx - sw / 2.0, cy - sh / 2.0, sw, sh) for cx, cy in layout.cells
+                     if -sw < cx < layout.width + sw and -sh < cy < layout.height + sh]
+            self.preview_lbl.set_overlay_interaction(boxes, draggable=False, wheel_resize=True, show_box=False)
         self.preview_meta.setText(trans.t("watermark_preview_layout").format(font=layout.font_px, cells=len(layout.cells)))
         if info.get("substituted"):
             self.font_note.setText(trans.t("label_font_substituted").format(
@@ -753,15 +803,38 @@ class WatermarkDialog(QDialog):
             label._zoom_factor = 1.0 / (label._fit_scale() * label.devicePixelRatioF())
             label.refresh_display()
 
+    def _on_preview_wheel_resize(self, direction: int) -> None:
+        size = float(self.size_spin.value()) + direction * 0.5
+        size = max(watermark.MIN_SIZE_PERCENT, min(watermark.MAX_SIZE_PERCENT, size))
+        self.size_spin.setValue(round(size, 1))
+
+    def _on_preview_dragged(self, left: float, top: float) -> None:
+        if self._active_mode != "single" or not self._overlay_layout_dims:
+            return
+        canvas_w, canvas_h, stamp_w, stamp_h = self._overlay_layout_dims
+        self._custom_x = max(0.0, min(1.0, left / max(1.0, float(canvas_w - stamp_w))))
+        self._custom_y = max(0.0, min(1.0, top / max(1.0, float(canvas_h - stamp_h))))
+        with QSignalBlocker(self.position_combo):
+            self.position_combo.setCurrentIndex(max(0, self.position_combo.findData("custom")))
+        self._refresh_preview()
+
     def _reset_defaults(self) -> None:
         blockers = [QSignalBlocker(w) for w in (
             self.size_slider, self.size_spin, self.opacity_slider, self.opacity_spin,
             self.angle_slider, self.angle_spin, self.color_combo, self.density_combo, self.font_combo,
+            self.mode_combo, self.position_combo,
         )]
         self._apply_style_values(
             watermark.DEFAULT_SIZE_PERCENT, watermark.DEFAULT_OPACITY,
             watermark.DEFAULT_ANGLE, watermark.DEFAULT_COLOR, watermark.DEFAULT_DENSITY, "",
         )
+        self.mode_combo.setCurrentIndex(max(0, self.mode_combo.findData(watermark.DEFAULT_MODE)))
+        self.position_combo.setCurrentIndex(max(0, self.position_combo.findData(watermark.DEFAULT_POSITION)))
+        self._custom_x = watermark.DEFAULT_CUSTOM_X
+        self._custom_y = watermark.DEFAULT_CUSTOM_Y
+        self._mode_angles = {"tiled": watermark.DEFAULT_ANGLE, "single": 0.0}
+        self._active_mode = watermark.DEFAULT_MODE
+        self._sync_mode_fields()
         del blockers
         self._schedule_preview()
 

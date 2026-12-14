@@ -97,7 +97,7 @@ class RenderSubstacksDialog(QDialog):
 
     def _build_ui(self) -> None:
         root = make_vbox(self, margins=SPACE["lg"], spacing=SPACE["md"])
-        self._title_label = QLabel(objectName="substackDialogTitle")
+        self._title_label = QLabel(objectName="substackDialogTitle", wordWrap=True)
         root.addWidget(self._title_label)
 
         self._split_group, split_grid = make_group("", QGridLayout, margins=SPACE["md"], spacing=SPACE["md"])
@@ -122,14 +122,14 @@ class RenderSubstacksDialog(QDialog):
         self._overlap_label.setBuddy(self.spin_overlap)
 
         split_grid.addWidget(self.radio_chunk_size, 0, 0)
-        split_grid.addWidget(self.spin_chunk_size, 0, 1, Qt.AlignmentFlag.AlignRight)
+        split_grid.addWidget(self.spin_chunk_size, 0, 1)
         split_grid.addWidget(self.radio_count, 1, 0)
-        split_grid.addWidget(self.spin_count, 1, 1, Qt.AlignmentFlag.AlignRight)
+        split_grid.addWidget(self.spin_count, 1, 1)
         sep = QFrame(frameShape=QFrame.Shape.HLine, objectName="substackDivider")
-        split_grid.addWidget(sep, 2, 0, 1, 2)
+        split_grid.addWidget(sep, 2, 0, 1, 3)
         split_grid.addWidget(self._overlap_label, 3, 0)
-        split_grid.addWidget(self.spin_overlap, 3, 1, Qt.AlignmentFlag.AlignRight)
-        split_grid.setColumnStretch(0, 1)
+        split_grid.addWidget(self.spin_overlap, 3, 1)
+        split_grid.setColumnStretch(2, 1)
         root.addWidget(self._split_group)
 
         self._preview_group, preview_layout = make_group("", margins=SPACE["md"], spacing=SPACE["sm"])

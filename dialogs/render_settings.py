@@ -144,7 +144,7 @@ class RenderSettingsDialog(QDialog):
             "", lambda: self._strength_slider.setValue(DEFAULT_SHARPEN_STRENGTH),
             object_name="secondaryButton", control_id="render_settings_strength_reset", auto_default=False,
         )
-        layout.addWidget(self._strength_reset, 0, Qt.AlignmentFlag.AlignLeft)
+        row.addWidget(self._strength_reset)
         self._sharpen_risk = QLabel(wordWrap=True)
         self._sharpen_risk.setObjectName('mutedLabel')
         layout.addWidget(self._sharpen_risk)
@@ -199,6 +199,7 @@ class RenderSettingsDialog(QDialog):
     def sync_exposure_options(self) -> None:
         """Refresh the RGB row after changes to exposure or the fusion method."""
         current_method = getattr(self._window, "current_fusion_method", None)
+        self._exposure_rgb_row.setVisible(self._exposure_match.isChecked())
         self._exposure_rgb_row.setEnabled(
             self._exposure_match.isEnabled()
             and self._exposure_match.isChecked()

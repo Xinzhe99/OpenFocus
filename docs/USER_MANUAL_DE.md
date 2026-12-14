@@ -1083,6 +1083,7 @@ Exit-Codes: `0` Erfolg, `1` Verarbeitungsfehler, `2` Nutzungsfehler. Der Aufruf 
 | `Ctrl+T` | Ergebnis retuschieren |
 | `Ctrl+M` | Tiefenkarte |
 | `Ctrl+E` | Wischvergleich umschalten |
+| `Ctrl+K` | Befehl suchen |
 | `Ctrl+Shift+B` | Stapelverarbeitung |
 | `Ctrl+Z` / `Ctrl+Y` | Rückgängig / Wiederholen (Stapelbearbeitungen) |
 

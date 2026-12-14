@@ -26,11 +26,8 @@ from PyQt6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QFontComboBox,
-    QFormLayout,
     QFrame,
-    QGroupBox,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -39,12 +36,12 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
-    QToolButton,
+    QTabWidget,
     QWidget,
 )
 
 from locales import trans
-from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox, set_confirmation_button_order
+from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
 from ui.styles import get_add_label_dialog_style
 from utils import LabelAdder, build_label_text, cv2_to_pixmap, pixmap_to_cv2, show_success_box, show_warning_box
 from utils.design_tokens import FONT, RADIUS, SPACE, palette
@@ -52,6 +49,7 @@ from utils.fonts import default_annotation_font_size
 from utils.label_model import Label, LabelSet, normalize_target
 from utils.logging_setup import get_logger
 from utils.validators import LabelConfig, parse_label_range
+from widgets.annotation_editor import apply_buttons, editor_form, editor_page
 from widgets.preview_frame_slider import PreviewFrameSlider
 from widgets.stepper import StepperSpinBox, hide_spin_buttons
 from widgets.workspace import WorkspaceSplitter
@@ -69,7 +67,7 @@ _DIALOG_CLEAR_NONE_ATTRS = (
     "range_edit", "transparent_bg_checkbox", "bg_color_button", "font_color_button",
     "preview", "preview_status", "_preview_target", "_preview_hint",
     "_native_preview_status", "_zoom_buttons", "_first_applicable", "_delete_button",
-    "_details_toggle", "_details", "_form_host", "_target_form", "_range_form",
+    "_editor_tabs", "_form_host", "_target_form", "_range_form",
     "_dialog_list", "_dialog_error", "_range_status", "_ok_button", "_draft",
     "_preview_prev", "_preview_next", "_preview_index", "_preview_total",
     "_preview_slider", "_preview_scrub_timer", "_dialog_range_cache", "_preview_indices_cache",
@@ -124,31 +122,6 @@ def _make_preview_caption(*, muted: bool = True) -> QLabel:
     label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     label.setMaximumHeight(2 * label.fontMetrics().lineSpacing())
     return label
-
-
-def _make_form_group(title_key: str, parent_layout) -> QFormLayout:
-    box = QGroupBox(trans.t(title_key))
-    lay = QFormLayout(box)
-    lay.setHorizontalSpacing(SPACE["md"])
-    lay.setVerticalSpacing(SPACE["sm"])
-    lay.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-    lay.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-    parent_layout.addWidget(box)
-    return lay
-
-
-def _make_scroll_pane(*, no_focus: bool = False, min_size: tuple[int, int] | None = None):
-    scroll = QScrollArea()
-    scroll.setWidgetResizable(True)
-    scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-    if no_focus:
-        scroll.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-    if min_size is not None:
-        scroll.setMinimumSize(*min_size)
-    host = QWidget()
-    col = make_vbox(host, margins=(0, 0, SPACE["xs"], 0), spacing=SPACE["sm"])
-    scroll.setWidget(host)
-    return scroll, col
 
 
 class LabelManager:
@@ -792,33 +765,34 @@ class LabelManager:
         workspace = WorkspaceSplitter()
         root.addWidget(workspace, 1)
 
-        editor, editor_col = _make_scroll_pane(no_focus=True, min_size=(200, 96))
-        workspace.addWidget(editor)
+        self._editor_tabs = QTabWidget()
+        editor_col = editor_page(self._editor_tabs, "label_group_text")
+        scope_col = editor_page(self._editor_tabs, "watermark_section_targets")
+        style_col = editor_page(self._editor_tabs, "label_group_look")
+        workspace.addWidget(self._editor_tabs)
         list_title = _make_heading("label_list")
-        editor_col.addWidget(list_title)
         self._dialog_list = _cfg_w(QListWidget(), acc=list_title.text())
         self._dialog_list.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self._dialog_list.setFixedHeight(4 * self._dialog_list.fontMetrics().lineSpacing() + SPACE["sm"])
         self._dialog_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        editor_col.addWidget(self._dialog_list)
-
         list_buttons, (add_button, self._delete_button) = button_bar(
             (
                 (trans.t("label_add"), self._dialog_add_label),
                 (trans.t("label_delete"), self._dialog_delete_label, {"enabled": False}),
             ),
-            stretch_before=False, stretch_after=True,
         )
+        list_buttons.insertWidget(0, list_title)
         delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), self._dialog_list)
         delete_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         delete_shortcut.activated.connect(self._dialog_delete_label)
         editor_col.addLayout(list_buttons)
+        editor_col.addWidget(self._dialog_list)
 
         self._form_host = QWidget()
         form_col = make_vbox(self._form_host, margins=0, spacing=SPACE["sm"])
         editor_col.addWidget(self._form_host)
 
-        self._target_form = _make_form_group("label_group_target", form_col)
+        self._target_form = editor_form(scope_col, "label_group_target")
         self.target_stack_combo = _compact_combo(
             QComboBox(), (("label_target_input", "input"), ("label_target_registered", "registered"), ("label_target_output", "output")),
         )
@@ -832,14 +806,15 @@ class LabelManager:
             self._output_scope.addItem(selected.label, selected.output_id)
         self._target_form.addRow(trans.t("label_target_output"), self._output_scope)
         self._range_status = _cfg_w(QLabel(""), obj="mutedLabel", wrap=True)
-        self._target_form.addRow(self._range_status)
 
-        text_form = _make_form_group("label_group_text", form_col)
+        text_form = editor_form(form_col, "label_editor_text")
         self.format_edit = _cfg_w(
             QLineEdit("{value}"), cid="label_format_edit",
             tip=trans.t("label_format_hint"), placeholder=trans.t("label_editor_text"),
         )
-        text_form.addRow(trans.t("label_editor_text"), self.format_edit)
+        self.format_edit.setAccessibleName(trans.t("label_editor_text"))
+        text_form.addRow(self.format_edit)
+        text_form.addRow(_cfg_w(QLabel(trans.t("label_format_hint")), obj="mutedLabel", wrap=True))
         self.macro_bar = ExifMacroChipBar(self.format_edit, theme=CURRENT_THEME, parent=dialog)
         self.macro_preview_label = create_macro_preview_label(dialog)
         self.extract_filename_time_checkbox = _cfg_w(
@@ -864,7 +839,7 @@ class LabelManager:
         ):
             text_form.addRow(row_widget)
 
-        look_form = _make_form_group("label_group_look", form_col)
+        look_form = editor_form(style_col, "label_group_look")
         self.font_size_spin = StepperSpinBox(minimum=-9007199254740991, maximum=9007199254740991, decimals=0, step=1)
         self.font_family_combo = _compact_combo(QFontComboBox())
         self.font_family_combo.setEditable(True)
@@ -882,30 +857,13 @@ class LabelManager:
         look_form.addRow(self.bg_color_button)
         self.transparent_bg_checkbox.toggled.connect(self._sync_background_color_control)
 
-        more = QToolButton()
-        more.setText(trans.t("label_more_options"))
-        more.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        more.setCheckable(True)
-        more.setArrowType(Qt.ArrowType.RightArrow)
-        form_col.addWidget(more, alignment=Qt.AlignmentFlag.AlignLeading)
-
-        self._details = QWidget()
-        detail_col = make_vbox(self._details, margins=0, spacing=SPACE["sm"])
-        form_col.addWidget(self._details)
-        self._details.hide()
-        self._details_toggle = more
-        more.toggled.connect(self._details.setVisible)
-        more.toggled.connect(lambda opened: more.setArrowType(Qt.ArrowType.DownArrow if opened else Qt.ArrowType.RightArrow))
-
-        numbering_form = QFormLayout()
-        numbering_form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-        detail_col.addLayout(numbering_form)
+        self._range_form = editor_form(scope_col, "label_range")
+        numbering_form = editor_form(scope_col, "label_numbering")
         self.starting_value_spin = StepperSpinBox(minimum=0, maximum=9999, value=1)
         self.interval_spin = StepperSpinBox(minimum=1, maximum=9999, value=1)
         numbering_form.addRow(trans.t("label_start_val"), self.starting_value_spin)
         numbering_form.addRow(trans.t("label_interval"), self.interval_spin)
 
-        self._range_form = _make_form_group("label_range", detail_col)
         self._range_mode = _compact_combo(
             QComboBox(), (("label_all_frames", "all"), ("label_range_current", "current"), ("label_range_custom", "custom")),
             acc=trans.t("label_range"),
@@ -916,18 +874,21 @@ class LabelManager:
         )
         self._range_form.addRow(trans.t("label_range_custom"), self.range_edit)
 
-        position_form = _make_form_group("label_position", detail_col)
+        self._range_form.addRow(self._range_status)
+        position_form = editor_form(style_col, "label_position")
         self.x_location_spin = StepperSpinBox(minimum=-9007199254740991, maximum=9007199254740991, value=20)
         self.y_location_spin = StepperSpinBox(minimum=-9007199254740991, maximum=9007199254740991, value=80)
         for key, spin in (("label_x", self.x_location_spin), ("label_y", self.y_location_spin)):
             spin.setToolTip(trans.t("label_position_hint"))
             position_form.addRow(trans.t(key), spin)
 
-        editor_col.addWidget(_cfg_w(QLabel(self._header_text()), obj="mutedLabel", wrap=True))
-        editor_col.addStretch()
+        scope_col.addWidget(_cfg_w(QLabel(self._header_text()), obj="mutedLabel", wrap=True))
 
-        preview_scroll, preview_col = _make_scroll_pane()
-        preview_col.setSpacing(SPACE["xs"])
+        preview_scroll = QScrollArea(widgetResizable=True)
+        preview_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        preview_host = QWidget()
+        preview_col = make_vbox(preview_host, margins=SPACE["sm"], spacing=SPACE["xs"])
+        preview_scroll.setWidget(preview_host)
         workspace.addWidget(preview_scroll)
         preview_col.addWidget(_make_heading("label_preview"))
         self._preview_target = _make_preview_caption(muted=False)
@@ -939,12 +900,13 @@ class LabelManager:
         self.preview = _cfg_w(LabelPreview(), acc=trans.t("label_preview"))
         self.preview.setMinimumSize(164, 116)
         self.preview.position_changed.connect(self._move_preview_label)
+        self.preview.font_size_changed.connect(self._resize_preview_label)
         make_vbox(canvas, margins=0).addWidget(self.preview)
         preview_col.addWidget(canvas, 1)
 
         nav = make_hbox(margins=0)
-        self._preview_prev = _cfg_w(make_button("<", lambda: self._step_preview(-1), object_name="previewNavButton", tooltip=trans.t("label_preview_prev")), acc=trans.t("label_preview_prev"))
-        self._preview_next = _cfg_w(make_button(">", lambda: self._step_preview(1), object_name="previewNavButton", tooltip=trans.t("label_preview_next")), acc=trans.t("label_preview_next"))
+        self._preview_prev = _cfg_w(make_button("‹", lambda: self._step_preview(-1), object_name="previewNavButton", tooltip=trans.t("label_preview_prev")), acc=trans.t("label_preview_prev"))
+        self._preview_next = _cfg_w(make_button("›", lambda: self._step_preview(1), object_name="previewNavButton", tooltip=trans.t("label_preview_next")), acc=trans.t("label_preview_next"))
         self._preview_index = _cfg_w(QSpinBox(), acc=trans.t("label_preview_frame"))
         self._preview_slider = PreviewFrameSlider(self._preview_index, self._preview_prev, self._preview_next)
         preview_col.addWidget(self._preview_slider)
@@ -970,7 +932,7 @@ class LabelManager:
         self._zoom_buttons = QButtonGroup(dialog)
         for mode_id, button in enumerate((fit, actual)):
             self._zoom_buttons.addButton(button, mode_id)
-        preview_col.addLayout(preview_tools)
+        nav.addLayout(preview_tools)
 
         self._first_applicable = make_button(trans.t("label_first_applicable"), self._show_first_applicable)
         self._first_applicable.hide()
@@ -988,17 +950,9 @@ class LabelManager:
         self._dialog_error.hide()
         root.addWidget(self._dialog_error)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        set_confirmation_button_order(buttons)
-        self._ok_button = _cfg_w(buttons.button(QDialogButtonBox.StandardButton.Ok), obj="primaryButton")
-        self._ok_button.setText(trans.t("label_apply_close"))
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(trans.t("btn_cancel"))
+        self._ok_button = apply_buttons(root, lambda: dialog.accept() if self._commit_dialog() else None, dialog.reject)
         for button in dialog.findChildren(QPushButton):
             button.setAutoDefault(button is self._ok_button)
-        buttons.accepted.connect(lambda: dialog.accept() if self._commit_dialog() else None)
-        buttons.rejected.connect(dialog.reject)
-        root.addWidget(buttons)
-        self._ok_button.setDefault(True)
 
         self._draft = self._labels.copy()
         for sig in (
@@ -1115,6 +1069,8 @@ class LabelManager:
         self._preview_scrub_timer.stop()
         self._preview_slider.set_frame_count(0)
         self._form_host.setEnabled(False)
+        self._editor_tabs.setTabEnabled(1, False)
+        self._editor_tabs.setTabEnabled(2, False)
         self._delete_button.setEnabled(self._dialog_list.currentItem() is not None)
         self.preview.set_preview(None, {"enabled": False}, 0)
         self._set_preview_caption(self._preview_target, "")
@@ -1172,6 +1128,14 @@ class LabelManager:
             self.y_location_spin.setValue(y)
         self._refresh_preview()
 
+    def _resize_preview_label(self, size: int) -> None:
+        if not self._editing_id or self._loading_editor:
+            return
+        self._new_label_anchors.pop(self._editing_id, None)
+        with QSignalBlocker(self.font_size_spin):
+            self.font_size_spin.setValue(max(1, int(size)))
+        self._refresh_preview()
+
     def _set_preview_zoom(self, mode: str) -> None:
         self.preview.set_zoom_mode(mode)
         self._update_preview_hint()
@@ -1204,6 +1168,8 @@ class LabelManager:
         self._delete_button.setEnabled(True)
         self._editing_id, self._loading_editor = label.label_id, True
         self._form_host.setEnabled(True)
+        self._editor_tabs.setTabEnabled(1, True)
+        self._editor_tabs.setTabEnabled(2, True)
         config = label.config
         try:
             representable = all(
@@ -1682,7 +1648,7 @@ class LabelManager:
 
         error = self._range_error(config) if label.enabled else ""
         if error:
-            self._details_toggle.setChecked(True)
+            self._editor_tabs.setCurrentIndex(1)
         if not error and label.enabled:
             if not 0 <= index < len(images):
                 error = trans.t("label_preview_no_target")
@@ -1737,6 +1703,12 @@ class LabelManager:
                 continue
             if error := self._configuration_error(vars(label.config), label.enabled):
                 self._reload_dialog_list(label.label_id)
+                if self._range_error(vars(label.config)):
+                    self._editor_tabs.setCurrentIndex(1)
+                    self.range_edit.setFocus()
+                else:
+                    self._editor_tabs.setCurrentIndex(0)
+                    self.format_edit.setFocus()
                 self._set_dialog_error(error)
                 return False
         return self._replace_labels(LabelSet(retained), applying=True)

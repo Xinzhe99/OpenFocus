@@ -1039,6 +1039,7 @@ Codici di uscita: `0` successo, `1` errore di elaborazione, `2` errore d'uso. `p
 | `Ctrl+T` | Ritocca risultato |
 | `Ctrl+M` | Mappa di profondità |
 | `Ctrl+E` | Attiva/disattiva confronto Wipe |
+| `Ctrl+K` | Cerca comando |
 | `Ctrl+Shift+B` | Elaborazione batch |
 | `Ctrl+Z` / `Ctrl+Y` | Annulla / Ripristina (modifiche stack) |
 

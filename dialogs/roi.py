@@ -38,10 +38,13 @@ class ROIRenderOptionsDialog(QDialog):
         self.rb_paste.setToolTip(trans.t("dialog_roi_opt_paste_tooltip"))
         vbox.addWidget(self.rb_crop)
         vbox.addWidget(self.rb_paste)
+        self.lbl_choice_hint = QLabel(wordWrap=True, objectName="mutedLabel", textFormat=Qt.TextFormat.PlainText)
+        vbox.addWidget(self.lbl_choice_hint)
         layout.addWidget(group)
         register_help_target(self, "roi_options")
 
         self.combo_frames = QComboBox()
+        self.combo_frames.setAccessibleName(trans.t("dialog_roi_lbl_base"))
         self.combo_frames.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_frames.setMinimumContentsLength(16)
         for i in range(num_frames):
@@ -53,7 +56,8 @@ class ROIRenderOptionsDialog(QDialog):
         self.combo_frames.setCurrentIndex(0)
 
         self.frame_container, _ = make_group(trans.t("dialog_roi_group_base"), QHBoxLayout)
-        row, _ = labeled_row(trans.t("dialog_roi_lbl_base"), self.combo_frames, stretch=0)
+        row, lbl_base = labeled_row(trans.t("dialog_roi_lbl_base"), self.combo_frames, stretch=0)
+        lbl_base.setBuddy(self.combo_frames)
         self.frame_container.layout().addLayout(row)
         self.frame_container.hide()
         layout.addWidget(self.frame_container)
@@ -83,6 +87,7 @@ class ROIRenderOptionsDialog(QDialog):
 
     def _sync_choice(self, *_args):
         crop = self.rb_crop.isChecked()
+        self.lbl_choice_hint.setText(self.rb_crop.toolTip() if crop else self.rb_paste.toolTip())
         self.frame_container.setVisible(not crop)
         index = self.combo_frames.currentIndex()
         has_frame = 0 <= index < len(self._frames)

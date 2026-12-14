@@ -1595,6 +1595,7 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `Ctrl+T` | 結果をレタッチ |
 | `Ctrl+M` | 深度マップ |
 | `Ctrl+E` | ワイプ比較の切り替え |
+| `Ctrl+K` | コマンドを検索 |
 | `Ctrl+Shift+B` | バッチ処理 |
 | `Ctrl+Z` / `Ctrl+Y` | 元に戻す／やり直す（スタックの編集） |
 

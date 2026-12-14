@@ -294,6 +294,7 @@ def test_raw_develop_dialog_themes_controls_and_apply(qapp, tmp_path, monkeypatc
                 break
             QtCore.QThread.msleep(15)
         assert dlg._current_pixmap is not None and not dlg._current_pixmap.isNull() and dlg._theme == theme
+        assert str(fake_raw) in dlg.combo_sample.toolTip()
         assert not dlg.slider_wb_temp.isEnabled()
         dlg.combo_wb_mode.setCurrentIndex(dlg.combo_wb_mode.findData("custom"))
         assert dlg.slider_wb_temp.isEnabled() and dlg.slider_wb_tint.isEnabled()

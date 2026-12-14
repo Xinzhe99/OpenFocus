@@ -62,7 +62,11 @@ class ReportReviewDialog(QDialog):
 
         buttons, (_, self.send_button) = button_bar((
             (trans.t('btn_close'), self.reject),
-            (trans.t('report_send'), self._send, {'enabled': False}),
+            (trans.t('report_send'), self._send, {
+                'enabled': False,
+                'object_name': 'primaryButton',
+                'auto_default': False,
+            }),
         ))
         layout.addLayout(buttons)
 

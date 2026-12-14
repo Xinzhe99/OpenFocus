@@ -1041,6 +1041,7 @@ Codes de sortie : `0` succès, `1` erreur de traitement, `2` erreur d'utilisatio
 | `Ctrl+T` | Retoucher le résultat |
 | `Ctrl+M` | Carte de profondeur |
 | `Ctrl+E` | Basculer la comparaison par balayage |
+| `Ctrl+K` | Rechercher une commande |
 | `Ctrl+Shift+B` | Traitement par lots |
 | `Ctrl+Z` / `Ctrl+Y` | Annuler / Rétablir (modifications de pile) |
 
