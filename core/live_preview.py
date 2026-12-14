@@ -29,7 +29,7 @@ from core._live_preview_helpers import (
     PREVIEW_SIZES, chunk_ranges, lru_get, lru_put, normalize_cached_transforms, normalize_hist_counts,
     LIVE_PREVIEW_CLASSIC_METHODS,
     adaptive_proxy_edge, decode_lane_workers, estimate_decode_slot_bytes, resolve_target_edge,
-    scale_matrix, translation_3x3, uniform_depth_histogram, valid_crop_from_matrices,
+    scale_matrix, transform_to_3x3, translation_3x3, uniform_depth_histogram, valid_crop_from_matrices,
 )
 
 __all__ = [

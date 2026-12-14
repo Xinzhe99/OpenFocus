@@ -499,24 +499,27 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
                 if not wins[i]:
                     return None
                 raw = _resolve_raw(i)
-                try:
-                    with frame_region(raw) as pixels:
-                        guide = _extract_channel_from_raw(pixels, channel_idx)
-                        fdm = _run_guided_filter(guide, (idm_map == i).astype(np.float32), g_gsz, g_eps)
-                        del guide
-                        _accumulate_raw(pixels, fdm)
-                        del fdm
-                finally:
-                    del raw
-                return i
+                with frame_region(raw) as pixels:
+                    guide = _extract_channel_from_raw(pixels, channel_idx)
+                    fdm = _run_guided_filter(guide, (idm_map == i).astype(np.float32), g_gsz, g_eps)
+                    del guide
+                return i, raw, fdm
 
             with ThreadPoolExecutor(max_workers=frame_workers) as executor:
                 for start in range(0, num_imgs, frame_workers):
                     check_cancel()
                     stop = min(num_imgs, start + frame_workers)
                     active = [i for i in range(start, stop) if wins[i]]
-                    for i in executor.map(partial(run_with_scratch, scratch, compute_fusion_component), active):
+                    for res in executor.map(partial(run_with_scratch, scratch, compute_fusion_component), active):
                         check_cancel()
+                        if res is None:
+                            continue
+                        _i, raw, fdm_weight = res
+                        try:
+                            with frame_region(raw) as pixels:
+                                _accumulate_raw(pixels, fdm_weight)
+                        finally:
+                            del raw, res, fdm_weight
                     if progress_callback is not None:
                         progress_callback(num_imgs + stop, total_steps)
 

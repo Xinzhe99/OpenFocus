@@ -586,9 +586,9 @@ def test_background_preparation_admits_extra_decodes(preservation_scene, monkeyp
     admitted = []
     original = policy.require_memory
 
-    def observe_admission(required, *args):
+    def observe_admission(required, *args, **kwargs):
         admitted.append(required)
-        return original(required, *args)
+        return original(required, *args, **kwargs)
 
     monkeypatch.setattr(policy, "require_memory", observe_admission)
     progress = []

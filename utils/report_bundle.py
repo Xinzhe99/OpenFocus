@@ -22,7 +22,7 @@ from utils.output_sharpen import MAX_SHARPEN_STRENGTH
 MAX_BUNDLE_BYTES = _MAX_LOG_BYTES = 2 * 1024 * 1024
 _LIVE_LOG_BYTES = 256 * 1024
 _MAX_EVENTS = 2000
-_MAX_FRAMES = 16
+_MAX_FRAMES = 12
 _EVENTS = frozenset('''session.started startup shutdown.started shutdown.completed ui.action ui.gesture
 batch_finished render_start render_finished render.fusion_region load_stack export_image export_image_write
 converter.page converter.item converter.batch converter.output converter.resources
@@ -97,7 +97,7 @@ _STACK_FUNCTIONS = {
                              '_execute_alignment_with_report', '_run_registration', '_align_ordered',
                              '_registration_process', 'process_single_folder')),
     'registration.py': frozenset(('process', '_process_ecc', '_align_ecc_impl', '_compute_pair_transform',
-                                 '_align_homography_impl', 'register_images')),
+                                 '_align_homography_impl', 'align', 'register', 'register_images')),
     'algorithm_adapters.py': frozenset(('registration_ecc',)),
     'openfocus_alignment.py': frozenset(('estimate_alignment_plan', 'align_pair_wide')),
     'compare_worker.py': frozenset(('align_frames',)),
@@ -165,18 +165,18 @@ def _platform():
         system_platform.system().lower(), 'unknown')
 
 
-_EXCEPTION_NAME = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*){0,3}')
+_SAFE_EXTERNAL_EXCEPTIONS = frozenset(('cv2.error', 'core.registration_errors.RejectedAlignmentFrame'))
 
 
 def _exception_name(name):
     if name in ('ResourceLimitError', 'core.resource_policy.ResourceLimitError'):
         return 'ResourceLimitError'
+    if name in _SAFE_EXTERNAL_EXCEPTIONS:
+        return name
     if not isinstance(name, str) or len(name) > 64:
         return None
     value = getattr(builtins, name, None)
-    if isinstance(value, type) and issubclass(value, BaseException):
-        return name
-    return name if _EXCEPTION_NAME.fullmatch(name) else None
+    return name if isinstance(value, type) and issubclass(value, BaseException) else None
 
 
 def _int_seq(value, min_len, max_len, *, list_only=False):
@@ -268,7 +268,8 @@ def _safe_cause(cause):
 
 
 def safe_exception(kind, frames, message='', cause=None):
-    """Keep bounded line numbers, allowlisted application locations, and one scrubbed message."""
+    """Keep bounded line numbers, allowlisted application locations, and structured cause."""
+    del message  # Never emit free-text exception messages into public report bundles.
     frames = list(frames)[-_MAX_FRAMES:]
     error = {'kind': _exception_name(kind) or 'Error',
              'stack_lines': [line for _, line, _ in frames if type(line) is int and 0 < line < 10**9]}
@@ -280,8 +281,6 @@ def safe_exception(kind, frames, message='', cause=None):
                 stack.append({'file': basename, 'line': line, 'function': function})
     if stack:
         error['stack'] = stack
-    if text := _safe_error_message(message):
-        error['message'] = text
     if safe_cause := _safe_cause(cause):
         error['cause'] = safe_cause
     return error

@@ -429,7 +429,7 @@ def test_batch_dialog_offers_real_method_choices(qapp):
     dlg = BatchProcessingDialog(None)
     try:
         align = dlg.align_combo
-        assert [align.itemData(index) for index in range(align.count())] == ["none", "ecc"]
+        assert [align.itemData(index) for index in range(align.count())] == ["none", "ecc", "openfocus"]
         assert all(align.model().item(index).isEnabled() for index in range(align.count()))
 
         fusion = dlg.fusion_combo

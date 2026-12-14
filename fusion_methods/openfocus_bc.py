@@ -484,7 +484,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             fixed_host = per_slot + (result.nbytes if result is not None else 0) + (depth.nbytes if depth is not None else 0) + (tiles.nbytes if tiles is not None else 0)
             slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
         if slots and gpu is None and _frame_prefetch._row_parallel_warp(frames):
-            slots = min(slots, 1)
+            slots = 0
         prepared_iter = _iter_active_merge_sources(frames, active, slots, prepare_merge_source, thread_count, should_cancel)
         try:
             for index, prepared in prepared_iter:

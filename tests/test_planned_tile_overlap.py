@@ -185,7 +185,8 @@ def test_reported_v3_memory_snapshots_keep_directml_at_a_smaller_tile():
     before = policy.ResourceSnapshot(
         available_ram=8_730_000_000, total_ram=16_844_877_820,
         device_kind='DIRECTML', free_vram=6 * 1024**3, total_vram=8 * 1024**3)
-    child = replace(before, available_ram=4_116_598_784)
+    assert policy.ram_ceiling(replace(before, available_ram=4_116_598_784)) == 4_116_598_784 - policy.RESERVE_CAP_BYTES
+    child = replace(before, available_ram=1_589_867_111 + policy.RESERVE_CAP_BYTES)
     args = (29, 3043, 4056, 3, 512, 'DIRECTML', estimate_inference_bytes)
     assert policy.plan_neural_tiles(*args, snapshot=before)[0] == 512
     assert policy.ram_ceiling(child) == 1_589_867_111

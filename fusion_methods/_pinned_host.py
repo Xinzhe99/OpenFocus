@@ -7,13 +7,12 @@ degrades the whole ring cleanly to the pageable ``async_upload_view`` path.
 """
 from __future__ import annotations
 
-import logging
-
 import numpy as np
 
 from core.frame_storage import async_upload_view
+from utils.logging_setup import get_logger
 
-_LOG = logging.getLogger(__name__)
+_LOG = get_logger(__name__)
 
 
 def _wait_event(event, cancel=None):
@@ -71,7 +70,7 @@ class PinnedStagingRing:
                                          is_blocking=False, wait_for=wait_for)
         view = self._mapped[slot][:host_array.nbytes].view(host_array.dtype).reshape(host_array.shape)
         np.copyto(view, host_array)
-        event = self._cl.enqueue_copy(self._queue, dev_buf, view, is_blocking=False, wait_for=wait_for)
+        event = self._cl.enqueue_copy(self._queue, dev_buf, async_upload_view(view), is_blocking=False, wait_for=wait_for)
         self._events[slot] = event
         return event
 

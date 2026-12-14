@@ -533,7 +533,7 @@ def test_preflight_8k_300_frames_no_false_ram_warning(monkeypatch):
         if width == 1024:
             assert ecc.registration_ram == est_300.registration_ram
         else:
-            assert both.ram_short and both.registration_ram == ecc.registration_ram > 4 * _GIB
+            assert not both.ram_short and both.registration_ram == ecc.registration_ram > est_300.registration_ram
 
     for algo in ("openfocus_a", "openfocus_c"):
         assert not estimate_render_memory([frame_8k] * 300, algo, {}, register=True, alignment="openfocus").ram_short

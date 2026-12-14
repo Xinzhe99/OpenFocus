@@ -566,40 +566,46 @@ def _drain_command_queue(queue, context=None, invalidate_fn=None):
 
 class _PinnedUploader:
     def __init__(self, cl, ctx, compute_q, transfer_q, slots, max_bytes, *, use_pinned=False):
-        self._cl, self._compute_q = cl, compute_q
-        self._tq = transfer_q if transfer_q is not None else compute_q
+        self._cl, self._compute_q, self._tq = cl, compute_q, (transfer_q if transfer_q is not None else compute_q)
         self._ring = PinnedStagingRing(cl, self._tq, ctx, slots, max_bytes) if use_pinned else None
         self._dma_events = self._ring._events if self._ring is not None else [None] * max(1, int(slots))
         self.pinned = self._ring is not None and self._ring.pinned
 
     @property
-    def separate_queue(self):
-        return self._tq is not self._compute_q
+    def separate_queue(self): return self._tq is not self._compute_q
+
+    def _enqueue(self, slot, dev_buf, host_array, wait_list):
+        return (self._ring.upload(slot, dev_buf, host_array, wait_for=wait_list) if self._ring is not None
+                else self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(host_array), is_blocking=False, wait_for=wait_list))
 
     def upload(self, slot, dev_buf, host_array, *, wait_for=None, cancel=None):
+        if self._dma_events[slot] is not None:
+            _wait_event(self._dma_events[slot], cancel)
+            self._dma_events[slot] = None
         wait_list = wait_for if (wait_for and self.separate_queue) else None
-        if self._ring is not None:
-            ev = self._ring.upload(slot, dev_buf, host_array, wait_for=wait_list)
-        else:
-            ev = self._cl.enqueue_copy(self._tq, dev_buf, async_upload_view(host_array), is_blocking=False, wait_for=wait_list)
+        try:
+            ev = self._enqueue(slot, dev_buf, host_array, wait_list)
+        except TypeError:
+            for dep in (wait_list or ()):
+                _wait_event(dep, cancel)
+            ev = self._enqueue(slot, dev_buf, host_array, None)
+        self._dma_events[slot] = ev
         if self.separate_queue and hasattr(self._tq, 'flush'):
             self._tq.flush()
         return ev
 
     def finish(self, cancel=None):
-        for slot in range(len(self._dma_events)):
-            if self._dma_events[slot] is not None:
-                _wait_event(self._dma_events[slot], cancel)
+        for slot, ev in enumerate(self._dma_events):
+            if ev is not None:
+                _wait_event(ev, cancel)
                 self._dma_events[slot] = None
 
     def close(self):
-        for slot in range(len(self._dma_events)):
-            ev = self._dma_events[slot]
-            if ev is not None and hasattr(ev, 'wait'):
-                try:
-                    ev.wait()
-                except Exception:
-                    _LOG.debug('OpenCL DMA event wait failed during cleanup', exc_info=True)
+        for slot, ev in enumerate(self._dma_events):
+            try:
+                if ev is not None and hasattr(ev, 'wait'): ev.wait()
+            except Exception:
+                _LOG.debug('OpenCL DMA event wait failed during cleanup', exc_info=True)
             self._dma_events[slot] = None
 
 
@@ -1437,9 +1443,6 @@ class _SlotRing:
         if self.uploader is not None:
             upload = self.uploader.upload(slot, src_buf, host_src, wait_for=_event_wait_list(prev_ev), cancel=self.cancel_fn)
             return slot, src_buf, (_event_wait_list(upload) if self.uploader.separate_queue else None), upload
-        if getattr(self.uploader, '_ring', None) is not None:
-            upload = self.uploader._ring.upload(slot, src_buf, host_src, wait_for=_event_wait_list(prev_ev))
-            return slot, src_buf, None, upload
         upload = self.cl.enqueue_copy(self.q, src_buf, async_upload_view(host_src), is_blocking=False)
         return slot, src_buf, None, upload
 

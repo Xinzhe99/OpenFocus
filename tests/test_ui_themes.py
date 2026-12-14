@@ -588,10 +588,9 @@ def test_community_dialogs_leave_main_window_responsive_during_pending_requests(
                 disconnections.append(pending.get_nowait())
 
             combo = window.combo_align
-            before = window.current_alignment_method()
-            next_method = 'ecc' if before == 'none' else 'none'
-            key = (Qt.Key.Key_Down if combo.findData(next_method) > combo.currentIndex()
-                   else Qt.Key.Key_Up)
+            cur = combo.currentIndex()
+            key = Qt.Key.Key_Down if cur + 1 < combo.count() else Qt.Key.Key_Up
+            next_method = combo.itemData(cur + 1 if key == Qt.Key.Key_Down else cur - 1)
             QTest.keyClick(combo, key)
             assert window.current_alignment_method() == next_method
             assert dialog.isVisible()

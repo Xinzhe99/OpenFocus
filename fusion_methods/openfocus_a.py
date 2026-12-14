@@ -234,15 +234,13 @@ def _try_native_hard_a(frames, radius, band, n_threads, decode_peak,
         from fusion_methods import _frame_prefetch
 
         pending = [i for i, frame in enumerate(frames) if isinstance(frame, (SourceFrame, ProcessedFrame))]
-        row_warp = _frame_prefetch._row_parallel_warp(frames)
-        if len(pending) >= 3:
+        if len(pending) >= 3 and not _frame_prefetch._row_parallel_warp(frames):
             frame_bytes = max(frames[i].nbytes for i in pending)
             slots = _frame_prefetch.prefetch_window(
                 host_budget=min(memory_budget_bytes(), policy.ram_ceiling(policy.probe_memory())),
                 host_staging=working_bytes + background.nbytes + frame_bytes,
-                frame_bytes=decode_peak + frame_bytes, count=len(pending),
-                max_slots=1 if row_warp else 2, thread_count=n_threads)
-            if slots >= (1 if row_warp else 2):
+                frame_bytes=decode_peak + frame_bytes, count=len(pending), max_slots=2, thread_count=n_threads)
+            if slots >= 2:
                 pf_slots = slots
 
                 def prepare(index, cancelled):

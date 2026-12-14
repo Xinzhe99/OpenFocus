@@ -448,7 +448,8 @@ class ExactPerspectiveGpu:
                        np.int32(src_w), np.int32(src_h), np.int32(sx1 - sx0), np.int32(sx0), np.int32(sy0),
                        np.int32(width), np.int32(dsize[0]), np.int32(y0 + ly0), np.int32(x0),
                        np.float64(tolerance), *inverse.flat)
-                pending.append(cl.enqueue_copy(queue, result[ly0:ly0 + rows], dst, is_blocking=False))
+                dst_band = result[ly0:ly0 + rows]
+                pending.append(cl.enqueue_copy(queue, dst_band, dst, is_blocking=False))
                 dst = alt if dst is d_dst else d_dst
                 prev_upload = upload if staged_band else None
                 del upload, band

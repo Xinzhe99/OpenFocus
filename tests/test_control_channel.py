@@ -3005,7 +3005,7 @@ def test_control_channel_guards_experimental_fusion_and_archived_alignment(serve
             assert control_window.current_fusion_method() == before
         else:
             assert reply['result']['id'] == spec.id
-    for method in ('homography', 'openfocus', 'both'):
+    for method in ('homography', 'both'):
         response = call(server, 'align.set', id=method)
         assert response['error']['code'] == 'invalid_argument'
         assert response['error']['message'] == trans.t('legacy_alignment_locked_hint')

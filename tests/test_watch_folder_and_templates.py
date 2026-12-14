@@ -652,8 +652,12 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
     def validate(paths, **kwargs):
         seen['sources'] = tuple(paths)
 
-    def clean(frame, *, defect_mask_path, sensor_denoise, **kwargs):
+    def clean(frame, *, defect_mask_path, sensor_denoise=False, **kwargs):
         seen['cleanup'] = defect_mask_path, sensor_denoise
+        return frame
+
+    def denoise(frame, **kwargs):
+        seen['post_denoise'] = True
         return frame
 
     class Registration:
@@ -681,6 +685,7 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
     monkeypatch.setattr(sensor_cleanup, 'load_sensor_defect_mask', lambda *a, **kw: 'loaded mask')
     monkeypatch.setattr(sensor_cleanup, 'require_sensor_cleanup_stack', lambda *a, **kw: None)
     monkeypatch.setattr(sensor_cleanup, 'cleanup_sensor_image', clean)
+    monkeypatch.setattr(sensor_cleanup, 'denoise_fused_frame', denoise)
     monkeypatch.setattr(output_sharpen, 'sharpen_output', sharpen)
     monkeypatch.setattr(registration, 'ImageRegistration', Registration)
     monkeypatch.setattr(multi_focus_fusion, 'MultiFocusFusion', Fusion)
@@ -689,7 +694,7 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
         result = _default_render_stack(candidate, engine.config, lambda: False)
         assert Path(result).is_file()
         assert seen['repair'] and seen['sources'] == paths
-        assert seen['cleanup'] == ('loaded mask', True)
+        assert seen['cleanup'] == ('loaded mask', False) and seen.get('post_denoise') is True
         assert seen['strength'] == 30
         assert seen['registration']['parameters'] == {'interpolation': 'linear'}
         assert seen['registration']['downscale_width'] == 512
@@ -1420,7 +1425,7 @@ def test_watch_methods_restore_by_folder_pair(qapp, tmp_path, monkeypatch):
     try:
         assert selected(dialog) == ('dct', 'ecc')  # Legacy settings contained only paths.
         dialog.fusion_combo.setCurrentIndex(dialog.fusion_combo.findData('none'))
-        dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('openfocus'))
+        dialog.align_combo.setCurrentIndex(dialog.align_combo.findData('homography'))
         assert dialog.start_monitoring()
     finally:
         dialog.close()
@@ -1432,19 +1437,19 @@ def test_watch_methods_restore_by_folder_pair(qapp, tmp_path, monkeypatch):
     monkeypatch.setattr(watch_folder._qt_widgets.QMessageBox, 'warning', lambda _parent, _title, message: warnings.append(message))
     reopened = watch_folder.WatchFolderDialog(parent)
     try:
-        assert selected(reopened) == ('none', 'openfocus')
+        assert selected(reopened) == ('none', 'homography')
         assert not reopened.align_combo.model().item(reopened.align_combo.currentIndex()).isEnabled()
         assert not reopened.start_monitoring()
         assert warnings == [trans.t('legacy_alignment_locked_hint')]
         reopened.output_dir_edit.setText(str(tmp_path / 'other'))
         assert selected(reopened) == ('dct', 'ecc')
-        assert [reopened.align_combo.itemData(i) for i in range(reopened.align_combo.count())] == ['none', 'ecc']
+        assert [reopened.align_combo.itemData(i) for i in range(reopened.align_combo.count())] == ['none', 'ecc', 'openfocus']
         reopened.output_dir_edit.setText(str(destination / '..' / destination.name))
-        assert selected(reopened) == ('none', 'openfocus')
+        assert selected(reopened) == ('none', 'homography')
         parent.legacy_features = True
         reopened.refresh_alignment_choices()
         assert reopened.start_monitoring()
-        assert (reopened.engine.config.fusion_method, reopened.engine.config.alignment_method) == ('none', 'openfocus')
+        assert (reopened.engine.config.fusion_method, reopened.engine.config.alignment_method) == ('none', 'homography')
     finally:
         reopened.close()
 

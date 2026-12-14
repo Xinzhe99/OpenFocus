@@ -151,7 +151,7 @@ def test_preview_is_requested_only_for_ordinary_desktop_fusion(live_view, mode):
     manager, _, _ = live_view
     window = manager.window
     if mode == 'other_method':
-        window.set_fusion_method('guided_filter')
+        window.set_fusion_method('stackmffv3')
     elif mode == 'wipe':
         window.wipe_active = True
     assert manager.start_render(interactive=mode != 'control', preview=mode == 'quick') == 'started'

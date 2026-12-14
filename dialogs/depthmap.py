@@ -674,16 +674,16 @@ def _depth_color_pixels(index, mask, options, values=None):
     base = options.get("overlay")
     if base is None or base.shape[:2] != colored.shape[:2]:
         return colored
-    metadata = options.get("overlay_metadata")
-    if metadata is not None and base.dtype == np.uint16 and base.ndim == 3 and base.shape[2] == 3:
+    if (metadata := options.get("overlay_metadata")) is not None and base.dtype == np.uint16 and base.ndim == 3 and base.shape[2] == 3:
         from utils.linear_dng import develop_linear
         base = develop_linear(base, metadata)
     base_u8 = to_display_uint8(base[:, :, :3] if base.ndim == 3 and base.shape[2] == 4 else base)
-    if base_u8.ndim == 2:
-        base_u8 = cv2.cvtColor(base_u8, cv2.COLOR_GRAY2BGR)
-    out = cv2.addWeighted(base_u8, 1.0 - options["opacity"], colored, float(options["opacity"]), 0.0)
-    if mask is not None:
-        out[~mask] = base_u8[~mask]
+    base_u8 = cv2.cvtColor(base_u8, cv2.COLOR_GRAY2BGR) if base_u8.ndim == 2 else base_u8
+    op, out = float(options["opacity"]), np.empty_like(base_u8)
+    for y0 in range(0, base_u8.shape[0], 256):
+        s = slice(y0, y0 + 256)
+        blended = np.clip(base_u8[s].astype(np.float32) * (1.0 - op) + colored[s].astype(np.float32) * op, 0, 255).astype(np.uint8)
+        out[s] = np.where(mask[s, :, None], blended, base_u8[s]) if mask is not None else blended
     return out
 
 

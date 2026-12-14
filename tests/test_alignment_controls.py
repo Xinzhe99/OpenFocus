@@ -433,6 +433,8 @@ def test_ui_registration_panel_alignment_area_and_show_aligned(qapp, main_window
     from utils.image_utils import cv2_to_pixmap
 
     window = main_window
+    window.set_alignment_method("ecc")
+    qapp.processEvents()
     # 1. Default collapsed state is clean; disclosure expands all #15 controls
     panel = window.registration_parameter_panel
     assert not panel.disclosure.isHidden()

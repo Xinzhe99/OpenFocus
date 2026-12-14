@@ -500,7 +500,7 @@ def test_102mp_raw_stack_admits_cleanly_on_16gb_machine(monkeypatch, tmp_path, a
     monkeypatch.setattr(policy, 'probe_memory', lambda: snap)
     frames = _raw_102mp_frames(tmp_path, count=29)
     est = estimate_render_memory(frames, algorithm, {}, register=True, alignment=alignment)
-    assert policy.ram_ceiling(snap) == 9_025_671_168 - int(policy.RESERVE_RATIO * snap.total_ram)
+    assert policy.ram_ceiling(snap) == 9_025_671_168 - min(int(policy.RESERVE_RATIO * snap.total_ram), policy.RESERVE_CAP_BYTES)
     assert est.source_ram == policy.raw_decode_bytes(11808, 8754, frames[0].nbytes, 86_810_000)
     assert 1.5 * GiB < est.source_ram < 2.5 * GiB and est.registration_ram < 3.0 * GiB and est.fusion_ram < 3.2 * GiB and not est.ram_short
 

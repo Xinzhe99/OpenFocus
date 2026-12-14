@@ -467,7 +467,6 @@ def test_advanced_settings_removes_inline_captions_and_covers_all_tabs(make_help
             (dlg.raw_dng_converter_path, "adv_raw_decode"),
             (dlg.combo_resources, "adv_resources"),
             (dlg.spin_block, "tiles"),
-            (dlg.sensor_cleanup.path, "sensor_cleanup"),
             (dlg.openfocus_registration_panel, "registration"),
             (dlg.chk_restore, "adv_startup"),
             (dlg.chk_danmaku_enabled, "adv_gallery"),

@@ -173,12 +173,12 @@ def test_dct_gpu_flat_deep_tiny_mismatched_and_tiled(monkeypatch, tmp_path):
     actual_deep = MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(deep_frames, kernel_size=1, thread_count=1)
     np.testing.assert_array_equal(actual_deep, sharp)
 
-    # Sub-8px frames padded cleanly via MultiFocusFusion
+    # Sub-8px frames fall back cleanly to CPU via _DCT_OPENCL_MIN_EDGE
     tiny = _stack(np.uint8, 3, shape=(5, 6), count=3)
     expected_tiny = MultiFocusFusion(use_gpu=False, **_DCT_OPTS).fuse(tiny, thread_count=1)
     gpu_tiny = MultiFocusFusion(use_gpu=True, **_DCT_OPTS)
     actual_tiny = gpu_tiny.fuse(tiny, thread_count=1)
-    assert gpu_tiny.get_info()['device'].startswith('OpenCL: ')
+    assert gpu_tiny.get_info()['device'] == 'CPU'
     np.testing.assert_array_equal(actual_tiny, expected_tiny)
 
     # Mismatched frame shape + direct output_path write on GPU

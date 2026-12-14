@@ -657,7 +657,7 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
     with _LOCK:
         if _STATE.worker_failure:
             raise WorkerLost(_STATE.worker_failure)
-    gen, job_pack = _admit_native_pack()
+    gen, job_pack = _runtime._admit_native_pack()
     if not os.path.isfile(path):
         raise FileNotFoundError(path)
     while True:
@@ -686,7 +686,7 @@ def _acquire_native_worker(path, device, host_bytes, shape, should_cancel, profi
                     job_pack = _STATE.job_pack = _STATE.pack
             ram_limit = _STATE.job_ram_limit
         if re_admit:
-            gen, job_pack = _admit_native_pack()
+            gen, job_pack = _runtime._admit_native_pack()
             continue
         if worker is not None:
             if device == 'TENSORRT' and device not in worker.backends:

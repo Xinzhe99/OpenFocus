@@ -487,14 +487,12 @@ def test_safe_exception_bounds_names_messages_and_causes():
     assert report_bundle._exception_name("core/a") is None
     assert report_bundle._exception_name("x" * 65) is None
     assert report_bundle._exception_name(123) is None
-    safe = report_bundle.safe_exception("ValueError", frames, message="bad C:\\vault\\f.tif at frame 12 of 23")
-    assert safe["message"] == "bad <path> at frame 12 of 23"
-    safe = report_bundle.safe_exception("ValueError", frames,
-                                        message="0x7ff6abcde123 281474976710656 3f2504e0-4f89-11d3-9a0c-0305e82c3301 kept 12")
-    assert safe["message"] == "kept 12"
-    safe = report_bundle.safe_exception("ValueError", frames, message="synthetic/source.tif relative")
-    assert safe["message"] == "<path> relative"
-    assert len(report_bundle.safe_exception("ValueError", frames, message="w " * 300)["message"]) == 200
+    assert report_bundle._safe_error_message("bad C:\\vault\\f.tif at frame 12 of 23") == "bad <path> at frame 12 of 23"
+    assert report_bundle._safe_error_message(
+        "0x7ff6abcde123 281474976710656 3f2504e0-4f89-11d3-9a0c-0305e82c3301 kept 12") == "kept 12"
+    assert report_bundle._safe_error_message("synthetic/source.tif relative") == "<path> relative"
+    assert len(report_bundle._safe_error_message("w " * 300)) == 200
+    assert "message" not in report_bundle.safe_exception("ValueError", frames, message="private detail")
     assert "message" not in report_bundle.safe_exception("ValueError", frames)
     assert "message" not in report_bundle.safe_exception("ValueError", frames, message=123)
     once = report_bundle._safe_error_message("private detail <path> synthetic")
@@ -510,14 +508,14 @@ def test_safe_exception_bounds_names_messages_and_causes():
     assert "cause" not in report_bundle.safe_exception("ValueError", frames, cause=None)
     assert "cause" not in report_bundle.safe_exception("ValueError", frames, cause=[1])
     wide = report_bundle.safe_exception("RuntimeError", [("core/workers.py", 700 + index, "run") for index in range(13)])
-    assert wide["stack_lines"][0] == 700 and len(wide["stack_lines"]) == 13
+    assert wide["stack_lines"][0] == 701 and len(wide["stack_lines"]) == 12
     evidence = report_bundle._safe_child_failure({
         "error_category": "value", "error_origin": "child_worker", "render_stage": "align",
         "error": {"kind": "core.registration_errors.RejectedAlignmentFrame", "stack_lines": [802],
                   "stack": [{"file": "workers.py", "line": 802, "function": "_run_admitted"}],
                   "message": "ECC alignment failed at frame 12: ECC failed to converge",
                   "cause": {"kind": "cv2.error", "code": -7}}})
-    assert evidence["error"]["message"] == "ECC alignment failed at frame 12: ECC failed to converge"
+    assert "message" not in evidence["error"]
     assert evidence["error"]["cause"] == {"kind": "cv2.error", "code": -7}
 
 

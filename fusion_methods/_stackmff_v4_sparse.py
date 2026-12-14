@@ -141,8 +141,8 @@ def fuse_tiled_stackmffv4_sparse(self, imgs, img_dir, height, width, channels, b
     resource_preference = kwargs.get('resource_preference', 'balanced')
 
     def _fallback():
-        return self._fuse_tiled_neural(imgs, img_dir, height, width, channels, block_size, overlap,
-                                       label=label, requested_block=requested_block, default_weights=default_weights,
+        return self._fuse_tiled_neural(imgs, img_dir, height, width, channels, requested_block, overlap,
+                                       label=label, default_weights=default_weights,
                                        mode_normalizer=mode_normalizer, should_cancel=should_cancel,
                                        progress_callback=progress_callback, out_dtype=out_dtype,
                                        exposure_gains=exposure_gains, thread_count=thread_count,

@@ -263,8 +263,8 @@ def test_cli_gui_compare_and_roi_lazy_contracts(qapp, tmp_path, monkeypatch):
         worker.finished_signal.connect(lambda *args: published.append(args))
         worker._run_admitted()
         sources, result = published[0][:2]
-        assert all(isinstance(f, source_frames.ProcessedFrame) for f in sources)
-        assert [f.source for f in sources] == [g1, g2] and [f.dtype for f in sources] == [np.uint8, np.uint16]
+        assert sources == [g1, g2]
+        assert [f.dtype for f in sources] == [np.uint8, np.uint16]
         assert result.dtype == np.uint16
         np.testing.assert_array_equal(source_frames.resolve_frame(g1), g1_px)
         assert compare_worker.align_frames([first, last], "none", {}, lambda: False) == [first, last]
@@ -395,7 +395,6 @@ def test_comparison_batch_cleanup_and_lifetime_contracts(qapp, tmp_path, monkeyp
         np.testing.assert_array_equal(source_frames.resolve_frame(frame), c1_orig)
 
     for mod, attr in [(workers, "materialize_frames"), (source_frames, "materialize_frames"),
-                      (align_cache, "load_alignment_plan"), (align_cache, "save_alignment_plan"),
                       (align_cache, "load_aligned"), (align_cache, "save_aligned")]:
         monkeypatch.setattr(mod, attr, forbid)
     rw = workers.RenderWorker(

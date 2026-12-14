@@ -152,9 +152,11 @@ def neural_needs_tiles(frames, threshold, *, height=None, width=None, **_kwargs)
 def attention_needs_tiles(frames, threshold, *, height=None, width=None, device='CPU',
                           linear_layers=False):
     """Keep whole-frame inference only when its host and device budgets fit."""
+    from constants import TILE_THRESHOLD
     from core.multi_focus_fusion import _stack_footprint_exceeds
     h, w = _frame_hw(frames, height, width)
     if max(h, w) > threshold and not (linear_layers and str(device).upper() == 'TORCH_CUDA'
+                                       and threshold >= TILE_THRESHOLD
                                        and max(h, w) <= _V4_WHOLEFRAME_MAX_EDGE):
         return True
     if not (linear_layers and str(device).upper() == 'TORCH_CUDA'):
