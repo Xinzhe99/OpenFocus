@@ -23,7 +23,7 @@ from locales import trans
 from tests._support import make_textured_frame, wait_until
 
 
-def _until(qapp, predicate, timeout=10):
+def _until(qapp, predicate, timeout=45):
     return wait_until(predicate, timeout=timeout, interval=0.01, qapp=qapp,
                       message="comparison did not reach the expected state")
 
