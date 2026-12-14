@@ -570,11 +570,20 @@ class GpuC(GpuBase):
             if frame_has_mapped_pixels(frame):
                 resolution = max(resolution, frame.nbytes)
             if img_resize is None and frame.dtype in (np.uint8, np.uint16):
-                packed = ((isinstance(frame, np.ndarray) and (
-                    frame.flags.c_contiguous
-                    or (frame.ndim == 3 and frame.shape[2] == 3 and frame[..., ::-1].flags.c_contiguous)
-                )) or (type(frame) is SourceFrame and frame._rgb_tiff_offset is None))
-                working = frame.nbytes * (1 if packed else 2)
+                if isinstance(frame, np.ndarray):
+                    packed = (frame.flags.c_contiguous
+                              or (frame.ndim == 3 and frame.shape[2] == 3
+                                  and frame[..., ::-1].flags.c_contiguous))
+                    working = frame.nbytes * (1 if packed else 2)
+                elif type(frame) is SourceFrame:
+                    # The resolution estimate already carries the decoded
+                    # buffer and the upload is a zero-copy view; only a
+                    # source needing a packed conversion costs an extra frame.
+                    working = 0 if frame._rgb_tiff_offset is None else frame.nbytes
+                else:
+                    # Processed wrappers (crops, scaled previews) resolve to
+                    # an array that may still need a packing copy for upload.
+                    working = frame.nbytes * 2
             else:
                 row_samples = max(min(frame.shape[0], 128) * int(np.prod(frame.shape[1:])),
                                   min(height, 128) * width * channels)
@@ -716,6 +725,7 @@ class GpuC(GpuBase):
             prepared_iter = _frame_prefetch._iter_prefetched(
                 frames, prepare_frame, enabled=prefetch_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
+                item_bytes=source_peak,
             )
             ring = _SlotRing(self.cl, self.q, srcs, ping_pong, uploader, lambda: _check_cancel(should_cancel))
             for index, item in prepared_iter:

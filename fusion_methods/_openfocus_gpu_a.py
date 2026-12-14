@@ -448,7 +448,8 @@ class GpuA(GpuBase):
 
             prepared_iter = _frame_prefetch._iter_prefetched(
                 frames, prepare_frame, enabled=prefetch_slots > 0,
-                should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots))
+                should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
+                item_bytes=source_peak)
             ring = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader,
                              lambda: _check_cancel(should_cancel))
             for index, (host_src, src_is_u8, u8_gray, bgr_rev) in prepared_iter:
