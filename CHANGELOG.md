@@ -3,9 +3,73 @@
 All notable changes to OpenFocus are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [2.1.8] - 2026-12-14
+
+### Added
+- Progressive real-time render previews stream directly to the main canvas while
+  fusion is running.
+- Live Preview now supports Guided Filter, GFG-FGF, DCT, and DTCWT alongside
+  OpenFocus A, B, and C, with adaptive proxy sizing for deep stacks and a
+  sensor denoise toggle.
+- Native ARM64 NEON SIMD kernels accelerate OpenFocus C fusion on Apple
+  Silicon and Linux aarch64.
+- Zero-dependency binary TIFF-RAW (NEF, ARW, CR2, PEF, SRW, DNG) embedded JPEG
+  preview extraction speeds up RAW folder browsing and fallback conversion,
+  alongside Fuji X-Trans and Bayer RGB proxy support and broader `.gpr`/`.ori`
+  format recognition.
+- StackMFF V4 adds two-stage sparse Top-K streaming on PyTorch CUDA and
+  coarse-preview sparse Top-K tiling across ONNX Runtime, DirectML, and CPU,
+  removing the 2048 px forced tiling ceiling on CUDA.
+
+### Changed
+- OpenFocus alignment is the new desktop default. It stays available in
+  projects, recipes and saved preferences that selected it before, and an
+  older project keeps whichever alignment method it saved. ECC, Homography
+  and Homography → ECC remain available; the two Homography combinations
+  keep the legacy opt-in.
+- Sensor Cleanup moved from Advanced Settings into Render Settings; enabling
+  sensor denoise now runs once on the fused result instead of every source
+  frame.
+- OpenFocus A now adjusts focus weights between powers of two as you change
+  the radius. The default radius of 8 keeps its previous weights.
+- OpenFocus alignment refines motion on textured areas, samples large levels
+  away from their blurred rim, and checks each fit on a separate set of image
+  points before applying it.
+- Major speed and peak-RAM reductions across the entire pipeline for 8K and
+  multi-hundred-frame stacks: JPEG DCT registration and OpenFocus B depth
+  proxies, zero-copy GPU Lanczos4 ingest and GPU epilogues, persistently mapped
+  pinned host staging for discrete OpenCL GPUs, single-pass DCT winning-block
+  writes, disk-mapped `frame_region` borrowing across DTCWT/GFF/GFG-FGF/DCT,
+  tighter band-local Guided Filter ROIs, and unified O(1) decode-budget
+  accounting.
+- OpenFocus 2.1.7 installations on Windows x64, macOS (Apple silicon and
+  Intel), and Linux x86-64 can update to this release in the app with a
+  smaller incremental download. The full package is downloaded when the
+  incremental update cannot be used.
 
 ### Fixed
+- Prevent large-image export freezes by streaming float32 TIFFs and making
+  exports cleanly cancellable, and bound RAM-resident output history across
+  repeated renders.
+- Cap memory admission reserve at 1.5 GiB so 16 GB+ machines with moderate free
+  RAM are not falsely rejected, and improve structured diagnostics for
+  alignment and batch import failures.
+- Offload heavy DNG develop work from the GUI thread, wait cleanly for
+  background workers on exit, write user profiles atomically, and eliminate a
+  cross-platform set of Windows/macOS/Linux file-handling and VRAM-probing edge
+  cases.
+- Avoid reserving compiler memory for native depth processing, so small
+  renders can still run when memory is tight.
+- Prevent slight exposure corrections from darkening every nonzero 8-bit
+  sample in OpenFocus A, B and C.
+- Keep linear and cubic OpenFocus alignment samples consistent between the
+  full image and cropped regions.
+- Retain valid matches on tall or wide images when aligning large vertical
+  movements or rotated frames.
+- Distinguish matching NVIDIA GPUs by PCI address when available and try
+  another discrete GPU when the preferred card has no usable memory budget.
+- Keep chain registration from fitting spurious scale on tall frames whose
+  previous warp leaves zero-filled borders.
 - RAW files the bundled LibRaw cannot open now convert to JPEG from the
   camera's embedded preview instead of failing, and folder imports show
   their previews again. Linear RAW and DNG output still require sensor

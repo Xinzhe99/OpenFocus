@@ -87,7 +87,7 @@ _RULE_META: dict[str, tuple[str, str, str]] = {
                        "Use QueuedConnection signals or keep QEventLoop wait helpers strictly inside tests/."),
     "cycle": ("OF-ARCH-001", "Top-level import cycles make module import order fragile and break standalone submodule imports.",
               "Break the cycle with direct leaf submodule imports (e.g. 'import ui.styles as styles') or extract shared primitives."),
-    "ratchet": ("OF-BASELINE-RATCHET", "tools/arch_baseline.json is ratchet-only: legacy counts may only shrink toward zero, never grow.",
+    "ratchet": ("OF-BASELINE-RATCHET", "tools/arch_baseline.json is ratchet-only: legacy counts may only shrink toward zero, never grow; line budgets only seed at or below the default ceiling and shrink.",
                 "Remove the new violation in code and keep arch_baseline.json <= base commit counts."),
 }
 
@@ -867,6 +867,9 @@ def _check_context_help_topics(root: Path, parsed_trees: dict[str, tuple[str, as
     return violations
 
 
+_FILE_LINE_BUDGET = 1500  # default per-file ceiling; baselined files ratchet down only
+
+
 def _scan_repo(root: Path):
     prod_files = [(name, root / name) for name in ROOT_PROD_FILES if (root / name).is_file()]
     for pkg in PROD_DIRS:
@@ -883,6 +886,7 @@ def _scan_repo(root: Path):
         )
     }
     first_lines: dict[tuple[str, str], int] = {}
+    line_counts: dict[str, int] = {}
 
     def record(bucket: str, key: str, line: int) -> None:
         counts[bucket][key] += 1
@@ -890,6 +894,7 @@ def _scan_repo(root: Path):
 
     for rel, path in prod_files:
         src = path.read_text(encoding="utf-8", errors="replace")
+        line_counts[rel] = len(src.splitlines())
         try:
             tree = ast.parse(src, filename=rel)
         except SyntaxError as exc:
@@ -983,7 +988,8 @@ def _scan_repo(root: Path):
     violations.extend(_check_feature_map_paths(root))
     violations.extend(_check_control_protocol(root, parsed_trees))
     violations.extend(_check_context_help_topics(root, parsed_trees))
-    return prod_files, {b: dict(sorted(c.items())) for b, c in sorted(counts.items())}, first_lines, violations
+    return (prod_files, {b: dict(sorted(c.items())) for b, c in sorted(counts.items())},
+            first_lines, line_counts, violations)
 
 
 _BUCKET_GUIDANCE = {
@@ -1005,32 +1011,67 @@ _BUCKET_GUIDANCE = {
     "silent_excepts": ("OF-CONC-001", "adds new silent 'except Exception: pass/return' block",
                        "Silently swallowing broad exceptions hides real I/O, image corruption, and worker failures.",
                        "Catch specific exception types or log explicitly via logger.debug(..., exc_info=True)."),
+    "file_line_budgets": ("OF-ARCH-004", "grows a file past its line budget",
+                          "Oversized single files hide cohesive seams from agents and reviewers; each budget ratchets down as monoliths split.",
+                          "Split the file along a cohesive seam, then ratchet the budget down to the new size."),
 }
 
 
 def run_check(root: Path, baseline_path: Path | None = None) -> tuple[int, list[Violation]]:
-    prod_files, current, first_lines, violations = _scan_repo(root)
+    prod_files, current, first_lines, line_counts, violations = _scan_repo(root)
     baseline = _load_json_dict(baseline_path if baseline_path is not None else (root / "tools" / "arch_baseline.json"))
     for bucket, cur_map in current.items():
         base_map = baseline.get(bucket, {})
         rule_id, summary_prefix, why, fix = _BUCKET_GUIDANCE[bucket]
         for rel, cur_count in cur_map.items():
-            if cur_count > (allowed := int(base_map.get(rel, 0))):
+            if (base_count := base_map.get(rel)) is not None and cur_count > int(base_count):
                 violations.append(Violation(rule_id, rel, first_lines.get((bucket, rel), 1),
-                                            f"{summary_prefix} ({cur_count} found > baseline {allowed}).", why, fix))
+                                            f"{summary_prefix} ({cur_count} found > baseline {base_count}).", why, fix))
+        # Files new to the baseline are migration-neutral: they may appear as long as
+        # the bucket total does not grow (counts moving between files during a split).
+        fresh = sorted(rel for rel in cur_map if rel not in base_map)
+        if fresh and sum(cur_map.values()) > sum(int(c) for c in base_map.values()):
+            violations.append(Violation(rule_id, fresh[0], first_lines.get((bucket, fresh[0]), 1),
+                                        f"{summary_prefix} ({len(fresh)} new file entries grow the bucket beyond the baseline total).",
+                                        why, fix))
+    # Line budgets live in the working tree's own baseline (they seed once and ratchet
+    # down); the comparison baseline may predate the bucket entirely.
+    budget_map = _load_json_dict(root / "tools" / "arch_baseline.json").get("file_line_budgets", {})
+    budget_rule, budget_prefix, budget_why, budget_fix = _BUCKET_GUIDANCE["file_line_budgets"]
+    for rel, lines in line_counts.items():
+        if lines > (allowed := int(budget_map.get(rel, _FILE_LINE_BUDGET))):
+            violations.append(Violation(budget_rule, rel, 1,
+                                        f"{budget_prefix} ({lines} lines > budget {allowed}).", budget_why, budget_fix))
     violations.sort(key=lambda v: (v.rule_id, v.path, v.line))
     return len(prod_files), violations
 
 
 def check_baseline_ratchet(old_baseline_path: Path, new_baseline_path: Path) -> list[Violation]:
-    """Ensure tools/arch_baseline.json never increases counts or adds new exempt files."""
+    """Ensure tools/arch_baseline.json never increases counts or adds new exempt files.
+
+    A file absent from the old baseline may appear when the bucket total stays
+    put, so counts can migrate between files during a split. The line-budget
+    bucket seeds per file instead: existing budgets only ratchet down, and a
+    fresh anchor may only sit at or below the default ceiling (tightening only).
+    """
     old_data, new_data = _load_json_dict(old_baseline_path), _load_json_dict(new_baseline_path)
     violations: list[Violation] = []
     for bucket, new_map in new_data.items():
         old_map = old_data.get(bucket, {})
+        if bucket == "file_line_budgets" and bucket not in old_data:
+            continue
         for rel, new_count in new_map.items():
-            if int(new_count) > (old_count := int(old_map.get(rel, 0))):
+            if (old_count := old_map.get(rel)) is not None and int(new_count) > int(old_count):
                 violations.append(_err("ratchet", rel, 0, f"baseline '{bucket}' inflated from {old_count} to {new_count}."))
+        fresh = sorted(rel for rel in new_map if rel not in old_map)
+        if bucket == "file_line_budgets":
+            loose = [rel for rel in fresh if int(new_map[rel]) > _FILE_LINE_BUDGET]
+            if loose:
+                violations.append(_err("ratchet", loose[0], 0,
+                                       f"baseline 'file_line_budgets' anchored {len(loose)} new files above the {_FILE_LINE_BUDGET}-line default ceiling."))
+        elif fresh and sum(int(c) for c in new_map.values()) > sum(int(c) for c in old_map.values()):
+            violations.append(_err("ratchet", fresh[0], 0,
+                                   f"baseline '{bucket}' grew through {len(fresh)} new file entries beyond the old total."))
     violations.sort(key=lambda v: (v.rule_id, v.path, v.summary))
     return violations
 
@@ -1058,7 +1099,12 @@ def main(argv: list[str] | None = None) -> int:
     t0, root = time.perf_counter(), args.root.resolve()
     bpath = args.baseline.resolve() if args.baseline else (root / "tools" / "arch_baseline.json")
     if args.write_baseline:
-        prod_files, current, _, violations = _scan_repo(root)
+        prod_files, current, _, line_counts, violations = _scan_repo(root)
+        existing = _load_json_dict(bpath).get("file_line_budgets", {})
+        budgets = {rel: lines for rel, lines in sorted(line_counts.items())
+                   if lines > _FILE_LINE_BUDGET or rel in existing}
+        if budgets:
+            current = {**current, "file_line_budgets": budgets}
         bpath.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"Wrote baseline to {bpath} ({len(prod_files)} prod files scanned; {len(violations)} zero-tolerance violations).")
         return 1 if violations else 0

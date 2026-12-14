@@ -33,7 +33,7 @@ Reúna en una carpeta al menos dos fotos del mismo motivo, cada una enfocada a u
 
 1. Arrastre la carpeta al área de trabajo, seleccione **Una pila de imágenes (cargar como una sola)** y haga clic en **OK**. En **Ajustes de reducción**, mantenga la escala de carga predeterminada y pulse **OK**.
 2. Elija a la derecha un método de fusión. Para la primera vez basta el predeterminado, **OpenFocus B**.
-3. Deje la alineación (registrar las fotos para que coincidan) en el valor predeterminado, **ECC**.
+3. Deje la alineación (registrar las fotos para que coincidan) en el valor predeterminado, **OpenFocus (rápida)**.
 4. Haga clic en **Iniciar renderizado** y espere a que termine.
 5. Seleccione el resultado en la lista de salidas de la derecha y guárdelo con **Archivo → Guardar**.
 
@@ -113,7 +113,7 @@ El primer arranque abre el diálogo de bienvenida, donde puedes elegir el tema y
 
 1. Importa tu secuencia de imágenes (Archivo → Abrir carpeta o arrastrar y soltar)
 2. Configura los ajustes de fusión en el panel derecho
-3. El registro empieza en **ECC**; elige **Sin alineación** si los fotogramas ya están alineados
+3. El registro empieza en **OpenFocus (rápida)**; elige **Sin alineación** si los fotogramas ya están alineados
 4. Ajusta el tamaño de núcleo si hace falta
 5. *(opcional)* Abre **Vista previa en vivo** en la barra de acciones para ajustar OpenFocus A/B/C con una vista previa reducida en color
 6. Pulsa **Iniciar renderizado** para empezar el procesamiento
@@ -142,7 +142,7 @@ El panel derecho reúne todas las opciones de configuración, organizadas de arr
 
 1. **Ajustes de fusión**: selecciona el algoritmo de fusión y sus parámetros
 2. **Ajustes de registro**: activa o desactiva los métodos de alineación
-3. **Botones de acción** para iniciar o restablecer el renderizado, abrir los ajustes o renderizar con todos los métodos disponibles. El diálogo de ajustes reúne el orden de los fotogramas, el igualado de exposición, la eliminación de deriva de brillo y la nitidez de salida
+3. **Botones de acción** para iniciar o restablecer el renderizado, abrir los ajustes o renderizar con todos los métodos disponibles. El diálogo de ajustes reúne el orden de los fotogramas, el igualado de exposición, la eliminación de deriva de brillo, la nitidez de salida y la limpieza del sensor
 4. **Lista de imágenes de origen**: muestra todas las imágenes cargadas con sus nombres de archivo
 5. **Lista de salida**: muestra los resultados generados
 
@@ -389,7 +389,7 @@ En una ejecución individual de la CLI con registro y sin grupos, `--alignment-r
 ### Activar el registro
 
 1. En el panel derecho, localiza el grupo **Registro**
-2. Elige **Sin alineación** o **Alinear (ECC)**. Si activas las funciones experimentales, también puedes elegir **OpenFocus (rápida)**, **Alinear (homografía)** u **Homografía → ECC** (encadenado)
+2. Elige **OpenFocus (rápida)**, **Sin alineación** o **Alinear (ECC)**. Si activas las funciones heredadas, también puedes elegir **Alinear (homografía)** u **Homografía → ECC** (encadenado)
 3. Ajusta el fotograma de referencia y los límites de búsqueda de OpenFocus en **Ajustes → Ajustes avanzados → Registro**.
 
 ### Cuándo usar el registro
@@ -411,7 +411,7 @@ Accede a los ajustes adicionales en **Ajustes → Ajustes avanzados → Registro
 
 ## 8. Métodos de fusión de imágenes
 
-Un perfil nuevo de escritorio usa **OpenFocus B** con registro **ECC**. En **Ajustes → Ajustes avanzados → General**, selecciona **Activar funciones experimentales** para StackMFF V4 y **Habilitar funciones heredadas** para StackMFF V1/V2/V3. En la CLI, usa `--experimental` para V4 y `--legacy` para V1–V3.
+Un perfil nuevo de escritorio usa **OpenFocus B** con registro OpenFocus (rápida). En **Ajustes → Ajustes avanzados → General**, selecciona **Activar funciones experimentales** para StackMFF V4 y **Habilitar funciones heredadas** para StackMFF V1/V2/V3. En la CLI, usa `--experimental` para V4 y `--legacy` para V1–V3.
 
 StackMFF V4 procesa las imágenes con inferencia en flujo y admite mezcla ponderada, selección de una imagen por píxel y mapas de profundidad.
 
@@ -485,7 +485,7 @@ CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=
 
 La igualación de exposición usa el primer fotograma procesado por defecto para todos los métodos. Para elegir otro fotograma de referencia, haz clic derecho en la vista previa de origen. Se conservan las opciones guardadas. La corrección de deriva de brillo permanece desactivada por defecto. En la CLI, `--no-exposure-match` desactiva la igualación.
 
-El registro predeterminado para A/B/C sigue siendo ECC aunque actives las funciones experimentales. Para usar la alineación OpenFocus, selecciónala explícitamente. Sus valores predeterminados son un desplazamiento de 0,03 y un aumento del 5 %.
+El registro predeterminado para A/B/C es OpenFocus (rápida); ECC siempre está disponible. La homografía y Homografía → ECC requieren funciones heredadas activas. Sus valores predeterminados son un desplazamiento de 0,03 y un aumento del 5 %.
 
 **Nitidear la salida fusionada** aplica una máscara de enfoque suave después de la fusión, antes de convertir el resultado a su profundidad de salida. Está desactivado por defecto y se puede activar en **Ajustes de renderizado** o en las opciones del lote; la opción equivalente de la CLI es `--sharpen-output`. Afecta a la imagen fusionada, no a los fotogramas registrados ni a los mapas de profundidad. Puede hacer más distintos los bordes, pero también amplificar el ruido y los halos. Se guarda con el proyecto y se recuerda entre sesiones.
 
@@ -662,7 +662,7 @@ La vista previa usa el destino real. Navega con Anterior/Siguiente o escribe su 
 **Ajustes → Ajustes avanzados**
 
 - **General** — Funciones experimentales, directorio de trabajo y prefijo del nombre de salida. En **Privacidad**, los informes automáticos de errores y las estadísticas de uso tienen casillas independientes. Ambas empiezan marcadas y se conserva cada desactivación explícita. Las versiones de distribución envían un informe tras una sesión con errores si has aceptado las condiciones al iniciar sesión o has activado expresamente el envío. Un fallo nativo anterior requiere confirmación.
-- **Fusión** — Elige el modo de recursos y los ajustes de mosaicos. Selecciona **Limpieza del sensor** para desplegar sus controles.
+- **Fusión** — Elige el modo de recursos y los ajustes de mosaicos.
 - **Registro** — Ajusta el ancho de reducción. Selecciona **OpenFocus (rápida)** para desplegar el fotograma de referencia y los límites de búsqueda.
 - **Arranque y actualizaciones** — Restauración de la última pila, consulta de escala al importar y actualizaciones.
 
@@ -672,9 +672,9 @@ Las descargas automáticas de actualizaciones se ejecutan mientras la aplicació
 
 El mapa de polvo, la corrección de campo plano por lotes y la unión de imágenes están en desarrollo y no están disponibles por ahora.
 
-La limpieza del sensor es opcional y se ejecuta sobre los fotogramas originales en coordenadas del sensor antes del registro. Selecciona una máscara de defectos explícita para corregir píxeles calientes o muertos conocidos; OpenFocus no infiere una máscara a partir de imágenes de la muestra. La máscara debe ser una imagen de un solo canal de 8 o 16 bits con las mismas dimensiones que el origen: cero significa no afectado y 1 o el valor máximo del canal marcan defectos. Revisa su extensión antes de procesar. Se rechazan las máscaras que cubren más del 10 % del fotograma o los defectos sin un vecino no enmascarado. Mantén la máscara a la resolución original y no la selecciones como imagen de origen. Para el procesamiento en la interfaz, carga los fotogramas de origen a escala completa cuando uses una máscara de defectos; la máscara nunca se redimensiona. La limpieza del sensor (incluida la reducción de ruido) no se puede aplicar a una pila de la interfaz después de una rotación, volteo, corrección de campo plano u otro cambio de origen: vuelve a cargar los fotogramas originales o desactiva la limpieza. Esto también se aplica a proyectos restaurados con esos historiales de origen. El procesamiento ROI prealineado no se puede combinar con la limpieza del sensor; sal del modo ROI y renderiza la pila completa. Los ajustes de limpieza pertenecen a la sesión actual y al proyecto guardado, no a las preferencias globales de la aplicación. El lote y la CLI procesan sus entradas originales por separado, con la limpieza del sensor antes de la corrección de campo plano y del registro. Las máscaras de defectos exigen archivos de origen con orientación EXIF neutra. Los archivos orientados, los RAW de cámara y las fuentes cuya orientación no se puede establecer se rechazan porque sus píxeles decodificados pueden ya no coincidir con las coordenadas del sensor. Usa imágenes de origen y una máscara en la misma orientación de píxeles conocida, con metadatos de orientación neutra. La reducción de ruido por sí sola no requiere máscara de defectos.
+La limpieza del sensor es opcional: la máscara de defectos repara los fotogramas originales en coordenadas del sensor antes del registro, mientras que la reducción de ruido se aplica una vez al fotograma fusionado. En la aplicación de escritorio, ambas opciones están en el cuadro **Configuración de renderizado**; el cuadro por lotes tiene los mismos controles. Selecciona una máscara de defectos explícita para corregir píxeles calientes o muertos conocidos; OpenFocus no infiere una máscara a partir de imágenes de la muestra. La máscara debe ser una imagen de un solo canal de 8 o 16 bits con las mismas dimensiones que el origen: cero significa no afectado y 1 o el valor máximo del canal marcan defectos. Revisa su extensión antes de procesar. Se rechazan las máscaras que cubren más del 10 % del fotograma o los defectos sin un vecino no enmascarado. Mantén la máscara a la resolución original y no la selecciones como imagen de origen. Para el procesamiento en la interfaz, carga los fotogramas de origen a escala completa cuando uses una máscara de defectos; la máscara nunca se redimensiona. Una máscara de defectos no se puede aplicar a una pila de la interfaz después de una rotación, volteo, corrección de campo plano u otro cambio de origen: vuelve a cargar los fotogramas originales o quita la máscara. Esto también se aplica a proyectos restaurados con esos historiales de origen. El procesamiento ROI prealineado no se puede combinar con una máscara de defectos; sal del modo ROI y renderiza la pila completa. La reducción de ruido se aplica al fotograma fusionado y no se ve afectada por el historial de origen ni por el modo ROI. Los ajustes de limpieza pertenecen a la sesión actual y al proyecto guardado, no a las preferencias globales de la aplicación. El lote y la CLI procesan sus entradas originales por separado, con la reparación de la máscara antes de la corrección de campo plano y del registro y la reducción de ruido en el fotograma fusionado. Las máscaras de defectos exigen archivos de origen con orientación EXIF neutra. Los archivos orientados, los RAW de cámara y las fuentes cuya orientación no se puede establecer se rechazan porque sus píxeles decodificados pueden ya no coincidir con las coordenadas del sensor. Usa imágenes de origen y una máscara en la misma orientación de píxeles conocida, con metadatos de orientación neutra. La reducción de ruido por sí sola no requiere máscara de defectos.
 
-La reducción de ruido del sensor opcional es independiente de la máscara de defectos y está desactivada por defecto. Inspecciona el resultado a tamaño completo para decidir si su suavizado es adecuado para la muestra. La limpieza del sensor conserva los archivos de origen y la profundidad de imagen de 8 o 16 bits; es independiente de la corrección de campo plano. La CLI acepta `--defect-mask-path MASK` y `--sensor-denoise`; las recetas y la API de recetas de Python capturan estas opciones. Las recetas registran una huella de la máscara y rechazan una máscara ausente o modificada. La limpieza de la CLI no se puede combinar con entrada transparente. El procesamiento agrupado aplica la limpieza a los fotogramas originales, no a los resultados intermedios del grupo.
+La reducción de ruido del sensor opcional es independiente de la máscara de defectos, está desactivada por defecto y se aplica una vez al fotograma fusionado final tras la cuantización y antes de la nitidez de salida. Inspecciona el resultado a tamaño completo para decidir si su suavizado es adecuado para la muestra. La limpieza del sensor conserva los archivos de origen y la profundidad de imagen de 8 o 16 bits; es independiente de la corrección de campo plano. La CLI acepta `--defect-mask-path MASK` y `--sensor-denoise`; las recetas y la API de recetas de Python capturan estas opciones. Las recetas registran una huella de la máscara y rechazan una máscara ausente o modificada. La limpieza de la CLI no se puede combinar con entrada transparente. El procesamiento agrupado repara las máscaras en los fotogramas originales y aplica la reducción de ruido a la salida combinada, no a los resultados intermedios del grupo.
 
 Las recetas exigen que su ubicación de salida esté fuera de todas las carpetas de entrada y rechazan una entrada seleccionada explícitamente como salida. Elige una ubicación de salida separada para proteger las imágenes de origen y evitar incluir un resultado anterior en una nueva ejecución. Los ajustes de procesamiento de un proyecto se pueden reutilizar como plantilla o receta aunque sus fuentes originales se hayan movido: **Archivo → Guardar plantilla de procesamiento…** guarda los ajustes sin rutas de origen y **Archivo → Aplicar plantilla de procesamiento…** los aplica a una pila cargada, mientras que `openfocus recipe create --project` escribe una receta sin interfaz que aún necesita rutas `--input` explícitas. Las plantillas llevan el indicador de reducción de ruido del sensor pero no la ruta de la máscara de defectos; las recetas guardan la ruta de la máscara y su huella. Abrir el proyecto en sí sigue exigiendo sus fuentes y cualquier referencia de campo plano registrada.
 
@@ -935,7 +935,7 @@ Por ejemplo, añade `--align openfocus --alignment-report alignment.json` a un r
 | `--frame-order` | Carpeta de entrada: `auto` (predeterminado) ordena los fotogramas de cerca a lejos según los pasos de enfoque EXIF cuando todos los tienen (el bracketing de enfoque de OM SYSTEM empieza a media profundidad); si no, por nombre; `name` siempre por nombre de archivo. Los archivos indicados explícitamente conservan su orden |
 | `--sharpen-output` | Aplica una máscara de enfoque suave a la salida fusionada (desactivado por defecto) |
 | `--defect-mask-path MASK` | Máscara de defectos en coordenadas del sensor que se repara antes del registro |
-| `--sensor-denoise` | Reducción de ruido conservadora del sensor antes del registro |
+| `--sensor-denoise` | Reducción de ruido conservadora del sensor sobre el fotograma fusionado |
 | `--kernel, -k` | Solo para métodos que declaran `kernel_size` |
 | `--ai-mode {soft,hard}` | Salida de StackMFF V3: mezcla ponderada por probabilidad (predeterminada) o fotograma más probable por píxel |
 | `--threads, -t` | Límite superior de hilos de trabajo; `0` = automático (predeterminado), los valores positivos limitan la concurrencia |

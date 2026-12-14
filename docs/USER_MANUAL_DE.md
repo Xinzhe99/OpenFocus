@@ -33,7 +33,7 @@ Legen Sie mindestens zwei Fotos desselben Motivs in einen Ordner. Stellen Sie be
 
 1. Ziehen Sie den Ordner in den Arbeitsbereich, wählen Sie **Einzelner Bildstapel (als ein Stack laden)** und klicken Sie auf **OK**. Lassen Sie in den **Downsampling-Einstellungen** die voreingestellte Ladegröße stehen und klicken Sie auf **OK**.
 2. Wählen Sie rechts ein Fusionsverfahren. Beim ersten Versuch reicht der Standard **OpenFocus B**.
-3. Lassen Sie die Ausrichtung (der Fachbegriff ist „Registrierung“) auf dem Standard **ECC**.
+3. Lassen Sie die Ausrichtung (der Fachbegriff ist „Registrierung“) auf dem Standard **OpenFocus (schnell)**.
 4. Klicken Sie auf **Rendern starten** und warten Sie, bis die Verarbeitung fertig ist.
 5. Wählen Sie das Ergebnis in der Ausgabeliste rechts und speichern Sie es mit **Datei → Speichern**.
 
@@ -142,7 +142,7 @@ Der erste Start öffnet den Willkommensdialog, in dem Sie das Design wählen und
 
 1. Bildsequenz importieren (Datei → Ordner öffnen oder per Drag-and-drop)
 2. Fusionseinstellungen im rechten Bereich konfigurieren
-3. Die Registrierung startet mit **ECC**; wählen Sie **Keine Ausrichtung**, wenn die Bilder bereits ausgerichtet sind
+3. Die Registrierung startet mit **OpenFocus (schnell)**; wählen Sie **Keine Ausrichtung**, wenn die Bilder bereits ausgerichtet sind
 4. Kernelgröße oder methodspezifische Parameter bei Bedarf ändern
 5. *(optional)* Öffnen Sie **Live-Vorschau** in der Aktionsleiste, um OpenFocus A/B/C anhand einer verkleinerten Farbvorschau einzustellen
 6. Auf **▶ Rendern starten** klicken, um die Verarbeitung zu beginnen
@@ -171,7 +171,7 @@ Der rechte Bereich enthält alle Konfigurationsoptionen, vertikal gegliedert:
 
 1. **Fusionseinstellungen**: Fusionsverfahren und dessen Parameter wählen
 2. **Registrierungseinstellungen**: Ausrichtungsmethode und zugehörige Parameter wählen
-3. **Rendereinstellungen**: Der Dialog enthält Bildreihenfolge, Belichtungsabgleich, Entfernung der Helligkeitsdrift und Ausgabeschärfung
+3. **Rendereinstellungen**: Der Dialog enthält Bildreihenfolge, Belichtungsabgleich, Entfernung der Helligkeitsdrift, Ausgabeschärfung und Sensorbereinigung
 4. **Aktionsschaltflächen**: Rendern starten, zurücksetzen, Rendereinstellungen öffnen oder mit **Alle Methoden rendern…** alle verfügbaren Methoden rendern
 5. **Liste der Quellbilder**: alle geladenen Bilder mit Dateinamen und Auswahlkästchen
 6. **Ausgabeliste**: die erzeugten Ergebnisse
@@ -424,7 +424,7 @@ Für einen einzelnen, nicht gruppierten CLI-Lauf mit Registrierung schreibt `--a
 ### Registrierung aktivieren
 
 1. Im rechten Bereich die Gruppe **Registrierung** suchen
-2. Wählen Sie **Keine Ausrichtung** oder **ECC**. Mit aktivierten experimentellen Funktionen stehen auch **OpenFocus (schnell)**, **Homographie** und **Homographie → ECC** zur Auswahl. Ohne gespeicherte Auswahl startet eine neue Sitzung mit ECC.
+2. Wählen Sie **OpenFocus (schnell)**, **Keine Ausrichtung** oder **ECC**. Mit aktivierten Legacy-Funktionen stehen auch **Homographie** und **Homographie → ECC** zur Auswahl. Ohne gespeicherte Auswahl startet eine neue Sitzung mit OpenFocus (schnell).
 3. Referenzbild und Suchgrenzen für OpenFocus finden Sie unter **Einstellungen → Erweiterte Einstellungen… → Registrierung**.
 
 ### Wann Registrierung sinnvoll ist
@@ -446,7 +446,7 @@ Weitere Einstellungen über **Einstellungen → Erweiterte Einstellungen… → 
 
 ## 8. Fusionsmethoden
 
-Ein neues Desktop-Profil verwendet **OpenFocus B** mit **ECC**-Registrierung. Wählen Sie unter **Einstellungen → Erweiterte Einstellungen → Allgemein** für StackMFF V4 **Experimentelle Funktionen aktivieren** und für StackMFF V1/V2/V3 **Legacy-Funktionen aktivieren**. Verwenden Sie in der CLI `--experimental` für V4 und `--legacy` für V1–V3.
+Ein neues Desktop-Profil verwendet **OpenFocus B** mit OpenFocus-Registrierung. Wählen Sie unter **Einstellungen → Erweiterte Einstellungen → Allgemein** für StackMFF V4 **Experimentelle Funktionen aktivieren** und für StackMFF V1/V2/V3 **Legacy-Funktionen aktivieren**. Verwenden Sie in der CLI `--experimental` für V4 und `--legacy` für V1–V3.
 
 StackMFF V4 verarbeitet die Bildserie mit Streaming-Inferenz und unterstützt gewichtetes Überblenden, die Auswahl eines Quellbilds pro Pixel und Tiefenkarten.
 
@@ -519,7 +519,7 @@ CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=
 
 Der Belichtungsabgleich verwendet bei allen Methoden standardmäßig das erste verarbeitete Bild. Wählen Sie per Rechtsklick in der Quellvorschau ein anderes Referenzbild. Die Korrektur der Helligkeitsdrift bleibt standardmäßig aus. Gespeicherte Einstellungen bleiben erhalten. In der CLI lässt sich der Belichtungsabgleich mit `--no-exposure-match` ausschalten.
 
-ECC bleibt bei A/B/C auch mit aktivierten experimentellen Funktionen die Standardregistrierung. Wählen Sie die OpenFocus-Ausrichtung ausdrücklich aus, wenn Sie sie verwenden möchten. Ihre Vorgaben sind eine Verschiebung von 0,03 und eine Vergrößerung von 5 %.
+OpenFocus (schnell) bleibt bei A/B/C die Standardregistrierung; ECC ist jederzeit verfügbar. Homographie und Homographie → ECC erfordern aktivierte Legacy-Funktionen. Ihre Vorgaben sind eine Verschiebung von 0,03 und eine Vergrößerung von 5 %.
 
 **Fusionsergebnis schärfen** wendet nach der Fusion eine milde Unscharfmaskierung an, bevor das Ergebnis in seine Ausgabebittiefe überführt wird. Sie ist standardmäßig aus und kann in den Haupt-Fusionsoptionen oder den Stapeloptionen aktiviert werden; die entsprechende CLI-Option ist `--sharpen-output`. Sie betrifft das fusionierte Bild, nicht registrierte Bilder oder Tiefenkarten. Kanten können deutlicher werden, Rauschen und Halos aber ebenfalls zunehmen. Die Einstellung wird im Projekt gespeichert und zwischen Sitzungen gemerkt.
 
@@ -698,7 +698,7 @@ Die Vorschau verwendet das tatsächliche Ziel. Mit **Zurück/Weiter** navigieren
 **Einstellungen → Erweiterte Einstellungen…**
 
 - **Allgemein** — Experimentelle Funktionen, Arbeitsverzeichnis und Präfix für Ausgabedateien. Unter **Datenschutz** lassen sich automatische Fehlerberichte und Nutzungsstatistiken getrennt ein- und ausschalten. Beide sind anfangs aktiviert. Eine ausdrücklich deaktivierte Option bleibt aus. Release-Versionen senden automatische Berichte nach einer Sitzung mit Fehler, sobald die Bedingungen bei der Anmeldung akzeptiert wurden oder die Funktion ausdrücklich aktiviert wurde. Ein früherer nativer Absturz erfordert eine Bestätigung.
-- **Fusion** — Ressourcenmodus und Kacheleinstellungen wählen. Wählen Sie **Sensorbereinigung**, um die eingeklappten Optionen zu öffnen.
+- **Fusion** — Ressourcenmodus und Kacheleinstellungen wählen.
 - **Registrierung** — Verkleinerungsbreite einstellen. Wählen Sie **OpenFocus (schnell)**, um die Einstellungen für Referenzbild und Suchgrenzen aufzuklappen.
 - **Start und Updates** — Letzten Stapel wiederherstellen, Abfrage der Ladeskalierung und Updates einstellen.
 
@@ -710,9 +710,9 @@ Unter Windows erstellt das Update eine separate Kandidatenversion und verschiebt
 
 Staubkarte, Flat-Field-Korrektur im Stapelmodus und Bildzusammenfügung sind in Entwicklung und derzeit nicht verfügbar.
 
-Die Sensorbereinigung ist optional und läuft auf den Originalbildern in Sensorkoordinaten vor der Registrierung. In der Desktop-App finden Sie sie unter **Einstellungen → Erweiterte Einstellungen… → Fusion → Sensorbereinigung**; der Stapeldialog bietet dieselben Steuerelemente. Eine ausdrückliche Defektmaske korrigiert bekannte Hot- oder Dead-Pixel; OpenFocus leitet keine Maske aus Probenbildern ab. Die Maske muss ein einkanaliges 8- oder 16-Bit-Bild mit denselben Abmessungen wie die Quelle sein: null bedeutet unberührt, und entweder 1 oder der maximale Kanalwert markiert Defekte. Prüfen Sie ihre Ausdehnung vor der Verarbeitung. Masken, die mehr als 10 % des Bildes abdecken, oder Defekte ohne unmaskierten Nachbarn werden abgelehnt. Die Maske in der Originalauflösung belassen und nicht als Quellbild auswählen. Für die GUI-Verarbeitung Quellbilder bei Verwendung einer Defektmaske in voller Skalierung laden; die Maske wird nie skaliert. Die Sensorbereinigung (einschließlich Entrauschung) kann nach einer Drehung, Spiegelung, Flat-Field-Korrektur oder anderen Quelländerung nicht auf einen GUI-Stapel angewendet werden: Originalbilder neu laden oder Bereinigung deaktivieren. Das gilt auch für wiederhergestellte Projekte mit solchen Quellverläufen. Vorab ausgerichtete ROI-Verarbeitung lässt sich nicht mit Sensorbereinigung kombinieren; ROI-Modus verlassen und den vollständigen Stapel rendern. Bereinigungseinstellungen gehören zur aktuellen Sitzung und zum gespeicherten Projekt, nicht zu globalen Anwendungseinstellungen. Stapelverarbeitung und CLI verarbeiten ihre Originaleingaben getrennt, mit Sensorbereinigung vor Flat-Field-Korrektur und Registrierung. Defektmasken erfordern Quelldateien mit neutraler EXIF-Ausrichtung. Orientierte Dateien, Kamera-RAW-Dateien und Quellen, deren Ausrichtung nicht feststellbar ist, werden abgelehnt, weil ihre dekodierten Pixel möglicherweise nicht mehr zu den Sensorkoordinaten passen. Verwenden Sie Quellbilder und eine Maske in derselben bekannten Pixelausrichtung mit neutralen Ausrichtungsmetadaten. Die reine Entrauschung benötigt keine Defektmaske.
+Die Sensorbereinigung ist optional: Die Defektmaske repariert die Originalbilder in Sensorkoordinaten vor der Registrierung, die Rauschreduzierung läuft einmalig auf dem fusionierten Ausgabebild. In der Desktop-App finden Sie beide im Dialog **Rendereinstellungen**; der Stapeldialog bietet dieselben Steuerelemente. Eine ausdrückliche Defektmaske korrigiert bekannte Hot- oder Dead-Pixel; OpenFocus leitet keine Maske aus Probenbildern ab. Die Maske muss ein einkanaliges 8- oder 16-Bit-Bild mit denselben Abmessungen wie die Quelle sein: null bedeutet unberührt, und entweder 1 oder der maximale Kanalwert markiert Defekte. Prüfen Sie ihre Ausdehnung vor der Verarbeitung. Masken, die mehr als 10 % des Bildes abdecken, oder Defekte ohne unmaskierten Nachbarn werden abgelehnt. Die Maske in der Originalauflösung belassen und nicht als Quellbild auswählen. Für die GUI-Verarbeitung Quellbilder bei Verwendung einer Defektmaske in voller Skalierung laden; die Maske wird nie skaliert. Eine Defektmaske kann nach einer Drehung, Spiegelung, Flat-Field-Korrektur oder anderen Quelländerung nicht auf einen GUI-Stapel angewendet werden: Originalbilder neu laden oder die Maske entfernen. Das gilt auch für wiederhergestellte Projekte mit solchen Quellverläufen. Vorab ausgerichtete ROI-Verarbeitung lässt sich nicht mit einer Defektmaske kombinieren; ROI-Modus verlassen und den vollständigen Stapel rendern. Die Rauschreduzierung läuft auf dem fusionierten Ausgabebild und ist von Quellverläufen und ROI-Modus nicht betroffen. Bereinigungseinstellungen gehören zur aktuellen Sitzung und zum gespeicherten Projekt, nicht zu globalen Anwendungseinstellungen. Stapelverarbeitung und CLI verarbeiten ihre Originaleingaben getrennt, mit Maskenreparatur vor Flat-Field-Korrektur und Registrierung und Rauschreduzierung auf dem fusionierten Ausgabebild. Defektmasken erfordern Quelldateien mit neutraler EXIF-Ausrichtung. Orientierte Dateien, Kamera-RAW-Dateien und Quellen, deren Ausrichtung nicht feststellbar ist, werden abgelehnt, weil ihre dekodierten Pixel möglicherweise nicht mehr zu den Sensorkoordinaten passen. Verwenden Sie Quellbilder und eine Maske in derselben bekannten Pixelausrichtung mit neutralen Ausrichtungsmetadaten. Die reine Entrauschung benötigt keine Defektmaske.
 
-Die optionale Sensorentrauschung ist unabhängig von der Defektmaske und standardmäßig aus. Prüfen Sie das Ergebnis in voller Größe, um zu entscheiden, ob die Glättung für die Probe geeignet ist. Die Sensorbereinigung bewahrt die Quelldateien und die 8- oder 16-Bit-Bildtiefe; sie ist von der Flat-Field-Korrektur getrennt. Die CLI akzeptiert `--defect-mask-path MASK` und `--sensor-denoise`; Rezepte und die Python-Rezept-API erfassen diese Optionen. Rezepte zeichnen einen Maskenfingerabdruck auf und lehnen eine fehlende oder geänderte Maske ab. CLI-Bereinigung lässt sich nicht mit transparenten Eingaben kombinieren. Gruppierte Verarbeitung wendet die Bereinigung auf Originalbilder an, nicht auf Zwischenergebnisse von Gruppen.
+Die optionale Sensorentrauschung ist unabhängig von der Defektmaske, standardmäßig aus und läuft einmalig auf dem finalen fusionierten Bild nach der Quantisierung und vor der Ausgabeschärfung. Prüfen Sie das Ergebnis in voller Größe, um zu entscheiden, ob die Glättung für die Probe geeignet ist. Die Sensorbereinigung bewahrt die Quelldateien und die 8- oder 16-Bit-Bildtiefe; sie ist von der Flat-Field-Korrektur getrennt. Die CLI akzeptiert `--defect-mask-path MASK` und `--sensor-denoise`; Rezepte und die Python-Rezept-API erfassen diese Optionen. Rezepte zeichnen einen Maskenfingerabdruck auf und lehnen eine fehlende oder geänderte Maske ab. CLI-Bereinigung lässt sich nicht mit transparenten Eingaben kombinieren. Gruppierte Verarbeitung wendet die Maskenreparatur auf Originalbilder an und die Rauschreduzierung auf das kombinierte Ergebnis, nicht auf Zwischenergebnisse von Gruppen.
 
 Rezepte verlangen einen Ausgabeort außerhalb jedes Eingabeordners und lehnen eine ausdrücklich gewählte Eingabe als Ausgabe ab. Einen separaten Ausgabeort wählen, um die Quellbilder zu schützen und zu vermeiden, dass ein früheres Ergebnis bei einem erneuten Lauf einbezogen wird. Verarbeitungseinstellungen lassen sich als Vorlage oder Rezept aus einem Projekt extrahieren, auch wenn seine ursprünglichen Quellen verschoben wurden. Eine Verarbeitungsvorlage überträgt den Schalter für Sensorentrauschung, aber keinen Defektmaskenpfad; ein Rezept speichert den Maskenpfad und seinen Fingerabdruck. Das Öffnen des Projekts selbst erfordert weiterhin seine Quellen und jede aufgezeichnete Flat-Field-Referenz.
 
@@ -970,7 +970,7 @@ Für ein einzelnes Rendering lässt sich beispielsweise `--align openfocus --ali
 | `--sort` | Bildreihenfolge für `openfocus_a/b/c`: `asc` (Standard, Dateireihenfolge), `desc` (kehrt einen Fern-nach-Nah-Durchlauf um), `off` |
 | `--frame-order` | Ordner als Eingabe: `auto` (Standard) sortiert die Bilder von nah nach fern nach den EXIF-Fokusschritten, wenn alle Bilder sie haben (OM-SYSTEM-Fokus-Bracketing beginnt in der Mitte), sonst nach Namen; `name` immer nach Dateiname. Einzeln angegebene Dateien behalten ihre Reihenfolge |
 | `--defect-mask-path MASK` | Sensordefektmaske; Werte ungleich null werden vor der Registrierung repariert |
-| `--sensor-denoise` | Behutsame Sensorentrauschung vor der Registrierung |
+| `--sensor-denoise` | Behutsame Sensorentrauschung auf dem fusionierten Ausgabebild |
 | `--kernel, -k` | Nur für Methoden mit deklariertem `kernel_size` |
 | `--sharpen-output` | Mildes Unscharfmaskieren auf das Fusionsergebnis anwenden (standardmäßig aus) |
 | `--threads, -t` | Thread-Obergrenze; `0` = automatisch (Standard), positive Werte begrenzen die Parallelität |

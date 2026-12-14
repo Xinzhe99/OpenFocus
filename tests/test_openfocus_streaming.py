@@ -23,7 +23,7 @@ from core.image_loader import ImageStackLoader
 from core.multi_focus_fusion import MultiFocusFusion
 from core.registration import RegistrationCancelled
 from fusion_methods import _openfocus_execution as execution
-from fusion_methods import _openfocus_gpu, _openfocus_gpu_c, openfocus_a, openfocus_ab, openfocus_bc, openfocus_depth
+from fusion_methods import _frame_prefetch, _openfocus_gpu, _openfocus_gpu_c, openfocus_a, openfocus_ab, openfocus_bc, openfocus_depth
 from fusion_methods._openfocus_execution import execution_job
 from fusion_methods.openfocus_bc import openfocus_c_impl
 
@@ -263,8 +263,8 @@ def test_cli_gui_compare_and_roi_lazy_contracts(qapp, tmp_path, monkeypatch):
         worker.finished_signal.connect(lambda *args: published.append(args))
         worker._run_admitted()
         sources, result = published[0][:2]
-        assert all(isinstance(f, source_frames.ProcessedFrame) for f in sources)
-        assert [f.source for f in sources] == [g1, g2] and [f.dtype for f in sources] == [np.uint8, np.uint16]
+        assert sources == [g1, g2]
+        assert [f.dtype for f in sources] == [np.uint8, np.uint16]
         assert result.dtype == np.uint16
         np.testing.assert_array_equal(source_frames.resolve_frame(g1), g1_px)
         assert compare_worker.align_frames([first, last], "none", {}, lambda: False) == [first, last]
@@ -395,7 +395,6 @@ def test_comparison_batch_cleanup_and_lifetime_contracts(qapp, tmp_path, monkeyp
         np.testing.assert_array_equal(source_frames.resolve_frame(frame), c1_orig)
 
     for mod, attr in [(workers, "materialize_frames"), (source_frames, "materialize_frames"),
-                      (align_cache, "load_alignment_plan"), (align_cache, "save_alignment_plan"),
                       (align_cache, "load_aligned"), (align_cache, "save_aligned")]:
         monkeypatch.setattr(mod, attr, forbid)
     rw = workers.RenderWorker(
@@ -641,8 +640,26 @@ def _strip_reference(image, gain):
     output = np.empty_like(image)
     for y in range(0, image.shape[0], 128):
         strip = image[y:y + 128]
-        output[y:y + 128] = quantize_fuse_output(apply_exposure_gain(normalize_fuse_input([strip])[0][0], gain), True) if image.dtype == np.uint16 else apply_exposure_gain(strip, gain)
+        if image.dtype == np.uint16:
+            output[y:y + 128] = quantize_fuse_output(apply_exposure_gain(normalize_fuse_input([strip])[0][0], gain), True)
+        else:
+            values = strip.astype(np.float32)
+            color = values[..., :3] if values.ndim == 3 else values
+            color *= np.float32(gain)
+            output[y:y + 128] = np.rint(np.clip(values, 0, 255))
     return output
+
+
+@pytest.mark.parametrize('side', [8, 64])
+def test_matched_exposure_preserves_subcode_changes_and_rounds_ties(side):
+    from core.live_preview import _apply_proxy_exposure
+
+    pixels = np.full((side, side, 4), (127, 129, 200, 71), dtype=np.uint8)
+    for gain, expected in ((0.9999, pixels), (1.0001, pixels),
+                           ((0.5, 0.5, 1.5), np.full_like(pixels, (64, 64, 255, 71)))):
+        match = source_frames._ExposureGain(gain, 128., None)
+        np.testing.assert_array_equal(match(pixels), expected)
+        np.testing.assert_array_equal(_apply_proxy_exposure(pixels, match, is_linear=False), expected)
 
 
 def _every_code(dtype, shape):
@@ -661,19 +678,13 @@ def _matched_and_gain(reference, image):
     (np.uint8, (61, 67)), (np.uint8, (61, 67, 3)), (np.uint8, (61, 67, 4)),
 ])
 @pytest.mark.parametrize("level", [0.11, 0.47, 0.5003, 0.93])
-def test_exposure_table_matches_strip_path_for_every_code(monkeypatch, dtype, shape, level):
-    from fusion_methods import _openfocus_kernels
-    calls, orig = [], _openfocus_kernels.table_rows
-    monkeypatch.setattr(_openfocus_kernels, "table_rows", lambda img, tbl, *a: (calls.append((img.ndim, tbl.shape[1])), orig(img, tbl, *a))[1])
+def test_exposure_table_matches_strip_path_for_every_code(dtype, shape, level):
     image = _every_code(dtype, shape)
     matched, gain = _matched_and_gain(np.full(shape, int(level * np.iinfo(dtype).max), dtype), image)
     assert gain != 1.0 and matched.dtype == dtype
     np.testing.assert_array_equal(matched, _strip_reference(image, gain))
     if len(shape) == 3 and shape[2] == 4:
         np.testing.assert_array_equal(matched[:, :, 3], image[:, :, 3])
-        assert set(calls) == {(3, 4)}
-    else:
-        assert set(calls) == {(2, 1)}
 
 
 def test_exposure_table_strided_rgb_small_and_b_parity(monkeypatch):
@@ -1168,7 +1179,9 @@ def test_tiled_transpose_u16_parity(shape):
     assert not tiled_n
     flt_t, flt_n = _openfocus_gpu._Filter(cl, ctx, q, mf, prg_t, tiled_transpose=tiled), _openfocus_gpu._Filter(cl, ctx, q, mf, prg_n, tiled_transpose=tiled_n)
     arr = np.random.default_rng(700 + shape[0] * 31 + shape[1]).integers(0, 65536, size=shape, dtype=np.uint16)
-    src_buf, dst_t, dst_n = flt_t._upload(arr), cl.Buffer(ctx, mf.READ_WRITE, arr.nbytes), cl.Buffer(ctx, mf.READ_WRITE, arr.nbytes)
+    src_buf = cl.Buffer(ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=arr)
+    dst_t = cl.Buffer(ctx, mf.READ_WRITE, arr.nbytes)
+    dst_n = cl.Buffer(ctx, mf.READ_WRITE, arr.nbytes)
     try:
         flt_t._transpose(src_buf, dst_t, shape[1], shape[0])
         flt_n._transpose(src_buf, dst_n, shape[1], shape[0])
@@ -1227,8 +1240,8 @@ def test_unified_memory_prefetch_and_resident_upload_charging(monkeypatch):
     depth = np.zeros(s2[:2], np.float32)
     depth[:, 48:] = 2
     monkeypatch.setattr(_openfocus_gpu, "_free_vram", lambda _d: (7 * GiB, 8 * GiB))
-    pw, charged, merges, fixed = _openfocus_gpu._prefetch_window, [], [], {}
-    monkeypatch.setattr(_openfocus_gpu, "_prefetch_window", lambda hb, hs, *a, **kw: (charged.append((hs, merges[-1]._merge_ping_pong)), pw(hb, hs, *a, **kw))[1])
+    pw, charged, merges, fixed = _frame_prefetch.prefetch_window, [], [], {}
+    monkeypatch.setattr(_frame_prefetch, "prefetch_window", lambda hb, hs, *a, **kw: (charged.append((hs, merges[-1]._merge_ping_pong)), pw(hb, hs, *a, **kw))[1])
     for unified in (False, True):
         m = _make_fake_merge(monkeypatch, s2[1], s2[2])
         m.device.host_unified_memory = unified
@@ -1257,13 +1270,13 @@ def test_iter_prefetched_order_context_serial_and_cancel():
                 time.sleep(0.03 if idx == 0 else 0.02)
             return f"item-{item}"
 
-        assert list(_openfocus_gpu._iter_prefetched(range(5), prepare_ordered, enabled=True)) == [(i, f"item-{i}") for i in range(5)]
+        assert list(_frame_prefetch._iter_prefetched(range(5), prepare_ordered, enabled=True)) == [(i, f"item-{i}") for i in range(5)]
         assert seen_ctx == ["inherited_ok"] * 5 and len(worker_threads) == 1 and threading.get_ident() not in worker_threads
     finally:
         _CONTEXT_VAR.reset(token)
 
     inline_threads = []
-    assert list(_openfocus_gpu._iter_prefetched([10, 20, 30, 40], lambda i, x, _c: (inline_threads.append(threading.get_ident()), x + i)[1], enabled=False)) == [(0, 10), (1, 21), (2, 32), (3, 43)]
+    assert list(_frame_prefetch._iter_prefetched([10, 20, 30, 40], lambda i, x, _c: (inline_threads.append(threading.get_ident()), x + i)[1], enabled=False)) == [(0, 10), (1, 21), (2, 32), (3, 43)]
     assert set(inline_threads) == {threading.get_ident()}
 
     serial_threads = []
@@ -1271,21 +1284,21 @@ def test_iter_prefetched_order_context_serial_and_cancel():
     @execution_job
     def _serial_job():
         execution._current.get().thread_count = 1
-        return list(_openfocus_gpu._iter_prefetched(range(4), lambda i, x, _c: (serial_threads.append(threading.get_ident()), x)[1], enabled=True))
+        return list(_frame_prefetch._iter_prefetched(range(4), lambda i, x, _c: (serial_threads.append(threading.get_ident()), x)[1], enabled=True))
 
     assert _serial_job() == [(i, i) for i in range(4)] and set(serial_threads) == {threading.get_ident()}
 
     cancel_flag = False
     with pytest.raises(RegistrationCancelled):
-        it = _openfocus_gpu._iter_prefetched(range(10), lambda i, x, _c: (time.sleep(0.05) if i == 1 else None, x)[1], enabled=True, should_cancel=lambda: cancel_flag)
+        it = _frame_prefetch._iter_prefetched(range(10), lambda i, x, _c: (time.sleep(0.05) if i == 1 else None, x)[1], enabled=True, should_cancel=lambda: cancel_flag)
         assert next(it) == (0, 0)
         cancel_flag = True
         next(it)
 
     with pytest.raises(RuntimeError, match="boom-2"):
-        list(_openfocus_gpu._iter_prefetched(range(5), lambda i, x, _c: (_ for _ in ()).throw(RuntimeError("boom-2")) if i == 2 else x, enabled=True))
+        list(_frame_prefetch._iter_prefetched(range(5), lambda i, x, _c: (_ for _ in ()).throw(RuntimeError("boom-2")) if i == 2 else x, enabled=True))
 
-    it_early = _openfocus_gpu._iter_prefetched(range(6), lambda i, x, _c: x, enabled=True)
+    it_early = _frame_prefetch._iter_prefetched(range(6), lambda i, x, _c: x, enabled=True)
     assert next(it_early) == (0, 0)
     it_early.close()
 
@@ -1313,9 +1326,10 @@ def test_gpu_c_full_resolution_admission(monkeypatch, free_mib, max_alloc, error
 
 def test_gpu_c_fallback_logging_and_cancel_before_focus(monkeypatch, caplog):
     from utils.logging_setup import get_logger
-    Refused = type("RefusedGpu", (), {"device_name": "OpenCL: test device", "fuse": lambda self, *a: (_ for _ in ()).throw(_openfocus_gpu.GpuError("need 400 bytes, limit 300 bytes"))})
+    Refused = type("RefusedGpu", (), {"device_name": "OpenCL: test device", "fuse": lambda self, *a, **kw: (_ for _ in ()).throw(_openfocus_gpu.GpuError("need 400 bytes, limit 300 bytes"))})
     frames = [np.full((23, 31, 3), lvl, dtype=np.uint8) for lvl in (42, 82)]
     expected = openfocus_c_impl(frames, thread_count=1, use_gpu=False)
+    real_gpu_c = _openfocus_gpu_c.GpuC
     monkeypatch.setattr(_openfocus_gpu_c, "GpuC", Refused)
     monkeypatch.setattr(get_logger(), "propagate", True)
     devices = []
@@ -1333,16 +1347,18 @@ def test_gpu_c_fallback_logging_and_cancel_before_focus(monkeypatch, caplog):
         nonlocal cancelled
         cancelled = done == total
     with pytest.raises(RegistrationCancelled):
-        _openfocus_gpu_c.GpuC().fuse(c_frames, c_frames[0].shape, None, 4.0, should_cancel=lambda: cancelled, progress_callback=progress, focus_callback=lambda *a: published.append(a))
+        real_gpu_c().fuse(c_frames, c_frames[0].shape, None, 4.0, should_cancel=lambda: cancelled, progress_callback=progress, focus_callback=lambda *a: published.append(a))
     assert cancelled and not published
 
 
 @pytest.mark.parametrize("shape", [(1, 1), (23, 31, 3), (67, 99, 3)])
 def test_gpu_c_unsmoothed_packed_level_matches_cpu(shape):
     dev_name = _require_gpu()
-    frames = [np.random.default_rng(451).integers(0, 256, shape, dtype=np.uint8) for _ in range(3)]
+    rng = np.random.default_rng(451)
+    frames = [rng.integers(0, 256, shape, dtype=np.uint8) for _ in range(3)]
     pos_gpu, pos_cpu, devices = [], [], []
-    expected = openfocus_c_impl(frames, thread_count=1, blend_smoothing=0.0, focus_callback=lambda p, s: pos_cpu.append((p.copy(), s)))
+    expected = openfocus_c_impl(frames, thread_count=1, blend_smoothing=0.0, use_gpu=False,
+                                focus_callback=lambda p, s: pos_cpu.append((p.copy(), s)))
     actual = openfocus_c_impl(frames, thread_count=1, blend_smoothing=0.0, use_gpu=True, device_callback=devices.append, focus_callback=lambda p, s: pos_gpu.append((p.copy(), s)))
     assert devices == [dev_name] and pos_cpu[0][1] == pos_gpu[0][1] == len(frames) - 1
     np.testing.assert_array_equal(actual, expected)

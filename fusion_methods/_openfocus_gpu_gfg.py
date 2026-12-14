@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from core.frame_storage import async_upload_view
+from fusion_methods import _frame_prefetch
 from fusion_methods._openfocus_gpu import (
     _alloc_fill_bboxes,
     _alloc_upload_ring,
@@ -23,7 +24,6 @@ from fusion_methods._openfocus_gpu_base import (
     _SlotRing,
     _cdiv,
     _gf_active_bounds,
-    _iter_prefetched,
     _reflect101_span,
     _release_buffers,
     _round_up,
@@ -522,7 +522,7 @@ class GpuGfg(GpuBase):
         resize = (img_resize is not None and (int(first_shape[1]), int(first_shape[0])) != img_resize)
         exact_div4 = (height % _GF_SUB == 0) and (width % _GF_SUB == 0)
         prepare_upload = lambda _i, src, c: _prepare_gf_upload(
-            src, height, width, img_resize, resize, 'GFG-FGF', c, scale_u16=True,
+            src, height, width, img_resize, resize, 'GFG-FGF', c,
         )
 
         def emit_progress(base, upto):
@@ -598,7 +598,7 @@ class GpuGfg(GpuBase):
             valid_indices = [idx for idx in range(count) if not (scale > 0.0 and focus_vals[idx] < scale * max_focus)]
             rest_indices = [idx for idx in valid_indices if idx > 0]
             rest_slots = min(prefetch_slots, max(0, len(rest_indices) - 1)) if rest_indices else 0
-            prepared_iter = _iter_prefetched(
+            prepared_iter = _frame_prefetch._iter_prefetched(
                 [frames[idx] for idx in rest_indices], prepare_upload, enabled=rest_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, rest_slots),
             )
@@ -691,7 +691,7 @@ class GpuGfg(GpuBase):
 
             active_indices = [idx for idx in range(count) if wins[idx]]
             act_slots = min(prefetch_slots, max(0, len(active_indices) - 1)) if active_indices else 0
-            prepared_iter = _iter_prefetched(
+            prepared_iter = _frame_prefetch._iter_prefetched(
                 [frames[idx] for idx in active_indices], prepare_upload, enabled=act_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, act_slots),
             )

@@ -1,16 +1,17 @@
 from copy import deepcopy
-from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass, replace
+from contextlib import nullcontext
+from dataclasses import replace
 from functools import partial
+import importlib
 import os
 import time
-from typing import Optional
 
 import cv2
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from constants import DEFAULT_THREAD_COUNT, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from constants import (DEFAULT_THREAD_COUNT, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD,
+                       OPENFOCUS_WIDE_ALIGNMENT_BACKEND, PERSPECTIVE_PLAN_BACKEND)
 from core import frame_resolution_cache as _frc, frame_storage as _fs, image_loader, render_context, source_frames
 from core.algorithms import alignment_steps, desktop_registration_parameters, get_fusion, resolve_fusion_parameters
 from core.frame_storage import estimate_fusion_space, is_mapped_frame, scratch_directory, store_frame
@@ -21,15 +22,20 @@ from core.registration_errors import RejectedAlignmentFrame
 from core.render_context import RegistrationDetails
 from core.resource_policy import ResourceLimitError, cpu_facts, heavy_job, log_render_resources, require_memory
 from core.source_frames import materialize_frames, process_frame, processing_preview, resolve_frame
-from core.storage_preflight import defers_warps
+from core.storage_preflight import defers_warps, stream_without_snapshots
 from core.transparency import restore_transparent_canvas
 from locales import trans
-from utils import dust_map, export_paths, output_sharpen as _output_sharpen, performance_profile, resource_path, scalebar, sensor_cleanup, watermark
-from utils.export_paths import create_stack_directory, frame_export_name
-from utils.image_utils import prepare_fusion_input, quantize_fuse_output, to_display_uint8
+from utils import (
+    output_sharpen as _output_sharpen,
+    performance_profile,
+    scalebar,
+    sensor_cleanup,
+    watermark
+)
+from utils.image_utils import prepare_fusion_input, quantize_fuse_output
 from utils.logging_setup import frame_details, get_logger, log_action, log_operation
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
-from utils.path_identity import PathIdentitySet, same_path
+from utils.path_identity import same_path
 from utils.platform_utils import configure_native_worker_stack
 from utils.sorting import natural_sort_key
 
@@ -105,17 +111,6 @@ def _stack_load_failure_info(loader, ok, msg, *, image_load, source, warn_label,
         details['failed_count'] = failed_count
     logger.warning("%s (%s): %s", warn_label, outcome, msg)
     return details
-
-
-def _image_write_failure_text(exc):
-    try:
-        from utils.image_utils import ImageWriteError
-        code = getattr(exc, "code", "") or "" if isinstance(exc, ImageWriteError) else ""
-        if code and (text := trans.t("image_write_" + code)) != "image_write_" + code:
-            return text
-    except Exception:
-        pass
-    return str(exc)
 
 
 def _processing_space(images, registration_steps=0):
@@ -207,11 +202,6 @@ def _filter_excluded(paths, exclude_paths):
     return [p for p in paths if not any(same_path(p, ex) for ex in exclude_paths)] if exclude_paths else list(paths)
 
 
-def _finalize_fused_output(result, *, sharpen, strength, thread_count, is_16bit, transparent, should_cancel):
-    result = _apply_optional_sharpen(result, sharpen, strength, thread_count, should_cancel)
-    return restore_transparent_canvas(quantize_fuse_output(result, is_16bit), transparent)
-
-
 def _apply_optional_sharpen(result, enabled, strength, thread_count, should_cancel):
     return _output_sharpen.sharpen_output(result, should_cancel, strength=strength, thread_count=thread_count) if enabled and result is not None else result
 
@@ -239,8 +229,8 @@ def _map_stack_frames(images, should_cancel, fn_for, *, lazy=False):
     return out
 
 
-def _apply_manual_sensor_cleanup(images, mask_path, denoise, should_cancel, *, lazy=False, preview=False, raw_images=None):
-    sensor_cleanup.require_sensor_cleanup_stack(images, mask_path, denoise, disk_backed=True)
+def _apply_manual_sensor_cleanup(images, mask_path, should_cancel, *, lazy=False, preview=False, raw_images=None):
+    sensor_cleanup.require_sensor_cleanup_stack(images, mask_path, disk_backed=True)
     mask = sensor_cleanup.load_sensor_defect_mask(mask_path, cancel_callback=should_cancel) if mask_path else None
     if preview and mask is not None and any(f.shape[:2] != (mask.height, mask.width) for f in raw_images):
         raise ValueError('Sensor defect mask dimensions do not match the image')
@@ -250,16 +240,8 @@ def _apply_manual_sensor_cleanup(images, mask_path, denoise, should_cancel, *, l
             h, w = image.shape[:2]
             pixels = (cv2.resize(mask._pixels.astype(np.float32), (w, h), interpolation=cv2.INTER_AREA) > 0).astype(np.uint8)
             image_mask = sensor_cleanup.SensorDefectMask(w, h, float(pixels.mean()), pixels)
-        return partial(sensor_cleanup.cleanup_sensor_image, defect_mask_path=image_mask, sensor_denoise=denoise, cancel_callback=should_cancel)
+        return partial(sensor_cleanup.cleanup_sensor_image, defect_mask_path=image_mask, cancel_callback=should_cancel)
     return _map_stack_frames(images, should_cancel, _fn_for, lazy=lazy)
-
-
-def _apply_flat_field_stack(images, reference_path, scale, should_cancel, *, lazy=False):
-    white, _ = dust_map.load_flat_field_reference(reference_path, scale=scale)
-    if should_cancel():
-        raise RegistrationCancelled()
-    gain = dust_map.compute_flat_field(white)
-    return _map_stack_frames(images, should_cancel, lambda _img: lambda px: dust_map.apply_flat_field(px, gain), lazy=lazy)
 
 
 class _BaseWorker(QThread):
@@ -516,149 +498,6 @@ class StackLoadWorker(_BaseWorker):
             self.finished_load.emit(ok, msg, imgs, names)
 
 
-class RenderContextWorker(_BaseWorker):
-    ready = pyqtSignal(object)
-    failed = pyqtSignal(str)
-
-    def __init__(self, processed_images, result, **context_kwargs):
-        super().__init__()
-        self.processed_images, self.result, self.context_kwargs = tuple(processed_images), result, deepcopy(context_kwargs)
-
-    def run(self):
-        from core.render_context import build_render_context
-        def _exec():
-            ctx = build_render_context(self.processed_images, self.result, should_cancel=lambda: self.is_cancelled, **self.context_kwargs)
-            self._raise_if_cancelled()
-            self.ready.emit(ctx)
-        self._run_guard(
-            _exec, on_cancel=lambda: self.failed.emit('CANCELLED: render context cancelled'),
-            on_error=lambda exc: self.failed.emit(str(exc)),
-            on_finally=lambda: setattr(self, 'processed_images', ()) or setattr(self, 'result', None) or setattr(self, 'context_kwargs', {}))
-
-
-class ROIFramePreviewWorker(_BaseWorker):
-    ready = pyqtSignal(object, object, object, object)
-    failed = pyqtSignal(object, str)
-
-    def __init__(self, frame, key, request, *, metadata=None):
-        super().__init__()
-        self.frame, self.key, self.request, self.metadata = frame, key, request, metadata
-        self.next_request = None
-
-    def run(self):
-        from core.source_previews import render_source_region
-        def _exec():
-            image = resolve_frame(self.frame)
-            self._raise_if_cancelled()
-            pixels, rect = render_source_region(image, self.request[2], self.request[3], self.metadata)
-            if not self.is_cancelled:
-                self.ready.emit(self.key, self.request, pixels, rect)
-        self._run_guard(_exec, on_error=lambda exc: self.failed.emit(self.key, str(exc)),
-                        on_finally=lambda: setattr(self, 'frame', None))
-
-
-class ROIAlignmentWorker(_BaseWorker):
-    finished_signal = pyqtSignal(object, float)
-    error_signal = pyqtSignal(str)
-
-    def __init__(self, raw_images, reg_downscale_width=None, thread_count: int = DEFAULT_THREAD_COUNT,
-                 resource_preference="balanced", alignment="ecc", registration_parameters=None,
-                 exposure_match=False, reverse_registration=False, use_gpu=True,
-                 alignment_roi=None, *, auto_defect_repair=False):
-        super().__init__()
-        self.raw_images, self.reg_downscale_width = raw_images, reg_downscale_width
-        self.resource_preference, self.alignment = resource_preference, alignment
-        self.registration_parameters = desktop_registration_parameters(alignment, registration_parameters)
-        self.exposure_match, self.auto_defect_repair = bool(exposure_match), bool(auto_defect_repair)
-        self.defect_repair, self.reverse_registration, self.use_gpu = None, bool(reverse_registration), bool(use_gpu)
-        self.alignment_roi = tuple(int(v) for v in alignment_roi) if alignment_roi is not None else None
-        self.thread_count = self._clamp_thread_count(thread_count)
-
-    def run(self):
-        def _exec(_op):
-            with heavy_job(lambda: self.is_cancelled), scratch_directory():
-                self._run_admitted()
-        self._run_logged_job(
-            "roi_alignment",
-            dict(method=self.alignment, reg_downscale_width=self.reg_downscale_width,
-                 thread_count=self.thread_count, resource_preference=self.resource_preference, **frame_details(self.raw_images)),
-            _exec, on_cancel=lambda: self.error_signal.emit("CANCELLED: alignment cancelled"),
-            on_error=lambda e: self.error_signal.emit(str(e)))
-
-    def _run_admitted(self):
-        started, inputs = time.time(), self.raw_images
-        if self.auto_defect_repair:
-            from utils.sensor_cleanup import repair_persistent_defects
-            inputs, self.defect_repair = repair_persistent_defects(inputs, lambda: self.is_cancelled, return_report=True)
-        if not alignment_steps(self.alignment):
-            self._raise_if_cancelled()
-            self.registration_details = RegistrationDetails()
-            self.finished_signal.emit(inputs, time.time() - started)
-            return
-        if self.reverse_registration:
-            inputs = list(reversed(inputs))
-        aligned_images, registration = _align_ordered(
-            inputs, method=self.alignment, parameters=self.registration_parameters,
-            downscale_width=self.reg_downscale_width, exposure_match=self.exposure_match,
-            use_gpu=self.use_gpu, defer_warps=True, reversed_inputs=self.reverse_registration,
-            alignment_roi=self.alignment_roi, output_path=None, thread_count=self.thread_count,
-            resource_preference=self.resource_preference, should_cancel=lambda: self.is_cancelled)
-        self._raise_if_cancelled()
-        self.registration_details = RegistrationDetails(getattr(registration, 'dispatch', ()))
-        if self.reverse_registration:
-            aligned_images = list(reversed(aligned_images))
-        self.finished_signal.emit(aligned_images, time.time() - started)
-
-
-class AlignedPreviewWorker(_BaseWorker):
-    finished_signal = pyqtSignal(object, object)
-    error_signal = pyqtSignal(object, str)
-
-    def __init__(self, frames, *, alignment="ecc", registration_parameters=None, alignment_roi=None,
-                 max_edge: int = 640, thread_count: int = DEFAULT_THREAD_COUNT, cache_key=None):
-        super().__init__()
-        self.frames, self.alignment = list(frames), alignment
-        self.registration_parameters = (
-            desktop_registration_parameters(alignment, registration_parameters) if alignment and alignment != "none" else {})
-        self.alignment_roi = tuple(int(v) for v in alignment_roi) if alignment_roi is not None else None
-        self.max_edge, self.cache_key = max(128, int(max_edge)), cache_key
-        self.thread_count = self._clamp_thread_count(thread_count or 2, minimum=1, maximum=4)
-
-    def run(self):
-        def publish():
-            aligned = self._compute()
-            self._raise_if_cancelled()
-            self.finished_signal.emit(self.cache_key, aligned)
-
-        self._run_guard(publish, heavy=False, on_error=lambda exc: self.error_signal.emit(self.cache_key, str(exc)))
-
-    def _compute(self):
-        from core.source_frames import _small, display_image, ensure_preview
-        self._raise_if_cancelled()
-        if not self.frames:
-            return []
-        src_h, src_w = self.frames[0].shape[:2]
-        proxies = []
-        for frame in self.frames:
-            self._raise_if_cancelled()
-            preview = ensure_preview(frame, should_cancel=lambda: self.is_cancelled)
-            if preview is None:
-                preview = resolve_frame(frame, should_cancel=lambda: self.is_cancelled)
-            proxies.append(np.ascontiguousarray(_small(display_image(preview), self.max_edge)))
-        if len(proxies) < 2 or not self.alignment or self.alignment == "none":
-            return proxies
-        ph, pw = proxies[0].shape[:2]
-        proxies = [p if p.shape[:2] == (ph, pw) else cv2.resize(p, (pw, ph), interpolation=cv2.INTER_AREA) for p in proxies]
-        aligned = ImageRegistration(
-            method=self.alignment, parameters=dict(self.registration_parameters), downscale_width=min(512, pw),
-            accelerate_ecc=False, defer_warps=False,
-            alignment_roi=_scale_roi(self.alignment_roi, (src_h, src_w), (ph, pw), clip_to_origin=True),
-        ).process(proxies, thread_count=self.thread_count, should_cancel=lambda: self.is_cancelled)
-        self._raise_if_cancelled()
-        return [np.ascontiguousarray(resolve_frame(img, should_cancel=lambda: self.is_cancelled)) for img in aligned]
-
-
-
 class RenderWorker(_BaseWorker):
     """后台执行图像配准和融合的线程（从 main.py 抽离）"""
 
@@ -711,7 +550,7 @@ class RenderWorker(_BaseWorker):
         self._cache_source_images = self.raw_images
         self.disk_cache = deepcopy(disk_cache) if disk_cache and not self.auto_defect_repair else None
         if self.disk_cache is not None and (
-                self.registration_parameters or self.defect_mask_path or self.sensor_denoise or self._reverse_registration):
+                self.registration_parameters or self.defect_mask_path or self._reverse_registration):
             self.disk_cache['identity'] = dict(self.disk_cache.get('identity') or {})
         self._cache_identity_prepared = self.alignment_reused = self.alignment_computed = self._ecc_recovery_applied = False
         self.fusion_masks = dict(fusion_masks or {}) if self.need_fusion else {}
@@ -785,10 +624,16 @@ class RenderWorker(_BaseWorker):
             logger.warning('performance report unavailable', exc_info=True)
 
     def _run_admitted(self):
-        steps = len(alignment_steps(self.alignment)) if self.alignment else 0
+        steps = len(self.alignment)
+        tile_threshold = None if self.tile_enabled is False else (
+            TILE_THRESHOLD if self.tile_threshold is None else self.tile_threshold)
+        reuse_only = stream_without_snapshots(
+            self.raw_images, get_fusion(self.algorithm) if self.need_fusion else None,
+            tile_threshold)
         mandatory = _frc.mandatory_staging_bytes(
-            self.raw_images, alignment_steps=steps, exposure_match=self.exposure_match, deferred=bool(self._defer_warps))
-        planned, source_paths = _frc.planned_cache_bytes(self.raw_images)
+            self.raw_images, alignment_steps=steps, exposure_match=self.exposure_match,
+            deferred=self._defer_warps or (reuse_only and not steps))
+        planned, source_paths = _frc.planned_cache_bytes(self.raw_images, reuse_only=reuse_only)
         goal = planned + mandatory if planned else 0
         if goal and (state := _fs.capture_scratch()) is not None and state.directory is None:
             self._raise_if_cancelled()
@@ -797,7 +642,8 @@ class RenderWorker(_BaseWorker):
                 log_action('render.scratch', directory=directory, goal_bytes=int(goal), explicit=state.explicit_directory is not None)
             except (_fs.ScratchSpaceError, OSError):
                 logger.warning('could not choose a scratch volume for the whole render', exc_info=True)
-        with _frc.render_scope(self.raw_images, mandatory_bytes=mandatory, should_cancel=lambda: self.is_cancelled), \
+        with _frc.render_scope(self.raw_images, mandatory_bytes=mandatory, reuse_only=reuse_only,
+                               should_cancel=lambda: self.is_cancelled), \
                 performance_profile.current().stage('render', resources=True):
             return self._run_admitted_body()
 
@@ -857,8 +703,7 @@ class RenderWorker(_BaseWorker):
                     resource_preference=self.resource_preference, progress_callback=self.progress_signal.emit)
         if manual_cleanup:
             processed_images = _apply_manual_sensor_cleanup(
-                processed_images, self.defect_mask_path, self.sensor_denoise, lambda: self.is_cancelled,
-                lazy=lazy_step, preview=self.preview, raw_images=self.raw_images)
+                processed_images, self.defect_mask_path, lambda: self.is_cancelled, lazy=lazy_step, preview=self.preview, raw_images=self.raw_images)
         self._cache_source_images = list(reversed(processed_images)) if self._reverse_registration else processed_images
         registration_performed = alignment_time = registration_time = 0.0
         if need_registration:
@@ -907,7 +752,7 @@ class RenderWorker(_BaseWorker):
     def _run_admitted_body(self):
         self._raise_if_cancelled()
         started, profile = time.monotonic(), performance_profile.current()
-        manual_cleanup, defect_repair = bool(self.defect_mask_path or self.sensor_denoise), self.roi_defect_repair
+        manual_cleanup, defect_repair = bool(self.defect_mask_path), self.roi_defect_repair
         _preflight_defect_mask(self.defect_mask_path, self.load_scale_factor, self.source_paths,
                                lambda: self.is_cancelled, require_matching_count=True, count=len(self.raw_images))
         alignment_time = registration_time = fusion_time = 0.0
@@ -1023,8 +868,9 @@ class RenderWorker(_BaseWorker):
         identity['alignment_steps'], identity['registration_parameters'] = list(self.alignment), dict(self.registration_parameters)
         if self._defer_warps or 'openfocus' in self.alignment:
             identity['registration_backend'] = (
-                'openfocus-wide4d-v3' if (self.alignment == ('openfocus',) or (not self._defer_warps and 'openfocus' in self.alignment))
-                else 'opencv-perspective-v1')
+                OPENFOCUS_WIDE_ALIGNMENT_BACKEND
+                if (self.alignment == ('openfocus',) or (not self._defer_warps and 'openfocus' in self.alignment))
+                else PERSPECTIVE_PLAN_BACKEND)
         if self._defer_warps:
             identity.update(downscale_width=self.reg_downscale_width, scale_factor=request.get('scale_factor', 1.0),
                             frame_shape=request.get('frame_shape'), brightness_reference='last' if self.exposure_match else 'first')
@@ -1048,7 +894,7 @@ class RenderWorker(_BaseWorker):
         request = self.disk_cache
         if (not request or (require_save and (not request.get("save", request.get("mode") == "save") or self.is_cancelled))
                 or (not require_save and request.get("mode") != "load")
-                or (self._defer_warps and (self.defect_mask_path or self.sensor_denoise or (require_save and self._alignment_plan is None)))):
+                or (self._defer_warps and (self.defect_mask_path or (require_save and self._alignment_plan is None)))):
             return None
         is_current = request.get("is_current", lambda: True)
         if require_save and not is_current():
@@ -1189,7 +1035,7 @@ class RenderWorker(_BaseWorker):
                                  reverse_registration=self._reverse_registration)
             fusion.prepared_cache, fusion.retain_preparation = self.prepared_cache, self.retain_preparation
             if (self.retain_aligned_pixels and not self.preview and self.roi_rect is None
-                    and not self.defect_mask_path and not self.sensor_denoise and self.alignment_report is None):
+                    and not self.defect_mask_path and self.alignment_report is None):
                 fusion.retain_aligned_pixels = _frc.within_retention_limit(images) and any(
                     isinstance(f, source_frames.ProcessedFrame) for f in images)
             profile = performance_profile.current()
@@ -1240,6 +1086,7 @@ class RenderWorker(_BaseWorker):
                     replace(s, warp=devices[s.method]) if s.method in devices else s for s in details.dispatch))
             elif details.reuse in ('session', 'disk_plan'):
                 self.registration_details = replace(details, applied_warp=fusion.ecc_warp_device)
+        result = sensor_cleanup.denoise_fused_frame(result, is_16bit=is_16bit, should_cancel=should_cancel) if self.sensor_denoise and result is not None else result
         if self.sharpen_output and result is not None:
             with profile.stage('sharpen'):
                 result = _apply_optional_sharpen(result, True, self.sharpen_strength, self.thread_count, should_cancel)
@@ -1280,953 +1127,34 @@ def _downscale_max_edge(image, max_edge: int):
     return image
 
 
-class BatchImportWorker(_BaseWorker):
-    """Decode folders for the batch dialog without touching the GUI thread."""
-
-    folder_loaded = pyqtSignal(str, object)
-    folders_loaded = pyqtSignal(object)
-    stack_loaded = pyqtSignal(str, object, str)
-
-    def __init__(self, mode: str, folder_paths=None, folder_path=None, scale_factor: float = 1.0,
-                 sort_by: str = 'filename', thread_count: int = 0, resource_preference: str = "balanced",
-                 parent=None, exclude_paths=()):
-        super().__init__(parent)
-        self.mode, self.folder_paths, self.folder_path = mode, list(folder_paths or []), folder_path
-        self.scale_factor, self.sort_by = scale_factor, sort_by
-        self.thread_count, self.resource_preference = thread_count, resource_preference
-        self.exclude_paths = tuple(p for p in exclude_paths if p)
-        self._load_failure_details = {}
-
-    def _loader(self):
-        loader = image_loader.ImageStackLoader()
-        loader.should_cancel = lambda: self.is_cancelled
-        return loader
-
-    def run(self):
-        self._load_failure_details = {}
-        def _exec(operation):
-            with heavy_job(lambda: self.is_cancelled):
-                ok, error = (self._load_stack(), None) if self.mode == 'stack' else self._load_thumbnails()
-            if self.is_cancelled:
-                operation.cancel()
-            elif ok is False:
-                operation.fail(error, **self._load_failure_details)
-        self._run_logged_job(
-            "batch_import",
-            dict(mode=self.mode, folder=self.folder_path, scale_factor=self.scale_factor, sort_by=self.sort_by,
-                 folder_count=len(self.folder_paths), thread_count=self.thread_count, resource_preference=self.resource_preference),
-            _exec, on_error=lambda exc: self.stack_loaded.emit(
-                self.folder_path or "", [], str(exc)) if self.mode == 'stack' else self.folders_loaded.emit([]))
-
-    def _decode_bounded_thumbnail(self, path: str):
-        cancelled, first, full_edge, error = (lambda: self.is_cancelled), None, None, None
-        try:
-            if frames := source_frames.scan_source(path, page_index=0, should_cancel=cancelled):
-                full_edge = max(frames[0].shape[:2])
-                if getattr(frames[0], 'preview_is_available', True):
-                    first = source_frames.ensure_preview(frames[0], should_cancel=cancelled)
-        except InterruptedError:
-            return None, None
-        except Exception as exc:
-            error = exc
-        if first is None and not self.is_cancelled:
-            from PIL import Image
-            try:
-                with Image.open(path) as header:
-                    require_memory(header.size[0] * header.size[1] * 16 + os.path.getsize(path))
-            except (OSError, ValueError):
-                pass
-            try:
-                first = image_loader.decode_image(path)
-            except Exception as exc:
-                logger.warning('batch thumbnail decode failed: %s', path, exc_info=True)
-                return None, exc
-        if first is None:
-            return None, error
-        edge = min(60, max(1, round((full_edge or max(first.shape[:2])) * (self.scale_factor if 0 < self.scale_factor < 1.0 else 1.0))))
-        return _downscale_max_edge(first, edge), None
-
-    def _load_thumbnails(self):
-        from core.video_import import VideoDecodeSession, extract_video_thumbnail, is_video_file
-        loader, excluded, results, failed_count = self._loader(), PathIdentitySet(self.exclude_paths), [], 0
-        failure = video_session = None
-        with ExitStack() as stack:
-            for folder in self.folder_paths:
-                if self.is_cancelled:
-                    break
-                source, first, error = 'folder', None, None
-                try:
-                    if os.path.isfile(folder) and is_video_file(folder):
-                        video_session = video_session or stack.enter_context(VideoDecodeSession())
-                        source, first = 'video', extract_video_thumbnail(
-                            folder, self.scale_factor, lambda: self.is_cancelled, session=video_session, max_edge=60)
-                    else:
-                        for _, path in sorted(loader.folder_image_files(folder, excluded), key=lambda item: natural_sort_key(item[0])):
-                            if self.is_cancelled:
-                                break
-                            first, decode_error = self._decode_bounded_thumbnail(path)
-                            if first is not None:
-                                break
-                            error = error or decode_error
-                except Exception as exc:
-                    logger.warning('batch folder thumbnail failed: %s', folder, exc_info=True)
-                    first, error = None, exc
-                if first is None:
-                    if failed_count == 0 or (failure is None and error is not None):
-                        failure, self._load_failure_details = error, {'load_outcome': 'preview_failed', 'source': source}
-                    failed_count += 1
-                results.append((folder, first))
-                if not self.is_cancelled:
-                    self.folder_loaded.emit(folder, first)
-        if not self.is_cancelled:
-            self.folders_loaded.emit(results)
-        if failed_count:
-            self._load_failure_details['failed_count'] = failed_count
-        return failed_count == 0, failure
-
-    def _load_stack(self):
-        loader = self._loader()
-        ok, message, entries, _names = loader.load_images_with_timestamps(
-            self.folder_path, sort_by=self.sort_by, scale_factor=self.scale_factor,
-            thread_count=self.thread_count, resource_preference=self.resource_preference, exclude_paths=self.exclude_paths)
-        logger.info("batch import decoded frame_count=%s first_shape=%s first_dtype=%s",
-                    len(entries), entries[0][1].shape if entries else None, str(entries[0][1].dtype) if entries else None)
-        if self.is_cancelled:
-            return
-        failed_count = loader.failed_count
-        if not ok or failed_count:
-            self._load_failure_details = _stack_load_failure_info(
-                loader, ok, message, image_load=True, source='folder', warn_label="batch stack import failed",
-                failed_count=failed_count)
-            self.stack_loaded.emit(self.folder_path or "", [], message or "load failed")
-            return False
-        self.stack_loaded.emit(self.folder_path or "", entries, "")
-        return True
+_EXPORTS = {
+    'AlignedPreviewWorker': 'core._preview_workers',
+    'RenderContextWorker': 'core._preview_workers',
+    'ROIFramePreviewWorker': 'core._preview_workers',
+    'ROIAlignmentWorker': 'core._preview_workers',
+    '_BatchRetryTask': 'core._batch_workers',
+    'AdaptiveSplitWorker': 'core._batch_workers',
+    'BatchImportWorker': 'core._batch_workers',
+    'BatchWorker': 'core._batch_workers',
+    '_count_task_states': 'core._batch_workers',
+    'trans_batch_progress': 'core._batch_workers',
+    '_ExportMediaWorker': 'core._export_workers',
+    'GifSaverWorker': 'core._export_workers',
+    'PartialWriteError': 'core._batch_workers',
+    'VideoSaverWorker': 'core._export_workers',
+}
 
 
-class AdaptiveSplitWorker(_BaseWorker):
-    """Analyze a single folder's frames off the GUI thread to detect stack boundaries."""
-
-    progress = pyqtSignal(int, int)
-    split_ready = pyqtSignal(object, object)
-    failed = pyqtSignal(str)
-
-    def __init__(self, entries, *, descriptors=None, thread_count: int = 0, parent=None):
-        super().__init__(parent)
-        self.entries, self.descriptors, self.thread_count = list(entries or []), descriptors, thread_count
-
-    def run(self):
-        from core.adaptive_split import split_entries_adaptive
-        def _exec(operation):
-            stacks, descriptors, _ = split_entries_adaptive(
-                self.entries, descriptors=self.descriptors, thread_count=self.thread_count,
-                should_cancel=lambda: self.is_cancelled,
-                progress_callback=lambda d, t: None if self.is_cancelled else self.progress.emit(d, t))
-            if self.is_cancelled:
-                operation.cancel()
-            else:
-                self.split_ready.emit(stacks, descriptors)
-        self._run_logged_job(
-            "batch_adaptive_split", dict(frame_count=len(self.entries), thread_count=self.thread_count),
-            _exec, cancel_excs=(InterruptedError, RegistrationCancelled),
-            on_error=lambda exc: None if self.is_cancelled else self.failed.emit(str(exc)))
+def __getattr__(name):
+    """Lazy facade over the batch/export/preview worker modules (PEP 562)."""
+    module = _EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+    value = getattr(importlib.import_module(module), name)
+    globals()[name] = value
+    return value
 
 
-@dataclass(frozen=True)
-class _BatchRetryTask:
-    name: str
-    data: object
-    paths: tuple[str, ...]
-    directory: bool = False
-    split_source: str = ''
-
-    def is_available(self) -> bool:
-        exists = os.path.isdir if self.directory else os.path.isfile
-        return bool(self.paths) and all(exists(path) for path in self.paths)
-
-
-class BatchWorker(_BaseWorker):
-    """批处理工作线程"""
-
-    progress_updated = pyqtSignal(int, int, str)
-    finished = pyqtSignal(dict)
-    error = pyqtSignal(str)
-
-    def __init__(self, folder_paths, output_type, output_path, processing_settings, reg_downscale_width=None,
-                 tile_enabled=None, tile_block_size=None, tile_overlap=None, tile_threshold=None, thread_count: int = 4,
-                 ai_batch_size: int = 2, import_mode="multiple_folders", split_method=None, split_param=None,
-                 single_folder_images_with_times=None, use_gpu: bool = True, exposure_match: bool = False,
-                 resource_preference="balanced", runtime_settings=None, registration_parameters=None, *,
-                 retry_tasks=None, previous_artifacts=()):
-        super().__init__()
-        self.resource_preference, self.output_type, self.output_path = resource_preference, output_type, output_path
-        self._retry_tasks = retry_tasks
-        self.folder_paths = [t.data for t in retry_tasks] if retry_tasks is not None and import_mode == 'multiple_folders' else list(folder_paths)
-        settings = processing_settings or {}
-        self.processing_settings = deepcopy({k: v for k, v in settings.items() if k != 'frozen_stacks'})
-        self._frozen_stacks = [list(s) for s in (settings['frozen_stacks'] or ())] if 'frozen_stacks' in settings else None
-        self._excluded_frame_paths = PathIdentitySet((
-            self.processing_settings.get('flat_field_path', ''),
-            self.processing_settings.get('defect_mask_path', ''), *previous_artifacts))
-        self._strip_exif = bool(self.processing_settings.get('strip_exif', False))
-        self.written_paths, self.aligned_stacks, self.task_results, self._task_artifacts, self._task_failures = [], [], [], [], []
-        self._source_icc_profile, self._linear_dng_metadata = b"", None
-        self.import_mode, self.split_method, self.split_param = import_mode, split_method, split_param
-        self.single_folder_images_with_times, self.use_gpu = single_folder_images_with_times or [], bool(use_gpu)
-        self.runtime_settings = {**(self.processing_settings.get('runtime_settings') or {}), **(runtime_settings or {})}
-        self.registration_parameters = desktop_registration_parameters(
-            self.processing_settings.get('alignment', self.processing_settings.get('reg_methods', ())),
-            registration_parameters if registration_parameters is not None else self.processing_settings.get('registration_parameters'))
-        self.sharpen_strength = validate_sharpen_strength(self.runtime_settings.get('sharpen_strength', DEFAULT_SHARPEN_STRENGTH))
-        self.image_loader = image_loader.ImageStackLoader()
-        self.image_loader.should_cancel = lambda: self.is_cancelled
-        self._init_pipeline_options(
-            reg_downscale_width=reg_downscale_width, tile_enabled=tile_enabled, tile_block_size=tile_block_size,
-            tile_overlap=tile_overlap, tile_threshold=tile_threshold, ai_batch_size=ai_batch_size, use_gpu=use_gpu,
-            exposure_match=self.runtime_settings.get('exposure_match', exposure_match),
-            exposure_reference_index=self.runtime_settings.get('exposure_reference_index'),
-            exposure_match_rgb=self.runtime_settings.get('exposure_match_rgb', False),
-            resource_preference=resource_preference, thread_count=thread_count, min_batch=2)
-
-    def _registration_width(self, images) -> int | None:
-        ratio = self.processing_settings.get('reg_scale_percent', 100)
-        if ratio is None or int(ratio) >= 100:
-            return self.reg_downscale_width
-        try:
-            widest = max(int(img.shape[1]) for img in images)
-        except Exception:
-            return self.reg_downscale_width
-        return max(64, int(round(widest * int(ratio) / 100.0)))
-
-    def _frame_exif(self, path, cached=None):
-        if self._strip_exif:
-            return b''
-        return cached if cached is not None else (image_loader._read_exif_bytes(path) if path else b'')
-
-    def _sync_loader_metadata(self, paths):
-        self._source_icc_profile = image_loader.common_icc_profile(paths)
-        self.image_loader.px_size_um = image_loader._consistent_px_size_um([scalebar.detect_px_size_um(p) for p in paths])
-
-    def _save_image(self, path: str, image, extension: str, scale_cfg=None,
-                    watermark_cfg=None, exif=b'', ome_metadata=None, icc_profile=None) -> bool:
-        self._raise_if_cancelled()
-        ext = extension.lower().lstrip('.')
-        params = ([cv2.IMWRITE_JPEG_QUALITY, max(0, min(100, int(self.processing_settings.get('jpg_quality', 100))))]
-                  if ext in ('jpg', 'jpeg', 'jpe', 'jfif') else [])
-        with log_operation("batch_image_write", path=path, extension=extension,
-                           parameters=params, shape=image.shape, dtype=str(image.dtype)) as operation:
-            try:
-                from utils.image_utils import imwrite_auto
-                should_cancel = lambda: self.is_cancelled
-                image = _burn_frame_annotations(resolve_frame(image), scale_cfg=scale_cfg, watermark_cfg=watermark_cfg, should_cancel=should_cancel)
-                is_dng = ext == 'dng'
-                profile = b'' if is_dng else (self._source_icc_profile if icc_profile is None else icc_profile)
-                def write_image(staging):
-                    return imwrite_auto(
-                        staging, image, params, exif=exif, icc_profile=profile, strip_exif=self._strip_exif,
-                        linear_dng_metadata=self._linear_dng_metadata if is_dng else None,
-                        linear_dng_px_size_um=getattr(self.image_loader, 'px_size_um', None) if is_dng else None)
-                if ome_metadata is not None and ext not in ('tif', 'tiff'):
-                    from core.ome_tiff import publish_ome_image_with_sidecar
-                    path, sidecar = publish_ome_image_with_sidecar(path, write_image, ome_metadata, should_cancel)
-                    self._task_artifacts.append(sidecar)
-                else:
-                    if ome_metadata is not None:
-                        from core.ome_tiff import write_ome_image
-                        writer = lambda staging: write_ome_image(staging, image, ome_metadata, profile)
-                    else:
-                        writer = write_image
-                    path = export_paths.publish_unique(path, writer, should_cancel=should_cancel)
-            except RegistrationCancelled:
-                operation.cancel()
-                raise
-            except InterruptedError as exc:
-                operation.cancel()
-                raise RegistrationCancelled() from exc
-            except Exception as exc:
-                operation.fail()
-                self._task_failures.append({'path': path, 'error': _image_write_failure_text(exc)})
-                return False
-            self._task_artifacts.append(path)
-            self._excluded_frame_paths.add(path)
-            return True
-
-    def _build_ome_tasks(self, listing_errors, missing_groups):
-        from core.ome_tiff import OmeGroup, inspect_ome_tiff
-        if self.processing_settings.get('format', 'png').lstrip('.').lower() not in ('png', 'jpg', 'jpeg', 'bmp', 'tif', 'tiff'):
-            raise ValueError(trans.t('batch_ome_format_error'))
-        retry_by_source = None
-        if self._retry_tasks is not None:
-            retry_by_source = {}
-            for retry in self._retry_tasks:
-                groups = retry_by_source.setdefault(retry.paths[0], [])
-                if isinstance(retry.data, OmeGroup):
-                    groups.append(retry.data)
-        tasks = []
-        for path in (self.folder_paths if retry_by_source is None else retry_by_source):
-            requested = retry_by_source[path] if retry_by_source is not None else ()
-            try:
-                groups = (g for item in inspect_ome_tiff(path, lambda: self.is_cancelled) for g in item.groups())
-                if requested:
-                    by_name = {g.name: g for g in groups if g.name in {r.name for r in requested}}
-                    for g in requested:
-                        if (refreshed := by_name.get(g.name)) is None:
-                            missing_groups[path, g.name] = KeyError(g.name)
-                        tasks.append((g.name, refreshed or g))
-                else:
-                    tasks.extend((g.name, g) for g in groups)
-            except RegistrationCancelled:
-                break
-            except Exception as exc:
-                listing_errors[path] = exc
-                tasks.extend((g.name, g) for g in requested) if requested else tasks.append((os.path.basename(path), path))
-        return tasks
-
-    def run(self):
-        """Run all input modes with identical terminal-state accounting."""
-        from core.ome_tiff import OmeGroup
-        from core.video_import import VideoDecodeSession, is_video_file
-        from tifffile import TiffFile
-        ome, ome_reader_path, video_session, listing_errors, missing_groups = self.import_mode == 'ome_tiff', None, None, {}, {}
-        settings = dict(
-            method=self.processing_settings.get('fusion_method'), parameters=self.processing_settings.get('fusion_params'),
-            registration=self.processing_settings.get('alignment', self.processing_settings.get('reg_methods', ())),
-            registration_parameters=self.registration_parameters, output_type=self.output_type, output_path=self.output_path,
-            runtime_settings=self.runtime_settings, folder_count=len(self.folder_paths), import_mode=self.import_mode,
-            split_method=self.split_method, split_param=self.split_param, **self._pipeline_log_fields())
-        with log_operation("batch", **settings) as operation, ExitStack() as ome_readers, ExitStack() as video_stack:
-            try:
-                if self.processing_settings.get('group_size', 0) and self.import_mode != 'multiple_folders':
-                    raise ValueError('Grouped fusion supports multiple folder mode only; split mode preloads frames')
-                split, stacks, source = self.import_mode == 'single_folder', None, None
-                if ome:
-                    tasks = self._build_ome_tasks(listing_errors, missing_groups)
-                elif self._retry_tasks is not None:
-                    tasks = [(t.name, t.data) for t in self._retry_tasks]
-                    source = self._retry_tasks[0].split_source if split else None
-                elif split:
-                    stacks = self._split_images_for_processing()
-                    source = os.path.dirname(stacks[0][0][0]) if stacks and stacks[0] else ''
-                    tasks = [(f'{os.path.basename(source)}_{i + 1:03d}', stack) for i, stack in enumerate(stacks)]
-                else:
-                    tasks = [(os.path.splitext(os.path.basename(p))[0] if os.path.isfile(p) and is_video_file(p)
-                              else os.path.basename(os.path.normpath(p)), p) for p in self.folder_paths]
-                if not ome and not (split and self._retry_tasks is not None):
-                    self._refuse_earlier_result_as_input(stacks if split else None, listing_errors)
-                total, retry_tasks = len(tasks), []
-                for index, (name, data) in enumerate(tasks):
-                    task = {'name': name, 'status': 'not_started', 'artifacts': [], 'failures': []}
-                    self.task_results.append(task)
-                    if self.is_cancelled:
-                        continue
-                    self._task_artifacts, self._task_failures, self._linear_dng_metadata = task['artifacts'], task['failures'], None
-                    self._task_progress = (index, total)
-                    self.progress_updated.emit(index, total, trans_batch_progress(index + 1, total, name))
-                    group = data if ome and isinstance(data, OmeGroup) else None
-                    source_path = group.series.source if group else (source if split else data)
-                    with log_operation("batch_folder", task_name=name, folder=source_path, index=index, total=total) as folder_op:
-                        try:
-                            if not split and source_path in listing_errors:
-                                raise listing_errors[source_path]
-                            if group is not None and (source_path, name) in missing_groups:
-                                raise missing_groups[source_path, name]
-                            with heavy_job(lambda: self.is_cancelled), scratch_directory(separate=True):
-                                if split:
-                                    if self.processing_settings.get('format', 'png').lstrip('.').lower() == 'dng':
-                                        self._source_icc_profile = b''
-                                    else:
-                                        self._sync_loader_metadata(list(dict.fromkeys(item[0] for item in data)))
-                                    self._process_single_stack(data, self._get_output_path_for_single_folder(source), name, index)
-                                elif group is not None:
-                                    if source_path != ome_reader_path:
-                                        ome_readers.close()
-                                        ome_reader_path = None
-                                        ome_reader = ome_readers.enter_context(TiffFile(source_path))
-                                        ome_reader_path = source_path
-                                    self._process_ome_group(ome_reader, group, name, index)
-                                elif os.path.isfile(data) and is_video_file(data):
-                                    video_session = video_session or video_stack.enter_context(VideoDecodeSession())
-                                    self.process_single_video(data, video_session=video_session)
-                                else:
-                                    self.process_single_folder(data)
-                                self._raise_if_cancelled()
-                            task['status'] = 'success'
-                        except RegistrationCancelled:
-                            folder_op.cancel()
-                            self.is_cancelled, task['status'] = True, 'cancelled'
-                        except Exception as exc:
-                            folder_op.fail()
-                            task['status'] = 'partial' if task['artifacts'] else 'failed'
-                            task['error'] = str(exc) + (f'\n{exc.source_name}' if isinstance(exc, RejectedAlignmentFrame) and exc.source_name else '')
-                            if split:
-                                if data and all(item[0] for item in data):
-                                    retry_tasks.append(_BatchRetryTask(name, data, tuple(dict.fromkeys(item[0] for item in data)), split_source=source))
-                            else:
-                                retry_tasks.append(_BatchRetryTask(name, data, (source_path,), not ome and (not is_video_file(source_path) or os.path.isdir(source_path))))
-                    self.progress_updated.emit(index + 1, total, trans_batch_progress(index + 1, total, name))
-                counts = _count_task_states(self.task_results, total)
-                if counts['failed'] or counts['partial']:
-                    operation.fail()
-                if self.is_cancelled:
-                    operation.cancel()
-                self.finished.emit({
-                    'success': counts['success'], 'total': total,
-                    'failed': [f"{t['name']}: {t['error']}" for t in self.task_results if 'error' in t],
-                    'cancelled': self.is_cancelled, 'outputs': list(self.written_paths),
-                    'aligned_stacks': [item for item in self.aligned_stacks if item['files']],
-                    'watermark_outputs': bool(self._stack_watermark('output')),
-                    'retry_tasks': retry_tasks if not self.is_cancelled else [],
-                    'tasks': list(self.task_results), 'counts': counts,
-                })
-            except Exception as exc:
-                operation.fail()
-                self.error.emit(str(exc))
-
-    def _process_ome_group(self, tif, group, name, index):
-        from core.ome_tiff import load_ome_group
-        scale = float(self.processing_settings.get('load_scale_factor', 1.0))
-        entries, self._source_icc_profile, x_scale, y_scale, transposed = load_ome_group(tif, group, scale, lambda: self.is_cancelled)
-        physical_x = group.series.physical_sizes.get('Y' if transposed else 'X')
-        micrometres = physical_x.as_micrometres() if physical_x else None
-        self.image_loader.px_size_um = micrometres * scale / x_scale if micrometres else None
-        self._process_single_stack(entries, self._get_output_path_for_single_folder(os.path.dirname(group.series.source)),
-                                   name, index, ome_group=group, ome_transform=(x_scale, y_scale, transposed))
-
-    def _refuse_earlier_result_as_input(self, stacks, listing_errors):
-        method = self.processing_settings.get('fusion_method')
-        if not method or method == 'none':
-            return
-        if existing := export_paths.batch_result_among_inputs(
-                () if stacks is not None else self.folder_paths,
-                [[item[0] for item in stack] for stack in stacks] if stacks is not None else None,
-                self.output_type, self.output_path, self.processing_settings.get('format', 'png'),
-                exclude_paths=self._excluded_frame_paths, prefix=self.processing_settings.get('output_name_prefix') or '',
-                template=self.processing_settings.get('output_filename_template') or '', listing_errors=listing_errors):
-            raise ValueError(trans.t('batch_result_is_input').format(path=existing))
-
-    def _is_correction_reference(self, path) -> bool:
-        return any(same_path(path, ref) for ref in (
-            self.processing_settings.get('flat_field_path', ''), self.processing_settings.get('defect_mask_path', '')) if ref)
-
-    def _resolve_tile_kwargs(self, method: str) -> dict:
-        return self._tile_kwargs(method, runtime=self.runtime_settings)
-
-    def _split_images_for_processing(self):
-        keep = lambda item: not self._is_correction_reference(item[0])
-        if self._frozen_stacks is not None:
-            if not self._frozen_stacks or any(not stack for stack in self._frozen_stacks):
-                raise ValueError('Frozen batch plan contains no frames')
-            if any(not keep(item) for stack in self._frozen_stacks for item in stack):
-                raise ValueError('Frozen batch plan contains a correction reference')
-            return self._frozen_stacks
-        entries = [item for item in self.single_folder_images_with_times if keep(item)]
-        if not entries:
-            return [[]] if self.single_folder_images_with_times else []
-        if self.split_method in ("count", "time_threshold"):
-            fn = self.image_loader.split_by_count if self.split_method == "count" else self.image_loader.split_by_time_threshold
-            return fn(entries, self.split_param or (5 if self.split_method == "count" else 5.0))
-        if self.split_method == "adaptive":
-            return self.image_loader.split_adaptive(entries, thread_count=self.thread_count)
-        if self.split_method == "exposure":
-            from core.exposure_split import split_by_exposure
-            return split_by_exposure(entries, ev_step=float(self.split_param or (1.0 / 3.0)))
-        return [entries]
-
-    def _stack_scale_cfg(self, target='output') -> Optional[dict]:
-        cfg = dict(self.processing_settings.get('scale_bar') or {})
-        if not cfg or not scalebar.applies_to(cfg.pop('target', 'all'), target):
-            return None
-        manual, detected = float(cfg.pop('manual_px_um', 0) or 0), getattr(self.image_loader, 'px_size_um', None)
-        scale = float(self.processing_settings.get('load_scale_factor', 1.0))
-        if not (px_um := manual / scale if manual > 0 else (detected / scale if detected else None)):
-            return None
-        cfg['px_um'] = px_um
-        return cfg
-
-    def _stack_watermark(self, target='output') -> Optional[dict]:
-        raw = self.processing_settings.get('watermark')
-        if not isinstance(raw, dict):
-            return None
-        if any(item in raw for item in watermark.TARGETS):
-            cfg = watermark.safe_config(raw.get(target))
-        elif target in (raw.get('targets') or ()):
-            cfg = watermark.safe_config({k: raw.get(k, d) for k, (_a, d) in watermark.ATTRS.items()})
-        else:
-            return None
-        return cfg.to_dict() if cfg is not None else None
-
-    def _load_linear_raw_checked(self, raw_paths, scale):
-        self.image_loader.should_cancel = lambda: self.is_cancelled
-        ok, msg, images, names = self.image_loader.load_linear_raw_stack(
-            raw_paths, scale_factor=scale, thread_count=self.thread_count,
-            resource_preference=getattr(self, 'resource_preference', 'balanced'))
-        self._raise_if_cancelled()
-        if not ok or not images or getattr(self.image_loader, 'linear_dng_metadata', None) is None:
-            raise ValueError(msg or 'Linear DNG export requires matching camera RAW frames')
-        self._linear_dng_metadata, self._source_icc_profile = self.image_loader.linear_dng_metadata, b''
-        return images, names
-
-    def _log_batch_fusion(self, fusion, frames, *, origin, steps, registration_width, **extra):
-        runtime, settings = self.runtime_settings, self.processing_settings
-        log_effective_fusion(
-            fusion, frames, origin=origin, thread_count=self.thread_count,
-            registration=steps, registration_parameters=self.registration_parameters,
-            registration_downscale_width=registration_width,
-            registration_brightness_reference='last' if self.exposure_match else 'first',
-            sharpen_output=bool(runtime.get('sharpen_output', False)), sharpen_strength=self.sharpen_strength,
-            sensor_denoise=bool(settings.get('sensor_denoise', False)),
-            defect_mask=bool(settings.get('defect_mask_path', '')), flat_field=bool(settings.get('flat_field_path', '')),
-            load_scale_factor=float(settings.get('load_scale_factor', 1.0)), **extra)
-
-    def _align_batch_frames(self, images, alignment, *, defer_warps, reverse=False):
-        reg_width = self._registration_width(images)
-        if reverse:
-            images = list(reversed(images))
-        aligned, _ = _align_ordered(
-            images, method=alignment, parameters=self.registration_parameters, downscale_width=reg_width,
-            exposure_match=self.exposure_match, use_gpu=self.use_gpu, defer_warps=defer_warps, reversed_inputs=reverse,
-            thread_count=self.thread_count, resource_preference=self.resource_preference, should_cancel=lambda: self.is_cancelled)
-        if reverse:
-            aligned = list(reversed(aligned))
-        return aligned, reg_width
-
-    def _run_batch_fusion(self, fusion, method, params, frames, *, origin, steps, registration_width,
-                          prepare_cancel=None, log_extra=None):
-        self._log_batch_fusion(fusion, frames, origin=origin, steps=steps,
-                               registration_width=registration_width, **(log_extra or {}))
-        fusion_input, is_16bit = prepare_fusion_input(frames, prepare_cancel)
-        return self._fuse_one_stack(fusion, method, fusion_input, params), is_16bit
-
-    def _process_single_stack(self, stack_images_with_times, output_dir, stack_name, stack_index, *, ome_group=None, ome_transform=None):
-        """Process one stack produced by splitting a folder."""
-        stack_images_with_times = [item for item in stack_images_with_times if not self._is_correction_reference(item[0])]
-        settings, runtime = self.processing_settings, self.runtime_settings
-        output_format = settings.get('format', 'png').lstrip('.').lower()
-        needs_linear_reload = (output_format == 'dng' and self._linear_dng_metadata is None)
-        images = [] if needs_linear_reload else [item[1] for item in stack_images_with_times]
-        alignment = settings.get('alignment', settings.get('reg_methods', ()))
-        with log_operation("batch_stack", stack_name=stack_name, stack_index=stack_index,
-                           method=settings.get('fusion_method'), parameters=settings.get('fusion_params'),
-                           registration=alignment, registration_parameters=self.registration_parameters,
-                           **(frame_details(images) if not needs_linear_reload else {"frame_count": len(stack_images_with_times)})) as operation:
-            try:
-                original_paths = [item[0] for item in stack_images_with_times]
-                export_names = [item[3] if len(item) > 3 else item[0] for item in stack_images_with_times]
-                frame_exifs = [item[4] if len(item) > 4 else None for item in stack_images_with_times]
-                frame_profiles = [item[5] if len(item) > 5 else None for item in stack_images_with_times]
-                result_profile = self._source_icc_profile
-                self._raise_if_cancelled()
-                if not stack_images_with_times:
-                    raise ValueError('No frames to process')
-                method = settings.get('fusion_method')
-                single_ome_plane = ome_group is not None and len(stack_images_with_times) == 1
-                if method and method != 'none' and len(stack_images_with_times) < 2 and not single_ome_plane:
-                    raise ValueError('Fusion requires at least two frames')
-                scale = float(settings.get('load_scale_factor', 1.0))
-                if needs_linear_reload:
-                    if not original_paths or any(not p for p in original_paths):
-                        raise ValueError('Linear DNG export requires matching camera RAW source files')
-                    images, linear_names = self._load_linear_raw_checked(original_paths, scale)
-                    if linear_names and len(linear_names) == len(export_names):
-                        export_names = linear_names
-                    if len(loader_exifs := tuple(getattr(self.image_loader, 'source_exifs', ()) or ())) == len(images):
-                        frame_exifs = [ex if ex is not None else lex for ex, lex in zip(frame_exifs, loader_exifs)]
-                    frame_profiles, result_profile = [b''] * len(images), b''
-                steps = () if single_ome_plane else alignment_steps(alignment)
-                mask_path, denoise = settings.get('defect_mask_path', ''), bool(settings.get('sensor_denoise', False))
-                reference, has_method = settings.get('flat_field_path', ''), bool(method and method != 'none')
-                lazy_fusion = ((not has_method or get_fusion(method).streaming_sources) and all(s in ('openfocus', 'homography', 'ecc') for s in steps))
-                aligned_images = (list(images) if lazy_fusion else _materialize_pipeline_stack(
-                    images, images, lambda: self.is_cancelled, need_fusion=has_method,
-                    exposure_match=self.exposure_match, steps_count=len(steps), manual_cleanup=bool(mask_path or denoise or reference)))
-                _preflight_defect_mask(mask_path, scale, original_paths, lambda: self.is_cancelled)
-                if mask_path or denoise:
-                    aligned_images = _apply_manual_sensor_cleanup(aligned_images, mask_path, denoise, lambda: self.is_cancelled, lazy=lazy_fusion)
-                if reference and any(img.ndim == 3 and img.shape[2] == 4 for img in images):
-                    raise ValueError('Flat-field correction is not supported for transparent input')
-                if reference:
-                    aligned_images = _apply_flat_field_stack(aligned_images, reference, scale, lambda: self.is_cancelled, lazy=lazy_fusion)
-                _raise_if_alpha_disallowed(images, bool(
-                    steps or not has_method or output_format != 'png' or settings.get('scale_bar') or settings.get('save_aligned', False)))
-                registration_width, reverse_reg = None, _ordered_openfocus_registration(alignment, method, runtime.get('sort_mode', 'asc'))
-                if steps:
-                    aligned_images, registration_width = self._align_batch_frames(aligned_images, alignment, defer_warps=lazy_fusion, reverse=reverse_reg)
-                fusion_method, result, aligned_for_export = (None if method == "none" else method), None, list(aligned_images)
-                save_aligned, sharpen = bool(settings.get('save_aligned', False)), bool(runtime.get('sharpen_output', False))
-                if fusion_method and single_ome_plane:
-                    result = _apply_optional_sharpen(resolve_frame(aligned_images[0]), sharpen, self.sharpen_strength, self.thread_count, lambda: self.is_cancelled)
-                elif fusion_method:
-                    fusion_params = resolve_fusion_parameters(fusion_method, settings.get('fusion_params'))
-                    if not save_aligned:
-                        aligned_for_export = None
-                    color_frames, transparent = _crop_transparent_for_gui(aligned_images, lambda: self.is_cancelled)
-                    if any(f.dtype == np.uint16 for f in color_frames) and ome_group is None:
-                        from core.fusion_color import plan_fusion_colors
-                        read_profiles = {}
-                        for idx, (path, source) in enumerate(zip(original_paths, images)):
-                            if frame_profiles[idx] is None and path:
-                                self._raise_if_cancelled()
-                                key = path, getattr(source, 'page', None)
-                                frame_profiles[idx] = read_profiles.setdefault(key, image_loader._read_icc_profile(*key))
-                        if (color := plan_fusion_colors(color_frames, frame_profiles)) is not None:
-                            color_frames, result_profile = color.apply(color_frames), color.output_profile
-                    fusion = self._build_fusion(fusion_method, fusion_params, base_frame=runtime.get('base_frame', 'none'),
-                                                sort_mode=runtime.get('sort_mode', 'asc'), **self._resolve_tile_kwargs(fusion_method))
-                    if aligned_for_export is None:
-                        del aligned_images
-                    fused, is_16bit = self._run_batch_fusion(
-                        fusion, fusion_method, fusion_params, color_frames, origin='batch', steps=steps,
-                        registration_width=registration_width if steps else None, prepare_cancel=lambda: self.is_cancelled,
-                        log_extra={'reverse_registration': reverse_reg if steps else False})
-                    result = _finalize_fused_output(
-                        fused, sharpen=sharpen, strength=self.sharpen_strength, thread_count=self.thread_count,
-                        is_16bit=is_16bit, transparent=transparent, should_cancel=lambda: self.is_cancelled)
-                else:
-                    save_aligned = True
-                saved = self._export_stack_outputs(
-                    output_dir, stack_name, output_format, result, aligned_for_export, save_aligned,
-                    images, export_names, original_paths, frame_exifs, frame_profiles, result_profile,
-                    fusion_method, alignment, ome_group, ome_transform)
-                if not (written := sum(saved)):
-                    raise OSError(f'No files were written for {stack_name}')
-                if written != len(saved):
-                    raise PartialWriteError(f'{written}/{len(saved)} files were written for {stack_name}')
-            except RejectedAlignmentFrame as error:
-                name = export_names[error.frame_index]
-                error.source_name = os.path.basename(name) if name else None
-                raise
-            except RegistrationCancelled:
-                operation.cancel()
-                raise
-
-    def _export_stack_outputs(self, output_dir, stack_name, output_format, result, aligned_for_export,
-                              save_aligned, images, export_names, original_paths, frame_exifs,
-                              frame_profiles, result_profile, fusion_method, alignment, ome_group, ome_transform):
-        saved = []
-        def _save_and_record(dest, img, scale_cfg, wm_cfg, exif, profile, z=None, bucket=self.written_paths):
-            meta = {'ome_metadata': ome_group.metadata(*ome_transform, **({'z': z} if z is not None else {}))} if ome_group is not None else {}
-            ok = self._save_image(dest, img, output_format, scale_cfg=scale_cfg, watermark_cfg=wm_cfg, exif=exif, icc_profile=profile, **meta)
-            saved.append(ok)
-            if ok:
-                bucket.append(self._task_artifacts[-1])
-        if result is not None:
-            if ome_group is not None and ome_group.series.samples == 1 and result.ndim == 3:
-                monochrome = _fs.create_transient_frame(result.shape[:2], result.dtype)
-                cv2.cvtColor(result, cv2.COLOR_BGR2GRAY, dst=monochrome)
-                result = monochrome
-            stem = self._format_batch_output_stem(stack_name, filenames=export_names, folder_path=stack_name,
-                                                  result=result, frame_count=len(images), fusion_method=fusion_method, alignment=alignment)
-            _save_and_record(os.path.join(output_dir, f'{stem}.{output_format}'), result, self._stack_scale_cfg(),
-                             self._stack_watermark('output'), self._frame_exif(original_paths[0], frame_exifs[0]), result_profile)
-        if save_aligned and aligned_for_export is not None:
-            stack_cfg, stack_wm = self._stack_scale_cfg('registered'), self._stack_watermark('registered')
-            directory = create_stack_directory(output_dir, f'{stack_name}_aligned')
-            artifact = {'path': directory, 'name': stack_name, 'files': [], 'annotations_baked': bool(stack_cfg), 'watermark_baked': bool(stack_wm)}
-            self.aligned_stacks.append(artifact)
-            for idx, image in enumerate(aligned_for_export):
-                _save_and_record(os.path.join(directory, frame_export_name(export_names[idx], idx, output_format)),
-                                 image, stack_cfg, stack_wm, self._frame_exif(original_paths[idx], frame_exifs[idx]),
-                                 frame_profiles[idx], z=idx, bucket=artifact['files'])
-        return saved
-
-    def _fuse_one_stack(self, fusion, fusion_method, fusion_input, fusion_params):
-        return fusion.fuse(fusion_input, parameters=resolve_fusion_parameters(fusion_method, fusion_params),
-                           thread_count=self.thread_count, should_cancel=lambda: self.is_cancelled)
-
-    def _collect_folder_image_paths(self, folder_path):
-        if not os.path.isdir(folder_path):
-            raise ValueError("Selected path is not a valid directory")
-        if not (image_files := self.image_loader.folder_image_files(folder_path, self._excluded_frame_paths)):
-            raise ValueError("No supported image files found in the folder")
-        image_files.sort(key=lambda x: natural_sort_key(x[0]))
-        return [path for _, path in image_files]
-
-    def process_single_folder(self, folder_path):
-        if self.processing_settings.get('group_size', 0):
-            return self._process_grouped_folder(folder_path)
-        scale = float(self.processing_settings.get('load_scale_factor', 1.0))
-        self.image_loader.should_cancel = lambda: self.is_cancelled
-        if self.processing_settings.get('format', 'png').lstrip('.').lower() == 'dng':
-            source_paths = self._collect_folder_image_paths(folder_path)
-            images, filenames = self._load_linear_raw_checked(source_paths, scale)
-        else:
-            self._linear_dng_metadata = None
-            success, message, images, filenames = self.image_loader.load_from_folder(
-                folder_path, scale_factor=scale, thread_count=self.thread_count,
-                resource_preference=getattr(self, 'resource_preference', 'balanced'), exclude_paths=self._excluded_frame_paths)
-            self._raise_if_cancelled()
-            if getattr(self.image_loader, 'failed_count', 0) or not success or not images:
-                raise ValueError(message)
-            self._source_icc_profile = getattr(self.image_loader, 'source_icc_profile', b'')
-            source_paths = getattr(self.image_loader, 'image_paths', None) or []
-        if len(source_paths) != len(images):
-            source_paths = ([None] * len(images) if self.processing_settings.get('defect_mask_path')
-                            else [os.path.join(folder_path, name) for name in filenames])
-        pad = lambda attr: (vals if len(vals := tuple(getattr(self.image_loader, attr, ()) or ())) == len(images) else (None,) * len(images))
-        entries = [(sp, img, None, name, ex, icc)
-                   for name, img, sp, ex, icc in zip(filenames, images, source_paths, pad('source_exifs'), pad('source_icc_profiles'))]
-        self._process_single_stack(entries, self._get_output_path_for_single_folder(folder_path),
-                                   os.path.basename(os.path.normpath(folder_path)), 0)
-
-    def process_single_video(self, video_path, video_session=None):
-        from core.video_import import load_video
-        for cond, msg in (
-            (self.processing_settings.get('group_size', 0), 'Grouped fusion does not support video inputs; disable grouping to process video files'),
-            (self.processing_settings.get('format', 'png').lstrip('.').lower() == 'dng', 'Linear DNG export requires matching camera RAW frames'),
-            (self.processing_settings.get('defect_mask_path', ''), 'Cannot use a sensor defect mask with video frames'),
-        ):
-            if cond:
-                raise ValueError(msg)
-        scale = float(self.processing_settings.get('load_scale_factor', 1.0))
-        success, message, images = load_video(video_path, scale, lambda: self.is_cancelled, session=video_session)
-        if self.is_cancelled or message == 'CANCELLED':
-            raise RegistrationCancelled()
-        if not success or not images:
-            raise ValueError(message or 'No frames could be extracted from the video')
-        self._linear_dng_metadata, self._source_icc_profile, self.image_loader.px_size_um = None, b'', None
-        abs_video = os.path.abspath(video_path)
-        stem = os.path.splitext(os.path.basename(abs_video))[0]
-        entries = [(abs_video, img, None, f'{stem}_frame_{idx:04d}.png', b'', b'') for idx, img in enumerate(images)]
-        try:
-            self._process_single_stack(entries, self._get_output_path_for_single_folder(os.path.dirname(abs_video)), stem, 0)
-        finally:
-            entries.clear()
-            images.clear()
-
-    def _process_grouped_folder(self, folder_path):
-        from core.grouped_fusion import grouped_fuse, prepare_grouped_colors
-        from utils.image_utils import normalize_fuse_input
-        settings, runtime = self.processing_settings, self.runtime_settings
-        size, overlap, method = settings.get('group_size', 0), settings.get('group_overlap', 0), settings.get('fusion_method')
-        checks = (
-            (settings.get('format', 'png').lstrip('.').lower() == 'dng', 'Grouped fusion does not support Linear DNG export'),
-            (not isinstance(size, int) or isinstance(size, bool) or size < 2, 'Grouped fusion requires group size at least 2'),
-            (not isinstance(overlap, int) or isinstance(overlap, bool) or not 0 <= overlap <= size - 2, 'Grouped fusion overlap must be between 0 and group size minus 2'),
-            (not method or method == 'none', 'Grouped fusion requires a fusion method'),
-            (settings.get('save_aligned'), 'Grouped fusion cannot export aligned frames'),
-            (any(settings.get(k) for k in ('depth_map', 'provenance', 'save_depth', 'save_provenance')), 'Grouped fusion cannot export original-frame depth or provenance'),
-            (self.exposure_match and self.exposure_reference_index is not None,
-             'Grouped fusion uses a reference within each group. Set the exposure reference to Auto or disable grouping.'),
-            (not os.path.isdir(folder_path), 'Selected path is not a valid directory'),
-        )
-        for cond, msg in checks:
-            if cond:
-                raise ValueError(msg)
-        files = sorted(self.image_loader.folder_image_files(folder_path, self._excluded_frame_paths), key=lambda item: natural_sort_key(item[0]))
-        if len(paths := [p for _, p in files]) < 2:
-            raise ValueError('Fusion requires at least two frames')
-        scale, mask_path, denoise = float(settings.get('load_scale_factor', 1.0)), settings.get('defect_mask_path', ''), bool(settings.get('sensor_denoise', False))
-        _preflight_defect_mask(mask_path, scale, paths, lambda: self.is_cancelled)
-        source_exif = self._frame_exif(paths[0])
-        self._sync_loader_metadata(paths)
-        sort_mode = runtime.get('sort_mode', 'asc')
-        if sort_mode == 'desc' and get_fusion(method).sort_frames:
-            paths.reverse()
-            sort_mode = 'asc'
-        params, alignment = resolve_fusion_parameters(method, settings.get('fusion_params')), settings.get('alignment', settings.get('reg_methods', ()))
-        steps = alignment_steps(alignment)
-        if 'openfocus' in steps and self.registration_parameters.get('reference_frame', 1) != 1:
-            raise ValueError('Grouped fusion cannot use a stack-wide alignment reference; use frame 1 or disable grouping')
-        fusion = self._build_fusion(method, params, base_frame=runtime.get('base_frame', 'none'),
-                                    sort_mode=sort_mode, exposure_reference_index=None, **self._resolve_tile_kwargs(method))
-        mask = sensor_cleanup.load_sensor_defect_mask(mask_path, cancel_callback=lambda: self.is_cancelled) if mask_path else None
-        reference = settings.get('flat_field_path', '')
-        gain = dust_map.grouped_flat_field_gain(reference, scale=scale, should_cancel=lambda: self.is_cancelled) if reference else None
-        def preprocess(image):
-            if mask_path or denoise:
-                image = sensor_cleanup.cleanup_sensor_image(image, defect_mask_path=mask, sensor_denoise=denoise, cancel_callback=lambda: self.is_cancelled)
-            return dust_map.apply_flat_field(image, gain) if reference else image
-        group_number = 0
-        def fuse_group(images):
-            nonlocal group_number
-            group_number += 1
-            reg_width = None
-            if steps:
-                images, reg_width = self._align_batch_frames(images, alignment, defer_warps=get_fusion(method).streaming_sources)
-            fused, is_16bit = self._run_batch_fusion(
-                fusion, method, params, images, origin='batch_group', steps=steps, registration_width=reg_width,
-                log_extra={'group_number': group_number, 'group_size': size, 'group_overlap': overlap,
-                           'source_order_reversed': runtime.get('sort_mode', 'asc') == 'desc' and get_fusion(method).sort_frames})
-            return quantize_fuse_output(fused, is_16bit)
-        def progress(stage, completed, total):
-            task_index, task_total = getattr(self, '_task_progress', (0, 1))
-            self.progress_updated.emit(task_index, task_total, trans.t('batch_group_progress').format(stage=stage, completed=completed, total=total))
-        color_preparation = prepare_grouped_colors(paths, should_cancel=lambda: self.is_cancelled)
-        result = grouped_fuse(paths, size, overlap, fuse_group, scale_factor=scale, thread_count=self.thread_count,
-                              resource_preference=self.resource_preference, should_cancel=lambda: self.is_cancelled,
-                              progress=progress, preprocess=preprocess if (mask_path or denoise or reference) else None,
-                              color_preparation=color_preparation)
-        if runtime.get('sharpen_output', False) and self.sharpen_strength:
-            frames, is_16bit = normalize_fuse_input([result])
-            result = quantize_fuse_output(_apply_optional_sharpen(
-                frames[0], True, self.sharpen_strength, self.thread_count, lambda: self.is_cancelled), is_16bit)
-        output_format, name = settings.get('format', 'png').lstrip('.').lower(), os.path.basename(os.path.normpath(folder_path))
-        stem = self._format_batch_output_stem(name, filenames=[fn for fn, _ in files], folder_path=folder_path,
-                                              result=result, frame_count=len(paths), fusion_method=method, alignment=alignment)
-        output = os.path.join(self._get_output_path_for_single_folder(folder_path), f'{stem}.{output_format}')
-        if not self._save_image(output, result, output_format, scale_cfg=self._stack_scale_cfg(),
-                                watermark_cfg=self._stack_watermark('output'), exif=source_exif, icc_profile=color_preparation.output_profile):
-            raise OSError(f'No files were written for {name}')
-        self.written_paths.append(self._task_artifacts[-1])
-
-    def _format_batch_output_stem(self, default_stem: str, *, filenames, folder_path: str,
-                                  result, frame_count: int, fusion_method, alignment) -> str:
-        template = (self.processing_settings.get('output_filename_template') or '').strip()
-        prefix = self.processing_settings.get('output_name_prefix') or ''
-        if not template and not prefix:
-            return default_stem
-        from core.algorithms import get_registration
-        from core.filename_template import apply_output_naming, build_template_context
-        f_tag = 'None' if not fusion_method or fusion_method == 'none' else get_fusion(fusion_method).file_tag
-        align_id = alignment if isinstance(alignment, str) else (alignment[0] if isinstance(alignment, (list, tuple)) and alignment else 'none')
-        try:
-            a_tag = 'NoAlign' if not align_id or align_id == 'none' else get_registration(align_id).file_tag
-        except Exception:
-            a_tag = str(align_id or 'NoAlign')
-        height, width = (int(result.shape[0]), int(result.shape[1])) if result is not None and getattr(result, 'ndim', 0) >= 2 else (None, None)
-        ctx = build_template_context(
-            filenames=filenames, folder_path=folder_path, method=f_tag, align=a_tag, frame_count=frame_count,
-            width=width, height=height, fusion_params=self.processing_settings.get('fusion_params'))
-        return apply_output_naming(default_stem, template=template, prefix=prefix, context=ctx)
-
-    def _get_output_path_for_single_folder(self, source_folder_path):
-        output_dir = export_paths.batch_output_dir(source_folder_path, self.output_type, self.output_path)
-        os.makedirs(output_dir, exist_ok=True)
-        return output_dir
-
-
-class _ExportMediaWorker(_BaseWorker):
-    """Shared metadata state for animated GIF and video export workers."""
-
-    def __init__(self, images, file_path: str, label_manager, target_type: str,
-                 scale_cfg, watermark_cfg, watermark_context, linear_dng_metadata):
-        super().__init__()
-        self.images, self.file_path = tuple(images), file_path
-        self.label_manager, self.target_type = label_manager, target_type
-        self.scale_cfg, self.watermark_cfg, self.watermark_context = scale_cfg, watermark_cfg, watermark_context
-        self.linear_dng_metadata = linear_dng_metadata
-
-
-class GifSaverWorker(_ExportMediaWorker):
-    """后台保存GIF的线程"""
-    finished_signal = pyqtSignal(bool, str)
-
-    def __init__(self, images, file_path, duration_sec, label_manager, target_type, scale_cfg=None,
-                 linear_dng_metadata=None, watermark_cfg=None, *, watermark_context=None, resolution='original'):
-        super().__init__(images, file_path, label_manager, target_type, scale_cfg, watermark_cfg, watermark_context, linear_dng_metadata)
-        self.duration_sec, self.resolution = duration_sec, resolution
-
-    def run(self):
-        import tempfile
-        from PIL import GifImagePlugin, Image
-        from core.stack_video_export import RESOLUTION_PRESETS
-        temporary = None
-        def _exec(_op):
-            nonlocal temporary
-            max_edge = RESOLUTION_PRESETS[self.resolution]
-            if not self.images:
-                raise ValueError('Cannot save a GIF without frames')
-            duration_ms = round(self.duration_sec * 1000)
-            handle, temporary = tempfile.mkstemp(suffix='.gif', prefix='.openfocus-', dir=os.path.dirname(os.path.abspath(self.file_path)))
-            os.close(handle)
-            with source_frames.without_source_cache_growth(), open(temporary, 'wb') as writer:
-                for index, frame in enumerate(self.images):
-                    self._raise_if_cancelled()
-                    image = resolve_frame(frame)
-                    self._raise_if_cancelled()
-                    _raise_if_alpha_disallowed((image,), True)
-                    if self.linear_dng_metadata is not None:
-                        from utils.linear_dng import develop_linear
-                        image = develop_linear(image, self.linear_dng_metadata)
-                    if self.label_manager is not None:
-                        image = self.label_manager.prepare_bgr_image(self.target_type, image, index)
-                    exif, value = self.watermark_context(index) if self.watermark_cfg and self.watermark_context else (None, None)
-                    image = _downscale_max_edge(to_display_uint8(_burn_frame_annotations(
-                        image, scale_cfg=self.scale_cfg, watermark_cfg=self.watermark_cfg,
-                        exif_meta=exif, value=value, should_cancel=lambda: self.is_cancelled)), max_edge)
-                    image = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB if image.ndim == 2 else cv2.COLOR_BGR2RGB)
-                    self._raise_if_cancelled()
-                    with Image.fromarray(image) as rgb, rgb.quantize(colors=256) as paletted:
-                        if index == 0:
-                            writer.write(b''.join(GifImagePlugin.getheader(paletted, info={'loop': 0})[0]))
-                        writer.write(b''.join(GifImagePlugin.getdata(paletted, duration=duration_ms, disposal=2, include_color_table=index > 0)))
-                    del image
-                writer.write(b';')
-            self._raise_if_cancelled()
-            from utils.file_modes import apply_destination_mode
-            apply_destination_mode(temporary, self.file_path)
-            os.replace(temporary, self.file_path)
-            temporary = None
-            self.finished_signal.emit(True, self.file_path)
-        try:
-            self._run_logged_job(
-                "gif_save",
-                dict(file_path=self.file_path, duration_sec=self.duration_sec, target_type=self.target_type,
-                     scale_cfg=self.scale_cfg, resolution=self.resolution, **frame_details(self.images)),
-                _exec, on_cancel=lambda: self.finished_signal.emit(False, 'CANCELLED'),
-                on_error=lambda exc: self.finished_signal.emit(False, str(exc)))
-        finally:
-            if temporary and os.path.exists(temporary):
-                os.remove(temporary)
-
-
-class VideoSaverWorker(_ExportMediaWorker):
-    progress_signal = pyqtSignal(int, int)
-    finished_signal = pyqtSignal(bool, str, object)
-
-    def __init__(self, images, file_path: str, options, label_manager=None, target_type: str = "registered", *,
-                 scale_cfg=None, watermark_cfg=None, watermark_context=None, linear_dng_metadata=None,
-                 prefer_ffmpeg: bool = True, checked_indices=None, frame_names=None):
-        super().__init__(images, file_path, label_manager, target_type, scale_cfg, watermark_cfg, watermark_context, linear_dng_metadata)
-        self.options, self.prefer_ffmpeg = options, bool(prefer_ffmpeg)
-        self.checked_indices = None if checked_indices is None else tuple(checked_indices)
-        self.frame_names = None if frame_names is None else tuple(frame_names)
-
-    def run(self):
-        from core.stack_video_export import VideoExportCancelled, VideoExportOptions, export_stack_video
-        opts = self.options.normalized() if isinstance(self.options, VideoExportOptions) else VideoExportOptions().normalized()
-        last_update = 0.0
-        def report_progress(done, total):
-            nonlocal last_update
-            now = time.monotonic()
-            if not self.is_cancelled and (done in (0, total) or now - last_update >= 0.04):
-                self.progress_signal.emit(done, total)
-                last_update = now
-        def _exec(_op):
-            result = export_stack_video(
-                self.images, self.file_path, opts, target_type=self.target_type, label_manager=self.label_manager,
-                scale_cfg=self.scale_cfg, watermark_cfg=self.watermark_cfg, watermark_context=self.watermark_context,
-                linear_dng_metadata=self.linear_dng_metadata, progress_callback=report_progress,
-                should_cancel=lambda: self.is_cancelled, prefer_ffmpeg=self.prefer_ffmpeg,
-                checked_indices=self.checked_indices, frame_names=self.frame_names)
-            self.finished_signal.emit(True, result.output_path, result)
-        self._run_logged_job(
-            "video_save",
-            dict(file_path=self.file_path, fps=opts.fps, container=opts.container, quality=opts.quality,
-                 resolution=opts.resolution, playback_mode=opts.playback_mode, stride=opts.stride, loops=opts.loops,
-                 codec=opts.codec, target_type=self.target_type, scale_cfg=self.scale_cfg, **frame_details(self.images)),
-            _exec, cancel_excs=(VideoExportCancelled, RegistrationCancelled),
-            on_cancel=lambda: self.finished_signal.emit(False, "CANCELLED", None),
-            on_error=lambda exc: self.finished_signal.emit(False, str(exc) or type(exc).__name__, None),
-            check_cancelled_on_exc=True)
-
-
-class PartialWriteError(Exception):
-    """Some, but not all, required artifacts of one task were written."""
-
-
-def trans_batch_progress(done: int, total: int, name: str) -> str:
-    """Localized progress text; the UI never parses this string."""
-    return trans.t("batch_progress_task").format(i=done, n=total, name=name) if name else ""
-
-
-def _count_task_states(tasks, total: int) -> dict:
-    """Success/partial/failed/cancelled/not-started counts for one batch."""
-    counts = {"success": 0, "partial": 0, "failed": 0, "cancelled": 0, "not_started": 0}
-    for task in tasks:
-        status = task.get("status", "failed")
-        if status in counts:
-            counts[status] += 1
-    if (accounted := sum(counts.values())) < total:
-        counts["not_started"] += total - accounted
-    return counts
+# Facade-resolved names (_EXPORTS) stay out of __all__ on purpose: ruff F822
+# rejects __all__ entries that are not module-level definitions.
+__all__ = ['PREVIEW_MIN_SIDE', 'PREVIEW_SCALE', 'RenderWorker', 'StackLoadWorker']

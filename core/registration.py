@@ -28,6 +28,7 @@ import numpy as np
 
 from core.frame_storage import capture_scratch, run_with_scratch, store_frame
 from core.registration_errors import RejectedAlignmentFrame
+from core.render_device import RenderDevice
 from utils.logging_setup import get_logger, log_action, log_operation
 from utils.performance_profile import current as _profile
 from utils.sorting import natural_sort_key as _image_sort_key
@@ -598,8 +599,8 @@ def _resolve_crop_geometry(H_matrices, img_shape, auto_crop):
 
 def _warp_device_label(warp):
     if warp is not None and warp.gpu_warps:
-        return ('CPU / ' if warp.cpu_warps else '') + warp.device_name
-    return 'CPU'
+        return RenderDevice.from_opencl(warp.device_name, cpu_shared=bool(warp.cpu_warps)).display_name
+    return RenderDevice().display_name
 
 
 def _warp_and_save_perspective(

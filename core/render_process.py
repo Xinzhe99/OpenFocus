@@ -39,6 +39,7 @@ logger = get_logger(__name__)
 _CANCEL_GRACE_SECONDS = 3.0
 _V4_CUDA_IDLE_SECONDS = 120.0
 _LIVE_PREVIEW_EDGE = 512
+_PREVIEW_RGB_MODE = 3  # mirrors fusion_live_preview.PREVIEW_MODE_RGB
 _ERROR_STATE_FIELDS = (
     'alignment_reused', 'alignment_computed', 'alignment_report',
     'alignment_report_provenance', 'performance_report',
@@ -104,6 +105,25 @@ def _bounded_exit_code(code):
     return code if code < 2**31 else None
 
 
+def _error_kind(exc):
+    cls = type(exc)
+    name = getattr(cls, '__name__', '') or ''
+    module = getattr(cls, '__module__', '') or ''
+    qualified = f'{module}.{name}'
+    return qualified if module and module != 'builtins' and len(qualified) <= 64 else name
+
+
+def _error_cause(exc):
+    cause = getattr(exc, '__cause__', None)
+    if not isinstance(cause, BaseException) or cause is exc:
+        return None
+    out = {'kind': _error_kind(cause)}
+    code = getattr(cause, 'code', None)
+    if type(code) is int and -(2**31) <= code < 2**31:
+        out['code'] = code
+    return out
+
+
 def _capture_error_details(exc):
     details = {}
     if isinstance(exc, ResourceLimitError):
@@ -112,7 +132,7 @@ def _capture_error_details(exc):
     try:
         frames = ((frame.f_code.co_filename, line, frame.f_code.co_name)
                   for frame, line in traceback.walk_tb(exc.__traceback__))
-        error = safe_exception(type(exc).__name__, frames)
+        error = safe_exception(_error_kind(exc), frames, message=str(exc), cause=_error_cause(exc))
         if error['stack_lines']:
             details['error'] = error
     except Exception:
@@ -138,7 +158,7 @@ def _validated_error(error):
                 or len(function) > 64 or type(line) is not int or line not in remaining):
             return None
         frames.append((file, line, function))
-    safe = safe_exception(kind, frames)
+    safe = safe_exception(kind, frames, message=error.get('message', ''), cause=error.get('cause'))
     if safe['kind'] != kind or safe.get('stack', []) != stack:
         return None
     safe['stack_lines'] = list(lines)
@@ -164,28 +184,33 @@ class _LivePreviewMailbox:
 
     def __init__(self, shared):
         self._pixels, self._metadata, self._lock = self.shared = shared
-        self._last_read = (0, 0)
+        self._last_read, self._seq = 0, 0
 
     @classmethod
     def create(cls, context):
-        return cls((context.RawArray('B', _LIVE_PREVIEW_EDGE ** 2), context.RawArray('q', 5), context.Lock()))
+        return cls((context.RawArray('B', _LIVE_PREVIEW_EDGE ** 2 * 3), context.RawArray('q', 6), context.Lock()))
 
     def reset(self):
         with self._lock:
-            self._metadata[:] = (0, 0, 0, 0, 0)
-            self._last_read = (0, 0)
+            self._metadata[:] = (0, 0, 0, 0, 0, 0)
+            self._last_read = 0
 
     def publish(self, gray, done, total, blending):
-        height, width = gray.shape
+        height, width = gray.shape[:2]
+        channels = 3 if int(blending) == _PREVIEW_RGB_MODE else 1
         if not (0 < width <= _LIVE_PREVIEW_EDGE and 0 < height <= _LIVE_PREVIEW_EDGE and 0 < done <= total):
             return
         view = memoryview(gray)
         payload = view.cast('B') if view.c_contiguous else memoryview(view.tobytes())
+        size = width * height * channels
+        if len(payload) < size:
+            return
         if not self._lock.acquire(False):
             return
         try:
-            memoryview(self._pixels).cast('B')[:width * height] = payload
-            self._metadata[:] = (width, height, done, total, int(blending))
+            self._seq += 1
+            memoryview(self._pixels).cast('B')[:size] = payload
+            self._metadata[:] = (width, height, done, total, int(blending), self._seq)
         finally:
             self._lock.release()
 
@@ -193,12 +218,12 @@ class _LivePreviewMailbox:
         if not self._lock.acquire(False):
             return None
         try:
-            width, height, done, total, mode = self._metadata[:]
-            position = (mode, done)
-            if position <= self._last_read:
+            width, height, done, total, mode, seq = self._metadata[:]
+            if seq <= self._last_read:
                 return None
-            gray = bytes(memoryview(self._pixels)[:width * height])
-            self._last_read = position
+            size = width * height * (3 if mode == _PREVIEW_RGB_MODE else 1)
+            gray = bytes(memoryview(self._pixels)[:size])
+            self._last_read = seq
             return gray, width, height, done, total, (mode if mode >= 2 else bool(mode))
         finally:
             self._lock.release()

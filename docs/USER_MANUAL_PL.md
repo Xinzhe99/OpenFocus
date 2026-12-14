@@ -33,7 +33,7 @@ Umieść w jednym folderze co najmniej dwa zdjęcia tego samego obiektu, każde 
 
 1. Przeciągnij folder do obszaru roboczego, wybierz **Pojedynczy stos obrazów (wczytaj jako jeden stos)** i kliknij **OK**. W oknie **Ustawienia zmniejszania** pozostaw domyślną skalę wczytywania i kliknij **OK**.
 2. Wybierz po prawej metodę łączenia zdjęć. Za pierwszym razem wystarczy domyślna **OpenFocus B**.
-3. Zostaw wyrównywanie (wyrównywanie zdjęć względem siebie) na domyślnym **ECC**.
+3. Zostaw wyrównywanie (wyrównywanie zdjęć względem siebie) na domyślnym **OpenFocus (szybko)**.
 4. Kliknij **Rozpocznij renderowanie** i poczekaj na zakończenie.
 5. Wybierz wynik z listy wyników po prawej i zapisz go przez **Plik → Zapisz**.
 
@@ -126,7 +126,7 @@ Przy pierwszym uruchomieniu otwiera się okno powitalne, w którym można wybra�
 
 1. Zaimportuj sekwencję obrazów (**Plik → Otwórz folder** lub przeciągnij)
 2. Wybierz metodę fuzji na prawym panelu. Domyślnie wybrana jest metoda **OpenFocus B**.
-3. Wybierz metodę rejestracji; domyślnie wybrany jest **ECC**. Jeśli stos jest już wyrównany, wybierz **Bez wyrównania**
+3. Wybierz metodę rejestracji; domyślnie wybrany jest **OpenFocus (szybko)**. Jeśli stos jest już wyrównany, wybierz **Bez wyrównania**
 4. W razie potrzeby zmień parametry wybranej metody
 5. *(opcjonalnie)* Otwórz **Podgląd na żywo** na pasku akcji, aby dostroić OpenFocus A/B/C na zmniejszonym podglądzie w kolorze
 6. Kliknij **Rozpocznij renderowanie**
@@ -155,7 +155,7 @@ Prawy panel zawiera parametry i listy:
 
 1. **Rejestracja**: lista rozwijana metod i parametry wybranej metody
 2. **Fuzja**: lista rozwijana metod, parametry i tryb wyjścia AI
-3. **Ustawienia renderowania**: okno zawiera odwróconą kolejność klatek, dopasowanie ekspozycji, usuwanie dryfu jasności i wyostrzanie wyniku
+3. **Ustawienia renderowania**: okno zawiera odwróconą kolejność klatek, dopasowanie ekspozycji, usuwanie dryfu jasności, wyostrzanie wyniku i czyszczenie matrycy
 4. **Przyciski akcji**: rozpoczęcie renderowania oraz przywrócenie domyślnych, ustawienia renderowania i renderowanie wszystkimi metodami
 5. **Lista obrazów źródłowych**: wczytane klatki, pola wyboru i przycisk **Sprawdź klatki**
 6. **Lista wyników**: utworzone wyniki i ich menu kontekstowe
@@ -408,7 +408,7 @@ W pojedynczym, niegrupowanym przebiegu CLI z rejestracją opcja `--alignment-rep
 2. Wybierz jedną metodę z listy rozwijanej: **Bez wyrównania**, **OpenFocus (szybko)**, **ECC**, **Homografia** lub **Homografia → ECC**
 3. Klatkę odniesienia i granice wyszukiwania OpenFocus ustawisz w **Ustawienia → Ustawienia zaawansowane → Rejestracja**.
 
-Domyślnie wybrane jest **ECC**. Jeśli stos jest już wyrównany, na przykład pochodzi ze sztywnego stanowiska, wybierz **Bez wyrównania**: jest szybciej i unika zbędnych przekształceń.
+Domyślnie wybrane jest **OpenFocus (szybko)**. Jeśli stos jest już wyrównany, na przykład pochodzi ze sztywnego stanowiska, wybierz **Bez wyrównania**: jest szybciej i unika zbędnych przekształceń.
 
 ### Kiedy stosować rejestrację
 
@@ -429,7 +429,7 @@ Dodatkowe parametry otwiera **Ustawienia → Ustawienia zaawansowane → Rejestr
 
 ## 8. Metody fuzji obrazów
 
-Nowy profil aplikacji desktopowej używa **OpenFocus B** z rejestracją **ECC**. W **Ustawienia → Ustawienia zaawansowane → Ogólne** wybierz **Włącz funkcje eksperymentalne** dla StackMFF V4 lub eksperymentalnej rejestracji oraz **Włącz starsze funkcje** dla StackMFF V1/V2/V3. W CLI użyj `--experimental` dla V4 i `--legacy` dla V1–V3.
+Nowy profil aplikacji desktopowej używa **OpenFocus B** z rejestracją OpenFocus (szybko). W **Ustawienia → Ustawienia zaawansowane → Ogólne** wybierz **Włącz funkcje eksperymentalne** dla StackMFF V4 lub eksperymentalnej rejestracji oraz **Włącz starsze funkcje** dla StackMFF V1/V2/V3. W CLI użyj `--experimental` dla V4 i `--legacy` dla V1–V3.
 
 StackMFF V4 przetwarza obraz strumieniowo i obsługuje mieszanie ważone, wybór źródła dla każdego piksela oraz mapy głębi.
 
@@ -576,7 +576,7 @@ Wczytaj co najmniej dwa obrazy i wybierz **Podgląd na żywo** na pasku akcji. W
 
 ### Kolejność przekształceń
 
-Przekształcenia są stosowane do całego stosu obrazów i zachowują wyrównanie między klatkami. Po obrocie, odbiciu lub zmianie rozmiaru czyszczenie matrycy jest niedostępne: wczytaj ponownie oryginalne klatki lub wyłącz czyszczenie.
+Przekształcenia są stosowane do całego stosu obrazów i zachowują wyrównanie między klatkami. Po obrocie, odbiciu lub zmianie rozmiaru maska defektów jest niedostępna: wczytaj ponownie oryginalne klatki lub usuń maskę.
 
 ---
 
@@ -673,7 +673,7 @@ Podgląd używa rzeczywistego celu. Przechodź przyciskami Poprzednia/Następna 
 **Ustawienia → Ustawienia zaawansowane**
 
 - **Ogólne** — Funkcje eksperymentalne, katalog roboczy i prefiks nazwy pliku wynikowego. W sekcji **Prywatność** automatyczne raporty błędów i statystyki użycia mają osobne pola. Początkowo oba są zaznaczone. Jawnie wyłączona opcja pozostaje wyłączona. Wersje wydaniowe wysyłają raport po sesji, w której wystąpił błąd, jeśli zaakceptowano warunki przy logowaniu lub jawnie włączono raportowanie. Wysłanie raportu o wcześniejszej awarii kodu natywnego wymaga potwierdzenia.
-- **Fuzja** — Wybierz tryb zasobów i ustawienia kafelków. Wybierz **Czyszczenie matrycy**, aby rozwinąć ustawienia.
+- **Fuzja** — Wybierz tryb zasobów i ustawienia kafelków.
 - **Rejestracja** — Ustaw szerokość skalowania. Wybierz **OpenFocus (szybko)**, aby rozwinąć ustawienia klatki odniesienia i granic wyszukiwania.
 - **Uruchamianie i aktualizacje** — Przywracanie ostatniego stosu, pytanie o skalę importu i aktualizacje.
 
@@ -685,9 +685,9 @@ W Windows aktualizator przygotowuje osobną wersję kandydującą i podczas prze
 
 Mapa pyłu, wsadowa korekcja pola płaskiego i łączenie obrazów są w trakcie tworzenia i pozostają niedostępne.
 
-Czyszczenie matrycy jest opcjonalne i działa na oryginalnych klatkach we współrzędnych matrycy przed rejestracją. W aplikacji desktopowej znajduje się w **Ustawienia → Ustawienia zaawansowane → Fuzja → Czyszczenie matrycy**; okno przetwarzania wsadowego ma te same elementy sterujące. Wybierz jawną maskę defektów, aby poprawić znane gorące lub martwe piksele; OpenFocus nie wnioskuje maski z obrazów preparatu. Maska musi być jednokanałowym obrazem 8- lub 16-bitowym o wymiarach źródła: zero oznacza brak wpływu, a 1 lub maksymalna wartość kanału oznacza defekty. Sprawdź jej zasięg przed przetwarzaniem. Maski pokrywające więcej niż 10 % kadru oraz defekty bez niezamaskowanego sąsiada są odrzucane. Przechowuj maskę w oryginalnej rozdzielczości i nie wybieraj jej jako obrazu źródłowego. W GUI przy używaniu maski wczytuj klatki źródłowe w pełnej skali; maska nigdy nie jest skalowana. Czyszczenia matrycy (w tym odszumiania) nie można zastosować do stosu GUI po obrocie, odbiciu, korekcji pola płaskiego lub innej zmianie źródła: wczytaj ponownie oryginalne klatki albo wyłącz czyszczenie. Dotyczy to także przywróconych projektów z taką historią źródeł. Wstępnie wyrównanego przetwarzania ROI nie można łączyć z czyszczeniem matrycy; wyjdź z trybu ROI i wyrenderuj cały stos. Ustawienia czyszczenia należą do bieżącej sesji i zapisanego projektu, a nie do globalnych preferencji aplikacji. Przetwarzanie wsadowe i CLI przetwarzają swoje oryginalne dane osobno, wykonując czyszczenie matrycy przed korekcją pola płaskiego i rejestracją. Maski defektów wymagają plików źródłowych o neutralnej orientacji EXIF. Pliki z orientacją, RAW aparatów i źródła, których orientacji nie można ustalić, są odrzucane, ponieważ ich zdekodowane piksele mogą nie odpowiadać współrzędnym matrycy. Używaj obrazów źródłowych i maski w tej samej znanej orientacji pikseli, z neutralnymi metadanymi orientacji. Samo odszumianie nie wymaga maski defektów.
+Czyszczenie matrycy jest opcjonalne: maska defektów naprawia oryginalne klatki we współrzędnych matrycy przed rejestracją, a odszumianie działa raz na scalonej ramce wyjściowej. W aplikacji desktopowej oba znajdują się w oknie **Ustawienia renderowania**; okno przetwarzania wsadowego ma te same elementy sterujące. Wybierz jawną maskę defektów, aby poprawić znane gorące lub martwe piksele; OpenFocus nie wnioskuje maski z obrazów preparatu. Maska musi być jednokanałowym obrazem 8- lub 16-bitowym o wymiarach źródła: zero oznacza brak wpływu, a 1 lub maksymalna wartość kanału oznacza defekty. Sprawdź jej zasięg przed przetwarzaniem. Maski pokrywające więcej niż 10 % kadru oraz defekty bez niezamaskowanego sąsiada są odrzucane. Przechowuj maskę w oryginalnej rozdzielczości i nie wybieraj jej jako obrazu źródłowego. W GUI przy używaniu maski wczytuj klatki źródłowe w pełnej skali; maska nigdy nie jest skalowana. Maski defektów nie można zastosować do stosu GUI po obrocie, odbiciu, korekcji pola płaskiego lub innej zmianie źródła: wczytaj ponownie oryginalne klatki albo usuń maskę. Dotyczy to także przywróconych projektów z taką historią źródeł. Wstępnie wyrównanego przetwarzania ROI nie można łączyć z maską defektów; wyjdź z trybu ROI i wyrenderuj cały stos. Odszumianie działa na scalonej ramce wyjściowej i nie jest zależne od historii źródeł ani trybu ROI. Ustawienia czyszczenia należą do bieżącej sesji i zapisanego projektu, a nie do globalnych preferencji aplikacji. Przetwarzanie wsadowe i CLI przetwarzają swoje oryginalne dane osobno, wykonując naprawę maski przed korekcją pola płaskiego i rejestracją, a odszumianie na scalonej ramce wyjściowej. Maski defektów wymagają plików źródłowych o neutralnej orientacji EXIF. Pliki z orientacją, RAW aparatów i źródła, których orientacji nie można ustalić, są odrzucane, ponieważ ich zdekodowane piksele mogą nie odpowiadać współrzędnym matrycy. Używaj obrazów źródłowych i maski w tej samej znanej orientacji pikseli, z neutralnymi metadanymi orientacji. Samo odszumianie nie wymaga maski defektów.
 
-Opcjonalne odszumianie matrycy jest niezależne od maski defektów i domyślnie wyłączone. Obejrzyj wynik w pełnym rozmiarze, aby ocenić, czy jego wygładzanie pasuje do preparatu. Czyszczenie matrycy zachowuje pliki źródłowe i głębię 8 lub 16 bitów; jest oddzielone od korekcji pola płaskiego. CLI przyjmuje `--defect-mask-path MASK` i `--sensor-denoise`; przepisy i Python API przepisów zapisują te opcje. Przepisy zapisują odcisk maski i odrzucają brakującą lub zmienioną maskę. Czyszczenia w CLI nie można łączyć z przezroczystym wejściem. Przetwarzanie grupowe stosuje czyszczenie do oryginalnych klatek, a nie do pośrednich wyników grup.
+Opcjonalne odszumianie matrycy jest niezależne od maski defektów, domyślnie wyłączone i działa raz na końcowej scalonej ramce po kwantyzacji i przed wyostrzaniem wyniku. Obejrzyj wynik w pełnym rozmiarze, aby ocenić, czy jego wygładzanie pasuje do preparatu. Czyszczenie matrycy zachowuje pliki źródłowe i głębię 8 lub 16 bitów; jest oddzielone od korekcji pola płaskiego. CLI przyjmuje `--defect-mask-path MASK` i `--sensor-denoise`; przepisy i Python API przepisów zapisują te opcje. Przepisy zapisują odcisk maski i odrzucają brakującą lub zmienioną maskę. Czyszczenia w CLI nie można łączyć z przezroczystym wejściem. Przetwarzanie grupowe stosuje naprawę maski do oryginalnych klatek, a odszumianie do scalonego wyjścia, a nie do pośrednich wyników grup.
 
 Przepisy wymagają, aby miejsce wyjściowe znajdowało się poza każdym folderem wejściowym, i odrzucają jawnie wybrane wejście jako wyjście. Wybierz osobne miejsce wyjściowe, aby chronić obrazy źródłowe i nie dołączyć wcześniejszego wyniku przy ponownym uruchomieniu. Ustawienia przetwarzania projektu można ponownie wykorzystać jako szablon lub przepis, nawet jeśli jego źródła zostały przeniesione: **Plik → Zapisz szablon przetwarzania…** zapisuje ustawienia bez ścieżek źródeł, **Plik → Zastosuj szablon przetwarzania…** stosuje je do wczytanego stosu, a `openfocus recipe create --project` zapisuje przepis headless, który nadal wymaga jawnych ścieżek `--input`. Szablony przenoszą flagę odszumiania matrycy, ale nie ścieżkę maski defektów; przepisy przechowują ścieżkę maski i jej odcisk. Otwarcie samego projektu nadal wymaga jego źródeł i zapisanego odniesienia pola płaskiego.
 
@@ -952,7 +952,7 @@ Na przykład dodaj `--align openfocus --alignment-report alignment.json` do poje
 | `--frame-order` | Folder na wejściu: `auto` (domyślnie) porządkuje klatki od bliskich do dalekich według kroków ostrości z EXIF, gdy mają je wszystkie klatki (bracketing ostrości OM SYSTEM zaczyna się w połowie głębi), w przeciwnym razie według nazwy; `name` zawsze według nazwy pliku. Pliki podane jawnie zachowują swoją kolejność |
 | `--sharpen-output` | Stosuje łagodne wyostrzanie do wyniku fuzji (domyślnie wyłączone) |
 | `--defect-mask-path MASK` | Maska defektów we współrzędnych matrycy, naprawiana przed rejestracją |
-| `--sensor-denoise` | Ostrożne odszumianie matrycy przed rejestracją |
+| `--sensor-denoise` | Ostrożne odszumianie matrycy na scalonej ramce wyjściowej |
 | `--kernel, -k` | Tylko dla metod deklarujących `kernel_size` |
 | `--ai-mode {soft,hard}` | Wyjście StackMFF V3: mieszanie ważone prawdopodobieństwami (domyślnie) lub najbardziej prawdopodobna klatka dla każdego piksela |
 | `--threads, -t` | Górny limit wątków roboczych; `0` = automatycznie (domyślnie), wartości dodatnie ograniczają współbieżność |

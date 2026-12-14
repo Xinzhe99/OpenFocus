@@ -1,6 +1,5 @@
 """Bounded OpenFocus C gray reduction and final depth expansion."""
 from operator import index
-from typing import NamedTuple
 import numpy as np
 from llvmlite import ir
 from numba import types
@@ -10,6 +9,7 @@ from core.algorithm_adapters import DEPTH_KERNEL_STARTUP_BYTES
 from core.frame_storage import create_transient_frame
 from core.resource_policy import require_memory
 from fusion_methods._depth_kernel import njit
+from fusion_methods._openfocus_axes import _axis_plan, half_gray_axes
 from fusion_methods._openfocus_execution import cancellation_check, run_bands
 
 _SUPPORT, _BAND_ROWS = np.float32(1.9989999532699585), 128
@@ -23,12 +23,6 @@ _LUT = np.frombuffer(np.array([
     -0.072830573, -0.067312412, -0.061380532, -0.055152260, -0.048744921, -0.042275835, -0.035862334, -0.029621759,
     -0.023671394, -0.018128583, -0.013110672, -0.008734948, -0.005118754, -0.002379417, -0.000634261, -0.000000612,
 ], dtype=np.float32).tobytes(), dtype=np.float32)
-
-class _AxisPlan(NamedTuple):
-    source_length: int
-    indices: np.ndarray
-    weights: np.ndarray
-    counts: np.ndarray
 
 @intrinsic
 def _fma_f32(typing_context, left, right, accumulator):
@@ -77,28 +71,6 @@ def _fill_linear_axis(source_length, indices, weights, counts):
         fraction = np.float32(phase - np.float32(lower))
         indices[position, 0], indices[position, 1] = min(source_length - 1, max(0, lower)), min(source_length - 1, max(0, lower + 1))
         weights[position, 0], weights[position, 1], counts[position] = np.float32(np.float32(1.0) - fraction), fraction, 2
-
-_DEFAULT_FILL_HALF_AXIS, _DEFAULT_FILL_LINEAR_AXIS = _fill_half_axis, _fill_linear_axis
-
-def _axis_plan(source_length, target_length, linear=False):
-    from core._native import load_native
-    taps, fill = (2, _fill_linear_axis) if linear else (8, _fill_half_axis)
-    native = load_native() if (_fill_half_axis is _DEFAULT_FILL_HALF_AXIS and _fill_linear_axis is _DEFAULT_FILL_LINEAR_AXIS) else None
-    use_native = native is not None and hasattr(native, 'of_fill_half_axis') and hasattr(native, 'of_fill_linear_axis')
-    require_memory(2 * target_length * (taps * 12 + 8) + (0 if (use_native or fill.signatures) else DEPTH_KERNEL_STARTUP_BYTES))
-    indices, weights, counts = np.zeros((target_length, taps), dtype=np.int64), np.zeros((target_length, taps), dtype=np.float32), np.empty(target_length, dtype=np.int64)
-    if use_native:
-        (native.of_fill_linear_axis if linear else native.of_fill_half_axis)(int(source_length), indices, weights, counts)
-    else:
-        fill(source_length, indices, weights, counts)
-    return _AxisPlan(source_length, np.frombuffer(indices.tobytes(), dtype=np.int64).reshape(indices.shape),
-                     np.frombuffer(weights.tobytes(), dtype=np.float32).reshape(weights.shape), np.frombuffer(counts.tobytes(), dtype=np.int64))
-
-def half_gray_axes(height, width):
-    height, width = index(height), index(width)
-    if height <= 0 or width <= 0:
-        raise ValueError('Gray source dimensions must be positive')
-    return _axis_plan(height, max(1, height // 2)), _axis_plan(width, max(1, width // 2))
 
 @njit(nogil=True, fastmath=False)
 def _store_code(out, x, accumulator):

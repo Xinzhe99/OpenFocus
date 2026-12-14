@@ -15,10 +15,10 @@ from core.source_frames import materialize_frames, resolve_frame
 from locales import trans
 from ui import styles as ui_styles
 from ui.progress import show_waiting
-from utils import scalebar, show_error_box, show_message_box, show_warning_box
+from utils import _export_guards, scalebar, show_error_box, show_message_box, show_warning_box
 from utils.export_paths import create_stack_directory, frame_export_name
 from utils.file_dialogs import FileDialog
-from utils.frame_pixels import is_qobject_alive, run_pixel_worker, window_unavailable
+from utils.frame_pixels import PixelProgress, is_qobject_alive, run_pixel_worker, window_unavailable
 from utils.image_utils import ImageWriteError, get_imwrite_params, imwrite_auto  # noqa: F401
 from utils.platform_utils import configure_native_worker_stack
 from utils.ui_utils import style_message_box
@@ -175,22 +175,20 @@ class LayeredTiffWorker(QThread):
             _preflight_structure(self.image, self.context, self.icc_profile, cancelled)
             metadata = getattr(self.context, "linear_dng_metadata", None)
             sources = [self.image, *(frame.image for frame in self.context.frames)]
-            developed_bytes = 0
-            if metadata is not None:
-                from core.resource_policy import ResourceLimitError, probe_resources, ram_ceiling, require_memory
+            from core.resource_policy import ResourceLimitError, probe_resources, ram_ceiling, require_memory
 
-                developed_bytes = sum(s.nbytes for s in sources)
-                pixels = self.image.shape[0] * self.image.shape[1]
-                largest = max(s.shape[0] * s.shape[1] for s in sources)
-                layers = pixels * 6 * self.image.dtype.itemsize + sum(
-                    f.image.shape[0] * f.image.shape[1] * 4 * self.image.dtype.itemsize for f in self.context.frames
-                )
-                strips = max(min(128, s.shape[0]) * s.shape[1] * 80 for s in sources)
-                needed = developed_bytes + layers * 8 + largest * 24 + strips + len(self.icc_profile) * 2 + 16 * 1024 * 1024
-                try:
-                    require_memory(needed, user_limit=MAX_WORKING_BYTES)
-                except ResourceLimitError as exc:
-                    raise LayeredExportTooLarge(needed, min(MAX_WORKING_BYTES, ram_ceiling(probe_resources()))) from exc
+            developed_bytes = sum(s.nbytes for s in sources) if metadata is not None else 0
+            pixels = self.image.shape[0] * self.image.shape[1]
+            largest = max(s.shape[0] * s.shape[1] for s in sources)
+            layers = pixels * 6 * self.image.dtype.itemsize + sum(
+                f.image.shape[0] * f.image.shape[1] * 4 * self.image.dtype.itemsize for f in self.context.frames
+            )
+            strips = max(min(128, s.shape[0]) * s.shape[1] * 80 for s in sources)
+            needed = developed_bytes + layers * 8 + largest * 24 + strips + len(self.icc_profile) * 2 + 16 * 1024 * 1024
+            try:
+                require_memory(needed, user_limit=MAX_WORKING_BYTES)
+            except ResourceLimitError as exc:
+                raise LayeredExportTooLarge(needed, min(MAX_WORKING_BYTES, ram_ceiling(probe_resources()))) from exc
 
             image = resolve_frame(self.image, should_cancel=cancelled)
             _cancelled(cancelled)
@@ -1008,13 +1006,15 @@ class ExportManager:
             profile = getattr(render_context, "icc_profile", b"") if render_context is not None else b""
             float32_tiff = selected_filter == tiff32_filter
             wm_exif_meta = watermark.context_exif_meta(window, target="output", record=record) if wm_cfg else None
+            progress = PixelProgress()
 
             def write_result():
                 image, icc = resolve_frame(result_to_save), profile
+                _export_guards.admit_export_pipeline(image, has_scalebar=not baked, has_labels=not baked, has_linear_meta=metadata is not None)
                 if metadata is not None:
                     from utils.image_utils import srgb_icc_profile
                     from utils.linear_dng import develop_linear
-                    image, icc = develop_linear(image, metadata), srgb_icc_profile()
+                    image, icc = develop_linear(image, metadata, should_cancel=lambda: progress.cancelled), srgb_icc_profile()
                 ext = os.path.splitext(file_path)[1].lower()
                 if image.ndim == 3 and image.shape[2] == 4 and ext != ".png":
                     raise ValueError(trans.t("transparent_desktop_unsupported").format(path=file_path))
@@ -1025,18 +1025,15 @@ class ExportManager:
                     )
                 if wm_cfg:
                     image = watermark.burn(image, wm_cfg, exif_meta=wm_exif_meta, value=1)
-                if float32_tiff and ext in (".tif", ".tiff"):
-                    from utils.image_utils import to_normalized_float32
-                    image = to_normalized_float32(image)
                 with log_operation("export_image_write", path=file_path, extension=ext, shape=image.shape, dtype=str(image.dtype)) as op:
-                    written = imwrite_auto(file_path, image, get_imwrite_params(ext), exif=source_exif, icc_profile=icc, strip_exif=strip_exif)
+                    written = imwrite_auto(file_path, image, get_imwrite_params(ext), exif=source_exif, icc_profile=icc, strip_exif=strip_exif, should_cancel=lambda: progress.cancelled, float32_output=float32_tiff and ext in (".tif", ".tiff"))
                     if not written:
                         op.fail()
                     return written
 
             self._safe_export_path(file_path, record.source_paths if record is not None else ())
             started = monotonic()
-            if run_pixel_worker(window, trans.t("action_save"), write_result):
+            if run_pixel_worker(window, trans.t("action_save"), write_result, progress=progress, cancellable=True):
                 _record_telemetry("export_image", "success", frames=[result_to_save])
                 from utils.output_share import notify_saved_path
                 notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))

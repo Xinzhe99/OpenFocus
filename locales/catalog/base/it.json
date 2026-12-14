@@ -313,7 +313,7 @@
   "sensor_source_orientation": "Impossibile usare la maschera con {path}: l’orientamento non è neutro o non è verificabile. Usa immagini orientate come il sensore, con orientamento EXIF neutro e una maschera corrispondente, oppure disattiva la maschera.",
   "sensor_history_unsupported": "La pulizia del sensore non può essere applicata dopo rotazioni, ribaltamenti, correzione flat field o altre modifiche alle sorgenti. Ricarica i fotogrammi originali o disattiva la pulizia.",
   "sensor_roi_unsupported": "La pulizia del sensore non può usare fotogrammi allineati prima della pulizia. Esci dalla modalità ROI ed elabora l’intera pila.",
-  "sensor_settings_scope": "Queste impostazioni valgono per la sessione e i progetti salvati, non per le preferenze globali.",
+  "sensor_settings_scope": "La maschera di difetti ripara i pixel in coordinate del sensore prima dell'allineamento; la riduzione del rumore viene applicata una volta all'immagine fusa. Queste impostazioni valgono per la sessione e i progetti salvati, non per le preferenze globali.",
   "sensor_mask_checking": "Verifica della maschera dei difetti… Attendi.",
   "sensor_mask": "Maschera dei difetti",
   "sensor_mask_none": "Nessuna maschera dei difetti",

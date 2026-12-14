@@ -67,6 +67,19 @@ def _runtime_error_child(connection, cancel_event, request, budget, directory, l
     render_process._render_child(connection, cancel_event, request, budget, directory, language)
 
 
+def _ecc_rejection_child(connection, cancel_event, request, budget, directory, language):
+    from core import workers
+    from core.registration_errors import RejectedAlignmentFrame
+
+    def _ecc_reject(*_args, **_kwargs):
+        cause = cv2.error('OpenCV(4.10.0) error: (modules/imgproc/src/template.cpp, 6167)')
+        cause.code = cv2.Error.StsNoConv
+        raise RejectedAlignmentFrame('ECC', 11, 'ECC failed to converge') from cause
+
+    workers._align_ordered = _ecc_reject
+    render_process._render_child(connection, cancel_event, request, budget, directory, language)
+
+
 def _transport_failure_child(connection, cancel_event, request, budget, directory, language, *, operation):
     fail = lambda *_a, **_kw: (_ for _ in ()).throw(ValueError("private transfer detail"))
     setattr(render_process.FrameDecoder if operation == "decode" else render_process.FrameEncoder, operation, fail)
@@ -376,12 +389,13 @@ def test_child_setup_legacy_rejection_packets_and_exchange_filtering(monkeypatch
             m.setattr(render_process.storage, "observe_temp_files", lambda _cb: nullcontext())
             m.setattr(render_process, "FrameDecoder", Decoder)
             c1 = Conn()
-            render_process._render_child(c1, Event(), ValueError("private path"), None, None, "en")
+            render_process._render_child(c1, Event(), ValueError("private detail C:\\vault\\frame.tif"), None, None, "en")
             (k, msg, st, meta, det), = c1.messages
-            assert (k, msg, st, meta) == ("error", "private path", None, ("value", "child_setup_or_transfer", "prepare"))
+            assert (k, msg, st, meta) == ("error", "private detail C:\\vault\\frame.tif", None,
+                                          ("value", "child_setup_or_transfer", "prepare"))
             error = det["error"]
             assert error["kind"] == "ValueError" and error["stack"][0]["file"] == "render_process.py"
-            assert "private path" not in repr(det)
+            assert "message" not in error and "vault" not in repr(det)
             c2 = Conn()
             render_process._render_child(c2, Event(), RegistrationCancelled(), None, None, "en")
             assert c2.messages == [("error", "CANCELLED: render cancelled", None, None)]
@@ -439,6 +453,87 @@ def test_worker_error_reports_original_stack_through_ipc(qapp, scratch, monkeypa
     assert [(f["file"], f["function"]) for f in fields["error"]["stack"]] == [("workers.py", "run"), ("workers.py", "_run_admitted")]
     assert all(type(line) is int and line > 0 for line in fields["error"]["stack_lines"])
     assert "synthetic/source.tif" not in json.dumps(fields)
+
+
+def test_ecc_rejection_reports_qualified_kind_message_cause_and_stack(qapp, scratch, monkeypatch, caplog):
+    _setup_openfocus_caplog(caplog, monkeypatch)
+    monkeypatch.setattr(render_process, "_render_child", _ecc_rejection_child)
+    worker = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False, alignment="ecc")
+    results, errors = _start(worker)
+    _wait(worker, qapp)
+    assert not results and errors == ["ECC alignment failed at frame 12: ECC failed to converge"]
+    fields = _child_evidence(caplog)
+    assert (fields["error_category"], fields["error_origin"], fields["render_stage"]) == (
+        "value", "child_worker", "align")
+    error = fields["error"]
+    assert error["kind"] == "core.registration_errors.RejectedAlignmentFrame"
+    assert "message" not in error
+    assert error["cause"] == {"kind": "cv2.error", "code": cv2.Error.StsNoConv}
+    assert [(f["file"], f["function"]) for f in error["stack"]] == [
+        ("workers.py", "run"), ("workers.py", "_run_admitted"), ("workers.py", "_run_admitted_body"),
+        ("workers.py", "_prepare_render_sources"), ("workers.py", "_execute_alignment_with_report"),
+        ("workers.py", "_run_registration")]
+
+
+def test_safe_exception_bounds_names_messages_and_causes():
+    from utils import report_bundle
+    frames = [("core/workers.py", 802, "_run_admitted")]
+    assert report_bundle._exception_name("core.registration_errors.RejectedAlignmentFrame") == \
+        "core.registration_errors.RejectedAlignmentFrame"
+    assert report_bundle._exception_name("cv2.error") == "cv2.error"
+    assert report_bundle._exception_name("ValueError") == "ValueError"
+    assert report_bundle._exception_name("core.resource_policy.ResourceLimitError") == "ResourceLimitError"
+    assert report_bundle._exception_name("a b") is None
+    assert report_bundle._exception_name("core/a") is None
+    assert report_bundle._exception_name("x" * 65) is None
+    assert report_bundle._exception_name(123) is None
+    assert report_bundle._safe_error_message("bad C:\\vault\\f.tif at frame 12 of 23") == "bad <path> at frame 12 of 23"
+    assert report_bundle._safe_error_message(
+        "0x7ff6abcde123 281474976710656 3f2504e0-4f89-11d3-9a0c-0305e82c3301 kept 12") == "kept 12"
+    assert report_bundle._safe_error_message("synthetic/source.tif relative") == "<path> relative"
+    assert len(report_bundle._safe_error_message("w " * 300)) == 200
+    assert "message" not in report_bundle.safe_exception("ValueError", frames, message="private detail")
+    assert "message" not in report_bundle.safe_exception("ValueError", frames)
+    assert "message" not in report_bundle.safe_exception("ValueError", frames, message=123)
+    once = report_bundle._safe_error_message("private detail <path> synthetic")
+    assert report_bundle._safe_error_message(once) == once
+    safe = report_bundle.safe_exception("core.registration_errors.RejectedAlignmentFrame", frames,
+                                        cause={"kind": "cv2.error", "code": -7})
+    assert safe["cause"] == {"kind": "cv2.error", "code": -7}
+    safe = report_bundle.safe_exception("ValueError", frames, cause={"kind": "cv2.error", "code": "x"})
+    assert safe["cause"] == {"kind": "cv2.error"}
+    assert "cause" not in report_bundle.safe_exception("ValueError", frames, cause={"kind": "x/y", "code": 3})
+    assert report_bundle.safe_exception("ValueError", frames, cause={"kind": "cv2.error", "code": True})["cause"] == {
+        "kind": "cv2.error"}
+    assert "cause" not in report_bundle.safe_exception("ValueError", frames, cause=None)
+    assert "cause" not in report_bundle.safe_exception("ValueError", frames, cause=[1])
+    wide = report_bundle.safe_exception("RuntimeError", [("core/workers.py", 700 + index, "run") for index in range(13)])
+    assert wide["stack_lines"][0] == 701 and len(wide["stack_lines"]) == 12
+    evidence = report_bundle._safe_child_failure({
+        "error_category": "value", "error_origin": "child_worker", "render_stage": "align",
+        "error": {"kind": "core.registration_errors.RejectedAlignmentFrame", "stack_lines": [802],
+                  "stack": [{"file": "workers.py", "line": 802, "function": "_run_admitted"}],
+                  "message": "ECC alignment failed at frame 12: ECC failed to converge",
+                  "cause": {"kind": "cv2.error", "code": -7}}})
+    assert "message" not in evidence["error"]
+    assert evidence["error"]["cause"] == {"kind": "cv2.error", "code": -7}
+
+
+def test_validated_error_passes_and_bounds_message_and_cause():
+    good = {"kind": "core.registration_errors.RejectedAlignmentFrame", "stack_lines": [802, 2218],
+            "stack": [{"file": "workers.py", "line": 802, "function": "_run_admitted"},
+                      {"file": "registration.py", "line": 2218, "function": "_compute_pair_transform"}],
+            "message": "ECC alignment failed at frame 12: ECC failed to converge",
+            "cause": {"kind": "cv2.error", "code": -7}}
+    safe = render_process._validated_error(good)
+    assert safe["kind"] == good["kind"] and "message" not in safe
+    assert safe["cause"] == good["cause"] and safe["stack"] == good["stack"]
+    legacy = {"kind": "RuntimeError", "stack_lines": [4],
+              "stack": [{"file": "workers.py", "line": 4, "function": "run"}]}
+    assert render_process._validated_error(legacy) == legacy
+    malformed = dict(good, message=12345, cause={"kind": "x/y", "code": True})
+    safe = render_process._validated_error(malformed)
+    assert safe["kind"] == good["kind"] and "message" not in safe and "cause" not in safe
 
 
 def test_child_diagnostics_distinguish_request_decode_from_result_encode(qapp, scratch, monkeypatch, caplog):
@@ -1285,6 +1380,7 @@ def test_persistent_render_v4_cuda_warm_tracks_child_idle_and_expires(tmp_path, 
     monkeypatch.setattr(resource_policy, "probe_memory", lambda: None)
     monkeypatch.setattr(resource_policy, "ram_budget", lambda _: 1024**3)
     monkeypatch.setattr(render_process.storage, "capture_scratch", lambda: None)
+    monkeypatch.setattr(render_process.storage, "_storage_directory", None)
     monkeypatch.setattr(render_process.FrameEncoder, "encode", lambda _s, _p: b"encoded")
     monkeypatch.setattr(render_process.FrameEncoder, "close", lambda _s, unlink=True: None)
     monkeypatch.setattr(render_process.FrameDecoder, "decode", lambda _s, _r: {"result": np.zeros((2, 2, 3), np.uint8)})

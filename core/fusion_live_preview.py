@@ -9,6 +9,7 @@ _MIN_EMIT_INTERVAL = 0.25
 PREVIEW_MODE_FRAMES = 0
 PREVIEW_MODE_BLEND = 1
 PREVIEW_MODE_TILES = 2
+PREVIEW_MODE_RGB = 3
 _LOG = get_logger(__name__)
 
 def preview_shape(height, width):
@@ -33,8 +34,32 @@ def _quantize_u8(gray):
     np.rint(gray, out=gray)
     return gray.astype(np.uint8)
 
+def _rgb_sample(image):
+    """Point-sample a partial fusion result into a bounded u8 RGB plane."""
+    arr = np.asarray(image)
+    if arr.ndim == 2:
+        arr = arr[:, :, None]
+    if max(arr.shape[:2]) > LIVE_PREVIEW_EDGE:
+        arr = arr[_sample_axes(*arr.shape[:2])]
+    channels = arr.shape[2]
+    if channels == 1:
+        arr = np.repeat(arr, 3, axis=2)
+    elif channels > 3:
+        arr = arr[:, :, :3]
+    if arr.dtype == np.uint8:
+        small = arr
+    elif arr.dtype == np.uint16:
+        small = (arr >> 8).astype(np.uint8)
+    else:
+        floats = np.asarray(arr, np.float32)
+        factor = np.float32(255.0) if floats.max(initial=0.0) <= 1.0 else np.float32(255.0 / 65535.0)
+        small = _quantize_u8(np.clip(floats * factor, 0.0, 255.0))
+    return np.ascontiguousarray(small)
+
 class LiveFusionPreview:
     """Publish bounded grayscale maps with a fixed scale across the stack."""
+
+    publishes_rgb = True
 
     def __init__(self, sink):
         self._sink = sink
@@ -79,6 +104,18 @@ class LiveFusionPreview:
         except MemoryError:
             self.unavailable()
 
+    def show_rgb(self, image, index, total):
+        """Publish the current partial fusion result as a small RGB preview."""
+        if not self.publishes_rgb or image is None or not self.ready():
+            return False
+        try:
+            small = _rgb_sample(image)
+        except MemoryError:
+            self.unavailable()
+            return False
+        self._publish(small, index, total, blending=PREVIEW_MODE_RGB)
+        return True
+
     def show_blend(self, depth, index, total):
         """Reveal the layer shades as reconstruction reaches each pixel."""
         if not self.ready() or index <= self._blend_seen:
@@ -122,6 +159,8 @@ class LiveFusionPreview:
 
 class TileLivePreview(LiveFusionPreview):
     """Capture the latest bounded preview map for a single fusion tile."""
+
+    publishes_rgb = False
 
     def __init__(self) -> None:
         super().__init__(self._capture)

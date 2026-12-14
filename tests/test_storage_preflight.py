@@ -321,6 +321,63 @@ def test_estimate_follows_the_pipeline_materialization_rules(tmp_path, monkeypat
     assert sorted(source_paths) == sorted(paths)
 
 
+@pytest.mark.parametrize('algorithm', ['openfocus_a', 'openfocus_b', 'openfocus_c'])
+@pytest.mark.parametrize('alignment', ['none', 'openfocus'])
+def test_deep_stack_scratch_estimate_is_independent_of_source_count(algorithm, alignment):
+    from core.source_frames import SourceFrame
+    from core.storage_preflight import render_storage_estimate
+
+    frames = [SourceFrame(path=f'frame{i}.tif', page=0, shape=(4320, 7680, 3), dtype=np.dtype(np.uint16),
+                          preview=None, fingerprint=(0,), scale=1., orientation=1) for i in range(500)]
+    options = dict(algorithm=algorithm, alignment=alignment, exposure_match=True, transfer_request=True)
+    small = render_storage_estimate(frames[:8], **options)
+    assert small[2] >= sum(frame.nbytes for frame in frames[:8])
+    for count in (100, 300, 500):
+        minimum, expected, optional, paths = render_storage_estimate(frames[:count], **options)
+        assert minimum == optional == 0
+        assert 0 < expected < 10 * frames[0].nbytes
+        assert set(paths) == {f.path for f in frames[:count]}
+    if algorithm == 'openfocus_b':
+        tiled = render_storage_estimate(frames, tile_threshold=1024, **options)
+        assert tiled[2] >= sum(frame.nbytes for frame in frames)
+
+
+@pytest.mark.parametrize('entry', ['cli', 'desktop'])
+def test_deep_render_does_not_retain_decoded_pixels_before_fusion(tmp_path, monkeypatch, entry):
+    from core import cli, frame_resolution_cache as cache, source_frames
+    from utils.image_utils import imwrite_auto
+
+    pixels = np.arange(16 * 24 * 3, dtype=np.uint16).reshape(16, 24, 3)
+    frames = []
+    for i in range(3):
+        path = str(tmp_path / f'frame{i}.png')
+        assert imwrite_auto(path, pixels + i)
+        frames.append(source_frames.scan_source(path, header_only=True)[0])
+    monkeypatch.setattr(cache, 'NATIVE_PREPARED_FRAME_LIMIT_BYTES', 2 * pixels.nbytes)
+
+    def consume():
+        source_frames.select_frame_scratch(frames)
+        for i, frame in enumerate(frames):
+            np.testing.assert_array_equal(source_frames.resolve_frame(frame), pixels + i)
+            assert cache.current().get(frame) is None
+
+    with frame_storage.scratch_directory():
+        if entry == 'desktop':
+            from core.workers import RenderWorker
+            worker = RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus', use_gpu=False)
+            monkeypatch.setattr(worker, '_run_admitted_body', consume)
+            worker._run_admitted()
+        else:
+            args = cli.build_parser().parse_args(['-i', str(tmp_path), '-o', str(tmp_path / 'out.tif')])
+            monkeypatch.setattr(cli, '_fuse_stack_admitted_body', lambda images, args: consume())
+            cli._fuse_stack_admitted(frames, args)
+    assert cache.current() is None
+    with cache.render_scope(frames) as scope:
+        source_frames.select_frame_scratch(frames)
+        source_frames.resolve_frame(frames[0])
+        np.testing.assert_array_equal(scope.get(frames[0]), pixels)
+
+
 def test_preflight_counts_only_unmapped_retained_pixels(tmp_path, monkeypatch):
     from dataclasses import replace
     from core import source_frames, storage_preflight

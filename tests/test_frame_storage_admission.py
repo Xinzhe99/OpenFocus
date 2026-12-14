@@ -38,7 +38,7 @@ from core.source_frames import (
     scan_source,
     store_preview,
 )
-from fusion_methods import _openfocus_gpu
+from fusion_methods import _frame_prefetch
 from tests._support import wait_until
 from utils.image_utils import imwrite_auto
 
@@ -1588,7 +1588,7 @@ def test_frame_passes_hint_the_next_mapped_frame(tmp_path, monkeypatch, prefetch
     hinted = []
     monkeypatch.setattr(frame_storage, 'read_ahead', lambda image: hinted.append(image) or True)
     kwargs = dict(enabled=True, max_in_flight=1) if prefetch else dict(enabled=False)
-    seen = [(index, len(hinted)) for index, _ in _openfocus_gpu._iter_prefetched(items, lambda i, _it, _c: i, **kwargs)]
+    seen = [(index, len(hinted)) for index, _ in _frame_prefetch._iter_prefetched(items, lambda i, _it, _c: i, **kwargs)]
     assert seen == [(0, 0), (1, 1), (2, 2), (3, 2)]
     assert hinted[0] is frames[2] and hinted[1] is frames[3]
 
@@ -1598,5 +1598,85 @@ def test_a_failed_hint_never_stops_a_pass(tmp_path, monkeypatch):
               for index in range(3)]
     monkeypatch.setattr(frame_storage, 'read_ahead',
                         lambda _image: (_ for _ in ()).throw(AttributeError('hint failed')))
-    got = list(_openfocus_gpu._iter_prefetched(frames, lambda index, _item, _c: index, enabled=False))
+    got = list(_frame_prefetch._iter_prefetched(frames, lambda index, _item, _c: index, enabled=False))
     assert got == [(0, 0), (1, 1), (2, 2)]
+
+
+def test_read_ahead_is_safe_for_mapped_frames(mapped, monkeypatch):
+    """L6b: read_ahead never raises for a mapped frame on any platform. POSIX
+    queues a fadvise hint; Windows issues a PrefetchVirtualMemory hint."""
+    _path, array = mapped
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 2 * array.nbytes)
+    assert frame_storage.read_ahead(array) in (True, False)
+    assert frame_storage.read_ahead(np.zeros((40, 30, 3), np.uint16)) is False
+
+
+@pytest.mark.skipif(not hasattr(__import__('ctypes'), 'WinDLL'), reason='ctypes.WinDLL is Windows-only')
+def test_prefetch_windows_swallows_a_missing_api(mapped, monkeypatch):
+    """L6b: a kernel32 without PrefetchVirtualMemory (or any call failure)
+    degrades to False instead of raising."""
+    import ctypes
+
+    _path, array = mapped
+
+    class _NoPrefetch:
+        def GetCurrentProcess(self):
+            return None
+
+    monkeypatch.setattr(ctypes, 'WinDLL', lambda *_a, **_k: _NoPrefetch())
+    assert frame_storage._prefetch_windows(array, ('f', 0, array.nbytes)) is False
+
+
+@pytest.mark.skipif(not hasattr(__import__('ctypes'), 'WinDLL'), reason='ctypes.WinDLL is Windows-only')
+def test_prefetch_windows_hints_the_real_mapping(mapped):
+    """L6b: on Windows the real PrefetchVirtualMemory call succeeds for the
+    mapped frame and for a negative-stride view of it."""
+    _path, array = mapped
+    assert frame_storage._prefetch_windows(array, ('f', 0, array.nbytes)) is True
+    assert frame_storage._prefetch_windows(array[::-1], ('f', 0, array.nbytes)) is True
+
+
+def test_remove_defers_windows_lock_and_retries(monkeypatch):
+    attempts = []
+
+    def fake_unlink(path):
+        attempts.append(path)
+        if path == 'locked' and attempts.count('locked') == 1:
+            raise PermissionError(13, 'mapping still open')
+
+    monkeypatch.setattr(frame_storage.os, 'unlink', fake_unlink)
+    frame_storage._deferred_removals.clear()
+    frame_storage._remove('locked')
+    assert frame_storage._deferred_removals == {'locked'}
+    frame_storage._remove('free')
+    assert frame_storage._deferred_removals == set()
+    assert attempts == ['locked', 'locked', 'free']
+    frame_storage._deferred_removals.clear()
+
+
+def test_prefetch_macos_sends_bounded_rdadvise(monkeypatch):
+    import struct
+    import types
+    calls = []
+
+    def fake_fcntl(fd, command, arg):
+        calls.append((fd, command, arg))
+        return 0
+
+    fake = types.ModuleType('fcntl')
+    fake.F_RDADVISE = 42
+    fake.fcntl = fake_fcntl
+    monkeypatch.setitem(sys.modules, 'fcntl', fake)
+    monkeypatch.setattr(frame_storage.os, 'open', lambda *_args: 7)
+    monkeypatch.setattr(frame_storage.os, 'close', lambda _fd: None)
+
+    assert frame_storage._prefetch_macos(('/tmp/x.bin', 4096, 1 << 20)) is True
+    assert calls[0] == (7, 42, struct.pack('qi', 4096, 1 << 20))
+    assert frame_storage._prefetch_macos(('/tmp/x.bin', 0, 1 << 40)) is True
+    assert struct.unpack('qi', calls[1][2])[1] == 0x7FFFFFFF
+
+    def failing(*_args):
+        raise OSError(5, 'io')
+
+    fake.fcntl = failing
+    assert frame_storage._prefetch_macos(('/tmp/x.bin', 0, 1)) is False

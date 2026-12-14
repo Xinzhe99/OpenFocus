@@ -16,7 +16,7 @@ from PyQt6.QtCore import QSettings
 from controllers.render_manager import RenderManager
 from core.image_loader import ImageStackLoader
 from core.render_process import RenderProcessWorker
-from core.workers import BatchImportWorker, RenderWorker, StackLoadWorker
+from core.workers import BatchImportWorker, BatchWorker, RenderWorker, StackLoadWorker
 from ui import report_retry
 from utils import logging_setup
 from utils.image_utils import imwrite_auto
@@ -378,5 +378,44 @@ def test_unreadable_batch_thumbnail_reports_only_when_folder_fails(
     if has_readable_image:
         assert auto_report_harness.pending() == []
     else:
-        _, _, params = _assert_report(auto_report_harness)
+        _, bundle, params = _assert_report(auto_report_harness)
         assert params["load_outcome"] == "preview_failed"
+        assert params["file_count"] == 1
+        assert "message" not in bundle["error.json"]
+
+
+def test_empty_folder_thumbnail_import_reports_no_supported_files_with_counts(tmp_path, auto_report_harness):
+    folder = tmp_path / "private_batch_empty_thumbs"
+    folder.mkdir()
+    worker = BatchImportWorker("thumbnails", folder_paths=[str(folder)], thread_count=1)
+    results = []
+    worker.folders_loaded.connect(results.extend)
+    worker.run()
+
+    assert results == [(str(folder), None)]
+    _, _, params = _assert_report(
+        auto_report_harness, kind="StackLoadError", outcome="no_supported_files",
+        failed_event="batch_import.failed", secret=folder.name)
+    assert params["load_outcome"] == "no_supported_files"
+    assert params["file_count"] == 0
+    assert params["failed_count"] == 1
+
+
+def test_batch_folder_load_failure_report_retains_message_and_outcome(tmp_path, auto_report_harness):
+    folder = tmp_path / "private_batch_broken"
+    folder.mkdir()
+    (folder / "01_corrupt.png").write_bytes(b"not a valid image")
+    worker = BatchWorker([str(folder)], "custom", str(tmp_path / "out"),
+                         {"format": "png", "fusion_method": "none", "reg_methods": []},
+                         use_gpu=False, thread_count=1)
+    results = []
+    worker.finished.connect(results.append)
+    worker.run()
+
+    assert [task["status"] for task in results[0]["tasks"]] == ["failed"]
+    _, bundle, params = _assert_report(
+        auto_report_harness, kind="ValueError", failed_event="batch_folder.failed",
+        secret=folder.name)
+    assert params["load_outcome"] == "no_images_loaded"
+    assert params["failed_count"] == 1
+    assert "message" not in bundle["error.json"]

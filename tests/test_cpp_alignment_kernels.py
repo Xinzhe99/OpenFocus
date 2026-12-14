@@ -21,7 +21,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _disable_native(monkeypatch):
-    monkeypatch.setattr(native_mod, "load_native", lambda: None)
+    monkeypatch.setattr(ak, "load_native", lambda: None)
 
 
 def _run_py_subprocess(code):
@@ -163,6 +163,27 @@ def test_warp_alignment_float_and_region_parity(monkeypatch, dtype, shape):
         return res
 
     _assert_cpp_matches_fallback(monkeypatch, run)
+
+
+@pytest.mark.parametrize('shape', [(5, 5), (97, 126), (184, 257), (513, 767)])
+def test_refinement_strided_edges_and_subpixel_gradients(monkeypatch, shape):
+    from core import openfocus_alignment as alignment
+
+    if not hasattr(ak.load_native(), 'of_align_sample_gradient'):
+        pytest.skip('Native alignment refinement unavailable')
+    h, w = shape
+    rng = np.random.default_rng(842)
+    src = rng.integers(0, 65536, (h, w * 2), dtype=np.uint16)[::-1, ::2]
+    src[:3, :3] = 65535
+    x = rng.uniform(0, w, 513).astype(np.float32)
+    y = rng.uniform(0, h, 513).astype(np.float32)
+    x[:6] = [-1., 0., 1.5, w - 1., w - .125, w]
+    y[:6] = [0., 0., .25, h - 1., h - .125, h]
+    blurred = alignment._blur5(src)
+    sampled = alignment._sample5(src, x, y)
+    _disable_native(monkeypatch)
+    np.testing.assert_array_equal(blurred, alignment._blur5(src))
+    np.testing.assert_array_equal(sampled, alignment._sample5(src, x, y))
 
 
 def test_scoring_refine_and_perspective_parity(monkeypatch):

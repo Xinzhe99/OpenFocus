@@ -31,8 +31,6 @@ _DEPTH_HOOKS = (
     )),
     ('fusion_methods._openfocus_resample', (
         ('_resample_rows', '_DEFAULT_RESAMPLE_ROWS'),
-        ('_fill_half_axis', '_DEFAULT_FILL_HALF_AXIS'),
-        ('_fill_linear_axis', '_DEFAULT_FILL_LINEAR_AXIS'),
     )),
 )
 
@@ -96,15 +94,10 @@ def _depth_native_hooks_default():
     return True
 
 
-def _native_axis_plan_i32(native, source_length, target_length, linear=False):
-    taps = 2 if linear else 8
-    indices_i64 = np.zeros((target_length, taps), dtype=np.int64)
-    weights = np.zeros((target_length, taps), dtype=np.float32)
-    counts_i64 = np.empty(target_length, dtype=np.int64)
-    (native.of_fill_linear_axis if linear else native.of_fill_half_axis)(
-        int(source_length), indices_i64, weights, counts_i64)
-    return (np.ascontiguousarray(indices_i64, dtype=np.int32),
-            weights, np.ascontiguousarray(counts_i64, dtype=np.int32))
+def _native_axis_plan_i32(source_length, target_length, linear=False):
+    from fusion_methods._openfocus_axes import _axis_plan
+    plan = _axis_plan(source_length, target_length, linear)
+    return plan.indices.astype(np.int32), plan.weights, plan.counts.astype(np.int32)
 
 
 def _codes_to_depth(codes, step, cancel):
@@ -182,8 +175,8 @@ def _fast_depth_map_half_native(
     workers = _frame_pass_workers(frames, None, 'openfocus_b', thread_count, activity_only=True)
     job = _current.get()
     n_threads = max(1, int(job.workers if (job is not None and job.row_mode) else workers))
-    v_half = _native_axis_plan_i32(native, gh, hh, linear=False)
-    h_half = _native_axis_plan_i32(native, gw, hw, linear=False)
+    v_half = _native_axis_plan_i32(gh, hh)
+    h_half = _native_axis_plan_i32(gw, hw)
 
     fine_parameter, coarse_parameter = _depth_radii(kernel_size)
     extent = np.float32(max(hh, hw))
@@ -221,7 +214,7 @@ def _fast_depth_map_half_native(
         with frame_region(pixels) as source:
             native.of_b_prepare_half_and_detail(
                 _as_nd(source), half_buf, det_target, *v_half, *h_half, int(src_scale), n_threads)
-        del pixels
+        del pixels, source
         cancel()
         native.of_b_activity_and_select(
             half_buf, best_nd if first else work_buf, det_target, best_nd, depth_nd, votes_nd,
@@ -263,8 +256,8 @@ def _fast_depth_map_half_native(
     cancel()
     full_depth = create_frame((gh, gw), np.uint16)
     native.of_resample_u16_parallel(
-        depth_nd, _as_nd(full_depth), *_native_axis_plan_i32(native, hh, gh, linear=True),
-        *_native_axis_plan_i32(native, hw, gw, linear=True), n_threads)
+        depth_nd, _as_nd(full_depth), *_native_axis_plan_i32(hh, gh, linear=True),
+        *_native_axis_plan_i32(hw, gw, linear=True), n_threads)
     del depth, depth_nd
     return _finish_depth_output(full_depth, step, cancel, gpu, device_callback, return_codes)
 
@@ -433,7 +426,7 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
     shape = frames[0].shape[:2] if img_resize is None else (int(img_resize[1]), int(img_resize[0]))
     axes = None
     if half_resolution:
-        from fusion_methods._openfocus_resample import half_gray_axes
+        from fusion_methods._openfocus_axes import half_gray_axes
         axes = half_gray_axes(*shape)
     fine_parameter, coarse_parameter = _depth_radii(kernel_size)
 

@@ -2407,6 +2407,7 @@ void of_a_process_frame_cpp(
     const ArrayView& laplacians,
     int32_t* coarse_scratch,
     int levels,
+    int last_weight,
     const ArrayView& best,
     const ArrayView& output,
     const ArrayView& background,
@@ -2500,6 +2501,12 @@ void of_a_process_frame_cpp(
             const int lap_threads = (ch * cw >= 262144) ? threads : 1;
             parallel_bands(ch, 128, lap_threads, [&](int64_t s, int64_t e) {
                 of_burt_laplacian_rows_cpp(cur_view, red_view, lap_view, s, e);
+                if (lv == levels - 1 && last_weight != 2048) {
+                    auto* lap = static_cast<int32_t*>(lap_view.data);
+                    for (int64_t i = s * cw; i < e * cw; ++i) {
+                        lap[i] = (lap[i] * last_weight + 1024) >> 11;
+                    }
+                }
             });
 
             lap_offset += ch * cw;

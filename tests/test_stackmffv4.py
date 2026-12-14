@@ -323,11 +323,11 @@ def test_v4_cuda_target_block_and_needs_tiles_admission(monkeypatch):
 
     snap_cuda = policy.ResourceSnapshot(
         available_ram=16 * 1024**3, total_ram=32 * 1024**3,
-        free_vram=6 * 1024**3, total_vram=8 * 1024**3, device_kind="TORCH_CUDA",
+        free_vram=64 * 1024**3, total_vram=64 * 1024**3, device_kind="TORCH_CUDA",
     )
     snap_dml = policy.ResourceSnapshot(
         available_ram=16 * 1024**3, total_ram=32 * 1024**3,
-        free_vram=6 * 1024**3, total_vram=8 * 1024**3, device_kind="DIRECTML",
+        free_vram=64 * 1024**3, total_vram=64 * 1024**3, device_kind="DIRECTML",
     )
     monkeypatch.setattr(policy, "probe_resources", lambda dev="CPU": snap_cuda if dev == "TORCH_CUDA" else snap_dml)
 
@@ -339,7 +339,8 @@ def test_v4_cuda_target_block_and_needs_tiles_admission(monkeypatch):
     ] * 30
     assert stackmffv4_needs_tiles(coral_frames, 2048, device="TORCH_CUDA") is False
     assert stackmffv4_needs_tiles(coral_frames, 2048, device="DIRECTML") is True
-    assert stackmffv4_needs_tiles(uhd_frames, 2048, device="TORCH_CUDA") is True
+    # UHD fits the O(1)-VRAM native streaming path, so CUDA keeps whole frames.
+    assert stackmffv4_needs_tiles(uhd_frames, 2048, device="TORCH_CUDA") is False
 
 
 def test_can_use_v4_gpu_direct_respects_monkeypatched_hooks(monkeypatch):

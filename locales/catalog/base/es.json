@@ -313,7 +313,7 @@
   "sensor_source_orientation": "No se puede usar la máscara de defectos con {path}: su orientación no es neutra o no se puede comprobar. Usa imágenes en orientación del sensor con orientación EXIF neutra y una máscara correspondiente, o desactiva la máscara.",
   "sensor_history_unsupported": "La limpieza del sensor no se puede aplicar tras girar, voltear, corregir el campo plano o modificar las imágenes de origen. Vuelve a cargar los fotogramas originales o desactiva la limpieza.",
   "sensor_roi_unsupported": "La limpieza del sensor no puede usar fotogramas alineados antes de la limpieza. Sal del modo ROI y procesa toda la pila.",
-  "sensor_settings_scope": "Estas opciones se aplican a la sesión y a los proyectos guardados, no a las preferencias globales.",
+  "sensor_settings_scope": "La máscara de defectos repara píxeles en coordenadas del sensor antes del registro; la reducción de ruido se aplica una vez al fotograma fusionado. Estas opciones se aplican a la sesión y a los proyectos guardados, no a las preferencias globales.",
   "sensor_mask_checking": "Comprobando la máscara de defectos… Espera.",
   "sensor_mask": "Máscara de defectos",
   "sensor_mask_none": "Sin máscara de defectos",

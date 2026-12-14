@@ -250,9 +250,8 @@ class AdvancedSettingsDialog(QDialog):
         root.addLayout(footer_row)
         ok_btn.setDefault(True)
         self.tabs.currentChanged.connect(self._on_tab_changed)
-        for sig in (self.manual_tile_disclosure.toggled, self.sensor_cleanup_disclosure.toggled,
-                    self.registration_options_disclosure.toggled, self.ecc_registration_disclosure.toggled,
-                    self.chk_ask_scale.toggled):
+        for sig in (self.manual_tile_disclosure.toggled, self.registration_options_disclosure.toggled,
+                    self.ecc_registration_disclosure.toggled, self.chk_ask_scale.toggled):
             sig.connect(self._fit_page)
         self.settings_search.textChanged.connect(self._refresh_filter)
         self.chk_ask_scale.toggled.connect(self._refresh_active_filter)
@@ -688,12 +687,6 @@ class AdvancedSettingsDialog(QDialog):
             sig.connect(update_tile_controls)
         update_tile_controls()
 
-        from ui.sensor_cleanup import SensorCleanupControls
-        self.sensor_cleanup = SensorCleanupControls(getattr(w, "defect_mask_path", ""), getattr(w, "sensor_denoise", False))
-        self.sensor_cleanup_disclosure = _disclosure(page_lay, trans.t("sensor_section"), "sensor_cleanup_disclosure", self.sensor_cleanup)
-        register_help_target(self.sensor_cleanup_disclosure, "sensor_cleanup")
-        self.finished.connect(lambda _result: self.sensor_cleanup.stop_inspection())
-
     def _build_registration(self, page_lay):
         from ui.algorithm_combo import alignment_label
 
@@ -730,8 +723,11 @@ class AdvancedSettingsDialog(QDialog):
         self._sync_legacy_registration_controls()
         self.chk_legacy_features.toggled.connect(self._sync_legacy_registration_controls)
 
+    def _openfocus_registration_unlocked(self):
+        return (not get_registration("openfocus").legacy) or self.chk_legacy_features.isChecked()
+
     def _sync_legacy_registration_controls(self, *_args):
-        enabled = self.chk_legacy_features.isChecked()
+        enabled = self._openfocus_registration_unlocked()
         self.registration_options_disclosure.setEnabled(enabled)
         self.openfocus_registration_panel.setEnabled(enabled)
         self.registration_options_disclosure.setToolTip("" if enabled else trans.t("legacy_alignment_locked_hint"))
@@ -1170,7 +1166,7 @@ class AdvancedSettingsDialog(QDialog):
     def _show_error(self, message, field):
         self.settings_search.clear()
         for panel, disclosure in (
-            (self.manual_tile_panel, self.manual_tile_disclosure), (self.sensor_cleanup, self.sensor_cleanup_disclosure),
+            (self.manual_tile_panel, self.manual_tile_disclosure),
             (self.ecc_registration_panel, self.ecc_registration_disclosure),
             (self.openfocus_registration_panel, self.registration_options_disclosure),
         ):
@@ -1189,10 +1185,7 @@ class AdvancedSettingsDialog(QDialog):
         field.setFocus()
 
     def _field_values(self):
-        values = {
-            "defect_mask_path": self.sensor_cleanup.path.text().strip(),
-            "sensor_denoise": self.sensor_cleanup.denoise.isChecked(),
-        }
+        values = {}
         for key, attr, kind in _FIELD_SPECS:
             w = getattr(self, attr)
             values[key] = (w.isChecked() if kind == "chk" else w.currentData() if kind == "combo" else
@@ -1206,7 +1199,7 @@ class AdvancedSettingsDialog(QDialog):
         spins.extend(self.ecc_registration_panel.editors.values())
         if self._is_gallery_tab_visible():
             spins.extend([self.spin_danmaku_font_size, self.spin_danmaku_opacity, self.spin_gallery_cache_limit])
-        if self.chk_legacy_features.isChecked():
+        if self._openfocus_registration_unlocked():
             spins.extend(e for e in self.openfocus_registration_panel.editors.values() if isinstance(e, StepperSpinBox))
         for spin in spins:
             if not spin.lineEdit().hasAcceptableInput():
@@ -1216,9 +1209,6 @@ class AdvancedSettingsDialog(QDialog):
             spin.interpretText()
         if not valid_output_prefix(self.output_prefix.text()):
             self._show_error(trans.t("output_prefix_hint"), self.output_prefix)
-            return None
-        if sensor_error := self.sensor_cleanup.validate(w):
-            self._show_error(sensor_error, self.sensor_cleanup.path)
             return None
         if raw_dng := self.raw_dng_converter_path.text().strip():
             from core.raw_develop import validate_dng_converter_path
@@ -1230,7 +1220,7 @@ class AdvancedSettingsDialog(QDialog):
         for k, (editor, initial) in self._tile_fields.items():
             if (editor.isEnabled() or k in self._profile_tile_fields) and editor.value() != initial:
                 draft[k] = int(editor.value())
-        if self.chk_legacy_features.isChecked():
+        if self._openfocus_registration_unlocked():
             try:
                 of_vals = self.openfocus_registration_panel.values()
             except (TypeError, ValueError) as exc:

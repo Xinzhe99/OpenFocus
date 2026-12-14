@@ -105,7 +105,7 @@ void down_horizontal_impl(
             }
             if constexpr (!ScaledRaw) {
                 const float* sr = static_cast<const float*>(source.data) + y * source.stride[0];
-                if (simd::use_avx2() && ix_stop >= 4 && !byte_ranges_overlap(h_row, dst_row_bytes, sr, src_row_bytes)) {
+                if (simd::use_simd() && ix_stop >= 4 && !byte_ranges_overlap(h_row, dst_row_bytes, sr, src_row_bytes)) {
                     simd::pyr_down_horiz_f32_3c_row_avx2(sr, h_row, ix_stop, kD0, kD1);
                 } else {
                     for (int64_t x = 1; x < ix_stop; ++x) {
@@ -279,7 +279,7 @@ void up_horizontal_impl(
         if (fast_3c) {
             const float* sr = static_cast<const float*>(coarse.data) + y * coarse.stride[0];
             float* dr = static_cast<float*>(scratch.data) + row * scratch.stride[0];
-            if (simd::use_avx2() && (pair_stop - ix_start) >= 4
+            if (simd::use_simd() && (pair_stop - ix_start) >= 4
                     && !byte_ranges_overlap(dr, dst_row_bytes, sr, src_row_bytes)) {
                 simd::pyr_up_horiz_3c_row_avx2(sr, dr, ix_start, pair_stop, kE0, kE1, kE2, kE3);
             } else {
@@ -306,7 +306,7 @@ void up_horizontal_impl(
         } else if (fast_1c) {
             const float* sr = static_cast<const float*>(coarse.data) + y * coarse.stride[0];
             float* dr = static_cast<float*>(scratch.data) + row * scratch.stride[0];
-            if (simd::use_avx2() && (pair_stop - ix_start) >= 16
+            if (simd::use_simd() && (pair_stop - ix_start) >= 16
                     && !byte_ranges_overlap(dr, dst_row_bytes, sr, src_row_bytes)) {
                 simd::pyr_up_horiz_1c_row_avx2(sr, dr, ix_start, pair_stop, kE0, kE1, kE2, kE3);
             } else {
@@ -993,7 +993,7 @@ void of_pyr_output_f32_cpp(
     const bool packed = (source.stride[2] == 1 && source.stride[1] == channels
                          && output.stride[2] == 1 && output.stride[1] == channels);
     const int64_t elems = width * channels;
-    const bool use_avx2_out = packed && simd::use_avx2() && elems >= 8;
+    const bool use_avx2_out = packed && simd::use_simd() && elems >= 8;
 
     for (int64_t y = start; y < stop; ++y) {
         if (packed) {
@@ -1210,7 +1210,7 @@ void up_horiz_3c_span(
     if (mid_stop > mid_start) {
         const int64_t even_start = ix_start + ((mid_start - ix_start) & ~int64_t{1});
         const int64_t even_stop = std::min(pair_stop, ix_start + (((mid_stop - ix_start) + 1) & ~int64_t{1}));
-        if (simd::use_avx2() && (even_stop - even_start) >= 4) {
+        if (simd::use_simd() && (even_stop - even_start) >= 4) {
             simd::pyr_up_horiz_3c_row_avx2(sr, dr, even_start, even_stop, kE0, kE1, kE2, kE3);
         } else {
             for (int64_t x = even_start; x < even_stop; x += 2) {

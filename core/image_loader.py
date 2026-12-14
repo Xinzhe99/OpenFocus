@@ -41,9 +41,8 @@ from utils.sorting import natural_sort_key
 logger = get_logger(__name__)
 
 RAW_FORMATS = {
-    '.3fr', '.arw', '.bay', '.cap', '.cr2', '.cr3', '.crw', '.dc2', '.dcr', '.dng', '.erf', '.fff', '.iiq', '.k25', '.kc2',
-    '.kdc', '.mdc', '.mef', '.mos', '.mrw', '.nef', '.nrw', '.orf', '.pef', '.raf', '.raw', '.rdc', '.rw2', '.rwl', '.srf',
-    '.sr2', '.srw', '.sti', '.x3f',
+    '.3fr', '.arw', '.bay', '.cap', '.cr2', '.cr3', '.crw', '.dc2', '.dcr', '.dng', '.erf', '.fff', '.gpr', '.iiq', '.k25', '.kc2',
+    '.kdc', '.mdc', '.mef', '.mos', '.mrw', '.nef', '.nrw', '.orf', '.ori', '.pef', '.raf', '.raw', '.rdc', '.rw2', '.rwl', '.srf', '.sr2', '.srw', '.sti', '.x3f',
 }
 _JPEG_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif')
 _TIFF_EXTENSIONS = ('.tif', '.tiff')
@@ -1639,6 +1638,7 @@ class ImageStackLoader:
                 if first_preview_future is not None:
                     first_preview_future.cancel()
         if not images:
+            self.failed_count = failed
             return self._fail("no_images_loaded", 'Could not load any image files')
         if self.should_cancel():
             return self._fail(None, 'CANCELLED')

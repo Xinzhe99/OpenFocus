@@ -332,3 +332,57 @@ def test_effective_fusion_exposure_reference_for_unsorted_method(diagnostics):
     details = _details(next(record for record in diagnostics if getattr(record, 'event', None) == 'fusion.effective'))
     assert details['fusion_order'] == [0, 1]
     assert details['exposure_reference_index'] == 0
+
+def test_batch_folder_failure_details_do_not_leak_across_tasks(monkeypatch, tmp_path, diagnostics):
+    import utils.export_paths as export_paths
+
+    broken, good = tmp_path / "broken", tmp_path / "good"
+    broken.mkdir()
+    good.mkdir()
+    (broken / "frame1.png").write_bytes(b"not a valid image")
+    assert imwrite_auto(str(good / "frame1.png"), _frames()[0], exif=b"")
+
+    def fail_publish(path, writer, **kwargs):
+        raise OSError("output disk failed")
+
+    monkeypatch.setattr(export_paths, "publish_unique", fail_publish)
+    worker = BatchWorker([str(broken), str(good)], "custom", str(tmp_path / "out"),
+                         {"format": "png", "fusion_method": "none", "reg_methods": []},
+                         use_gpu=False, thread_count=1)
+    results, errors = [], []
+    worker.finished.connect(results.append)
+    worker.error.connect(errors.append)
+    worker.run()
+
+    assert errors == [] and len(results) == 1
+    assert [task["status"] for task in results[0]["tasks"]] == ["failed", "failed"]
+    folders_logged = [record for record in _events(diagnostics, "batch_folder")
+                      if record.event == "batch_folder.failed"]
+    assert len(folders_logged) == 2
+    assert folders_logged[0].exc_info[0] is ValueError
+    assert _details(folders_logged[0])["load_outcome"] == "no_images_loaded"
+    assert _details(folders_logged[0])["failed_count"] == 1
+    assert folders_logged[1].exc_info[0] is OSError
+    assert "load_outcome" not in _details(folders_logged[1])
+
+
+def test_batch_finished_event_records_failed_and_partial_counts(monkeypatch, diagnostics):
+    from types import SimpleNamespace
+
+    from controllers.batch_manager import BatchManager
+
+    manager = BatchManager(SimpleNamespace())
+    monkeypatch.setattr(manager, "_record_telemetry", lambda *args, **kwargs: None)
+    monkeypatch.setattr(manager, "_show_message", lambda **kwargs: False)
+    manager._handle_finished({
+        "success": 0, "total": 2, "cancelled": False,
+        "failed": ["broken: Could not load any image files", "good: No files were written"],
+        "counts": {"success": 0, "partial": 1, "failed": 1, "cancelled": 0, "not_started": 0},
+        "outputs": [], "aligned_stacks": [], "retry_tasks": [], "tasks": [],
+    })
+
+    event = next(record for record in diagnostics if getattr(record, "event", "") == "batch_finished")
+    details = _details(event)
+    assert (details["success"], details["total"], details["cancelled"]) == (0, 2, False)
+    assert details["failed_count"] == 1
+    assert details["partial_count"] == 1

@@ -27,7 +27,7 @@ except ImportError:
 
 
 REQUIRED_DELTA_BASES = {'v2.1.4': 'v2.1.3', 'v2.1.5': 'v2.1.4', 'v2.1.6': 'v2.1.5',
-                        'v2.1.7': 'v2.1.6'}
+                        'v2.1.7': 'v2.1.6', 'v2.1.8': 'v2.1.7'}
 
 
 def command(*args, check=True):

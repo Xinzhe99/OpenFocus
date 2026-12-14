@@ -44,7 +44,7 @@ class _MissingDataExportWorker(QThread):
                     records.append(dict(
                         temporary=temporary, target=target, backup=None, existed=False, moved=False, published=False,
                     ))
-                    if not imwrite_auto(temporary, pixels):
+                    if not imwrite_auto(temporary, pixels, should_cancel=self.isInterruptionRequested):
                         raise OSError(target)
                     self.progressed.emit(index + 1)
 

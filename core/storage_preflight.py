@@ -1,5 +1,16 @@
 """Temporary-storage estimates made before a render starts (no Qt, no pixels)."""
-from core.algorithms import alignment_steps, get_fusion
+from core.algorithms import alignment_steps, get_fusion, resolve_runner
+
+
+def stream_without_snapshots(frames, spec, tile_threshold=None):
+    """Apply the same whole-stack limit before alignment, cropping and fusion."""
+    from core import frame_resolution_cache as cache
+    if spec is None or spec.family != 'openfocus' or not spec.streaming_sources:
+        return False
+    if cache.within_retention_limit(frames, cache.NATIVE_PREPARED_FRAME_LIMIT_BYTES):
+        return False
+    return not (tile_threshold is not None and spec.tile_decider
+                and resolve_runner(spec.tile_decider)(frames, tile_threshold))
 
 
 def defers_warps(steps, preview, need_fusion, algorithm, *, preserve_geometry=False):
@@ -10,7 +21,7 @@ def defers_warps(steps, preview, need_fusion, algorithm, *, preserve_geometry=Fa
 
 
 def render_storage_estimate(frames, *, algorithm, alignment, need_fusion=True,
-                            exposure_match=False, cleanup=False, transfer_request=False):
+                            exposure_match=False, cleanup=False, transfer_request=False, tile_threshold=None):
     """Scratch estimate of a full render from frame metadata: no pixels decoded."""
     from core.frame_resolution_cache import mandatory_staging_bytes, planned_cache_bytes
     from core.source_frames import frame_has_mapped_pixels
@@ -19,7 +30,9 @@ def render_storage_estimate(frames, *, algorithm, alignment, need_fusion=True,
         return 0, 0, 0, []
     steps = alignment_steps(alignment)
     deferred = defers_warps(steps, False, need_fusion, algorithm)
-    lazy = need_fusion and get_fusion(algorithm).streaming_sources
+    spec = get_fusion(algorithm) if need_fusion else None
+    lazy = need_fusion and spec.streaming_sources
+    reuse_only = stream_without_snapshots(frames, spec, tile_threshold)
     minimum = materialization = 0
     if not (deferred or (lazy and not steps)):
         materialization = sum(frame.nbytes for frame in frames if not frame_has_mapped_pixels(frame))
@@ -32,11 +45,11 @@ def render_storage_estimate(frames, *, algorithm, alignment, need_fusion=True,
         height, width = frames[0].shape[:2]
         estimated_extra += height * width * (3 * 4 + 4 + 3 * frames[0].dtype.itemsize)
     expected = minimum + estimated_extra + mandatory_staging_bytes(
-        frames, alignment_steps=len(steps), exposure_match=exposure_match, deferred=deferred)
+        frames, alignment_steps=len(steps), exposure_match=exposure_match, deferred=deferred or (reuse_only and not steps))
     if transfer_request:
         from core.frame_transport import estimate_request_spill
         required_transfer, possible_transfer = estimate_request_spill(frames)
         minimum += required_transfer
         expected += possible_transfer
-    optional, sources = planned_cache_bytes(frames)
+    optional, sources = planned_cache_bytes(frames, reuse_only=reuse_only)
     return minimum, expected, optional, sources

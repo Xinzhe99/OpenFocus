@@ -108,18 +108,18 @@ def compute_prefetch_slots(num_items: int, pixels: int, staging_bytes_per_px: in
     if num_items <= 0:
         return 0
     from core import resource_policy as _rp
-    from fusion_methods._openfocus_gpu import _prefetch_window
+    from fusion_methods import _frame_prefetch
     frame_est = max(1, pixels * 3 * 2)
-    return _prefetch_window(_rp.ram_ceiling(_rp.probe_memory()), pixels * staging_bytes_per_px + frame_est,
-                            frame_est, num_items, max_slots=max_slots, thread_count=thread_count)
+    return _frame_prefetch.prefetch_window(_rp.ram_ceiling(_rp.probe_memory()), pixels * staging_bytes_per_px + frame_est,
+                                           frame_est, num_items, max_slots=max_slots, thread_count=thread_count)
 
 def iter_prefetched_indices(indices, stack_ori, prefetch_slots: int, scratch, resolve_raw, should_cancel, *,
                             progress_callback=None, progress_offset: int = 0, total_steps: int = 0, total_items: int = 0):
-    from fusion_methods._openfocus_gpu import _iter_prefetched
+    from fusion_methods import _frame_prefetch
     sources = [stack_ori[i] for i in indices]
     slots = min(prefetch_slots, max(0, len(indices) - 1)) if indices else 0
-    pref = _iter_prefetched(sources, lambda pos, _src, cancelled: run_with_scratch(scratch, resolve_raw, indices[pos], cancelled),
-                            enabled=slots > 0, should_cancel=should_cancel, max_in_flight=max(1, slots))
+    pref = _frame_prefetch._iter_prefetched(sources, lambda pos, _src, cancelled: run_with_scratch(scratch, resolve_raw, indices[pos], cancelled),
+                                            enabled=slots > 0, should_cancel=should_cancel, max_in_flight=max(1, slots))
     next_p = 0
     try:
         for pos, raw in pref:

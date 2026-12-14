@@ -33,7 +33,7 @@ Coloque na mesma pasta pelo menos duas fotos do mesmo assunto, cada uma com o fo
 
 1. Arraste a pasta para a área de trabalho, selecione **Pilha de imagens única (carregar como uma pilha)** e clique em **OK**. Em **Configurações de redução**, mantenha a escala de carregamento padrão e clique em **OK**.
 2. Escolha um método de fusão no painel da direita. Na primeira vez, basta o padrão **OpenFocus B**.
-3. Deixe o alinhamento (alinhar as fotos umas às outras) no padrão **ECC**.
+3. Deixe o alinhamento (alinhar as fotos umas às outras) no padrão **OpenFocus (rápido)**.
 4. Clique em **Iniciar renderização** e aguarde o término.
 5. Selecione o resultado na lista de saída à direita e salve com **Arquivo → Salvar**.
 
@@ -113,7 +113,7 @@ A primeira inicialização abre a janela de boas-vindas, onde você pode escolhe
 
 1. Importe a sequência de imagens (Arquivo → Abrir pasta ou arrastar e soltar)
 2. Configure as opções de fusão no painel direito
-3. O registro começa em **ECC**; escolha **Sem alinhamento** se os quadros já estiverem alinhados
+3. O registro começa em **OpenFocus (rápido)**; escolha **Sem alinhamento** se os quadros já estiverem alinhados
 4. Ajuste o tamanho do kernel, se preciso
 5. *(opcional)* Abra **Prévia ao vivo** na barra de ações para ajustar OpenFocus A/B/C em uma prévia colorida reduzida
 6. Clique em **Iniciar renderização** para começar o processamento
@@ -142,7 +142,7 @@ O painel direito reúne todas as opções de configuração, de cima para baixo:
 
 1. **Configurações de fusão**: seleção do algoritmo e de seus parâmetros
 2. **Configurações de registro**: ativação ou desativação dos métodos de alinhamento
-3. Os **botões de ação** servem para iniciar a renderização, redefinir as opções, abrir as configurações de renderização ou renderizar com todos os métodos disponíveis. A janela de configurações reúne ordem dos quadros, igualação de exposição, remoção de deriva de brilho e nitidez da saída
+3. Os **botões de ação** servem para iniciar a renderização, redefinir as opções, abrir as configurações de renderização ou renderizar com todos os métodos disponíveis. A janela de configurações reúne ordem dos quadros, igualação de exposição, remoção de deriva de brilho, nitidez da saída e limpeza do sensor
 4. **Lista de imagens de origem**: todas as imagens carregadas com seus nomes de arquivo
 5. **Lista de saídas**: os resultados gerados
 
@@ -389,7 +389,7 @@ Em uma execução individual da CLI com registro e sem grupos, `--alignment-repo
 ### Ativar o registro
 
 1. No painel direito, localize o grupo **Registro**
-2. Escolha **Sem alinhamento** ou **Alinhar (ECC)**. Com os recursos experimentais ativados, também é possível escolher **OpenFocus (rápido)**, **Alinhar (homografia)** ou **Homografia → ECC** (encadeado)
+2. Escolha **OpenFocus (rápido)**, **Sem alinhamento** ou **Alinhar (ECC)**. Com os recursos legados ativados, também é possível escolher **Alinhar (homografia)** ou **Homografia → ECC** (encadeado)
 3. Ajuste o quadro de referência e os limites de busca do OpenFocus em **Configurações → Configurações avançadas → Registro**.
 
 ### Quando usar registro
@@ -411,7 +411,7 @@ As configurações adicionais ficam em **Configurações → Configurações ava
 
 ## 8. Métodos de fusão de imagens
 
-Um novo perfil no aplicativo desktop usa **OpenFocus B** com registro **ECC**. Em **Configurações → Configurações avançadas → Geral**, selecione **Ativar recursos experimentais** para StackMFF V4 e **Ativar recursos legados** para StackMFF V1/V2/V3. Na CLI, use `--experimental` para V4 e `--legacy` para V1–V3.
+Um novo perfil no aplicativo desktop usa **OpenFocus B** com registro OpenFocus (rápido). Em **Configurações → Configurações avançadas → Geral**, selecione **Ativar recursos experimentais** para StackMFF V4 e **Ativar recursos legados** para StackMFF V1/V2/V3. Na CLI, use `--experimental` para V4 e `--legacy` para V1–V3.
 
 StackMFF V4 usa inferência em fluxo e oferece mistura ponderada, seleção de um quadro por pixel e mapas de profundidade.
 
@@ -485,7 +485,7 @@ CLI: `--method openfocus_b --param radius=8 --param smoothing=4 --param feather=
 
 A igualação de exposição usa por padrão o primeiro quadro processado em todos os métodos. Clique com o botão direito na prévia de origem para escolher outro quadro de referência. As configurações salvas são mantidas. A correção de deriva de brilho permanece desativada por padrão. Na CLI, `--no-exposure-match` desativa a igualação.
 
-O registro padrão para A/B/C continua sendo ECC mesmo com os recursos experimentais ativados. Para usar o alinhamento OpenFocus, selecione-o explicitamente. Seus valores padrão são deslocamento de 0,03 e ampliação de 5%.
+O registro padrão para A/B/C é OpenFocus (rápido); o ECC continua disponível. A homografia e Homografia → ECC exigem os recursos legados ativados. Seus valores padrão são deslocamento de 0,03 e ampliação de 5%.
 
 **Nitidez da saída fundida** aplica uma máscara de nitidez suave após a fusão, antes de o resultado ser convertido para sua profundidade de saída. Fica desativada por padrão e pode ser ativada em **Configurações de renderização** ou nas opções do lote; o sinalizador equivalente da CLI é `--sharpen-output`. Afeta a imagem fundida, não os quadros registrados nem os mapas de profundidade. Pode tornar as bordas mais distintas, mas amplificar ruído e halos. É salva com o projeto e lembrada entre sessões.
 
@@ -659,7 +659,7 @@ A prévia usa o destino real. Navegue com Anterior/Próximo ou digite o número 
 **Configurações → Configurações avançadas**
 
 - **Geral** — Recursos experimentais, diretório de trabalho e prefixo do nome de saída. Em **Privacidade**, os relatórios automáticos de erros e as estatísticas de uso têm caixas independentes. Ambas começam marcadas. Cada opção desativada explicitamente permanece desativada. As versões de distribuição enviam um relatório após uma sessão com erro se você aceitou os termos ao entrar na conta ou ativou o envio explicitamente. Uma falha nativa anterior exige confirmação.
-- **Fusão** — Escolha o modo de recursos e as configurações de blocos. Selecione **Limpeza do sensor** para expandir os controles.
+- **Fusão** — Escolha o modo de recursos e as configurações de blocos.
 - **Registro** — Defina a largura de redução. Selecione **OpenFocus (rápido)** para expandir as opções de quadro de referência e limites de busca.
 - **Início e atualizações** — Restauração da última pilha, solicitação da escala ao importar e atualizações.
 
@@ -671,9 +671,9 @@ No Windows, a atualização prepara uma versão candidata separada e move o marc
 
 O mapa de poeira, a correção de campo plano em lote e a união de imagens estão em desenvolvimento e indisponíveis no momento.
 
-A limpeza do sensor é opcional e roda nos quadros originais em coordenadas do sensor antes do registro. Selecione uma máscara de defeitos explícita para corrigir pixels quentes ou mortos conhecidos; o OpenFocus não infere uma máscara a partir das imagens do espécime. A máscara deve ser uma imagem de canal único de 8 ou 16 bits com as mesmas dimensões da origem: zero significa não afetado, e 1 ou o valor máximo do canal marca defeitos. Revise sua extensão antes de processar. Máscaras que cobrem mais de 10% do quadro, ou defeitos sem um vizinho não mascarado, são rejeitadas. Mantenha a máscara na resolução original e não a selecione como imagem de origem. Para processamento na interface, carregue os quadros de origem em escala total ao usar uma máscara de defeitos; a máscara nunca é redimensionada. A limpeza do sensor (incluindo redução de ruído) não pode ser aplicada a uma pilha da interface após rotação, inversão, correção de campo plano ou outra mudança de origem: recarregue os quadros originais ou desative a limpeza. Isso também vale para projetos restaurados com esses históricos de origem. O processamento ROI pré-alinhado não pode ser combinado com limpeza do sensor; saia do modo ROI e renderize a pilha completa. As configurações de limpeza pertencem à sessão e ao projeto salvo, não às preferências globais. Lote e CLI processam suas entradas originais separadamente, com limpeza do sensor antes da correção de campo plano e do registro. Máscaras de defeitos exigem arquivos de origem com orientação EXIF neutra. Arquivos orientados, RAW de câmera e origens cuja orientação não pode ser estabelecida são rejeitados porque seus pixels decodificados podem não corresponder mais às coordenadas do sensor. Use imagens de origem e uma máscara na mesma orientação de pixels conhecida, com metadados de orientação neutros. A redução de ruído sozinha não exige máscara de defeitos.
+A limpeza do sensor é opcional: a máscara de defeitos repara os quadros originais em coordenadas do sensor antes do registro, enquanto a redução de ruído é aplicada uma vez ao quadro fundido. No aplicativo de área de trabalho, ambas as opções ficam na janela **Configurações de renderização**; a janela em lote tem os mesmos controles. Selecione uma máscara de defeitos explícita para corrigir pixels quentes ou mortos conhecidos; o OpenFocus não infere uma máscara a partir das imagens do espécime. A máscara deve ser uma imagem de canal único de 8 ou 16 bits com as mesmas dimensões da origem: zero significa não afetado, e 1 ou o valor máximo do canal marca defeitos. Revise sua extensão antes de processar. Máscaras que cobrem mais de 10% do quadro, ou defeitos sem um vizinho não mascarado, são rejeitadas. Mantenha a máscara na resolução original e não a selecione como imagem de origem. Para processamento na interface, carregue os quadros de origem em escala total ao usar uma máscara de defeitos; a máscara nunca é redimensionada. Uma máscara de defeitos não pode ser aplicada a uma pilha da interface após rotação, inversão, correção de campo plano ou outra mudança de origem: recarregue os quadros originais ou remova a máscara. Isso também vale para projetos restaurados com esses históricos de origem. O processamento ROI pré-alinhado não pode ser combinado com uma máscara de defeitos; saia do modo ROI e renderize a pilha completa. A redução de ruído é aplicada ao quadro fundido e não é afetada por históricos de origem nem pelo modo ROI. As configurações de limpeza pertencem à sessão e ao projeto salvo, não às preferências globais. Lote e CLI processam suas entradas originais separadamente, com a reparação da máscara antes da correção de campo plano e do registro e a redução de ruído no quadro fundido. Máscaras de defeitos exigem arquivos de origem com orientação EXIF neutra. Arquivos orientados, RAW de câmera e origens cuja orientação não pode ser estabelecida são rejeitados porque seus pixels decodificados podem não corresponder mais às coordenadas do sensor. Use imagens de origem e uma máscara na mesma orientação de pixels conhecida, com metadados de orientação neutros. A redução de ruído sozinha não exige máscara de defeitos.
 
-A redução de ruído opcional do sensor é independente da máscara de defeitos e fica desativada por padrão. Inspecione o resultado em tamanho real para decidir se sua suavização é adequada ao espécime. A limpeza do sensor preserva os arquivos de origem e a profundidade de imagem de 8 ou 16 bits; é separada da correção de campo plano. A CLI aceita `--defect-mask-path MASK` e `--sensor-denoise`; receitas e a API de receitas Python capturam essas opções. Receitas registram uma impressão digital da máscara e rejeitam uma máscara ausente ou alterada. A limpeza da CLI não pode ser combinada com entrada transparente. O processamento agrupado aplica a limpeza aos quadros originais, não aos resultados intermediários do grupo.
+A redução de ruído opcional do sensor é independente da máscara de defeitos, fica desativada por padrão e é aplicada uma vez ao quadro fundido final após a quantização e antes da nitidez de saída. Inspecione o resultado em tamanho real para decidir se sua suavização é adequada ao espécime. A limpeza do sensor preserva os arquivos de origem e a profundidade de imagem de 8 ou 16 bits; é separada da correção de campo plano. A CLI aceita `--defect-mask-path MASK` e `--sensor-denoise`; receitas e a API de receitas Python capturam essas opções. Receitas registram uma impressão digital da máscara e rejeitam uma máscara ausente ou alterada. A limpeza da CLI não pode ser combinada com entrada transparente. O processamento agrupado aplica a reparação da máscara aos quadros originais e a redução de ruído à saída combinada, não aos resultados intermediários do grupo.
 
 Receitas exigem que sua localização de saída esteja fora de todas as pastas de entrada e rejeitam uma entrada selecionada explicitamente como saída. Escolha um local de saída separado para proteger as imagens de origem e evitar incluir um resultado anterior em uma nova execução. As configurações de processamento de um projeto podem ser reutilizadas como modelo ou receita mesmo que suas origens originais tenham sido movidas: **Arquivo → Salvar modelo de processamento…** armazena as configurações sem caminhos de origem e **Arquivo → Aplicar modelo de processamento…** as aplica a uma pilha carregada, enquanto `openfocus recipe create --project` grava uma receita headless que ainda exige caminhos `--input` explícitos. Modelos carregam o indicador de redução de ruído do sensor, mas não o caminho da máscara de defeitos; receitas armazenam o caminho da máscara e sua impressão digital. Abrir o projeto em si ainda exige suas origens e qualquer referência de campo plano registrada.
 
@@ -932,7 +932,7 @@ Por exemplo, adicione `--align openfocus --alignment-report alignment.json` a um
 | `--frame-order` | Pasta de entrada: `auto` (padrão) ordena os quadros de perto para longe pelos passos de foco EXIF quando todos os têm (o bracketing de foco da OM SYSTEM começa no meio da profundidade); senão, por nome; `name` sempre pelo nome do arquivo. Arquivos listados explicitamente mantêm sua ordem |
 | `--sharpen-output` | Aplica uma máscara de nitidez suave à saída fundida (desativada por padrão) |
 | `--defect-mask-path MASK` | Máscara de defeitos em coordenadas do sensor reparada antes do registro |
-| `--sensor-denoise` | Redução de ruído conservadora do sensor antes do registro |
+| `--sensor-denoise` | Redução de ruído conservadora do sensor no quadro fundido |
 | `--kernel, -k` | Somente para métodos que declaram `kernel_size` |
 | `--ai-mode {soft,hard}` | Saída do StackMFF V3: mistura ponderada por probabilidade (padrão) ou quadro mais provável por pixel |
 | `--threads, -t` | Limite superior de threads de trabalho; `0` = automático (padrão), valores positivos limitam a concorrência |

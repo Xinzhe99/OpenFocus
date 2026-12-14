@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from fusion_methods import _frame_prefetch
 from fusion_methods._openfocus_gpu import _alloc_upload_ring, _rw_buf
 from fusion_methods._openfocus_gpu_base import (
     _CL_PIXEL_LOAD_PRELUDE,
@@ -17,8 +18,6 @@ from fusion_methods._openfocus_gpu_base import (
     _check_float_frame,
     _compute_ping_pong,
     _get_transfer_queue,
-    _iter_prefetched_indices,
-    _prefetch_slots_cap6,
     _release_buffers,
     _upload_kind,
 )
@@ -771,7 +770,7 @@ class GpuDtcwt(GpuBase):
 
         prefetch_budget, prefetch_slots, ping_pong = _compute_ping_pong(
             self.device, count, need_3ch if ch_mode_3 else need_1ch,
-            src_bytes, limit, host_budget, staging, source_peak, cap6=True,
+            src_bytes, limit, host_budget, staging, source_peak, max_slots=6,
         )
 
         src_bufs, scratch, best_act, best_idx, decisions = (), {}, [], [], []
@@ -786,8 +785,8 @@ class GpuDtcwt(GpuBase):
             best_act = [_rw_buf(self, sp.hp_h * sp.hp_w * 4) for sp in specs]
             best_idx = [_rw_buf(self, sp.hp_h * sp.hp_w * 4) for sp in specs]
 
-            pass1_iter = _iter_prefetched_indices(range(count), prepare_upload,
-                                                  slots=prefetch_slots, should_cancel=should_cancel)
+            pass1_iter = _frame_prefetch._iter_prefetched_indices(range(count), prepare_upload,
+                                                                  slots=prefetch_slots, item_bytes=src_bytes, should_cancel=should_cancel)
             ring1 = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
             for index, (h_src, ch, kind) in pass1_iter:
                 slot, src_buf, wait_upload, upload = ring1.begin(index, h_src)
@@ -831,7 +830,7 @@ class GpuDtcwt(GpuBase):
             lp_buf_bytes = lp_n * 4
             w_tmp_h, w_buf, w_sum_buf = (_rw_buf(self, lp_buf_bytes) for _ in range(3))
             zero_f32 = np.float32(0.0)
-            p2_slots = _prefetch_slots_cap6(prefetch_budget, staging, source_peak, len(active_indices))
+            p2_slots = _frame_prefetch.prefetch_window(prefetch_budget, staging, source_peak, len(active_indices), max_slots=6)
             streaming_3ch = not all_gray and not ch_mode_3
             n_accum = 3 if ch_mode_3 else 1
             batches = ((0,), (1,), (2,)) if streaming_3ch else (((0,) if all_gray else (0, 1, 2)),)
@@ -849,8 +848,8 @@ class GpuDtcwt(GpuBase):
                         self.cl.enqueue_fill_buffer(self.q, fused_hps[c_buf][lvl], zero_f32, 0, b)
                 self.cl.enqueue_fill_buffer(self.q, w_sum_buf, zero_f32, 0, lp_buf_bytes)
 
-                pass2_iter = _iter_prefetched_indices(active_indices, prepare_upload,
-                                                      slots=p2_slots, should_cancel=should_cancel)
+                pass2_iter = _frame_prefetch._iter_prefetched_indices(active_indices, prepare_upload,
+                                                                      slots=p2_slots, item_bytes=src_bytes, should_cancel=should_cancel)
                 ring2 = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
                 next_progress = 0
 

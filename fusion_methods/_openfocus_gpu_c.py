@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from fusion_methods import _frame_prefetch
 from fusion_methods._openfocus_gpu import _alloc_upload_ring, _run_transpose
 from fusion_methods._openfocus_gpu_base import (
     _PREVIEW_KERNEL,
@@ -15,7 +16,6 @@ from fusion_methods._openfocus_gpu_base import (
     _compute_ping_pong,
     _free_vram_impl,
     _hook,
-    _iter_prefetched,
     _prepare_gpu_upload,
     _readback_chunks,
     _release_buffers,
@@ -598,19 +598,25 @@ class GpuC(GpuBase):
         keep_winner = focus_callback is not None and bool(detail_levels)
         weight_size = full_size if (use_filter and count > 1) else 0
         upload_bytes = n * in_bytes
-        device_extra = (
-            (full_size * channels * 4 + full_size * channels * in_bytes + n * out_bytes)
-            if device_path else 0)
-        base_small_bytes = 0
-        if device_path and device_base_index is not None and device_epilogue is not None:
-            bh, bw, bc = device_epilogue.base_small_shape(height, width, channels)
-            base_small_bytes = bh * bw * bc * 4
+        raw_shape = None
+        if device_path and device_ingest.passthrough:
+            from core._device_ingest_handoff import raw_source_shape
+            raw_shape = max((rs for s in frames if (rs := raw_source_shape(s)) is not None),
+                            key=lambda hw: hw[0] * hw[1], default=None)
+            if raw_shape is not None and raw_shape != (height, width):
+                upload_bytes = raw_shape[0] * raw_shape[1] * channels * in_bytes
+        from fusion_methods._openfocus_gpu_post import device_workspace_sizes
+        ws = device_workspace_sizes(device_ingest if device_path else None,
+                                    device_epilogue if device_path else None,
+                                    height, width, channels, in_bytes)
+        base_small_bytes = ws[3] if len(ws) > 3 else 0
         buffers = (
             *(4 * channels * size for size in (*detail_sizes, *rolling_sizes, coarsest_size)),
             *(2 * size for size in detail_sizes),
             *((2 * weight_size,) if weight_size else ()),
             *((2 * full_size,) * (filter_planes + keep_winner)),
-            max(upload_bytes, readback_bytes) + device_extra + base_small_bytes,
+            max(upload_bytes, readback_bytes),
+            *ws,
         )
         need = sum(buffers) + _WORKSPACE_RESERVE_BYTES
         largest = max(buffers)
@@ -674,10 +680,11 @@ class GpuC(GpuBase):
             srcs, uploader = _alloc_upload_ring(self, upload_bytes, ping_pong)
             if device_path:
                 device_work = self._f32(full_size, channels)
-                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * in_bytes))
+                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, ws[1]))
                 if base_small_bytes:
                     base_small = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, base_small_bytes)
-                out_dev = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, n * out_bytes))
+                if device_epilogue is not None:
+                    out_dev = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, ws[2]))
             if live_preview is not None and detail_levels:
                 reader = _PreviewPlaneReader(self.cl, self.ctx, self.q, self.k['sample_focus_plane'],
                                              (height, width), np.uint16)
@@ -685,8 +692,18 @@ class GpuC(GpuBase):
             def prepare_frame(index, frame, cancelled):
                 _check_cancel(cancelled)
                 with without_source_cache_growth():
-                    pixels, scale = _source_codes(frame, img_resize, cancelled)
-                if tuple(pixels.shape) != tuple(shape):
+                    if device_ingest is not None and device_ingest.passthrough and img_resize is None \
+                            and frame.dtype in (np.uint8, np.uint16):
+                        from core._device_ingest_handoff import raw_source_pixels
+                        pixels = raw_source_pixels(frame, should_cancel=cancelled)
+                        scale = 256 if frame.dtype == np.uint8 else 1
+                    else:
+                        pixels, scale = _source_codes(frame, img_resize, cancelled)
+                if raw_shape is not None:
+                    rh, rw = raw_shape
+                    if pixels.shape[0] < rh or pixels.shape[1] < rw or pixels.ndim < 2:
+                        raise ValueError('OpenFocus C passthrough needs a full raw frame')
+                elif tuple(pixels.shape) != tuple(shape):
                     raise ValueError('OpenFocus C requires frames with matching shapes')
                 if not detail_levels and index > 0:
                     del pixels
@@ -696,7 +713,7 @@ class GpuC(GpuBase):
                 del pixels
                 return codes, scale, pix_u8, bgr_rev
 
-            prepared_iter = _iter_prefetched(
+            prepared_iter = _frame_prefetch._iter_prefetched(
                 frames, prepare_frame, enabled=prefetch_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
             )
@@ -709,6 +726,7 @@ class GpuC(GpuBase):
                     continue
                 codes, scale, pix_u8, bgr_rev = item
                 slot, src, wait_upload, upload = ring.begin(index, codes)
+                up_h, up_w = codes.shape[:2]
                 in_flight = True
                 packing = (np.float32(scale / (65280.0 if is_u8 else 65535.0)),
                            np.int32(pix_u8), np.int32(bgr_rev))
@@ -717,7 +735,7 @@ class GpuC(GpuBase):
                     chain.note_frame_upload()
                     chain.ingest_to_device_buffer(
                         self.q, src, device_work,
-                        src_shape=(height, width, channels), dst_shape=(height, width),
+                        src_shape=(up_h, up_w, channels), dst_shape=(height, width),
                         src_dtype=codes.dtype, matrix=device_ingest.matrix(index),
                         gain=device_ingest.gain(index),
                         interpolation=device_ingest.interpolation, wait_for=wait_upload)
@@ -819,17 +837,15 @@ class GpuC(GpuBase):
                 chain = device_epilogue.chain or device_ingest.chain
                 # The C pyramid accumulates normalized values; the epilogue works
                 # on the 0..255 fused scale, so convert on the device first.
-                epi_in = self._f32(full_size, channels)
-                try:
-                    self._run(self.k['c_out_f32'], (n,), result, epi_in, np.int32(0), np.int32(n))
-                    chain.apply_epilogue_on_device(
-                        self.q, epi_in, base_small, out_dev,
-                        height=height, width=width, channels=channels,
-                        sigma=device_epilogue.base_sigma, scale=device_epilogue.base_scale,
-                        sharpen_strength=device_epilogue.sharpen_strength,
-                        out_dtype=out_dtype)
-                finally:
-                    _release_buffers(epi_in)
+                # device_work (its per-frame ingest use is finished once the ring
+                # drained) doubles as the epilogue input on the same ordered queue.
+                self._run(self.k['c_out_f32'], (n,), result, device_work, np.int32(0), np.int32(n))
+                chain.apply_epilogue_on_device(
+                    self.q, device_work, base_small, out_dev,
+                    height=height, width=width, channels=channels,
+                    sigma=device_epilogue.base_sigma, scale=device_epilogue.base_scale,
+                    sharpen_strength=device_epilogue.sharpen_strength,
+                    out_dtype=out_dtype)
                 self.cl.enqueue_copy(self.q, out.reshape(-1), out_dev, is_blocking=True)
                 chain.readbacks += 1
                 device_epilogue.applied = True

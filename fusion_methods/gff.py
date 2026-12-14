@@ -4,7 +4,7 @@ from functools import partial
 import cv2
 import numpy as np
 
-from core.frame_storage import capture_scratch, create_frame, run_with_scratch, store_frame
+from core.frame_storage import capture_scratch, create_frame, frame_region, run_with_scratch, store_frame
 from fusion_methods._cpu_common import (
     EMPTY_F32_LUT,
     ROW_PARALLEL_PIXELS as _ROW_PARALLEL_PIXELS,
@@ -24,9 +24,22 @@ from fusion_methods._cpu_common import (
 )
 from fusion_methods.dct import _ensure_color_image
 from utils.image_utils import fuse_output_dtype
+from utils.logging_setup import get_logger
 
 # Reference: Li S, Kang X, Hu J. Image fusion with guided filtering[J]. IEEE TIP, 2013, 22(7): 2864-2875.
 
+
+_SALIENCY_DOWNSAMPLE_MIN_PIXELS = 16_000_000
+_SALIENCY_BAND_H = 512
+
+def _band_x_span(band_active, ax0_b, ax1_b, rad, g1_x0, g1_x1, cols):
+    """Tighten the guided-filter x window to the active band columns plus halo."""
+    if not band_active.any():
+        return ax0_b, ax1_b
+    idx = np.flatnonzero(band_active)
+    lo = max(ax0_b, min(int(idx[0]) - rad, ax1_b))
+    hi = max(lo, min(int(idx[-1]) + rad + 1, ax1_b))
+    return lo, hi
 
 def _load_kernels():
     """Load cached Numba kernels when the startup compiler budget allows."""
@@ -34,7 +47,9 @@ def _load_kernels():
     try:
         from fusion_methods import _gff_kernels
         return _gff_kernels
-    except (ImportError, ResourceLimitError):
+    except (ImportError, ResourceLimitError) as error:
+        get_logger(__name__).warning('guided_filter: Numba kernels unavailable (%s); '
+                                     'falling back to single-threaded OpenCV bands', error)
         return None
 
 
@@ -124,22 +139,31 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 and raw.dtype in (np.uint8, np.uint16, np.float32, np.float64))
 
     def _compute_saliency_from_raw(raw, strip_exec):
-        if _can_use_native_raw(raw):
-            _check_shape(raw.shape)
-            mode, arr = norm_mode_and_array(raw)
-            lut = _U8_NORM_LUT if mode == 0 else EMPTY_F32_LUT
-            del raw
-            img_sum = np.empty((rows, cols), dtype=np.float32)
-            _dispatch_strips(strip_exec, row_workers, 0, rows,
-                             lambda s, e, c=arr, m=mode, lt=lut, o=img_sum: kernels.sum_to_f32_rows(c, lt, m, o, s, e),
-                             check_cancel)
-            del arr
-        else:
-            img = prepare_frame(raw)
-            del raw
-            _check_shape(img.shape)
-            img_sum = np.sum(img, axis=2)
-            del img
+        with frame_region(raw) as pixels:
+            if _can_use_native_raw(pixels):
+                _check_shape(pixels.shape)
+                mode, arr = norm_mode_and_array(pixels)
+                lut = _U8_NORM_LUT if mode == 0 else EMPTY_F32_LUT
+                img_sum = np.empty((rows, cols), dtype=np.float32)
+                _dispatch_strips(strip_exec, row_workers, 0, rows,
+                                 lambda s, e, c=arr, m=mode, lt=lut, o=img_sum:
+                                     kernels.sum_to_f32_rows(c, lt, m, o, s, e),
+                                 check_cancel)
+                del arr
+            else:
+                img = prepare_frame(pixels)
+                _check_shape(img.shape)
+                img_sum = np.sum(img, axis=2)
+                del img
+        del raw
+        if rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS and num_images <= 65535:
+            sal = cv2.resize(img_sum, (cols // 2, rows // 2), interpolation=cv2.INTER_AREA)
+            lap = np.abs(cv2.Laplacian(sal, cv2.CV_32F, ksize=1, borderType=cv2.BORDER_REFLECT))
+            del img_sum, sal
+            sal = cv2.GaussianBlur(lap, (0, 0), sigmaX=DEFAULT_SIGMA_R * 0.5, sigmaY=DEFAULT_SIGMA_R * 0.5,
+                                   borderType=cv2.BORDER_REFLECT)
+            del lap
+            return sal
         lap = np.abs(cv2.Laplacian(img_sum, cv2.CV_32F, ksize=1, borderType=cv2.BORDER_REFLECT))
         del img_sum
         sal = cv2.GaussianBlur(lap, (0, 0), sigmaX=DEFAULT_SIGMA_R, sigmaY=DEFAULT_SIGMA_R,
@@ -158,6 +182,7 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 fn(row, min(rows, row + 128))
 
         if row_parallel:
+            downsampled = rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS and num_images <= 65535
             for k, raw in iter_prefetched_indices(
                 list(range(num_images)), stack_ori, prefetch_slots, scratch, _resolve_raw, should_cancel,
                 progress_callback=progress_callback, progress_offset=0,
@@ -166,7 +191,16 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 sal = _compute_saliency_from_raw(raw, strip_pool)
                 del raw
                 check_cancel()
-                if best_saliency is None:
+                if downsampled:
+                    if best_saliency is None:
+                        best_saliency = store_frame(sal)
+                        max_indices_half = np.zeros((rows // 2, cols // 2), np.uint16)
+                    else:
+                        _dispatch_strips(strip_pool, row_workers, 0, rows // 2,
+                                         lambda s, e, sl=sal, bs=best_saliency, mi=max_indices_half, fk=k:
+                                             kernels.argmax_update_rows(sl, bs, mi, fk, s, e),
+                                         check_cancel, min_rows=64)
+                elif best_saliency is None:
                     best_saliency = store_frame(sal)
                 else:
                     _dispatch_strips(strip_pool, row_workers, 0, rows,
@@ -174,7 +208,11 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                                          kernels.argmax_update_rows(sl, bs, mi, fk, s, e),
                                      check_cancel, min_rows=64)
                 del sal
+            if downsampled:
+                max_indices[...] = cv2.resize(max_indices_half, (cols, rows), interpolation=cv2.INTER_NEAREST)
+                del max_indices_half
         else:
+            downsampled = rows * cols >= _SALIENCY_DOWNSAMPLE_MIN_PIXELS and num_images <= 65535
             with concurrent.futures.ThreadPoolExecutor(max_workers=frame_workers) as executor:
                 for start in range(0, num_images, frame_workers):
                     check_cancel()
@@ -184,8 +222,22 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                                     lambda idx: _compute_saliency_from_raw(_resolve_raw(idx), None)),
                             range(start, stop))):
                         check_cancel()
-                        if best_saliency is None:
+                        if downsampled and best_saliency is None:
                             best_saliency = store_frame(sal)
+                            max_indices_half = np.zeros((rows // 2, cols // 2), np.uint16)
+                        elif best_saliency is None:
+                            best_saliency = store_frame(sal)
+                        elif downsampled:
+                            arg_rows = rows // 2
+                            if kernels is not None:
+                                for row in range(0, arg_rows, 128):
+                                    kernels.argmax_update_rows(sal, best_saliency, max_indices_half, k,
+                                                               row, min(arg_rows, row + 128))
+                            else:
+                                block = slice(0, arg_rows)
+                                win = sal[block] > best_saliency[block]
+                                np.copyto(best_saliency[block], sal[block], where=win)
+                                np.copyto(max_indices_half[block], k, where=win)
                         elif kernels is not None:
                             _run_128_bands(lambda s, e: kernels.argmax_update_rows(sal, best_saliency, max_indices, k, s, e))
                         else:
@@ -199,6 +251,9 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                         del sal
                         if progress_callback is not None:
                             progress_callback(k + 1, total_steps)
+            if downsampled:
+                max_indices[...] = cv2.resize(max_indices_half, (cols, rows), interpolation=cv2.INTER_NEAREST)
+                del max_indices_half
         del best_saliency
 
         fused_base_numerator = create_frame((rows, cols, channels), np.float32)
@@ -220,7 +275,11 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
         def contributes(k):
             if wins[k]:
                 return True
-            if np.dtype(stack_ori[k].dtype) in (np.uint8, np.uint16):
+            source = stack_ori[k]
+            dtype = getattr(source, 'dtype', None)
+            if dtype is None:
+                dtype = source.dtype
+            if dtype in (np.uint8, np.uint16):
                 return False
             frame = _resolve_raw(k)
             if frame.dtype in (np.uint8, np.uint16):
@@ -231,23 +290,33 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
 
         def _prep_bgr_roi(raw, roi_y0, roi_y1, roi_x0, roi_x1, strip_exec):
             rh, rw = roi_y1 - roi_y0, roi_x1 - roi_x0
-            if _can_use_native_raw(raw):
-                _check_shape(raw.shape)
-                mode, arr = norm_mode_and_array(raw)
-                lut = _U8_NORM_LUT if mode == 0 else EMPTY_F32_LUT
-                out_bgr = np.empty((rh, rw, 3), dtype=np.float32)
-                _dispatch_strips(strip_exec, row_workers, 0, rh,
-                                 lambda s, e, c=arr, m=mode, lt=lut, o=out_bgr:
-                                     kernels.prep_bgr_roi_rows(c, lt, m, o, roi_y0, roi_x0, s, e),
-                                 check_cancel)
-                del arr
-                return out_bgr
-            return np.ascontiguousarray(prepare_frame(raw)[roi_y0:roi_y1, roi_x0:roi_x1])
+            with frame_region(raw) as pixels:
+                if _can_use_native_raw(pixels):
+                    _check_shape(pixels.shape)
+                    mode, arr = norm_mode_and_array(pixels)
+                    lut = _U8_NORM_LUT if mode == 0 else EMPTY_F32_LUT
+                    out_bgr = np.empty((rh, rw, 3), dtype=np.float32)
+                    _dispatch_strips(strip_exec, row_workers, 0, rh,
+                                     lambda s, e, c=arr, m=mode, lt=lut, o=out_bgr:
+                                         kernels.prep_bgr_roi_rows(c, lt, m, o, roi_y0, roi_x0, s, e),
+                                     check_cancel)
+                    del arr
+                    return out_bgr
+                return np.ascontiguousarray(prepare_frame(pixels)[roi_y0:roi_y1, roi_x0:roi_x1])
 
         def _process_full_opencv(k, raw=None):
             check_cancel()
             p = (max_indices == k).astype(np.float32)
-            img_k = prepare_frame(raw if raw is not None else _resolve_raw(k))
+            if raw is not None:
+                with frame_region(raw) as pixels:
+                    img_k = prepare_frame(pixels)
+            else:
+                resolved = _resolve_raw(k)
+                try:
+                    with frame_region(resolved) as pixels:
+                        img_k = prepare_frame(pixels)
+                finally:
+                    del resolved
             base = cv2.blur(img_k, (average_filter_size, average_filter_size), borderType=cv2.BORDER_REFLECT)
             detail = img_k - base
             I = cv2.cvtColor(img_k, cv2.COLOR_BGR2GRAY)
@@ -323,7 +392,8 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
             b_x0, b_x1 = reflect_span(base_x0, base_x1, rad_avg, cols)
             roi_x0, roi_x1 = min(g1_x0, b_x0, base_x0), max(g1_x1, b_x1, base_x1)
 
-            band_h = 512 if (row_parallel and (base_y1 - base_y0) > 512) else (base_y1 - base_y0)
+            band_h = _SALIENCY_BAND_H if (row_parallel and (base_y1 - base_y0) > _SALIENCY_BAND_H) else (base_y1 - base_y0)
+            band_active = np.zeros(cols, np.int32)
             for seg_y0 in range(base_y0, base_y1, band_h):
                 check_cancel()
                 seg_y1 = min(base_y1, seg_y0 + band_h)
@@ -345,18 +415,33 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 bl_y0, bl_y1 = reflect_span(seg_y0, seg_y1, rad_avg, rows)
                 roi_y0, roi_y1 = min(g1_y0, dg_y0, bl_y0, seg_y0), max(g1_y1, dg_y1, bl_y1, seg_y1)
 
-                bgr_roi = _prep_bgr_roi(raw, roi_y0, roi_y1, roi_x0, roi_x1, strip_exec)
+                band_active[:] = 0
+                if g1_y0 < g1_y1:
+                    band_cols = np.flatnonzero((max_indices[g1_y0:g1_y1, x0_k:x1_k + 1] == k).any(axis=0))
+                else:
+                    band_cols = np.empty(0, np.int32)
+                if band_cols.size == 0:
+                    continue
+                bx_lo = x0_k + int(band_cols[0])
+                bx_hi = x0_k + int(band_cols[-1]) + 1
+                band_active[bx_lo:bx_hi] = 1
+                band_roi_x0 = max(roi_x0, min(bx_lo - 2 * DEFAULT_R1, base_x0 - rad_avg))
+                band_roi_x1 = min(roi_x1, max(bx_hi + 2 * DEFAULT_R1 + 1, base_x1 + rad_avg))
+
+                bx0_s, bx1_s = _band_x_span(band_active, ax0_b, ax1_b, DEFAULT_R1, g1_x0, g1_x1, cols)
+                bdx0_s, bdx1_s = _band_x_span(band_active, ax0_d, ax1_d, DEFAULT_R2, g1_x0, g1_x1, cols)
+                bgr_roi = _prep_bgr_roi(raw, roi_y0, roi_y1, band_roi_x0, band_roi_x1, strip_exec)
                 gray_roi = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2GRAY)
                 if ab_y0 < ab_y1:
-                    wb = _run_gf_roi(gray_roi, k, roi_y0, roi_x0, DEFAULT_R1, DEFAULT_EPS1,
-                                     ab_y0, ab_y1, ax0_b, ax1_b, seg_y0, seg_y1, bx0, bx1, strip_exec)
+                    wb = _run_gf_roi(gray_roi, k, roi_y0, band_roi_x0, DEFAULT_R1, DEFAULT_EPS1,
+                                     ab_y0, ab_y1, bx0_s, bx1_s, seg_y0, seg_y1, bx0, bx1, strip_exec)
                     wb_y0, wb_y1 = seg_y0, seg_y1
                 else:
                     wb, wb_y0, wb_y1 = np.empty((0, wb_w), np.float32), seg_y0, seg_y0
                 check_cancel()
                 if has_detail:
-                    wd = _run_gf_roi(gray_roi, k, roi_y0, roi_x0, DEFAULT_R2, DEFAULT_EPS2,
-                                     dab_y0, dab_y1, ax0_d, ax1_d, db_y0, db_y1, dx0, dx1, strip_exec)
+                    wd = _run_gf_roi(gray_roi, k, roi_y0, band_roi_x0, DEFAULT_R2, DEFAULT_EPS2,
+                                     dab_y0, dab_y1, bdx0_s, bdx1_s, db_y0, db_y1, dx0, dx1, strip_exec)
                     wd_y0, wd_y1 = db_y0, db_y1
                 else:
                     wd, wd_y0, wd_y1 = np.empty((0, wd_w), np.float32), seg_y0, seg_y0
@@ -366,9 +451,9 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 _dispatch_strips(
                     strip_exec, row_workers, 0, seg_h,
                     lambda s, e: kernels.box3_exact_region_roi_rows(
-                        bgr_roi, rows, cols, roi_y0, roi_x0, rad_avg, seg_y0, base_x0, bw, base_patch, s, e),
+                        bgr_roi, rows, cols, roi_y0, band_roi_x0, rad_avg, seg_y0, base_x0, bw, base_patch, s, e),
                     check_cancel)
-                item = ('region', bgr_roi, roi_y0, roi_x0, base_patch, seg_y0, base_x0,
+                item = ('region', bgr_roi, roi_y0, band_roi_x0, base_patch, seg_y0, base_x0,
                         wb, wb_y0, wb_y1, bx0, bx1, wd, wd_y0, wd_y1, dx0, dx1)
                 if row_parallel:
                     _accumulate_region_items((item,))

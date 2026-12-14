@@ -202,6 +202,34 @@ def test_b_sparse_tiles_match_dense_ordered_merge(monkeypatch, dtype):
     np.testing.assert_array_equal(actual, expected)
 
 
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+def test_b_sparse_alignment_keeps_full_frame_exposure_and_cache(monkeypatch, dtype):
+    from functools import partial
+    from core import frame_resolution_cache as frc, openfocus_alignment as oa, source_frames as sf
+
+    shape = (285, 403, 3)
+    rng = np.random.default_rng(73)
+    raw = [rng.integers(0, np.iinfo(dtype).max // (i + 1), shape, dtype) for i in range(3)]
+    aligned = []
+    for i, image in enumerate(raw):
+        fp = oa._build_source_fingerprint(image, image, None)
+        f8 = (0., 0., .7 * i, -1.3 * i, 0., 1., 1., 1.)
+        tf = oa.AlignmentTransform(i, f8, f8, fp, 0)
+        warp = partial(oa.apply_alignment, transform=tf, interpolation='lanczos')
+        aligned.append(sf.crop_frame(sf.process_frame(image, warp), 3, 4, 395, 279))
+    depth = np.zeros((279, 395), np.float32)
+    depth[130:, 250:] = 1.5
+    options = dict(depth_override=depth, use_gpu=False, thread_count=2)
+    with frc.render_scope(aligned, reuse_only=True):
+        matched = sf.match_exposure_frames(aligned)
+        full = [sf.resolve_frame(frame) for frame in matched]
+        result = bc.openfocus_b_impl(matched, **options)
+        for frame, expected in zip(matched, full):
+            np.testing.assert_array_equal(sf.resolve_frame(frame), expected)
+        monkeypatch.setattr(bc, '_MAX_MERGE_MASK_BYTES', 0)
+        np.testing.assert_array_equal(result, bc.openfocus_b_impl(full, **options))
+
+
 @pytest.mark.parametrize('threads', [1, 2])
 def test_b_sparse_merge_hints_only_the_next_contributing_frame(tmp_path, monkeypatch, threads):
     from core import frame_storage

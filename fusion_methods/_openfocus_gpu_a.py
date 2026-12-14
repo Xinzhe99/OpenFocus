@@ -10,6 +10,7 @@ import math
 
 import numpy as np
 
+from fusion_methods import _frame_prefetch
 from fusion_methods._openfocus_gpu_base import (
     _PREVIEW_KERNEL,
     _READBACK_BUFFER_BYTES,
@@ -22,13 +23,12 @@ from fusion_methods._openfocus_gpu_base import (
     _SlotRing,
     _admit_workspace,
     _compute_ping_pong,
-    _iter_prefetched,
     _prepare_gpu_upload,
     _readback_chunks,
     _release_buffers,
 )
 from fusion_methods._openfocus_pixels import frame_codes
-from fusion_methods.openfocus_a import _hard_pyramid_shapes
+from fusion_methods.openfocus_a import _pyramid_plan
 from fusion_methods.openfocus_ab import _check_cancel
 
 _KERNEL_NAMES = (
@@ -110,12 +110,13 @@ static inline int burt_expand2(__global const int* reduced, int y, int x, int H,
 
 __kernel void a_laplacian(__global const int* gray, __global const int* reduced,
                           __global int* lap, const int offset, const int GH, const int GW,
-                          const int RH, const int RW)
+                          const int RH, const int RW, const int weight)
 {
     int x = get_global_id(0), y = get_global_id(1);
     if (x >= GW || y >= GH) return;
     size_t i = (size_t)y * GW + x;
-    lap[offset + i] = (int)abs(gray[i] * 16 - burt_expand2(reduced, y, x, RH, RW));
+    int value = (int)abs(gray[i] * 16 - burt_expand2(reduced, y, x, RH, RW));
+    lap[offset + i] = (value * weight + 1024) >> 11;
 }
 
 static inline int burt_expand_laplacian(__global const int* lap, int y, int x,
@@ -336,7 +337,7 @@ class GpuA(GpuBase):
             progress_callback(0, total)
         _check_cancel(should_cancel)
 
-        pyr_shapes = _hard_pyramid_shapes((height, width), radius)
+        pyr_shapes, last_weight = _pyramid_plan((height, width), radius)
         levels_count = len(pyr_shapes) - 1
         is_u8 = all(getattr(source, 'dtype', None) == np.uint8 for source in frames)
         from core.precision import is_fast
@@ -351,6 +352,13 @@ class GpuA(GpuBase):
         snapshot = resource_policy.probe_memory()
         host_budget = resource_policy.ram_ceiling(snapshot)
         samples = n * channels
+        raw_shape = None
+        if device_path and device_ingest.passthrough:
+            from core._device_ingest_handoff import raw_source_shape
+            raw_shape = max((rs for s in frames if (rs := raw_source_shape(s)) is not None),
+                            key=lambda hw: hw[0] * hw[1], default=None)
+            if raw_shape is None or raw_shape == (height, width):
+                raw_shape = None  # passthrough uploads the raw frame; no crop needs no extra slot
         out_dtype = np.dtype((device_epilogue.out_dtype if device_path and device_epilogue is not None
                               else (np.uint8 if is_u8 else np.float32)))
         out_bytes = samples * out_dtype.itemsize
@@ -367,20 +375,21 @@ class GpuA(GpuBase):
 
         gray_sizes = [h * w * 4 for h, w in pyr_shapes[1:4]]
         lap_bytes = sum(h * w * 4 for h, w in pyr_shapes[1:-1])
-        src_bytes = samples * (1 if native_upload and is_u8 else 2)
-        device_extra = (samples * 8 + samples * 2 + samples * out_dtype.itemsize) if device_path else 0
-        base_small_bytes = 0
-        if device_path and device_base_index is not None and device_epilogue is not None:
-            bh, bw, bc = device_epilogue.base_small_shape(height, width, channels)
-            base_small_bytes = bh * bw * bc * 4
+        src_bytes = ((raw_shape[0] * raw_shape[1] * channels) if raw_shape is not None else samples) \
+            * (1 if native_upload and is_u8 else 2)
+        from fusion_methods._openfocus_gpu_post import device_workspace_sizes
+        ws = device_workspace_sizes(device_ingest if device_path else None,
+                                    device_epilogue if device_path else None,
+                                    height, width, channels, 2)
+        base_small_bytes = ws[3] if len(ws) > 3 else 0
         need = (sum(gray_sizes) + lap_bytes + n * 4 * 3 + n * channels * 6
-                + max(src_bytes, readback_bytes) + device_extra + base_small_bytes
+                + max(src_bytes, readback_bytes) + sum(ws)
                 + _WORKSPACE_RESERVE_BYTES)
         limit, _ = _admit_workspace(self.device, snapshot, host_budget, staging, need,
-                                    max(n * channels * 4, n * 4), 'OpenFocus A GPU')
+                                    max(max(ws, default=0), n * channels * 4, n * 4), 'OpenFocus A GPU')
 
         gray_bufs = lap_buf = best_buf = out_buf = acc_buf = wt_buf = stat_buf = dst_buf = None
-        device_work = device_codes = base_small = epi_in = out_dev = None
+        device_work = device_codes = base_small = out_dev = None
         src_bufs = ()
         reader = prepared_iter = uploader = None
         in_flight = False
@@ -400,12 +409,12 @@ class GpuA(GpuBase):
             if ping_pong:
                 uploader = _PinnedUploader(self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes)
             if device_path:
-                device_work = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, samples * 4))
-                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, samples * 2))
+                device_work = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, ws[0]))
+                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, ws[1]))
                 if base_small_bytes:
                     base_small = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, base_small_bytes)
-                epi_in = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, samples * 4))
-                out_dev = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, out_bytes))
+                if device_epilogue is not None:
+                    out_dev = self.cl.Buffer(self.ctx, self.mf.WRITE_ONLY, max(1, ws[2]))
             if live_preview is not None:
                 reader = _PreviewPlaneReader(self.cl, self.ctx, self.q, self.k['sample_focus_plane'],
                                              (height, width), np.int32)
@@ -413,10 +422,18 @@ class GpuA(GpuBase):
             def prepare_frame(_index, source, cancelled):
                 _check_cancel(cancelled)
                 with without_source_cache_growth():
-                    raw = resolve_frame(source, should_cancel=cancelled)
+                    if device_ingest is not None and device_ingest.passthrough:
+                        from core._device_ingest_handoff import raw_source_pixels
+                        raw = raw_source_pixels(source, should_cancel=cancelled)
+                    else:
+                        raw = resolve_frame(source, should_cancel=cancelled)
                 if native_upload and source.dtype in (np.uint8, np.uint16):
                     _check_cancel(cancelled)
-                    if tuple(raw.shape) != tuple(shape):
+                    if raw_shape is not None:
+                        rh, rw = raw_shape
+                        if raw.shape[0] < rh or raw.shape[1] < rw or raw.ndim < 2:
+                            raise ValueError('OpenFocus A passthrough needs a full raw frame')
+                    elif tuple(raw.shape) != tuple(shape):
                         raise ValueError('OpenFocus A requires frames with matching shapes')
                     host_src, bgr_rev = _prepare_gpu_upload(raw)
                     del raw
@@ -429,12 +446,14 @@ class GpuA(GpuBase):
                 del raw_code
                 return host_src, False, (1 if getattr(source, 'dtype', None) == np.uint8 else 0), bgr_rev
 
-            prepared_iter = _iter_prefetched(frames, prepare_frame, enabled=prefetch_slots > 0,
-                                             should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots))
+            prepared_iter = _frame_prefetch._iter_prefetched(
+                frames, prepare_frame, enabled=prefetch_slots > 0,
+                should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots))
             ring = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader,
                              lambda: _check_cancel(should_cancel))
             for index, (host_src, src_is_u8, u8_gray, bgr_rev) in prepared_iter:
                 slot, src_buf, wait_upload, upload = ring.begin(index, host_src)
+                up_h, up_w = host_src.shape[:2]
                 in_flight = True
                 _check_cancel(should_cancel)
                 if device_path:
@@ -442,7 +461,7 @@ class GpuA(GpuBase):
                     chain.note_frame_upload()
                     chain.ingest_to_device_buffer(
                         self.q, src_buf, device_work,
-                        src_shape=(height, width, channels), dst_shape=(height, width),
+                        src_shape=(up_h, up_w, channels), dst_shape=(height, width),
                         src_dtype=host_src.dtype, matrix=device_ingest.matrix(index),
                         gain=device_ingest.gain(index),
                         interpolation=device_ingest.interpolation, wait_for=wait_upload)
@@ -471,7 +490,8 @@ class GpuA(GpuBase):
                     self._run(self.k['a_down2'], (rw, rh), gray_bufs[gray_slot], gray_bufs[reduced_slot],
                               np.int32(gh), np.int32(gw), np.int32(rh), np.int32(rw))
                     self._run(self.k['a_laplacian'], (gw, gh), gray_bufs[gray_slot], gray_bufs[reduced_slot],
-                              lap_buf, np.int32(offset), np.int32(gh), np.int32(gw), np.int32(rh), np.int32(rw))
+                              lap_buf, np.int32(offset), np.int32(gh), np.int32(gw), np.int32(rh), np.int32(rw),
+                              np.int32(last_weight if level == levels_count - 1 else 2048))
                     offset += gh * gw
                     gray_slot = reduced_slot
 
@@ -510,14 +530,16 @@ class GpuA(GpuBase):
             out = np.empty(shape, dtype=out_dtype)
             if device_path and device_epilogue is not None:
                 chain = device_epilogue.chain or device_ingest.chain
+                # The per-frame ingest use of device_work is finished (the ring
+                # drained before a_blend_low); reuse it as the epilogue input.
                 if is_u8:
-                    self._run(self.k['a_out_f32_u8'], (samples,), out_buf, epi_in,
+                    self._run(self.k['a_out_f32_u8'], (samples,), out_buf, device_work,
                               np.int32(0), np.int32(samples), np.int32(channels))
                 else:
-                    self._run(self.k['a_out_f32'], (samples,), out_buf, epi_in,
+                    self._run(self.k['a_out_f32'], (samples,), out_buf, device_work,
                               np.int32(0), np.int32(samples))
                 chain.apply_epilogue_on_device(
-                    self.q, epi_in, base_small, out_dev,
+                    self.q, device_work, base_small, out_dev,
                     height=height, width=width, channels=channels,
                     sigma=device_epilogue.base_sigma, scale=device_epilogue.base_scale,
                     sharpen_strength=device_epilogue.sharpen_strength,
@@ -543,4 +565,4 @@ class GpuA(GpuBase):
                 if obj is not None:
                     obj.close()
             _release_buffers(gray_bufs, lap_buf, best_buf, out_buf, acc_buf, wt_buf, stat_buf,
-                             src_bufs, dst_buf, device_work, device_codes, base_small, epi_in, out_dev)
+                             src_bufs, dst_buf, device_work, device_codes, base_small, out_dev)

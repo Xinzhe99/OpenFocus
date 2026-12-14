@@ -56,7 +56,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.7** speeds up rendering and registration and opens Method Compare on a large, resizable preview. Native macOS Intel builds arrive for the first time, and eligible OpenFocus 2.1.6 installations on Windows x64, macOS with Apple silicon, and Linux x86-64 can update with a smaller download. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
+> **OpenFocus 2.1.8** promotes OpenFocus alignment to the desktop default, accelerates all classical and AI fusion pipelines with substantially lower peak RAM on 8K and 300-frame stacks, expands Live Preview to all classical methods with progressive render previews, moves Sensor Cleanup to Render Settings with post-fusion denoising, and overhauls RAW handling and large-image export stability. Eligible OpenFocus 2.1.7 installations on Windows x64, macOS (Apple silicon and Intel), and Linux x86-64 can update in the app with a smaller download. [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
 
 📸 If you publish images created with OpenFocus, please consider adding a note such as:
 
@@ -333,6 +333,15 @@ Or run the parallel test runner used by CI:
 ```bash
 python tools/parallel_tests.py --timeout=180 --timeout-method=thread
 ```
+
+Unified verification gate (CI and agents):
+
+```bash
+python tools/verify.py arch            # static guardrails, ruff, mypy, manuals, static tests — no GUI
+python tools/verify.py fast --changed  # arch plus targeted tests for changed paths
+```
+
+Profiles: `arch`, `fast`, `headless`, `gui`, `full`; layer boundaries in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 On a headless host, set `QT_QPA_PLATFORM=offscreen`. Keep algorithm descriptors in `core/algorithms.py`, shared processing in `core`/`utils`, and UI orchestration in `controllers`.
 

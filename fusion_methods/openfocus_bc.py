@@ -12,6 +12,9 @@ from fusion_methods.openfocus_depth import _as_nd, _validate_feather, depth_map
 
 _MERGE_TILE = 128
 _MAX_MERGE_MASK_BYTES = 4 * 1024 * 1024
+_JPEG_DEPTH_PROXY_MIN_PIXELS = 8_000_000
+
+
 
 def _row_workers() -> int:
     job = _current.get()
@@ -213,31 +216,60 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     from core.multi_focus_fusion import _SlidingRawPrefetcher, memory_budget_bytes
     from core.raw_proxy import (
         apply_proxy_geometry_ops, decode_raw_luma_proxy, decode_raw_rgb_proxy,
-        estimate_raw_proxy_decode_bytes, unwrap_raw_geometry_chain,
+        estimate_raw_proxy_decode_bytes, unwrap_jpeg_geometry_chain, unwrap_jpeg_proxy_source,
+        unwrap_raw_geometry_chain,
     )
     from core.resource_policy import ResourceLimitError, require_memory
     from core.source_frames import ProcessedFrame, _matched_strip
     from utils.image_utils import _exposure_gain_for_means, _exposure_mean, apply_exposure_gain
 
-    scope, chains = _frc.current(), []
+    scope = _frc.current()
     for frame in frames:
         if isinstance(frame, np.ndarray) or (
                 (scope is not None and scope.get(frame, should_cancel=should_cancel) is not None)
                 or (hasattr(frame, 'cached_pixels') and frame.cached_pixels() is not None)):
             return None
-        if (chain := unwrap_raw_geometry_chain(frame)) is None:
-            return None
-        chains.append(chain)
+    jpeg_proxy = (shape[0] * shape[1] >= _JPEG_DEPTH_PROXY_MIN_PIXELS
+                  and all(unwrap_jpeg_proxy_source(frame) is not None for frame in frames))
+    chains = [unwrap_jpeg_geometry_chain(frame) if jpeg_proxy else unwrap_raw_geometry_chain(frame)
+              for frame in frames]
+    if any(chain is None for chain in chains):
+        return None
 
     half_h, half_w = max(1, shape[0] // 2), max(1, shape[1] // 2)
     dummy, inner_frames = np.empty((0,), dtype=np.uint16), []
 
     for frame, (root_source, ops) in zip(frames, chains):
-        def _resolve_proxy(_unused, *, _root=root_source, _ops=ops):
+        def _resolve_proxy(_unused, *, _root=root_source, _ops=ops, _is_jpeg=jpeg_proxy):
             import cv2
+            from core.openfocus_alignment import _decode_jpeg_dct
             from fusion_methods._openfocus_pixels import frame_gray_codes
             exp_idx = next((i for i, (kind, _p, _s) in enumerate(_ops) if kind == 'exposure'), None)
-            if exp_idx is not None:
+            if _is_jpeg:
+                rgb = _decode_jpeg_dct(_root.path, 0.5, _root.orientation, should_cancel)
+                if rgb is None:
+                    return None
+                if exp_idx is not None:
+                    _kind, proc, _out_shape = _ops[exp_idx]
+                    cur = apply_proxy_geometry_ops(rgb, _root.shape, _ops[:exp_idx], should_cancel=should_cancel)
+                    if cur is None:
+                        return None
+                    gain = proc.gain
+                    if gain is None:
+                        mean = _exposure_mean(cur, should_cancel, normalize_uint16=True, match_rgb=isinstance(proc.target, tuple))
+                        gain = _exposure_gain_for_means(mean, proc.target)
+                    if gain != 1.0:
+                        cur = (_matched_strip if proc.target is not None else apply_exposure_gain)(cur, gain)
+                    if _ops[exp_idx + 1:]:
+                        cur = apply_proxy_geometry_ops(cur, _ops[exp_idx][2], _ops[exp_idx + 1:], should_cancel=should_cancel)
+                        if cur is None:
+                            return None
+                else:
+                    cur = apply_proxy_geometry_ops(rgb, _root.shape, _ops, should_cancel=should_cancel)
+                    if cur is None:
+                        return None
+                gray = frame_gray_codes(cur, None, should_cancel, depth_color=True)
+            elif exp_idx is not None:
                 _kind, proc, _out_shape = _ops[exp_idx]
                 rgb = decode_raw_rgb_proxy(_root, half_w, dtype=_root.dtype, should_cancel=should_cancel)
                 cur = None if rgb is None else apply_proxy_geometry_ops(rgb, _root.shape, _ops[:exp_idx], should_cancel=should_cancel)
@@ -284,9 +316,10 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     if len(inner_frames) < 2 or thread_count == 1:
         return _DepthProxyList(inner_frames)
     budget, per_proxy_bytes = memory_budget_bytes(), max(1, half_h * half_w * 8)
-    decode_workspace = max(
-        (estimate_raw_proxy_decode_bytes(root_source, half_w, is_luma=not any(k == 'exposure' for k, _, _ in ops))
-         for root_source, ops in chains),
+    decode_workspace = max([
+        (root_source.shape[0] * root_source.shape[1] * 3 // 2 + half_h * half_w * 8) if is_jpeg
+         else estimate_raw_proxy_decode_bytes(root_source, half_w, is_luma=not any(k == 'exposure' for k, _, _ in ops))
+         for (root_source, ops), is_jpeg in zip(chains, [jpeg_proxy] * len(chains))],
         default=per_proxy_bytes)
     per_slot_bytes = per_proxy_bytes + max(per_proxy_bytes, decode_workspace)
     depth = min(4, len(inner_frames), max(1, int(thread_count or 4)), max(1, budget // per_slot_bytes))
@@ -311,8 +344,7 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
 def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, thread_count, should_cancel):
     from core.raw_proxy import raw_decode_openmp_scope
     from core.registration import carry_warp_accelerator, deferred_alignment_pipeline
-    from fusion_methods._openfocus_gpu import _read_ahead_item
-    from fusion_methods._openfocus_gpu_base import _iter_prefetched_pool
+    from fusion_methods import _frame_prefetch
 
     total_frames = len(frames)
     if total_frames == 0:
@@ -326,7 +358,7 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
         next_hint = idx + 1
         while next_hint < total_frames and not active[next_hint]:
             next_hint += 1
-        _read_ahead_item(frames, next_hint)
+        _frame_prefetch._read_ahead_item(frames, next_hint)
 
     job = _current.get() if max_slots > 0 else None
     effective_slots = (0 if (job is not None and job.thread_count == 1) or thread_count == 1
@@ -341,11 +373,11 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
         return prepare_fn(idx, frames[idx], cancelled)
 
     if effective_slots <= 0 or total_frames < 2:
-        yield from _iter_prefetched_pool(range(total_frames), prepare_bounded, slots=0, max_workers=1,
-                                         should_cancel=should_cancel, on_yield=hint_next, use_native_limit=False)
+        yield from _frame_prefetch._iter_prefetched_pool(range(total_frames), prepare_bounded, slots=0, max_workers=1,
+                                                        should_cancel=should_cancel, on_yield=hint_next, use_native_limit=False)
         return
     with deferred_alignment_pipeline() as timing_pipeline:
-        yield from _iter_prefetched_pool(
+        yield from _frame_prefetch._iter_prefetched_pool(
             range(total_frames), carry_warp_accelerator(prepare_bounded), slots=effective_slots, max_workers=workers,
             should_cancel=should_cancel, timing_pipeline=timing_pipeline, on_yield=hint_next, use_native_limit=False,
         )
@@ -360,7 +392,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     _validate_feather(feather)
     from core import resource_policy, source_frames
     from core.multi_focus_fusion import memory_budget_bytes
-    from fusion_methods._openfocus_gpu import GpuError, _prefetch_window, log_fallback
+    from fusion_methods import _frame_prefetch
+    from fusion_methods._openfocus_gpu import GpuError, log_fallback
     from fusion_methods.openfocus_ab import _check_cancel
 
     frames, shape = _inputs(input_source, img_resize, should_cancel)
@@ -422,6 +455,15 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 source_frames.validate_frame_source(source)
             return None
         with source_frames.without_source_cache_growth():
+            if device_ingest is not None and device_ingest.passthrough and source.dtype in (np.uint8, np.uint16):
+                from core._device_ingest_handoff import raw_source_pixels
+                pixels = raw_source_pixels(source, should_cancel=cancelled)
+                if pixels is not None:
+                    return pixels, 256 if pixels.dtype == np.uint8 else 1
+            if index and tiles is not None and gpu is None and img_resize is None:
+                pixels = source_frames.resolve_active_tiles(source, tiles[:, :, index], _MERGE_TILE, cancelled)
+                if pixels is not None:
+                    return pixels, 256 if pixels.dtype == np.uint8 else 1
             frame, source_scale = _source_codes(source, img_resize, cancelled)
         if frame.shape != shape:
             raise ValueError('OpenFocus B requires frames with matching shapes')
@@ -437,10 +479,12 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             for f in frames)
         if resident_flag:
             fixed_host = per_slot * (2 if getattr(gpu, '_merge_ping_pong', False) else 1) + getattr(gpu, '_merge_unified_bytes', 0) + (result.nbytes if result is not None else 0)
-            slots = _prefetch_window(host_budget, fixed_host, per_slot, count, thread_count=thread_count)
+            slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, thread_count=thread_count)
         else:
             fixed_host = per_slot + (result.nbytes if result is not None else 0) + (depth.nbytes if depth is not None else 0) + (tiles.nbytes if tiles is not None else 0)
-            slots = _prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
+            slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
+        if slots and gpu is None and _frame_prefetch._row_parallel_warp(frames):
+            slots = 0
         prepared_iter = _iter_active_merge_sources(frames, active, slots, prepare_merge_source, thread_count, should_cancel)
         try:
             for index, prepared in prepared_iter:
@@ -458,10 +502,16 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                                 gpu = _merge_codes(result, pixels, depth, index, count, should_cancel,
                                                    source_scale=source_scale, gpu=gpu,
                                                    tiles=None if tiles is None else tiles[:, :, index])
+                            del pixels
                     finally:
                         del frame, prepared
                 if live_preview is not None:
-                    live_preview.show_blend(depth, index, count)
+                    emitted = False
+                    if live_preview.ready() and live_preview.publishes_rgb:
+                        sample = gpu.preview_sample() if resident_flag else result
+                        emitted = live_preview.show_rgb(sample, index, count) if sample is not None else False
+                    if not emitted:
+                        live_preview.show_blend(depth, index, count)
                 current = activity_steps + index + 1
                 if progress_callback is not None and current > merge_progress:
                     progress_callback(current, total)

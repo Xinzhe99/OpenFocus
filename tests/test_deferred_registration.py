@@ -449,6 +449,8 @@ def test_deferred_consumer_cancellation_before_and_after_native_warp(tmp_path, m
     matrix = list(reference.processor.matrix)
     matrix[2] += 0.25
     fractional = replace(reference, processor=replace(reference.processor, matrix=tuple(matrix)))
+    from core import _lanczos_warp
+    monkeypatch.setattr(_lanczos_warp, 'warp', lambda *a, **k: None)
     monkeypatch.setattr(cv2, 'warpPerspective', cancel_after_warp)
     with pytest.raises(registration.RegistrationCancelled):
         source_frames.resolve_frame(fractional)

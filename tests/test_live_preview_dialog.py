@@ -1183,3 +1183,48 @@ def test_live_preview_enqueue_checks_return_passes_align_params_and_footer_order
         dlg.btn_enqueue.click()
         qapp.processEvents()
         assert dlg.lbl_status.text() == trans.t("live_preview_enqueued_status")
+
+
+def test_registered_live_preview_entries_cover_seven_methods():
+    from core.algorithms import live_preview_fusion_ids
+    from dialogs.live_preview import _registered_live_preview_entries
+    entries = _registered_live_preview_entries()
+    ids = [mid for mid, _lk, _short in entries]
+    assert ids == list(live_preview_fusion_ids())
+    assert len(ids) == 7
+    for mid in ("openfocus_a", "openfocus_b", "openfocus_c", "guided_filter", "gfgfgf", "dct", "dtcwt"):
+        assert mid in ids
+
+
+def test_dialog_method_radios_include_classic_methods(qapp):
+    frames = _stack(4)
+    session = _MockLiveSession(frames)
+    with _open_dialog(qapp, frames, session_factory=lambda _sz: session) as dlg:
+        for mid in ("guided_filter", "gfgfgf", "dct", "dtcwt"):
+            assert mid in dlg.method_radios
+
+
+def test_session_render_passes_sensor_denoise(monkeypatch):
+    from core._live_preview_helpers import session_render
+
+    captured = {}
+
+    class _Req:
+        def __init__(self, method, substack_range, draft, parameters, sensor_denoise):
+            captured.update(method=method, substack_range=substack_range, draft=draft,
+                            parameters=parameters, sensor_denoise=sensor_denoise)
+
+    class _Sess:
+        def render(self, request, *, cancel_check=None):
+            return request
+
+    import core.live_preview as lp
+    monkeypatch.setattr(lp, "LivePreviewRequest", _Req)
+    session_render(_Sess(), method="guided_filter", params={"k": 3}, substack_range=(0, 3),
+                   draft=True, sensor_denoise=True)
+    assert captured["sensor_denoise"] is True
+    assert captured["method"] == "guided_filter"
+
+    captured.clear()
+    session_render(_Sess(), method="openfocus_b", params={}, substack_range=None, draft=False, sensor_denoise=False)
+    assert captured["sensor_denoise"] is False

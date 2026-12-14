@@ -18,6 +18,7 @@ from constants import AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_
 from controllers.render_manager import _base_frame
 from core.algorithms import FUSION_DEFAULT, fusion_algorithms, get_fusion
 from core.capture_review import CaptureReport, compile_step_pattern
+from core.raw_develop import load_raw_develop_settings
 from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
 from locales import trans
 from ui import styles as ui_styles
@@ -407,6 +408,7 @@ class WatchFolderDialog(QDialog):
             defect_mask_path=str(getattr(w, "defect_mask_path", "") or ""),
             sensor_denoise=bool(getattr(w, "sensor_denoise", False)),
             auto_defect_repair=bool(getattr(w, "auto_defect_repair", False)),
+            raw_develop=load_raw_develop_settings().to_dict(),
         )
 
     def start_monitoring(self) -> bool:

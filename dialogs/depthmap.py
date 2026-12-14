@@ -674,17 +674,17 @@ def _depth_color_pixels(index, mask, options, values=None):
     base = options.get("overlay")
     if base is None or base.shape[:2] != colored.shape[:2]:
         return colored
-    metadata = options.get("overlay_metadata")
-    if metadata is not None and base.dtype == np.uint16 and base.ndim == 3 and base.shape[2] == 3:
+    if (metadata := options.get("overlay_metadata")) is not None and base.dtype == np.uint16 and base.ndim == 3 and base.shape[2] == 3:
         from utils.linear_dng import develop_linear
         base = develop_linear(base, metadata)
-    base_f = to_display_uint8(base[:, :, :3] if base.ndim == 3 and base.shape[2] == 4 else base).astype(np.float32)
-    if base_f.ndim == 2:
-        base_f = cv2.cvtColor(base_f, cv2.COLOR_GRAY2BGR)
-    out = base_f * (1.0 - options["opacity"]) + colored.astype(np.float32) * options["opacity"]
-    if mask is not None:
-        out[~mask] = base_f[~mask]
-    return np.clip(out, 0, 255).astype(np.uint8)
+    base_u8 = to_display_uint8(base[:, :, :3] if base.ndim == 3 and base.shape[2] == 4 else base)
+    base_u8 = cv2.cvtColor(base_u8, cv2.COLOR_GRAY2BGR) if base_u8.ndim == 2 else base_u8
+    op, out = float(options["opacity"]), np.empty_like(base_u8)
+    for y0 in range(0, base_u8.shape[0], 256):
+        s = slice(y0, y0 + 256)
+        blended = np.clip(base_u8[s].astype(np.float32) * (1.0 - op) + colored[s].astype(np.float32) * op, 0, 255).astype(np.uint8)
+        out[s] = np.where(mask[s, :, None], blended, base_u8[s]) if mask is not None else blended
+    return out
 
 
 def _stereo_color_texture(index, mask, options, size=None):

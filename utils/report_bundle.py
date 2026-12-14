@@ -36,7 +36,7 @@ neural_provider_probe neural_provider_selected neural_session ort_operator_trace
 resource_admission diagnostic_failure render.state render_dispatch render_dispatch.worker_started
 render_dispatch.admitted render_dispatch.ipc_ready render_dispatch.request_encoded
 render_dispatch.spawn_started render_dispatch.spawn_completed'''.split())
-_NUMBERS = frozenset('''elapsed_ms seconds frame_count frames loaded_frames file_count failed_count
+_NUMBERS = frozenset('''elapsed_ms seconds frame_count frames loaded_frames file_count failed_count partial_count
 folder_count count workers preview_threads thread_count native_threads page pages files success total
 index column stack_index scale scale_factor reg_downscale_width duration_sec block_requested
 block_after_image_clamp block_after_memory_plan block block_size overlap_requested overlap tiles
@@ -93,8 +93,14 @@ _GPU_MODEL = re.compile(
     r'|Intel (?:Arc A[0-9]{3}M?|Iris Xe Graphics|UHD Graphics [0-9]{3,4}))$'
 )
 _STACK_FUNCTIONS = {
-    'workers.py': frozenset(('run', '_run_admitted')),
-    'registration.py': frozenset(('_align_homography_impl', 'align', 'register')),
+    'workers.py': frozenset(('run', '_run_admitted', '_run_admitted_body', '_prepare_render_sources',
+                             '_execute_alignment_with_report', '_run_registration', '_align_ordered',
+                             '_registration_process', 'process_single_folder')),
+    'registration.py': frozenset(('process', '_process_ecc', '_align_ecc_impl', '_compute_pair_transform',
+                                 '_align_homography_impl', 'align', 'register', 'register_images')),
+    'algorithm_adapters.py': frozenset(('registration_ecc',)),
+    'openfocus_alignment.py': frozenset(('estimate_alignment_plan', 'align_pair_wide')),
+    'compare_worker.py': frozenset(('align_frames',)),
     'multi_focus_fusion.py': frozenset(('fuse', '_fuse_tiled_ai_batched', '_fuse_tiled_stackmffv4',
                                         '_fuse_stackmffv4', '_fuse_stackmffv3', '_fuse_openfocus_a',
                                         '_fuse_openfocus_b', '_fuse_openfocus_c')),
@@ -159,9 +165,16 @@ def _platform():
         system_platform.system().lower(), 'unknown')
 
 
+_SAFE_EXTERNAL_EXCEPTIONS = frozenset(('cv2.error', 'core.registration_errors.RejectedAlignmentFrame'))
+
+
 def _exception_name(name):
     if name in ('ResourceLimitError', 'core.resource_policy.ResourceLimitError'):
         return 'ResourceLimitError'
+    if name in _SAFE_EXTERNAL_EXCEPTIONS:
+        return name
+    if not isinstance(name, str) or len(name) > 64:
+        return None
     value = getattr(builtins, name, None)
     return name if isinstance(value, type) and issubclass(value, BaseException) else None
 
@@ -228,8 +241,35 @@ def _numeric_fields(fields, depth=0):
     return result
 
 
-def safe_exception(kind, frames):
-    """Keep bounded line numbers and allowlisted application locations."""
+_MESSAGE_LIMIT = 200
+_PATHISH = re.compile(r'\b[A-Za-z]:[\\/]\S*|\\\\\S+|(?<!\S)/\S+|\S*[\\/]\S*\.[A-Za-z0-9]{1,6}(?![A-Za-z0-9])')
+_GUID = re.compile(r'\b[0-9a-f]{8}-[0-9a-f-]{27,}\b', re.IGNORECASE)
+_LONG_HEX = re.compile(r'\b(?:0x)?[0-9a-f]{8,}\b', re.IGNORECASE)
+
+
+def _safe_error_message(message):
+    """Bound and de-identify one exception message; short numbers carry frame indices."""
+    if type(message) is not str:
+        return ''
+    text = _LONG_HEX.sub(' ', _GUID.sub(' ', _PATHISH.sub('<path>', message)))
+    return ' '.join(text.split())[:_MESSAGE_LIMIT]
+
+
+def _safe_cause(cause):
+    if type(cause) is not dict:
+        return None
+    kind = _exception_name(cause.get('kind'))
+    if kind is None:
+        return None
+    safe = {'kind': kind}
+    if type(code := cause.get('code')) is int and -(2**31) <= code < 2**31:
+        safe['code'] = code
+    return safe
+
+
+def safe_exception(kind, frames, message='', cause=None):
+    """Keep bounded line numbers, allowlisted application locations, and structured cause."""
+    del message  # Never emit free-text exception messages into public report bundles.
     frames = list(frames)[-_MAX_FRAMES:]
     error = {'kind': _exception_name(kind) or 'Error',
              'stack_lines': [line for _, line, _ in frames if type(line) is int and 0 < line < 10**9]}
@@ -241,6 +281,8 @@ def safe_exception(kind, frames):
                 stack.append({'file': basename, 'line': line, 'function': function})
     if stack:
         error['stack'] = stack
+    if safe_cause := _safe_cause(cause):
+        error['cause'] = safe_cause
     return error
 
 
@@ -265,7 +307,8 @@ def _safe_child_failure(fields):
         stack = raw_error.get('stack')
         frames = ((f.get('file'), f.get('line'), f.get('function'))
                   for f in stack[-_MAX_FRAMES:] if isinstance(f, dict)) if isinstance(stack, list) else ()
-        error = safe_exception(raw_error['kind'], frames)
+        error = safe_exception(raw_error['kind'], frames,
+                               message=raw_error.get('message', ''), cause=raw_error.get('cause'))
         if isinstance(lines := raw_error.get('stack_lines'), list):
             error['stack_lines'] = [x for x in lines[-_MAX_FRAMES:] if type(x) is int and 0 < x < 10**9]
         evidence['error'] = error
@@ -457,7 +500,7 @@ def snapshot_failure(record, facts):
     if not frames and not (not has_exc and not child and outcome):
         frames = [(record.pathname, record.lineno, record.funcName)]
     if child:
-        error = child.get('error', safe_exception(kind, frames))
+        error = child.get('error', safe_exception(kind, frames, message))
         child_frames = [(f['file'], f['line'], f['function']) for f in error.get('stack', ())]
         category = ':'.join(str(child[k]) for k in ('error_origin', 'error_category', 'exit_code') if k in child)
         signature = _fingerprint(f"{error['kind']}:{category}", platform, child_frames or frames,
@@ -471,7 +514,7 @@ def snapshot_failure(record, facts):
             fp_fields['source'] = event_details['source']
         signature = _fingerprint(f"{error['kind']}:{outcome}", platform, (), _json_text(fp_fields))
     else:
-        error = safe_exception(kind, frames)
+        error = safe_exception(kind, frames, message)
         signature = _fingerprint(kind, platform, frames, message)
     parameters = {**event_details, **child}
     if admission := _safe_admission(getattr(record.exc_info[1], 'admission', None) if has_exc else None):
@@ -517,7 +560,7 @@ def build_report_bundle(*, log_text=None, crash_text=None, facts=None, exc=None,
         kind, message, frames, error_timestamp = crash_kind, crash_message, crash_frames, crash_timestamp
     fingerprint_kind = f'native:{native_kind}' if native_kind is not None else kind or 'crash'
     fingerprint = _fingerprint(fingerprint_kind, platform, frames, message)
-    error = safe_exception(kind or '', frames)
+    error = safe_exception(kind or '', frames, message)
     if native_kind is not None:
         error.update(kind='Crash', native_kind=native_kind)
     elif kind is None and not (live_error and not crash_text.strip()):

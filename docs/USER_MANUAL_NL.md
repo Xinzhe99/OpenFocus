@@ -33,7 +33,7 @@ Zet minstens twee foto's van hetzelfde onderwerp in één map, elk scherpgesteld
 
 1. Sleep de map naar de werkruimte, kies **Eén beeldstapel (laden als één stapel)** en klik op **OK**. Laat in **Downsample-instellingen** de standaardschaal voor het laden staan en klik op **OK**.
 2. Kies rechts een fusiemethode. Voor de eerste keer volstaat de standaard **OpenFocus B**.
-3. Laat de uitlijning (de foto's op elkaar leggen) op de standaard **ECC** staan.
+3. Laat de uitlijning (de foto's op elkaar leggen) op de standaard **OpenFocus (snel)** staan.
 4. Klik op **Renderen** en wacht tot de verwerking klaar is.
 5. Selecteer het resultaat in de uitvoerlijst rechts en sla het op met **Bestand → Opslaan**.
 
@@ -142,7 +142,7 @@ De eerste start opent het welkomstvenster, waar je het thema kiest en de demosta
 
 1. Importeer je beeldreeks (Bestand → Map openen of slepen en neerzetten)
 2. Stel de fusie-instellingen in op het rechterpaneel. **OpenFocus B** is de standaardmethode.
-3. De registratie start met **ECC**; kies **Geen uitlijning** als de frames al zijn uitgelijnd
+3. De registratie start met **OpenFocus (snel)**; kies **Geen uitlijning** als de frames al zijn uitgelijnd
 4. Pas de kernelgrootte of methodespecifieke parameters aan als dat nodig is
 5. *(optioneel)* Open **Live voorbeeld** in de actiebalk om OpenFocus A/B/C af te stellen op een verkleind kleurvoorbeeld
 6. Klik op **▶ Renderen** om de verwerking te starten
@@ -171,7 +171,7 @@ Het rechterpaneel bevat alle configuratieopties, verticaal gegroepeerd:
 
 1. **Fusie-instellingen**: fusiemethode en bijbehorende parameters kiezen
 2. **Registratie-instellingen**: uitlijningsmethode en bijbehorende parameters kiezen
-3. **Renderinstellingen**: de dialoog bevat framevolgorde, belichtingsafstemming, verwijdering van helderheidsdrift en uitvoerverscherping
+3. **Renderinstellingen**: de dialoog bevat framevolgorde, belichtingsafstemming, verwijdering van helderheidsdrift, uitvoerverscherping en sensoropschoning
 4. **Actieknoppen**: renderen starten, herstellen, renderinstellingen openen en alle methoden renderen
 5. **Lijst met bronframes**: alle geladen afbeeldingen met bestandsnamen en selectievakjes
 6. **Uitvoerlijst**: de gegenereerde resultaten
@@ -424,7 +424,7 @@ Bij één ongegroepeerde CLI-uitvoering met registratie schrijft `--alignment-re
 ### Registratie inschakelen
 
 1. Zoek in het rechterpaneel de groep **Registratie**
-2. Kies een methode in de vervolgkeuzelijst: **Geen uitlijning**, **OpenFocus (snel)**, **ECC**, **Homografie** of **Homografie → ECC**. Zonder opgeslagen keuze start een nieuwe sessie met ECC; de laatst gekozen methode wordt bewaard.
+2. Kies een methode in de vervolgkeuzelijst: **OpenFocus (snel)**, **Geen uitlijning**, **ECC**, **Homografie** of **Homografie → ECC**. Zonder opgeslagen keuze start een nieuwe sessie met OpenFocus (snel); de laatst gekozen methode wordt bewaard.
 3. Stel het referentiebeeld en de zoekgrenzen voor OpenFocus in via **Instellingen → Geavanceerde instellingen… → Registratie**.
 
 ### Wanneer registratie zinvol is
@@ -446,7 +446,7 @@ Meer instellingen via **Instellingen → Geavanceerde instellingen… → Regist
 
 ## 8. Fusiemethoden
 
-Een nieuw desktopprofiel start met **OpenFocus B** en **ECC**. Kies in **Instellingen → Geavanceerde instellingen → Algemeen** voor StackMFF V4 en experimentele registratie **Experimentele functies inschakelen** en voor StackMFF V1/V2/V3 **Verouderde functies inschakelen**. Gebruik in de CLI `--experimental` voor V4 en `--legacy` voor V1–V3.
+Een nieuw desktopprofiel start met **OpenFocus B** en **OpenFocus (snel)**. Kies in **Instellingen → Geavanceerde instellingen → Algemeen** voor StackMFF V4 en experimentele registratie **Experimentele functies inschakelen** en voor StackMFF V1/V2/V3 **Verouderde functies inschakelen**. Gebruik in de CLI `--experimental` voor V4 en `--legacy` voor V1–V3.
 
 StackMFF V4 gebruikt streaming-inferentie en ondersteunt gewogen menging, selectie van een bronframe per pixel en dieptekaarten.
 
@@ -699,7 +699,7 @@ Het voorbeeld gebruikt het werkelijke doel. Navigeer met **Vorige/Volgende** of 
 **Instellingen → Geavanceerde instellingen…**
 
 - **Algemeen** — Experimentele functies, werkmap en voorvoegsel voor uitvoerbestanden. Onder **Privacy** hebben automatische foutmeldingen en gebruiksstatistieken elk een eigen selectievakje. Beide staan aanvankelijk aan. Een expliciet uitgeschakelde optie blijft uit. Releaseversies verzenden een rapport na een sessie met een fout als je de voorwaarden bij het aanmelden hebt aanvaard of de rapportage uitdrukkelijk hebt ingeschakeld. Voor een eerdere native crash is bevestiging nodig.
-- **Fusie** — Kies de resourcemodus en tegelinstellingen. Selecteer **Sensor opschonen** om de instellingen uit te klappen.
+- **Fusie** — Kies de resourcemodus en tegelinstellingen.
 - **Registratie** — Stel de verkleiningsbreedte in. Selecteer **OpenFocus (snel)** om de instellingen voor het referentiebeeld en de zoekgrenzen uit te klappen.
 - **Opstarten en updates** — De vorige stapel herstellen, vragen naar de laadschaal en updates instellen.
 
@@ -711,9 +711,9 @@ In Windows bereidt de updater een afzonderlijke kandidaat voor en verplaatst bij
 
 De stofkaart, flat-field-correctie bij batchverwerking en het samenvoegen van afbeeldingen zijn in ontwikkeling en nog niet beschikbaar.
 
-Sensorreiniging is optioneel en loopt op de oorspronkelijke frames in sensorcoördinaten vóór registratie. In de desktopapp vind je dit onder **Instellingen → Geavanceerde instellingen… → Fusie → Sensor opschonen**; het batchdialoog biedt dezelfde bediening. Een uitdrukkelijk defectmasker corrigeert bekende hot- of dode pixels; OpenFocus leidt geen masker af uit specimenafbeeldingen. Het masker moet een enkelkanaals 8- of 16-bitafbeelding met dezelfde afmetingen als de bron zijn: nul betekent onaangetast en ofwel 1 of de maximale kanaalwaarde markeert defecten. Controleer de omvang vóór verwerking. Maskers die meer dan 10 % van het frame bedekken, of defecten zonder ongemaskeerde buur, worden geweigerd. Houd het masker op de oorspronkelijke resolutie en selecteer het niet als bronafbeelding. Laad bronframes voor GUI-verwerking op volledige schaal wanneer je een defectmasker gebruikt; het masker wordt nooit geschaald. Sensorreiniging (inclusief ruisonderdrukking) kan niet op een GUI-stapel worden toegepast na een draaiing, spiegeling, flat-field-correctie of andere bronwijziging: laad de oorspronkelijke frames opnieuw of schakel reiniging uit. Dit geldt ook voor herstelde projecten met zulke brongeschiedenissen. Vooraf uitgelijnde ROI-verwerking kan niet met sensorreiniging worden gecombineerd; verlaat de ROI-modus en render de hele stapel. Reinigingsinstellingen horen bij de huidige sessie en het opgeslagen project, niet bij globale toepassingsvoorkeuren. Batch en CLI verwerken hun oorspronkelijke invoer afzonderlijk, met sensorreiniging vóór flat-field-correctie en registratie. Defectmaskers vereisen bronbestanden met neutrale EXIF-oriëntatie. Georiënteerde bestanden, camera-RAW-bestanden en bronnen waarvan de oriëntatie niet kan worden vastgesteld, worden geweigerd omdat hun gedecodeerde pixels mogelijk niet meer overeenkomen met sensorcoördinaten. Gebruik bronframes en een masker in dezelfde bekende pixeloriëntatie, met neutrale oriëntatiemetadata. Alleen ruisonderdrukking vereist geen defectmasker.
+Sensorreiniging is optioneel: het defectmasker repareert de oorspronkelijke frames in sensorcoördinaten vóór registratie, terwijl ruisreductie eenmaal op het gefuseerde uitvoeringsframe draait. In de desktopapp vind je beide onder **Renderinstellingen**; het batchdialoog biedt dezelfde bediening. Een uitdrukkelijk defectmasker corrigeert bekende hot- of dode pixels; OpenFocus leidt geen masker af uit specimenafbeeldingen. Het masker moet een enkelkanaals 8- of 16-bitafbeelding met dezelfde afmetingen als de bron zijn: nul betekent onaangetast en ofwel 1 of de maximale kanaalwaarde markeert defecten. Controleer de omvang vóór verwerking. Maskers die meer dan 10 % van het frame bedekken, of defecten zonder ongemaskeerde buur, worden geweigerd. Houd het masker op de oorspronkelijke resolutie en selecteer het niet als bronafbeelding. Laad bronframes voor GUI-verwerking op volledige schaal wanneer je een defectmasker gebruikt; het masker wordt nooit geschaald. Een defectmasker kan niet op een GUI-stapel worden toegepast na een draaiing, spiegeling, flat-field-correctie of andere bronwijziging: laad de oorspronkelijke frames opnieuw of verwijder het masker. Dit geldt ook voor herstelde projecten met zulke brongeschiedenissen. Vooraf uitgelijnde ROI-verwerking kan niet met een defectmasker worden gecombineerd; verlaat de ROI-modus en render de hele stapel. Ruisreductie draait op het gefuseerde uitvoeringsframe en wordt niet beïnvloed door brongeschiedenissen of de ROI-modus. Reinigingsinstellingen horen bij de huidige sessie en het opgeslagen project, niet bij globale toepassingsvoorkeuren. Batch en CLI verwerken hun oorspronkelijke invoer afzonderlijk, met maskerreparatie vóór flat-field-correctie en registratie en ruisreductie op het gefuseerde uitvoeringsframe. Defectmaskers vereisen bronbestanden met neutrale EXIF-oriëntatie. Georiënteerde bestanden, camera-RAW-bestanden en bronnen waarvan de oriëntatie niet kan worden vastgesteld, worden geweigerd omdat hun gedecodeerde pixels mogelijk niet meer overeenkomen met sensorcoördinaten. Gebruik bronframes en een masker in dezelfde bekende pixeloriëntatie, met neutrale oriëntatiemetadata. Alleen ruisonderdrukking vereist geen defectmasker.
 
-De optionele sensorruisonderdrukking staat los van het defectmasker en is standaard uit. Bekijk het resultaat op volledige grootte om te beslissen of de afvlakking geschikt is voor het specimen. Sensorreiniging behoudt de bronbestanden en de 8- of 16-bitbeelddiepte; het staat los van flat-field-correctie. De CLI accepteert `--defect-mask-path MASK` en `--sensor-denoise`; recepten en de Python-recept-API leggen deze opties vast. Recepten registreren een maskervingerafdruk en weigeren een ontbrekend of gewijzigd masker. CLI-reiniging kan niet met transparante invoer worden gecombineerd. Gegroepeerde verwerking past reiniging toe op oorspronkelijke frames, niet op tussenresultaten van groepen.
+De optionele sensorruisonderdrukking staat los van het defectmasker, is standaard uit en draait eenmaal op het definitieve gefuseerde frame na quantisatie en vóór uitvoerverscherping. Bekijk het resultaat op volledige grootte om te beslissen of de afvlakking geschikt is voor het specimen. Sensorreiniging behoudt de bronbestanden en de 8- of 16-bitbeelddiepte; het staat los van flat-field-correctie. De CLI accepteert `--defect-mask-path MASK` en `--sensor-denoise`; recepten en de Python-recept-API leggen deze opties vast. Recepten registreren een maskervingerafdruk en weigeren een ontbrekend of gewijzigd masker. CLI-reiniging kan niet met transparante invoer worden gecombineerd. Gegroepeerde verwerking past maskerreparatie toe op oorspronkelijke frames en ruisreductie op de gecombineerde uitvoer, niet op tussenresultaten van groepen.
 
 Recepten vereisen een uitvoerlocatie buiten elke invoermap en weigeren een uitdrukkelijk geselecteerde invoer als uitvoer. Kies een aparte uitvoerlocatie om de bronafbeeldingen te beschermen en te voorkomen dat een eerder resultaat bij een nieuwe run wordt meegenomen. Verwerkingsinstellingen kunnen als sjabloon of recept uit een project worden geëxtraheerd, ook als de oorspronkelijke bronnen zijn verplaatst. Een verwerkingssjabloon neemt de schakelaar voor sensorruisonderdrukking over, maar geen pad naar een defectmasker; een recept bewaart het maskerpad en zijn vingerafdruk. Het project zelf openen vereist nog steeds de bronnen en een eventueel vastgelegde flat-field-referentie.
 
@@ -971,7 +971,7 @@ Voeg voor één rendering bijvoorbeeld `--align openfocus --alignment-report ali
 | `--sort` | Framevolgorde voor `openfocus_a/b/c`: `asc` (standaard, bestandsvolgorde), `desc` (keert een ver-naar-dichtbij-reeks om), `off` |
 | `--frame-order` | Map als invoer: `auto` (standaard) sorteert de beelden van dichtbij naar veraf op EXIF-focusstappen als alle beelden die hebben (OM SYSTEM-focusbracketing begint halverwege de diepte), anders op naam; `name` altijd op bestandsnaam. Expliciet opgegeven bestanden behouden hun volgorde |
 | `--defect-mask-path MASK` | Sensordefectmasker; waarden die niet nul zijn worden vóór registratie gerepareerd |
-| `--sensor-denoise` | Voorzichtige sensorruisonderdrukking vóór registratie |
+| `--sensor-denoise` | Voorzichtige sensorruisonderdrukking op het gefuseerde uitvoeringsframe |
 | `--kernel, -k` | Alleen voor methoden die `kernel_size` declareren |
 | `--sharpen-output` | Milde onscherpe maskering op het gefuseerde resultaat toepassen (standaard uit) |
 | `--threads, -t` | Bovengrens voor workerthreads; `0` = automatisch (standaard), positieve waarden beperken de gelijktijdigheid |

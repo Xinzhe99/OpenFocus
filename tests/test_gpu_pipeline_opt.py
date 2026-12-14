@@ -16,7 +16,7 @@ from core import openfocus_alignment, registration, resource_policy
 from core.multi_focus_fusion import MultiFocusFusion
 from core.render_preflight import estimate_render_memory
 from core.source_frames import SourceFrame, process_frame, scan_source, without_source_cache_growth
-from fusion_methods import _openfocus_gpu
+from fusion_methods import _frame_prefetch, _openfocus_gpu
 from fusion_methods._openfocus_execution import serial_execution_scope
 from fusion_methods.openfocus_a import openfocus_a_impl
 from fusion_methods.openfocus_bc import openfocus_b_impl, openfocus_c_impl
@@ -130,8 +130,11 @@ def test_opencl_device_ranking_and_edge_cases(monkeypatch):
 
     small = _fake_gpu("Discrete 8 GB", 8)
     large = _fake_gpu("Discrete 12 GB", 12)
-    q_read = _record_free_vram(monkeypatch, {small.name: (4 * _GIB, 8 * _GIB), large.name: (1 * _GIB, 12 * _GIB)})
-    assert _device(_fake_opencl(small, large)) is large and len(q_read) <= 1
+    readings = {small.name: (4 * _GIB, 8 * _GIB), large.name: (1 * _GIB, 12 * _GIB)}
+    _record_free_vram(monkeypatch, readings)
+    assert _device(_fake_opencl(small, large)) is small
+    readings[large.name] = (7 * _GIB, 12 * _GIB)
+    assert _device(_fake_opencl(small, large)) is large
 
     large16 = _fake_gpu("Discrete 16 GB", 16)
     q_err = _record_free_vram(monkeypatch, {small.name: None, large16.name: RuntimeError("driver query failed")})
@@ -141,6 +144,29 @@ def test_opencl_device_ranking_and_edge_cases(monkeypatch):
     assert _device(_fake_opencl(large16)) is large16
     assert _device(_fake_opencl(igpu, large16)) is large16
     assert q_single == []
+
+
+def test_switching_adapters_releases_idle_buffers_but_preserves_active_ones(monkeypatch):
+    from fusion_methods import _openfocus_gpu_base as base
+
+    released = []
+    cl = _fake_opencl()
+    cl.Context = lambda devices: object()
+    cl.Buffer = lambda context, flags, size: SimpleNamespace(size=size, release=lambda: released.append(size))
+    monkeypatch.setattr(_openfocus_gpu, '_SHARED_CONTEXT', None)
+    monkeypatch.setattr(_openfocus_gpu, '_BUFFER_POOLS', {}, raising=False)
+    first, second = _fake_gpu('First', 8), _fake_gpu('Second', 8)
+    _record_free_vram(monkeypatch, {first.name: (4 * _GIB, 8 * _GIB)})
+    ctx = base._get_shared_context(cl, first)
+    pool = base._get_buffer_pool(cl, ctx, first)
+    active = pool.acquire(ctx, 1, 1024)
+    pool.release(pool.acquire(ctx, 1, 2048))
+    assert released == []
+    base._get_shared_context(cl, second)
+    assert released == [2048]
+    pool.release(active)
+    assert released == [2048, 1024]
+    assert base._get_buffer_pool(cl, ctx, first) is None
 
 
 def test_gpu_first_api_defaults():
@@ -235,11 +261,17 @@ def test_tiled_openfocus_b_forwards_use_gpu_and_caps_worker_pool(monkeypatch):
 
 def test_prefetch_window_and_multi_worker_order(monkeypatch):
     monkeypatch.setattr(os, "cpu_count", lambda: 8)
-    assert _openfocus_gpu._prefetch_window(1000, 950, 100, 10) == 0
-    assert _openfocus_gpu._prefetch_window(1000, 500, 100, 10, thread_count=1) == 0
-    assert _openfocus_gpu._prefetch_window(1000, 500, 100, 10, thread_count=2) == 1
-    assert _openfocus_gpu._prefetch_window(1000, 500, 100, 3) == 2
-    assert _openfocus_gpu._prefetch_window(2000, 100, 100, 12, max_slots=3) <= 3
+    assert _frame_prefetch.prefetch_window(1000, 950, 100, 10) == 0
+    assert _frame_prefetch.prefetch_window(1000, 500, 100, 10, thread_count=1) == 0
+    assert _frame_prefetch.prefetch_window(1000, 500, 100, 10, thread_count=2) == 1
+    assert _frame_prefetch.prefetch_window(1000, 500, 100, 3) == 2
+    assert _frame_prefetch.prefetch_window(2000, 100, 100, 12, max_slots=3) <= 3
+    # max_slots=6 stays thread-constrained
+    assert _frame_prefetch.prefetch_window(2000, 100, 100, 12, max_slots=6, thread_count=1) == 0
+    assert _frame_prefetch.prefetch_window(2000, 100, 100, 12, max_slots=6, thread_count=2) == 1
+    # memory boundary: exactly one frame fits, one byte short
+    assert _frame_prefetch.prefetch_window(600, 500, 100, 10) == 1
+    assert _frame_prefetch.prefetch_window(599, 500, 100, 10) == 0
 
     active, peak_active = 0, 0
     lock, barrier = threading.Lock(), threading.Event()
@@ -258,11 +290,11 @@ def test_prefetch_window_and_multi_worker_order(monkeypatch):
         return index, item * 10
 
     items = list(range(6))
-    seen = list(_openfocus_gpu._iter_prefetched(items, prepare, enabled=True, max_in_flight=3))
+    seen = list(_frame_prefetch._iter_prefetched(items, prepare, enabled=True, max_in_flight=3))
     assert seen == [(i, (i, i * 10)) for i in items] and peak_active >= 2
 
     with serial_execution_scope(None):
-        single = list(_openfocus_gpu._iter_prefetched([1, 2, 3], lambda idx, val, _c: val + 1, enabled=True, max_in_flight=3))
+        single = list(_frame_prefetch._iter_prefetched([1, 2, 3], lambda idx, val, _c: val + 1, enabled=True, max_in_flight=3))
     assert single == [(0, 2), (1, 3), (2, 4)]
 
 
@@ -501,7 +533,7 @@ def test_preflight_8k_300_frames_no_false_ram_warning(monkeypatch):
         if width == 1024:
             assert ecc.registration_ram == est_300.registration_ram
         else:
-            assert both.ram_short and both.registration_ram == ecc.registration_ram > 4 * _GIB
+            assert not both.ram_short and both.registration_ram == ecc.registration_ram > est_300.registration_ram
 
     for algo in ("openfocus_a", "openfocus_c"):
         assert not estimate_render_memory([frame_8k] * 300, algo, {}, register=True, alignment="openfocus").ram_short
@@ -854,3 +886,44 @@ def test_openfocus_a_spills_background_to_admit_next_decode(monkeypatch, tmp_pat
         actual = openfocus_a_impl([first, second], use_gpu=False, thread_count=1)
     np.testing.assert_array_equal(actual, expected)
     assert not list(tmp_path.rglob("openfocus-frame-*"))
+
+
+def test_perspective_overlap_bands_are_byte_identical(monkeypatch):
+    """L6a: the double-buffered band schedule writes the same bytes as the
+    single-buffer schedule, so the warped result must be identical."""
+    from core import _perspective_gpu
+    if not _openfocus_gpu.gpu_available():
+        pytest.skip('No OpenCL GPU is available')
+    worker = _perspective_gpu.ExactPerspectiveGpu()
+    if not worker._initialize():
+        worker.close()
+        pytest.skip('ExactPerspectiveGpu declined the CPU/OpenCL contract')
+    # The warp's output admission reads available RAM; a machine sitting near
+    # the desktop reserve would decline it for memory reasons, not geometry.
+    real_probe = resource_policy.probe_memory
+
+    def _roomy():
+        snapshot = real_probe()
+        return replace(snapshot, available_ram=max(snapshot.available_ram, 6 * 1024 ** 3))
+
+    monkeypatch.setattr(resource_policy, 'probe_memory', _roomy)
+    rng = np.random.default_rng(5)
+    size = 1088  # the warp gate declines regions below _MIN_PIXELS (1024 ** 2)
+    image = (rng.random((size, size, 3)) * 255).astype(np.uint8)
+    theta = np.deg2rad(6.0)
+    cosine, sine = np.cos(theta), np.sin(theta)
+    matrix = np.array([[cosine, -sine, size * (1 - cosine) + size * sine],
+                       [sine, cosine, size * (1 - sine) - size * cosine],
+                       [0.0, 0.0, 1.0]], np.float64)
+    cancel = lambda: False
+    # Force several bands and bypass the machine-level OpenCV-exactness gates so
+    # the test exercises the band schedule, not the cv2-parity self-check.
+    monkeypatch.setattr(_perspective_gpu, '_BAND_ROWS', (128,))
+    monkeypatch.setattr(_perspective_gpu, '_self_check', lambda *args, **kwargs: None)
+    monkeypatch.setattr(cv2.ipp, 'useIPP_NotExact', lambda: False)
+    overlapped = worker.warp(image, matrix, (size, size), cancel)
+    monkeypatch.setattr(_perspective_gpu.ExactPerspectiveGpu, '_overlap_bands', False)
+    single = worker.warp(image, matrix, (size, size), cancel)
+    worker.close()
+    assert overlapped is not None and single is not None, 'warp declined the geometry'
+    np.testing.assert_array_equal(overlapped, single)

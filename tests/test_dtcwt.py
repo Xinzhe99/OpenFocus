@@ -896,3 +896,51 @@ def test_dtcwt_gpu_grayscale_fast_path_and_multi_level_parity(monkeypatch, dtype
     tol = 1 if dtype == np.uint8 else 1.0
     cmp_dt = np.int16 if dtype == np.uint8 else np.float32
     assert np.max(np.abs(actual.astype(cmp_dt) - expected.astype(cmp_dt))) <= tol
+
+
+def test_native_row_workers_gate():
+    plan = SimpleNamespace(workers=1, native_threads=1, reasons=())
+    assert module._resolve_native_row_workers(1024, 1024, 4, plan, None) > 1
+    assert module._resolve_native_row_workers(8192, 5464, 4, plan, None) > 1
+    assert module._resolve_native_row_workers(1024, 1024, 1, plan, 1) == 1
+    assert module._resolve_native_row_workers(768, 768, 4, plan, None) == 1
+    tiled = SimpleNamespace(workers=1, native_threads=1, reasons=("tiled child",))
+    assert module._resolve_native_row_workers(1024, 1024, 4, tiled, None) == 1
+
+
+def test_legacy_fallback_caps_channel_workers_by_budget(monkeypatch):
+    from core.resource_policy import ExecutionPlan
+    state = _observe_forward_threads(monkeypatch)
+    monkeypatch.setattr(module, "_use_native_cpu", lambda n: None)
+    plan = ExecutionPlan(workers=2, native_threads=1, max_in_flight=2, device_kind="CPU",
+                         ram_budget=1024 * 1024)
+    module._dtcwt_impl(_focus_stack(count=6, shape=(66, 78), seed=7), None, 3, False,
+                       thread_count=4, execution_plan=plan)
+    assert state["peak"] <= 1
+
+
+@pytest.mark.parametrize("shape, thread_count", [((65, 67), 2), ((1024, 1024), 2)])
+def test_dtcwt_frame_region_borrows_disk_frames_and_matches_ram(monkeypatch, tmp_path, shape, thread_count):
+    import core.frame_storage as frame_storage
+    from core.frame_storage import store_frame
+
+    monkeypatch.setattr(frame_storage, "storage_directory", lambda: str(tmp_path))
+    frames, _ = normalize_fuse_input(_focus_stack(shape=shape, count=4, active=4))
+    disk_frames = [store_frame(f, prefer_ram=False) for f in frames]
+    assert all(isinstance(f, np.memmap) for f in disk_frames)
+
+    real_frame_region = module.frame_region
+    calls: list = []
+
+    def counting_frame_region(image, *args, **kwargs):
+        calls.append(image)
+        return real_frame_region(image, *args, **kwargs)
+
+    monkeypatch.setattr(module, "frame_region", counting_frame_region)
+    result_disk = module._dtcwt_impl(disk_frames, None, 3, False, thread_count=thread_count)
+    assert len(calls) >= 2 * len(disk_frames)
+
+    calls.clear()
+    ram_frames = [np.array(f) for f in disk_frames]
+    result_ram = module._dtcwt_impl(ram_frames, None, 3, False, thread_count=thread_count)
+    np.testing.assert_array_equal(result_disk, result_ram)

@@ -313,7 +313,7 @@
   "sensor_source_orientation": "Nie można użyć maski defektów dla {path}: orientacja nie jest neutralna lub nie można jej sprawdzić. Użyj obrazów w orientacji sensora z neutralną orientacją EXIF i pasującą maską albo wyłącz maskę.",
   "sensor_history_unsupported": "Czyszczenia matrycy nie można zastosować po obrocie, odbiciu, korekcji płaskiego pola ani innych zmianach źródeł. Wczytaj oryginalne klatki ponownie lub wyłącz czyszczenie.",
   "sensor_roi_unsupported": "Czyszczenie matrycy nie może używać klatek wyrównanych przed czyszczeniem. Wyłącz tryb ROI i przetwórz cały stos.",
-  "sensor_settings_scope": "Te ustawienia dotyczą sesji i zapisanych projektów, a nie ustawień globalnych.",
+  "sensor_settings_scope": "Maska usterek naprawia piksele we współrzędnych sensora przed rejestracją; redukcja szumu działa raz na scalonej ramce wyjściowej. Te ustawienia dotyczą sesji i zapisanych projektów, a nie ustawień globalnych.",
   "sensor_mask_checking": "Sprawdzanie maski defektów… Proszę czekać.",
   "sensor_mask": "Maska defektów",
   "sensor_mask_none": "Brak maski defektów",

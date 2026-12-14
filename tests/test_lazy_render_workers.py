@@ -703,7 +703,10 @@ def test_tiled_exposure_and_base_correction_match_materialized_pipeline(algorith
         images = [image.astype(np.uint16) * 257 + index for index, image in enumerate(images)]
     normalized = normalize_fuse_input(images)[0]
     gains = exposure_gains(normalized)
-    matched = [apply_exposure_gain(frame, gain) for frame, gain in zip(normalized, gains)]
+    if algorithm in ('openfocus_b', 'openfocus_c') and dtype == np.uint8:
+        matched = [source_frames._matched_strip(frame, gain) for frame, gain in zip(normalized, gains)]
+    else:
+        matched = [apply_exposure_gain(frame, gain) for frame, gain in zip(normalized, gains)]
     settings = dict(algorithm=algorithm, use_gpu=False, tile_enabled=True,
                     tile_block_size=16, tile_overlap=4, tile_threshold=16, base_frame='last')
     actual = MultiFocusFusion(**settings, exposure_match=True).fuse(images, thread_count=1)

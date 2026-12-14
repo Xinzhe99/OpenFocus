@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from core._ecc_area_gpu import _cpu_contract
+from core._lanczos_warp import weight_table
 from core.frame_storage import async_upload_view
 from fusion_methods._openfocus_gpu import _device, _device_cache_key, _free_vram, opencl_device_name
 from utils.logging_setup import get_logger
@@ -99,30 +100,6 @@ _CHECK_MATRICES = (
     np.array(((.94, .08, -7.4), (-.06, 1.05, 6.7), (4e-4, -3e-4, 1))),
     np.array(((1., 0., 61.), (0., 1., 23.), (0., 0., 1.))),
 )
-
-def _phases():
-    impulse = np.zeros((25, 25), np.float32)
-    impulse[12, 12] = 1
-    coords = np.empty((32, 8, 2), np.int16)
-    coords[..., 0], coords[..., 1] = np.arange(15, 7, -1), 12
-    phases = np.broadcast_to(np.arange(32, dtype=np.uint16)[:, None], (32, 8)).copy()
-    return cv2.remap(impulse, coords, phases, cv2.INTER_LANCZOS4)
-
-def _coefficients():
-    one, table = _phases(), np.empty((32, 32, 8, 8), np.int16)
-    for y in range(32):
-        for x in range(32):
-            block = np.clip(np.rint(np.outer(one[y], one[x]) * 32768), -32768, 32767)
-            if delta := 32768 - int(block.sum()):
-                center = block[4:6, 4:6]
-                index = center.argmax() if delta > 0 else center.argmin()
-                center[index // 2, index % 2] += delta
-            table[y, x] = block
-    return table
-
-def _weights():
-    one = _phases()
-    return (one[:, None, :, None] * one[None, :, None, :]).astype(np.float32)
 
 def _rect_corners(x0, y0, width, height):
     return np.array(((x0, y0, 1), (x0 + width - 1, y0, 1),
@@ -235,8 +212,8 @@ def _verified_program(cl, device, *, inverse_map=False):
         kernels = {(2 if pixel == 'ushort' else 1, ch, rev): cl.Kernel(program, name)
                    for name, pixel, _, _, ch, rev in _VARIANTS}
         copy_host = cl.mem_flags.READ_ONLY | cl.mem_flags.COPY_HOST_PTR
-        weights = (cl.Buffer(context, copy_host, hostbuf=_coefficients()),
-                   cl.Buffer(context, copy_host, hostbuf=_weights()))
+        weights = (cl.Buffer(context, copy_host, hostbuf=weight_table(np.uint8)),
+                   cl.Buffer(context, copy_host, hostbuf=weight_table(np.uint16)))
         built = (context, queue, kernels, *weights)
         try:
             _self_check(cl, device, built)
@@ -276,6 +253,8 @@ def warm_programs():
 class ExactPerspectiveGpu:
     """One scope's device buffers and dispatch counts."""
 
+    _overlap_bands = True
+
     def __init__(self):
         self._cl = self._device = self._buffers = self._buffer_context = self._vram_cache = self._round_mode = None
         self._disabled, self.device_name, self.gpu_warps, self.cpu_warps = False, '', 0, 0
@@ -294,7 +273,10 @@ class ExactPerspectiveGpu:
         if (device is None or not device.endian_little or 'cl_khr_fp64' not in device.extensions.split()
                 or not (device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST)):
             return False
-        self._round_mode = ctypes.CDLL('ucrtbase').fegetround
+        try:
+            self._round_mode = ctypes.CDLL('ucrtbase').fegetround
+        except OSError:
+            self._round_mode = ctypes.CDLL(None).fegetround
         self._cl, self._device = cl, device
         return True
 
@@ -436,23 +418,45 @@ class ExactPerspectiveGpu:
         d_src, d_dst, d_repair = self._workspace(context, cl, src_bytes, dst_bytes)
         kernel = kernels[(itemsize, channels, bgr_rev)]
         cl.enqueue_fill_buffer(queue, d_repair, np.int32(0), 0, 4)
-        for ly0, rows, sx0, sy0, sx1, sy1 in bands:
-            _check_cancel(should_cancel)
-            if sx0 >= sx1 or sy0 >= sy1:
-                result[ly0:ly0 + rows] = 0
-                continue
-            band = image[sy0:sy1]
-            if sx0 > 0 or sx1 < src_w:
-                shape = (sy1 - sy0, sx1 - sx0, channels) if image.ndim == 3 else (sy1 - sy0, sx1 - sx0)
-                band = stage[:(sy1 - sy0) * (sx1 - sx0) * channels].reshape(shape)
-                np.copyto(band, image[sy0:sy1, sx0:sx1])
-            upload = cl.enqueue_copy(queue, d_src, async_upload_view(band), is_blocking=False)
-            kernel(queue, (width, rows), None, d_src, d_dst, weights, d_repair,
-                   np.int32(src_w), np.int32(src_h), np.int32(sx1 - sx0), np.int32(sx0), np.int32(sy0),
-                   np.int32(width), np.int32(dsize[0]), np.int32(y0 + ly0), np.int32(x0),
-                   np.float64(tolerance), *inverse.flat)
-            cl.enqueue_copy(queue, result[ly0:ly0 + rows], d_dst, is_blocking=True)
-            del upload, band
+        # A second destination buffer lets band i+1 upload and compute overlap
+        # band i's readback. Both hold the same bytes, so the result is identical.
+        alt, dst, pending = d_dst, d_dst, []
+        if self._overlap_bands and len(bands) > 1 and dst_bytes:
+            try:
+                alt = cl.Buffer(context, cl.mem_flags.WRITE_ONLY, dst_bytes)
+            except (cl.Error, MemoryError):
+                alt = d_dst
+        try:
+            prev_upload = None
+            for ly0, rows, sx0, sy0, sx1, sy1 in bands:
+                _check_cancel(should_cancel)
+                if sx0 >= sx1 or sy0 >= sy1:
+                    result[ly0:ly0 + rows] = 0
+                    continue
+                band = image[sy0:sy1]
+                staged_band = sx0 > 0 or sx1 < src_w
+                if staged_band:
+                    # The shared stage buffer is reused; the previous band's
+                    # async upload must have drained it before this copyto.
+                    if prev_upload is not None:
+                        prev_upload.wait()
+                    shape = (sy1 - sy0, sx1 - sx0, channels) if image.ndim == 3 else (sy1 - sy0, sx1 - sx0)
+                    band = stage[:(sy1 - sy0) * (sx1 - sx0) * channels].reshape(shape)
+                    np.copyto(band, image[sy0:sy1, sx0:sx1])
+                upload = cl.enqueue_copy(queue, d_src, async_upload_view(band), is_blocking=False)
+                kernel(queue, (width, rows), None, d_src, dst, weights, d_repair,
+                       np.int32(src_w), np.int32(src_h), np.int32(sx1 - sx0), np.int32(sx0), np.int32(sy0),
+                       np.int32(width), np.int32(dsize[0]), np.int32(y0 + ly0), np.int32(x0),
+                       np.float64(tolerance), *inverse.flat)
+                dst_band = result[ly0:ly0 + rows]
+                pending.append(cl.enqueue_copy(queue, dst_band, dst, is_blocking=False))
+                dst = alt if dst is d_dst else d_dst
+                prev_upload = upload if staged_band else None
+                del upload, band
+        finally:
+            # A mid-loop cancel must not leave OpenCL writing freed result/alt.
+            if pending:
+                cl.wait_for_events(pending)
         edges = np.empty(_REPAIR_LIMIT + 1, np.int32)
         cl.enqueue_copy(queue, edges, d_repair, is_blocking=True)
         _check_cancel(should_cancel)

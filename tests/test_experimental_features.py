@@ -59,7 +59,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     w, settings = window
     assert not w.experimental_features
     assert w.current_fusion_method() == 'openfocus_b'
-    assert w.current_alignment_method() == 'ecc'
+    assert w.current_alignment_method() == 'openfocus'
     assert {spec.id for spec in fusion_algorithms() if not spec.experimental and not spec.legacy} == {
         'openfocus_a', 'openfocus_b', 'openfocus_c',
         'guided_filter', 'gfgfgf', 'dct', 'dtcwt'}
@@ -80,7 +80,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     def alignments():
         return [w.combo_align.itemData(i) for i in range(w.combo_align.count())]
 
-    assert alignments() == ['none', 'ecc', CROP_ONLY_ALIGNMENT]
+    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT]
     assert all(trans.t('menu_dust_map') not in a.text() for a in w.ui_objs['menu_tools'].actions())
 
     w._stackmff_available = True
@@ -88,17 +88,16 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     dialog.chk_experimental_features.setChecked(True)
     dialog._apply()
     assert w.experimental_features and settings.value('ui/experimental_features', type=bool)
-    assert alignments() == ['none', 'ecc', CROP_ONLY_ALIGNMENT]
+    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT]
     for method in ('guided_filter', 'gfgfgf', 'dct', 'stackmffv4'):
         item = w.combo_fusion.model().item(w.combo_fusion.findData(method))
         assert item.isEnabled()
     w.set_fusion_method('stackmffv4')
-    with pytest.raises(ValueError, match=trans.t('legacy_alignment_locked_hint')):
-        w.set_alignment_method('openfocus')
+    w.set_alignment_method('openfocus')
     dialog = AdvancedSettingsDialog(w)
     dialog.chk_legacy_features.setChecked(True)
     dialog._apply()
-    for method in ('homography', 'openfocus', 'both'):
+    for method in ('homography', 'both'):
         item = w.combo_align.model().item(w.combo_align.findData(method))
         assert item.isEnabled() and trans.t('legacy_label') in item.text()
     w.set_alignment_method('openfocus')
@@ -114,14 +113,11 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     dialog = AdvancedSettingsDialog(w)
     dialog.chk_legacy_features.setChecked(False)
     dialog._apply()
-    assert alignments() == ['none', 'ecc', CROP_ONLY_ALIGNMENT]
-    assert w.current_alignment_method() == 'ecc'
-    assert w._preferred_alignment_method == 'ecc'
+    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT]
+    assert w.current_alignment_method() == 'openfocus'
+    assert w._preferred_alignment_method == 'openfocus'
     assert w.btn_render.isEnabled()
     assert 'menu_dust_map' not in w.ui_objs
-    with pytest.raises(ValueError) as error:
-        w.set_alignment_method('openfocus')
-    assert str(error.value) == trans.t('legacy_alignment_locked_hint')
 
     dialog = AdvancedSettingsDialog(w)
     dialog.chk_experimental_features.setChecked(True)
@@ -158,22 +154,22 @@ def test_clicking_locked_alignment_explains_opt_in(window, qapp):
     from utils.project_file import _apply_after_load
 
     w, _settings = window
-    _apply_after_load(w, {'openfocus_project': 4, 'settings': {'alignment_method': 'openfocus'}})
+    _apply_after_load(w, {'openfocus_project': 4, 'settings': {'alignment_method': 'both'}})
     assert w.combo_align.findData('homography') == -1
-    assert w.combo_align.findData('both') == -1
+    assert w.combo_align.findData('both') >= 0
     w.combo_align.showPopup()
     qapp.processEvents()
     view = w.combo_align.view()
-    index = w.combo_align.model().index(w.combo_align.findData('openfocus'), 0)
+    index = w.combo_align.model().index(w.combo_align.findData('both'), 0)
     view.scrollTo(index)
     qapp.processEvents()
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton,
                      pos=view.visualRect(index).center())
     assert QToolTip.text() == trans.t('legacy_alignment_locked_hint')
-    assert w.current_alignment_method() == 'openfocus'
+    assert w.current_alignment_method() == 'both'
     w.combo_align.hidePopup()
     w.set_alignment_method('ecc')
-    assert w.combo_align.findData('openfocus') == -1
+    assert w.combo_align.findData('both') == -1
 
 
 @pytest.mark.parametrize('alignment', ['ecc', 'homography', 'openfocus', 'both'])
@@ -188,7 +184,7 @@ def test_project_restores_locked_fusion_selection(window, alignment):
     assert w.current_fusion_method() == 'stackmffv3'
     assert w.current_alignment_method() == alignment
     index = w.combo_align.findData(alignment)
-    assert w.combo_align.model().item(index).isEnabled() == (alignment == 'ecc')
+    assert w.combo_align.model().item(index).isEnabled() == (alignment in ('ecc', 'openfocus'))
     assert not w.btn_render.isEnabled()
 
 
@@ -244,7 +240,8 @@ def test_secondary_alignment_selectors_keep_only_the_saved_archive_choice(window
     dialog_class = {'batch': BatchProcessingDialog, 'compare': CompareDialog, 'depth': DepthMapDialog}[dialog_type]
     dialog = dialog_class(w)
     try:
-        assert [dialog.align_combo.itemData(i) for i in range(dialog.align_combo.count())] == ['none', 'ecc']
+        assert [dialog.align_combo.itemData(i) for i in range(dialog.align_combo.count())] == [
+            'none', 'ecc', 'openfocus']
     finally:
         dialog.reject()
 
@@ -252,7 +249,8 @@ def test_secondary_alignment_selectors_keep_only_the_saved_archive_choice(window
     dialog = dialog_class(w)
     try:
         combo = dialog.align_combo
-        assert [combo.itemData(i) for i in range(combo.count())] == ['none', 'homography', 'ecc']
+        assert [combo.itemData(i) for i in range(combo.count())] == [
+            'none', 'homography', 'ecc', 'openfocus']
         assert combo.currentData() == 'homography'
         assert not combo.model().item(combo.currentIndex()).isEnabled()
     finally:

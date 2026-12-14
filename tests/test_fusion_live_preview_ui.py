@@ -147,11 +147,15 @@ def test_live_canvas_keeps_previews_out_of_output_history(live_view, outcome):
 
 
 @pytest.mark.parametrize('mode', ['quick', 'other_method', 'wipe', 'control'])
-def test_preview_is_requested_only_for_ordinary_desktop_fusion(live_view, mode):
+def test_preview_is_requested_only_for_ordinary_desktop_fusion(live_view, monkeypatch, mode):
+    from controllers import render_manager
+
     manager, _, _ = live_view
     window = manager.window
     if mode == 'other_method':
-        window.set_fusion_method('guided_filter')
+        monkeypatch.setattr(render_manager, 'is_ai_fusion_available', lambda: True)
+        window.experimental_features = True
+        window.set_fusion_method('stackmffv4')
     elif mode == 'wipe':
         window.wipe_active = True
     assert manager.start_render(interactive=mode != 'control', preview=mode == 'quick') == 'started'

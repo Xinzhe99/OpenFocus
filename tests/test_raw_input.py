@@ -4,6 +4,7 @@ from io import BytesIO
 import os
 import struct
 from types import SimpleNamespace
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -499,7 +500,7 @@ def test_102mp_raw_stack_admits_cleanly_on_16gb_machine(monkeypatch, tmp_path, a
     monkeypatch.setattr(policy, 'probe_memory', lambda: snap)
     frames = _raw_102mp_frames(tmp_path, count=29)
     est = estimate_render_memory(frames, algorithm, {}, register=True, alignment=alignment)
-    assert policy.ram_ceiling(snap) == 9_025_671_168 - int(policy.RESERVE_RATIO * snap.total_ram)
+    assert policy.ram_ceiling(snap) == 9_025_671_168 - min(int(policy.RESERVE_RATIO * snap.total_ram), policy.RESERVE_CAP_BYTES)
     assert est.source_ram == policy.raw_decode_bytes(11808, 8754, frames[0].nbytes, 86_810_000)
     assert 1.5 * GiB < est.source_ram < 2.5 * GiB and est.registration_ram < 3.0 * GiB and est.fusion_ram < 3.2 * GiB and not est.ram_short
 
@@ -583,3 +584,127 @@ def test_raw_inplace_swap_linear_scratch_and_102mp_deferred_admission(tmp_path, 
     scratch = registration._perspective_scratch_bytes(fr0, warp, fr0.shape)
     assert scratch is not None and fr0.nbytes < scratch < fr0.nbytes + 128 * MiB
     assert _source_staging_bytes(fr0, fr0.shape, None, native_upload=True) == source_frames.frame_resolution_bytes(fr0) + fr0.nbytes
+
+
+def test_is_raw_source_covers_gpr_and_ori_extensions():
+    assert il.is_raw_source('clip.gpr') and il.is_raw_source('shot.ori')
+    assert il.is_raw_source('CLIP.GPR') and il.is_raw_source('SHOT.ORI')
+    assert not il.is_raw_source('photo.jpg')
+
+
+def _tiff_raw_bytes(bo, *, small_len=2048, large_len=4096):
+    """Minimal classic TIFF RAW container: IFD0 thumbnail plus a SubIFD preview."""
+    u16 = lambda value: struct.pack(bo + 'H', value)
+    u32 = lambda value: struct.pack(bo + 'I', value)
+    small_off, subifd_off = 80, 50
+    large_off = small_off + small_len
+    ifd0 = (u16(3) + u16(513) + u16(4) + u32(1) + u32(small_off)
+            + u16(514) + u16(4) + u32(1) + u32(small_len)
+            + u16(330) + u16(4) + u32(1) + u32(subifd_off) + u32(0))
+    subifd = (u16(2) + u16(513) + u16(4) + u32(1) + u32(large_off)
+              + u16(514) + u16(4) + u32(1) + u32(large_len) + u32(0))
+    header = (b'II*\x00' if bo == '<' else b'MM\x00*') + u32(8)
+    jpeg = lambda length: b'\xff\xd8' + bytes(length - 4) + b'\xff\xd9'
+    return header + ifd0 + subifd + jpeg(small_len) + jpeg(large_len)
+
+
+def test_tiff_raw_jpeg_ranges_extracts_subifd_previews(tmp_path):
+    for bo, name in (('<', 'le'), ('>', 'be')):
+        path = tmp_path / f'raw_{name}.bin'
+        path.write_bytes(_tiff_raw_bytes(bo))
+        assert containers.tiff_raw_jpeg_ranges(str(path)) == ((80 + 2048, 4096), (80, 2048))
+
+
+def test_tiff_raw_jpeg_ranges_rejects_malformed_containers(tmp_path):
+    u16 = lambda value: struct.pack('<H', value)
+    u32 = lambda value: struct.pack('<I', value)
+    no_soi = (b'II*\x00' + u32(8) + (u16(2) + u16(513) + u16(4) + u32(1) + u32(22)
+                                     + u16(514) + u16(4) + u32(1) + u32(2048) + u32(0)) + bytes(2048))
+    for payload in (b'', b'II*\x00', b'XXXX' + u32(8) + bytes(64), no_soi):
+        path = tmp_path / 'bad.bin'
+        path.write_bytes(payload)
+        assert containers.tiff_raw_jpeg_ranges(str(path)) == ()
+
+
+def test_tiff_raw_jpeg_ranges_survives_subifd_cycles(tmp_path):
+    u16 = lambda value: struct.pack('<H', value)
+    u32 = lambda value: struct.pack('<I', value)
+    ifd0 = (u16(3) + u16(513) + u16(4) + u32(1) + u32(50)
+            + u16(514) + u16(4) + u32(1) + u32(2048)
+            + u16(330) + u16(4) + u32(1) + u32(8) + u32(0))
+    path = tmp_path / 'cycle.bin'
+    path.write_bytes(b'II*\x00' + u32(8) + ifd0 + b'\xff\xd8' + bytes(2046))
+    assert containers.tiff_raw_jpeg_ranges(str(path)) == ((50, 2048),)
+
+
+def test_tiff_raw_jpeg_ranges_walks_next_ifd_and_multi_subifd(tmp_path):
+    u16 = lambda value: struct.pack('<H', value)
+    u32 = lambda value: struct.pack('<I', value)
+    # Layout: header(8) + ifd0(2+12+4=18 @8) + sub_arr(8 @26) + sub1(2+24+4=30 @34)
+    #         + sub2(30 @64) + ifd1(30 @94) + jpeg1(2048 @128) + jpeg2(6144 @2176) + jpeg3(4096 @8320)
+    sub_arr_off, sub1_off, sub2_off, ifd1_off = 26, 34, 64, 94
+    j1_off, j2_off, j3_off = 128, 128 + 2048, 128 + 2048 + 6144
+    ifd0 = u16(1) + u16(330) + u16(4) + u32(2) + u32(sub_arr_off) + u32(ifd1_off)
+    sub_arr = u32(sub1_off) + u32(sub2_off)
+    mk_ifd = lambda off, ln: (u16(2) + u16(513) + u16(4) + u32(1) + u32(off)
+                              + u16(514) + u16(4) + u32(1) + u32(ln) + u32(0))
+    jpeg = lambda ln: b'\xff\xd8' + bytes(ln - 4) + b'\xff\xd9'
+    blob = (b'II*\x00' + u32(8) + ifd0 + sub_arr
+            + mk_ifd(j1_off, 2048) + mk_ifd(j2_off, 6144) + mk_ifd(j3_off, 4096)
+            + bytes(4) + jpeg(2048) + jpeg(6144) + jpeg(4096))
+    path = tmp_path / 'multi.nef'
+    path.write_bytes(blob)
+    assert containers.tiff_raw_jpeg_ranges(str(path)) == (
+        (j2_off, 6144), (j3_off, 4096), (j1_off, 2048),
+    )
+
+
+def test_raw_proxy_xtrans_luma_site_skips_postprocess(tmp_path):
+    import rawpy
+    from core import raw_proxy
+    from tests.test_raw_pipeline_perf import _XTRANS, _make_textured_rgb_u16, _spy_rawpy_factory, _write_cfa_dng
+
+    rgb_x = _make_textured_rgb_u16(192, 240, seed=13)
+    cfa_x = np.empty((192, 240), dtype=np.uint16)
+    for r in range(6):
+        for c in range(6):
+            ch = int(_XTRANS[r, c])
+            cfa_x[r::6, c::6] = np.clip(rgb_x[r::6, c::6, ch].astype(np.int32) + 64, 0, 16383).astype(np.uint16)
+    frame = source_frames.scan_source(
+        str(_write_cfa_dng(tmp_path / "xtrans.dng", cfa_x, pattern=_XTRANS)), linear=False)[0]
+    seen: list = []
+    with mock.patch.object(rawpy, "RawPy", _spy_rawpy_factory(seen)):
+        luma = raw_proxy.decode_raw_luma_proxy(frame, 120, dtype=np.uint8)
+    assert luma is not None and luma.shape == (96, 120) and luma.dtype == np.uint8
+    assert seen == []
+
+
+def test_raw_proxy_bayer_rgb_site_skips_postprocess(tmp_path):
+    import rawpy
+    from core import raw_proxy
+    from tests.test_raw_pipeline_perf import _make_textured_rgb_u16, _mosaic_rggb, _spy_rawpy_factory, _write_cfa_dng
+
+    frame = source_frames.scan_source(
+        str(_write_cfa_dng(tmp_path / "bayer.dng", _mosaic_rggb(_make_textured_rgb_u16(256, 384, seed=7)))),
+        linear=False)[0]
+    seen: list = []
+    with mock.patch.object(rawpy, "RawPy", _spy_rawpy_factory(seen)):
+        proxy = raw_proxy.decode_raw_rgb_proxy(frame, 192, dtype=np.uint8)
+    assert proxy is not None and proxy.shape[:2] == (128, 192) and proxy.shape[2] == 3 and proxy.dtype == np.uint8
+    assert seen == []
+
+
+def test_raw_proxy_honors_per_frame_develop_override(tmp_path, monkeypatch):
+    from core import raw_proxy
+    from core.raw_develop import RawDevelopSettings
+
+    rgb = np.random.default_rng(5).integers(200, 15000, size=(128, 160, 3)).astype(np.uint16)
+    _write_bayer_dng(tmp_path / "override.dng", rgb)
+    frame = source_frames.scan_source(str(tmp_path / "override.dng"), linear=False)[0]
+    monkeypatch.setattr("core.raw_develop.load_raw_develop_settings", lambda: RawDevelopSettings())
+    baseline = raw_proxy.decode_raw_luma_proxy(frame, 64, dtype=np.uint8)
+    monkeypatch.setattr("core.raw_develop.load_raw_develop_settings", lambda: pytest.fail("frame override must win"))
+    developed = raw_proxy.decode_raw_luma_proxy(
+        replace(frame, _raw_develop_override=RawDevelopSettings(exposure_ev=2.0)), 64, dtype=np.uint8)
+    assert baseline is not None and developed is not None
+    assert not np.array_equal(baseline, developed)

@@ -12,7 +12,7 @@ from core.image_loader import ImageStackLoader
 from core.multi_focus_fusion import MultiFocusFusion
 from core.registration import RegistrationCancelled
 from core import resource_policy
-from fusion_methods import _openfocus_gpu, _openfocus_gpu_a, _openfocus_gpu_c
+from fusion_methods import _frame_prefetch, _openfocus_gpu, _openfocus_gpu_a, _openfocus_gpu_c
 from fusion_methods._openfocus_execution import execution_job
 from fusion_methods.openfocus_bc import openfocus_c_impl
 
@@ -293,7 +293,7 @@ def _make_fake_merge():
     m._merge_needs_drain = False
     m.device_ingest = m.device_epilogue = None
     m._device_work = m._device_codes = m._device_base = None
-    m._device_epi = m._device_out = None
+    m._device_out = None
     m.acquire = lambda should_cancel=None: None
     m.release = lambda: None
     return m
@@ -365,6 +365,297 @@ def test_merge_full_depth_and_begin_merge_4k_8k_admission(monkeypatch, shape):
         assert res.shape == (h, w)
 
 
+def _fake_ingest_plan(m, *, epilogue=False, fail_from=None):
+    """Attach a fake ingest plan whose chain._buffer tracks every allocation.
+
+    ``fail_from`` makes the (fail_from + 1)-th _buffer call raise.
+    """
+    from types import SimpleNamespace
+
+    from fusion_methods._openfocus_gpu_post import DeviceEpiloguePlan, DeviceIngestPlan
+
+    class _TrackedBuffer:
+        def __init__(self, size):
+            self.size = int(size)
+            self.released = False
+
+        def release(self):
+            self.released = True
+
+    class _Chain:
+        mf = SimpleNamespace(READ_ONLY=1, READ_WRITE=2, WRITE_ONLY=4)
+
+        def __init__(self):
+            self.allocs = []
+            self.fail_from = fail_from
+
+        def _buffer(self, size, flags):
+            if self.fail_from is not None and len(self.allocs) >= self.fail_from:
+                raise _openfocus_gpu.GpuError('fake buffer failure')
+            buf = _TrackedBuffer(size)
+            self.allocs.append(buf)
+            return buf
+
+    m.device_ingest = DeviceIngestPlan(chain=_Chain())
+    m.device_epilogue = DeviceEpiloguePlan() if epilogue else None
+    return m.device_ingest.chain.allocs
+
+
+def _lock_counter(m):
+    events = []
+    m.acquire = lambda should_cancel=None: events.append('acquire')
+    m.release = lambda: events.append('release')
+    return events
+
+
+def _budgeted(monkeypatch, free_vram):
+    snap = resource_policy.ResourceSnapshot(
+        available_ram=12 * GiB,
+        total_ram=16 * GiB,
+        process_rss=300 * MiB,
+        physical_cores=8,
+        logical_cpus=16,
+        free_vram=free_vram,
+        total_vram=8 * GiB,
+        device_kind="GPU",
+    )
+    monkeypatch.setattr(resource_policy, "probe_resources", lambda *a, **kw: snap)
+    monkeypatch.setattr(resource_policy, "probe_memory", lambda *a, **kw: snap)
+    monkeypatch.setattr(_openfocus_gpu, "_free_vram", lambda _dev: (free_vram, 8 * GiB))
+
+
+def test_begin_merge_workspace_single_block_limit(monkeypatch):
+    h, w, c = 2160, 3840, 3
+    _budgeted(monkeypatch, 7 * GiB)
+    m = _make_fake_merge()
+    _fake_ingest_plan(m, epilogue=True)
+    from types import SimpleNamespace
+    m.device = SimpleNamespace(host_unified_memory=False, max_work_group_size=256,
+                               global_mem_size=8 * GiB, max_mem_alloc_size=64 * MiB)
+    events = _lock_counter(m)
+    depth = np.zeros((h, w), np.uint16)
+    with resource_policy.process_budget(resource_policy.ProcessBudget(
+            comfortable_ram=512 * MiB, maximum_ram=6 * GiB, frame_ram=64 * MiB)):
+        # The f32 workspace plane (99.5 MiB) exceeds the 64 MiB single-allocation
+        # limit, so the merge declines before it acquires or allocates anything.
+        assert m.begin_merge(depth, (h, w, c), None) is False
+    assert events == []
+    assert m._merge_depth is None and m._merge_acc is None
+    assert m._device_work is None and m._device_out is None
+
+
+def test_begin_merge_workspace_budget_declines_before_allocation(monkeypatch):
+    h, w, c = 2160, 3840, 3
+    _budgeted(monkeypatch, 16 * MiB)
+    m = _make_fake_merge()
+    allocs = _fake_ingest_plan(m, epilogue=True)
+    events = _lock_counter(m)
+    depth = np.zeros((h, w), np.uint16)
+    envelope = resource_policy.ProcessBudget(
+        comfortable_ram=512 * MiB, maximum_ram=6 * GiB, frame_ram=64 * MiB)
+    with resource_policy.process_budget(envelope):
+        # Workspace + slots (~290 MiB) cannot fit 16 MiB of free VRAM: decline,
+        # and the single acquire is released exactly once.
+        assert m.begin_merge(depth, (h, w, c), None) is False
+    assert events == ['acquire', 'release']
+    assert allocs == []
+    assert m._merge_depth is None and m._merge_acc is None
+    assert m._device_work is None and m._device_codes is None and m._device_out is None
+    _budgeted(monkeypatch, 7 * GiB)
+    with resource_policy.process_budget(envelope):
+        assert m.begin_merge(depth, (h, w, c), None) is True
+    assert m._device_work is not None and m._device_codes is not None
+    assert m._device_out is not None
+    m.end_merge()
+    assert all(buf.released for buf in allocs)
+    assert m._merge_depth is None and m._device_work is None and m._device_out is None
+
+
+def test_begin_merge_partial_allocation_failure_releases_and_retries(monkeypatch):
+    h, w, c = 2160, 3840, 3
+    _budgeted(monkeypatch, 7 * GiB)
+    m = _make_fake_merge()
+    allocs = _fake_ingest_plan(m, epilogue=True, fail_from=1)
+    events = _lock_counter(m)
+    depth = np.zeros((h, w), np.uint16)
+    envelope = resource_policy.ProcessBudget(
+        comfortable_ram=512 * MiB, maximum_ram=6 * GiB, frame_ram=64 * MiB)
+    with resource_policy.process_budget(envelope):
+        # The codes buffer raises after the workspace plane was allocated: the
+        # failure path releases every partial buffer and the lock exactly once.
+        with pytest.raises(_openfocus_gpu.GpuError):
+            m.begin_merge(depth, (h, w, c), None)
+    assert events == ['acquire', 'release']
+    assert len(allocs) == 1 and allocs[0].released
+    assert m._merge_depth is None and m._merge_acc is None
+    assert m._device_work is None and m._device_codes is None and m._device_out is None
+    m.device_ingest.chain.fail_from = None
+    with resource_policy.process_budget(envelope):
+        assert m.begin_merge(depth, (h, w, c), None) is True
+    assert len(allocs) == 4  # the failed attempt's work buffer + work, codes, out
+    m.end_merge()
+    assert all(buf.released for buf in allocs)
+    assert m._merge_depth is None and m._device_work is None and m._device_out is None
+
+
+def test_begin_merge_unified_counts_slot_bytes_in_device_budget(monkeypatch):
+    from types import SimpleNamespace
+    h, w, c = 2160, 3840, 3
+    _budgeted(monkeypatch, 7 * GiB)
+    m = _make_fake_merge()
+    m.device = SimpleNamespace(host_unified_memory=True, max_work_group_size=256,
+                               global_mem_size=8 * GiB, max_mem_alloc_size=2 * GiB)
+    events = _lock_counter(m)
+    depth = np.zeros((h, w), np.uint16)
+    extra_src = h * w * c * 2
+    # A 200 MiB host budget admits one resident slot but not the second.
+    with resource_policy.process_budget(resource_policy.ProcessBudget(
+            comfortable_ram=200 * MiB, maximum_ram=200 * MiB, frame_ram=64 * MiB)):
+        assert m.begin_merge(depth, (h, w, c), None) is True
+    assert events == ['acquire']
+    assert m._merge_ping_pong is False
+    assert m._merge_unified_bytes == extra_src
+    m.end_merge()
+    assert events == ['acquire', 'release']
+    # 256 MiB leaves room for both slots; both now occupy device budget.
+    with resource_policy.process_budget(resource_policy.ProcessBudget(
+            comfortable_ram=256 * MiB, maximum_ram=256 * MiB, frame_ram=64 * MiB)):
+        assert m.begin_merge(depth, (h, w, c), None) is True
+    assert m._merge_ping_pong is True
+    assert m._merge_unified_bytes == 2 * extra_src
+    m.end_merge()
+
+
+def test_begin_merge_cancel_during_acquire_releases_lock(monkeypatch):
+    h, w, c = 2160, 3840, 3
+    _budgeted(monkeypatch, 7 * GiB)
+    m = _make_fake_merge()
+    m.__dict__.pop("acquire")
+    m.__dict__.pop("release")
+    depth = np.zeros((h, w), np.uint16)
+    with pytest.raises(RegistrationCancelled):
+        m.begin_merge(depth, (h, w, c), lambda: True)
+    # acquire's own failure path released the device lock; a fresh attempt
+    # reaches admission with nothing allocated.
+    assert _openfocus_gpu._device_lock.acquire(blocking=False)
+    _openfocus_gpu._device_lock.release()
+    assert m._merge_depth is None and m._merge_acc is None
+    assert m._device_work is None and m._device_out is None
+
+
+def _fake_b_gpu(monkeypatch, fail_at=None, cancel_at=None):
+    """Real Merge merge methods over the fake OpenCL device.
+
+    fail_at/cancel_at count resident_frame calls (1-based): fail_at raises
+    GpuError before that call runs; cancel_at arms should_cancel after it.
+    The device lock is the real one (the fake acquire/release lambdas are
+    dropped), so end_merge's release is observable.
+    """
+    m = _make_fake_merge()
+    m.__dict__.pop("acquire")
+    m.__dict__.pop("release")
+    m.failed = False
+    state = {"n": 0, "fire": False, "ends": 0,
+             "fail_at": fail_at, "cancel_at": cancel_at}
+    merge_resident = _openfocus_gpu.Merge.resident_frame
+
+    def resident(frame, index, count, scale):
+        state["n"] += 1
+        if state["fail_at"] is not None and state["n"] >= state["fail_at"]:
+            raise _openfocus_gpu.GpuError("fake midway merge failure")
+        merge_resident(m, frame, index, count, scale)
+        if state["cancel_at"] is not None and state["n"] >= state["cancel_at"]:
+            state["fire"] = True
+
+    m.resident_frame = resident
+    real_end = m.end_merge
+
+    def end():
+        state["ends"] += 1
+        real_end()
+
+    m.end_merge = end
+    return m, state
+
+
+def test_b_gpu_merge_midway_error_falls_back_to_clean_cpu(monkeypatch):
+    from fusion_methods import openfocus_bc
+
+    h, w, c = 96, 128, 3
+    rng = np.random.default_rng(7)
+    frames = [rng.integers(0, 256, (h, w, c), dtype=np.uint8) for _ in range(5)]
+    step = 65535 // (len(frames) - 1)
+    codes = rng.integers(0, len(frames), (h, w), dtype=np.int64) * step
+    kwargs = dict(kernel_size=17, thread_count=1, depth_smoothing=0.96, feather=3,
+                  depth_override=codes, _depth_override_is_codes=True)
+    _budgeted(monkeypatch, 7 * GiB)
+    ref = openfocus_bc.openfocus_b_impl(frames, None, use_gpu=False, **kwargs)
+    m, state = _fake_b_gpu(monkeypatch, fail_at=3)
+    monkeypatch.setattr(_openfocus_gpu, "Merge", lambda *a, **kw: m)
+    real_create = openfocus_bc.create_frame
+
+    def sentinel_create(shape, dtype):
+        buf = real_create(shape, dtype)
+        if np.dtype(dtype) == np.uint16:
+            buf[...] = 0xABCD  # the result buffer arrives as if partially written
+        return buf
+
+    monkeypatch.setattr(openfocus_bc, "create_frame", sentinel_create)
+    out = openfocus_bc.openfocus_b_impl(frames, None, use_gpu=True, **kwargs)
+    # The band fallback rewrites every pixel: bit-exact clean-CPU output.
+    assert out.dtype == ref.dtype and np.array_equal(out, ref)
+    assert state["n"] == 3 and state["ends"] == 1
+    assert _openfocus_gpu._device_lock.acquire(blocking=False)
+    _openfocus_gpu._device_lock.release()
+    # Next render: a fresh device (failed cleared) re-admits, fails the same
+    # way, and falls back -- the lock and merge state are reusable.
+    state["n"] = 0
+    m.failed = False
+    out2 = openfocus_bc.openfocus_b_impl(frames, None, use_gpu=True, **kwargs)
+    assert np.array_equal(out2, ref)
+    assert state["n"] == 3 and state["ends"] == 2
+
+
+def test_b_gpu_merge_cancel_midway_releases_and_next_render_works(monkeypatch):
+    import threading
+    from fusion_methods import _frame_prefetch, openfocus_bc
+
+    h, w, c = 96, 128, 3
+    rng = np.random.default_rng(7)
+    frames = [rng.integers(0, 256, (h, w, c), dtype=np.uint8) for _ in range(5)]
+    step = 65535 // (len(frames) - 1)
+    codes = rng.integers(0, len(frames), (h, w), dtype=np.int64) * step
+    kwargs = dict(kernel_size=17, thread_count=2, depth_smoothing=0.96, feather=3,
+                  depth_override=codes, _depth_override_is_codes=True)
+    _budgeted(monkeypatch, 7 * GiB)
+    ref = openfocus_bc.openfocus_b_impl(frames, None, use_gpu=False, **kwargs)
+    m, state = _fake_b_gpu(monkeypatch, cancel_at=2)
+    monkeypatch.setattr(_openfocus_gpu, "Merge", lambda *a, **kw: m)
+    started = []
+    real_pool = _frame_prefetch.ThreadPoolExecutor
+
+    class RecordingPool(real_pool):
+        def __init__(self, *a, **kw):
+            kw["initializer"] = lambda: started.append(threading.current_thread())
+            super().__init__(*a, **kw)
+
+    monkeypatch.setattr(_frame_prefetch, "ThreadPoolExecutor", RecordingPool)
+    with pytest.raises(RegistrationCancelled):
+        openfocus_bc.openfocus_b_impl(frames, None, use_gpu=True,
+                                      should_cancel=lambda: state["fire"], **kwargs)
+    assert state["n"] == 2 and state["ends"] == 1
+    # This window's pool started workers and joined them all on cancel.
+    assert started and all(not t.is_alive() for t in started)
+    assert _openfocus_gpu._device_lock.acquire(blocking=False)
+    _openfocus_gpu._device_lock.release()
+    # Next render on the same fake: no cancel, midway failure, clean fallback.
+    state["n"], state["fire"] = 0, False
+    state["fail_at"] = 3
+    out = openfocus_bc.openfocus_b_impl(frames, None, use_gpu=True, **kwargs)
+    assert np.array_equal(out, ref)
+    assert state["ends"] == 2
+
+
 def test_unified_depth_only_prefetches_when_both_sources_fit(monkeypatch):
     shape = (1024, 1024, 3)
     frame = np.zeros(shape, np.uint16)
@@ -402,7 +693,7 @@ def test_unified_resident_merge_charges_upload_buffers_before_prefetch(monkeypat
     monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a, **kw: snapshot)
     monkeypatch.setattr(resource_policy, 'probe_memory', lambda *a, **kw: snapshot)
     monkeypatch.setattr(_openfocus_gpu, '_free_vram', lambda _dev: (7 * GiB, 8 * GiB))
-    prefetch_window = _openfocus_gpu._prefetch_window
+    prefetch_window = _frame_prefetch.prefetch_window
     charged = []
     merges = []
 
@@ -410,7 +701,7 @@ def test_unified_resident_merge_charges_upload_buffers_before_prefetch(monkeypat
         charged.append((host_staging, merges[-1]._merge_ping_pong))
         return prefetch_window(host_budget, host_staging, *args, **kwargs)
 
-    monkeypatch.setattr(_openfocus_gpu, '_prefetch_window', record)
+    monkeypatch.setattr(_frame_prefetch, 'prefetch_window', record)
     fixed = {}
     for merge, unified in [(_make_fake_merge(), unified) for unified in (False, True)]:
         merge.device.host_unified_memory = unified
@@ -452,7 +743,7 @@ def test_iter_prefetched_order_context_serial_and_cancel():
                 time.sleep(0.02)
             return f"item-{item}"
 
-        got = list(_openfocus_gpu._iter_prefetched(range(5), prepare_ordered, enabled=True))
+        got = list(_frame_prefetch._iter_prefetched(range(5), prepare_ordered, enabled=True))
         assert got == [(i, f"item-{i}") for i in range(5)]
         assert seen_ctx == ["inherited_ok"] * 5
         assert len(worker_threads) == 1
@@ -462,7 +753,7 @@ def test_iter_prefetched_order_context_serial_and_cancel():
 
     # 2. enabled=False executes inline on caller thread without spawning a background worker.
     inline_threads = []
-    got_inline = list(_openfocus_gpu._iter_prefetched(
+    got_inline = list(_frame_prefetch._iter_prefetched(
         [10, 20, 30, 40],
         lambda idx, item, _cancelled: (inline_threads.append(threading.get_ident()), item + idx)[1],
         enabled=False,
@@ -477,7 +768,7 @@ def test_iter_prefetched_order_context_serial_and_cancel():
     def _inside_serial_job():
         job = _openfocus_execution._current.get()
         job.thread_count = 1
-        it = _openfocus_gpu._iter_prefetched(
+        it = _frame_prefetch._iter_prefetched(
             range(4),
             lambda idx, item, _c: (serial_threads.append(threading.get_ident()), item)[1],
             enabled=True,
@@ -496,7 +787,7 @@ def test_iter_prefetched_order_context_serial_and_cancel():
         return item
 
     with pytest.raises(RegistrationCancelled):
-        it = _openfocus_gpu._iter_prefetched(
+        it = _frame_prefetch._iter_prefetched(
             range(10), prepare_slow, enabled=True,
             should_cancel=lambda: cancel_flag,
         )
@@ -511,10 +802,10 @@ def test_iter_prefetched_order_context_serial_and_cancel():
         return item
 
     with pytest.raises(RuntimeError, match="boom-2"):
-        list(_openfocus_gpu._iter_prefetched(range(5), prepare_boom, enabled=True))
+        list(_frame_prefetch._iter_prefetched(range(5), prepare_boom, enabled=True))
 
     # 6. Early close stops worker cleanly without waiting for remaining items.
-    it_early = _openfocus_gpu._iter_prefetched(
+    it_early = _frame_prefetch._iter_prefetched(
         range(6), lambda idx, item, _c: item, enabled=True,
     )
     assert next(it_early) == (0, 0)
@@ -596,7 +887,7 @@ def test_gpu_c_unsmoothed_packed_level_matches_cpu(shape):
     devices = []
     cpu_positions = []
     expected = openfocus_c_impl(
-        frames, thread_count=1, blend_smoothing=0.0,
+        frames, thread_count=1, blend_smoothing=0.0, use_gpu=False,
         focus_callback=lambda pos, scale: cpu_positions.append((pos.copy(), scale)),
     )
     actual = openfocus_c_impl(

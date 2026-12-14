@@ -395,6 +395,7 @@ class DeviceIngestPlan:
     crop_rect: tuple | None = None                     # (x, y, w, h) or None for the full frame
     exposure_gains: list = field(default_factory=list)
     interpolation: str = 'bicubic'
+    passthrough: bool = False
     chain: GpuPostChain | None = None
 
     def matrix(self, index: int):
@@ -434,6 +435,40 @@ class DeviceEpiloguePlan:
     def base_small_shape(self, height: int, width: int, channels: int) -> tuple:
         scale = max(1, int(self.base_scale))
         return max(1, int(height) // scale), max(1, int(width) // scale), int(channels)
+
+
+def device_workspace_sizes(ingest, epilogue, height: int, width: int, channels: int,
+                           code_bytes: int) -> tuple[int, ...]:
+    """One entry per independent device workspace buffer, in allocation order.
+
+    The ABC device paths ingest every frame into a shared float32 working
+    plane, pack the fused codes into an encoded plane and optionally keep
+    base correction + sharpening + quantization on the device.  Returns ``()``
+    when the device path is off (no ingest plan or no chain).  Otherwise, with
+    ``n = height * width * channels``:
+
+    * ``n * 4`` — the float32 working plane;
+    * ``n * code_bytes`` — the encoded code plane (A passes 2, C its per-sample
+      input byte count);
+    * ``n * out_dtype.itemsize`` — the quantized output plane, epilogue only;
+    * three small planes of ``prod(base_small_shape(...)) * 4`` bytes each
+      (base, fused_small, scratch), only when a base frame exists.
+
+    Callers budget the sum against the VRAM policy and check the maximum
+    against the OpenCL single-allocation limit — the sum is not one
+    allocation.  The tiny Gaussian kernels and ingest matrices stay covered by
+    the workspace reserve.
+    """
+    if ingest is None or ingest.chain is None:
+        return ()
+    n = int(height) * int(width) * int(channels)
+    sizes = [n * 4, n * int(code_bytes)]
+    if epilogue is not None:
+        sizes.append(n * int(np.dtype(epilogue.out_dtype).itemsize))
+        if epilogue.base_frame_index is not None:
+            small = math.prod(epilogue.base_small_shape(height, width, channels)) * 4
+            sizes.extend((small, small, small))
+    return tuple(sizes)
 
 
 class GpuPostChain(GpuBase):
@@ -484,6 +519,17 @@ class GpuPostChain(GpuBase):
         dst_height, dst_width = (int(v) for v in dst_shape)
         if channels < 1 or channels > _MAX_CHANNELS:
             raise GpuError(f'Unsupported channel count {channels}')
+        if interpolation == 'lanczos' and matrix is not None and src_dtype in (np.uint8, np.uint16) \
+                and 1 <= channels <= _MAX_CHANNELS:
+            # Exact Lanczos4: device warp + exposure into the [0, 1] working plane.
+            peak = float(np.iinfo(np.dtype(src_dtype)).max)
+            gain_vec = _gain_vector(gain) / np.float32(peak)
+            from fusion_methods._openfocus_gpu_lanczos import run_lanczos_ingest
+            event = run_lanczos_ingest(self, queue, src_dev_buf, dst_dev_buf,
+                                       src_shape=src_shape, dst_shape=dst_shape, src_dtype=src_dtype,
+                                       matrix=matrix, gain=gain_vec, hi=np.float32(1.0), wait_for=wait_for)
+            self.frames_seen += 1
+            return event
         matrix_arr = np.ascontiguousarray(np.asarray(
             _identity_matrix() if matrix is None else matrix, np.float32)).reshape(-1)
         if matrix_arr.size != 9:

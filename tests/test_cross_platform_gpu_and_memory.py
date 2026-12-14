@@ -116,7 +116,7 @@ def test_macos_memory_uses_c_size_t_page_size_and_stat64_fallback(monkeypatch):
     assert released == [(88, 77)] * 5
 
     state['host'] = 0
-    assert memory_utils._macos_memory() == (0, total_bytes)
+    assert memory_utils._macos_memory() == (0, 0)
     state['memsize_count'] = 4
     assert memory_utils._macos_memory() == (0, 0)
     assert released == [(88, 77)] * 5
@@ -393,3 +393,72 @@ def test_perspective_and_ecc_area_support_unified_memory(monkeypatch):
         assert bands[0][1] < plan[0][0][1]
         assert img.nbytes + 2 * (source_bytes + dest_bytes) + staged + 1024 <= limit
         assert not a._workspace(img, 128, 128, 3, (4, 4))
+
+
+def test_macos_memory_probe_failures_degrade_to_unknown(monkeypatch):
+    total_bytes = 16 * 1024**3
+    state = {'host': 77, 'page_ok': True, 'count64': 0, 'count32': 0}
+
+    def fake_sysctl(name, oldp, oldlenp, _newp, _newlen):
+        if name == b"hw.memsize" and oldp is not None:
+            ctypes.memmove(oldp, ctypes.byref(ctypes.c_uint64(total_bytes)), 8)
+            ctypes.cast(oldlenp, ctypes.POINTER(ctypes.c_size_t))[0] = 8
+            return 0
+        return -1
+
+    def fake_page_size(_host, out_ptr):
+        if not state['page_ok']:
+            return -1
+        ctypes.memmove(out_ptr, ctypes.byref(ctypes.c_size_t(16384)), ctypes.sizeof(ctypes.c_size_t))
+        return 0
+
+    def fake_stat(*args, key):
+        count = ctypes.cast(args[3], ctypes.POINTER(ctypes.c_uint))
+        count[0] = state[key]
+        return 0 if count[0] else -1
+
+    libc = SimpleNamespace(
+        sysctlbyname=_FakeFn(fake_sysctl),
+        mach_host_self=_FakeFn(lambda: state['host']),
+        host_page_size=_FakeFn(fake_page_size),
+        host_statistics64=_FakeFn(lambda *a: fake_stat(*a, key='count64')),
+        host_statistics=_FakeFn(lambda *a: fake_stat(*a, key='count32')),
+        mach_port_deallocate=_FakeFn(lambda *_a: 0),
+    )
+    monkeypatch.setattr(ctypes, "CDLL", lambda _name: libc)
+    monkeypatch.setattr(ctypes.c_uint, "in_dll", classmethod(lambda cls, _lib, _sym: cls(88)))
+
+    assert memory_utils._macos_memory() == (0, 0)  # both statistics flavors reject
+    state['page_ok'] = False
+    assert memory_utils._macos_memory() == (0, 0)  # page size unavailable
+    state['page_ok'], state['host'] = True, 0
+    assert memory_utils._macos_memory() == (0, 0)  # no host port
+
+
+def test_free_vram_reports_global_memory_on_macos(monkeypatch):
+    apple = SimpleNamespace(vendor_id=0x106b, global_mem_size=8 * 1024**3, name="Apple GPU", extensions="")
+    zeroed = SimpleNamespace(vendor_id=0x106b, global_mem_size=0, name="Apple GPU", extensions="")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert ogpu._free_vram(apple) == (8 * 1024**3, 8 * 1024**3)
+    assert ogpu._free_vram(zeroed) is None
+
+
+def test_perspective_round_mode_falls_back_without_ucrtbase(monkeypatch):
+    import pyopencl as cl
+    monkeypatch.setattr(persp_gpu, "_cpu_contract", lambda: True)
+    monkeypatch.delenv("PYOPENCL_BUILD_OPTIONS", raising=False)
+    monkeypatch.setattr(
+        persp_gpu, "_device",
+        lambda _cl: SimpleNamespace(endian_little=True, extensions="cl_khr_fp64",
+                                    double_fp_config=cl.device_fp_config.ROUND_TO_NEAREST))
+
+    def fake_cdll(name):
+        if name == "ucrtbase":
+            raise OSError("ucrtbase unavailable")
+        assert name is None
+        return SimpleNamespace(fegetround=lambda: 0)
+
+    monkeypatch.setattr(ctypes, "CDLL", fake_cdll)
+    backend = persp_gpu.ExactPerspectiveGpu()
+    assert backend._initialize() is True
+    assert backend._round_mode() == 0

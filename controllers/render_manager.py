@@ -28,6 +28,7 @@ from locales import trans
 from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason, fusion_lock_reason
 from ui.progress import show_waiting
 from utils import recovery, show_message_box, show_warning_box
+from utils.frame_pixels import run_pixel_worker
 from utils.image_utils import cv2_to_pixmap, srgb_icc_profile
 from utils.logging_setup import get_logger, log_action
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
@@ -409,7 +410,7 @@ class RenderManager:
             opts.get("alignment_roi", getattr(window, "alignment_roi", None)),
             opts.get("reg_downscale_width", getattr(window, "reg_downscale_width", None)),
             brightness, reverse_order,
-            bool(opts.get("defect_mask_path", getattr(window, "defect_mask_path", "")) or opts.get("sensor_denoise", getattr(window, "sensor_denoise", False))),
+            bool(opts.get("defect_mask_path", getattr(window, "defect_mask_path", ""))),
             tuple(opts["raw_develop"].items()) if include_raw_develop and "raw_develop" in opts else None,
             auto_defect_repair, "reverse-registration-v1" if reverse_registration else None,
         )
@@ -1084,18 +1085,18 @@ class RenderManager:
         else:
             shared_linear_metadata = None
             from utils.linear_dng import develop_linear
-
-            raw_images = [develop_linear(resolve_frame(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)]
+            raw_images = run_pixel_worker(self.window, "OpenFocus", lambda: [develop_linear(resolve_frame(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)])
 
         from core.substack_utils import prepare_output_images_for_stacking
+        from constants import ALIGN_DEFAULT
 
-        prepared_images, needs_alignment = prepare_output_images_for_stacking(raw_images)
+        prepared_images, needs_alignment = run_pixel_worker(self.window, "OpenFocus", lambda: prepare_output_images_for_stacking(raw_images))
         frame_profiles = tuple(
             srgb_icc_profile() if meta is not None and shared_linear_metadata is None else getattr(rec, "icc_profile", b"") or b""
             for rec, meta in zip(valid_records, linear_metas)
         )
         ws_align = _queue_item.align_method if _queue_item is not None else window.current_alignment_method()
-        effective_alignment = (ws_align if ws_align != "none" and not alignment_is_locked(window, ws_align) else "ecc") if needs_alignment else "none"
+        effective_alignment = (ws_align if ws_align != "none" and not alignment_is_locked(window, ws_align) else ALIGN_DEFAULT) if needs_alignment else "none"
         source_names = tuple(rec.label or f"output_{idx + 1}" for idx, rec in enumerate(valid_records))
         source_ids = tuple(str(getattr(rec, "output_id", "") or "") for rec in valid_records if getattr(rec, "output_id", ""))
         spec = {
@@ -1509,7 +1510,7 @@ class RenderManager:
 
         mask_path = "" if is_stack_outputs else setting("defect_mask_path", "")
         sensor_denoise = not is_stack_outputs and bool(setting("sensor_denoise", False))
-        manual_cleanup = bool(mask_path or sensor_denoise)
+        manual_cleanup = bool(mask_path)
         auto_defect_repair = not is_stack_outputs and bool(setting("auto_defect_repair", False))
         cleanup = manual_cleanup or auto_defect_repair
         if manual_cleanup:

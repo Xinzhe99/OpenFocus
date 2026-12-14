@@ -194,6 +194,7 @@ void of_a_process_frame_cpp(
     const ArrayView& laplacians,
     int32_t* coarse_scratch,
     int levels,
+    int last_weight,
     const ArrayView& best,
     const ArrayView& output,
     const ArrayView& background,

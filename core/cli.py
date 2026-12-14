@@ -39,7 +39,7 @@ from core.algorithms import (FUSION_DEFAULT, fusion_algorithms, registration_alg
                              resolve_registration_parameters, alignment_steps)
 from core.cli_i18n import CliArgumentParser, LANGUAGE_OPTION, Message, format_error, selected_language, text
 from constants import (CLI_SUBCOMMANDS, LANGUAGE_PACK_ORDER, TILE_BLOCK_SIZE, TILE_OVERLAP,
-                       app_display_version)
+                       TILE_THRESHOLD, app_display_version)
 from utils.logging_setup import (setup_logging, log_session_start, log_operation,
                                  log_action, get_logger, frame_details)
 
@@ -150,7 +150,7 @@ _POST_VIDEO_OPTIONS = (
     (("--defect-mask-path",), {"default": None, "metavar": "MASK",
                                "help": "Sensor-coordinate defect mask; nonzero pixels are repaired before registration"}),
     (("--sensor-denoise",), {"action": "store_true",
-                             "help": "Apply conservative sensor denoising before registration"}),
+                             "help": "Apply conservative sensor denoising to the fused output frame"}),
     (("--kernel", "-k"), {"type": int, "default": None,
                           "help": "Odd kernel size for methods with a kernel_size parameter; use --param radius=8 for OpenFocus A/B"}),
     (("--threads", "-t"), {"type": int, "default": 0,
@@ -980,22 +980,18 @@ def _fuse_stack(images, args):
 
 
 def _fuse_stack_admitted(images, args):
-    from core.algorithms import alignment_steps, get_fusion
-    from core.frame_resolution_cache import (mandatory_staging_bytes,
-                                             render_scope)
-    frames = list(images) if isinstance(images, (list, tuple)) else []
-    mandatory = 0
-    if frames:
-        steps = (len(alignment_steps(args.align))
-                 if getattr(args, "align", "none") != "none" else 0)
-        mandatory = mandatory_staging_bytes(
-            frames, alignment_steps=steps,
-            exposure_match=bool(getattr(args, "exposure_match", True)),
-            deferred=bool(get_fusion(args.method).streaming_sources))
+    from core.frame_resolution_cache import mandatory_staging_bytes, render_scope
+    from core.storage_preflight import stream_without_snapshots
+    frames = images if isinstance(images, (list, tuple)) else ()
+    spec = get_fusion(args.method)
+    reuse_only = stream_without_snapshots(frames, spec, _storage_tile_threshold(args))
+    mandatory = mandatory_staging_bytes(
+        frames, alignment_steps=len(alignment_steps(getattr(args, 'align', 'none'))),
+        exposure_match=bool(getattr(args, 'exposure_match', True)), deferred=spec.streaming_sources)
     from core.resource_policy import log_render_resources
     log_render_resources('start', getattr(args, "resource_preference", "balanced"))
     try:
-        with render_scope(frames, mandatory_bytes=mandatory,
+        with render_scope(frames, mandatory_bytes=mandatory, reuse_only=reuse_only,
                           should_cancel=getattr(args, '_should_cancel', None)), \
                 performance_profile.current().stage('render', resources=True):
             return _fuse_stack_admitted_body(images, args)
@@ -1027,16 +1023,11 @@ def _fuse_stack_admitted_body(images, args):
     if not streaming_sources:
         images = materialize_frames(images, should_cancel)
     images, transparent = _transparent_region(images, args)
-    if getattr(args, "defect_mask_path", None) or getattr(args, "sensor_denoise", False):
-        from utils.sensor_cleanup import cleanup_sensor_image, require_sensor_cleanup_stack
-        require_sensor_cleanup_stack(images, getattr(args, "defect_mask_path", None),
-                                     getattr(args, "sensor_denoise", False), disk_backed=True)
+    from utils.sensor_cleanup import cleanup_sensor_image, denoise_fused_frame, require_sensor_cleanup_stack
+    if getattr(args, "defect_mask_path", None):
+        require_sensor_cleanup_stack(images, getattr(args, "defect_mask_path", None), disk_backed=True)
         mask = _sensor_mask(args)
-        images = _map_frames(
-            images,
-            lambda img: cleanup_sensor_image(img, mask, getattr(args, 'sensor_denoise', False), cancel_callback=should_cancel),
-            streaming_sources, should_cancel,
-        )
+        images = _map_frames(images, lambda img: cleanup_sensor_image(img, mask, cancel_callback=should_cancel), streaming_sources, should_cancel)
     dust_white = getattr(args, "dust_map", None)
     if dust_white:
         from utils.dust_map import compute_flat_field, apply_flat_field, load_flat_field_reference
@@ -1149,6 +1140,7 @@ def _fuse_stack_admitted_body(images, args):
     args._telemetry_gpu_fallback = bool(getattr(fusion_details, "cpu_fallback", False))
     if fused is None:
         raise RuntimeError("Fusion returned no result")
+    fused = denoise_fused_frame(fused, is_16bit=is_16bit, should_cancel=should_cancel) if getattr(args, "sensor_denoise", False) else fused
     if getattr(args, "sharpen_output", False):
         from utils.output_sharpen import sharpen_output
         fused = sharpen_output(fused, should_cancel, strength=sharpen_strength, thread_count=args.threads)
@@ -1215,19 +1207,16 @@ def _fuse_grouped(paths, args):
         gain = grouped_flat_field_gain(args.dust_map)
     preprocess = None
     mask = None
-    if gain is not None or getattr(args, "defect_mask_path", None) or getattr(args, "sensor_denoise", False):
+    if gain is not None or getattr(args, "defect_mask_path", None):
         def preprocess(image):
             nonlocal mask
-            if getattr(args, "defect_mask_path", None) or getattr(args, "sensor_denoise", False):
+            if getattr(args, "defect_mask_path", None):
                 from utils.sensor_cleanup import cleanup_sensor_image, require_sensor_cleanup_stack
                 mask_path = getattr(args, "defect_mask_path", None)
-                require_sensor_cleanup_stack([image], mask if mask is not None else mask_path,
-                                             getattr(args, "sensor_denoise", False))
+                require_sensor_cleanup_stack([image], mask if mask is not None else mask_path)
                 if mask is None and mask_path:
                     mask = _sensor_mask(args)
-                image = cleanup_sensor_image(image, mask,
-                                             getattr(args, "sensor_denoise", False),
-                                             cancel_callback=getattr(args, "_should_cancel", None))
+                image = cleanup_sensor_image(image, mask, cancel_callback=getattr(args, "_should_cancel", None))
             if gain is not None:
                 from utils.dust_map import apply_flat_field
                 image = apply_flat_field(image, gain)
@@ -1252,6 +1241,9 @@ def _fuse_grouped(paths, args):
                           should_cancel=getattr(args, "_should_cancel", None),
                           progress=progress, preprocess=preprocess,
                           color_preparation=color_preparation)
+    if getattr(args, "sensor_denoise", False) and result is not None:
+        from utils.sensor_cleanup import denoise_fused_frame
+        result = denoise_fused_frame(result, is_16bit=True, should_cancel=getattr(args, "_should_cancel", None))
     args._telemetry_device = (
         getattr(group_args, "_telemetry_device", None)
         or ("cpu" if getattr(args, "cpu", False) else None)
@@ -2450,6 +2442,13 @@ def _run_with_logging(argv: List[str]) -> int:
                 _machine_event(state, **done)
 
 
+def _storage_tile_threshold(args):
+    if not getattr(args, 'tile_enabled', True):
+        return None
+    threshold = getattr(args, 'tile_threshold', None)
+    return TILE_THRESHOLD if threshold is None else threshold
+
+
 def _warn_low_storage(args, paths, *, folder=None, frames=None):
     """Print a stderr warning when temporary storage looks low; never blocks."""
     try:
@@ -2459,7 +2458,7 @@ def _warn_low_storage(args, paths, *, folder=None, frames=None):
             from core.source_frames import scan_source
             frames = [frame for path in paths for frame in scan_source(path, header_only=True)]
         minimum, expected, optional, sources = render_storage_estimate(
-            frames, algorithm=args.method, alignment=args.align,
+            frames, algorithm=args.method, alignment=args.align, tile_threshold=_storage_tile_threshold(args),
             exposure_match=bool(getattr(args, "exposure_match", False)),
             cleanup=bool(args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair))
         assessment = assess_scratch(minimum, expected, optional, sources)

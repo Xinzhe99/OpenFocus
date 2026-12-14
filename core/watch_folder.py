@@ -68,6 +68,7 @@ class WatchFolderConfig:
     auto_defect_repair: bool = False
     exposure_reference_index: Optional[int] = None
     expected_frames: int = 0
+    raw_develop: Mapping[str, object] = field(default_factory=dict)
 
 @dataclass(frozen=True)
 class StackCandidate:
@@ -197,15 +198,27 @@ def _default_render_stack(
     *, partial_path: str = "", partial_signature: str = "",
 ) -> _RenderProduct:
     """Run a detected stack through the standard OpenFocus alignment + fusion pipeline."""
+    from core.raw_develop import RawDevelopSettings, override_raw_develop_settings
+    with override_raw_develop_settings(RawDevelopSettings.from_dict(config.raw_develop) if config.raw_develop else None):
+        return _render_stack_body(candidate, config, should_cancel,
+                                  partial_path=partial_path, partial_signature=partial_signature)
+
+
+def _render_stack_body(
+    candidate: StackCandidate, config: WatchFolderConfig, should_cancel: Callable[[], bool],
+    *, partial_path: str = "", partial_signature: str = "",
+) -> _RenderProduct:
     from core.frame_storage import scratch_directory
+    from core.image_loader import RAW_FORMATS
     from core.multi_focus_fusion import MultiFocusFusion
+    from core.raw_develop import RawDevelopSettings, icc_profile_for_output_color
     from core.registration import ImageRegistration, RegistrationCancelled
     from core.source_frames import process_frame, resolve_frame
     from core.storage_preflight import defers_warps
     from core.workers import _ordered_openfocus_registration, _registration_process
     from utils.image_utils import get_imwrite_params, imwrite_auto, prepare_fusion_input, quantize_fuse_output
-    from utils.sensor_cleanup import (cleanup_sensor_image, load_sensor_defect_mask, repair_persistent_defects,
-                                      require_sensor_cleanup_stack, validate_sensor_source_orientation)
+    from utils.sensor_cleanup import (cleanup_sensor_image, denoise_fused_frame, load_sensor_defect_mask,
+                                      repair_persistent_defects, require_sensor_cleanup_stack, validate_sensor_source_orientation)
 
     if should_cancel():
         raise RegistrationCancelled()
@@ -243,11 +256,11 @@ def _default_render_stack(
         if config.auto_defect_repair:
             images = repair_persistent_defects(images, should_cancel)
         processed = list(images)
-        if config.defect_mask_path or config.sensor_denoise:
-            require_sensor_cleanup_stack(processed, config.defect_mask_path, config.sensor_denoise, disk_backed=True)
-            mask = load_sensor_defect_mask(config.defect_mask_path, cancel_callback=should_cancel) if config.defect_mask_path else None
+        if config.defect_mask_path:
+            require_sensor_cleanup_stack(processed, config.defect_mask_path, disk_backed=True)
+            mask = load_sensor_defect_mask(config.defect_mask_path, cancel_callback=should_cancel)
             processed = [process_frame(frame, lambda img: cleanup_sensor_image(
-                img, defect_mask_path=mask, sensor_denoise=config.sensor_denoise, cancel_callback=should_cancel),
+                img, defect_mask_path=mask, cancel_callback=should_cancel),
                 should_cancel=should_cancel) for frame in processed]
         if steps := alignment_steps(config.alignment_method):
             reverse_reg = _ordered_openfocus_registration(steps, config.fusion_method, config.sort_mode)
@@ -275,6 +288,8 @@ def _default_render_stack(
                 tile_threshold=config.tile_threshold, ai_batch_size=config.ai_batch_size)
             fusion_input, is_16bit = prepare_fusion_input(processed, should_cancel)
             fused = fusion.fuse(fusion_input, thread_count=config.thread_count, should_cancel=should_cancel)
+            if config.sensor_denoise:
+                fused = denoise_fused_frame(fused, is_16bit=is_16bit, should_cancel=should_cancel)
             if config.sharpen_output:
                 from utils.output_sharpen import sharpen_output
                 fused = sharpen_output(fused, should_cancel, strength=config.sharpen_strength, thread_count=config.thread_count)
@@ -293,6 +308,9 @@ def _default_render_stack(
         target = os.path.join(config.output_dir, f"{stem}.{ext}")
         exif = getattr(loader, "source_exif", b"") or b""
         icc = b"" if ext == "dng" else (getattr(loader, "source_icc_profile", b"") or b"")
+        develop = RawDevelopSettings.from_dict(config.raw_develop) if config.raw_develop else None
+        if ext != "dng" and develop is not None and any(os.path.splitext(p)[1].lower() in RAW_FORMATS for p in candidate.file_paths):
+            icc = icc_profile_for_output_color(develop.output_color)
         linear_meta = getattr(loader, "linear_dng_metadata", None) if ext == "dng" else None
         linear_px = getattr(loader, "px_size_um", None) if ext == "dng" else None
         written_path = publish_unique(target, lambda s: imwrite_auto(

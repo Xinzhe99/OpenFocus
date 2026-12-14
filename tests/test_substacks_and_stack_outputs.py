@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 import numpy as np
 import pytest
 
@@ -869,3 +870,26 @@ def test_queued_substacks_reuse_exact_workspace_registration(qapp, tmp_path, mon
         assert window.aligned_images is aligned
     finally:
         _destroy_main_window(qapp, window, shutdown_timeout=_RENDER_TIMEOUT)
+
+
+def test_substacks_dialog_included_indices_length_guard(qapp):
+    from PyQt6.QtWidgets import QWidget
+    parent = QWidget()
+    parent.effective_stack = lambda: (["f0", "f1", "f2"], ["a", "b", "c"], [0, 1, 2])
+
+    dlg = RenderSubstacksDialog(parent=parent, frame_count=5, included_indices=[0, 1, 2, 3, 4], theme="light")
+    try:
+        assert dlg._included_indices == (0, 1, 2, 3, 4)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+    dlg = RenderSubstacksDialog(parent=parent, frame_count=3, included_indices=[0, 1], theme="light")
+    try:
+        assert dlg._included_indices == (0, 1, 2)
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+
+    with pytest.raises(ValueError, match="does not match"):
+        RenderSubstacksDialog(parent=parent, frame_count=5, included_indices=[0, 9], theme="light")

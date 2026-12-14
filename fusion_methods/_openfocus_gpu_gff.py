@@ -4,6 +4,7 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from fusion_methods import _frame_prefetch
 from fusion_methods._openfocus_gpu import (
     _alloc_fill_bboxes,
     _alloc_upload_ring,
@@ -21,7 +22,6 @@ from fusion_methods._openfocus_gpu_base import (
     _SlotRing,
     _cdiv,
     _gf_active_bounds,
-    _iter_prefetched,
     _reflect101_span,
     _reflect_span,
     _release_buffers,
@@ -480,7 +480,7 @@ class GpuGff(GpuBase):
         in_flight = False
         cancel_fn = lambda: _check_cancel(should_cancel)
         prepare_upload = lambda _i, src, c: _prepare_gf_upload(
-            src, height, width, img_resize, img_resize is not None, 'Guided Filter', c, force_f32=True,
+            src, height, width, img_resize, img_resize is not None, 'Guided Filter', c,
         )
 
         try:
@@ -492,7 +492,7 @@ class GpuGff(GpuBase):
             grid_16, grid_gh = (_round_up(width, 16), _round_up(height, 16)), (_round_up(width, 256), height)
             local_16, local_128, local_256 = (16, 16), (128, 1), (256, 1)
 
-            prepared_iter = _iter_prefetched(
+            prepared_iter = _frame_prefetch._iter_prefetched(
                 frames, prepare_upload, enabled=prefetch_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, prefetch_slots),
             )
@@ -542,7 +542,7 @@ class GpuGff(GpuBase):
             inv_avg = np.float32(1.0 / ((2 * rad_avg + 1) * (2 * rad_avg + 1)))
             active_indices = [idx for idx in range(count) if wins[idx]]
             active_slots = min(prefetch_slots, max(0, len(active_indices) - 1)) if active_indices else 0
-            prepared_iter = _iter_prefetched(
+            prepared_iter = _frame_prefetch._iter_prefetched(
                 [frames[idx] for idx in active_indices], prepare_upload, enabled=active_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, active_slots),
             )

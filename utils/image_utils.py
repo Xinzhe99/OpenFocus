@@ -13,6 +13,7 @@ import cv2
 import numpy as np
 from typing import TYPE_CHECKING, Iterable, Optional
 
+from utils._export_guards import resave_webp_metadata, validate_export_dimensions
 from utils.file_modes import atomic_temp_write
 
 if TYPE_CHECKING:
@@ -48,6 +49,8 @@ def _2d_view(arr: np.ndarray) -> np.ndarray:
 
 def _to_pil_image(image: np.ndarray):
     from PIL import Image
+    if image.ndim == 3 and image.shape[2] == 3 and image.dtype == np.uint8 and image.flags.c_contiguous:
+        return Image.frombuffer('RGB', (image.shape[1], image.shape[0]), cv2.cvtColor(image, cv2.COLOR_BGR2RGB), 'raw', 'RGB', 0, 1)
     return Image.fromarray(cv2.cvtColor(image, _rgb_code(image.shape[2])) if image.ndim == 3 else image)
 
 
@@ -276,9 +279,9 @@ def to_normalized_float32(image: np.ndarray) -> np.ndarray:
     if np.issubdtype(arr.dtype, np.floating):
         return arr.astype(np.float32)
     if arr.dtype in (np.uint8, np.uint16):
-        return arr.astype(np.float32) * np.float32(1.0 / (255.0 if arr.dtype == np.uint8 else 65535.0))
+        return np.multiply(arr, np.float32(1.0 / (255.0 if arr.dtype == np.uint8 else 65535.0)), dtype=np.float32)
     info = np.iinfo(arr.dtype)
-    return arr.astype(np.float32) * np.float32(1.0 / float(info.max) if info.max > 0 else 1.0)
+    return np.multiply(arr, np.float32(1.0 / float(info.max) if info.max > 0 else 1.0), dtype=np.float32)
 
 
 def imwrite_float32_tiff(
@@ -1369,6 +1372,7 @@ def imwrite_auto(
     path = os.fspath(path)
     ext = os.path.splitext(path)[1].lower()
     _check_write_cancelled(should_cancel)
+    validate_export_dimensions(path, image.shape if image is not None else None)
     if stream_tiff and ext not in ('.tif', '.tiff'):
         raise ValueError('Streaming export requires TIFF')
     embed = b"" if strip_exif else (SOURCE_EXIF if exif is None else exif)
@@ -1451,15 +1455,7 @@ def imwrite_auto(
                 else:
                     handle.write(encoded)
         if not webp_written and image.dtype == np.uint8 and ext == '.webp' and (encoded_exif or profile):
-            from PIL import Image
-            with Image.open(part) as source:
-                source.load()
-                metadata = {'lossless': True}
-                if encoded_exif:
-                    metadata['exif'] = encoded_exif
-                if profile:
-                    metadata['icc_profile'] = profile
-                source.save(part, **metadata)
+            resave_webp_metadata(part, image, encoded_exif, profile)
         return True
 
     try:
@@ -1502,7 +1498,7 @@ def fuse_output_dtype(images) -> type:
 
 def quantize_fuse_output(result, is_16bit: bool):
     """Quantize 0-255 pixels using bounded chunks, including strided views."""
-    if result is None or (not is_16bit and result.dtype == np.uint8):
+    if result is None or result.dtype == (np.uint16 if is_16bit else np.uint8):
         return result
     from core.frame_storage import create_transient_frame
     from core._native import load_native

@@ -18,7 +18,9 @@ def load_native() -> Any:
     with _lock:
         if not _loaded:
             try:
-                _module = importlib.import_module("core._openfocus_native")
+                module = importlib.import_module("core._openfocus_native")
+                # ABI 2 pins the complete native export contract.
+                _module = module if module.abi_version() == 2 else None
             except Exception:
                 _module = None
             _loaded = True

@@ -589,7 +589,7 @@ def test_community_dialogs_leave_main_window_responsive_during_pending_requests(
 
             combo = window.combo_align
             before = window.current_alignment_method()
-            next_method = 'ecc' if before == 'none' else 'none'
+            next_method = 'ecc' if before != 'ecc' else 'none'
             key = (Qt.Key.Key_Down if combo.findData(next_method) > combo.currentIndex()
                    else Qt.Key.Key_Up)
             QTest.keyClick(combo, key)

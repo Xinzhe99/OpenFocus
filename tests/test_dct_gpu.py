@@ -113,6 +113,15 @@ def test_dct_cpu_matches_reference_exact(dtype, channels, shape, block_size, ker
         np.testing.assert_array_equal(actual_t4, actual_t1)
 
 
+def test_dct_negative_stride_view_matches_contiguous_copy():
+    frames = _stack(np.uint8, 3, shape=(33, 39), count=3)
+    views = [frame[:, :, ::-1] for frame in frames]
+    expected = dct.dct_focus_stack_fusion(
+        [np.ascontiguousarray(view) for view in views], block_size=8, kernel_size=7, thread_count=2)
+    actual = dct.dct_focus_stack_fusion(views, block_size=8, kernel_size=7, thread_count=2)
+    np.testing.assert_array_equal(actual, expected)
+
+
 def test_dct_cpu_numba_unavailable_fallback_bit_exact(monkeypatch):
     frames = _stack(np.uint8, 3, shape=(33, 39))
     expected = _dct_reference(frames, block_size=8, kernel_size=7)
@@ -164,12 +173,12 @@ def test_dct_gpu_flat_deep_tiny_mismatched_and_tiled(monkeypatch, tmp_path):
     actual_deep = MultiFocusFusion(use_gpu=True, **_DCT_OPTS).fuse(deep_frames, kernel_size=1, thread_count=1)
     np.testing.assert_array_equal(actual_deep, sharp)
 
-    # Sub-8px frames padded cleanly via MultiFocusFusion
+    # Sub-8px frames fall back cleanly to CPU via _DCT_OPENCL_MIN_EDGE
     tiny = _stack(np.uint8, 3, shape=(5, 6), count=3)
     expected_tiny = MultiFocusFusion(use_gpu=False, **_DCT_OPTS).fuse(tiny, thread_count=1)
     gpu_tiny = MultiFocusFusion(use_gpu=True, **_DCT_OPTS)
     actual_tiny = gpu_tiny.fuse(tiny, thread_count=1)
-    assert gpu_tiny.get_info()['device'].startswith('OpenCL: ')
+    assert gpu_tiny.get_info()['device'] == 'CPU'
     np.testing.assert_array_equal(actual_tiny, expected_tiny)
 
     # Mismatched frame shape + direct output_path write on GPU
