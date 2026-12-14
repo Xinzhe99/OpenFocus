@@ -135,7 +135,7 @@ def _hard_pyramid(gray, radius, should_cancel, check_cancel):
 
 def _a_smooth_radius(height, width, blend_smoothing):
     """Resolution-scaled box radius for the spatial smoothing of the response."""
-    scale = max(1.0, max(height, width) / 1200.0)
+    scale = max(1.0, max(height, width) / 2000.0)
     radius = int(round((1.5 + 1.5 * float(blend_smoothing)) * scale))
     return max(1, min(radius, max(1, min(height, width) // 4)))
 
