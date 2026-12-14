@@ -331,7 +331,7 @@ def test_method_switching_hides_inapplicable_controls_and_preserves_values(qapp)
 
         assert dlg.row_radius.isVisible()
         assert dlg.row_smoothing.isVisible()
-        assert dlg.row_feather.isVisible()
+        assert not dlg.row_feather.isVisible()  # feather stays at its default in live preview
         assert dlg.row_smoothing.slider.maximum() == 34
 
         dlg.row_radius.slider.setValue(15)
@@ -342,7 +342,7 @@ def test_method_switching_hides_inapplicable_controls_and_preserves_values(qapp)
         qapp.processEvents()
         assert dlg.current_method() == "openfocus_a"
         assert dlg.row_radius.isVisible()
-        assert not dlg.row_smoothing.isVisible()
+        assert dlg.row_smoothing.isVisible()
         assert not dlg.row_feather.isVisible()
 
         dlg.method_radios["openfocus_c"].click()

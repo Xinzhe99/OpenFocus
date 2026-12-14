@@ -28,8 +28,9 @@ from core._live_preview_helpers import (
 from core._live_preview_helpers import (
     PREVIEW_SIZES, chunk_ranges, lru_get, lru_put, normalize_cached_transforms, normalize_hist_counts,
     LIVE_PREVIEW_CLASSIC_METHODS,
-    adaptive_proxy_edge, decode_lane_workers, estimate_decode_slot_bytes, resolve_target_edge,
-    scale_matrix, transform_to_3x3, translation_3x3, uniform_depth_histogram, valid_crop_from_matrices,
+    adaptive_proxy_edge, decode_jpeg_reduced, decode_lane_workers, default_preview_cache_bytes,
+    prepare_slot_cost, resolve_target_edge, scale_matrix, transform_to_3x3, translation_3x3,
+    uniform_depth_histogram, valid_crop_from_matrices, weber_laplacian_response,
 )
 
 __all__ = [
@@ -365,13 +366,16 @@ def _load_single_proxy(item: Any, target_edge: int, *, cancel_check: Callable[[]
         return _to_bgr_u8(small)
     if isinstance(item, np.ndarray):
         return finalize_proxy(item, is_display=(linear_meta is None), meta=linear_meta), item.shape[:2]
-    if isinstance(item, SourceFrame) and item.preview is not None and item.preview_is_available:
-        preview = item.preview.get() if isinstance(item.preview, PreviewPixels) else item.preview
-        return finalize_proxy(preview, is_display=bool(item.preview_is_display), meta=item.linear_metadata), item.shape[:2]
+    if isinstance(item, (str, os.PathLike)):
+        item = scan_source(item, page_index=0, should_cancel=cancel_check)[0]
+    if isinstance(item, SourceFrame):
+        if item.preview is not None and item.preview_is_available and max(item.preview.shape[:2]) >= target_edge:
+            preview = item.preview.get() if isinstance(item.preview, PreviewPixels) else item.preview
+            return finalize_proxy(preview, is_display=bool(item.preview_is_display), meta=item.linear_metadata), item.shape[:2]
+        if (decoded := decode_jpeg_reduced(item, target_edge)) is not None:
+            return finalize_proxy(decoded, is_display=True, meta=None), item.shape[:2]
     with decode_lock if decode_lock is not None else nullcontext():
         _check_cancel(cancel_check)
-        if isinstance(item, (str, os.PathLike)):
-            item = scan_source(item, page_index=0, should_cancel=cancel_check)[0]
         if isinstance(item, SourceFrame):
             preview = ensure_display_preview(item, should_cancel=cancel_check)
             if item.preview_is_available:
@@ -746,6 +750,8 @@ class LivePreviewSession:
             _check_cancel(cancel_check)
             with heavy_job(cancel_check):
                 snapshot = probe_memory()
+                if max_cache_bytes is None:
+                    self._max_cache_bytes = default_preview_cache_bytes(frame_ram_budget(snapshot), _DEFAULT_MAX_CACHE_BYTES)
                 self._max_cache_bytes = min(self._max_cache_bytes, frame_ram_budget(snapshot))
                 self._prepare(sources=sources, cached_transforms=cached_transforms, aligned_frames=aligned_frames,
                               cancel_check=cancel_check, progress_cb=progress_cb, snapshot=snapshot)
@@ -962,9 +968,9 @@ class LivePreviewSession:
         if isinstance(first_item, (str, os.PathLike)):
             first_item = scan_source(first_item, header_only=True, page_index=0, should_cancel=cancel_check)[0]
         first = _unwrap_source_descriptor(first_item) if unwrap_processed else first_item
-        bytes_per_pixel = 7 * n + 4
+        bytes_per_pixel = 3 * n + min(4 * n, 256) + 8
         adaptive = adaptive_proxy_edge(n, min(self._target_edge, max(first.shape[:2])),
-                                       self._max_cache_bytes, available_decode_budget(snapshot), first.shape[0] * first.shape[1])
+                                       self._max_cache_bytes, available_decode_budget(snapshot), first.shape[0] * first.shape[1], src_shape=first.shape[:2])
         edge, working_bytes = self._compute_proxy_edge(first.shape[0], first.shape[1], bytes_per_pixel, target_edge=adaptive)
         require_memory(working_bytes, snapshot=snapshot, user_limit=self._max_cache_bytes)
         decode_lock = threading.Lock()
@@ -988,7 +994,7 @@ class LivePreviewSession:
                 cv2.resize(img, (base_w, base_h), dst=proxy_stack[idx], interpolation=cv2.INTER_AREA)
         io_workers = self._io_workers
         try:
-            slot_costs = [estimate_decode_slot_bytes(item) for item in load_items[:8]]
+            slot_costs = [prepare_slot_cost(item, edge) for item in load_items[:8]]
             slot_cost = max((c for c in slot_costs if c is not None and c > 0), default=0)
             if slot_cost > 0:
                 io_workers = decode_lane_workers(n, slot_cost, available_decode_budget(snapshot), self._io_workers)
@@ -1042,7 +1048,7 @@ class LivePreviewSession:
             final_mats = [translation_3x3(-left, -top) @ m for m in matrices] if (left or top) else list(matrices)
         from core.resource_policy import require_memory
         out_pixels = out_h * out_w
-        require_memory(max((7 * n + 4) * out_pixels, proxy_list.nbytes + n * out_pixels * 3), user_limit=self._max_cache_bytes)
+        require_memory(max((3 * n + min(4 * n, 256) + 8) * out_pixels, proxy_list.nbytes + n * out_pixels * 3), user_limit=self._max_cache_bytes)
         out, eye3 = np.empty((n, out_h, out_w, 3), dtype=np.uint8), np.eye(3, dtype=np.float64)
 
         def _warp_one(idx: int) -> int:
@@ -1078,7 +1084,7 @@ class LivePreviewSession:
             else:
                 fast_key = self._resolve_fast_engine(req.method)
                 if fast_key == "openfocus_a":
-                    img_bgr, hist = self._fuse_openfocus_a(req.radius, start, end, draft=use_draft, cancel_check=cancel_check)
+                    img_bgr, hist = self._fuse_openfocus_a(req.radius, req.smoothing, start, end, draft=use_draft, cancel_check=cancel_check)
                 elif fast_key == "openfocus_b":
                     img_bgr, hist = self._fuse_openfocus_b(req.radius, req.smoothing, req.feather, start, end, draft=use_draft, cancel_check=cancel_check)
                 elif fast_key == "openfocus_c":
@@ -1174,7 +1180,7 @@ class LivePreviewSession:
                 cur = _bgr_mean_gray_u8(proxy_bgr[i])
                 for lvl, (lh, lw) in enumerate(shapes):
                     red = _down2_mean_u8(cur)
-                    levels[lvl][i] = cv2.convertScaleAbs(cv2.absdiff(cur, cv2.resize(red, (lw, lh), interpolation=cv2.INTER_LINEAR)), alpha=2.0)
+                    levels[lvl][i] = weber_laplacian_response(cur, cv2.resize(red, (lw, lh), interpolation=cv2.INTER_LINEAR))
                     cur = red
             _check_cancel(cancel_check)
         self._run_cache_build("openfocus_a", sum(n * lh * lw for lh, lw in shapes), n, _build_chunk, cancel_check, levels.clear)
@@ -1187,7 +1193,7 @@ class LivePreviewSession:
             return cached
         return lru_put(self._a_bg_mean_cache, key, np.rint(bgr_sub[::max(1, bgr_sub.shape[0] // 16)].mean(axis=0, dtype=np.float32)).astype(np.uint8), 4)
 
-    def _fuse_openfocus_a(self, radius: int, start: int, end: int, *, draft: bool = False,
+    def _fuse_openfocus_a(self, radius: int, smoothing: float, start: int, end: int, *, draft: bool = False,
                           cancel_check: Callable[[], bool] | None) -> tuple[np.ndarray, np.ndarray]:
         levels = self._ensure_a_cache(cancel_check)
         assert self._proxy_bgr is not None
@@ -1200,7 +1206,7 @@ class LivePreviewSession:
         max_lvl = len(levels)
         levels_f = min(float(max_lvl), math.log2(max(1.0, float(radius))) + 2.0)
         n_full, frac_q8 = int(math.floor(levels_f)), int(round((levels_f - int(math.floor(levels_f))) * 256.0))
-        pool_k = max(1, int(round(1.0 + radius * 0.45)) | 1)
+        pool_k = max(1, int(round(1.0 + radius * 0.45 + max(0.0, float(smoothing or 0.0)))) | 1)
 
         def _eval_chunk(rng: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
             best_val, best_idx = np.zeros((out_h, out_w), dtype=np.uint16), np.zeros((out_h, out_w), dtype=np.int16)

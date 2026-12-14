@@ -1288,8 +1288,8 @@ class LivePreviewDialog(QDialog):
         self.generic_params_panel.setVisible(False)
         for key, row, cast, allowed in (
             ("radius", self.row_radius, int, True),
-            ("smoothing", self.row_smoothing, lambda v: int(round(v)), self._method != "openfocus_a"),
-            ("feather", self.row_feather, int, True),
+            ("smoothing", self.row_smoothing, lambda v: int(round(v)), True),
+            ("feather", self.row_feather, int, False),
         ):
             visible = allowed and key in spec_by_key
             row.setVisible(visible)
