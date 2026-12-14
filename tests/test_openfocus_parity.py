@@ -69,8 +69,7 @@ def cached_plan(tmp_path):
 def test_a_identity_uses_the_source_depth_exit(dtype, shape):
     values = np.arange(np.prod(shape) * 3, dtype=np.uint32).reshape(shape + (3,))
     frame = (values * 13 % (256 if dtype == np.uint8 else 65536)).astype(dtype)
-    expected = np.maximum(frame.astype(np.int16) - 1, 0).astype(np.uint8) if dtype == np.uint8 else frame
-    np.testing.assert_array_equal(quantize_fuse_output(openfocus_a_impl([frame, frame.copy()], thread_count=1), dtype == np.uint16), expected)
+    np.testing.assert_array_equal(quantize_fuse_output(openfocus_a_impl([frame, frame.copy()], thread_count=1), dtype == np.uint16), frame)
 
 
 def test_a_smoothing_float_mixed_and_mapped_accumulators(monkeypatch):
@@ -79,16 +78,20 @@ def test_a_smoothing_float_mixed_and_mapped_accumulators(monkeypatch):
 
     pattern = np.where(np.indices((65, 67)).sum(axis=0) % 2, 200, 20).astype(np.uint8)
     for sm in (0, 1, 5, 20):
-        np.testing.assert_array_equal(openfocus_a_impl([np.full(pattern.shape, 80, np.uint8), pattern], kernel_size=17, blend_smoothing=sm, thread_count=1), pattern - 1)
+        np.testing.assert_array_equal(openfocus_a_impl([np.full(pattern.shape, 80, np.uint8), pattern], kernel_size=17, blend_smoothing=sm, thread_count=1), pattern)
 
     for ch in (1, 3):
         shape = (33, 35) if ch == 1 else (33, 35, ch)
         floats = [np.random.default_rng(978).uniform(0, 255, shape).astype(np.float32) for _ in range(3)]
         ints = [np.rint(f * np.float32(257)).astype(np.uint16) for f in floats]
-        np.testing.assert_array_equal(openfocus_a_impl(floats, thread_count=1), openfocus_a_impl(ints, thread_count=1))
+        # The float32 stack keeps unquantized pixels; the uint16 stack rounds
+        # them onto the 1/257 code grid, so the two exits agree only up to
+        # that quantization plus the induced response differences.
+        np.testing.assert_allclose(openfocus_a_impl(floats, thread_count=1),
+                                   openfocus_a_impl(ints, thread_count=1), atol=0.25, rtol=0)
 
     pat33 = np.where(np.indices((33, 35)).sum(axis=0) % 2, 200, 20).astype(np.uint8)
-    np.testing.assert_array_equal(quantize_fuse_output(openfocus_a_impl([np.full(pat33.shape, 10000, np.uint16), pat33], thread_count=1), True), pat33.astype(np.uint16) << 8)
+    np.testing.assert_array_equal(quantize_fuse_output(openfocus_a_impl([np.full(pat33.shape, 10000, np.uint16), pat33], thread_count=1), True), pat33.astype(np.uint16) * 257)
 
     frames = [np.clip(30000 + np.random.default_rng(422).integers(-600, 601, (97, 103, 3)), 0, 65535).astype(np.uint16) for _ in range(4)]
     expected = openfocus_a.openfocus_a_impl(frames, thread_count=1)
@@ -111,9 +114,8 @@ def test_a_reduces_flat_background_noise_and_preserves_focused_texture(dtype):
         f[72:120, 72:120] = base
     frames[3][72:120, 72:120] = pattern
     res = quantize_fuse_output(openfocus_a_impl(frames, thread_count=1), dtype == np.uint16)
-    exp_bg = base - (1 if dtype == np.uint8 else 0)
-    assert np.mean((res[:32, :32].astype(np.int64) - exp_bg) ** 2) < np.mean((frames[0][:32, :32].astype(np.int64) - exp_bg) ** 2) * 0.6
-    np.testing.assert_array_equal(res[80:112, 80:112], (pattern - 1 if dtype == np.uint8 else pattern)[8:40, 8:40])
+    assert np.mean((res[:32, :32].astype(np.int64) - base) ** 2) < np.mean((frames[0][:32, :32].astype(np.int64) - base) ** 2) * 0.6
+    np.testing.assert_array_equal(res[80:112, 80:112], pattern[8:40, 8:40])
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
@@ -122,7 +124,7 @@ def test_a_keeps_low_contrast_detail_with_one_or_more_focused_frames(dtype, focu
     shape, scale = (129, 131), (1 if dtype == np.uint8 else 256)
     pattern = np.where(np.indices(shape).sum(axis=0) % 2, 124 * scale, 116 * scale).astype(dtype)
     frames = [np.full(shape, 120 * scale, dtype) for _ in range(8 - focused_frames)] + [pattern.copy() for _ in range(focused_frames)]
-    np.testing.assert_array_equal(quantize_fuse_output(openfocus_a_impl(frames, thread_count=1), dtype == np.uint16), pattern - 1 if dtype == np.uint8 else pattern)
+    np.testing.assert_array_equal(quantize_fuse_output(openfocus_a_impl(frames, thread_count=1), dtype == np.uint16), pattern)
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])

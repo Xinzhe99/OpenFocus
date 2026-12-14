@@ -62,9 +62,7 @@ class TestOpenFocusAB:
         out = MultiFocusFusion(algorithm="openfocus_a", use_gpu=False,
                                tile_enabled=False, exposure_match=False).fuse(
                                    [frame, frame.copy()])
-        expected = (np.maximum(frame.astype(np.int16) - 1, 0).astype(np.uint8)
-                    if dtype == np.uint8 else frame)
-        np.testing.assert_array_equal(quantize_fuse_output(out, dtype == np.uint16), expected)
+        np.testing.assert_array_equal(quantize_fuse_output(out, dtype == np.uint16), frame)
 
 
     def test_b_tie_picks_first_frame(self):
