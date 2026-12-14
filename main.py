@@ -1237,11 +1237,9 @@ class OpenFocus(QMainWindow):
     def invalidate_annotation_caches(self) -> None:
         if (cache := getattr(self, "_wipe_pix_cache", None)) is not None:
             cache.clear()
-        if hasattr(self, "get_or_create_source_pixmap"):
-            try:
-                self.get_or_create_source_pixmap.cache_clear()
-            except Exception:
-                _log_suppressed("source pixmap cache_clear")
+        pixmap_cache = getattr(self, "get_or_create_source_pixmap", None)
+        if callable(getattr(pixmap_cache, "cache_clear", None)):
+            pixmap_cache.cache_clear()
 
     def push_undo(self) -> None:
         if not getattr(self, "_undo_guard", False):

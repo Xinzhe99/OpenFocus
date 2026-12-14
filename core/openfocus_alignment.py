@@ -2001,25 +2001,47 @@ def _map_f8_est(f8, dx, dy, sx=1.0, sy=1.0, *, to_full=False):
     )
 
 
+def _jpeg_dct_proxy_dims(frame, den):
+    """Actual post-orientation DCT decode size (height, width) for one frame.
+
+    libjpeg's reduced-color decode rounds each axis up, so the proxy is the ceil
+    of the native (post-orientation) raster, never the logical load size. Frames
+    loaded below 1.0 still decode their full JPEG at 1/den, which stays lighter
+    than a full-resolution decode plus resize whenever 1/den does not exceed the
+    frame's own scale.
+    """
+    nh, nw = frame.native_shape[:2] if frame.native_shape else frame.shape[:2]
+    return max(2, -(-nh // den)), max(2, -(-nw // den))
+
+
 def _jpeg_alignment_dct_scale(sources, w, h):
     """Largest DCT factor whose scaled decode still reaches the refinement cap.
 
-    Pure single-scan JPEG frames without transforms or a pre-scaled raster
-    qualify; the decoded long side must stay at least _REFINE_LEVEL_CAP and the
-    short side at least 512 so neither the wide search nor the gated refinement
-    under-samples. A stack whose frames disagree falls back to full resolution.
+    Pure single-scan JPEG frames without transforms qualify when the DCT factor
+    does not exceed the frame's own load scale (so the proxy never grows past the
+    logical frame) and the scaled decode still reaches _REFINE_LEVEL_CAP on the
+    long side and 512 on the short side, measured on the real native raster. A
+    stack whose frames disagree falls back to full resolution.
     """
     from core.image_loader import is_scaled_jpeg
     from core.source_frames import SourceFrame
     scale = 1.0
     for den in (2, 4, 8):
-        dw, dh = int(w / den), int(h / den)
-        if not all(type(f) is SourceFrame and is_scaled_jpeg(f.path, 1.0 / den)
-                   and not f.transforms and f.scale == 1.0 and f.linear_metadata is None
-                   and f._jpeg_single_scan and max(dw, dh) >= _REFINE_LEVEL_CAP
-                   and min(dw, dh) >= 512 for f in sources):
+        dct = 1.0 / den
+        qualifies = True
+        for f in sources:
+            if not (type(f) is SourceFrame and is_scaled_jpeg(f.path, dct)
+                    and not f.transforms and dct <= f.scale
+                    and f.linear_metadata is None and f._jpeg_single_scan):
+                qualifies = False
+                break
+            ph, pw = _jpeg_dct_proxy_dims(f, den)
+            if not (max(ph, pw) >= _REFINE_LEVEL_CAP and min(ph, pw) >= 512):
+                qualifies = False
+                break
+        if not qualifies:
             break
-        scale = 1.0 / den
+        scale = dct
     return scale
 
 
@@ -2100,7 +2122,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     jpeg_dct_scale = _jpeg_alignment_dct_scale(sources, w, h) if not use_raw_proxy else 1.0
     use_jpeg_proxy = jpeg_dct_scale < 1.0
     if use_jpeg_proxy:
-        proxy_h, proxy_w = max(2, int(h * jpeg_dct_scale)), max(2, int(w * jpeg_dct_scale))
+        proxy_h, proxy_w = _jpeg_dct_proxy_dims(sources[0], int(round(1.0 / jpeg_dct_scale)))
         scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
     use_proxy_dims = use_raw_proxy or use_jpeg_proxy
 
@@ -2110,6 +2132,10 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                              else est_h * est_w) for frame in sources)
         proxy_decode = max((estimate_raw_proxy_decode_bytes(frame, None, is_luma=True) for frame in sources), default=0)
         decode_peak = max(int(sensor_pixels * 2 + est_h * est_w * 4), proxy_decode)
+    elif use_jpeg_proxy:
+        # Only the DCT-scaled BGR decode and its gray conversion are staged, so
+        # bound the peak by the proxy buffer instead of the full-res raster.
+        decode_peak = est_h * est_w * 3 * 2
     else:
         decode_peak = max(_decode_bytes(frame) for frame in sources)
     needed = _alignment_memory(est_h, est_w, decode_peak)
