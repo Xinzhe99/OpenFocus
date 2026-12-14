@@ -447,10 +447,11 @@ def test_macos_dmg_uses_the_lzma_ulmo_format():
     assert "-format UDZO" not in text
 
 
-def test_only_the_linux_build_strips_binaries():
+def test_pyinstaller_does_not_strip_third_party_wheels():
+    # GNU strip misaligns patchelf-patched manylinux ELF load segments (such as
+    # libscipy_openblas*.so), so PyInstaller must not run --strip globally.
     stripped = [command for command in _pyinstaller_commands() if "--strip" in command]
-    assert len(stripped) == 1
-    assert "--onedir" in stripped[0] and "--windowed" not in stripped[0]
+    assert not stripped
 
 
 def test_numba_and_llvmlite_are_excluded_from_every_platform_build():

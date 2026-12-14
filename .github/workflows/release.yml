@@ -591,7 +591,7 @@ jobs:
         run: python tools/release_metadata.py --write-build-identity build_identity.py
       - name: Build with PyInstaller
         run: |
-          pyinstaller --clean --noconfirm --onedir --noupx --strip \
+          pyinstaller --clean --noconfirm --onedir --noupx \
             --name OpenFocus --additional-hooks-dir hooks \
             --collect-submodules fusion_methods --hidden-import pyopencl \
             --collect-submodules locales \

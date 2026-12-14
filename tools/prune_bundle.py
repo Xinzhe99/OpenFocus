@@ -287,6 +287,9 @@ def collect_removals(root: Path, platform: str):
                     continue
             removals.append((path, category, _size(path)))
     for child, category in subtree_dirs:
+        if child.is_symlink():
+            removals.append((child, category, 0))
+            continue
         for sub_dirpath, _sub_dirs, sub_files in os.walk(child):
             for name in sorted(sub_files):
                 sub_path = Path(sub_dirpath) / name
@@ -300,7 +303,7 @@ def _remove_empty_parents(root: Path, removals, subtree_dirs) -> None:
     parents = {path.parent for path, _, _ in removals}
     parents.update(child.parent for child, _ in subtree_dirs)
     for parent in sorted(parents, key=lambda item: len(item.parts), reverse=True):
-        while parent != root and parent.is_dir() and not any(parent.iterdir()):
+        while parent != root and parent.is_dir() and not parent.is_symlink() and not any(parent.iterdir()):
             parent.rmdir()
             parent = parent.parent
 
@@ -324,9 +327,12 @@ def prune(root: Path, platform: str, dry_run: bool = False) -> dict[str, tuple[i
             print(f"{label} [{category}] {child.relative_to(root).as_posix()}/")
     else:
         for path, _category, _size in removals:
-            path.unlink()
+            path.unlink(missing_ok=True)
         for child, _category in subtree_dirs:
-            shutil.rmtree(child)
+            if child.is_symlink():
+                child.unlink(missing_ok=True)
+            elif child.exists():
+                shutil.rmtree(child)
         _remove_empty_parents(root, removals, subtree_dirs)
     print(f"prune_bundle [{platform}]: {root}")
     for category in CATEGORIES:
