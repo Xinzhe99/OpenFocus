@@ -81,18 +81,17 @@ def _band_x_span(band_active, ax0_b, ax1_b, rad, g1_x0, g1_x1, cols):
 _FUSED_SALIENCY_DTYPES = (np.uint8, np.uint16, np.float32)
 
 
-def _resolve_fused_saliency(img_resize):
+def _resolve_fused_saliency():
     """The fused C++ saliency+argmax entry point, or ``None``.
 
     The native engine consumes raw uint8/uint16/float32 frames at full
     resolution in cache-resident bands -- no full-frame float32 temporaries
     and no >=16 MP saliency downsample -- and updates the running
     best-saliency and winner maps in place with the same strict-``>`` tie
-    semantics as the Numba ``argmax_update_rows`` kernel. Resized stacks keep
-    the NumPy path because the engine reads each frame exactly as decoded.
+    semantics as the Numba ``argmax_update_rows`` kernel. An upscaled stack
+    feeds the engine the resized pixels, so the fused and NumPy entry points
+    agree bit for bit.
     """
-    if img_resize is not None:
-        return None
     from core._native import load_native
     native = load_native()
     entry = getattr(native, 'of_gff_fused_saliency_argmax', None) if native is not None else None
@@ -143,12 +142,19 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
 
     out_dtype = fuse_output_dtype(stack_ori)
     kernels = _load_kernels()
-    fused_saliency = _resolve_fused_saliency(img_resize)
+    fused_saliency = _resolve_fused_saliency()
 
     def _fusable_saliency(raw):
         return (fused_saliency is not None and raw.dtype in _FUSED_SALIENCY_DTYPES
                 and (raw.ndim == 2 or (raw.ndim == 3 and raw.shape[2] in (3, 4)))
                 and raw.flags.c_contiguous)
+
+    def _saliency_pixels(raw):
+        """The pixels the fused engine reads: the decoded frame, or its resize
+        when the stack is upscaled during fusion."""
+        if img_resize is None:
+            return raw
+        return cv2.resize(_ensure_color_image(np.ascontiguousarray(raw)), img_resize)
 
     @carry_warp_accelerator
     def _resolve_raw(index, cancel_fn=None):
@@ -256,7 +262,7 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                 if _fusable_saliency(raw):
                     if best_saliency is None:
                         best_saliency = create_frame((rows, cols), np.float32)
-                    fused_saliency(raw, best_saliency, max_indices, k)
+                    fused_saliency(_saliency_pixels(raw), best_saliency, max_indices, k)
                     del raw
                     check_cancel()
                     continue
@@ -290,7 +296,7 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
             def _pass1_item(idx):
                 raw = _resolve_raw(idx)
                 if _fusable_saliency(raw):
-                    return None, raw
+                    return None, _saliency_pixels(raw)
                 return _compute_saliency_from_raw(raw, None), None
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=frame_workers) as executor:

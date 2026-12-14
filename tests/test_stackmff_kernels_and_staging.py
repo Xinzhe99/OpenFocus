@@ -160,7 +160,7 @@ def test_v2_direct_tiff_preserves_integer_exposure(tmp_path):
     assert is_direct_rgb_tiff(direct[0])
 
     fused = stackmff_v2._sample(direct, np.zeros((1, 2), np.int64), gains=[0.5])
-    expected = (rgb[..., ::-1] // 2).astype(np.float32) * np.float32(255.0 / 65535.0)
+    expected = np.rint(rgb[..., ::-1] * np.float32(0.5)) * np.float32(255.0 / 65535.0)
     np.testing.assert_array_equal(fused, expected)
 
 

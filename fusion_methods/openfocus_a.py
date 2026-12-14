@@ -278,6 +278,34 @@ def _ram_background_plane(shape, nbytes, decode_bytes, *, working_bytes=0):
 def _selection_bytes(height, width, channels):
     return height * width * (2 * channels + 4)
 
+def _hard_selection_factory(frames, frame):
+    """RAM-or-disk factory for the float32 hard-mode selection planes.
+
+    The planes stay resident until the weighted mean resolves, so they may
+    only occupy RAM while the next frame's decode still fits under the RAM
+    ceiling beside them; otherwise they spill to a disk frame.
+    """
+    from core import resource_policy as policy
+    channels = 1 if frame.ndim == 2 else frame.shape[2]
+    working_bytes = frame.shape[0] * frame.shape[1] * (8 + 4 * channels)
+    if working_bytes + _peak_decode_bytes(frames) > policy.ram_ceiling(policy.probe_memory()):
+        return create_disk_frame
+    return create_frame
+
+def _hard_preview_rgb(weight_sum, accum):
+    """uint8 running weighted mean, matching the hard-mode finalization exit."""
+    rgb = np.empty(accum.shape, np.uint8)
+
+    def rows(start, stop):
+        band = slice(start, stop)
+        denominator = np.maximum(weight_sum[band], np.float32(1e-12))
+        values = accum[band] / (denominator[:, :, None] if accum.ndim == 3 else denominator)
+        rgb[band] = np.clip(np.rint(values), 0, 255).astype(np.uint8)
+
+    run_bands(accum.shape[0], 128, rows,
+              scratch_bytes=min(128, accum.shape[0]) * accum.shape[1] * (8 + 4 * accum.ndim))
+    return rgb
+
 def _writeback_selection(*planes):
     if os.name != 'nt' or not any(is_mapped_frame(plane) for plane in planes):
         return
@@ -595,16 +623,22 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             for index, (frame, score) in produced:
                 _check_cancel(should_cancel)
                 if max_score is None:
-                    max_score = create_frame(frame.shape[:2], np.float32)
-                    weight_sum = create_frame(frame.shape[:2], np.float32)
-                    accum = create_frame(frame.shape, np.float32)
+                    factory = _hard_selection_factory(frames, frame)
+                    max_score = factory(frame.shape[:2], np.float32)
+                    weight_sum = factory(frame.shape[:2], np.float32)
+                    accum = factory(frame.shape, np.float32)
                 if frame.shape != accum.shape:
                     raise ValueError("OpenFocus A requires frames with matching shapes")
                 for start in range(0, frame.shape[0], 128):
                     accumulate(start, min(start + 128, frame.shape[0]), frame, score, index == 0)
                 if live_preview is not None:
                     _check_cancel(should_cancel)
-                    live_preview.update_best(max_score, index, len(frames))
+                    if live_preview.ready() and live_preview.publishes_rgb:
+                        published = live_preview.show_rgb(_hard_preview_rgb(weight_sum, accum), index, len(frames))
+                    else:
+                        published = False
+                    if not published:
+                        live_preview.update_best(max_score, index, len(frames))
                 del frame, score
                 _writeback_selection(max_score, weight_sum, accum)
                 if progress_callback is not None:

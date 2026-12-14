@@ -136,8 +136,10 @@ def _reference(frames: list[np.ndarray], levels: int) -> np.ndarray:
                 high[level][selected] = pyramid.highpasses[level][selected]
             low += weights[i] * pyramid.lowpass
         channels.append(transform.inverse(module.dtcwt.Pyramid(low, tuple(high)))[:h, :w])
-    dtype = np.uint8 if frames[0].dtype == np.uint8 else np.float32
-    result = np.clip(np.stack(channels, axis=-1) * 255.0, 0, 255).astype(dtype)
+    result = np.clip(np.stack(channels, axis=-1) * 255.0, 0, 255)
+    if frames[0].dtype == np.uint8:
+        # The uint8 exit rounds to nearest, like _write_reconstructed.
+        result = np.rint(result).astype(np.uint8)
     return cv2.cvtColor(result, cv2.COLOR_RGB2BGR)
 
 
@@ -451,6 +453,7 @@ def test_native_fallback_when_compiler_unavailable(monkeypatch):
     frames = _focus_stack(count=3, shape=(48, 52), dtype=np.uint8, channels=3, channel_offset=True, seed=4091)
     expected = _reference(frames, 3)
     monkeypatch.setattr("fusion_methods._dtcwt_kernels.get_native_dtcwt", lambda: None)
+    monkeypatch.setattr("core._native.load_native", lambda: None)
     np.testing.assert_array_equal(module._dtcwt_impl(frames, None, 3, False, thread_count=2), expected)
 
 

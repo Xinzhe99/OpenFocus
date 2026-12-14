@@ -18,15 +18,17 @@ def test_openfocus_a_hides_noop_smoothing_while_preserving_value(qapp):
 
     panel = AlgorithmParameterPanel()
     try:
+        # OpenFocus A smooths its response now, so the basic panel exposes smoothing.
         panel.set_parameters(get_fusion("openfocus_a").parameters, {"radius": 10, "smoothing": 6.0})
         assert "radius" in panel.editors
-        assert "smoothing" not in panel.editors
+        assert "smoothing" in panel.editors
         assert panel.values() == {"radius": 10, "smoothing": 6.0}
 
-        # OpenFocus B still exposes smoothing because it uses it.
+        # OpenFocus B keeps feather out of the basic panel but preserves its value.
         panel.set_parameters(get_fusion("openfocus_b").parameters, {"radius": 8, "smoothing": 5.0, "feather": 2})
         assert "smoothing" in panel.editors
-        assert panel.values()["smoothing"] == 5.0
+        assert "feather" not in panel.editors
+        assert panel.values() == {"radius": 8, "smoothing": 5.0, "feather": 2}
     finally:
         panel.deleteLater()
         qapp.processEvents()
