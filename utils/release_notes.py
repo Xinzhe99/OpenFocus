@@ -9,6 +9,68 @@ import re
 LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl")
 
 RELEASE_NOTES = {
+    "2.1.8": {
+        "en": """- OpenFocus alignment is now the desktop default with refined accuracy and streaming memory efficiency, keeping ECC and archived Homography options available.
+- Major speed and memory reductions across OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT, and StackMFF V4 on 8K and multi-hundred-frame stacks, plus native ARM64 NEON SIMD on Apple silicon and Linux aarch64.
+- Live Preview now supports all classical methods, progressive render previews update on the canvas while fusing, and Sensor Cleanup moves to Render Settings with single-frame post-fusion denoising.
+- Faster RAW previews and broader camera support, cancellable streaming large-image exports, bounded output history RAM, and fewer false memory rejections on 16 GB+ machines.
+- Eligible OpenFocus 2.1.7 installations on Windows x64, macOS (Apple silicon and Intel), and Linux x86-64 can update in the app with a smaller download.""",
+        "zh": """- OpenFocus 配准成为新的桌面端默认配准方式，精修精度更高、流式内存占用更低，同时继续保留 ECC 及归档的单应性配准选项。
+- OpenFocus A/B/C、Guided Filter、GFG-FGF、DCT、DTCWT 与 StackMFF V4 在 8K 与数百帧大栈上全面提速并大幅降低峰值内存，并在 Apple 芯片 Mac 与 Linux ARM64 上新增原生 NEON SIMD 加速。
+- 实时预览现已覆盖全部经典算法，融合过程支持主画布渐进式实时预览；传感器清理移至渲染设置，传感器降噪改为对融合结果单帧去噪。
+- 全面升级 RAW 预览提取与相机格式支持，修复大尺寸结果导出卡死问题并支持随时取消，限制输出历史内存占用，减少 16 GB 以上机型的内存误拒。
+- Windows x64、macOS（Apple 芯片与 Intel）及 Linux x86-64 上符合条件的 OpenFocus 2.1.7 均可在应用内下载体积更小的增量更新包。""",
+        "ja": """- OpenFocus 位置合わせがデスクトップ版の新しいデフォルトとなり、精度と省メモリ性が向上しました。ECC やアーカイブ済みのホモグラフィ方式も引き続き利用できます。
+- OpenFocus A/B/C、Guided Filter、GFG-FGF、DCT、DTCWT、StackMFF V4 の 8K・数百枚スタック処理が大幅に高速化・省メモリ化され、Apple シリコンおよび Linux ARM64 向けのネイティブ NEON SIMD にも対応しました。
+- ライブプレビューがすべての従来方式に対応し、融合中の段階的なプレビュー表示を追加しました。センサークリーニングはレンダリング設定へ移動し、融合後の単一フレームに対してノイズ除去を行います。
+- RAW プレビュー抽出と対応カメラを拡充し、大容量画像書き出しのフリーズ解消とキャンセル対応、出力履歴メモリの制限、16 GB 以上環境でのメモリ誤判定を改善しました。
+- 対応する Windows x64、macOS（Apple シリコンおよび Intel）、Linux x86-64 の OpenFocus 2.1.7 では、アプリ内から容量の小さい差分更新を利用できます。""",
+        "es": """- La alineación OpenFocus pasa a ser la opción predeterminada de escritorio con mayor precisión y uso de memoria en streaming, manteniendo disponibles ECC y las opciones archivadas de homografía.
+- Grandes mejoras de velocidad y consumo de memoria en OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT y StackMFF V4 para pilas 8K y de cientos de fotogramas, además de SIMD NEON nativo en Apple Silicon y Linux ARM64.
+- La vista previa en vivo ahora admite todos los métodos clásicos, el lienzo muestra avances progresivos durante la fusión y la limpieza del sensor pasa a los ajustes de renderizado con reducción de ruido posterior en un solo fotograma.
+- Vistas previas RAW más rápidas y mayor compatibilidad de cámaras, exportación en streaming cancelable para imágenes grandes, historial de resultados con límite de RAM y menos rechazos falsos de memoria en equipos de 16 GB o más.
+- Las instalaciones compatibles de OpenFocus 2.1.7 en Windows x64, macOS (Apple Silicon e Intel) y Linux x86-64 pueden actualizarse desde la aplicación con una descarga más pequeña.""",
+        "de": """- Die OpenFocus-Ausrichtung ist jetzt die neue Desktop-Standardeinstellung mit verbesserter Genauigkeit und sparsamem Streaming-Speicher; ECC und archivierte Homografie-Optionen bleiben verfügbar.
+- Deutlich höhere Geschwindigkeit und geringerer Spitzen-RAM bei OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT und StackMFF V4 auf 8K- und großen Bildstapeln sowie natives ARM64-NEON-SIMD auf Apple Silicon und Linux ARM64.
+- Die Live-Vorschau unterstützt jetzt alle klassischen Verfahren, während der Fusion erscheinen progressive Vorschauen direkt auf der Arbeitsfläche, und die Sensorreinigung wandert in die Rendereinstellungen mit Entrauschung des fertigen Bildes.
+- Schnellere RAW-Vorschauen und breitere Kameraunterstützung, abbrechbare Streaming-Exporte für große Dateien, begrenzter RAM für den Ausgabeverlauf und weniger unnötige Speicherablehnungen auf Systemen ab 16 GB RAM.
+- Geeignete OpenFocus-2.1.7-Installationen unter Windows x64, macOS (Apple Silicon und Intel) sowie Linux x86-64 können sich in der App mit einem kleineren Download aktualisieren.""",
+        "fr": """- L’alignement OpenFocus devient le mode par défaut sur ordinateur avec une précision affinée et une empreinte mémoire réduite en flux continu, tout en conservant ECC et les options d’homographie archivées.
+- Gains majeurs de vitesse et de mémoire vive pour OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT et StackMFF V4 sur les piles 8K et de plusieurs centaines d’images, avec accélération native ARM64 NEON sur Apple Silicon et Linux ARM64.
+- L’aperçu en direct prend désormais en charge toutes les méthodes classiques, un aperçu progressif s’affiche pendant la fusion et le nettoyage du capteur rejoint les réglages de rendu avec débruitage sur l’image finale.
+- Aperçus RAW plus rapides et prise en charge élargie des boîtiers, exports en flux annulables pour les très grandes images, historique de sortie borné en RAM et moins de refus mémoire injustifiés dès 16 Go de RAM.
+- Les installations compatibles d’OpenFocus 2.1.7 sous Windows x64, macOS (Apple Silicon et Intel) et Linux x86-64 peuvent se mettre à jour depuis l’application avec un téléchargement plus léger.""",
+        "ru": """- Выравнивание OpenFocus стало методом по умолчанию в настольном приложении с повышенной точностью и потоковым расходом памяти; ECC и архивные методы гомографии остаются доступны.
+- Значительно ускорены и оптимизированы по памяти OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT и StackMFF V4 на стеках 8K и в сотни кадров, а для Apple Silicon и Linux ARM64 добавлено нативное ускорение NEON SIMD.
+- Живой предпросмотр теперь поддерживает все классические алгоритмы, во время слияния отображается прогрессивный предпросмотр на холсте, а очистка матрицы перенесена в настройки рендеринга с шумоподавлением готового кадра.
+- Ускорен просмотр RAW и расширена поддержка камер, экспорт больших изображений стал потоковым и отменяемым, ограничена память истории результатов и сокращены ложные отказы по памяти на системах от 16 ГБ ОЗУ.
+- Совместимые установки OpenFocus 2.1.7 на Windows x64, macOS (Apple Silicon и Intel) и Linux x86-64 можно обновить из приложения с меньшим объёмом загрузки.""",
+        "ko": """- OpenFocus 정합이 향상된 정밀도와 스트리밍 메모리 효율을 갖춘 새 데스크톱 기본값이 되었으며, ECC 및 보관된 호모그래피 옵션도 계속 사용할 수 있습니다.
+- 8K 및 수백 프레임 대용량 스택에서 OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT, StackMFF V4의 속도와 최대 메모리 사용량을 크게 개선했고, Apple Silicon 및 Linux ARM64용 네이티브 NEON SIMD를 추가했습니다.
+- 실시간 미리보기가 모든 클래식 방식을 지원하며 융합 중 점진적 미리보기를 캔버스에 표시합니다. 센서 정리는 렌더링 설정으로 이동해 융합 결과 단일 프레임에 노이즈 제거를 적용합니다.
+- 더 빠른 RAW 미리보기와 확장된 카메라 지원, 중단 가능한 대용량 스트리밍 내보내기, 출력 기록 메모리 상한 적용 및 16 GB 이상 환경의 메모리 오탐 감소를 제공합니다.
+- Windows x64, macOS(Apple Silicon 및 Intel), Linux x86-64의 지원되는 OpenFocus 2.1.7 설치에서는 앱 안에서 더 작은 파일을 내려받아 업데이트할 수 있습니다.""",
+        "pt": """- O alinhamento OpenFocus agora é o padrão no desktop, com precisão refinada e uso eficiente de memória em streaming, mantendo ECC e as opções arquivadas de homografia disponíveis.
+- Grandes ganhos de velocidade e redução no pico de RAM em OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT e StackMFF V4 em pilhas 8K e com centenas de quadros, além de SIMD NEON nativo no Apple Silicon e Linux ARM64.
+- A Prévia ao Vivo agora suporta todos os métodos clássicos, prévias progressivas aparecem na tela durante a fusão e a Limpeza de Sensor passou para os Ajustes de Renderização com redução de ruído no quadro final.
+- Prévias RAW mais rápidas e suporte ampliado a câmeras, exportação em streaming cancelável para imagens grandes, limite de RAM no histórico de saídas e menos recusas indevidas de memória em máquinas com 16 GB ou mais.
+- As instalações compatíveis do OpenFocus 2.1.7 no Windows x64, macOS (Apple Silicon e Intel) e Linux x86-64 podem ser atualizadas pelo aplicativo com um download menor.""",
+        "it": """- L’allineamento OpenFocus è ora l’impostazione predefinita su desktop con precisione migliorata e gestione della memoria in streaming, mantenendo disponibili ECC e le opzioni di omografia archiviate.
+- Notevoli miglioramenti di velocità e picco di RAM per OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT e StackMFF V4 su stack 8K e da centinaia di fotogrammi, oltre a SIMD NEON nativo su Apple Silicon e Linux ARM64.
+- L’anteprima dal vivo supporta ora tutti i metodi classici, la tela mostra anteprime progressive durante la fusione e la Pulizia sensore si sposta nelle Impostazioni di rendering con denoising sul fotogramma finale.
+- Anteprime RAW più rapide e maggiore compatibilità fotocamere, esportazioni in streaming annullabili per immagini grandi, cronologia risultati con limite di RAM e meno rifiuti di memoria su sistemi da 16 GB o più.
+- Le installazioni compatibili di OpenFocus 2.1.7 su Windows x64, macOS (Apple Silicon e Intel) e Linux x86-64 possono aggiornarsi dall’app con un download più piccolo.""",
+        "nl": """- OpenFocus-uitlijning is nu de nieuwe desktopstandaard met verfijnde nauwkeurigheid en zuinig streaming-geheugengebruik; ECC en gearchiveerde homografie-opties blijven beschikbaar.
+- Grote snelheidswinst en lager piekgeheugen bij OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT en StackMFF V4 op 8K- en grote stacks, plus native ARM64 NEON SIMD op Apple Silicon en Linux ARM64.
+- Live Preview ondersteunt nu alle klassieke methoden, tijdens het fuseren verschijnen progressieve voorbeelden op het canvas en Sensorreiniging verhuist naar Renderinstellingen met ruisonderdrukking op het eindbeeld.
+- Snellere RAW-voorbeelden en bredere camera-ondersteuning, annuleerbare streaming-exports voor grote bestanden, begrensd geheugen voor uitvoergeschiedenis en minder onterechte geheugenweigeringen vanaf 16 GB RAM.
+- Geschikte installaties van OpenFocus 2.1.7 op Windows x64, macOS (Apple Silicon en Intel) en Linux x86-64 kunnen vanuit de app bijwerken met een kleinere download.""",
+        "pl": """- Wyrównywanie OpenFocus jest teraz nowym ustawieniem domyślnym w wersji desktopowej z wyższą precyzją i strumieniowym zarządzaniem pamięcią, przy zachowaniu ECC oraz archiwalnych opcji homografii.
+- Duże przyspieszenie i niższe szczytowe zużycie RAM w OpenFocus A/B/C, Guided Filter, GFG-FGF, DCT, DTCWT i StackMFF V4 na stosach 8K i kilkusetklatkowych oraz natywne ARM64 NEON SIMD na Apple Silicon i Linux ARM64.
+- Podgląd na żywo obsługuje teraz wszystkie metody klasyczne, podczas fuzji wyświetlany jest progresywny podgląd na płótnie, a Czyszczenie matrycy przeniesiono do Ustawień renderowania z odszumianiem gotowej klatki.
+- Szybsze podglądy RAW i szersza obsługa aparatów, strumieniowy eksport dużych obrazów z możliwością anulowania, ograniczenie RAM dla historii wyników oraz mniej fałszywych odmów pamięci na komputerach z 16 GB RAM i więcej.
+- Zgodne instalacje OpenFocus 2.1.7 w systemach Windows x64, macOS (Apple Silicon i Intel) oraz Linux x86-64 można zaktualizować z aplikacji, pobierając mniejszy pakiet.""",
+    },
     "2.1.7": {
         "en": """- Method Compare opens with a large preview you can resize by dragging the splitter; the settings stay in their own scrolling area. Zooming out on the main canvas now keeps your panned position.
 - Rendering and registration are faster. Precision is bit-exact by default; pass `--precision fast` to enable approximate computing.

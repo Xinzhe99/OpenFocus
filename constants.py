@@ -1,4 +1,4 @@
-APP_VERSION = "2.1.7"
+APP_VERSION = "2.1.8"
 OPENFOCUS_WIDE_ALIGNMENT_BACKEND = 'openfocus-wide4d-v6'
 PERSPECTIVE_PLAN_BACKEND = 'opencv-perspective-v1'
 ALIGN_DEFAULT = "openfocus"
