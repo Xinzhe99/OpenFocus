@@ -1,3 +1,5 @@
+import sys
+
 from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QAction, QActionGroup, QDesktopServices
 from PyQt6.QtWidgets import QMainWindow, QMenu
@@ -323,11 +325,21 @@ def setup_menus(window: QMainWindow) -> None:
         batch_menu.aboutToShow.connect(sync_substacks)
     update_development_actions(window)
 
-    from fusion_methods import neural_runtime
-    from core.multi_focus_fusion import is_ai_fusion_available, neural_device_kind, openfocus_gpu_available
-    gpu_kind, opencl = neural_device_kind(), openfocus_gpu_available()
-    runtime_installed = is_ai_fusion_available() if gpu_kind is None else False
-    gpu_enabled = neural_runtime.is_accelerator(gpu_kind) or opencl is True or opencl is None or (gpu_kind is None and runtime_installed)
+    if "core.multi_focus_fusion" in sys.modules:
+        # Already imported (e.g. tests monkeypatching the fusion stack): keep the
+        # exact synchronous evaluation.
+        from fusion_methods import neural_runtime
+        from core.multi_focus_fusion import is_ai_fusion_available, neural_device_kind, openfocus_gpu_available
+        gpu_kind, opencl = neural_device_kind(), openfocus_gpu_available()
+        runtime_installed = is_ai_fusion_available() if gpu_kind is None else False
+        gpu_enabled = neural_runtime.is_accelerator(gpu_kind) or opencl is True or opencl is None or (gpu_kind is None and runtime_installed)
+    else:
+        # Cold startup: never pull numpy/cv2/PIL/rawpy in just to decide the
+        # initial GPU action state. Unprobed, openfocus_gpu_available() is
+        # None, which always enables the action; the aboutToShow refresh below
+        # re-evaluates the real state when the user opens Settings.
+        gpu_kind = opencl = runtime_installed = None
+        gpu_enabled = True
 
     settings_menu = _add_submenu(menubar, window, "menu_settings")
     _populate(settings_menu, window, (
@@ -340,6 +352,8 @@ def setup_menus(window: QMainWindow) -> None:
         None,
     ))
     settings_menu.aboutToShow.connect(lambda: refresh_ai_pack_action(window))
+    if (refresh_gpu := getattr(window, "_refresh_gpu_action", None)) is not None:
+        settings_menu.aboutToShow.connect(refresh_gpu)
     if (opencl is None or (gpu_kind is None and runtime_installed)) and hasattr(window, "_probe_device_kind_async"):
         settings_menu.aboutToShow.connect(window._probe_device_kind_async)
 

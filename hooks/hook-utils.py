@@ -31,7 +31,19 @@ for _package in ('rawpy', 'onnxruntime', 'certifi'):
     for _distribution in _distributions.get(_package, []):
         datas += copy_metadata(_distribution)
 
-hiddenimports = sorted(set(_EXPORTS.values()) | {
+def _utils_modules():
+    pkg = _root / 'utils'
+    for path in sorted(pkg.rglob('*.py')):
+        if '__pycache__' in path.parts:
+            continue
+        parts = path.relative_to(pkg).with_suffix('').parts
+        if parts[-1] == '__init__':
+            parts = parts[:-1]
+        if parts:
+            yield '.'.join(('utils', *parts))
+
+
+hiddenimports = sorted(set(_EXPORTS.values()) | set(_utils_modules()) | {
     'utils.feature_telemetry', 'utils.layered_tiff', 'utils.tls', 'certifi', 'PyQt6.QtCore',
     'PyQt6.QtGui', 'PyQt6.QtWidgets', 'PyQt6.QtNetwork', 'PyQt6.QtSvg', 'rawpy', 'onnxruntime',
 })

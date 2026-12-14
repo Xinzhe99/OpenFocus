@@ -20,6 +20,15 @@ def depth_cache_revision():
 
 def warm_depth_cache():
     """Run only in the disposable desktop warmup process."""
+    from core._native import native_available
+    if native_available():
+        return True  # The C++ native extension carries depth; nothing to precompile.
+    try:
+        from fusion_methods._depth_kernel import NUMBA_AVAILABLE
+    except (OSError, ImportError, MemoryError, RuntimeError):
+        return False
+    if not NUMBA_AVAILABLE:
+        return True  # Without the compiler runtime there is no cache to warm.
     try:
         if sys.platform == 'win32':
             from ctypes import windll

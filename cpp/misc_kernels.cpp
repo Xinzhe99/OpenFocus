@@ -1,0 +1,595 @@
+// Small per-band image kernels shared by the DCT, StackMFF, and image-utility
+// Python modules. Every kernel mirrors its Numba predecessor bit for bit:
+// float32/float64 operation order, integer wraparound, edge replication, and
+// NaN handling are reproduced exactly so fusion output parity holds across the
+// native, Numba, and pure-NumPy dispatch tiers.
+
+#include "misc_kernels.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <stdexcept>
+#include <type_traits>
+#include <vector>
+
+namespace openfocus::misc {
+namespace {
+
+// float32(255.0 / 65535.0), the shared u16-to-float normalization scale.
+constexpr float kScaleU16 = static_cast<float>(255.0 / 65535.0);
+
+inline int64_t element_offset(const ArrayView& v, int64_t y, int64_t x, int64_t c = 0) {
+    return y * v.stride[0] + x * v.stride[1] + (v.ndim == 3 ? c * v.stride[2] : 0);
+}
+
+template <typename T>
+const T* row_base(const ArrayView& v, int64_t y) {
+    return static_cast<const T*>(v.data) + y * v.stride[0];
+}
+
+// BT.601 integer luma of a BGR-order uint8 pixel, matching _bgr_pixel_u8:
+// (B*3735 + G*19235 + R*9798 + 16384) >> 15 with uint32 wraparound.
+inline uint32_t bgr_pixel_u8(const uint8_t* base, int64_t off, int64_t c_stride) {
+    return (static_cast<uint32_t>(base[off]) * 3735u
+            + static_cast<uint32_t>(base[off + c_stride]) * 19235u
+            + static_cast<uint32_t>(base[off + 2 * c_stride]) * 9798u
+            + 16384u) >> 15u;
+}
+
+// BT.601 luma of an RGB-order uint8 pixel, matching _bt601_u8_luma.
+inline float bt601_u8_luma(uint8_t r, uint8_t g, uint8_t b) {
+    const int64_t sum = static_cast<int64_t>(r) * 9798 + static_cast<int64_t>(g) * 19235
+                      + static_cast<int64_t>(b) * 3735 + 16384;
+    return static_cast<float>(sum >> 15) / 255.0f;
+}
+
+// Gain clamp matching _write_bgr_f32: NaN passes through; otherwise the value
+// is multiplied by the gain and clamped with Numba's ordered min/max builtins.
+inline float write_channel(float v, float g32, float top, bool has_gain) {
+    if (!has_gain || v != v) {
+        return v;
+    }
+    const float scaled = v * g32;
+    const float raised = (scaled > 0.0f) ? scaled : 0.0f;
+    return (raised < top) ? raised : top;
+}
+
+template <typename Acc>
+void block_var_u8_core(const ArrayView& src, int64_t orig_h, int64_t orig_w, int64_t block_size,
+                       const ArrayView& out_var, int64_t by_start, int64_t by_stop, bool bgr,
+                       Acc* sx, Acc* sx2) {
+    const int64_t map_w = out_var.shape[1];
+    const int64_t full_by = orig_h / block_size;
+    const int64_t full_bx = orig_w / block_size;
+    const float inv = static_cast<float>(1.0) / static_cast<float>(block_size * block_size);
+    const int64_t max_y = orig_h - 1;
+    const int64_t max_x = orig_w - 1;
+    const Acc zero = static_cast<Acc>(0);
+    const int64_t s0 = src.stride[0], s1 = src.stride[1], s2 = src.stride[2];
+    for (int64_t by = by_start; by < by_stop; ++by) {
+        std::fill(sx, sx + map_w, zero);
+        std::fill(sx2, sx2 + map_w, zero);
+        const int64_t y0 = by * block_size;
+        const bool interior_y = by < full_by;
+        for (int64_t dy = 0; dy < block_size; ++dy) {
+            const int64_t yy = interior_y ? (y0 + dy) : ((y0 + dy < orig_h) ? (y0 + dy) : max_y);
+            for (int64_t bx = 0; bx < full_bx; ++bx) {
+                const int64_t x0 = bx * block_size;
+                Acc rsx = zero, rsx2 = zero;
+                for (int64_t dx = 0; dx < block_size; ++dx) {
+                    const Acc v = zero + static_cast<Acc>(
+                        bgr ? bgr_pixel_u8(static_cast<const uint8_t*>(src.data),
+                                           yy * s0 + (x0 + dx) * s1, s2)
+                            : static_cast<uint32_t>(static_cast<const uint8_t*>(src.data)
+                                                       [yy * s0 + (x0 + dx) * s1]));
+                    rsx = static_cast<Acc>(rsx + v);
+                    rsx2 = static_cast<Acc>(rsx2 + v * v);
+                }
+                sx[static_cast<size_t>(bx)] = static_cast<Acc>(sx[static_cast<size_t>(bx)] + rsx);
+                sx2[static_cast<size_t>(bx)] = static_cast<Acc>(sx2[static_cast<size_t>(bx)] + rsx2);
+            }
+            for (int64_t bx = full_bx; bx < map_w; ++bx) {
+                const int64_t x0 = bx * block_size;
+                Acc rsx = zero, rsx2 = zero;
+                for (int64_t dx = 0; dx < block_size; ++dx) {
+                    const int64_t xx = (x0 + dx < orig_w) ? (x0 + dx) : max_x;
+                    const Acc v = zero + static_cast<Acc>(
+                        bgr ? bgr_pixel_u8(static_cast<const uint8_t*>(src.data), yy * s0 + xx * s1, s2)
+                            : static_cast<uint32_t>(static_cast<const uint8_t*>(src.data)[yy * s0 + xx * s1]));
+                    rsx = static_cast<Acc>(rsx + v);
+                    rsx2 = static_cast<Acc>(rsx2 + v * v);
+                }
+                sx[static_cast<size_t>(bx)] = static_cast<Acc>(sx[static_cast<size_t>(bx)] + rsx);
+                sx2[static_cast<size_t>(bx)] = static_cast<Acc>(sx2[static_cast<size_t>(bx)] + rsx2);
+            }
+        }
+        float* out_base = static_cast<float*>(out_var.data);
+        const int64_t os0 = out_var.stride[0], os1 = out_var.stride[1];
+        for (int64_t bx = 0; bx < map_w; ++bx) {
+            const float mean = static_cast<float>(sx[static_cast<size_t>(bx)]) * inv;
+            out_base[by * os0 + bx * os1] =
+                static_cast<float>(sx2[static_cast<size_t>(bx)]) * inv - mean * mean;
+        }
+    }
+}
+
+void validate_block_dims(const ArrayView& out_var, int64_t orig_h, int64_t orig_w, int64_t block_size) {
+    if (block_size < 1 || orig_h < 1 || orig_w < 1) {
+        throw std::invalid_argument("block variance requires positive geometry");
+    }
+    if (out_var.itemsize != 4 || !out_var.is_float || out_var.ndim < 2) {
+        throw std::invalid_argument("block variance output must be float32");
+    }
+}
+
+}  // namespace
+
+void block_variance_u8_band(const ArrayView& src, int64_t orig_h, int64_t orig_w,
+                            int64_t block_size, const ArrayView& out_var,
+                            int64_t by_start, int64_t by_stop, bool bgr) {
+    validate_block_dims(out_var, orig_h, orig_w, block_size);
+    if (src.itemsize != 1 || (bgr ? src.ndim != 3 : src.ndim != 2)) {
+        throw std::invalid_argument("block variance source must be uint8 with matching rank");
+    }
+    const int64_t map_w = out_var.shape[1];
+    if (block_size <= 16) {
+        std::vector<uint32_t> sx(static_cast<size_t>(map_w)), sx2(static_cast<size_t>(map_w));
+        block_var_u8_core(src, orig_h, orig_w, block_size, out_var, by_start, by_stop, bgr,
+                          sx.data(), sx2.data());
+    } else {
+        std::vector<double> sx(static_cast<size_t>(map_w)), sx2(static_cast<size_t>(map_w));
+        block_var_u8_core(src, orig_h, orig_w, block_size, out_var, by_start, by_stop, bgr,
+                          sx.data(), sx2.data());
+    }
+}
+
+void block_variance_f32(const ArrayView& gray, int64_t orig_h, int64_t orig_w,
+                        int64_t block_size, const ArrayView& out_var) {
+    validate_block_dims(out_var, orig_h, orig_w, block_size);
+    if (gray.itemsize != 4 || !gray.is_float || gray.ndim != 2) {
+        throw std::invalid_argument("block variance input must be float32 2-D");
+    }
+    const int64_t map_h = out_var.shape[0], map_w = out_var.shape[1];
+    const int64_t full_by = orig_h / block_size;
+    const int64_t full_bx = orig_w / block_size;
+    const float inv_side = static_cast<float>(1.0) / static_cast<float>(block_size);
+    const int64_t max_y = orig_h - 1;
+    const int64_t max_x = orig_w - 1;
+    const int64_t gs0 = gray.stride[0], gs1 = gray.stride[1];
+    std::vector<float> col_s(static_cast<size_t>(map_w), 0.0f), col_s2(static_cast<size_t>(map_w), 0.0f);
+    for (int64_t by = 0; by < map_h; ++by) {
+        std::fill(col_s.begin(), col_s.end(), 0.0f);
+        std::fill(col_s2.begin(), col_s2.end(), 0.0f);
+        const int64_t y0 = by * block_size;
+        const bool interior_y = by < full_by;
+        for (int64_t dy = 0; dy < block_size; ++dy) {
+            const int64_t yy = interior_y ? (y0 + dy) : ((y0 + dy < orig_h) ? (y0 + dy) : max_y);
+            const float* row = static_cast<const float*>(gray.data) + yy * gs0;
+            for (int64_t bx = 0; bx < full_bx; ++bx) {
+                const float* seg = row + (bx * block_size) * gs1;
+                float rs = 0.0f, rs2 = 0.0f;
+                for (int64_t dx = 0; dx < block_size; ++dx) {
+                    const float v = seg[dx * gs1];
+                    rs = rs + v;
+                    rs2 = rs2 + v * v;
+                }
+                col_s[static_cast<size_t>(bx)] = col_s[static_cast<size_t>(bx)] + rs * inv_side;
+                col_s2[static_cast<size_t>(bx)] = col_s2[static_cast<size_t>(bx)] + rs2 * inv_side;
+            }
+            for (int64_t bx = full_bx; bx < map_w; ++bx) {
+                const int64_t x0 = bx * block_size;
+                float rs = 0.0f, rs2 = 0.0f;
+                for (int64_t dx = 0; dx < block_size; ++dx) {
+                    const int64_t xx = (x0 + dx < orig_w) ? (x0 + dx) : max_x;
+                    const float v = row[xx * gs1];
+                    rs = rs + v;
+                    rs2 = rs2 + v * v;
+                }
+                col_s[static_cast<size_t>(bx)] = col_s[static_cast<size_t>(bx)] + rs * inv_side;
+                col_s2[static_cast<size_t>(bx)] = col_s2[static_cast<size_t>(bx)] + rs2 * inv_side;
+            }
+        }
+        float* out_base = static_cast<float*>(out_var.data);
+        const int64_t os0 = out_var.stride[0], os1 = out_var.stride[1];
+        for (int64_t bx = 0; bx < map_w; ++bx) {
+            const float mean = col_s[static_cast<size_t>(bx)] * inv_side;
+            out_base[by * os0 + bx * os1] =
+                col_s2[static_cast<size_t>(bx)] * inv_side - mean * mean;
+        }
+    }
+}
+
+namespace {
+
+template <typename T>
+float read_pack_sample(const ArrayView& src, int64_t y, int64_t x, int64_t c, bool is_u16) {
+    const T value = static_cast<const T*>(src.data)[element_offset(src, y, x, c)];
+    if constexpr (std::is_same_v<T, uint16_t>) {
+        return (is_u16 ? static_cast<float>(value) * kScaleU16 : static_cast<float>(value));
+    } else {
+        (void) is_u16;
+        return static_cast<float>(value);
+    }
+}
+
+int64_t read_index(const ArrayView& v, int64_t i) {
+    if (v.itemsize != 4) {
+        throw std::invalid_argument("index arrays must be int32");
+    }
+    return static_cast<const int32_t*>(v.data)[i * v.stride[0]];
+}
+
+// RGB source (channel 0 = R) read as (b, g, r): b = ch2, g = ch1, r = ch0.
+template <typename T>
+void pack_rows_typed(const ArrayView& src, int64_t y_start, int64_t y_stop,
+                     const ArrayView& dst, bool rgb, bool is_u16) {
+    // RGB source reads (b, g, r) = (ch2, ch1, ch0); BGR source is the identity.
+    const int64_t c0 = rgb ? 2 : 0, c2 = rgb ? 0 : 2;
+    const int64_t ds2 = dst.stride[2];
+    for (int64_t y = y_start; y < y_stop; ++y) {
+        const int64_t dy = y - y_start;
+        for (int64_t x = 0; x < src.shape[1]; ++x) {
+            float* drow = static_cast<float*>(dst.data) + element_offset(dst, dy, x, 0);
+            drow[0] = read_pack_sample<T>(src, y, x, c0, is_u16);
+            drow[ds2] = read_pack_sample<T>(src, y, x, 1, is_u16);
+            drow[2 * ds2] = read_pack_sample<T>(src, y, x, c2, is_u16);
+        }
+    }
+}
+
+template <typename T>
+void pack_window_typed(const ArrayView& src, int64_t y0, int64_t x0, int64_t h, int64_t w,
+                       const ArrayView& dst, double gain, bool is_u16, bool to_f32) {
+    // The gain flag and the float32 gain match the Numba kernels, which test
+    // the original float64 gain against 1.0.
+    const float g32 = static_cast<float>(gain);
+    const bool has_gain = gain != 1.0;
+    const float top = 255.0f;
+    const int64_t ds2 = dst.stride[2];
+    for (int64_t dy = 0; dy < h; ++dy) {
+        const int64_t sy = y0 + dy;
+        for (int64_t dx = 0; dx < w; ++dx) {
+            const int64_t sx = x0 + dx;
+            if (to_f32) {
+                const float b = read_pack_sample<T>(src, sy, sx, 2, is_u16);
+                const float g = read_pack_sample<T>(src, sy, sx, 1, is_u16);
+                const float r = read_pack_sample<T>(src, sy, sx, 0, is_u16);
+                float* drow = static_cast<float*>(dst.data) + element_offset(dst, dy, dx, 0);
+                drow[0] = write_channel(b, g32, top, has_gain);
+                drow[ds2] = write_channel(g, g32, top, has_gain);
+                drow[2 * ds2] = write_channel(r, g32, top, has_gain);
+            } else {
+                uint8_t* drow = static_cast<uint8_t*>(dst.data) + element_offset(dst, dy, dx, 0);
+                drow[0] = static_cast<uint8_t>(static_cast<const T*>(src.data)[element_offset(src, sy, sx, 2)]);
+                drow[ds2] = static_cast<uint8_t>(static_cast<const T*>(src.data)[element_offset(src, sy, sx, 1)]);
+                drow[2 * ds2] = static_cast<uint8_t>(static_cast<const T*>(src.data)[element_offset(src, sy, sx, 0)]);
+            }
+        }
+    }
+}
+
+template <typename T>
+void pack_indexed_typed(const ArrayView& src, const ArrayView& rows, const ArrayView& cols,
+                        const ArrayView& dst, double gain, bool is_u16, bool to_f32) {
+    const int64_t n_rows = rows.shape[0], n_cols = cols.shape[0];
+    const float g32 = static_cast<float>(gain);
+    const bool has_gain = gain != 1.0;
+    const float top = 255.0f;
+    const int64_t ds2 = dst.stride[2];
+    for (int64_t dy = 0; dy < n_rows; ++dy) {
+        const int64_t sy = read_index(rows, dy);
+        for (int64_t dx = 0; dx < n_cols; ++dx) {
+            const int64_t sx = read_index(cols, dx);
+            if (to_f32) {
+                const float b = read_pack_sample<T>(src, sy, sx, 2, is_u16);
+                const float g = read_pack_sample<T>(src, sy, sx, 1, is_u16);
+                const float r = read_pack_sample<T>(src, sy, sx, 0, is_u16);
+                float* drow = static_cast<float*>(dst.data) + element_offset(dst, dy, dx, 0);
+                drow[0] = write_channel(b, g32, top, has_gain);
+                drow[ds2] = write_channel(g, g32, top, has_gain);
+                drow[2 * ds2] = write_channel(r, g32, top, has_gain);
+            } else {
+                uint8_t* drow = static_cast<uint8_t*>(dst.data) + element_offset(dst, dy, dx, 0);
+                drow[0] = static_cast<uint8_t>(static_cast<const T*>(src.data)[element_offset(src, sy, sx, 2)]);
+                drow[ds2] = static_cast<uint8_t>(static_cast<const T*>(src.data)[element_offset(src, sy, sx, 1)]);
+                drow[2 * ds2] = static_cast<uint8_t>(static_cast<const T*>(src.data)[element_offset(src, sy, sx, 0)]);
+            }
+        }
+    }
+}
+
+template <typename T>
+double sum_2d_norm_typed(const ArrayView& arr, int64_t start, int64_t stop) {
+    const T* base = static_cast<const T*>(arr.data);
+    const int64_t s0 = arr.stride[0], s1 = arr.stride[1];
+    const int64_t width = arr.shape[1];
+    const int64_t width4 = width & ~static_cast<int64_t>(3);
+    double total = 0.0;
+    for (int64_t y = start; y < stop; ++y) {
+        const T* row = base + y * s0;
+        double s0acc = 0.0, s1acc = 0.0, s2acc = 0.0, s3acc = 0.0;
+        for (int64_t x = 0; x < width4; x += 4) {
+            s0acc += static_cast<double>(static_cast<float>(row[x * s1]) * kScaleU16);
+            s1acc += static_cast<double>(static_cast<float>(row[(x + 1) * s1]) * kScaleU16);
+            s2acc += static_cast<double>(static_cast<float>(row[(x + 2) * s1]) * kScaleU16);
+            s3acc += static_cast<double>(static_cast<float>(row[(x + 3) * s1]) * kScaleU16);
+        }
+        double row_sum = (s0acc + s1acc) + (s2acc + s3acc);
+        for (int64_t x = width4; x < width; ++x) {
+            row_sum += static_cast<double>(static_cast<float>(row[x * s1]) * kScaleU16);
+        }
+        total += row_sum;
+    }
+    return total;
+}
+
+template <typename T>
+double sum_3ch_norm_typed(const ArrayView& arr, int64_t start, int64_t stop) {
+    const T* base = static_cast<const T*>(arr.data);
+    const int64_t s0 = arr.stride[0], s1 = arr.stride[1], s2 = arr.stride[2];
+    const int64_t width = arr.shape[1];
+    double total = 0.0;
+    for (int64_t y = start; y < stop; ++y) {
+        const T* row = base + y * s0;
+        double s0acc = 0.0, s1acc = 0.0, s2acc = 0.0;
+        for (int64_t x = 0; x < width; ++x) {
+            const int64_t off = x * s1;
+            s0acc += static_cast<double>(static_cast<float>(row[off]) * kScaleU16);
+            s1acc += static_cast<double>(static_cast<float>(row[off + s2]) * kScaleU16);
+            s2acc += static_cast<double>(static_cast<float>(row[off + 2 * s2]) * kScaleU16);
+        }
+        total += (s0acc + s1acc) + s2acc;
+    }
+    return total;
+}
+
+template <typename T>
+void apply_lut_bgr_rev_typed(const ArrayView& src, const ArrayView& lut, const ArrayView& dst,
+                             int64_t start, int64_t stop) {
+    const T* lbase = static_cast<const T*>(lut.data);
+    for (int64_t y = start; y < stop; ++y) {
+        for (int64_t x = 0; x < src.shape[1]; ++x) {
+            const int64_t soff = element_offset(src, y, x, 0);
+            const T v0 = static_cast<const T*>(src.data)[soff + 2 * src.stride[2]];
+            const T v1 = static_cast<const T*>(src.data)[soff + src.stride[2]];
+            const T v2 = static_cast<const T*>(src.data)[soff];
+            T* drow = static_cast<T*>(dst.data) + element_offset(dst, y, x, 0);
+            const int64_t ds2 = dst.stride[2];
+            drow[0] = lbase[static_cast<size_t>(v0)];
+            drow[ds2] = lbase[static_cast<size_t>(v1)];
+            drow[2 * ds2] = lbase[static_cast<size_t>(v2)];
+        }
+    }
+}
+
+template <typename T>
+void apply_lut_exchange_typed(const ArrayView& image, const ArrayView& lut, int64_t start, int64_t stop) {
+    const T* lbase = static_cast<const T*>(lut.data);
+    for (int64_t y = start; y < stop; ++y) {
+        for (int64_t x = 0; x < image.shape[1]; ++x) {
+            const int64_t off = element_offset(image, y, x, 0);
+            // Read every channel before writing any, like the tuple assignment.
+            const T red = static_cast<const T*>(image.data)[off];
+            const T mid = static_cast<const T*>(image.data)[off + image.stride[2]];
+            const T blue = static_cast<const T*>(image.data)[off + 2 * image.stride[2]];
+            T* row = static_cast<T*>(image.data) + off;
+            row[0] = lbase[static_cast<size_t>(blue)];
+            row[image.stride[2]] = lbase[static_cast<size_t>(mid)];
+            row[2 * image.stride[2]] = lbase[static_cast<size_t>(red)];
+        }
+    }
+}
+
+template <typename T>
+void apply_lut_bgra_typed(const ArrayView& src, const ArrayView& lut, const ArrayView& dst,
+                          int64_t start, int64_t stop) {
+    const T* lbase = static_cast<const T*>(lut.data);
+    for (int64_t y = start; y < stop; ++y) {
+        for (int64_t x = 0; x < src.shape[1]; ++x) {
+            const int64_t soff = element_offset(src, y, x, 0);
+            const int64_t doff = element_offset(dst, y, x, 0);
+            for (int64_t c = 0; c < 3; ++c) {
+                static_cast<T*>(dst.data)[doff + c * dst.stride[2]] =
+                    lbase[static_cast<size_t>(static_cast<const T*>(src.data)[soff + c * src.stride[2]])];
+            }
+            static_cast<T*>(dst.data)[doff + 3 * dst.stride[2]] =
+                static_cast<const T*>(src.data)[soff + 3 * src.stride[2]];
+        }
+    }
+}
+
+}  // namespace
+
+void smf_pack_rgb_window(const ArrayView& src, int64_t y0, int64_t x0, int64_t h, int64_t w,
+                         const ArrayView& dst, double gain, bool is_u16, bool to_f32) {
+    if (src.itemsize != 1 && src.itemsize != 2) {
+        throw std::invalid_argument("pack source must be uint8 or uint16");
+    }
+    if (to_f32 ? (dst.itemsize != 4 || !dst.is_float) : dst.itemsize != 1) {
+        throw std::invalid_argument("pack destination has the wrong dtype");
+    }
+    if (src.itemsize == 2) {
+        pack_window_typed<uint16_t>(src, y0, x0, h, w, dst, gain, is_u16, to_f32);
+    } else {
+        pack_window_typed<uint8_t>(src, y0, x0, h, w, dst, gain, is_u16, to_f32);
+    }
+}
+
+void smf_pack_rgb_indexed(const ArrayView& src, const ArrayView& rows, const ArrayView& cols,
+                          const ArrayView& dst, double gain, bool is_u16, bool to_f32) {
+    if (src.itemsize != 1 && src.itemsize != 2) {
+        throw std::invalid_argument("pack source must be uint8 or uint16");
+    }
+    if (rows.ndim != 1 || cols.ndim != 1) {
+        throw std::invalid_argument("pack index arrays must be 1-D");
+    }
+    if (to_f32 ? (dst.itemsize != 4 || !dst.is_float) : dst.itemsize != 1) {
+        throw std::invalid_argument("pack destination has the wrong dtype");
+    }
+    if (src.itemsize == 2) {
+        pack_indexed_typed<uint16_t>(src, rows, cols, dst, gain, is_u16, to_f32);
+    } else {
+        pack_indexed_typed<uint8_t>(src, rows, cols, dst, gain, is_u16, to_f32);
+    }
+}
+
+void smf_rgb_u8_to_luma_window(const ArrayView& src, int64_t y0, int64_t x0, int64_t h, int64_t w,
+                               const ArrayView& dst) {
+    if (src.itemsize != 1 || dst.itemsize != 4 || !dst.is_float) {
+        throw std::invalid_argument("luma kernel needs a uint8 source and float32 plane");
+    }
+    const int64_t s0 = src.stride[0], s1 = src.stride[1], s2 = src.stride[2];
+    for (int64_t dy = 0; dy < h; ++dy) {
+        const int64_t sy = y0 + dy;
+        float* drow = static_cast<float*>(dst.data) + dy * dst.stride[0];
+        for (int64_t dx = 0; dx < w; ++dx) {
+            const int64_t soff = sy * s0 + (x0 + dx) * s1;
+            drow[dx * dst.stride[1]] = bt601_u8_luma(
+                static_cast<const uint8_t*>(src.data)[soff],
+                static_cast<const uint8_t*>(src.data)[soff + s2],
+                static_cast<const uint8_t*>(src.data)[soff + 2 * s2]);
+        }
+    }
+}
+
+void smf_rgb_u8_to_luma_indexed(const ArrayView& src, const ArrayView& rows, const ArrayView& cols,
+                                const ArrayView& dst) {
+    if (src.itemsize != 1 || dst.itemsize != 4 || !dst.is_float) {
+        throw std::invalid_argument("luma kernel needs a uint8 source and float32 plane");
+    }
+    if (rows.ndim != 1 || cols.ndim != 1) {
+        throw std::invalid_argument("luma index arrays must be 1-D");
+    }
+    const int64_t n_rows = rows.shape[0], n_cols = cols.shape[0];
+    for (int64_t dy = 0; dy < n_rows; ++dy) {
+        const int64_t sy = read_index(rows, dy);
+        float* drow = static_cast<float*>(dst.data) + dy * dst.stride[0];
+        for (int64_t dx = 0; dx < n_cols; ++dx) {
+            const int64_t sx = read_index(cols, dx);
+            const int64_t soff = sy * src.stride[0] + sx * src.stride[1];
+            drow[dx * dst.stride[1]] = bt601_u8_luma(
+                static_cast<const uint8_t*>(src.data)[soff],
+                static_cast<const uint8_t*>(src.data)[soff + src.stride[2]],
+                static_cast<const uint8_t*>(src.data)[soff + 2 * src.stride[2]]);
+        }
+    }
+}
+
+void smf_u8_to_luma_rows(const ArrayView& src, const ArrayView& dst,
+                         int64_t y_start, int64_t y_stop, bool rgb) {
+    if (src.itemsize != 1 || src.ndim != 3 || dst.itemsize != 4 || !dst.is_float) {
+        throw std::invalid_argument("luma rows kernel needs a uint8 source and float32 plane");
+    }
+    const int64_t c0 = rgb ? 0 : 2, c2 = rgb ? 2 : 0;
+    const int64_t s0 = src.stride[0], s1 = src.stride[1], s2 = src.stride[2];
+    for (int64_t y = y_start; y < y_stop; ++y) {
+        const int64_t yoff = y * s0;
+        float* drow = static_cast<float*>(dst.data) + y * dst.stride[0];
+        for (int64_t x = 0; x < src.shape[1]; ++x) {
+            const int64_t soff = yoff + x * s1;
+            drow[x * dst.stride[1]] = bt601_u8_luma(
+                static_cast<const uint8_t*>(src.data)[soff + c0 * s2],
+                static_cast<const uint8_t*>(src.data)[soff + s2],
+                static_cast<const uint8_t*>(src.data)[soff + c2 * s2]);
+        }
+    }
+}
+
+void smf_pack_rows_f32(const ArrayView& src, int64_t y_start, int64_t y_stop,
+                       const ArrayView& dst, bool rgb, bool is_u16) {
+    if (src.itemsize != 1 && src.itemsize != 2) {
+        throw std::invalid_argument("pack rows source must be uint8 or uint16");
+    }
+    if (dst.itemsize != 4 || !dst.is_float) {
+        throw std::invalid_argument("pack rows destination must be float32");
+    }
+    if (src.itemsize == 2) {
+        pack_rows_typed<uint16_t>(src, y_start, y_stop, dst, rgb, is_u16);
+    } else {
+        pack_rows_typed<uint8_t>(src, y_start, y_stop, dst, rgb, is_u16);
+    }
+}
+
+double sum_u16_2d_norm_f64(const ArrayView& arr, int64_t start, int64_t stop) {
+    if ((arr.itemsize != 1 && arr.itemsize != 2) || arr.ndim < 2) {
+        throw std::invalid_argument("sum kernel needs a uint8/uint16 array with at least 2 dims");
+    }
+    if (arr.itemsize == 2) {
+        return sum_2d_norm_typed<uint16_t>(arr, start, stop);
+    }
+    return sum_2d_norm_typed<uint8_t>(arr, start, stop);
+}
+
+double sum_u16_3ch_norm_f64(const ArrayView& arr, int64_t start, int64_t stop) {
+    if ((arr.itemsize != 1 && arr.itemsize != 2) || arr.ndim != 3) {
+        throw std::invalid_argument("3-channel sum kernel needs a uint8/uint16 3-D array");
+    }
+    if (arr.itemsize == 2) {
+        return sum_3ch_norm_typed<uint16_t>(arr, start, stop);
+    }
+    return sum_3ch_norm_typed<uint8_t>(arr, start, stop);
+}
+
+void apply_lut_bgr_rev_rows(const ArrayView& src, const ArrayView& lut, const ArrayView& dst,
+                            int64_t start, int64_t stop) {
+    if ((src.itemsize != 1 && src.itemsize != 2) || src.ndim != 3 || dst.itemsize != src.itemsize
+            || lut.itemsize != src.itemsize || lut.ndim != 1) {
+        throw std::invalid_argument("LUT kernels need matching uint8/uint16 buffers");
+    }
+    if (src.itemsize == 2) {
+        apply_lut_bgr_rev_typed<uint16_t>(src, lut, dst, start, stop);
+    } else {
+        apply_lut_bgr_rev_typed<uint8_t>(src, lut, dst, start, stop);
+    }
+}
+
+void apply_lut_exchange_red_blue_rows(const ArrayView& image, const ArrayView& lut,
+                                      int64_t start, int64_t stop) {
+    if ((image.itemsize != 1 && image.itemsize != 2) || image.ndim != 3 || lut.itemsize != image.itemsize
+            || lut.ndim != 1) {
+        throw std::invalid_argument("LUT kernels need matching uint8/uint16 buffers");
+    }
+    if (image.itemsize == 2) {
+        apply_lut_exchange_typed<uint16_t>(image, lut, start, stop);
+    } else {
+        apply_lut_exchange_typed<uint8_t>(image, lut, start, stop);
+    }
+}
+
+void apply_lut_bgra_rows(const ArrayView& src, const ArrayView& lut, const ArrayView& dst,
+                         int64_t start, int64_t stop) {
+    if ((src.itemsize != 1 && src.itemsize != 2) || src.ndim != 3 || dst.itemsize != src.itemsize
+            || lut.itemsize != src.itemsize || lut.ndim != 1) {
+        throw std::invalid_argument("LUT kernels need matching uint8/uint16 buffers");
+    }
+    if (src.itemsize == 2) {
+        apply_lut_bgra_typed<uint16_t>(src, lut, dst, start, stop);
+    } else {
+        apply_lut_bgra_typed<uint8_t>(src, lut, dst, start, stop);
+    }
+}
+
+void u16_bgr_rev_to_display_u8(const ArrayView& src, const ArrayView& dst,
+                               int64_t start, int64_t stop) {
+    if (src.itemsize != 2 || dst.itemsize != 1 || src.ndim != 3) {
+        throw std::invalid_argument("display kernel needs a uint16 source and uint8 destination");
+    }
+    const uint16_t* base = static_cast<const uint16_t*>(src.data);
+    const int64_t s0 = src.stride[0], s1 = src.stride[1], s2 = src.stride[2];
+    const int64_t ds1 = dst.stride[1], ds2 = dst.stride[2];
+    for (int64_t y = start; y < stop; ++y) {
+        const int64_t yoff = y * s0;
+        uint8_t* drow = static_cast<uint8_t*>(dst.data) + y * dst.stride[0];
+        for (int64_t x = 0; x < src.shape[1]; ++x) {
+            const int64_t soff = yoff + x * s1;
+            for (int64_t pair = 0; pair < 3; ++pair) {
+                const int64_t src_c = 2 - pair;
+                const uint32_t v = static_cast<uint32_t>(base[soff + src_c * s2]) + 128u;
+                drow[x * ds1 + pair * ds2] = static_cast<uint8_t>(v / 257u);
+            }
+        }
+    }
+}
+
+}  // namespace openfocus::misc

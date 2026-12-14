@@ -3,7 +3,6 @@ from contextlib import contextmanager
 from copy import copy
 import threading
 
-import numpy as np
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QEventLoop, QObject, QThread, QTimer, Qt, pyqtSlot
 from PyQt6.QtGui import QShortcut
@@ -91,6 +90,7 @@ class BoundedPreviewWorker(QThread):
         self.requestInterruption()
 
     def _available(self, cancelled):
+        import numpy as np
         from core.aligned_previews import registered_preview
         from core.resource_policy import require_memory
         from core.source_frames import (ProcessedFrame, RetainedFrame, SourceFrame,
@@ -115,6 +115,7 @@ class BoundedPreviewWorker(QThread):
         return None
 
     def _render(self, pixels, is_display):
+        import numpy as np
         from core.source_previews import render_source_region
         if self.isInterruptionRequested():
             return

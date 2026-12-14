@@ -6,11 +6,12 @@ from dataclasses import asdict, dataclass, replace
 import functools
 import math
 from typing import Dict, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING
 import unicodedata
 
-import numpy as np
-
 from core.exif_macros import expand_exif_macros, extract_exif_metadata, has_exif_macros
+
+if TYPE_CHECKING: import numpy as np
 
 TARGETS = ("source", "registered", "output")
 DENSITY_GAPS = {"sparse": 1.900, "standard": 1.400, "dense": 1.080}
@@ -326,6 +327,7 @@ def _estimate_stamp(font_px: int, family: str, text: str, stroke: int, angle: fl
 @functools.lru_cache(maxsize=_STAMP_CACHE_SIZE)
 def _stamp(text: str, font_px: int, family: str, angle: float,
            stroke: int) -> Tuple[np.ndarray, np.ndarray, str, str]:
+    import numpy as np
     from PIL import Image, ImageDraw
     font, actual, substituted = _resolve_font(font_px, family, text)
     try:
@@ -437,6 +439,7 @@ def analyze(config, width: int, height: int, *, exif_meta=None, value=None) -> d
 
 
 def _blend_patch(base: np.ndarray, ring: np.ndarray, fill: np.ndarray, config: WatermarkConfig) -> None:
+    import numpy as np
     alpha = config.opacity
     ring_a, fill_a = ring.astype(np.float32) * (alpha / 255.0), fill.astype(np.float32) * (alpha / 255.0)
     touched = (ring_a > 0) | (fill_a > 0)

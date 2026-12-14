@@ -34,6 +34,7 @@ nanobind_add_module(
   cpp/lanczos_warp.cpp
   cpp/raw_kernels.cpp
   cpp/sensor_cleanup.cpp
+  cpp/misc_kernels.cpp
   cpp/simd_avx2.cpp
   cpp/simd_avx512.cpp
   cpp/simd_neon.cpp
@@ -48,9 +49,9 @@ set_property(SOURCE cpp/simd_avx2.cpp cpp/simd_avx512.cpp cpp/simd_neon.cpp APPE
 if(MSVC)
   target_compile_options(_openfocus_native PRIVATE /O2 /fp:precise /EHsc)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
   else()
-    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
   endif()
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     # SIMD and scalar kernels use separate rounding for multiply and add.
@@ -75,7 +76,7 @@ if(MSVC)
   endif()
 else()
   target_compile_options(_openfocus_native PRIVATE -O3 -fno-fast-math)
-  set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+  set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   # Select A background blending and resampling round multiplication and addition separately.
   set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/simd_neon.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
@@ -85,6 +86,19 @@ else()
     # rounds exactly like the AVX2 and scalar kernels.
     set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS -mavx512f -mavx512bw -mavx512vl -ffp-contract=off)
   endif()
+endif()
+
+# Binary-size hygiene: keep /O2 and -O3 code generation, but drop unused
+# sections and fold identical code. nanobind's NB_MODULE exports PyInit with
+# default visibility, so hidden visibility stays safe for the loader.
+if(MSVC)
+  target_link_options(_openfocus_native PRIVATE /OPT:REF /OPT:ICF)
+elseif(APPLE)
+  target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden)
+  target_link_options(_openfocus_native PRIVATE -Wl,-dead_strip)
+elseif(UNIX AND NOT MINGW)
+  target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
+  target_link_options(_openfocus_native PRIVATE -Wl,--gc-sections)
 endif()
 
 if(MINGW)

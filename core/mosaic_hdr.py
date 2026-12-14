@@ -5,7 +5,6 @@ import cv2
 import numpy as np
 from scipy import sparse
 from scipy.sparse.linalg import LinearOperator, lsmr
-from scipy.special import logsumexp
 
 Cancel = Optional[Callable[[], bool]]
 _KNOTS = np.linspace(0.0, 1.0, 256)
@@ -22,6 +21,46 @@ def _times(values: Sequence[float]) -> tuple:
     if any(not np.isfinite(value) or value <= 0 for value in result):
         raise ValueError("exposure_times must contain positive finite seconds")
     return result
+
+
+def _logsumexp(a, axis=None, keepdims=False):
+    """Numerically stable log-sum-exp over ``axis``; no SciPy dependency.
+
+    Shifts each slice by its maximum before exponentiating, so large positive
+    values never overflow and large negative values underflow to zero. Integer
+    input is promoted to float64. All-``-inf`` slices return ``-inf`` (never
+    NaN), ``+inf``/NaN inputs propagate, and empty reductions collapse to
+    ``-inf`` -- all without floating-point warnings. Results match
+    ``scipy.special.logsumexp`` for real inputs.
+    """
+    a = np.asarray(a)
+    if a.dtype.kind in "iub":
+        a = a.astype(np.float64)
+    if axis is None:
+        axes = tuple(range(a.ndim))
+    elif isinstance(axis, (int, np.integer)):
+        axes = (int(axis),)
+    else:
+        axes = tuple(axis)
+    if a.size == 0:
+        shape = list(a.shape)
+        for ax in axes:
+            shape[ax] = 1
+        out = np.full(tuple(shape), -np.inf, dtype=a.dtype)
+        out = out if keepdims else np.squeeze(out, axis=axes)
+        return out[()] if out.ndim == 0 else out
+    with np.errstate(invalid="ignore", over="ignore", divide="ignore"):
+        a_max = np.max(a, axis=axes, keepdims=True)
+        at_max = a == a_max
+        rest = np.where(at_max, -np.inf, a) - a_max
+        total = np.sum(np.exp(rest), axis=axes, keepdims=True)
+        peaks = np.sum(at_max, axis=axes, keepdims=True, dtype=a.dtype)
+        total = np.where(total == 0, total, total / peaks)
+        result = np.log1p(total) + np.log(peaks) + a_max
+        # A slice of only -inf leaves NaN behind after the shift; its limit is -inf.
+        result = np.where(a_max == -np.inf, -np.inf, result)
+    result = result if keepdims else np.squeeze(result, axis=axes)
+    return result[()] if result.ndim == 0 else result
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,7 +316,7 @@ def _debevec(images, alpha, spec: HDRSpec, response: ResponseModel, should_cance
     np.divide(weighted, weights, out=log_rad, where=weights > 0)
     _cancel(should_cancel)
     log_key = np.log(spec.tone_key)
-    scaled_lum = logsumexp(log_rad + np.log(_LUMA), axis=2) + log_key
+    scaled_lum = _logsumexp(log_rad + np.log(_LUMA), axis=2) + log_key
     log_scale = (log_key + np.logaddexp(0.0, scaled_lum - 2.0 * np.log(spec.tone_white))
                  - np.logaddexp(0.0, scaled_lum))
     linear = np.exp(np.minimum(log_rad + log_scale[..., None], 0.0))

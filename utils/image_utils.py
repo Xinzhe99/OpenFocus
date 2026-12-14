@@ -1,3 +1,4 @@
+from __future__ import annotations
 import math
 import mmap
 import numbers
@@ -8,16 +9,19 @@ import zlib
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from functools import lru_cache
-
-import cv2
-import numpy as np
 from typing import TYPE_CHECKING, Iterable, Optional
 
-from utils._export_guards import resave_webp_metadata, validate_export_dimensions
 from utils.file_modes import atomic_temp_write
 
-if TYPE_CHECKING:
-    from PyQt6.QtGui import QPixmap
+if TYPE_CHECKING: from PyQt6.QtGui import QPixmap
+
+class _Deferred:  # module stand-in importing its module on first attribute use
+    def __init__(self, name): self._name, self._module = name, None
+    def __getattr__(self, item):
+        self._module = self._module or __import__(self._name, fromlist=[item])
+        return getattr(self._module, item)
+
+np, cv2, _export_guards = _Deferred("numpy"), _Deferred("cv2"), _Deferred("utils._export_guards")
 
 
 def _as_bgr(img: np.ndarray) -> np.ndarray:
@@ -69,7 +73,7 @@ def srgb_icc_profile() -> bytes:
     return ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
 
 
-def imread_unicode(path, flags: int = cv2.IMREAD_UNCHANGED):
+def imread_unicode(path, flags: int = -1):  # -1 is cv2.IMREAD_UNCHANGED; keeps the cv2 import lazy
     """Read an image file safely across non-ASCII Windows paths."""
     path_str = os.fspath(path)
     if os.name != "nt" or path_str.isascii():
@@ -1372,7 +1376,7 @@ def imwrite_auto(
     path = os.fspath(path)
     ext = os.path.splitext(path)[1].lower()
     _check_write_cancelled(should_cancel)
-    validate_export_dimensions(path, image.shape if image is not None else None)
+    _export_guards.validate_export_dimensions(path, image.shape if image is not None else None)
     if stream_tiff and ext not in ('.tif', '.tiff'):
         raise ValueError('Streaming export requires TIFF')
     embed = b"" if strip_exif else (SOURCE_EXIF if exif is None else exif)
@@ -1455,7 +1459,7 @@ def imwrite_auto(
                 else:
                     handle.write(encoded)
         if not webp_written and image.dtype == np.uint8 and ext == '.webp' and (encoded_exif or profile):
-            resave_webp_metadata(part, image, encoded_exif, profile)
+            _export_guards.resave_webp_metadata(part, image, encoded_exif, profile)
         return True
 
     try:

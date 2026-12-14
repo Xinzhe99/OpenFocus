@@ -16,25 +16,12 @@ from core.algorithms import (
 )
 from core.display_profiles import display_profile_for
 from core.experimental import alignment_is_locked
-from core.frame_resolution_cache import publish_retained_frames
-from core.fusion_color import plan_fusion_colors
-from core.fusion_live_preview import PREVIEW_MODE_TILES
-from core.image_loader import _raw_output_icc_profile, common_profile_values, stack_icc_profile
-from core.multi_focus_fusion import is_ai_fusion_available
-from core.raw_develop import RawDevelopSettings
-from core.render_context import RegistrationDetails, build_render_context
-from core.source_frames import ProcessedFrame, SourceFrame, resolve_frame
 from locales import trans
-from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason, fusion_lock_reason
-from ui.progress import show_waiting
 from utils import recovery, show_message_box, show_warning_box
-from utils.frame_pixels import run_pixel_worker
 from utils.image_utils import cv2_to_pixmap, srgb_icc_profile
 from utils.logging_setup import get_logger, log_action
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
-from utils.scalebar import effective_px_um
 from utils.sound_notify import play_completion_sound
-from utils.validators import intersect_roi
 
 logger = get_logger(__name__)
 
@@ -72,6 +59,16 @@ def __getattr__(name):
     return dependency
 
 
+def _lazy(module, name):
+    """Resolve a deferred render dependency at call time; keeps GUI startup light."""
+    return getattr(__import__(module, fromlist=[name]), name)
+
+
+def is_ai_fusion_available():
+    """AI-fusion availability gate resolved at call time so module import stays light."""
+    return _lazy("core.multi_focus_fusion", "is_ai_fusion_available")()
+
+
 def _base_frame(method, enabled):
     return default_base_frame(method, enabled)
 
@@ -100,9 +97,9 @@ def _alignment_detail(entries, names, indices, *, status="failed"):
 def _with_queued_develop(frame, develop):
     from dataclasses import replace
 
-    if isinstance(frame, SourceFrame) and frame._raw_kind:
+    if isinstance(frame, _lazy("core.source_frames", "SourceFrame")) and frame._raw_kind:
         return replace(frame, _raw_develop_override=develop)
-    if isinstance(frame, ProcessedFrame):
+    if isinstance(frame, _lazy("core.source_frames", "ProcessedFrame")):
         source = _with_queued_develop(frame.source, develop)
         if source is not frame.source:
             return replace(frame, source=source)
@@ -716,11 +713,11 @@ class RenderManager:
 
     def _alignment_lock_reason(self):
         method = getattr(self.window, "current_alignment_method", lambda: "none")()
-        return desktop_alignment_lock_reason(self.window, method)
+        return _lazy("ui.algorithm_combo", "desktop_alignment_lock_reason")(self.window, method)
 
     def _render_lock_reason(self, force_algorithm=None):
         method = force_algorithm or getattr(self.window, "current_fusion_method", lambda: "none")()
-        return desktop_fusion_lock_reason(self.window, method) or self._alignment_lock_reason()
+        return _lazy("ui.algorithm_combo", "desktop_fusion_lock_reason")(self.window, method) or self._alignment_lock_reason()
 
     def _render_worker_active(self) -> bool:
         return self.worker is not None and (getattr(self, "_render_active", False) or self.worker.isRunning())
@@ -1073,7 +1070,7 @@ class RenderManager:
             if interactive:
                 show_warning_box(window, trans.t("action_stack_selected_outputs"), trans.t("stack_outputs_need_fusion_method"))
             return "no_fusion_method"
-        reason = desktop_fusion_lock_reason(window, method)
+        reason = _lazy("ui.algorithm_combo", "desktop_fusion_lock_reason")(window, method)
         if reason:
             if interactive:
                 show_warning_box(window, trans.t("msg_error"), reason)
@@ -1085,12 +1082,12 @@ class RenderManager:
         else:
             shared_linear_metadata = None
             from utils.linear_dng import develop_linear
-            raw_images = run_pixel_worker(self.window, "OpenFocus", lambda: [develop_linear(resolve_frame(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)])
+            raw_images = _lazy("utils.frame_pixels", "run_pixel_worker")(self.window, "OpenFocus", lambda: [develop_linear(_lazy("core.source_frames", "resolve_frame")(rec.image), meta) if meta is not None else rec.image for rec, meta in zip(valid_records, linear_metas)])
 
         from core.substack_utils import prepare_output_images_for_stacking
         from constants import ALIGN_DEFAULT
 
-        prepared_images, needs_alignment = run_pixel_worker(self.window, "OpenFocus", lambda: prepare_output_images_for_stacking(raw_images))
+        prepared_images, needs_alignment = _lazy("utils.frame_pixels", "run_pixel_worker")(self.window, "OpenFocus", lambda: prepare_output_images_for_stacking(raw_images))
         frame_profiles = tuple(
             srgb_icc_profile() if meta is not None and shared_linear_metadata is None else getattr(rec, "icc_profile", b"") or b""
             for rec, meta in zip(valid_records, linear_metas)
@@ -1103,7 +1100,7 @@ class RenderManager:
             "images": prepared_images, "filenames": list(source_names),
             "source_output_names": source_names, "source_output_ids": source_ids, "alignment": effective_alignment,
             "composite_label": composite_label or trans.t("stack_outputs_label").format(count=len(valid_records), method=self.algo_display_name(method)),
-            "linear_dng_metadata": shared_linear_metadata, "icc_profile": common_profile_values(frame_profiles),
+            "linear_dng_metadata": shared_linear_metadata, "icc_profile": _lazy("core.image_loader", "common_profile_values")(frame_profiles),
             "frame_icc_profiles": frame_profiles, "from_substack_count": _from_substack_count,
         }
         window.statusBar().showMessage(trans.t("stack_outputs_progress").format(count=len(valid_records)), 5000)
@@ -1175,7 +1172,7 @@ class RenderManager:
             return
 
         ai_available = is_ai_fusion_available()
-        methods = [spec.id for spec in fusion_algorithms() if not fusion_lock_reason(spec, window, ai_available)]
+        methods = [spec.id for spec in fusion_algorithms() if not _lazy("ui.algorithm_combo", "fusion_lock_reason")(spec, window, ai_available)]
         from utils.feature_telemetry import is_feature_telemetry_enabled, profile_stack_inputs
 
         if is_feature_telemetry_enabled():
@@ -1403,7 +1400,7 @@ class RenderManager:
         if roi_rect is None:
             return False, None, "crop", 0, None, ()
         output_size = (roi_frames[0].shape[1], roi_frames[0].shape[0])
-        region = intersect_roi(int(roi_rect.x()), int(roi_rect.y()), int(roi_rect.width()), int(roi_rect.height()), *output_size)
+        region = _lazy("utils.validators", "intersect_roi")(int(roi_rect.x()), int(roi_rect.y()), int(roi_rect.width()), int(roi_rect.height()), *output_size)
         if region is None:
             msg = trans.t("roi_outside_image")
             self._abort_start("roi_outside_image", state="error", error=msg, restore=True, abort_compare=True, status_msg=msg)
@@ -1456,10 +1453,10 @@ class RenderManager:
         if crop_only:
             reason = ""
         elif queue_item is not None:
-            reason = (desktop_fusion_lock_reason(window, queue_item.method)
-                      or desktop_alignment_lock_reason(window, queue_item.align_method))
+            reason = (_lazy("ui.algorithm_combo", "desktop_fusion_lock_reason")(window, queue_item.method)
+                      or _lazy("ui.algorithm_combo", "desktop_alignment_lock_reason")(window, queue_item.align_method))
         elif is_stack_outputs and stack_outputs.get("alignment") == "none":
-            reason = desktop_fusion_lock_reason(window, force_algorithm or window.current_fusion_method())
+            reason = _lazy("ui.algorithm_combo", "desktop_fusion_lock_reason")(window, force_algorithm or window.current_fusion_method())
         else:
             reason = self._render_lock_reason(force_algorithm)
         if reason:
@@ -1498,7 +1495,7 @@ class RenderManager:
         if stack_images is None:
             self._start_status = "no_frames"
             return
-        develop = RawDevelopSettings(**queue_options["raw_develop"]) if queue_options.get("raw_develop") and not is_stack_outputs else None
+        develop = _lazy("core.raw_develop", "RawDevelopSettings")(**queue_options["raw_develop"]) if queue_options.get("raw_develop") and not is_stack_outputs else None
         if develop is not None and frozen_roi is None:
             stack_images = [_with_queued_develop(frame, develop) for frame in stack_images]
         if crop_only:
@@ -1706,9 +1703,9 @@ class RenderManager:
         if restored is not None:
             frame_profiles, linear_metadata = restored.profiles[span], restored.linear_metadata
             if queue_options.get("raw_develop") and linear_metadata is None:
-                raw_profile = _raw_output_icc_profile(queue_options["raw_develop"]["output_color"])
+                raw_profile = _lazy("core.image_loader", "_raw_output_icc_profile")(queue_options["raw_develop"]["output_color"])
                 frame_profiles = tuple(raw_profile if f._raw_kind else p for f, p in zip(stack_images, frame_profiles))
-        fusion_color = plan_fusion_colors(stack_images, frame_profiles) if need_fusion and linear_metadata is None else None
+        fusion_color = _lazy("core.fusion_color", "plan_fusion_colors")(stack_images, frame_profiles) if need_fusion and linear_metadata is None else None
         reverse_order = queue_options.get("reverse_order", False) if queue_item is not None else getattr(window, "stack_reverse_order", False)
         reverse_registration = not is_stack_outputs and _ordered_openfocus_registration(alignment_method, method, "desc" if reverse_order else "asc")
         source_recipe = queue_item.source_reference if detached_source else None
@@ -1737,7 +1734,7 @@ class RenderManager:
             "full_filenames": () if independent_stack else list(window.image_filenames),
             "icc_profile": (
                 fusion_color.output_profile if fusion_color is not None else stack_outputs["icc_profile"] if is_stack_outputs
-                else common_profile_values(frame_profiles) if restored is not None else stack_icc_profile(window, included_idx)
+                else _lazy("core.image_loader", "common_profile_values")(frame_profiles) if restored is not None else _lazy("core.image_loader", "stack_icc_profile")(window, included_idx)
             ),
             "linear_dng_metadata": deepcopy(linear_metadata),
             "source_paths": restored.paths[span] if restored is not None else () if is_stack_outputs else tuple(
@@ -1756,7 +1753,7 @@ class RenderManager:
             "source_output_names": stack_outputs["source_output_names"] if is_stack_outputs else (),
             "source_output_ids": stack_outputs["source_output_ids"] if is_stack_outputs else (),
             "from_substack_count": stack_outputs["from_substack_count"] if is_stack_outputs else None,
-            "pixel_size_um": source_recipe.pixel_size_um if source_recipe else effective_px_um(window),
+            "pixel_size_um": source_recipe.pixel_size_um if source_recipe else _lazy("utils.scalebar", "effective_px_um")(window),
             "source_px_um": source_recipe.source_px_um if source_recipe else getattr(window, "source_px_um", None),
             "source_scale_factor": source_recipe.scale if source_recipe else getattr(window, "current_scale_factor", 1.0),
         }
@@ -1799,7 +1796,7 @@ class RenderManager:
             not is_substack and not independent_stack and descriptor and descriptor.streaming_sources
             and (native_preparation or (descriptor.neural and setting("tile_enabled") is not False and not (descriptor.sort_frames and processing["stack_reverse_order"])))
             and not self._preview_mode and roi_rect is None and not use_roi_aligned_images and not collect_report and not cleanup
-            and all(isinstance(f, SourceFrame) and not (f.ndim == 3 and f.shape[2] == 4) for f in stack_images)
+            and all(isinstance(f, _lazy("core.source_frames", "SourceFrame")) and not (f.ndim == 3 and f.shape[2] == 4) for f in stack_images)
         )
         replaces_alignment = not is_substack and not independent_stack and requested_steps and not self._preview_mode and roi_rect is None and not use_roi_aligned_images and (not reusable or collect_report)
         if not is_substack and not independent_stack and self._prepared_cache is not None and (
@@ -1888,7 +1885,7 @@ class RenderManager:
             page = window.live_preview_page
             page.show_frame(*frame)
             window.view_stack.setCurrentWidget(page)
-            if frame[5] != PREVIEW_MODE_TILES:
+            if frame[5] != _lazy("core.fusion_live_preview", "PREVIEW_MODE_TILES"):
                 rows, index = context["live_source_rows"], frame[3] - 1
                 if not self._live_preview_user_selected and 0 <= index < len(rows) and not QApplication.mouseButtons():
                     row = rows[index]
@@ -1976,7 +1973,7 @@ class RenderManager:
                 kwargs["algorithm"] = ctx.get("algorithm", "unknown")
                 for k in ("roi_rect", "roi_mode", "pixel_size_um", "source_px_um", "source_scale_factor", "rendered_depth"):
                     kwargs.pop(k, None)
-                preview_context = build_render_context(processed_images, fusion_result, **kwargs)
+                preview_context = _lazy("core.render_context", "build_render_context")(processed_images, fusion_result, **kwargs)
                 if preview_context is not None:
                     window._wipe_preview_record = OutputRecord.create(fusion_result, "", context=preview_context)
             except Exception:
@@ -2019,7 +2016,7 @@ class RenderManager:
                     if candidate["error"]:
                         raise RuntimeError(candidate["error"])
                 else:
-                    new_context = build_render_context(processed_images, fusion_result, **self._render_context_kwargs(ctx or None, compare, effective_registration))
+                    new_context = _lazy("core.render_context", "build_render_context")(processed_images, fusion_result, **self._render_context_kwargs(ctx or None, compare, effective_registration))
                 window.last_render_context = new_context
             except Exception:
                 window.last_render_context = None
@@ -2157,9 +2154,9 @@ class RenderManager:
         registration_details = getattr(self.worker, "registration_details", None)
         reuse = ctx.get("registration_reuse") or getattr(registration_details, "reuse", None) or ("session" if getattr(self.worker, "alignment_reused", False) else None)
         if reuse in ("session", "roi"):
-            registration_details = RegistrationDetails(ctx.get("cached_registration_dispatch", ()), reuse, getattr(registration_details, "applied_warp", None))
+            registration_details = _lazy("core.render_context", "RegistrationDetails")(ctx.get("cached_registration_dispatch", ()), reuse, getattr(registration_details, "applied_warp", None))
         elif registration_details is None and registration_performed:
-            registration_details = RegistrationDetails()
+            registration_details = _lazy("core.render_context", "RegistrationDetails")()
         effective_registration = bool(registration_details is not None)
         if context is not None:
             context["registration_details"] = registration_details
@@ -2217,7 +2214,7 @@ class RenderManager:
                 and window.raw_images is context.get("source_ref") and not stack_changed and not fallback
                 and (not scale_recovery or fusion_result is not None) and len(processed_images) == len(context["included"])
             ):
-                window.aligned_images = publish_retained_frames(processed_images, window.aligned_images if reuse == "session" else None)
+                window.aligned_images = _lazy("core.frame_resolution_cache", "publish_retained_frames")(processed_images, window.aligned_images if reuse == "session" else None)
                 window.is_images_aligned, window.last_alignment_options = True, context["alignment_identity"]
                 cache_key = context["alignment_key"]
                 window.alignment_request_key = (*cache_key, _ECC_SCALE_RECOVERY) if scale_recovery else cache_key
@@ -2426,7 +2423,7 @@ class RenderManager:
                 signals.render_started.emit()
         try:
             bar, label = self._progress_widgets()
-            show_waiting(bar)
+            _lazy("ui.progress", "show_waiting")(bar)
             label.setText(text)
             label.show()
             estimate = (self._render_context or {}).get("memory_estimate")

@@ -192,3 +192,158 @@ def test_shared_opencl_context_reused_and_invalidated_across_gpu_modules(monkeyp
     finally:
         for mod in (ogpu, ogpu_a, ogpu_c, ogpu_dct, ogpu_dtcwt, ogpu_gff, ogpu_gfg, ecc_gpu):
             mod._invalidate_program_cache()
+
+
+def test_version_flag_prints_cli_version_without_heavy_imports(tmp_path):
+    """main.py --version/-V must match core.cli output while skipping desktop stacks."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from constants import app_display_version
+    from tests.process_isolation import sandbox_env
+
+    root = Path(__file__).resolve().parents[1]
+    guarded = """
+import runpy
+import sys
+
+blocked = []
+
+
+class _HeavyImportBlocker:
+    def find_spec(self, name, path=None, target=None):
+        if name.partition('.')[0] in ('numpy', 'cv2', 'PyQt6', 'scipy') or name == 'core.cli':
+            blocked.append(name)
+            raise ImportError(name)
+        return None
+
+
+sys.meta_path.insert(0, _HeavyImportBlocker())
+entry, flag = sys.argv[1], sys.argv[2]
+sys.argv = [entry, flag]
+try:
+    runpy.run_path(entry, run_name='__main__')
+except SystemExit as exc:
+    status = exc.code
+else:
+    status = 'missing-exit'
+assert status == 0, status
+assert not blocked, blocked
+print('VERSION_GUARD_OK')
+"""
+    env = sandbox_env(tmp_path)
+    for flag in ('--version', '-V'):
+        guarded_run = subprocess.run(
+            [sys.executable, '-c', guarded, str(root / 'main.py'), flag],
+            capture_output=True, text=True, cwd=str(root), env=env, timeout=120,
+        )
+        assert guarded_run.returncode == 0, guarded_run.stdout + guarded_run.stderr
+        assert 'VERSION_GUARD_OK' in guarded_run.stdout
+        direct = subprocess.run(
+            [sys.executable, str(root / 'main.py'), flag],
+            capture_output=True, text=True, cwd=str(root), env=env, timeout=120,
+        )
+        assert direct.returncode == 0, direct.stdout + direct.stderr
+        assert direct.stdout == f"{app_display_version()}\n"
+
+
+def test_openfocus_init_defers_heavy_window_subsystems(qapp, monkeypatch, tmp_path):
+    """Window construction keeps the image loader and gallery controller uncreated."""
+    from PyQt6.QtCore import QSettings
+
+    from main import OpenFocus
+    from utils import account_client, recovery, settings_store
+
+    settings = QSettings(str(tmp_path / 'settings.ini'), QSettings.Format.IniFormat)
+    settings.setValue('ui/first_run_done', True)
+    settings.setValue('updates/last_check_epoch', 9999999999)
+    monkeypatch.setattr(settings_store, '_settings_singleton', settings)
+    monkeypatch.setattr(recovery, '_base_dir', lambda: str(tmp_path / 'recovery'))
+
+    real_client = account_client.AccountClient
+
+    def offline_request(*args, **kwargs):
+        raise account_client.AccountError('network')
+
+    monkeypatch.setattr(account_client, 'AccountClient', lambda *args, **kwargs: real_client(
+        store=account_client.TokenStore(path=tmp_path / 'account-session'), request=offline_request))
+
+    window = OpenFocus()
+    try:
+        assert window._image_loader is None
+        assert window._gallery_controller is None
+        loader = window.image_loader
+        assert loader is window.image_loader and loader is window._image_loader
+        gallery = window.gallery_controller
+        assert gallery is window.gallery_controller and gallery is window._gallery_controller
+
+        class _GalleryStub:
+            publication_in_progress = False
+
+            def shutdown(self):
+                pass
+
+            def sync_account_session(self, client=None):
+                pass
+
+        stub = _GalleryStub()
+        window.gallery_controller = stub
+        assert window.gallery_controller is stub
+        sentinel = object()
+        window.image_loader = sentinel
+        assert window.image_loader is sentinel
+    finally:
+        from tests.test_control_channel import _destroy_main_window
+        _destroy_main_window(qapp, window)
+
+
+def test_openfocus_init_never_imports_gallery_controller_unless_used(tmp_path):
+    """A blocked controllers.gallery_controller import must not break window construction."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from tests.process_isolation import sandbox_env
+
+    root = Path(__file__).resolve().parents[1]
+    code = """
+import sys
+
+
+class _GalleryImportBlocker:
+    def find_spec(self, name, path=None, target=None):
+        if name == 'controllers.gallery_controller':
+            raise ImportError('controllers.gallery_controller is blocked')
+        return None
+
+
+sys.meta_path.insert(0, _GalleryImportBlocker())
+from PyQt6.QtWidgets import QApplication
+
+app = QApplication([])
+import main
+
+window = main.OpenFocus()
+try:
+    assert window._image_loader is None
+    assert window._gallery_controller is None
+    assert 'controllers.gallery_controller' not in sys.modules
+    try:
+        window.gallery_controller
+    except ImportError:
+        pass
+    else:
+        raise AssertionError('accessing gallery_controller must attempt the deferred import')
+finally:
+    window._force_quit = True
+    window.close()
+print('GALLERY_DEFER_OK')
+"""
+    env = sandbox_env(tmp_path, {"QT_QPA_PLATFORM": "offscreen"})
+    proc = subprocess.run(
+        [sys.executable, '-c', code],
+        capture_output=True, text=True, cwd=str(root), env=env, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'GALLERY_DEFER_OK' in proc.stdout

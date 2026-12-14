@@ -25,10 +25,8 @@ from PyQt6.QtWidgets import (
 
 from core.algorithms import get_fusion
 from locales import trans
-from ui import styles as ui_styles
 from utils import show_message_box, show_warning_box
 from utils.file_dialogs import FileDialog
-from utils.frame_pixels import block_signals, window_unavailable
 from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)
@@ -70,6 +68,8 @@ def open_frames_filters(label: str, formats) -> list:
 _LAZY_IMPORTS = {
     'StackLoadWorker': ('core.workers', 'StackLoadWorker'),
     'DownsampleDialog': ('dialogs', 'DownsampleDialog'),
+    'block_signals': ('utils.frame_pixels', 'block_signals'), 'window_unavailable': ('utils.frame_pixels', 'window_unavailable'),
+    'MESSAGE_BOX_STYLE': ('ui.styles', 'MESSAGE_BOX_STYLE'),
 }
 
 
@@ -215,7 +215,7 @@ def _confirm_dialog(
         box.setDefaultButton(no_button)
     style_message_box(box)
     if apply_style:
-        box.setStyleSheet(ui_styles.MESSAGE_BOX_STYLE)
+        box.setStyleSheet(_resolve_lazy("MESSAGE_BOX_STYLE"))
     return box.exec() == QMessageBox.StandardButton.Yes
 
 
@@ -396,7 +396,7 @@ class SourceManager(QObject):
             worker.deleteLater()
             return
         self._review_worker = None
-        if window_unavailable(self.window):
+        if _resolve_lazy("window_unavailable")(self.window):
             self._review_frames, self._review_results, self._review_status_key = (), [], None
             worker.deleteLater()
             return
@@ -416,7 +416,7 @@ class SourceManager(QObject):
         self.decorate_source_items()
 
     def _expire_review_notice(self):
-        if not window_unavailable(self.window) and self._review_status_key == "stack_review_cancelled":
+        if not _resolve_lazy("window_unavailable")(self.window) and self._review_status_key == "stack_review_cancelled":
             self._review_status_key = None
             self.refresh_review_text()
 
@@ -501,7 +501,7 @@ class SourceManager(QObject):
             self.__dict__.setdefault("_retiring_review_workers", set()).add(worker)
             self._review_worker = None
         self._review_frames, self._review_results, self._review_status_key, self._review_error = (), [], None, ""
-        if not window_unavailable(self.window):
+        if not _resolve_lazy("window_unavailable")(self.window):
             self.refresh_review_text()
 
     def update_source_images_count(self) -> None:
@@ -798,7 +798,7 @@ class SourceManager(QObject):
 
         def load_is_current():
             return (
-                not window_unavailable(window) and not getattr(worker, "is_cancelled", False)
+                not _resolve_lazy("window_unavailable")(window) and not getattr(worker, "is_cancelled", False)
                 and generation == getattr(self, "_load_generation", -1)
             )
 
@@ -963,7 +963,7 @@ class SourceManager(QObject):
 
     def schedule_v4_prewarm(self) -> None:
         window = self.window
-        if not window_unavailable(window) and self._wants_v4_cuda() and len(window.raw_images) >= 2:
+        if not _resolve_lazy("window_unavailable")(window) and self._wants_v4_cuda() and len(window.raw_images) >= 2:
             self._schedule_render_prewarm(window.raw_images, window.source_revision)
 
     def _schedule_render_prewarm(self, stack, revision):
@@ -975,7 +975,7 @@ class SourceManager(QObject):
     def _start_render_prewarm(self) -> None:
         window = self.window
         stack, self._render_prewarm_stack = self._render_prewarm_stack, None
-        if (window_unavailable(window) or os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+        if (_resolve_lazy("window_unavailable")(window) or os.environ.get("QT_QPA_PLATFORM") == "offscreen"
                 or os.environ.get("OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER")):
             return
         render = getattr(window, "render_manager", None)
@@ -1030,7 +1030,7 @@ class SourceManager(QObject):
                 return
             render._render_after_load = None
             try:
-                if window_unavailable(self.window):
+                if _resolve_lazy("window_unavailable")(self.window):
                     return
                 render._hide_progress_bar()
                 render.refresh_action_labels()
@@ -1147,7 +1147,7 @@ class SourceManager(QObject):
                 or getattr(render, "_render_pending", False) or (queue is not None and queue.is_running())
             )
 
-        if (window_unavailable(window) or getattr(window, "_close_confirmation_active", False)
+        if (_resolve_lazy("window_unavailable")(window) or getattr(window, "_close_confirmation_active", False)
                 or (not manual and (getattr(window, "raw_images", None)
                                     or getattr(window, "_project_dirty", False)
                                     or QApplication.activeModalWidget() is not None))):
@@ -1172,7 +1172,7 @@ class SourceManager(QObject):
                 show_warning_box(window, trans.t("msg_recent_missing_title"), trans.t(msg), missing)
             return
         if manual and (not window._confirm_discard_project_changes("msg_discard_unsaved_project_restore")
-                       or window_unavailable(window) or busy()):
+                       or _resolve_lazy("window_unavailable")(window) or busy()):
             return
         fallback_scale = getattr(window, "load_scale_default", 1.0)
         scale = snapshot.get("scale", fallback_scale)
@@ -1705,7 +1705,7 @@ class SourceManager(QObject):
     def update_slider_range(self) -> None:
         window = self.window
         self._preview_rows = window.included_indices() if window.stack_images else []
-        with block_signals(window.stack_slider):
+        with _resolve_lazy("block_signals")(window.stack_slider):
             window.stack_slider.setRange(0, max(0, len(self._preview_rows) - 1))
             window.stack_slider.setEnabled(bool(self._preview_rows))
 
@@ -1732,7 +1732,7 @@ class SourceManager(QObject):
             return
         window = self.window
         if window.file_list.currentRow() != row:
-            with block_signals(window.file_list):
+            with _resolve_lazy("block_signals")(window.file_list):
                 window.file_list.setCurrentRow(row)
         window.update_source_view(row)
 
@@ -1741,7 +1741,7 @@ class SourceManager(QObject):
         rows = window.included_indices() if self._preview_rows is None else self._preview_rows
         pos = bisect_left(rows, row)
         if pos < len(rows) and rows[pos] == row:
-            with block_signals(window.stack_slider):
+            with _resolve_lazy("block_signals")(window.stack_slider):
                 window.stack_slider.setValue(pos)
             window.lbl_stack_info.setText(f"{pos + 1} / {len(rows)}")
 

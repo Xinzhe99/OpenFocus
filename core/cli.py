@@ -16,14 +16,12 @@ import subprocess
 import sys
 import time
 
-# Must precede the numpy/torch import below: two OpenMP runtimes (MKL through
-# numpy, torch's libiomp5md.dll) otherwise abort the process with
-# "OMP: Error #15 ... already initialized" as soon as ECC and the AI model run
-# in the same process. Same guard as main.py — the `openfocus` console script
-# enters here and never imports main.
+# Must precede any numpy/torch import (lazy in the execution paths below): two
+# OpenMP runtimes (MKL through numpy, torch's libiomp5md.dll) otherwise abort the
+# process with "OMP: Error #15 ... already initialized" once ECC and the AI model
+# run together. Same guard as main.py — the `openfocus` script enters here, not main.
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
-import numpy as np
 from typing import List, Optional, Tuple
 
 from utils import performance_profile
@@ -31,8 +29,6 @@ from utils.sorting import natural_sort_key
 from utils.path_identity import file_identity, path_key
 from utils.output_sharpen import (DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH,
                                   validate_sharpen_strength)
-from core.resource_policy import heavy_job
-from core.frame_storage import scratch_directory
 
 from core.algorithms import (FUSION_DEFAULT, fusion_algorithms, registration_algorithms, get_fusion,
                              get_registration, resolve_fusion_parameters,
@@ -706,6 +702,7 @@ def _load_images(paths: List[str], thread_count: int = 0,
                  resource_preference: str = "balanced",
                  should_cancel=None, registration_steps=0, exposure_match=False, lazy=False,
                  loaded_paths=None, *, stack_args=None, stack_folder=None):
+    from core.frame_storage import scratch_directory
     with scratch_directory():
         return _load_images_admitted(paths, thread_count, resource_preference,
                                      should_cancel, registration_steps, exposure_match,
@@ -975,7 +972,8 @@ def _transparent_region(images, args):
 
 
 def _fuse_stack(images, args):
-    with heavy_job(getattr(args, "_should_cancel", None)), scratch_directory():
+    from core import frame_storage, resource_policy
+    with resource_policy.heavy_job(getattr(args, "_should_cancel", None)), frame_storage.scratch_directory():
         return _fuse_stack_admitted(images, args)
 
 
@@ -2116,6 +2114,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
             progress = getattr(args, "_progress", None)
             if progress is not None:
                 progress(event="folder", name=name, index=i + 1, total=len(folders))
+            from core.frame_storage import scratch_directory
             scratch_scope = scratch_directory(separate=True)
             scratch_scope.__enter__()
             from core.raw_develop import override_raw_develop_settings
@@ -2410,8 +2409,9 @@ def _run_with_logging(argv: List[str]) -> int:
                 scratch_registry.sweep_in_background([directory] if directory else [])
             except Exception as exc:
                 _log.warning('could not start scratch sweep: %s', exc)
+            from core import frame_storage, resource_policy
             from core.precision import precision_environment, precision_mode
-            with precision_environment(getattr(args, 'precision', None) or precision_mode()), heavy_job(), scratch_directory(separate=True, explicit_directory=directory):
+            with precision_environment(getattr(args, 'precision', None) or precision_mode()), resource_policy.heavy_job(), frame_storage.scratch_directory(separate=True, explicit_directory=directory):
                 result = _run_cli_admitted(args)
             if result == EXIT_ERROR:
                 operation.fail()

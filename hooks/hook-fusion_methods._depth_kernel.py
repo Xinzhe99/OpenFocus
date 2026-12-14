@@ -1,5 +1,3 @@
-"""Retain the CPU compiler and LLVM redistribution notices in frozen builds."""
-from PyInstaller.utils.hooks import copy_metadata
+"""Frozen builds exclude optional JIT compiler packages and ship native C++ kernels."""
 
-
-datas = copy_metadata('numba') + copy_metadata('llvmlite')
+datas: list[tuple[str, str]] = []

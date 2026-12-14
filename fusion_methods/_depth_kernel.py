@@ -11,7 +11,14 @@ from core.resource_policy import require_memory
 from utils.logging_setup import get_logger
 
 require_memory(DEPTH_KERNEL_STARTUP_BYTES)
-from numba import njit as _numba_njit  # noqa: E402 - admit compiler memory first
+try:
+    from numba import njit as _numba_njit  # noqa: E402 - admit compiler memory first
+    NUMBA_AVAILABLE = True
+except ImportError:
+    # Frozen builds may exclude the optional compiler runtime; the C++ native
+    # extension or plain NumPy then carries the depth recurrence.
+    _numba_njit = None
+    NUMBA_AVAILABLE = False
 import numpy as np  # noqa: E402 - admit compiler memory first
 
 
@@ -96,6 +103,12 @@ class _GuardedCache:
 
 def njit(*args, **kwargs):
     """Cache kernels when possible, retaining in-memory compilation otherwise."""
+    if _numba_njit is None:
+        # Without the optional compiler runtime the kernels stay plain functions.
+        if len(args) == 1 and not kwargs and callable(args[0]):
+            return args[0]
+        return lambda function: function
+
     def decorate(function):
         try:
             dispatcher = _numba_njit(*args, cache=True, **kwargs)(function)
@@ -209,6 +222,8 @@ def prepare_depth_kernel(guided=True, should_cancel=None):
         native = load_native()
         if native is not None and hasattr(native, 'of_depth_axis_iir'):
             return
+    if not NUMBA_AVAILABLE:
+        return  # Nothing to precompile; kernels stay plain functions or native.
     from numba import types
     from fusion_methods.openfocus_ab import _check_cancel
 

@@ -1,7 +1,17 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import List, Tuple, Any, Dict
-import cv2
-import numpy as np
+
+
+class _Deferred:  # module stand-in importing its module on first attribute use
+    def __init__(self, name): self._name, self._module = name, None
+    def __getattr__(self, item):
+        self._module = self._module or __import__(self._name, fromlist=[item])
+        return getattr(self._module, item)
+
+
+cv2, np = _Deferred("cv2"), _Deferred("numpy")
 
 
 def normalize_kernel_size(value: int) -> int:

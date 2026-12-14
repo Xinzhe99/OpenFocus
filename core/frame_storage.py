@@ -14,9 +14,17 @@ import tempfile
 import threading
 import weakref
 
-import numpy as np
-
 from utils.logging_setup import get_logger
+
+
+class _Deferred:  # module stand-in importing its module on first attribute use
+    def __init__(self, name): self._name, self._module = name, None
+    def __getattr__(self, item):
+        self._module = self._module or __import__(self._name, fromlist=[item])
+        return getattr(self._module, item)
+
+
+np = _Deferred("numpy")
 
 _storage_directory = _storage_notice_path = _storage_fallback_notifier = None
 _storage_notice_lock = threading.Lock()

@@ -43,13 +43,29 @@ except ImportError:
     pyqtSignal = _fallback_pyqt_signal
 
 from ._catalog import load_feature
-from .en import EN
 
-_INIT_OVERLAYS = load_feature("init_overlays")
-_GALLERY_EXTRA_KEYS = tuple(_INIT_OVERLAYS["gallery_extra_keys"])
-_GALLERY_EXTRA_TEXT = {k: tuple(v) for k, v in _INIT_OVERLAYS["gallery_extra_text"].items()}
-_ALIGNMENT_CONTROLS_KEYS = tuple(_INIT_OVERLAYS["alignment_controls_keys"])
-_DEVELOPER_OPTIONS_KEYS = tuple(_INIT_OVERLAYS["developer_options_keys"])
+_OVERLAY_CACHE: dict[str, Any] = {}
+_OVERLAY_EXPORTS = {
+    "_INIT_OVERLAYS": "overlays",
+    "_GALLERY_EXTRA_KEYS": "gallery_keys",
+    "_GALLERY_EXTRA_TEXT": "gallery_text",
+    "_ALIGNMENT_CONTROLS_KEYS": "alignment_keys",
+    "_DEVELOPER_OPTIONS_KEYS": "developer_keys",
+}
+
+
+def _overlays() -> dict[str, Any]:
+    """Parse the large init_overlays catalog once, on first translation-table build."""
+    if not _OVERLAY_CACHE:
+        data = load_feature("init_overlays")
+        _OVERLAY_CACHE.update(
+            overlays=data,
+            gallery_keys=tuple(data["gallery_extra_keys"]),
+            gallery_text={k: tuple(v) for k, v in data["gallery_extra_text"].items()},
+            alignment_keys=tuple(data["alignment_controls_keys"]),
+            developer_keys=tuple(data["developer_options_keys"]),
+        )
+    return _OVERLAY_CACHE
 
 _LAZY_EXPORT_FEATURES = {
     "BATCH_OME_TRANSLATIONS": "batch_ome",
@@ -66,6 +82,11 @@ def __getattr__(name: str) -> Any:
     if name == "ZH":
         from .zh import ZH
         return ZH
+    if name == "EN":
+        from .en import EN
+        return EN
+    if name in _OVERLAY_EXPORTS:
+        return _overlays()[_OVERLAY_EXPORTS[name]]
     feature = _LAZY_EXPORT_FEATURES.get(name)
     if feature is not None:
         return load_feature(feature)
@@ -124,7 +145,8 @@ _KEYED_FEATURE_PACKS = (
 
 def _apply_pack_overlays(code: str, table: dict) -> dict:
     """Apply runtime overrides to a loaded pack without touching other packs."""
-    ov = _INIT_OVERLAYS
+    cache = _overlays()
+    ov = cache["overlays"]
     title = ov["manual_titles"].get(code)
     if title is not None:
         table["menu_github_manual"] = f"{title} (GitHub)"
@@ -154,9 +176,9 @@ def _apply_pack_overlays(code: str, table: dict) -> dict:
     if gallery:
         table.update(gallery)
     for text_field, keys in (
-        ("gallery_extra_text", _GALLERY_EXTRA_KEYS),
-        ("alignment_controls_text", _ALIGNMENT_CONTROLS_KEYS),
-        ("developer_options_text", _DEVELOPER_OPTIONS_KEYS),
+        ("gallery_extra_text", cache["gallery_keys"]),
+        ("alignment_controls_text", cache["alignment_keys"]),
+        ("developer_options_text", cache["developer_keys"]),
     ):
         vals = ov[text_field].get(code)
         if vals is not None:
@@ -204,12 +226,18 @@ class TranslationManager(QObject):
             except Exception:
                 pass
 
-        self._translations = {"en": _apply_pack_overlays("en", dict(EN))}
+        self._translations = {}
         self._unavailable_packs = set()
         self._extra_attempted = False
         self._all_loaded = False
 
         self._current_lang = detected if self.has_language(detected) else "en"
+
+    def _ensure_en(self) -> None:
+        """Build the English table on first use instead of at package import time."""
+        if "en" not in self._translations:
+            from .en import EN
+            self._translations["en"] = _apply_pack_overlays("en", dict(EN))
 
     @property
     def current_lang(self):
@@ -259,6 +287,7 @@ class TranslationManager(QObject):
             from ._extra import EXTRA_TRANSLATIONS
             if not isinstance(EXTRA_TRANSLATIONS, dict):
                 raise TypeError("extra language packs must be a dictionary")
+            self._ensure_en()
             loaded = {}
             for lang_code, lang_dict in EXTRA_TRANSLATIONS.items():
                 if not isinstance(lang_code, str) or not isinstance(lang_dict, dict) or not lang_dict:
@@ -286,6 +315,7 @@ class TranslationManager(QObject):
         }
 
     def _load_pack(self, code: str) -> None:
+        self._ensure_en()
         if code in self._translations or code in self._unavailable_packs:
             return
         if code in ("ja", "es"):
@@ -309,6 +339,7 @@ class TranslationManager(QObject):
     def _ensure_all_packs_loaded(self) -> None:
         if self._all_loaded:
             return
+        self._ensure_en()
         self._load_pack("zh")
         self._load_extra_packs()
         candidates = set(self.PACK_ORDER) | self._scan_extra_pack_codes(warn_on_error=True)
@@ -318,6 +349,8 @@ class TranslationManager(QObject):
 
     def has_language(self, code):
         """Check that a language can be used, loading its pack on demand."""
+        if code == "en":
+            return True
         if code in self._translations:
             return True
         if not code or self._all_loaded or code in self._unavailable_packs:
@@ -335,6 +368,7 @@ class TranslationManager(QObject):
         """List installed languages without importing unused shipped packs."""
         if self._all_loaded:
             return self.available_languages()
+        self._ensure_en()
         codes = set(self._translations)
         for code in self.PACK_ORDER:
             if code in codes or code in self._unavailable_packs:
@@ -361,6 +395,7 @@ class TranslationManager(QObject):
             self.languageChanged.emit()
 
     def get(self, key, default=None):
+        self._ensure_en()
         val = self._translations.get(self.current_lang, {}).get(key)
         if val is None:
             val = self._translations.get("en", {}).get(key)

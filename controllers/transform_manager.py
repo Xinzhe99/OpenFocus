@@ -1,15 +1,28 @@
 from typing import Any
 from weakref import WeakKeyDictionary
 
-import cv2
 from PyQt6.QtGui import QFont, QPixmap
 
 from controllers._manager_common import refresh_wipe
-from core.source_frames import PREVIEW_EDGE, PreviewPixels, SourceFrame, display_image, preview_ready, transform_frame
 from locales import trans
 from utils import get_default_font, show_error_box, show_success_box, show_warning_box
 from utils.frame_pixels import block_signals
 from utils.logging_setup import get_logger
+
+
+class _Deferred:  # module stand-in importing its module on first attribute use
+    def __init__(self, name): self._name, self._module = name, None
+    def __getattr__(self, item):
+        self._module = self._module or __import__(self._name, fromlist=[item])
+        return getattr(self._module, item)
+
+
+cv2 = _Deferred("cv2")
+_source_frames = _Deferred("core.source_frames")
+
+
+def transform_frame(*args, **kwargs):  # patchable seam; resolves through core.source_frames
+    return _source_frames.transform_frame(*args, **kwargs)
 
 logger = get_logger(__name__)
 
@@ -58,9 +71,9 @@ class TransformManager:
 
     @staticmethod
     def _is_heavy_non_source(frame: Any) -> bool:
-        return (not isinstance(frame, SourceFrame)
+        return (not isinstance(frame, _source_frames.SourceFrame)
                 and hasattr(frame, "shape")
-                and max(frame.shape[:2]) > PREVIEW_EDGE)
+                and max(frame.shape[:2]) > _source_frames.PREVIEW_EDGE)
 
     def _require_images(self, msg_key: str) -> bool:
         if self.window.raw_images:
@@ -235,12 +248,12 @@ class TransformManager:
                 from utils.linear_dng import develop_linear
                 thumbnails = []
                 for img in window.raw_images:
-                    if not preview_ready(img):
+                    if not _source_frames.preview_ready(img):
                         thumbnails.append(QPixmap())
                     elif getattr(img, 'preview_is_display', False):
                         thumbnails.extend(window.image_loader.create_thumbnails([img], thumb_size=40))
                     else:
-                        disp = display_image(img)
+                        disp = _source_frames.display_image(img)
                         h, w = disp.shape[:2]
                         scale = 40 / max(h, w)
                         small = cv2.resize(disp, (max(1, int(w * scale)), max(1, int(h * scale))),
@@ -292,7 +305,7 @@ class TransformManager:
             return
         rows = window.included_indices()
         frames = [window.raw_images[row] for row in rows]
-        if (not frames or any(not preview_ready(f) for f in frames)
+        if (not frames or any(not _source_frames.preview_ready(f) for f in frames)
                 or any(img.ndim == 3 and img.shape[2] == 4 for img in frames)):
             curve.clear()
             return
@@ -311,8 +324,8 @@ class TransformManager:
                         return
                     values.append(heavy)
                     continue
-                preview = frame.preview if isinstance(frame, SourceFrame) else None
-                cacheable = isinstance(preview, PreviewPixels)
+                preview = frame.preview if isinstance(frame, _source_frames.SourceFrame) else None
+                cacheable = isinstance(preview, _source_frames.PreviewPixels)
                 if cacheable:
                     score = getattr(preview, 'sharpness', None)
                     if score is None:
@@ -320,7 +333,7 @@ class TransformManager:
                     if score is not None:
                         values.append(score)
                         continue
-                img = preview.get() if cacheable else display_image(frame)
+                img = preview.get() if cacheable else _source_frames.display_image(frame)
                 h, w = img.shape[:2]
                 scale = 320.0 / max(h, w)
                 small = (cv2.resize(img, (max(1, int(w * scale)), max(1, int(h * scale))),

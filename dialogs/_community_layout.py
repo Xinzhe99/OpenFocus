@@ -1,8 +1,6 @@
 """Shared layout for the project’s contact and support dialogs."""
 from html import escape
 
-import cv2
-import numpy as np
 from PyQt6.QtCore import QByteArray, QBuffer, QIODevice, QRect, Qt
 from PyQt6.QtGui import QImage, QImageReader, QPainter, QPixmap
 from PyQt6.QtWidgets import QFrame, QLabel, QScrollArea, QWidget
@@ -171,6 +169,8 @@ def _qr_region(image):
         painter.end()
         image = opaque
     gray = image.convertToFormat(QImage.Format.Format_Grayscale8)
+    import cv2
+    import numpy as np
     bits = gray.constBits()
     bits.setsize(gray.sizeInBytes())
     rows = np.frombuffer(bits, dtype=np.uint8).reshape(gray.height(), gray.bytesPerLine())
