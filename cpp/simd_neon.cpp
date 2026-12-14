@@ -60,7 +60,8 @@ void pyr_up_horiz_1c_row_neon(
             vaddq_f32(vaddq_f32(vmulq_f32(s1, ve3), vmulq_f32(s2, ve2)),
                       vmulq_f32(s3, ve1)),
             vmulq_f32(s4, ve0));
-        vst1q_f32(dr + x, vzipq_f32(ve, vo));
+        const float32x4x2_t zipped = {ve, vo};
+        vst2q_f32(dr + x, zipped);
     }
     for (; x < pair_stop; x += 2) {
         const int64_t left = x / 2 - 2;
@@ -82,7 +83,7 @@ void pyr_up_horiz_3c_row_neon(
     const float32x4_t ve3 = vdupq_n_f32(e3);
     const float32x4_t vzero = vdupq_n_f32(0.0f);
     int64_t x = ix_start;
-    for (; x + 2 <= pair_stop; x += 2) {
+    for (; x + 4 <= pair_stop; x += 2) {
         const float* p = sr + (x / 2 - 2) * 3;
         const float32x4_t w0 = vld1q_f32(p);
         const float32x4_t w1 = vld1q_f32(p + 3);
@@ -121,20 +122,20 @@ void pyr_up_horiz_3c_row_neon(
     }
 }
 
+static inline float32x4_t clamp_scalar_match_f32(float32x4_t v, float32x4_t lo, float32x4_t hi) {
+    return vbslq_f32(vcgtq_f32(v, lo), vbslq_f32(vcltq_f32(v, hi), v, hi), lo);
+}
+
 void pyr_output_f32_to_u8_row_neon(const float* sr, uint8_t* dr, int64_t elems) {
     const float32x4_t v_zero = vdupq_n_f32(0.0f);
     const float32x4_t v_one = vdupq_n_f32(1.0f);
     const float32x4_t v_65535 = vdupq_n_f32(65535.0f);
     int64_t i = 0;
     for (; i + 16 <= elems; i += 16) {
-        float32x4_t v0 = vld1q_f32(sr + i);
-        float32x4_t v1 = vld1q_f32(sr + i + 4);
-        float32x4_t v2 = vld1q_f32(sr + i + 8);
-        float32x4_t v3 = vld1q_f32(sr + i + 12);
-        v0 = vminq_f32(vmaxq_f32(v0, v_zero), v_one);
-        v1 = vminq_f32(vmaxq_f32(v1, v_zero), v_one);
-        v2 = vminq_f32(vmaxq_f32(v2, v_zero), v_one);
-        v3 = vminq_f32(vmaxq_f32(v3, v_zero), v_one);
+        float32x4_t v0 = clamp_scalar_match_f32(vld1q_f32(sr + i), v_zero, v_one);
+        float32x4_t v1 = clamp_scalar_match_f32(vld1q_f32(sr + i + 4), v_zero, v_one);
+        float32x4_t v2 = clamp_scalar_match_f32(vld1q_f32(sr + i + 8), v_zero, v_one);
+        float32x4_t v3 = clamp_scalar_match_f32(vld1q_f32(sr + i + 12), v_zero, v_one);
         const int32x4_t q0 = vshrq_n_s32(vcvtq_s32_f32(vmulq_f32(v0, v_65535)), 8);
         const int32x4_t q1 = vshrq_n_s32(vcvtq_s32_f32(vmulq_f32(v1, v_65535)), 8);
         const int32x4_t q2 = vshrq_n_s32(vcvtq_s32_f32(vmulq_f32(v2, v_65535)), 8);
@@ -159,7 +160,7 @@ void pyr_output_f32_to_f32_row_neon(const float* sr, float* dr, int64_t elems) {
         float32x4_t v = vld1q_f32(sr + i);
         // Select-based clamp: NaN survives, matching the blendv kernels.
         v = vbslq_f32(vcltq_f32(v, v_zero), v_zero, v);
-        v = vbslq_f32(vcmpgtq_f32(v, v_one), v_one, v);
+        v = vbslq_f32(vcgtq_f32(v, v_one), v_one, v);
         vst1q_f32(dr + i, vmulq_f32(vrndnq_f32(vmulq_f32(v, v_65535)), v_inv257));
     }
     for (; i < elems; ++i) {
@@ -219,14 +220,10 @@ void quantize_f32_to_u16_row_neon(
     const uint16x8_t v_xor = vdupq_n_u16(0x8000);
     int64_t i = 0;
     for (; i + 16 <= elems; i += 16) {
-        float32x4_t v0 = vld1q_f32(sr + i);
-        float32x4_t v1 = vld1q_f32(sr + i + 4);
-        float32x4_t v2 = vld1q_f32(sr + i + 8);
-        float32x4_t v3 = vld1q_f32(sr + i + 12);
-        v0 = vminq_f32(vmaxq_f32(v0, v_zero), v_255);
-        v1 = vminq_f32(vmaxq_f32(v1, v_zero), v_255);
-        v2 = vminq_f32(vmaxq_f32(v2, v_zero), v_255);
-        v3 = vminq_f32(vmaxq_f32(v3, v_zero), v_255);
+        float32x4_t v0 = clamp_scalar_match_f32(vld1q_f32(sr + i), v_zero, v_255);
+        float32x4_t v1 = clamp_scalar_match_f32(vld1q_f32(sr + i + 4), v_zero, v_255);
+        float32x4_t v2 = clamp_scalar_match_f32(vld1q_f32(sr + i + 8), v_zero, v_255);
+        float32x4_t v3 = clamp_scalar_match_f32(vld1q_f32(sr + i + 12), v_zero, v_255);
         const int32x4_t q0 = vsubq_s32(vcvtq_s32_f32(vrndnq_f32(vmulq_f32(v0, v_scale))), v_32768);
         const int32x4_t q1 = vsubq_s32(vcvtq_s32_f32(vrndnq_f32(vmulq_f32(v1, v_scale))), v_32768);
         const int32x4_t q2 = vsubq_s32(vcvtq_s32_f32(vrndnq_f32(vmulq_f32(v2, v_scale))), v_32768);
@@ -246,14 +243,10 @@ void quantize_f32_to_u8_row_neon(const float* sr, uint8_t* dr, int64_t elems) {
     const float32x4_t v_255 = vdupq_n_f32(255.0f);
     int64_t i = 0;
     for (; i + 16 <= elems; i += 16) {
-        float32x4_t v0 = vld1q_f32(sr + i);
-        float32x4_t v1 = vld1q_f32(sr + i + 4);
-        float32x4_t v2 = vld1q_f32(sr + i + 8);
-        float32x4_t v3 = vld1q_f32(sr + i + 12);
-        v0 = vminq_f32(vmaxq_f32(v0, v_zero), v_255);
-        v1 = vminq_f32(vmaxq_f32(v1, v_zero), v_255);
-        v2 = vminq_f32(vmaxq_f32(v2, v_zero), v_255);
-        v3 = vminq_f32(vmaxq_f32(v3, v_zero), v_255);
+        float32x4_t v0 = clamp_scalar_match_f32(vld1q_f32(sr + i), v_zero, v_255);
+        float32x4_t v1 = clamp_scalar_match_f32(vld1q_f32(sr + i + 4), v_zero, v_255);
+        float32x4_t v2 = clamp_scalar_match_f32(vld1q_f32(sr + i + 8), v_zero, v_255);
+        float32x4_t v3 = clamp_scalar_match_f32(vld1q_f32(sr + i + 12), v_zero, v_255);
         const int32x4_t q0 = vcvtq_s32_f32(vrndnq_f32(v0));
         const int32x4_t q1 = vcvtq_s32_f32(vrndnq_f32(v1));
         const int32x4_t q2 = vcvtq_s32_f32(vrndnq_f32(v2));
