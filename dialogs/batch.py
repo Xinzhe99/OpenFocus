@@ -1277,7 +1277,7 @@ class BatchProcessingDialog(QDialog):
             **self._runtime_settings,
             'base_frame': default_base_frame(fusion_method, self.chk_base_correct.isChecked()),
             'exposure_match': self.chk_exposure_match.isChecked(),
-            'exposure_reference_index': getattr(self.parent_window, 'exposure_reference_index', None),
+            'exposure_reference_index': None,  # workspace row indices are meaningless per batch stack
             'sharpen_output': self.chk_sharpen_output.isChecked(),
             'sharpen_strength': self.sharpen_strength_spin.value(),
             'sort_mode': 'desc' if self.chk_reverse_order.isChecked() else 'asc',

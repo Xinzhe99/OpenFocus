@@ -190,7 +190,7 @@ def _show_status(window, text: str, timeout: int = 5000) -> None:
 
 def _pad_seq(values, count: int, fill=b"") -> list:
     seq = list(values or ())
-    return seq if len(seq) == count else [fill] * count
+    return (seq + [fill] * count)[:count]
 
 
 def _confirm_dialog(

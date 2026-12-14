@@ -356,7 +356,7 @@ def test_lazy_multipage_export_releases_pages_and_converts_only_bands(
     conversions = []
     original = cv2.cvtColor
 
-    def resolve(frame):
+    def resolve(frame, should_cancel=None):
         if previous:
             assert previous[-1]() is None, 'writer retained the preceding decoded page'
         page = expected[frame.index].copy()

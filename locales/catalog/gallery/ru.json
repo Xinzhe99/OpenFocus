@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "Папка загрузок сообщества",
   "gallery_settings_clear_cache": "Очистить кэш сообщества",
   "gallery_settings_cache_cleared": "Удалено {files} файлов кэша (освобождено {size_mb:.1f} МБ).",
+  "gallery_settings_cache_clear_failed": "Не удалось очистить кэш сообщества. Закройте блокирующие его файлы и повторите попытку.",
   "gallery_settings_slide_interval": "Интервал слайд-шоу (секунды)",
   "gallery_hub_title": "Сообщество OpenFocus",
   "gallery_tab_square": "Обзор",

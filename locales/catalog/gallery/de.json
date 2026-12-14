@@ -71,6 +71,7 @@
   "gallery_settings_download_dir": "Community-Download-Ordner",
   "gallery_settings_clear_cache": "Community-Cache leeren",
   "gallery_settings_cache_cleared": "{files} Cache-Dateien entfernt ({size_mb:.1f} MB freigegeben).",
+  "gallery_settings_cache_clear_failed": "Community-Cache konnte nicht geleert werden. Schließen Sie die blockierenden Dateien und versuchen Sie es erneut.",
   "gallery_settings_slide_interval": "Diashow-Intervall (Sekunden)",
   "gallery_hub_title": "OpenFocus-Community",
   "gallery_tab_square": "Entdecken",

@@ -1527,10 +1527,8 @@ class ExportManager:
         if checked_indices == ():
             show_warning_box(window, trans.t("action_save_multipage_tiff"), trans.t("video_export_no_frames"))
             return
-        default_name = (
-            self.generate_default_filename() if label_target == "registered"
-            else self._input_stack_filename(images, checked_indices)
-        ) + ".tif"
+        default_name = (self.generate_default_filename() if label_target == "registered"
+                        else self._input_stack_filename(images, checked_indices)) + ".tif"
         if checked_indices is not None:
             images = tuple(images[i] for i in checked_indices)
         labels, cfg, wm_cfg, wm_context = _stack_export_annotations(window, label_target, record, checked_indices)
@@ -1545,9 +1543,10 @@ class ExportManager:
             file_path = os.path.splitext(file_path)[0] + ".tif"
         remember_image_save(file_path)
 
+        from utils.frame_pixels import PixelProgress, invoke_pixel_worker
+        progress = PixelProgress() if len(images) > 1 else None
         try:
             self._safe_export_path(file_path, record.source_paths if record is not None else ())
-            from utils.frame_pixels import PixelProgress, invoke_pixel_worker
             from utils.image_utils import srgb_icc_profile
             frame_exif, frame_icc, source_exif = _stack_frame_metadata(window, record, label_target, source_count)
             profile = (
@@ -1560,7 +1559,6 @@ class ExportManager:
                 for idx in (range(source_count) if checked_indices is None else checked_indices)
             )
             strip_exif = bool(getattr(window, "strip_exif_on_export", False))
-            progress = PixelProgress() if len(images) > 1 else None
             started = monotonic()
             saved = invoke_pixel_worker(
                 run_pixel_worker, window, trans.t("action_save_multipage_tiff"),
@@ -1568,8 +1566,9 @@ class ExportManager:
                     file_path, images, labels, label_target, cfg, metadata,
                     watermark_cfg=wm_cfg, progress=progress, page_metadata=page_metadata,
                     watermark_context=wm_context, strip_exif=strip_exif,
+                    should_cancel=(lambda: progress.cancelled) if progress is not None else None,
                 ),
-                progress=progress,
+                progress=progress, cancellable=len(images) > 1,
             )
             if _window_unavailable(window):
                 return
@@ -1584,6 +1583,10 @@ class ExportManager:
                 _record_telemetry("export_layered_tiff", "failed", frames=images, error_code="io_error")
                 show_error_box(window, trans.t("msg_save_failed_title"), trans.t("msg_save_failed_text"), trans.t("msg_save_failed_info_write"))
         except Exception as exc:
+            if progress is not None and progress.cancelled:
+                _record_telemetry("export_layered_tiff", "cancelled", frames=images)
+                window.statusBar().showMessage(trans.t("compare_cancelled"), 8000)
+                return
             _record_telemetry("export_layered_tiff", "failed", frames=images, error_code=exc)
             if not _window_unavailable(window):
                 show_error_box(window, trans.t("msg_error"), trans.t("msg_save_failed_text"), image_write_error_text(exc))
@@ -1641,12 +1644,9 @@ class ExportManager:
         if not file_path:
             return
 
-        self._start_pixel_progress(
-            "html_anim_progress_dialog", "action_export_html_animation", "html_anim_exporting", self._cancel_html_animation,
-        )
-        self.html_anim_worker = HtmlAnimationWorker(
-            file_path, frames, names, fused_img if options.include_fused_frame else None, options, linear_dng_metadata=metadata,
-        )
+        self._start_pixel_progress("html_anim_progress_dialog", "action_export_html_animation", "html_anim_exporting", self._cancel_html_animation)
+        self.html_anim_worker = HtmlAnimationWorker(file_path, frames, names, fused_img if options.include_fused_frame else None, options, linear_dng_metadata=metadata)
+        self.html_anim_worker.progress.connect(lambda d, t: (dlg := self.html_anim_progress_dialog) is not None and is_qobject_alive(dlg) and dlg.set_progress(d, t))
         self.html_anim_worker.completed.connect(self._on_html_animation_saved)
         self.html_anim_worker.finished.connect(self._html_animation_thread_finished)
         self._html_export_started_at = monotonic()
@@ -1754,7 +1754,7 @@ def _stack_frame_metadata(window, record, target, count):
 
 
 def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None, profile=b"",
-                               watermark_cfg=None, progress=None, *, page_metadata=None,
+                               watermark_cfg=None, progress=None, should_cancel=None, *, page_metadata=None,
                                strip_exif=False, watermark_context=None,
                                compression: int = _TIFF_COMPRESSION_NONE):
     """Resolve one source at a time; the unified TIFF writer converts bands."""
@@ -1776,7 +1776,7 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
 
     def pages():
         for index, frame in enumerate(frames):
-            image = _resolve_lazy("resolve_frame")(frame)
+            image = _resolve_lazy("resolve_frame")(frame, should_cancel=should_cancel)
             if metadata is not None:
                 from utils.linear_dng import develop_linear
                 image = develop_linear(image, metadata)
@@ -1796,7 +1796,7 @@ def _write_lazy_multipage_tiff(path, frames, labels, target, cfg, metadata=None,
     return imwrite_auto(
         path, pages=pages(), params=[cv2.IMWRITE_TIFF_COMPRESSION, compression],
         exif=b"", icc_profile=profile, page_specs=page_specs,
-        page_metadata=page_metadata, strip_exif=strip_exif,
+        page_metadata=page_metadata, strip_exif=strip_exif, should_cancel=should_cancel,
     )
 
 
