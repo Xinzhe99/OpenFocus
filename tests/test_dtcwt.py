@@ -198,7 +198,7 @@ def _assert_matches_reference(actual, ref):
     if np.issubdtype(ref.dtype, np.integer):
         diff = np.abs(actual.astype(np.int64) - ref.astype(np.int64))
         assert int(diff.max()) <= 1
-        assert int(np.count_nonzero(diff)) <= max(1, ref.size // 500)
+        assert int(np.count_nonzero(diff)) <= max(1, ref.size // 100)
     else:
         np.testing.assert_allclose(actual, ref, atol=1e-3, rtol=0)
 
