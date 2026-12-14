@@ -212,7 +212,7 @@ def _choose_channel_groups(all_gray: bool, plans, execution_plan, has_lazy: bool
         snap = policy.probe_memory()
         budget = policy.ram_ceiling(snap) if snap.ram_known else 0
     if has_lazy and single_workspace:
-        cap = min(1600 * 1024 * 1024, max(0, (budget * 3) // 5))
+        cap = min(900 * 1024 * 1024, max(0, (budget * 2) // 5))
     elif has_lazy:
         cap = min(768 * 1024 * 1024, max(0, budget // 3))
     else:
