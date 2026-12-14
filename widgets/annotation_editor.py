@@ -117,8 +117,8 @@ class InteractiveAnnotationPreview(MagnifierLabel):
 
     _HIT_PAD = 6.0
 
-    def __init__(self, parent=None):
-        super().__init__(parent=parent)
+    def __init__(self, parent=None, *, drag_to_pan: bool = True):
+        super().__init__(parent=parent, drag_to_pan=drag_to_pan)
         self._overlay_boxes: list[tuple[float, float, float, float]] = []
         self._overlay_draggable = False
         self._overlay_wheel_resize = False
@@ -174,6 +174,7 @@ class InteractiveAnnotationPreview(MagnifierLabel):
         delta_y = event.angleDelta().y()
         if (
             self._overlay_wheel_resize
+            and not self._magnifier_active
             and delta_y != 0
             and not (event.modifiers() & Qt.KeyboardModifier.ControlModifier)
             and self._hit_test_overlay(event.position())
@@ -211,6 +212,13 @@ class InteractiveAnnotationPreview(MagnifierLabel):
                     ny = max(0.0, min(max(0.0, src_h - bh), oy + (event.position().y() - start.y()) / scale))
                     self.overlayDragged.emit(nx, ny)
             event.accept()
+            return
+        if (
+            self._is_panning
+            or self._magnifier_active
+            or (self._loupe_hold_timer is not None and self._loupe_hold_timer.isActive())
+        ):
+            super().mouseMoveEvent(event)
             return
         hovered = self._hit_test_overlay(event.position())
         if hovered != self._overlay_hovered:

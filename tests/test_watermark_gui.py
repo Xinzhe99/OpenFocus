@@ -1586,3 +1586,75 @@ def test_drag_in_single_mode_selects_custom_position(qapp):
     before = (dialog._custom_x, dialog._custom_y, dialog.position_combo.currentData())
     dialog.preview_lbl.overlayDragged.emit(30.0, 40.0)
     assert (dialog._custom_x, dialog._custom_y, dialog.position_combo.currentData()) == before
+
+
+def _send_label_mouse(label, etype, pos, buttons):
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+    QApplication.sendEvent(label, QMouseEvent(
+        etype, QPointF(pos), QPointF(label.mapToGlobal(pos)),
+        Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier))
+
+
+def _label_press_point_outside_overlay(label):
+    """Widget-local point that misses every interactive annotation box."""
+    from PyQt6.QtCore import QPointF
+    rect = label.rect()
+    assert rect.width() > 40 and rect.height() > 40, "preview label lacks geometry"
+    for row in range(9):
+        for col in range(9):
+            point = QPointF(2 + (rect.width() - 5) * col / 8.0,
+                            2 + (rect.height() - 5) * row / 8.0)
+            if not label._hit_test_overlay(point):
+                return point.toPoint()
+    pytest.fail("no press point outside the annotation boxes")
+
+
+def test_watermark_preview_left_drag_pans_and_hold_opens_loupe_in_both_modes(qapp):
+    """Watermark preview mirrors the main window: drag pans, hold opens the loupe."""
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+    from dialogs.watermark import WatermarkDialog
+
+    image = _image()
+    window = _DialogHost(source=image)
+    dialog = WatermarkDialog(window)
+    dialog.text_edit.setText("Sign")
+    dialog.target_checks["source"].setChecked(True)
+    dialog.preview_lbl.setFixedSize(360, 260)
+    dialog.show()
+    for mode in ("single", "tiled"):
+        dialog.mode_combo.setCurrentIndex(dialog.mode_combo.findData(mode))
+        dialog._refresh_preview()
+        _wait_watermark(qapp, lambda: dialog.preview_lbl._base_pixmap is not None)
+        label = dialog.preview_lbl
+        assert label._loupe_hold_timer is not None
+        # Same hold delay the main window's MagnifierLabel uses (0.5 s by default).
+        assert label._loupe_hold_timer.interval() == QApplication.startDragTime()
+        assert label._overlay_boxes
+        assert label._overlay_draggable == (mode == "single")
+        press = _label_press_point_outside_overlay(label)
+
+        # Left press away from the stamp arms the hold timer without opening the loupe.
+        _send_label_mouse(label, QMouseEvent.Type.MouseButtonPress, press, Qt.MouseButton.LeftButton)
+        assert label._loupe_hold_timer.isActive()
+        assert not label._magnifier_active and not label._is_panning
+
+        # Moving past the drag distance cancels the hold and pans instead.
+        moved = press + QPoint(QApplication.startDragDistance() + 4, 0)
+        _send_label_mouse(label, QMouseEvent.Type.MouseMove, moved, Qt.MouseButton.LeftButton)
+        assert not label._loupe_hold_timer.isActive()
+        assert label._is_panning and not label._magnifier_active
+        _send_label_mouse(label, QMouseEvent.Type.MouseButtonRelease, moved, Qt.MouseButton.NoButton)
+        assert not label._is_panning
+
+        # Pressing again and holding past the timer opens the loupe; release closes it.
+        _send_label_mouse(label, QMouseEvent.Type.MouseButtonPress, press, Qt.MouseButton.LeftButton)
+        assert label._loupe_hold_timer.isActive() and not label._magnifier_active
+        QTest.qWait(label._loupe_hold_timer.interval() + 100)
+        assert label._magnifier_active
+        _send_label_mouse(label, QMouseEvent.Type.MouseButtonRelease, press, Qt.MouseButton.NoButton)
+        assert not label._magnifier_active

@@ -3,15 +3,23 @@ from copy import copy, deepcopy
 import math
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtCore import QEvent, QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QLabel, QSizePolicy, QStyle
+from PyQt6.QtWidgets import QApplication, QLabel, QSizePolicy, QStyle
 
 from locales import trans
 from utils.frame_pixels import BoundedPreviewWorker, preview_label_config
 from utils.validators import LabelAdder, build_label_text
 
 MAX_DEVELOPED_CACHE_BYTES = 512 * 1024 * 1024
+DEFAULT_MAGNIFIER_SIZE = 200.0
+DEFAULT_MAGNIFIER_ZOOM = 2.5
+MIN_MAGNIFIER_SIZE = 100.0
+MAX_MAGNIFIER_SIZE = 400.0
+MIN_MAGNIFIER_ZOOM = 0.5
+MAX_MAGNIFIER_ZOOM = 10.0
+FIT_ZOOM_MIN = 0.5
+FIT_ZOOM_MAX = 5.0
 _LIVE_PREVIEW_WORKERS = set()
 
 
@@ -60,6 +68,16 @@ class LabelPreview(QLabel):
         self._developed_shape = self._developed_dtype = None
         self._fit_worker = self._region_worker = self._labels = self._native_request = None
         self._drag_start = self._placement_drag = None
+        self._press_pos = self._loupe_pos = None
+        self._loupe_active = False
+        self._loupe_size = DEFAULT_MAGNIFIER_SIZE
+        self._loupe_zoom = DEFAULT_MAGNIFIER_ZOOM
+        self._fit_zoom = 1.0
+        self._fit_pan = QPointF(0, 0)
+        self._loupe_hold_timer = QTimer(self)
+        self._loupe_hold_timer.setSingleShot(True)
+        self._loupe_hold_timer.setInterval(QApplication.startDragTime())
+        self._loupe_hold_timer.timeout.connect(self._show_loupe)
         self._status = self.substituted_font = self._fit_error = self._native_error = ""
         self._index = self._generation = self._native_batch = self._native_serial = 0
         self._zoom_mode, self._target = "fit", "input"
@@ -77,6 +95,55 @@ class LabelPreview(QLabel):
         w, h = max(1, self.width() - 8), max(1, self.height() - 8)
         scaled = self._rendered.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         self.setPixmap(scaled)
+
+    def _fit_view_active(self) -> bool:
+        return self._fit_zoom != 1.0 or self._fit_pan != QPointF(0, 0)
+
+    def _base_fit_scale(self) -> float:
+        if self._rendered.isNull():
+            return 1.0
+        w, h = max(1, self.width() - 8), max(1, self.height() - 8)
+        return min(w / self._rendered.width(), h / self._rendered.height())
+
+    def _fit_display_rect(self) -> QRectF:
+        """Rect of the rendered image in the fit view, honoring zoom and pan."""
+        scale = self._base_fit_scale() * self._fit_zoom
+        width, height = self._rendered.width() * scale, self._rendered.height() * scale
+        return QRectF(
+            (self.width() - width) / 2.0 + self._fit_pan.x(),
+            (self.height() - height) / 2.0 + self._fit_pan.y(),
+            width, height,
+        )
+
+    def _clamp_fit_pan(self) -> None:
+        """Bound the pan so at least a quarter of the fit view stays on screen."""
+        if self._rendered.isNull():
+            return
+        widget_w, widget_h = max(1, self.width()), max(1, self.height())
+        scale = self._base_fit_scale() * self._fit_zoom
+        disp_w, disp_h = self._rendered.width() * scale, self._rendered.height() * scale
+        x0, y0 = (widget_w - disp_w) / 2.0, (widget_h - disp_h) / 2.0
+        keep_x, keep_y = min(widget_w, disp_w) * 0.25, min(widget_h, disp_h) * 0.25
+        self._fit_pan = QPointF(
+            max(keep_x - x0 - disp_w, min(self._fit_pan.x(), widget_w - keep_x - x0)),
+            max(keep_y - y0 - disp_h, min(self._fit_pan.y(), widget_h - keep_y - y0)),
+        )
+
+    def _zoom_fit_view(self, angle, anchor):
+        """Zoom the fit view around ``anchor`` in widget coordinates."""
+        steps = max(-100.0, min(angle / 120.0, 100.0))
+        new_zoom = max(FIT_ZOOM_MIN, min(self._fit_zoom * 1.1 ** steps, FIT_ZOOM_MAX))
+        if new_zoom == self._fit_zoom:
+            return
+        rect = self._fit_display_rect()
+        ratio = new_zoom / self._fit_zoom
+        self._fit_zoom = new_zoom
+        self._fit_pan = QPointF(
+            self._fit_pan.x() + anchor.x() - rect.x() - (anchor.x() - rect.x()) * ratio,
+            self._fit_pan.y() + anchor.y() - rect.y() - (anchor.y() - rect.y()) * ratio,
+        )
+        self._clamp_fit_pan()
+        self.update()
 
     def _reset_fit_state(self) -> None:
         self._frame, self._fit_error, self._rendered = None, "", QPixmap()
@@ -102,6 +169,7 @@ class LabelPreview(QLabel):
         self._index, self._linear_dng_metadata = max(0, int(index)), linear_dng_metadata
         if not same:
             self._reset_fit_state()
+            self._fit_zoom, self._fit_pan = 1.0, QPointF(0, 0)
             self._source_key = (shape, dtype, linear_dng_metadata)
             pixels = frame.preview if isinstance(frame, SourceFrame) and frame.preview_is_available else (
                 None if isinstance(frame, SourceFrame) else frame
@@ -168,6 +236,7 @@ class LabelPreview(QLabel):
     def set_zoom_mode(self, mode):
         self.cancel_drag()
         self._zoom_mode, self._pan = mode, (0, 0)
+        self._fit_zoom, self._fit_pan = 1.0, QPointF(0, 0)
         self._show_rendered()
         self._update_cursor()
 
@@ -185,6 +254,7 @@ class LabelPreview(QLabel):
         self._generation += 1
         self._cancel_native()
         self._reset_fit_state()
+        self._fit_zoom, self._fit_pan = 1.0, QPointF(0, 0)
         self._fit_loading = False
         self._source = self._source_key = self._source_shape = None
 
@@ -288,12 +358,19 @@ class LabelPreview(QLabel):
         return self._zoom_mode == "fit" and self._frame is not None and not self._status and self._adder.last_bounds is not None
 
     def _fit_geometry(self, position):
-        pixmap = self.pixmap() if self.placement_available() else QPixmap()
-        if pixmap.isNull():
+        if not self.placement_available():
             return None
-        image_rect = QRectF(QStyle.alignedRect(
-            self.layoutDirection(), self.alignment(), pixmap.deviceIndependentSize().toSize(), self.contentsRect(),
-        ))
+        if self._fit_view_active():
+            if self._rendered.isNull():
+                return None
+            image_rect = self._fit_display_rect()
+        else:
+            pixmap = self.pixmap()
+            if pixmap.isNull():
+                return None
+            image_rect = QRectF(QStyle.alignedRect(
+                self.layoutDirection(), self.alignment(), pixmap.deviceIndependentSize().toSize(), self.contentsRect(),
+            ))
         if not image_rect.contains(position):
             return None
         sx, sy = image_rect.width() / self._rendered.width(), image_rect.height() / self._rendered.height()
@@ -302,7 +379,9 @@ class LabelPreview(QLabel):
         return image_rect if hit.contains(position) else None
 
     def _update_cursor(self, position=None):
-        if self._placement_drag is not None or (position is not None and self._fit_geometry(position) is not None):
+        if self._loupe_active:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif self._placement_drag is not None or (position is not None and self._fit_geometry(position) is not None):
             self.setCursor(Qt.CursorShape.SizeAllCursor)
         elif self._zoom_mode == "actual" and self._frame is not None:
             self.setCursor(Qt.CursorShape.ClosedHandCursor if self._drag_start is not None else Qt.CursorShape.OpenHandCursor)
@@ -310,19 +389,34 @@ class LabelPreview(QLabel):
             self.unsetCursor()
 
     def cancel_drag(self):
+        self._loupe_hold_timer.stop()
+        self._press_pos = None
+        self._loupe_active = False
         self._drag_start = self._placement_drag = None
         self.unsetCursor()
+        self.update()
+
+    def _show_loupe(self) -> None:
+        self._press_pos = None
+        self._loupe_active = True
+        self._update_cursor()
+        self.update()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             pos = event.position()
-            if self._zoom_mode == "actual" and self._frame is not None:
-                self._drag_start = pos
-            elif (image_rect := self._fit_geometry(pos)) is not None:
+            if self._zoom_mode == "fit" and (image_rect := self._fit_geometry(pos)) is not None:
                 cfg = self._adder.config
                 self._placement_drag = (pos, image_rect, cfg.x_location, cfg.y_location)
-            if self._drag_start is not None or self._placement_drag is not None:
                 self._update_cursor(pos)
+                return event.accept()
+            if self._zoom_mode == "actual" and self._frame is not None:
+                self._drag_start = pos
+            if not self._rendered.isNull():
+                self._press_pos = self._loupe_pos = pos
+                self._loupe_hold_timer.start()
+                return event.accept()
+            if self._drag_start is not None:
                 return event.accept()
         super().mousePressEvent(event)
 
@@ -336,11 +430,32 @@ class LabelPreview(QLabel):
             if (nx, ny) != (self._adder.config.x_location, self._adder.config.y_location):
                 self.position_changed.emit(nx, ny)
             return event.accept()
+        if self._loupe_hold_timer.isActive():
+            if event.buttons() & Qt.MouseButton.LeftButton:
+                self._loupe_pos = pos
+                if (pos - self._press_pos).manhattanLength() >= QApplication.startDragDistance():
+                    self._loupe_hold_timer.stop()
+                    self._drag_start = self._press_pos
+                    self._press_pos = None
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            else:
+                self._loupe_hold_timer.stop()
+        if self._loupe_active:
+            self._loupe_pos = pos
+            self.update()
+            return event.accept()
         if self._drag_start is not None:
-            delta, dpr = pos - self._drag_start, self.devicePixelRatioF()
-            self._pan = (self._pan[0] - delta.x() * dpr, self._pan[1] - delta.y() * dpr)
-            self._drag_start = pos
-            self._show_rendered()
+            delta = pos - self._drag_start
+            if self._zoom_mode == "fit":
+                self._fit_pan = QPointF(self._fit_pan.x() + delta.x(), self._fit_pan.y() + delta.y())
+                self._drag_start = pos
+                self._clamp_fit_pan()
+                self.update()
+            else:
+                dpr = self.devicePixelRatioF()
+                self._pan = (self._pan[0] - delta.x() * dpr, self._pan[1] - delta.y() * dpr)
+                self._drag_start = pos
+                self._show_rendered()
             return event.accept()
         self._update_cursor(pos)
         super().mouseMoveEvent(event)
@@ -352,21 +467,89 @@ class LabelPreview(QLabel):
         super().mouseReleaseEvent(event)
 
     def wheelEvent(self, event):  # noqa: N802
+        angle = event.angleDelta().y()
+        if self._loupe_active:
+            if angle != 0:
+                if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+                    steps = max(-100.0, min(angle / 120.0, 100.0))
+                    self._loupe_size = max(MIN_MAGNIFIER_SIZE, min(self._loupe_size * 1.1 ** steps, MAX_MAGNIFIER_SIZE))
+                else:
+                    current = min(max(self._loupe_zoom, MIN_MAGNIFIER_ZOOM), MAX_MAGNIFIER_ZOOM)
+                    self._loupe_zoom = max(MIN_MAGNIFIER_ZOOM, min(
+                        current * 1.2 if angle > 0 else current / 1.2, MAX_MAGNIFIER_ZOOM))
+                self.update()
+                event.accept()
+            return
         config = self._adder.config
         if (
             self._fit_geometry(event.position()) is not None
             and config is not None
-            and event.angleDelta().y() != 0
+            and angle != 0
         ):
             cur = max(1, int(round(float(getattr(config, "font_size", 80)))))
-            delta = 1 if event.angleDelta().y() > 0 else -1
+            delta = 1 if angle > 0 else -1
             step = max(1, round(cur * 0.05))
             new_size = max(1, cur + delta * step)
             if new_size != cur:
                 self.font_size_changed.emit(new_size)
             event.accept()
             return
+        if self._zoom_mode == "fit" and angle != 0 and not self._rendered.isNull():
+            self._zoom_fit_view(angle, event.position())
+            event.accept()
+            return
         super().wheelEvent(event)
+
+    def paintEvent(self, event):
+        if self._zoom_mode == "fit" and self._fit_view_active() and not self._rendered.isNull():
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            source = QRectF(0, 0, self._rendered.width(), self._rendered.height())
+            painter.drawPixmap(self._fit_display_rect(), self._rendered, source)
+            if self._loupe_active:
+                self._paint_loupe(painter)
+            painter.end()
+        else:
+            super().paintEvent(event)
+            if self._loupe_active and not self._rendered.isNull():
+                painter = QPainter(self)
+                self._paint_loupe(painter)
+                painter.end()
+
+    def _paint_loupe(self, painter: QPainter) -> None:
+        """Square press-and-hold magnifier loupe mirroring MagnifierLabel's."""
+        if self._zoom_mode == "actual" and not self._native_pixmap.isNull():
+            dpr = self.devicePixelRatioF()
+            source = self._native_pixmap
+            scale = 1.0 / dpr
+            origin = QPointF((self.width() - source.width() / dpr) / 2.0,
+                             (self.height() - source.height() / dpr) / 2.0)
+        else:
+            source = self._rendered
+            scale = self._base_fit_scale() * self._fit_zoom
+            origin = self._fit_display_rect().topLeft()
+        zoom = min(max(self._loupe_zoom, MIN_MAGNIFIER_ZOOM), MAX_MAGNIFIER_ZOOM)
+        patch = self._loupe_size / (zoom * scale)
+        center = QPointF((self._loupe_pos.x() - origin.x()) / scale, (self._loupe_pos.y() - origin.y()) / scale)
+        src_dpr = source.devicePixelRatioF()
+        src = QRectF((center.x() - patch / 2.0) * src_dpr, (center.y() - patch / 2.0) * src_dpr,
+                     patch * src_dpr, patch * src_dpr)
+        target = QRectF(self._loupe_pos.x() - self._loupe_size / 2.0,
+                        self._loupe_pos.y() - self._loupe_size / 2.0,
+                        self._loupe_size, self._loupe_size)
+        painter.fillRect(target, QColor(24, 24, 24))
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, zoom * scale < 1.0)
+        painter.drawPixmap(target, source, src)
+        painter.setPen(QPen(QColor(255, 255, 255, 220), 2))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(target)
+        text = f"{zoom:.1f}x"
+        font_metrics = painter.fontMetrics()
+        badge = QRectF(target.x() + 4, target.y() + 4,
+                       font_metrics.horizontalAdvance(text) + 12, font_metrics.height() + 2)
+        painter.fillRect(badge, QColor(0, 0, 0, 180))
+        painter.setPen(QColor(255, 255, 255))
+        painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, text)
 
     def set_frame(self, frame) -> None:
         self.set_preview(frame, vars(self._adder.config), self._index)
@@ -473,5 +656,8 @@ class LabelPreview(QLabel):
         return result
 
     def resizeEvent(self, event):  # noqa: N802
+        fit_view = self._fit_view_active()
         super().resizeEvent(event)
+        if fit_view:
+            self._clamp_fit_pan()
         self._show_rendered()
