@@ -972,7 +972,7 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
             budget = ram_budget(probe_memory()) - fixed_bytes
             physical, logical, cpu_limit, _ = cpu_limits()
             cpu_cap = min(physical, logical, int(cpu_limit)) if cpu_limit > 0 else min(physical, logical)
-            workers = max(1, min(8, cpu_cap, len(remaining_starts), budget // per_worker_bytes))
+            workers = max(1, min(6, cpu_cap, len(remaining_starts), budget // per_worker_bytes))
 
         def encode_strip(start):
             with frame_region(image, np.s_[start:start + rows]) as strip:
@@ -990,7 +990,7 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 window = deque()
                 try:
-                    for _ in range(workers):
+                    for _ in range(min(2 * workers, len(remaining_starts))):
                         _check_write_cancelled(should_cancel)
                         window.append(pool.submit(encode_strip, next(starts)))
                     while window:

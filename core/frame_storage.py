@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import weakref
 
 from utils.logging_setup import get_logger
@@ -41,6 +42,9 @@ _READ_ONLY_UPLOADS = os.name != 'nt'
 _READ_AHEAD_PIECE = 256 << 10
 _read_ahead_queue = None
 _read_ahead_lock = threading.Lock()
+_PAGE_RELEASE_BYTES = 32 * 1024 * 1024
+_TRIM_BYTES = 64 * 1024 * 1024
+_trim_lock, _last_trim_at, _released_pages = threading.Lock(), 0.0, 0
 
 def _release_ram(size):
     global _ram_live_bytes
@@ -335,6 +339,7 @@ def scratch_directory(*, separate=False, explicit_directory=_INHERIT_STORAGE):
     finally:
         _scratch.reset(token)
         state.close()
+        trim_working_set()
 
 def capture_scratch():
     return _scratch.get()
@@ -723,11 +728,176 @@ def ram_snapshot_bytes():
     with _ram_lock:
         return _ram_live_bytes
 
+def _backing_mmap(frame):
+    """The mmap object behind ``frame``: an ndarray view/memmap or a raw mmap."""
+    if isinstance(frame, np.ndarray):
+        mapped = _mapped_base(frame)
+        return None if mapped is None else getattr(mapped, '_mmap', None)
+    try:
+        import mmap
+    except ImportError:
+        return None
+    return frame if isinstance(frame, mmap.mmap) else None
+
+def _mapped_frame_bytes(frame):
+    """Mapped byte count of ``frame`` (an ndarray view/memmap or an mmap), else 0."""
+    if isinstance(frame, np.ndarray):
+        root = _mapped_base(frame)
+        return 0 if root is None else root.nbytes
+    try:
+        return frame.size()
+    except (AttributeError, ValueError):
+        return 0
+
+def _releasable_mapping(mapped, frame):
+    """Flush writable mappings first; private copy-on-write pages cannot be reclaimed safely."""
+    mode = getattr(_mapped_base(frame), 'mode', None) if isinstance(frame, np.ndarray) else None
+    if mode == 'c':
+        return False
+    if mode == 'r':
+        return True
+    try:
+        mapped.flush()
+    except (AttributeError, OSError, ValueError):
+        return mode is None
+    return True
+
+def _madvise_dontneed(mapped, frame):
+    """Drop clean POSIX mapped pages with MADV_DONTNEED; the backing file keeps every byte."""
+    try:
+        import mmap
+    except ImportError:
+        return False
+    hint = getattr(mmap, 'MADV_DONTNEED', None)
+    if hint is None:
+        return False
+    advise = getattr(mapped, 'madvise', None)
+    if advise is not None:
+        advise(hint)
+        return True
+    if not isinstance(frame, np.ndarray):
+        return False
+    root = _mapped_base(frame)
+    if root is None:
+        return False
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        madvise = libc.madvise
+        madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        madvise.restype = ctypes.c_int
+        pointer = int(root.__array_interface__['data'][0])
+        page = getattr(mmap, 'ALLOCATIONGRANULARITY', 0) or os.sysconf('SC_PAGE_SIZE')
+        low = pointer - pointer % page
+        high = pointer + root.nbytes + page - 1
+        high -= high % page
+        return madvise(ctypes.c_void_p(low), ctypes.c_size_t(high - low), hint) == 0
+    except (AttributeError, OSError, ValueError):
+        return False
+
+def _hint_windows_pages(mapped, frame):
+    """Best-effort VirtualUnlock hint; pages never locked simply keep their residency."""
+    if not isinstance(frame, np.ndarray):
+        return
+    root = _mapped_base(frame)
+    if root is None:
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        unlock = kernel32.VirtualUnlock
+        unlock.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
+        unlock.restype = ctypes.c_int
+        pointer = int(root.__array_interface__['data'][0])
+        unlock(kernel32.GetCurrentProcess(), ctypes.c_void_p(pointer), ctypes.c_size_t(root.nbytes))
+    except (AttributeError, OSError, ValueError):
+        pass
+
+def _track_released_bytes(size):
+    """Count reclaimed frame bytes and request a throttled working-set trim."""
+    global _released_pages
+    with _trim_lock:
+        _released_pages += size
+        if _released_pages < _TRIM_BYTES:
+            return
+        _released_pages = 0
+    trim_working_set()
+
+def release_frame_pages(frame) -> bool:
+    """Advise the OS that a disk-backed frame's mapped pages can be reclaimed now.
+
+    The backing file keeps every byte and later accesses fault pages back in,
+    so pixel data stays intact. Writable mappings are flushed first; frames
+    without an open disk mapping (plain RAM arrays, closed mmaps) return False.
+    Returns whether the release hint reached the OS.
+    """
+    mapped = _backing_mmap(frame)
+    if mapped is None or mapped.closed:
+        return False
+    try:
+        if not _releasable_mapping(mapped, frame):
+            return False
+        if sys.platform == 'win32':
+            _hint_windows_pages(mapped, frame)
+            _track_released_bytes(_mapped_frame_bytes(frame))
+            return True
+        return _madvise_dontneed(mapped, frame)
+    except (AttributeError, OSError, ValueError, TypeError):
+        return False
+
+def _trim_windows() -> bool:
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    limitless = ctypes.c_size_t(-1)
+    set_size = getattr(kernel32, 'SetProcessWorkingSetSizeEx', None)
+    if set_size is not None:
+        set_size.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_ulong]
+        set_size.restype = wintypes.BOOL
+        return bool(set_size(kernel32.GetCurrentProcess(), limitless, limitless, 0))
+    set_size = kernel32.SetProcessWorkingSetSize
+    set_size.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t]
+    set_size.restype = wintypes.BOOL
+    return bool(set_size(kernel32.GetCurrentProcess(), limitless, limitless))
+
+def _trim_linux() -> bool:
+    import ctypes
+    libc = ctypes.CDLL('libc.so.6')
+    trim = libc.malloc_trim
+    trim.argtypes = [ctypes.c_void_p]
+    trim.restype = ctypes.c_int
+    return bool(trim(0))
+
+def trim_working_set(*, min_interval_s: float = 2.0) -> bool:
+    """Rate-limited request that the OS reclaim this process's idle working-set pages.
+
+    Returns True when a trim ran, False when rate-limited, unsupported, or failed.
+    """
+    global _last_trim_at
+    now = time.monotonic()
+    with _trim_lock:
+        if now - _last_trim_at < min_interval_s:
+            return False
+        _last_trim_at = now
+    try:
+        if sys.platform == 'win32':
+            return _trim_windows()
+        if sys.platform.startswith('linux'):
+            return _trim_linux()
+    except (AttributeError, OSError, ValueError):
+        return False
+    return False
+
 def _release(mapping, key, state):
+    size = _mapped_frame_bytes(mapping)
     try:
         mapping.close()
     finally:
         _release_file(key, state)
+        if size >= _TRIM_BYTES:
+            trim_working_set()
 
 def require_disk_space(size, directory=None):
     """Check a point-in-time estimate, retaining space for the system."""
@@ -854,6 +1024,8 @@ def frame_region(image, key=Ellipsis, *, write=False, writeback=False):
         if write and writeback and os.name == 'nt':
             with contextlib.suppress(AttributeError, OSError, ValueError):
                 mapping._mmap.flush()
+        if not write and mapping.nbytes >= _PAGE_RELEASE_BYTES:
+            release_frame_pages(mapping)
         mapping._mmap.close()
 
 def flush_mapped_frame(image) -> bool:
@@ -1030,7 +1202,12 @@ def describe_frame(image):
             'offset': offset, 'strides': tuple(int(v) for v in image.strides)}
 
 def _close_mapping(mapping):
-    mapping.close()
+    size = _mapped_frame_bytes(mapping)
+    try:
+        mapping.close()
+    finally:
+        if size >= _TRIM_BYTES:
+            trim_working_set()
 
 def _release_mapping(mapping, key):
     _release(mapping, key, None)
