@@ -1,24 +1,74 @@
-"""`openfocus ctl`: command-line client for the GUI control channel."""
+"""`openfocus ctl` and `openfocus gui`: desktop GUI launch and local IPC control client."""
+from __future__ import annotations
+
+import argparse
 import json
+import os
+import subprocess
 import sys
 from typing import List
 
-from core._cli.common import EXIT_ERROR, EXIT_OK, EXIT_USAGE, facade
-
+from core._cli.runtime import EXIT_ERROR, EXIT_OK, EXIT_USAGE, facade
 
 _CTL_BOOL = {"append", "linear_raw", "preview", "include", "cancel", "submit", "async", "force", "confirm"}
-
-
 _CTL_INT = {"index", "depth", "steps", "x", "y", "to_x", "to_y", "delta", "roi_base_index"}
-
-
 _CTL_FLOAT = {"scale"}
-
-
 _CTL_JSON = {"value"}
-
-
 _CTL_ARRAY = {"indices", "folders", "files", "modifiers"}
+
+_CTL_HELP = """usage: openfocus ctl <command> [--key value ...] [--args-json OBJECT]
+                     [--pretty] [--launch] [--wait] [--timeout N]
+       openfocus ctl commands [--pretty]
+       openfocus ctl raw '{"cmd": "...", "args": {...}}'
+
+Drive a running OpenFocus desktop GUI over its local control socket.
+
+built-in subcommands:
+  commands            List all GUI control commands grouped by namespace (no GUI needed)
+  raw <json>          Send a raw protocol JSON object directly
+
+flags:
+  --pretty            Pretty-print JSON response
+  --launch            Start the desktop GUI automatically if not running
+  --wait              Wait for async stack.load / project.open / render.start to finish
+  --timeout N         Socket / completion wait timeout in seconds (default: 60)
+  --args-json OBJECT  Pass structured JSON arguments object
+  --param KEY=VALUE   Pass fusion/registration parameter entry
+
+examples:
+  openfocus ctl ping
+  openfocus ctl commands --pretty
+  openfocus ctl stack.load --folder ./stack --launch --wait
+  openfocus ctl render.start --method openfocus_a --param radius=1 --param smoothing=1 --wait
+  openfocus ctl ui.tree --depth 2 --pretty
+"""
+
+
+def build_ctl_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="openfocus ctl",
+        description="Send one command to a running OpenFocus desktop GUI over local IPC.",
+        add_help=False,
+    )
+    parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON response")
+    parser.add_argument("--launch", action="store_true", help="Launch GUI automatically if not running")
+    parser.add_argument("--wait", action="store_true", help="Wait for async load/render completion")
+    parser.add_argument("--timeout", type=float, default=60.0, metavar="SEC", help="Wait timeout in seconds")
+    parser.add_argument("--json", action="store_true", help="JSON output (always on for ctl)")
+    return parser
+
+
+def build_gui_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="openfocus gui",
+        description="Launch the OpenFocus desktop application (detached or with --control).",
+    )
+    parser.add_argument("--control", action="store_true",
+                        help="Wait until the local control socket is ready and print JSON connection info")
+    parser.add_argument("--socket", "--control-socket", dest="socket", default=None, metavar="NAME",
+                        help="Explicit control socket name (implies --control)")
+    parser.add_argument("paths", nargs="*", metavar="PATH", help="Optional files or folders to open")
+    return parser
 
 
 def _coerce_json(raw: str):
@@ -151,11 +201,30 @@ def _wait_ctl_completion(command: str, response: dict, timeout: float) -> dict:
     return reply
 
 
+def _ctl_commands_payload() -> dict:
+    from core.control.protocol import COMMANDS, SCHEMA
+
+    grouped: dict[str, list[str]] = {}
+    for cmd in COMMANDS:
+        ns = cmd.split(".", 1)[0] if "." in cmd else "core"
+        grouped.setdefault(ns, []).append(cmd)
+    return {
+        "schema": SCHEMA,
+        "ok": True,
+        "count": len(COMMANDS),
+        "namespaces": grouped,
+        "commands": list(COMMANDS),
+    }
+
+
 def _run_ctl(argv: List[str]) -> int:
     """Send one command to the running GUI and print its JSON response."""
     from core.control.client import launch_gui, request
     from core.control.protocol import ControlError, error_response
 
+    if argv and argv[0] in ("-h", "--help", "help"):
+        facade()._say(_CTL_HELP.rstrip())
+        return EXIT_OK
     try:
         flags, tokens = _extract_ctl_flags(argv)
     except (TypeError, ValueError) as exc:
@@ -163,9 +232,12 @@ def _run_ctl(argv: List[str]) -> int:
         return EXIT_USAGE
     if not tokens:
         facade()._say("usage: openfocus ctl <command> [--key value ...] [--args-json OBJECT] "
-              "[--pretty] [--launch] [--wait] [--timeout N]", file=sys.stderr)
+              "[--pretty] [--launch] [--wait] [--timeout N] (use `openfocus ctl --help` for details)", file=sys.stderr)
         return EXIT_USAGE
     command, rest = tokens[0], tokens[1:]
+    if command == "commands":
+        facade()._say(json.dumps(_ctl_commands_payload(), ensure_ascii=False, indent=2 if flags["pretty"] else None))
+        return EXIT_OK
     try:
         if command == "raw":
             if len(rest) != 1:
@@ -203,3 +275,54 @@ def _run_ctl(argv: List[str]) -> int:
             response = error_response("0", error)
     facade()._say(json.dumps(response, ensure_ascii=False, indent=2 if flags["pretty"] else None))
     return EXIT_OK if response.get("ok") else EXIT_ERROR
+
+
+def _spawn_detached(command: list, cwd: str) -> subprocess.Popen:
+    creation = (0x00000008 | 0x00000200) if sys.platform == "win32" else 0
+    return subprocess.Popen(
+        command, cwd=cwd, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=creation, start_new_session=sys.platform != "win32",
+    )
+
+
+def _run_gui(argv: List[str]) -> int:
+    """Launch the desktop app; its control channel starts automatically."""
+    parser = build_gui_parser()
+    try:
+        parsed = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else EXIT_USAGE
+
+    paths = [os.path.abspath(os.path.expanduser(p)) for p in parsed.paths]
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if parsed.control or parsed.socket:
+        from core.control.client import launch_gui
+        from core.control.protocol import ControlError, discovery_path
+        try:
+            payload = launch_gui(parsed.socket, paths=paths)
+        except ControlError as exc:
+            facade()._say(f"error: {exc.message}", file=sys.stderr)
+            if exc.hint:
+                facade()._say(exc.hint, file=sys.stderr)
+            return EXIT_ERROR
+        except Exception as exc:
+            facade()._say(f"error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+        facade()._say(json.dumps({
+            "ready": True, "socket": payload["socket"], "pid": payload["pid"],
+            "version": payload["version"], "discovery": str(discovery_path()),
+        }, ensure_ascii=False))
+        return EXIT_OK
+    if getattr(sys, "frozen", False):
+        command, spawn_cwd = [sys.executable, *paths], os.path.dirname(os.path.abspath(sys.executable))
+    else:
+        entry = os.path.join(root, "main.py")
+        if not os.path.isfile(entry):
+            facade()._say("error: this install does not ship the desktop app (no main.py); "
+                  "use the desktop build or a source checkout", file=sys.stderr)
+            return EXIT_ERROR
+        command, spawn_cwd = [sys.executable, entry, *paths], root
+    process = facade()._spawn_detached(command, spawn_cwd)
+    facade()._say(json.dumps({"launched": True, "pid": process.pid}, ensure_ascii=False))
+    return EXIT_OK

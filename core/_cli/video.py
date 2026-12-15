@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from core.algorithms import get_registration
 from core.cli_i18n import Message
 from core._cli.background import _resolve_scale_cfg, _resolve_watermark_cfg
-from core._cli.common import _export_telemetry, facade
+from core._cli.runtime import _export_telemetry, facade
 from utils import performance_profile
 from utils.logging_setup import get_logger
 

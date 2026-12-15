@@ -22,7 +22,7 @@ Prose pipeline walkthrough: [ARCHITECTURE.md](ARCHITECTURE.md) - feature-to-file
 | Output listing & export | `controllers/output_manager.py`, `controllers/export_manager.py` | - |
 | Live preview engine | `core/live_preview.py` | OF-ARCH-006 |
 | Agent control channel | `core/control/protocol.py` (+ `core/control/server.py`, `core/control/client.py`) | OF-CTRL-001 |
-| Headless CLI | `core/cli.py` | - |
+| Headless & unified CLI (`fuse`/`batch`/`preview`/`inspect`/`video`/`doctor`/`ctl`) | `core/cli.py` + `core/_cli/` | OF-ARCH-007 |
 | i18n tables (12 locales) | `locales/` | OF-UI-002 |
 | Theme tokens & styles | `utils/design_tokens.py`, `ui/styles.py` | OF-UI-001 |
 | Desktop shell & entry point | `main.py`, `ui/` | OF-CONC-001 |

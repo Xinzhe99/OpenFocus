@@ -1,26 +1,31 @@
-"""Run driver: usage validation, summary emission and the parsed run pipeline."""
+"""Run driver: usage validation, summary emission, subcommand runners and parsed pipeline."""
+import datetime
 import json
 import os
 import sys
 import time
-from typing import Optional
+from typing import List, Optional
 
 from constants import app_display_version
-from core.cli_i18n import Message
+from core.algorithms import get_fusion
+from core.cli_i18n import Message, selected_language
 from core._cli.args import (_cli_feature, _merge_override_args, _require_fusion_opt_in,
                             _resolve_algorithm_arguments, _validate_execution_args)
 from core._cli.background import _apply_background_stage, _background_summary
-from core._cli.common import (EXIT_ERROR, EXIT_OK, EXIT_USAGE, VALID_FORMATS,
-                              _machine_event, _record_telemetry, facade)
 from core._cli.inputs import (_cli_raw_develop_settings, _filter_companion_jpegs,
-                              folder_args_mask_conflict)
-from core._cli.loading import _load_and_fuse_still
+                              _load_and_fuse_still, folder_args_mask_conflict)
 from core._cli.outputs import (_background_out_paths, _depth_out_path, _first_duplicate,
                                _first_input_overlap, _output_over_inputs,
                                _profile_destination, _run_outputs, _single_inputs,
-                               _validate_alignment_report_path, _write_alignment_report)
-from core._cli.review import _suggest_duplicates
-from core._cli.save import _write_stack_outputs
+                               _validate_alignment_report_path, _write_alignment_report,
+                               _write_stack_outputs)
+from core._cli.runtime import (EXIT_ERROR, EXIT_OK, EXIT_USAGE, VALID_FORMATS,
+                               _machine_event, _record_telemetry, argv_wants_stdout_json,
+                               emit_json, emit_json_error, facade, json_file_destination,
+                               wants_stdout_json)
+from core._cli.spec import (OVERRIDE_KEYS as _OVERRIDE_KEYS, base_namespace,
+                            build_batch_parser, build_fuse_parser, build_video_parser)
+from core._cli.tools import _suggest_duplicates
 from core._cli.video import (_require_video_encoder, _save_stack_video,
                              _validate_video_args, _video_directory)
 from utils import performance_profile
@@ -40,19 +45,6 @@ def _cli_performance_report(args, profile, outcome):
         report['runtime'].update(cpu_facts(getattr(args, 'resource_preference', 'balanced')))
         args._performance_report = report
     return report
-
-
-_OVERRIDE_KEYS = frozenset({
-    "method", "align", "kernel", "ai_mode", "base_frame", "sort", "frame_order",
-    "exposure_match", "exposure_match_rgb", "auto_defect_repair", "exposure_reference_frame",
-    "sharpen_output", "sharpen_strength", "cpu", "threads", "batch_size", "downscale",
-    "tile_size", "tile_overlap", "align_shift_limit", "resource_preference",
-    "fusion_parameters", "registration_parameters", "auto_background", "background_mode",
-    "keep_soft_parts", "watermark", "watermark_opacity", "watermark_size",
-    "watermark_color", "watermark_angle", "watermark_density", "watermark_copyright",
-    "watermark_font", "prefer_raw", "raw_wb", "raw_exposure", "raw_demosaic",
-    "raw_highlights", "raw_color_space",
-})
 
 
 def _usage_fail(args, message):
@@ -169,7 +161,7 @@ def _validate_native_cli(args, batch_mode: bool) -> Optional[int]:
             if batch_mode:
                 facade()._validate_native_paths(paths)
         facade()._validate_native_paths(all_paths)
-        destinations = [args.json, args.alignment_report, _profile_destination(args)]
+        destinations = [json_file_destination(args), args.alignment_report, _profile_destination(args)]
         if batch_mode:
             destinations.extend(os.path.join(args.output_dir,
                 (os.path.basename(os.path.abspath(folder)) or "stack") + args._batch_ext)
@@ -207,8 +199,9 @@ def _make_summary_emitter(args):
         nonlocal allowed, plan
         if not args.json:
             return
-        _validate(planned, candidates, keys, identities)
-        plan = (planned, candidates, keys, identities)
+        if not wants_stdout_json(args):
+            _validate(planned, candidates, keys, identities)
+            plan = (planned, candidates, keys, identities)
         allowed = True
 
     def emit(payload: dict) -> None:
@@ -222,6 +215,10 @@ def _make_summary_emitter(args):
                     args, profile, 'failed' if 'error' in payload else 'completed')}
             except Exception as exc:
                 facade()._say(f"warning: --profile-performance: {exc}", file=sys.stderr)
+        if wants_stdout_json(args):
+            args._json_emitted = True
+            emit_json({"ok": "error" not in payload, **payload}, pretty=not getattr(args, "json_progress", False))
+            return
         try:
             content = json.dumps(payload, ensure_ascii=False, indent=2)
 
@@ -237,6 +234,7 @@ def _make_summary_emitter(args):
                     raise
 
             facade()._replace_text_file(args.json, content, ".openfocus_summary_", before_replace)
+            args._json_emitted = True
         except Exception as exc:
             facade()._say(f"warning: --json: {exc}", file=sys.stderr)
 
@@ -347,6 +345,8 @@ def _run_cli_parsed(args) -> int:
                     facade()._say(f"[dry-run]   {p}")
                 summary = {"mode": "single", "dry_run": True, "method": args.method, "align": args.align,
                            "frames": len(paths), "input": args.input, "output": args.output}
+                if getattr(args, "_subcommand", None) or wants_stdout_json(args):
+                    summary["fusion_parameters"] = dict(getattr(args, "_fusion_parameters", {}))
                 if args.video_out:
                     facade()._say(f"[dry-run] video={args.video_out} source={args.video_source or 'original'}")
                     summary["video_out"] = args.video_out
@@ -408,6 +408,8 @@ def _run_cli_parsed(args) -> int:
             })
         summary = {"mode": "single", "method": args.method, "align": args.align,
                    "frames": len(paths), "input": args.input, "output": args.output, "outputs": outputs}
+        if getattr(args, "_subcommand", None) or wants_stdout_json(args):
+            summary["fusion_parameters"] = dict(getattr(args, "_fusion_parameters", {}))
         if args.video_out:
             outputs.append(args.video_out)
             summary["video_out"] = args.video_out
@@ -442,3 +444,69 @@ def _run_cli_parsed(args) -> int:
         if args.json_progress:
             _progress(event="error", code="processing_error", message=str(exc))
         return EXIT_ERROR
+
+
+def _default_fuse_output_path(ns) -> str:
+    from core.filename_template import build_default_output_filename
+
+    _resolve_algorithm_arguments(ns)
+    spec = get_fusion(ns.method)
+    ext = ".dng" if getattr(ns, "native_raw", False) else ".png"
+    stem = build_default_output_filename(
+        datetime.datetime.now(), spec.file_tag,
+        method_id=spec.id, fusion_params=getattr(ns, "_fusion_parameters", {}),
+    )
+    candidate = os.path.abspath(stem + ext)
+    if not os.path.exists(candidate):
+        return candidate
+    for idx in range(2, 1000):
+        numbered = os.path.abspath(f"{stem}_{idx}{ext}")
+        if not os.path.exists(numbered):
+            return numbered
+    return candidate
+
+
+def _run_subcommand_pipeline(subcommand: str, parser, argv: List[str], *, auto_output: bool = False) -> int:
+    try:
+        parsed = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else EXIT_USAGE
+    inputs = list(getattr(parsed, "inputs", ()) or ()) + list(getattr(parsed, "flagged_input", ()) or ())
+    if not inputs:
+        msg = f"openfocus {subcommand}: at least one INPUT path is required"
+        if wants_stdout_json(parsed):
+            emit_json_error(msg, exit_code=EXIT_USAGE, command=subcommand)
+        else:
+            facade()._say(f"error: {msg}", file=sys.stderr)
+        return EXIT_USAGE
+    ns = base_namespace(selected_language(argv))
+    ns._subcommand = subcommand
+    ns.input = inputs
+    for key, val in vars(parsed).items():
+        if key not in ("inputs", "flagged_input") and hasattr(ns, key):
+            setattr(ns, key, val)
+    if auto_output and not ns.output:
+        try:
+            ns.output = _default_fuse_output_path(ns)
+        except ValueError as exc:
+            if wants_stdout_json(parsed):
+                emit_json_error(str(exc), exit_code=EXIT_USAGE, command=subcommand)
+            else:
+                facade().print_error(ns, exc)
+            return EXIT_USAGE
+    return facade()._run_with_logging([subcommand, *argv], parsed_args=ns)
+
+
+def _run_fuse_command(argv: List[str]) -> int:
+    parser = build_fuse_parser(selected_language(argv), json_errors=argv_wants_stdout_json(argv))
+    return _run_subcommand_pipeline("fuse", parser, argv, auto_output=True)
+
+
+def _run_batch_command(argv: List[str]) -> int:
+    parser = build_batch_parser(selected_language(argv), json_errors=argv_wants_stdout_json(argv))
+    return _run_subcommand_pipeline("batch", parser, argv)
+
+
+def _run_video_command(argv: List[str]) -> int:
+    parser = build_video_parser(selected_language(argv), json_errors=argv_wants_stdout_json(argv))
+    return _run_subcommand_pipeline("video", parser, argv)

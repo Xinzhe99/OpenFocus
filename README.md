@@ -256,16 +256,14 @@ Install the headless CLI on Windows, macOS, or Linux:
 
 ```bash
 pip install openfocus
-openfocus -i ./stack_folder -o ./result/fused.png
+openfocus inspect ./stack_folder                  # check frames, bit depth & RAM estimate
+openfocus preview ./stack_folder -m openfocus_a -r 1 -s 1   # fast proxy preview
+openfocus fuse ./stack_folder -m openfocus_a -r 1 -s 1      # full-res (auto-aligned & named)
+openfocus batch ./stackA ./stackB -d ./results --resume     # batch folders
+openfocus doctor --json                                     # hardware & C++17 kernel check
 ```
 
-Run unattended Auto Background cleanup while keeping the original fusion and missing-data map:
-
-```bash
-openfocus -i ./stack_folder -o ./result/fused.tif --auto-background auto --save-stacked --missing-data-map
-```
-
-Folder inputs use EXIF focus steps when available and fall back to natural filename order (override with `--frame-order name`). See the [CLI manual](./docs/USER_MANUAL_EN.md#14-command-line-interface).
+Legacy flat syntax (`openfocus -i ./stack_folder -o ./result/fused.png`) stays 100% supported. Pass bare `--json` to any subcommand for structured JSON stdout output (human- and agent-ready). See the [CLI Guide](./docs/CLI.md) and [User Manual](./docs/USER_MANUAL_EN.md#14-command-line-interface).
 
 <a id="community"></a>
 ## Community &amp; Support

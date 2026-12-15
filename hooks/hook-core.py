@@ -20,7 +20,12 @@ def _exports():
     raise RuntimeError('core/__init__.py no longer defines _EXPORTS')
 
 
-hiddenimports = _exports() | {
+def _cli_modules():
+    cli_dir = _package / '_cli'
+    return {f'core._cli.{p.stem}' for p in cli_dir.glob('*.py') if p.stem != '__init__'} | {'core._cli'}
+
+
+hiddenimports = _exports() | _cli_modules() | {
     'core.stack_video_export',
     'core.html_animation_export',
     # Resolved through lazy string loaders / facades; static analysis cannot see them.
@@ -35,6 +40,7 @@ hiddenimports = _exports() | {
     'core.frame_resolution_cache',
     'core.image_loader',
     'core.multi_focus_fusion',
+    'utils.logging_setup',
 }
 if any(_package.glob('_openfocus_native*.pyd')) or any(_package.glob('_openfocus_native*.so')):
     hiddenimports.add('core._openfocus_native')

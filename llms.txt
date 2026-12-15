@@ -14,6 +14,7 @@ OpenFocus includes 11 fusion methods (classical OpenFocus A/B/C, Guided Filter, 
 ## Documentation
 
 - [English user manual and CLI reference](https://raw.githubusercontent.com/Xinzhe99/OpenFocus/main/docs/USER_MANUAL_EN.md)
+- [Unified CLI guide (human & agent reference)](https://raw.githubusercontent.com/Xinzhe99/OpenFocus/main/docs/CLI.md)
 - [简体中文用户手册](https://raw.githubusercontent.com/Xinzhe99/OpenFocus/main/docs/USER_MANUAL_ZH.md)
 - [Fusion methods](https://raw.githubusercontent.com/Xinzhe99/OpenFocus/main/docs/FUSION_METHODS.md)
 - [Privacy policy](https://openfocus.top/privacy/)
