@@ -311,8 +311,8 @@ class TestFusionMethodsAndParameters:
         assert np.all(hist > 0.05)
 
     def test_openfocus_a_radius_and_smoothing_sensitivity(self, session: LivePreviewSession):
-        r1 = session.render(LivePreviewRequest(method="openfocus_a", radius=2, smoothing=0.0))
-        r2 = session.render(LivePreviewRequest(method="openfocus_a", radius=24, smoothing=0.0))
+        r1 = session.render(LivePreviewRequest(method="openfocus_a", radius=2, smoothing=1.0))
+        r2 = session.render(LivePreviewRequest(method="openfocus_a", radius=24, smoothing=1.0))
         r3 = session.render(LivePreviewRequest(method="openfocus_a", radius=24, smoothing=8.0))
         assert not np.array_equal(r1.image_bgr, r2.image_bgr)
         # Smoothing box-filters the OpenFocus A focus response during live preview.
@@ -329,7 +329,7 @@ class TestFusionMethodsAndParameters:
         assert not np.array_equal(diff_smooth.image_bgr, diff_feather.image_bgr)
 
     def test_openfocus_c_smoothing_sensitivity(self, session: LivePreviewSession):
-        c0 = session.render(LivePreviewRequest(method="openfocus_c", smoothing=0.0))
+        c0 = session.render(LivePreviewRequest(method="openfocus_c", smoothing=1.0))
         c1 = session.render(LivePreviewRequest(method="openfocus_c", smoothing=12.0))
         assert not np.array_equal(c0.image_bgr, c1.image_bgr)
 

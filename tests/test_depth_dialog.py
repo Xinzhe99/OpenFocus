@@ -380,10 +380,10 @@ def test_openfocus_depth_smoothing_edit_changes_measurement(
     frames = _openfocus_transition_frames()
     # Compile both the guided filter and the estimator's row kernels before
     # the first click starts the bounded wait for the Qt worker to publish.
-    compute_focus_index(frames, method, {control: 0}, thread_count=1)
+    compute_focus_index(frames, method, {control: 1}, thread_count=1)
     dialog, _ = depth_dialog(method, frames)
     editor = dialog.fusion_parameter_panel.editors[control]
-    editor.setValue(0)
+    editor.setValue(1)
     _click_and_finish(qapp, dialog)
     unsmoothed = dialog._index01.copy()
     editor.setValue(8)

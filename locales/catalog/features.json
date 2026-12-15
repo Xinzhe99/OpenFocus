@@ -2927,7 +2927,7 @@
   "watch_templates": {
     "en": {
       "output_template_label": "Filename template",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Optional dynamic template. Click tokens below to insert; leave empty for the default naming.",
       "output_template_tokens_label": "Insert token",
       "output_template_clear": "Reset",
@@ -3006,7 +3006,7 @@
     },
     "zh": {
       "output_template_label": "文件名模板",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "可选动态命名模板。点击下方标签插入占位符；留空则使用默认命名。",
       "output_template_tokens_label": "插入标签",
       "output_template_clear": "重置",
@@ -3085,7 +3085,7 @@
     },
     "ja": {
       "output_template_label": "ファイル名テンプレート",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "任意の動的テンプレート。下のトークンをクリックして挿入します。空欄時は既定の命名を使用します。",
       "output_template_tokens_label": "トークン挿入",
       "output_template_clear": "リセット",
@@ -3164,7 +3164,7 @@
     },
     "es": {
       "output_template_label": "Plantilla de nombre",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Plantilla dinámica opcional. Haz clic en los tokens para insertarlos; déjalo vacío para el nombre predeterminado.",
       "output_template_tokens_label": "Insertar token",
       "output_template_clear": "Restablecer",
@@ -3243,7 +3243,7 @@
     },
     "de": {
       "output_template_label": "Dateinamensvorlage",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Optionale dynamische Vorlage. Tokens unten anklicken; leer lassen für Standardnamen.",
       "output_template_tokens_label": "Token einfügen",
       "output_template_clear": "Zurücksetzen",
@@ -3322,7 +3322,7 @@
     },
     "fr": {
       "output_template_label": "Modèle de nom",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Modèle dynamique facultatif. Cliquez sur un jeton ci-dessous pour l'insérer ; laissez vide pour le nom par défaut.",
       "output_template_tokens_label": "Insérer un jeton",
       "output_template_clear": "Réinitialiser",
@@ -3401,7 +3401,7 @@
     },
     "ru": {
       "output_template_label": "Шаблон имени файла",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Необязательный динамический шаблон. Нажмите на тег ниже для вставки; пустое поле использует имя по умолчанию.",
       "output_template_tokens_label": "Вставить тег",
       "output_template_clear": "Сбросить",
@@ -3480,7 +3480,7 @@
     },
     "ko": {
       "output_template_label": "파일 이름 템플릿",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "선택적 동적 템플릿입니다. 아래 토큰을 클릭해 삽입하며, 비워 두면 기본 이름을 사용합니다.",
       "output_template_tokens_label": "토큰 삽입",
       "output_template_clear": "초기화",
@@ -3559,7 +3559,7 @@
     },
     "pt": {
       "output_template_label": "Modelo de nome",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Modelo dinâmico opcional. Clique nos tokens abaixo para inserir; deixe vazio para o padrão.",
       "output_template_tokens_label": "Inserir token",
       "output_template_clear": "Redefinir",
@@ -3638,7 +3638,7 @@
     },
     "it": {
       "output_template_label": "Modello nome file",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Modello dinamico opzionale. Fai clic sui token in basso per inserirli; lascia vuoto per il nome predefinito.",
       "output_template_tokens_label": "Inserisci token",
       "output_template_clear": "Ripristina",
@@ -3717,7 +3717,7 @@
     },
     "nl": {
       "output_template_label": "Bestandsnaamsjabloon",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Optioneel dynamisch sjabloon. Klik hieronder op tokens om in te voegen; laat leeg voor de standaardnaam.",
       "output_template_tokens_label": "Token invoegen",
       "output_template_clear": "Herstellen",
@@ -3796,7 +3796,7 @@
     },
     "pl": {
       "output_template_label": "Szablon nazwy pliku",
-      "output_template_placeholder": "OpenFocus_[DATE]_[TIME]_[METHOD]_[ALIGN]",
+      "output_template_placeholder": "[DATE]_[TIME]_[METHOD]_[PARAMS]",
       "output_template_hint": "Opcjonalny szablon dynamiczny. Kliknij znaczniki poniżej, aby wstawić; pozostaw puste dla nazwy domyślnej.",
       "output_template_tokens_label": "Wstaw znacznik",
       "output_template_clear": "Resetuj",

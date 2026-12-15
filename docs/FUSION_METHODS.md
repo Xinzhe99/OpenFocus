@@ -7,8 +7,8 @@ in Advanced Settings or `--experimental` in the CLI. StackMFF V1/V2/V3 require
 
 | Method | Approach | Main controls |
 |---|---|---|
-| A | Uses the Burt-pyramid focus response and blends low-detail backgrounds. | Radius and smoothing; smoothing currently has no effect |
-| B | Blends neighboring frames according to a smoothed depth map. | Radius, smoothing and feather |
+| A | Uses the Burt-pyramid focus response and blends low-detail backgrounds. | Radius and smoothing |
+| B | Blends neighboring frames according to a smoothed depth map. | Radius and smoothing (`feather` defaults to 3 in CLI and recipes) |
 | C | Combines focus information across image pyramid levels. | Smoothing; no radius control |
 
 The defaults are R8/S4 for A, R8/S4/F3 for B and S4 for C. Set these on the
@@ -18,8 +18,8 @@ command line with, for example, `--method openfocus_b --param radius=8
 multiplying it by 0.24 and 0.6 respectively. Saved explicit settings migrate
 to the new units; older B settings retain F0.
 
-Desktop smoothing controls show whole levels from 0–8 for A, 0–34 for B and
-0–14 for C. Each plus or minus click moves one level from the displayed value.
+Desktop smoothing controls show whole levels from 1–8 for A, 1–34 for B and
+1–14 for C. Each plus or minus click moves one level from the displayed value.
 When a project, recipe or saved setting contains a fractional level, the field
 shows the nearest whole level. Its tooltip gives the exact saved value, which
 OpenFocus keeps for rendering and saving until you edit smoothing itself.

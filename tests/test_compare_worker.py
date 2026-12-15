@@ -131,7 +131,7 @@ def test_comparison_retains_merger_focus_only_for_full_results(monkeypatch, roi_
 
     monkeypatch.setattr(MultiFocusFusion, 'fuse', observe)
     method = 'openfocus_b'
-    worker = PreviewWorker(frames, [method], {method: {'smoothing': 0}},
+    worker = PreviewWorker(frames, [method], {method: {'smoothing': 1}},
                            {'use_gpu': False, 'thread_count': 1, 'sort_mode': 'desc'},
                            (20, 20, 20, 20), roi_only=roi_only, aligned=aligned)
     results, errors, _ = _run(worker)
@@ -147,7 +147,7 @@ def test_comparison_retains_merger_focus_only_for_full_results(monkeypatch, roi_
     assert not depth['index'].flags.writeable
     assert depth['valid_rect'] == (0, 0, 112, 80)
     assert depth['reverse_order'] is True
-    assert depth['parameters']['smoothing'] == 0
+    assert depth['parameters']['smoothing'] == 1
     if aligned:
         valid = np.zeros((80, 112), dtype=bool)
         valid[4:, 5:] = True
@@ -235,9 +235,9 @@ def test_own_method_settings_and_configuration_snapshot():
     frames = _stack()
     methods = ["openfocus_a", "openfocus_b", "openfocus_c"]
     own = {
-        "openfocus_a": {"radius": 1, "smoothing": 0.0},
-        "openfocus_b": {"radius": 2, "smoothing": 0.0},
-        'openfocus_c': {'smoothing': 0.0},
+        "openfocus_a": {"radius": 1, "smoothing": 1.0},
+        "openfocus_b": {"radius": 2, "smoothing": 1.0},
+        'openfocus_c': {'smoothing': 1.0},
     }
     shared = {"kernel_size": 31, "blend_smoothing": 8.0,
               "depth_smoothing": 8.0, "tile_enabled": False}
@@ -249,9 +249,9 @@ def test_own_method_settings_and_configuration_snapshot():
     assert errors == []
     assert [row[0] for row in results] == ["openfocus_a", "openfocus_b", "openfocus_c"]
     for (method, result, _), settings in zip(results, [
-        {"radius": 1, "smoothing": 0.0},
-        {"radius": 2, "smoothing": 0.0},
-        {"smoothing": 0.0},
+        {"radius": 1, "smoothing": 1.0},
+        {"radius": 2, "smoothing": 1.0},
+        {"smoothing": 1.0},
     ]):
         np.testing.assert_array_equal(result, _expected(frames, method, **settings))
 

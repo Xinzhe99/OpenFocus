@@ -205,7 +205,7 @@ class LivePreviewRequest:
             raise ValueError(f"Unsupported live preview method {self.method!r}; expected one of {supported}")
         spec_by_key = {p.key: p for p in get_fusion(self.method).parameters}
         supplied = dict(self.parameters) if self.parameters is not None else {}
-        legacy_specs = (("radius", 1, 50, True, 8), ("smoothing", 0.0, 34.0, False, 4.0), ("feather", 0, 10, True, 3))
+        legacy_specs = (("radius", 1, 50, True, 8), ("smoothing", 1.0, 34.0, False, 4.0), ("feather", 0, 10, True, 3))
         for key, lo, hi, is_int, _ in legacy_specs:
             if (explicit := getattr(self, key)) is None:
                 continue

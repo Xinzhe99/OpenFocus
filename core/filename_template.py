@@ -12,7 +12,7 @@ TEMPLATE_TOKENS: tuple[str, ...] = (
     "[SOURCE_FILE_NAME]", "[FIRST_FILE]", "[LAST_FILE]", "[FOLDER]", "[METHOD]", "[ALIGN]",
     "[FRAMES]", "[DATE]", "[TIME]", "[WIDTH]", "[HEIGHT]", "[RADIUS]", "[SMOOTHING]", "[PARAMS]",
 )
-DEFAULT_FILENAME_TEMPLATE = "OpenFocus_[DATE]_[TIME]_[METHOD]_[PARAMS]_[ALIGN]"
+DEFAULT_FILENAME_TEMPLATE = "[DATE]_[TIME]_[METHOD]_[PARAMS]"
 
 _TOKEN_PATTERN = re.compile(r"\[([A-Za-z0-9_]+)\]")
 _ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -115,17 +115,18 @@ def format_fusion_params_tag(method_id: Any, fusion_params: Mapping[str, Any] | 
 def build_default_output_filename(
     now: datetime.datetime,
     method_tag: str,
-    align_tag: str,
+    align_tag: str = "",
     *,
     method_id: str = "",
     fusion_params: Mapping[str, Any] | None = None,
 ) -> str:
-    """Default export stem ``OpenFocus_<date>_<time>_<method>[_<params>]_<align>``."""
+    """Default export stem ``<date>_<time>_<method>[_<params>]``."""
+    del align_tag
     stamp = now.strftime("%Y%m%d_%H%M%S")
     params_tag = format_fusion_params_tag(method_id, fusion_params)
     if params_tag:
-        return f"OpenFocus_{stamp}_{method_tag}_{params_tag}_{align_tag}"
-    return f"OpenFocus_{stamp}_{method_tag}_{align_tag}"
+        return f"{stamp}_{method_tag}_{params_tag}"
+    return f"{stamp}_{method_tag}"
 
 
 def _resolve_token_values(context: Mapping[str, Any] | None) -> dict[str, str]:

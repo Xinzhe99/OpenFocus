@@ -641,10 +641,10 @@ def test_render_all_names_outputs_after_the_method_used(server, stack_frames, mo
     for output, method, tag in zip(outputs, ('openfocus_b', 'openfocus_a'), ('OpenFocusB', 'OpenFocusA')):
         name = output['label']
         params_tag = format_fusion_params_tag(method, window.fusion_parameters_for(method))
-        stem = rf'Trial_OpenFocus_\d{{8}}_\d{{6}}_{tag}'
+        stem = rf'Trial_\d{{8}}_\d{{6}}_{tag}'
         if params_tag:
             stem += '_' + re.escape(params_tag)
-        assert re.fullmatch(stem + '_NoAlign', name)
+        assert re.fullmatch(stem, name)
         assert window.output_list.item(output['index']).text() == name
         call(server, 'output.select', index=output['index'])
         _, filename = window.export_manager.selected_output()
