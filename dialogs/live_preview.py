@@ -671,7 +671,7 @@ class _ParamSliderRow(QWidget):
         super().__init__(parent)
         self._minimum, self._maximum = int(minimum), int(maximum)
         root, header = make_vbox(self, margins=0, spacing=2), make_hbox(margins=0, spacing=6)
-        self.label = QLabel(label_text, self)
+        self.label = QLabel(self)
         self.spin = StepperSpinBox(self, minimum=minimum, maximum=maximum, step=1, decimals=0, value=value)
         self.spin.setFixedWidth(74)
         header.addWidget(self.label, 1)
@@ -683,7 +683,7 @@ class _ParamSliderRow(QWidget):
         self.slider.setPageStep(max(1, (maximum - minimum) // 10))
         self.slider.setValue(value)
         root.addWidget(self.slider)
-        self._set_accessible_names(label_text)
+        self.set_label(label_text)
         self.slider.valueChanged.connect(lambda v: self._sync_changed(self.spin, int(v)))
         self.spin.valueChanged.connect(lambda v: self._sync_changed(self.slider, int(round(v))))
 
@@ -1118,7 +1118,7 @@ class LivePreviewDialog(QDialog):
 
         params_card, params_lay, self.lbl_params_title = self._make_card(trans.t("live_preview_section_params"))
         self.row_radius = self._add_param_slider(params_card, params_lay, "radius", "label_of_radius", 1, 50, 8, int)
-        self.row_smoothing = self._add_param_slider(params_card, params_lay, "smoothing", "label_of_smoothing", 0, 34, 4, float)
+        self.row_smoothing = self._add_param_slider(params_card, params_lay, "smoothing", "label_of_smoothing", 1, 34, 4, float)
         self.row_feather = self._add_param_slider(params_card, params_lay, "feather", "label_of_feather", 0, 10, 3, int)
         self.generic_params_panel = AlgorithmParameterPanel(params_card)
         self.generic_params_panel.setVisible(False)

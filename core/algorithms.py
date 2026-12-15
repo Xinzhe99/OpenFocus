@@ -381,7 +381,7 @@ def migrate_openfocus_parameters(method: str, values: Mapping[str, object]) -> d
         if not _finite_number(value) or not 0 <= cast(float, value) <= 8:
             raise ValueError('invalid stored OpenFocus smoothing')
         scale = .24 if method == 'openfocus_b' else .6 if method == 'openfocus_c' else 1.
-        migrated.setdefault('smoothing', cast(float, value) / scale)
+        migrated.setdefault('smoothing', max(1., cast(float, value) / scale))
     if method == 'openfocus_b':
         migrated.setdefault('feather', 0)
     return migrated
@@ -461,9 +461,9 @@ _K_GUIDED = ParameterSpec('kernel_size', 'label_kernel_guided', 31, 1, 51, 2, od
 _K_DCT = ParameterSpec('kernel_size', 'label_kernel_dct', 7, 1, 51, 2, odd=True)
 _K_GFG = ParameterSpec('kernel_size', 'label_kernel_gfg', 7, 1, 51, 2, odd=True)
 _R_OF = ParameterSpec('radius', 'label_of_radius', 8, 1, 50)
-_S_A = ParameterSpec('smoothing', 'label_of_smoothing', 4., 0, 8, decimals=6, whole_level_editor=True, hint_key='label_of_smoothing_a_hint')
-_S_B = ParameterSpec('smoothing', 'label_of_smoothing', 4., 0, 34, decimals=6, whole_level_editor=True)
-_S_C = ParameterSpec('smoothing', 'label_of_smoothing', 4., 0, 14, decimals=6, whole_level_editor=True)
+_S_A = ParameterSpec('smoothing', 'label_of_smoothing', 4., 1, 8, decimals=6, whole_level_editor=True, hint_key='label_of_smoothing_a_hint')
+_S_B = ParameterSpec('smoothing', 'label_of_smoothing', 4., 1, 34, decimals=6, whole_level_editor=True)
+_S_C = ParameterSpec('smoothing', 'label_of_smoothing', 4., 1, 14, decimals=6, whole_level_editor=True)
 _FEATHER_B = ParameterSpec('feather', 'label_of_feather', 3, 0, 10)
 _LEVELS = ParameterSpec('N', 'compare_levels', 4, 1, 6)
 _MODE = ParameterSpec('mode', 'label_ai_mode', 'soft', choices=('soft', 'hard'), choice_labels=('radio_ai_soft', 'radio_ai_hard'))

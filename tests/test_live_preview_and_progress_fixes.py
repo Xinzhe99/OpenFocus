@@ -191,9 +191,9 @@ class TestOpenFocusAWeberResponse:
         from tests._support import make_synthetic_stack
         stack = make_synthetic_stack(shape=(240, 360), count=5)
         with LivePreviewSession(stack, size="medium", align_method="none") as session:
-            s0 = session.render(LivePreviewRequest(method="openfocus_a", radius=24, smoothing=0.0))
+            s1 = session.render(LivePreviewRequest(method="openfocus_a", radius=24, smoothing=1.0))
             s8 = session.render(LivePreviewRequest(method="openfocus_a", radius=24, smoothing=8.0))
-        assert not np.array_equal(s0.image_bgr, s8.image_bgr)
+        assert not np.array_equal(s1.image_bgr, s8.image_bgr)
 
     def test_requests_keep_default_feather_and_smoothing(self):
         from core.live_preview import LivePreviewRequest
@@ -213,5 +213,6 @@ class TestLivePreviewParameterRows:
             qapp.processEvents()
             assert dlg.current_method() == "openfocus_a"
             assert dlg.row_smoothing.isVisible()
+            assert dlg.row_smoothing.slider.minimum() == 1
             assert dlg.row_smoothing.slider.maximum() == 8  # the OpenFocus A smoothing spec range
             assert not dlg.row_feather.isVisible()

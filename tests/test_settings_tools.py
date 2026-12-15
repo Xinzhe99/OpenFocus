@@ -840,19 +840,20 @@ def test_output_prefix_preview_validation_and_cancel(settings_window):
 
 
 def test_output_prefix_default_and_safe_suggested_name(settings_window):
+    import re
     from controllers.export_manager import ExportManager
     from utils.export_paths import valid_output_prefix
     manager = ExportManager(settings_window)
     settings_window.current_fusion_method = lambda: 'openfocus_a'
     settings_window.current_alignment_method = lambda: 'none'
     original = manager.generate_default_filename()
-    assert original.startswith("OpenFocus_")
+    assert re.fullmatch(r"\d{8}_\d{6}_OpenFocusA(?:_R\d+_S\d+)?", original)
     settings_window.output_name_prefix = "sample"
     name = manager.generate_default_filename()
-    assert name.startswith("sample_OpenFocus_")
+    assert re.fullmatch(r"sample_\d{8}_\d{6}_OpenFocusA(?:_R\d+_S\d+)?", name)
     assert manager.filename_from_label(name) == name
     settings_window.output_name_prefix = "../bad"
-    assert manager.generate_default_filename().startswith("OpenFocus_")
+    assert re.fullmatch(r"\d{8}_\d{6}_OpenFocusA(?:_R\d+_S\d+)?", manager.generate_default_filename())
     assert not valid_output_prefix("a" * 41)
     assert not valid_output_prefix("a/b")
     assert not valid_output_prefix("a b")

@@ -155,11 +155,11 @@ def test_uint16_domain_and_quantize_roundtrip(algorithm):
 
 @pytest.mark.parametrize('algorithm,param,low,high', [
     ('openfocus_a', 'radius', 2, 20),
-    ('openfocus_a', 'smoothing', 0.0, 8.0),
+    ('openfocus_a', 'smoothing', 1.0, 8.0),
     ('openfocus_b', 'radius', 2, 20),
-    ('openfocus_b', 'smoothing', 0.0, 34.0),
+    ('openfocus_b', 'smoothing', 1.0, 34.0),
     ('openfocus_b', 'feather', 0, 10),
-    ('openfocus_c', 'smoothing', 0.0, 14.0),
+    ('openfocus_c', 'smoothing', 1.0, 14.0),
     ('guided_filter', 'kernel_size', 3, 51),
     ('gfgfgf', 'kernel_size', 1, 51),
     ('dct', 'kernel_size', 1, 51),
