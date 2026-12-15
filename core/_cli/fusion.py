@@ -6,8 +6,8 @@ from contextlib import nullcontext
 
 from core.algorithms import alignment_steps, get_fusion
 from core._cli.args import _resolve_algorithm_arguments
-from core._cli.common import _record_telemetry, _storage_tile_threshold, facade
 from core._cli.inputs import _exposure_reference_index, _sensor_mask
+from core._cli.runtime import _record_telemetry, _storage_tile_threshold, facade
 from core._cli.video import _save_stack_video
 from utils import performance_profile
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH

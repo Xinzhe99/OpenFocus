@@ -2,7 +2,10 @@ APP_VERSION = "2.1.9"
 OPENFOCUS_WIDE_ALIGNMENT_BACKEND = 'openfocus-wide4d-v6'
 PERSPECTIVE_PLAN_BACKEND = 'opencv-perspective-v1'
 ALIGN_DEFAULT = "openfocus"
-CLI_SUBCOMMANDS = frozenset(('ctl', 'gui', 'describe', 'version', 'recipe', 'retouch'))
+CLI_SUBCOMMANDS = frozenset((
+    'fuse', 'batch', 'preview', 'inspect', 'video', 'doctor',
+    'ctl', 'gui', 'describe', 'version', 'recipe', 'retouch',
+))
 LANGUAGE_PACK_ORDER = ("en", "zh", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl", "ja")
 
 

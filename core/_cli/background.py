@@ -1,7 +1,7 @@
 """Auto-background replacement and scale/watermark configuration."""
 import time
 
-from core._cli.common import facade
+from core._cli.runtime import facade
 
 
 def _apply_background_stage(args, fused):

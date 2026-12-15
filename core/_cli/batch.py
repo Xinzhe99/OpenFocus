@@ -5,14 +5,12 @@ import time
 
 from core.cli_i18n import Message
 from core._cli.background import _apply_background_stage
-from core._cli.common import EXIT_ERROR, EXIT_OK, EXIT_USAGE, _record_telemetry, facade
 from core._cli.inputs import (_cli_raw_develop_settings, _exposure_reference_index,
-                              _stack_frame_count, _validate_sensor_sources,
+                              _load_and_fuse_still, _stack_frame_count, _validate_sensor_sources,
                               folder_args_mask_conflict)
-from core._cli.loading import _load_and_fuse_still
 from core._cli.outputs import (_background_out_paths, _depth_out_path, _first_duplicate,
-                               _first_input_overlap, _folder_run_args)
-from core._cli.save import _write_stack_outputs
+                               _first_input_overlap, _folder_run_args, _write_stack_outputs)
+from core._cli.runtime import EXIT_ERROR, EXIT_OK, EXIT_USAGE, _record_telemetry, facade, json_file_destination
 from core._cli.video import _validate_video_input
 from utils.logging_setup import get_logger
 from utils.path_identity import path_key
@@ -55,7 +53,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
         results = facade()._result_outputs(folder_args, out_path)
         folder_plans.append((folder, name, folder_args, override, out_path, results))
         planned.extend(results)
-    for flag, path in (("--json", args.json), ("--alignment-report", args.alignment_report)):
+    for flag, path in (("--json", json_file_destination(args)), ("--alignment-report", args.alignment_report)):
         if path:
             planned.append((flag, path))
     duplicate = _first_duplicate(planned)

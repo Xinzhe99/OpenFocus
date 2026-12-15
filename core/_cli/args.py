@@ -8,8 +8,8 @@ from core.algorithms import (get_fusion, get_registration, resolve_fusion_parame
                              resolve_registration_parameters)
 from core.cli_i18n import Message
 from core._cli.background import _resolve_watermark_cfg
-from core._cli.common import VALID_FORMATS, _normalize_kernel
-from core._cli.parser import build_parser
+from core._cli.runtime import VALID_FORMATS, _normalize_kernel
+from core._cli.spec import build_parser
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 
 
@@ -144,9 +144,18 @@ def _resolve_algorithm_arguments(args):
     values = {}
     if getattr(args, "kernel", None) is not None:
         if "kernel_size" not in declared:
-            raise ValueError("--kernel is not available for this method; use --param radius=... for OpenFocus A/B")
+            raise ValueError("--kernel is not available for this method; use --radius/-r for OpenFocus A/B")
         default = next(parameter.default for parameter in spec.parameters if parameter.key == "kernel_size")
         values["kernel_size"] = _normalize_kernel(args.kernel, default)
+    for attr, param_key, flag in (
+        ("radius", "radius", "--radius"),
+        ("smoothing", "smoothing", "--smoothing"),
+        ("feather", "feather", "--feather"),
+    ):
+        if (shortcut := getattr(args, attr, None)) is not None:
+            if param_key not in declared:
+                raise ValueError(f"{flag} is not available for method '{args.method}'")
+            values[param_key] = shortcut
     if getattr(args, "ai_mode", None) is not None:
         if "mode" not in declared:
             raise ValueError("--ai-mode is not available for this method")
