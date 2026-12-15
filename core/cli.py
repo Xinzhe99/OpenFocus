@@ -225,3 +225,7 @@ def main() -> None:
     log_session_start()
     install_exception_hooks(claim_inherited_faulthandler=True)
     sys.exit(run_cli(sys.argv[1:]))
+
+
+if __name__ == "__main__":
+    main()
