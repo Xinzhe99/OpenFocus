@@ -224,7 +224,7 @@ def _write_dummy_plan_manifest(directory: Path):
     manifest.write_text(json.dumps({
         'version': align_cache.PLAN_CACHE_VERSION,
         'signature': directory.name,
-        'backend': 'openfocus-wide4d-v6',
+        'backend': 'openfocus-wide4d-v7',
         'count': 1,
     }), encoding='utf-8')
     return manifest

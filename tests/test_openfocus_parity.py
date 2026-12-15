@@ -989,3 +989,23 @@ def test_native_fast_downsize_and_wide_search_match_numpy_fallback(monkeypatch):
     np.testing.assert_array_equal(nat_mag[0], py_mag[0])
     np.testing.assert_array_equal(nat_rot[0], py_rot[0])
     assert nat_mag[1] == py_mag[1] and nat_rot[1] == py_rot[1]
+
+
+@pytest.mark.parametrize("smoothing", [1.0, 4.0])
+def test_c_coarsest_preserves_focused_color_when_first_frame_is_defocused(smoothing):
+    """Detail-weighted coarsest accumulation must not inherit a defocused first frame's color cast."""
+    from fusion_methods import _openfocus_gpu
+    from fusion_methods.openfocus_bc import openfocus_c_impl
+
+    h, w = 128, 128
+    defocused = np.full((h, w, 3), (210, 195, 40), dtype=np.uint8)
+    yy, xx = np.mgrid[0:h, 0:w]
+    pattern = ((np.sin(xx * 0.45) * np.cos(yy * 0.45)) * 18.0).astype(np.float32)
+    focused = np.clip(np.stack([38.0 + pattern, 42.0 + pattern, 46.0 + pattern], axis=2), 0, 255).astype(np.uint8)
+    stack = [defocused, focused, focused.copy()]
+
+    cpu_out = openfocus_c_impl(stack, blend_smoothing=smoothing * 0.6, use_gpu=False, thread_count=1)
+    assert float(np.abs(cpu_out.astype(np.float32).mean(axis=(0, 1)) - focused.astype(np.float32).mean(axis=(0, 1))).max()) < 8.0
+    if _openfocus_gpu.gpu_available():
+        gpu_out = openfocus_c_impl(stack, blend_smoothing=smoothing * 0.6, use_gpu=True, thread_count=1)
+        assert float(np.abs(gpu_out.astype(np.float32) - cpu_out.astype(np.float32)).max()) <= 1.0

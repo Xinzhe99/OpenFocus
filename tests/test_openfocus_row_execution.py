@@ -345,9 +345,9 @@ def test_parallel_flat_activity_ties_keep_first_source_pixels(resources, method)
               'c': openfocus_bc.openfocus_c_impl}[method]
     forward = runner(frames, thread_count=4)
     reverse = runner(frames[::-1], thread_count=4)
-    if method == 'a':
-        # The fixed A decays tied responses to equal weights, so a flat stack
-        # exits as the mean of the tie frames.
+    if method in ('a', 'c'):
+        # Tied flat responses carry equal weights in A and in C's
+        # detail-weighted coarsest accumulation, yielding the mean.
         expected = np.rint(np.asarray(frames, np.float32).mean(axis=0)).astype(np.uint8)
         np.testing.assert_array_equal(forward, expected)
         np.testing.assert_array_equal(reverse, expected)

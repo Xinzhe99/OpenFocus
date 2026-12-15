@@ -822,9 +822,9 @@ def test_c_parallel_matches_serial_and_flat_ties(resources, dtype):
         tie_frames = [np.full((513, 515, 3), v, np.uint8) for v in (17, 201, 88)]
         for method, runner in [("a", openfocus_a.openfocus_a_impl), ("b", openfocus_bc.openfocus_b_impl), ("c", openfocus_c_impl)]:
             fwd, rev = runner(tie_frames, thread_count=4), runner(tie_frames[::-1], thread_count=4)
-            if method == "a":
-                # The fixed A decays tied responses to equal weights, so a
-                # flat stack exits as the mean of the tie frames.
+            if method in ("a", "c"):
+                # Tied flat responses carry equal weights in A and in C's
+                # detail-weighted coarsest accumulation, yielding the mean.
                 ef = er = np.rint(np.asarray(tie_frames, np.float32).mean(axis=0)).astype(np.uint8)
             else:
                 ef, er = tie_frames[0], tie_frames[-1]
@@ -1358,9 +1358,9 @@ def test_iter_prefetched_order_context_serial_and_cancel():
 
 @pytest.mark.parametrize("free_mib,max_alloc,error", [
     (5681, 2_146_304_000, None),
-    (4300, 2_146_304_000, r"need 3,213,641,458 bytes, limit .*verified free VRAM"),
+    (4300, 2_146_304_000, r"need 3,213,643,114 bytes, limit .*verified free VRAM"),
     (5681, 1_221_083_135, r"needs a 1,221,083,136-byte buffer.*1,221,083,135 bytes"),
-    (None, 2_146_304_000, r"free memory is unknown.*need 3,213,641,458 bytes"),
+    (None, 2_146_304_000, r"free memory is unknown.*need 3,213,643,114 bytes"),
 ])
 def test_gpu_c_full_resolution_admission(monkeypatch, free_mib, max_alloc, error):
     class AllocationReached(Exception):

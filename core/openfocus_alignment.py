@@ -1281,10 +1281,10 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
 
 
 def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
-                    mag_pct=6.0, min_dim=64, divisor=100, grid_half=8,
+                    mag_pct=6.0, min_dim=64, divisor=1600, grid_half=8,
                     max_rounds=24, verbose=False, should_cancel=None, initial_f8=None,
-                    *, _a_pyr=None, _b_pyr=None, _proxy_scale=1.0, _gated_refine=True):
-    """Coarse-to-fine 4D search over the shared pyramid."""
+                    *, _a_pyr=None, _b_pyr=None, _proxy_scale=1.0, _gated_refine=False):
+    """Coarse-to-fine 4D search over the shared pyramid with centered pivot."""
     if min(ref_u16.shape) < 2:
         raise AlignmentEstimationError("Alignment requires at least two pixels per axis")
     A_pyr = build_pyramid(ref_u16, min_dim, should_cancel) if _a_pyr is None else _a_pyr
@@ -1296,10 +1296,11 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
 
     base = np.array(_IDENTITY_F8 if initial_f8 is None else initial_f8, dtype=np.float32)
     fixed_center = h_pct == 0 and v_pct == 0
-    if fixed_center:
-        cx, cy = F32((ref_u16.shape[1] - 1) / 2), F32((ref_u16.shape[0] - 1) / 2)
-        tx, ty = map_coords(gpu_params(base), cx, cy)
-        base[:4] = (tx.item(), ty.item(), cx, cy)
+    # Anchor scaling and rotation at the image center so magnification and
+    # rotation candidates remain decoupled from translation across pyramid levels.
+    cx, cy = F32((ref_u16.shape[1] - 1) / 2), F32((ref_u16.shape[0] - 1) / 2)
+    tx, ty = map_coords(gpu_params(base), cx, cy)
+    base[:4] = (tx.item(), ty.item(), cx, cy)
     init_f8 = base.copy()
     rounds_total = 0
     for lvl in range(n - 1, -1, -1):
@@ -1308,16 +1309,24 @@ def align_pair_wide(ref_u16, test_u16, h_pct=12.0, v_pct=12.0, rot_deg=6.0,
         A, B = A_pyr[lvl], B_pyr[lvl]
         base_lvl = base.copy()
         base_lvl[:4] = [F32(base[i] * s) for i in range(4)]
+        dim_lvl = float(max(A.shape))
         if lvl == n - 1:
-            shift_frac = [F32(h_pct) / F32(100.0), F32(v_pct) / F32(100.0)]
+            sfx = 0.0 if fixed_center else float(h_pct) / 100.0
+            sfy = 0.0 if fixed_center else float(v_pct) / 100.0
+            mag_rng = F32(mag_pct) / F32(100.0)
+            rot_rng = F32(rot_deg)
         else:
-            fine_step = F32(1.5 / (max(float(A_pyr[0].shape[1]), float(A_pyr[0].shape[0]))
-                                   * max(1.0, float(_proxy_scale))))
-            shift_frac = [F32(0.0) if h_pct == 0 else fine_step, F32(0.0) if v_pct == 0 else fine_step]
-        mag_rng, rot_rng = F32(mag_pct) / F32(100.0) * s, F32(rot_deg) * s
+            # Cover +-2.5 pixels at the current level so each finer level spans
+            # the preceding coarser level's quantization step with margin.
+            step_lvl = 2.5 / dim_lvl
+            sfx = 0.0 if h_pct == 0 else min(float(h_pct) / 100.0, step_lvl)
+            sfy = 0.0 if v_pct == 0 else min(float(v_pct) / 100.0, step_lvl)
+            mag_rng = F32(0.0) if mag_pct == 0 else F32(min(float(mag_pct) / 100.0, 5.0 / dim_lvl))
+            rot_rng = F32(0.0) if rot_deg == 0 else F32(min(float(rot_deg), math.degrees(5.0 / dim_lvl)))
         rot_cov = float(np.sin(np.radians(float(rot_rng)))) * 0.5
-        sfx = 0.0 if fixed_center else max(float(shift_frac[0]), rot_cov)
-        sfy = 0.0 if fixed_center else max(float(shift_frac[1]), rot_cov)
+        if not fixed_center:
+            sfx = max(sfx, rot_cov) if h_pct > 0 else 0.0
+            sfy = max(sfy, rot_cov) if v_pct > 0 else 0.0
         rng = [F32(sfx), F32(sfy), mag_rng, rot_rng]
         level_grid = grid_half
         if rot_rng == 0 and mag_rng == 0:
@@ -2048,7 +2057,8 @@ def _jpeg_alignment_dct_scale(sources, w, h):
                 qualifies = False
                 break
             ph, pw = _jpeg_dct_proxy_dims(f, den)
-            if not (max(ph, pw) >= _REFINE_LEVEL_CAP and min(ph, pw) >= 512):
+            min_long = _REFINE_LEVEL_CAP if (den == 2 or f.scale < 0.5) else 2560
+            if not (max(ph, pw) >= min_long and min(ph, pw) >= 512):
                 qualifies = False
                 break
         if not qualifies:

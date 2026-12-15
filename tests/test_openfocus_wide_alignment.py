@@ -1034,6 +1034,29 @@ def test_chain_registration_avoids_zero_border_scale():
         f8 = np.asarray(plan.transforms[i].f8, dtype=np.float64)
         u, v = alignment.map_coords(alignment.gpu_params(f8), corners[:, 0], corners[:, 1])
         est = np.column_stack([np.asarray(u).ravel(), np.asarray(v).ravel()])
-        gt = corners - f8[2:4]
+        gt = corners - (f8[2:4] - f8[0:2])
         assert float(np.abs(est - gt).max()) < 0.5
     assert align_cache._OPENFOCUS_PLAN_BACKEND == alignment.OPENFOCUS_WIDE_ALIGNMENT_BACKEND
+
+
+def test_align_pair_wide_centered_pivot_tracks_combined_scale_and_shift():
+    """Combined shift + magnification across a multi-level pyramid stays sub-pixel accurate."""
+    h, w = 512, 768
+    src = _refine_texture(h + 96, w + 96, seed=71).astype(np.uint16) * 257
+    ref = src[48:48 + h, 48:48 + w]
+    cx, cy = (w - 1) * 0.5, (h - 1) * 0.5
+    # Generate a test frame whose true inverse map (ref -> test) has scale 1.015 and center shift (+6.5, -5.0).
+    true_f8 = np.array([cx + 6.5, cy - 5.0, cx, cy, 0.0, 1.015, 1.015, 1.0], dtype=np.float32)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    # Forward map test pixel (x, y) back into src (+48 pad) so ref(x', y') == test(u, v) at (u, v) = map_coords(true_f8, x', y').
+    inv_u = (xx - (cx + 6.5)) * 1.015 + cx + 48.0
+    inv_v = (yy - (cy - 5.0)) * 1.015 + cy + 48.0
+    test = cv2.remap(src, inv_u, inv_v, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+
+    est_f8, _ = alignment.align_pair_wide(ref, test, h_pct=3.0, v_pct=3.0, rot_deg=0.0, mag_pct=5.0)
+    corners = np.array([[32., 32.], [w - 33., 32.], [32., h - 33.], [w - 33., h - 33.]], dtype=np.float32)
+    u_true, v_true = alignment.map_coords(alignment.gpu_params(true_f8), corners[:, 0], corners[:, 1])
+    u_est, v_est = alignment.map_coords(alignment.gpu_params(est_f8), corners[:, 0], corners[:, 1])
+    err = np.hypot(u_est - u_true, v_est - v_true)
+    assert float(err.max()) < 0.5
+    assert abs(float(est_f8[5]) - 1.015) < 0.001

@@ -26,8 +26,8 @@ from fusion_methods.openfocus_bc import _pyramid_levels, _source_codes
 _KERNEL_NAMES = (
     'c_norm', 'c_down_packed', 'c_down_2d',
     'c_first_packed', 'c_weight_packed', 'c_merge_packed',
-    'c_detail_first', 'c_detail_unfiltered', 'c_detail_w',
-    'c_collapse', 'c_merge', 'c_out_u8', 'c_out_f32',
+    'c_detail_first', 'c_detail_unfiltered', 'c_detail_w', 'c_detail_weight_only',
+    'c_accum_coarsest', 'c_collapse', 'c_merge', 'c_out_u8', 'c_out_f32',
     'transpose_u16', 'filt', 'sample_focus_plane',
 )
 
@@ -409,6 +409,53 @@ __kernel void c_detail_w(__global float* fine, __global const float* coarse, __g
     if (active) weight[k] = c_weight(st, x, y, W, H, C);
 }
 
+__kernel void c_detail_weight_only(__global const float* fine, __global const float* coarse,
+                                   __global ushort* weight,
+                                   const int W, const int H, const int SW, const int SH, const int C) {
+    int x = get_global_id(0), y = get_global_id(1);
+    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
+    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
+    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
+    int active = x < W && y < H, k = y * W + x;
+    __local float hbuf[C_UP_TOTAL];
+    float st = 0.0f;
+    for (int c = 0; c < min(C, 3); c++) {
+        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
+        barrier(CLK_LOCAL_MEM_FENCE);
+        if (active) {
+            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
+            st = st + fabs(c_divide(fine[k * C + c] - lo, lo + 0.1f));
+        }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (active) weight[k] = c_weight(st, x, y, W, H, C);
+}
+
+__kernel void c_accum_coarsest(__global const float* coarse, __global const ushort* last_w,
+                               __global float* coarsest, __global float* coarsest_w,
+                               const int W, const int H, const int CW, const int CH,
+                               const int C, const int first) {
+    int ox = get_global_id(0), oy = get_global_id(1);
+    if (ox >= CW || oy >= CH) return;
+    int y0 = min(2 * oy, H - 1), y1 = min(2 * oy + 1, H - 1);
+    int x0 = min(2 * ox, W - 1), x1 = min(2 * ox + 1, W - 1);
+    float w = 0.25f * ((float)last_w[y0 * W + x0] + (float)last_w[y0 * W + x1]
+                       + (float)last_w[y1 * W + x0] + (float)last_w[y1 * W + x1]) + 1.0f;
+    int k = oy * CW + ox;
+    if (first) {
+        coarsest_w[k] = w;
+        for (int c = 0; c < C; c++) coarsest[k * C + c] = coarse[k * C + c];
+        return;
+    }
+    float total = coarsest_w[k] + w;
+    coarsest_w[k] = total;
+    float alpha = c_divide(w, total);
+    for (int c = 0; c < C; c++) {
+        float cur = coarsest[k * C + c];
+        coarsest[k * C + c] = cur + (coarse[k * C + c] - cur) * alpha;
+    }
+}
+
 __kernel void c_merge(__global const float* detail, __global const ushort* weight,
                       __global float* acc, __global ushort* best,
                       const int first, const int W, const int H, const int C) {
@@ -606,6 +653,8 @@ class GpuC(GpuBase):
         filter_planes = 1 if use_filter else 0
         keep_winner = focus_callback is not None and bool(detail_levels)
         weight_size = full_size if (use_filter and count > 1) else 0
+        last_w_size = detail_sizes[-1] if (detail_levels and not use_filter) else 0
+        coarsest_w_size = coarsest_size if detail_levels else 0
         upload_bytes = n * in_bytes
         raw_shape = None
         if device_path and device_ingest.passthrough:
@@ -621,8 +670,10 @@ class GpuC(GpuBase):
         base_small_bytes = ws[3] if len(ws) > 3 else 0
         buffers = (
             *(4 * channels * size for size in (*detail_sizes, *rolling_sizes, coarsest_size)),
+            *((4 * coarsest_w_size,) if coarsest_w_size else ()),
             *(2 * size for size in detail_sizes),
             *((2 * weight_size,) if weight_size else ()),
+            *((2 * last_w_size,) if last_w_size else ()),
             *((2 * full_size,) * (filter_planes + keep_winner)),
             max(upload_bytes, readback_bytes),
             *ws,
@@ -659,15 +710,17 @@ class GpuC(GpuBase):
                   largest_buffer_bytes=largest, max_allocation_bytes=single, free_vram_bytes=free_vram,
                   total_vram_bytes=total_vram, staging_bytes=staging, host_budget_bytes=host_budget)
 
-        accumulators = maxima = coarsest = rolling = weight = winner = filter_scratch = dst = None
+        accumulators = maxima = coarsest = coarsest_w = rolling = weight = last_w_buf = winner = filter_scratch = dst = None
         device_work = device_codes = base_small = out_dev = None
         srcs, reader, prepared_iter, uploader, in_flight = (), None, None, None, False
         try:
             accumulators = [self._f32(size, channels) for size in detail_sizes]
             maxima = [self._u16(size) for size in detail_sizes]
             coarsest = self._f32(coarsest_size, channels)
+            coarsest_w = self._f32(coarsest_w_size, 1) if coarsest_w_size else None
             rolling = tuple(self._f32(size, channels) for size in rolling_sizes)
             weight = self._u16(weight_size) if weight_size else None
+            last_w_buf = self._u16(last_w_size) if last_w_size else None
             winner = self._u16(full_size) if keep_winner else None
             filter_scratch = self._u16(full_size) if filter_planes else None
             filter_configs = []
@@ -767,9 +820,10 @@ class GpuC(GpuBase):
                         wait_for=wait_upload,
                     )
 
+                last_detail_level = len(detail_levels) - 1
                 for level, ((h, w), (ch, cw)) in enumerate(detail_levels):
                     _check_cancel(should_cancel)
-                    coarse = coarsest if (index == 0 and level == len(detail_levels) - 1) else rolling[level % 2]
+                    coarse = rolling[level % 2]
                     up_dims = tuple(map(np.int32, (w, h, cw, ch, channels)))
                     w_arg, h_arg, _, _, c_arg = up_dims
                     f_cfg = filter_configs[level] if use_filter else None
@@ -781,6 +835,7 @@ class GpuC(GpuBase):
                                                              accumulators[0], maxima[0], winner, *packing, *up_dims)
                             self._filter_w(maxima[0], filter_scratch, h, w, f_cfg)
                             last_event = None
+                            coarsest_w_src = maxima[0]
                         elif f_cfg is not None:
                             self._run_tiled(self.k['c_weight_packed'], w, h, _UP_TILE, src, coarse, weight, *packing, *up_dims)
                             self._filter_w(weight, filter_scratch, h, w, f_cfg)
@@ -788,11 +843,15 @@ class GpuC(GpuBase):
                                 self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, weight, accumulators[0],
                                 maxima[0], winner, np.int32(index), *packing, *up_dims,
                             )
+                            coarsest_w_src = weight
                         else:
+                            if level == last_detail_level:
+                                self._run_tiled(self.k['c_weight_packed'], w, h, _UP_TILE, src, coarse, last_w_buf, *packing, *up_dims)
                             src_done_event = last_event = self._run_tiled(
                                 self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, None, accumulators[0],
                                 maxima[0], winner, np.int32(index), *packing, *up_dims,
                             )
+                            coarsest_w_src = last_w_buf
                     else:
                         fine = rolling[(level - 1) % 2]
                         self._run(self.k['c_down_2d'], (cw, ch), fine, coarse, *up_dims)
@@ -801,15 +860,24 @@ class GpuC(GpuBase):
                                             accumulators[level], maxima[level], *up_dims)
                             self._filter_w(maxima[level], filter_scratch, h, w, f_cfg)
                             last_event = None
+                            coarsest_w_src = maxima[level]
                         elif f_cfg is not None:
                             self._run_tiled(self.k['c_detail_w'], w, h, _UP_TILE, fine, coarse, weight, *up_dims)
                             self._filter_w(weight, filter_scratch, h, w, f_cfg)
                             last_event = self._run(self.k['c_merge'], (w, h), fine, weight,
                                                    accumulators[level], maxima[level], np.int32(0),
                                                    w_arg, h_arg, c_arg)
+                            coarsest_w_src = weight
                         else:
+                            if level == last_detail_level:
+                                self._run_tiled(self.k['c_detail_weight_only'], w, h, _UP_TILE, fine, coarse,
+                                                last_w_buf, *up_dims)
                             last_event = self._run_tiled(self.k['c_detail_unfiltered'], w, h, _UP_TILE, fine, coarse,
                                                          accumulators[level], maxima[level], np.int32(index == 0), *up_dims)
+                            coarsest_w_src = last_w_buf
+                    if level == last_detail_level:
+                        last_event = self._run(self.k['c_accum_coarsest'], (cw, ch), coarse, coarsest_w_src,
+                                               coarsest, coarsest_w, *up_dims, np.int32(index == 0))
                 slot_ev = src_done_event if src_done_event is not None else last_event
                 deferred = ring.end(slot, slot_ev, (codes, item, upload), keep_pinned_only=True)
                 if not deferred:
@@ -885,5 +953,5 @@ class GpuC(GpuBase):
             for obj in (uploader, prepared_iter, reader):
                 if obj is not None:
                     obj.close()
-            _release_buffers(accumulators, maxima, coarsest, rolling, weight, winner, filter_scratch,
-                             srcs, dst, device_work, device_codes, base_small, out_dev)
+            _release_buffers(accumulators, maxima, coarsest, coarsest_w, rolling, weight, last_w_buf,
+                             winner, filter_scratch, srcs, dst, device_work, device_codes, base_small, out_dev)
