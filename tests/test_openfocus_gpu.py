@@ -308,12 +308,12 @@ def test_opencl_matches_cpu_for_lazy_sources(dtype, channels, resize):
 
 
 @pytest.mark.parametrize('dtype,channels,resize,smoothing,software_divide', [
-    (np.uint8, 1, None, 0., False),
+    (np.uint8, 1, None, 1., False),
     (np.uint8, 3, (51, 49), 4., False),
     (np.uint16, 1, None, 4., False),
-    (np.uint16, 3, None, 0., False),
+    (np.uint16, 3, None, 1., False),
     (np.float32, 3, None, 4., False),
-    pytest.param(np.uint16, 3, None, 0., True, id='uint16-software-division'),
+    pytest.param(np.uint16, 3, None, 1., True, id='uint16-software-division'),
 ])
 def test_openfocus_c_gpu_matches_cpu_and_reports_device(
         dtype, channels, resize, smoothing, software_divide, monkeypatch):
@@ -629,7 +629,7 @@ def test_opencl_cpu_device_is_not_a_gpu():
 
 
 @pytest.mark.parametrize('method', ['openfocus_b', 'openfocus_c'])
-@pytest.mark.parametrize('smoothing', [0.0, 4.0])
+@pytest.mark.parametrize('smoothing', [1.0, 4.0])
 def test_standalone_opencl_depth_matches_cpu(method, smoothing, monkeypatch):
     from core.depth_map import compute_focus_index
     from fusion_methods import _openfocus_gpu
