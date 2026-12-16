@@ -1048,6 +1048,8 @@ class GpuGfg(GpuBase):
             device_raw=device_raw,
         )
         if run is None:
+            if getattr(device_ingest, 'is_streaming', False):
+                raise GpuError('GFG-FGF streaming device ingest requires full-frame GPU workspace')
             return self._fuse_macro_strip(frames, height, width, img_resize, rad_mean, min_frame_focus,
                                           seed, should_cancel, progress_callback)
         (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,

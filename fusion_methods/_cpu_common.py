@@ -196,6 +196,8 @@ def try_gpu_fuse(fuse_cls, *args, device_callback=None, **kwargs):
             device_callback(gpu.device_name)
         return result
     except GpuError as exc:
+        if getattr(kwargs.get('device_ingest'), 'is_streaming', False):
+            raise
         log_fallback(exc)
         return None
     finally:

@@ -29,7 +29,7 @@ import numpy as np
 from core.registration import RegistrationCancelled
 
 _MIN_STREAM_PIXELS = 1_000_000  # below this the streaming overhead is not worth it
-_STREAM_ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c')  # streaming GPU pipelines
+_STREAM_ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'gfgfgf', 'dct', 'dtcwt')  # streaming GPU pipelines
 _STREAM_INTERPOLATION = (None, 'lanczos', 'cubic', 'linear')  # GPU-ingest supported
 _CANCEL_POLL_SECONDS = 0.05
 
@@ -219,7 +219,8 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
         chain = GpuPostChain()
     except GpuError:
         chain = None
-    if chain is None:
+
+    def _run_two_pass():
         # No device post chain: classic two-pass alignment + fusion.
         from core.registration import _align_openfocus_impl, deferred_warp_threads
         captured = {}
@@ -234,6 +235,9 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
         result = fusion.fuse(aligned, None, should_cancel=should_cancel, progress_callback=progress_callback,
                              live_preview=live_preview, thread_count=thread_count, **extra)
         return result, captured.get('plan')
+
+    if chain is None:
+        return _run_two_pass()
 
     gains = None
     handles_exposure = False
@@ -278,6 +282,10 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
         result = fusion.fuse(frames, None, should_cancel=_cancelled, progress_callback=progress_callback,
                              live_preview=live_preview, thread_count=thread_count,
                              _streaming_device_ingest=ingest, **extra)
+    except GpuError:
+        stop.set()
+        worker.join()
+        return _run_two_pass()
     except BaseException:
         stop.set()
         worker.join()

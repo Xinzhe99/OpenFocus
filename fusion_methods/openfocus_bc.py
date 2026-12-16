@@ -581,6 +581,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 merge_plans['device_epilogue'] = device_epilogue
             gpu = Merge(shape[1], 1 if len(shape) == 2 else shape[2], **merge_plans)
         except GpuError as exc:
+            if getattr(device_ingest, 'is_streaming', False):
+                raise
             log_fallback(exc)
     gpu_state = gpu
     depth_progress = (lambda idx, _tot: progress_callback(idx + 1, total)) if progress_callback is not None else None
@@ -732,6 +734,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         try:
             resident = gpu.begin_merge(depth, shape, should_cancel)
         except GpuError as exc:
+            if getattr(device_ingest, 'is_streaming', False):
+                raise
             gpu.failed = True
             log_fallback(exc)
             gpu = None
@@ -828,6 +832,8 @@ def openfocus_c_impl(input_source, img_resize=None, thread_count: int = None, bl
                 result = (gpu.fuse(*args, **extra) if live_preview is None
                           else gpu.fuse(*args, live_preview=live_preview, **extra))
             except GpuError as exc:
+                if getattr(device_ingest, 'is_streaming', False):
+                    raise
                 cause = f': {exc.__cause__}' if exc.__cause__ is not None else ''
                 get_logger(__name__).warning('OpenFocus C GPU fallback to CPU for shape=%s device=%s: %s%s',
                                              shape, getattr(gpu, 'device_name', 'OpenCL'), exc, cause)

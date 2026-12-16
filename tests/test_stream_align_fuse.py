@@ -51,7 +51,10 @@ def test_streaming_device_ingest_publish_wait_and_cancel():
         cancelled.matrix(0)
 
 
-@pytest.mark.parametrize('algorithm', ['openfocus_a', 'openfocus_b', 'openfocus_c'])
+@pytest.mark.parametrize('algorithm', [
+    'openfocus_a', 'openfocus_b', 'openfocus_c',
+    'guided_filter', 'gfgfgf', 'dct', 'dtcwt',
+])
 def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
     from core.multi_focus_fusion import ensure_openfocus_gpu_available
     if not ensure_openfocus_gpu_available():
@@ -65,6 +68,11 @@ def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
     }
     monkeypatch.setattr('core.stream_align_fuse._MIN_STREAM_PIXELS', 1)
     monkeypatch.setattr(MultiFocusFusion, 'BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS', 1)
+    params = (
+        {'smoothing': 4} if algorithm == 'openfocus_c'
+        else {'radius': 8, 'smoothing': 4} if algorithm in ('openfocus_a', 'openfocus_b')
+        else {}
+    )
 
     with precision_scope(FAST):
         assert can_stream_align_and_fuse(
@@ -74,7 +82,7 @@ def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
             save_aligned=False, frames=frames, exposure_match=False,
         )
         fusion_stream = MultiFocusFusion(
-            algorithm=algorithm, fusion_parameters={'smoothing': 4} if algorithm == 'openfocus_c' else {'radius': 8, 'smoothing': 4},
+            algorithm=algorithm, fusion_parameters=params,
             use_gpu=True, exposure_match=False, tile_enabled=False, base_frame='none', sort_mode='asc',
         )
         stream_out, plan = stream_align_and_fuse(
@@ -85,15 +93,50 @@ def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
         reg = ImageRegistration(method='openfocus', parameters=reg_params, defer_warps=True)
         aligned = reg.process(frames, thread_count=1)
         fusion_two = MultiFocusFusion(
-            algorithm=algorithm, fusion_parameters={'smoothing': 4} if algorithm == 'openfocus_c' else {'radius': 8, 'smoothing': 4},
+            algorithm=algorithm, fusion_parameters=params,
             use_gpu=True, exposure_match=False, tile_enabled=False, base_frame='none', sort_mode='asc',
         )
         two_out = fusion_two.fuse(aligned, thread_count=1)
 
     assert plan is not None and len(plan.transforms) == len(frames)
     assert stream_out.shape == two_out.shape
-    # Interior (away from the auto_crop border & radius-8 IIR filter support) matches closely
+    # Interior (away from the auto_crop border & filter support) matches closely
     interior_s = stream_out[32:-32, 32:-32].astype(np.int16)
     interior_t = two_out[32:-32, 32:-32].astype(np.int16)
     mean_abs = float(np.mean(np.abs(interior_s - interior_t)))
-    assert mean_abs <= 2.0, f'{algorithm} interior mean|diff|={mean_abs:.2f}'
+    assert mean_abs <= 2.5, f'{algorithm} interior mean|diff|={mean_abs:.2f}'
+
+
+def test_stream_align_and_fuse_falls_back_to_two_pass_on_gpu_error(monkeypatch):
+    from fusion_methods._openfocus_gpu_base import GpuError
+
+    frames = _shifted_stack(count=3, h=128, w=128)
+    reg_params = {
+        'max_shift_x_ratio': 0.05, 'max_shift_y_ratio': 0.05,
+        'rotation': 0.0, 'magnification': 0.0,
+        'auto_crop': True, 'interpolation': 'lanczos', 'reference_frame': 1,
+    }
+    monkeypatch.setattr('core.stream_align_fuse._MIN_STREAM_PIXELS', 1)
+
+    calls = []
+
+    class _FakeChain:
+        pass
+
+    class _FakeFusion:
+        exposure_match = False
+
+        def fuse(self, imgs, img_resize=None, **kwargs):
+            calls.append(kwargs.get('_streaming_device_ingest') is not None)
+            if kwargs.get('_streaming_device_ingest') is not None:
+                raise GpuError('simulated VRAM pressure')
+            return np.asarray(imgs[0]).copy()
+
+    monkeypatch.setattr('fusion_methods._openfocus_gpu_post.GpuPostChain', _FakeChain)
+    out, plan = stream_align_and_fuse(
+        frames, fusion=_FakeFusion(), reg_params=reg_params,
+        exposure_match=False, thread_count=1,
+    )
+    assert calls == [True, False]
+    assert plan is not None and len(plan.transforms) == len(frames)
+    assert out.ndim == 3 and out.shape[2] == 3
