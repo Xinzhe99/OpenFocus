@@ -94,3 +94,50 @@ def run_device_ingest(device_ingest, queue, raw_buf, work_buf, code_buf,
         channels=channels, dtype=out_dtype, reverse=bool(bgr_rev),
     )
     return code_buf, ('u8' if is_u8 else 'u16'), 0
+
+
+def stream_depth_ingest(gpu_b, stream_ingest, prepared, gray_buf, dev_work, dev_codes,
+                        idx: int, height: int, width: int, oh: int, ow: int,
+                        *, slot: int, uploader, wait_for, cancel):
+    """Upload one raw frame for OpenFocus B Pass 1 and warp+expose it on GPU."""
+    from fusion_methods._openfocus_gpu_base import _enqueue_kernel, _event_wait_list, async_upload_view
+
+    tag, host_buf, channels, is_u8 = prepared
+    ib = gpu_b._source_buffer(host_buf.nbytes, slot=slot, wait_for=wait_for, cancel=cancel)
+    if uploader is not None:
+        upload = uploader.upload(slot, ib, host_buf, wait_for=wait_for, cancel=cancel)
+        wait_upload = _event_wait_list(upload) if uploader.separate_queue else None
+    else:
+        upload = gpu_b.cl.enqueue_copy(gpu_b.q, ib, async_upload_view(host_buf), is_blocking=False)
+        wait_upload = None
+
+    mat = stream_ingest.matrix(idx)
+    gain = stream_ingest.gain(idx)
+    chain = stream_ingest.chain
+    if tag == 'half':
+        sh, sw = int(host_buf.shape[0]), int(host_buf.shape[1])
+        half_mat = np.diag([sw / float(width), sh / float(height), 1.0]) @ mat @ np.diag([width / float(ow), height / float(oh), 1.0])
+        luma_gain = (float(sum(gain) / len(gain)) if isinstance(gain, (tuple, list)) else gain)
+        chain.ingest_to_device_buffer(
+            gpu_b.q, ib, dev_work, src_shape=(sh, sw, 1), dst_shape=(oh, ow),
+            src_dtype=np.uint16, matrix=half_mat, gain=luma_gain,
+            interpolation=stream_ingest.interpolation, wait_for=wait_upload,
+        )
+        chain.pack_to_codes(gpu_b.q, dev_work, gray_buf, pixels=oh * ow, channels=1, dtype=np.uint16, reverse=False)
+        gpu_b.gpu.used = True
+        return upload, None
+
+    src_h, src_w = int(host_buf.shape[0]), int(host_buf.shape[1])
+    src_dtype = np.uint8 if is_u8 else np.uint16
+    chain.ingest_to_device_buffer(
+        gpu_b.q, ib, dev_work, src_shape=(src_h, src_w, channels), dst_shape=(height, width),
+        src_dtype=src_dtype, matrix=mat, gain=gain,
+        interpolation=stream_ingest.interpolation, wait_for=wait_upload,
+    )
+    chain.pack_to_codes(gpu_b.q, dev_work, dev_codes, pixels=height * width, channels=channels, dtype=src_dtype, reverse=False)
+    kern = gpu_b.kernels['gray_u8' if is_u8 else 'gray_u16']
+    _enqueue_kernel(kern, gpu_b.q, (width, height), None, dev_codes, gray_buf,
+                    np.int32(height), np.int32(width), np.int32(channels),
+                    np.int32(256 if is_u8 else 1), pad=True)
+    gpu_b.gpu.used = True
+    return upload, None

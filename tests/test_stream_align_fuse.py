@@ -51,7 +51,7 @@ def test_streaming_device_ingest_publish_wait_and_cancel():
         cancelled.matrix(0)
 
 
-@pytest.mark.parametrize('algorithm', ['openfocus_a', 'openfocus_c'])
+@pytest.mark.parametrize('algorithm', ['openfocus_a', 'openfocus_b', 'openfocus_c'])
 def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
     from core.multi_focus_fusion import ensure_openfocus_gpu_available
     if not ensure_openfocus_gpu_available():

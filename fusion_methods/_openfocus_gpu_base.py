@@ -705,11 +705,11 @@ def _device_rank(device, index):
 def _is_weak_integrated_gpu(device) -> bool:
     try:
         unified, cus = bool(getattr(device, 'host_unified_memory', False)), int(getattr(device, 'max_compute_units', 0) or 0)
+        tag = f"{getattr(device, 'vendor', '')} {getattr(device, 'name', '')}".lower()
     except Exception:
         _LOG.debug('Could not read OpenCL device compute units', exc_info=True)
         return False
-    if not unified or cus <= 0 or cus > 8 or (os.cpu_count() or 0) < 8:
-        return False
+    if 'apple' in tag or not unified or cus <= 0 or cus > 8 or (os.cpu_count() or 0) < 8: return False
     from core._native import native_available
     return native_available()
 
@@ -1064,12 +1064,12 @@ def _free_vram_impl(device):
         except (OSError, ValueError, subprocess.SubprocessError):
             _LOG.debug('nvidia-smi VRAM probe failed', exc_info=True)
     if sys.platform == 'darwin' and (total := int(getattr(device, 'global_mem_size', 0) or 0)) > 0:
-        return total, total
+        from core import resource_policy as _rp
+        avail = int(getattr(_rp.probe_memory(), 'available_ram', 0) or 0)
+        return max(1, min(total, avail) if avail > 0 else int(total * 0.75)), total
     return _hook('_linux_drm_free_vram', _linux_drm_free_vram_impl)(device) if sys.platform.startswith('linux') else None
 
-
-def _cdiv(value, divisor):
-    return (value + divisor - 1) // divisor
+def _cdiv(value, divisor): return (value + divisor - 1) // divisor
 
 
 def _round_up(value, multiple):
