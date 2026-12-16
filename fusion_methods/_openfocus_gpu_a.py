@@ -319,11 +319,17 @@ class GpuA(GpuBase):
                               else (np.uint8 if is_u8 else np.float32)))
         out_bytes = samples * out_dtype.itemsize
         readback_bytes = min(out_bytes, _READBACK_BUFFER_BYTES)
+        passthrough_active = bool(device_path and device_ingest.passthrough)
+        if passthrough_active:
+            from core._device_ingest_handoff import passthrough_source_bytes
         source_peak = 0
         for frame in frames:
             _check_cancel(should_cancel)
             use_native = native_upload and frame.dtype in (np.uint8, np.uint16)
-            source_peak = max(source_peak, _source_staging_bytes(frame, shape, img_resize, use_native))
+            if passthrough_active and use_native:
+                source_peak = max(source_peak, passthrough_source_bytes(frame))
+            else:
+                source_peak = max(source_peak, _source_staging_bytes(frame, shape, img_resize, use_native))
         staging = max(source_peak, out_bytes + readback_bytes) + _WORKSPACE_RESERVE_BYTES
         if staging > host_budget:
             raise GpuError(f'OpenFocus A GPU staging exceeds the host memory budget '

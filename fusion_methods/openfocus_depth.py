@@ -261,7 +261,16 @@ def _try_resolve_half_jpeg_gray(frame, target_hw, should_cancel):
         image = apply_proxy_geometry_ops(image, source.shape, ops, should_cancel=should_cancel)
         if image is None or image.dtype != np.uint8:
             return None
-    gray = (image[:, :, :3].sum(axis=2, dtype=np.int32) * 85).astype(np.uint16)
+    from core._native import load_native
+    nat = load_native()
+    if nat is not None and hasattr(nat, 'of_gray_rows') and image.ndim == 3 and image.shape[2] >= 3:
+        gray = np.empty(image.shape[:2], dtype=np.uint16)
+        nat.of_gray_rows(np.ascontiguousarray(image[:, :, :3]), gray, 0, image.shape[0], 256, True)
+    else:
+        gray = image[:, :, 0].astype(np.uint16)
+        gray += image[:, :, 1]
+        gray += image[:, :, 2]
+        gray *= 85
     if gray.shape != target:
         gray = cv2.resize(gray, (target[1], target[0]), interpolation=cv2.INTER_AREA)
     return np.ascontiguousarray(gray, dtype=np.uint16)

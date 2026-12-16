@@ -540,7 +540,7 @@ class MultiFocusFusion:
             req_threads = 0
         # 1/8 thumbnails are a few megabytes, so an all-proxy stack may run wider.
         proxy_ready = bool(frames) and all(exposure_proxy.is_jpeg_exposure_proxy(f) for f in frames)
-        worker_cap = max(4, min(8, (os.cpu_count() or 1) // 2)) if proxy_ready else 4
+        worker_cap = max(4, min(12, (os.cpu_count() or 1) // 2)) if proxy_ready else 4
         workers = 1 if (len(frames) == 1 or req_threads == 1) else min(worker_cap, len(frames), max(1, os.cpu_count() or 1))
         if workers > 1 and req_threads > 0:
             workers = min(workers, req_threads)

@@ -68,3 +68,11 @@ def padded_work_size(kernel, queue, gsize: tuple[int, ...]):
             return gsize, None
         return (((gx + lx - 1) // lx) * lx, ((gy + ly - 1) // ly) * ly), (lx, ly)
     return gsize, None
+
+
+def half_jpeg_depth_eligible(frames, img_resize, preserve_detail: bool) -> bool:
+    """Whether OpenFocus B GPU depth may decode 1/2-DCT JPEG luma directly."""
+    if preserve_detail or img_resize is not None or not frames:
+        return False
+    from fusion_methods.openfocus_depth import _half_jpeg_pass_eligible
+    return all(_half_jpeg_pass_eligible(frame) for frame in frames)

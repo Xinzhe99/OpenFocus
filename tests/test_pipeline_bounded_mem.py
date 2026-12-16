@@ -513,3 +513,21 @@ def test_render_alignment_mask_fast_skips_decode_for_analytic_bounds(monkeypatch
     with precision.precision_scope('fast'):
         mask, failed = RenderAlignmentMask([cropped], None, None).complete()
     assert not failed and mask is None
+
+
+def test_passthrough_source_bytes_and_half_jpeg_depth_eligibility(tmp_path):
+    from functools import partial
+    from core import openfocus_alignment as oa
+    from core._device_ingest_handoff import passthrough_source_bytes
+    from fusion_methods._openfocus_gpu_dispatch import half_jpeg_depth_eligible
+
+    frames = _jpeg_frames(tmp_path / 'pt_bytes', 2, height=1536, width=2048)
+    fp = oa._build_source_fingerprint(frames[0], frames[0].full_resolution(), None)
+    f8 = (1024.0, 768.0, 1024.0, 768.0, 0.0, 1.0, 1.0, 1.0)
+    tr = oa.AlignmentTransform(1, f8, f8, fp, 0, 1, '')
+    aligned = [process_frame(f, partial(oa.apply_alignment, transform=tr)) for f in frames]
+    assert passthrough_source_bytes(aligned[0]) == frames[0].nbytes
+    assert not half_jpeg_depth_eligible(aligned, None, preserve_detail=False)
+    with precision.precision_scope('fast'):
+        assert half_jpeg_depth_eligible(aligned, None, preserve_detail=False)
+        assert not half_jpeg_depth_eligible(aligned, None, preserve_detail=True)

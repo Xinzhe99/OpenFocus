@@ -584,7 +584,11 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             log_fallback(exc)
     gpu_state = gpu
     depth_progress = (lambda idx, _tot: progress_callback(idx + 1, total)) if progress_callback is not None else None
-    depth_proxies = _depth_proxy_frames(frames, shape, should_cancel, thread_count=thread_count) if (depth_override is None and img_resize is None) else None
+    from fusion_methods._openfocus_gpu_dispatch import half_jpeg_depth_eligible
+    use_gpu_half_jpeg = gpu is not None and depth_override is None and half_jpeg_depth_eligible(frames, img_resize, False)
+    depth_proxies = (None if use_gpu_half_jpeg else
+                     _depth_proxy_frames(frames, shape, should_cancel, thread_count=thread_count)
+                     if (depth_override is None and img_resize is None) else None)
     if depth_proxies is not None:
         from fusion_methods._openfocus_resample import expand_depth
         try:
@@ -659,10 +663,14 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         nonlocal gpu, merge_progress
         host_budget = min(memory_budget_bytes(), resource_policy.ram_ceiling(resource_policy.probe_memory()))
         samples = prod(shape)
-        per_slot = max(
-            source_frames.frame_resolution_bytes(f, metadata_only=True)
-            + (2 * f.nbytes if img_resize is None and f.dtype in (np.uint8, np.uint16) else 8 * (f.size + samples))
-            for f in frames)
+        if resident_flag and device_ingest is not None and device_ingest.passthrough and img_resize is None:
+            from core._device_ingest_handoff import passthrough_source_bytes
+            per_slot = max(passthrough_source_bytes(f) for f in frames)
+        else:
+            per_slot = max(
+                source_frames.frame_resolution_bytes(f, metadata_only=True)
+                + (2 * f.nbytes if img_resize is None and f.dtype in (np.uint8, np.uint16) else 8 * (f.size + samples))
+                for f in frames)
         if resident_flag:
             fixed_host = per_slot * (2 if getattr(gpu, '_merge_ping_pong', False) else 1) + getattr(gpu, '_merge_unified_bytes', 0) + (result.nbytes if result is not None else 0)
             slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, thread_count=thread_count)

@@ -610,9 +610,15 @@ class GpuC(GpuBase):
         in_bytes = 1 if (img_resize is None and is_u8) else 2
         full_size = height * width
         n = full_size * channels
+        passthrough_active = bool(device_path and device_ingest.passthrough)
+        if passthrough_active:
+            from core._device_ingest_handoff import passthrough_source_bytes
         source_peak = 0
         for frame in frames:
             _check_cancel(should_cancel)
+            if passthrough_active and img_resize is None and frame.dtype in (np.uint8, np.uint16):
+                source_peak = max(source_peak, passthrough_source_bytes(frame))
+                continue
             resolution = frame_resolution_bytes(frame)
             if frame_has_mapped_pixels(frame):
                 resolution = max(resolution, frame.nbytes)
