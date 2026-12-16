@@ -72,7 +72,8 @@ class StreamingDeviceIngest:
     """
 
     def __init__(self, count: int, *, chain=None, interpolation: str = 'lanczos',
-                 exposure_gains: Optional[list] = None, should_cancel: Optional[Callable[[], bool]] = None):
+                 exposure_gains: Optional[list] = None, should_cancel: Optional[Callable[[], bool]] = None,
+                 handles_exposure: bool = False):
         self._cond = threading.Condition()
         self._finished = False
         self.chain = chain
@@ -84,6 +85,9 @@ class StreamingDeviceIngest:
         self.solved_count = 0
         self.error: Optional[BaseException] = None
         self.exposure_gains = list(exposure_gains) if exposure_gains else None
+        self.handles_exposure = bool(handles_exposure)
+        self._gains: list[Optional[float]] = [None] * int(count)
+        self._ref_mean: Optional[float] = None
 
     @property
     def matrices(self) -> list:
@@ -93,13 +97,20 @@ class StreamingDeviceIngest:
         # No crop rectangle: the fused canvas is the full frame.
         return int(height), int(width)
 
-    def publish(self, index: int, transform) -> None:
+    def publish(self, index: int, transform, luma_mean: Optional[float] = None) -> None:
         """Store ``transform.inverse_matrix`` (dst->src, fp64) for ``index`` and wake waiters."""
         inverse = np.asarray(transform.inverse_matrix, np.float64).reshape(3, 3)
         with self._cond:
             if self.inverse_matrices[index] is None:
                 self.solved_count += 1
             self.inverse_matrices[index] = inverse
+            if self.handles_exposure and luma_mean is not None:
+                if index == 0:
+                    self._ref_mean = float(luma_mean)
+                    self._gains[0] = 1.0
+                elif self._ref_mean is not None:
+                    from utils.image_utils import _exposure_gain_for_means
+                    self._gains[index] = _exposure_gain_for_means(float(luma_mean), self._ref_mean)
             self._cond.notify_all()
 
     def fail(self, exc: BaseException) -> None:
@@ -130,9 +141,13 @@ class StreamingDeviceIngest:
             return self.inverse_matrices[index]
 
     def gain(self, index: int):
-        if not self.exposure_gains:
-            return None
-        return self.exposure_gains[index]
+        if not self.handles_exposure:
+            if not self.exposure_gains:
+                return None
+            return self.exposure_gains[index]
+        # Deferred exposure: gains land with each published matrix under the same lock.
+        self.matrix(index)
+        return self._gains[index]
 
 
 def _alignment_kwargs(reg_params: dict) -> dict:
@@ -220,12 +235,16 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
         return result, captured.get('plan')
 
     gains = None
+    handles_exposure = False
     if exposure_match and getattr(fusion, 'exposure_match', False):
-        gains = _proxy_exposure_gains(frames, should_cancel=should_cancel,
-                                      match_rgb=bool(getattr(fusion, 'exposure_match_rgb', False)))
+        if getattr(fusion, 'exposure_match_rgb', False):
+            gains = _proxy_exposure_gains(frames, should_cancel=should_cancel, match_rgb=True)
+        else:
+            # Per-frame gains stream in with each published matrix; no serial proxy pass.
+            handles_exposure = True
     ingest = StreamingDeviceIngest(
         len(frames), chain=chain, interpolation=align_kwargs['interpolation'] or 'lanczos',
-        exposure_gains=gains, should_cancel=should_cancel)
+        exposure_gains=gains, should_cancel=should_cancel, handles_exposure=handles_exposure)
     stop = threading.Event()
 
     def _cancelled() -> bool:
@@ -239,7 +258,7 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
         try:
             with deferred_warp_threads(thread_count if thread_count > 0 else None):
                 kwargs = dict(align_kwargs, alignment_roi=alignment_roi,
-                              should_cancel=_cancelled, progress_callback=progress_callback)
+                              should_cancel=_cancelled, progress_callback=None)
                 if 'on_frame_solved' in inspect.signature(estimate_alignment_plan).parameters:
                     kwargs['on_frame_solved'] = ingest.publish
                 plan = estimate_alignment_plan(frames, **kwargs)

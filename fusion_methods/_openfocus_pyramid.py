@@ -45,6 +45,7 @@ _EVEN = np.array([0.019027505, 0.318410337, 0.559359729, 0.103202470, 0], dtype=
 _ODD = _EVEN[::-1].copy()
 _DOWN = np.array([0.125, 0.375, 0.375, 0.125], dtype=np.float32)
 _PYRAMID_BAND = 64
+_L0_NOISE_FLOOR = 640
 
 _ZERO, _ONE = np.float32(0), np.float32(1)
 _D0, _D1 = np.float32(0.125), np.float32(0.375)
@@ -375,18 +376,29 @@ def _detail_weight_rows(horizontal, target, weight, coarse_height, origin, start
 
 
 @njit(nogil=True)
-def _merge_rows(detail, weight, accumulator, best, first, start, stop, winner=None, index=0):
+def _merge_rows(detail, weight, accumulator, best, first, start, stop, winner=None, index=0, noise_floor=0):
     width, channels, has_win = weight.shape[1], detail.shape[2], winner is not None
+    use_soft = noise_floor > 0 and not first and index > 0
+    inv = np.float32(_ONE / np.float32(index + 1)) if use_soft else _ZERO
     for y in range(start, stop):
         for x in range(width):
             w = weight[y, x]
-            if not first and w <= best[y, x]:
+            prev = best[y, x]
+            soft = (use_soft and prev <= noise_floor and w <= noise_floor
+                    and int(w) * 3 >= int(prev) * 2 and int(prev) * 3 >= int(w) * 2)
+            if not first and not soft and w <= prev:
                 continue
-            best[y, x] = w
-            if has_win:
-                winner[y, x] = index
-            for c in range(channels):
-                accumulator[y, x, c] = detail[y, x, c]
+            if first or not soft or w > prev:
+                best[y, x] = w
+                if has_win:
+                    winner[y, x] = index
+            if soft:
+                for c in range(channels):
+                    cur = accumulator[y, x, c]
+                    accumulator[y, x, c] = np.float32(cur + np.float32(np.float32(detail[y, x, c] - cur) * inv))
+            else:
+                for c in range(channels):
+                    accumulator[y, x, c] = detail[y, x, c]
 
 
 @njit(nogil=True)
@@ -551,8 +563,10 @@ def _detail_weight_rows_raw(horizontal, source, weight, coarse_height, factor, o
 
 @njit(nogil=True)
 def _merge_rows_raw(horizontal, source, weight, accumulator, best, winner,
-                    coarse_height, factor, first, index, origin, start, stop):
+                    coarse_height, factor, first, index, origin, start, stop, noise_floor=0):
     _, width, channels = source.shape
+    use_soft = noise_floor > 0 and not first and index > 0
+    inv = np.float32(_ONE / np.float32(index + 1)) if use_soft else _ZERO
     for y in range(start, stop):
         top, odd, k_first, k_last, r0, w0, w1, w2, w3, w4 = _row_tap_params(y, coarse_height, origin)
         weights = _ODD if odd else _EVEN
@@ -565,15 +579,24 @@ def _merge_rows_raw(horizontal, source, weight, accumulator, best, winner,
                 total = np.float32(total + weights[k])
         for x in range(width):
             w = weight[y, x]
-            if not first and w <= best[y, x]:
+            prev = best[y, x]
+            soft = (use_soft and prev <= noise_floor and w <= noise_floor
+                    and int(w) * 3 >= int(prev) * 2 and int(prev) * 3 >= int(w) * 2)
+            if not first and not soft and w <= prev:
                 continue
-            best[y, x] = w
-            if winner is not None:
-                winner[y, x] = index
+            if first or not soft or w > prev:
+                best[y, x] = w
+                if winner is not None:
+                    winner[y, x] = index
             if fast5 and channels == 3:
                 for c in range(3):
                     lo = _lo5_3d(horizontal, r0, r1, r2, r3, r4, x, c, w0, w1, w2, w3, w4)
-                    accumulator[y, x, c] = np.float32(np.float32(source[y, x, c]) * factor - lo)
+                    d = np.float32(np.float32(source[y, x, c]) * factor - lo)
+                    if soft:
+                        cur = accumulator[y, x, c]
+                        accumulator[y, x, c] = np.float32(cur + np.float32(np.float32(d - cur) * inv))
+                    else:
+                        accumulator[y, x, c] = d
             else:
                 for c in range(channels):
                     lower = np.float32(0)
@@ -581,7 +604,12 @@ def _merge_rows_raw(horizontal, source, weight, accumulator, best, winner,
                         lower = np.float32(lower + np.float32(horizontal[top + k - origin, x, c] * weights[k]))
                     if not fast5:
                         lower = np.float32(lower / total)
-                    accumulator[y, x, c] = np.float32(np.float32(source[y, x, c]) * factor - lower)
+                    d = np.float32(np.float32(source[y, x, c]) * factor - lower)
+                    if soft:
+                        cur = accumulator[y, x, c]
+                        accumulator[y, x, c] = np.float32(cur + np.float32(np.float32(d - cur) * inv))
+                    else:
+                        accumulator[y, x, c] = d
 
 
 def _down_from_raw(native, source, output, factor, cancel):
@@ -632,33 +660,46 @@ def _level0_weights_from_raw(native, coarse, source, weight, factor, cancel):
 
 
 def _level0_merge_from_raw(native, coarse, source, weight, accumulator, best,
-                           winner, factor, first, index, cancel):
+                           winner, factor, first, index, cancel, noise_floor=0):
     coarse_height, (height, width, channels) = coarse.shape[0], source.shape
     coarse_nd, src_nd, weight_nd = _as_ndarray(coarse), _as_ndarray(source), _as_ndarray(weight)
     acc_nd, best_nd, win_nd = _as_ndarray(accumulator), _as_ndarray(best), _as_ndarray(winner)
     first_b, idx_u, factor_f, factor32 = bool(first), int(index), float(factor), np.float32(factor)
+    nf = int(noise_floor)
+    has_nf = bool(native is not None and getattr(native, 'OF_PYR_HAS_NOISE_FLOOR', False))
+    native_ok = native is not None and (nf == 0 or has_nf)
     _raw_up_bands(
         coarse_nd, height, width, channels,
-        (lambda s, e, sc: native.of_pyr_level0_merge_from_raw(
+        ((lambda s, e, sc: native.of_pyr_level0_merge_from_raw(
             coarse_nd, src_nd, weight_nd, acc_nd, best_nd, win_nd,
-            _as_ndarray(sc), factor_f, first_b, idx_u, int(s), int(e)))
-        if native is not None else None,
+            _as_ndarray(sc), factor_f, first_b, idx_u, int(s), int(e), nf))
+         if has_nf else
+         (lambda s, e, sc: native.of_pyr_level0_merge_from_raw(
+             coarse_nd, src_nd, weight_nd, acc_nd, best_nd, win_nd,
+             _as_ndarray(sc), factor_f, first_b, idx_u, int(s), int(e))))
+        if native_ok else None,
         lambda h_buf, org, s, e: _merge_rows_raw(
-            h_buf, src_nd, weight_nd, acc_nd, best_nd, win_nd, coarse_height, factor32, first_b, idx_u, org, s, e),
+            h_buf, src_nd, weight_nd, acc_nd, best_nd, win_nd, coarse_height, factor32, first_b, idx_u, org, s, e, nf),
         cancel)
 
 
-def _merge_level(native, detail, weights, accumulator, best, winner, first, index, cancel):
+def _merge_level(native, detail, weights, accumulator, best, winner, first, index, cancel, noise_floor=0):
     height, width = weights.shape[:2]
-    if native is not None and weights.strides[1] == 2 and best.strides[1] == 2:
+    nf = int(noise_floor)
+    has_nf = bool(native is not None and getattr(native, 'OF_PYR_HAS_NOISE_FLOOR', False))
+    if native is not None and weights.strides[1] == 2 and best.strides[1] == 2 and (nf == 0 or has_nf):
         d_nd, w_nd = _as_ndarray(detail), _as_ndarray(weights)
         a_nd, b_nd, win_nd = _as_ndarray(accumulator), _as_ndarray(best), _as_ndarray(winner)
         first_b, idx_u = bool(first), int(index)
-        _rows(height, lambda a, b: native.of_pyr_merge_f32(
-            d_nd, w_nd, a_nd, b_nd, win_nd, first_b, idx_u, int(a), int(b)), cancel, width)
+        if has_nf:
+            _rows(height, lambda a, b: native.of_pyr_merge_f32(
+                d_nd, w_nd, a_nd, b_nd, win_nd, first_b, idx_u, int(a), int(b), nf), cancel, width)
+        else:
+            _rows(height, lambda a, b: native.of_pyr_merge_f32(
+                d_nd, w_nd, a_nd, b_nd, win_nd, first_b, idx_u, int(a), int(b)), cancel, width)
     else:
         _rows(height, lambda a, b: _merge_rows(
-            detail, weights, accumulator, best, first, a, b, winner, index), cancel, width)
+            detail, weights, accumulator, best, first, a, b, winner, index, nf), cancel, width)
 
 
 def _merge_soft_level(native, detail, weights, accumulator, wsum, first, cancel):
@@ -775,7 +816,8 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     output_hooks_default = _output_rows is _DEFAULT_OUTPUT_ROWS and _output_rows_flat is _DEFAULT_OUTPUT_ROWS_FLAT
     use_native_pyr = native is not None and hasattr(native, 'of_pyr_down_from_raw') and hooks_default
     use_fused_native = (
-        use_native_pyr and hasattr(native, 'of_pyr_process_level0_raw') and depth_hooks_default
+        use_native_pyr and hasattr(native, 'of_pyr_process_level0_raw')
+        and bool(getattr(native, 'OF_PYR_HAS_NOISE_FLOOR', False)) and depth_hooks_default
         and channels <= 4 and (channels != 3 or native.simd_info() != 'Scalar'))
     use_raw_pyr = use_native_pyr or (native is None and hooks_default)
     stream_raw_l0 = bool(detail_levels and use_raw_pyr and img_resize is None
@@ -880,7 +922,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                         native.of_pyr_process_level0_raw(
                             _as_ndarray(source), _as_ndarray(coarse0), _as_ndarray(accumulators[0]),
                             _as_ndarray(maxima[0]), w0_nd, win_nd, scratch_pool, factor_f,
-                            is_first, index, q0, t0, fc0, n_threads)
+                            is_first, index, q0, t0, fc0, n_threads, _L0_NOISE_FLOOR)
                         if len(detail_levels) == 1:
                             if q0 > 0:
                                 last_w = maxima[0] if is_first else weights0_plane
@@ -896,7 +938,8 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                             _filter(weights0, np.float32(np.float32(max(height0, width0)) * parameter / np.float32(100)),
                                     cancel, overwrite=True)
                         _level0_merge_from_raw(raw_native, coarse0, source, weights0, accumulators[0],
-                                               maxima[0], winner, factor, is_first, index, cancel)
+                                               maxima[0], winner, factor, is_first, index, cancel,
+                                               noise_floor=_L0_NOISE_FLOOR)
                         if len(detail_levels) == 1:
                             _accum_coarsest(coarse0, weights0, coarsest, coarsest_w, is_first)
                         del weights0
@@ -924,7 +967,8 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                     native.of_pyr_process_level_f32(
                         _as_ndarray(fine), _as_ndarray(coarse), _as_ndarray(accumulators[level]),
                         _as_ndarray(maxima[level]), wl_nd, win_nd if level == 0 else None,
-                        scratch_pool, is_first, index, ql, tl, fcl, n_threads)
+                        scratch_pool, is_first, index, ql, tl, fcl, n_threads,
+                        _L0_NOISE_FLOOR if level == 0 else 0)
                     if level == last_detail_level:
                         if ql > 0:
                             last_w = maxima[level] if is_first else w_view
@@ -945,7 +989,8 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                                           soft_wsums[level], is_first, cancel)
                     else:
                         _merge_level(raw_native, fine, weights, accumulators[level], maxima[level],
-                                     winner if level == 0 else None, is_first, index, cancel)
+                                     winner if level == 0 else None, is_first, index, cancel,
+                                     noise_floor=_L0_NOISE_FLOOR if level == 0 else 0)
                     if level == last_detail_level:
                         _accum_coarsest(coarse, weights, coarsest, coarsest_w, is_first)
                     del weights

@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 import pytest
 import tifffile
-from numba import njit
+from fusion_methods._depth_kernel import njit
 
 from core import openfocus_alignment as alignment
 from core import resource_policy, source_frames
@@ -355,7 +355,7 @@ def test_resample_column_runs_and_b_fusion_parity(resources, monkeypatch):
         res = openfocus_b_impl(frames, thread_count=4, use_gpu=False)
         calls = []
         per_pixel = lambda *a: (calls.append(threading.get_ident()), _per_pixel(*a))[1]
-        per_pixel.signatures = _per_pixel_resample_rows.signatures
+        per_pixel.signatures = getattr(_per_pixel_resample_rows, "signatures", ())
         with monkeypatch.context() as patch:
             patch.setattr(resample, "_resample_rows", per_pixel)
             np.testing.assert_array_equal(res, openfocus_b_impl(frames, thread_count=4, use_gpu=False))
