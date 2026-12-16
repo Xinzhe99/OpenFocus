@@ -8,7 +8,7 @@ from core import resource_policy, source_frames
 from fusion_methods import _openfocus_resample as resample
 from fusion_methods._openfocus_axes import _axis_plan, half_gray_axes
 from fusion_methods._openfocus_resample import _fma_f32, _repeated_columns
-from numba import njit
+from fusion_methods._depth_kernel import njit
 
 
 @njit(nogil=True, fastmath=False)
@@ -189,7 +189,7 @@ def test_b_fusion_matches_per_pixel_resample_kernel(resources, monkeypatch, dtyp
         calls.append(threading.get_ident())
         return _per_pixel(*args)
     # _resample reads the dispatcher's signatures to admit compiler memory.
-    per_pixel.signatures = _per_pixel_resample_rows.signatures
+    per_pixel.signatures = getattr(_per_pixel_resample_rows, 'signatures', ())
     monkeypatch.setattr(resample, '_resample_rows', per_pixel)
     expected = openfocus_b_impl(frames, thread_count=4, use_gpu=False)
     np.testing.assert_array_equal(result, expected)

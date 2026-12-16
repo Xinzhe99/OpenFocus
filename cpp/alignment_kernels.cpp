@@ -286,7 +286,7 @@ void of_align_gray16_rows_cpp(
     const uint32_t shift = (image.itemsize == 1) ? 8u : 0u;
     uint16_t* ob = static_cast<uint16_t*>(out.data);
     const int64_t take = (image.ndim == 2) ? 1 : image.shape[2];
-    const bool packed_rgb_simd = simd::use_avx2()
+    const bool packed_rgb_simd = simd::use_simd()
         && image.ndim == 3 && take >= 3 && w >= 12
         && (image.itemsize == 1 || image.itemsize == 2)
         && image.stride[2] == 1
