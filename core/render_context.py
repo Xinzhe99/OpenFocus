@@ -237,10 +237,12 @@ def _exact_fill_bounds(frame, crop):
         left, top, right, bottom = int(tx), int(ty), int(tx) + src_w, int(ty) + src_h
     elif isinstance(processor, partial):
         transform = processor.keywords.get('transform')
-        if (processor.func is apply_translation and isinstance(transform, TranslationTransform)
-                or (processor.func is apply_alignment and isinstance(transform, AlignmentTransform)
-                    and transform.f8[4] == 0)):
+        if processor.func is apply_translation and isinstance(transform, TranslationTransform):
             left, top, right, bottom = transform.valid_bounds
+        elif processor.func is apply_alignment and isinstance(transform, AlignmentTransform):
+            left, top, right, bottom = transform.valid_bounds
+            if transform.f8[4] != 0 and not (left <= x and top <= y and x + width <= right and y + height <= bottom):
+                return None
         else:
             return None
     else:
@@ -329,9 +331,15 @@ class RenderAlignmentMask:
 
     def complete(self):
         """Visit only sources a tiled or cached backend never borrowed whole."""
-        for frame in list(self._pending.values()):
+        from core.precision import is_fast
+        fast = is_fast()
+        for key, frame in list(self._pending.items()):
             if self._failed:
                 break
+            if fast and (bounds := self._fill_bounds.pop(key, None)) is not None:
+                self._pending.pop(key, None)
+                self._accumulate_bounds(bounds)
+                continue
             try:
                 self.capture(frame, resolve_frame(frame, should_cancel=self._should_cancel))
             except (OSError, MemoryError):

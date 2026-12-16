@@ -454,3 +454,62 @@ def test_snapshot_native_sources_falls_back_when_the_memory_ceiling_hits(tmp_pat
                                                                    tile_enabled=True), sources, needs_tiles=True)
     with pytest.raises(policy.ResourceLimitError):
         fusion._snapshot_native_sources(sources, **arguments)
+
+
+def test_opencl_padded_work_size_handles_prime_dims_and_mock_queues():
+    from types import SimpleNamespace
+    from fusion_methods._openfocus_gpu_dispatch import padded_work_size
+
+    dev = SimpleNamespace(max_work_group_size=1024, max_work_item_sizes=(1024, 1024, 64))
+    q = SimpleNamespace(device=dev)
+    k = SimpleNamespace()
+    assert padded_work_size(k, q, (7726, 5039)) == ((7744, 5040), (32, 8))
+    assert padded_work_size(k, q, (1, 5039)) == ((1, 5056), (1, 64))
+    assert padded_work_size(k, q, (7688, 1)) == ((7744, 1), (64, 1))
+    assert padded_work_size(k, q, (5039,)) == ((5120,), (256,))
+    assert padded_work_size(k, SimpleNamespace(), (7726, 5039)) == ((7726, 5039), None)
+
+
+def test_alignment_pixels_equal_early_exit_exact_parity():
+    from core.openfocus_alignment import _alignment_pixels_equal
+
+    base = np.arange(300 * 40, dtype=np.uint16).reshape(300, 40)
+    assert _alignment_pixels_equal(base, base.copy(), None)
+    for coord in ((0, 0), (150, 20), (-1, -1), (200, 17)):
+        other = base.copy()
+        other[coord] ^= 1
+        assert not _alignment_pixels_equal(base, other, None)
+
+
+def test_fast_exposure_proxy_handles_aligned_jpeg_frames(tmp_path):
+    from functools import partial
+    from core import openfocus_alignment as oa
+
+    frames = _jpeg_frames(tmp_path / 'aligned_exp', 2, height=1024, width=1024)
+    fp = oa._build_source_fingerprint(frames[0], frames[0].full_resolution(), None)
+    tr = oa.TranslationTransform(1, 2.0, -1.0, 2.0, -1.0, fp)
+    aligned = process_frame(frames[1], partial(oa.apply_translation, transform=tr))
+    SOURCE_CACHE.clear()
+    with precision.precision_scope('fast'):
+        mean = exposure_proxy.fast_proxy_exposure_mean(aligned, None)
+        assert mean is not None and mean > 0.0
+
+
+def test_render_alignment_mask_fast_skips_decode_for_analytic_bounds(monkeypatch):
+    from functools import partial
+    from core import openfocus_alignment as oa
+    from core.render_context import RenderAlignmentMask
+
+    src = np.full((64, 64, 3), 120, np.uint8)
+    fp = oa._build_source_fingerprint(src, src, None)
+    tr = oa.TranslationTransform(0, 2.0, 1.0, 2.0, 1.0, fp)
+    aligned = process_frame(src, partial(oa.apply_translation, transform=tr))
+    cropped = crop_frame(aligned, 4, 4, 56, 56)
+
+    def _boom(*_a, **_kw):
+        raise AssertionError('fast analytic mask must not resolve pixels')
+
+    monkeypatch.setattr('core.render_context.resolve_frame', _boom)
+    with precision.precision_scope('fast'):
+        mask, failed = RenderAlignmentMask([cropped], None, None).complete()
+    assert not failed and mask is None

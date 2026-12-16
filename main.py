@@ -211,11 +211,6 @@ from constants import (
     AI_BATCH_SIZE, ALIGN_DEFAULT, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP,
     TILE_THRESHOLD, WINDOW_HEIGHT, WINDOW_WIDTH,
 )
-from controllers.export_manager import ExportManager
-from controllers.label_manager import LabelManager
-from controllers.output_manager import OutputManager
-from controllers.source_manager import SourceManager
-from controllers.transform_manager import TransformManager
 from core.algorithms import (
     CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, desktop_registration_parameters, fusion_algorithms,
     fusion_defaults, get_fusion, get_registration, live_preview_fusion_ids,
@@ -263,6 +258,11 @@ _LAZY_IMPORTS = {
     'RenderManager': ('controllers.render_manager', 'RenderManager'),
     'BatchManager': ('controllers.batch_manager', 'BatchManager'),
     'UpdateManager': ('controllers.update_manager', 'UpdateManager'),
+    'ExportManager': ('controllers.export_manager', 'ExportManager'),
+    'LabelManager': ('controllers.label_manager', 'LabelManager'),
+    'OutputManager': ('controllers.output_manager', 'OutputManager'),
+    'SourceManager': ('controllers.source_manager', 'SourceManager'),
+    'TransformManager': ('controllers.transform_manager', 'TransformManager'),
     'STATE_DOWNLOADING': ('controllers.update_manager', 'STATE_DOWNLOADING'),
     'STATE_FAILED': ('controllers.update_manager', 'STATE_FAILED'),
     'STATE_READY': ('controllers.update_manager', 'STATE_READY'),
@@ -753,9 +753,9 @@ class OpenFocus(QMainWindow):
         self.render_queue.all_jobs_finished.connect(self._on_render_queue_all_finished)
         self._render_queue_store = RenderQueueStore(self.render_queue, user_data_dir() / 'render-queue.json')
 
-        self.output_manager, self.source_manager = OutputManager(self), SourceManager(self)
-        self.label_manager, self.export_manager = LabelManager(self), ExportManager(self)
-        self.transform_manager = TransformManager(self)
+        self.output_manager, self.source_manager = _resolve_lazy('OutputManager')(self), _resolve_lazy('SourceManager')(self)
+        self.label_manager, self.export_manager = _resolve_lazy('LabelManager')(self), _resolve_lazy('ExportManager')(self)
+        self.transform_manager = _resolve_lazy('TransformManager')(self)
         from utils.usage_analytics import UsageAnalytics
         self.usage_analytics = UsageAnalytics(self)
         QTimer.singleShot(0, self.usage_analytics.start)
@@ -3004,11 +3004,11 @@ class OpenFocus(QMainWindow):
                    [i for i in self.included_indices()
                     if not preview_ready(self.raw_images[i])
                     or (self.file_list.item(i) is not None and self.file_list.item(i).icon().isNull())
-                    or (TransformManager._is_heavy_non_source(self.raw_images[i])
+                    or (_resolve_lazy('TransformManager')._is_heavy_non_source(self.raw_images[i])
                         and not self._has_bounded_source_score(self.raw_images[i]))])
         if not indices:
             if not getattr(self, '_skip_redundant_sharpness_sync', False):
-                TransformManager._update_sharpness_curve(self)
+                _resolve_lazy('TransformManager')._update_sharpness_curve(self)
             return
         worker = (SourcePreviewWorker(self.raw_images, request, indices, selected_display=True)
                   if selected_index is not None else SourcePreviewWorker(self.raw_images, request, indices))
@@ -3047,7 +3047,7 @@ class OpenFocus(QMainWindow):
                     for idx, (identity, preview_img, score) in br.items():
                         if 0 <= idx < len(self.raw_images) and id(self.raw_images[idx]) == identity:
                             self._remember_bounded_source_preview(self.raw_images[idx], preview_img, score)
-                TransformManager._update_sharpness_curve(self)
+                _resolve_lazy('TransformManager')._update_sharpness_curve(self)
             if (br := getattr(worker, 'bounded_results', None)):
                 br.clear()
             if hasattr(worker, 'frames'):
@@ -5515,9 +5515,9 @@ class OpenFocus(QMainWindow):
 
 
 if __name__ == "__main__":
+    os.environ.setdefault("OPENFOCUS_PRECISION", "fast")
     window = OpenFocus()
     _log.info("main window ready")
-
     from ui.report_retry import schedule_report_retries, start_failure_capture
     from utils.app_paths import user_data_dir
     start_failure_capture(window)

@@ -531,8 +531,8 @@ class GpuC(GpuBase):
         return self.cl.Buffer(self.ctx, self.mf.READ_WRITE, pixels * 2)
 
     def _filt(self, src, dst, first, h, w, count, q, t):
-        self.k['filt'](self.q, (w,), None, src, dst, first,
-                       np.int32(h), np.int32(w), np.int32(count), np.uint32(q), np.uint32(t))
+        self._run(self.k['filt'], (w,), src, dst, first,
+                  np.int32(h), np.int32(w), np.int32(count), np.uint32(q), np.uint32(t), pad=True)
 
     def _run_tiled(self, kernel, w, h, tile, *args, wait_for=None):
         tw, th = tile
@@ -595,7 +595,7 @@ class GpuC(GpuBase):
         from core.precision import is_fast
         device_path = (
             device_ingest is not None and device_ingest.chain is not None and is_fast()
-            and img_resize is None and focus_callback is None and live_preview is None
+            and img_resize is None
             and bool(detail_levels) and channels <= 4
             and device_ingest.dst_shape(height, width) == (height, width)
         )
@@ -754,8 +754,7 @@ class GpuC(GpuBase):
             def prepare_frame(index, frame, cancelled):
                 _check_cancel(cancelled)
                 with without_source_cache_growth():
-                    if device_ingest is not None and device_ingest.passthrough and img_resize is None \
-                            and frame.dtype in (np.uint8, np.uint16):
+                    if device_path and device_ingest.passthrough and frame.dtype in (np.uint8, np.uint16):
                         from core._device_ingest_handoff import raw_source_pixels
                         pixels = raw_source_pixels(frame, should_cancel=cancelled)
                         scale = 256 if frame.dtype == np.uint8 else 1
@@ -829,7 +828,7 @@ class GpuC(GpuBase):
                     f_cfg = filter_configs[level] if use_filter else None
                     if level == 0:
                         self._run(self.k['c_down_packed'], (cw, ch), src, coarse, *packing,
-                                  *up_dims, wait_for=wait_upload)
+                                  *up_dims, wait_for=wait_upload, pad=True)
                         if f_cfg is not None and index == 0:
                             src_done_event = self._run_tiled(self.k['c_first_packed'], w, h, _UP_TILE, src, coarse,
                                                              accumulators[0], maxima[0], winner, *packing, *up_dims)
@@ -854,7 +853,7 @@ class GpuC(GpuBase):
                             coarsest_w_src = last_w_buf
                     else:
                         fine = rolling[(level - 1) % 2]
-                        self._run(self.k['c_down_2d'], (cw, ch), fine, coarse, *up_dims)
+                        self._run(self.k['c_down_2d'], (cw, ch), fine, coarse, *up_dims, pad=True)
                         if f_cfg is not None and index == 0:
                             self._run_tiled(self.k['c_detail_first'], w, h, _UP_TILE, fine, coarse,
                                             accumulators[level], maxima[level], *up_dims)
@@ -866,7 +865,7 @@ class GpuC(GpuBase):
                             self._filter_w(weight, filter_scratch, h, w, f_cfg)
                             last_event = self._run(self.k['c_merge'], (w, h), fine, weight,
                                                    accumulators[level], maxima[level], np.int32(0),
-                                                   w_arg, h_arg, c_arg)
+                                                   w_arg, h_arg, c_arg, pad=True)
                             coarsest_w_src = weight
                         else:
                             if level == last_detail_level:
@@ -877,7 +876,7 @@ class GpuC(GpuBase):
                             coarsest_w_src = last_w_buf
                     if level == last_detail_level:
                         last_event = self._run(self.k['c_accum_coarsest'], (cw, ch), coarse, coarsest_w_src,
-                                               coarsest, coarsest_w, *up_dims, np.int32(index == 0))
+                                               coarsest, coarsest_w, *up_dims, np.int32(index == 0), pad=True)
                 slot_ev = src_done_event if src_done_event is not None else last_event
                 deferred = ring.end(slot, slot_ev, (codes, item, upload), keep_pinned_only=True)
                 if not deferred:
@@ -917,7 +916,7 @@ class GpuC(GpuBase):
                 # on the 0..255 fused scale, so convert on the device first.
                 # device_work (its per-frame ingest use is finished once the ring
                 # drained) doubles as the epilogue input on the same ordered queue.
-                self._run(self.k['c_out_f32'], (n,), result, device_work, np.int32(0), np.int32(n))
+                self._run(self.k['c_out_f32'], (n,), result, device_work, np.int32(0), np.int32(n), pad=True)
                 chain.apply_epilogue_on_device(
                     self.q, device_work, base_small, out_dev,
                     height=height, width=width, channels=channels,

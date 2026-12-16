@@ -140,6 +140,31 @@ def _a_smooth_radius(height, width, blend_smoothing):
     return max(1, min(radius, max(1, min(height, width) // 4)))
 
 
+def _a_iir_smooth_f32(score, radius):
+    """In-place bidirectional separable exponential IIR smoothing of a float32 plane.
+
+    Infinite-support analogue of the old box filter: each axis runs a forward
+    then a backward exponential recursion with a = exp(-1 / max(1, radius)),
+    mirroring the a_iir_h_f32 / a_iir_v_f32 GPU kernels operation for operation
+    (horizontal pass before vertical pass).
+    """
+    a = np.float32(math.exp(-1.0 / max(1.0, float(radius))))
+    b = np.float32(1.0 - float(a))
+    height, width = score.shape
+    transposed = np.ascontiguousarray(score.T)
+    for x in range(1, width):
+        transposed[x] = b * transposed[x] + a * transposed[x - 1]
+    for x in range(width - 2, -1, -1):
+        transposed[x] = b * transposed[x] + a * transposed[x + 1]
+    score[...] = transposed.T
+    del transposed
+    for y in range(1, height):
+        score[y] = b * score[y] + a * score[y - 1]
+    for y in range(height - 2, -1, -1):
+        score[y] = b * score[y] + a * score[y + 1]
+    return score
+
+
 def _a_gray_f32(frame):
     """Grayscale [0, 255] float32 plane mirroring the GPU gray kernels."""
     if frame.ndim == 2:
@@ -200,8 +225,7 @@ def _weber_burt_response(gray, radius, blend_smoothing, should_cancel, check_can
         current = reduced
         del expanded, laplacian
     if blend_smoothing > 0 and min(height, width) >= 4:
-        kernel = 2 * _a_smooth_radius(height, width, blend_smoothing) + 1
-        score[...] = cv2.boxFilter(score, -1, (kernel, kernel), borderType=cv2.BORDER_REPLICATE)
+        _a_iir_smooth_f32(score, _a_smooth_radius(height, width, blend_smoothing))
     np.maximum(score, np.float32(1e-6), out=score)
     return score
 
@@ -588,14 +612,14 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 ratio = np.minimum(current / score[rows], np.float32(1.0))
                 square = ratio * ratio
                 fourth = square * square
-                decay = np.where(score[rows] > current, fourth * fourth * square, np.float32(1.0))
+                decay = np.where(score[rows] > current, fourth * fourth, np.float32(1.0))
                 weights *= decay
                 values *= decay[:, :, None] if frame.ndim == 3 else decay
                 np.maximum(current, score[rows], out=current)
                 ratio = score[rows] / current
                 square = ratio * ratio
                 fourth = square * square
-                weight = fourth * fourth * square
+                weight = fourth * fourth
                 weights += weight
                 values += (weight[:, :, None] if frame.ndim == 3 else weight) * frame[rows]
 
