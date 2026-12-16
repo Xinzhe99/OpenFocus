@@ -1420,9 +1420,8 @@ class OpenFocus(QMainWindow):
 
         def worker():
             from core.multi_focus_fusion import ensure_neural_device_kind, ensure_openfocus_gpu_available
-            if probe_opencl and ensure_openfocus_gpu_available():
-                from fusion_methods._openfocus_gpu import warm_programs
-                warm_programs()
+            if probe_opencl:
+                ensure_openfocus_gpu_available()
             if probe_neural:
                 ensure_neural_device_kind()
 

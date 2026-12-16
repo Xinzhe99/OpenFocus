@@ -1031,3 +1031,15 @@ def test_ecc_registration_direct_rgb16_tiff_and_callable_threads(tmp_path, accel
             np.testing.assert_array_equal(actual, cv2.warpPerspective(np.ascontiguousarray(bgr_rev), cmat, (620, 540), flags=cv2.INTER_LANCZOS4))
         with deferred_warp_threads(lambda: (_ for _ in ()).throw(RuntimeError("boom"))):
             assert oa._alignment_workers(1_000_000) == 1
+
+
+def test_openfocus_registration_forwards_progress_callback():
+    frames = [_textured_rgb(48, 48, seed=s) for s in (1, 2, 3)]
+    seen = []
+    ImageRegistration(method='openfocus').process(
+        frames, progress_callback=lambda done, total: seen.append((done, total)))
+    assert seen
+    assert all(done <= total for done, total in seen)
+    dones = [done for done, _ in seen]
+    assert all(b >= a for a, b in zip(dones, dones[1:]))
+    assert seen[-1] == (3, 3)

@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 import platform
 import sys
 from importlib.util import find_spec
-from typing import Any, List
+from typing import Any, Iterator, List
 
 from constants import ALIGN_DEFAULT, TILE_THRESHOLD, app_display_version
 from core.algorithms import FUSION_DEFAULT, fusion_algorithms, registration_algorithms
@@ -278,6 +279,53 @@ def doctor_payload() -> dict[str, Any]:
     }
 
 
+@contextlib.contextmanager
+def _redirect_c_stdout_to_stderr() -> Iterator[None]:
+    """Temporarily route stray stdout noise (Python ``print`` and native ``printf``) to stderr.
+
+    Native libraries (for example an onnxruntime DirectML execution provider) can
+    write diagnostics straight to the process stdout file descriptor, which would
+    corrupt ``doctor --json`` output. This flushes both Python streams, duplicates
+    fd 1 and points it at fd 2, and swaps ``sys.stdout`` for ``sys.stderr`` for the
+    duration of the block; fd 1 is restored in ``finally``. Streams without a real
+    file descriptor (pytest ``capsys`` in-memory replacement, proxy streams) fall
+    back gracefully to the process stdout handle. Safe on Windows, Linux, macOS.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError, AttributeError):
+            pass
+    try:
+        fd = sys.stdout.fileno()
+    except (OSError, ValueError, AttributeError):
+        fd = 1
+    saved_fd: int | None = None
+    try:
+        saved_fd = os.dup(fd)
+        os.dup2(2, fd)
+    except (OSError, ValueError):
+        if saved_fd is not None:
+            try:
+                os.close(saved_fd)
+            except OSError:
+                pass
+        saved_fd = None
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            yield
+    finally:
+        if saved_fd is not None:
+            try:
+                os.dup2(saved_fd, fd)
+            except (OSError, ValueError):
+                pass
+            try:
+                os.close(saved_fd)
+            except OSError:
+                pass
+
+
 def _run_doctor_command(argv: List[str]) -> int:
     want_json = "--json" in argv
     parser = build_doctor_parser(json_errors=want_json)
@@ -285,7 +333,13 @@ def _run_doctor_command(argv: List[str]) -> int:
         args = parser.parse_args(argv)
     except SystemExit as exc:
         return int(exc.code) if isinstance(exc.code, int) else EXIT_USAGE
-    payload = doctor_payload()
+    if args.json:
+        # Keep the JSON envelope pure: native providers may still write
+        # diagnostics straight to fd 1 while the environment is probed.
+        with _redirect_c_stdout_to_stderr():
+            payload = doctor_payload()
+    else:
+        payload = doctor_payload()
     if args.json:
         emit_json(payload)
         return EXIT_OK

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -145,6 +146,31 @@ def test_doctor_subcommand_json_and_human(capsys):
     assert rc_human == cli.EXIT_OK
     out = capsys.readouterr().out
     assert "Native C++17 kernels:" in out
+
+
+def test_doctor_json_stdout_pure_despite_stray_output(monkeypatch, capsys):
+    from core._cli import inspect as inspect_mod
+
+    def noisy_payload():
+        # Simulate stray Python-level print and native fd-level noise (e.g. an
+        # onnxruntime DirectML EP diagnostic) during doctor environment probing.
+        print("*************** EP Error ***************")
+        try:
+            os.write(1, b"*************** EP Error ***************\n")
+        except OSError:
+            pass
+        return {"schema": "openfocus/doctor/1", "ok": True}
+
+    monkeypatch.setattr(inspect_mod, "doctor_payload", noisy_payload)
+
+    rc = cli.run_cli(["doctor", "--json"])
+    assert rc == cli.EXIT_OK
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)  # stray noise must never corrupt the envelope
+    assert payload["schema"] == "openfocus/doctor/1"
+    assert payload["ok"] is True
+    assert "EP Error" not in captured.out
+    assert "EP Error" in captured.err  # noise is preserved on stderr, not dropped
 
 
 def test_describe_subcommand_filtering_and_error(capsys):
