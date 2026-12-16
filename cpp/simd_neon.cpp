@@ -507,6 +507,26 @@ void align_gray16_rgb_row_neon(
     }
 }
 
+void align_fast_downsize_u16_row_neon(
+    const uint16_t* r0, const uint16_t* r1, uint16_t* dst, int64_t ow, int64_t w
+) {
+    int64_t ox = 0;
+    const int64_t vec_stop = std::min(ow, w / 2);
+    for (; ox + 4 <= vec_stop; ox += 4) {
+        uint16x8_t a = vld1q_u16(r0 + 2 * ox);
+        uint16x8_t b = vld1q_u16(r1 + 2 * ox);
+        uint32x4_t sum = vaddq_u32(vpaddlq_u16(a), vpaddlq_u16(b));
+        vst1_u16(dst + ox, vrshrn_n_u32(sum, 2));
+    }
+    for (; ox < ow; ++ox) {
+        const int64_t x0 = 2 * ox;
+        const int64_t x1 = (x0 + 1 < w) ? (x0 + 1) : (w - 1);
+        const uint32_t tot = (static_cast<uint32_t>(r0[x0]) + r0[x1]
+                            + r1[x0] + r1[x1] + 2u) >> 2u;
+        dst[ox] = static_cast<uint16_t>(tot);
+    }
+}
+
 #else
 
 void pyr_up_horiz_1c_row_neon(
@@ -603,6 +623,12 @@ void align_gray16_rgb_row_neon(
     const void* src, bool is_u8, uint16_t* dst, int64_t w, int64_t src_px_stride
 ) {
     align_gray16_rgb_row_avx2(src, is_u8, dst, w, src_px_stride);
+}
+
+void align_fast_downsize_u16_row_neon(
+    const uint16_t* r0, const uint16_t* r1, uint16_t* dst, int64_t ow, int64_t w
+) {
+    align_fast_downsize_u16_row_avx2(r0, r1, dst, ow, w);
 }
 
 #endif

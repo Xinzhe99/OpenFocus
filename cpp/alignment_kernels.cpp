@@ -450,7 +450,7 @@ void of_align_fast_downsize_u16_rows_cpp(
     const int64_t h = img.shape[0];
     const int64_t w = img.shape[1];
     const int64_t ow = out.shape[1];
-    const bool packed_simd = simd::use_avx2()
+    const bool packed_simd = simd::use_simd()
         && img.itemsize == 2 && out.itemsize == 2
         && img.stride[1] == 1 && out.stride[1] == 1 && ow >= 8;
     const uint16_t* ib = static_cast<const uint16_t*>(img.data);
