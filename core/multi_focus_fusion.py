@@ -519,8 +519,8 @@ class MultiFocusFusion:
             _check_cancel(should_cancel)
             if isinstance(frame, np.ndarray):
                 return _exposure_mean(frame, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
-            cached = (scope.get(frame, should_cancel=should_cancel) if scope is not None else None) or (
-                frame.cached_pixels() if isinstance(frame, source_frames.SourceFrame) else None)
+            cached = scope.get(frame, should_cancel=should_cancel) if scope is not None else None
+            cached = (frame.cached_pixels() if isinstance(frame, source_frames.SourceFrame) else None) if cached is None else cached
             if cached is not None:
                 with _fs.frame_region(cached) as pixels:
                     return _exposure_mean(pixels, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)

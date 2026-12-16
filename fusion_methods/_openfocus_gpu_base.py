@@ -1066,7 +1066,7 @@ def _free_vram_impl(device):
     if sys.platform == 'darwin' and (total := int(getattr(device, 'global_mem_size', 0) or 0)) > 0:
         from core import resource_policy as _rp
         avail = int(getattr(_rp.probe_memory(), 'available_ram', 0) or 0)
-        return max(1, min(total, avail) if avail > 0 else int(total * 0.75)), total
+        return (min(total, avail) if avail > 0 else total), total
     return _hook('_linux_drm_free_vram', _linux_drm_free_vram_impl)(device) if sys.platform.startswith('linux') else None
 
 def _cdiv(value, divisor): return (value + divisor - 1) // divisor

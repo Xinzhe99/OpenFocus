@@ -565,10 +565,11 @@ class GpuGff(GpuBase):
 
     def fuse(self, frames, img_resize, average_filter_size, should_cancel=None, progress_callback=None,
              device_ingest=None):
+        extra = (device_ingest,) if device_ingest is not None else ()
         return self._execute_locked(
             should_cancel,
             lambda wrap_cb: self._fuse_locked(frames, img_resize, average_filter_size,
-                                              should_cancel, wrap_cb(progress_callback), device_ingest),
+                                              should_cancel, wrap_cb(progress_callback), *extra),
             'OpenCL GPU Guided Filter',
         )
 

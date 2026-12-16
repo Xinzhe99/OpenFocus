@@ -439,7 +439,15 @@ def test_free_vram_reports_global_memory_on_macos(monkeypatch):
     apple = SimpleNamespace(vendor_id=0x106b, global_mem_size=8 * 1024**3, name="Apple GPU", extensions="")
     zeroed = SimpleNamespace(vendor_id=0x106b, global_mem_size=0, name="Apple GPU", extensions="")
     monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(resource_policy, "probe_memory",
+                        lambda: resource_policy.ResourceSnapshot(available_ram=0, total_ram=0))
     assert ogpu._free_vram(apple) == (8 * 1024**3, 8 * 1024**3)
+    monkeypatch.setattr(resource_policy, "probe_memory",
+                        lambda: resource_policy.ResourceSnapshot(available_ram=12 * 1024**3, total_ram=16 * 1024**3))
+    assert ogpu._free_vram(apple) == (8 * 1024**3, 8 * 1024**3)
+    monkeypatch.setattr(resource_policy, "probe_memory",
+                        lambda: resource_policy.ResourceSnapshot(available_ram=3 * 1024**3, total_ram=16 * 1024**3))
+    assert ogpu._free_vram(apple) == (3 * 1024**3, 8 * 1024**3)
     assert ogpu._free_vram(zeroed) is None
 
 

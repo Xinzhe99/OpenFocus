@@ -320,10 +320,11 @@ def session_render(session, *, method: str, params: dict, substack_range, draft:
         raise RuntimeError("LivePreviewSession has no render() method")
     try:
         from core.live_preview import LivePreviewRequest
-        req = LivePreviewRequest(method=method, substack_range=substack_range, draft=bool(draft),
-                                 parameters=dict(params), sensor_denoise=bool(sensor_denoise),
-                                 use_gpu=bool(use_gpu), base_frame=str(base_frame),
-                                 sort_mode=str(sort_mode), exposure_match=bool(exposure_match))
+        core_kw = {"method": method, "substack_range": substack_range, "draft": bool(draft),
+                   "parameters": dict(params), "sensor_denoise": bool(sensor_denoise)}
+        full_kw = {**core_kw, "use_gpu": bool(use_gpu), "base_frame": str(base_frame),
+                   "sort_mode": str(sort_mode), "exposure_match": bool(exposure_match)}
+        req = call_with_fallback(LivePreviewRequest, (), (full_kw, core_kw))
         return call_with_fallback(render_fn, (req,), ({"cancel_check": should_cancel}, {"should_cancel": should_cancel}, {}))
     except (ImportError, TypeError):
         pass

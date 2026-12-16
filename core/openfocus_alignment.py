@@ -2226,7 +2226,8 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             per_prefetch = max(decode_peak + est_h * est_w * 2 + scratch_bytes,
                                _alignment_pyramid_bytes(est_h, est_w) + est_w * 64)
             cache_growth = 0 if use_proxy_dims else source_cache_growth_bytes(sources)
-            prefetch_workers = max(0, min(16, len(sources) - 1, max(1, (align_workers * 3) // 4),
+            prefetch_workers = max(0, min(16, len(sources) - 1,
+                                          max(1, align_workers // 2 if align_workers <= 4 else (align_workers * 3) // 4),
                                           (host_budget - needed - cache_growth) // per_prefetch))
             if prefetch_workers:
                 from core.registration import deferred_warp_threads
