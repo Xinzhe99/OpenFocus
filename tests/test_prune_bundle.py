@@ -199,6 +199,8 @@ def _build_bundle(tmp_path: Path, platform: str):
 
     _write(payload / "numpy" / "__init__.py")
     _write(payload / "numpy" / "linalg" / "__init__.py")
+    _write(payload / "imagecodecs" / "_avif.pyd")
+    _write(payload / "imagecodecs" / "_jpeg8.pyd")
     extension = "_cl.pyd" if platform == "windows" else "_cl.so"
     _write(payload / "pyopencl" / extension)
     _write(payload / "pyopencl" / "cl" / "pyopencl-complex.h", "// kernel header")
@@ -349,6 +351,44 @@ def test_stray_dev_files_pruned_but_runtime_headers_kept(tmp_path, platform):
     for name in SHIPPED_RESOURCES:
         assert (payload / name).exists(), name
     assert (payload / "numpy" / "linalg" / "__init__.py").exists()
+
+
+@pytest.mark.parametrize("platform", ("windows", "linux"))
+def test_qt_ffmpeg_and_shadertools_pruned_only_inside_qt(tmp_path, platform):
+    root, payload = _build_bundle(tmp_path, platform)
+    qt = payload / "PyQt6" / "Qt6"
+    lib_dir = qt / ("bin" if platform == "windows" else "lib")
+    if platform == "windows":
+        pruned = ("avcodec-63.dll", "avformat-61.dll",
+                  "Qt6ShaderTools.dll", "Qt6Designer.dll")
+        # The same libraries outside PyQt6/Qt6 belong to the app, not Qt.
+        keeper = payload / "avcodec.dll"
+    else:
+        pruned = ("libavcodec.so", "libQt6ShaderTools.so")
+        keeper = payload / "lib" / "libavcodec.so"
+    for name in pruned:
+        _write(lib_dir / name)
+    _write(keeper)
+    prune(root, platform)
+    for name in pruned:
+        assert not (lib_dir / name).exists(), name
+    assert keeper.exists()
+
+
+def test_imagecodecs_unused_codecs_pruned_while_tiff_jpeg_png_cms_survive(tmp_path):
+    root, payload = _build_bundle(tmp_path, "windows")
+    codecs = payload / "imagecodecs"
+    pruned = ("_avif.pyd", "_jpegxl.pyd", "_blosc2.pyd", "_exr.pyd")
+    kept = ("_jpeg8.pyd", "_spng.pyd", "_png.pyd", "_tiff.pyd", "_lzw.pyd",
+            "_deflate.pyd", "_cms.pyd", "_packbits.pyd", "_zstd.pyd", "_imcd.pyd")
+    for name in pruned + kept:
+        _write(codecs / name)
+    summary = prune(root, "windows")
+    for name in pruned:
+        assert not (codecs / name).exists(), name
+    for name in kept:
+        assert (codecs / name).exists(), name
+    assert summary["imagecodecs-unused"][0] == len(pruned)
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)

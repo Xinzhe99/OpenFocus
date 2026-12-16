@@ -33,3 +33,15 @@ def try_stream_batch_align_fuse(worker, frames, method, settings, runtime, *, st
                                          exposure_match=worker.exposure_match, thread_count=worker.thread_count,
                                          should_cancel=lambda: worker.is_cancelled)
     return fused, False
+
+
+def decode_jpeg_thumbnail(path):
+    """Fast 1/8 DCT JPEG decode for batch folder thumbnails, returning None on non-JPEG/error."""
+    if not str(path).lower().endswith(('.jpg', '.jpeg')):
+        return None
+    try:
+        import imagecodecs
+        with open(path, 'rb') as fh:
+            return imagecodecs.jpeg8_decode(fh.read(), outcolorspace='BGR', scale=(1, 8))
+    except (ImportError, OSError, ValueError):
+        return None

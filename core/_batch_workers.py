@@ -105,7 +105,7 @@ class BatchImportWorker(_BaseWorker):
             return None, None
         except Exception as exc:
             error = exc
-        if first is None and not self.is_cancelled:
+        if first is None and not self.is_cancelled and (first := _stream_batch_bridge.decode_jpeg_thumbnail(path)) is None:
             from PIL import Image
             try:
                 with Image.open(path) as header:
