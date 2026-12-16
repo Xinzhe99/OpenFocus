@@ -1832,7 +1832,7 @@ def _align_openfocus_impl(input_source, output_path=None, img_filenames=None, *,
                         max_shift_y_ratio=None, failure_policy='continue',
                         reference_frame=1, rotation=0., magnification=3.,
                         alignment_roi=None, auto_crop=True, interpolation=None,
-                        defer_warps=False, plan_callback=None, dispatch_callback=None):
+                        defer_warps=False, plan_callback=None, dispatch_callback=None, progress_callback=None):
     """Wide detector using the verified search and sampling behavior."""
     from dataclasses import replace
     from core.frame_resolution_cache import ScopedCache, current, within_retention_limit
@@ -1864,7 +1864,7 @@ def _align_openfocus_impl(input_source, output_path=None, img_filenames=None, *,
                     max_shift_y_ratio=max_shift_y_ratio, reference_frame=reference_frame,
                     rotation=rotation, magnification=magnification, alignment_roi=alignment_roi,
                     auto_crop=auto_crop, interpolation=interpolation, should_cancel=should_cancel,
-                    failure_policy=failure_policy,
+                    failure_policy=failure_policy, progress_callback=progress_callback,
                 )
         except RejectedAlignmentFrame as error:
             for transform in error.completed_transforms:
@@ -2579,7 +2579,7 @@ class ImageRegistration:
                     sources = tuple(sources)
                 return resolve_runner(get_registration('openfocus').runner)(
                     self, sources, thread_count=thread_count, should_cancel=should_cancel,
-                    output_path=output_path, **self.parameters,
+                    output_path=output_path, progress_callback=progress_callback, **self.parameters,
                 )
 
             filenames = None

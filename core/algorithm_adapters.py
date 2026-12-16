@@ -272,7 +272,8 @@ def registration_openfocus(registration, images, thread_count=4, should_cancel=N
             auto_crop=auto_crop, interpolation=interp, defer_warps=registration.defer_warps,
             output_path=parameters.get('output_path'),
             plan_callback=lambda plan: setattr(registration, 'alignment_plan', plan),
-            dispatch_callback=registration._record_dispatch)
+            dispatch_callback=registration._record_dispatch,
+            progress_callback=parameters.get('progress_callback'))
 
 
 def depth_dct(images, progress_callback=None, should_cancel=None, **parameters):
