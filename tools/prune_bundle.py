@@ -67,6 +67,7 @@ CATEGORIES = (
     "qt-unused-modules",
     "scipy-subpackages",
     "numba-runtime",
+    "imagecodecs-unused",
     "stray-dev-files",
 )
 
@@ -96,7 +97,14 @@ QT_UNUSED_MODULE_PREFIXES = (
     "qt6printsupport", "qt6multimedia", "qt6sensors", "qt6positioning",
     "qtqml", "qtquick", "qtsql", "qtopengl", "qtpdf",
     "qtprintsupport", "qtmultimedia", "qtsensors", "qtpositioning",
+    "qt6shadertools", "qtshadertools", "qt6designer", "qtdesigner",
+    "qt6quick3d", "qtquick3d", "qt6virtualkeyboard", "qtvirtualkeyboard",
+    "qt6spatialaudio", "qtspatialaudio", "qt6texttospeech", "qttexttospeech",
 )
+
+# Lowercased basename prefixes of the FFmpeg shared libraries that ride along
+# inside the Qt6/PyQt6 package trees; OpenFocus imports none of them.
+QT_UNUSED_FFMPEG_PREFIXES = ("avcodec", "avformat", "avutil", "swresample", "swscale")
 
 # Plugin category directories (direct children of a "plugins" directory) that
 # belong to the unused modules above; their whole tree is dead weight.
@@ -129,6 +137,18 @@ SCIPY_PRUNE_PACKAGES = frozenset({
 # pruner removes them at any depth in case an analysis hook pulls them in.
 NUMBA_RUNTIME_DIRS = frozenset({"numba", "llvmlite"})
 NUMBA_RUNTIME_DIST_INFO_PREFIXES = ("numba-", "llvmlite-")
+
+# Underscore-prefixed codec extension modules inside the imagecodecs package
+# whose formats OpenFocus never decodes or encodes; the package's plain
+# modules stay so the runtime-surface codecs keep working.
+IMAGECODECS_PRUNE_STEMS = frozenset({
+    "_avif", "_jpegxl", "_openzl", "_sz3", "_blosc", "_blosc2", "_exr",
+    "_ultrahdr", "_pcodec", "_brotli", "_zfp", "_snappy", "_meshopt",
+    "_jetraw", "_lzfse", "_brunsli", "_qoi", "_sperr", "_bcnd", "_apng",
+    "_gif", "_heif", "_jxr", "_jpegxr", "_lerc", "_lz4", "_lz4h5", "_lzo",
+    "_rcomp", "_rgbe", "_zopfli", "_aec", "_dicoms", "_mozjpeg", "_nvjpeg",
+    "_nvjpeg2k", "_pixarlog", "_quantize",
+})
 
 # Source/debug leftovers no runtime code path can load.
 STRAY_DEV_SUFFIXES = (".pdb", ".a", ".lib", ".h", ".hpp", ".pxd", ".pyx", ".c", ".cpp")
@@ -279,7 +299,13 @@ def collect_removals(root: Path, platform: str):
                 category = "qt-translations"
             else:
                 stem = _library_stem(name)
-                if stem.startswith(QT_UNUSED_MODULE_PREFIXES) and not _stem_protected(stem, platform):
+                if (current.name == "imagecodecs"
+                        and name.split(".", 1)[0].lower() in IMAGECODECS_PRUNE_STEMS):
+                    category = "imagecodecs-unused"
+                elif stem.startswith(QT_UNUSED_MODULE_PREFIXES) and not _stem_protected(stem, platform):
+                    category = "qt-unused-modules"
+                elif (stem.startswith(QT_UNUSED_FFMPEG_PREFIXES)
+                        and any(p in ("PyQt6", "Qt6") for p in relative.parts[:-1])):
                     category = "qt-unused-modules"
                 elif _is_stray_dev_file(name, relative, patterns):
                     category = "stray-dev-files"

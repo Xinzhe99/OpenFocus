@@ -474,14 +474,15 @@ def compute_focus_index(images: Sequence[np.ndarray], method: str, parameters=No
             _tick(None, 0, n, should_cancel)
             if not spec.depth.streaming_sources and not spec.neural:
                 if any(image.dtype == np.uint16 for image in images):
-                    normalized = []
-                    for image in images:
+                    images = list(images)
+                    for idx in range(len(images)):
                         _tick(None, 0, n, should_cancel)
+                        image = images[idx]
                         converted = normalize_fuse_input([image])[0][0]
                         if converted.dtype != np.float32:
                             converted = converted.astype(np.float32)
-                        normalized.append(image if converted is image else store_frame(converted))
-                    images = normalized
+                        images[idx] = image if converted is image else store_frame(converted)
+                        del image, converted
             runtime = {'progress_callback': progress_callback, 'should_cancel': should_cancel,
                        'thread_count': runner_threads, 'use_gpu': use_gpu,
                        'model_path': model_path, 'execution_plan': plan}

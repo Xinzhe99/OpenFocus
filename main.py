@@ -1452,9 +1452,9 @@ class OpenFocus(QMainWindow):
         done = self._stackmff_probe_event = threading.Event()
 
         def worker():
-            from core.multi_focus_fusion import is_ai_fusion_available
+            from core._startup_probes import fast_ai_fusion_available
             try:
-                is_ai_fusion_available()
+                self._stackmff_probe_result = fast_ai_fusion_available()
             except Exception:
                 _log_suppressed("ai fusion availability probe")
             finally:
@@ -1473,8 +1473,8 @@ class OpenFocus(QMainWindow):
         if event is None or not event.is_set():
             return
         try:
-            from core.multi_focus_fusion import is_ai_fusion_available as availability
-            available = bool(availability())
+            mod = sys.modules.get("core.multi_focus_fusion")
+            available = bool(mod.is_ai_fusion_available() if mod is not None else getattr(self, "_stackmff_probe_result", None))
         except Exception:
             available = False
         _stop_poller_timer(self, "_stackmff_probe_timer")
@@ -1484,7 +1484,8 @@ class OpenFocus(QMainWindow):
     def _maybe_probe_device_kind(self) -> None:
         if not getattr(self, 'use_gpu', True) or not self.isVisible():
             return
-        from core.multi_focus_fusion import neural_device_kind, openfocus_gpu_available
+        from core._startup_probes import cached_device_probes
+        neural_device_kind, openfocus_gpu_available = cached_device_probes()
         method = self.combo_fusion.currentData()
         if method not in (None, 'none') and get_fusion(method).opencl and openfocus_gpu_available() is None:
             self._probe_device_kind_async(include_neural=False)
