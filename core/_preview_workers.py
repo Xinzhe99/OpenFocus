@@ -1,6 +1,6 @@
 """Preview-thread workers: render context, ROI frame preview, ROI alignment and aligned previews."""
 
-import time
+import os, time
 import cv2
 import numpy as np
 
@@ -66,7 +66,7 @@ class ROIAlignmentWorker(_BaseWorker):
 
     def __init__(self, raw_images, reg_downscale_width=None, thread_count: int = DEFAULT_THREAD_COUNT,
                  resource_preference="balanced", alignment="ecc", registration_parameters=None,
-                 exposure_match=False, reverse_registration=False, use_gpu=True,
+                 exposure_match=True, reverse_registration=False, use_gpu=True,
                  alignment_roi=None, *, auto_defect_repair=False):
         super().__init__()
         self.raw_images, self.reg_downscale_width = raw_images, reg_downscale_width
@@ -125,7 +125,7 @@ class AlignedPreviewWorker(_BaseWorker):
             desktop_registration_parameters(alignment, registration_parameters) if alignment and alignment != "none" else {})
         self.alignment_roi = tuple(int(v) for v in alignment_roi) if alignment_roi is not None else None
         self.max_edge, self.cache_key = max(128, int(max_edge)), cache_key
-        self.thread_count = self._clamp_thread_count(thread_count or 2, minimum=1, maximum=4)
+        self.thread_count = self._clamp_thread_count(thread_count or min(8, os.cpu_count() or 4), minimum=1, maximum=8)
 
     def run(self):
         def publish():
@@ -155,7 +155,7 @@ class AlignedPreviewWorker(_BaseWorker):
         proxies = [p if p.shape[:2] == (ph, pw) else cv2.resize(p, (pw, ph), interpolation=cv2.INTER_AREA) for p in proxies]
         aligned = ImageRegistration(
             method=self.alignment, parameters=dict(self.registration_parameters), downscale_width=min(512, pw),
-            accelerate_ecc=False, defer_warps=False,
+            accelerate_ecc=True, defer_warps=False,
             alignment_roi=_scale_roi(self.alignment_roi, (src_h, src_w), (ph, pw), clip_to_origin=True),
         ).process(proxies, thread_count=self.thread_count, should_cancel=lambda: self.is_cancelled)
         self._raise_if_cancelled()

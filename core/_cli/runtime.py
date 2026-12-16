@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from contextlib import contextmanager
@@ -174,7 +175,7 @@ def _warn_low_storage(args, paths, *, folder=None, frames=None):
             frames = [frame for path in paths for frame in scan_source(path, header_only=True)]
         minimum, expected, optional, sources = render_storage_estimate(
             frames, algorithm=args.method, alignment=args.align, tile_threshold=_storage_tile_threshold(args),
-            exposure_match=bool(getattr(args, "exposure_match", False)),
+            exposure_match=bool(getattr(args, "exposure_match", True)),
             cleanup=bool(args.defect_mask_path or args.sensor_denoise or args.auto_defect_repair))
         assessment = assess_scratch(minimum, expected, optional, sources)
     except Exception:
@@ -225,8 +226,10 @@ def _run_with_logging(argv: List[str], *, parsed_args=None) -> int:
             except Exception as exc:
                 _log.warning("could not start scratch sweep: %s", exc)
             from core import frame_storage, resource_policy
-            from core.precision import precision_environment, precision_mode
-            with (precision_environment(getattr(args, "precision", None) or precision_mode()),
+            from core.precision import ENV_VAR, FAST, precision_environment
+            # CLI default mirrors the GUI: explicit flag, inherited env, else 'fast'.
+            precision = getattr(args, "precision", None) or os.environ.get(ENV_VAR) or FAST
+            with (precision_environment(precision),
                   resource_policy.heavy_job(),
                   frame_storage.scratch_directory(separate=True, explicit_directory=directory)):
                 result = facade()._run_cli_admitted(args)

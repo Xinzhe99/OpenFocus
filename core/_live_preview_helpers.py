@@ -314,13 +314,16 @@ def session_get_source_frame(session, index: int, *, aligned: bool = True) -> Op
 
 
 def session_render(session, *, method: str, params: dict, substack_range, draft: bool = False,
-                   sensor_denoise: bool = False, should_cancel=None):
+                   sensor_denoise: bool = False, use_gpu: bool = True, base_frame: str = "none",
+                   sort_mode: str = "asc", exposure_match: bool = True, should_cancel=None):
     if not callable(render_fn := getattr(session, "render", None)):
         raise RuntimeError("LivePreviewSession has no render() method")
     try:
         from core.live_preview import LivePreviewRequest
         req = LivePreviewRequest(method=method, substack_range=substack_range, draft=bool(draft),
-                                 parameters=dict(params), sensor_denoise=bool(sensor_denoise))
+                                 parameters=dict(params), sensor_denoise=bool(sensor_denoise),
+                                 use_gpu=bool(use_gpu), base_frame=str(base_frame),
+                                 sort_mode=str(sort_mode), exposure_match=bool(exposure_match))
         return call_with_fallback(render_fn, (req,), ({"cancel_check": should_cancel}, {"should_cancel": should_cancel}, {}))
     except (ImportError, TypeError):
         pass

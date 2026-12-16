@@ -1,25 +1,18 @@
 """Batch import, adaptive split and per-folder batch render workers."""
 
-import os
-import cv2
-import numpy as np
-
+import os, cv2, numpy as np
 from copy import deepcopy
 from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Optional
 from core import frame_storage as _fs, image_loader, source_frames
-from core.algorithms import (
-    alignment_steps,
-    desktop_registration_parameters,
-    get_fusion,
-    resolve_fusion_parameters
-)
+from core.algorithms import alignment_steps, desktop_registration_parameters, get_fusion, resolve_fusion_parameters
 from core.frame_storage import scratch_directory
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled
 from core.registration_errors import RejectedAlignmentFrame
 from core.resource_policy import heavy_job, require_memory
+from core.storage_preflight import open_render_scope
 from core.transparency import restore_transparent_canvas
 from locales import trans
 from utils import dust_map, export_paths, scalebar, sensor_cleanup, watermark
@@ -31,12 +24,9 @@ from utils.path_identity import PathIdentitySet, same_path
 from utils.sorting import natural_sort_key
 
 from core.workers import (
-    _BaseWorker, _align_ordered, _apply_manual_sensor_cleanup, _apply_optional_sharpen,
-    _burn_frame_annotations, _crop_transparent_for_gui, _downscale_max_edge,
-    _map_stack_frames, _materialize_pipeline_stack, _ordered_openfocus_registration,
-    _preflight_defect_mask, _raise_if_alpha_disallowed, _stack_load_failure_info,
-    pyqtSignal
-)
+    _BaseWorker, _align_ordered, _apply_manual_sensor_cleanup, _apply_optional_sharpen, _burn_frame_annotations,
+    _crop_transparent_for_gui, _downscale_max_edge, _map_stack_frames, _materialize_pipeline_stack,
+    _ordered_openfocus_registration, _preflight_defect_mask, _raise_if_alpha_disallowed, _stack_load_failure_info, pyqtSignal)
 
 logger = get_logger(__name__)
 
@@ -239,9 +229,9 @@ class BatchWorker(_BaseWorker):
     error = pyqtSignal(str)
 
     def __init__(self, folder_paths, output_type, output_path, processing_settings, reg_downscale_width=None,
-                 tile_enabled=None, tile_block_size=None, tile_overlap=None, tile_threshold=None, thread_count: int = 4,
+                 tile_enabled=None, tile_block_size=None, tile_overlap=None, tile_threshold=None, thread_count: int = 0,
                  ai_batch_size: int = 2, import_mode="multiple_folders", split_method=None, split_param=None,
-                 single_folder_images_with_times=None, use_gpu: bool = True, exposure_match: bool = False,
+                 single_folder_images_with_times=None, use_gpu: bool = True, exposure_match: bool = True,
                  resource_preference="balanced", runtime_settings=None, registration_parameters=None, *,
                  retry_tasks=None, previous_artifacts=()):
         super().__init__()
@@ -566,17 +556,21 @@ class BatchWorker(_BaseWorker):
             defect_mask=bool(settings.get('defect_mask_path', '')), flat_field=bool(settings.get('flat_field_path', '')),
             load_scale_factor=float(settings.get('load_scale_factor', 1.0)), **extra)
 
-    def _align_batch_frames(self, images, alignment, *, defer_warps, reverse=False):
+    def _batch_scope(self, images, steps, method, need_fusion):
+        tk = self._resolve_tile_kwargs(method)
+        return open_render_scope(images, steps=steps, method=method, need_fusion=need_fusion,
+                                 tile_threshold=tk['tile_threshold'] if tk['tile_enabled'] else None,
+                                 exposure_match=self.exposure_match, should_cancel=lambda: self.is_cancelled)
+
+    def _align_batch_frames(self, images, alignment, *, defer_warps, need_fusion=False, reverse=False):
         reg_width = self._registration_width(images)
-        if reverse:
-            images = list(reversed(images))
+        ordered = list(reversed(images)) if reverse else images
         aligned, _ = _align_ordered(
-            images, method=alignment, parameters=self.registration_parameters, downscale_width=reg_width,
+            ordered, method=alignment, parameters=self.registration_parameters, downscale_width=reg_width,
             exposure_match=self.exposure_match, use_gpu=self.use_gpu, defer_warps=defer_warps, reversed_inputs=reverse,
+            recover_ecc=need_fusion and 'ecc' in alignment_steps(alignment),
             thread_count=self.thread_count, resource_preference=self.resource_preference, should_cancel=lambda: self.is_cancelled)
-        if reverse:
-            aligned = list(reversed(aligned))
-        return aligned, reg_width
+        return (list(reversed(aligned)) if reverse else aligned), reg_width
 
     def _run_batch_fusion(self, fusion, method, params, frames, *, origin, steps, registration_width,
                           prepare_cancel=None, log_extra=None):
@@ -636,40 +630,43 @@ class BatchWorker(_BaseWorker):
                 _raise_if_alpha_disallowed(images, bool(
                     steps or not has_method or output_format != 'png' or settings.get('scale_bar') or settings.get('save_aligned', False)))
                 registration_width, reverse_reg = None, _ordered_openfocus_registration(alignment, method, runtime.get('sort_mode', 'asc'))
-                if steps:
-                    aligned_images, registration_width = self._align_batch_frames(aligned_images, alignment, defer_warps=lazy_fusion, reverse=reverse_reg)
-                fusion_method, result, aligned_for_export = (None if method == "none" else method), None, list(aligned_images)
-                save_aligned, sharpen = bool(settings.get('save_aligned', False)), bool(runtime.get('sharpen_output', False))
-                if fusion_method and single_ome_plane:
-                    result = _apply_optional_sharpen(resolve_frame(aligned_images[0]), sharpen, self.sharpen_strength, self.thread_count, lambda: self.is_cancelled)
-                elif fusion_method:
-                    fusion_params = resolve_fusion_parameters(fusion_method, settings.get('fusion_params'))
-                    if not save_aligned:
-                        aligned_for_export = None
-                    color_frames, transparent = _crop_transparent_for_gui(aligned_images, lambda: self.is_cancelled)
-                    if any(f.dtype == np.uint16 for f in color_frames) and ome_group is None:
-                        from core.fusion_color import plan_fusion_colors
-                        read_profiles = {}
-                        for idx, (path, source) in enumerate(zip(original_paths, images)):
-                            if frame_profiles[idx] is None and path:
-                                self._raise_if_cancelled()
-                                key = path, getattr(source, 'page', None)
-                                frame_profiles[idx] = read_profiles.setdefault(key, image_loader._read_icc_profile(*key))
-                        if (color := plan_fusion_colors(color_frames, frame_profiles)) is not None:
-                            color_frames, result_profile = color.apply(color_frames), color.output_profile
-                    fusion = self._build_fusion(fusion_method, fusion_params, base_frame=runtime.get('base_frame', 'none'),
-                                                sort_mode=runtime.get('sort_mode', 'asc'), **self._resolve_tile_kwargs(fusion_method))
-                    if aligned_for_export is None:
-                        del aligned_images
-                    fused, is_16bit = self._run_batch_fusion(
-                        fusion, fusion_method, fusion_params, color_frames, origin='batch', steps=steps,
-                        registration_width=registration_width if steps else None, prepare_cancel=lambda: self.is_cancelled,
-                        log_extra={'reverse_registration': reverse_reg if steps else False})
-                    result = _finalize_fused_output(
-                        fused, denoise=denoise, sharpen=sharpen, strength=self.sharpen_strength, thread_count=self.thread_count,
-                        is_16bit=is_16bit, transparent=transparent, should_cancel=lambda: self.is_cancelled)
-                else:
-                    save_aligned = True
+                defer, scope = self._batch_scope(images, steps, method, has_method)
+                with scope:
+                    if steps:
+                        aligned_images, registration_width = self._align_batch_frames(
+                            aligned_images, alignment, defer_warps=defer, need_fusion=has_method, reverse=reverse_reg)
+                    fusion_method, result, aligned_for_export = (None if method == "none" else method), None, list(aligned_images)
+                    save_aligned, sharpen = bool(settings.get('save_aligned', False)), bool(runtime.get('sharpen_output', False))
+                    if fusion_method and single_ome_plane:
+                        result = _apply_optional_sharpen(resolve_frame(aligned_images[0]), sharpen, self.sharpen_strength, self.thread_count, lambda: self.is_cancelled)
+                    elif fusion_method:
+                        fusion_params = resolve_fusion_parameters(fusion_method, settings.get('fusion_params'))
+                        if not save_aligned:
+                            aligned_for_export = None
+                        color_frames, transparent = _crop_transparent_for_gui(aligned_images, lambda: self.is_cancelled)
+                        if any(f.dtype == np.uint16 for f in color_frames) and ome_group is None:
+                            from core.fusion_color import plan_fusion_colors
+                            read_profiles = {}
+                            for idx, (path, source) in enumerate(zip(original_paths, images)):
+                                if frame_profiles[idx] is None and path:
+                                    self._raise_if_cancelled()
+                                    key = path, getattr(source, 'page', None)
+                                    frame_profiles[idx] = read_profiles.setdefault(key, image_loader._read_icc_profile(*key))
+                            if (color := plan_fusion_colors(color_frames, frame_profiles)) is not None:
+                                color_frames, result_profile = color.apply(color_frames), color.output_profile
+                        fusion = self._build_fusion(fusion_method, fusion_params, base_frame=runtime.get('base_frame', 'none'),
+                                                    sort_mode=runtime.get('sort_mode', 'asc'), **self._resolve_tile_kwargs(fusion_method))
+                        if aligned_for_export is None:
+                            del aligned_images
+                        fused, is_16bit = self._run_batch_fusion(
+                            fusion, fusion_method, fusion_params, color_frames, origin='batch', steps=steps,
+                            registration_width=registration_width if steps else None, prepare_cancel=lambda: self.is_cancelled,
+                            log_extra={'reverse_registration': reverse_reg if steps else False})
+                        result = _finalize_fused_output(
+                            fused, denoise=denoise, sharpen=sharpen, strength=self.sharpen_strength, thread_count=self.thread_count,
+                            is_16bit=is_16bit, transparent=transparent, should_cancel=lambda: self.is_cancelled)
+                    else:
+                        save_aligned = True
                 saved = self._export_stack_outputs(
                     output_dir, stack_name, output_format, result, aligned_for_export, save_aligned,
                     images, export_names, original_paths, frame_exifs, frame_profiles, result_profile,
@@ -826,13 +823,15 @@ class BatchWorker(_BaseWorker):
         def fuse_group(images):
             nonlocal group_number
             group_number += 1
-            reg_width = None
-            if steps:
-                images, reg_width = self._align_batch_frames(images, alignment, defer_warps=get_fusion(method).streaming_sources)
-            fused, is_16bit = self._run_batch_fusion(
-                fusion, method, params, images, origin='batch_group', steps=steps, registration_width=reg_width,
-                log_extra={'group_number': group_number, 'group_size': size, 'group_overlap': overlap,
-                           'source_order_reversed': runtime.get('sort_mode', 'asc') == 'desc' and get_fusion(method).sort_frames})
+            defer, scope = self._batch_scope(images, steps, method, True)
+            with scope:
+                reg_width = None
+                if steps:
+                    images, reg_width = self._align_batch_frames(images, alignment, defer_warps=defer, need_fusion=True)
+                fused, is_16bit = self._run_batch_fusion(
+                    fusion, method, params, images, origin='batch_group', steps=steps, registration_width=reg_width,
+                    log_extra={'group_number': group_number, 'group_size': size, 'group_overlap': overlap,
+                               'source_order_reversed': runtime.get('sort_mode', 'asc') == 'desc' and get_fusion(method).sort_frames})
             return quantize_fuse_output(fused, is_16bit)
         def progress(stage, completed, total):
             task_index, task_total = getattr(self, '_task_progress', (0, 1))

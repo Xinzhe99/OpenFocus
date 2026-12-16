@@ -207,6 +207,35 @@ def _half_jpeg_pass_eligible(frame):
             and max(int(chain[0].shape[0]), int(chain[0].shape[1])) >= _HALF_JPEG_MIN_DIMENSION)
 
 
+def _half_jpeg_gray_compat(ops):
+    """True when every op replays identically on a 2-D uint16 luma plane."""
+    for kind, payload, _shape in ops:
+        if kind == 'exposure':
+            # Tuple gains index individual channels; normalize changes the domain.
+            if (payload.normalize or payload.gain is None
+                    or isinstance(payload.gain, (tuple, list))):
+                return False
+        elif kind not in ('crop', 'perspective', 'openfocus_align', 'openfocus_translate'):
+            return False
+    return True
+
+
+def _half_jpeg_gray(image):
+    """``(R+G+B) * 85`` luma of a decoded uint8 image in the uint16 depth domain."""
+    from core._native import load_native
+    native = load_native()
+    if (native is not None and hasattr(native, 'of_gray_rows')
+            and image.ndim == 3 and image.shape[2] >= 3):
+        gray = np.empty(image.shape[:2], dtype=np.uint16)
+        native.of_gray_rows(np.ascontiguousarray(image[:, :, :3]), gray, 0, image.shape[0], 256, True)
+        return gray
+    gray = image[:, :, 0].astype(np.uint16)
+    gray += image[:, :, 1]
+    gray += image[:, :, 2]
+    gray *= 85
+    return gray
+
+
 def _try_resolve_half_jpeg_gray(frame, target_hw, should_cancel):
     """Half-resolution uint16 luma decoded straight from a large single-scan JPEG.
 
@@ -214,7 +243,9 @@ def _try_resolve_half_jpeg_gray(frame, target_hw, should_cancel):
     an order of magnitude less RAM than a full 8K decode) and grays as
     ``(R+G+B) * 85`` -- the decoder's own gray conversion applies ITU-R BT.601
     weights and diverges from full-resolution OpenFocus B on chromatic pixels --
-    replays geometry-only alignment operations at proxy scale, and returns luma
+    then replays geometry-only alignment operations at proxy scale on that single
+    uint16 luma plane whenever every op is luma-compatible (tuple exposure gains
+    and normalize still replay on the three uint8 channels), and returns luma
     of shape ``target_hw`` in the 0..65535 depth domain. Any frame that does not
     meet the fast-path contract (bit-exact precision, non-JPEG or pixel-altered
     sources, cached pixels, pending GPU alignment) yields ``None`` so the caller
@@ -256,21 +287,21 @@ def _try_resolve_half_jpeg_gray(frame, target_hw, should_cancel):
     if orientation != 1:
         from core.image_loader import _apply_orientation_value
         image = _apply_orientation_value(image, orientation)
-    if ops:
+    if ops and _half_jpeg_gray_compat(ops):
+        # Collapse to luma first so every op replays one uint16 plane, not three
+        # uint8 planes.
         from core.raw_proxy import apply_proxy_geometry_ops
-        image = apply_proxy_geometry_ops(image, source.shape, ops, should_cancel=should_cancel)
-        if image is None or image.dtype != np.uint8:
+        gray = apply_proxy_geometry_ops(_half_jpeg_gray(image), source.shape, ops,
+                                        should_cancel=should_cancel)
+        if gray is None or gray.dtype != np.uint16:
             return None
-    from core._native import load_native
-    nat = load_native()
-    if nat is not None and hasattr(nat, 'of_gray_rows') and image.ndim == 3 and image.shape[2] >= 3:
-        gray = np.empty(image.shape[:2], dtype=np.uint16)
-        nat.of_gray_rows(np.ascontiguousarray(image[:, :, :3]), gray, 0, image.shape[0], 256, True)
     else:
-        gray = image[:, :, 0].astype(np.uint16)
-        gray += image[:, :, 1]
-        gray += image[:, :, 2]
-        gray *= 85
+        if ops:
+            from core.raw_proxy import apply_proxy_geometry_ops
+            image = apply_proxy_geometry_ops(image, source.shape, ops, should_cancel=should_cancel)
+            if image is None or image.dtype != np.uint8:
+                return None
+        gray = _half_jpeg_gray(image)
     if gray.shape != target:
         gray = cv2.resize(gray, (target[1], target[0]), interpolation=cv2.INTER_AREA)
     return np.ascontiguousarray(gray, dtype=np.uint16)

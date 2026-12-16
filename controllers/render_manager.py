@@ -387,7 +387,7 @@ class RenderManager:
         window, opts = self.window, {}
         if queue_item is not None:
             method, opts = queue_item.method, queue_item.options or {}
-            brightness = bool(opts.get("exposure_match", False))
+            brightness = bool(opts.get("exposure_match", True))
             auto_defect_repair = bool(opts.get("auto_defect_repair", False))
             alignment, parameters = queue_item.align_method, deepcopy(queue_item.align_params or {})
             reverse_order = bool(opts.get("reverse_order", False))
@@ -446,7 +446,7 @@ class RenderManager:
                 values[key] = opts[key]
             values.update(deepcopy(queue_item.method_params or {}))
             values["registration_parameters"] = deepcopy(queue_item.align_params or {})
-            values["exposure_match"] = bool(opts.get("exposure_match", False))
+            values["exposure_match"] = bool(opts.get("exposure_match", True))
             values["base_correct"] = bool(opts.get("base_correct", False))
             values["stack_reverse_order"] = bool(opts.get("reverse_order", False))
             reference_row = opts.get("exposure_reference_index")
@@ -1816,7 +1816,7 @@ class RenderManager:
             self._render_context["live_source_rows"] = tuple(reversed(included_idx) if processing["stack_reverse_order"] else included_idx)
 
         worker_kwargs = {k: processing[k] for k in ("base_frame", "exposure_match", "exposure_reference_index", "exposure_match_rgb", "sharpen_output", "sharpen_strength")}
-        for key, default in (("tile_block_size", None), ("tile_overlap", None), ("tile_threshold", None), ("thread_count", 4), ("resource_preference", "balanced"), ("ai_batch_size", 2), ("use_gpu", True)):
+        for key, default in (("tile_block_size", None), ("tile_overlap", None), ("tile_threshold", None), ("thread_count", 0), ("resource_preference", "balanced"), ("ai_batch_size", 2), ("use_gpu", True)):
             worker_kwargs[key] = setting(key, default)
         worker_cls = globals().get("RenderProcessWorker") or __getattr__("RenderProcessWorker")
         self.worker = worker_cls(
