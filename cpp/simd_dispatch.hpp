@@ -479,6 +479,9 @@ void exposure_gain_u16_row_neon(
 void align_gray16_rgb_row_neon(
     const void* src, bool is_u8, uint16_t* dst, int64_t w, int64_t src_px_stride);
 
+void align_fast_downsize_u16_row_neon(
+    const uint16_t* r0, const uint16_t* r1, uint16_t* dst, int64_t ow, int64_t w);
+
 #if !defined(OPENFOCUS_SIMD_IMPL_TU)
 inline void pyr_up_horiz_1c_row_dispatch(
     const float* sr, float* dr, int64_t ix_start, int64_t pair_stop,
@@ -640,6 +643,16 @@ inline void align_gray16_rgb_row_dispatch(
     }
 }
 
+inline void align_fast_downsize_u16_row_dispatch(
+    const uint16_t* r0, const uint16_t* r1, uint16_t* dst, int64_t ow, int64_t w
+) {
+    if (use_neon()) {
+        align_fast_downsize_u16_row_neon(r0, r1, dst, ow, w);
+    } else {
+        align_fast_downsize_u16_row_avx2(r0, r1, dst, ow, w);
+    }
+}
+
 // Redirect call sites to the dispatchers. The SIMD implementation files are
 // compiled with OPENFOCUS_SIMD_IMPL_TU, so their own definitions keep the names.
 #define pyr_up_horiz_1c_row_avx2 pyr_up_horiz_1c_row_dispatch
@@ -659,6 +672,7 @@ inline void align_gray16_rgb_row_dispatch(
 #define exposure_gain_u8_row_avx2 exposure_gain_u8_row_dispatch
 #define exposure_gain_u16_row_avx2 exposure_gain_u16_row_dispatch
 #define align_gray16_rgb_row_avx2 align_gray16_rgb_row_dispatch
+#define align_fast_downsize_u16_row_avx2 align_fast_downsize_u16_row_dispatch
 #endif
 }
 }
