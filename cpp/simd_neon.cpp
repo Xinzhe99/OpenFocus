@@ -1,5 +1,6 @@
 #include "simd_dispatch.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -261,6 +262,251 @@ void quantize_f32_to_u8_row_neon(const float* sr, uint8_t* dr, int64_t elems) {
     }
 }
 
+void pyr_down_vertical_row_f32_neon(
+    const float* p0, const float* p1, const float* p2, const float* p3,
+    float* dst, int64_t elems, float d0, float d1
+) {
+    const float32x4_t vd0 = vdupq_n_f32(d0);
+    const float32x4_t vd1 = vdupq_n_f32(d1);
+    int64_t i = 0;
+    for (; i + 4 <= elems; i += 4) {
+        float32x4_t v = vmulq_f32(vld1q_f32(p0 + i), vd0);
+        v = vaddq_f32(v, vmulq_f32(vld1q_f32(p1 + i), vd1));
+        v = vaddq_f32(v, vmulq_f32(vld1q_f32(p2 + i), vd1));
+        vst1q_f32(dst + i, vaddq_f32(v, vmulq_f32(vld1q_f32(p3 + i), vd0)));
+    }
+    for (; i < elems; ++i) {
+        float v = p0[i] * d0;
+        v += p1[i] * d1;
+        v += p2[i] * d1;
+        dst[i] = v + p3[i] * d0;
+    }
+}
+
+void pyr_reconstruct_row_f32_neon(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    float* tr, int64_t elems,
+    float w0, float w1, float w2, float w3, float w4, float
+) {
+    const float32x4_t vw0 = vdupq_n_f32(w0);
+    const float32x4_t vw1 = vdupq_n_f32(w1);
+    const float32x4_t vw2 = vdupq_n_f32(w2);
+    const float32x4_t vw3 = vdupq_n_f32(w3);
+    const float32x4_t vw4 = vdupq_n_f32(w4);
+    const float32x4_t vzero = vdupq_n_f32(0.0f);
+    int64_t i = 0;
+    if (w4 == 0.0f) {
+        for (; i + 4 <= elems; i += 4) {
+            float32x4_t lo = vaddq_f32(vmulq_f32(vld1q_f32(hr0 + i), vw0),
+                                       vmulq_f32(vld1q_f32(hr1 + i), vw1));
+            lo = vaddq_f32(lo, vmulq_f32(vld1q_f32(hr2 + i), vw2));
+            lo = vaddq_f32(vaddq_f32(lo, vmulq_f32(vld1q_f32(hr3 + i), vw3)), vzero);
+            vst1q_f32(tr + i, vaddq_f32(vld1q_f32(tr + i), lo));
+        }
+    } else {
+        for (; i + 4 <= elems; i += 4) {
+            float32x4_t lo = vaddq_f32(vzero, vmulq_f32(vld1q_f32(hr1 + i), vw1));
+            lo = vaddq_f32(lo, vmulq_f32(vld1q_f32(hr2 + i), vw2));
+            lo = vaddq_f32(lo, vmulq_f32(vld1q_f32(hr3 + i), vw3));
+            lo = vaddq_f32(lo, vmulq_f32(vld1q_f32(hr4 + i), vw4));
+            vst1q_f32(tr + i, vaddq_f32(vld1q_f32(tr + i), lo));
+        }
+    }
+    for (; i < elems; ++i) {
+        float lo = (w4 == 0.0f)
+            ? (((hr0[i] * w0 + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + 0.0f)
+            : (((0.0f + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + hr4[i] * w4);
+        tr[i] = tr[i] + lo;
+    }
+}
+
+bool pyr_any_gt_u16_neon(const uint16_t* wr, const uint16_t* br, int64_t width) {
+    int64_t x = 0;
+    for (; x + 8 <= width; x += 8) {
+        if (vmaxvq_u16(vcgtq_u16(vld1q_u16(wr + x), vld1q_u16(br + x))) != 0) {
+            return true;
+        }
+    }
+    for (; x < width; ++x) {
+        if (wr[x] > br[x]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void pyr_merge_f32_3c_row_neon(
+    const uint16_t* wr, uint16_t* br, uint16_t* win_row,
+    const float* dr, float* ar, int64_t width, uint16_t index
+) {
+    int64_t x = 0;
+    for (; x + 8 <= width; x += 8) {
+        if (vmaxvq_u16(vcgtq_u16(vld1q_u16(wr + x), vld1q_u16(br + x))) == 0) {
+            continue;
+        }
+        for (int64_t k = x; k < x + 8; ++k) {
+            const uint16_t wval = wr[k];
+            if (wval > br[k]) {
+                br[k] = wval;
+                if (win_row != nullptr) {
+                    win_row[k] = index;
+                }
+                const int64_t off = k * 3;
+                ar[off] = dr[off];
+                ar[off + 1] = dr[off + 1];
+                ar[off + 2] = dr[off + 2];
+            }
+        }
+    }
+    for (; x < width; ++x) {
+        const uint16_t wval = wr[x];
+        if (wval > br[x]) {
+            br[x] = wval;
+            if (win_row != nullptr) {
+                win_row[x] = index;
+            }
+            const int64_t off = x * 3;
+            ar[off] = dr[off];
+            ar[off + 1] = dr[off + 1];
+            ar[off + 2] = dr[off + 2];
+        }
+    }
+}
+
+uint64_t sum_u8_row_neon(const uint8_t* p, int64_t n) {
+    uint64x2_t acc = vdupq_n_u64(0);
+    int64_t i = 0;
+    for (; i + 16 <= n; i += 16) {
+        uint16x8_t s16 = vpaddlq_u8(vld1q_u8(p + i));
+        uint32x4_t s32 = vpaddlq_u16(s16);
+        acc = vpadalq_u32(acc, s32);
+    }
+    uint64_t total = vaddvq_u64(acc);
+    for (; i < n; ++i) {
+        total += p[i];
+    }
+    return total;
+}
+
+uint64_t sum_u16_row_neon(const uint16_t* p, int64_t n) {
+    uint64x2_t acc = vdupq_n_u64(0);
+    int64_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint32x4_t s32 = vpaddlq_u16(vld1q_u16(p + i));
+        acc = vpadalq_u32(acc, s32);
+    }
+    uint64_t total = vaddvq_u64(acc);
+    for (; i < n; ++i) {
+        total += p[i];
+    }
+    return total;
+}
+
+void exposure_gain_f32_row_neon(
+    const float* sr, float* dr, int64_t elems, float gain, float limit
+) {
+    const float32x4_t v_zero = vdupq_n_f32(0.0f);
+    const float32x4_t v_lim = vdupq_n_f32(limit);
+    const float32x4_t v_gain = vdupq_n_f32(gain);
+    int64_t i = 0;
+    for (; i + 4 <= elems; i += 4) {
+        vst1q_f32(dr + i, clamp_scalar_match_f32(vmulq_f32(vld1q_f32(sr + i), v_gain), v_zero, v_lim));
+    }
+    for (; i < elems; ++i) {
+        dr[i] = std::clamp(sr[i] * gain, 0.0f, limit);
+    }
+}
+
+void exposure_gain_u8_row_neon(
+    const uint8_t* sr, uint8_t* dr, int64_t elems, float gain, float limit
+) {
+    const float32x4_t v_zero = vdupq_n_f32(0.0f);
+    const float32x4_t v_lim = vdupq_n_f32(limit);
+    const float32x4_t v_gain = vdupq_n_f32(gain);
+    int64_t i = 0;
+    for (; i + 8 <= elems; i += 8) {
+        uint16x8_t u16 = vmovl_u8(vld1_u8(sr + i));
+        float32x4_t f0 = clamp_scalar_match_f32(vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16))), v_gain), v_zero, v_lim);
+        float32x4_t f1 = clamp_scalar_match_f32(vmulq_f32(vcvtq_f32_u32(vmovl_high_u16(u16)), v_gain), v_zero, v_lim);
+        int32x4_t q0 = vcvtq_s32_f32(vrndnq_f32(f0));
+        int32x4_t q1 = vcvtq_s32_f32(vrndnq_f32(f1));
+        vst1_u8(dr + i, vqmovun_s16(vqmovn_high_s32(vqmovn_s32(q0), q1)));
+    }
+    for (; i < elems; ++i) {
+        const float v = std::clamp(static_cast<float>(sr[i]) * gain, 0.0f, limit);
+        dr[i] = static_cast<uint8_t>(std::nearbyintf(v));
+    }
+}
+
+void exposure_gain_u16_row_neon(
+    const uint16_t* sr, uint16_t* dr, int64_t elems, float gain, float limit
+) {
+    const float32x4_t v_zero = vdupq_n_f32(0.0f);
+    const float32x4_t v_lim = vdupq_n_f32(limit);
+    const float32x4_t v_gain = vdupq_n_f32(gain);
+    const int32x4_t v_32768 = vdupq_n_s32(32768);
+    const uint16x8_t v_xor = vdupq_n_u16(0x8000);
+    int64_t i = 0;
+    for (; i + 8 <= elems; i += 8) {
+        uint16x8_t u16 = vld1q_u16(sr + i);
+        float32x4_t f0 = clamp_scalar_match_f32(vmulq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(u16))), v_gain), v_zero, v_lim);
+        float32x4_t f1 = clamp_scalar_match_f32(vmulq_f32(vcvtq_f32_u32(vmovl_high_u16(u16)), v_gain), v_zero, v_lim);
+        int32x4_t q0 = vsubq_s32(vcvtq_s32_f32(vrndnq_f32(f0)), v_32768);
+        int32x4_t q1 = vsubq_s32(vcvtq_s32_f32(vrndnq_f32(f1)), v_32768);
+        vst1q_u16(dr + i, veorq_u16(vreinterpretq_u16_s16(vqmovn_high_s32(vqmovn_s32(q0), q1)), v_xor));
+    }
+    for (; i < elems; ++i) {
+        const float v = std::clamp(static_cast<float>(sr[i]) * gain, 0.0f, limit);
+        dr[i] = static_cast<uint16_t>(std::nearbyintf(v));
+    }
+}
+
+void align_gray16_rgb_row_neon(
+    const void* src, bool is_u8, uint16_t* dst, int64_t w, int64_t src_px_stride
+) {
+    if (is_u8) {
+        const uint8_t* sp = static_cast<const uint8_t*>(src);
+        int64_t x = 0;
+        if (src_px_stride == 3) {
+            for (; x + 16 <= w; x += 16) {
+                uint8x16x3_t rgb = vld3q_u8(sp + x * 3);
+                uint16x8_t lo = vaddw_u8(vaddl_u8(vget_low_u8(rgb.val[0]), vget_low_u8(rgb.val[1])), vget_low_u8(rgb.val[2]));
+                uint16x8_t hi = vaddw_high_u8(vaddl_high_u8(rgb.val[0], rgb.val[1]), rgb.val[2]);
+                uint16x8_t dlo = vshrn_high_n_u32(vshrn_n_u32(vmull_n_u16(vget_low_u16(lo), 21846u), 16),
+                                                  vmull_high_n_u16(lo, 21846u), 16);
+                uint16x8_t dhi = vshrn_high_n_u32(vshrn_n_u32(vmull_n_u16(vget_low_u16(hi), 21846u), 16),
+                                                  vmull_high_n_u16(hi, 21846u), 16);
+                vst1q_u16(dst + x, vshlq_n_u16(dlo, 8));
+                vst1q_u16(dst + x + 8, vshlq_n_u16(dhi, 8));
+            }
+        } else if (src_px_stride == 4) {
+            for (; x + 16 <= w; x += 16) {
+                uint8x16x4_t rgba = vld4q_u8(sp + x * 4);
+                uint16x8_t lo = vaddw_u8(vaddl_u8(vget_low_u8(rgba.val[0]), vget_low_u8(rgba.val[1])), vget_low_u8(rgba.val[2]));
+                uint16x8_t hi = vaddw_high_u8(vaddl_high_u8(rgba.val[0], rgba.val[1]), rgba.val[2]);
+                uint16x8_t dlo = vshrn_high_n_u32(vshrn_n_u32(vmull_n_u16(vget_low_u16(lo), 21846u), 16),
+                                                  vmull_high_n_u16(lo, 21846u), 16);
+                uint16x8_t dhi = vshrn_high_n_u32(vshrn_n_u32(vmull_n_u16(vget_low_u16(hi), 21846u), 16),
+                                                  vmull_high_n_u16(hi, 21846u), 16);
+                vst1q_u16(dst + x, vshlq_n_u16(dlo, 8));
+                vst1q_u16(dst + x + 8, vshlq_n_u16(dhi, 8));
+            }
+        }
+        for (; x < w; ++x) {
+            const uint8_t* p = sp + x * src_px_stride;
+            const uint32_t s = static_cast<uint32_t>(p[0]) + p[1] + p[2];
+            dst[x] = static_cast<uint16_t>((s / 3u) << 8u);
+        }
+    } else {
+        const uint16_t* sp = static_cast<const uint16_t*>(src);
+        for (int64_t x = 0; x < w; ++x) {
+            const uint16_t* p = sp + x * src_px_stride;
+            const uint32_t s = static_cast<uint32_t>(p[0]) + p[1] + p[2];
+            dst[x] = static_cast<uint16_t>(s / 3u);
+        }
+    }
+}
+
 #else
 
 void pyr_up_horiz_1c_row_neon(
@@ -299,6 +545,64 @@ void quantize_f32_to_u16_row_neon(
 
 void quantize_f32_to_u8_row_neon(const float* sr, uint8_t* dr, int64_t elems) {
     quantize_f32_to_u8_row_avx2(sr, dr, elems);
+}
+
+void pyr_down_vertical_row_f32_neon(
+    const float* p0, const float* p1, const float* p2, const float* p3,
+    float* dst, int64_t elems, float d0, float d1
+) {
+    pyr_down_vertical_row_f32_avx2(p0, p1, p2, p3, dst, elems, d0, d1);
+}
+
+void pyr_reconstruct_row_f32_neon(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    float* tr, int64_t elems,
+    float w0, float w1, float w2, float w3, float w4, float point_one
+) {
+    pyr_reconstruct_row_f32_avx2(hr0, hr1, hr2, hr3, hr4, tr, elems, w0, w1, w2, w3, w4, point_one);
+}
+
+bool pyr_any_gt_u16_neon(const uint16_t* wr, const uint16_t* br, int64_t width) {
+    return pyr_any_gt_u16_avx2(wr, br, width);
+}
+
+void pyr_merge_f32_3c_row_neon(
+    const uint16_t* wr, uint16_t* br, uint16_t* win_row,
+    const float* dr, float* ar, int64_t width, uint16_t index
+) {
+    pyr_merge_f32_3c_row_avx2(wr, br, win_row, dr, ar, width, index);
+}
+
+uint64_t sum_u8_row_neon(const uint8_t* p, int64_t n) {
+    return sum_u8_row_avx2(p, n);
+}
+
+uint64_t sum_u16_row_neon(const uint16_t* p, int64_t n) {
+    return sum_u16_row_avx2(p, n);
+}
+
+void exposure_gain_f32_row_neon(
+    const float* sr, float* dr, int64_t elems, float gain, float limit
+) {
+    exposure_gain_f32_row_avx2(sr, dr, elems, gain, limit);
+}
+
+void exposure_gain_u8_row_neon(
+    const uint8_t* sr, uint8_t* dr, int64_t elems, float gain, float limit
+) {
+    exposure_gain_u8_row_avx2(sr, dr, elems, gain, limit);
+}
+
+void exposure_gain_u16_row_neon(
+    const uint16_t* sr, uint16_t* dr, int64_t elems, float gain, float limit
+) {
+    exposure_gain_u16_row_avx2(sr, dr, elems, gain, limit);
+}
+
+void align_gray16_rgb_row_neon(
+    const void* src, bool is_u8, uint16_t* dst, int64_t w, int64_t src_px_stride
+) {
+    align_gray16_rgb_row_avx2(src, is_u8, dst, w, src_px_stride);
 }
 
 #endif

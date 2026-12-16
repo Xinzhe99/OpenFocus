@@ -174,7 +174,8 @@ __kernel void NAME(__global const PIXEL_T* image, __global const float* score, \
         float ratio = best / s; \
         float square = ratio * ratio; \
         float fourth = square * square; \
-        float decay = fourth * fourth * fourth; \
+        float eighth = fourth * fourth; \
+        float decay = eighth * eighth; \
         weight_sum[k] *= decay; \
         for (int c = 0; c < C; ++c) accumulated[k * C + c] *= decay; \
         max_score[k] = s; \
@@ -183,7 +184,8 @@ __kernel void NAME(__global const PIXEL_T* image, __global const float* score, \
     float ratio = s / best; \
     float square = ratio * ratio; \
     float fourth = square * square; \
-    float weight = fourth * fourth * fourth; \
+    float eighth = fourth * fourth; \
+    float weight = eighth * eighth; \
     weight_sum[k] += weight; \
     for (int c = 0; c < C; ++c) { \
         size_t sidx = (BGR_REV && C == 3) ? (k * 3 + (2 - c)) : (k * C + c); \

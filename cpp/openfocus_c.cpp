@@ -221,7 +221,7 @@ void down_vertical_impl(
             const float* p3 = static_cast<const float*>(scratch.data) + r3 * scratch.stride[0];
             float* dst = static_cast<float*>(output.data) + y * output.stride[0];
             const uint64_t row_bytes = static_cast<uint64_t>(elems) * sizeof(float);
-            if (simd::use_avx2() && elems >= 8
+            if (simd::use_simd() && elems >= 8
                     && !byte_ranges_overlap(dst, row_bytes, p0, row_bytes)
                     && !byte_ranges_overlap(dst, row_bytes, p1, row_bytes)
                     && !byte_ranges_overlap(dst, row_bytes, p2, row_bytes)
@@ -630,13 +630,14 @@ void of_pyr_level0_merge_from_raw_cpp(
 
     const bool use_soft = (noise_floor > 0 && !first && index > 0);
     const float inv = use_soft ? (1.0f / static_cast<float>(static_cast<uint32_t>(index) + 1u)) : 0.0f;
+    const bool simd_skip = !use_soft && simd::use_simd() && width >= 16;
     const bool avx2_skip = !use_soft && simd::use_avx2() && width >= 16;
     bool any_active = first;
     if (!first) {
         for (int64_t y = start; y < stop && !any_active; ++y) {
             const uint16_t* wr = w_base + y * w_sy;
             const uint16_t* br = b_base + y * b_sy;
-            if (avx2_skip) {
+            if (simd_skip) {
                 if (simd::pyr_any_gt_u16_avx2(wr, br, width)) {
                     any_active = true;
                     break;
@@ -668,7 +669,7 @@ void of_pyr_level0_merge_from_raw_cpp(
         uint16_t* br = b_base + y * b_sy;
         if (!first) {
             bool row_active = false;
-            if (avx2_skip) {
+            if (simd_skip) {
                 row_active = simd::pyr_any_gt_u16_avx2(wr, br, width);
             } else {
                 for (int64_t x = 0; x < width; ++x) {
@@ -904,7 +905,7 @@ void of_pyr_merge_f32_cpp(
                     && !byte_ranges_overlap(win_row, w_bytes, ar, f3_bytes)))
                 && !byte_ranges_overlap(ar, f3_bytes, wr, w_bytes)
                 && !byte_ranges_overlap(ar, f3_bytes, dr, f3_bytes);
-            if (!use_soft && simd::use_avx2() && width >= 16 && row_disjoint) {
+            if (!use_soft && simd::use_simd() && width >= 16 && row_disjoint) {
                 simd::pyr_merge_f32_3c_row_avx2(wr, br, win_row, dr, ar, width, index);
                 continue;
             }
@@ -1074,7 +1075,7 @@ void of_pyr_reconstruct_f32_cpp(
             const float w3 = odd ? kE1 : kE3;
             const float w4 = odd ? kE0 : 0.0f;
             const uint64_t row_bytes = static_cast<uint64_t>(elems) * sizeof(float);
-            if (simd::use_avx2() && elems >= 8
+            if (simd::use_simd() && elems >= 8
                     && !byte_ranges_overlap(tr, row_bytes, hr0, row_bytes)
                     && !byte_ranges_overlap(tr, row_bytes, hr1, row_bytes)
                     && !byte_ranges_overlap(tr, row_bytes, hr2, row_bytes)
@@ -1282,7 +1283,7 @@ void parallel_down_ring(
             const float* p3 = ring.get(clamp_idx(2 * y + 2, height - 1), compute_h);
             if (out_packed) {
                 float* dst = static_cast<float*>(output.data) + y * output.stride[0];
-                if (simd::use_avx2() && elems >= 8) {
+                if (simd::use_simd() && elems >= 8) {
                     simd::pyr_down_vertical_row_f32_avx2(p0, p1, p2, p3, dst, elems, kD0, kD1);
                 } else {
                     for (int64_t i = 0; i < elems; ++i) {
@@ -1768,7 +1769,7 @@ void of_pyr_process_level0_raw_cpp(
 
     const bool use_soft = (noise_floor > 0 && index > 0);
     const float inv = use_soft ? (1.0f / static_cast<float>(static_cast<uint32_t>(index) + 1u)) : 0.0f;
-    const bool avx2_skip = !use_soft && simd::use_avx2() && width >= 16;
+    const bool simd_skip = !use_soft && simd::use_simd() && width >= 16;
     const int64_t num_blks = (width + 63) / 64;
 
     parallel_bands_indexed(height, kRingUpBand, threads, [&](int slot, int64_t band_start, int64_t band_stop) {
@@ -1918,7 +1919,7 @@ void of_pyr_process_level0_raw_cpp(
             const uint16_t* wr = w_base + y * w_sy;
             uint16_t* br = best_base + y * best_sy;
             bool row_active = false;
-            if (avx2_skip) {
+            if (simd_skip) {
                 row_active = simd::pyr_any_gt_u16_avx2(wr, br, width);
             } else {
                 for (int64_t x = 0; x < width; ++x) {
@@ -2267,7 +2268,7 @@ void of_pyr_reconstruct_level_f32_cpp(
                 const float w2 = kE2;
                 const float w3 = odd ? kE1 : kE3;
                 const float w4 = odd ? kE0 : 0.0f;
-                if (use_avx2_rec) {
+                if (use_avx2_rec || (simd::use_simd() && elems >= 8)) {
                     simd::pyr_reconstruct_row_f32_avx2(hr0, hr1, hr2, hr3, hr4, tr, elems, w0, w1, w2, w3, w4, kPointOne);
                 } else {
                     for (int64_t i = 0; i < elems; ++i) {

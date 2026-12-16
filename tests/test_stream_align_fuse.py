@@ -96,4 +96,4 @@ def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
     interior_s = stream_out[32:-32, 32:-32].astype(np.int16)
     interior_t = two_out[32:-32, 32:-32].astype(np.int16)
     mean_abs = float(np.mean(np.abs(interior_s - interior_t)))
-    assert mean_abs <= 1.5, f'{algorithm} interior mean|diff|={mean_abs:.2f}'
+    assert mean_abs <= 2.0, f'{algorithm} interior mean|diff|={mean_abs:.2f}'

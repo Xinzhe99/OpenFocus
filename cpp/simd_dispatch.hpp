@@ -449,6 +449,36 @@ void quantize_f32_to_u16_row_neon(
 
 void quantize_f32_to_u8_row_neon(const float* sr, uint8_t* dr, int64_t elems);
 
+void pyr_down_vertical_row_f32_neon(
+    const float* p0, const float* p1, const float* p2, const float* p3,
+    float* dst, int64_t elems, float d0, float d1);
+
+void pyr_reconstruct_row_f32_neon(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    float* tr, int64_t elems,
+    float w0, float w1, float w2, float w3, float w4, float point_one);
+
+bool pyr_any_gt_u16_neon(const uint16_t* wr, const uint16_t* br, int64_t width);
+
+void pyr_merge_f32_3c_row_neon(
+    const uint16_t* wr, uint16_t* br, uint16_t* win_row,
+    const float* dr, float* ar, int64_t width, uint16_t index);
+
+uint64_t sum_u8_row_neon(const uint8_t* p, int64_t n);
+uint64_t sum_u16_row_neon(const uint16_t* p, int64_t n);
+
+void exposure_gain_f32_row_neon(
+    const float* sr, float* dr, int64_t elems, float gain, float limit);
+
+void exposure_gain_u8_row_neon(
+    const uint8_t* sr, uint8_t* dr, int64_t elems, float gain, float limit);
+
+void exposure_gain_u16_row_neon(
+    const uint16_t* sr, uint16_t* dr, int64_t elems, float gain, float limit);
+
+void align_gray16_rgb_row_neon(
+    const void* src, bool is_u8, uint16_t* dst, int64_t w, int64_t src_px_stride);
+
 #if !defined(OPENFOCUS_SIMD_IMPL_TU)
 inline void pyr_up_horiz_1c_row_dispatch(
     const float* sr, float* dr, int64_t ix_start, int64_t pair_stop,
@@ -524,6 +554,92 @@ inline void quantize_f32_to_u8_row_dispatch(const float* sr, uint8_t* dr, int64_
     }
 }
 
+inline void pyr_down_vertical_row_f32_dispatch(
+    const float* p0, const float* p1, const float* p2, const float* p3,
+    float* dst, int64_t elems, float d0, float d1
+) {
+    if (use_neon()) {
+        pyr_down_vertical_row_f32_neon(p0, p1, p2, p3, dst, elems, d0, d1);
+    } else {
+        pyr_down_vertical_row_f32_avx2(p0, p1, p2, p3, dst, elems, d0, d1);
+    }
+}
+
+inline void pyr_reconstruct_row_f32_dispatch(
+    const float* hr0, const float* hr1, const float* hr2, const float* hr3, const float* hr4,
+    float* tr, int64_t elems,
+    float w0, float w1, float w2, float w3, float w4, float point_one
+) {
+    if (use_neon()) {
+        pyr_reconstruct_row_f32_neon(hr0, hr1, hr2, hr3, hr4, tr, elems, w0, w1, w2, w3, w4, point_one);
+    } else {
+        pyr_reconstruct_row_f32_avx2(hr0, hr1, hr2, hr3, hr4, tr, elems, w0, w1, w2, w3, w4, point_one);
+    }
+}
+
+inline bool pyr_any_gt_u16_dispatch(const uint16_t* wr, const uint16_t* br, int64_t width) {
+    return use_neon() ? pyr_any_gt_u16_neon(wr, br, width) : pyr_any_gt_u16_avx2(wr, br, width);
+}
+
+inline void pyr_merge_f32_3c_row_dispatch(
+    const uint16_t* wr, uint16_t* br, uint16_t* win_row,
+    const float* dr, float* ar, int64_t width, uint16_t index
+) {
+    if (use_neon()) {
+        pyr_merge_f32_3c_row_neon(wr, br, win_row, dr, ar, width, index);
+    } else {
+        pyr_merge_f32_3c_row_avx2(wr, br, win_row, dr, ar, width, index);
+    }
+}
+
+inline uint64_t sum_u8_row_dispatch(const uint8_t* p, int64_t n) {
+    return use_neon() ? sum_u8_row_neon(p, n) : sum_u8_row_avx2(p, n);
+}
+
+inline uint64_t sum_u16_row_dispatch(const uint16_t* p, int64_t n) {
+    return use_neon() ? sum_u16_row_neon(p, n) : sum_u16_row_avx2(p, n);
+}
+
+inline void exposure_gain_f32_row_dispatch(
+    const float* sr, float* dr, int64_t elems, float gain, float limit
+) {
+    if (use_neon()) {
+        exposure_gain_f32_row_neon(sr, dr, elems, gain, limit);
+    } else {
+        exposure_gain_f32_row_avx2(sr, dr, elems, gain, limit);
+    }
+}
+
+inline void exposure_gain_u8_row_dispatch(
+    const uint8_t* sr, uint8_t* dr, int64_t elems, float gain, float limit
+) {
+    if (use_neon()) {
+        exposure_gain_u8_row_neon(sr, dr, elems, gain, limit);
+    } else {
+        exposure_gain_u8_row_avx2(sr, dr, elems, gain, limit);
+    }
+}
+
+inline void exposure_gain_u16_row_dispatch(
+    const uint16_t* sr, uint16_t* dr, int64_t elems, float gain, float limit
+) {
+    if (use_neon()) {
+        exposure_gain_u16_row_neon(sr, dr, elems, gain, limit);
+    } else {
+        exposure_gain_u16_row_avx2(sr, dr, elems, gain, limit);
+    }
+}
+
+inline void align_gray16_rgb_row_dispatch(
+    const void* src, bool is_u8, uint16_t* dst, int64_t w, int64_t src_px_stride
+) {
+    if (use_neon()) {
+        align_gray16_rgb_row_neon(src, is_u8, dst, w, src_px_stride);
+    } else {
+        align_gray16_rgb_row_avx2(src, is_u8, dst, w, src_px_stride);
+    }
+}
+
 // Redirect call sites to the dispatchers. The SIMD implementation files are
 // compiled with OPENFOCUS_SIMD_IMPL_TU, so their own definitions keep the names.
 #define pyr_up_horiz_1c_row_avx2 pyr_up_horiz_1c_row_dispatch
@@ -533,6 +649,16 @@ inline void quantize_f32_to_u8_row_dispatch(const float* sr, uint8_t* dr, int64_
 #define pyr_down_horiz_f32_3c_row_avx2 pyr_down_horiz_f32_3c_row_dispatch
 #define quantize_f32_to_u16_row_avx2 quantize_f32_to_u16_row_dispatch
 #define quantize_f32_to_u8_row_avx2 quantize_f32_to_u8_row_dispatch
+#define pyr_down_vertical_row_f32_avx2 pyr_down_vertical_row_f32_dispatch
+#define pyr_reconstruct_row_f32_avx2 pyr_reconstruct_row_f32_dispatch
+#define pyr_any_gt_u16_avx2 pyr_any_gt_u16_dispatch
+#define pyr_merge_f32_3c_row_avx2 pyr_merge_f32_3c_row_dispatch
+#define sum_u8_row_avx2 sum_u8_row_dispatch
+#define sum_u16_row_avx2 sum_u16_row_dispatch
+#define exposure_gain_f32_row_avx2 exposure_gain_f32_row_dispatch
+#define exposure_gain_u8_row_avx2 exposure_gain_u8_row_dispatch
+#define exposure_gain_u16_row_avx2 exposure_gain_u16_row_dispatch
+#define align_gray16_rgb_row_avx2 align_gray16_rgb_row_dispatch
 #endif
 }
 }
