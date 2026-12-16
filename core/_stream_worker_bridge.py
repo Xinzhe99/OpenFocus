@@ -4,14 +4,14 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 
-from core import performance_profile, source_frames
+from core import source_frames
 from core.algorithms import get_fusion
 from core.frame_storage import is_mapped_frame, store_frame
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled, apply_alignment_plan
 from core.render_context import RegistrationDetails
 from core.stream_align_fuse import can_stream_align_and_fuse, stream_align_and_fuse
-from utils import sensor_cleanup
+from utils import performance_profile, sensor_cleanup
 from utils.image_utils import prepare_fusion_input, quantize_fuse_output
 
 
@@ -24,7 +24,8 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
     """
     if (worker.preview or not worker.need_fusion or worker.roi_rect is not None
             or manual_cleanup or worker.auto_defect_repair or worker.fusion_masks
-            or worker.fusion_color is not None or worker.flat_field_path
+            or worker.fusion_color is not None or worker.exposure_match_rgb
+            or worker.exposure_reference_index is not None
             or worker._reverse_registration or worker.alignment_roi is not None
             or worker.alignment_report is not None):
         return None
