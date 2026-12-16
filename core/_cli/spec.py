@@ -143,7 +143,7 @@ _PERF_OPTIONS = (
     (("--threads", "-t"), {"type": int, "default": 0, "help": "Worker thread cap (0 = automatic)"}),
     (("--cpu",), {"action": "store_true", "help": "Disable GPU acceleration for registration and fusion"}),
     (("--precision",), {"default": None, "choices": ["fast", "bit-exact"],
-                        "help": "'bit-exact' (default) keeps 0-LSB paths; 'fast' enables approximate shortcuts"}),
+                        "help": "'fast' (default) enables approximate shortcuts; 'bit-exact' keeps 0-LSB paths"}),
     (("--resource-preference",), {"default": "balanced", "choices": ["balanced", "responsive", "maximum"],
                                   "help": "Resource scheduling preference (default: balanced)"}),
     (("--batch-size",), {"type": int, "default": 2, "help": "AI tile batch size (default: 2)"}),

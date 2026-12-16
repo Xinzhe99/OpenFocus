@@ -42,8 +42,8 @@ PREVIEW_SIZES = _live_preview_helpers.PREVIEW_SIZES
 DEFAULT_PREVIEW_SIZE: str = "medium"
 LIVE_PREVIEW_METHODS: tuple[str, ...] = ("openfocus_a", "openfocus_b", "openfocus_c")
 
-_MAX_IO_WORKERS = 8
-_MAX_COMPUTE_WORKERS = 8
+_MAX_IO_WORKERS = 32
+_MAX_COMPUTE_WORKERS = 32
 _ALIGN_EST_EDGE = 240
 _DEFAULT_MAX_CACHE_BYTES = 155 * 1024 * 1024
 _SNAP_LUTS: dict[int, np.ndarray] = {}
@@ -197,6 +197,9 @@ class LivePreviewRequest:
     draft: bool = False
     parameters: dict[str, Any] | None = None
     sensor_denoise: bool = False
+    base_frame: str = "none"
+    sort_mode: str = "asc"
+    exposure_match: bool = True
 
     def __post_init__(self) -> None:
         from core.algorithms import get_fusion, resolve_fusion_parameters
@@ -838,18 +841,15 @@ class LivePreviewSession:
             self._c_gauss_levels = self._c_weight_levels = self._c_level_shapes = None
 
     def _enforce_memory_budget(self, incoming_method: str, incoming_bytes: int) -> None:
-        evicted = False
+        # No gc.collect() here: refcounting already frees evicted NumPy arrays;
+        # a full GC pass would stall slider scrubbing on every cache trim.
         while self._method_cache_lru and self.approx_memory_bytes + incoming_bytes > self._max_cache_bytes:
             victim = next((m for m in self._method_cache_lru if m != incoming_method), None)
             if victim is None:
                 break
             self._evict_method_cache(victim)
-            evicted = True
         if self._draft_bgr is not None and incoming_method != "openfocus_c" and self.approx_memory_bytes + incoming_bytes > self._max_cache_bytes:
             self._draft_bgr = None
-            evicted = True
-        if evicted:
-            gc.collect()
 
     def _trim_render_caches(self, method: str) -> None:
         self._enforce_memory_budget(method, 0)
@@ -1129,7 +1129,8 @@ class LivePreviewSession:
                 captured_focus = (np.asarray(positions), float(scale))
             fuse_kwargs["focus_callback"] = _capture_focus
         fused = MultiFocusFusion(algorithm=req.method, fusion_parameters=dict(req.parameters or {}),
-                                 use_gpu=bool(req.use_gpu), tile_enabled=False).fuse(
+                                 use_gpu=bool(req.use_gpu), tile_enabled=False, base_frame=req.base_frame,
+                                 sort_mode=req.sort_mode, exposure_match=bool(req.exposure_match)).fuse(
             [np.ascontiguousarray(stack[i]) for i in range(start, end + 1)], thread_count=self._compute_workers,
             should_cancel=cancel_check, **fuse_kwargs)
         if captured_focus is not None:

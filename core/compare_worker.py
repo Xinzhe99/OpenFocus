@@ -10,6 +10,7 @@ import weakref
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from core import frame_resolution_cache
 from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
 from core.frame_storage import scratch_directory, store_frame
 from core.registration import RegistrationCancelled
@@ -49,7 +50,9 @@ def align_frames(images, alignment, shared, should_cancel, reverse_registration=
             frames = repair_persistent_defects(frames, should_cancel)
     if reverse_registration:
         frames.reverse()
-    defer_warps = all(step in ('openfocus', 'homography', 'ecc') for step in alignment_steps(alignment))
+    from core.storage_preflight import defers_warps
+    steps = alignment_steps(alignment)
+    defer_warps = defers_warps(steps, False, False, alignment)
     if alignment != 'none' and not defer_warps:
         from core.workers import _processing_space
         frames = materialize_frames(frames, should_cancel,
@@ -59,8 +62,9 @@ def align_frames(images, alignment, shared, should_cancel, reverse_registration=
         settings = {
             "method": alignment,
             "brightness_reference": shared.get("brightness_reference",
-                                               "last" if shared.get("exposure_match", False) else "first"),
+                                               "last" if shared.get("exposure_match", True) else "first"),
             "accelerate_ecc": bool(shared.get('use_gpu', True)),
+            "recover_ecc": 'ecc' in steps,
             "parameters": desktop_registration_parameters(alignment, shared.get('registration_parameters')),
             "defer_warps": defer_warps,
         }
@@ -463,8 +467,9 @@ class PreviewWorker(_CancellableWorker):
                            shared_parameters=self.shared, region=self.region, roi_only=self.roi_only,
                            **frame_details(self.images)) as operation:
             try:
-                with heavy_job(self._should_cancel), scratch_directory():
-                    failed = self._run_admitted()
+                with heavy_job(self._should_cancel):
+                    with frame_resolution_cache.render_scope(self.images, should_cancel=self._should_cancel):
+                        failed = self._run_admitted()
                 if failed:
                     operation.fail()
                 if self._should_cancel():

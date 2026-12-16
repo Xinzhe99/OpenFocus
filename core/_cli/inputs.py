@@ -27,7 +27,7 @@ def _load_standard_stack(paths, args, *, folder=None):
         thread_count=getattr(args, "threads", 0) or 0,
         resource_preference=getattr(args, "resource_preference", "balanced"),
         registration_steps=int(args.align != 'none'),
-        exposure_match=getattr(args, 'exposure_match', False),
+        exposure_match=getattr(args, 'exposure_match', True),
         lazy=get_fusion(args.method).streaming_sources,
         loaded_paths=args._stack_paths,
         stack_args=args,

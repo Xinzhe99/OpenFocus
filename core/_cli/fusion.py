@@ -9,6 +9,7 @@ from core._cli.args import _resolve_algorithm_arguments
 from core._cli.inputs import _exposure_reference_index, _sensor_mask
 from core._cli.runtime import _record_telemetry, _storage_tile_threshold, facade
 from core._cli.video import _save_stack_video
+from core.storage_preflight import defers_warps
 from utils import performance_profile
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 
@@ -107,10 +108,14 @@ def _fuse_stack_admitted_body(images, args):
         if not streaming_sources:
             images = materialize_frames(images, should_cancel)
         t0 = time.time()
+        steps = alignment_steps(args.align)
+        need_fusion = bool(args.method and args.method != "none")
         reg = ImageRegistration(
             method=args.align, downscale_width=args.downscale, parameters=args._registration_parameters,
             brightness_reference="last" if getattr(args, "exposure_match", True) else "first",
-            accelerate_ecc=not args.cpu, defer_warps=streaming_sources,
+            accelerate_ecc=not args.cpu,
+            defer_warps=defers_warps(steps, False, need_fusion, args.method),
+            recover_ecc=need_fusion and "ecc" in steps,
         )
         with performance_profile.current().stage('registration', resources=True):
             images = reg.process(images, output_path=None, thread_count=args.threads,

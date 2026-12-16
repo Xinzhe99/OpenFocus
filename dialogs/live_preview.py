@@ -749,9 +749,11 @@ class _LivePreviewWorker(QThread):
             self._cancel_active_render()
             self._cond.notify_all()
 
-    def request_render(self, request_id: int, method: str, params: Mapping[str, Any], substack_range: Optional[tuple[int, int]] = None, *, draft: bool = False, sensor_denoise: bool = False) -> None:
+    def request_render(self, request_id: int, method: str, params: Mapping[str, Any], substack_range: Optional[tuple[int, int]] = None, *, draft: bool = False, sensor_denoise: bool = False,
+                       use_gpu: bool = True, base_frame: str = "none", sort_mode: str = "asc", exposure_match: bool = True) -> None:
         with self._cond:
-            self._pending_render = (int(request_id), str(method), dict(params), tuple(substack_range) if substack_range is not None else None, bool(draft), bool(sensor_denoise))
+            self._pending_render = (int(request_id), str(method), dict(params), tuple(substack_range) if substack_range is not None else None, bool(draft), bool(sensor_denoise),
+                                    bool(use_gpu), str(base_frame), str(sort_mode), bool(exposure_match))
             self._cancel_active_render()
             self._cond.notify_all()
 
@@ -862,7 +864,8 @@ class _LivePreviewWorker(QThread):
         if not cancelled():
             self.sourceReady.emit(generation, index, proxy)
 
-    def _run_render(self, request_id: int, method: str, params: dict, substack_range: Optional[tuple[int, int]], draft: bool = False, sensor_denoise: bool = False, *, generation: int, cancel_event: Optional[threading.Event] = None) -> None:
+    def _run_render(self, request_id: int, method: str, params: dict, substack_range: Optional[tuple[int, int]], draft: bool = False, sensor_denoise: bool = False,
+                    use_gpu: bool = True, base_frame: str = "none", sort_mode: str = "asc", exposure_match: bool = True, *, generation: int, cancel_event: Optional[threading.Event] = None) -> None:
         with self._session_lock:
             session = self._session
         cancel_fn = lambda: self._stop_flag or self._cancel_prepare.is_set() or (cancel_event is not None and cancel_event.is_set())
@@ -871,7 +874,9 @@ class _LivePreviewWorker(QThread):
         try:
             t0 = time.perf_counter()
             result = session_render(session, method=method, params=params, substack_range=substack_range,
-                                   draft=draft, sensor_denoise=sensor_denoise, should_cancel=cancel_fn)
+                                   draft=draft, sensor_denoise=sensor_denoise, use_gpu=use_gpu,
+                                   base_frame=base_frame, sort_mode=sort_mode, exposure_match=exposure_match,
+                                   should_cancel=cancel_fn)
             if cancel_fn() or result is None:
                 return
             bgr, hist, res_ms, is_draft = unpack_render_result(result, (time.perf_counter() - t0) * 1000.0, fallback_draft=draft)
@@ -937,6 +942,7 @@ class LivePreviewDialog(QDialog):
         self._prepare_gen = self._request_seq = 0
         self._refine_timer = self._make_timer(140, lambda: self._on_render_timer(False))
         self._param_debounce_timer = self._make_timer(40, lambda: self._on_render_timer(True))
+        self._draft_timer = self._make_timer(30, lambda: self._submit_render(draft=True))
 
         self.setObjectName("livePreviewDialog")
         self.setWindowTitle(trans.t("live_preview_title"))
@@ -974,6 +980,7 @@ class LivePreviewDialog(QDialog):
     def _stop_timers(self) -> None:
         self._param_debounce_timer.stop()
         self._refine_timer.stop()
+        self._draft_timer.stop()
 
     def _configure_initial_size(self) -> None:
         tw, th = 1220, 760
@@ -1383,8 +1390,17 @@ class LivePreviewDialog(QDialog):
         s, e = self._substack_range
         if self._session_ready and not self._closing and e - s >= 1:
             self._request_seq += 1
+            parent = self.window_main if self.window_main is not None else self
+            if callable(getter := getattr(parent, "brightness_option_for", None)):
+                exposure_match = bool(getter("exposure_match", self._method))
+            else:
+                exposure_match = bool(getattr(parent, "exposure_match", True))
             self._worker.request_render(self._request_seq, self._method, dict(self._method_params[self._method]), self._substack_range,
-                                        draft=bool(draft), sensor_denoise=self._sensor_denoise)
+                                        draft=bool(draft), sensor_denoise=self._sensor_denoise,
+                                        use_gpu=bool(getattr(parent, "use_gpu", True)),
+                                        base_frame=str(getattr(parent, "base_frame", "none")),
+                                        sort_mode=str(getattr(parent, "sort_mode", "asc")),
+                                        exposure_match=exposure_match)
 
     def _schedule_render_after_edit(self) -> None:
         if self._view_mode != "fused":
@@ -1392,7 +1408,8 @@ class LivePreviewDialog(QDialog):
             self._update_stack_browser_ui()
         self._stop_timers()
         if self._is_dragging:
-            self._submit_render(draft=True)
+            # Coalesce rapid slider ticks into one draft render every ~30ms.
+            self._draft_timer.start()
             self._refine_timer.start()
         else:
             self._param_debounce_timer.start()

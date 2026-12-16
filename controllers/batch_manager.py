@@ -52,7 +52,7 @@ _RUNTIME_DEFAULTS = (
     ('tile_block_size', None),
     ('tile_overlap', None),
     ('tile_threshold', None),
-    ('thread_count', 4),
+    ('thread_count', 0),
     ('resource_preference', 'balanced'),
     ('ai_batch_size', 2),
     ('use_gpu', True),
@@ -132,7 +132,7 @@ class BatchManager:
             split_method=split_method,
             split_param=split_param,
             single_folder_images_with_times=list(single_folder_images_with_times or ()),
-            exposure_match=bool(runtime.get('exposure_match', False)),
+            exposure_match=bool(runtime.get('exposure_match', True)),
             runtime_settings=runtime,
             registration_parameters=settings.get('registration_parameters', {}),
         )

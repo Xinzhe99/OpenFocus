@@ -449,8 +449,9 @@ def _supports_tiled_transpose(device):
 def _opencl_cache_dir() -> Path | None:
     try:
         override = os.environ.get('OPENFOCUS_OPENCL_CACHE_DIR')
+        data_dir = os.environ.get('OPENFOCUS_DATA_DIR')
         local = os.environ.get('LOCALAPPDATA') or os.environ.get('XDG_CACHE_HOME') or (Path.home() / '.cache')
-        path = Path(override) if override else Path(local) / 'OpenFocus' / 'opencl_cache'
+        path = Path(override) if override else (Path(data_dir) / 'opencl_cache' if data_dir else Path(local) / 'OpenFocus' / 'opencl_cache')
         path.mkdir(parents=True, exist_ok=True)
         return path
     except Exception:
