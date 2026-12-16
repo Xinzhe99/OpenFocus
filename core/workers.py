@@ -755,74 +755,74 @@ class RenderWorker(_BaseWorker):
         manual_cleanup, defect_repair = bool(self.defect_mask_path), self.roi_defect_repair
         _preflight_defect_mask(self.defect_mask_path, self.load_scale_factor, self.source_paths,
                                lambda: self.is_cancelled, require_matching_count=True, count=len(self.raw_images))
-        alignment_time = registration_time = fusion_time = 0.0
-        device_name = "CPU"
+        alignment_time, registration_time, fusion_time, device_name = 0.0, 0.0, 0.0, "CPU"
         _raise_if_alpha_disallowed(self.raw_images, bool(self.alignment or self.preview or self.roi_rect is not None or not self.need_fusion))
         align_opts = (self.alignment, self.registration_parameters) + ((self._reverse_registration,) if 'openfocus' in self.alignment else ())
         need_registration = bool(self.alignment)
-        can_reuse = (self.alignment_report is None and self.is_images_aligned and bool(self.aligned_images)
-                     and self.last_alignment_options == align_opts and not manual_cleanup and not self.preview
-                     and (not self.auto_defect_repair or self.aligned_defect_repair is not None))
+        can_reuse = (self.alignment_report is None and self.is_images_aligned and bool(self.aligned_images) and self.last_alignment_options == align_opts
+                     and not manual_cleanup and not self.preview and (not self.auto_defect_repair or self.aligned_defect_repair is not None))
         if can_reuse and self.fusion_masks:
             from core.fusion_masks import has_alignment_geometry
             can_reuse = all(has_alignment_geometry(self.aligned_images[i]) for i in self.fusion_masks)
         lazy_fusion, retained_alignment = self.need_fusion and not self.preview and get_fusion(self.algorithm).streaming_sources, None
-        if need_registration and can_reuse:
-            defect_repair = self.aligned_defect_repair
-            if lazy_fusion or self._defer_warps:
-                processed_images = list(self.aligned_images)
-            else:
-                preferred = estimate_fusion_space(self.aligned_images, self.exposure_match) if self.need_fusion else 0
-                with profile.stage('materialize', resources=True), deferred_alignment_timer() as align_timer:
-                    processed_images = materialize_frames(
-                        self.aligned_images, lambda: self.is_cancelled, preferred_staging_bytes=preferred,
-                        thread_count=self.thread_count, resource_preference=self.resource_preference, progress_callback=self.progress_signal.emit)
-                alignment_time += align_timer.elapsed
-                retained_alignment = [f if isinstance(f, source_frames.RetainedFrame) else None for f in self.aligned_images]
-            registration_performed = self.alignment_reused = True
-            self.registration_details = RegistrationDetails(reuse='session')
+        from core._stream_worker_bridge import try_stream_render_align_fuse
+        if (stream_hit := try_stream_render_align_fuse(self, manual_cleanup=manual_cleanup) if need_registration and not can_reuse else None) is not None:
+            processed_images, fusion_result, device_name, fusion_time = stream_hit
+            registration_performed, preparation_time = True, max(0.0, time.monotonic() - started - fusion_time)
         else:
-            processed_images, defect_repair, registration_performed, alignment_time, registration_time = self._prepare_render_sources(
-                need_registration, lazy_fusion, manual_cleanup, defect_repair, profile)
-        self._raise_if_cancelled()
-        with deferred_alignment_timer() as roi_align_timer:
-            cropped_images, base_full_image, roi_rect_int = self._apply_roi_cropping(processed_images)
-        alignment_time += roi_align_timer.elapsed
-        preparation_time = max(0.0, time.monotonic() - started - alignment_time)
-        fusion_result = None
-        if self.need_fusion:
+            if need_registration and can_reuse:
+                defect_repair = self.aligned_defect_repair
+                if lazy_fusion or self._defer_warps: processed_images = list(self.aligned_images)
+                else:
+                    preferred = estimate_fusion_space(self.aligned_images, self.exposure_match) if self.need_fusion else 0
+                    with profile.stage('materialize', resources=True), deferred_alignment_timer() as align_timer:
+                        processed_images = materialize_frames(
+                            self.aligned_images, lambda: self.is_cancelled, preferred_staging_bytes=preferred,
+                            thread_count=self.thread_count, resource_preference=self.resource_preference, progress_callback=self.progress_signal.emit)
+                    alignment_time += align_timer.elapsed
+                    retained_alignment = [f if isinstance(f, source_frames.RetainedFrame) else None for f in self.aligned_images]
+                registration_performed = self.alignment_reused = True
+                self.registration_details = RegistrationDetails(reuse='session')
+            else:
+                processed_images, defect_repair, registration_performed, alignment_time, registration_time = self._prepare_render_sources(
+                    need_registration, lazy_fusion, manual_cleanup, defect_repair, profile)
             self._raise_if_cancelled()
-            aligned_depth = registration_performed or (roi_rect_int is not None and self.is_images_aligned)
-            self.stage_signal.emit("fuse")
-            spec = get_fusion(self.algorithm)
-            render_depth, full_frame_roi = (not self.preview and spec.depth is not None and spec.depth.render_attached), (roi_rect_int is not None and spec.roi is None)
-            fusion_images = processed_images if full_frame_roi or cropped_images is None else cropped_images
-            roi_base = max(0, min(self.roi_base_index, len(processed_images) - 1)) if self.roi_mode == 'paste' and processed_images else None
-            log_action('render.fusion_region', roi_rect=roi_rect_int, full_frame_roi=full_frame_roi, roi_base_index=roi_base,
-                       alignment_reused=self.alignment_reused, alignment_computed=self.alignment_computed)
-            previous_preparation = self.prepared_cache
-            if isinstance(previous_preparation, source_frames.NativePreparedCache) and aligned_depth and not self.alignment_reused:
-                previous_preparation = self.prepared_cache = None
-            validity, observer = None, nullcontext()
-            if render_depth and aligned_depth:
-                validity = render_context.RenderAlignmentMask(fusion_images, roi_rect_int if full_frame_roi else None, lambda: self.is_cancelled)
-                observer = source_frames.observe_resolved_frames(validity.capture)
-            self._deferred_alignment_time = self._fusion_preparation_time = 0.0
-            with observer:
+            with deferred_alignment_timer() as roi_align_timer: cropped_images, base_full_image, roi_rect_int = self._apply_roi_cropping(processed_images)
+            alignment_time += roi_align_timer.elapsed
+            preparation_time = max(0.0, time.monotonic() - started - alignment_time)
+            fusion_result = None
+            if self.need_fusion:
+                self._raise_if_cancelled()
+                aligned_depth = registration_performed or (roi_rect_int is not None and self.is_images_aligned)
+                self.stage_signal.emit("fuse")
+                spec = get_fusion(self.algorithm)
+                render_depth, full_frame_roi = (not self.preview and spec.depth is not None and spec.depth.render_attached), (roi_rect_int is not None and spec.roi is None)
+                fusion_images = processed_images if full_frame_roi or cropped_images is None else cropped_images
+                roi_base = max(0, min(self.roi_base_index, len(processed_images) - 1)) if self.roi_mode == 'paste' and processed_images else None
+                log_action('render.fusion_region', roi_rect=roi_rect_int, full_frame_roi=full_frame_roi, roi_base_index=roi_base,
+                           alignment_reused=self.alignment_reused, alignment_computed=self.alignment_computed)
+                previous_preparation = self.prepared_cache
+                if isinstance(previous_preparation, source_frames.NativePreparedCache) and aligned_depth and not self.alignment_reused:
+                    previous_preparation = self.prepared_cache = None
+                validity, observer = None, nullcontext()
+                if render_depth and aligned_depth:
+                    validity = render_context.RenderAlignmentMask(fusion_images, roi_rect_int if full_frame_roi else None, lambda: self.is_cancelled)
+                    observer = source_frames.observe_resolved_frames(validity.capture)
+                self._deferred_alignment_time = self._fusion_preparation_time = 0.0
+                with observer:
                     fusion_result, device_name, fusion_time = self._run_fusion(
                         fusion_images, should_cancel=lambda: self.is_cancelled, progress_callback=self._fusion_progress(len(fusion_images)),
-                    **({'depth_crop': roi_rect_int} if full_frame_roi and render_depth else {}))
-            preparation_time += self._fusion_preparation_time
-            alignment_time += self._deferred_alignment_time
-            self._raise_if_cancelled()
-            alignment_time += self._resolve_depth_validity(validity, previous_preparation, profile, roi_rect_int)
-            if full_frame_roi:
-                x, y, width, height = roi_rect_int
-                fusion_result = store_frame(fusion_result[y:y + height, x:x + width])
-            if self.roi_mode == "paste" and base_full_image is not None and fusion_result is not None and roi_rect_int is not None:
-                fusion_result = self._apply_roi_pasting(fusion_result, base_full_image, roi_rect_int)
-        else:
-            self.stage_signal.emit('finalize')
+                        **({'depth_crop': roi_rect_int} if full_frame_roi and render_depth else {}))
+                preparation_time += self._fusion_preparation_time
+                alignment_time += self._deferred_alignment_time
+                self._raise_if_cancelled()
+                alignment_time += self._resolve_depth_validity(validity, previous_preparation, profile, roi_rect_int)
+                if full_frame_roi:
+                    x, y, width, height = roi_rect_int
+                    fusion_result = store_frame(fusion_result[y:y + height, x:x + width])
+                if self.roi_mode == "paste" and base_full_image is not None and fusion_result is not None and roi_rect_int is not None:
+                    fusion_result = self._apply_roi_pasting(fusion_result, base_full_image, roi_rect_int)
+            else: self.stage_signal.emit('finalize')
         self._raise_if_cancelled()
         if self.alignment_computed and not self._ecc_recovery_applied:
             with profile.stage('alignment_cache_save'):
