@@ -90,7 +90,8 @@ def _warmup_dct_kernels(kernels, normalized_images, block_size, out_dtype, use_f
 
 def dct_focus_stack_fusion(
     source: Union[str, ArraySource], output_path: str = None, block_size: int = 8, kernel_size: int = 7,
-    thread_count: int = None, should_cancel=None, progress_callback=None, use_gpu: bool = False, device_callback=None,
+    thread_count: int = None, should_cancel=None, progress_callback=None, use_gpu: bool = False,
+    device_callback=None, device_ingest=None, device_epilogue=None,
 ) -> np.ndarray:
     """DCT/spatial-variance focus stack fusion (Numba CPU with OpenCL GPU option)."""
     from core.frame_storage import capture_scratch
@@ -110,8 +111,9 @@ def dct_focus_stack_fusion(
     progress_callback = monotonic_progress(progress_callback)
     if use_gpu and min(images[0].shape[:2]) >= _DCT_OPENCL_MIN_EDGE:
         from fusion_methods._openfocus_gpu_dct import GpuDct
+        kw = {'device_ingest': device_ingest} if device_ingest is not None else {}
         if (result := try_gpu_fuse(GpuDct, images, block_size, kernel_size, should_cancel=should_cancel,
-                                   progress_callback=progress_callback, device_callback=device_callback)) is not None:
+                                   progress_callback=progress_callback, device_callback=device_callback, **kw)) is not None:
             if output_path:
                 from utils.image_utils import imwrite_auto
                 imwrite_auto(output_path, result)

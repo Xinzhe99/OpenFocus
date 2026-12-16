@@ -7,6 +7,13 @@ import numpy as np
 
 from core.frame_storage import async_upload_view, create_frame
 from fusion_methods import _frame_prefetch
+from fusion_methods._gpu_ingest_helper import (
+    ingest_passthrough_active,
+    ingest_raw_upload_bytes,
+    ingest_workspace_bytes,
+    prepare_raw_ingest_upload,
+    run_device_ingest,
+)
 from fusion_methods._openfocus_gpu import (
     _alloc_fill_bboxes,
     _alloc_upload_ring,
@@ -44,6 +51,9 @@ _LOCAL_IA_MAX_RAD = 8
 _STRIP_ALIGN = 16
 _STRIP_MIN_H = 64
 _READBACK_ROWS = 128
+# Row band for the zero-weight winner scan: bounds the host readback spike
+# (whole-frame float32+int32 copies would reach ~700 MB of plain RAM at 8K).
+_ZERO_WINNER_BAND = 256
 # Test hook: when set, full-frame admission is skipped and macro-strip mode runs
 # with this VRAM planning budget instead of probing the device.
 _STRIP_LIMIT_OVERRIDE = None
@@ -536,8 +546,12 @@ _invalidate_program_cache = _CACHE.invalidate
 
 
 def _gf_prepare_run_split(gpu, frames, height, width, img_resize, label, should_cancel,
-                          progress_callback, need_fn, largest_fn):
+                          progress_callback, need_fn, largest_fn, *, device_raw=None):
     """``_gf_prepare_run`` variant that reports workspace overflow instead of raising.
+
+    ``device_raw`` carries ``(src_bytes, source_peak)`` when GPU-resident raw
+    ingest passthrough sizes the source ring from raw source bytes instead of
+    host-staged uploads.
 
     Returns ``(run_info, None)`` when the full-frame workspace fits, or
     ``(None, seed)`` when only the discrete-device workspace budget is exceeded,
@@ -560,6 +574,12 @@ def _gf_prepare_run_split(gpu, frames, height, width, img_resize, label, should_
     snapshot, host_budget, source_peak, src_bytes, staging = _gf_host_staging(
         frames, shape, img_resize, out_bytes, readback_bytes, label, should_cancel,
     )
+    if device_raw is not None:
+        src_bytes, source_peak = device_raw
+        staging = max(source_peak, out_bytes + readback_bytes) + _WORKSPACE_RESERVE_BYTES
+        if staging > host_budget:
+            raise GpuError(f'{label} staging exceeds the host memory budget '
+                           f'({staging >> 20} MiB needed, {host_budget >> 20} MiB available)')
     need = need_fn(n, src_bytes, readback_bytes)
     seed = (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize, readback_bytes,
             src_bytes, snapshot, host_budget, staging, source_peak)
@@ -577,7 +597,7 @@ def _gf_prepare_run_split(gpu, frames, height, width, img_resize, label, should_
         gpu.device, count, need, src_bytes, limit, host_budget, staging, source_peak,
     )
     return (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
-            readback_bytes, src_bytes, prefetch_slots, ping_pong), None
+            readback_bytes, src_bytes, source_peak, prefetch_slots, ping_pong), None
 
 
 def _macro_strip_limit(gpu, snapshot, host_budget, staging, label):
@@ -617,11 +637,11 @@ class GpuGfg(GpuBase):
         self._init_device(_CACHE, 'OpenCL GPU GFG-FGF', min_wg=256, min_local=8192)
 
     def fuse(self, frames, img_resize, kernel_size, min_frame_focus,
-             should_cancel=None, progress_callback=None):
+             should_cancel=None, progress_callback=None, device_ingest=None):
         return self._execute_locked(
             should_cancel,
             lambda wrap_cb: self._fuse_locked(frames, img_resize, kernel_size, min_frame_focus,
-                                              should_cancel, wrap_cb(progress_callback)),
+                                              should_cancel, wrap_cb(progress_callback), device_ingest),
             'OpenCL GPU GFG-FGF',
         )
 
@@ -731,7 +751,9 @@ class GpuGfg(GpuBase):
             # Channel selection: one full-frame upload of frame 0, exactly as the full-frame pass.
             red_groups = max(1, min(256, _cdiv(n, 256)))
             host0, ch0, kind0, rev0 = prepare_upload(0, frames[0], should_cancel)
-            src_full_buf = self.cl.Buffer(self.ctx, self.mf.READ_ONLY, src_bytes)
+            # A device-ingest seed sizes src_bytes from raw bytes; the host-staged
+            # frame 0 upload may still be larger.
+            src_full_buf = self.cl.Buffer(self.ctx, self.mf.READ_ONLY, max(src_bytes, int(host0.nbytes)))
             in_flight = True
             self.cl.enqueue_copy(self.q, src_full_buf, async_upload_view(host0), is_blocking=False)
             self._run(self.k[f'gfg_chan_sum_{kind0}'], red_groups * 256,
@@ -991,7 +1013,7 @@ class GpuGfg(GpuBase):
                              sub4_buf, ab_buf, mab_buf, val_buf, sob_buf, wg_buf, acc_buf)
 
     def _fuse_locked(self, frames, img_resize, kernel_size, min_frame_focus,
-                     should_cancel, progress_callback):
+                     should_cancel, progress_callback, device_ingest=None):
         if not frames:
             raise ValueError('Input stack is empty')
         mean_ksize = int(kernel_size)
@@ -1009,22 +1031,37 @@ class GpuGfg(GpuBase):
             raise GpuError('GFG-FGF GPU requires images at least 4x4')
         n_sub = h_sub * w_sub
         n_mult = 24 if rad_mean > _LOCAL_IA_MAX_RAD else 20
+        device_path = ingest_passthrough_active(device_ingest, frames, img_resize, height, width)
+        work_bytes = code_bytes = 0
+        device_raw = None
+        if device_path:
+            all_u8 = all(getattr(f, 'dtype', None) == np.uint8 for f in frames)
+            device_ch = max(1 if f.ndim == 2 else int(f.shape[2]) for f in frames)
+            work_bytes, code_bytes, _ = ingest_workspace_bytes(height, width, device_ch, is_u8=all_u8)
+            device_raw = ingest_raw_upload_bytes(frames)
         run, seed = _gf_prepare_run_split(
             self, frames, height, width, img_resize, 'GFG-FGF GPU', should_cancel, progress_callback,
-            lambda n_px, sb, rb: n_mult * n_px + 32 * n_sub + max(sb, rb) + 5 * len(frames) * 4 + _WORKSPACE_RESERVE_BYTES,
-            lambda n_px, sb, rb: max(16 * n_px, sb, rb),
+            lambda n_px, sb, rb: n_mult * n_px + 32 * n_sub + max(sb, rb) + 5 * len(frames) * 4
+            + _WORKSPACE_RESERVE_BYTES + work_bytes + code_bytes,
+            lambda n_px, sb, rb: max(16 * n_px, sb, rb, work_bytes + code_bytes),
+            device_raw=device_raw,
         )
         if run is None:
             return self._fuse_macro_strip(frames, height, width, img_resize, rad_mean, min_frame_focus,
                                           seed, should_cancel, progress_callback)
         (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
-         readback_bytes, src_bytes, prefetch_slots, ping_pong) = run
+         readback_bytes, src_bytes, source_peak, prefetch_slots, ping_pong) = run
 
         resize = (img_resize is not None and (int(first_shape[1]), int(first_shape[0])) != img_resize)
         exact_div4 = (height % _GF_SUB == 0) and (width % _GF_SUB == 0)
-        prepare_upload = lambda _i, src, c: _prepare_gf_upload(
-            src, height, width, img_resize, resize, 'GFG-FGF', c,
-        )
+        if device_path:
+            prepare_upload = lambda _i, src, c: prepare_raw_ingest_upload(
+                src, height, width, 'GFG-FGF', c,
+            )
+        else:
+            prepare_upload = lambda _i, src, c: _prepare_gf_upload(
+                src, height, width, img_resize, resize, 'GFG-FGF', c,
+            )
 
         def emit_progress(base, upto):
             if progress_callback is not None:
@@ -1035,12 +1072,16 @@ class GpuGfg(GpuBase):
         gray_buf = ia_buf = t1_buf = val_buf = sob_buf = idx_buf = None
         sub4_buf = ab_buf = mab_buf = wg4_buf = sc_buf = None
         wins_buf = ymin_buf = ymax_buf = xmin_buf = xmax_buf = acc_buf = zcnt_buf = None
+        work_buf = code_buf = None
         uploader = prepared_iter = None
         in_flight = False
         cancel_fn = lambda: _check_cancel(should_cancel)
 
         try:
             src_bufs, uploader = _alloc_upload_ring(self, src_bytes, ping_pong)
+            if device_path:
+                work_buf = _rw_buf(self, work_bytes)
+                code_buf = _rw_buf(self, code_bytes)
             gray_buf, ia_buf, val_buf, sob_buf, idx_buf = (_rw_buf(self, 4 * n) for _ in range(5))
             t1_buf = _rw_buf(self, 4 * n) if rad_mean > _LOCAL_IA_MAX_RAD else None
             sub4_buf, ab_buf, mab_buf = _rw_buf(self, 16 * n_sub), _rw_buf(self, 8 * n_sub), _rw_buf(self, 8 * n_sub)
@@ -1070,14 +1111,21 @@ class GpuGfg(GpuBase):
                 for index in range(count):
                     h_src = None
                     if index == 0:
-                        cur_ch, cur_kind, cur_rev = ch0, kind0, rev0
+                        cur_ch, cur_kind, cur_rev, focus_src = ch0, kind0, rev0, host0
                     else:
                         h_src, cur_ch, cur_kind, cur_rev = prepare_upload(index, frames[index], should_cancel)
+                        focus_src = h_src
                         in_flight = True
                         self.cl.enqueue_copy(self.q, src_bufs[0], async_upload_view(h_src), is_blocking=False)
+                    focus_buf = src_bufs[0]
+                    if device_path:
+                        focus_buf, cur_kind, cur_rev = run_device_ingest(
+                            device_ingest, self.q, src_bufs[0], work_buf, code_buf, focus_src,
+                            index, height, width, cur_ch, cur_rev)
                     in_flight = True
-                    self._run(self.k[f'gfg_extract_{cur_kind}'], n, src_bufs[0], gray_buf,
-                              np.int32(n), np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev), pad=True)
+                    self._run(self.k[f'gfg_extract_{cur_kind}'], n, focus_buf, gray_buf,
+                              np.int32(n), np.int32(cur_ch), np.int32(channel_idx),
+                              np.int32(cur_rev), pad=True)
                     if height > 2 and width > 2:
                         self._run(self.k['gfg_scharr_sum'], sc_groups * 256, gray_buf, sc_buf,
                                   np.int32(height), np.int32(width), lsize=256)
@@ -1102,6 +1150,7 @@ class GpuGfg(GpuBase):
             prepared_iter = _frame_prefetch._iter_prefetched(
                 [frames[idx] for idx in rest_indices], prepare_upload, enabled=rest_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, rest_slots),
+                item_bytes=source_peak,
             )
 
             def _iter_pass2():
@@ -1127,6 +1176,11 @@ class GpuGfg(GpuBase):
                 emit_progress(next_progress, index)
                 slot, src_buf, wait_upload, upload = ring2.begin(step_pos, h_src, already_on_gpu=already_on_gpu)
                 in_flight = True
+                if device_path:
+                    src_buf, cur_kind, cur_rev = run_device_ingest(
+                        device_ingest, self.q, src_buf, work_buf, code_buf, h_src,
+                        index, height, width, cur_ch, cur_rev, wait_for=wait_upload)
+                    wait_upload = None
                 if rad_mean <= _LOCAL_IA_MAX_RAD:
                     src_done = self._run(
                         self.k[f'gfg_extract_ia_local_{cur_kind}'], grid_16, src_buf, gray_buf, ia_buf,
@@ -1195,6 +1249,7 @@ class GpuGfg(GpuBase):
             prepared_iter = _frame_prefetch._iter_prefetched(
                 [frames[idx] for idx in active_indices], prepare_upload, enabled=act_slots > 0,
                 should_cancel=should_cancel, max_in_flight=max(1, act_slots),
+                item_bytes=source_peak,
             )
             ring3 = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
             next_progress = 0
@@ -1204,6 +1259,11 @@ class GpuGfg(GpuBase):
                 emit_progress(count + next_progress, count + index)
                 slot, src_buf, wait_upload, upload = ring3.begin(pos, h_src)
                 in_flight = True
+                if device_path:
+                    src_buf, cur_kind, cur_rev = run_device_ingest(
+                        device_ingest, self.q, src_buf, work_buf, code_buf, h_src,
+                        index, height, width, cur_ch, cur_rev, wait_for=wait_upload)
+                    wait_upload = None
 
                 y0_k, y1_k, x0_k, x1_k = int(ymin[index]), int(ymax[index]), int(xmin[index]), int(xmax[index])
                 win_sy0 = max(0, (y0_k * h_sub) // height)
@@ -1272,22 +1332,37 @@ class GpuGfg(GpuBase):
             _release_buffers(zcnt_buf)
             zcnt_buf = None
             if int(zcnt[0]) > 0:
-                host_acc = np.empty((height, width, 4), dtype=np.float32)
-                host_idx = np.empty((height, width), dtype=np.int32)
-                in_flight = True
-                self.cl.enqueue_copy(self.q, host_acc, acc_buf, is_blocking=False)
-                self.cl.enqueue_copy(self.q, host_idx, idx_buf, is_blocking=True)
-                in_flight = False
-                zero_winners = np.unique(host_idx[host_acc[:, :, 3] <= 1e-6])
+                # Row-band readback keeps the winner scan's host spike at a
+                # couple of bands (~40 MB at 8K) instead of whole frames.
+                host_acc = np.empty((_ZERO_WINNER_BAND, width, 4), dtype=np.float32)
+                host_idx = np.empty((_ZERO_WINNER_BAND, width), dtype=np.int32)
+                found = []
+                for y0 in range(0, height, _ZERO_WINNER_BAND):
+                    rows = min(_ZERO_WINNER_BAND, height - y0)
+                    in_flight = True
+                    self.cl.enqueue_copy(self.q, host_acc[:rows].reshape(-1), acc_buf,
+                                         src_offset=y0 * width * 16, is_blocking=True)
+                    self.cl.enqueue_copy(self.q, host_idx[:rows].reshape(-1), idx_buf,
+                                         src_offset=y0 * width * 4, is_blocking=True)
+                    in_flight = False
+                    zero = host_idx[:rows][host_acc[:rows, :, 3] <= 1e-6]
+                    if zero.size:
+                        found.append(np.unique(zero))
                 del host_acc, host_idx
+                zero_winners = np.unique(np.concatenate(found)) if found else np.zeros(0, dtype=np.int32)
                 for k in zero_winners:
                     _check_cancel(should_cancel)
                     h_src, cur_ch, cur_kind, cur_rev = prepare_upload(int(k), frames[int(k)], should_cancel)
                     in_flight = True
                     self.cl.enqueue_copy(self.q, src_bufs[0], async_upload_view(h_src), is_blocking=True)
-                    del h_src
-                    self._run(self.k[f'gfg_fill_zero_{cur_kind}'], n, src_bufs[0], idx_buf, acc_buf,
+                    fill_src = src_bufs[0]
+                    if device_path:
+                        fill_src, cur_kind, cur_rev = run_device_ingest(
+                            device_ingest, self.q, src_bufs[0], work_buf, code_buf, h_src,
+                            int(k), height, width, cur_ch, cur_rev)
+                    self._run(self.k[f'gfg_fill_zero_{cur_kind}'], n, fill_src, idx_buf, acc_buf,
                               np.int32(n), np.int32(cur_ch), np.int32(cur_rev), np.int32(int(k)), pad=True)
+                    del h_src
                 self.q.finish()
                 in_flight = False
 
@@ -1312,4 +1387,5 @@ class GpuGfg(GpuBase):
                     obj.close()
             _release_buffers(src_bufs, gray_buf, ia_buf, t1_buf, val_buf, sob_buf, idx_buf,
                              sub4_buf, ab_buf, mab_buf, wg4_buf, sc_buf,
-                             wins_buf, ymin_buf, ymax_buf, xmin_buf, xmax_buf, acc_buf, zcnt_buf)
+                             wins_buf, ymin_buf, ymax_buf, xmin_buf, xmax_buf, acc_buf, zcnt_buf,
+                             work_buf, code_buf)

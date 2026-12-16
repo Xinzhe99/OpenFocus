@@ -178,7 +178,8 @@ def _norm_lut(raw):
 
 def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int = None,
                 min_frame_focus=0.0, should_cancel=None, progress_callback=None,
-                use_gpu: bool = False, device_callback=None, *, _focus_only=False):
+                use_gpu: bool = False, device_callback=None, device_ingest=None, device_epilogue=None,
+                *, _focus_only=False):
     """GFG-FGF focus stack fusion (OpenCL GPU with multi-core streaming CPU fallback)."""
     check_cancel = lambda: _check_cancel_fn(should_cancel)
     check_cancel()
@@ -197,9 +198,10 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
 
     if use_gpu and not _focus_only:
         from fusion_methods._openfocus_gpu_gfg import GpuGfg
+        kw = {'device_ingest': device_ingest} if device_ingest is not None else {}
         result = try_gpu_fuse(GpuGfg, stack_ori, img_resize, kernel_size, min_frame_focus,
                               should_cancel=should_cancel, progress_callback=progress_callback,
-                              device_callback=device_callback)
+                              device_callback=device_callback, **kw)
         if result is not None:
             return result
 

@@ -333,12 +333,47 @@ def _count_lanczos_ingest(monkeypatch):
     real = _openfocus_gpu_lanczos.run_lanczos_ingest
     calls = {'n': 0}
 
+    real_merge = _openfocus_gpu_lanczos.try_lanczos_merge
+
     def counted(*args, **kwargs):
         calls['n'] += 1
         return real(*args, **kwargs)
 
+    def counted_merge(*args, **kwargs):
+        event = real_merge(*args, **kwargs)
+        if event is not None:
+            calls['n'] += 1
+        return event
+
     monkeypatch.setattr(_openfocus_gpu_lanczos, 'run_lanczos_ingest', counted)
+    monkeypatch.setattr(_openfocus_gpu_lanczos, 'try_lanczos_merge', counted_merge)
     return calls
+
+
+@pytest.mark.parametrize("algorithm", ["guided_filter", "gfgfgf", "dct", "dtcwt"])
+def test_gpu_lanczos_zero_copy_passthrough_classical(algorithm, monkeypatch):
+    """Classical GPU methods run zero-copy Lanczos4 device ingest and match baked output."""
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.precision import FAST, precision_scope
+    from core.resource_policy import ResourceLimitError
+
+    _roomy_probe(monkeypatch)
+    lanczos = _count_lanczos_ingest(monkeypatch)
+    frames, _matrices, _sources, resolve_frame = _alignment_stack()
+    options = dict(algorithm=algorithm, base_frame="none", sort_mode="off", tile_enabled=False,
+                   exposure_match=False, use_gpu=True)
+    gpu = MultiFocusFusion(**options)
+    baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
+                             tile_enabled=False, exposure_match=False, use_gpu=False)
+    try:
+        with precision_scope(FAST):
+            actual = gpu.fuse(frames, thread_count=1)
+            expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
+    except (ResourceLimitError, MemoryError) as exc:
+        pytest.skip(f"not enough memory for the zero-copy render: {exc}")
+    assert lanczos['n'] >= len(frames), f"{algorithm}: device lanczos ran {lanczos['n']} times for {len(frames)} frames"
+    delta = int(np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16))))
+    assert delta <= 4, f"{algorithm} passthrough differs by {delta}"
 
 
 @pytest.mark.parametrize("algorithm", ["openfocus_a", "openfocus_c"])

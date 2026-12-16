@@ -154,20 +154,22 @@ def _iter_forward(transform, planes, nlevels, workers=None, should_cancel=None, 
 
 
 def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
-                should_cancel=None, execution_plan=None, progress_callback=None, device_callback=None):
+                should_cancel=None, execution_plan=None, progress_callback=None, device_callback=None,
+                device_ingest=None, device_epilogue=None):
     progress = (progress_callback if isinstance(progress_callback, _MonotonicProgress)
                 else (_MonotonicProgress(progress_callback) if progress_callback is not None else None))
     if execution_plan is not None:
         check_cancel(should_cancel)
         return _dtcwt_impl_planned(_load_images(input_source, img_resize, should_cancel), N, thread_count,
                                    should_cancel, execution_plan, use_gpu=use_gpu,
-                                   progress_callback=progress, device_callback=device_callback)
+                                   progress_callback=progress, device_callback=device_callback, device_ingest=device_ingest)
     from core import resource_policy as policy
 
     with policy.heavy_job(should_cancel):
         check_cancel(should_cancel)
         images = _load_images(input_source, img_resize, should_cancel)
-        if use_gpu and dtcwt is not None and (res := _try_gpu(images, N, should_cancel, progress, device_callback)) is not None:
+        if use_gpu and dtcwt is not None and (res := _try_gpu(images, N, should_cancel, progress, device_callback,
+                                                              device_ingest=device_ingest)) is not None:
             return res
         height, width = images[0].shape[:2]
         frames = len(images)
@@ -187,10 +189,11 @@ def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
                                    use_gpu=False, progress_callback=progress, device_callback=device_callback)
 
 
-def _try_gpu(images, nlevels, should_cancel, progress, device_callback):
+def _try_gpu(images, nlevels, should_cancel, progress, device_callback, device_ingest=None, device_epilogue=None):
     from fusion_methods._openfocus_gpu_dtcwt import GpuDtcwt
     check_cancel(should_cancel)
-    result = try_gpu_fuse(GpuDtcwt, images, nlevels, should_cancel, progress, device_callback=device_callback)
+    kw = {'device_ingest': device_ingest} if device_ingest is not None else {}
+    result = try_gpu_fuse(GpuDtcwt, images, nlevels, should_cancel, progress, device_callback=device_callback, **kw)
     check_cancel(should_cancel)
     return result
 
@@ -646,7 +649,7 @@ def _resolve_native_row_workers(h: int, w: int, cap: int, execution_plan, thread
 
 
 def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
-                        use_gpu=False, progress_callback=None, device_callback=None):
+                        use_gpu=False, progress_callback=None, device_callback=None, device_ingest=None):
     if dtcwt is None or maximum_filter is None or convolve is None:
         raise RuntimeError(
             "DTCWT fusion requires dtcwt, scipy and six. On Python 3.13+ "
@@ -655,7 +658,7 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
         )
     progress = progress_callback
     check_cancel(should_cancel)
-    if use_gpu and (res := _try_gpu(images, N, should_cancel, progress, device_callback)) is not None:
+    if use_gpu and (res := _try_gpu(images, N, should_cancel, progress, device_callback, device_ingest=device_ingest)) is not None:
         return res
 
     out_dtype, (h, w), n_frames = fuse_output_dtype(images), images[0].shape[:2], len(images)
