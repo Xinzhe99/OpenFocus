@@ -187,8 +187,7 @@ def test_c_banded_pyramid_matches_full_separable_passes(shape):
     pyr._down(fine, coarse, lambda: None)
     np.testing.assert_array_equal(coarse, _pyramid_axis(_pyramid_axis(fine, coarse.shape[1], 1, False), coarse.shape[0], 0, False))
     exp = _pyramid_axis(_pyramid_axis(coarse, w, 1, True), h, 0, True)
-    denom = exp + np.float32(0.1)
-    exp_detail = (fine - exp) / denom
+    exp_detail = fine - exp
     strength = sum(np.abs(exp_detail[:, :, c]) for c in range(ch)) * np.float32(3 / ch)
     exp_w = np.minimum(np.float32(65535), strength * np.float32(21845)).astype(np.uint16)
     if h > 2:
@@ -200,7 +199,7 @@ def test_c_banded_pyramid_matches_full_separable_passes(shape):
     np.testing.assert_array_equal(detail, exp_detail)
     np.testing.assert_array_equal(weights, exp_w)
     pyr._synthesize(coarse, detail, None, lambda: None)
-    np.testing.assert_array_equal(detail, np.clip(denom * exp_detail + exp, 0, 1))
+    np.testing.assert_array_equal(detail, exp_detail + exp)
 
 
 def test_native_depth_feather_and_fixture_parity():
@@ -415,11 +414,10 @@ def _ref_synth(coarse: np.ndarray, fine: np.ndarray, with_weight: bool):
                 for k in range(first, last):
                     lo = np.float32(lo + np.float32(horiz[top + k, x, c] * weights[k]))
                 lo = np.float32(lo / total)
-                denom = np.float32(lo + np.float32(0.1))
                 if not with_weight:
-                    target[y, x, c] = min(np.float32(1), max(np.float32(0), np.float32(np.float32(denom * target[y, x, c]) + lo)))
+                    target[y, x, c] = np.float32(target[y, x, c] + lo)
                 else:
-                    v = np.float32(np.float32(target[y, x, c] - lo) / denom)
+                    v = np.float32(target[y, x, c] - lo)
                     target[y, x, c] = v
                     if c < 3:
                         strength = np.float32(strength + abs(v))
@@ -1008,4 +1006,40 @@ def test_c_coarsest_preserves_focused_color_when_first_frame_is_defocused(smooth
     assert float(np.abs(cpu_out.astype(np.float32).mean(axis=(0, 1)) - focused.astype(np.float32).mean(axis=(0, 1))).max()) < 8.0
     if _openfocus_gpu.gpu_available():
         gpu_out = openfocus_c_impl(stack, blend_smoothing=smoothing * 0.6, use_gpu=True, thread_count=1)
+        assert float(np.abs(gpu_out.astype(np.float32) - cpu_out.astype(np.float32)).max()) <= 1.0
+
+
+def test_c_preserves_neutral_dark_band_next_to_chromatic_bokeh():
+    """Additive detail + coarse soft-Welford merge must keep dark shadows neutral beside bright cyan bokeh."""
+    from fusion_methods import _openfocus_gpu
+    from fusion_methods.openfocus_bc import openfocus_c_impl
+
+    h, w = 256, 256
+    yy, xx = np.mgrid[0:h, 0:w]
+    vein = (xx >= 96) & (xx < 160)
+    tex = ((np.sin(xx * 0.9) * np.cos(yy * 0.9)) * 8.0).astype(np.float32)
+    bright = np.zeros((h, w, 3), np.float32)
+    bright[:, :, 0] = 200.0 + tex
+    bright[:, :, 1] = 155.0 + tex
+    bright[:, :, 2] = 32.0 + tex * 0.2
+    sharp = bright.copy()
+    for c in range(3):
+        sharp[vein, c] = 36.0 + tex[vein] * 0.5
+
+    # Simulate a focus stack: bright cyan bokeh bleeds over the dark vein in out-of-focus frames
+    frames = []
+    for k in range(12):
+        if k in (5, 6):
+            frames.append(np.clip(sharp, 0, 255).astype(np.uint8))
+        else:
+            sigma = 4.0 + abs(k - 5.5) * 3.0
+            frames.append(np.clip(cv2.GaussianBlur(sharp, (0, 0), sigma), 0, 255).astype(np.uint8))
+
+    cpu_out = openfocus_c_impl(frames, blend_smoothing=4.0, use_gpu=False, thread_count=2)
+    vein_bgr = cpu_out[32:-32, 108:148].astype(np.float32).mean(axis=(0, 1))
+    # Must stay neutral charcoal (~[36, 36, 36]), without a warm reddish-brown shift (R >> B)
+    assert float(vein_bgr[2] - vein_bgr[0]) < 4.0, f"Reddish shadow shift detected: {vein_bgr}"
+    assert float(np.abs(vein_bgr - 36.0).max()) < 6.0, f"Dark band luminance drifted: {vein_bgr}"
+    if _openfocus_gpu.gpu_available():
+        gpu_out = openfocus_c_impl(frames, blend_smoothing=4.0, use_gpu=True, thread_count=2)
         assert float(np.abs(gpu_out.astype(np.float32) - cpu_out.astype(np.float32)).max()) <= 1.0

@@ -77,12 +77,10 @@ def _ref_synth(coarse: np.ndarray, fine: np.ndarray, with_weight: bool):
                 for k in range(first, last):
                     lo = np.float32(lo + np.float32(horiz[top + k, x, c] * weights[k]))
                 lo = np.float32(lo / total)
-                denom = np.float32(lo + np.float32(0.1))
                 if not with_weight:
-                    v = np.float32(np.float32(denom * target[y, x, c]) + lo)
-                    target[y, x, c] = min(np.float32(1), max(np.float32(0), v))
+                    target[y, x, c] = np.float32(target[y, x, c] + lo)
                 else:
-                    v = np.float32(np.float32(target[y, x, c] - lo) / denom)
+                    v = np.float32(target[y, x, c] - lo)
                     target[y, x, c] = v
                     if c < 3:
                         strength = np.float32(strength + abs(v))

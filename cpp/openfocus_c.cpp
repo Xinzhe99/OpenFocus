@@ -23,6 +23,8 @@ constexpr float kPointOne = 0.1f;
 constexpr float kWScale = 21845.0f;
 constexpr float kF65535 = 65535.0f;
 constexpr float kInv257 = static_cast<float>(1.0 / 257.0);
+constexpr float kInv65535 = static_cast<float>(1.0 / 65535.0);
+constexpr float kSoftEps = 1e-4f;
 
 constexpr float kEvenWeights[5] = {kE0, kE1, kE2, kE3, 0.0f};
 constexpr float kOddWeights[5] = {0.0f, kE3, kE2, kE1, kE0};
@@ -481,9 +483,9 @@ void synth_detail_band_impl(
                     s2 = p[2];
                 }
 
-                const float v0 = (s0 - lo0) / (lo0 + kPointOne);
-                const float v1 = (s1 - lo1) / (lo1 + kPointOne);
-                const float v2 = (s2 - lo2) / (lo2 + kPointOne);
+                const float v0 = s0 - lo0;
+                const float v1 = s1 - lo1;
+                const float v2 = s2 - lo2;
                 if constexpr (WriteDetailInPlace) {
                     float* dst = static_cast<float*>(target_or_raw.data)
                                + y * target_or_raw.stride[0] + off3;
@@ -513,7 +515,7 @@ void synth_detail_band_impl(
                     const float sample = ScaledRaw
                         ? read_raw_scaled(target_or_raw, y, x, c, factor)
                         : read_f32(target_or_raw, y, x, c);
-                    const float value = (sample - lower) / (lower + kPointOne);
+                    const float value = sample - lower;
                     if constexpr (WriteDetailInPlace) {
                         write_f32(target_or_raw, y, x, c, value);
                     }
@@ -755,9 +757,9 @@ void of_pyr_level0_merge_from_raw_cpp(
                     s1 = static_cast<float>(sp[1]) * factor;
                     s2 = static_cast<float>(sp[2]) * factor;
                 }
-                acc_row[off3] = (s0 - lo0) / (lo0 + kPointOne);
-                acc_row[off3 + 1] = (s1 - lo1) / (lo1 + kPointOne);
-                acc_row[off3 + 2] = (s2 - lo2) / (lo2 + kPointOne);
+                acc_row[off3] = s0 - lo0;
+                acc_row[off3 + 1] = s1 - lo1;
+                acc_row[off3 + 2] = s2 - lo2;
             }
         } else {
             float total = 0.0f;
@@ -780,7 +782,7 @@ void of_pyr_level0_merge_from_raw_cpp(
                     }
                     lower /= total;
                     const float sample = read_raw_scaled(source, y, x, c, factor);
-                    write_f32(accumulator, y, x, c, (sample - lower) / (lower + kPointOne));
+                    write_f32(accumulator, y, x, c, sample - lower);
                 }
             }
         }
@@ -900,6 +902,79 @@ void of_pyr_merge_f32_cpp(
     }
 }
 
+void of_pyr_merge_soft_f32_cpp(
+    const ArrayView& detail,
+    const ArrayView& weight,
+    const ArrayView& accumulator,
+    const ArrayView& wsum,
+    bool first,
+    int64_t start,
+    int64_t stop
+) {
+    if (start >= stop || weight.shape[1] == 0) {
+        return;
+    }
+    const int64_t width = weight.shape[1];
+    const int64_t channels = detail.shape[2];
+    const uint16_t* w_base = static_cast<const uint16_t*>(weight.data);
+    const int64_t w_sy = weight.stride[0];
+    float* ws_base = static_cast<float*>(wsum.data);
+    const int64_t ws_sy = wsum.stride[0];
+    const bool packed3 = (channels == 3 && detail.stride[2] == 1 && detail.stride[1] == 3
+                          && accumulator.stride[2] == 1 && accumulator.stride[1] == 3);
+
+    for (int64_t y = start; y < stop; ++y) {
+        const uint16_t* wr = w_base + y * w_sy;
+        float* wsr = ws_base + y * ws_sy;
+        if (first) {
+            for (int64_t x = 0; x < width; ++x) {
+                const float wn = static_cast<float>(wr[x]) * kInv65535 + kSoftEps;
+                const float wn2 = wn * wn;
+                wsr[x] = wn2 * wn2;
+            }
+            if (packed3) {
+                const float* dr = static_cast<const float*>(detail.data) + y * detail.stride[0];
+                float* ar = static_cast<float*>(accumulator.data) + y * accumulator.stride[0];
+                std::memmove(ar, dr, static_cast<size_t>(width * 3) * sizeof(float));
+            } else {
+                for (int64_t x = 0; x < width; ++x) {
+                    for (int64_t c = 0; c < channels; ++c) {
+                        write_f32(accumulator, y, x, c, read_f32(detail, y, x, c));
+                    }
+                }
+            }
+        } else if (packed3) {
+            const float* dr = static_cast<const float*>(detail.data) + y * detail.stride[0];
+            float* ar = static_cast<float*>(accumulator.data) + y * accumulator.stride[0];
+            for (int64_t x = 0; x < width; ++x) {
+                const float wn = static_cast<float>(wr[x]) * kInv65535 + kSoftEps;
+                const float wn2 = wn * wn;
+                const float w = wn2 * wn2;
+                const float total = wsr[x] + w;
+                wsr[x] = total;
+                const float alpha = w / total;
+                const int64_t off = x * 3;
+                ar[off] = ar[off] + (dr[off] - ar[off]) * alpha;
+                ar[off + 1] = ar[off + 1] + (dr[off + 1] - ar[off + 1]) * alpha;
+                ar[off + 2] = ar[off + 2] + (dr[off + 2] - ar[off + 2]) * alpha;
+            }
+        } else {
+            for (int64_t x = 0; x < width; ++x) {
+                const float wn = static_cast<float>(wr[x]) * kInv65535 + kSoftEps;
+                const float wn2 = wn * wn;
+                const float w = wn2 * wn2;
+                const float total = wsr[x] + w;
+                wsr[x] = total;
+                const float alpha = w / total;
+                for (int64_t c = 0; c < channels; ++c) {
+                    const float cur = read_f32(accumulator, y, x, c);
+                    write_f32(accumulator, y, x, c, cur + (read_f32(detail, y, x, c) - cur) * alpha);
+                }
+            }
+        }
+    }
+}
+
 void of_pyr_reconstruct_f32_cpp(
     const ArrayView& coarse,
     const ArrayView& target,
@@ -954,8 +1029,7 @@ void of_pyr_reconstruct_f32_cpp(
                 for (int64_t i = 0; i < elems; ++i) {
                     float lo = (hr0[i] * w0 + hr1[i] * w1) + hr2[i] * w2;
                     lo = (lo + hr3[i] * w3) + hr4[i] * w4;
-                    const float val = (lo + kPointOne) * tr[i] + lo;
-                    tr[i] = val < 0.0f ? 0.0f : (val > 1.0f ? 1.0f : val);
+                    tr[i] = tr[i] + lo;
                 }
             }
         } else {
@@ -970,8 +1044,7 @@ void of_pyr_reconstruct_f32_cpp(
                         lo += read_f32(scratch, top + k - origin, x, c) * wt[k];
                     }
                     lo /= total;
-                    const float val = (lo + kPointOne) * read_f32(target, y, x, c) + lo;
-                    write_f32(target, y, x, c, val < 0.0f ? 0.0f : (val > 1.0f ? 1.0f : val));
+                    write_f32(target, y, x, c, read_f32(target, y, x, c) + lo);
                 }
             }
         }
@@ -1284,7 +1357,7 @@ void synth_scalar_row(
             const float sample = ScaledRaw
                 ? read_raw_scaled(src_view, y, x, c, factor)
                 : read_f32(src_view, y, x, c);
-            const float value = (sample - lower) / (lower + kPointOne);
+            const float value = sample - lower;
             if (c < 4) vals[c] = value;
             if (write_detail && !unfiltered_merge) {
                 write_f32(*dst_detail, y, x, c, value);
@@ -1753,7 +1826,7 @@ void of_pyr_process_level0_raw_cpp(
                                 }
                                 lower /= total;
                                 const float sample = read_raw_scaled(source, y, x, c, factor);
-                                write_f32(accumulator0, y, x, c, (sample - lower) / (lower + kPointOne));
+                                write_f32(accumulator0, y, x, c, sample - lower);
                             }
                         }
                     }
@@ -1809,7 +1882,7 @@ void of_pyr_process_level0_raw_cpp(
                     }
                     lower /= total;
                     const float sample = read_raw_scaled(source, y, x, c, factor);
-                    write_f32(accumulator0, y, x, c, (sample - lower) / (lower + kPointOne));
+                    write_f32(accumulator0, y, x, c, sample - lower);
                 }
             }
         }
@@ -2117,8 +2190,7 @@ void of_pyr_reconstruct_level_f32_cpp(
                         float lo = (w4 == 0.0f)
                             ? (((hr0[i] * w0 + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + 0.0f)
                             : (((0.0f + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + hr4[i] * w4);
-                        const float val = (lo + kPointOne) * tr[i] + lo;
-                        tr[i] = val < 0.0f ? 0.0f : (val > 1.0f ? 1.0f : val);
+                        tr[i] = tr[i] + lo;
                     }
                 }
             } else {
@@ -2136,8 +2208,7 @@ void of_pyr_reconstruct_level_f32_cpp(
                             lo += hr_ptrs[k][x * channels + c] * wt[k];
                         }
                         lo /= total;
-                        const float val = (lo + kPointOne) * read_f32(target, y, x, c) + lo;
-                        write_f32(target, y, x, c, val < 0.0f ? 0.0f : (val > 1.0f ? 1.0f : val));
+                        write_f32(target, y, x, c, read_f32(target, y, x, c) + lo);
                     }
                 }
             }
@@ -2224,7 +2295,7 @@ void of_pyr_reconstruct_and_output_cpp(
                         float lo = (w4 == 0.0f)
                             ? (((hr0[i] * w0 + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + 0.0f)
                             : (((0.0f + hr1[i] * w1) + hr2[i] * w2) + hr3[i] * w3 + hr4[i] * w4);
-                        const float rv = (lo + kPointOne) * dr[i] + lo;
+                        const float rv = dr[i] + lo;
                         const float v = rv < 0.0f ? 0.0f : (rv > 1.0f ? 1.0f : rv);
                         if (is_u8) {
                             o8[i] = static_cast<uint8_t>(static_cast<int32_t>(v * kF65535) >> 8);
@@ -2248,7 +2319,7 @@ void of_pyr_reconstruct_and_output_cpp(
                             lo += hr_ptrs[k][x * channels + c] * wt[k];
                         }
                         lo /= total;
-                        const float rv = (lo + kPointOne) * read_f32(detail, y, x, c) + lo;
+                        const float rv = read_f32(detail, y, x, c) + lo;
                         const float v = rv < 0.0f ? 0.0f : (rv > 1.0f ? 1.0f : rv);
                         const float code = v * kF65535;
                         if (is_u8) {

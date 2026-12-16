@@ -71,6 +71,16 @@ void of_pyr_merge_f32_cpp(
     int64_t stop
 );
 
+void of_pyr_merge_soft_f32_cpp(
+    const ArrayView& detail,
+    const ArrayView& weight,
+    const ArrayView& accumulator,
+    const ArrayView& wsum,
+    bool first,
+    int64_t start,
+    int64_t stop
+);
+
 void of_pyr_reconstruct_f32_cpp(
     const ArrayView& coarse,
     const ArrayView& target,

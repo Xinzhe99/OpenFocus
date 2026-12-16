@@ -983,6 +983,19 @@ void of_pyr_merge_f32_py(ConstAnyCpuArray detail, ConstU16_2D weight, AnyCpuArra
     openfocus::of_pyr_merge_f32_cpp(dv, wv, av, bv, win_ptr, win_sy, first, index, start, stop);
 }
 
+void of_pyr_merge_soft_f32_py(ConstAnyCpuArray detail, ConstU16_2D weight, AnyCpuArray accumulator,
+                              AnyCpuArray wsum, bool first, int64_t start, int64_t stop) {
+    if (weight.stride(1) != 1 || wsum.ndim() != 2 || wsum.stride(1) != 1) {
+        throw std::invalid_argument("weight and wsum must be 2D with unit x-stride");
+    }
+    const auto dv = make_array_view(detail);
+    const auto wv = make_array_view(weight);
+    const auto av = make_array_view(accumulator);
+    const auto wsv = make_array_view(wsum);
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_merge_soft_f32_cpp(dv, wv, av, wsv, first, start, stop);
+}
+
 void of_pyr_reconstruct_f32_py(ConstAnyCpuArray coarse, AnyCpuArray target, AnyCpuArray scratch,
                                int64_t start, int64_t stop) {
     const auto cv = make_array_view(coarse);
@@ -2198,6 +2211,17 @@ NB_MODULE(_openfocus_native, m) {
         nb::arg("winner").none(),
         nb::arg("first"),
         nb::arg("index"),
+        nb::arg("start"),
+        nb::arg("stop")
+    );
+    m.def(
+        "of_pyr_merge_soft_f32",
+        &of_pyr_merge_soft_f32_py,
+        nb::arg("detail"),
+        nb::arg("weight"),
+        nb::arg("accumulator"),
+        nb::arg("wsum"),
+        nb::arg("first"),
         nb::arg("start"),
         nb::arg("stop")
     );

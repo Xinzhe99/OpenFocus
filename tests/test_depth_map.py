@@ -78,7 +78,7 @@ class TestComputeFocusIndex:
     ])
     def test_openfocus_smoothing_changes_depth_transition(self, method, parameter):
         frames = _synthetic_thirds(80, 120)
-        sharp = compute_focus_index(frames, method, {parameter: 0})
+        sharp = compute_focus_index(frames, method, {parameter: 1})
         smooth = compute_focus_index(frames, method, {parameter: 8})
         assert np.any(np.abs(sharp - smooth) > 0.01)
         assert smooth[:, :30].mean() < smooth[:, 90:].mean()

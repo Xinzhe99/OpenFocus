@@ -302,23 +302,18 @@ void pyr_reconstruct_row_mode_avx2(
     const __m256 vw2 = _mm256_set1_ps(w2);
     const __m256 vw3 = _mm256_set1_ps(w3);
     const __m256 vw4 = _mm256_set1_ps(w4);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vzero = _mm256_setzero_ps();
-    const __m256 vone = _mm256_set1_ps(1.0f);
 
     int64_t i = 0;
     for (; i + 8 <= elems; i += 8) {
         const __m256 lo = pyr_lo_avx2<Mode>(hr0, hr1, hr2, hr3, hr4, i, vw0, vw1, vw2, vw3, vw4, vzero);
         const __m256 t = _mm256_loadu_ps(tr + i);
-        __m256 val = _mm256_add_ps(_mm256_mul_ps(_mm256_add_ps(lo, vp1), t), lo);
-        val = _mm256_blendv_ps(val, vzero, _mm256_cmp_ps(val, vzero, _CMP_LT_OQ));
-        val = _mm256_blendv_ps(val, vone, _mm256_cmp_ps(val, vone, _CMP_GT_OQ));
-        _mm256_storeu_ps(tr + i, val);
+        _mm256_storeu_ps(tr + i, _mm256_add_ps(t, lo));
     }
     for (; i < elems; ++i) {
         const float lo = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, i, w0, w1, w2, w3, w4);
-        const float val = (lo + point_one) * tr[i] + lo;
-        tr[i] = val < 0.0f ? 0.0f : (val > 1.0f ? 1.0f : val);
+        tr[i] = tr[i] + lo;
     }
 }
 
@@ -347,33 +342,23 @@ void pyr_reconstruct_pair_f32_avx2(
     const __m256 ve1 = _mm256_set1_ps(e1);
     const __m256 ve2 = _mm256_set1_ps(e2);
     const __m256 ve3 = _mm256_set1_ps(e3);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vzero = _mm256_setzero_ps();
-    const __m256 vone = _mm256_set1_ps(1.0f);
 
     int64_t i = 0;
     for (; i + 8 <= elems; i += 8) {
         __m256 lo_e, lo_o;
         pyr_lo_pair_avx2(hr0, hr1, hr2, hr3, hr4, i, ve0, ve1, ve2, ve3, vzero, lo_e, lo_o);
 
-        __m256 ve = _mm256_add_ps(_mm256_mul_ps(_mm256_add_ps(lo_e, vp1), _mm256_loadu_ps(tr_even + i)), lo_e);
-        ve = _mm256_blendv_ps(ve, vzero, _mm256_cmp_ps(ve, vzero, _CMP_LT_OQ));
-        ve = _mm256_blendv_ps(ve, vone, _mm256_cmp_ps(ve, vone, _CMP_GT_OQ));
-        _mm256_storeu_ps(tr_even + i, ve);
-
-        __m256 vo = _mm256_add_ps(_mm256_mul_ps(_mm256_add_ps(lo_o, vp1), _mm256_loadu_ps(tr_odd + i)), lo_o);
-        vo = _mm256_blendv_ps(vo, vzero, _mm256_cmp_ps(vo, vzero, _CMP_LT_OQ));
-        vo = _mm256_blendv_ps(vo, vone, _mm256_cmp_ps(vo, vone, _CMP_GT_OQ));
-        _mm256_storeu_ps(tr_odd + i, vo);
+        _mm256_storeu_ps(tr_even + i, _mm256_add_ps(_mm256_loadu_ps(tr_even + i), lo_e));
+        _mm256_storeu_ps(tr_odd + i, _mm256_add_ps(_mm256_loadu_ps(tr_odd + i), lo_o));
     }
     for (; i < elems; ++i) {
         float lo_e = ((hr0[i] * e0 + hr1[i] * e1) + hr2[i] * e2) + hr3[i] * e3 + 0.0f;
-        const float ve = (lo_e + point_one) * tr_even[i] + lo_e;
-        tr_even[i] = ve < 0.0f ? 0.0f : (ve > 1.0f ? 1.0f : ve);
+        tr_even[i] = tr_even[i] + lo_e;
 
         float lo_o = ((0.0f + hr1[i] * e3) + hr2[i] * e2) + hr3[i] * e1 + hr4[i] * e0;
-        const float vo = (lo_o + point_one) * tr_odd[i] + lo_o;
-        tr_odd[i] = vo < 0.0f ? 0.0f : (vo > 1.0f ? 1.0f : vo);
+        tr_odd[i] = tr_odd[i] + lo_o;
     }
 }
 
@@ -391,7 +376,7 @@ void pyr_reconstruct_output_row_impl_avx2(
     const __m256 vw2 = _mm256_set1_ps(w2);
     const __m256 vw3 = _mm256_set1_ps(w3);
     const __m256 vw4 = _mm256_set1_ps(w4);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vzero = _mm256_setzero_ps();
     const __m256 vone = _mm256_set1_ps(1.0f);
     const __m256 v65535 = _mm256_set1_ps(65535.0f);
@@ -403,7 +388,7 @@ void pyr_reconstruct_output_row_impl_avx2(
     int64_t i = 0;
     for (; i + 8 <= elems; i += 8) {
         const __m256 lo = pyr_lo_avx2<Mode>(hr0, hr1, hr2, hr3, hr4, i, vw0, vw1, vw2, vw3, vw4, vzero);
-        __m256 val = _mm256_add_ps(_mm256_mul_ps(_mm256_add_ps(lo, vp1), _mm256_loadu_ps(tr + i)), lo);
+        __m256 val = _mm256_add_ps(_mm256_loadu_ps(tr + i), lo);
         val = _mm256_blendv_ps(val, vzero, _mm256_cmp_ps(val, vzero, _CMP_LT_OQ));
         val = _mm256_blendv_ps(val, vone, _mm256_cmp_ps(val, vone, _CMP_GT_OQ));
         if constexpr (OutU8) {
@@ -419,7 +404,7 @@ void pyr_reconstruct_output_row_impl_avx2(
     }
     for (; i < elems; ++i) {
         const float lo = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, i, w0, w1, w2, w3, w4);
-        const float raw_val = (lo + point_one) * tr[i] + lo;
+        const float raw_val = tr[i] + lo;
         const float v = raw_val < 0.0f ? 0.0f : (raw_val > 1.0f ? 1.0f : raw_val);
         if constexpr (OutU8) {
             d8[i] = static_cast<uint8_t>(static_cast<int32_t>(v * 65535.0f) >> 8);
@@ -441,7 +426,7 @@ void pyr_reconstruct_output_pair_impl_avx2(
     const __m256 ve1 = _mm256_set1_ps(e1);
     const __m256 ve2 = _mm256_set1_ps(e2);
     const __m256 ve3 = _mm256_set1_ps(e3);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vzero = _mm256_setzero_ps();
     const __m256 vone = _mm256_set1_ps(1.0f);
     const __m256 v65535 = _mm256_set1_ps(65535.0f);
@@ -457,11 +442,11 @@ void pyr_reconstruct_output_pair_impl_avx2(
         __m256 lo_e, lo_o;
         pyr_lo_pair_avx2(hr0, hr1, hr2, hr3, hr4, i, ve0, ve1, ve2, ve3, vzero, lo_e, lo_o);
 
-        __m256 ve = _mm256_add_ps(_mm256_mul_ps(_mm256_add_ps(lo_e, vp1), _mm256_loadu_ps(tr_even + i)), lo_e);
+        __m256 ve = _mm256_add_ps(_mm256_loadu_ps(tr_even + i), lo_e);
         ve = _mm256_blendv_ps(ve, vzero, _mm256_cmp_ps(ve, vzero, _CMP_LT_OQ));
         ve = _mm256_blendv_ps(ve, vone, _mm256_cmp_ps(ve, vone, _CMP_GT_OQ));
 
-        __m256 vo = _mm256_add_ps(_mm256_mul_ps(_mm256_add_ps(lo_o, vp1), _mm256_loadu_ps(tr_odd + i)), lo_o);
+        __m256 vo = _mm256_add_ps(_mm256_loadu_ps(tr_odd + i), lo_o);
         vo = _mm256_blendv_ps(vo, vzero, _mm256_cmp_ps(vo, vzero, _CMP_LT_OQ));
         vo = _mm256_blendv_ps(vo, vone, _mm256_cmp_ps(vo, vone, _CMP_GT_OQ));
 
@@ -487,11 +472,11 @@ void pyr_reconstruct_output_pair_impl_avx2(
     }
     for (; i < elems; ++i) {
         float lo_e = ((hr0[i] * e0 + hr1[i] * e1) + hr2[i] * e2) + hr3[i] * e3 + 0.0f;
-        const float rve = (lo_e + point_one) * tr_even[i] + lo_e;
+        const float rve = tr_even[i] + lo_e;
         const float ve = rve < 0.0f ? 0.0f : (rve > 1.0f ? 1.0f : rve);
 
         float lo_o = ((0.0f + hr1[i] * e3) + hr2[i] * e2) + hr3[i] * e1 + hr4[i] * e0;
-        const float rvo = (lo_o + point_one) * tr_odd[i] + lo_o;
+        const float rvo = tr_odd[i] + lo_o;
         const float vo = rvo < 0.0f ? 0.0f : (rvo > 1.0f ? 1.0f : rvo);
 
         if constexpr (OutU8) {
@@ -559,7 +544,7 @@ void pyr_detail_out_weight_row_avx2(
     const __m256 vw2 = _mm256_set1_ps(w2);
     const __m256 vw3 = _mm256_set1_ps(w3);
     const __m256 vw4 = _mm256_set1_ps(w4);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vabs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
     const __m256 v_wscale = _mm256_set1_ps(w_scale);
     const __m256 v_zero = _mm256_setzero_ps();
@@ -572,9 +557,9 @@ void pyr_detail_out_weight_row_avx2(
         const __m256 lo1 = pyr_lo_avx2<Mode>(hr0, hr1, hr2, hr3, hr4, off + 8, vw0, vw1, vw2, vw3, vw4, v_zero);
         const __m256 lo2 = pyr_lo_avx2<Mode>(hr0, hr1, hr2, hr3, hr4, off + 16, vw0, vw1, vw2, vw3, vw4, v_zero);
 
-        const __m256 v0 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_row + off), lo0), _mm256_add_ps(lo0, vp1));
-        const __m256 v1 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_row + off + 8), lo1), _mm256_add_ps(lo1, vp1));
-        const __m256 v2 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_row + off + 16), lo2), _mm256_add_ps(lo2, vp1));
+        const __m256 v0 = _mm256_sub_ps(_mm256_loadu_ps(src_row + off), lo0);
+        const __m256 v1 = _mm256_sub_ps(_mm256_loadu_ps(src_row + off + 8), lo1);
+        const __m256 v2 = _mm256_sub_ps(_mm256_loadu_ps(src_row + off + 16), lo2);
 
         _mm256_storeu_ps(dst_row + off, v0);
         _mm256_storeu_ps(dst_row + off + 8, v1);
@@ -590,9 +575,9 @@ void pyr_detail_out_weight_row_avx2(
         const float lo0 = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, off3, w0, w1, w2, w3, w4);
         const float lo1 = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, off3 + 1, w0, w1, w2, w3, w4);
         const float lo2 = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, off3 + 2, w0, w1, w2, w3, w4);
-        const float v0 = (src_row[off3] - lo0) / (lo0 + point_one);
-        const float v1 = (src_row[off3 + 1] - lo1) / (lo1 + point_one);
-        const float v2 = (src_row[off3 + 2] - lo2) / (lo2 + point_one);
+        const float v0 = src_row[off3] - lo0;
+        const float v1 = src_row[off3 + 1] - lo1;
+        const float v2 = src_row[off3 + 2] - lo2;
         dst_row[off3] = v0;
         dst_row[off3 + 1] = v1;
         dst_row[off3 + 2] = v2;
@@ -620,7 +605,7 @@ void pyr_detail_out_weight_pair_avx2(
     const __m256 ve1 = _mm256_set1_ps(e1);
     const __m256 ve2 = _mm256_set1_ps(e2);
     const __m256 ve3 = _mm256_set1_ps(e3);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vabs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
     const __m256 v_wscale = _mm256_set1_ps(w_scale);
     const __m256 v_zero = _mm256_setzero_ps();
@@ -634,18 +619,18 @@ void pyr_detail_out_weight_pair_avx2(
         pyr_lo_pair_avx2(hr0, hr1, hr2, hr3, hr4, off + 8, ve0, ve1, ve2, ve3, v_zero, le1, lo1);
         pyr_lo_pair_avx2(hr0, hr1, hr2, hr3, hr4, off + 16, ve0, ve1, ve2, ve3, v_zero, le2, lo2);
 
-        const __m256 ve_0 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_even + off), le0), _mm256_add_ps(le0, vp1));
-        const __m256 ve_1 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_even + off + 8), le1), _mm256_add_ps(le1, vp1));
-        const __m256 ve_2 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_even + off + 16), le2), _mm256_add_ps(le2, vp1));
+        const __m256 ve_0 = _mm256_sub_ps(_mm256_loadu_ps(src_even + off), le0);
+        const __m256 ve_1 = _mm256_sub_ps(_mm256_loadu_ps(src_even + off + 8), le1);
+        const __m256 ve_2 = _mm256_sub_ps(_mm256_loadu_ps(src_even + off + 16), le2);
         _mm256_storeu_ps(dst_even + off, ve_0);
         _mm256_storeu_ps(dst_even + off + 8, ve_1);
         _mm256_storeu_ps(dst_even + off + 16, ve_2);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(w_even + x),
                          encode_weights8_from_rgb24_avx2(ve_0, ve_1, ve_2, vabs, v_wscale, v_zero, v_65535));
 
-        const __m256 vo_0 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_odd + off), lo0), _mm256_add_ps(lo0, vp1));
-        const __m256 vo_1 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_odd + off + 8), lo1), _mm256_add_ps(lo1, vp1));
-        const __m256 vo_2 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(src_odd + off + 16), lo2), _mm256_add_ps(lo2, vp1));
+        const __m256 vo_0 = _mm256_sub_ps(_mm256_loadu_ps(src_odd + off), lo0);
+        const __m256 vo_1 = _mm256_sub_ps(_mm256_loadu_ps(src_odd + off + 8), lo1);
+        const __m256 vo_2 = _mm256_sub_ps(_mm256_loadu_ps(src_odd + off + 16), lo2);
         _mm256_storeu_ps(dst_odd + off, vo_0);
         _mm256_storeu_ps(dst_odd + off + 8, vo_1);
         _mm256_storeu_ps(dst_odd + off + 16, vo_2);
@@ -657,9 +642,9 @@ void pyr_detail_out_weight_pair_avx2(
         const float le0 = ((hr0[off3] * e0 + hr1[off3] * e1) + hr2[off3] * e2) + hr3[off3] * e3 + 0.0f;
         const float le1 = ((hr0[off3 + 1] * e0 + hr1[off3 + 1] * e1) + hr2[off3 + 1] * e2) + hr3[off3 + 1] * e3 + 0.0f;
         const float le2 = ((hr0[off3 + 2] * e0 + hr1[off3 + 2] * e1) + hr2[off3 + 2] * e2) + hr3[off3 + 2] * e3 + 0.0f;
-        const float ve0_s = (src_even[off3] - le0) / (le0 + point_one);
-        const float ve1_s = (src_even[off3 + 1] - le1) / (le1 + point_one);
-        const float ve2_s = (src_even[off3 + 2] - le2) / (le2 + point_one);
+        const float ve0_s = src_even[off3] - le0;
+        const float ve1_s = src_even[off3 + 1] - le1;
+        const float ve2_s = src_even[off3 + 2] - le2;
         dst_even[off3] = ve0_s;
         dst_even[off3 + 1] = ve1_s;
         dst_even[off3 + 2] = ve2_s;
@@ -668,9 +653,9 @@ void pyr_detail_out_weight_pair_avx2(
         const float lo0 = ((0.0f + hr1[off3] * e3) + hr2[off3] * e2) + hr3[off3] * e1 + hr4[off3] * e0;
         const float lo1 = ((0.0f + hr1[off3 + 1] * e3) + hr2[off3 + 1] * e2) + hr3[off3 + 1] * e1 + hr4[off3 + 1] * e0;
         const float lo2 = ((0.0f + hr1[off3 + 2] * e3) + hr2[off3 + 2] * e2) + hr3[off3 + 2] * e1 + hr4[off3 + 2] * e0;
-        const float vo0_s = (src_odd[off3] - lo0) / (lo0 + point_one);
-        const float vo1_s = (src_odd[off3 + 1] - lo1) / (lo1 + point_one);
-        const float vo2_s = (src_odd[off3 + 2] - lo2) / (lo2 + point_one);
+        const float vo0_s = src_odd[off3] - lo0;
+        const float vo1_s = src_odd[off3 + 1] - lo1;
+        const float vo2_s = src_odd[off3 + 2] - lo2;
         dst_odd[off3] = vo0_s;
         dst_odd[off3 + 1] = vo1_s;
         dst_odd[off3 + 2] = vo2_s;
@@ -709,7 +694,7 @@ void pyr_detail_unfiltered_merge_impl_avx2(
     const __m256 vw2 = _mm256_set1_ps(w2);
     const __m256 vw3 = _mm256_set1_ps(w3);
     const __m256 vw4 = _mm256_set1_ps(w4);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vabs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
     const __m256 v_wscale = _mm256_set1_ps(w_scale);
     const __m256 v_zero = _mm256_setzero_ps();
@@ -724,9 +709,9 @@ void pyr_detail_unfiltered_merge_impl_avx2(
         const __m256 lo1 = pyr_lo_avx2<Mode>(hr0, hr1, hr2, hr3, hr4, off + 8, vw0, vw1, vw2, vw3, vw4, v_zero);
         const __m256 lo2 = pyr_lo_avx2<Mode>(hr0, hr1, hr2, hr3, hr4, off + 16, vw0, vw1, vw2, vw3, vw4, v_zero);
 
-        const __m256 v0 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(fine_row + off), lo0), _mm256_add_ps(lo0, vp1));
-        const __m256 v1 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(fine_row + off + 8), lo1), _mm256_add_ps(lo1, vp1));
-        const __m256 v2 = _mm256_div_ps(_mm256_sub_ps(_mm256_loadu_ps(fine_row + off + 16), lo2), _mm256_add_ps(lo2, vp1));
+        const __m256 v0 = _mm256_sub_ps(_mm256_loadu_ps(fine_row + off), lo0);
+        const __m256 v1 = _mm256_sub_ps(_mm256_loadu_ps(fine_row + off + 8), lo1);
+        const __m256 v2 = _mm256_sub_ps(_mm256_loadu_ps(fine_row + off + 16), lo2);
 
         __m128i w8 = encode_weights8_from_rgb24_avx2(v0, v1, v2, vabs, v_wscale, v_zero, v_65535);
         if (width > 2) {
@@ -770,9 +755,9 @@ void pyr_detail_unfiltered_merge_impl_avx2(
         const float lo0 = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, off3, w0, w1, w2, w3, w4);
         const float lo1 = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, off3 + 1, w0, w1, w2, w3, w4);
         const float lo2 = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, off3 + 2, w0, w1, w2, w3, w4);
-        const float v0 = (fine_row[off3] - lo0) / (lo0 + point_one);
-        const float v1 = (fine_row[off3 + 1] - lo1) / (lo1 + point_one);
-        const float v2 = (fine_row[off3 + 2] - lo2) / (lo2 + point_one);
+        const float v0 = fine_row[off3] - lo0;
+        const float v1 = fine_row[off3 + 1] - lo1;
+        const float v2 = fine_row[off3 + 2] - lo2;
         const uint16_t wval = encode_weight_scalar((std::abs(v0) + std::abs(v1)) + std::abs(v2), false, w_scale);
         if (wval > best_row[x]) {
             best_row[x] = wval;
@@ -877,7 +862,7 @@ void pyr_level0_from_raw_row_impl_avx2(
     const __m256 vw2 = _mm256_set1_ps(w2);
     const __m256 vw3 = _mm256_set1_ps(w3);
     const __m256 vw4 = _mm256_set1_ps(w4);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vfac = _mm256_set1_ps(factor);
     const __m256 vabs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
     const __m256 v_wscale = _mm256_set1_ps(w_scale);
@@ -898,9 +883,9 @@ void pyr_level0_from_raw_row_impl_avx2(
         const __m256 s1 = load_raw8_scaled_avx2<RawU8>(raw_row, off + 8, vfac);
         const __m256 s2 = load_raw8_scaled_avx2<RawU8>(raw_row, off + 16, vfac);
 
-        const __m256 v0 = _mm256_div_ps(_mm256_sub_ps(s0, lo0), _mm256_add_ps(lo0, vp1));
-        const __m256 v1 = _mm256_div_ps(_mm256_sub_ps(s1, lo1), _mm256_add_ps(lo1, vp1));
-        const __m256 v2 = _mm256_div_ps(_mm256_sub_ps(s2, lo2), _mm256_add_ps(lo2, vp1));
+        const __m256 v0 = _mm256_sub_ps(s0, lo0);
+        const __m256 v1 = _mm256_sub_ps(s1, lo1);
+        const __m256 v2 = _mm256_sub_ps(s2, lo2);
 
         if constexpr (WriteDetail) {
             _mm256_storeu_ps(acc_row + off, v0);
@@ -927,9 +912,9 @@ void pyr_level0_from_raw_row_impl_avx2(
             s1 = static_cast<float>(r16[off3 + 1]) * factor;
             s2 = static_cast<float>(r16[off3 + 2]) * factor;
         }
-        const float v0 = (s0 - lo0) / (lo0 + point_one);
-        const float v1 = (s1 - lo1) / (lo1 + point_one);
-        const float v2 = (s2 - lo2) / (lo2 + point_one);
+        const float v0 = s0 - lo0;
+        const float v1 = s1 - lo1;
+        const float v2 = s2 - lo2;
         if constexpr (WriteDetail) {
             acc_row[off3] = v0;
             acc_row[off3 + 1] = v1;
@@ -961,7 +946,7 @@ void pyr_level0_from_raw_pair_impl_avx2(
     const __m256 ve1 = _mm256_set1_ps(e1);
     const __m256 ve2 = _mm256_set1_ps(e2);
     const __m256 ve3 = _mm256_set1_ps(e3);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vfac = _mm256_set1_ps(factor);
     const __m256 vabs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
     const __m256 v_wscale = _mm256_set1_ps(w_scale);
@@ -984,9 +969,9 @@ void pyr_level0_from_raw_pair_impl_avx2(
         const __m256 se0 = load_raw8_scaled_avx2<RawU8>(raw_even, off, vfac);
         const __m256 se1 = load_raw8_scaled_avx2<RawU8>(raw_even, off + 8, vfac);
         const __m256 se2 = load_raw8_scaled_avx2<RawU8>(raw_even, off + 16, vfac);
-        const __m256 ve_0 = _mm256_div_ps(_mm256_sub_ps(se0, le0), _mm256_add_ps(le0, vp1));
-        const __m256 ve_1 = _mm256_div_ps(_mm256_sub_ps(se1, le1), _mm256_add_ps(le1, vp1));
-        const __m256 ve_2 = _mm256_div_ps(_mm256_sub_ps(se2, le2), _mm256_add_ps(le2, vp1));
+        const __m256 ve_0 = _mm256_sub_ps(se0, le0);
+        const __m256 ve_1 = _mm256_sub_ps(se1, le1);
+        const __m256 ve_2 = _mm256_sub_ps(se2, le2);
         if constexpr (WriteDetail) {
             _mm256_storeu_ps(acc_even + off, ve_0);
             _mm256_storeu_ps(acc_even + off + 8, ve_1);
@@ -1000,9 +985,9 @@ void pyr_level0_from_raw_pair_impl_avx2(
         const __m256 so0 = load_raw8_scaled_avx2<RawU8>(raw_odd, off, vfac);
         const __m256 so1 = load_raw8_scaled_avx2<RawU8>(raw_odd, off + 8, vfac);
         const __m256 so2 = load_raw8_scaled_avx2<RawU8>(raw_odd, off + 16, vfac);
-        const __m256 vo_0 = _mm256_div_ps(_mm256_sub_ps(so0, lo0), _mm256_add_ps(lo0, vp1));
-        const __m256 vo_1 = _mm256_div_ps(_mm256_sub_ps(so1, lo1), _mm256_add_ps(lo1, vp1));
-        const __m256 vo_2 = _mm256_div_ps(_mm256_sub_ps(so2, lo2), _mm256_add_ps(lo2, vp1));
+        const __m256 vo_0 = _mm256_sub_ps(so0, lo0);
+        const __m256 vo_1 = _mm256_sub_ps(so1, lo1);
+        const __m256 vo_2 = _mm256_sub_ps(so2, lo2);
         if constexpr (WriteDetail) {
             _mm256_storeu_ps(acc_odd + off, vo_0);
             _mm256_storeu_ps(acc_odd + off + 8, vo_1);
@@ -1039,9 +1024,9 @@ void pyr_level0_from_raw_pair_impl_avx2(
             so1 = static_cast<float>(r16_o[off3 + 1]) * factor;
             so2 = static_cast<float>(r16_o[off3 + 2]) * factor;
         }
-        const float ve0_s = (se0 - le0) / (le0 + point_one);
-        const float ve1_s = (se1 - le1) / (le1 + point_one);
-        const float ve2_s = (se2 - le2) / (le2 + point_one);
+        const float ve0_s = se0 - le0;
+        const float ve1_s = se1 - le1;
+        const float ve2_s = se2 - le2;
         if constexpr (WriteDetail) {
             acc_even[off3] = ve0_s;
             acc_even[off3 + 1] = ve1_s;
@@ -1051,9 +1036,9 @@ void pyr_level0_from_raw_pair_impl_avx2(
             w_even[x] = encode_weight_scalar((std::abs(ve0_s) + std::abs(ve1_s)) + std::abs(ve2_s), false, w_scale);
         }
 
-        const float vo0_s = (so0 - lo0) / (lo0 + point_one);
-        const float vo1_s = (so1 - lo1) / (lo1 + point_one);
-        const float vo2_s = (so2 - lo2) / (lo2 + point_one);
+        const float vo0_s = so0 - lo0;
+        const float vo1_s = so1 - lo1;
+        const float vo2_s = so2 - lo2;
         if constexpr (WriteDetail) {
             acc_odd[off3] = vo0_s;
             acc_odd[off3 + 1] = vo1_s;
@@ -1100,7 +1085,7 @@ void pyr_level0_unfiltered_merge_impl_avx2(
     const __m256 vw2 = _mm256_set1_ps(w2);
     const __m256 vw3 = _mm256_set1_ps(w3);
     const __m256 vw4 = _mm256_set1_ps(w4);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vfac = _mm256_set1_ps(factor);
     const __m256 vabs = _mm256_castsi256_ps(_mm256_set1_epi32(0x7fffffff));
     const __m256 v_wscale = _mm256_set1_ps(w_scale);
@@ -1123,9 +1108,9 @@ void pyr_level0_unfiltered_merge_impl_avx2(
         const __m256 s1 = load_raw8_scaled_avx2<RawU8>(raw_row, off + 8, vfac);
         const __m256 s2 = load_raw8_scaled_avx2<RawU8>(raw_row, off + 16, vfac);
 
-        const __m256 v0 = _mm256_div_ps(_mm256_sub_ps(s0, lo0), _mm256_add_ps(lo0, vp1));
-        const __m256 v1 = _mm256_div_ps(_mm256_sub_ps(s1, lo1), _mm256_add_ps(lo1, vp1));
-        const __m256 v2 = _mm256_div_ps(_mm256_sub_ps(s2, lo2), _mm256_add_ps(lo2, vp1));
+        const __m256 v0 = _mm256_sub_ps(s0, lo0);
+        const __m256 v1 = _mm256_sub_ps(s1, lo1);
+        const __m256 v2 = _mm256_sub_ps(s2, lo2);
 
         __m128i w8 = encode_weights8_from_rgb24_avx2(v0, v1, v2, vabs, v_wscale, v_zero, v_65535);
         if (width > 2) {
@@ -1179,9 +1164,9 @@ void pyr_level0_unfiltered_merge_impl_avx2(
             s1 = static_cast<float>(r16[off3 + 1]) * factor;
             s2 = static_cast<float>(r16[off3 + 2]) * factor;
         }
-        const float v0 = (s0 - lo0) / (lo0 + point_one);
-        const float v1 = (s1 - lo1) / (lo1 + point_one);
-        const float v2 = (s2 - lo2) / (lo2 + point_one);
+        const float v0 = s0 - lo0;
+        const float v1 = s1 - lo1;
+        const float v2 = s2 - lo2;
         const uint16_t wval = encode_weight_scalar((std::abs(v0) + std::abs(v1)) + std::abs(v2), false, w_scale);
         if (wval > best_row[x]) {
             best_row[x] = wval;
@@ -2415,7 +2400,7 @@ void pyr_level0_merge_span_impl_avx2(
     const __m256 vw2 = _mm256_set1_ps(w2);
     const __m256 vw3 = _mm256_set1_ps(w3);
     const __m256 vw4 = _mm256_set1_ps(w4);
-    const __m256 vp1 = _mm256_set1_ps(point_one);
+    (void)point_one;
     const __m256 vfac = _mm256_set1_ps(factor);
     const __m256 vzero = _mm256_setzero_ps();
 
@@ -2433,12 +2418,12 @@ void pyr_level0_merge_span_impl_avx2(
         for (; b + 8 <= b_end; b += 8) {
             const __m256 lo = pyr_lo_avx2<Mode>(hr0, hr1, hr2, hr3, hr4, b, vw0, vw1, vw2, vw3, vw4, vzero);
             const __m256 s = load_raw8_scaled_avx2<RawU8>(raw_row, b, vfac);
-            _mm256_storeu_ps(acc_row + b, _mm256_div_ps(_mm256_sub_ps(s, lo), _mm256_add_ps(lo, vp1)));
+            _mm256_storeu_ps(acc_row + b, _mm256_sub_ps(s, lo));
         }
         for (; b < b_end; ++b) {
             const float lo = pyr_lo_scalar<Mode>(hr0, hr1, hr2, hr3, hr4, b, w0, w1, w2, w3, w4);
             const float s = (RawU8 ? static_cast<float>(s8[b]) : static_cast<float>(s16[b])) * factor;
-            acc_row[b] = (s - lo) / (lo + point_one);
+            acc_row[b] = s - lo;
         }
         return;
     }
@@ -2477,9 +2462,9 @@ void pyr_level0_merge_span_impl_avx2(
             const __m256 sv0 = load_raw8_scaled_avx2<RawU8>(raw_row, off, vfac);
             const __m256 sv1 = load_raw8_scaled_avx2<RawU8>(raw_row, off + 8, vfac);
             const __m256 sv2 = load_raw8_scaled_avx2<RawU8>(raw_row, off + 16, vfac);
-            _mm256_storeu_ps(acc_row + off, _mm256_div_ps(_mm256_sub_ps(sv0, lo0), _mm256_add_ps(lo0, vp1)));
-            _mm256_storeu_ps(acc_row + off + 8, _mm256_div_ps(_mm256_sub_ps(sv1, lo1), _mm256_add_ps(lo1, vp1)));
-            _mm256_storeu_ps(acc_row + off + 16, _mm256_div_ps(_mm256_sub_ps(sv2, lo2), _mm256_add_ps(lo2, vp1)));
+            _mm256_storeu_ps(acc_row + off, _mm256_sub_ps(sv0, lo0));
+            _mm256_storeu_ps(acc_row + off + 8, _mm256_sub_ps(sv1, lo1));
+            _mm256_storeu_ps(acc_row + off + 16, _mm256_sub_ps(sv2, lo2));
             x += 8;
             continue;
         }
@@ -2498,9 +2483,9 @@ void pyr_level0_merge_span_impl_avx2(
             const __m256 sv0 = load_raw8_scaled_avx2<RawU8>(raw_row, off, vfac);
             const __m256 sv1 = load_raw8_scaled_avx2<RawU8>(raw_row, off + 8, vfac);
             const __m256 sv2 = load_raw8_scaled_avx2<RawU8>(raw_row, off + 16, vfac);
-            const __m256 v0 = _mm256_div_ps(_mm256_sub_ps(sv0, lo0), _mm256_add_ps(lo0, vp1));
-            const __m256 v1 = _mm256_div_ps(_mm256_sub_ps(sv1, lo1), _mm256_add_ps(lo1, vp1));
-            const __m256 v2 = _mm256_div_ps(_mm256_sub_ps(sv2, lo2), _mm256_add_ps(lo2, vp1));
+            const __m256 v0 = _mm256_sub_ps(sv0, lo0);
+            const __m256 v1 = _mm256_sub_ps(sv1, lo1);
+            const __m256 v2 = _mm256_sub_ps(sv2, lo2);
             __m256 m0, m1, m2;
             expand_win8_to_rgb24_masks_avx2(le8, m0, m1, m2);
             _mm256_storeu_ps(acc_row + off, _mm256_blendv_ps(_mm256_loadu_ps(acc_row + off), v0, m0));
@@ -2528,9 +2513,9 @@ void pyr_level0_merge_span_impl_avx2(
             s1 = static_cast<float>(s16[off3 + 1]) * factor;
             s2 = static_cast<float>(s16[off3 + 2]) * factor;
         }
-        acc_row[off3] = (s0 - lo0) / (lo0 + point_one);
-        acc_row[off3 + 1] = (s1 - lo1) / (lo1 + point_one);
-        acc_row[off3 + 2] = (s2 - lo2) / (lo2 + point_one);
+        acc_row[off3] = s0 - lo0;
+        acc_row[off3 + 1] = s1 - lo1;
+        acc_row[off3 + 2] = s2 - lo2;
         x += 8;
     }
 
@@ -2557,9 +2542,9 @@ void pyr_level0_merge_span_impl_avx2(
             s1 = static_cast<float>(s16[off3 + 1]) * factor;
             s2 = static_cast<float>(s16[off3 + 2]) * factor;
         }
-        acc_row[off3] = (s0 - lo0) / (lo0 + point_one);
-        acc_row[off3 + 1] = (s1 - lo1) / (lo1 + point_one);
-        acc_row[off3 + 2] = (s2 - lo2) / (lo2 + point_one);
+        acc_row[off3] = s0 - lo0;
+        acc_row[off3 + 1] = s1 - lo1;
+        acc_row[off3 + 2] = s2 - lo2;
     }
 }
 
