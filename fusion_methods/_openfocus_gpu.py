@@ -480,7 +480,9 @@ class Merge:
 
         final_staging = max(pixels * 2 + oh * ow * 2, oh * ow * (2 + np.dtype(np.intp).itemsize))
         host_staging = max(source_peak, final_staging + axes_bytes) + _WORKSPACE_RESERVE_BYTES
-        vram_need = pixels * (24 if preserve_detail else 17) + max_src_bytes + axes_bytes + _WORKSPACE_RESERVE_BYTES
+        stream_ch = 1 if frames[0].ndim == 2 else int(frames[0].shape[2])
+        stream_extra = ((oh * ow * 4) if half_jpeg else (pixels * stream_ch * 6)) if getattr(self.device_ingest, 'is_streaming', False) else 0
+        vram_need = pixels * (24 if preserve_detail else 17) + max_src_bytes + axes_bytes + stream_extra + _WORKSPACE_RESERVE_BYTES
         if (host_staging > host_budget
                 or max(pixels * 8, max_src_bytes, max(height, width) * 64) > int(self.device.max_mem_alloc_size)):
             _LOG.info('OpenFocus full GPU depth exceeds the job memory budget')
@@ -1284,6 +1286,10 @@ class _GpuB:
             half_buf, fine_buf, act_raw_buf, act_buf, best_buf, depth_buf, votes_buf = (
                 _alloc(m_bytes) for _ in range(7)
             )
+            stream_ingest = self.gpu.device_ingest if getattr(self.gpu.device_ingest, 'is_streaming', False) else None
+            stream_ch = 1 if frames[0].ndim == 2 else int(frames[0].shape[2])
+            dev_work = _alloc(m * 4 if half_jpeg else height * width * stream_ch * 4) if stream_ingest is not None else None
+            dev_codes = _alloc(height * width * stream_ch * 2) if (stream_ingest is not None and not half_jpeg) else None
             max_upload = int(getattr(self, '_max_upload_bytes', height * width * 2))
             decode_item_bytes = int(getattr(self, '_decode_item_bytes', max_upload))
             if ping_pong:
@@ -1312,10 +1318,16 @@ class _GpuB:
                     prev_slot_ev = None
                 cancel()
                 gray_buf = gray_bufs[slot]
-                upload, wait_upload = self._gray_into(
-                    prepared, gray_buf, height, width, slot=slot,
-                    uploader=uploader, wait_for=_event_wait_list(prev_slot_ev), cancel=cancel,
-                )
+                if stream_ingest is not None:
+                    from fusion_methods._gpu_ingest_helper import stream_depth_ingest
+                    upload, wait_upload = stream_depth_ingest(
+                        self, stream_ingest, prepared, gray_buf, dev_work, dev_codes, idx, height, width, oh, ow,
+                        slot=slot, uploader=uploader, wait_for=_event_wait_list(prev_slot_ev), cancel=cancel)
+                else:
+                    upload, wait_upload = self._gray_into(
+                        prepared, gray_buf, height, width, slot=slot,
+                        uploader=uploader, wait_for=_event_wait_list(prev_slot_ev), cancel=cancel,
+                    )
                 cancel()
                 if prepared[0] == 'half':
                     self.gpu.used = True

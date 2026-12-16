@@ -2086,23 +2086,20 @@ def _jpeg_alignment_dct_scale(sources, w, h):
     return scale
 
 
-def _decode_jpeg_dct(path, scale, orientation, should_cancel):
+def _decode_jpeg_dct(path, scale, orientation, should_cancel, *, digest_out=None):
     """OpenCV/libjpeg DCT-scaled JPEG decode plus the full-path orientation fix."""
     import cv2
     from core.image_loader import _apply_orientation_value
     _check_cancel(should_cancel)
-    flag = {2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4,
-            8: cv2.IMREAD_REDUCED_COLOR_8}.get(round(1.0 / scale))
-    if flag is None:
-        return None
+    flag = {2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4, 8: cv2.IMREAD_REDUCED_COLOR_8}.get(round(1.0 / scale))
+    if flag is None: return None
     with open(path, 'rb') as stream:
         raw = stream.read(os.fstat(stream.fileno()).st_size)
+    if digest_out is not None: digest_out.append(hashlib.sha256(raw).hexdigest())
     img = cv2.imdecode(np.frombuffer(raw, np.uint8), flag | cv2.IMREAD_IGNORE_ORIENTATION)
     del raw
     _check_cancel(should_cancel)
-    if img is None:
-        return None
-    return _apply_orientation_value(img, orientation)
+    return None if img is None else _apply_orientation_value(img, orientation)
 
 
 def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
@@ -2229,11 +2226,11 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             per_prefetch = max(decode_peak + est_h * est_w * 2 + scratch_bytes,
                                _alignment_pyramid_bytes(est_h, est_w) + est_w * 64)
             cache_growth = 0 if use_proxy_dims else source_cache_growth_bytes(sources)
-            prefetch_workers = max(0, min(6, len(sources) - 1, align_workers // 2,
+            prefetch_workers = max(0, min(16, len(sources) - 1, max(1, (align_workers * 3) // 4),
                                           (host_budget - needed - cache_growth) // per_prefetch))
             if prefetch_workers:
                 from core.registration import deferred_warp_threads
-                search_threads = deferred_warp_threads(max(1, align_workers - min(prefetch_workers, 2)))
+                search_threads = deferred_warp_threads(max(2, align_workers - min(prefetch_workers, align_workers // 2)))
 
     has_right_chain = 0 < ref < len(sources) - 1
     order = (ref, *range(ref - 1, -1, -1), *range(ref + 1, len(sources)))
@@ -2296,8 +2293,9 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                                   gray, uniform, cancelled)
 
         if use_jpeg_proxy:
+            digest_box = []
             with without_source_cache_growth() if low_ram_spill else nullcontext():
-                image = _decode_jpeg_dct(frame.path, jpeg_dct_scale, frame.orientation, cancelled)
+                image = _decode_jpeg_dct(frame.path, jpeg_dct_scale, frame.orientation, cancelled, digest_out=digest_box)
             if image is None:
                 with without_source_cache_growth() if low_ram_spill else nullcontext():
                     image = resolve_frame(frame, should_cancel=cancelled)
@@ -2306,8 +2304,9 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             gray, uniform = _gray16_uniform(region_img, cancelled, spillable=low_ram_spill)
             uniform = min(gray.shape) >= 2 and uniform
             del image, region_img
-            return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True),
-                                  gray, uniform, cancelled)
+            fp = _build_file_source_fingerprint(frame, cancelled, include_context=True,
+                                                pre_digest=(digest_box[0] if digest_box else None))
+            return _finish_source(fp, gray, uniform, cancelled)
 
         with without_source_cache_growth() if low_ram_spill else nullcontext():
             image = resolve_frame(frame, should_cancel=cancelled)

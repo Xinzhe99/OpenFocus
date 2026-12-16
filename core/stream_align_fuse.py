@@ -29,7 +29,7 @@ import numpy as np
 from core.registration import RegistrationCancelled
 
 _MIN_STREAM_PIXELS = 1_000_000  # below this the streaming overhead is not worth it
-_STREAM_ALGORITHMS = ('openfocus_a', 'openfocus_c')  # single-pass GPU accumulators
+_STREAM_ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c')  # streaming GPU pipelines
 _STREAM_INTERPOLATION = (None, 'lanczos', 'cubic', 'linear')  # GPU-ingest supported
 _CANCEL_POLL_SECONDS = 0.05
 
@@ -79,6 +79,7 @@ class StreamingDeviceIngest:
         self.chain = chain
         self.interpolation = interpolation
         self.passthrough = True
+        self.is_streaming = True
         self.crop_rect = None
         self.should_cancel = should_cancel
         self.inverse_matrices: list[Optional[np.ndarray]] = [None] * int(count)

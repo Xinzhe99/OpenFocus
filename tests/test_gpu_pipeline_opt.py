@@ -304,15 +304,28 @@ def test_weak_integrated_gpu_filter(monkeypatch):
     discrete = _fake_gpu("Discrete GPU", 8, unified=False, compute_units=4)
     mock_default = SimpleNamespace(host_unified_memory=True, max_compute_units=0)
 
+    apple_m1 = _fake_gpu("Apple M1", 16, unified=True, compute_units=8)
     monkeypatch.setattr(os, "cpu_count", lambda: 16)
     monkeypatch.setattr("core._native.native_available", lambda: True)
     assert _openfocus_gpu._is_weak_integrated_gpu(weak) is True
+    assert _openfocus_gpu._is_weak_integrated_gpu(apple_m1) is False
     assert _openfocus_gpu._is_weak_integrated_gpu(strong_igpu) is False
     assert _openfocus_gpu._is_weak_integrated_gpu(discrete) is False
     assert _openfocus_gpu._is_weak_integrated_gpu(mock_default) is False
 
     monkeypatch.setattr(os, "cpu_count", lambda: 4)
     assert _openfocus_gpu._is_weak_integrated_gpu(weak) is False
+
+
+def test_darwin_free_vram_clamped_by_available_ram(monkeypatch):
+    from core import resource_policy
+    from fusion_methods import _openfocus_gpu_base as gb
+    dev = SimpleNamespace(vendor_id=0x1027F00, global_mem_size=16 * 1024 ** 3, name="Apple M2")
+    monkeypatch.setattr(gb.sys, "platform", "darwin")
+    monkeypatch.setattr(resource_policy, "probe_memory", lambda: SimpleNamespace(available_ram=6 * 1024 ** 3))
+    free, total = gb._free_vram_impl(dev)
+    assert total == 16 * 1024 ** 3
+    assert free == 6 * 1024 ** 3
 
 
 def test_opencl_binary_disk_cache_hit_miss_and_corrupt_recovery(tmp_path, monkeypatch):

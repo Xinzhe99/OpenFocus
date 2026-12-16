@@ -13,14 +13,14 @@ import numpy as np
 from core import resource_policy
 
 
-def _build_file_source_fingerprint(frame, should_cancel, *, include_context=True):
+def _build_file_source_fingerprint(frame, should_cancel, *, include_context=True, pre_digest=None):
     """Build a file-backed SourceFingerprint without requiring decoded pixels."""
     from core import frame_resolution_cache
     from core.openfocus_alignment import _file_digest, _source_context, _source_file_identity
     path, page, file_stamp = _source_file_identity(frame)
     context = _source_context(frame) if include_context else ''
     digest = frame_resolution_cache.file_digest(
-        frame, lambda: _file_digest(path, should_cancel))
+        frame, (lambda: pre_digest) if pre_digest is not None else (lambda: _file_digest(path, should_cancel)))
     identity = SourceFingerprint(tuple(frame.shape), np.dtype(frame.dtype).str,
                                  digest, path, page, file_stamp, context, digest_kind='file')
     identity.validate_file()
