@@ -2,7 +2,7 @@
 
 Device-resident port of OpenFocus A's default (hard) fusion: a Weber
 brightness-normalized Burt-pyramid focus response with optional separable
-box smoothing, and a streaming running-max power-weighted pixel average
+exponential IIR smoothing, and a streaming running-max power-weighted pixel average
 that mirrors the CPU kernels in fusion_methods/openfocus_a.py.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ from fusion_methods.openfocus_ab import _check_cancel
 
 _KERNEL_NAMES = (
     'a_gray_u8', 'a_gray_u16', 'a_gray_f32', 'a_down2_f32', 'a_weber_lap_f32',
-    'a_accum_level_f32', 'a_box_h_f32', 'a_box_v_f32',
+    'a_accum_level_f32', 'a_iir_h_f32', 'a_iir_v_f32',
     'a_wavg_u8', 'a_wavg_u16', 'a_wavg_f32',
     'a_wavg_u8_bgr_rev', 'a_wavg_u16_bgr_rev', 'a_wavg_f32_bgr_rev',
     'a_finalize_f32', 'sample_focus_plane',
@@ -128,35 +128,27 @@ __kernel void a_accum_level_f32(__global const float* lap, __global float* score
     score[i] += a_bilinear_sample(lap, offset, y, x, LH, LW, H, W);
 }
 
-__kernel void a_box_h_f32(__global const float* src, __global float* dst,
-                          const int H, const int W, const int r)
+__kernel void a_iir_h_f32(__global float* score, const int H, const int W,
+                          const float a, const float b)
 {
     int y = get_global_id(1);
     if (y >= H) return;
     size_t row = (size_t)y * W;
-    float sum = 0.0f;
-    for (int j = -r; j <= r; ++j) sum += src[row + (size_t)max(0, min(W - 1, j))];
-    float divisor = (float)(2 * r + 1);
-    dst[row] = sum / divisor;
-    for (int x = 1; x < W; ++x) {
-        sum += src[row + (size_t)min(x + r, W - 1)] - src[row + (size_t)max(x - r - 1, 0)];
-        dst[row + x] = sum / divisor;
-    }
+    for (int x = 1; x < W; ++x)
+        score[row + x] = b * score[row + x] + a * score[row + x - 1];
+    for (int x = W - 2; x >= 0; --x)
+        score[row + x] = b * score[row + x] + a * score[row + x + 1];
 }
 
-__kernel void a_box_v_f32(__global const float* src, __global float* dst,
-                          const int H, const int W, const int r)
+__kernel void a_iir_v_f32(__global float* score, const int H, const int W,
+                          const float a, const float b)
 {
     int x = get_global_id(0);
     if (x >= W) return;
-    float sum = 0.0f;
-    for (int j = -r; j <= r; ++j) sum += src[(size_t)max(0, min(H - 1, j)) * W + x];
-    float divisor = (float)(2 * r + 1);
-    dst[x] = sum / divisor;
-    for (int y = 1; y < H; ++y) {
-        sum += src[(size_t)min(y + r, H - 1) * W + x] - src[(size_t)max(y - r - 1, 0) * W + x];
-        dst[(size_t)y * W + x] = sum / divisor;
-    }
+    for (int y = 1; y < H; ++y)
+        score[(size_t)y * W + x] = b * score[(size_t)y * W + x] + a * score[(size_t)(y - 1) * W + x];
+    for (int y = H - 2; y >= 0; --y)
+        score[(size_t)y * W + x] = b * score[(size_t)y * W + x] + a * score[(size_t)(y + 1) * W + x];
 }
 
 #define DEFINE_A_WAVG(NAME, PIXEL_T, CONV, BGR_REV) \
@@ -182,7 +174,7 @@ __kernel void NAME(__global const PIXEL_T* image, __global const float* score, \
         float ratio = best / s; \
         float square = ratio * ratio; \
         float fourth = square * square; \
-        float decay = fourth * fourth * square; \
+        float decay = fourth * fourth; \
         weight_sum[k] *= decay; \
         for (int c = 0; c < C; ++c) accumulated[k * C + c] *= decay; \
         max_score[k] = s; \
@@ -191,7 +183,7 @@ __kernel void NAME(__global const PIXEL_T* image, __global const float* score, \
     float ratio = s / best; \
     float square = ratio * ratio; \
     float fourth = square * square; \
-    float weight = fourth * fourth * square; \
+    float weight = fourth * fourth; \
     weight_sum[k] += weight; \
     for (int c = 0; c < C; ++c) { \
         size_t sidx = (BGR_REV && C == 3) ? (k * 3 + (2 - c)) : (k * C + c); \
@@ -266,6 +258,9 @@ class GpuA(GpuBase):
     def __init__(self):
         self._init_device(_CACHE, 'OpenCL GPU A')
 
+    def _run(self, kernel, gsize, *args, lsize=None, wait_for=None, pad=True):
+        return super()._run(kernel, gsize, *args, lsize=lsize, wait_for=wait_for, pad=pad)
+
     def fuse(self, frames, img_resize, radius, should_cancel=None, progress_callback=None,
              *, blend_smoothing=4.0, live_preview=None, device_ingest=None, device_epilogue=None):
         def body(wrap_cb):
@@ -304,7 +299,7 @@ class GpuA(GpuBase):
         from core.precision import is_fast
         device_path = (
             device_ingest is not None and device_ingest.chain is not None and is_fast()
-            and img_resize is None and live_preview is None and channels <= 4
+            and img_resize is None and channels <= 4
             and device_ingest.dst_shape(height, width) == (height, width)
         )
         device_base_index = (device_epilogue.base_frame_index
@@ -336,6 +331,10 @@ class GpuA(GpuBase):
 
         r_smooth = (_a_smooth_radius(height, width, blend_smoothing)
                     if blend_smoothing > 0 and min(height, width) >= 4 else 0)
+        iir_a = iir_b = None
+        if r_smooth:
+            iir_a = np.float32(math.exp(-1.0 / max(1.0, float(r_smooth))))
+            iir_b = np.float32(1.0 - float(iir_a))
         gray_bytes = [n * 4, math.prod(pyr_shapes[1]) * 4]
         lap_bytes = sum(h * w * 4 for h, w in pyr_shapes[1:-1])
         if raw_shape is not None:
@@ -352,14 +351,14 @@ class GpuA(GpuBase):
                                     device_epilogue if device_path else None,
                                     height, width, channels, 2)
         base_small_bytes = ws[3] if len(ws) > 3 else 0
-        need = (sum(gray_bytes) + lap_bytes + n * 4 * (4 if r_smooth else 3)
+        need = (sum(gray_bytes) + lap_bytes + n * 4 * 3
                 + n * channels * 4 + max(src_bytes, readback_bytes) + sum(ws)
                 + _WORKSPACE_RESERVE_BYTES)
         limit, _ = _admit_workspace(self.device, snapshot, host_budget, staging, need,
                                     max(max(ws, default=0), n * channels * 4, n * 4), 'OpenFocus A GPU')
 
         gray_bufs = lap_buf = None
-        score_buf = max_buf = wsum_buf = accum_buf = blur_buf = dst_buf = None
+        score_buf = max_buf = wsum_buf = accum_buf = dst_buf = None
         device_work = device_codes = base_small = out_dev = None
         src_bufs = ()
         reader = prepared_iter = uploader = None
@@ -371,7 +370,6 @@ class GpuA(GpuBase):
             max_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * 4))
             wsum_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * 4))
             accum_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * channels * 4))
-            blur_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * 4)) if r_smooth else None
 
             _, prefetch_slots, ping_pong = _compute_ping_pong(
                 self.device, total, need, src_bytes, limit, host_budget, staging, source_peak)
@@ -393,7 +391,7 @@ class GpuA(GpuBase):
             def prepare_frame(_index, source, cancelled):
                 _check_cancel(cancelled)
                 with without_source_cache_growth():
-                    if device_ingest is not None and device_ingest.passthrough:
+                    if device_path and device_ingest.passthrough:
                         from core._device_ingest_handoff import raw_source_pixels
                         raw = raw_source_pixels(source, should_cancel=cancelled)
                     else:
@@ -479,10 +477,10 @@ class GpuA(GpuBase):
                         offset += cur_h * cur_w
                 if r_smooth:
                     _check_cancel(should_cancel)
-                    self._run(self.k['a_box_h_f32'], (1, height), score_buf, blur_buf,
-                              np.int32(height), np.int32(width), np.int32(r_smooth))
-                    self._run(self.k['a_box_v_f32'], (width, 1), blur_buf, score_buf,
-                              np.int32(height), np.int32(width), np.int32(r_smooth))
+                    self._run(self.k['a_iir_h_f32'], (1, height), score_buf,
+                              np.int32(height), np.int32(width), iir_a, iir_b)
+                    self._run(self.k['a_iir_v_f32'], (width, 1), score_buf,
+                              np.int32(height), np.int32(width), iir_a, iir_b)
                 _check_cancel(should_cancel)
                 kern_name = f'a_wavg_{src_tag}' + ('_bgr_rev' if bgr_rev else '')
                 last_event = self._run(self.k[kern_name], (width, height), src_buf, score_buf,
@@ -553,5 +551,5 @@ class GpuA(GpuBase):
             for obj in (uploader, prepared_iter, reader):
                 if obj is not None:
                     obj.close()
-            _release_buffers(gray_bufs, lap_buf, score_buf, max_buf, wsum_buf, accum_buf, blur_buf,
+            _release_buffers(gray_bufs, lap_buf, score_buf, max_buf, wsum_buf, accum_buf,
                              src_bufs, dst_buf, device_work, device_codes, base_small, out_dev)

@@ -531,13 +531,14 @@ def _event_wait_list(event):
     return [event] if (event is not None and hasattr(event, 'wait')) else None
 
 
-def _enqueue_kernel(kernel, queue, gsize, lsize, *args, wait_for=None):
+def _enqueue_kernel(kernel, queue, gsize, lsize, *args, wait_for=None, pad=False):
+    if pad and lsize is None:
+        from fusion_methods._openfocus_gpu_dispatch import padded_work_size
+        gsize, lsize = padded_work_size(kernel, queue, gsize)
     if wait_for:
-        try:
-            return kernel(queue, gsize, lsize, *args, wait_for=wait_for)
+        try: return kernel(queue, gsize, lsize, *args, wait_for=wait_for)
         except TypeError:
-            for ev in wait_for:
-                _wait_event(ev)
+            for ev in wait_for: _wait_event(ev)
     return kernel(queue, gsize, lsize, *args)
 
 
@@ -1511,9 +1512,8 @@ class GpuBase:
         except Exception as exc:
             raise GpuError(f'{label} initialization failed') from exc
 
-    def _run(self, kernel, gsize, *args, lsize=None, wait_for=None):
-        return _enqueue_kernel(kernel, self.q, gsize if isinstance(gsize, tuple) else (gsize,),
-                               (lsize,) if isinstance(lsize, int) else lsize, *args, wait_for=wait_for)
+    def _run(self, kernel, gsize, *args, lsize=None, wait_for=None, pad=False):
+        return _enqueue_kernel(kernel, self.q, gsize if isinstance(gsize, tuple) else (gsize,), (lsize,) if isinstance(lsize, int) else lsize, *args, wait_for=wait_for, pad=pad)
 
     def _buffer(self, size, flags, hostbuf=None):
         """Allocate (or reuse) a device buffer from the process-wide pool."""

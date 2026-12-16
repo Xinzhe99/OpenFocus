@@ -138,7 +138,7 @@ def _enqueue(kernel, queue, src, dst, matrix, weights, gain, src_shape, dst_shap
     height, width = dst_shape
     return _enqueue_kernel(kernel, queue, (width, height), None, src, dst, *matrix.flat, weights,
                            *gain[:3], *map(np.int32, src_shape), np.int32(height), np.int32(width),
-                           np.float32(hi), wait_for=wait_for)
+                           np.float32(hi), wait_for=wait_for, pad=True)
 
 
 def run_lanczos_ingest(chain, queue, src_dev_buf, dst_dev_buf, *, src_shape, dst_shape, src_dtype,

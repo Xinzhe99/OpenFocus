@@ -787,7 +787,7 @@ def _pyramid_levels(height, width):
     levels = [(height, width)]
     while True:
         next_level = ((height + 1) // 2, (width + 1) // 2)
-        if min(next_level) < 16 and (len(levels) > 1 or next_level == levels[-1]):
+        if min(next_level) < 8 and (len(levels) > 1 or next_level == levels[-1]):
             return levels
         levels.append(next_level)
         height, width = next_level

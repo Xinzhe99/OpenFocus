@@ -1191,7 +1191,7 @@ def test_nonstreaming_mixed_positions_and_readonly_focus_map(qapp, tmp_path, scr
     sharp = (np.indices(shape).sum(axis=0) % 2 * 240 + 8).astype(np.uint8)
     flat = np.full(shape, 128, np.uint8)
     fw = render_process.RenderProcessWorker([sharp, flat], algorithm="openfocus_c", use_gpu=False,
-                                            sort_mode="desc", fusion_parameters={"smoothing": 0}, thread_count=1, exposure_match=False)
+                                            sort_mode="desc", fusion_parameters={"smoothing": 1}, thread_count=1, exposure_match=False)
     stages = []
     fw.stage_signal.connect(stages.append)
     fres, ferr = _start(fw)

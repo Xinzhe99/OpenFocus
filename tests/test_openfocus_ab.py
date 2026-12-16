@@ -410,7 +410,7 @@ class TestSmoothingControls:
         from core.multi_focus_fusion import MultiFocusFusion
         frames = self._stack()
         sharp = MultiFocusFusion(algorithm=algo, use_gpu=False).fuse(
-            input_source=[f.copy() for f in frames], smoothing=0.0)
+            input_source=[f.copy() for f in frames], smoothing=1.0)
         soft = MultiFocusFusion(algorithm=algo, use_gpu=False).fuse(
             input_source=[f.copy() for f in frames], smoothing=10.0)
         assert not np.array_equal(sharp, soft), (

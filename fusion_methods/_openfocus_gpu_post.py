@@ -501,7 +501,7 @@ class GpuPostChain(GpuBase):
         return _enqueue_kernel(kernel, queue if queue is not None else self.q,
                                gsize if isinstance(gsize, tuple) else (gsize,),
                                (lsize,) if isinstance(lsize, int) else lsize, *args,
-                               wait_for=wait_for)
+                               wait_for=wait_for, pad=lsize is None)
 
     def ingest_to_device_buffer(self, queue, src_dev_buf, dst_dev_buf, *,
                                 src_shape, dst_shape, src_dtype,

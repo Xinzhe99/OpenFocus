@@ -1069,11 +1069,9 @@ class _Filter:
         t = (4096 - q) >> 1
         ta, tb, first = self._bufs_for(h, w, False)
         self._transpose(src_buf, ta, w, h)
-        self.kernels['filt'](self.q, (h,), None, ta, tb, first, np.int32(w), np.int32(h),
-                             np.int32(max(1, min(int(radius), w))), np.uint32(q), np.uint32(t))
+        _enqueue_kernel(self.kernels['filt'], self.q, (h,), None, ta, tb, first, np.int32(w), np.int32(h), np.int32(max(1, min(int(radius), w))), np.uint32(q), np.uint32(t), pad=True)
         self._transpose(tb, ta, h, w)
-        self.kernels['filt'](self.q, (w,), None, ta, out_buf, first, np.int32(h), np.int32(w),
-                             np.int32(max(1, min(int(radius), h))), np.uint32(q), np.uint32(t))
+        _enqueue_kernel(self.kernels['filt'], self.q, (w,), None, ta, out_buf, first, np.int32(h), np.int32(w), np.int32(max(1, min(int(radius), h))), np.uint32(q), np.uint32(t), pad=True)
 
     def axis_guided_buf(self, src_buf, guide_buf, out_buf, h, w, main, low, axis=0):
         from fusion_methods.openfocus_depth import _weight
@@ -1086,13 +1084,10 @@ class _Filter:
         if axis == 1:
             self._transpose(src_buf, ta, w, h)
             self._transpose(guide_buf, tg, w, h)
-            self.kernels['filt_guided'](self.q, (h,), None, ta, tg, tb, first, np.int32(w), np.int32(h),
-                                        np.int32(max(1, min(int(main), w))), np.uint32(tm), np.uint32(tl))
+            _enqueue_kernel(self.kernels['filt_guided'], self.q, (h,), None, ta, tg, tb, first, np.int32(w), np.int32(h), np.int32(max(1, min(int(main), w))), np.uint32(tm), np.uint32(tl), pad=True)
             self._transpose(tb, out_buf, h, w)
         else:
-            self.kernels['filt_guided'](self.q, (w,), None, src_buf, guide_buf, out_buf, first,
-                                        np.int32(h), np.int32(w), np.int32(max(1, min(int(main), h))),
-                                        np.uint32(tm), np.uint32(tl))
+            _enqueue_kernel(self.kernels['filt_guided'], self.q, (w,), None, src_buf, guide_buf, out_buf, first, np.int32(h), np.int32(w), np.int32(max(1, min(int(main), h))), np.uint32(tm), np.uint32(tl), pad=True)
 
     def run(self, src, radius):
         h, w = src.shape
@@ -1133,9 +1128,9 @@ class _HalfResample:
 
     def _dispatch_axes(self, src_buf, vb, out_buf, vix, vw, vc, hix, hw, hc, OH, OW, W, *, wait_for=None):
         _enqueue_kernel(self.kernels['vert'], self.q, (W, OH), None, src_buf, vb, vix, vw, vc,
-                        np.int32(OH), np.int32(W), wait_for=wait_for)
-        self.kernels['horiz'](self.q, (OW, OH), None, vb, out_buf, hix, hw, hc,
-                              np.int32(OH), np.int32(OW), np.int32(W))
+                        np.int32(OH), np.int32(W), wait_for=wait_for, pad=True)
+        _enqueue_kernel(self.kernels['horiz'], self.q, (OW, OH), None, vb, out_buf, hix, hw, hc,
+                        np.int32(OH), np.int32(OW), np.int32(W), pad=True)
 
     def run_buf(self, gray_buf, out_buf, H, W, *, wait_for=None):
         v, h, vix, vw, vc, hix, hw, hc = self._axes((H, W))
@@ -1251,7 +1246,8 @@ class _GpuB:
                 wait_upload = None
             kern = self.kernels['gray_u8' if is_u8 else 'gray_u16']
             _enqueue_kernel(kern, self.q, (width, height), None, ib, gray_buf, np.int32(height),
-                            np.int32(width), np.int32(channels), np.int32(256 if is_u8 else 1), wait_for=wait_upload)
+                            np.int32(width), np.int32(channels), np.int32(256 if is_u8 else 1),
+                            wait_for=wait_upload, pad=True)
             self.gpu.used = True
             return upload, None
         if uploader is not None:
@@ -1333,37 +1329,32 @@ class _GpuB:
                 )
                 cancel()
                 if preserve_detail:
-                    _enqueue_kernel(self.kernels['detail_pool'], self.q, (ow, oh), None, gray_buf, pb,
-                                    np.int32(height), np.int32(width), np.int32(oh), np.int32(ow),
-                                    wait_for=wait_upload)
+                    _enqueue_kernel(self.kernels['detail_pool'], self.q, (ow, oh), None, gray_buf, pb, np.int32(height), np.int32(width), np.int32(oh), np.int32(ow), wait_for=wait_upload, pad=True)
                     wait_upload = None
                     if use_sep_smooth:
-                        self.kernels['detail_smooth_h'](self.q, (ow, oh), None, pb, detail_tmp_buf, np.int32(oh), np.int32(ow))
-                        self.kernels['detail_smooth_v'](self.q, (ow, oh), None, detail_tmp_buf, sb, np.int32(oh), np.int32(ow))
+                        _enqueue_kernel(self.kernels['detail_smooth_h'], self.q, (ow, oh), None, pb, detail_tmp_buf, np.int32(oh), np.int32(ow), pad=True)
+                        _enqueue_kernel(self.kernels['detail_smooth_v'], self.q, (ow, oh), None, detail_tmp_buf, sb, np.int32(oh), np.int32(ow), pad=True)
                     else:
-                        self.kernels['detail_smooth'](self.q, (ow, oh), None, pb, sb, np.int32(oh), np.int32(ow))
+                        _enqueue_kernel(self.kernels['detail_smooth'], self.q, (ow, oh), None, pb, sb, np.int32(oh), np.int32(ow), pad=True)
                 self.gpu.used = True
                 cancel()
                 self.half.run_buf(gray_buf, half_buf, height, width, wait_for=wait_upload)
                 cancel()
                 self.filt.run_buf(half_buf, fine_buf, oh, ow, fine_r)
                 cancel()
-                self.kernels['activity'](self.q, (m,), None, half_buf, fine_buf, act_raw_buf, np.int32(m))
+                _enqueue_kernel(self.kernels['activity'], self.q, (m,), None, half_buf, fine_buf, act_raw_buf, np.int32(m), pad=True)
                 self.filt.run_buf(act_raw_buf, act_buf, oh, ow, coarse_r)
                 code = idx * step
                 if idx == 0:
                     self.cl.enqueue_copy(self.q, best_buf, act_buf)
-                    last_event = self.kernels['init_activity'](self.q, (m,), None, act_buf, depth_buf,
-                                                               votes_buf, np.uint32(count), np.int32(m))
+                    last_event = _enqueue_kernel(self.kernels['init_activity'], self.q, (m,), None, act_buf, depth_buf, votes_buf, np.uint32(count), np.int32(m), pad=True)
                     if preserve_detail:
                         self.cl.enqueue_copy(self.q, d_best_buf, sb)
-                        last_event = self.kernels['init_detail'](self.q, (m,), None, d_second_buf, d_winner_buf, np.int32(m))
+                        last_event = _enqueue_kernel(self.kernels['init_detail'], self.q, (m,), None, d_second_buf, d_winner_buf, np.int32(m), pad=True)
                 else:
-                    last_event = self.kernels['select_activity'](self.q, (m,), None, act_buf, best_buf, depth_buf,
-                                                                 votes_buf, np.uint16(code), np.uint32(count), np.int32(m))
+                    last_event = _enqueue_kernel(self.kernels['select_activity'], self.q, (m,), None, act_buf, best_buf, depth_buf, votes_buf, np.uint16(code), np.uint32(count), np.int32(m), pad=True)
                     if preserve_detail:
-                        last_event = self.kernels['detail_select'](self.q, (m,), None, sb, d_best_buf, d_second_buf,
-                                                                   d_winner_buf, np.uint16(code), np.int32(m))
+                        last_event = _enqueue_kernel(self.kernels['detail_select'], self.q, (m,), None, sb, d_best_buf, d_second_buf, d_winner_buf, np.uint16(code), np.int32(m), pad=True)
                 deferred = ring.end(slot, last_event, (prepared, upload), keep_pinned_only=True)
                 if reader is not None and live_preview.ready():
                     ring.wait_slot(slot) if deferred else cancel()

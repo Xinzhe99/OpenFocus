@@ -847,20 +847,19 @@ class MultiFocusFusion:
         if native_codes:
             scope = _frc.current()
             with _reuse_only_ctx(reuse_only), _profile().stage('exposure_gains'), scope_ctx:
+                if (fast_exp := exposure_proxy.fast_jpeg_exposure_frames(input_source, self._exposure_gains_for_source, should_cancel, reference_index=processed_reference, thread_count=requested_thread_count, retain_aligned_pixels=self.retain_aligned_pixels)) is not None:
+                    return fast_exp
                 ref = input_source[processed_reference] if processed_reference is not None and isinstance(input_source, list) else None
                 proxy_target = (exposure_proxy.raw_proxy_exposure_mean(ref, should_cancel, normalize_uint16=True, match_rgb=self.exposure_match_rgb)
                                 if ref is not None and (scope is None or scope.get(ref, should_cancel=should_cancel) is None) else None)
                 if proxy_target is not None:
                     store_src = _frc.within_retention_limit(input_source) and not reuse_only
-                    input_source = [
-                        source_frames.process_frame(
-                            f, source_frames._ExposureGain(1.0 if f is ref else None, proxy_target, should_cancel),
-                            store_source=store_src, should_cancel=should_cancel,
-                            scratch_bytes=f.nbytes + source_frames._exposure_workspace_bytes(f))
-                        for f in input_source]
+                    input_source = [source_frames.process_frame(
+                        f, source_frames._ExposureGain(1.0 if f is ref else None, proxy_target, should_cancel),
+                        store_source=store_src, should_cancel=should_cancel,
+                        scratch_bytes=f.nbytes + source_frames._exposure_workspace_bytes(f)) for f in input_source]
                 else:
-                    input_source = source_frames.match_exposure_frames(
-                        input_source, should_cancel, reference_index=processed_reference, match_rgb=self.exposure_match_rgb)
+                    input_source = source_frames.match_exposure_frames(input_source, should_cancel, reference_index=processed_reference, match_rgb=self.exposure_match_rgb)
             return input_source, None
         with _profile().stage('exposure_gains'), scope_ctx:
             gains = self._exposure_gains_for_source(
@@ -912,9 +911,11 @@ class MultiFocusFusion:
             has_disk = (method_b and 32 * 1024 * 1024 <= total_disk <= _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES
                         and any(isinstance(input_source[i], source_frames.ProcessedFrame) for i in indices)
                         and _fs.assess_scratch(0, total_disk, 0).get('status') == 'ok')
-            proxy_b = can_proxy_b_depth or (
-                method_b and img_resize is None and h >= 256 and w >= 256 and not self.retain_preparation
-                and all(raw_proxy.unwrap_raw_geometry_chain(f) is not None for f in input_source))
+            from core.precision import is_fast
+            proxy_b = can_proxy_b_depth or (method_b and img_resize is None and (
+                (self.use_gpu and is_fast() and ensure_openfocus_gpu_available())
+                or (h >= 256 and w >= 256 and not self.retain_preparation
+                    and all(raw_proxy.unwrap_raw_geometry_chain(f) is not None for f in input_source))))
             stage = required if proxy_b else (required or has_disk or (
                 method_b and total_disk <= _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES
                 and decode > expensive and any(source_frames.frame_resolution_bytes(input_source[i]) > expensive for i in indices)))

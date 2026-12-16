@@ -180,15 +180,35 @@ def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: boo
     source, ops = chain
     if max(int(source.shape[0]), int(source.shape[1])) < _PROXY_MIN_EDGE:
         return None
-    if any(kind not in ('crop', 'exposure') for kind, _payload, _shape in ops):
-        # A warp, alignment, or translation op changes pixel geometry the flat
-        # thumbnail cannot replay; the caller falls back to warped measurement.
-        return None
     _check_cancel(should_cancel)
     thumbnail = _decode_reduced_thumbnail(source.path)
     _check_cancel(should_cancel)
     if thumbnail is None or not thumbnail.size:
         logger.debug('jpeg exposure proxy unavailable for %s', source.path)
         return None
+    if any(kind not in ('crop', 'exposure') for kind, _payload, _shape in ops):
+        from core import raw_proxy
+        from utils.image_utils import _exposure_mean
+        warped = raw_proxy.apply_proxy_geometry_ops(thumbnail, source.shape, ops, should_cancel=should_cancel)
+        del thumbnail
+        return None if warped is None else _exposure_mean(
+            warped, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
     return _measured_mean(thumbnail, ops, source.shape, should_cancel,
                           normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+
+
+def fast_jpeg_exposure_frames(input_source, gains_fn, should_cancel, *,
+                              reference_index, thread_count, retain_aligned_pixels):
+    """Apply explicit 1/8-JPEG proxy exposure gains so GPU ingest stays enabled."""
+    from dataclasses import replace
+    from core import precision, source_frames
+    if not (precision.is_fast() and isinstance(input_source, list) and input_source
+            and all(is_jpeg_exposure_proxy(f) for f in input_source)):
+        return None
+    gains = gains_fn(input_source, should_cancel, reference_index=reference_index,
+                     normalize_uint16=True, thread_count=thread_count)
+    wrapped = source_frames.exposure_frames(input_source, gains, should_cancel, normalize=False)
+    if not retain_aligned_pixels:
+        wrapped = [replace(f, store_source=False) if type(f) is source_frames.ProcessedFrame else f
+                   for f in wrapped]
+    return wrapped, gains

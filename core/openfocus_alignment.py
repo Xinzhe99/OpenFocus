@@ -1977,6 +1977,19 @@ def alignment_valid_mask(transform, *, should_cancel=None):
 
 
 def _alignment_pixels_equal(first, second, should_cancel):
+    if len(first) == 0:
+        return True
+    mid = len(first) // 2
+    if first.ndim >= 2 and second.ndim >= 2 and first.shape[1] > 0:
+        mid_x = first.shape[1] // 2
+        if (not np.array_equal(first[0, 0], second[0, 0])
+                or not np.array_equal(first[mid, mid_x], second[mid, mid_x])
+                or not np.array_equal(first[-1, -1], second[-1, -1])):
+            return False
+    elif (not np.array_equal(first[0], second[0])
+          or not np.array_equal(first[mid], second[mid])
+          or not np.array_equal(first[-1], second[-1])):
+        return False
     for start in range(0, len(first), 128):
         _check_cancel(should_cancel)
         if not np.array_equal(first[start:start + 128], second[start:start + 128]):
