@@ -5,7 +5,7 @@ from copy import deepcopy
 from contextlib import ExitStack
 from dataclasses import dataclass
 from typing import Optional
-from core import frame_storage as _fs, image_loader, source_frames
+from core import _stream_batch_bridge, frame_storage as _fs, image_loader, source_frames
 from core.algorithms import alignment_steps, desktop_registration_parameters, get_fusion, resolve_fusion_parameters
 from core.frame_storage import scratch_directory
 from core.fusion_diagnostics import log_effective_fusion
@@ -632,12 +632,13 @@ class BatchWorker(_BaseWorker):
                 registration_width, reverse_reg = None, _ordered_openfocus_registration(alignment, method, runtime.get('sort_mode', 'asc'))
                 defer, scope = self._batch_scope(images, steps, method, has_method)
                 with scope:
-                    if steps:
+                    if (stream := _stream_batch_bridge.try_stream_batch_align_fuse(self, aligned_images, method, settings, runtime, steps=steps)) is None and steps:
                         aligned_images, registration_width = self._align_batch_frames(
                             aligned_images, alignment, defer_warps=defer, need_fusion=has_method, reverse=reverse_reg)
                     fusion_method, result, aligned_for_export = (None if method == "none" else method), None, list(aligned_images)
                     save_aligned, sharpen = bool(settings.get('save_aligned', False)), bool(runtime.get('sharpen_output', False))
-                    if fusion_method and single_ome_plane:
+                    if stream is not None: result = _finalize_fused_output(stream[0], denoise=denoise, sharpen=sharpen, strength=self.sharpen_strength, thread_count=self.thread_count, is_16bit=stream[1], transparent=None, should_cancel=lambda: self.is_cancelled)
+                    elif fusion_method and single_ome_plane:
                         result = _apply_optional_sharpen(resolve_frame(aligned_images[0]), sharpen, self.sharpen_strength, self.thread_count, lambda: self.is_cancelled)
                     elif fusion_method:
                         fusion_params = resolve_fusion_parameters(fusion_method, settings.get('fusion_params'))

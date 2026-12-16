@@ -1003,6 +1003,7 @@ class MultiFocusFusion:
         mask_regions, mask_focus, focus_callback = kwargs.pop('mask_regions', ()), [], kwargs.get('focus_callback')
         if mask_regions and focus_callback is not None:
             kwargs['focus_callback'] = lambda positions, scale: mask_focus.__setitem__(slice(None), [positions, scale])
+        streaming_ingest = kwargs.pop('_streaming_device_ingest', None)
         if unknown := set(kwargs) - {'thread_count', 'model_path', 'execution_plan', 'block_size', 'focus_callback', 'live_preview', 'sharpen_output', 'sharpen_strength'}:
             raise ValueError(f'Unknown fusion parameters: {sorted(unknown)}')
         sharpen_output = bool(kwargs.pop('sharpen_output', False))
@@ -1033,9 +1034,7 @@ class MultiFocusFusion:
                 prepare_depth_kernel(guided=kwargs['smoothing'] is None or kwargs['smoothing'] > 0, should_cancel=should_cancel)
         h, w = first.shape[:2]
         exposure_reference = self.exposure_reference_for(count)
-        processed_reference = (count - 1 - exposure_reference
-                               if exposure_reference is not None and spec.sort_frames and self.sort_mode == 'desc'
-                               else exposure_reference)
+        processed_reference = (count - 1 - exposure_reference) if exposure_reference is not None and spec.sort_frames and self.sort_mode == 'desc' else exposure_reference
         width, height = (int(img_resize[0]), int(img_resize[1])) if img_resize else (w, h)
         if spec.runner == get_fusion('dtcwt').runner and img_resize is None:
             from fusion_methods.dtcwt import _check_spatial_shapes
@@ -1048,9 +1047,10 @@ class MultiFocusFusion:
         tile_raw_exposure = self.algorithm in ('stackmffv3', 'stackmffv4') and self.exposure_match and tiling and img_resize is None and has_uint16
         cached_preparation, cached_gains, native_sources, native_cache, reuse_native, preparation_options = self._lookup_prepared_cache(
             input_source, identity_sources, h, w, img_resize, processed_reference, tile_raw_exposure, should_cancel)
-        deferred_exposure = tile_raw_exposure or (
+        streaming_gains = getattr(streaming_ingest, 'exposure_gains', None)
+        deferred_exposure = streaming_gains is None and (tile_raw_exposure or (
             (not streaming_sources or native_neural_tiles) and tiling and isinstance(input_source, list)
-            and not resize_for_tiles and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')))
+            and not resize_for_tiles and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c'))))
         native_u16_algo = self.algorithm in _NATIVE_U16_ALGOS and img_resize is None and all(f.dtype in (np.uint8, np.uint16, np.float32) for f in input_source)
         native_u16_backend = native_codes or (native_u16_algo and not self.exposure_match)
         normalize_sources = not deferred_exposure and not native_u16_backend and has_uint16
@@ -1109,8 +1109,8 @@ class MultiFocusFusion:
             # Beyond the native prepared cap the non-forced full-frame pass borrows
             # cached frames under reuse_only instead of building a whole-stack copy.
             reuse_only = True
-        exposure_gains_ = cached_gains if reuse_preparation else None
-        if not reuse_preparation and self.exposure_match:
+        exposure_gains_ = streaming_gains if streaming_gains is not None else (cached_gains if reuse_preparation else None)
+        if not reuse_preparation and self.exposure_match and streaming_gains is None:
             input_source, exposure_gains_ = self._apply_lease_exposure(
                 input_source, native_codes=native_codes, streaming_sources=streaming_sources,
                 deferred_exposure=deferred_exposure, native_u16_backend=native_u16_backend,
@@ -1151,11 +1151,11 @@ class MultiFocusFusion:
                 from fusion_methods._openfocus_gpu_post import DeviceEpiloguePlan, GpuPostChain
                 from core._device_ingest_handoff import build_device_ingest_plan
                 try:
-                    chain = GpuPostChain()
+                    chain = streaming_ingest.chain if streaming_ingest is not None else GpuPostChain()
                 except GpuError:
                     chain = None
                 if chain is not None:
-                    kwargs['device_ingest'] = build_device_ingest_plan(chain, input_source, exposure_gains_)
+                    kwargs['device_ingest'] = streaming_ingest if streaming_ingest is not None else build_device_ingest_plan(chain, input_source, exposure_gains_)
                     if self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
                         device_epilogue_plan = DeviceEpiloguePlan(
                             base_frame_index=None if self.base_frame == 'none' else (count - 1 if self.base_frame == 'last' else 0),

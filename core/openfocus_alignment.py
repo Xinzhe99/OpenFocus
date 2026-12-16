@@ -2110,7 +2110,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                             progress_callback=None, failure_policy='fail',
                             max_shift_x_ratio=None, max_shift_y_ratio=None,
                             max_rotation_deg=None, max_scale_change=None,
-                            alignment_roi=None, auto_crop=True, interpolation=None):
+                            alignment_roi=None, auto_crop=True, interpolation=None, on_frame_solved=None):
     """Sequential wide search; rotation in degrees, magnification in percent."""
     _check_cancel(should_cancel)
     ratio = _check_finite_range(max_shift_ratio, 'max_shift_ratio', 1)
@@ -2370,16 +2370,18 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     map_sx = scale_x if use_proxy_dims else 1.0
     map_sy = scale_y if use_proxy_dims else 1.0
 
+    def _record(idx, tr):
+        transforms[idx] = tr
+        if on_frame_solved is not None: on_frame_solved(idx, tr)
     def _identity_source(index, identity, reference):
-        transforms[index] = AlignmentTransform(
+        _record(index, AlignmentTransform(
             index, _IDENTITY_F8, _IDENTITY_F8, identity, reference, 0, '',
-        )
+        ))
 
     def _choose_anchor(index, identity, gray, curr_pyr):
         """Open the chain at the reference frame's coordinate origin."""
         nonlocal anchor_source, previous, previous_index, prev_pyr
-        anchor_source = index
-        previous, previous_index, prev_pyr = gray, index, curr_pyr
+        anchor_source, previous, previous_index, prev_pyr = index, gray, index, curr_pyr
         _identity_source(index, identity, index)
 
     def _solve(index, identity, gray, curr_pyr):
@@ -2413,10 +2415,10 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         total = pair.copy()
         if not failure and previous_index != anchor_source and transforms[previous_index].failure:
             failure = 'reference alignment fell back'
-        transforms[index] = AlignmentTransform(
+        _record(index, AlignmentTransform(
             index, tuple(float(v) for v in total), tuple(float(v) for v in pair),
             identity, previous_index, rounds, failure,
-        )
+        ))
         if index == order[-1]:
             previous = anchor = prev_pyr = anchor_pyr = None
             return

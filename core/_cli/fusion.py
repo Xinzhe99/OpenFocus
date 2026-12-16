@@ -60,6 +60,35 @@ def _map_frames(images, fn, streaming, should_cancel):
             for image in images]
 
 
+def _stream_fusion_eligible(args, images, steps, fusion_order, reference_index):
+    """True when this still may skip the registration pass for single-pass streaming fusion."""
+    if getattr(args, "video_source", None) == "rendered" and not args.output:
+        return False  # rendered-video export returns before fusion ever runs
+    if getattr(args, '_fusion_color_plan', None) is not None:
+        return False  # the colour plan transforms frames after registration
+    if getattr(args, "exposure_match", True) and reference_index not in (None, 0):
+        return False  # streaming exposure proxy gains always target frame 0
+    from core.stream_align_fuse import can_stream_align_and_fuse
+    spec = get_fusion(args.method)
+    tiling = False
+    if getattr(args, "tile_enabled", True) and spec.external_tiling_supported and images:
+        from constants import TILE_THRESHOLD
+        from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
+        threshold = getattr(args, 'tile_threshold', None)
+        threshold = TILE_THRESHOLD if threshold is None else threshold
+        h, w = int(images[0].shape[0]), int(images[0].shape[1])
+        if spec.tile_decider is not None:
+            tiling = threshold != _DEFAULT_TILE_THRESHOLD and max(h, w) > threshold
+        else:
+            tiling = (max(h, w) > threshold
+                      if (spec.external_tiling_default or threshold != _DEFAULT_TILE_THRESHOLD) else False)
+    return can_stream_align_and_fuse(
+        steps=steps, algorithm=args.method, use_gpu=not args.cpu, tiling=tiling,
+        mask_regions=None, img_resize=None, reg_params=args._registration_parameters,
+        sort_mode=fusion_order, base_frame=getattr(args, "base_frame", "none"),
+        save_aligned=False, frames=images, exposure_match=bool(getattr(args, "exposure_match", True)))
+
+
 def _fuse_stack_admitted_body(images, args):
     """Run registration and return the fused image when a still was requested."""
     from core.registration import ImageRegistration
@@ -104,12 +133,14 @@ def _fuse_stack_admitted_body(images, args):
     args._alignment_reversed = preordered
     fusion_order = 'asc' if preordered else getattr(args, 'sort', 'asc')
 
-    if args.align != "none":
+    steps = alignment_steps(args.align)
+    need_fusion = bool(args.method and args.method != "none")
+    stream_fast = bool(steps and need_fusion) and _stream_fusion_eligible(
+        args, images, steps, fusion_order, reference_index)
+    if args.align != "none" and not stream_fast:
         if not streaming_sources:
             images = materialize_frames(images, should_cancel)
         t0 = time.time()
-        steps = alignment_steps(args.align)
-        need_fusion = bool(args.method and args.method != "none")
         reg = ImageRegistration(
             method=args.align, downscale_width=args.downscale, parameters=args._registration_parameters,
             brightness_reference="last" if getattr(args, "exposure_match", True) else "first",
@@ -182,7 +213,16 @@ def _fuse_stack_admitted_body(images, args):
     else:
         background_sources = nullcontext(images)
     with profile.stage('fusion', resources=True), background_sources as depth_sources:
-        fused = fusion.fuse(**fuse_kwargs)
+        if stream_fast:
+            from core.stream_align_fuse import stream_align_and_fuse
+            stream_kwargs = {key: value for key, value in fuse_kwargs.items()
+                             if key not in ('input_source', 'img_resize', 'thread_count', 'should_cancel')}
+            fused, _plan = stream_align_and_fuse(
+                images, fusion=fusion, reg_params=args._registration_parameters,
+                exposure_match=bool(getattr(args, "exposure_match", True)), thread_count=args.threads,
+                should_cancel=should_cancel, progress_callback=None, fusion_kwargs=stream_kwargs)
+        else:
+            fused = fusion.fuse(**fuse_kwargs)
     info = fusion.get_info()
     if profile.enabled and fused is not None:
         profile.set(

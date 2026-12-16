@@ -193,6 +193,29 @@ def _readable_frame_signature(images, filenames, loader) -> str:
         digest.update(f"{norm_path}|{page}|{name}|{fingerprint}\n".encode("utf-8"))
     return digest.hexdigest()
 
+def _watch_stream_eligible(config: WatchFolderConfig, frames, steps) -> bool:
+    """True when this stack may skip the registration pass for single-pass streaming fusion."""
+    if config.exposure_match and config.exposure_reference_index not in (None, 0):
+        return False  # streaming exposure proxy gains always target frame 0
+    from core.stream_align_fuse import can_stream_align_and_fuse
+    spec = get_fusion(config.fusion_method)
+    tiling = False
+    if config.tile_enabled and spec.external_tiling_supported and frames:
+        from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
+        threshold = TILE_THRESHOLD if config.tile_threshold is None else config.tile_threshold
+        h, w = int(frames[0].shape[0]), int(frames[0].shape[1])
+        if spec.tile_decider is not None:
+            tiling = threshold != _DEFAULT_TILE_THRESHOLD and max(h, w) > threshold
+        else:
+            tiling = (max(h, w) > threshold
+                      if (spec.external_tiling_default or threshold != _DEFAULT_TILE_THRESHOLD) else False)
+    return can_stream_align_and_fuse(
+        steps=steps, algorithm=config.fusion_method, use_gpu=config.use_gpu, tiling=tiling,
+        mask_regions=None, img_resize=None, reg_params=config.registration_parameters,
+        sort_mode=config.sort_mode, base_frame=config.base_frame, save_aligned=False,
+        frames=frames, exposure_match=bool(config.exposure_match))
+
+
 def _default_render_stack(
     candidate: StackCandidate, config: WatchFolderConfig, should_cancel: Callable[[], bool],
     *, partial_path: str = "", partial_signature: str = "",
@@ -274,7 +297,9 @@ def _render_stack_body(
                 processed = [process_frame(frame, lambda img: cleanup_sensor_image(
                     img, defect_mask_path=mask, cancel_callback=should_cancel),
                     should_cancel=should_cancel) for frame in processed]
-            if steps := alignment_steps(config.alignment_method):
+            steps = alignment_steps(config.alignment_method)
+            stream_fast = bool(steps and need_fusion) and _watch_stream_eligible(config, processed, steps)
+            if steps and not stream_fast:
                 reverse_reg = _ordered_openfocus_registration(steps, config.fusion_method, config.sort_mode)
                 reg = ImageRegistration(
                     method=config.alignment_method, parameters=config.registration_parameters,
@@ -299,7 +324,14 @@ def _render_stack_body(
                     tile_block_size=config.tile_block_size, tile_overlap=config.tile_overlap,
                     tile_threshold=config.tile_threshold, ai_batch_size=config.ai_batch_size)
                 fusion_input, is_16bit = prepare_fusion_input(processed, should_cancel)
-                fused = fusion.fuse(fusion_input, thread_count=config.thread_count, should_cancel=should_cancel)
+                if stream_fast:
+                    from core.stream_align_fuse import stream_align_and_fuse
+                    fused, _plan = stream_align_and_fuse(
+                        fusion_input, fusion=fusion, reg_params=config.registration_parameters,
+                        exposure_match=config.exposure_match, thread_count=config.thread_count,
+                        should_cancel=should_cancel, progress_callback=None)
+                else:
+                    fused = fusion.fuse(fusion_input, thread_count=config.thread_count, should_cancel=should_cancel)
                 if config.sensor_denoise:
                     fused = denoise_fused_frame(fused, is_16bit=is_16bit, should_cancel=should_cancel)
                 if config.sharpen_output:

@@ -1,0 +1,99 @@
+"""Tests for single-pass streaming alignment + GPU fusion."""
+import threading
+import time
+
+import cv2
+import numpy as np
+import pytest
+
+from core.multi_focus_fusion import MultiFocusFusion
+from core.openfocus_alignment import AlignmentTransform, SourceFingerprint
+from core.precision import FAST, precision_scope
+from core.registration import ImageRegistration, RegistrationCancelled
+from core.stream_align_fuse import (
+    StreamingDeviceIngest,
+    can_stream_align_and_fuse,
+    stream_align_and_fuse,
+)
+
+
+def _shifted_stack(count=4, h=256, w=256):
+    rng = np.random.default_rng(42)
+    base = rng.integers(30, 225, size=(h, w, 3), dtype=np.uint8)
+    cv2.circle(base, (w // 2, h // 2), 48, (220, 60, 40), -1)
+    cv2.rectangle(base, (40, 40), (110, 110), (40, 180, 230), -1)
+    frames = []
+    for i in range(count):
+        M = np.array([[1.0, 0.0, float(i * 2)], [0.0, 1.0, float(i)]], dtype=np.float32)
+        warped = cv2.warpAffine(base, M, (w, h), borderMode=cv2.BORDER_REFLECT101)
+        frames.append(warped)
+    return frames
+
+
+def test_streaming_device_ingest_publish_wait_and_cancel():
+    ingest = StreamingDeviceIngest(chain=None, count=3, interpolation='lanczos')
+    fp = SourceFingerprint((16, 16, 3), '<u1', '0' * 64)
+    tr = AlignmentTransform(0, (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0),
+                            (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0), fp, 0, 0, '')
+
+    def _pub():
+        time.sleep(0.03)
+        ingest.publish(1, tr)
+
+    t = threading.Thread(target=_pub)
+    t.start()
+    mat = ingest.matrix(1)
+    t.join()
+    assert mat.shape == (3, 3)
+
+    cancelled = StreamingDeviceIngest(chain=None, count=2, should_cancel=lambda: True)
+    with pytest.raises(RegistrationCancelled):
+        cancelled.matrix(0)
+
+
+@pytest.mark.parametrize('algorithm', ['openfocus_a', 'openfocus_c'])
+def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
+    from core.multi_focus_fusion import ensure_openfocus_gpu_available
+    if not ensure_openfocus_gpu_available():
+        pytest.skip('OpenCL GPU not available')
+
+    frames = _shifted_stack(count=3, h=256, w=256)
+    reg_params = {
+        'max_shift_x_ratio': 0.05, 'max_shift_y_ratio': 0.05,
+        'rotation': 0.0, 'magnification': 0.0,
+        'auto_crop': True, 'interpolation': 'lanczos', 'reference_frame': 1,
+    }
+    monkeypatch.setattr('core.stream_align_fuse._MIN_STREAM_PIXELS', 1)
+    monkeypatch.setattr(MultiFocusFusion, 'BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS', 1)
+
+    with precision_scope(FAST):
+        assert can_stream_align_and_fuse(
+            steps=('openfocus',), algorithm=algorithm, use_gpu=True,
+            tiling=False, mask_regions=None, img_resize=None,
+            reg_params=reg_params, sort_mode='asc', base_frame='none',
+            save_aligned=False, frames=frames, exposure_match=False,
+        )
+        fusion_stream = MultiFocusFusion(
+            algorithm=algorithm, fusion_parameters={'smoothing': 4} if algorithm == 'openfocus_c' else {'radius': 8, 'smoothing': 4},
+            use_gpu=True, exposure_match=False, tile_enabled=False, base_frame='none', sort_mode='asc',
+        )
+        stream_out, plan = stream_align_and_fuse(
+            frames, fusion=fusion_stream, reg_params=reg_params,
+            exposure_match=False, thread_count=1,
+        )
+
+        reg = ImageRegistration(method='openfocus', parameters=reg_params, defer_warps=True)
+        aligned = reg.process(frames, thread_count=1)
+        fusion_two = MultiFocusFusion(
+            algorithm=algorithm, fusion_parameters={'smoothing': 4} if algorithm == 'openfocus_c' else {'radius': 8, 'smoothing': 4},
+            use_gpu=True, exposure_match=False, tile_enabled=False, base_frame='none', sort_mode='asc',
+        )
+        two_out = fusion_two.fuse(aligned, thread_count=1)
+
+    assert plan is not None and len(plan.transforms) == len(frames)
+    assert stream_out.shape == two_out.shape
+    # Interior (away from the auto_crop border) matches closely
+    interior_s = stream_out[24:-24, 24:-24].astype(np.int16)
+    interior_t = two_out[24:-24, 24:-24].astype(np.int16)
+    mean_abs = float(np.mean(np.abs(interior_s - interior_t)))
+    assert mean_abs <= 1.5, f'{algorithm} interior mean|diff|={mean_abs:.2f}'
