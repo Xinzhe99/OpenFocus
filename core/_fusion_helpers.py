@@ -3,6 +3,7 @@
 import concurrent.futures
 import contextvars
 import os
+import sys
 import threading
 from contextlib import nullcontext
 from typing import List, Optional, Tuple
@@ -21,7 +22,10 @@ _IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp', '.tif', '.tiff
 _PLANNED_TILE_OVERLAP_FLOOR = 128
 
 
-def memory_budget_bytes() -> int:
+def _memory_budget_bytes() -> int:
+    mff = sys.modules.get('core.multi_focus_fusion')
+    if mff is not None and hasattr(mff, 'memory_budget_bytes'):
+        return mff.memory_budget_bytes()
     return policy.ram_ceiling(policy.probe_memory())
 
 
@@ -150,7 +154,7 @@ def _prepare_raw_prefetch_sources(frames, should_cancel, *, image_shape: Tuple[i
         depth, omp_single = 1, (2 if (h * w >= 30_000_000 and use_gpu) else 3 if use_gpu else 4)
     else:
         max_depth = min(2 if (h * w >= 30_000_000 and use_gpu) else 3, max(1, int(requested_thread_count))) if requested_thread_count is not None else (2 if (h * w >= 30_000_000 and use_gpu) else 3)
-        budget, snapshot = memory_budget_bytes(), policy.probe_memory()
+        budget, snapshot = _memory_budget_bytes(), policy.probe_memory()
         slot_cost = max(per_slot + decode_workspace, 64 * 1024 * 1024)
         depth = min(max_depth, len(targets), max(1, max(0, budget - min(512 * 1024 * 1024, budget // 4)) // slot_cost), max(1, policy.available_decode_budget(snapshot) // slot_cost))
         while depth > 1:
@@ -181,7 +185,7 @@ def _materialize_streaming_stack(frames, should_cancel):
         return frames
     per_worker = max(1, max((source_frames.frame_resolution_bytes(frames[i], metadata_only=True) for i in pending), default=0)
                      + max((int(getattr(frames[i], 'nbytes', 0)) for i in pending), default=0))
-    workers = max(1, min(4, len(pending), max(per_worker, memory_budget_bytes()) // per_worker))
+    workers = max(1, min(4, len(pending), max(per_worker, _memory_budget_bytes()) // per_worker))
     scratch, result = capture_scratch(), list(frames)
     def _resolve_one(idx: int):
         _check_cancel(should_cancel)
@@ -215,7 +219,9 @@ def _planned_tile_overlap(overlap, admitted_block, planned_block):
     overlap, admitted_block, planned_block = max(0, int(overlap)), int(admitted_block), int(planned_block)
     if admitted_block <= 0 or planned_block >= admitted_block:
         return overlap
-    return max((overlap * planned_block + admitted_block // 2) // admitted_block, min(overlap, _PLANNED_TILE_OVERLAP_FLOOR))
+    mff = sys.modules.get('core.multi_focus_fusion')
+    floor = getattr(mff, '_PLANNED_TILE_OVERLAP_FLOOR', _PLANNED_TILE_OVERLAP_FLOOR)
+    return max((overlap * planned_block + admitted_block // 2) // admitted_block, min(overlap, floor))
 
 
 def _ai_effective_tiling(n_frames, block_size, h, w, overlap, batch_pref, min_tile_edge=1):

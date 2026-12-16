@@ -131,6 +131,9 @@ def estimate_peak_bytes(algorithm: str, frames, block_size: int = None, workers:
     return fixed + max(1, int(workers)) * per_worker
 
 
+def memory_budget_bytes() -> int:
+    return policy.ram_ceiling(policy.probe_memory())
+
 memory.configure_opencv_memory()
 
 
@@ -139,7 +142,7 @@ from core._fusion_helpers import (_IMAGE_EXTS, _PLANNED_TILE_OVERLAP_FLOOR, _Sli
                                   _has_lazy_raw_source, _list_dir_images, _materialize_streaming_stack,
                                   _normalize_float_frame, _planned_tile_overlap, _prepare_raw_prefetch_sources,
                                   _resolve_model_weights, _reuse_only_ctx, _root_source_frame,
-                                  _tile_axis_starts, _uncached_raw_targets, memory_budget_bytes)
+                                  _tile_axis_starts, _uncached_raw_targets)
 
 
 class MultiFocusFusion:
