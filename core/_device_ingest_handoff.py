@@ -188,5 +188,18 @@ def raw_source_pixels(frame, should_cancel=None):
     found = extract_frame_geometry(frame) if isinstance(frame, ProcessedFrame) else None
     return resolve_frame(found[0] if found is not None else frame, should_cancel=should_cancel)
 
+
+def passthrough_source_bytes(frame) -> int:
+    """Host staging bytes when GPU passthrough decodes only the raw source."""
+    from core.source_frames import ProcessedFrame, SourceFrame
+
+    found = extract_frame_geometry(frame) if isinstance(frame, ProcessedFrame) else None
+    raw = found[0] if found is not None else frame
+    nbytes = int(getattr(raw, 'nbytes', 0))
+    if type(raw) is SourceFrame and getattr(raw, '_rgb_tiff_offset', None) is None:
+        return nbytes
+    return nbytes * 2
+
+
 __all__ = ['build_device_ingest_plan', 'extract_frame_geometry', 'extract_frame_geometry_safe',
-           'raw_source_pixels', 'raw_source_shape']
+           'passthrough_source_bytes', 'raw_source_pixels', 'raw_source_shape']
