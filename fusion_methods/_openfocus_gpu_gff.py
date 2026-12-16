@@ -862,6 +862,8 @@ class GpuGff(GpuBase):
             device_path=device_path, extra_need=work_bytes + code_bytes,
         )
         if run is None:
+            if getattr(device_ingest, 'is_streaming', False):
+                raise GpuError('Guided Filter streaming device ingest requires full-frame GPU workspace')
             return self._fuse_macro_strip(frames, height, width, rad_avg, img_resize, seed,
                                           should_cancel, progress_callback)
         (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
