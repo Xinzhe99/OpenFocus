@@ -924,6 +924,45 @@ def score_grid_4d_slice(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_tab, p
     )
 
 
+def has_grid_4d_parallel() -> bool:
+    mod = _native()
+    return mod is not None and hasattr(mod, 'of_align_score_grid_4d_parallel')
+
+
+def score_grid_4d_parallel(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_tab, p18_tab,
+                           n0, n1, n2, n3, k_start, k_stop, num_threads):
+    mod = _native()
+    r, b = _as_ndarray(ref), _as_ndarray(img_b)
+    p08t, p18t = _as_ndarray(p08_tab), _as_ndarray(p18_tab)
+    if (mod is None or not hasattr(mod, 'of_align_score_grid_4d_parallel')
+            or r.dtype != np.uint16 or b.dtype != np.uint16 or r.ndim != 2 or b.ndim != 2
+            or p08t.dtype != np.float32 or p18t.dtype != np.float32):
+        return None
+    f32 = tuple(
+        np.ascontiguousarray(_as_ndarray(arr), dtype=np.float32)
+        for arr in (xs, ys, cx_tab, cy_tab)
+    )
+    return mod.of_align_score_grid_4d_parallel(
+        r, b, f32[0], f32[1], float(np.float32(tx0)), float(np.float32(ty0)),
+        f32[2], f32[3], p08t, p18t,
+        int(n0), int(n1), int(n2), int(n3), int(k_start), int(k_stop), int(num_threads),
+    )
+
+
+def score_grid_4d_waves(args, total, samples, workers, check_cancel, should_cancel):
+    """Run score_grid_4d_parallel across cancellation-bounded waves."""
+    best_k, best_score = -1, np.float32(np.inf)
+    wave = total if should_cancel is None else min(total, max(1, 1_048_576 // samples) * workers)
+    for lo in range(0, total, wave):
+        check_cancel(should_cancel)
+        res = score_grid_4d_parallel(*args, lo, min(total, lo + wave), workers)
+        if res is not None:
+            k_win, sc_win = int(res[0]), np.float32(res[1])
+            if k_win >= 0 and (sc_win < best_score or (sc_win == best_score and (best_k < 0 or k_win < best_k))):
+                best_k, best_score = k_win, sc_win
+    return best_k, best_score
+
+
 def perspective_has_rounding_edge(inverse, x0, x1, y0, y1, bins, tolerance):
     mod = _native()
     inv = np.ascontiguousarray(_as_ndarray(inverse), dtype=np.float64)

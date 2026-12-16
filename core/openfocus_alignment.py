@@ -50,7 +50,8 @@ _WEIGHTS = (12, 64, 37, 2)
 _HASH_CHUNK_BYTES = 4 * 1024 * 1024
 _BGR_HASH_CHUNK_BYTES = _HASH_CHUNK_BYTES // 2
 _PARALLEL_PIXEL_THRESHOLD = 512 * 512
-_MAX_ALIGNMENT_WORKERS = min(16, os.cpu_count() or 1)
+_MAX_ALIGNMENT_WORKERS = min(32, os.cpu_count() or 1)
+_ORIGINAL_SCORE_GRID_4D_SLICE = _native_kernels.score_grid_4d_slice
 _PARALLEL_BATCH_LOCK = threading.Lock()
 _ALIGNMENT_POOL = None
 _IDENTITY_F8 = (0., 0., 0., 0., 0., 1., 1., 1.)
@@ -1223,33 +1224,38 @@ def grid_level_4d(img_a, img_b, base8, ranges4, coef=1.0, grid_half=8,
                 and min(cnts) > 0):
             cx_tab, cy_tab, mag_tab, rot_tab, p08_tab, p18_tab = _grid_4d_tables(base, cnts, steps, M)
             n0, n1, n2, n3 = (int(c) for c in cnts)
-            total_workers = min(_alignment_workers(N * samples, min_items=32_768), max(1, N // 256))
-            slice_limit = N if should_cancel is None else max(1, 1_048_576 // samples)
-            wave = min(N, slice_limit * total_workers)
             best_k = -1
             kernel = _native_kernels.score_grid_4d_slice
             args = (ref_grid, B, xs_f, ys_f, F32(base[0]), F32(base[1]), cx_tab, cy_tab,
                     p08_tab, p18_tab, n0, n1, n2, n3)
-            out_k = np.empty(total_workers, dtype=np.int64)
-            out_sc = np.empty(total_workers, dtype=np.float32)
-            for lo in range(0, N, wave):
-                _check_cancel(should_cancel)
-                span = min(N, lo + wave) - lo
-                workers = max(min(total_workers, max(1, span // 256)), (span + slice_limit - 1) // slice_limit)
+            if kernel is _ORIGINAL_SCORE_GRID_4D_SLICE and _native_kernels.has_grid_4d_parallel():
+                best_k, best_score = _native_kernels.score_grid_4d_waves(
+                    args, N, samples, _alignment_workers(N * samples, min_items=16_384),
+                    _check_cancel, should_cancel)
+            else:
+                total_workers = min(_alignment_workers(N * samples, min_items=32_768), max(1, N // 256))
+                slice_limit = N if should_cancel is None else max(1, 1_048_576 // samples)
+                wave = min(N, slice_limit * total_workers)
+                out_k = np.empty(total_workers, dtype=np.int64)
+                out_sc = np.empty(total_workers, dtype=np.float32)
+                for lo in range(0, N, wave):
+                    _check_cancel(should_cancel)
+                    span = min(N, lo + wave) - lo
+                    workers = max(min(total_workers, max(1, span // 256)), (span + slice_limit - 1) // slice_limit)
 
-                def _run_slice(s_idx):
-                    s0 = lo + (span * s_idx) // workers
-                    s1 = lo + (span * (s_idx + 1)) // workers
-                    kernel(*args, s0, s1, out_k, out_sc, s_idx)
+                    def _run_slice(s_idx):
+                        s0 = lo + (span * s_idx) // workers
+                        s1 = lo + (span * (s_idx + 1)) // workers
+                        kernel(*args, s0, s1, out_k, out_sc, s_idx)
 
-                ran_par = _run_parallel_indexed(workers, _run_slice)
-                for s_idx in range(workers):
-                    if not ran_par:
-                        _check_cancel(should_cancel)
-                        _run_slice(s_idx)
-                    if int(out_k[s_idx]) >= 0 and out_sc[s_idx] < best_score:
-                        best_score = np.float32(out_sc[s_idx])
-                        best_k = int(out_k[s_idx])
+                    ran_par = _run_parallel_indexed(workers, _run_slice)
+                    for s_idx in range(workers):
+                        if not ran_par:
+                            _check_cancel(should_cancel)
+                            _run_slice(s_idx)
+                        if int(out_k[s_idx]) >= 0 and out_sc[s_idx] < best_score:
+                            best_score = np.float32(out_sc[s_idx])
+                            best_k = int(out_k[s_idx])
             if best_k >= 0:
                 rem, ix = divmod(best_k, n0)
                 rem, iy = divmod(rem, n1)
@@ -2223,11 +2229,11 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             per_prefetch = max(decode_peak + est_h * est_w * 2 + scratch_bytes,
                                _alignment_pyramid_bytes(est_h, est_w) + est_w * 64)
             cache_growth = 0 if use_proxy_dims else source_cache_growth_bytes(sources)
-            prefetch_workers = max(0, min(4, len(sources) - 1, align_workers // 2,
+            prefetch_workers = max(0, min(6, len(sources) - 1, align_workers // 2,
                                           (host_budget - needed - cache_growth) // per_prefetch))
             if prefetch_workers:
                 from core.registration import deferred_warp_threads
-                search_threads = deferred_warp_threads(align_workers - prefetch_workers)
+                search_threads = deferred_warp_threads(max(1, align_workers - min(prefetch_workers, 2)))
 
     has_right_chain = 0 < ref < len(sources) - 1
     order = (ref, *range(ref - 1, -1, -1), *range(ref + 1, len(sources)))

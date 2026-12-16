@@ -1517,6 +1517,35 @@ void of_align_score_grid_4d_slice_py(
         n0, n1, n2, n3, k_start, k_stop, bk_p, bsc_p, slot);
 }
 
+nb::tuple of_align_score_grid_4d_parallel_py(
+    ConstU16_2D ref, ConstU16_2D img_b,
+    ConstF32_1D xs, ConstF32_1D ys,
+    float tx0, float ty0,
+    ConstF32_1D cx_tab, ConstF32_1D cy_tab,
+    ConstAnyCpuArray p08_tab, ConstAnyCpuArray p18_tab,
+    int64_t n0, int64_t n1, int64_t n2, int64_t n3,
+    int64_t k_start, int64_t k_stop, int num_threads
+) {
+    const auto rv = make_array_view(ref);
+    const auto bv = make_array_view(img_b);
+    const auto p08v = make_array_view(p08_tab);
+    const auto p18v = make_array_view(p18_tab);
+    const float* xs_p = xs.data();
+    const float* ys_p = ys.data();
+    const float* cx_p = cx_tab.data();
+    const float* cy_p = cy_tab.data();
+    const int64_t nxx = static_cast<int64_t>(xs.shape(0));
+    const int64_t nyy = static_cast<int64_t>(ys.shape(0));
+    std::pair<int64_t, float> res;
+    {
+        nb::gil_scoped_release release;
+        res = openfocus::of_align_score_grid_4d_parallel_cpp(
+            rv, bv, xs_p, nxx, ys_p, nyy, tx0, ty0, cx_p, cy_p, p08v, p18v,
+            n0, n1, n2, n3, k_start, k_stop, num_threads);
+    }
+    return nb::make_tuple(res.first, res.second);
+}
+
 bool of_align_perspective_has_rounding_edge_py(
     ConstF64_2D inverse, int64_t x0, int64_t x1, int64_t y0, int64_t y1,
     double bins, double tolerance
@@ -2367,6 +2396,7 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_align_refine_level", &of_align_refine_level_py);
     m.def("of_align_score_chunk_u16_slice", &of_align_score_chunk_u16_slice_py);
     m.def("of_align_score_grid_4d_slice", &of_align_score_grid_4d_slice_py);
+    m.def("of_align_score_grid_4d_parallel", &of_align_score_grid_4d_parallel_py);
     m.def("of_align_perspective_has_rounding_edge", &of_align_perspective_has_rounding_edge_py);
     m.def("of_align_warp_alignment_region_int_rows", &of_align_warp_alignment_region_int_rows_py);
     m.def("of_align_warp_alignment_region_float_rows", &of_align_warp_alignment_region_float_rows_py);

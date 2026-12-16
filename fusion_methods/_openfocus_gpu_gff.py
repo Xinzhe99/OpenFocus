@@ -575,7 +575,7 @@ class GpuGff(GpuBase):
                     self.cl.enqueue_fill_buffer(self.q, buf, np.uint32(fill), 0, count * 4)
                 self.cl.enqueue_copy(self.q, idx_buf, async_upload_view(idx_host[by0:by1]), is_blocking=False)
                 self._run(self.k['gff_active_bboxes'], (width, by1 - by0), idx_buf, *bufs,
-                          np.int32(by1 - by0), np.int32(width))
+                          np.int32(by1 - by0), np.int32(width), pad=True)
                 for buf, out in zip(bufs, host):
                     self.cl.enqueue_copy(self.q, out, buf, is_blocking=True)
                 present = host[0] > 0
@@ -733,7 +733,7 @@ class GpuGff(GpuBase):
                                          is_blocking=False)
                     self._run(self.k[f'prep_gray_roi_{kind}'], (width, ph), src_buf, gray_buf,
                               np.int32(ph), np.int32(width), np.int32(channels), np.int32(bgr_rev),
-                              np.int32(0), np.int32(0), np.int32(ph), np.int32(width))
+                              np.int32(0), np.int32(0), np.int32(ph), np.int32(width), pad=True)
                     self.cl.enqueue_fill_buffer(self.q, acc_b_buf, np.float32(0.0), iy0 * width * 16, bh * width * 16)
                     self.cl.enqueue_fill_buffer(self.q, acc_d_buf, np.float32(0.0), iy0 * width * 16, bh * width * 16)
                     for b_y0 in range(by0_l, by1_l, band_h):
@@ -751,14 +751,14 @@ class GpuGff(GpuBase):
                                 self._run(self.k[f'box3_h_slide_{kind}'], (hh_b, _cdiv(bw, _CHUNK)),
                                           src_buf, h4_buf, np.int32(ph), np.int32(width), np.int32(channels),
                                           np.int32(bgr_rev), np.int32(hy0_b), np.int32(bx0), np.int32(hh_b),
-                                          np.int32(bw), np.int32(rad_avg))
+                                          np.int32(bw), np.int32(rad_avg), pad=True)
                             self._run(self.k['box3_v_band'], (bw, _cdiv(bhb, _CHUNK)), h4_buf, base_band,
                                       np.int32(ph), np.int32(hy0_b), np.int32(b_y0), np.int32(bhb),
-                                      np.int32(bw), np.int32(rad_avg), inv_avg)
+                                      np.int32(bw), np.int32(rad_avg), inv_avg, pad=True)
                         else:
                             self._run(self.k[f'copy_base_roi_{kind}'], (bw, bhb), src_buf, base_band,
                                       np.int32(ph), np.int32(width), np.int32(channels), np.int32(bgr_rev),
-                                      np.int32(b_y0), np.int32(bx0), np.int32(bhb), np.int32(bw))
+                                      np.int32(b_y0), np.int32(bx0), np.int32(bhb), np.int32(bw), pad=True)
 
                         s1_y0, s1_y1 = _reflect101_span(b_y0, b_y1, _DEFAULT_R1, ph)
                         ab_y0, ab_y1 = max(ay0_l, s1_y0), min(ay1_l, s1_y1)
@@ -772,7 +772,7 @@ class GpuGff(GpuBase):
                                       lsize=local_128)
                             self._run(self.k['gf4_v_ab_band'], (aw, _cdiv(ab_h, _CHUNK)), h4_buf, ab_buf,
                                       np.int32(ph), np.int32(h4_y0), np.int32(ab_y0), np.int32(ab_h),
-                                      np.int32(aw), np.int32(_DEFAULT_R1), np.float32(_DEFAULT_EPS1))
+                                      np.int32(aw), np.int32(_DEFAULT_R1), np.float32(_DEFAULT_EPS1), pad=True)
                             self._run(self.k['gf2_h_scan'], (_round_up(bw, 128), ab_h), ab_buf, h2_buf,
                                       np.int32(width), np.int32(ax0), np.int32(ax1), np.int32(aw),
                                       np.int32(bx0), np.int32(bw), np.int32(ab_h), np.int32(_DEFAULT_R1),
@@ -780,7 +780,7 @@ class GpuGff(GpuBase):
                             self._run(self.k['gf2_v_accum_band'], (bw, _cdiv(bhb, _CHUNK)), h2_buf, gray_buf,
                                       base_band, acc_b_buf, np.int32(ph), np.int32(width), np.int32(ab_y0),
                                       np.int32(ab_y1), np.int32(b_y0), np.int32(bx0), np.int32(bhb),
-                                      np.int32(bw), np.int32(_DEFAULT_R1))
+                                      np.int32(bw), np.int32(_DEFAULT_R1), pad=True)
 
                         db_y0, db_y1 = max(b_y0, dy0_l), min(b_y1, dy1_l)
                         if db_y0 < db_y1:
@@ -972,7 +972,7 @@ class GpuGff(GpuBase):
                 self._run(self.k[f'prep_gray_roi_{kind}'], (gx1 - gx0, gy1 - gy0), src_buf, gray_buf,
                           np.int32(height), np.int32(width), np.int32(channels), np.int32(bgr_rev),
                           np.int32(gy0), np.int32(gx0), np.int32(gy1 - gy0), np.int32(gx1 - gx0),
-                          wait_for=wait_upload)
+                          wait_for=wait_upload, pad=True)
                 aw, bw, daw, dw = ax1 - ax0, bx1 - bx0, dax1 - dax0, dx1 - dx0
                 last_src_ev = None
 
@@ -991,17 +991,17 @@ class GpuGff(GpuBase):
                             self._run(self.k[f'box3_h_slide_{kind}'], (hh_b, _cdiv(bw, _CHUNK)),
                                       src_buf, h4_buf, np.int32(height), np.int32(width), np.int32(channels),
                                       np.int32(bgr_rev), np.int32(hy0_b), np.int32(bx0), np.int32(hh_b),
-                                      np.int32(bw), np.int32(rad_avg))
+                                      np.int32(bw), np.int32(rad_avg), pad=True)
                         last_src_ev = self._run(
                             self.k['box3_v_band'], (bw, _cdiv(bh, _CHUNK)), h4_buf, base_band,
                             np.int32(height), np.int32(hy0_b), np.int32(b_y0), np.int32(bh),
-                            np.int32(bw), np.int32(rad_avg), inv_avg,
+                            np.int32(bw), np.int32(rad_avg), inv_avg, pad=True,
                         )
                     else:
                         last_src_ev = self._run(
                             self.k[f'copy_base_roi_{kind}'], (bw, bh), src_buf, base_band,
                             np.int32(height), np.int32(width), np.int32(channels), np.int32(bgr_rev),
-                            np.int32(b_y0), np.int32(bx0), np.int32(bh), np.int32(bw),
+                            np.int32(b_y0), np.int32(bx0), np.int32(bh), np.int32(bw), pad=True,
                         )
 
                     s1_y0, s1_y1 = _reflect101_span(b_y0, b_y1, _DEFAULT_R1, height)
@@ -1015,14 +1015,14 @@ class GpuGff(GpuBase):
                                   np.int32(h4_h), np.int32(aw), np.int32(_DEFAULT_R1), np.int32(index), lsize=local_128)
                         self._run(self.k['gf4_v_ab_band'], (aw, _cdiv(ab_h, _CHUNK)), h4_buf, ab_buf,
                                   np.int32(height), np.int32(h4_y0), np.int32(ab_y0), np.int32(ab_h),
-                                  np.int32(aw), np.int32(_DEFAULT_R1), np.float32(_DEFAULT_EPS1))
+                                  np.int32(aw), np.int32(_DEFAULT_R1), np.float32(_DEFAULT_EPS1), pad=True)
                         self._run(self.k['gf2_h_scan'], (_round_up(bw, 128), ab_h), ab_buf, h2_buf,
                                   np.int32(width), np.int32(ax0), np.int32(ax1), np.int32(aw),
                                   np.int32(bx0), np.int32(bw), np.int32(ab_h), np.int32(_DEFAULT_R1), lsize=local_128)
                         self._run(self.k['gf2_v_accum_band'], (bw, _cdiv(bh, _CHUNK)), h2_buf, gray_buf,
                                   base_band, acc_b, np.int32(height), np.int32(width), np.int32(ab_y0),
                                   np.int32(ab_y1), np.int32(b_y0), np.int32(bx0), np.int32(bh),
-                                  np.int32(bw), np.int32(_DEFAULT_R1))
+                                  np.int32(bw), np.int32(_DEFAULT_R1), pad=True)
 
                     db_y0, db_y1 = max(b_y0, dy0), min(b_y1, dy1)
                     if db_y0 < db_y1:
@@ -1071,7 +1071,7 @@ class GpuGff(GpuBase):
             out = _gf_readback_output(
                 self, shape, n, out_dtype, out_itemsize, readback_bytes,
                 self.k['gff_reconstruct_u8' if is_u8_out else 'gff_reconstruct_f32'],
-                lambda k, c, sb, db, st, cnt: self._run(k, c, sb, acc_d, db, st, cnt),
+                lambda k, c, sb, db, st, cnt: self._run(k, c, sb, acc_d, db, st, cnt, pad=True),
                 acc_b, should_cancel, progress_callback, total_steps,
             )
             in_flight = False

@@ -1,5 +1,6 @@
 #include "alignment_kernels.hpp"
 #include "simd_dispatch.hpp"
+#include "thread_pool.hpp"
 #include "thread_scratch.hpp"
 
 #include <algorithm>
@@ -4185,6 +4186,140 @@ inline void score_block_flat_avx2(
     out_cnt = samples;
 }
 
+inline void score_block_separable_avx2(
+    const uint16_t* rb, int64_t ref_sy,
+    const uint16_t* bb, int64_t b_sy, int64_t h, int64_t w,
+    const float* xs, int64_t nxx, const float* ys, int64_t nyy,
+    float tx_k, float ty_k, float cx_k, float cy_k,
+    float p18_k, float p1c_k,
+    int64_t& out_sum, int64_t& out_sq, int64_t& out_cnt
+) {
+    const int32_t len_x = static_cast<int32_t>(w);
+    const int32_t len_y = static_cast<int32_t>(h);
+    const float wf = static_cast<float>(len_x);
+    const float hf = static_cast<float>(len_y);
+    const float wm1 = static_cast<float>(len_x - 1);
+    const float hm1 = static_cast<float>(len_y - 1);
+    const float u_clamp = wf - kAlignClampEdge;
+    const float v_clamp = hf - kAlignClampEdge;
+
+    alignas(32) int32_t vx_ix[256];
+    alignas(32) int32_t vx_w[256];
+    alignas(32) int32_t vx_col[256];
+    int64_t nvx = 0;
+    for (int64_t i = 0; i < nxx; ++i) {
+        const float u = ((xs[i] - cx_k) * p18_k) + tx_k;
+        if (!(u >= 0.0f && u < wf)) {
+            continue;
+        }
+        float uc = (u >= wm1) ? u_clamp : u;
+        if (uc < 0.0f) uc = 0.0f;
+        const int32_t uidx = static_cast<int32_t>(uc);
+        const uint32_t fx = static_cast<uint32_t>((uc - static_cast<float>(uidx)) * 256.0f);
+        const int32_t ix = uidx < 0 ? 0 : (uidx > len_x - 2 ? len_x - 2 : uidx);
+        vx_ix[nvx] = ix;
+        vx_w[nvx] = static_cast<int32_t>((256u - fx) | (fx << 16u));
+        vx_col[nvx] = static_cast<int32_t>(i);
+        ++nvx;
+    }
+    if (nvx == 0) {
+        out_sum = out_sq = out_cnt = 0;
+        return;
+    }
+    bool contiguous = true;
+    const int32_t col0 = vx_col[0];
+    for (int64_t m = 1; m < nvx; ++m) {
+        if (vx_col[m] != col0 + m) {
+            contiguous = false;
+            break;
+        }
+    }
+
+    const __m256i vi_bias = _mm256_set1_epi16(static_cast<int16_t>(0x8000));
+    const __m256i vi_unbias = _mm256_set1_epi32(1 << 23);
+    __m256i v_sum = _mm256_setzero_si256();
+    __m256i v_sq_even = _mm256_setzero_si256();
+    __m256i v_sq_odd = _mm256_setzero_si256();
+    int64_t tail_sum = 0, tail_sq = 0, valid_rows = 0;
+
+    for (int64_t j = 0; j < nyy; ++j) {
+        const float v = ((ys[j] - cy_k) * p1c_k) + ty_k;
+        if (!(v >= 0.0f && v < hf)) {
+            continue;
+        }
+        ++valid_rows;
+        float vc = (v >= hm1) ? v_clamp : v;
+        if (vc < 0.0f) vc = 0.0f;
+        const int32_t vidx = static_cast<int32_t>(vc);
+        const uint32_t fy = static_cast<uint32_t>((vc - static_cast<float>(vidx)) * 256.0f);
+        const int32_t iy = vidx < 0 ? 0 : (vidx > len_y - 1 ? len_y - 1 : vidx);
+        const int32_t jy = (vidx + 1) < 0 ? 0 : ((vidx + 1) > len_y - 1 ? len_y - 1 : (vidx + 1));
+        const uint16_t* br0 = bb + static_cast<int64_t>(iy) * b_sy;
+        const uint16_t* br1 = bb + static_cast<int64_t>(jy) * b_sy;
+        const uint16_t* rrow = rb + j * ref_sy;
+        const __m256i v_fy = _mm256_set1_epi32(static_cast<int32_t>(fy));
+
+        int64_t m = 0;
+        for (; m + 8 <= nvx; m += 8) {
+            const __m256i pair0 = _mm256_setr_epi32(
+                load_u16_pair(br0 + vx_ix[m + 0]), load_u16_pair(br0 + vx_ix[m + 1]),
+                load_u16_pair(br0 + vx_ix[m + 2]), load_u16_pair(br0 + vx_ix[m + 3]),
+                load_u16_pair(br0 + vx_ix[m + 4]), load_u16_pair(br0 + vx_ix[m + 5]),
+                load_u16_pair(br0 + vx_ix[m + 6]), load_u16_pair(br0 + vx_ix[m + 7]));
+            const __m256i pair1 = _mm256_setr_epi32(
+                load_u16_pair(br1 + vx_ix[m + 0]), load_u16_pair(br1 + vx_ix[m + 1]),
+                load_u16_pair(br1 + vx_ix[m + 2]), load_u16_pair(br1 + vx_ix[m + 3]),
+                load_u16_pair(br1 + vx_ix[m + 4]), load_u16_pair(br1 + vx_ix[m + 5]),
+                load_u16_pair(br1 + vx_ix[m + 6]), load_u16_pair(br1 + vx_ix[m + 7]));
+            const __m256i weights = _mm256_load_si256(reinterpret_cast<const __m256i*>(vx_w + m));
+            const __m256i top = _mm256_add_epi32(
+                _mm256_madd_epi16(_mm256_xor_si256(pair0, vi_bias), weights), vi_unbias);
+            const __m256i bot = _mm256_add_epi32(
+                _mm256_madd_epi16(_mm256_xor_si256(pair1, vi_bias), weights), vi_unbias);
+            const __m256i val = _mm256_srli_epi32(
+                _mm256_add_epi32(_mm256_slli_epi32(top, 8),
+                                 _mm256_mullo_epi32(_mm256_sub_epi32(bot, top), v_fy)), 16);
+            const __m256i vref = contiguous
+                ? _mm256_cvtepu16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(rrow + col0 + m)))
+                : _mm256_setr_epi32(
+                    static_cast<int32_t>(rrow[vx_col[m + 0]]), static_cast<int32_t>(rrow[vx_col[m + 1]]),
+                    static_cast<int32_t>(rrow[vx_col[m + 2]]), static_cast<int32_t>(rrow[vx_col[m + 3]]),
+                    static_cast<int32_t>(rrow[vx_col[m + 4]]), static_cast<int32_t>(rrow[vx_col[m + 5]]),
+                    static_cast<int32_t>(rrow[vx_col[m + 6]]), static_cast<int32_t>(rrow[vx_col[m + 7]]));
+            const __m256i diff = _mm256_sub_epi32(vref, val);
+            v_sum = _mm256_add_epi32(v_sum, diff);
+            const __m256i diff_odd = _mm256_srli_epi64(diff, 32);
+            v_sq_even = _mm256_add_epi64(v_sq_even, _mm256_mul_epi32(diff, diff));
+            v_sq_odd = _mm256_add_epi64(v_sq_odd, _mm256_mul_epi32(diff_odd, diff_odd));
+        }
+        const uint32_t gy = 256u - fy;
+        for (; m < nvx; ++m) {
+            const int32_t ix = vx_ix[m];
+            const uint32_t wv = static_cast<uint32_t>(vx_w[m]);
+            const uint32_t gx = wv & 0xffffu;
+            const uint32_t fx = wv >> 16u;
+            const uint32_t top = static_cast<uint32_t>(br0[ix]) * gx + static_cast<uint32_t>(br0[ix + 1]) * fx;
+            const uint32_t bot = static_cast<uint32_t>(br1[ix]) * gx + static_cast<uint32_t>(br1[ix + 1]) * fx;
+            const uint32_t val = (top * gy + bot * fy) >> 16u;
+            const int64_t diff = static_cast<int64_t>(rrow[vx_col[m]]) - static_cast<int64_t>(val);
+            tail_sum += diff;
+            tail_sq += diff * diff;
+        }
+    }
+
+    alignas(32) int32_t red_sum[8];
+    alignas(32) int64_t red_sq[4];
+    _mm256_store_si256(reinterpret_cast<__m256i*>(red_sum), v_sum);
+    _mm256_store_si256(reinterpret_cast<__m256i*>(red_sq), _mm256_add_epi64(v_sq_even, v_sq_odd));
+    int64_t total = tail_sum;
+    for (int i = 0; i < 8; ++i) {
+        total += red_sum[i];
+    }
+    out_sum = total;
+    out_sq = tail_sq + red_sq[0] + red_sq[1] + red_sq[2] + red_sq[3];
+    out_cnt = valid_rows * nvx;
+}
+
 }
 
 void align_score_chunk_packed_avx2(
@@ -4281,7 +4416,12 @@ void align_score_grid_4d_packed_avx2(
         }
 
         int64_t acc_sum = 0, acc_sq = 0, acc_cnt = 0;
-        if (grid.usable) {
+        if (grid.usable && p08_k == 0.0f && p0c_k == 0.0f && nxx <= 256) {
+            score_block_separable_avx2(
+                rb, ref_sy, bb, b_sy, h, w, xs, nxx, ys, nyy,
+                tx0, ty0, cx_k, cy_k, p18_k, p1c_k,
+                acc_sum, acc_sq, acc_cnt);
+        } else if (grid.usable) {
             score_block_flat_avx2(
                 grid, bb, b_sy, h, w,
                 tx0, ty0, cx_k, cy_k,
@@ -4310,6 +4450,106 @@ void align_score_grid_4d_packed_avx2(
     }
     out_best_k[slot] = best_k;
     out_best_sc[slot] = best_sc;
+}
+
+void align_score_grid_4d_parallel_avx2(
+    const uint16_t* rb, int64_t ref_sy,
+    const uint16_t* bb, int64_t b_sy, int64_t h, int64_t w,
+    const float* xs, int64_t nxx, const float* ys, int64_t nyy,
+    float tx0, float ty0,
+    const float* cx_tab, const float* cy_tab,
+    const float* p08b, int64_t p08_sy, int64_t p08_sx,
+    const float* p18b, int64_t p18_sy, int64_t p18_sx,
+    int64_t n0, int64_t n1, int64_t n2, int64_t n3,
+    int64_t k_start, int64_t k_stop, int num_threads,
+    int64_t* out_best_k, float* out_best_sc
+) {
+    (void)n3;
+    const int64_t total = k_stop - k_start;
+    if (total <= 0) {
+        *out_best_k = -1;
+        *out_best_sc = std::numeric_limits<float>::infinity();
+        return;
+    }
+    const float hf = static_cast<float>(h);
+    const float wf = static_cast<float>(w);
+    const float x_lo = xs[0], x_hi = xs[nxx - 1];
+    const float y_lo = ys[0], y_hi = ys[nyy - 1];
+    const FlatScoreGrid grid = make_flat_score_grid(rb, ref_sy, bb, b_sy, h, w, xs, nxx, ys, nyy);
+    const int max_workers = clamp_threads(num_threads, std::max<int64_t>(1, total / 16));
+    const int64_t band = std::max<int64_t>(16, total / std::max<int64_t>(1, static_cast<int64_t>(max_workers) * 4));
+    std::vector<int64_t> slot_k(static_cast<size_t>(max_workers), -1);
+    std::vector<float> slot_sc(static_cast<size_t>(max_workers), std::numeric_limits<float>::infinity());
+
+    parallel_bands_indexed(total, band, max_workers, [&](int slot, int64_t b0, int64_t b1) {
+        float best_sc = slot_sc[static_cast<size_t>(slot)];
+        int64_t best_k = slot_k[static_cast<size_t>(slot)];
+        for (int64_t k = k_start + b0; k < k_start + b1; ++k) {
+            int64_t rem = k;
+            const int64_t t0 = rem % n0;
+            rem /= n0;
+            const int64_t t1 = rem % n1;
+            rem /= n1;
+            const int64_t t2 = rem % n2;
+            const int64_t t3 = rem / n2;
+
+            const float cx_k = cx_tab[t0];
+            const float cy_k = cy_tab[t1];
+            const float p08_k = p08b[t3 * p08_sy + t2 * p08_sx];
+            const float p18_k = p18b[t3 * p18_sy + t2 * p18_sx];
+            if (!alignment_grid_overlaps(x_lo, x_hi, y_lo, y_hi, cx_k, cy_k, tx0, ty0,
+                                         p08_k, p18_k, wf, hf)) {
+                continue;
+            }
+            int64_t acc_sum = 0, acc_sq = 0, acc_cnt = 0;
+            if (grid.usable && p08_k == 0.0f && nxx <= 256) {
+                score_block_separable_avx2(
+                    rb, ref_sy, bb, b_sy, h, w, xs, nxx, ys, nyy,
+                    tx0, ty0, cx_k, cy_k, p18_k, p18_k,
+                    acc_sum, acc_sq, acc_cnt);
+            } else if (grid.usable) {
+                score_block_flat_avx2(
+                    grid, bb, b_sy, h, w,
+                    tx0, ty0, cx_k, cy_k,
+                    p08_k, p08_k, p18_k, p18_k,
+                    acc_sum, acc_sq, acc_cnt);
+            } else {
+                score_block_packed_avx2(
+                    rb, ref_sy, bb, b_sy, h, w, xs, nxx, ys, nyy,
+                    tx0, ty0, cx_k, cy_k,
+                    p08_k, p08_k, p18_k, p18_k,
+                    acc_sum, acc_sq, acc_cnt);
+            }
+            if (acc_cnt >= 2) {
+                const double denom = static_cast<double>(static_cast<float>(acc_cnt));
+                const float msq_f = static_cast<float>(static_cast<double>(acc_sq) / denom);
+                const float msu_f = static_cast<float>(static_cast<double>(acc_sum) / denom);
+                const float var_f = msq_f - (msu_f * msu_f);
+                if (var_f >= 0.0f) {
+                    const float sc = std::sqrt(var_f);
+                    if (sc < best_sc || (sc == best_sc && (best_k < 0 || k < best_k))) {
+                        best_sc = sc;
+                        best_k = k;
+                    }
+                }
+            }
+        }
+        slot_k[static_cast<size_t>(slot)] = best_k;
+        slot_sc[static_cast<size_t>(slot)] = best_sc;
+    });
+
+    float best_sc = std::numeric_limits<float>::infinity();
+    int64_t best_k = -1;
+    for (int s = 0; s < max_workers; ++s) {
+        const int64_t sk = slot_k[static_cast<size_t>(s)];
+        const float sc = slot_sc[static_cast<size_t>(s)];
+        if (sk >= 0 && (sc < best_sc || (sc == best_sc && (best_k < 0 || sk < best_k)))) {
+            best_sc = sc;
+            best_k = sk;
+        }
+    }
+    *out_best_k = best_k;
+    *out_best_sc = best_sc;
 }
 
 namespace {
@@ -6746,6 +6986,7 @@ void align_refine_dense_row_avx2(const uint16_t*, const uint16_t*, const uint16_
 void align_warp_alignment_row_avx2(const void*, int64_t, int64_t, bool, void*, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, bool, float, float, float, float, float, float, float) {}
 void align_score_chunk_packed_avx2(const uint16_t*, int64_t, const uint16_t*, int64_t, int64_t, int64_t, const float*, int64_t, const float*, int64_t, const float*, const float*, const float*, const float*, const float*, const float*, const float*, const float*, const int64_t*, int64_t, int64_t, int64_t*, int64_t*, int64_t*) {}
 void align_score_grid_4d_packed_avx2(const uint16_t*, int64_t, const uint16_t*, int64_t, int64_t, int64_t, const float*, int64_t, const float*, int64_t, float, float, const float*, const float*, const float*, int64_t, int64_t, const float*, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t*, float*, int64_t) {}
+void align_score_grid_4d_parallel_avx2(const uint16_t*, int64_t, const uint16_t*, int64_t, int64_t, int64_t, const float*, int64_t, const float*, int64_t, float, float, const float*, const float*, const float*, int64_t, int64_t, const float*, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int, int64_t*, float*) {}
 void resample_u16_vert_acc_row_avx2_fma(const uint16_t*, float*, int64_t, float) {}
 void resample_u16_horiz_rep_row_avx2_fma(const float*, float*, uint16_t*, int64_t, int64_t, const int32_t*, const float*, int64_t, int64_t, int64_t) {}
 void resample_u16_horiz_2tap_row_avx2_fma(const float*, uint16_t*, int64_t, const int32_t*, int64_t, const float*, int64_t) {}

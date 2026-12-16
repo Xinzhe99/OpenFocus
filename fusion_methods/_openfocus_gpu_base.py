@@ -1408,7 +1408,7 @@ def _admit_workspace(device, snapshot, host_budget, staging, need, largest, labe
 
 
 def _compute_ping_pong(device, count, need, upload_bytes, limit, host_budget,
-                       staging, source_peak, *, max_slots=6, enabled=True):
+                       staging, source_peak, *, max_slots=None, enabled=True):
     unified_memory = device.host_unified_memory
     prefetch_budget = host_budget - need if unified_memory else host_budget
     if not enabled:

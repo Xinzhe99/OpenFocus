@@ -154,6 +154,8 @@ if __name__ == "__main__":
     _instance_lock.setStaleLockTime(0)
     _deadline, _owns_instance = _time.monotonic() + 60, False
     while True:
+        if not _owns_instance and _instance_lock.tryLock(0):
+            _owns_instance = True
         probe = QLocalSocket()
         probe.connectToServer(_server_name)
         if probe.waitForConnected(200):
@@ -178,9 +180,6 @@ if __name__ == "__main__":
             sys.exit(0)
         if _owns_instance:
             break
-        if _instance_lock.tryLock(0):
-            _owns_instance = True
-            continue
         if _time.monotonic() >= _deadline:
             detail = "OpenFocus is still starting. Please try the import again."
             QMessageBox.warning(None, "OpenFocus",
@@ -1421,8 +1420,9 @@ class OpenFocus(QMainWindow):
 
         def worker():
             from core.multi_focus_fusion import ensure_neural_device_kind, ensure_openfocus_gpu_available
-            if probe_opencl:
-                ensure_openfocus_gpu_available()
+            if probe_opencl and ensure_openfocus_gpu_available():
+                from fusion_methods._openfocus_gpu import warm_programs
+                warm_programs()
             if probe_neural:
                 ensure_neural_device_kind()
 

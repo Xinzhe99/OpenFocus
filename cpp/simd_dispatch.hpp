@@ -321,6 +321,18 @@ void align_score_grid_4d_packed_avx2(
     int64_t k_start, int64_t k_stop,
     int64_t* out_best_k, float* out_best_sc, int64_t slot);
 
+void align_score_grid_4d_parallel_avx2(
+    const uint16_t* rb, int64_t ref_sy,
+    const uint16_t* bb, int64_t b_sy, int64_t h, int64_t w,
+    const float* xs, int64_t nxx, const float* ys, int64_t nyy,
+    float tx0, float ty0,
+    const float* cx_tab, const float* cy_tab,
+    const float* p08b, int64_t p08_sy, int64_t p08_sx,
+    const float* p18b, int64_t p18_sy, int64_t p18_sx,
+    int64_t n0, int64_t n1, int64_t n2, int64_t n3,
+    int64_t k_start, int64_t k_stop, int num_threads,
+    int64_t* out_best_k, float* out_best_sc);
+
 void resample_u16_vert_acc_row_avx2_fma(
     const uint16_t* sline, float* row_buf, int64_t sw, float wval);
 

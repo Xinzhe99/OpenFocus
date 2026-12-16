@@ -530,7 +530,7 @@ def _iter_active_merge_sources(frames, active, max_slots: int, prepare_fn, threa
     effective_slots = (0 if (job is not None and job.thread_count == 1) or thread_count == 1
                        else max(0, min(int(max_slots), total_frames - 1)))
     allow_omp = thread_count != 1 and (job is None or job.thread_count != 1)
-    workers = max(1, min(effective_slots, 3)) if effective_slots > 0 else 1
+    workers = max(1, min(effective_slots, max(3, (os.cpu_count() or 4) // 2))) if effective_slots > 0 else 1
 
     def prepare_bounded(_pos, idx: int, cancelled):
         if active[idx] and allow_omp and effective_slots > 0 and total_frames >= 2:

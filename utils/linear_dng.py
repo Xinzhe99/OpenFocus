@@ -13,7 +13,10 @@ import struct
 import cv2
 import numpy as np
 from PIL import Image
-import rawpy
+try:
+    import rawpy
+except ImportError:
+    rawpy = None
 import tifffile
 
 from core.resource_policy import require_memory
@@ -70,6 +73,11 @@ class _DirectLinearDNGInfo:
 def _ensure(cond, msg):
     if not cond:
         raise ValueError(msg)
+
+
+def _require_rawpy():
+    if rawpy is None:
+        raise ImportError("Camera RAW support is unavailable: rawpy (LibRaw) is not installed")
 
 
 def _check_cancel(should_cancel, exc_factory):
@@ -609,6 +617,7 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
     )
     fallback_cfg = (develop_settings.normalized() if isinstance(develop_settings, RawDevelopSettings)
                     else load_raw_develop_settings())
+    _require_rawpy()
     try:
         with open_raw_with_dng_fallback(path, fallback_cfg, rawpy_module=rawpy, should_cancel=should_cancel) as (raw, opened_path):
             from core.resource_policy import raw_decode_bytes, raw_sensor_shape
@@ -992,6 +1001,7 @@ def convert_raw_to_dng(path, source, *, should_cancel=None):
     """Export CFA samples losslessly, or preserve an existing DNG verbatim."""
     from core.registration import RegistrationCancelled
     from utils.logging_setup import log_action, log_operation
+    _require_rawpy()
     if os.path.exists(path) and os.path.samefile(path, source):
         raise ValueError('DNG destination must differ from its source')
     st = os.stat(source)

@@ -281,9 +281,9 @@ __kernel void activity(__global const ushort *gray, __global const ushort *fine,
 
 #define DEFINE_MERGE(NAME, IMG_T, DEPTH_T, CHECK_BOUNDS, BGR_REV) \
 __kernel void NAME(__global ushort *acc, __global const IMG_T *img, \
-                   __global const DEPTH_T *depth, const int width, const int channels, \
+                   __global const DEPTH_T *depth, const ulong n_pixels, const int channels, \
                    const int step, const int index, const int scale, const int first) { \
-    size_t pixel = get_global_id(0); \
+    size_t pixel = get_global_id(0); if (pixel >= n_pixels) return; \
     int weight = 1024; \
     if (!first) { \
         long code = (long)depth[pixel]; \
@@ -705,31 +705,19 @@ class Merge:
                 wait_upload = None
             height, width = self._merge_shape[:2]
             channels = 1 if image.ndim == 2 else image.shape[2]
-            img_buf = src_buf
+            step = 65535 // max(1, count - 1)
+            img_buf, event = src_buf, None
             if self.device_ingest is not None:
-                chain = self.device_ingest.chain
-                chain.note_frame_upload()
-                chain.ingest_to_device_buffer(
-                    self.queue, src_buf, self._device_work,
-                    src_shape=(image.shape[0], image.shape[1], channels),
-                    dst_shape=(height, width), src_dtype=image.dtype,
-                    matrix=self.device_ingest.matrix(index), gain=self.device_ingest.gain(index),
-                    interpolation=self.device_ingest.interpolation, wait_for=wait_upload)
-                if (self._device_base is not None and self.device_epilogue is not None
-                        and self.device_epilogue.base_frame_index == index):
-                    chain.downsample_base_on_device(
-                        self.queue, self._device_work, self._device_base, height, width,
-                        channels, scale=self.device_epilogue.base_scale, value_scale=255.0)
-                chain.pack_to_codes(self.queue, self._device_work, self._device_codes,
-                                    pixels=height * width, channels=channels,
-                                    dtype=np.uint8 if is_u8 else np.uint16, reverse=bgr_rev)
-                img_buf = self._device_codes
-                kern = getattr(self, kern_table[0 if is_u8 else 1])
-            event = _enqueue_kernel(
-                kern, self.queue, (height * width,), None, self._merge_acc, img_buf, self._merge_depth,
-                np.int32(width), np.int32(channels), np.int32(65535 // max(1, count - 1)),
-                np.int32(index), np.int32(scale), np.int32(index == 0), wait_for=wait_upload,
-            )
+                from fusion_methods._openfocus_gpu_lanczos import merge_device_ingest_frame
+                event = merge_device_ingest_frame(
+                    self, src_buf, image, index, step, scale, bgr_rev, is_u8, wait_upload)
+                if event is None:
+                    img_buf, kern = self._device_codes, getattr(self, kern_table[0 if is_u8 else 1])
+            if event is None:
+                event = _enqueue_kernel(
+                    kern, self.queue, (height * width,), None, self._merge_acc, img_buf, self._merge_depth,
+                    np.uint64(height * width), np.int32(channels), np.int32(step),
+                    np.int32(index), np.int32(scale), np.int32(index == 0), wait_for=wait_upload, pad=True)
             if ping_pong and event is not None and hasattr(event, 'wait'):
                 if hasattr(self.queue, 'flush'):
                     self.queue.flush()
@@ -877,9 +865,9 @@ class Merge:
             ab = cl.Buffer(self.context, mf.READ_WRITE | mf.COPY_HOST_PTR, hostbuf=acc)
             ib = cl.Buffer(self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=img)
             db = cl.Buffer(self.context, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=dep)
-            self.kernel(self.queue, (depth.size,), None, ab, ib, db, np.int32(depth.shape[1]),
-                        np.int32(1 if image.ndim == 2 else image.shape[2]),
-                        np.int32(step), np.int32(index), np.int32(scale), np.int32(first))
+            _enqueue_kernel(self.kernel, self.queue, (depth.size,), None, ab, ib, db, np.uint64(depth.size),
+                            np.int32(1 if image.ndim == 2 else image.shape[2]),
+                            np.int32(step), np.int32(index), np.int32(scale), np.int32(first), pad=True)
             result = np.empty_like(acc)
             cl.enqueue_copy(self.queue, result, ab, is_blocking=True)
         except Exception as exc:
