@@ -612,14 +612,14 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 ratio = np.minimum(current / score[rows], np.float32(1.0))
                 square = ratio * ratio
                 fourth = square * square
-                decay = np.where(score[rows] > current, fourth * fourth, np.float32(1.0))
+                decay = np.where(score[rows] > current, fourth * fourth * fourth, np.float32(1.0))
                 weights *= decay
                 values *= decay[:, :, None] if frame.ndim == 3 else decay
                 np.maximum(current, score[rows], out=current)
                 ratio = score[rows] / current
                 square = ratio * ratio
                 fourth = square * square
-                weight = fourth * fourth
+                weight = fourth * fourth * fourth
                 weights += weight
                 values += (weight[:, :, None] if frame.ndim == 3 else weight) * frame[rows]
 

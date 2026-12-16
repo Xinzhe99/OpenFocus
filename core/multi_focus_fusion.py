@@ -1048,9 +1048,9 @@ class MultiFocusFusion:
         cached_preparation, cached_gains, native_sources, native_cache, reuse_native, preparation_options = self._lookup_prepared_cache(
             input_source, identity_sources, h, w, img_resize, processed_reference, tile_raw_exposure, should_cancel)
         streaming_gains = getattr(streaming_ingest, 'exposure_gains', None)
-        deferred_exposure = streaming_gains is None and (tile_raw_exposure or (
-            (not streaming_sources or native_neural_tiles) and tiling and isinstance(input_source, list)
-            and not resize_for_tiles and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c'))))
+        deferred_exposure = streaming_gains is None and not getattr(streaming_ingest, 'handles_exposure', False) and (
+            tile_raw_exposure or (not streaming_sources or native_neural_tiles) and tiling and isinstance(input_source, list)
+            and not resize_for_tiles and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')))
         native_u16_algo = self.algorithm in _NATIVE_U16_ALGOS and img_resize is None and all(f.dtype in (np.uint8, np.uint16, np.float32) for f in input_source)
         native_u16_backend = native_codes or (native_u16_algo and not self.exposure_match)
         normalize_sources = not deferred_exposure and not native_u16_backend and has_uint16
@@ -1110,7 +1110,7 @@ class MultiFocusFusion:
             # cached frames under reuse_only instead of building a whole-stack copy.
             reuse_only = True
         exposure_gains_ = streaming_gains if streaming_gains is not None else (cached_gains if reuse_preparation else None)
-        if not reuse_preparation and self.exposure_match and streaming_gains is None:
+        if not reuse_preparation and self.exposure_match and streaming_gains is None and not getattr(streaming_ingest, 'handles_exposure', False):
             input_source, exposure_gains_ = self._apply_lease_exposure(
                 input_source, native_codes=native_codes, streaming_sources=streaming_sources,
                 deferred_exposure=deferred_exposure, native_u16_backend=native_u16_backend,

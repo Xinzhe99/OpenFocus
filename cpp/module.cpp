@@ -920,7 +920,7 @@ void of_pyr_level0_merge_from_raw_py(ConstAnyCpuArray coarse, ConstAnyCpuArray s
                                      ConstU16_2D weight, AnyCpuArray accumulator, U16_2D best,
                                      nb::object winner_obj, AnyCpuArray scratch,
                                      float factor, bool first, uint16_t index,
-                                     int64_t start, int64_t stop) {
+                                     int64_t start, int64_t stop, int noise_floor = 0) {
     if (weight.stride(1) != 1 || best.stride(1) != 1) {
         throw std::invalid_argument("weight and best must have unit x-stride");
     }
@@ -942,7 +942,7 @@ void of_pyr_level0_merge_from_raw_py(ConstAnyCpuArray coarse, ConstAnyCpuArray s
     const auto scv = make_array_view(scratch);
     nb::gil_scoped_release release;
     openfocus::of_pyr_level0_merge_from_raw_cpp(
-        cv, sv, wv, av, bv, win_ptr, win_sy, scv, factor, first, index, start, stop);
+        cv, sv, wv, av, bv, win_ptr, win_sy, scv, factor, first, index, start, stop, noise_floor);
 }
 
 void of_pyr_detail_weight_f32_py(ConstAnyCpuArray coarse, AnyCpuArray target,
@@ -961,7 +961,7 @@ void of_pyr_detail_weight_f32_py(ConstAnyCpuArray coarse, AnyCpuArray target,
 
 void of_pyr_merge_f32_py(ConstAnyCpuArray detail, ConstU16_2D weight, AnyCpuArray accumulator,
                          U16_2D best, nb::object winner_obj, bool first, uint16_t index,
-                         int64_t start, int64_t stop) {
+                         int64_t start, int64_t stop, int noise_floor = 0) {
     if (weight.stride(1) != 1 || best.stride(1) != 1) {
         throw std::invalid_argument("weight and best must have unit x-stride");
     }
@@ -980,7 +980,7 @@ void of_pyr_merge_f32_py(ConstAnyCpuArray detail, ConstU16_2D weight, AnyCpuArra
     const auto av = make_array_view(accumulator);
     const auto bv = make_array_view(best);
     nb::gil_scoped_release release;
-    openfocus::of_pyr_merge_f32_cpp(dv, wv, av, bv, win_ptr, win_sy, first, index, start, stop);
+    openfocus::of_pyr_merge_f32_cpp(dv, wv, av, bv, win_ptr, win_sy, first, index, start, stop, noise_floor);
 }
 
 void of_pyr_merge_soft_f32_py(ConstAnyCpuArray detail, ConstU16_2D weight, AnyCpuArray accumulator,
@@ -1060,7 +1060,8 @@ void of_pyr_process_level0_raw_py(
     uint32_t q,
     uint32_t t,
     int64_t filter_count,
-    int num_threads
+    int num_threads,
+    int noise_floor = 0
 ) {
     if (best0.stride(1) != 1) {
         throw std::invalid_argument("best0 must have unit x-stride");
@@ -1097,7 +1098,7 @@ void of_pyr_process_level0_raw_py(
     nb::gil_scoped_release release;
     openfocus::of_pyr_process_level0_raw_cpp(
         sv, cv, av, bv, wv_ptr, win_ptr, win_sy, sp_ptr, sp_stride,
-        factor, first, index, q, t, filter_count, num_threads);
+        factor, first, index, q, t, filter_count, num_threads, noise_floor);
 }
 
 void of_pyr_process_level_f32_py(
@@ -1113,7 +1114,8 @@ void of_pyr_process_level_f32_py(
     uint32_t q,
     uint32_t t,
     int64_t filter_count,
-    int num_threads
+    int num_threads,
+    int noise_floor = 0
 ) {
     if (best.stride(1) != 1) {
         throw std::invalid_argument("best must have unit x-stride");
@@ -1150,7 +1152,7 @@ void of_pyr_process_level_f32_py(
     nb::gil_scoped_release release;
     openfocus::of_pyr_process_level_f32_cpp(
         fv, cv, av, bv, wv_ptr, win_ptr, win_sy, sp_ptr, sp_stride,
-        first, index, q, t, filter_count, num_threads);
+        first, index, q, t, filter_count, num_threads, noise_floor);
 }
 
 void of_pyr_reconstruct_level_f32_py(
@@ -2213,6 +2215,7 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_pyr_down_from_raw", &of_pyr_down_from_raw_py);
     m.def("of_pyr_down_f32", &of_pyr_down_f32_py);
     m.def("of_pyr_level0_weights_from_raw", &of_pyr_level0_weights_from_raw_py);
+    m.attr("OF_PYR_HAS_NOISE_FLOOR") = true;
     m.def(
         "of_pyr_level0_merge_from_raw",
         &of_pyr_level0_merge_from_raw_py,
@@ -2227,7 +2230,8 @@ NB_MODULE(_openfocus_native, m) {
         nb::arg("first"),
         nb::arg("index"),
         nb::arg("start"),
-        nb::arg("stop")
+        nb::arg("stop"),
+        nb::arg("noise_floor") = 0
     );
     m.def("of_pyr_detail_weight_f32", &of_pyr_detail_weight_f32_py);
     m.def(
@@ -2241,7 +2245,8 @@ NB_MODULE(_openfocus_native, m) {
         nb::arg("first"),
         nb::arg("index"),
         nb::arg("start"),
-        nb::arg("stop")
+        nb::arg("stop"),
+        nb::arg("noise_floor") = 0
     );
     m.def(
         "of_pyr_merge_soft_f32",
@@ -2281,7 +2286,8 @@ NB_MODULE(_openfocus_native, m) {
         nb::arg("q"),
         nb::arg("t"),
         nb::arg("filter_count"),
-        nb::arg("num_threads") = 1
+        nb::arg("num_threads") = 1,
+        nb::arg("noise_floor") = 0
     );
     m.def(
         "of_pyr_process_level_f32",
@@ -2298,7 +2304,8 @@ NB_MODULE(_openfocus_native, m) {
         nb::arg("q"),
         nb::arg("t"),
         nb::arg("filter_count"),
-        nb::arg("num_threads") = 1
+        nb::arg("num_threads") = 1,
+        nb::arg("noise_floor") = 0
     );
     m.def(
         "of_pyr_reconstruct_level_f32",

@@ -46,7 +46,8 @@ void of_pyr_level0_merge_from_raw_cpp(
     bool first,
     uint16_t index,
     int64_t start,
-    int64_t stop
+    int64_t stop,
+    int noise_floor = 0
 );
 
 void of_pyr_detail_weight_f32_cpp(
@@ -68,7 +69,8 @@ void of_pyr_merge_f32_cpp(
     bool first,
     uint16_t index,
     int64_t start,
-    int64_t stop
+    int64_t stop,
+    int noise_floor = 0
 );
 
 void of_pyr_merge_soft_f32_cpp(
@@ -122,7 +124,8 @@ void of_pyr_process_level0_raw_cpp(
     uint32_t q,
     uint32_t t,
     int64_t filter_count,
-    int num_threads
+    int num_threads,
+    int noise_floor = 0
 );
 
 void of_pyr_process_level_f32_cpp(
@@ -140,7 +143,8 @@ void of_pyr_process_level_f32_cpp(
     uint32_t q,
     uint32_t t,
     int64_t filter_count,
-    int num_threads
+    int num_threads,
+    int noise_floor = 0
 );
 
 void of_pyr_reconstruct_level_f32_cpp(

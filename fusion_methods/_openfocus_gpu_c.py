@@ -266,22 +266,35 @@ __kernel void c_weight_packed(__global const uchar* src, __global const float* c
 __kernel void c_merge_packed(__global const uchar* src, __global const float* coarse,
                              __global const ushort* weight, __global float* acc, __global ushort* best,
                              __global ushort* winner, const int index, const float factor, const int u8,
-                             const int reverse, const int W, const int H, const int SW, const int SH, const int C) {
+                             const int reverse, const int W, const int H, const int SW, const int SH, const int C,
+                             const int noise_floor) {
     int x = get_global_id(0), y = get_global_id(1);
     if (weight) {
         // Filtered score rejects most pixels, so keep the direct per-pixel form
         // with its early exit instead of paying a tile fill for everyone.
         if (x >= W || y >= H) return;
         int k = y * W + x;
-        ushort score = weight[k];
-        if (index != 0 && score <= best[k]) return;
+        ushort score = weight[k], prev = best[k];
+        int soft = (noise_floor > 0 && index != 0 && prev <= (ushort)noise_floor && score <= (ushort)noise_floor
+                    && (uint)score * 3u >= (uint)prev * 2u && (uint)prev * 3u >= (uint)score * 2u);
+        if (index != 0 && !soft && score <= prev) return;
         C_SETUP_TAPS(x, y, SW, SH)
         float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH);
-        best[k] = score;
-        if (winner) winner[k] = (ushort)index;
-        for (int c = 0; c < C; c++) {
-            float lo = c_up_2d_direct(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-            acc[k * C + c] = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
+        if (soft) {
+            float inv = 1.0f / (float)(index + 1);
+            if (score > prev) { best[k] = score; if (winner) winner[k] = (ushort)index; }
+            for (int c = 0; c < C; c++) {
+                float lo = c_up_2d_direct(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
+                float d = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
+                acc[k * C + c] += (d - acc[k * C + c]) * inv;
+            }
+        } else {
+            best[k] = score;
+            if (winner) winner[k] = (ushort)index;
+            for (int c = 0; c < C; c++) {
+                float lo = c_up_2d_direct(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
+                acc[k * C + c] = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
+            }
         }
         return;
     }
@@ -302,22 +315,34 @@ __kernel void c_merge_packed(__global const uchar* src, __global const float* co
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    ushort score = 0;
+    ushort score = 0, prev = 0;
+    int soft = 0;
     if (active) {
         score = c_weight(st, x, y, W, H, C);
-        skip = index != 0 && score <= best[k];
+        prev = best[k];
+        soft = noise_floor > 0 && index != 0 && prev <= (ushort)noise_floor && score <= (ushort)noise_floor
+               && (uint)score * 3u >= (uint)prev * 2u && (uint)prev * 3u >= (uint)score * 2u;
+        skip = index != 0 && !soft && score <= prev;
     }
+    float inv = 1.0f / (float)(index + 1);
     if (active && !skip) {
-        best[k] = score;
-        if (winner) winner[k] = (ushort)index;
-        for (int c = 0; c < colors; c++) acc[k * C + c] = detail[c];
+        if (soft) {
+            if (score > prev) { best[k] = score; if (winner) winner[k] = (ushort)index; }
+            for (int c = 0; c < colors; c++) acc[k * C + c] += (detail[c] - acc[k * C + c]) * inv;
+        } else {
+            best[k] = score;
+            if (winner) winner[k] = (ushort)index;
+            for (int c = 0; c < colors; c++) acc[k * C + c] = detail[c];
+        }
     }
     for (int c = colors; c < C; c++) {
         c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
         barrier(CLK_LOCAL_MEM_FENCE);
         if (active && !skip) {
             float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
-            acc[k * C + c] = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
+            float d = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
+            if (soft) acc[k * C + c] += (d - acc[k * C + c]) * inv;
+            else acc[k * C + c] = d;
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
@@ -537,6 +562,7 @@ _CACHE = ModuleProgramCache(
 _get_or_build_program = _CACHE.get_or_build
 _invalidate_program_cache = _CACHE.invalidate
 _UP_TILE = (32, 8)
+_L0_NOISE_FLOOR = 640
 
 
 class GpuC(GpuBase):
@@ -876,6 +902,7 @@ class GpuC(GpuBase):
                             src_done_event = last_event = self._run_tiled(
                                 self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, weight, accumulators[0],
                                 maxima[0], winner, np.int32(index), *packing, *up_dims,
+                                np.int32(_L0_NOISE_FLOOR),
                             )
                             coarsest_w_src = weight
                         else:
@@ -884,6 +911,7 @@ class GpuC(GpuBase):
                             src_done_event = last_event = self._run_tiled(
                                 self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, None, accumulators[0],
                                 maxima[0], winner, np.int32(index), *packing, *up_dims,
+                                np.int32(_L0_NOISE_FLOOR),
                             )
                             coarsest_w_src = last_w_buf
                     elif level >= _SOFT_MERGE_LEVEL:

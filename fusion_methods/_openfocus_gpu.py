@@ -203,11 +203,11 @@ def _gf_readback_output(gpu, shape, n, out_dtype, out_itemsize, readback_bytes,
     return out
 
 
-def _run_transpose(q, kernel, tiled, src, dst, w, h):
+def _run_transpose(q, kernel, tiled, src, dst, w, h, wait_for=None):
     if tiled:
-        kernel(q, (((w + 15) // 16) * 16, ((h + 15) // 16) * 16), (16, 16), src, dst, np.int32(w), np.int32(h))
+        kernel(q, (((w + 15) // 16) * 16, ((h + 15) // 16) * 16), (16, 16), src, dst, np.int32(w), np.int32(h), wait_for=wait_for)
     else:
-        kernel(q, (w, h), None, src, dst, np.int32(w), np.int32(h))
+        kernel(q, (w, h), None, src, dst, np.int32(w), np.int32(h), wait_for=wait_for)
 
 
 def _direct_output_target(target, dtype, shape):
@@ -1028,8 +1028,8 @@ class _Filter:
         self.kernels = kernels if kernels is not None else {n: cl.Kernel(prg, n) for n in _FILTER_KERNEL_NAMES}
         self._bufs, self._tiled_transpose = {}, tiled_transpose
 
-    def _transpose(self, src_buf, dst_buf, w, h):
-        _run_transpose(self.q, self.kernels['transpose_u16'], self._tiled_transpose, src_buf, dst_buf, w, h)
+    def _transpose(self, src_buf, dst_buf, w, h, wait_for=None):
+        _run_transpose(self.q, self.kernels['transpose_u16'], self._tiled_transpose, src_buf, dst_buf, w, h, wait_for=wait_for)
 
     def _bufs_for(self, h, w, guided):
         key = (h, w, guided)
@@ -1044,16 +1044,16 @@ class _Filter:
         self.cl.enqueue_copy(self.q, out, buf, is_blocking=True)
         return out
 
-    def run_buf(self, src_buf, out_buf, h, w, radius):
+    def run_buf(self, src_buf, out_buf, h, w, radius, *, wait_for=None):
         from fusion_methods.openfocus_depth import _weight
         if radius == 0:
             if src_buf is not out_buf:
-                self.cl.enqueue_copy(self.q, out_buf, src_buf)
+                self.cl.enqueue_copy(self.q, out_buf, src_buf, wait_for=wait_for)
             return
         q = int(_weight(radius))
         t = (4096 - q) >> 1
         ta, tb, first = self._bufs_for(h, w, False)
-        self._transpose(src_buf, ta, w, h)
+        self._transpose(src_buf, ta, w, h, wait_for=wait_for)
         _enqueue_kernel(self.kernels['filt'], self.q, (h,), None, ta, tb, first, np.int32(w), np.int32(h), np.int32(max(1, min(int(radius), w))), np.uint32(q), np.uint32(t), pad=True)
         self._transpose(tb, ta, h, w)
         _enqueue_kernel(self.kernels['filt'], self.q, (w,), None, ta, out_buf, first, np.int32(h), np.int32(w), np.int32(max(1, min(int(radius), h))), np.uint32(q), np.uint32(t), pad=True)
@@ -1318,10 +1318,8 @@ class _GpuB:
                 )
                 cancel()
                 if prepared[0] == 'half':
-                    for ev in (wait_upload or ()):
-                        _wait_event(ev, cancel)
                     self.gpu.used = True
-                    self.filt.run_buf(gray_buf, fine_buf, oh, ow, fine_r)
+                    self.filt.run_buf(gray_buf, fine_buf, oh, ow, fine_r, wait_for=wait_upload)
                     cancel()
                     _enqueue_kernel(self.kernels['activity'], self.q, (m,), None, gray_buf, fine_buf, act_raw_buf, np.int32(m), pad=True)
                 else:

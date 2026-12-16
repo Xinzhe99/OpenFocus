@@ -2370,21 +2370,19 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     map_sx = scale_x if use_proxy_dims else 1.0
     map_sy = scale_y if use_proxy_dims else 1.0
 
-    def _record(idx, tr):
+    def _record(idx, tr, mean=None):
         transforms[idx] = tr
-        if on_frame_solved is not None: on_frame_solved(idx, tr)
-    def _identity_source(index, identity, reference):
-        _record(index, AlignmentTransform(
-            index, _IDENTITY_F8, _IDENTITY_F8, identity, reference, 0, '',
-        ))
+        if on_frame_solved is not None: on_frame_solved(idx, tr, mean)
+    def _identity_source(index, identity, reference, mean=None):
+        _record(index, AlignmentTransform(index, _IDENTITY_F8, _IDENTITY_F8, identity, reference, 0, ''), mean)
 
     def _choose_anchor(index, identity, gray, curr_pyr):
         """Open the chain at the reference frame's coordinate origin."""
         nonlocal anchor_source, previous, previous_index, prev_pyr
         anchor_source, previous, previous_index, prev_pyr = index, gray, index, curr_pyr
-        _identity_source(index, identity, index)
+        _identity_source(index, identity, index, None if on_frame_solved is None else (float(curr_pyr[-1].mean()) if curr_pyr else float(gray.mean())) / 256.0)
 
-    def _solve(index, identity, gray, curr_pyr):
+    def _solve(index, identity, gray, curr_pyr, mean=None):
         nonlocal previous, anchor, prev_pyr, anchor_pyr, prev_uniform
         pair = np.array(_IDENTITY_F8, np.float32)
         rounds, failure = 0, ''
@@ -2418,7 +2416,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         _record(index, AlignmentTransform(
             index, tuple(float(v) for v in total), tuple(float(v) for v in pair),
             identity, previous_index, rounds, failure,
-        ))
+        ), mean)
         if index == order[-1]:
             previous = anchor = prev_pyr = anchor_pyr = None
             return
@@ -2431,13 +2429,14 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         for done, index in enumerate(order):
             _check_cancel(should_cancel)
             identity, gray, uniform, curr_pyr = next(prepared_stream)
+            mean = None if on_frame_solved is None else (float(curr_pyr[-1].mean()) if curr_pyr else float(gray.mean())) / 256.0
             if has_right_chain and index == ref + 1 and not ref_uniform:
                 previous, previous_index, prev_pyr = anchor, ref, anchor_pyr
                 anchor = anchor_pyr = None
             if uniform and index != ref:
                 # A bounded gray plane supplies no relative motion: it keeps an
                 # identity slot and the chain passes through it unchanged.
-                _identity_source(index, identity, previous_index)
+                _identity_source(index, identity, previous_index, mean)
                 del gray, curr_pyr
                 if progress_callback is not None:
                     progress_callback(done + 1, len(sources))
@@ -2451,7 +2450,7 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                 if progress_callback is not None:
                     progress_callback(done + 1, len(sources))
                 continue
-            _solve(index, identity, gray, curr_pyr)
+            _solve(index, identity, gray, curr_pyr, mean)
             previous_index = index
             del gray, curr_pyr
             if progress_callback is not None:

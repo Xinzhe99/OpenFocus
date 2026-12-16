@@ -92,8 +92,8 @@ def test_stream_align_and_fuse_matches_two_pass(algorithm, monkeypatch):
 
     assert plan is not None and len(plan.transforms) == len(frames)
     assert stream_out.shape == two_out.shape
-    # Interior (away from the auto_crop border) matches closely
-    interior_s = stream_out[24:-24, 24:-24].astype(np.int16)
-    interior_t = two_out[24:-24, 24:-24].astype(np.int16)
+    # Interior (away from the auto_crop border & radius-8 IIR filter support) matches closely
+    interior_s = stream_out[32:-32, 32:-32].astype(np.int16)
+    interior_t = two_out[32:-32, 32:-32].astype(np.int16)
     mean_abs = float(np.mean(np.abs(interior_s - interior_t)))
     assert mean_abs <= 1.5, f'{algorithm} interior mean|diff|={mean_abs:.2f}'
