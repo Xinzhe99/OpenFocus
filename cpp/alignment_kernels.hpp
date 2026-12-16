@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <tuple>
+#include <utility>
 
 namespace openfocus {
 
@@ -136,6 +137,18 @@ void of_align_score_grid_4d_slice_cpp(
     int64_t n0, int64_t n1, int64_t n2, int64_t n3,
     int64_t k_start, int64_t k_stop,
     int64_t* out_best_k, float* out_best_sc, int64_t slot
+);
+
+std::pair<int64_t, float> of_align_score_grid_4d_parallel_cpp(
+    const ArrayView& ref,
+    const ArrayView& img_b,
+    const float* xs, int64_t nxx,
+    const float* ys, int64_t nyy,
+    float tx0, float ty0,
+    const float* cx_tab, const float* cy_tab,
+    const ArrayView& p08_tab, const ArrayView& p18_tab,
+    int64_t n0, int64_t n1, int64_t n2, int64_t n3,
+    int64_t k_start, int64_t k_stop, int num_threads
 );
 
 bool of_align_perspective_has_rounding_edge_cpp(

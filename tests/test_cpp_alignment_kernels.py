@@ -342,3 +342,52 @@ def test_alignment_kernels_available_false_and_numpy_fallback_on_llvmlite_oserro
         out = ImageRegistration('openfocus', defer_warps=True).process([f0, f1], thread_count=1)
         assert len(out) == 2
     """)
+
+
+def test_score_grid_4d_parallel_matches_slice_and_tie_breaks():
+    if not ak.has_grid_4d_parallel():
+        pytest.skip("Native 4D parallel grid scoring unavailable")
+    rng = np.random.default_rng(23)
+    ref = rng.integers(0, 65536, (96, 112), dtype=np.uint16)
+    img_b = rng.integers(0, 65536, (96, 128), dtype=np.uint16)[:, :112]
+    xs = np.arange(4.0, 108.0, 4.0, dtype=np.float32)
+    ys = np.arange(4.0, 92.0, 4.0, dtype=np.float32)
+    n0, n1, n2, n3 = 5, 5, 3, 3
+    total = n0 * n1 * n2 * n3  # 225
+    # Near-identity tables: every candidate's transformed sample box overlaps
+    # the 96x112 grid, so all 225 slots contribute a score.
+    cx_tab = np.linspace(54.0, 58.0, n0, dtype=np.float32)
+    cy_tab = np.linspace(46.0, 50.0, n1, dtype=np.float32)
+    p08_tab = np.linspace(-0.01, 0.01, n2 * n3, dtype=np.float32).reshape(n3, n2)
+    p18_tab = np.linspace(0.995, 1.005, n2 * n3, dtype=np.float32).reshape(n3, n2)
+    tx0, ty0 = np.float32(0.5), np.float32(-0.5)
+
+    def score(ref_img, b_img, k_start, k_stop, threads):
+        return ak.score_grid_4d_parallel(
+            ref_img, b_img, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_tab, p18_tab,
+            n0, n1, n2, n3, k_start, k_stop, threads)
+
+    out_k = np.empty(1, dtype=np.int64)
+    out_sc = np.empty(1, dtype=np.float32)
+    ak.score_grid_4d_slice(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab,
+                           p08_tab, p18_tab, n0, n1, n2, n3, 0, total,
+                           out_k, out_sc, 0)
+    slice_k, slice_sc = int(out_k[0]), out_sc[0]
+    assert slice_k >= 0
+    for threads in (1, 2, 4, 8):
+        par = score(ref, img_b, 0, total, threads)
+        assert par is not None
+        assert int(par[0]) == slice_k, (threads, par, slice_k)
+        assert np.float32(par[1]) == slice_sc, (threads, par, slice_sc)
+
+    # Uniform image: every overlapping candidate scores exactly 0.0, so the
+    # winner must be the lowest k deterministically, whatever the thread count.
+    flat = np.full((96, 112), 1024, dtype=np.uint16)
+    for threads in (1, 4, 8):
+        par = score(flat, flat, 0, total, threads)
+        assert par is not None
+        assert int(par[0]) == 0 and np.float32(par[1]) == np.float32(0.0), (threads, par)
+
+    par = score(ref, img_b, 7, 7, 4)
+    assert par is not None
+    assert int(par[0]) == -1 and par[1] == float('inf')

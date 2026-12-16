@@ -649,7 +649,7 @@ class GpuGfg(GpuBase):
                     self.cl.enqueue_fill_buffer(self.q, buf, np.uint32(fill), 0, count * 4)
                 self.cl.enqueue_copy(self.q, idx_buf, async_upload_view(idx_host[by0:by1]), is_blocking=False)
                 self._run(self.k['gfg_active_bboxes'], (width, by1 - by0), idx_buf, *bufs,
-                          np.int32(by1 - by0), np.int32(width))
+                          np.int32(by1 - by0), np.int32(width), pad=True)
                 for buf, out in zip(bufs, host):
                     self.cl.enqueue_copy(self.q, out, buf, is_blocking=True)
                 present = host[0] > 0
@@ -764,7 +764,7 @@ class GpuGfg(GpuBase):
                                              is_blocking=False)
                         self._run(self.k[f'gfg_extract_{cur_kind}'], strip_ph * width, src_buf, gray_buf,
                                   np.int32(strip_ph * width), np.int32(cur_ch), np.int32(channel_idx),
-                                  np.int32(cur_rev))
+                                  np.int32(cur_rev), pad=True)
                         self._run(self.k['gfg_scharr_sum_strip'], sc_groups * 256, gray_buf, wg_buf,
                                   np.int32(strip_ph), np.int32(width),
                                   np.int32(max(1, y0) - py0), np.int32(min(height - 1, y1) - py0), lsize=256)
@@ -807,22 +807,22 @@ class GpuGfg(GpuBase):
                     else:
                         self._run(self.k[f'gfg_extract_{cur_kind}'], strip_ph * width, src_buf, gray_buf,
                                   np.int32(strip_ph * width), np.int32(cur_ch), np.int32(channel_idx),
-                                  np.int32(cur_rev))
+                                  np.int32(cur_rev), pad=True)
                         self._run(self.k['box1_h_scan'], (_round_up(width, 128), strip_ph), gray_buf, t1_buf,
                                   np.int32(strip_ph), np.int32(width), np.int32(rad_mean), lsize=(128, 1))
                         self._run(self.k['box1_v_ia_combine'], (width, _cdiv(strip_ph, _CHUNK)), gray_buf,
                                   t1_buf, ia_buf, np.int32(strip_ph), np.int32(width),
-                                  np.int32(rad_mean), np.float32(_GFG_THRESHOLD))
+                                  np.int32(rad_mean), np.float32(_GFG_THRESHOLD), pad=True)
                     self._run(self.k['gfg_area4_down_pair'], (ws, strip_hs), gray_buf, ia_buf, sub4_buf,
-                              np.int32(strip_ph), np.int32(width), np.int32(strip_hs), np.int32(ws))
+                              np.int32(strip_ph), np.int32(width), np.int32(strip_hs), np.int32(ws), pad=True)
                     self._run(self.k['gfg_fgf_sub_ab_roi'], (ws, strip_hs), sub4_buf, ab_buf,
                               np.int32(strip_hs), np.int32(ws), np.int32(0), np.int32(0), np.int32(ws),
                               np.int32(0), np.int32(0), np.int32(strip_hs), np.int32(ws),
-                              np.int32(r_sub), np.float32(_GF_EPS))
+                              np.int32(r_sub), np.float32(_GF_EPS), pad=True)
                     self._run(self.k['gfg_fgf_sub_mean_ab_roi'], (ws, strip_hs), ab_buf, mab_buf,
                               np.int32(strip_hs), np.int32(ws), np.int32(0), np.int32(strip_hs),
                               np.int32(0), np.int32(ws), np.int32(ws),
-                              np.int32(0), np.int32(0), np.int32(strip_hs), np.int32(ws), np.int32(r_sub))
+                              np.int32(0), np.int32(0), np.int32(strip_hs), np.int32(ws), np.int32(r_sub), pad=True)
                     self._run(self.k['gfg_up_sobel_value_strip'], (_round_up(width, 16), _round_up(sh, 16)),
                               mab_buf, gray_buf, val_buf, sob_buf, np.int32(strip_ph), np.int32(width),
                               np.int32(strip_hs), np.int32(ws), np.int32(iy0), np.int32(sh), lsize=(16, 16))
@@ -900,15 +900,15 @@ class GpuGfg(GpuBase):
                               src_buf, idx_buf, sub4_buf, np.int32(strip_ph), np.int32(width),
                               np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev),
                               np.int32(s4_lo), np.int32(0), np.int32(s4_hi - s4_lo), np.int32(ws),
-                              np.int32(index))
+                              np.int32(index), pad=True)
                     self._run(self.k['gfg_fgf_sub_ab_roi'], (ws, a_hi - a_lo), sub4_buf, ab_buf,
                               np.int32(strip_hs), np.int32(ws), np.int32(s4_lo), np.int32(0), np.int32(ws),
                               np.int32(a_lo), np.int32(0), np.int32(a_hi - a_lo), np.int32(ws),
-                              np.int32(r_sub), np.float32(_GF_EPS))
+                              np.int32(r_sub), np.float32(_GF_EPS), pad=True)
                     self._run(self.k['gfg_fgf_sub_mean_ab_roi'], (ws, m_hi - m_lo), ab_buf, mab_buf,
                               np.int32(strip_hs), np.int32(ws), np.int32(a_lo), np.int32(a_hi),
                               np.int32(0), np.int32(ws), np.int32(ws),
-                              np.int32(m_lo), np.int32(0), np.int32(m_hi - m_lo), np.int32(ws), np.int32(r_sub))
+                              np.int32(m_lo), np.int32(0), np.int32(m_hi - m_lo), np.int32(ws), np.int32(r_sub), pad=True)
                     self.cl.enqueue_fill_buffer(self.q, acc_buf, np.float32(0.0), iy0 * width * 16,
                                                 (iy1 - iy0) * width * 16)
                     self._run(self.k[f'gfg_up_accum_roi_{cur_kind}'], (width, iy1 - iy0),
@@ -916,7 +916,7 @@ class GpuGfg(GpuBase):
                               np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev),
                               np.int32(strip_hs), np.int32(ws), np.int32(m_lo), np.int32(m_hi),
                               np.int32(0), np.int32(ws), np.int32(ws),
-                              np.int32(iy0), np.int32(0), np.int32(iy1 - iy0), np.int32(width))
+                              np.int32(iy0), np.int32(0), np.int32(iy1 - iy0), np.int32(width), pad=True)
                     in_flight = False
                     for g in range(y0, y1, _READBACK_ROWS):
                         g1 = min(y1, g + _READBACK_ROWS)
@@ -956,7 +956,7 @@ class GpuGfg(GpuBase):
                             self.cl.enqueue_copy(self.q, acc_z, acc_band[:end - row], is_blocking=True)
                             self._run(self.k[f'gfg_fill_zero_{cur_kind}'], (end - row) * width, src_z, idx_z,
                                       acc_z, np.int32((end - row) * width), np.int32(cur_ch),
-                                      np.int32(cur_rev), np.int32(int(k)))
+                                      np.int32(cur_rev), np.int32(int(k)), pad=True)
                             self.cl.enqueue_copy(self.q, acc_band[:end - row].reshape(-1), acc_z,
                                                  is_blocking=True)
                             in_flight = False
@@ -1077,7 +1077,7 @@ class GpuGfg(GpuBase):
                         self.cl.enqueue_copy(self.q, src_bufs[0], async_upload_view(h_src), is_blocking=False)
                     in_flight = True
                     self._run(self.k[f'gfg_extract_{cur_kind}'], n, src_bufs[0], gray_buf,
-                              np.int32(n), np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev))
+                              np.int32(n), np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev), pad=True)
                     if height > 2 and width > 2:
                         self._run(self.k['gfg_scharr_sum'], sc_groups * 256, gray_buf, sc_buf,
                                   np.int32(height), np.int32(width), lsize=256)
@@ -1115,11 +1115,11 @@ class GpuGfg(GpuBase):
                 self._run(self.k['gfg_fgf_sub_ab_roi'], (aw, ah), sub4_buf, ab_buf, np.int32(h_sub),
                           np.int32(w_sub), np.int32(sub_y0), np.int32(sub_x0), np.int32(sub_w),
                           np.int32(ay0), np.int32(ax0), np.int32(ah), np.int32(aw),
-                          np.int32(r_sub), np.float32(_GF_EPS))
+                          np.int32(r_sub), np.float32(_GF_EPS), pad=True)
                 self._run(self.k['gfg_fgf_sub_mean_ab_roi'], (mw, mh), ab_buf, mab_buf,
                           np.int32(h_sub), np.int32(w_sub), np.int32(ay0), np.int32(ay1),
                           np.int32(ax0), np.int32(ax1), np.int32(aw),
-                          np.int32(my0), np.int32(mx0), np.int32(mh), np.int32(mw), np.int32(r_sub))
+                          np.int32(my0), np.int32(mx0), np.int32(mh), np.int32(mw), np.int32(r_sub), pad=True)
 
             ring2 = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
             first_valid, next_progress = True, 0
@@ -1137,16 +1137,16 @@ class GpuGfg(GpuBase):
                 else:
                     src_done = self._run(
                         self.k[f'gfg_extract_{cur_kind}'], n, src_buf, gray_buf, np.int32(n),
-                        np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev), wait_for=wait_upload,
+                        np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev), wait_for=wait_upload, pad=True,
                     )
                     self._run(self.k['box1_h_scan'], (_round_up(width, 128), height), gray_buf, t1_buf,
                               np.int32(height), np.int32(width), np.int32(rad_mean), lsize=local_128)
                     self._run(self.k['box1_v_ia_combine'], (width, _cdiv(height, _CHUNK)), gray_buf, t1_buf,
                               ia_buf, np.int32(height), np.int32(width),
-                              np.int32(rad_mean), np.float32(_GFG_THRESHOLD))
+                              np.int32(rad_mean), np.float32(_GFG_THRESHOLD), pad=True)
                 down_kern = 'gfg_area4_down_pair' if exact_div4 else 'gfg_area_down_pair'
                 self._run(self.k[down_kern], (w_sub, h_sub), gray_buf, ia_buf, sub4_buf,
-                          np.int32(height), np.int32(width), np.int32(h_sub), np.int32(w_sub))
+                          np.int32(height), np.int32(width), np.int32(h_sub), np.int32(w_sub), pad=True)
                 _run_sub_gf(0, 0, w_sub, 0, h_sub, 0, w_sub, 0, 0, h_sub, w_sub)
                 self._run(self.k['gfg_up_sobel_decision_local'], grid_16, mab_buf, gray_buf, val_buf,
                           sob_buf, idx_buf, np.int32(height), np.int32(width), np.int32(h_sub),
@@ -1228,12 +1228,12 @@ class GpuGfg(GpuBase):
                     self._run(self.k[f'gfg_area4_mask_roi_{cur_kind}'], (sub_w, sub_h),
                               src_buf, idx_buf, sub4_buf, np.int32(height), np.int32(width),
                               np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev),
-                              *roi_args, wait_for=wait_upload)
+                              *roi_args, wait_for=wait_upload, pad=True)
                 else:
                     self._run(self.k[f'gfg_area_mask_roi_{cur_kind}'], (sub_w, sub_h),
                               src_buf, idx_buf, sub4_buf, np.int32(height), np.int32(width),
                               np.int32(cur_ch), np.int32(channel_idx), np.int32(cur_rev),
-                              np.int32(h_sub), np.int32(w_sub), *roi_args, wait_for=wait_upload)
+                              np.int32(h_sub), np.int32(w_sub), *roi_args, wait_for=wait_upload, pad=True)
                 _run_sub_gf(sub_y0, sub_x0, sub_w, say0, say1, sax0, sax1, smy0, smx0, smh, smw)
                 last_ev = self._run(
                     self.k[f'gfg_up_accum_roi_{cur_kind}'], (out_x1 - out_x0, out_y1 - out_y0),
@@ -1241,6 +1241,7 @@ class GpuGfg(GpuBase):
                     np.int32(channel_idx), np.int32(cur_rev), np.int32(h_sub), np.int32(w_sub),
                     np.int32(smy0), np.int32(smy1), np.int32(smx0), np.int32(smx1), np.int32(smw),
                     np.int32(out_y0), np.int32(out_x0), np.int32(out_y1 - out_y0), np.int32(out_x1 - out_x0),
+                    pad=True,
                 )
                 if not ring3.end(slot, last_ev, (h_src, upload)):
                     in_flight = False
@@ -1264,7 +1265,7 @@ class GpuGfg(GpuBase):
             zcnt_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, 4)
             in_flight = True
             self.cl.enqueue_fill_buffer(self.q, zcnt_buf, np.uint32(0), 0, 4)
-            self._run(self.k['gfg_count_zero'], n, acc_buf, zcnt_buf, np.int32(n))
+            self._run(self.k['gfg_count_zero'], n, acc_buf, zcnt_buf, np.int32(n), pad=True)
             zcnt = np.empty(1, dtype=np.uint32)
             self.cl.enqueue_copy(self.q, zcnt, zcnt_buf, is_blocking=True)
             in_flight = False
@@ -1286,7 +1287,7 @@ class GpuGfg(GpuBase):
                     self.cl.enqueue_copy(self.q, src_bufs[0], async_upload_view(h_src), is_blocking=True)
                     del h_src
                     self._run(self.k[f'gfg_fill_zero_{cur_kind}'], n, src_bufs[0], idx_buf, acc_buf,
-                              np.int32(n), np.int32(cur_ch), np.int32(cur_rev), np.int32(int(k)))
+                              np.int32(n), np.int32(cur_ch), np.int32(cur_rev), np.int32(int(k)), pad=True)
                 self.q.finish()
                 in_flight = False
 
@@ -1296,7 +1297,8 @@ class GpuGfg(GpuBase):
             out = _gf_readback_output(
                 self, shape, n, out_dtype, out_itemsize, readback_bytes,
                 self.k['gfg_normalize_u8' if is_u8_out else 'gfg_normalize_f32'],
-                self._run, acc_buf, should_cancel, progress_callback, total_steps,
+                lambda k, c, sb, db, st, cnt: self._run(k, c, sb, db, st, cnt, pad=True),
+                acc_buf, should_cancel, progress_callback, total_steps,
             )
             in_flight = False
             return out

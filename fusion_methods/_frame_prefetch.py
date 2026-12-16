@@ -12,15 +12,18 @@ from utils.logging_setup import get_logger
 # Hard RAM ceiling on in-flight decoded frames: the window may never push
 # prefetch past this many bytes, and for tight headroom never past half of it.
 _PREFETCH_RAM_CAP_BYTES = 1024 ** 3
+_PREFETCH_HIGH_CORE_RAM_CAP_BYTES = 2 * 1024 ** 3
+_PREFETCH_HIGH_CORE_HEADROOM_BYTES = 8 * 1024 ** 3
 
 
 def prefetch_window(host_budget: int, host_staging: int, frame_bytes: int, count: int,
-                    *, max_slots: int = 6, thread_count=None) -> int:
+                    *, max_slots=None, thread_count=None) -> int:
     """Bounded prefetch window, computed once.
 
     The result is the minimum of the slot cap, half the CPU count, count-1,
-    the frames the remaining budget affords under a hard in-flight ceiling
-    (1 GiB, or half the remaining headroom for tight budgets), and
+    the frames the remaining budget affords under an in-flight ceiling
+    (1 GiB by default, scaling up to 2 GiB on high-core systems with >= 8 GiB
+    headroom, or half the remaining headroom for tight budgets), and
     thread_count-1 when thread_count is positive; invalid inputs or no
     headroom give zero.
     """
@@ -31,10 +34,14 @@ def prefetch_window(host_budget: int, host_staging: int, frame_bytes: int, count
         return 0
     frame_bytes = int(frame_bytes)
     headroom = max(0, int(host_budget) - int(host_staging))
-    slots = min(int(max_slots), max(1, (os.cpu_count() or 2) // 2), int(count) - 1,
-                headroom // frame_bytes)
+    cpus = os.cpu_count() or 2
+    high_core = max_slots is None and headroom >= _PREFETCH_HIGH_CORE_HEADROOM_BYTES and cpus >= 20
+    slot_cap = 10 if high_core else (6 if max_slots is None else int(max_slots))
+    ram_cap = (min(_PREFETCH_HIGH_CORE_RAM_CAP_BYTES, headroom // 4)
+               if high_core else _PREFETCH_RAM_CAP_BYTES)
+    slots = min(slot_cap, max(1, cpus // 2), int(count) - 1, headroom // frame_bytes)
     if slots > 0:
-        ceiling = min(_PREFETCH_RAM_CAP_BYTES, max(frame_bytes, headroom // 2))
+        ceiling = min(ram_cap, max(frame_bytes, headroom // 2))
         slots = min(slots, ceiling // frame_bytes)
     if thread_count is not None and int(thread_count) > 0:
         slots = min(slots, int(thread_count) - 1)
@@ -172,12 +179,13 @@ def _iter_prefetched(items, prepare_fn, *, enabled: bool, should_cancel=None, ma
     with deferred_alignment_pipeline() as timing_pipeline:
         # Multiple decode workers keep big-frame decode off the critical path;
         # the slot window (already RAM-bounded) caps how many run at once.
-        workers = min(6, max(2, (os.cpu_count() or 4) // 2))
+        workers = min(slots, max(2, (os.cpu_count() or 4) // 2))
         yield from _iter_prefetched_pool(range(total), prep, slots=slots, max_workers=workers,
                                          should_cancel=should_cancel, timing_pipeline=timing_pipeline,
                                          on_yield=hint_next, item_bytes=item_bytes)
 
 
 def _iter_prefetched_indices(indices, prepare_fn, *, slots: int, should_cancel=None, item_bytes: int = 0):
+    workers = max(1, min(slots, max(2, (os.cpu_count() or 4) // 2)))
     yield from _iter_prefetched_pool(indices, lambda _pos, idx, cancel: prepare_fn(idx, cancel),
-                                     slots=slots, max_workers=6, should_cancel=should_cancel, item_bytes=item_bytes)
+                                     slots=slots, max_workers=workers, should_cancel=should_cancel, item_bytes=item_bytes)

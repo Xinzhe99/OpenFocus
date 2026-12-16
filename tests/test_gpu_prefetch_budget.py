@@ -134,6 +134,29 @@ def test_prefetch_window_respects_thread_and_slot_caps(monkeypatch):
     assert _frame_prefetch.prefetch_window(4 * _GIB, 0, frame_bytes, 273, max_slots=3) == 3
 
 
+def test_prefetch_window_scales_bounded_on_high_core_high_ram(monkeypatch):
+    _patch_cpus(monkeypatch, 32)
+    _patch_decode_budget(monkeypatch)
+    frame_bytes = _8K_SHAPE[0] * _8K_SHAPE[1] * _8K_SHAPE[2]  # ~110 MiB decoded
+    # High-core (>= 20) with >= 8 GiB headroom widens the window to 10 slots,
+    # still bounded by the 2 GiB in-flight ceiling.
+    slots = _frame_prefetch.prefetch_window(32 * _GIB, 0, frame_bytes, 273)
+    assert slots == 10
+    assert slots * frame_bytes <= 2 * _GIB
+    # Tight headroom (< 8 GiB) keeps the high-core scaling off: 6 slots, 1 GiB.
+    slots = _frame_prefetch.prefetch_window(4 * _GIB, 0, frame_bytes, 273)
+    assert slots == 6
+    assert slots * frame_bytes <= _GIB
+    # Below 20 cores the scaling stays off even with ample headroom.
+    _patch_cpus(monkeypatch, 16)
+    slots = _frame_prefetch.prefetch_window(32 * _GIB, 0, frame_bytes, 273)
+    assert slots == 6
+    assert slots * frame_bytes <= _GIB
+    # An explicit max_slots overrides the high-core widening.
+    _patch_cpus(monkeypatch, 32)
+    assert _frame_prefetch.prefetch_window(32 * _GIB, 0, frame_bytes, 273, max_slots=4) == 4
+
+
 # --- Ping-pong admission -------------------------------------------------------
 
 def _device(unified=False):

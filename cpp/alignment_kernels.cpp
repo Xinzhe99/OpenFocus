@@ -1032,6 +1032,115 @@ void of_align_score_grid_4d_slice_cpp(
     out_best_sc[slot] = best_sc;
 }
 
+std::pair<int64_t, float> of_align_score_grid_4d_parallel_cpp(
+    const ArrayView& ref, const ArrayView& img_b,
+    const float* xs, int64_t nxx, const float* ys, int64_t nyy,
+    float tx0, float ty0,
+    const float* cx_tab, const float* cy_tab,
+    const ArrayView& p08_tab, const ArrayView& p18_tab,
+    int64_t n0, int64_t n1, int64_t n2, int64_t n3,
+    int64_t k_start, int64_t k_stop, int num_threads
+) {
+    const int64_t total = k_stop - k_start;
+    if (total <= 0) {
+        return {-1, std::numeric_limits<float>::infinity()};
+    }
+    const int64_t h = img_b.shape[0];
+    const int64_t w = img_b.shape[1];
+    const float hf = static_cast<float>(h);
+    const float wf = static_cast<float>(w);
+    const float x_lo = xs[0], x_hi = xs[nxx - 1];
+    const float y_lo = ys[0], y_hi = ys[nyy - 1];
+    const uint16_t* rb = static_cast<const uint16_t*>(ref.data);
+    const uint16_t* bb = static_cast<const uint16_t*>(img_b.data);
+    const float* p08b = static_cast<const float*>(p08_tab.data);
+    const float* p18b = static_cast<const float*>(p18_tab.data);
+    const bool packed_refs = (ref.stride[1] == 1 && img_b.stride[1] == 1);
+
+    if (packed_refs && simd::use_avx2() && nxx >= 8
+            && h <= std::numeric_limits<int32_t>::max()
+            && w <= std::numeric_limits<int32_t>::max()) {
+        int64_t best_k = -1;
+        float best_sc = std::numeric_limits<float>::infinity();
+        simd::align_score_grid_4d_parallel_avx2(
+            rb, ref.stride[0], bb, img_b.stride[0], h, w, xs, nxx, ys, nyy,
+            tx0, ty0, cx_tab, cy_tab,
+            p08b, p08_tab.stride[0], p08_tab.stride[1],
+            p18b, p18_tab.stride[0], p18_tab.stride[1],
+            n0, n1, n2, n3, k_start, k_stop, num_threads, &best_k, &best_sc);
+        return {best_k, best_sc};
+    }
+
+    const int max_workers = clamp_threads(num_threads, std::max<int64_t>(1, total / 16));
+    const int64_t band = std::max<int64_t>(16, total / std::max<int64_t>(1, static_cast<int64_t>(max_workers) * 4));
+    std::vector<int64_t> slot_k(static_cast<size_t>(max_workers), -1);
+    std::vector<float> slot_sc(static_cast<size_t>(max_workers), std::numeric_limits<float>::infinity());
+
+    parallel_bands_indexed(total, band, max_workers, [&](int slot, int64_t b0, int64_t b1) {
+        float best_sc = slot_sc[static_cast<size_t>(slot)];
+        int64_t best_k = slot_k[static_cast<size_t>(slot)];
+        for (int64_t k = k_start + b0; k < k_start + b1; ++k) {
+            int64_t rem = k;
+            const int64_t t0 = rem % n0;
+            rem /= n0;
+            const int64_t t1 = rem % n1;
+            rem /= n1;
+            const int64_t t2 = rem % n2;
+            const int64_t t3 = rem / n2;
+
+            const float cx_k = cx_tab[t0];
+            const float cy_k = cy_tab[t1];
+            const float p08_k = p08b[t3 * p08_tab.stride[0] + t2 * p08_tab.stride[1]];
+            const float p18_k = p18b[t3 * p18_tab.stride[0] + t2 * p18_tab.stride[1]];
+            if (!alignment_grid_overlaps(x_lo, x_hi, y_lo, y_hi, cx_k, cy_k, tx0, ty0,
+                                         p08_k, p18_k, wf, hf)) {
+                continue;
+            }
+            int64_t acc_sum = 0, acc_sq = 0, acc_cnt = 0;
+            if (packed_refs) {
+                accumulate_grid_score_block<true>(
+                    rb, ref.stride[0], 1, bb, img_b.stride[0], 1,
+                    h, w, hf, wf, xs, nxx, ys, nyy,
+                    tx0, ty0, cx_k, cy_k, p08_k, p08_k, p18_k, p18_k,
+                    acc_sum, acc_sq, acc_cnt);
+            } else {
+                accumulate_grid_score_block<false>(
+                    rb, ref.stride[0], ref.stride[1], bb, img_b.stride[0], img_b.stride[1],
+                    h, w, hf, wf, xs, nxx, ys, nyy,
+                    tx0, ty0, cx_k, cy_k, p08_k, p08_k, p18_k, p18_k,
+                    acc_sum, acc_sq, acc_cnt);
+            }
+            if (acc_cnt >= 2) {
+                const double denom = static_cast<double>(static_cast<float>(acc_cnt));
+                const float msq_f = static_cast<float>(static_cast<double>(acc_sq) / denom);
+                const float msu_f = static_cast<float>(static_cast<double>(acc_sum) / denom);
+                const float var_f = msq_f - (msu_f * msu_f);
+                if (var_f >= 0.0f) {
+                    const float sc = std::sqrt(var_f);
+                    if (sc < best_sc || (sc == best_sc && (best_k < 0 || k < best_k))) {
+                        best_sc = sc;
+                        best_k = k;
+                    }
+                }
+            }
+        }
+        slot_k[static_cast<size_t>(slot)] = best_k;
+        slot_sc[static_cast<size_t>(slot)] = best_sc;
+    });
+
+    float best_sc = std::numeric_limits<float>::infinity();
+    int64_t best_k = -1;
+    for (int s = 0; s < max_workers; ++s) {
+        const int64_t sk = slot_k[static_cast<size_t>(s)];
+        const float sc = slot_sc[static_cast<size_t>(s)];
+        if (sk >= 0 && (sc < best_sc || (sc == best_sc && (best_k < 0 || sk < best_k)))) {
+            best_sc = sc;
+            best_k = sk;
+        }
+    }
+    return {best_k, best_sc};
+}
+
 bool of_align_perspective_has_rounding_edge_cpp(
     const double* inverse, int64_t x0, int64_t x1, int64_t y0, int64_t y1,
     double bins, double tolerance

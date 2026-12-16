@@ -264,12 +264,12 @@ def _prepare_raw_prefetch_sources(frames, should_cancel, *, image_shape: Tuple[i
         depth, omp_single = 1, (2 if (h * w >= 30_000_000 and use_gpu) else 3 if use_gpu else 4)
     else:
         max_depth = min(2 if (h * w >= 30_000_000 and use_gpu) else 3, max(1, int(requested_thread_count))) if requested_thread_count is not None else (2 if (h * w >= 30_000_000 and use_gpu) else 3)
-        budget = memory_budget_bytes()
+        budget, snapshot = memory_budget_bytes(), policy.probe_memory()
         slot_cost = max(per_slot + decode_workspace, 64 * 1024 * 1024)
-        depth = min(max_depth, len(targets), max(1, max(0, budget - min(512 * 1024 * 1024, budget // 4)) // slot_cost), max(1, policy.available_decode_budget(policy.probe_memory()) // slot_cost))
+        depth = min(max_depth, len(targets), max(1, max(0, budget - min(512 * 1024 * 1024, budget // 4)) // slot_cost), max(1, policy.available_decode_budget(snapshot) // slot_cost))
         while depth > 1:
             try:
-                policy.require_memory(depth * max(slot_cost, 1), user_limit=budget)
+                policy.require_memory(depth * max(slot_cost, 1), snapshot, user_limit=budget)
                 break
             except policy.ResourceLimitError:
                 depth -= 1
@@ -1055,10 +1055,11 @@ class MultiFocusFusion:
         native_u16_backend = native_codes or (native_u16_algo and not self.exposure_match)
         normalize_sources = not deferred_exposure and not native_u16_backend and has_uint16
         normalize_with_gain = normalize_sources and streaming_sources and self.exposure_match
+        snapshot = policy.probe_memory()
         policy.require_memory(max((
             min(f.shape[0], 128) * int(np.prod(f.shape[1:]))
             * (4 + (f.dtype.itemsize if self.exposure_match and not deferred_exposure and not normalize_sources and f.dtype in (np.uint8, np.uint16) else 0))
-            for f in input_source), default=0), user_limit=memory_budget_bytes())
+            for f in input_source), default=0), snapshot, user_limit=memory_budget_bytes())
         _check_cancel(should_cancel)
         if not reuse_native:
             with _profile().stage('sort'):
