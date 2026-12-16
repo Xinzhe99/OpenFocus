@@ -111,7 +111,7 @@ def _load_kernels():
 
 def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
              should_cancel=None, progress_callback=None, use_gpu: bool = False,
-             device_callback=None):
+             device_callback=None, device_ingest=None, device_epilogue=None):
     """Guided-filter focus stack fusion (OpenCL GPU with multi-core streaming CPU fallback)."""
     def check_cancel():
         _check_cancel_fn(should_cancel)
@@ -131,9 +131,10 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
 
     if use_gpu:
         from fusion_methods._openfocus_gpu_gff import GpuGff
+        kw = {'device_ingest': device_ingest} if device_ingest is not None else {}
         result = try_gpu_fuse(GpuGff, stack_ori, img_resize, average_filter_size,
                               should_cancel=should_cancel, progress_callback=progress_callback,
-                              device_callback=device_callback)
+                              device_callback=device_callback, **kw)
         if result is not None:
             return result
 

@@ -6,6 +6,13 @@ import numpy as np
 from scipy.ndimage import median_filter
 
 from fusion_methods import _frame_prefetch
+from fusion_methods._gpu_ingest_helper import (
+    ingest_passthrough_active,
+    ingest_raw_upload_bytes,
+    ingest_workspace_bytes,
+    prepare_raw_ingest_upload,
+    run_device_ingest,
+)
 from fusion_methods._openfocus_gpu_base import (
     _WORKSPACE_RESERVE_BYTES,
     GpuBase,
@@ -249,11 +256,12 @@ class GpuDct(GpuBase):
         self._init_device(_CACHE, 'OpenCL GPU DCT')
         self._b8_local = _supports_b8_local(self.cl, self.device, self.k['dct_block_var_argmax_u8_b8'])
 
-    def fuse(self, frames, block_size, kernel_size, should_cancel=None, progress_callback=None):
+    def fuse(self, frames, block_size, kernel_size, should_cancel=None, progress_callback=None, device_ingest=None):
+        kw = {'device_ingest': device_ingest} if device_ingest is not None else {}
         return self._execute_locked(should_cancel, lambda wrap_cb: self._fuse_locked(
-            frames, block_size, kernel_size, should_cancel, wrap_cb(progress_callback)), 'OpenCL GPU DCT')
+            frames, block_size, kernel_size, should_cancel, wrap_cb(progress_callback), **kw), 'OpenCL GPU DCT')
 
-    def _fuse_locked(self, frames, block_size, kernel_size, should_cancel, progress_callback):
+    def _fuse_locked(self, frames, block_size, kernel_size, should_cancel, progress_callback, device_ingest=None):
         from core import resource_policy
         from core.source_frames import resolve_frame, without_source_cache_growth
 
@@ -267,6 +275,9 @@ class GpuDct(GpuBase):
             raise ValueError('Block size is too large for image size.')
 
         shape, n_blocks, count = (orig_h, orig_w, 3), map_h * map_w, len(frames)
+        device_path = ingest_passthrough_active(device_ingest, frames, None, orig_h, orig_w)
+        all_u8 = all(getattr(f, 'dtype', None) == np.uint8 for f in frames)
+        device_channels = max(1 if f.ndim == 2 else int(f.shape[2]) for f in frames)
         total_steps = count * 2
         if progress_callback is not None:
             progress_callback(0, total_steps)
@@ -278,17 +289,26 @@ class GpuDct(GpuBase):
         snapshot = resource_policy.probe_memory()
         host_budget = resource_policy.ram_ceiling(snapshot)
         source_peak = src_bytes = 0
+        if device_path:
+            src_bytes, source_peak = ingest_raw_upload_bytes(frames)
         for frame in frames:
             _check_cancel(should_cancel)
-            source_peak = max(source_peak, _source_staging_bytes(frame, shape))
-            src_bytes = max(src_bytes, _frame_upload_bytes(frame, shape))
+            if not device_path:
+                source_peak = max(source_peak, _source_staging_bytes(frame, shape))
+                src_bytes = max(src_bytes, _frame_upload_bytes(frame, shape))
         staging = max(source_peak, out_bytes * 2) + _WORKSPACE_RESERVE_BYTES
         if staging > host_budget:
             raise GpuError(f'DCT GPU staging exceeds the host memory budget ({staging >> 20} MiB needed, {host_budget >> 20} MiB available)')
-        need = src_bytes + out_bytes + 8 * n_blocks + _WORKSPACE_RESERVE_BYTES
-        limit, _ = _admit_workspace(self.device, snapshot, host_budget, staging, need, max(src_bytes, out_bytes, 4 * n_blocks), 'DCT GPU')
+        work_bytes = code_bytes = 0
+        if device_path:
+            work_bytes, code_bytes, _ = ingest_workspace_bytes(orig_h, orig_w, device_channels, is_u8=all_u8)
+        need = src_bytes + out_bytes + work_bytes + code_bytes + 8 * n_blocks + _WORKSPACE_RESERVE_BYTES
+        limit, _ = _admit_workspace(self.device, snapshot, host_budget, staging, need,
+                                    max(src_bytes, out_bytes, 4 * n_blocks, work_bytes + code_bytes), 'DCT GPU')
 
         def prepare_upload(index, cancelled):
+            if device_path:
+                return prepare_raw_ingest_upload(frames[index], orig_h, orig_w, 'DCT', cancelled)
             _check_cancel(cancelled)
             with without_source_cache_growth():
                 raw = resolve_frame(frames[index], should_cancel=cancelled)
@@ -304,12 +324,16 @@ class GpuDct(GpuBase):
 
         src_bufs, max_var_buf = (), None
         idx_buf = active_buf = out_buf = uploader = pass1_iter = pass3_iter = None
+        work_buf = code_buf = None
         in_flight = False
         cancel_fn = lambda: _check_cancel(should_cancel)  # noqa: E731
         try:
             prefetch_budget, prefetch_slots, ping_pong = _compute_ping_pong(
                 self.device, count, need, src_bytes, limit, host_budget, staging, source_peak, max_slots=6)
             src_bufs = tuple(self.cl.Buffer(self.ctx, self.mf.READ_ONLY, max(1, src_bytes)) for _ in range(2 if ping_pong else 1))
+            if device_path:
+                work_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, work_bytes))
+                code_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, code_bytes))
             max_var_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 4 * n_blocks))
             idx_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 4 * n_blocks))
             if ping_pong:
@@ -318,9 +342,20 @@ class GpuDct(GpuBase):
             use_b8 = (block_size == 8) and bool(getattr(self, '_b8_local', False))
             pass1_iter = _frame_prefetch._iter_prefetched_indices(range(count), prepare_upload, slots=prefetch_slots, item_bytes=src_bytes, should_cancel=should_cancel)
             ring = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
-            for index, (h_src, ch, kind) in pass1_iter:
+            for item in pass1_iter:
+                index, payload = item
+                if device_path:
+                    h_src, ch, kind, bgr_rev = payload
+                else:
+                    h_src, ch, kind = payload
+                    bgr_rev = None
                 slot, src_buf, wait_upload, upload = ring.begin(index, h_src)
                 in_flight = True
+                if device_path:
+                    src_buf, kind, bgr_rev = run_device_ingest(
+                        device_ingest, self.q, src_buf, work_buf, code_buf, h_src,
+                        index, orig_h, orig_w, ch, bgr_rev, wait_for=wait_upload)
+                    wait_upload = None
                 if use_b8 and kind == 'u8':
                     last_ev = self._run(self.k['dct_block_var_argmax_u8_b8'], (map_w * 8, map_h * 8), src_buf, max_var_buf,
                                         idx_buf, np.int32(orig_h), np.int32(orig_w), np.int32(map_h), np.int32(map_w),
@@ -380,9 +415,20 @@ class GpuDct(GpuBase):
             pass3_slots = _frame_prefetch.prefetch_window(prefetch_budget, staging, source_peak, len(active_indices), max_slots=6)
             pass3_iter = _frame_prefetch._iter_prefetched_indices(active_indices, prepare_upload, slots=pass3_slots, item_bytes=src_bytes, should_cancel=should_cancel)
             ring3, next_progress = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn), 0
-            for step_pos, (index, (h_src, ch, kind)) in enumerate(pass3_iter):
+            for step_pos, item in enumerate(pass3_iter):
+                index, payload = item
+                if device_path:
+                    h_src, ch, kind, bgr_rev = payload
+                else:
+                    h_src, ch, kind = payload
+                    bgr_rev = None
                 slot, src_buf, wait_upload, upload = ring3.begin(step_pos, h_src)
                 in_flight = True
+                if device_path:
+                    src_buf, kind, bgr_rev = run_device_ingest(
+                        device_ingest, self.q, src_buf, work_buf, code_buf, h_src,
+                        index, orig_h, orig_w, ch, bgr_rev, wait_for=wait_upload)
+                    wait_upload = None
                 last_ev = self._run(
                     self.k[f"dct_copy_{kind}_{'u8' if is_u8_out else 'f32'}"], (orig_w, orig_h),
                     src_buf, idx_buf, out_buf, np.int32(orig_h), np.int32(orig_w),
@@ -426,4 +472,4 @@ class GpuDct(GpuBase):
                 pass1_iter.close()
             if pass3_iter is not None:
                 pass3_iter.close()
-            _release_buffers(src_bufs, max_var_buf, idx_buf, active_buf, out_buf)
+            _release_buffers(src_bufs, max_var_buf, idx_buf, active_buf, out_buf, work_buf, code_buf)

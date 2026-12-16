@@ -1143,9 +1143,8 @@ class MultiFocusFusion:
         _check_cancel(should_cancel)
         source_all_uint8 = all(dtype == np.uint8 for _, dtype in frame_specs)
         device_epilogue_plan = None
-        if (self.use_gpu and not tiling and not mask_regions and img_resize is None
-                and self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c')
-                and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS):
+        if (self.use_gpu and not tiling and not mask_regions and img_resize is None and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS
+                and self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'gfgfgf', 'dct', 'dtcwt')):
             from core.precision import is_fast
             if is_fast() and ensure_openfocus_gpu_available():
                 from fusion_methods._openfocus_gpu_base import GpuError
@@ -1157,14 +1156,15 @@ class MultiFocusFusion:
                     chain = None
                 if chain is not None:
                     kwargs['device_ingest'] = build_device_ingest_plan(chain, input_source, exposure_gains_)
-                    device_epilogue_plan = DeviceEpiloguePlan(
-                        base_frame_index=None if self.base_frame == 'none' else (count - 1 if self.base_frame == 'last' else 0),
-                        base_sigma=self.BASE_CORRECTION_SIGMA,
-                        base_scale=self.BASE_CORRECTION_DOWNSAMPLE,
-                        sharpen_strength=sharpen_strength,
-                        out_dtype=np.dtype(np.uint8 if source_all_uint8 else np.float32),
-                        chain=chain)
-                    kwargs['device_epilogue'] = device_epilogue_plan
+                    if self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
+                        device_epilogue_plan = DeviceEpiloguePlan(
+                            base_frame_index=None if self.base_frame == 'none' else (count - 1 if self.base_frame == 'last' else 0),
+                            base_sigma=self.BASE_CORRECTION_SIGMA,
+                            base_scale=self.BASE_CORRECTION_DOWNSAMPLE,
+                            sharpen_strength=sharpen_strength,
+                            out_dtype=np.dtype(np.uint8 if source_all_uint8 else np.float32),
+                            chain=chain)
+                        kwargs['device_epilogue'] = device_epilogue_plan
         if self.algorithm == 'stackmffv2' and tiling:
             result = self._fuse_stackmffv2(
                 tile_source, tile_resize, should_cancel=should_cancel, progress_callback=progress_callback,
