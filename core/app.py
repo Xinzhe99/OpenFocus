@@ -2,7 +2,6 @@
 import os
 import sys
 from typing import List
-from urllib.parse import unquote
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject, QPointF, QTimer, Qt, QUrl
@@ -22,6 +21,8 @@ class PlatformFileHandler:
     @staticmethod
     def normalize(path: str) -> str:
         """Turn a file:// URI (or a mac-style /// path) into a local path."""
+        from urllib.parse import unquote
+
         if not path:
             return ""
         if path.startswith('file://'):

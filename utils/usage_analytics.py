@@ -6,7 +6,6 @@ import json
 import math
 import threading
 import time
-import urllib.request
 import uuid
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
@@ -15,7 +14,6 @@ from constants import app_display_version
 from utils._http_client import detect_platform as _platform, user_agent
 from utils.feature_telemetry import get_feature_telemetry
 from utils.settings_store import get_settings
-from utils.tls import open_url
 
 ENABLED_KEY = "usage/enabled"
 ID_KEY = "usage/installation_id"
@@ -25,7 +23,20 @@ INTERVAL_SECONDS = 24 * 60 * 60
 RETRY_INTERVAL_SECONDS = 60 * 60
 
 
+def __getattr__(name):
+    """Serve the deferred urllib seam lazily; importing this module stays network-free."""
+    if name == "urllib":
+        import urllib.request
+        globals()["urllib"] = urllib
+        return urllib
+    raise AttributeError(name)
+
+
 def _send(payload):
+    import urllib.request
+    from utils._http_client import user_agent
+    from utils.tls import open_url
+
     request = urllib.request.Request(
         ENDPOINT, data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "User-Agent": user_agent()}, method="POST",

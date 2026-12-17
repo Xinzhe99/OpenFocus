@@ -8,7 +8,6 @@ from contextvars import ContextVar
 import copy
 import ctypes
 import hashlib
-import http.server
 import json
 import math
 import os
@@ -17,34 +16,14 @@ import platform
 import re
 import secrets
 import socket
-import socketserver
 import string
 import subprocess
 import sys
 import threading
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
-import webbrowser
-from http.client import HTTPException
 
-from utils._http_client import (
-    EDGE_REQUEST_ID_PATTERN as _EDGE_REQUEST_ID_PATTERN,
-    RUN_ID as _RUN_ID,
-    RUN_STARTED as _RUN_STARTED,
-    atomic_write_bytes,
-    build_opener_for_url,
-    openfocus_headers,
-    parse_edge_request_id,
-    parse_retry_after_int,
-    read_bounded,
-    validate_origin_url,
-)
 from utils.app_paths import legacy_windows_account_dirs, shared_account_device_dir, user_data_dir
 from utils.logging_setup import get_logger, log_action
-from utils.report_client import ReportError, _file_lock
-from utils.tls import classify_network_error, https_handlers
 
 _logger = get_logger(__name__)
 
@@ -82,6 +61,8 @@ _sign_in_stage = ContextVar("account_sign_in_stage", default="unknown")
 
 def safe_sign_in_evidence(fields):
     """Copy only recognized sign-in fields with independently validated values."""
+    from utils._http_client import EDGE_REQUEST_ID_PATTERN as _EDGE_REQUEST_ID_PATTERN
+
     if not isinstance(fields, dict):
         return {}
     safe = {}
@@ -100,6 +81,8 @@ def safe_sign_in_evidence(fields):
 
 def log_sign_in_failure(method, error, elapsed_ms=None):
     """Log a completed sign-in failure using only allowlisted evidence."""
+    from utils._http_client import RUN_ID as _RUN_ID
+
     if error.category in ("cancelled", "sign_in_cancelled"):
         return
     fields = safe_sign_in_evidence({
@@ -114,6 +97,8 @@ def log_sign_in_failure(method, error, elapsed_ms=None):
 
 class AccountError(Exception):
     def __init__(self, category, status=None, retry_after=None, *, edge_request_id=None, reason=None):
+        from utils._http_client import EDGE_REQUEST_ID_PATTERN as _EDGE_REQUEST_ID_PATTERN
+
         self.category, self.status, self.retry_after = category, status, retry_after
         self.edge_request_id = (
             edge_request_id if type(edge_request_id) is str and _EDGE_REQUEST_ID_PATTERN.fullmatch(edge_request_id) else None
@@ -258,6 +243,9 @@ def _legacy_device_ids(profile, shared_dir, cancel):
 
 
 def _device_identity(store, device_name, fallback_id=None, cancel=None, *, migrate_only=False):
+    from utils._http_client import atomic_write_bytes
+    from utils.report_client import ReportError, _file_lock
+
     session_path = getattr(store, "path", None)
     if session_path is None:
         return secrets.token_urlsafe(32), device_name
@@ -346,6 +334,8 @@ class TokenStore:
             raise AccountError("storage") from None
 
     def save(self, session):
+        from utils._http_client import atomic_write_bytes
+
         if not _valid_session(session):
             raise AccountError("invalid_response")
         raw = json.dumps(session, separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -395,6 +385,16 @@ class TokenStore:
 
 
 def _http(method, url, body=None, token=None, timeout=15):
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from http.client import HTTPException
+    from utils._http_client import (EDGE_REQUEST_ID_PATTERN as _EDGE_REQUEST_ID_PATTERN,
+                                    RUN_ID as _RUN_ID, RUN_STARTED as _RUN_STARTED,
+                                    build_opener_for_url, openfocus_headers,
+                                    parse_edge_request_id, parse_retry_after_int, read_bounded)
+    from utils.tls import classify_network_error, https_handlers
+
     headers = openfocus_headers(_RUN_ID, _RUN_STARTED)
     if body is not None:
         body = json.dumps(body, separators=(",", ":")).encode("utf-8")
@@ -433,138 +433,37 @@ def _http(method, url, body=None, token=None, timeout=15):
         raise AccountError("invalid_response") from None
 
 
-class _CallbackServer(http.server.ThreadingHTTPServer):
-    allow_reuse_address = False
-    daemon_threads = True
-    block_on_close = False
-
-    def __init__(self, server_address, handler, bind_and_activate=True):
-        self.result_lock = threading.Lock()
-        super().__init__(server_address, handler, bind_and_activate)
-
-    def server_bind(self):
-        socketserver.TCPServer.server_bind(self)
-        self.server_name, self.server_port = self.server_address[:2]
-
-    def get_request(self):
-        connection, address = super().get_request()
-        connection.settimeout(1)
-        return connection, address
-
-    def handle_error(self, request, client_address):
-        pass
+_CALLBACK_CLASS_NAMES = ("_CallbackServer", "_SilentRequestHandler", "_HandoffHandler", "_CallbackHandler")
+_LAZY_HTTP_CLIENT_NAMES = {"_RUN_ID": "RUN_ID", "_RUN_STARTED": "RUN_STARTED",
+                           "_EDGE_REQUEST_ID_PATTERN": "EDGE_REQUEST_ID_PATTERN"}
 
 
-class _SilentRequestHandler(http.server.BaseHTTPRequestHandler):
-    def log_message(self, format, *args):
-        pass
-
-    def _send_response_bytes(self, status, body, *, content_type=None, headers=()):
-        self.send_response(status)
-        for key, value in headers:
-            self.send_header(key, value)
-        if content_type:
-            self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        if body:
-            self.wfile.write(body)
+def _ensure_callback_names():
+    """Populate the loopback OAuth server classes on first use without clobbering test patches."""
+    from utils import _account_callback_server as _callback_module
+    for _name in _CALLBACK_CLASS_NAMES:
+        globals().setdefault(_name, getattr(_callback_module, _name))
 
 
-class _HandoffHandler(_SilentRequestHandler):
-    """Release the one-use proof only to the account origin with the matching state."""
-
-    def _allowed(self):
-        parsed = urllib.parse.urlsplit(self.path)
-        if (parsed.scheme or parsed.netloc or parsed.fragment or parsed.path != "/account-handoff"
-                or self.headers.get_all("Host") != [f"127.0.0.1:{self.server.server_port}"]
-                or self.headers.get_all("Origin") != [self.server.allowed_origin]):
-            return False
-        try:
-            values = urllib.parse.parse_qs(parsed.query, keep_blank_values=True, max_num_fields=2)
-        except ValueError:
-            return False
-        states = values.get("state", [])
-        if not (len(values) == 1 and len(states) == 1
-                and secrets.compare_digest(states[0].encode("utf-8"), self.server.handoff_state.encode("ascii"))):
-            return False
-        try:
-            self.server.check_handoff()
-            return True
-        except AccountError:
-            return False
-
-    def _cors_headers(self):
-        return (("Access-Control-Allow-Origin", self.server.allowed_origin), ("Vary", "Origin"), ("Cache-Control", "no-store"))
-
-    def do_OPTIONS(self):
-        if (not self._allowed() or self.server.proof_served
-                or self.headers.get_all("Access-Control-Request-Method") != ["GET"]):
-            self.send_error(403)
-            return
-        self._send_response_bytes(204, b"", headers=(
-            *self._cors_headers(), ("Access-Control-Allow-Methods", "GET"), ("Access-Control-Allow-Private-Network", "true")))
-
-    def do_GET(self):
-        if not self._allowed():
-            self.send_error(403)
-            return
-        with self.server.result_lock:
-            proof = self.server.handoff_proof
-            self.server.handoff_proof = None
-            if proof is not None:
-                self.server.proof_served = True
-        if proof is None:
-            self.send_error(403)
-            return
-        self._send_response_bytes(200, json.dumps({"proof": proof}, separators=(",", ":")).encode("ascii"),
-                                  content_type="application/json", headers=self._cors_headers())
-
-
-class _CallbackHandler(_SilentRequestHandler):
-    def do_GET(self):
-        parsed = urllib.parse.urlsplit(self.path)
-        if (parsed.path != "/callback" or parsed.scheme or parsed.netloc
-                or self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}"):
-            self.send_error(404)
-            return
-        try:
-            values = urllib.parse.parse_qs(parsed.query, keep_blank_values=True, max_num_fields=8)
-        except ValueError:
-            self.send_error(400)
-            return
-        expected_state = getattr(self.server, "expected_state", None)
-        if expected_state is not None:
-            states = values.get("state", [])
-            if len(states) != 1 or not secrets.compare_digest(states[0].encode("utf-8"), expected_state.encode("ascii")):
-                self.send_error(400)
-                return
-        codes, errors = values.get("code", []), values.get("error", [])
-        if errors:
-            allowed = ("terms_required", "invalid_terms_version", "verified_email_required",
-                       "email_required", "account_disabled", "sign_in_cancelled", "sign_in_expired")
-            if expected_state is not None:
-                allowed += ("not_signed_in",)
-            error = errors[0] if not codes and len(errors) == 1 and errors[0] in allowed else "provider_error"
-            code, outcome = None, "not_signed_in" if error == "not_signed_in" else "error"
-        elif len(codes) == 1 and codes[0] and len(codes[0]) <= 4096:
-            code, error, outcome = codes[0], None, "received"
-        else:
-            self.send_error(400)
-            return
-        with self.server.result_lock:
-            accepted = self.server.code is None and self.server.error is None
-            if accepted:
-                self.server.code, self.server.error = code, error
-        if not accepted:
-            self.send_error(409)
-            return
-        from utils._account_callback_page import render
-        self._send_response_bytes(200, render(outcome, getattr(self.server, "language", None)),
-                                  content_type="text/html; charset=utf-8", headers=(
-            ("Cache-Control", "no-store"), ("Referrer-Policy", "no-referrer"),
-            ("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"),
-        ))
+def __getattr__(name):
+    """Serve deferred network seams lazily; importing this module stays off the http stack."""
+    if name in _CALLBACK_CLASS_NAMES:
+        _ensure_callback_names()
+        return globals()[name]
+    if name in _LAZY_HTTP_CLIENT_NAMES:
+        from utils import _http_client
+        value = getattr(_http_client, _LAZY_HTTP_CLIENT_NAMES[name])
+        globals()[name] = value
+        return value
+    if name == "webbrowser":
+        import webbrowser
+        globals()["webbrowser"] = webbrowser
+        return webbrowser
+    if name == "urllib":
+        import urllib.request
+        globals()["urllib"] = urllib
+        return urllib
+    raise AttributeError(name)
 
 
 class AccountClient:
@@ -572,6 +471,8 @@ class AccountClient:
 
     def __init__(self, store=None, *, base_url=BASE_URL, request=None, clock=time.time,
                  device_id=None, device_name=None):
+        from utils._http_client import validate_origin_url
+
         self.base_url = validate_origin_url(
             base_url, allow_loopback_http=False, message="Account base URL must be an HTTPS origin")
         self.store = store if store is not None else TokenStore()
@@ -714,6 +615,8 @@ class AccountClient:
             return result
 
     def _open_browser(self, url, generation, cancel):
+        import webbrowser
+
         try:
             opened = webbrowser.open(url)
         except (OSError, webbrowser.Error):
@@ -777,6 +680,8 @@ class AccountClient:
             return self.current_user()
 
     def _login_email(self, generation, email, cancel, on_started, timeout, parameters, verifier):
+        import urllib.parse
+
         deadline = time.monotonic() + timeout
         _sign_in_stage.set("email_prepare")
         try:
@@ -820,6 +725,9 @@ class AccountClient:
 
     def _run_browser_oauth(self, generation, path, parameters, verifier, cancel, on_started, timeout, language,
                            *, expected_state=None):
+        import urllib.parse
+        from utils.account_client import _CallbackHandler, _CallbackServer
+
         try:
             server = _CallbackServer(("127.0.0.1", 0), _CallbackHandler)
         except OSError:
@@ -902,6 +810,8 @@ class AccountClient:
             generation = (self._generation, self._login_epoch)
         self._check_login(generation, cancel)
         proof, state = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        from utils.account_client import _CallbackServer, _HandoffHandler
+
         try:
             server = _CallbackServer(("127.0.0.1", 0), _HandoffHandler)
         except OSError:
@@ -1039,6 +949,8 @@ class AccountClient:
 
     def terms(self):
         """Fetch and validate the official terms metadata; call from a worker."""
+        import urllib.parse
+
         for attempt in range(2):
             try:
                 result = self._call("GET", "/v1/terms")

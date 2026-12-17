@@ -92,6 +92,13 @@ class _HTTPProxyHandler(urllib.request.ProxyHandler):
         raise urllib.error.URLError("Unsupported proxy configuration. Use an HTTP proxy for OpenFocus requests.")
 
 
+class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Disable automatic HTTP redirects for OpenFocus API clients."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def proxy_handler(proxies=None) -> urllib.request.ProxyHandler:
     return _HTTPProxyHandler(_proxy_routes(urllib.request.getproxies() if proxies is None else proxies))
 

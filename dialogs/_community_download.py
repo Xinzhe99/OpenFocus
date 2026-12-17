@@ -1,25 +1,24 @@
 """Fetch public community resources without network teardown on the GUI thread."""
-from http.client import HTTPException
 from threading import Event, Thread
 from time import monotonic
-from urllib.request import HTTPErrorProcessor, Request, build_opener
 
 from PyQt6.QtCore import QObject, QTimer
 
 from constants import app_display_version
 from utils.account_client import BASE_URL
-from utils.tls import https_handlers
 
 QR_BASE_URL = f'{BASE_URL}/v1/qr'
 QR_MAX_BYTES = 512 * 1024
 QR_MAX_DIMENSION = 1024
 
 
-class _Responses(HTTPErrorProcessor):
-    def http_response(self, request, response):
-        return response
-
-    https_response = http_response
+def __getattr__(name):
+    """Serve the deferred urllib seam lazily; importing this module stays network-free."""
+    if name == "build_opener":
+        from urllib.request import build_opener as value
+        globals()["build_opener"] = value
+        return value
+    raise AttributeError(name)
 
 
 class _Fetch(Thread):
@@ -31,6 +30,17 @@ class _Fetch(Thread):
         self.status = self.data = None
 
     def run(self):
+        from http.client import HTTPException
+        from urllib.request import HTTPErrorProcessor, Request
+        from utils.tls import https_handlers
+        from dialogs._community_download import build_opener
+
+        class _Responses(HTTPErrorProcessor):
+            def http_response(self, request, response):
+                return response
+
+            https_response = http_response
+
         try:
             opener = build_opener(_Responses(), *https_handlers())
             request = Request(self._url, headers={

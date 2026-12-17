@@ -11,11 +11,8 @@ import tempfile
 import threading
 import time
 from typing import Any, Callable, Mapping, Optional
-import urllib.parse
-import urllib.request
 
 from constants import app_display_version
-from utils.tls import https_handlers
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 RUN_ID: str = secrets.token_urlsafe(16)
@@ -52,6 +49,8 @@ def openfocus_headers(run_id: str = RUN_ID, run_started: int = RUN_STARTED, *, a
 
 def validate_origin_url(url: str, *, allow_loopback_http: bool = True,
                         message: str = "Base URL must be a valid origin") -> str:
+    import urllib.parse
+
     parsed = urllib.parse.urlsplit(url)
     if (not parsed.netloc or parsed.username or parsed.password or parsed.query
             or parsed.fragment or parsed.path not in ("", "/")):
@@ -86,13 +85,6 @@ def parse_cache_control_ttl(headers: Mapping[str, str], default_ttl: float, max_
         return 0.0
     match = _MAX_AGE_RE.search(cc)
     return float(max(0, min(int(match.group(1)), int(max_ttl)))) if match else float(default_ttl)
-
-
-class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Disable automatic HTTP redirects for OpenFocus API clients."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 @dataclass(frozen=True)
@@ -170,6 +162,10 @@ def build_opener_for_url(url: str, *, no_redirect: bool = True,
                          handlers_provider: Optional[Callable[[], tuple[Any, ...]]] = None,
                          opener_factory: Optional[Callable[..., Any]] = None):
     """Build an urllib opener with OpenFocus TLS or loopback proxy bypass."""
+    import urllib.parse
+    import urllib.request
+    from utils.tls import NoRedirectHandler, https_handlers
+
     factory = opener_factory or urllib.request.build_opener
     parsed = urllib.parse.urlsplit(url)
     handlers: list[Any] = [NoRedirectHandler()] if no_redirect else []

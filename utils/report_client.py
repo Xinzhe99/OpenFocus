@@ -8,12 +8,9 @@ from pathlib import Path
 import re
 import threading
 import time
-import urllib.parse
-import urllib.request
 import uuid
 
-from utils._http_client import NoRedirectHandler, atomic_write_bytes, user_agent
-from utils.tls import https_handlers
+from utils._http_client import atomic_write_bytes, user_agent
 
 BASE_URL = "https://account.openfocus.top"
 MAX_BUNDLE_BYTES = 2 * 1024 * 1024
@@ -28,6 +25,15 @@ _FIELDS = frozenset((
 _LOCK = threading.RLock()
 _LOCAL_LOCKS = {}
 _PERMISSIONS = {}
+
+
+def __getattr__(name):
+    """Serve the deferred urllib seam lazily; importing this module stays network-free."""
+    if name == "urllib":
+        import urllib.request
+        globals()["urllib"] = urllib
+        return urllib
+    raise AttributeError(name)
 
 
 def _cancelled(cancel, deadline):
@@ -152,6 +158,9 @@ class ReportClient:
     """Persist up to three reports; all network operations are explicit and synchronous."""
 
     def __init__(self, state_dir, base_url=BASE_URL, timeout=HTTP_TIMEOUT, *, clock=time.time):
+        import urllib.request
+        from utils.tls import NoRedirectHandler, https_handlers
+
         self._path = Path(state_dir) / "reports.json"
         self._base_url = base_url.rstrip("/")
         self._timeout = min(HTTP_TIMEOUT, max(0.1, float(timeout)))
@@ -352,6 +361,9 @@ class ReportClient:
                             and not _auto_blocked(entry.get("metadata"), key, permission))
 
     def _attempt(self, entry_id, bearer_token, owner_id, permission, cancel, deadline):
+        import urllib.parse
+        import urllib.request
+
         key = _profile_key(self._path.parent)
         with self._delivery_lock(cancel, deadline):
             with self._state_lock(cancel, deadline):
