@@ -5112,8 +5112,8 @@ class OpenFocus(QMainWindow):
                 return
         if queue_store is not None:
             queue_store.closed = True
-
         self.render_manager._closing = True
+        self.hide()  # Vanish from screen at once; teardown below runs hidden.
         for dialog in opened_dialogs('retouch', 'RetouchDialog'):
             dialog._allow_close = True
             dialog.close()
@@ -5143,7 +5143,7 @@ class OpenFocus(QMainWindow):
                 t.stop()
         if (gallery := _peek_lazy_attr(self, 'gallery_controller', '_gallery_controller')) is not None:
             gallery.shutdown()
-        self.usage_analytics.shutdown()
+        self.usage_analytics.shutdown(telemetry_timeout=0.0)
 
         try:
             self.persist_settings()
@@ -5151,7 +5151,7 @@ class OpenFocus(QMainWindow):
         except Exception:
             get_logger(__name__).exception("Unable to persist settings during shutdown")
 
-        if getattr(self, 'raw_images', None):
+        if getattr(self, 'raw_images', None) and getattr(self, 'restore_last_stack', False):
             recovery.write_snapshot(self)
         for attr in ('roi_alignment_worker', '_aligned_preview_worker'):
             if getattr(self, attr, None) is not None:
