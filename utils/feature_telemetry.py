@@ -5,8 +5,6 @@ Honors ``usage/enabled`` and ``OPENFOCUS_DISABLE_TELEMETRY``; headless-safe (no 
 from __future__ import annotations
 
 from collections import OrderedDict
-import configparser
-import email.utils
 import json
 import os
 from pathlib import Path
@@ -439,6 +437,8 @@ def _send_aborted(should_send: Callable[[], bool] | None) -> bool:
 
 def _parse_retry_after(header_value: str | None, *, now: float | None = None,
                        default_seconds: float = TELEMETRY_COOLDOWN_429_DEFAULT_SECONDS) -> float:
+    import email.utils
+
     delay: float | None = None
     if isinstance(header_value, str) and (text := header_value.strip()):
         try:
@@ -586,6 +586,8 @@ def _settings_ini_candidates() -> list[Path]:
 
 
 def _read_enabled_from_ini_file(path: Path) -> bool | None:
+    import configparser
+
     try:
         if not path.is_file():
             return None

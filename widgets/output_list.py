@@ -9,8 +9,6 @@ from PyQt6.QtCore import QEvent, QMimeData, QRectF, Qt, QSignalBlocker, QUrl
 from PyQt6.QtGui import QDrag, QIcon, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QAbstractItemView, QListWidget
 
-from utils.image_utils import get_imwrite_params
-
 _STACK_THUMBNAIL_ROLE = int(Qt.ItemDataRole.UserRole) + 3
 _FORMAT_EXT_ALIASES = {".jpg": (".jpg", ".jpeg"), ".jpeg": (".jpg", ".jpeg"), ".tif": (".tif", ".tiff"), ".tiff": (".tif", ".tiff")}
 
@@ -318,6 +316,8 @@ class OutputListWidget(QListWidget):
         return self._prepare_drag_image(image, record, labels, scale_cfg, wm_cfg)
 
     def _write_temp_jpg(self, image, base_name: str, record=None, *, fmt: str | None = None) -> str | None:
+        from utils.image_utils import get_imwrite_params
+
         if fmt is None:
             fmt = getattr(self._window, "drag_export_format", ".jpg") if self._window is not None else ".jpg"
         if image.ndim == 3 and image.shape[2] == 4 and fmt.lower() != ".png":

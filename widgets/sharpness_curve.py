@@ -14,11 +14,16 @@ from PyQt6.QtWidgets import QInputDialog, QMenu, QWidget
 from locales import trans
 from utils.file_dialogs import FileDialog
 from utils.file_modes import apply_destination_mode
-from utils.output_share import report_export_saved
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 from utils.ui_utils import show_error_box
 
 OUTLIER_RATIO = 0.35
+
+
+def report_export_saved(window, paths, **kwargs):
+    """Lazy seam: output_share/image_utils stay off the image-panel import path."""
+    from utils.output_share import report_export_saved as _report_export_saved
+    return _report_export_saved(window, paths, **kwargs)
 
 
 class SharpnessCurveWidget(QWidget):

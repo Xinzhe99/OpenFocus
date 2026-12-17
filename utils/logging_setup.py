@@ -2,21 +2,15 @@
 
 No Qt or algorithm imports: diagnostic setup must also work in headless builds.
 """
-import datetime
-import hashlib
-import json
 import logging
-import logging.handlers
 import os
 from pathlib import Path
 import re
 import sys
-import tempfile
 import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-import zipfile
 
 from constants import app_display_version
 from utils.app_paths import user_data_dir
@@ -45,6 +39,7 @@ _SESSION_FILE = re.compile(
 
 def session_id() -> str:
     """Stable identity for this process, also used in diagnostic filenames."""
+    import datetime
     global _session_marker
     with _lock:
         if _session_marker is None:
@@ -179,6 +174,7 @@ def set_log_level(level) -> int:
 
 def setup_logging(log_dir=None, level=None) -> Path:
     """Install one owned rotating handler without duplicating log records."""
+    import logging.handlers
     global _handler, _directory, _session_started, _runtime_level, _propagate_before_setup
     with _lock:
         directory = Path(log_dir) if log_dir is not None else logs_dir()
@@ -232,6 +228,7 @@ def get_logger(name: str = "openfocus") -> logging.Logger:
 
 
 def _event(event, details, *, level=logging.INFO, exc_info=None, extra=None):
+    import json
     if event.endswith('.failed'):
         mark_session_error()
     context = _context.get()
@@ -301,6 +298,7 @@ def frame_details(images) -> dict:
 
 def image_result_details(image) -> dict:
     """Fingerprint final pixels in C row order without allocating a full copy."""
+    import hashlib
     digest = hashlib.sha256()
     if image.flags.c_contiguous:
         digest.update(memoryview(image).cast("B"))
@@ -454,6 +452,8 @@ def read_log_tail(path: Path, max_bytes: int) -> str:
 
 def export_feedback_package(dest_path, description: str = "", include_all_logs: bool = True) -> Path:
     """Atomically export bounded diagnostics, tolerating vanished old logs."""
+    import tempfile
+    import zipfile
     from utils.diagnostics import crash_log_path, system_facts
     dest = Path(dest_path)
     dest.parent.mkdir(parents=True, exist_ok=True)

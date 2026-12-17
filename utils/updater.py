@@ -2,19 +2,14 @@
 from contextlib import suppress
 from dataclasses import dataclass
 import hashlib
-from http.client import HTTPException
 import json
 import os
 import re
 import sys
 import threading
 from typing import Callable, Optional, Tuple
-import urllib.error
-import urllib.request
 
-from utils._http_client import read_bounded
 from utils.release_notes import LANGUAGES, RELEASE_NOTES, localized_bodies
-from utils.tls import open_url
 
 RELEASES_API_URL = "https://openfocus.top/api/updates"
 RELEASES_PAGE_URL = "https://openfocus.top/#download"
@@ -37,6 +32,19 @@ _MAX_API_BYTES = 4 * 1024 * 1024
 _STRONG_ETAG = re.compile(r'"[\x21\x23-\x7e\x80-\xff]*"')
 _CONTENT_RANGE = re.compile(r"bytes ([0-9]{1,19})-([0-9]{1,19})/([0-9]{1,19})", re.IGNORECASE)
 _MAX_PART_METADATA = 16 * 1024
+
+
+def __getattr__(name):
+    """Serve the deferred network seams lazily; importing this module stays network-free."""
+    if name == "open_url":
+        from utils.tls import open_url as value
+        globals()["open_url"] = value
+        return value
+    if name == "urllib":
+        import urllib.request
+        globals()["urllib"] = urllib
+        return urllib
+    raise AttributeError(name)
 
 
 @dataclass(frozen=True)
@@ -221,6 +229,10 @@ def _md_to_plain(md: str) -> str:
 
 
 def _api_get(url: str, timeout: int = REQUEST_TIMEOUT_S) -> Optional[dict]:
+    import urllib.request
+    from utils._http_client import read_bounded
+    from utils.updater import open_url
+
     req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "OpenFocus"})
     with open_url(urllib.request.urlopen, req, timeout=timeout) as resp:
         raw = read_bounded(resp, _MAX_API_BYTES)
@@ -363,6 +375,8 @@ def _matching_download_range(response, offset, size, etag, response_url):
 
 
 def _write_download_response(response, paths, offset, expected_size, identity, on_progress, check_cancelled):
+    from http.client import HTTPException
+
     part_path, metadata_path = paths
     length = _download_length(response.headers.get("Content-Length"))
     metadata = ""
@@ -405,6 +419,11 @@ def _write_download_response(response, paths, offset, expected_size, identity, o
 def download_to_file(url: str, dest_path: str, on_progress: Callable[[int, int], None] = None,
                      should_cancel: Callable[[], bool] = None, *,
                      expected_size: int = 0, expected_digest: str = "") -> bool:
+    import urllib.error
+    import urllib.request
+    from http.client import HTTPException
+    from utils.updater import open_url
+
     part_path = dest_path + ".part"
     metadata_path = part_path + ".json"
     identity = ({"url": url, "size": expected_size, "digest": expected_digest.lower()}

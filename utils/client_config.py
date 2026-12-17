@@ -1,8 +1,6 @@
 """Anonymous client configuration and its conditional HTTP cache."""
 from dataclasses import asdict, dataclass
-from email.utils import parsedate_to_datetime
 from hashlib import sha256
-from http.client import HTTPException
 import json
 import math
 import os
@@ -12,13 +10,9 @@ import tempfile
 import time
 from types import MappingProxyType
 from typing import Mapping
-from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from utils.app_paths import user_cache_dir, user_data_dir
 from utils.logging_setup import get_logger
-from utils.tls import https_handlers
 
 
 _logger = get_logger(__name__)
@@ -96,12 +90,14 @@ class _CacheEntry:
     fresh_until: float
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _open_request(request, *, timeout):
+    from urllib.request import HTTPRedirectHandler, build_opener
+    from utils.tls import https_handlers
+
+    class _NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
     return build_opener(_NoRedirect(), *https_handlers()).open(request, timeout=timeout)
 
 
@@ -132,6 +128,8 @@ def _int_in_range(value, maximum):
 
 
 def _https_url(value):
+    from urllib.parse import urlsplit
+
     try:
         value = _text(value, 2048, required=True)
         if "\\" in value or any(c.isspace() for c in value):
@@ -254,6 +252,8 @@ def _max_age(headers, fallback):
 
 
 def _remaining_freshness(headers, max_age, started, now):
+    from email.utils import parsedate_to_datetime
+
     age = _delta_seconds(headers.get("age", "")) + max(0, now - started)
     if headers.get("date"):
         try:
@@ -342,6 +342,11 @@ class ClientConfigClient:
         self._entries = None
 
     def refresh(self, *, version, platform, channel, language, install_id=None) -> ConfigRefresh:
+        from http.client import HTTPException
+        from urllib.error import HTTPError
+        from urllib.parse import urlencode
+        from urllib.request import Request
+
         params = {"version": version, "platform": platform, "channel": channel, "lang": language}
         if install_id:
             params["install_id"] = install_id
