@@ -153,10 +153,8 @@ def test_first_launch_shows_render_controls_and_restores_custom_right_splitter(
                            parts.btn_render_more)
         ]
         assert max(action_ys) - min(action_ys) <= 4
-        assert abs(
-            parts.combo_align.mapTo(viewport, QPoint(0, 0)).y()
-            - parts.registration_parameter_panel.disclosure.mapTo(viewport, QPoint(0, 0)).y()
-        ) <= 6
+        assert parts.registration_parameter_panel.disclosure.isHidden()
+        assert parts.registration_parameter_panel.isHidden()
         assert abs(
             parts.combo_fusion.mapTo(viewport, QPoint(0, 0)).y()
             - parts.fusion_parameter_panel.disclosure.mapTo(viewport, QPoint(0, 0)).y()

@@ -243,7 +243,8 @@ class AdvancedSettingsDialog(QDialog):
         ok_btn.setDefault(True)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         for sig in (self.manual_tile_disclosure.toggled, self.registration_options_disclosure.toggled,
-                    self.ecc_registration_disclosure.toggled, self.chk_ask_scale.toggled):
+                    self.ecc_registration_disclosure.toggled, self.homography_registration_disclosure.toggled,
+                    self.chk_ask_scale.toggled):
             sig.connect(self._fit_page)
         self.settings_search.textChanged.connect(self._refresh_filter)
         self.chk_ask_scale.toggled.connect(self._refresh_active_filter)
@@ -696,27 +697,22 @@ class AdvancedSettingsDialog(QDialog):
 
         getter, memory = getattr(w, "registration_parameters_for", None), getattr(w, "_registration_parameters_by_method", {})
         current_method = getattr(w, "current_alignment_method", None)
-        method = self._ecc_registration_method = ("both" if callable(current_method) and current_method() == "both" else "ecc")
-        values = getter(method) if callable(getter) else desktop_registration_parameters(method, memory.get(method))
-        specs = tuple(s for s in registration_parameter_specs(method) if s.key in ("iterations", "epsilon"))
-        self.ecc_registration_panel = AlgorithmParameterPanel()
-        self.ecc_registration_panel.setProperty("controlId", "ecc_registration_panel")
-        self.ecc_registration_panel.set_parameters(specs, {s.key: values[s.key] for s in specs})
-        self._initial_ecc_fields = self.ecc_registration_panel.values()
-        self.ecc_registration_disclosure = _disclosure(page_lay, alignment_label(get_registration(method)),
-                                                       "ecc_registration_disclosure", self.ecc_registration_panel)
-        register_help_target(self.ecc_registration_disclosure, "registration")
-        register_help_target(self.ecc_registration_panel, "registration")
+        ecc_method = self._ecc_registration_method = ("both" if callable(current_method) and current_method() == "both" else "ecc")
 
-        self._initial_openfocus = getter("openfocus") if callable(getter) else desktop_registration_parameters("openfocus", memory.get("openfocus"))
-        self.openfocus_registration_panel = AlgorithmParameterPanel()
-        self.openfocus_registration_panel.setProperty("controlId", "openfocus_registration_panel")
-        self.openfocus_registration_panel.set_parameters(registration_parameter_specs("openfocus"), self._initial_openfocus)
-        reg_title = alignment_label(get_registration("openfocus"))
-        self.registration_options_disclosure = _disclosure(page_lay, reg_title, "registration_options_disclosure", self.openfocus_registration_panel)
-        register_help_target(self.registration_options_disclosure, "registration")
-        register_help_target(self.openfocus_registration_panel, "registration")
-        self._initial_registration_fields = self.openfocus_registration_panel.values()
+        def _add_reg_section(method_id: str, panel_cid: str, disc_cid: str):
+            vals = getter(method_id) if callable(getter) else desktop_registration_parameters(method_id, memory.get(method_id))
+            panel = self._set_ids(AlgorithmParameterPanel(), control_id=panel_cid)
+            panel.set_parameters(registration_parameter_specs(method_id), vals)
+            disc = _disclosure(page_lay, alignment_label(get_registration(method_id)), disc_cid, panel)
+            for target in (disc, panel):
+                register_help_target(target, "registration")
+            return vals, panel, disc
+
+        self._initial_openfocus, self.openfocus_registration_panel, self.registration_options_disclosure = _add_reg_section("openfocus", "openfocus_registration_panel", "registration_options_disclosure")
+        _, self.ecc_registration_panel, self.ecc_registration_disclosure = _add_reg_section(ecc_method, "ecc_registration_panel", "ecc_registration_disclosure")
+        self._initial_homography, self.homography_registration_panel, self.homography_registration_disclosure = _add_reg_section("homography", "homography_registration_panel", "homography_registration_disclosure")
+        self._initial_registration_fields, self._initial_ecc_fields, self._initial_homography_fields = (
+            self.openfocus_registration_panel.values(), self.ecc_registration_panel.values(), self.homography_registration_panel.values())
         self._sync_legacy_registration_controls()
         self.chk_legacy_features.toggled.connect(self._sync_legacy_registration_controls)
 
@@ -1174,6 +1170,7 @@ class AdvancedSettingsDialog(QDialog):
             (self.manual_tile_panel, self.manual_tile_disclosure),
             (self.ecc_registration_panel, self.ecc_registration_disclosure),
             (self.openfocus_registration_panel, self.registration_options_disclosure),
+            (self.homography_registration_panel, self.homography_registration_disclosure),
         ):
             if panel is field or panel.isAncestorOf(field):
                 disclosure.setChecked(True)
@@ -1201,7 +1198,8 @@ class AdvancedSettingsDialog(QDialog):
         spins = [e for k, (e, _) in self._tile_fields.items() if e.isEnabled() or k in self._profile_tile_fields]
         spins.extend([self.spin_threads, self.spin_batch_size, self.spin_reg_width,
                       self.spin_retouch_undo_strokes, self.spin_retouch_undo_mib])
-        spins.extend(self.ecc_registration_panel.editors.values())
+        for reg_panel in (self.ecc_registration_panel, self.homography_registration_panel):
+            spins.extend(e for e in reg_panel.editors.values() if isinstance(e, StepperSpinBox))
         if self._is_gallery_tab_visible():
             spins.extend([self.spin_danmaku_font_size, self.spin_danmaku_opacity, self.spin_gallery_cache_limit])
         if self._openfocus_registration_unlocked():
@@ -1235,15 +1233,19 @@ class AdvancedSettingsDialog(QDialog):
                 draft["_registration_parameters_by_method"] = {
                     **getattr(w, "_registration_parameters_by_method", {}), "openfocus": {**self._initial_openfocus, **reg_edits},
                 }
-        try:
-            ecc_vals = self.ecc_registration_panel.values()
-        except (TypeError, ValueError) as exc:
-            self._show_error(str(exc), self.ecc_registration_panel)
-            return None
-        if ecc_edits := {k: v for k, v in ecc_vals.items() if v != self._initial_ecc_fields[k]}:
-            memory = draft.setdefault("_registration_parameters_by_method", dict(getattr(w, "_registration_parameters_by_method", {})))
-            for m in ("ecc", "both"):
-                memory[m] = desktop_registration_parameters(m, {**memory.get(m, {}), **ecc_edits})
+        for panel, initial, methods in (
+            (self.ecc_registration_panel, self._initial_ecc_fields, ("ecc", "both")),
+            (self.homography_registration_panel, self._initial_homography_fields, ("homography",)),
+        ):
+            try:
+                vals = panel.values()
+            except (TypeError, ValueError) as exc:
+                self._show_error(str(exc), panel)
+                return None
+            if edits := {k: v for k, v in vals.items() if v != initial[k]}:
+                memory = draft.setdefault("_registration_parameters_by_method", dict(getattr(w, "_registration_parameters_by_method", {})))
+                for m in methods:
+                    memory[m] = desktop_registration_parameters(m, {**memory.get(m, {}), **edits})
         return draft
 
     def _apply(self):

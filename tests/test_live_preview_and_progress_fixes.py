@@ -386,3 +386,55 @@ def test_foreground_heavy_job_preempts_source_previews_and_resumes(qapp, monkeyp
     finally:
         worker.request_cancel()
         worker.wait(5_000)
+
+
+def test_workspace_fusion_sliders_and_advanced_registration_params(qapp):
+    """Main right panel shows sliders for numeric fusion params and hides all registration params."""
+    from dialogs.advanced_settings import AdvancedSettingsDialog
+    from main import OpenFocus
+
+    win = OpenFocus()
+    try:
+        # Registration parameters and duplicate align-area entry stay hidden on the main panel.
+        assert win.btn_reg_align_area is None
+        win.legacy_features = True
+        win.apply_legacy_features()
+        for align_id in ("openfocus", "ecc", "homography", "none"):
+            win.set_alignment_method(align_id)
+            qapp.processEvents()
+            assert win.registration_parameter_panel.disclosure.isHidden()
+            assert win.registration_parameter_panel.isHidden()
+
+        # Numeric fusion parameters expose synchronized slider + spinbox controls.
+        win.set_fusion_method("openfocus_a")
+        qapp.processEvents()
+        panel = win.fusion_parameter_panel
+        assert {"radius", "smoothing"} <= set(panel._sliders)
+        panel._sliders["radius"].setValue(19)  # 1 + 19 = 20
+        assert win.fusion_parameters_for("openfocus_a")["radius"] == 20
+        assert panel.editors["radius"].value() == 20
+        panel.editors["smoothing"].setValue(6)
+        assert panel._sliders["smoothing"].value() == 5  # 1 + 5 = 6
+
+        # Odd-only kernel_size slider steps strictly through odd values.
+        win.set_fusion_method("guided_filter")
+        qapp.processEvents()
+        assert "kernel_size" in panel._sliders
+        panel._sliders["kernel_size"].setValue(10)  # 1 + 10*2 = 21
+        assert win.fusion_parameters_for("guided_filter")["kernel_size"] == 21
+        assert panel.editors["kernel_size"].value() == 21
+
+        # All 3 registration methods expose their full parameter panels in Advanced Settings.
+        dlg = AdvancedSettingsDialog(win)
+        try:
+            assert "failure_policy" in dlg.openfocus_registration_panel.editors
+            assert {"failure_policy", "iterations", "epsilon", "auto_crop"} <= set(dlg.ecc_registration_panel.editors)
+            assert {"failure_policy", "auto_crop", "interpolation"} <= set(dlg.homography_registration_panel.editors)
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        win._force_quit = True
+        win.close()
+        win.deleteLater()
+        qapp.processEvents()

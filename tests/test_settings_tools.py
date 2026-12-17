@@ -680,7 +680,9 @@ def test_ecc_advanced_settings_persist_and_reach_opencv(settings_window, qapp, t
     qapp.processEvents()
     panel = dialog.ecc_registration_panel
     assert panel.isVisible()
-    assert panel.values() == {'iterations': 50, 'epsilon': 1e-4}
+    assert panel.values()['iterations'] == 50
+    assert panel.values()['epsilon'] == 1e-4
+    assert {'max_shift_x_ratio', 'auto_crop', 'interpolation', 'failure_policy'} <= set(panel.editors)
     panel.editors['iterations'].setValue(1)
     panel.editors['epsilon'].setValue(0.002)
     dialog._apply()
