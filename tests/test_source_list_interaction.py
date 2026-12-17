@@ -879,6 +879,13 @@ def test_real_window_1000_frames_swipe_select_and_batch_check_performance(contro
     thumbnail = QPixmap(16, 16)
     thumbnail.fill(Qt.GlobalColor.darkGray)
     manager.update_file_list(names, [thumbnail] * count)
+    # Mirror a real loaded stack: startup now defers heavy codec/scalebar imports
+    # off GUI init, so warm the modules a real stack load imports before timing
+    # the 500-row batch toggle itself.
+    import controllers.transform_manager  # noqa: F401
+    import core.image_loader  # noqa: F401
+    import core.source_frames  # noqa: F401
+    import utils.scalebar  # noqa: F401
     QApplication.processEvents()
 
     row_changes: list[int] = []
