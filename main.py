@@ -1406,8 +1406,9 @@ class OpenFocus(QMainWindow):
     def _probe_device_kind_async(self, *, include_neural=True) -> None:
         if getattr(self, "_shutting_down", False):
             return
-        from core.multi_focus_fusion import is_ai_fusion_available, neural_device_kind, openfocus_gpu_available
-        include_neural = include_neural and is_ai_fusion_available()
+        from core._startup_probes import cached_device_probes, fast_ai_fusion_available
+        neural_device_kind, openfocus_gpu_available = cached_device_probes()
+        include_neural = include_neural and fast_ai_fusion_available()
         if getattr(self, '_device_probe_thread', None) is not None:
             if include_neural:
                 self._device_probe_neural_requested = True
@@ -1434,12 +1435,11 @@ class OpenFocus(QMainWindow):
     def _poll_device_probe(self) -> None:
         if getattr(self, "_shutting_down", False):
             return
-        from core.multi_focus_fusion import neural_device_kind
-        thread = getattr(self, '_device_probe_thread', None)
-        if thread is None or thread.is_alive():
+        if (thread := getattr(self, '_device_probe_thread', None)) is None or thread.is_alive():
             return
         self._device_probe_thread = None
-        kind = neural_device_kind()
+        from core._startup_probes import cached_device_probes
+        kind = cached_device_probes()[0]()
         _stop_poller_timer(self, "_device_probe_timer")
         if self._device_probe_neural_requested and kind is None:
             self._probe_device_kind_async()

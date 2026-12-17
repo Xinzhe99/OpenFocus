@@ -3,7 +3,6 @@ from typing import List, Sequence, Tuple, Union
 
 import cv2
 import numpy as np
-from scipy.ndimage import median_filter
 
 from core.frame_storage import create_frame, frame_region
 from fusion_methods._cpu_common import (
@@ -251,6 +250,7 @@ def dct_focus_stack_fusion(
         del tmp_map
         final_index_map = best_index_map
     else:
+        from scipy.ndimage import median_filter
         filtered_map = median_filter(best_index_map, size=kernel_size, mode="nearest")
         del best_index_map
         check_cancel()
