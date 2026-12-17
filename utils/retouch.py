@@ -274,17 +274,17 @@ def brush_mask(diameter: int, hardness: float) -> np.ndarray:
     dist *= np.float32(1.0 / float(radius))
     t = (dist - np.float32(h)) * np.float32(1.0 / (1.0 - h))
     np.clip(t, _F32_ZERO, _F32_ONE, out=t)
-    alpha = _COSINE_FALLOFF_LUT[np.rint(t * np.float32(_COSINE_LUT_SIZE)).astype(np.int32)].copy()
+    alpha = _COSINE_FALLOFF_LUT[np.rint(t * np.float32(_COSINE_LUT_SIZE)).astype(np.int32)]
     alpha[dist > _F32_ONE] = _F32_ZERO
     return alpha
 
 
-@lru_cache(maxsize=32)
-def _cached_brush_mask(diameter: int, hardness: float) -> np.ndarray:
+def _readonly_brush_mask(diameter: int, hardness: float) -> np.ndarray:
     alpha = brush_mask(diameter, hardness)
     alpha.setflags(write=False)
     return alpha
-
+_small_brush_mask = lru_cache(maxsize=32)(_readonly_brush_mask)
+_large_brush_mask = lru_cache(maxsize=2)(_readonly_brush_mask)
 
 class StrokeCoverage:
     """Per-pixel maximum brush coverage of one stroke, stored in tiles."""
@@ -481,7 +481,7 @@ def apply_dab(
                 nsx1, nsy1 = nsx0 + (rx1 - rx0), nsy0 + (ry1 - ry0)
         return arr
 
-    mask = _cached_brush_mask(d, float(np.clip(hardness, 0.0, 1.0)))[ty0 - y0:ty1 - y0, tx0 - x0:tx1 - x0]
+    mask = (_small_brush_mask if d <= 512 else _large_brush_mask)(d, float(np.clip(hardness, 0.0, 1.0)))[ty0 - y0:ty1 - y0, tx0 - x0:tx1 - x0]
     op = np.float32(np.clip(opacity, 0.0, 1.0))
     alpha = mask if op >= _F32_ONE else mask * op
     if source_valid is not None and pattern_spec is None:
