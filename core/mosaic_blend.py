@@ -84,17 +84,17 @@ def blend_tiles(samples, *, shape, mode='multiband', levels=5, should_cancel=Non
         coverage += (1.0 - coverage) * alpha
         visible = alpha > 0
         previous = visible & (contributors > 0)
-        consistent[previous] &= np.all(colors[previous] == reference[previous], axis=1)
+        consistent &= np.all(colors == reference, axis=2) | ~previous
         first_visible = visible & (contributors == 0)
-        reference[first_visible] = colors[first_visible]
+        np.copyto(reference, colors, where=first_visible[:, :, None])
         fallback += colors * alpha[:, :, None]
         fallback_weight += alpha
-        contributors += alpha > 0
+        contributors += visible
         if mode == 'hard':
             score = weight * alpha
-            selected = (alpha > 0) & (score > best)
-            result[selected] = colors[selected]
-            best[selected] = score[selected]
+            selected = visible & (score > best)
+            np.copyto(result, colors, where=selected[:, :, None])
+            np.copyto(best, score, where=selected)
         elif mode == 'feather':
             effective = weight * alpha
             result += colors * effective[:, :, None]
@@ -119,13 +119,15 @@ def blend_tiles(samples, *, shape, mode='multiband', levels=5, should_cancel=Non
             layer = numerator[level]
             den = denominator[level][:, :, None]
             np.divide(layer, den, out=layer, where=den > 1e-12)
-            layer[den[:, :, 0] <= 1e-12] = 0
+            np.copyto(layer, 0, where=(den[:, :, 0] <= 1e-12)[:, :, None])
             result = layer if result is None else cv2.pyrUp(result, dstsize=(layer.shape[1], layer.shape[0])) + layer
     repair = (fallback_weight > 0) & missing
-    np.divide(fallback, fallback_weight[:, :, None], out=fallback, where=fallback_weight[:, :, None] > 0)
-    result[repair] = fallback[repair]
+    if repair.any():
+        np.divide(fallback, fallback_weight[:, :, None], out=fallback, where=fallback_weight[:, :, None] > 0)
+        np.copyto(result, fallback, where=repair[:, :, None])
     unchanged = (contributors > 0) & consistent
-    result[unchanged] = reference[unchanged]
-    result[coverage <= 0] = 0
+    if unchanged.any():
+        np.copyto(result, reference, where=unchanged[:, :, None])
+    np.copyto(result, 0, where=(coverage <= 0)[:, :, None])
     _cancel(should_cancel)
     return result, coverage
