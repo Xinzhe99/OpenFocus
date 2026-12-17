@@ -318,6 +318,20 @@ def _writeback_selection(*planes):
         for plane in planes:
             flush_mapped_frame(plane)
 
+def _weber_native(frames):
+    """Native module when every frame streams through the C++ Weber kernels as-is."""
+    from core._native import load_native
+    native = load_native()
+    if native is None or not (hasattr(native, 'of_a_weber_process_frame')
+                              and hasattr(native, 'of_a_weber_finalize')):
+        return None
+    for frame in frames:
+        ndim = len(frame.shape)
+        if ndim not in (2, 3) or (ndim == 3 and frame.shape[2] not in (1, 3)) \
+                or frame.dtype not in (np.uint8, np.uint16, np.float32):
+            return None
+    return native
+
 def _try_native_hard_a(frames, radius, band, n_threads, decode_peak,
                        should_cancel, progress_callback, live_preview, device_callback):
     from core._native import load_native
@@ -473,9 +487,20 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         with without_source_cache_growth():
             return openfocus_ab._prepare_frame(frames[index], img_resize, cancelled)
 
+    def produce_raw(index, cancelled):
+        """Raw-dtype frame for the C++ Weber kernels; the score slot stays empty."""
+        source = frames[index]
+        frame = resolve_uncached(source, should_cancel=cancelled)
+        if img_resize is not None:
+            w, h = img_resize
+            frame = cv2.resize(frame, (int(w), int(h)), interpolation=cv2.INTER_AREA)
+        return frame, None
+
     soft, feather, _soft_gamma = blend_mode == 'soft', blend_mode == 'feather', float(soft_gamma)
     total_steps, step, output, best = len(frames) * (3 if soft else 2 if feather else 1), 0, None, None
-    produced = _ordered_frame_results(len(frames), produce_hard if hard else produce_response, workers, should_cancel)
+    native = _weber_native(frames) if hard else None
+    producer = produce_raw if native is not None else produce_hard if hard else produce_response
+    produced = _ordered_frame_results(len(frames), producer, workers, should_cancel)
 
     def _tick():
         nonlocal step
@@ -635,8 +660,14 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     accum = factory(frame.shape, np.float32)
                 if frame.shape != accum.shape:
                     raise ValueError("OpenFocus A requires frames with matching shapes")
-                run_bands(frame.shape[0], 128, lambda s, e, _f=frame, _sc=score, _first=(index == 0): accumulate(s, e, _f, _sc, _first),
-                          scratch_bytes=min(128, frame.shape[0]) * frame.shape[1] * 32)
+                if native is not None:
+                    native.of_a_weber_process_frame(np.ascontiguousarray(frame), _as_nd(max_score),
+                                                    _as_nd(weight_sum), _as_nd(accum), int(radius),
+                                                    float(blend_smoothing), bool(index == 0),
+                                                    int(thread_count or 0))
+                else:
+                    run_bands(frame.shape[0], 128, lambda s, e, _f=frame, _sc=score, _first=(index == 0): accumulate(s, e, _f, _sc, _first),
+                              scratch_bytes=min(128, frame.shape[0]) * frame.shape[1] * 32)
                 if live_preview is not None:
                     _check_cancel(should_cancel)
                     if live_preview.ready() and live_preview.publishes_rgb:
@@ -659,17 +690,20 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
 
         is_u8 = all(getattr(frame, 'dtype', None) == np.uint8 for frame in frames)
         result = create_frame(accum.shape, np.uint8 if is_u8 else np.float32)
+        if native is not None:
+            native.of_a_weber_finalize(_as_nd(accum), _as_nd(weight_sum), _as_nd(result),
+                                       int(thread_count or 0))
+        else:
+            def finalize(start, stop):
+                _check_cancel(should_cancel)
+                rows = slice(start, stop)
+                denominator = np.maximum(weight_sum[rows], np.float32(1e-12))
+                values = accum[rows] / (denominator[:, :, None] if accum.ndim == 3 else denominator)
+                result[rows] = (np.clip(np.rint(values), 0, 255).astype(np.uint8) if is_u8
+                                else np.clip(values, 0.0, 255.0))
 
-        def finalize(start, stop):
-            _check_cancel(should_cancel)
-            rows = slice(start, stop)
-            denominator = np.maximum(weight_sum[rows], np.float32(1e-12))
-            values = accum[rows] / (denominator[:, :, None] if accum.ndim == 3 else denominator)
-            result[rows] = (np.clip(np.rint(values), 0, 255).astype(np.uint8) if is_u8
-                            else np.clip(values, 0.0, 255.0))
-
-        run_bands(accum.shape[0], 128, finalize,
-                  scratch_bytes=min(128, accum.shape[0]) * accum.shape[1] * (8 + 4 * accum.ndim))
+            run_bands(accum.shape[0], 128, finalize,
+                      scratch_bytes=min(128, accum.shape[0]) * accum.shape[1] * (8 + 4 * accum.ndim))
         _writeback_selection(result)
         del max_score, weight_sum, accum
         SOURCE_CACHE.clear()
