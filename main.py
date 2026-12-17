@@ -710,8 +710,8 @@ class OpenFocus(QMainWindow):
                      "_update_manager_signals_connected", "_mouse_in_source_preview", "_mouse_in_result_preview"):
             setattr(self, attr, False)
         self.current_folder_path = ""
-
         load_window_settings(self)
+        self._fusion_parameters_by_method = {}
         settings = get_settings()
         if not settings.contains('ui/legacy_features') and fusion_is_legacy(getattr(self, '_preferred_fusion_method', None)):
             self.legacy_features = True

@@ -1048,8 +1048,43 @@ class LivePreviewSession:
             final_mats = [translation_3x3(-left, -top) @ m for m in matrices] if (left or top) else list(matrices)
         from core.resource_policy import require_memory
         out_pixels = out_h * out_w
+        eye3 = np.eye(3, dtype=np.float64)
+        in_place = out_h <= h_p and out_w <= w_p and proxy_list.flags.c_contiguous and proxy_list.flags.writeable
+        if in_place:
+            scratch_bytes = min(n, max(1, self._compute_workers)) * out_pixels * 3
+            require_memory(max((3 * n + min(4 * n, 256) + 8) * out_pixels, proxy_list.nbytes + scratch_bytes),
+                           user_limit=self._max_cache_bytes)
+
+            def _warp_in_place(idx: int) -> int:
+                _check_cancel(cancel_check)
+                mat, src = final_mats[idx], proxy_list[idx]
+                if out_h == h_p and out_w == w_p and np.allclose(mat, eye3, atol=1e-4):
+                    return idx
+                if abs(mat[2, 0]) < 1e-9 and abs(mat[2, 1]) < 1e-9 and abs(mat[2, 2] - 1.0) < 1e-6:
+                    warped = cv2.warpAffine(src, mat[:2, :], (out_w, out_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                else:
+                    warped = cv2.warpPerspective(src, mat, (out_w, out_h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+                proxy_list[idx, :out_h, :out_w] = warped
+                return idx
+
+            for done, _ in enumerate(self._pool_map(_warp_in_place, range(n)), start=1):
+                if progress_cb is not None and (done == n or done % 8 == 0):
+                    progress_cb(done, n, "warp")
+            if out_h == h_p and out_w == w_p:
+                return proxy_list
+            # Compact cropped frames sequentially in-place into a C-contiguous view
+            # (dst offset idx*out_frame <= src offset idx*in_frame, zero extra stack RAM).
+            out_bytes = out_h * out_w * 3
+            flat = proxy_list.reshape(-1)
+            scratch = np.empty((out_h, out_w, 3), dtype=np.uint8)
+            for idx in range(n):
+                _check_cancel(cancel_check)
+                np.copyto(scratch, proxy_list[idx, :out_h, :out_w])
+                flat[idx * out_bytes : (idx + 1) * out_bytes] = scratch.reshape(-1)
+            return flat[: n * out_bytes].reshape((n, out_h, out_w, 3))
+
         require_memory(max((3 * n + min(4 * n, 256) + 8) * out_pixels, proxy_list.nbytes + n * out_pixels * 3), user_limit=self._max_cache_bytes)
-        out, eye3 = np.empty((n, out_h, out_w, 3), dtype=np.uint8), np.eye(3, dtype=np.float64)
+        out = np.empty((n, out_h, out_w, 3), dtype=np.uint8)
 
         def _warp_one(idx: int) -> int:
             _check_cancel(cancel_check)
