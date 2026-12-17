@@ -1564,7 +1564,7 @@ def _retouch_shutdown_window(monkeypatch, force):
                 protected_records=lambda: (),
             )
             self.render_manager = SimpleNamespace(cancel_pending_start=lambda: None, worker=None)
-            self.usage_analytics = SimpleNamespace(shutdown=lambda: record("shutdown"))
+            self.usage_analytics = SimpleNamespace(shutdown=lambda *_args, **_kwargs: record("shutdown"))
 
         def _confirm_discard_project_changes(self, *_args):
             return record("project")
