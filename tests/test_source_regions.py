@@ -532,6 +532,51 @@ def test_preview_parallelism_respects_memory_and_cpu_budget(monkeypatch):
     assert source_previews._preview_parallelism(jpeg_bytes) == 4
 
 
+def test_bulk_working_bytes_shrinks_only_for_single_scan_jpeg_batches():
+    from types import SimpleNamespace
+    from core import source_previews
+
+    def jpeg(single_scan):
+        return SimpleNamespace(_jpeg_components=3, _jpeg_single_scan=single_scan)
+
+    assert source_previews._SINGLE_SCAN_JPEG_WORKING_BYTES == 24 * 1024 * 1024
+    assert source_previews._bulk_working_bytes([jpeg(True), jpeg(True)]) == source_previews._SINGLE_SCAN_JPEG_WORKING_BYTES
+    assert source_previews._bulk_working_bytes([jpeg(True), jpeg(False)]) == source_previews._JPEG_PREVIEW_WORKING_BYTES
+    assert source_previews._bulk_working_bytes([jpeg(False)]) == source_previews._JPEG_PREVIEW_WORKING_BYTES
+    assert source_previews._bulk_working_bytes([object(), jpeg(True)]) == source_previews._PREVIEW_WORKING_BYTES
+    assert source_previews._bulk_working_bytes([]) == source_previews._PREVIEW_WORKING_BYTES
+
+
+def test_single_scan_jpeg_parallelism_scales_above_the_default_budget(monkeypatch):
+    from core import resource_policy, source_previews
+    snapshot = resource_policy.ResourceSnapshot(physical_cores=8, logical_cpus=8)
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda: snapshot)
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda _snapshot: 100 * 1024 * 1024)
+    assert source_previews._preview_parallelism() == 1  # 100 MB admits one 72 MB decode
+    single_scan = source_previews._preview_parallelism(source_previews._SINGLE_SCAN_JPEG_WORKING_BYTES)
+    assert single_scan == 4  # the same 100 MB admits four 24 MB single-scan decodes
+
+
+def test_bulk_preview_worker_admits_single_scan_jpegs_at_reduced_working_bytes(qapp, monkeypatch):
+    from types import SimpleNamespace
+    from core import source_previews
+
+    frames = [SimpleNamespace(_jpeg_components=3, _jpeg_single_scan=True) for _ in range(3)]
+    recorded = []
+    monkeypatch.setattr(source_previews, '_preview_parallelism',
+                        lambda working_bytes: recorded.append(working_bytes) or 2)
+    monkeypatch.setattr(source_previews, '_make_thumbnail_with_preview',
+                        lambda frame, cancelled: (np.zeros((40, 40, 3), np.uint8), None, None))
+    worker = source_previews.SourcePreviewWorker(frames, 'bulk')
+    worker.start()
+    try:
+        assert worker.wait(5000)
+    finally:
+        worker.request_cancel()
+        assert worker.wait(2000)
+    assert recorded and set(recorded) == {source_previews._SINGLE_SCAN_JPEG_WORKING_BYTES}
+
+
 def test_selected_preview_takes_turn_before_next_batch(qapp, monkeypatch):
     from core import source_previews
     first_started, release = threading.Event(), threading.Event()

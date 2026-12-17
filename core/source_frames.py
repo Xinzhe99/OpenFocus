@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
+from core._jpeg_fast_preview import fast_single_scan_jpeg_preview as _fast_single_scan_jpeg_preview
 from core.frame_storage import is_mapped_frame, store_frame
 from core.fusion_color import FusionColorTransform
 from utils.image_utils import read_image_exif
@@ -333,8 +334,7 @@ def _check_resolution_cancel(should_cancel):
 
 
 def _check_preview_cancel(should_cancel):
-    if should_cancel is not None and should_cancel():
-        raise InterruptedError('Source preview cancelled')
+    if should_cancel is not None and should_cancel(): raise InterruptedError('Source preview cancelled')
 
 
 def _scale_resize_op(operation):
@@ -373,7 +373,7 @@ def ensure_preview(frame, should_cancel=None):
         return _small(resolve_frame(frame, should_cancel=should_cancel))
     if not isinstance(frame, SourceFrame):
         return frame
-    if frame.preview is None:
+    if frame.preview is None and not _fast_single_scan_jpeg_preview(frame, should_cancel):
         from core.image_loader import is_raw_source
         _ensure_unchanged(frame.path, frame.fingerprint, 'Source changed since it was opened')
         if is_raw_source(frame.path):

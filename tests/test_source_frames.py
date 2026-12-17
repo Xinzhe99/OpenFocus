@@ -431,6 +431,60 @@ def test_preview_pixels_do_not_pin_all_frames_in_ram(tmp_path, monkeypatch):
     assert cache.bytes <= cache.max_bytes
 
 
+def _fast_path_jpeg(tmp_path, name='fast.jpg', width=3200, height=2400, orientation=None):
+    path = tmp_path / name
+    params = {'progressive': False, 'subsampling': 0}
+    if orientation is not None:
+        exif = Image.Exif()
+        exif[274] = orientation
+        params['exif'] = exif
+    Image.new('RGB', (width, height), (173, 92, 31)).save(path, **params)
+    return str(path)
+
+
+def test_fast_single_scan_jpeg_preview_matches_the_scan_path(tmp_path):
+    path = _fast_path_jpeg(tmp_path, orientation=6)
+    frame = sources.scan_source(path, header_only=True)[0]
+    assert frame.preview is None and frame._jpeg_single_scan and frame._jpeg_components == 3
+    preview = sources.ensure_preview(frame)
+    reference = sources.scan_source(path)[0].preview.get()
+    np.testing.assert_array_equal(preview, reference)
+    assert preview.shape == (768, 576, 3)  # EXIF orientation 6 applied like the scan path
+    assert frame.preview_is_available and not frame.preview_is_display
+
+
+def test_fast_single_scan_jpeg_preview_rejects_a_changed_source(tmp_path, monkeypatch):
+    path = _fast_path_jpeg(tmp_path, 'stale.jpg', width=2000, height=1500)
+    frame = sources.scan_source(path, header_only=True)[0]
+    assert frame._jpeg_single_scan
+    with open(path, 'ab') as fh:
+        fh.write(b'\x00')
+    monkeypatch.setattr(sources, 'scan_source',
+                        lambda *_args, **_kwargs: pytest.fail('a changed source must not be rescanned'))
+    with pytest.raises(OSError, match='Source changed'):
+        sources.ensure_preview(frame)
+    assert frame.preview is None
+
+
+def test_fast_single_scan_jpeg_preview_yields_to_a_patched_thumbnail(tmp_path, monkeypatch):
+    path = _fast_path_jpeg(tmp_path, 'patched.jpg', width=2000, height=1500)
+    frame = sources.scan_source(path, header_only=True)[0]
+    scanned = []
+    real_scan = sources.scan_source
+
+    def recording_scan(scan_path, *args, **kwargs):
+        scanned.append(scan_path)
+        return real_scan(scan_path, *args, **kwargs)
+
+    monkeypatch.setattr(sources, 'scan_source', recording_scan)
+    original_thumbnail = Image.Image.thumbnail
+    monkeypatch.setattr(Image.Image, 'thumbnail',
+                        lambda image, *args, **kwargs: original_thumbnail(image, *args, **kwargs))
+    preview = sources.ensure_preview(frame)
+    assert scanned == [frame.path]
+    np.testing.assert_array_equal(preview, real_scan(path)[0].preview.get())
+
+
 def test_raw_manifest_does_not_unpack_sensor_or_postprocess(tmp_path, monkeypatch):
     from types import SimpleNamespace
     rawpy = pytest.importorskip('rawpy')
