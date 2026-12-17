@@ -64,17 +64,20 @@ def _filter_companion_jpegs(paths: List[str]) -> List[str]:
     """Drop companion JPEGs whose stem matches a camera RAW file in the list."""
     if not paths:
         return paths
-    jpeg_stems = {
-        os.path.splitext(os.path.basename(p))[0].lower()
-        for p in paths
-        if os.path.splitext(p)[1].lower() in _COMPANION_JPEG_EXTS
-    }
-    if not jpeg_stems:
+    jpeg_paths = {}
+    for p in paths:
+        stem, ext = os.path.splitext(os.path.basename(p))
+        if ext.lower() in _COMPANION_JPEG_EXTS:
+            jpeg_paths[p] = stem.lower()
+    if not jpeg_paths:
         return paths
+    jpeg_stems = set(jpeg_paths.values())
     from core.image_loader import RAW_FORMATS, is_raw_source
 
     raw_stems: set[str] = set()
     for p in paths:
+        if p in jpeg_paths:
+            continue
         stem, ext = os.path.splitext(os.path.basename(p))
         ext_low = ext.lower()
         stem_low = stem.lower()
@@ -84,19 +87,14 @@ def _filter_companion_jpegs(paths: List[str]) -> List[str]:
             raw_stems.add(stem_low)
     if not raw_stems:
         return paths
-    return [
-        p for p in paths
-        if not (
-            os.path.splitext(p)[1].lower() in _COMPANION_JPEG_EXTS
-            and os.path.splitext(os.path.basename(p))[0].lower() in raw_stems
-        )
-    ]
+    return [p for p in paths if jpeg_paths.get(p) not in raw_stems]
 
 
 def _list_folder_images(folder: str, loader, *, skip_companion_jpeg: bool = False) -> List[str]:
+    supported = tuple(loader.SUPPORTED_FORMATS)
     paths = sorted(
         (os.path.join(folder, f) for f in os.listdir(folder)
-         if f.lower().endswith(tuple(loader.SUPPORTED_FORMATS))),
+         if f.lower().endswith(supported)),
         key=natural_sort_key,
     )
     if skip_companion_jpeg:
