@@ -1277,7 +1277,7 @@ def _try_fast_png_encode(handle, image, params, meta, profile, should_cancel) ->
     if params:
         if (len(params) != 2 or params[0] != cv2.IMWRITE_PNG_COMPRESSION
                 or not all(isinstance(v, numbers.Integral) and not isinstance(v, bool) for v in params)
-                or not 0 <= params[1] <= 9):
+                or not 1 <= params[1] <= 9):  # level=0 is faster and zero-copy via _write_streamed_png
             return False
         level = int(params[1])
     try:
