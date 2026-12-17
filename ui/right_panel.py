@@ -75,7 +75,8 @@ class _ElidingTextMixin:
 
     def changeEvent(self, event):  # noqa: N802
         super().changeEvent(event)
-        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.PaletteChange):
+            self._cached_size_hint = None
             self._sync_elided()
 
 
@@ -134,6 +135,7 @@ class ElidingButton(_ElidingTextMixin, QPushButton):
     def __init__(self, text: str = "", parent=None):
         super().__init__("", parent)
         self._full_text, self._elided_text, self._explicit_tip = "", "", ""
+        self._cached_size_hint = None
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setStyleSheet("padding-left: 5px; padding-right: 5px;")
         self.setText(text)
@@ -144,6 +146,7 @@ class ElidingButton(_ElidingTextMixin, QPushButton):
             return
         self._full_text = text
         self.setAccessibleName(text)
+        self._cached_size_hint = None
         self._sync_elided()
         self.updateGeometry()
         self.update()
@@ -170,12 +173,19 @@ class ElidingButton(_ElidingTextMixin, QPushButton):
             self.update()
         self._update_tooltip()
 
+    def setIcon(self, icon) -> None:  # noqa: N802
+        self._cached_size_hint = None
+        super().setIcon(icon)
+
     def sizeHint(self):  # noqa: N802
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        option.text = self._full_text
-        contents = self.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, self._full_text)
-        return self.style().sizeFromContents(QStyle.ContentsType.CT_PushButton, option, contents, self)
+        # Cached: layout queries this repeatedly; invalidation hooks in changeEvent/setText/setIcon.
+        if self._cached_size_hint is None:
+            option = QStyleOptionButton()
+            self.initStyleOption(option)
+            option.text = self._full_text
+            contents = self.fontMetrics().size(Qt.TextFlag.TextShowMnemonic, self._full_text)
+            self._cached_size_hint = self.style().sizeFromContents(QStyle.ContentsType.CT_PushButton, option, contents, self)
+        return QSize(self._cached_size_hint)
 
     def minimumSizeHint(self):  # noqa: N802
         hint = self.sizeHint()
