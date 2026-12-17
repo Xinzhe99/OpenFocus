@@ -242,6 +242,9 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
         del lap
         return sal
 
+    # int32, not uint16: the full-resolution winner map feeds
+    # reduce_active_bboxes' active_bboxes_i32_rows, whose native export
+    # requires int32. Only the half-resolution map may stay uint16.
     max_indices = create_frame((rows, cols), np.int32)
     max_indices[...] = 0
     best_saliency = None

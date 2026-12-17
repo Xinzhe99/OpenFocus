@@ -27,6 +27,7 @@
 #include "misc_kernels.hpp"
 #include "dtcwt_kernels.hpp"
 #include "gfg_kernels.hpp"
+#include "gff_kernels.hpp"
 #include "fused_saliency_simd.hpp"
 
 namespace nb = nanobind;
@@ -2455,6 +2456,7 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_u16_bgr_rev_to_display_u8", &of_u16_bgr_rev_to_display_u8_py);
     openfocus::register_dtcwt_kernels(m);
     openfocus::register_gfg_kernels(m);
+    openfocus::register_gff_kernels(m);
     openfocus::register_fused_saliency_kernels(m);
     m.def("_shutdown_thread_pool", &openfocus::shutdown_thread_pool);
     try {
