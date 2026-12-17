@@ -56,7 +56,7 @@
 ## 📢 News
 
 > [!NOTE]
-> **OpenFocus 2.1.9** adds bounded-memory 8K/300-frame fusion and native C++17 kernels for Guided Filter, GFG-FGF, DTCWT, and OpenFocus B, fixes OpenFocus A dark-background rendering with real smoothing and concise parameter tags in default output names, resolves Live Preview resolution/preparation bottlenecks, normalizes render progress to total frame count, adds Command Palette (`Ctrl+K`) and searchable Advanced Settings, and expands in-app incremental updates to the latest five stable releases (2.1.4–2.1.8 on Windows x64, macOS Apple silicon, and Linux x86-64; 2.1.7–2.1.8 on macOS Intel). [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
+> **OpenFocus 2.2.0** delivers single-pass zero-wait streaming alignment + fusion across all seven methods, a pure C++17 native runtime (dropping Numba/llvmlite from release bundles) with new native kernels for OpenFocus A, Guided Filter, DCT, Live Preview, StackMFF-V2, and Apple silicon NEON, ~2× faster cold startup and instant exit (~60 ms), upgraded OpenFocus A/B/C quality with slider controls and a redesigned unified CLI (`openfocus`), tighter 8K memory bounds and ~16+ MB leaner installers, plus in-app incremental updates for the five latest stable releases (2.1.5–2.1.9 on Windows x64, macOS Apple silicon, and Linux x86-64; 2.1.7–2.1.9 on macOS Intel). [Download](https://openfocus.top/#download) · [Changelog](./CHANGELOG.md)
 
 📸 If you publish images created with OpenFocus, please consider adding a note such as:
 
