@@ -1,14 +1,42 @@
-"""Exact CPU kernels for Guided Filter fusion."""
+"""Exact CPU kernels for Guided Filter fusion.
+
+Every public kernel dispatches to the C++ ``core._openfocus_native`` GFF
+kernels (``of_gff_*`` exports) when the native extension is built, and to
+the reference kernel bodies below otherwise, mirroring the dispatch tiering
+of fusion_methods/_gfg_kernels.py.
+"""
 import numpy as np
 
-from fusion_methods._depth_kernel import njit
+from core import _native
+from core.resource_policy import ResourceLimitError
+
+try:
+    from fusion_methods._depth_kernel import NUMBA_AVAILABLE as _NUMBA_OK
+    from fusion_methods._depth_kernel import njit
+except (ImportError, ResourceLimitError):
+    # No compiler runtime, or its startup memory admission was refused: the
+    # kernels stay plain functions and the native or Python tier carries
+    # every call.
+    _NUMBA_OK = False
+
+    def njit(*args, **kwargs):
+        """Identity decorator keeping kernel bodies defined without numba."""
+        if len(args) == 1 and not kwargs and callable(args[0]):
+            return args[0]
+        return lambda function: function
+
 from fusion_methods._gfg_kernels import _norm_px, _reflect, _reflect101, active_bboxes_i32_rows
 
 active_bboxes_rows = active_bboxes_i32_rows
 
 
+# --------------------------------------------------------------------------
+# Reference tier: exact kernels, unchanged from the original Guided Filter
+# port. Numba compiles them when available; plain Python runs them otherwise.
+# --------------------------------------------------------------------------
+
 @njit(nogil=True)
-def sum_to_f32_rows(raw, lut, mode, out, y0, y1):
+def _njit_sum_to_f32_rows(raw, lut, mode, out, y0, y1):
     """Sum normalized BGR channels of 2D/3-ch/4-ch rows [y0:y1] into out."""
     w = out.shape[1]
     u16_scale, inv255 = np.float32(255.0 / 65535.0), np.float32(255.0)
@@ -27,7 +55,7 @@ def sum_to_f32_rows(raw, lut, mode, out, y0, y1):
 
 
 @njit(nogil=True)
-def prep_bgr_roi_rows(raw, lut, mode, out, roi_y0, roi_x0, ry0, ry1):
+def _njit_prep_bgr_roi_rows(raw, lut, mode, out, roi_y0, roi_x0, ry0, ry1):
     """Convert ROI rows [ry0:ry1] to float32 [0, 1] BGR."""
     rw = out.shape[1]
     u16_scale, inv255 = np.float32(255.0 / 65535.0), np.float32(255.0)
@@ -47,7 +75,7 @@ def prep_bgr_roi_rows(raw, lut, mode, out, roi_y0, roi_x0, ry0, ry1):
 
 
 @njit(nogil=True)
-def argmax_update_rows(sal, best, max_indices, k, start, stop):
+def _njit_argmax_update_rows(sal, best, max_indices, k, start, stop):
     """Update winner index using strict `>` to preserve first-frame ties."""
     width = sal.shape[1]
     for y in range(start, stop):
@@ -78,8 +106,8 @@ def _box3_step_row_roi(img_roi, sy_local, xidx_local, k, rw,
 
 
 @njit(nogil=True)
-def box3_exact_region_roi_rows(img_roi, full_h, full_w, roi_y0, roi_x0,
-                               rad, y0, x0, rw, out, ry_start, ry_stop):
+def _njit_box3_exact_region_roi_rows(img_roi, full_h, full_w, roi_y0, roi_x0,
+                                     rad, y0, x0, rw, out, ry_start, ry_stop):
     """Exact cv2.blur(..., BORDER_REFLECT) for rows [ry_start:ry_stop] of [y0:y1, x0:x1]."""
     if ry_start >= ry_stop:
         return
@@ -156,8 +184,8 @@ def _gf_stage1_emit_ab(csum4, inv, eps32, aw, a_buf, b_buf, row_out):
 
 
 @njit(nogil=True)
-def gf_stage1_roi_rows(gray_roi, max_indices, frame_k, rad, eps, full_h, full_w,
-                       roi_y0, roi_x0, ay0, ax0, aw, a_buf, b_buf, ry_start, ry_stop):
+def _njit_gf_stage1_roi_rows(gray_roi, max_indices, frame_k, rad, eps, full_h, full_w,
+                             roi_y0, roi_x0, ay0, ax0, aw, a_buf, b_buf, ry_start, ry_stop):
     """Exact Stage-1 guided-filter (a, b) for rows [ry_start:ry_stop] of [ay0:ay1, ax0:ax1]."""
     if ry_start >= ry_stop:
         return
@@ -210,8 +238,8 @@ def _gf_stage2_row(a_buf, b_buf, active_row, ry, xloc, k, qw, pa, pb, ring2, slo
 
 
 @njit(nogil=True)
-def gf_stage2_roi_rows(gray_roi, a_buf, b_buf, rad, full_h, full_w, roi_y0, roi_x0,
-                       ay0, ay1, ax0, ax1, qy0, qx0, qw, q_out, ry_start, ry_stop):
+def _njit_gf_stage2_roi_rows(gray_roi, a_buf, b_buf, rad, full_h, full_w, roi_y0, roi_x0,
+                             ay0, ay1, ax0, ax1, qy0, qx0, qw, q_out, ry_start, ry_stop):
     """Exact Stage-2 guided-filter weight q for rows [ry_start:ry_stop] of [qy0:qy1, qx0:qx1]."""
     if ry_start >= ry_stop:
         return
@@ -244,9 +272,9 @@ def gf_stage2_roi_rows(gray_roi, a_buf, b_buf, rad, full_h, full_w, roi_y0, roi_
 
 
 @njit(nogil=True)
-def accumulate_frame_region_roi_rows(bgr_roi, roi_y0, roi_x0, base_patch, base_y0, base_x0,
-                                     wb, by0, by1, bx0, bx1, wd, dy0, dy1, dx0, dx1,
-                                     bn, bd, dn, dd, y_start, y_stop):
+def _njit_accumulate_frame_region_roi_rows(bgr_roi, roi_y0, roi_x0, base_patch, base_y0, base_x0,
+                                           wb, by0, by1, bx0, bx1, wd, dy0, dy1, dx0, dx1,
+                                           bn, bd, dn, dd, y_start, y_stop):
     """Accumulate base and detail weighted contributions for global rows [y_start:y_stop]."""
     zero = np.float32(0.0)
     for y in range(max(by0, y_start), min(by1, y_stop)):
@@ -270,7 +298,7 @@ def accumulate_frame_region_roi_rows(bgr_roi, roi_y0, roi_x0, base_patch, base_y
 
 
 @njit(nogil=True)
-def reconstruct_rows(bn, bd, dn, dd, out, start, stop):
+def _njit_reconstruct_rows(bn, bd, dn, dd, out, start, stop):
     """Normalize and clamp [start:stop] rows into uint8 or float32 output."""
     width = out.shape[1]
     eps, scale, zero = np.float32(1e-6), np.float32(255.0), np.float32(0.0)
@@ -280,3 +308,90 @@ def reconstruct_rows(bn, bd, dn, dd, out, start, stop):
             for c in range(3):
                 val = ((bn[y, x, c] / bden) + (dn[y, x, c] / dden)) * scale
                 out[y, x, c] = zero if val < zero else (scale if val > scale else val)
+
+
+# --------------------------------------------------------------------------
+# Public dispatch: native C++ kernels, then the reference kernels above.
+# --------------------------------------------------------------------------
+
+def _gff_kernel(name):
+    """Resolve one ``of_gff_*`` native export, or None without the extension."""
+    mod = _native.load_native()
+    return None if mod is None else getattr(mod, name, None)
+
+
+def sum_to_f32_rows(raw, lut, mode, out, y0, y1):
+    native = _gff_kernel('of_gff_sum_to_f32_rows')
+    if native is not None:
+        native(raw, lut, mode, out, y0, y1)
+        return
+    _njit_sum_to_f32_rows(raw, lut, mode, out, y0, y1)
+
+
+def prep_bgr_roi_rows(raw, lut, mode, out, roi_y0, roi_x0, ry0, ry1):
+    native = _gff_kernel('of_gff_prep_bgr_roi_rows')
+    if native is not None:
+        native(raw, lut, mode, out, roi_y0, roi_x0, ry0, ry1)
+        return
+    _njit_prep_bgr_roi_rows(raw, lut, mode, out, roi_y0, roi_x0, ry0, ry1)
+
+
+def argmax_update_rows(sal, best, max_indices, k, start, stop):
+    native = _gff_kernel('of_gff_argmax_update_rows')
+    if native is not None:
+        native(sal, best, max_indices, k, start, stop)
+        return
+    _njit_argmax_update_rows(sal, best, max_indices, k, start, stop)
+
+
+def box3_exact_region_roi_rows(img_roi, full_h, full_w, roi_y0, roi_x0,
+                               rad, y0, x0, rw, out, ry_start, ry_stop):
+    native = _gff_kernel('of_gff_box3_exact_region_roi_rows')
+    if native is not None:
+        native(img_roi, full_h, full_w, roi_y0, roi_x0, rad, y0, x0, rw, out, ry_start, ry_stop)
+        return
+    _njit_box3_exact_region_roi_rows(img_roi, full_h, full_w, roi_y0, roi_x0,
+                                     rad, y0, x0, rw, out, ry_start, ry_stop)
+
+
+def gf_stage1_roi_rows(gray_roi, max_indices, frame_k, rad, eps, full_h, full_w,
+                       roi_y0, roi_x0, ay0, ax0, aw, a_buf, b_buf, ry_start, ry_stop):
+    native = _gff_kernel('of_gff_stage1_roi_rows')
+    if native is not None:
+        native(gray_roi, max_indices, frame_k, rad, eps, full_h, full_w, roi_y0, roi_x0,
+               ay0, ax0, aw, a_buf, b_buf, ry_start, ry_stop)
+        return
+    _njit_gf_stage1_roi_rows(gray_roi, max_indices, frame_k, rad, eps, full_h, full_w,
+                             roi_y0, roi_x0, ay0, ax0, aw, a_buf, b_buf, ry_start, ry_stop)
+
+
+def gf_stage2_roi_rows(gray_roi, a_buf, b_buf, rad, full_h, full_w, roi_y0, roi_x0,
+                       ay0, ay1, ax0, ax1, qy0, qx0, qw, q_out, ry_start, ry_stop):
+    native = _gff_kernel('of_gff_stage2_roi_rows')
+    if native is not None:
+        native(gray_roi, a_buf, b_buf, rad, full_h, full_w, roi_y0, roi_x0, ay0, ay1,
+               ax0, ax1, qy0, qx0, qw, q_out, ry_start, ry_stop)
+        return
+    _njit_gf_stage2_roi_rows(gray_roi, a_buf, b_buf, rad, full_h, full_w, roi_y0, roi_x0,
+                             ay0, ay1, ax0, ax1, qy0, qx0, qw, q_out, ry_start, ry_stop)
+
+
+def accumulate_frame_region_roi_rows(bgr_roi, roi_y0, roi_x0, base_patch, base_y0, base_x0,
+                                     wb, by0, by1, bx0, bx1, wd, dy0, dy1, dx0, dx1,
+                                     bn, bd, dn, dd, y_start, y_stop):
+    native = _gff_kernel('of_gff_accumulate_frame_region_roi_rows')
+    if native is not None:
+        native(bgr_roi, roi_y0, roi_x0, base_patch, base_y0, base_x0, wb, by0, by1, bx0, bx1,
+               wd, dy0, dy1, dx0, dx1, bn, bd, dn, dd, y_start, y_stop)
+        return
+    _njit_accumulate_frame_region_roi_rows(bgr_roi, roi_y0, roi_x0, base_patch, base_y0, base_x0,
+                                           wb, by0, by1, bx0, bx1, wd, dy0, dy1, dx0, dx1,
+                                           bn, bd, dn, dd, y_start, y_stop)
+
+
+def reconstruct_rows(bn, bd, dn, dd, out, start, stop):
+    native = _gff_kernel('of_gff_reconstruct_rows')
+    if native is not None:
+        native(bn, bd, dn, dd, out, start, stop)
+        return
+    _njit_reconstruct_rows(bn, bd, dn, dd, out, start, stop)
