@@ -230,10 +230,10 @@ def _stack_identity_matches(window, revision: int, raw, frames: tuple) -> bool:
 
 def _reset_stack_metadata(window, *, excluded=None, reset_scale_bar: bool = False, reset_wipe: bool = False) -> None:
     window.excluded_frames = set() if excluded is None else excluded
-    window.fusion_masks = {}
-    window.exposure_reference_index = None
-    window.source_transforms = []
-    window.unrecoverable_source_changes = []
+    window.fusion_masks, window.exposure_reference_index, window.source_transforms, window.unrecoverable_source_changes = {}, None, [], []
+    if hasattr(window, "_fusion_parameters_by_method"):
+        window._fusion_parameters_by_method = {}
+        _call_if(window, "refresh_algorithm_parameters")
     if reset_scale_bar and getattr(window, "scale_bar_enabled", False):
         window.scale_bar_enabled = False
     from utils import watermark
@@ -257,7 +257,7 @@ def _snapshot_window_load_state(window) -> dict[str, Any]:
         "current_folder_path", "source_px_um", "linear_dng_metadata",
         "base_images", "raw_images", "image_filenames", "image_source_paths",
         "image_source_exifs", "image_icc_profiles", "current_scale_factor", "base_scale_factor",
-        "excluded_frames", "source_transforms", "unrecoverable_source_changes", "exposure_reference_index",
+        "excluded_frames", "_fusion_parameters_by_method", "source_transforms", "unrecoverable_source_changes", "exposure_reference_index",
         *(attr for attr, _ in watermark.ATTRS.values()),
         *(attr for attr, _ in watermark.SCOPE_ATTRS.values()),
         *watermark.TARGET_CONFIG_ATTRS.values(), watermark.STACK_LINEAGE_ATTR,

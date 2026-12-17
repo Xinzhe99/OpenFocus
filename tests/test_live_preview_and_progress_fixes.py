@@ -216,3 +216,122 @@ class TestLivePreviewParameterRows:
             assert dlg.row_smoothing.slider.minimum() == 1
             assert dlg.row_smoothing.slider.maximum() == 8  # the OpenFocus A smoothing spec range
             assert not dlg.row_feather.isVisible()
+
+
+class TestLivePreviewInPlaceWarpBudget:
+    """In-place proxy warping must stay within 1x stack RAM instead of spiking to 2x."""
+
+    @pytest.mark.parametrize("pre_cropped,dst_size", [(False, None), (True, (28, 20))])
+    def test_in_place_warp_fits_tight_budget_and_matches_reference(self, pre_cropped, dst_size):
+        from core._live_preview_helpers import translation_3x3, valid_crop_from_matrices
+        from core.live_preview import LivePreviewSession
+
+        rng = np.random.default_rng(19)
+        n, h, w = 273, 24, 32
+        stack = rng.integers(0, 255, size=(n, h, w, 3), dtype=np.uint8)
+        mats = [
+            np.array(
+                [[1.0, 0.0, (i - n / 2) * 0.015], [0.0, 1.0, (i - n / 2) * 0.01], [0.0, 0.0, 1.0]],
+                dtype=np.float64,
+            )
+            for i in range(n)
+        ]
+
+        # Independent out-of-place reference matching _warp_proxy_stack geometry.
+        ref_stack = stack.copy()
+        if pre_cropped and dst_size is not None:
+            out_w, out_h, final_mats = dst_size[0], dst_size[1], list(mats)
+        else:
+            top, bottom, left, right = valid_crop_from_matrices(mats, (h, w), margin=1)
+            out_w, out_h = right - left, bottom - top
+            final_mats = [translation_3x3(-left, -top) @ m for m in mats] if (left or top) else list(mats)
+        ref = np.empty((n, out_h, out_w, 3), dtype=np.uint8)
+        for idx, mat in enumerate(final_mats):
+            cv2.warpAffine(
+                ref_stack[idx], mat[:2, :], (out_w, out_h), dst=ref[idx],
+                flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE,
+            )
+
+        # Budget mirrors the 273-frame 16 GB laptop case: _prepare sized proxy_stack so
+        # (3*n + working) * (h*w) fits inside max_cache_bytes, whereas allocating a second
+        # full warped stack (2x) would exceed budget and fail.
+        in_pixels = h * w
+        out_pixels = out_h * out_w
+        one_stack_plus_work = (3 * n + min(4 * n, 256) + 8) * in_pixels
+        two_stacks = stack.nbytes + n * out_pixels * 3
+        tight_budget = int(one_stack_plus_work * 1.02)
+        assert tight_budget < two_stacks
+
+        from concurrent.futures import ThreadPoolExecutor
+
+        session = LivePreviewSession.__new__(LivePreviewSession)
+        session._max_cache_bytes = tight_budget
+        session._compute_workers = 2
+        session._lock = threading.Lock()
+        session._cancelled = False
+        session._closed = False
+        session._pool = ThreadPoolExecutor(max_workers=2)
+        try:
+            warped = session._warp_proxy_stack(
+                stack, mats, dst_size=dst_size, pre_cropped=pre_cropped, cancel_check=None, progress_cb=None,
+            )
+        finally:
+            session._pool.shutdown(wait=True)
+        assert warped.shape == (n, out_h, out_w, 3)
+        assert np.array_equal(warped, ref)
+
+
+def test_fresh_launch_and_new_stack_reset_fusion_parameters_to_defaults(qapp, tmp_path, monkeypatch):
+    """Fresh launch and new-stack loads start from algorithm defaults; appending preserves current parameters."""
+    import json
+
+    from core.algorithms import resolve_fusion_parameters
+    from main import OpenFocus
+    from utils.settings_store import METHOD_PARAMETERS_KEY, get_settings, reset_settings_singleton
+
+    reset_settings_singleton()
+    settings = get_settings()
+    settings.clear()
+    settings.setValue(METHOD_PARAMETERS_KEY, json.dumps({"openfocus_a": {"radius": 1, "smoothing": 1}}))
+    settings.sync()
+
+    win = OpenFocus()
+    try:
+        monkeypatch.setattr(win.source_manager, "_ask_load_scale", lambda **_kw: 1.0)
+        assert win.fusion_parameters_for("openfocus_a") == resolve_fusion_parameters("openfocus_a", None)
+
+        win.set_fusion_method("openfocus_a")
+        win.set_fusion_parameters("openfocus_a", {"radius": 2, "smoothing": 1})
+        assert win.fusion_parameters_for("openfocus_a") == {"radius": 2, "smoothing": 1}
+
+        stack_dir = tmp_path / "stack_a"
+        stack_dir.mkdir()
+        for idx in range(2):
+            p = stack_dir / f"frame_{idx}.png"
+            cv2.imwrite(str(p), np.full((32, 40, 3), 50 + idx * 20, dtype=np.uint8))
+        win.source_manager.load_image_stack(str(stack_dir))
+        deadline = time.monotonic() + 10.0
+        while len(win.raw_images) < 2 and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.02)
+        assert len(win.raw_images) == 2
+        assert win.fusion_parameters_for("openfocus_a") == resolve_fusion_parameters("openfocus_a", None)
+
+        win.set_fusion_parameters("openfocus_a", {"radius": 3, "smoothing": 2})
+        extra = tmp_path / "frame_extra.png"
+        cv2.imwrite(str(extra), np.full((32, 40, 3), 110, dtype=np.uint8))
+        win.source_manager.load_image_files_from_icon([str(extra)])
+        deadline = time.monotonic() + 10.0
+        while len(win.raw_images) < 3 and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.02)
+        assert len(win.raw_images) == 3
+        assert win.fusion_parameters_for("openfocus_a") == {"radius": 3, "smoothing": 2}
+    finally:
+        win._force_quit = True
+        win.close()
+        win.deleteLater()
+        qapp.processEvents()
+        get_settings().clear()
+        get_settings().sync()
+        reset_settings_singleton()
