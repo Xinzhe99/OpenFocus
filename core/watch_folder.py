@@ -107,22 +107,37 @@ def _list_stack_files(
 ) -> tuple[list[CaptureFile], bool, list[CaptureFile], list[CaptureFile]]:
     exts, entries, retained, pending, writing = _supported_extensions(), [], [], [], False
     try:
-        names = os.listdir(directory)
+        with os.scandir(directory) as scan:
+            found = sorted(scan, key=lambda entry: natural_sort_key(entry.name))
     except OSError:
         return entries, True, retained, pending
-    for name in sorted(names, key=natural_sort_key):
-        if name.startswith((".", "~")) or not os.path.isfile(full := os.path.join(directory, name)):
+    resolve_paths = bool(excluded_paths)
+    for entry in found:
+        name = entry.name
+        if name.startswith((".", "~")):
             continue
         if (ext := os.path.splitext(name)[1].lower()) in _TEMP_SUFFIXES:
-            writing = True
+            try:
+                writing = entry.is_file() or writing
+            except OSError:
+                pass
             continue
         if ext not in exts or derived_aligned_source(name):
             continue
-        norm_full = os.path.normcase(os.path.realpath(full))
-        if (excluded := norm_full in excluded_paths) and norm_full not in retained_paths:
+        full = os.path.join(directory, name)
+        excluded = False
+        if resolve_paths:
+            norm_full = os.path.normcase(os.path.realpath(full))
+            excluded = norm_full in excluded_paths
+            if excluded and norm_full not in retained_paths:
+                continue
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
             continue
         try:
-            st = os.stat(full)
+            st = entry.stat()
         except OSError:
             if not excluded:
                 writing = True
@@ -130,14 +145,14 @@ def _list_stack_files(
             continue
         if ignore_hidden and not excluded and getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_HIDDEN:
             continue
-        entry = (name, full, int(st.st_size), int(st.st_mtime_ns))
+        item = (name, full, int(st.st_size), int(st.st_mtime_ns))
         if excluded:
-            retained.append(entry)
+            retained.append(item)
         elif st.st_size <= 0:
             writing = True
-            pending.append(entry)
+            pending.append(item)
         else:
-            entries.append(entry)
+            entries.append(item)
     return entries, writing, retained, pending
 
 def _capture_files(entries: list[CaptureFile], pending: list[CaptureFile]) -> list[CaptureFile]:
