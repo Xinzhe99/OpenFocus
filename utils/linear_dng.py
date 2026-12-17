@@ -878,7 +878,11 @@ def _write_linear_dng_atomic(path, linear_bgr, metadata, *, should_cancel=None,
     def strips():
         for start in range(0, linear_bgr.shape[0], rows_per_strip):
             cancel()
-            yield np.ascontiguousarray(linear_bgr[start:start + rows_per_strip, :, ::-1], dtype='<u2').tobytes()
+            strip = linear_bgr[start:start + rows_per_strip]
+            if np.little_endian and strip.flags.c_contiguous:
+                yield cv2.cvtColor(strip, cv2.COLOR_BGR2RGB).tobytes()
+            else:
+                yield np.ascontiguousarray(strip[:, :, ::-1], dtype='<u2').tobytes()
 
     def write_dng(temporary):
         with tifffile.TiffWriter(temporary, byteorder='<') as writer:
