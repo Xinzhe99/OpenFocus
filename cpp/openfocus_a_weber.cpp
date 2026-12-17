@@ -157,14 +157,15 @@ BilinearAxis bilinear_axis(int64_t pos, int64_t out_n, int64_t in_n) {
     return BilinearAxis{c0, std::min(c0 + 1, in_n - 1), static_cast<float>(s - base)};
 }
 
-// Bilinear taps of the cv2.resize recipe: horizontal lerp pair first, then
-// the vertical lerp, each rounded once by the fused multiply-add.
+// Portable center-aligned bilinear interpolation using separate multiply and
+// add (no FMA contraction) so the native kernel and Python _a_bilinear_up
+// agree bit-for-bit across all CPUs and OpenCV backends.
 float bilinear_value(const float* plane, int64_t sw, const BilinearAxis& ay, const BilinearAxis& ax) {
     const float* r0 = plane + ay.c0 * sw;
     const float* r1 = plane + ay.c1 * sw;
-    const float top = std::fmaf(ax.f, r0[ax.c1] - r0[ax.c0], r0[ax.c0]);
-    const float bottom = std::fmaf(ax.f, r1[ax.c1] - r1[ax.c0], r1[ax.c0]);
-    return std::fmaf(ay.f, bottom - top, top);
+    const float top = (r0[ax.c1] - r0[ax.c0]) * ax.f + r0[ax.c0];
+    const float bottom = (r1[ax.c1] - r1[ax.c0]) * ax.f + r1[ax.c0];
+    return (bottom - top) * ay.f + top;
 }
 
 // _a_down2_f32: exact 2x2 box downsample with edge clamping.
@@ -451,11 +452,11 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
     if (blend_smoothing > 0.0 && std::min(height, width) >= 4) {
         const double smooth_scale =
                 std::max(1.0, static_cast<double>(std::max(height, width)) / 2000.0);
-        const int requested = static_cast<int>(std::llround((1.5 + 1.5 * blend_smoothing) * smooth_scale));
+        const int requested = static_cast<int>(std::lrint((1.5 + 1.5 * blend_smoothing) * smooth_scale));
         const int sm_rad = std::max(
                 1, std::min(requested, static_cast<int>(std::max<int64_t>(1, std::min(height, width) / 4))));
         const float a = static_cast<float>(std::exp(-1.0 / static_cast<double>(std::max(1, sm_rad))));
-        const float b = 1.0f - a;
+        const float b = static_cast<float>(1.0 - static_cast<double>(a));
         // Horizontal pass, in place per row (parallel across rows).
         parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
             for (int64_t y = y0; y < y1; ++y) {
