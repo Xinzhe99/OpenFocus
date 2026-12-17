@@ -438,10 +438,10 @@ def _terminate_process(proc, cancel_event=None, *, bounded=False):
         proc.join(_CANCEL_GRACE_SECONDS)
     if proc.is_alive():
         proc.terminate()
-        proc.join(1.0)
+        proc.join(0.2 if bounded else 1.0)
     if proc.is_alive():
         proc.kill()
-        proc.join(1.0 if bounded else None)
+        proc.join(0.2 if bounded else None)
 
 
 class _PersistentWorkerHandle:
@@ -479,7 +479,7 @@ class _PersistentWorkerHandle:
                     conn.send('shutdown')
                 except (BrokenPipeError, EOFError, OSError):
                     pass
-                proc.join(1.0)
+                proc.join(0.2 if bounded else 1.0)
             _terminate_process(proc, None if bounded else cancel_event, bounded=bounded)
         for resource, err in ((conn, OSError), (proc, ValueError)):
             if resource is not None:
@@ -541,7 +541,7 @@ def shutdown_persistent_worker(*, background=False):
 
     caller = threading.current_thread()
     if background:
-        threading.Thread(target=retire, name='openfocus-render-retire', daemon=False).start()
+        threading.Thread(target=retire, name='openfocus-render-retire', daemon=True).start()
     else:
         retire()
 
