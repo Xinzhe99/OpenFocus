@@ -1079,8 +1079,8 @@ class OpenFocus(QMainWindow):
         self.lbl_status_memory.setText(
             trans.t('status_ram_fmt').format((total - available) / (1024**3), total / (1024**3))
             if (total > 0 and 0 < available <= total) else trans.t('status_ram').format('N/A'))
-        from core.multi_focus_fusion import neural_device_kind, openfocus_gpu_available, openfocus_gpu_name, short_render_device_name
-        from fusion_methods import neural_runtime
+        from core._startup_probes import cached_status_probes
+        neural_device_kind, openfocus_gpu_available, openfocus_gpu_name, short_render_device_name, neural_runtime = cached_status_probes()
         try:
             capability, opencl = neural_device_kind(), openfocus_gpu_available()
             self._maybe_probe_device_kind()
@@ -1512,8 +1512,8 @@ class OpenFocus(QMainWindow):
     def _refresh_gpu_action(self) -> None:
         if (action := getattr(self, 'ui_objs', {}).get('action_gpu_accel')) is None:
             return
-        from fusion_methods import neural_runtime
-        from core.multi_focus_fusion import is_ai_fusion_available, neural_device_kind, openfocus_gpu_available
+        from core._startup_probes import cached_status_probes, fast_ai_fusion_available as is_ai_fusion_available
+        neural_device_kind, openfocus_gpu_available, _, _, neural_runtime = cached_status_probes()
         kind, opencl = neural_device_kind(), openfocus_gpu_available()
         enabled = (neural_runtime.is_accelerator(kind) or opencl is True
                    or opencl is None or (kind is None and is_ai_fusion_available()))
