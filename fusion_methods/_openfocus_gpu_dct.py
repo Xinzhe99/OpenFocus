@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-from scipy.ndimage import median_filter
 
 from fusion_methods import _frame_prefetch
 from fusion_methods._gpu_ingest_helper import (
@@ -391,6 +390,7 @@ class GpuDct(GpuBase):
                 active_buf = max_var_buf = None
                 active_indices = [i for i in range(count) if active_flags[i]]
             else:
+                from scipy.ndimage import median_filter
                 _release_buffers(max_var_buf)
                 max_var_buf = None
                 best_index_map = np.empty((map_h, map_w), dtype=np.int32)

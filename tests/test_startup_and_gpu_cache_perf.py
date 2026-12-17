@@ -347,3 +347,63 @@ print('GALLERY_DEFER_OK')
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'GALLERY_DEFER_OK' in proc.stdout
+
+
+def test_window_show_defers_heavy_imports_off_main_thread(tmp_path):
+    """Window init + show must not pull cv2/rawpy/scipy onto the GUI main thread.
+
+    The startup device/stackmff probes run through _start_daemon_poller, so the
+    daemon-thread phase is recorded instead of started: any heavy module loaded
+    by the time show() + processEvents() settle would have been loaded
+    synchronously on the main thread.
+    """
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from tests.process_isolation import sandbox_env
+
+    root = Path(__file__).resolve().parents[1]
+    code = """
+import sys
+
+from PyQt6.QtWidgets import QApplication
+import main
+
+HEAVY = ('cv2', 'rawpy', 'scipy', 'PIL', 'numpy')
+
+
+def _heavy_loaded():
+    return frozenset(name for name in HEAVY if name in sys.modules)
+
+
+pollers = []
+
+
+def _record_poller(host, timer_attr, interval_ms, target, poll_fn, **kwargs):
+    pollers.append((timer_attr, target, poll_fn))
+
+
+main._start_daemon_poller = _record_poller
+
+app = QApplication.instance() or QApplication([])
+before = _heavy_loaded()
+window = main.OpenFocus()
+window.show()
+for _ in range(50):
+    app.processEvents()
+leaked = _heavy_loaded() - before
+assert not leaked, sorted(leaked)
+assert any(timer_attr in ('_stackmff_probe_timer', '_device_probe_timer')
+           for timer_attr, _, _ in pollers), 'probes must still defer to daemon threads'
+window._force_quit = True
+window.close()
+print('SHOW_HEAVY_OK')
+"""
+    env = sandbox_env(tmp_path, {"QT_QPA_PLATFORM": "offscreen"})
+    proc = subprocess.run(
+        [sys.executable, '-c', code],
+        capture_output=True, text=True, cwd=str(root), env=env, timeout=300,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert 'SHOW_HEAVY_OK' in proc.stdout
