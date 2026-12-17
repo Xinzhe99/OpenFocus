@@ -321,7 +321,7 @@ class MultiFocusFusion:
                         isinstance(f, source_frames.SourceFrame) and f.cached_pixels() is not None):
                     return 0
                 if exposure_proxy.is_jpeg_exposure_proxy(f):
-                    return exposure_proxy.estimate_proxy_decode_bytes(f)
+                    return exposure_proxy.estimate_proxy_decode_bytes(f, match_rgb=match_rgb)
                 chain = raw_proxy.unwrap_raw_geometry_chain(f)
                 return max(raw_proxy.estimate_raw_proxy_decode_bytes(chain[0], 1024, is_luma=False),
                            raw_proxy.estimate_raw_full_decode_bytes(chain[0])) if chain is not None else source_frames.frame_resolution_bytes(f)
