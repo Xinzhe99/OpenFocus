@@ -586,16 +586,19 @@ def _try_extract_linear_dng_preview_entry(path: str, max_edge: int) -> Optional[
             if raw_page.is_memmappable:
                 mapped = raw_page.asarray(out="memmap")
                 view = mapped[y0:y1, x0:x1]
-                sampled = (np.ascontiguousarray(view) if (x0, y0, x1, y1) != (0, 0, w, h) or max(ch, cw) <= max_edge
+                # Retain the sliced view (no contiguous crop copy) except for the
+                # full-frame memmap case, which downsamples before orientation.
+                sampled = (view if (x0, y0, x1, y1) != (0, 0, w, h) or max(ch, cw) <= max_edge
                            else _resize_rgb_to_max_edge(view, max_edge))
                 del view, mapped
             else:
-                full = raw_page.asarray(maxworkers=4)
-                sampled = np.ascontiguousarray(full[y0:y1, x0:x1])
-                del full
+                sampled = raw_page.asarray(maxworkers=4)[y0:y1, x0:x1]
     except Exception:
         return None
-    linear_rgb = _resize_rgb_to_max_edge(_apply_exif_orientation(sampled, orientation), max_edge).astype(np.float32)
+    oriented = _apply_exif_orientation(sampled, orientation)
+    resized = _resize_rgb_to_max_edge(oriented, max_edge)
+    del sampled, oriented
+    linear_rgb = resized.astype(np.float32)
     if np.any(black != 0.0):
         linear_rgb -= black[None, None, :]
         np.maximum(linear_rgb, 0.0, out=linear_rgb)
