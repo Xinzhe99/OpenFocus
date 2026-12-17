@@ -65,6 +65,7 @@ def _resolve_fast_live_preview_engine(method: str) -> str | None:
 _NUMBA_KERNEL_NAMES = ('_nb_update_max', '_nb_merge_max', '_nb_argmax_u8_chunk',
                        '_nb_gather_indexed_band', '_nb_gather_continuous_band',
                        '_nb_gather_normalized_detail_band')
+_NATIVE_KERNEL_NAMES = tuple(n.replace('_nb_', 'of_lp_', 1) for n in _NUMBA_KERNEL_NAMES)
 _NUMBA_LOCK = threading.Lock()
 _NUMBA_STATE = 0  # 0 untried, 1 compiled, 2 unavailable
 _HAS_NUMBA = False
@@ -85,15 +86,36 @@ def _ensure_numba() -> bool:
         return _HAS_NUMBA
     with _NUMBA_LOCK:
         if not _NUMBA_STATE:
-            try:
-                scope = globals()
-                for name in _NUMBA_KERNEL_NAMES:
-                    scope[name] = _opt_njit(scope[name])
-            except Exception:
-                _NUMBA_STATE = 2
-            else:
-                _NUMBA_STATE, _HAS_NUMBA = 1, True
+            from core import _native
+            ok = _bind_native_kernels(_native.load_native())
+            if not ok:
+                try:
+                    scope = globals()
+                    for name in _NUMBA_KERNEL_NAMES:
+                        scope[name] = _opt_njit(scope[name])
+                    ok = True
+                except Exception:
+                    ok = False
+            _NUMBA_STATE, _HAS_NUMBA = (1, True) if ok else (2, False)
     return _HAS_NUMBA
+
+
+def _bind_native_kernels(mod) -> bool:
+    """Bind the six ``_nb_*`` globals to native ``of_lp_*`` kernels when all six exist."""
+    fns = [getattr(mod, n, None) for n in _NATIVE_KERNEL_NAMES]
+    if not all(fns):
+        return False
+
+    def argmax_chunk(w_sub, c_s, c_e):
+        lh, lw = w_sub.shape[1:3]
+        best = np.empty((lh, lw), dtype=np.uint8)
+        win = np.empty((lh, lw), dtype=np.int16)
+        fns[2](w_sub, c_s, c_e, best, win)
+        return best, win
+
+    for name, fn in zip(_NUMBA_KERNEL_NAMES, (fns[0], fns[1], argmax_chunk, *fns[3:])):
+        globals()[name] = fn
+    return True
 
 
 def _nb_update_max(cur: np.ndarray, best: np.ndarray, win: np.ndarray, idx: int) -> None:
