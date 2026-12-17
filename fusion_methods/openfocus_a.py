@@ -229,6 +229,11 @@ def _weber_burt_response(gray, radius, blend_smoothing, should_cancel, check_can
     np.maximum(score, np.float32(1e-6), out=score)
     return score
 
+# Hook-safety baselines: the native path bypasses the Python kernel seams, so
+# _weber_native dispatches only while these module-level symbols are pristine.
+_ORIGINAL_RUN_BANDS = run_bands
+_ORIGINAL_WEBER_BURT_RESPONSE = _weber_burt_response
+
 def _soft_log_cache(response, frames, img_resize, workers):
     from core import resource_policy as policy
     from core.multi_focus_fusion import memory_budget_bytes
@@ -320,6 +325,9 @@ def _writeback_selection(*planes):
 
 def _weber_native(frames):
     """Native module when every frame streams through the C++ Weber kernels as-is."""
+    if (run_bands is not _ORIGINAL_RUN_BANDS
+            or _weber_burt_response is not _ORIGINAL_WEBER_BURT_RESPONSE):
+        return None
     from core._native import load_native
     native = load_native()
     if native is None or not (hasattr(native, 'of_a_weber_process_frame')
@@ -501,6 +509,7 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     native = _weber_native(frames) if hard else None
     producer = produce_raw if native is not None else produce_hard if hard else produce_response
     produced = _ordered_frame_results(len(frames), producer, workers, should_cancel)
+    weber_ws = native.of_a_weber_workspace() if native is not None and hasattr(native, 'of_a_weber_workspace') else None
 
     def _tick():
         nonlocal step
@@ -664,7 +673,7 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     native.of_a_weber_process_frame(np.ascontiguousarray(frame), _as_nd(max_score),
                                                     _as_nd(weight_sum), _as_nd(accum), int(radius),
                                                     float(blend_smoothing), bool(index == 0),
-                                                    int(thread_count or 0))
+                                                    int(thread_count or 0), weber_ws)
                 else:
                     run_bands(frame.shape[0], 128, lambda s, e, _f=frame, _sc=score, _first=(index == 0): accumulate(s, e, _f, _sc, _first),
                               scratch_bytes=min(128, frame.shape[0]) * frame.shape[1] * 32)
@@ -682,6 +691,8 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     progress_callback(index + 1, len(frames))
                 _check_cancel(should_cancel)
     finally:
+        if weber_ws is not None:
+            weber_ws.release()
         produced.close()
 
     _check_cancel(should_cancel)
