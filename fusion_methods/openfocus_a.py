@@ -194,11 +194,23 @@ def _a_down2_f32(gray):
 
 
 def _a_bilinear_up(plane, shape):
-    """Center-aligned bilinear resample mirroring the GPU expand kernels."""
+    """Portable center-aligned bilinear resample matching the native Weber kernel bit-for-bit."""
     height, width = shape
     if plane.shape == (height, width):
         return plane.copy()
-    return cv2.resize(plane, (width, height), interpolation=cv2.INTER_LINEAR)
+    sh, sw = plane.shape
+    sy = np.clip((np.arange(height, dtype=np.float64) + 0.5) * (sh / height) - 0.5, 0.0, sh - 1.0)
+    sx = np.clip((np.arange(width, dtype=np.float64) + 0.5) * (sw / width) - 0.5, 0.0, sw - 1.0)
+    y0 = np.floor(sy).astype(np.intp)
+    x0 = np.floor(sx).astype(np.intp)
+    y1, x1 = np.minimum(y0 + 1, sh - 1), np.minimum(x0 + 1, sw - 1)
+    fy = (sy - y0).astype(np.float32)[:, None]
+    fx = (sx - x0).astype(np.float32)[None, :]
+    p00, p01 = plane[y0[:, None], x0[None, :]], plane[y0[:, None], x1[None, :]]
+    p10, p11 = plane[y1[:, None], x0[None, :]], plane[y1[:, None], x1[None, :]]
+    top = (p01 - p00) * fx + p00
+    bottom = (p11 - p10) * fx + p10
+    return (bottom - top) * fy + top
 
 
 def _weber_burt_response(gray, radius, blend_smoothing, should_cancel, check_cancel):
