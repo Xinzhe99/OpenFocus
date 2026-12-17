@@ -808,4 +808,142 @@ void u16_bgr_rev_to_display_u8(const ArrayView& src, const ArrayView& dst,
     }
 }
 
+namespace {
+
+// StackMFF V2 index-strip read: int32 or int64 elements at a flat offset.
+int64_t read_strip_index(const ArrayView& v, int64_t off) {
+    if (v.itemsize == 4) {
+        return static_cast<const int32_t*>(v.data)[static_cast<size_t>(off)];
+    }
+    if (v.itemsize == 8 && v.is_signed) {
+        return static_cast<const int64_t*>(v.data)[static_cast<size_t>(off)];
+    }
+    throw std::invalid_argument("index strips must be int32 or int64");
+}
+
+template <typename SrcT>
+void v2_scatter_f32_typed(const ArrayView& src, const ArrayView& idx, int64_t layer,
+                          const ArrayView& out, bool is_rgb, double gain, double clamp_max) {
+    // Mirror _read_bgr_f32/_write_bgr_f32: an RGB source reads (2, 1, 0),
+    // uint16 scales by float(255/65535), and gain != 1.0 clamps every
+    // channel to [0, clamp_max] with NaN passing through.
+    const int64_t c0 = is_rgb ? 2 : 0, c2 = is_rgb ? 0 : 2;
+    const float g32 = static_cast<float>(gain);
+    const bool has_gain = gain != 1.0;
+    const float top = static_cast<float>(clamp_max);
+    const int64_t h = idx.shape[0], w = idx.shape[1];
+    const int64_t is0 = idx.stride[0], is1 = idx.stride[1];
+    const int64_t ds2 = out.stride[2];
+    for (int64_t y = 0; y < h; ++y) {
+        for (int64_t x = 0; x < w; ++x) {
+            if (read_strip_index(idx, y * is0 + x * is1) != layer) {
+                continue;
+            }
+            const float b = read_pack_sample<SrcT>(src, y, x, c0, std::is_same_v<SrcT, uint16_t>);
+            const float g = read_pack_sample<SrcT>(src, y, x, 1, std::is_same_v<SrcT, uint16_t>);
+            const float r = read_pack_sample<SrcT>(src, y, x, c2, std::is_same_v<SrcT, uint16_t>);
+            float* drow = static_cast<float*>(out.data) + element_offset(out, y, x, 0);
+            drow[0] = write_channel(b, g32, top, has_gain);
+            drow[ds2] = write_channel(g, g32, top, has_gain);
+            drow[2 * ds2] = write_channel(r, g32, top, has_gain);
+        }
+    }
+}
+
+void v2_scatter_u8(const ArrayView& src, const ArrayView& idx, int64_t layer,
+                   const ArrayView& out, bool is_rgb) {
+    // The uint8 destination is the plain channel swap of the uint8 source.
+    const int64_t c0 = is_rgb ? 2 : 0, c2 = is_rgb ? 0 : 2;
+    const int64_t h = idx.shape[0], w = idx.shape[1];
+    const int64_t is0 = idx.stride[0], is1 = idx.stride[1];
+    const int64_t ds2 = out.stride[2];
+    for (int64_t y = 0; y < h; ++y) {
+        for (int64_t x = 0; x < w; ++x) {
+            if (read_strip_index(idx, y * is0 + x * is1) != layer) {
+                continue;
+            }
+            uint8_t* drow = static_cast<uint8_t*>(out.data) + element_offset(out, y, x, 0);
+            drow[0] = static_cast<const uint8_t*>(src.data)[element_offset(src, y, x, c0)];
+            drow[ds2] = static_cast<const uint8_t*>(src.data)[element_offset(src, y, x, 1)];
+            drow[2 * ds2] = static_cast<const uint8_t*>(src.data)[element_offset(src, y, x, c2)];
+        }
+    }
+}
+
+}  // namespace
+
+void v2_weighted_sum_layers(const ArrayView& probs, int64_t p_start, int64_t p_stop,
+                            const ArrayView& out) {
+    if (probs.itemsize != 4 || !probs.is_float || probs.ndim != 2) {
+        throw std::invalid_argument("weighted-sum probabilities must be a float32 2-D array");
+    }
+    if (out.itemsize != 4 || !out.is_float || out.ndim != 1) {
+        throw std::invalid_argument("weighted-sum output must be a float32 1-D array");
+    }
+    if (p_start < 0 || p_stop < p_start || p_stop > probs.shape[1] || p_stop > out.shape[0]) {
+        throw std::out_of_range("weighted-sum [p_start, p_stop) exceeds array bounds");
+    }
+    const int64_t n_layers = probs.shape[0];
+    const float* pbase = static_cast<const float*>(probs.data);
+    const int64_t ps0 = probs.stride[0], ps1 = probs.stride[1];
+    float* obase = static_cast<float*>(out.data);
+    const int64_t os = out.stride[0];
+    // The Numba kernel accumulates in 1024-element blocks with layer n
+    // weighted by float32(n + 1); layer 0 carries the exact weight 1.0.
+    // /fp:strict and -ffp-contract=off keep the float32 order bit-exact.
+    for (int64_t b0 = p_start; b0 < p_stop; b0 += 1024) {
+        const int64_t b1 = std::min(p_stop, b0 + 1024);
+        if (n_layers == 0) {
+            for (int64_t i = b0; i < b1; ++i) {
+                obase[i * os] = 0.0f;
+            }
+            continue;
+        }
+        for (int64_t i = b0; i < b1; ++i) {
+            obase[i * os] = pbase[i * ps1];
+        }
+        for (int64_t n = 1; n < n_layers; ++n) {
+            const float wn = static_cast<float>(n + 1);
+            const float* prow = pbase + n * ps0;
+            for (int64_t i = b0; i < b1; ++i) {
+                obase[i * os] = obase[i * os] + prow[i * ps1] * wn;
+            }
+        }
+    }
+}
+
+void v2_scatter_strip(const ArrayView& src, const ArrayView& idx, int64_t layer,
+                      const ArrayView& out, bool is_rgb, double gain, double clamp_max) {
+    if (src.ndim != 3 || (src.itemsize != 1 && src.itemsize != 2 && src.itemsize != 4)) {
+        throw std::invalid_argument("scatter source must be a uint8/uint16/float32 3-channel array");
+    }
+    if (idx.ndim != 2 || (idx.itemsize != 4 && !(idx.itemsize == 8 && idx.is_signed))) {
+        throw std::invalid_argument("scatter index strip must be an int32/int64 2-D array");
+    }
+    if (out.ndim != 3) {
+        throw std::invalid_argument("scatter destination must be 3-D");
+    }
+    if (src.shape[0] < idx.shape[0] || src.shape[1] < idx.shape[1] || src.shape[2] < 3 ||
+        out.shape[0] < idx.shape[0] || out.shape[1] < idx.shape[1] || out.shape[2] < 3) {
+        throw std::out_of_range("scatter source/destination shape smaller than index strip");
+    }
+    if (out.itemsize == 1) {
+        if (src.itemsize != 1) {
+            throw std::invalid_argument("uint8 scatter needs a uint8 source");
+        }
+        v2_scatter_u8(src, idx, layer, out, is_rgb);
+        return;
+    }
+    if (out.itemsize != 4 || !out.is_float) {
+        throw std::invalid_argument("scatter destination must be uint8 or float32");
+    }
+    if (src.itemsize == 2) {
+        v2_scatter_f32_typed<uint16_t>(src, idx, layer, out, is_rgb, gain, clamp_max);
+    } else if (src.itemsize == 4) {
+        v2_scatter_f32_typed<float>(src, idx, layer, out, is_rgb, gain, clamp_max);
+    } else {
+        v2_scatter_f32_typed<uint8_t>(src, idx, layer, out, is_rgb, gain, clamp_max);
+    }
+}
+
 }  // namespace openfocus::misc

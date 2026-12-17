@@ -144,6 +144,50 @@ def _ref_pack_rgb(src, gain, is_u16, to_f32):
     return out
 
 
+def _ref_v2_weighted_sum(probs, p_start, p_stop):
+    """Order-exact float32 mirror of the Numba 1024-block layer sum."""
+    n_layers = probs.shape[0]
+    out = np.empty(p_stop - p_start, dtype=np.float32)
+    for b0 in range(p_start, p_stop, 1024):
+        b1 = min(p_stop, b0 + 1024)
+        if n_layers == 0:
+            out[b0 - p_start:b1 - p_start] = np.float32(0.0)
+            continue
+        acc = probs[0, b0:b1] * np.float32(1.0)
+        for n in range(1, n_layers):
+            acc = acc + probs[n, b0:b1] * np.float32(n + 1)
+        out[b0 - p_start:b1 - p_start] = acc
+    return out
+
+
+def _ref_v2_scatter(src, idx, layer, is_rgb, gain, clamp_max):
+    """Float32-destination mirror of the _make_v2_scatter read/write helpers."""
+    c0, c1, c2 = (2, 1, 0) if is_rgb else (0, 1, 2)
+    samples = src.astype(np.float32)
+    if src.dtype == np.uint16:
+        samples = samples * _SCALE_U16
+    out = np.full(src.shape[:2] + (3,), np.nan, dtype=np.float32)
+    ys, xs = np.nonzero(idx == layer)
+    b, g, r = samples[ys, xs, c0], samples[ys, xs, c1], samples[ys, xs, c2]
+    if gain != 1.0:
+        g32 = np.float32(gain)
+        lo, hi = np.float32(0.0), np.float32(clamp_max)
+        b = np.clip(b * g32, lo, hi)
+        g = np.clip(g * g32, lo, hi)
+        r = np.clip(r * g32, lo, hi)
+    out[ys, xs, 0], out[ys, xs, 1], out[ys, xs, 2] = b, g, r
+    return out
+
+
+def _ref_v2_scatter_u8(src, idx, layer, is_rgb):
+    """Plain uint8 channel-swap mirror of the uint8 destination path."""
+    c0, c1, c2 = (2, 1, 0) if is_rgb else (0, 1, 2)
+    out = np.full_like(src, 255)
+    ys, xs = np.nonzero(idx == layer)
+    out[ys, xs, 0], out[ys, xs, 1], out[ys, xs, 2] = src[ys, xs, c0], src[ys, xs, c1], src[ys, xs, c2]
+    return out
+
+
 def _ref_sum_u16_2d_norm(arr, start, stop):
     scale = _SCALE_U16
     width = arr.shape[1]
@@ -336,6 +380,61 @@ def test_misc_smf_pack_rows_f32_matches_reference():
             c0, c2 = (2, 0) if is_rgb else (0, 2)
             ref = np.stack([samples[:, :, c0], samples[:, :, 1], samples[:, :, c2]], axis=-1)
             _assert_f32_bits_equal(dst, ref)
+
+
+# --------------------------------------------------------------------------
+# StackMFF V2 weighted sum and strip scatter.
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize('n_layers', [0, 1, 5, 37])
+@pytest.mark.parametrize('total', [1, 1023, 1025, 3000])
+def test_misc_v2_weighted_sum_layers_matches_reference(n_layers, total):
+    mod = _require_native()
+    rng = np.random.default_rng(_seed_for(n_layers, total))
+    probs = rng.random((n_layers, total), dtype=np.float32)
+    out = np.empty(total, dtype=np.float32)
+    mod.of_v2_weighted_sum_layers(probs, 0, total, out)
+    _assert_f32_bits_equal(out, _ref_v2_weighted_sum(probs, 0, total))
+    # Threaded callers partition [0, total) across a shared full output buffer.
+    mid = total // 2
+    split = np.empty(total, dtype=np.float32)
+    mod.of_v2_weighted_sum_layers(probs, 0, mid, split)
+    mod.of_v2_weighted_sum_layers(probs, mid, total, split)
+    _assert_f32_bits_equal(split, out)
+
+
+@pytest.mark.parametrize('src_dtype', [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize('is_rgb', [False, True])
+@pytest.mark.parametrize('gain', [1.0, 1.35, 0.4])
+def test_misc_v2_scatter_strip_f32_matches_reference(src_dtype, is_rgb, gain):
+    mod = _require_native()
+    rng = np.random.default_rng(_seed_for(np.dtype(src_dtype).itemsize, int(is_rgb)))
+    h, w = 29, 31
+    if src_dtype == np.uint8:
+        src = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    elif src_dtype == np.uint16:
+        src = rng.integers(0, 65536, (h, w, 3), dtype=np.uint16)
+    else:
+        src = (rng.random((h, w, 3)) * np.float32(255.0)).astype(np.float32)
+    src[0, 0], src[-1, -1] = 0, 255
+    idx = rng.integers(0, 4, (h, w)).astype(np.int64)
+    layer = 2
+    out = np.full((h, w, 3), np.nan, dtype=np.float32)
+    mod.of_v2_scatter_strip(src, idx, layer, out, is_rgb, gain, 255.0)
+    _assert_f32_bits_equal(out, _ref_v2_scatter(src, idx, layer, is_rgb, gain, 255.0))
+
+
+@pytest.mark.parametrize('is_rgb', [False, True])
+def test_misc_v2_scatter_strip_u8_swap_matches_reference(is_rgb):
+    mod = _require_native()
+    rng = np.random.default_rng(_seed_for(1, int(is_rgb)))
+    h, w = 17, 19
+    src = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    idx = rng.integers(0, 3, (h, w)).astype(np.int32)
+    layer = 1
+    out = np.full((h, w, 3), 255, dtype=np.uint8)
+    mod.of_v2_scatter_strip(src, idx, layer, out, is_rgb, 1.0, 255.0)
+    np.testing.assert_array_equal(out, _ref_v2_scatter_u8(src, idx, layer, is_rgb))
 
 
 # --------------------------------------------------------------------------

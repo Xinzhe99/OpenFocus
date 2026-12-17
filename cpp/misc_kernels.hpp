@@ -45,6 +45,18 @@ void smf_u8_to_luma_rows(const ArrayView& src, const ArrayView& dst,
 void smf_pack_rows_f32(const ArrayView& src, int64_t y_start, int64_t y_stop,
                        const ArrayView& dst, bool rgb, bool is_u16);
 
+// StackMFF V2 reconstruction. v2_weighted_sum_layers reduces float32
+// (n_layers, total) probabilities to the ordered float32 weighted layer sum
+// in 1024-element blocks; v2_scatter_strip copies the pixels whose int32 or
+// int64 index equals `layer` from a uint8/uint16/float32 3-channel source
+// (channel 0 = R when `is_rgb`) into a uint8 or float32 strip, scaling
+// uint16 by float(255/65535) and clamping to [0, clamp_max] with `gain`
+// when gain != 1.0.
+void v2_weighted_sum_layers(const ArrayView& probs, int64_t p_start, int64_t p_stop,
+                            const ArrayView& out);
+void v2_scatter_strip(const ArrayView& src, const ArrayView& idx, int64_t layer,
+                      const ArrayView& out, bool is_rgb, double gain, double clamp_max);
+
 // Image pipeline utilities. Sum kernels return the float64 band total of
 // float32-normalized samples; LUT kernels map uint8/uint16 samples through a
 // same-width lookup table; the display kernel narrows reversed u16 BGR to u8.
