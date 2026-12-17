@@ -327,10 +327,16 @@ def test_fast_png_encode_admits_image_above_legacy_48mb_cap(tmp_path, monkeypatc
 
     monkeypatch.setattr(imagecodecs, 'spng_encode', spy_encode, raising=False)
     monkeypatch.setattr(resource_policy, 'ram_budget', lambda snapshot: 2 * 1024 ** 3)
-    path = tmp_path / 'large.png'
-    assert imwrite_auto(path, pixels, get_imwrite_params('.png'), exif=b'',
+    path = tmp_path / 'large_c3.png'
+    assert imwrite_auto(path, pixels, [cv2.IMWRITE_PNG_COMPRESSION, 3], exif=b'',
                         should_cancel=lambda: False)
-    assert calls == [{'level': 0}]
+    assert calls == [{'level': 3}]
+    # level=0 (default uncompressed PNG) routes straight to the zero-copy streamed writer.
+    calls.clear()
+    path0 = tmp_path / 'large_c0.png'
+    assert imwrite_auto(path0, pixels, get_imwrite_params('.png'), exif=b'',
+                        should_cancel=lambda: False)
+    assert calls == []
 
 
 def test_large_png_falls_back_to_streamed_encoder_on_low_ram_budget(tmp_path, monkeypatch):
@@ -344,7 +350,7 @@ def test_large_png_falls_back_to_streamed_encoder_on_low_ram_budget(tmp_path, mo
     monkeypatch.setattr(imagecodecs, 'spng_encode', unexpected_full_encode, raising=False)
     monkeypatch.setattr(resource_policy, 'ram_budget', lambda snapshot: 64 * 1024 ** 2)
     path = tmp_path / 'large_low_ram.png'
-    assert imwrite_auto(path, pixels, get_imwrite_params('.png'), exif=b'',
+    assert imwrite_auto(path, pixels, [cv2.IMWRITE_PNG_COMPRESSION, 3], exif=b'',
                         should_cancel=lambda: False)
     np.testing.assert_array_equal(decode_image(str(path)), pixels)
 
