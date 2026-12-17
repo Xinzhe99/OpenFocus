@@ -88,7 +88,7 @@ def _resolve_fused_saliency():
     resolution in cache-resident bands -- no full-frame float32 temporaries
     and no >=16 MP saliency downsample -- and updates the running
     best-saliency and winner maps in place with the same strict-``>`` tie
-    semantics as the Numba ``argmax_update_rows`` kernel. An upscaled stack
+    semantics as the ``argmax_update_rows`` kernel. An upscaled stack
     feeds the engine the resized pixels, so the fused and NumPy entry points
     agree bit for bit.
     """
@@ -98,13 +98,13 @@ def _resolve_fused_saliency():
     return entry if callable(entry) else None
 
 def _load_kernels():
-    """Load cached Numba kernels when the startup compiler budget allows."""
+    """Load cached native kernels when the startup compiler budget allows."""
     from core.resource_policy import ResourceLimitError
     try:
         from fusion_methods import _gff_kernels
         return _gff_kernels
     except (ImportError, ResourceLimitError) as error:
-        get_logger(__name__).warning('guided_filter: Numba kernels unavailable (%s); '
+        get_logger(__name__).warning('guided_filter: native kernels unavailable (%s); '
                                      'falling back to single-threaded OpenCV bands', error)
         return None
 

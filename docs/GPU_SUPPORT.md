@@ -59,7 +59,7 @@ with their resize or warp buffers.
 | OpenFocus A | Burt-pyramid rows; float64 soft response | Hard fusion and background blend | Full-image hard fusion | — |
 | OpenFocus B | Ordered source merge | Half-depth pipeline and merge | Full GPU depth; resident merge | — |
 | OpenFocus C | Detail-pyramid rows (float32) | Pyramid filters and detail weights | Full-image fusion | — |
-| Depth export (B, C) | Row kernels with numba warm-up | Native half-resolution depth | Full GPU depth when resident planes fit | — |
+| Depth export (B, C) | Row kernels with NumPy fallback | Native half-resolution depth | Full GPU depth when resident planes fit | — |
 | Registration estimate | Features + RANSAC; 4D wide-search tables | Score, grid and gated-refine kernels | — | — |
 | Alignment warp | OpenCV Lanczos4 (float16 cast to float32) | Native Lanczos4; Q8 bilinear alignment warps | Exact Lanczos4, verified on-device | — |
 | ECC | OpenCV solver; INTER_AREA resize | Native pyramid solver | Device stage-1 pyramid and solver; GPU area resize on Windows | — |
