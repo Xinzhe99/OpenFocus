@@ -922,7 +922,7 @@ def _compressed_tiff_strip(strip, params):
         if len(page.dataoffsets) != 1 or page.photometric not in (1, 2):
             raise ValueError('TIFF compression does not support independent RGB strips')
         start, length = page.dataoffsets[0], page.databytecounts[0]
-        return bytes(memoryview(encoded)[start:start + length]), int(page.compression), int(page.predictor)
+        return memoryview(encoded).cast('B')[start:start + length], int(page.compression), int(page.predictor)
 
 
 def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtiff, *, float32_output: bool = False):
