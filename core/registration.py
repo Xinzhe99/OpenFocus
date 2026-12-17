@@ -36,6 +36,7 @@ from utils.sorting import natural_sort_key as _image_sort_key
 logger = get_logger(__name__)
 
 _ORIGINAL_FIND_TRANSFORM_ECC = cv2.findTransformECC
+_ORIGINAL_SIFT_CREATE = getattr(cv2, 'SIFT_create', None)
 _ecc_native_lock = threading.Lock()
 _ecc_native_solver = None
 _ecc_native_loaded = False
@@ -619,6 +620,10 @@ def _warp_and_save_perspective(
     return aligned_images, warp, _warp_device_label(warp)
 
 
+def _create_sift():
+    return cv2.SIFT_create(nfeatures=4000) if cv2.SIFT_create is _ORIGINAL_SIFT_CREATE else cv2.SIFT_create()
+
+
 def _align_homography_impl(
     input_source, output_path=None, img_filenames=None, downscale_width=1600,
     thread_count: int = 4, should_cancel=None, failure_policy='continue', *,
@@ -626,7 +631,6 @@ def _align_homography_impl(
     alignment_roi=None, max_shift_x_ratio=None, max_shift_y_ratio=None,
     max_rotation_deg=None, max_scale_change=None, auto_crop=True, interpolation='lanczos',
 ):
-    """商业级图像对齐算法优化版"""
     interpolation_flag(interpolation)
     images = input_source
     num_images = len(images)
@@ -638,8 +642,7 @@ def _align_homography_impl(
     h_orig, w_orig = images[0].shape[:2]
     roi = normalize_alignment_roi(alignment_roi, (h_orig, w_orig))
     roi_center = (roi[0] + roi[2] / 2.0, roi[1] + roi[3] / 2.0) if roi is not None else None
-    H_global = np.eye(3, dtype=np.float32)
-    H_matrices = [np.eye(3, dtype=np.float32)]
+    H_global, H_matrices = np.eye(3, dtype=np.float32), [np.eye(3, dtype=np.float32)]
 
     logger.info("Aligning %d images using Sequential Homography (Parallel Optimized)...", num_images)
     from core.frame_resolution_cache import within_retention_limit
@@ -666,12 +669,10 @@ def _align_homography_impl(
             else:
                 gray = proxy_gray
                 scale = proxy_gray.shape[1] / float(w_orig)
-            kps, des = cv2.SIFT_create().detectAndCompute(gray, None)
+            kps, des = _create_sift().detectAndCompute(gray, None)
             return kps, des, scale, jpeg_identity
 
-        img, identity = _resolve_with_identity(
-            source, should_cancel, large_stack=large_stack, clamp_threads=True,
-        )
+        img, identity = _resolve_with_identity(source, should_cancel, large_stack=large_stack, clamp_threads=True)
         if roi is not None:
             rx, ry, rw, rh = roi
             img = img[ry:ry + rh, rx:rx + rw]
@@ -690,11 +691,10 @@ def _align_homography_impl(
         if gray.dtype != np.uint8:
             divisor = 65535.0 if gray.dtype == np.uint16 else (float_divisor if float_divisor is not None else 1.0)
             gray = (gray.astype(np.float32) / divisor * 255.0).round().clip(0, 255).astype(np.uint8)
-        kps, des = cv2.SIFT_create().detectAndCompute(gray, None)
+        kps, des = _create_sift().detectAndCompute(gray, None)
         return kps, des, scale, identity
 
-    max_workers = _worker_count(thread_count)
-    knn_chunk_rows = 1536
+    max_workers, knn_chunk_rows = _worker_count(thread_count), 1536
     aborted = threading.Event()
     match_pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) if max_workers > 1 else None
 

@@ -315,6 +315,24 @@ def test_shift_limit_and_alignment_reports(tmp_path, monkeypatch):
         assert rep[-1]['status'] == 'failed' and rep[-1]['frame_index'] == 1 and 'transform' not in rep[-1] and not dest.exists()
 
 
+def test_create_sift_caps_features_and_honors_monkeypatch(monkeypatch):
+    real_create = registration._ORIGINAL_SIFT_CREATE
+
+    def spy_create(**kwargs):
+        spy_create.kwargs = kwargs
+        return real_create(**kwargs)
+
+    monkeypatch.setattr(cv2, 'SIFT_create', spy_create)
+    monkeypatch.setattr(registration, '_ORIGINAL_SIFT_CREATE', spy_create)
+    sift = registration._create_sift()
+    assert spy_create.kwargs == {'nfeatures': 4000} and hasattr(sift, 'detectAndCompute')
+
+    sentinel = object()
+    monkeypatch.setattr(cv2, 'SIFT_create', lambda: sentinel)
+    monkeypatch.setattr(registration, '_ORIGINAL_SIFT_CREATE', real_create)
+    assert registration._create_sift() is sentinel
+
+
 def test_homography_flann_fallback_and_cancel_variants(monkeypatch):
     frames, _ = _shifted_stack(dx=4, dy=2, size=(120, 160))
     n_des = 20_001
