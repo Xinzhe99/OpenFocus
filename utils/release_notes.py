@@ -9,6 +9,68 @@ import re
 LANGUAGES = ("en", "zh", "ja", "es", "de", "fr", "ru", "ko", "pt", "it", "nl", "pl")
 
 RELEASE_NOTES = {
+    "2.2.0": {
+        "en": """- Single-pass zero-wait streaming alignment and fusion across all seven methods—unified across GUI, Render Queue, Batch, Watch Folder, and CLI—plus upgraded OpenFocus A/B/C quality and coarse-to-fine alignment stability.
+- Pure C++17 native runtime (dropping Numba/llvmlite from installers) with new native kernels for OpenFocus A, Guided Filter, DCT, Live Preview, StackMFF-V2, and 11 Apple silicon ARM64 NEON kernels, alongside ~16+ MB leaner installers.
+- ~2× faster cold startup and instant exit (~60 ms), single-open reduced-DCT JPEG previews, faster grayscale alignment/exposure matching and PNG export, GPU zero-copy device ingest and on-device live preview tracking, and tighter 8K Live Preview memory bounds.
+- Redesigned unified CLI (`openfocus` and `python -m core.cli`) with zero login required, slider fusion controls with per-stack reset, streamlined registration UI (advanced options moved to Advanced Settings), and shorter default output names.
+- Eligible OpenFocus 2.1.5–2.1.9 installations on Windows x64, macOS Apple silicon, and Linux x86-64 (and 2.1.7–2.1.9 on macOS Intel) can update in the app with a smaller incremental download.""",
+        "zh": """- 全部 7 种融合算法接入单遍零等待流式对齐与融合管线（主界面、渲染队列、批处理、监控文件夹与 CLI 全端统一），并全面提升 OpenFocus A/B/C 通用画质与粗到精配准稳定性。
+- 全面升级为纯 C++17 原生运行时（安装包移除 Numba/llvmlite），新增 OpenFocus A、Guided Filter、DCT、实时彩色预览、StackMFF-V2 原生内核及 11 个 Apple 芯片 ARM64 NEON 内核，并进一步精简 16+ MB 安装包体积。
+- 冷启动提速约 2×、退出提速至 ~60 ms（窗口 <5 ms 即隐藏），新增单次打开直解 JPEG 缩略图、灰度降采样对齐/曝光匹配、更快 PNG 导出、GPU 零拷贝直入与片上实时预览追踪，并显著收紧 8K 实时预览峰值内存。
+- 全新重构统一 CLI（`openfocus` 与 `python -m core.cli`，无头运行免登录），新增参数滑动条与换栈自动重置，精简主面板配准控件（详细参数移至高级设置），并缩短默认输出文件名。
+- Windows x64、Apple 芯片 Mac 与 Linux x86-64 上符合条件的 OpenFocus 2.1.5–2.1.9（以及 Intel Mac 上的 2.1.7–2.1.9）均可在应用内下载更小的增量更新包。""",
+        "ja": """- 全 7 種類の融合方式に待機時間ゼロの単一パス・ストリーミング位置合わせ＋融合を統合（GUI・レンダーキュー・バッチ・監視フォルダ・CLI 共通）し、OpenFocus A/B/C の画質と粗密位置合わせの安定性も向上しました。
+- Numba/llvmlite を不要にした純 C++17 ネイティブ実行環境へ移行し、OpenFocus A・Guided Filter・DCT・ライブプレビュー・StackMFF-V2 用カーネルと 11 個の Apple シリコン NEON カーネルを追加。インストーラーもさらに約 16 MB 以上軽量化しました。
+- コールド起動を約 2 倍高速化し終了も約 60 ms に短縮。単一オープン縮小 DCT JPEG プレビュー、グレースケール位置合わせ／露出補正、高速 PNG 書き出し、GPU ゼロコピー入力、8K ライブプレビューの省メモリ化を実現しました。
+- ログイン不要で使える統合 CLI（`openfocus` / `python -m core.cli`）を全面刷新し、スライダー式パラメータ操作とスタック切替時リセット、詳細設定への位置合わせ項目整理、より簡潔な既定ファイル名を導入しました。
+- 対応する Windows x64、Apple シリコン Mac、Linux x86-64 の OpenFocus 2.1.5–2.1.9（Intel Mac は 2.1.7–2.1.9）では、アプリ内から小さい差分更新を利用できます。""",
+        "es": """- Alineación y fusión en streaming de una sola pasada sin espera en los siete métodos—unificadas en interfaz, cola, lotes, carpeta vigilada y CLI—junto con mayor calidad en OpenFocus A/B/C y estabilidad de alineación.
+- Entorno nativo puro en C++17 (eliminando Numba/llvmlite de los instaladores) con nuevos núcleos para OpenFocus A, Guided Filter, DCT, Vista previa en vivo, StackMFF-V2 y 11 núcleos ARM64 NEON en Apple Silicon, además de instaladores >16 MB más ligeros.
+- Arranque en frío ~2× más rápido y cierre instantáneo (~60 ms), vistas previas JPEG DCT en una sola apertura, alineación/exposición en escala de grises y exportación PNG más rápidas, ingesta GPU sin copias y menor pico de RAM en Vista previa en vivo 8K.
+- CLI unificada rediseñada (`openfocus` y `python -m core.cli`) sin inicio de sesión, controles deslizantes de fusión con reinicio por pila, panel de registro simplificado y nombres de archivo predeterminados más cortos.
+- Las instalaciones compatibles de OpenFocus 2.1.5–2.1.9 en Windows x64, macOS Apple Silicon y Linux x86-64 (y 2.1.7–2.1.9 en macOS Intel) pueden actualizarse desde la aplicación con una descarga incremental más pequeña.""",
+        "de": """- Einstufiges Streaming-Ausrichten und -Fusionieren ohne Wartezeit für alle sieben Verfahren—einheitlich in GUI, Warteschlange, Stapelverarbeitung, Überwachungsordner und CLI—samt verbesserter OpenFocus-A/B/C-Qualität und stabilerer Ausrichtung.
+- Reine native C++17-Laufzeit (ohne Numba/llvmlite im Installer) mit neuen Kernen für OpenFocus A, Guided Filter, DCT, Live-Vorschau, StackMFF-V2 und 11 Apple-Silicon-NEON-Kernen sowie über 16 MB schlankeren Paketen.
+- Rund 2× schnellerer Kaltstart und sofortiges Beenden (~60 ms), Single-Open-DCT-JPEG-Vorschauen, schnellere Graustufen-Ausrichtung/-Belichtung und PNG-Exporte, Zero-Copy-GPU-Ingest sowie enger begrenzter 8K-Live-Vorschau-RAM.
+- Neu gestaltete einheitliche CLI (`openfocus` / `python -m core.cli`) ohne Anmeldung, Schieberegler für Fusionsparameter mit Reset pro Stapel, aufgeräumte Ausrichtungs-UI und kürzere Standard-Dateinamen.
+- Geeignete OpenFocus-Installationen 2.1.5–2.1.9 unter Windows x64, macOS Apple Silicon und Linux x86-64 (sowie 2.1.7–2.1.9 unter macOS Intel) können sich in der App mit einem kleineren inkrementellen Download aktualisieren.""",
+        "fr": """- Alignement et fusion en streaming sans attente sur les sept méthodes—unifiés entre interface, file de rendu, traitement par lots, dossier surveillé et CLI—avec qualité OpenFocus A/B/C renforcée et alignement plus stable.
+- Exécution 100 % native en C++17 (suppression de Numba/llvmlite des paquets) avec de nouveaux noyaux pour OpenFocus A, Guided Filter, DCT, Aperçu en direct, StackMFF-V2 et 11 noyaux ARM64 NEON Apple Silicon, pour des installeurs allégés de plus de 16 Mo.
+- Démarrage à froid ~2× plus rapide et fermeture quasi instantanée (~60 ms), aperçus JPEG DCT en une ouverture, alignement/exposition en niveaux de gris et export PNG accélérés, transfert GPU sans copie et mémoire mieux bornée en Aperçu 8K.
+- CLI unifiée entièrement refondue (`openfocus` et `python -m core.cli`) sans connexion requise, curseurs de paramètres avec réinitialisation par pile, panneau d’alignement épuré et noms de sortie plus concis.
+- Les installations compatibles d’OpenFocus 2.1.5–2.1.9 sous Windows x64, macOS Apple Silicon et Linux x86-64 (et 2.1.7–2.1.9 sur macOS Intel) peuvent se mettre à jour depuis l’application avec un téléchargement incrémentiel plus léger.""",
+        "ru": """- Однопроходное потоковое выравнивание и слияние без ожидания для всех семи алгоритмов — единообразно в GUI, очереди, пакетной обработке, папке наблюдения и CLI — вместе с улучшением качества OpenFocus A/B/C и точности выравнивания.
+- Чисто нативная среда C++17 (без Numba/llvmlite в установщиках) с новыми ядрами для OpenFocus A, Guided Filter, DCT, живого предпросмотра, StackMFF-V2 и 11 ядрами ARM64 NEON для Apple Silicon, а также облегчением дистрибутивов более чем на 16 МБ.
+- Холодный запуск ускорен ~в 2 раза, выход занимает ~60 мс; добавлено декодирование JPEG-миниатюр за одно открытие, ускорены выравнивание, выравнивание экспозиции, экспорт PNG, загрузка на GPU без копий и снижен пик ОЗУ в 8K-предпросмотре.
+- Полностью переработан единый CLI (`openfocus` и `python -m core.cli`) без входа в аккаунт, добавлены ползунки параметров со сбросом для нового стека, упрощена панель выравнивания и сокращены имена выходных файлов по умолчанию.
+- Совместимые установки OpenFocus 2.1.5–2.1.9 на Windows x64, macOS Apple Silicon и Linux x86-64 (а также 2.1.7–2.1.9 на macOS Intel) можно обновить в приложении с помощью меньшего инкрементального пакета.""",
+        "ko": """- 7가지 모든 융합 방식에 대기 없는 단일 패스 스트리밍 정합·융합을 통합(GUI·렌더 큐·배치·감시 폴더·CLI 공통)하고 OpenFocus A/B/C 화질과 정합 안정성을 한층 높였습니다.
+- 설치 패키지에서 Numba/llvmlite를 제거한 순수 C++17 네이티브 런타임으로 전환하며 OpenFocus A, Guided Filter, DCT, 실시간 미리보기, StackMFF-V2 네이티브 커널 및 Apple Silicon ARM64 NEON 커널 11종을 추가하고 설치 용량을 16 MB 이상 줄였습니다.
+- 콜드 스타트 ~2배 단축과 즉시 종료(~60 ms), 단일 오픈 축소 DCT JPEG 미리보기, 빠른 그레이스케일 정합·노출 보정 및 PNG 내보내기, GPU 제로카피 입력과 8K 실시간 미리보기 메모리 절감을 구현했습니다.
+- 로그인 없이 실행되는 통합 CLI(`openfocus`, `python -m core.cli`)를 전면 개편하고, 슬라이더 파라미터 제어와 스택별 초기화, 간소화된 정합 패널 및 더 짧은 기본 출력 파일명을 도입했습니다.
+- Windows x64, macOS Apple Silicon, Linux x86-64의 지원되는 OpenFocus 2.1.5–2.1.9 설치(macOS Intel은 2.1.7–2.1.9)에서는 앱 안에서 더 작은 증분 패키지로 업데이트할 수 있습니다.""",
+        "pt": """- Alinhamento e fusão em streaming de passagem única sem espera nos sete métodos—unificados em GUI, fila, lote, pasta monitorada e CLI—além de qualidade aprimorada no OpenFocus A/B/C e alinhamento mais estável.
+- Runtime 100% nativo em C++17 (removendo Numba/llvmlite dos instaladores) com novos núcleos para OpenFocus A, Guided Filter, DCT, Prévia ao Vivo, StackMFF-V2 e 11 núcleos ARM64 NEON no Apple Silicon, deixando os instaladores >16 MB menores.
+- Inicialização a frio ~2× mais rápida e encerramento instantâneo (~60 ms), prévias JPEG DCT em abertura única, alinhamento/exposição em tons de cinza e exportação PNG mais rápidos, ingestão GPU sem cópia e menor pico de RAM na Prévia 8K.
+- CLI unificada redesenhada (`openfocus` e `python -m core.cli`) sem necessidade de login, controles deslizantes com redefinição por pilha, painel de registro simplificado e nomes de saída padrão mais curtos.
+- Instalações compatíveis do OpenFocus 2.1.5–2.1.9 no Windows x64, macOS Apple Silicon e Linux x86-64 (e 2.1.7–2.1.9 no macOS Intel) podem atualizar no aplicativo com um download incremental menor.""",
+        "it": """- Allineamento e fusione in streaming a passaggio singolo senza attesa su tutti e sette i metodi—unificati tra GUI, coda di rendering, batch, cartella monitorata e CLI—con qualità OpenFocus A/B/C migliorata e allineamento più stabile.
+- Runtime nativo puro in C++17 (senza Numba/llvmlite nei pacchetti) con nuovi kernel per OpenFocus A, Guided Filter, DCT, Anteprima dal vivo, StackMFF-V2 e 11 kernel ARM64 NEON per Apple Silicon, riducendo gli installer di oltre 16 MB.
+- Avvio a freddo ~2× più veloce e chiusura istantanea (~60 ms), anteprime JPEG DCT a singola apertura, allineamento/esposizione in scala di grigi ed export PNG più rapidi, acquisizione GPU zero-copy e RAM più contenuta nell’Anteprima 8K.
+- CLI unificata ridisegnata (`openfocus` e `python -m core.cli`) senza login, cursori per i parametri con ripristino per stack, pannello di registrazione semplificato e nomi file predefiniti più compatti.
+- Le installazioni compatibili di OpenFocus 2.1.5–2.1.9 su Windows x64, macOS Apple Silicon e Linux x86-64 (e 2.1.7–2.1.9 su macOS Intel) possono aggiornarsi dall’app con un download incrementale più piccolo.""",
+        "nl": """- Enkelvoudige streaming-uitlijning en fusie zonder wachttijd voor alle zeven methoden—uniform over GUI, renderwachtrij, batch, mapbewaking en CLI—met hogere OpenFocus A/B/C-kwaliteit en stabielere uitlijning.
+- Volledig native C++17-runtime (zonder Numba/llvmlite in installers) met nieuwe kernels voor OpenFocus A, Guided Filter, DCT, Live Preview, StackMFF-V2 en 11 Apple Silicon ARM64 NEON-kernels, plus ruim 16 MB kleinere pakketten.
+- ~2× snellere koude start en direct afsluiten (~60 ms), JPEG-DCT-voorvertoningen in één bestandsopening, snellere grijswaardenuitlijning/-belichting en PNG-export, zero-copy GPU-invoer en strakker 8K Live Preview-geheugengebruik.
+- Vernieuwde uniforme CLI (`openfocus` en `python -m core.cli`) zonder inloggen, schuifregelaars met reset per stack, opgeruimd uitlijnpaneel en kortere standaard bestandsnamen.
+- Geschikte installaties van OpenFocus 2.1.5–2.1.9 op Windows x64, macOS Apple Silicon en Linux x86-64 (en 2.1.7–2.1.9 op macOS Intel) kunnen in de app bijwerken met een kleinere incrementele download.""",
+        "pl": """- Jednoprzebiegowe strumieniowe wyrównywanie i fuzja bez czekania dla wszystkich siedmiu metod — spójne w GUI, kolejce, przetwarzaniu wsadowym, folderze obserwowanym i CLI — wraz z wyższą jakością OpenFocus A/B/C i stabilniejszym wyrównaniem.
+- Czysto natywne środowisko C++17 (bez Numba/llvmlite w instalatorach) z nowymi jądrami dla OpenFocus A, Guided Filter, DCT, Podglądu na żywo, StackMFF-V2 i 11 jądrami Apple Silicon ARM64 NEON oraz instalatorami lżejszymi o ponad 16 MB.
+- ~2× szybszy zimny start i natychmiastowe zamykanie (~60 ms), podglądy JPEG DCT przy jednym otwarciu pliku, szybsze wyrównywanie w skali szarości, dopasowanie ekspozycji i eksport PNG, zero-copy GPU oraz niższy szczyt RAM w Podglądzie 8K.
+- Przebudowane ujednolicone CLI (`openfocus` i `python -m core.cli`) bez logowania, suwaki parametrów z resetem dla nowego stosu, uproszczony panel wyrównywania i krótsze domyślne nazwy plików.
+- Zgodne instalacje OpenFocus 2.1.5–2.1.9 w systemach Windows x64, macOS Apple Silicon i Linux x86-64 (oraz 2.1.7–2.1.9 na macOS Intel) mogą aktualizować się z aplikacji za pomocą mniejszej paczki przyrostowej.""",
+    },
     "2.1.9": {
         "en": """- Bounded-memory 8K and 300-frame fusion with new native C++17 kernels across Guided Filter, GFG-FGF, DTCWT, and OpenFocus B, plus faster OpenFocus A CPU fusion and parallel JPEG loading.
 - Fixed OpenFocus A dark-background rendering with real smoothing on CPU, GPU, and Live Preview, streamlined OpenFocus A/B/C parameter controls, and added compact parameter tags to default output filenames.

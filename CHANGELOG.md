@@ -5,6 +5,55 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-17
+
+### Added
+- Rebuilt the unified, human- and agent-friendly CLI (`openfocus` and
+  `python -m core.cli`) with subcommands (`fuse`, `batch`, `preview`, `inspect`,
+  `video`, `doctor`, `describe`, `ctl`, `gui`, `recipe`, `retouch`), zero login
+  required for headless execution, and full pipeline parity with the desktop UI.
+- Extended single-pass zero-wait streaming alignment + exposure + fusion to all
+  seven fusion algorithms across GUI, Render Queue, Batch Processing, Watch
+  Folder, and CLI with automatic two-pass fallback when required.
+- Added native C++17 kernels for OpenFocus A (reusable workspace, Weber-Burt,
+  in-place IIR, power-16), Guided Filter, DCT, Real-Time Color Live Preview
+  (13.7× faster gather), and StackMFF-V2, plus 11 Apple silicon ARM64 NEON SIMD
+  hot kernels.
+- Added slider + spinbox controls for fusion parameters in the right panel and
+  moved detailed registration parameters to Advanced Settings.
+
+### Changed
+- Dropped `numba`/`llvmlite` from production runtime dependencies in favor of
+  pure C++17 native kernels and pruned ~16+ MB of unused bundle payloads across
+  Windows, macOS, and Linux installers.
+- Accelerated GUI cold startup ~2× by deferring heavy scientific, network, TLS,
+  and logging imports off `import main` and `OpenFocus.__init__()` and caching
+  `ElidingButton.sizeHint()`, and cut application exit latency to ~60 ms
+  (window hides in <5 ms).
+- Upgraded OpenFocus A/B/C fusion quality and OpenFocusAlign coarse-to-fine
+  stability, started smoothing at 1, shortened default output filenames to
+  timestamp + method + parameter tags, and reset fusion parameters per new stack.
+- Accelerated full-pipeline I/O and GPU execution: GPU zero-copy `device_ingest`
+  across GFF/GFG-FGF/DCT/DTCWT, on-device OpenFocus A/C live preview tracking,
+  reduced-DCT grayscale JPEG decoding for alignment and scalar exposure matching,
+  single-open reduced-DCT JPEG thumbnails/previews, Homography SIFT feature cap
+  (4,000), faster PNG export (zero-copy streamed `level=0` + native `libspng`
+  `level=1..9` up to 256 MiB), and bounded 8K Live Preview RAM (in-place proxy
+  warp, bounded IO decode slots, lazy index allocation).
+- Incremental in-app updates cover the five most recent published stable
+  releases: eligible OpenFocus 2.1.5–2.1.9 installations on Windows x64,
+  macOS Apple silicon, and Linux x86-64 (and 2.1.7–2.1.9 on macOS Intel) can
+  update to 2.2.0 with a smaller download. Older versions automatically fall
+  back to the full package.
+
+### Fixed
+- Fixed a frozen-build fallback crash in StackMFF-V2 when optional JIT kernels
+  are absent.
+- Fixed background source preview jobs delaying foreground render starts by
+  preempting previews as soon as rendering begins.
+- Fixed OpenFocus alignment progress forwarding, OpenFocus C coarsest color
+  cast, Apple silicon GPU fallback handling, and doctor JSON stdout hygiene.
+
 ## [2.1.9] - 2026-12-15
 
 ### Added
