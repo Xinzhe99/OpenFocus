@@ -541,6 +541,27 @@ def test_unused_qt_bindings_and_dev_stdlib_are_excluded():
     assert stdlib_dead <= excluded
 
 
+def test_prunes_d3dcompiler_qt_labs_czi_and_pil_avif(tmp_path):
+    root, payload = _build_bundle(tmp_path, "windows")
+    d3d = _write(payload / "PyQt6" / "Qt6" / "bin" / "d3dcompiler_47.dll")
+    labs = _write(payload / "PyQt6" / "Qt6" / "bin" / "Qt6LabsStyleKit.dll")
+    czi = _write(payload / "imagecodecs" / "_czi.cp313-win_amd64.pyd")
+    pil_avif = _write(payload / "PIL" / "_avif.cp313-win_amd64.pyd")
+    pil_core = _write(payload / "PIL" / "_imaging.cp313-win_amd64.pyd")
+    scipy_fftpack = _write(payload / "scipy" / "fftpack" / "_basic.py")
+    scipy_diff = _write(payload / "scipy" / "differentiate" / "_differentiate.py")
+
+    prune(root, "windows")
+
+    assert not d3d.exists()
+    assert not labs.exists()
+    assert not czi.exists()
+    assert not pil_avif.exists()
+    assert not scipy_fftpack.exists()
+    assert not scipy_diff.exists()
+    assert pil_core.exists()
+
+
 _SCIPY_SURFACE = (importlib.util.find_spec("scipy") is not None
                   and importlib.util.find_spec("dtcwt") is not None)
 

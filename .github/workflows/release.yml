@@ -163,6 +163,8 @@ jobs:
             --exclude-module scipy.datasets `
             --exclude-module scipy.io `
             --exclude-module scipy.misc `
+            --exclude-module scipy.fftpack `
+            --exclude-module scipy.differentiate `
             main.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Excludes are verified by a runtime import audit; pdb, pydoc,
@@ -462,6 +464,8 @@ jobs:
             --exclude-module scipy.datasets \
             --exclude-module scipy.io \
             --exclude-module scipy.misc \
+            --exclude-module scipy.fftpack \
+            --exclude-module scipy.differentiate \
             main.py
           # Excludes are verified by a runtime import audit; pdb, pydoc,
           # unittest and scipy.optimize._highspy must stay bundled.
@@ -621,7 +625,8 @@ jobs:
             --exclude-module scipy.integrate --exclude-module scipy.signal \
             --exclude-module scipy.cluster --exclude-module scipy.odr \
             --exclude-module scipy.datasets --exclude-module scipy.io \
-            --exclude-module scipy.misc main.py
+            --exclude-module scipy.misc --exclude-module scipy.fftpack \
+            --exclude-module scipy.differentiate main.py
           # Excludes are verified by a runtime import audit; pdb, pydoc,
           # unittest and scipy.optimize._highspy must stay bundled.
       - name: Prune unused runtime files

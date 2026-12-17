@@ -74,6 +74,7 @@ CATEGORIES = (
 # Exact lowercased basenames removed on Windows only.
 WINDOWS_ONLY_REMOVALS = frozenset({
     "opengl32sw.dll",        # software OpenGL rasterizer; no OpenGL widgets ship
+    "d3dcompiler_47.dll",    # Direct3D shader compiler; pure QWidget/QPainter app
     "qt6dbus.dll",           # QtDBus serves the Linux portal picker only
     "qtdbus.pyd",            # PyQt6.QtDBus binding, same reason
     "qicns.dll",             # Apple icon image format plugin
@@ -100,6 +101,7 @@ QT_UNUSED_MODULE_PREFIXES = (
     "qt6shadertools", "qtshadertools", "qt6designer", "qtdesigner",
     "qt6quick3d", "qtquick3d", "qt6virtualkeyboard", "qtvirtualkeyboard",
     "qt6spatialaudio", "qtspatialaudio", "qt6texttospeech", "qttexttospeech",
+    "qt6labs", "qtlabs",
 )
 
 # Lowercased basename prefixes of the FFmpeg shared libraries that ride along
@@ -129,7 +131,7 @@ PROTECTED_NAME_PREFIXES = (
 # scipy/optimize/_highspy is intentionally absent -- see the module docstring.
 SCIPY_PRUNE_PACKAGES = frozenset({
     "stats", "interpolate", "integrate", "signal", "cluster",
-    "odr", "datasets", "io", "misc",
+    "odr", "datasets", "io", "misc", "fftpack", "differentiate",
 })
 
 # numba/llvmlite package directories and the dist-info metadata directories
@@ -147,8 +149,12 @@ IMAGECODECS_PRUNE_STEMS = frozenset({
     "_jetraw", "_lzfse", "_brunsli", "_qoi", "_sperr", "_bcnd", "_apng",
     "_gif", "_heif", "_jxr", "_jpegxr", "_lerc", "_lz4", "_lz4h5", "_lzo",
     "_rcomp", "_rgbe", "_zopfli", "_aec", "_dicoms", "_mozjpeg", "_nvjpeg",
-    "_nvjpeg2k", "_pixarlog", "_quantize",
+    "_nvjpeg2k", "_pixarlog", "_quantize", "_czi",
 })
+
+# Optional Pillow codec extensions guarded by try/except ImportError upstream
+# (PIL.AvifImagePlugin sets SUPPORTED = False when _avif is absent).
+PIL_PRUNE_STEMS = frozenset({"_avif"})
 
 # Source/debug leftovers no runtime code path can load.
 STRAY_DEV_SUFFIXES = (".pdb", ".a", ".lib", ".h", ".hpp", ".pxd", ".pyx", ".c", ".cpp")
@@ -301,6 +307,9 @@ def collect_removals(root: Path, platform: str):
                 stem = _library_stem(name)
                 if (current.name == "imagecodecs"
                         and name.split(".", 1)[0].lower() in IMAGECODECS_PRUNE_STEMS):
+                    category = "imagecodecs-unused"
+                elif (current.name == "PIL"
+                        and name.split(".", 1)[0].lower() in PIL_PRUNE_STEMS):
                     category = "imagecodecs-unused"
                 elif stem.startswith(QT_UNUSED_MODULE_PREFIXES) and not _stem_protected(stem, platform):
                     category = "qt-unused-modules"
