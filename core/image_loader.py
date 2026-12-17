@@ -1336,10 +1336,11 @@ def iter_decoded_sources(sources, scale_factor: float = 1.0, *, thread_count: in
 def drop_companion_jpegs(image_files: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
     def key_for(n, p):
         return os.path.normcase(os.path.dirname(os.path.abspath(p))), os.path.splitext(n)[0].lower()
-    raw_stems = {key_for(n, p) for n, p in image_files if is_raw_source(p)}
-    if not raw_stems:
-        return image_files
-    return [(n, p) for n, p in image_files if not (os.path.splitext(n)[1].lower() in _JPEG_EXTENSIONS and key_for(n, p) in raw_stems)]
+    jpeg_stems = {s[0].lower() for n, _ in image_files if (s := os.path.splitext(n))[1].lower() in _JPEG_EXTENSIONS}
+    raw_stems = {key_for(n, p) for n, p in image_files if (s := os.path.splitext(n))[1].lower() not in _JPEG_EXTENSIONS
+                 and s[0].lower() in jpeg_stems and is_raw_source(p)} if jpeg_stems else set()
+    return [(n, p) for n, p in image_files if not (
+        os.path.splitext(n)[1].lower() in _JPEG_EXTENSIONS and key_for(n, p) in raw_stems)] if raw_stems else image_files
 
 
 def drop_companion_jpeg_paths(paths: List[str]) -> List[str]:
