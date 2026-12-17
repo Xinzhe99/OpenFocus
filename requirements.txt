@@ -15,9 +15,6 @@ imagecodecs>=2024.9.22
 rawpy==0.25.1; sys_platform == 'darwin' and platform_machine == 'x86_64'
 rawpy>=0.25.1; sys_platform != 'darwin' or platform_machine != 'x86_64'
 threadpoolctl>=3.5
-# numba stopped publishing Intel macOS wheels after 0.62.x.
-numba>=0.61.2,<0.63; sys_platform == 'darwin' and platform_machine == 'x86_64'
-numba>=0.61.2; sys_platform != 'darwin' or platform_machine != 'x86_64'
 # OpenFocus B GPU acceleration; an OpenCL GPU driver is still required.
 pyopencl>=2025.2.7; sys_platform == 'win32' or sys_platform == 'darwin' or sys_platform == 'linux'
 # Upstream dtcwt 0.14.0 requires NumPy < 2; on Python 3.13+ install it

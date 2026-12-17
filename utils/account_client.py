@@ -16,6 +16,7 @@ from pathlib import Path
 import platform
 import re
 import secrets
+import socket
 import socketserver
 import string
 import subprocess
@@ -187,7 +188,18 @@ def _windows_machine_key():
 
 
 def _default_device_name():
-    name = "".join(c for c in platform.node() if c.isprintable() and c != '"')
+    # platform.node() calls platform.uname(), which on Windows runs a WMI
+    # query (~73 ms holding the GIL at startup); COMPUTERNAME and
+    # socket.gethostname() answer the same question without WMI.
+    raw = os.environ.get("COMPUTERNAME", "") if os.name == "nt" else ""
+    if not raw:
+        try:
+            raw = socket.gethostname()
+        except OSError:
+            raw = ""
+    if not raw:
+        raw = platform.node()
+    name = "".join(c for c in raw if c.isprintable() and c != '"')
     return name.strip()[:80] or "OpenFocus desktop"
 
 
