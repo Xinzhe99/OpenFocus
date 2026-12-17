@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -197,6 +198,221 @@ void block_variance_f32(const ArrayView& gray, int64_t orig_h, int64_t orig_w,
             out_base[by * os0 + bx * os1] =
                 col_s2[static_cast<size_t>(bx)] * inv_side - mean * mean;
         }
+    }
+}
+
+void dct_argmax_update_blocks(const ArrayView& var_map, const ArrayView& max_var,
+                              const ArrayView& best_idx, int64_t frame_idx) {
+    if (var_map.ndim != 2 || max_var.ndim != 2 || best_idx.ndim != 2) {
+        throw std::invalid_argument("argmax update needs 2-D maps");
+    }
+    if ((var_map.itemsize != 4 || !var_map.is_float) || (max_var.itemsize != 4 || !max_var.is_float)
+            || (best_idx.itemsize != 4 || best_idx.is_float || !best_idx.is_signed)) {
+        throw std::invalid_argument("argmax update needs float32 maps and an int32 index map");
+    }
+    const int64_t h = var_map.shape[0], w = var_map.shape[1];
+    if (max_var.shape[0] != h || max_var.shape[1] != w || best_idx.shape[0] != h
+            || best_idx.shape[1] != w) {
+        throw std::invalid_argument("argmax update maps must share one shape");
+    }
+    const float* vbase = static_cast<const float*>(var_map.data);
+    float* mbase = static_cast<float*>(max_var.data);
+    int32_t* bbase = static_cast<int32_t*>(best_idx.data);
+    const int64_t vs0 = var_map.stride[0], vs1 = var_map.stride[1];
+    const int64_t ms0 = max_var.stride[0], ms1 = max_var.stride[1];
+    const int64_t bs0 = best_idx.stride[0], bs1 = best_idx.stride[1];
+    const int32_t frame = static_cast<int32_t>(frame_idx);
+    for (int64_t y = 0; y < h; ++y) {
+        const float* vrow = vbase + y * vs0;
+        float* mrow = mbase + y * ms0;
+        int32_t* brow = bbase + y * bs0;
+        for (int64_t x = 0; x < w; ++x) {
+            const float v = vrow[x * vs1];
+            if (v > mrow[x * ms1]) {
+                mrow[x * ms1] = v;
+                brow[x * bs1] = frame;
+            }
+        }
+    }
+}
+
+void dct_median_filter_i32_band(const ArrayView& src, const ArrayView& dst, int64_t ksize,
+                                int64_t y_start, int64_t y_stop) {
+    if (src.ndim != 2 || dst.ndim != 2
+            || (src.itemsize != 4 || src.is_float || !src.is_signed)
+            || (dst.itemsize != 4 || dst.is_float || !dst.is_signed)) {
+        throw std::invalid_argument("median filter needs int32 2-D buffers");
+    }
+    const int64_t h = src.shape[0], w = src.shape[1];
+    if (dst.shape[0] != h || dst.shape[1] != w) {
+        throw std::invalid_argument("median filter buffers must share one shape");
+    }
+    const int64_t ss0 = src.stride[0], ss1 = src.stride[1];
+    const int64_t ds0 = dst.stride[0], ds1 = dst.stride[1];
+    const int32_t* sbase = static_cast<const int32_t*>(src.data);
+    int32_t* dbase = static_cast<int32_t*>(dst.data);
+    if (ksize <= 1) {
+        for (int64_t y = y_start; y < y_stop; ++y) {
+            const int32_t* srow = sbase + y * ss0;
+            int32_t* drow = dbase + y * ds0;
+            for (int64_t x = 0; x < w; ++x) {
+                drow[x * ds1] = srow[x * ss1];
+            }
+        }
+        return;
+    }
+    const int64_t r = ksize >> 1;
+    // Callers pass odd window sizes, so the 2r+1 window equals ksize exactly.
+    const int64_t side = 2 * r + 1;
+    const int64_t win_n = side * side;
+    const int64_t mid = win_n >> 1;
+    const int64_t y_lo = (h > 2 * r) ? r : h;
+    const int64_t x_lo = (w > 2 * r) ? r : w;
+    const int64_t y_hi = std::max(y_lo, h - r);
+    const int64_t x_hi = std::max(x_lo, w - r);
+    const auto clamp_i = [](int64_t i, int64_t n) { return i < 0 ? 0 : (i >= n ? n - 1 : i); };
+    std::vector<int32_t> buf(static_cast<size_t>(win_n));
+    std::vector<const int32_t*> row_ptrs(static_cast<size_t>(side));
+    int32_t* b = buf.data();
+    for (int64_t y = y_start; y < y_stop; ++y) {
+        const bool interior_y = y_lo <= y && y < y_hi;
+        for (int64_t dy = -r; dy <= r; ++dy) {
+            const int64_t yy = interior_y ? (y + dy) : clamp_i(y + dy, h);
+            row_ptrs[static_cast<size_t>(dy + r)] = sbase + yy * ss0;
+        }
+        int32_t* drow = dbase + y * ds0;
+        for (int64_t x = 0; x < w; ++x) {
+            const int32_t center = sbase[y * ss0 + x * ss1];
+            const bool interior = interior_y && (x_lo <= x) && (x < x_hi);
+            bool uniform = true;
+            int64_t pos = 0;
+            if (interior) {
+                for (int64_t dy = -r; dy <= r; ++dy) {
+                    const int32_t* srow = row_ptrs[static_cast<size_t>(dy + r)];
+                    for (int64_t dx = -r; dx <= r; ++dx) {
+                        const int32_t v = srow[(x + dx) * ss1];
+                        uniform = uniform && (v == center);
+                        b[static_cast<size_t>(pos++)] = v;
+                    }
+                }
+            } else {
+                for (int64_t dy = -r; dy <= r; ++dy) {
+                    const int32_t* srow = row_ptrs[static_cast<size_t>(dy + r)];
+                    for (int64_t dx = -r; dx <= r; ++dx) {
+                        const int32_t v = srow[clamp_i(x + dx, w) * ss1];
+                        uniform = uniform && (v == center);
+                        b[static_cast<size_t>(pos++)] = v;
+                    }
+                }
+            }
+            if (uniform) {
+                drow[x * ds1] = center;
+            } else {
+                std::nth_element(b, b + mid, b + win_n);
+                drow[x * ds1] = b[mid];
+            }
+        }
+    }
+}
+
+template <typename SrcT, typename DstT>
+void copy_selected_blocks_typed(const ArrayView& src, const ArrayView& final_idx,
+                                const ArrayView& dst, int64_t orig_h, int64_t orig_w,
+                                int64_t block_size, int64_t frame_idx, bool scale) {
+    const int64_t map_h = final_idx.shape[0], map_w = final_idx.shape[1];
+    const int64_t ss0 = src.stride[0], ss1 = src.stride[1], ss2 = src.stride[2];
+    const int64_t ds0 = dst.stride[0], ds1 = dst.stride[1], ds2 = dst.stride[2];
+    const int64_t is0 = final_idx.stride[0], is1 = final_idx.stride[1];
+    const int32_t* ibase = static_cast<const int32_t*>(final_idx.data);
+    const SrcT* sbase = static_cast<const SrcT*>(src.data);
+    DstT* dbase = static_cast<DstT*>(dst.data);
+    // Packed 3-channel rows copy each matching run with a single memcpy.
+    const bool packed = std::is_same_v<SrcT, DstT> && !scale && ss1 == 3 && ss2 == 1
+                        && ds1 == 3 && ds2 == 1;
+    const int32_t frame = static_cast<int32_t>(frame_idx);
+    for (int64_t by = 0; by < map_h; ++by) {
+        const int32_t* idx_row = ibase + by * is0;
+        int64_t bx = 0;
+        while (bx < map_w) {
+            if (idx_row[bx * is1] != frame) {
+                ++bx;
+                continue;
+            }
+            const int64_t first_bx = bx;
+            ++bx;
+            while (bx < map_w && idx_row[bx * is1] == frame) {
+                ++bx;
+            }
+            const int64_t x0 = first_bx * block_size;
+            const int64_t x1 = std::min(orig_w, bx * block_size);
+            if (x0 >= x1) {
+                continue;
+            }
+            const int64_t y_end = std::min(orig_h, (by + 1) * block_size);
+            for (int64_t y = by * block_size; y < y_end; ++y) {
+                const SrcT* srow = sbase + y * ss0;
+                DstT* drow = dbase + y * ds0;
+                if (packed) {
+                    std::memcpy(drow + x0 * 3, srow + x0 * 3,
+                                static_cast<size_t>(x1 - x0) * 3 * sizeof(SrcT));
+                    continue;
+                }
+                for (int64_t x = x0; x < x1; ++x) {
+                    for (int64_t c = 0; c < 3; ++c) {
+                        const SrcT v = srow[x * ss1 + c * ss2];
+                        if (scale) {
+                            drow[x * ds1 + c * ds2] = static_cast<float>(v) * kScaleU16;
+                        } else {
+                            drow[x * ds1 + c * ds2] = static_cast<DstT>(v);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void dct_copy_selected_blocks(const ArrayView& src, const ArrayView& final_idx,
+                              const ArrayView& dst, int64_t orig_h, int64_t orig_w,
+                              int64_t block_size, int64_t frame_idx, bool is_u16) {
+    if (block_size < 1 || orig_h < 1 || orig_w < 1) {
+        throw std::invalid_argument("block copy requires positive geometry");
+    }
+    if (src.ndim != 3 || dst.ndim != 3 || final_idx.ndim != 2) {
+        throw std::invalid_argument("block copy needs 3-D source/destination and a 2-D index map");
+    }
+    if (src.shape[0] < orig_h || src.shape[1] < orig_w || src.shape[2] < 3
+            || dst.shape[0] < orig_h || dst.shape[1] < orig_w || dst.shape[2] < 3) {
+        throw std::invalid_argument("block copy buffers must cover the original geometry");
+    }
+    if (final_idx.itemsize != 4 || final_idx.is_float || !final_idx.is_signed) {
+        throw std::invalid_argument("block copy index map must be int32");
+    }
+    const bool dst_f32 = dst.itemsize == 4 && dst.is_float;
+    if (is_u16) {
+        if (src.itemsize != 2 || !dst_f32) {
+            throw std::invalid_argument("u16 block copy needs a uint16 source and float32 destination");
+        }
+        copy_selected_blocks_typed<uint16_t, float>(src, final_idx, dst, orig_h, orig_w,
+                                                    block_size, frame_idx, true);
+    } else if (src.itemsize == 1) {
+        if (dst.itemsize == 1) {
+            copy_selected_blocks_typed<uint8_t, uint8_t>(src, final_idx, dst, orig_h, orig_w,
+                                                         block_size, frame_idx, false);
+        } else if (dst_f32) {
+            copy_selected_blocks_typed<uint8_t, float>(src, final_idx, dst, orig_h, orig_w,
+                                                       block_size, frame_idx, false);
+        } else {
+            throw std::invalid_argument("block copy destination must be uint8 or float32");
+        }
+    } else if (src.itemsize == 4 && src.is_float) {
+        if (!dst_f32) {
+            throw std::invalid_argument("float32 block copy needs a float32 destination");
+        }
+        copy_selected_blocks_typed<float, float>(src, final_idx, dst, orig_h, orig_w,
+                                                 block_size, frame_idx, false);
+    } else {
+        throw std::invalid_argument("block copy source must be uint8, uint16, or float32");
     }
 }
 

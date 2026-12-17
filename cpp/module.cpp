@@ -2002,6 +2002,34 @@ void of_block_variance_f32_py(ConstAnyCpuArray gray, int64_t orig_h, int64_t ori
     openfocus::misc::block_variance_f32(gv, orig_h, orig_w, block_size, ov);
 }
 
+void of_dct_argmax_update_blocks_py(ConstAnyCpuArray var_map, ConstAnyCpuArray max_var,
+                                    AnyCpuArray best_idx, int64_t frame_idx) {
+    const auto vv = make_array_view(var_map);
+    const auto mv = make_array_view(max_var);
+    const auto bv = make_array_view(best_idx);
+    nb::gil_scoped_release release;
+    openfocus::misc::dct_argmax_update_blocks(vv, mv, bv, frame_idx);
+}
+
+void of_dct_median_filter_i32_band_py(ConstAnyCpuArray src, AnyCpuArray dst, int64_t ksize,
+                                      int64_t y_start, int64_t y_stop) {
+    const auto sv = make_array_view(src);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::dct_median_filter_i32_band(sv, dv, ksize, y_start, y_stop);
+}
+
+void of_dct_copy_selected_blocks_py(ConstAnyCpuArray src, ConstAnyCpuArray final_idx,
+                                    AnyCpuArray dst, int64_t orig_h, int64_t orig_w,
+                                    int64_t block_size, int64_t frame_idx, bool is_u16) {
+    const auto sv = make_array_view(src);
+    const auto iv = make_array_view(final_idx);
+    const auto dv = make_array_view(dst);
+    nb::gil_scoped_release release;
+    openfocus::misc::dct_copy_selected_blocks(sv, iv, dv, orig_h, orig_w, block_size,
+                                              frame_idx, is_u16);
+}
+
 void of_smf_pack_rgb_window_py(ConstAnyCpuArray src, int64_t y0, int64_t x0, int64_t h, int64_t w,
                                AnyCpuArray dst, double gain, bool is_u16, bool to_f32) {
     const auto sv = make_array_view(src);
@@ -2441,6 +2469,9 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("num_threads"));
     m.def("of_block_variance_u8_band", &of_block_variance_u8_band_py);
     m.def("of_block_variance_f32", &of_block_variance_f32_py);
+    m.def("of_dct_argmax_update_blocks", &of_dct_argmax_update_blocks_py);
+    m.def("of_dct_median_filter_i32_band", &of_dct_median_filter_i32_band_py);
+    m.def("of_dct_copy_selected_blocks", &of_dct_copy_selected_blocks_py);
     m.def("of_smf_pack_rgb_window", &of_smf_pack_rgb_window_py);
     m.def("of_smf_pack_rgb_indexed", &of_smf_pack_rgb_indexed_py);
     m.def("of_smf_rgb_u8_to_luma_window", &of_smf_rgb_u8_to_luma_window_py);

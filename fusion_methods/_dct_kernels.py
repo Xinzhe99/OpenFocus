@@ -400,6 +400,10 @@ def block_variance_f32(gray, orig_h, orig_w, block_size, out_var):
 
 
 def argmax_update_blocks(var_map, max_var, best_idx, frame_idx):
+    native = _native.misc_kernel("of_dct_argmax_update_blocks")
+    if native is not None:
+        native(var_map, max_var, best_idx, frame_idx)
+        return
     if _HAS_NUMBA:
         _njit_argmax_update_blocks(var_map, max_var, best_idx, frame_idx)
         return
@@ -407,6 +411,10 @@ def argmax_update_blocks(var_map, max_var, best_idx, frame_idx):
 
 
 def median_filter_i32_band(src, dst, ksize, y_start, y_stop):
+    native = _native.misc_kernel("of_dct_median_filter_i32_band")
+    if native is not None:
+        native(src, dst, ksize, y_start, y_stop)
+        return
     if _HAS_NUMBA:
         _njit_median_filter_i32_band(src, dst, ksize, y_start, y_stop)
         return
@@ -414,6 +422,10 @@ def median_filter_i32_band(src, dst, ksize, y_start, y_stop):
 
 
 def median_filter_i32(src, dst, ksize):
+    native = _native.misc_kernel("of_dct_median_filter_i32_band")
+    if native is not None:
+        native(src, dst, ksize, 0, src.shape[0])
+        return
     if _HAS_NUMBA:
         _njit_median_filter_i32(src, dst, ksize)
         return
@@ -421,6 +433,10 @@ def median_filter_i32(src, dst, ksize):
 
 
 def copy_selected_blocks(src, final_idx, dst, orig_h, orig_w, block_size, frame_idx, is_u16):
+    native = _native.misc_kernel("of_dct_copy_selected_blocks")
+    if native is not None:
+        native(src, final_idx, dst, orig_h, orig_w, block_size, frame_idx, is_u16)
+        return
     if _HAS_NUMBA:
         _njit_copy_selected_blocks(src, final_idx, dst, orig_h, orig_w, block_size, frame_idx, is_u16)
         return
