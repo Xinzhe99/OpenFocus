@@ -41,7 +41,7 @@ def _number(record: dict, *names: str) -> Optional[float]:
             continue
     return None
 
-def _ifd_entries(data: bytes, offset: int, endian: str) -> List[Tuple[int, int, int, bytes]]:
+def _ifd_entries(data: bytes | memoryview, offset: int, endian: str) -> List[Tuple[int, int, int, bytes | memoryview]]:
     if offset < 0 or offset + 2 > len(data):
         return []
     count = struct.unpack_from(f"{endian}H", data, offset)[0]
@@ -50,19 +50,12 @@ def _ifd_entries(data: bytes, offset: int, endian: str) -> List[Tuple[int, int, 
     return [(*struct.unpack_from(f"{endian}HHI", data, offset + 2 + i * 12),
              data[offset + 10 + i * 12:offset + 14 + i * 12]) for i in range(count)]
 
-def read_om_system_focus(path: str) -> Optional[FocusPosition]:
-    """Focus steps from an OM SYSTEM ORF or JPEG's maker notes (no external tools)."""
-    if os.path.splitext(path)[1].lower() not in (".orf", ".jpg", ".jpeg"):
-        return None
-    try:
-        with open(path, "rb") as handle:
-            data = handle.read(1024 * 1024)
-    except (OSError, ValueError):
-        return None
-    marker = b"OM SYSTEM\0\0\0"
-    if (base := data.find(marker)) < 0:
-        return None
-    header = base + len(marker)
+_OM_NOTE_WINDOW = 256 * 1024
+_OM_NOTE_LIMIT = 1024 * 1024
+_OM_MARKER = b"OM SYSTEM\0\0\0"
+
+def _parse_om_system_note(data: bytes | memoryview, base: int, path: str) -> Optional[FocusPosition]:
+    header = base + len(_OM_MARKER)
     if (order := data[header:header + 2]) not in (b"II", b"MM"):
         return None
     endian = "<" if order == b"II" else ">"
@@ -78,6 +71,41 @@ def read_om_system_focus(path: str) -> Optional[FocusPosition]:
         return None
     return FocusPosition(path=path, step=values[0x0301],
                          near_step=values.get(0x0304), infinity_step=values.get(0x0303))
+
+def read_om_system_focus(path: str) -> Optional[FocusPosition]:
+    """Focus steps from an OM SYSTEM ORF or JPEG's maker notes (no external tools)."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in (".orf", ".jpg", ".jpeg"):
+        return None
+    try:
+        with open(path, "rb") as handle:
+            if ext != ".orf":
+                data = handle.read(_OM_NOTE_LIMIT)
+                base = data.find(_OM_MARKER)
+                return _parse_om_system_note(data, base, path) if base >= 0 else None
+            buf = bytearray(_OM_NOTE_WINDOW + len(_OM_MARKER) - 1)
+            view = memoryview(buf)
+            keep = total = 0
+            while total < _OM_NOTE_LIMIT:
+                room = min(_OM_NOTE_WINDOW, _OM_NOTE_LIMIT - total)
+                n = handle.readinto(view[keep:keep + room])
+                total += n
+                valid = keep + n
+                if (base := buf.find(_OM_MARKER, 0, valid)) >= 0:
+                    focus = _parse_om_system_note(view[:valid], base, path)
+                    if focus is not None or n < room or total == _OM_NOTE_LIMIT:
+                        return focus
+                    # The first marker wins even if its IFD extends into later windows.
+                    note = b''.join((view[base:valid], handle.read(_OM_NOTE_LIMIT - total)))
+                    return _parse_om_system_note(note, 0, path)
+                if n < room:
+                    return None
+                # Carry only the bytes that could start a split marker.
+                keep = len(_OM_MARKER) - 1
+                view[:keep] = view[valid - keep:valid]
+    except (OSError, ValueError):
+        return None
+    return None
 
 def _norm_key(path: str) -> str:
     return os.path.normcase(os.path.abspath(path))

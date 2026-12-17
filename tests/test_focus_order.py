@@ -1,11 +1,12 @@
 """Folder input ordered near to far by EXIF focus steps."""
 import os
+import struct
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
 
-from core.focus_order import FocusPosition, _order, order_by_focus
+from core.focus_order import FocusPosition, _order, order_by_focus, read_om_system_focus
 
 
 def test_focus_order_follows_focus_steps_only_when_direction_is_known():
@@ -30,9 +31,17 @@ def test_focus_order_leaves_frames_without_metadata_alone(tmp_path):
     assert order_by_focus(paths) == (paths, None)
 
 
+def _focus_note(step):
+    note = (b'OM SYSTEM\0\0\0II\x04\0' + struct.pack('<H', 1)
+            + struct.pack('<HHII', 0x2050, 4, 1, 34)
+            + struct.pack('<I', 0) + struct.pack('<H', 3))
+    for tag, value in ((0x0301, step), (0x0303, 0), (0x0304, 20000)):
+        note += struct.pack('<HHIHH', tag, 3, 1, value, 0)
+    return note + struct.pack('<I', 0)
+
+
 def test_folder_frame_order_skips_calibration_references(tmp_path):
     """Read real maker notes while leaving calibration files out of ordering."""
-    import struct
     import core.cli as cli
     from core.image_loader import ImageStackLoader
     from utils.image_utils import imwrite_auto
@@ -40,12 +49,7 @@ def test_folder_frame_order_skips_calibration_references(tmp_path):
     def focus_jpeg(name, step):
         # Standard Exif IFD -> MakerNote -> OM FocusInfo IFD. All offsets
         # in the maker note are relative to its own header.
-        note = (b'OM SYSTEM\0\0\0II\x04\0' + struct.pack('<H', 1)
-                + struct.pack('<HHII', 0x2050, 4, 1, 34)
-                + struct.pack('<I', 0) + struct.pack('<H', 3))
-        for tag, value in ((0x0301, step), (0x0303, 0), (0x0304, 20000)):
-            note += struct.pack('<HHIHH', tag, 3, 1, value, 0)
-        note += struct.pack('<I', 0)
+        note = _focus_note(step)
         tiff = (b'II*\0' + struct.pack('<I', 8) + struct.pack('<H', 1)
                 + struct.pack('<HHII', 0x8769, 4, 1, 26)
                 + struct.pack('<I', 0) + struct.pack('<H', 1)
@@ -69,3 +73,14 @@ def test_folder_frame_order_skips_calibration_references(tmp_path):
     args.frame_order = 'name'
     paths = cli._folder_stack_paths(str(tmp_path), ImageStackLoader(), args)
     assert [os.path.basename(path) for path in paths] == ['frame_1.jpg', 'frame_2.jpg']
+
+
+def test_read_om_system_focus_spans_windows(tmp_path):
+    path = tmp_path / 'split.orf'
+    note = _focus_note(17121)
+    for offset in (256 * 1024 - 5, 256 * 1024 - 16, 1024 * 1024 - len(note)):
+        path.write_bytes(b'\0' * offset + note)
+        assert read_om_system_focus(str(path)) == FocusPosition(
+            str(path), 17121, near_step=20000, infinity_step=0)
+    path.write_bytes(b'\0' * (1024 * 1024 - 16) + note)
+    assert read_om_system_focus(str(path)) is None
