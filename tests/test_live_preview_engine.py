@@ -204,6 +204,46 @@ class TestProxyAcquisitionAndMemory:
             assert res.image_rgb.shape == res.image_bgr.shape
 
 
+class TestLazyPixIndices:
+    """_pix_indices must stay unmaterialized after _prepare; only the NumPy gather fallback builds it."""
+
+    def test_gather_helpers_materialize_indices_when_passed_none(self, monkeypatch):
+        import core.live_preview as lp
+        stack = np.random.default_rng(3).integers(0, 256, (4, 12, 16, 3), dtype=np.uint8)
+        idx = np.random.default_rng(4).integers(0, 4, (12, 16), dtype=np.int16)
+        cached = np.arange(12 * 16, dtype=np.int32)
+        # Native or fallback: an explicit cached index array must equal the helper-built one.
+        assert np.array_equal(lp._gather_color_indexed(stack, idx, None), lp._gather_color_indexed(stack, idx, cached))
+        depth = (np.random.default_rng(5).random((12, 16)) * np.float32(3.0)).astype(np.float32)
+        assert np.array_equal(lp._gather_color_continuous(stack, depth, None), lp._gather_color_continuous(stack, depth, cached))
+        monkeypatch.setattr(lp, "_ensure_numba", lambda: False)
+        assert np.array_equal(lp._gather_color_indexed(stack, idx), lp._gather_color_indexed(stack, idx, cached))
+        assert np.array_equal(lp._gather_color_continuous(stack, depth), lp._gather_color_continuous(stack, depth, cached))
+
+    def test_session_pix_indices_stays_none_in_native_and_fallback_modes(self, monkeypatch):
+        import core.live_preview as lp
+        stack = _make_synthetic_focus_stack(n_frames=3, height=160, width=240)
+        session = LivePreviewSession(stack, size="small", align_method="none")
+        try:
+            assert session._pix_indices is None  # native gather kernels never read it
+            native = session.render(LivePreviewRequest(method="openfocus_a", radius=4, smoothing=2.0))
+        finally:
+            session.close()
+        monkeypatch.setattr(lp, "_ensure_numba", lambda: False)
+        session = LivePreviewSession(stack, size="small", align_method="none")
+        try:
+            assert session._pix_indices is None  # fallback materializes inside the gather helpers, not the session
+            fb_a = session.render(LivePreviewRequest(method="openfocus_a", radius=4, smoothing=2.0))
+            fb_b = session.render(LivePreviewRequest(method="openfocus_b", radius=4, smoothing=2.0, feather=2))
+            fb_draft = session.render(LivePreviewRequest(method="openfocus_a", radius=4, smoothing=2.0, draft=True))
+        finally:
+            session.close()
+        assert fb_a.image_bgr.shape == native.image_bgr.shape
+        assert fb_a.image_bgr.dtype == np.uint8
+        assert fb_b.image_bgr.shape == native.image_bgr.shape
+        assert fb_draft.is_draft and fb_draft.image_bgr.shape[0] < native.image_bgr.shape[0]
+
+
 class TestCachedTransformsAndAlignment:
     def test_cached_matrix_rescaling_aligns_shifted_stack(self):
         # Create full-res stack (960x1440) with known pixel shifts, then supply exact inverse full-res matrices.

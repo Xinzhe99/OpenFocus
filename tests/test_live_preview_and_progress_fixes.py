@@ -2,6 +2,7 @@
 live preview parameter rows, and the unified frame-count progress denominator."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -73,9 +74,17 @@ class TestReducedJpegDecode:
 
     def test_prepare_slot_cost_uses_reduced_bytes_for_jpegs(self, tmp_path):
         jpg = self._scan(tmp_path, "cost.jpg")
-        assert prepare_slot_cost(jpg, 1024) == (2048 // 2) * (1365 // 2) * 3
+        plan = jpeg_dct_plan(jpg, 1024)
+        assert plan is not None
+        scratch = 2 * (2048 // 2) * (1365 // 2) * 3
+        assert prepare_slot_cost(jpg, 1024) == os.path.getsize(plan[0]) + scratch
         arr = np.zeros((64, 64, 3), np.uint8)
         assert prepare_slot_cost(arr, 1024) == estimate_decode_slot_bytes(arr)
+
+    def test_prepare_slot_cost_ignores_unreadable_jpeg_file_size(self, tmp_path):
+        jpg = self._scan(tmp_path, "vanish.jpg")
+        (tmp_path / "vanish.jpg").unlink()
+        assert prepare_slot_cost(jpg, 1024) == 2 * (2048 // 2) * (1365 // 2) * 3
 
     def test_decode_jpeg_reduced_returns_oriented_bgr(self, tmp_path):
         from core._live_preview_helpers import decode_jpeg_reduced

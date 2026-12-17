@@ -42,7 +42,7 @@ PREVIEW_SIZES = _live_preview_helpers.PREVIEW_SIZES
 DEFAULT_PREVIEW_SIZE: str = "medium"
 LIVE_PREVIEW_METHODS: tuple[str, ...] = ("openfocus_a", "openfocus_b", "openfocus_c")
 
-_MAX_IO_WORKERS = 32
+_MAX_IO_WORKERS = 12
 _MAX_COMPUTE_WORKERS = 32
 _ALIGN_EST_EDGE = 240
 _DEFAULT_MAX_CACHE_BYTES = 155 * 1024 * 1024
@@ -514,6 +514,7 @@ def _estimate_proxy_alignment(proxy_bgr: np.ndarray, align_method: str, *, worke
             pair_mats[pair_idx] = mat
             if progress_cb is not None and (completed == n - 1 or completed % 4 == 0):
                 progress_cb(completed, n - 1, "align")
+    del est_frames
     _check_cancel(cancel_check)
     ref, to_ref = n // 2, [np.eye(3, dtype=np.float64) for _ in range(n)]
     for i in range(ref + 1, n):
@@ -1043,7 +1044,7 @@ class LivePreviewSession:
         del proxy_stack
         _check_cancel(cancel_check)
         self._proxy_bgr = aligned_stack
-        self._pix_indices = np.arange(aligned_stack.shape[1] * aligned_stack.shape[2], dtype=np.int32)
+        # _pix_indices stays None: native gather kernels ignore it; the pure-NumPy fallback materializes it lazily.
 
     def _apply_cached_transforms(self, proxy_list: np.ndarray, cached: _live_preview_helpers.NormalizedTransforms, *,
                                  cancel_check: Callable[[], bool] | None, progress_cb: Callable[[int, int, str], None] | None) -> np.ndarray:
