@@ -173,12 +173,13 @@ class SourcePreviewWorker(QThread):
         return position, False
 
     def _run_batch(self, position, cancelled, priority, operation, executor, working_bytes):
-        from core.resource_policy import heavy_job
-        if not priority:
-            with _PREVIEW_CONDITION:
-                while _PREVIEW_PRIORITY_WAITERS and not cancelled():
-                    _PREVIEW_CONDITION.wait(.05)
-        with heavy_job(cancelled):
+        from core.resource_policy import heavy_job, heavy_job_waiting
+        with _PREVIEW_CONDITION:
+            while not cancelled() and ((not priority and _PREVIEW_PRIORITY_WAITERS) or heavy_job_waiting()):
+                _PREVIEW_CONDITION.wait(.05)
+        with heavy_job(cancelled, preempt_background=False):
+            if not priority and heavy_job_waiting():
+                return position, executor, False
             if not _acquire_preview_turn(cancelled, priority, yield_to_priority=True):
                 if cancelled():
                     operation.cancel()
@@ -200,7 +201,7 @@ class SourcePreviewWorker(QThread):
                     count = 1 if priority or self.selected_display else _preview_parallelism(working_bytes)
                     while position < len(self.indices) and len(futures) < count:
                         with _PREVIEW_CONDITION:
-                            if cancelled() or (not priority and _PREVIEW_PRIORITY_WAITERS):
+                            if cancelled() or (not priority and _PREVIEW_PRIORITY_WAITERS) or heavy_job_waiting():
                                 break
                             index = self.indices[position]
                             frame = self.frames[index]

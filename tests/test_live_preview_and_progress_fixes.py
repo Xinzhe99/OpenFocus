@@ -335,3 +335,54 @@ def test_fresh_launch_and_new_stack_reset_fusion_parameters_to_defaults(qapp, tm
         get_settings().clear()
         get_settings().sync()
         reset_settings_singleton()
+
+
+def test_foreground_heavy_job_preempts_source_previews_and_resumes(qapp, monkeypatch):
+    """Background thumbnail decoding must yield promptly to foreground renders, then resume cleanly."""
+    from core import source_previews
+    from core.registration import RegistrationCancelled
+    from core.resource_policy import heavy_job, heavy_job_waiting
+
+    frames = [np.full((48, 64, 3), i % 256, dtype=np.uint8) for i in range(60)]
+    first_started = threading.Event()
+    decoded = []
+
+    def slow_make(frame, cancelled):
+        first_started.set()
+        time.sleep(0.03)
+        decoded.append(int(frame[0, 0, 0]))
+        return np.zeros((40, 40, 3), dtype=np.uint8), None, None
+
+    monkeypatch.setattr(source_previews, "_make_thumbnail_with_preview", slow_make)
+    monkeypatch.setattr(source_previews, "_preview_parallelism", lambda _wb=0: 1)
+
+    worker = source_previews.SourcePreviewWorker(frames, request=1)
+    ready_indices = []
+    worker.ready.connect(lambda _req, idx, _fid, _thumb: ready_indices.append(idx))
+    worker.start()
+    try:
+        assert first_started.wait(timeout=3.0)
+        t0 = time.monotonic()
+        with heavy_job():
+            admitted_wait = time.monotonic() - t0
+            decoded_at_admit = len(decoded)
+            assert not heavy_job_waiting()
+            time.sleep(0.05)
+            # Background worker must not decode frames while foreground job holds the lock.
+            assert len(decoded) == decoded_at_admit
+        assert admitted_wait < 0.5
+        assert decoded_at_admit < len(frames)
+
+        # Cancelled waiter must never leak heavy_job_waiting().
+        with pytest.raises(RegistrationCancelled):
+            with heavy_job(lambda: True):
+                pass
+        assert not heavy_job_waiting()
+
+        assert worker.wait(10_000)
+        qapp.processEvents()
+        assert len(decoded) == len(frames)
+        assert len(ready_indices) == len(frames)
+    finally:
+        worker.request_cancel()
+        worker.wait(5_000)
