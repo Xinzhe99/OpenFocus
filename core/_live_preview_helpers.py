@@ -257,10 +257,14 @@ def decode_jpeg_reduced(source: Any, target_edge: int) -> np.ndarray | None:
 
 
 def prepare_slot_cost(item: Any, target_edge: int) -> int:
-    """Decode admission cost per IO lane: reduced-DCT JPEGs cost decoded bytes, not full resolution."""
+    """Decode admission cost per IO lane: reduced-DCT JPEGs cost compressed file bytes plus decode/resize scratch."""
     if (plan := jpeg_dct_plan(item, target_edge)) is not None:
         h, w = max(1, int(item.shape[0]) // plan[2]), max(1, int(item.shape[1]) // plan[2])
-        return h * w * 3
+        try:
+            compressed = os.path.getsize(plan[0])
+        except OSError:
+            compressed = 0
+        return compressed + 2 * h * w * 3
     return estimate_decode_slot_bytes(item)
 
 
