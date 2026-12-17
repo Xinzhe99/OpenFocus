@@ -19,6 +19,7 @@ _PREVIEW_ACTIVE = False
 _PREVIEW_PRIORITY_WAITERS = 0
 _MAX_PREVIEW_WORKERS = 6
 _MAX_PREVIEW_WORKING_BYTES = 512 * 1024 * 1024
+_SINGLE_SCAN_JPEG_WORKING_BYTES = 24 * 1024 * 1024
 _BOUNDED_PREVIEW_MAX_ENTRIES = 16
 _BOUNDED_PREVIEW_MAX_BYTES = 24 * 1024 * 1024
 DISPLAY_REGION_MAX_SIDE = 4096
@@ -30,6 +31,18 @@ def _preview_parallelism(working_bytes=_PREVIEW_WORKING_BYTES):
     snapshot = probe_resources()
     budget = min(ram_budget(snapshot), _MAX_PREVIEW_WORKING_BYTES)
     return max(1, min(_MAX_PREVIEW_WORKERS, cpu_capacity(snapshot, PREFERENCE_RESPONSIVE), budget // working_bytes))
+
+
+def _bulk_working_bytes(frames):
+    """Admission bytes for one bulk batch: multi-scan JPEGs keep full DCT coefficient
+    headroom, while an all-single-scan-JPEG batch decodes at reduced DCT scale cheaply."""
+    if any(getattr(frame, '_jpeg_components', 0) and not getattr(frame, '_jpeg_single_scan', False)
+           for frame in frames):
+        return _JPEG_PREVIEW_WORKING_BYTES
+    if frames and all(getattr(frame, '_jpeg_single_scan', False)
+                      and getattr(frame, '_jpeg_components', 0) in (1, 3) for frame in frames):
+        return _SINGLE_SCAN_JPEG_WORKING_BYTES
+    return _PREVIEW_WORKING_BYTES
 
 
 @contextmanager
@@ -255,10 +268,8 @@ class SourcePreviewWorker(QThread):
             return self._cancel_event.is_set()
 
         priority = len(self.indices) == 1
-        working_bytes = _PREVIEW_WORKING_BYTES
-        if not priority and any(getattr(frame, '_jpeg_components', 0) and not frame._jpeg_single_scan
-                                for frame in (self.frames[index] for index in self.indices)):
-            working_bytes = _JPEG_PREVIEW_WORKING_BYTES
+        working_bytes = (_PREVIEW_WORKING_BYTES if priority else
+                         _bulk_working_bytes([self.frames[index] for index in self.indices]))
         priority_req = _priority_preview_request() if priority else nullcontext()
         with priority_req, log_operation('source_previews', frames=len(self.indices)) as operation:
             executor, position = None, 0
