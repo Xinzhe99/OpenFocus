@@ -955,10 +955,9 @@ class GpuC(GpuBase):
                 if not deferred:
                     in_flight = False
                 if reader is not None and live_preview.tracks():
-                    ring.wait_slot(slot) if deferred else _check_cancel(should_cancel)
-                    sample = reader.read(maxima[0], live_preview)
-                    if sample is not None:
-                        live_preview.update_best(sample, index, count, sampled=True)
+                    if live_preview.ready():
+                        ring.wait_slot(slot) if deferred else _check_cancel(should_cancel)
+                    reader.track_best(maxima[0], index, count, live_preview)
                 elif not deferred and reader is None and live_preview is not None and not detail_levels:
                     live_preview.show_positions(np.zeros((height, width), np.uint8), index, count, 1)
                 if not deferred:

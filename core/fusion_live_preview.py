@@ -93,6 +93,12 @@ class LiveFusionPreview:
         except MemoryError:
             self.unavailable()
 
+    def show_layers(self, layers, index, total):
+        """Publish a layer map tracked on the GPU at the frame that triggered it."""
+        self._layers = layers
+        self._seen = index
+        self._publish(layers, index, total)
+
     def show_positions(self, positions, index, total, maximum, *, sampled=False):
         if not self.ready() or index <= self._seen:
             return
