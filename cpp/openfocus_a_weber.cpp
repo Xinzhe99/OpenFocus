@@ -216,9 +216,9 @@ void gray_rows(const T* src, int64_t channels, float scale, std::vector<float>& 
             if (channels == 3) {
                 const T* row = src + y * width * 3;
                 for (int64_t x = 0; x < width; ++x) {
-                    out[static_cast<size_t>(x)] = ((static_cast<float>(row[3 * x])
-                                                    + static_cast<float>(row[3 * x + 1])
-                                                    + static_cast<float>(row[3 * x + 2])) * scale) * kThird;
+                    out[static_cast<size_t>(x)] = ((static_cast<float>(row[3 * x]) * scale
+                                                    + static_cast<float>(row[3 * x + 1]) * scale)
+                                                    + static_cast<float>(row[3 * x + 2]) * scale) * kThird;
                 }
             } else {
                 const T* row = src + y * width;
@@ -298,9 +298,26 @@ void finalize_rows(const float* accum, const float* weight_sum, T* out, int64_t 
     });
 }
 
+// Cross-frame scratch for the pyramid planes: a streaming loop reuses one
+// workspace across calls instead of re-allocating the full-resolution planes
+// (and re-faulting their pages) per frame; release() drops the capacity.
+struct WeberWorkspace {
+    std::vector<float> current, score, reduced, expanded, laplacian;
+    std::vector<BilinearAxis> axis_x;
+    void release() {
+        current.clear(); current.shrink_to_fit();
+        score.clear(); score.shrink_to_fit();
+        reduced.clear(); reduced.shrink_to_fit();
+        expanded.clear(); expanded.shrink_to_fit();
+        laplacian.clear(); laplacian.shrink_to_fit();
+        axis_x.clear(); axis_x.shrink_to_fit();
+    }
+};
+
 void process_frame(const ArrayView& frame, const ArrayView& max_score,
                    const ArrayView& weight_sum, const ArrayView& accum, int radius,
-                   double blend_smoothing, bool first, int num_threads) {
+                   double blend_smoothing, bool first, int num_threads,
+                   WeberWorkspace* ws = nullptr) {
     if (frame.ndim != 2 && (frame.ndim != 3 || (frame.shape[2] != 1 && frame.shape[2] != 3))) {
         throw std::invalid_argument("frame must be 2-D or 3-D with 1 or 3 channels");
     }
@@ -323,15 +340,30 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
     }
 
     // Step 1: grayscale response plane.
-    std::vector<float> gray(static_cast<size_t>(height) * width);
+    WeberWorkspace local_ws;
+    if (ws == nullptr) {
+        ws = &local_ws;
+    }
+    std::vector<float>& current = ws->current;
+    std::vector<float>& score = ws->score;
+    std::vector<float>& reduced = ws->reduced;
+    std::vector<float>& expanded = ws->expanded;
+    std::vector<float>& laplacian = ws->laplacian;
+    std::vector<BilinearAxis>& axis_x = ws->axis_x;
+    // Keep the full-resolution buffer in `current` across odd-level pyramids
+    // so `reduced` never grows to full resolution on the next frame.
+    if (reduced.capacity() > current.capacity()) {
+        current.swap(reduced);
+    }
+    current.resize(static_cast<size_t>(height) * width);
     if (frame.itemsize == 1) {
-        gray_rows(static_cast<const uint8_t*>(frame.data), channels, scale, gray,
+        gray_rows(static_cast<const uint8_t*>(frame.data), channels, scale, current,
                   height, width, num_threads);
     } else if (frame.itemsize == 2) {
-        gray_rows(static_cast<const uint16_t*>(frame.data), channels, scale, gray,
+        gray_rows(static_cast<const uint16_t*>(frame.data), channels, scale, current,
                   height, width, num_threads);
     } else {
-        gray_rows(static_cast<const float*>(frame.data), channels, scale, gray,
+        gray_rows(static_cast<const float*>(frame.data), channels, scale, current,
                   height, width, num_threads);
     }
 
@@ -339,18 +371,21 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
     const PyramidPlan plan = pyramid_plan(height, width, radius);
     const int levels = static_cast<int>(plan.shapes.size()) - 1;
     const float fraction = static_cast<float>(plan.last_weight) / 2048.0f;
-    std::vector<float> score(static_cast<size_t>(height) * width, 0.0f);
-    std::vector<float> current(std::move(gray)), reduced, expanded, laplacian;
-    std::vector<BilinearAxis> axis_x(static_cast<size_t>(width));
+    score.resize(static_cast<size_t>(height) * width);
+    if (levels == 0) {
+        std::fill(score.begin(), score.end(), 0.0f);
+    }
+    axis_x.resize(static_cast<size_t>(width));
     for (int level = 0; level < levels; ++level) {
         const auto [ch, cw] = plan.shapes[static_cast<size_t>(level)];
         const auto [rh, rw] = plan.shapes[static_cast<size_t>(level) + 1];
-        reduced.assign(static_cast<size_t>(rh) * rw, 0.0f);
+        reduced.resize(static_cast<size_t>(rh) * rw);
         down2(current, ch, cw, reduced, rh, rw, num_threads);
         const bool weight_last = level == levels - 1 && plan.last_weight != kQ11Weight;
         if (level == 0) {
             // The current plane is already full size: expand on the fly to save
-            // a full-resolution temporary plane (160 MB on 8K).
+            // a full-resolution temporary plane (160 MB on 8K). Level 0 seeds
+            // the score plane with a direct write, so it needs no zero-fill.
             for (int64_t x = 0; x < cw; ++x) {
                 axis_x[static_cast<size_t>(x)] = bilinear_axis(x, cw, rw);
             }
@@ -368,14 +403,14 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
                         if (weight_last) {
                             v *= fraction;
                         }
-                        score_base[static_cast<size_t>(i)] += v;
+                        score_base[static_cast<size_t>(i)] = v;
                     }
                 }
             });
         } else {
             // Reduced-scale Laplacian, upsampled straight into the score.
-            expanded.assign(static_cast<size_t>(ch) * cw, 0.0f);
-            laplacian.assign(static_cast<size_t>(ch) * cw, 0.0f);
+            expanded.resize(static_cast<size_t>(ch) * cw);
+            laplacian.resize(static_cast<size_t>(ch) * cw);
             expand_rows(reduced, rh, rw, expanded, ch, cw, num_threads);
             const float* cur_base = current.data();
             const float* exp_base = expanded.data();
@@ -510,11 +545,13 @@ using AnyCpuArray = nb::ndarray<nb::device::cpu>;
 
 void of_a_weber_process_frame_py(ConstAnyCpuArray frame, AnyCpuArray max_score,
                                  AnyCpuArray weight_sum, AnyCpuArray accum, int radius,
-                                 double blend_smoothing, bool first, int num_threads) {
+                                 double blend_smoothing, bool first, int num_threads,
+                                 weber::WeberWorkspace* workspace) {
     const auto fv = weber::make_view(frame), mv = weber::make_view(max_score),
                 wv = weber::make_view(weight_sum), av = weber::make_view(accum);
     nb::gil_scoped_release release;
-    openfocus::weber::process_frame(fv, mv, wv, av, radius, blend_smoothing, first, num_threads);
+    openfocus::weber::process_frame(fv, mv, wv, av, radius, blend_smoothing, first, num_threads,
+                                    workspace);
 }
 
 void of_a_weber_finalize_py(ConstAnyCpuArray accum, ConstAnyCpuArray weight_sum, AnyCpuArray out,
@@ -528,9 +565,13 @@ void of_a_weber_finalize_py(ConstAnyCpuArray accum, ConstAnyCpuArray weight_sum,
 }  // namespace
 
 void register_openfocus_a_weber(nb::module_& m) {
+    nb::class_<weber::WeberWorkspace>(m, "of_a_weber_workspace")
+            .def(nb::init<>())
+            .def("release", &weber::WeberWorkspace::release);
     m.def("of_a_weber_process_frame", &of_a_weber_process_frame_py,
           nb::arg("frame"), nb::arg("max_score"), nb::arg("weight_sum"), nb::arg("accum"),
-          nb::arg("radius"), nb::arg("blend_smoothing"), nb::arg("first"), nb::arg("num_threads"));
+          nb::arg("radius"), nb::arg("blend_smoothing"), nb::arg("first"),
+          nb::arg("num_threads"), nb::arg("workspace").none() = nb::none());
     m.def("of_a_weber_finalize", &of_a_weber_finalize_py,
           nb::arg("accum"), nb::arg("weight_sum"), nb::arg("out"), nb::arg("num_threads"));
 }
