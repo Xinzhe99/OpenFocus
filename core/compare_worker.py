@@ -348,7 +348,8 @@ class PreviewWorker(_CancellableWorker):
             cropped = crop_all(x0, y0, cw, ch)
             return (cropped if streaming else materialize_frames(cropped, self._should_cancel)), cropped
         cached_crops = [_roi_cache_get(f, context) for f in self.images]
-        if all(c is not None for c in cached_crops):
+        missing = [index for index, crop in enumerate(cached_crops) if crop is None]
+        if not missing:
             return cached_crops, (crop_all(x0, y0, cw, ch) if need_masks else None)
         channels, itemsize = (self.images[0].shape[2] if self.images[0].ndim == 3 else 1), np.dtype(self.images[0].dtype).itemsize
         if streaming and not self._can_cache_box(cw, ch, channels, itemsize):
@@ -366,14 +367,19 @@ class PreviewWorker(_CancellableWorker):
             if self._can_cache_box(uw, uh, channels, itemsize):
                 union_box = (ux0, uy0, uw, uh)
         ux0, uy0, uw, uh = union_box
-        union_crops = materialize_frames(crop_all(ux0, uy0, uw, uh), self._should_cancel)
+        # Partial cache miss: reuse valid hits, materialize only missing frames, keep masks on the full list.
+        missing_crops = materialize_frames(
+            [crop_frame(self.images[index], ux0, uy0, uw, uh, should_cancel=self._should_cancel) for index in missing],
+            self._should_cancel)
         if self._can_cache_box(uw, uh, channels, itemsize):
-            for frame, crop_arr in zip(self.images, union_crops):
-                if isinstance(frame, (SourceFrame, ProcessedFrame)):
+            for index, crop_arr in zip(missing, missing_crops):
+                if isinstance(frame := self.images[index], (SourceFrame, ProcessedFrame)):
                     _roi_cache_put(frame, union_box, crop_arr)
-        inputs = (list(union_crops) if union_box == context
-                  else [np.ascontiguousarray(c[y0 - uy0:y0 - uy0 + ch, x0 - ux0:x0 - ux0 + cw]) for c in union_crops])
-        return inputs, (crop_all(x0, y0, cw, ch) if need_masks else None)
+        for position, index in enumerate(missing):
+            crop_arr = missing_crops[position]
+            cached_crops[index] = (crop_arr if union_box == context
+                                   else np.ascontiguousarray(crop_arr[y0 - uy0:y0 - uy0 + ch, x0 - ux0:x0 - ux0 + cw]))
+        return cached_crops, (crop_all(x0, y0, cw, ch) if need_masks else None)
 
     def _fuse(self, method):
         from core.fusion_diagnostics import log_effective_fusion
