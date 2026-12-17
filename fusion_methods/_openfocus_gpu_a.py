@@ -499,10 +499,9 @@ class GpuA(GpuBase):
                 if not deferred:
                     in_flight = False
                 if reader is not None and live_preview.tracks():
-                    ring.wait_slot(slot) if deferred else _check_cancel(should_cancel)
-                    sample = reader.read(max_buf, live_preview)
-                    if sample is not None:
-                        live_preview.update_best(sample, index, total, sampled=True)
+                    if live_preview.ready():
+                        ring.wait_slot(slot) if deferred else _check_cancel(should_cancel)
+                    reader.track_best(max_buf, index, total, live_preview)
                 if not deferred:
                     del host_src, upload
                 if progress_callback is not None:
