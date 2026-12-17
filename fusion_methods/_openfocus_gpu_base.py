@@ -42,17 +42,7 @@ _POOL_BUCKET_BYTES = 1024 * 1024
 _FAST_PRECISION = 'fast'
 _FAST_BUILD_OPTIONS = ('-cl-mad-enable', '-cl-no-signed-zeros', '-cl-fast-relaxed-math')
 
-_PREVIEW_KERNEL = r'''
-__kernel void sample_focus_plane(__global const {type}* plane, __global {type}* sample,
-                                 const int height, const int width,
-                                 const int rows, const int cols)
-{{
-    int col = get_global_id(0), row = get_global_id(1);
-    size_t y = ((2 * row + 1) * (size_t)height) / (2 * rows);
-    size_t x = ((2 * col + 1) * (size_t)width) / (2 * cols);
-    sample[row * cols + col] = plane[y * width + x];
-}}
-'''
+from fusion_methods._openfocus_gpu_preview import _PREVIEW_KERNEL, _PreviewPlaneReader  # noqa: F401
 
 _CL_REFLECT_PRELUDE = r'''
 #pragma OPENCL FP_CONTRACT OFF
@@ -376,31 +366,6 @@ def probe_device_name():
 
 def gpu_available():
     return bool(probe_device_name())
-
-
-class _PreviewPlaneReader:
-    def __init__(self, cl, context, queue, kernel, shape, dtype):
-        self._cl, self._context, self._queue = cl, context, queue
-        self._kernel, self._shape, self._dtype = kernel, shape, dtype
-        self._buffer = self._pixels = None
-
-    def read(self, source, preview):
-        from core.fusion_live_preview import preview_shape
-        try:
-            if self._pixels is None:
-                self._pixels = np.empty(preview_shape(*self._shape), self._dtype)
-                self._buffer = self._cl.Buffer(self._context, self._cl.mem_flags.WRITE_ONLY, self._pixels.nbytes)
-            rows, cols = self._pixels.shape
-            self._kernel(self._queue, (cols, rows), None, source, self._buffer, *map(np.int32, (*self._shape, rows, cols)))
-            self._cl.enqueue_copy(self._queue, self._pixels, self._buffer, is_blocking=True)
-        except (self._cl.Error, MemoryError):
-            preview.unavailable()
-            return None
-        return self._pixels
-
-    def close(self):
-        _release_buffers(self._buffer)
-        self._buffer = None
 
 
 def _release_buffers(*items):
