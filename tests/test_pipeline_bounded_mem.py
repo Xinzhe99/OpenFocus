@@ -167,6 +167,35 @@ def test_exposure_proxy_matches_per_channel_rgb_means(tmp_path):
             assert abs(g - e) < 0.01
 
 
+def test_exposure_proxy_scalar_path_decodes_the_grayscale_y_plane(tmp_path, monkeypatch):
+    frames = _jpeg_frames(tmp_path / 'gray stack', 1, height=1536, width=2048)
+    frame = frames[0]
+    flags = []
+    real_imdecode = cv2.imdecode
+
+    def spy(data, flag=0):
+        flags.append(int(flag))
+        return real_imdecode(data, flag)
+
+    monkeypatch.setattr(cv2, 'imdecode', spy)
+    with precision.precision_scope('fast'):
+        exposure_proxy.fast_proxy_exposure_mean(frame, None)  # default scalar luminance
+        assert flags[-1] == cv2.IMREAD_REDUCED_GRAYSCALE_8
+        exposure_proxy.fast_proxy_exposure_mean(frame, None, match_rgb=True)
+        assert flags[-1] == cv2.IMREAD_REDUCED_COLOR_8
+
+    # The grayscale decode is the JPEG's BT.601 Y plane itself: same 1/8
+    # geometry as the color reduction, and its mean matches the luma of that
+    # color reduction to within one level.
+    buffer = np.fromfile(frame.path, dtype=np.uint8)
+    gray = real_imdecode(buffer, cv2.IMREAD_REDUCED_GRAYSCALE_8)
+    color = real_imdecode(buffer, cv2.IMREAD_REDUCED_COLOR_8)
+    assert gray.shape == color.shape[:2] and gray.dtype == np.uint8
+    from utils.image_utils import _exposure_mean
+    luma_of_color = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
+    assert abs(_exposure_mean(gray) - _exposure_mean(luma_of_color)) < 1.0
+
+
 def test_exposure_proxy_gates_and_bit_exact_bypass(tmp_path):
     frames = _jpeg_frames(tmp_path / 'gates', 1, height=1536, width=2048)
     frame = frames[0]

@@ -2,10 +2,13 @@
 
 Exposure matching on a large lazy stack used to decode every full-resolution
 frame just to reduce one scalar mean per frame. The RAW proxy decodes a 1024-pixel
-RGB preview; the JPEG proxy decodes a 1/8-scale thumbnail with
-``cv2.IMREAD_REDUCED_COLOR_8``, which tracks the full-resolution global mean
-closely while reading a small fraction of each file and holding a few megabytes
-instead of a full frame -- both let the measurement run on several workers at once.
+RGB preview; the JPEG proxy decodes a 1/8-scale thumbnail, which tracks the
+full-resolution global mean closely while reading a small fraction of each file
+and holding a few megabytes instead of a full frame -- both let the measurement
+run on several workers at once. Scalar luminance matching (the default) decodes
+straight to the JPEG's BT.601 Y plane with ``cv2.IMREAD_REDUCED_GRAYSCALE_8``,
+skipping Cb/Cr decode and YCbCr->BGR conversion; per-channel RGB matching keeps
+``cv2.IMREAD_REDUCED_COLOR_8``.
 
 The proxy applies only when the frame is not already resident (callers resolve
 scope and source-cache hits first), the wrapper chain down to the root
@@ -31,7 +34,7 @@ logger = get_logger(__name__)
 JPEG_PROXY_EXTENSIONS = ('.jpg', '.jpeg', '.jpe', '.jfif')
 _PROXY_MIN_EDGE = 1024
 _CROP_AREA_FRACTION = 0.75
-_REDUCTION_SHIFT = 3  # cv2.IMREAD_REDUCED_COLOR_* decodes at 1/8 linear scale
+_REDUCTION_SHIFT = 3  # cv2.IMREAD_REDUCED_*_8 decodes at 1/8 linear scale
 
 
 def _jpeg_proxy_source(frame: Any):
@@ -74,7 +77,7 @@ def is_jpeg_exposure_proxy(frame: Any) -> bool:
     return chain is not None and max(int(chain[0].shape[0]), int(chain[0].shape[1])) >= _PROXY_MIN_EDGE
 
 
-def estimate_proxy_decode_bytes(frame: Any) -> int:
+def estimate_proxy_decode_bytes(frame: Any, *, match_rgb: bool = False) -> int:
     """Transient workspace for one proxy measurement: file buffer plus thumbnail."""
     chain = unwrap_jpeg_exposure_chain(frame)
     if chain is None:
@@ -86,11 +89,18 @@ def estimate_proxy_decode_bytes(frame: Any) -> int:
         encoded = 0
     thumb_h = max(1, int(source.shape[0]) >> _REDUCTION_SHIFT)
     thumb_w = max(1, int(source.shape[1]) >> _REDUCTION_SHIFT)
-    return encoded + thumb_h * thumb_w * 3 * 4 + 1024 * 1024
+    channels = 3 if match_rgb else 1
+    return encoded + thumb_h * thumb_w * channels * 4 + 1024 * 1024
 
 
-def _decode_reduced_thumbnail(path: str) -> Optional[np.ndarray]:
-    """Decode a JPEG at 1/8 scale; ``np.fromfile`` keeps Unicode paths reliable."""
+def _decode_reduced_thumbnail(path: str, *, grayscale: bool = False) -> Optional[np.ndarray]:
+    """Decode a JPEG at 1/8 scale; ``np.fromfile`` keeps Unicode paths reliable.
+
+    ``grayscale=True`` decodes straight to the JPEG's BT.601 Y plane with
+    ``IMREAD_REDUCED_GRAYSCALE_8``, skipping Cb/Cr decode, chroma upsampling,
+    and YCbCr->BGR conversion: a third of the thumbnail memory and roughly half
+    the decode time of the color reduction the scalar mean never needed.
+    """
     import cv2
     try:
         buffer = np.fromfile(path, dtype=np.uint8)
@@ -98,7 +108,8 @@ def _decode_reduced_thumbnail(path: str) -> Optional[np.ndarray]:
         return None
     if not buffer.size:
         return None
-    return cv2.imdecode(buffer, cv2.IMREAD_REDUCED_COLOR_8)
+    flag = cv2.IMREAD_REDUCED_GRAYSCALE_8 if grayscale else cv2.IMREAD_REDUCED_COLOR_8
+    return cv2.imdecode(buffer, flag)
 
 
 def _measured_mean(thumbnail: np.ndarray, ops, full_shape, should_cancel,
@@ -181,7 +192,7 @@ def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: boo
     if max(int(source.shape[0]), int(source.shape[1])) < _PROXY_MIN_EDGE:
         return None
     _check_cancel(should_cancel)
-    thumbnail = _decode_reduced_thumbnail(source.path)
+    thumbnail = _decode_reduced_thumbnail(source.path, grayscale=not match_rgb)
     _check_cancel(should_cancel)
     if thumbnail is None or not thumbnail.size:
         logger.debug('jpeg exposure proxy unavailable for %s', source.path)
