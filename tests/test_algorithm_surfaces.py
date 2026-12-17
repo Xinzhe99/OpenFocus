@@ -141,9 +141,7 @@ def test_openfocus_failure_policy_is_reachable_in_workspace(algorithm_host):
     host.set_alignment_method('openfocus')
     panel = host.registration_parameter_panel
     assert panel.isHidden()
-    assert not panel.disclosure.isHidden()
-    panel.disclosure.click()
-    assert not panel.isHidden()
+    assert panel.disclosure.isHidden()
     assert set(panel.editors) == {'failure_policy'}
     policy = panel.editors['failure_policy']
     assert policy.currentData() == 'fail'

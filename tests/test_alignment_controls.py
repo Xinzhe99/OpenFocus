@@ -435,29 +435,37 @@ def test_ui_registration_panel_alignment_area_and_show_aligned(qapp, main_window
     window = main_window
     window.set_alignment_method("ecc")
     qapp.processEvents()
-    # 1. Default collapsed state is clean; disclosure expands all #15 controls
+    # 1. Registration parameters stay out of the main right panel and live in Advanced Settings
     panel = window.registration_parameter_panel
-    assert not panel.disclosure.isHidden()
+    assert panel.disclosure.isHidden()
     assert panel.isHidden()
+    assert window.btn_reg_align_area is None
     assert not window.btn_show_aligned.isEnabled()
     assert not window.btn_align_area.isEnabled()
 
-    panel.disclosure.click()
-    qapp.processEvents()
-    assert not panel.isHidden()
-    for key in (
-        "max_shift_x_ratio",
-        "max_shift_y_ratio",
-        "max_rotation_deg",
-        "max_scale_change",
-        "auto_crop",
-        "interpolation",
-    ):
-        assert key in panel.editors, f"Missing registration editor: {key}"
-    assert isinstance(panel.editors["auto_crop"], QCheckBox)
-    assert isinstance(panel.editors["interpolation"], QComboBox)
-    assert panel.editors["auto_crop"].isChecked() is True
-    assert panel.editors["interpolation"].currentData() == "lanczos"
+    from dialogs.advanced_settings import AdvancedSettingsDialog
+    adv = AdvancedSettingsDialog(window)
+    try:
+        ecc_panel = adv.ecc_registration_panel
+        for key in (
+            "max_shift_x_ratio",
+            "max_shift_y_ratio",
+            "max_rotation_deg",
+            "max_scale_change",
+            "auto_crop",
+            "interpolation",
+            "failure_policy",
+            "iterations",
+            "epsilon",
+        ):
+            assert key in ecc_panel.editors, f"Missing registration editor: {key}"
+        assert isinstance(ecc_panel.editors["auto_crop"], QCheckBox)
+        assert isinstance(ecc_panel.editors["interpolation"], QComboBox)
+        assert ecc_panel.editors["auto_crop"].isChecked() is True
+        assert ecc_panel.editors["interpolation"].currentData() == "lanczos"
+    finally:
+        adv.close()
+        adv.deleteLater()
 
     # 2. Load a shifted 2-frame stack
     base = _textured_base(180, 180, seed=12)
@@ -477,17 +485,15 @@ def test_ui_registration_panel_alignment_area_and_show_aligned(qapp, main_window
     assert window.btn_show_aligned.isEnabled()
     assert window.btn_align_area.isEnabled()
 
-    # 3. Set & clear Alignment Detection Area (#14)
+    # 3. Set & clear Alignment Detection Area (#14) via the source panel header
     window.toggle_alignment_area_mode(True)
     assert window.lbl_source_img.align_roi_mode is True
     assert window.btn_align_area.isChecked()
-    assert window.btn_reg_align_area.isChecked()
 
     window._on_alignment_roi_changed(QRectF(30, 30, 120, 120))
     assert window.alignment_roi == (30, 30, 120, 120)
     assert window.lbl_source_img.get_align_roi_rect() == QRectF(30, 30, 120, 120)
     assert window.btn_clear_align_area.isVisibleTo(window) or not window.btn_clear_align_area.isHidden()
-    assert window.btn_reg_clear_align_area.isEnabled()
 
     # 4. Toggle Show Aligned ON without cached alignment -> async proxy worker runs
     window.btn_show_aligned.setChecked(True)
@@ -528,7 +534,7 @@ def test_ui_registration_panel_alignment_area_and_show_aligned(qapp, main_window
     window.clear_alignment_roi()
     assert window.alignment_roi is None
     assert window.lbl_source_img.get_align_roi_rect() is None
-    assert not window.btn_reg_clear_align_area.isEnabled()
+    assert window.btn_clear_align_area.isHidden()
 
 
 def test_alignment_control_translations_complete_in_all_12_languages():

@@ -405,14 +405,15 @@ class IconActionButton(ElidingButton):
             painter.drawEllipse(QPointF(self.width() - 6.5, 6.5), 3.2, 3.2)
 
 
-def _make_workspace_parameter_panel(group_layout, header_row_layout, control_id):
+def _make_workspace_parameter_panel(group_layout, header_row_layout, control_id, *, show_sliders: bool = False, hide_in_workspace: bool = False):
     # Imported lazily so importing ui.right_panel does not pull ui.context_help -> dialogs.help during ui.__init__.
     from ui.algorithm_parameters import AlgorithmParameterPanel
 
     class _WorkspaceParameterPanel(AlgorithmParameterPanel):
         def __init__(self):
-            super().__init__(group_layout.parentWidget())
+            super().__init__(group_layout.parentWidget(), show_sliders=show_sliders)
             self._extra_widgets = []
+            self._hide_in_workspace = bool(hide_in_workspace)
             self.disclosure = QToolButton(self.parentWidget())
             self.disclosure.setObjectName("paramDisclosureButton")
             self.disclosure.setProperty("controlId", control_id)
@@ -435,7 +436,7 @@ def _make_workspace_parameter_panel(group_layout, header_row_layout, control_id)
             title = trans.t("batch_section_params")
             self.disclosure.setText(title)
             self.disclosure.setAccessibleName(f"{self.parentWidget().title()} · {title}")
-            available = bool(self.editors)
+            available = bool(self.editors) and not self._hide_in_workspace
             self.disclosure.setVisible(available)
             if not available and self.disclosure.isChecked():
                 self.disclosure.setChecked(False)
@@ -444,7 +445,7 @@ def _make_workspace_parameter_panel(group_layout, header_row_layout, control_id)
 
         def _show_parameters(self, expanded):
             self.disclosure.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
-            visible = expanded and not self.disclosure.isHidden()
+            visible = (not self._hide_in_workspace) and expanded and not self.disclosure.isHidden()
             self.setVisible(visible)
             for widget in self._extra_widgets:
                 widget.setVisible(visible)
@@ -568,7 +569,7 @@ class RightPanelComponents:
         self.splitter.setSizes([config_height, source_min + source_share, output_min + extra - source_share])
 
 
-def _create_method_group(title_key: str, populate_fn, default_id: str, param_control_id: str):
+def _create_method_group(title_key: str, populate_fn, default_id: str, param_control_id: str, *, show_sliders: bool = False, hide_in_workspace: bool = False):
     group, layout = make_group(trans.t(title_key), margins=8, spacing=6)
     combo = QComboBox()
     populate_fn(combo)
@@ -580,7 +581,7 @@ def _create_method_group(title_key: str, populate_fn, default_id: str, param_con
     row = make_hbox(margins=0, spacing=6)
     row.addWidget(combo, 1)
     layout.addLayout(row)
-    param_panel = _make_workspace_parameter_panel(layout, row, param_control_id)
+    param_panel = _make_workspace_parameter_panel(layout, row, param_control_id, show_sliders=show_sliders, hide_in_workspace=hide_in_workspace)
     return group, layout, combo, param_panel
 
 
@@ -634,18 +635,13 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     method_group, _, combo_fusion, fusion_parameter_panel = _create_method_group(
         "group_fusion",
         lambda c: fill_fusion_combo(c, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint", window=window),
-        FUSION_DEFAULT, "fusion_parameters_toggle",
+        FUSION_DEFAULT, "fusion_parameters_toggle", show_sliders=True,
     )
     registration_group, registration_layout, combo_align, registration_parameter_panel = _create_method_group(
         "group_registration", lambda c: fill_alignment_combo(
             c, window, include_current=getattr(window, "_preferred_alignment_method", None), crop_only=True),
-        ALIGN_DEFAULT, "registration_parameters_toggle",
+        ALIGN_DEFAULT, "registration_parameters_toggle", hide_in_workspace=True,
     )
-
-    align_area_row = QWidget(registration_group)
-    align_area_layout = make_hbox(align_area_row, margins=(0, 2, 0, 0), spacing=6)
-    lbl_reg_align_area = QLabel(trans.t("label_align_area"), align_area_row)
-    lbl_reg_align_area.setToolTip(trans.t("btn_align_area_hint"))
 
     def _eliding_btn(parent, text_key: str, *, obj_name: str, hint_key: str | None = None,
                      ctrl_id: str | None = None, policy=None, checkable: bool = False,
@@ -665,13 +661,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         if hidden:
             btn.hide()
         return btn
-
-    btn_reg_align_area = _eliding_btn(align_area_row, "btn_align_area", obj_name="secondaryButton", hint_key="btn_align_area_hint", ctrl_id="btn_reg_align_area", policy=QSizePolicy.Policy.Ignored, checkable=True)
-    btn_reg_clear_align_area = _eliding_btn(align_area_row, "btn_clear_align_area", obj_name="secondaryButton", hint_key="btn_clear_align_area_hint", ctrl_id="btn_reg_clear_align_area", policy=QSizePolicy.Policy.Minimum, enabled=False)
-    align_area_layout.addWidget(lbl_reg_align_area)
-    align_area_layout.addWidget(btn_reg_align_area, 1)
-    align_area_layout.addWidget(btn_reg_clear_align_area)
-    registration_parameter_panel.add_collapsible_widget(align_area_row, registration_layout)
 
     config_layout.addWidget(registration_group)
     config_layout.addWidget(method_group)
@@ -782,7 +771,6 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
 
     register_help_target(registration_group, "registration")
     register_help_target(method_group, "fusion")
-    register_help_target(align_area_row, "align_area")
     register_help_target(btn_render, "render_action")
     register_help_target(btn_live_preview, "live_preview")
     register_help_target(btn_render_settings, "render_settings")
@@ -804,8 +792,7 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         lbl_status_loaded=lbl_status_loaded, lbl_status_resolution=lbl_status_resolution,
         lbl_status_gpu=lbl_status_gpu, lbl_status_memory=lbl_status_memory,
         btn_context_help=btn_context_help, context_help_host=context_help_host,
-        btn_render_more=btn_render_more, lbl_reg_align_area=lbl_reg_align_area,
-        btn_reg_align_area=btn_reg_align_area, btn_reg_clear_align_area=btn_reg_clear_align_area,
+        btn_render_more=btn_render_more,
         **chks,
     )
     config_widget.layoutChanged.connect(components.schedule_fit_configuration)

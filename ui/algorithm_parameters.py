@@ -1,6 +1,6 @@
 """Editors for the numeric and choice parameters declared by algorithms."""
 from PyQt6.QtCore import QLocale, QSignalBlocker, Qt, pyqtSignal
-from PyQt6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QLabel, QSizePolicy, QWidget
+from PyQt6.QtWidgets import QCheckBox, QComboBox, QGridLayout, QLabel, QSizePolicy, QSlider, QWidget
 
 from core.algorithms import validate_parameter
 from locales import trans
@@ -117,16 +117,48 @@ def _with_help_button(widget, button, *, stretch_widget=0, stretch_after=False):
     return row
 
 
+def _slider_spec_bounds(spec):
+    if spec.choices or spec.minimum is None or spec.maximum is None:
+        return None
+    lo, hi = float(spec.minimum), float(spec.maximum)
+    if hi <= lo:
+        return None
+    step = float(spec.step or 1)
+    if spec.whole_level_editor or spec.decimals == 0:
+        step = max(1.0, step)
+    count = max(1, int(round((hi - lo) / step)))
+    if count > 10_000:
+        return None
+    return lo, step, count
+
+
+def _value_to_slider_tick(spec, value) -> int:
+    lo, step, count = _slider_spec_bounds(spec)
+    return max(0, min(count, int(round((float(value) - lo) / step))))
+
+
+def _slider_tick_to_value(spec, tick: int):
+    lo, step, _count = _slider_spec_bounds(spec)
+    raw = lo + tick * step
+    if spec.whole_level_editor or spec.decimals == 0:
+        val = int(round(raw))
+        if spec.odd and val % 2 == 0:
+            val = val - 1 if spec.minimum is None or val - 1 >= spec.minimum else val + 1
+        return val
+    return round(raw, spec.decimals)
+
+
 class AlgorithmParameterPanel(QWidget):
     """Build accessible editors in a compact inline grid without coupling to parameter names."""
 
     valuesChanged = pyqtSignal(dict)
 
-    def __init__(self, parent=None, *, show_inline_help: bool = False):
+    def __init__(self, parent=None, *, show_inline_help: bool = False, show_sliders: bool = False):
         super().__init__(parent)
-        self.editors, self._labels, self._help_buttons = {}, {}, {}
+        self.editors, self._labels, self._help_buttons, self._sliders = {}, {}, {}, {}
         self._specs, self._hidden_values = (), {}
         self._show_inline_help = bool(show_inline_help)
+        self._show_sliders = bool(show_sliders)
         self._form = configure_layout(QGridLayout(self), margins=(0, 2, 0, 2))
         self._form.setHorizontalSpacing(6)
         self._form.setVerticalSpacing(5)
@@ -151,6 +183,7 @@ class AlgorithmParameterPanel(QWidget):
         self.editors.clear()
         self._labels.clear()
         self._help_buttons.clear()
+        self._sliders.clear()
         self._specs = specs
 
         grid_row, idx = 0, 0
@@ -169,8 +202,23 @@ class AlgorithmParameterPanel(QWidget):
                 grid_row += 1
                 idx += 1
                 continue
+            if self._show_sliders and _slider_spec_bounds(spec) is not None:
+                label, editor, button = self._build_field(spec, resolved[spec.key], compact=True)
+                slider = self._build_slider(spec, resolved[spec.key], editor)
+                header = _with_help_button(label, button, stretch_after=True) if button is not None else None
+                if header is not None:
+                    self._form.addLayout(header, grid_row, 0, 1, 5)
+                else:
+                    self._form.addWidget(label, grid_row, 0, 1, 5, align_v)
+                ctrl_row = make_hbox(margins=0, spacing=8)
+                ctrl_row.addWidget(slider, 1)
+                ctrl_row.addWidget(editor)
+                self._form.addLayout(ctrl_row, grid_row + 1, 0, 1, 5)
+                grid_row += 2
+                idx += 1
+                continue
             run_end = idx
-            while run_end < len(specs) and not specs[run_end].choices:
+            while run_end < len(specs) and not specs[run_end].choices and not (self._show_sliders and _slider_spec_bounds(specs[run_end]) is not None):
                 run_end += 1
             built = [self._build_field(s, resolved[s.key], compact=True) for s in specs[idx:run_end]]
             widths = [lbl.sizeHint().width() + 6 + ed.width() + (24 if btn is not None else 0)
@@ -201,10 +249,14 @@ class AlgorithmParameterPanel(QWidget):
         if _is_bool_spec(spec):
             editor.setText(_compact_label_text(raw_label))
         elif label is not None and update_value:
-            label.setText(_compact_label_text(raw_label))
+            text = _compact_label_text(raw_label)
+            label.setText(f"{text}:" if spec.key in self._sliders else text)
         if not spec.choices:
             editor.setFixedWidth(_compact_spin_width(editor, spec))
             editor.lineEdit().setAccessibleName(raw_label)
+        slider = self._sliders.get(spec.key)
+        if slider is not None:
+            slider.setAccessibleName(raw_label)
         if button := self._help_buttons.get(spec.key):
             set_help_caption(button, raw_label)
         editor.setAccessibleName(raw_label)
@@ -212,6 +264,8 @@ class AlgorithmParameterPanel(QWidget):
             hint = trans.t(spec.hint_key)
             if label is not None:
                 label.setToolTip(hint)
+            if slider is not None:
+                slider.setToolTip(hint)
             if update_value or not spec.whole_level_editor:
                 editor.setToolTip(hint)
         if not update_value:
@@ -227,6 +281,38 @@ class AlgorithmParameterPanel(QWidget):
                 editor.load_value(value)
             else:
                 editor.setValue(value)
+        if slider is not None:
+            with QSignalBlocker(slider):
+                slider.setValue(_value_to_slider_tick(spec, value))
+
+    def _build_slider(self, spec, value, editor):
+        _lo, _step, count = _slider_spec_bounds(spec)
+        raw_label, topic = trans.t(spec.label_key), _topic_for_spec(spec)
+        slider = QSlider(Qt.Orientation.Horizontal, self)
+        slider.setObjectName(f"algorithm_parameter_slider_{spec.key}")
+        slider.setRange(0, count)
+        slider.setSingleStep(1)
+        slider.setPageStep(max(1, count // 10))
+        slider.setValue(_value_to_slider_tick(spec, value))
+        slider.setAccessibleName(raw_label)
+        if spec.hint_key:
+            slider.setToolTip(trans.t(spec.hint_key))
+        register_help_target(slider, topic)
+        if (label := self._labels.get(spec.key)) is not None:
+            label.setText(f"{_compact_label_text(raw_label)}:")
+
+        def _on_slider_moved(tick, _spec=spec, _editor=editor):
+            new_val = _slider_tick_to_value(_spec, tick)
+            with QSignalBlocker(_editor):
+                if _spec.whole_level_editor:
+                    _editor.load_value(new_val)
+                else:
+                    _editor.setValue(new_val)
+            self._edited()
+
+        slider.valueChanged.connect(_on_slider_moved)
+        self._sliders[spec.key] = slider
+        return slider
 
     def _build_field(self, spec, value, *, compact):
         raw_label, topic = trans.t(spec.label_key), _topic_for_spec(spec)
@@ -291,11 +377,17 @@ class AlgorithmParameterPanel(QWidget):
 
     def _edited(self, *_args):
         for spec in self._specs:
+            ed = self.editors[spec.key]
             if spec.odd and not spec.choices:
-                ed = self.editors[spec.key]
                 val = int(ed.value())
                 if val % 2 == 0:
                     val = val - 1 if spec.minimum is None or val - 1 >= spec.minimum else val + 1
                     with QSignalBlocker(ed):
                         ed.setValue(val)
+            if (slider := self._sliders.get(spec.key)) is not None:
+                cur = ed.parameter_value if spec.whole_level_editor else ed.value()
+                tick = _value_to_slider_tick(spec, cur)
+                if slider.value() != tick:
+                    with QSignalBlocker(slider):
+                        slider.setValue(tick)
         self.valuesChanged.emit(self.values())
