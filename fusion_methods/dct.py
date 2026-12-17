@@ -92,7 +92,7 @@ def dct_focus_stack_fusion(
     thread_count: int = None, should_cancel=None, progress_callback=None, use_gpu: bool = False,
     device_callback=None, device_ingest=None, device_epilogue=None,
 ) -> np.ndarray:
-    """DCT/spatial-variance focus stack fusion (Numba CPU with OpenCL GPU option)."""
+    """DCT/spatial-variance focus stack fusion (Native C++17 CPU with OpenCL GPU option)."""
     from core.frame_storage import capture_scratch
     from fusion_methods.openfocus_ab import _require_fusion_frames
 

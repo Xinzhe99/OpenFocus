@@ -26,8 +26,8 @@ it. The metadata lets Finder and Dock send project and source files to the app.
 
 The release builds macOS on both `macos-latest` (Apple Silicon) and
 `macos-15-intel`, exporting `MACOSX_DEPLOYMENT_TARGET=14.0` to match the
-bundled PyQt6 wheels. On Intel, `requirements.txt` pins `rawpy==0.25.1` and
-`numba<0.63` because later releases publish Apple Silicon wheels only, and
+bundled PyQt6 wheels. On Intel, `requirements.txt` pins `rawpy==0.25.1`
+because later releases publish Apple Silicon wheels only, and
 `opencv-python<5.1` because newer OpenCV wheels require macOS 15.
 
 ## Linux desktop package
@@ -130,9 +130,10 @@ before running `pytest`; the test workflow supplies it on Ubuntu runners. If
 the default Ubuntu mirror hostnames cannot be resolved, CI uses the kernel.org
 Ubuntu mirror with the Ubuntu archive signing key for the required packages.
 
-The CPU depth kernel also requires Numba and llvmlite. Keep
-`--additional-hooks-dir hooks`: the kernel hook copies their package metadata,
-including the original compiler and LLVM redistribution notices. The packaged
+Frozen builds exclude the optional Numba/llvmlite JIT runtime: the CPU depth
+kernel runs the native C++ extension or plain NumPy instead. Keep
+`--additional-hooks-dir hooks` for the remaining collection hooks; the
+depth-kernel hook intentionally ships no compiler metadata. The packaged
 smoke command executes OpenFocus B as well as the three neural checkpoints.
 
 TIFF LZW decoding requires `imagecodecs>=2024.9.22` alongside `tifffile`.

@@ -32,13 +32,13 @@ from utils.logging_setup import get_logger
 
 
 def _load_kernels():
-    """Load cached Numba kernels when the startup compiler budget allows."""
+    """Load cached native kernels when the startup compiler budget allows."""
     from core.resource_policy import ResourceLimitError
     try:
         from fusion_methods import _gfg_kernels
         return _gfg_kernels
     except (ImportError, ResourceLimitError) as error:
-        get_logger(__name__).warning('GFG-FGF: Numba kernels unavailable (%s); '
+        get_logger(__name__).warning('GFG-FGF: native kernels unavailable (%s); '
                                      'falling back to single-threaded OpenCV bands', error)
         return None
 
