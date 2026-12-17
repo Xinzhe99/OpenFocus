@@ -138,11 +138,14 @@ class UsageAnalytics(QObject):
         else:
             self._schedule(RETRY_INTERVAL_SECONDS)
 
-    def shutdown(self):
+    def shutdown(self, *, telemetry_timeout: float | None = None):
         self._closed = True
         with self._signal_gate:
             self._completion_allowed.clear()
         self._timer.stop()
         if self._cancel is not None:
             self._cancel.set()
-        get_feature_telemetry().shutdown()
+        if telemetry_timeout is None:
+            get_feature_telemetry().shutdown()
+        else:
+            get_feature_telemetry().shutdown(timeout=telemetry_timeout)

@@ -1278,9 +1278,9 @@ def test_gui_flush_timer_lifecycle(qapp, tmp_path, monkeypatch):
         telemetry.set_enabled(False)
         shutdown = window.usage_analytics.shutdown
 
-        def check_shutdown():
+        def check_shutdown(**kwargs):
             assert not timer.isActive()
-            shutdown()
+            shutdown(**kwargs)
 
         monkeypatch.setattr(window.usage_analytics, "shutdown", check_shutdown)
         window._force_quit = True
