@@ -5,6 +5,7 @@ from pathlib import Path
 import site
 import subprocess
 import sys
+import time
 
 import pytest
 from tests._support import wait_until as _support_wait_until
@@ -75,8 +76,8 @@ QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, sys.arg
 original_shutdown = UsageAnalytics.shutdown
 original_exec = QApplication.exec
 
-def slow_shutdown(self):
-    original_shutdown(self)
+def slow_shutdown(self, **kwargs):
+    original_shutdown(self, **kwargs)
     # Keep the GUI thread busy until the real first-run timer is overdue.
     time.sleep(2)
     # Dispatch the overdue callback while closeEvent is still in progress.
@@ -382,3 +383,37 @@ def test_control_force_quit_cancels_export_before_marking_clean(qapp, tmp_path, 
         assert worker.wait(5000)
         server.close()
         _destroy_main_window(qapp, window)
+
+
+def test_zero_telemetry_shutdown_timeout_never_blocks_close(qapp, tmp_path, monkeypatch):
+    """GUI close must not wait out the default 2s telemetry flush join."""
+    from PyQt6.QtCore import QSettings
+
+    from utils import usage_analytics
+
+    class BlockingTelemetry:
+        def __init__(self):
+            self.timeouts = []
+
+        def set_enabled(self, enabled, reopen=False):
+            pass
+
+        def shutdown(self, timeout=None):
+            self.timeouts.append(timeout)
+            if timeout is None or timeout > 0.0:
+                time.sleep(5.0)  # Stands in for the blocking HTTPS flush join.
+
+    telemetry = BlockingTelemetry()
+    monkeypatch.setattr(usage_analytics, "get_feature_telemetry", lambda: telemetry)
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    reporter = usage_analytics.UsageAnalytics(settings=settings, sender=lambda payload: True)
+
+    started = time.monotonic()
+    reporter.shutdown(telemetry_timeout=0.0)
+    assert time.monotonic() - started < 0.1
+    assert telemetry.timeouts == [0.0]
+
+
+def test_main_module_stays_within_close_line_budget():
+    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert len(source.splitlines()) <= 5648

@@ -49,8 +49,10 @@ class _ShutdownReport(QObject):
 
 
 def start_shutdown_reports(window):
-    """Keep only the event loop alive for up to five seconds after UI closure."""
+    """Keep only the event loop alive for up to 1.5 seconds after UI closure."""
     settings = get_settings()
+    if not automatic_reports_allowed(settings):
+        return
     if not (user_data_dir() / 'reports' / 'reports.json').exists() or (app := QApplication.instance()) is None:
         return
     app.setQuitOnLastWindowClosed(False)
@@ -64,5 +66,5 @@ def start_shutdown_reports(window):
     timer.timeout.connect(lambda: (job.cancel.set(), app.quit()))
     job.finished.connect(app.quit)
     job.finished.connect(timer.stop)
-    timer.start(5000)
+    timer.start(1500)
     job.start()
