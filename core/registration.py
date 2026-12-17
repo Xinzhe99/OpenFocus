@@ -647,19 +647,19 @@ def _align_homography_impl(
 
     def get_features_task(source):
         from core.raw_proxy import decode_raw_rgb_proxy
-        proxy_gray = None
+        proxy_gray = jpeg_identity = None
         if roi is None or roi[2] > downscale_width:
-            proxy_target_w = (downscale_width if roi is None
-                              else max(1, int(round(w_orig * downscale_width / float(roi[2])))))
+            proxy_target_w = downscale_width if roi is None else max(1, int(round(w_orig * downscale_width / float(roi[2]))))
             if w_orig > proxy_target_w:
                 proxy_rgb = decode_raw_rgb_proxy(source, proxy_target_w, dtype=np.uint8, should_cancel=should_cancel)
                 if proxy_rgb is not None:
                     proxy_gray = _registration_gray(proxy_rgb)
                     del proxy_rgb
+                elif (jpeg := _plan_jpeg_ecc(source, proxy_target_w)) is not None:
+                    proxy_gray, jpeg_identity = _decode_jpeg_ecc(source, jpeg, should_cancel)
         if proxy_gray is not None:
-            _, identity = _resolve_with_identity(
-                source, should_cancel, large_stack=large_stack, clamp_threads=True, need_pixels=False,
-            )
+            if jpeg_identity is None:
+                _, jpeg_identity = _resolve_with_identity(source, should_cancel, large_stack=large_stack, clamp_threads=True, need_pixels=False)
             if roi is not None:
                 gray = _crop_proxy_roi(proxy_gray, roi, w_orig, h_orig)
                 scale = gray.shape[1] / float(roi[2])
@@ -667,7 +667,7 @@ def _align_homography_impl(
                 gray = proxy_gray
                 scale = proxy_gray.shape[1] / float(w_orig)
             kps, des = cv2.SIFT_create().detectAndCompute(gray, None)
-            return kps, des, scale, identity
+            return kps, des, scale, jpeg_identity
 
         img, identity = _resolve_with_identity(
             source, should_cancel, large_stack=large_stack, clamp_threads=True,

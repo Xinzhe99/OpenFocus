@@ -1921,11 +1921,12 @@ def _jpeg_alignment_dct_scale(sources, w, h):
 
 
 def _decode_jpeg_dct(path, scale, orientation, should_cancel, *, digest_out=None):
-    """OpenCV/libjpeg DCT-scaled JPEG decode plus the full-path orientation fix."""
+    """DCT-scaled grayscale JPEG decode plus the full-path orientation fix; the
+    alignment plan consumes one gray channel, so libjpeg skips chroma decoding."""
     import cv2
     from core.image_loader import _apply_orientation_value
     _check_cancel(should_cancel)
-    flag = {2: cv2.IMREAD_REDUCED_COLOR_2, 4: cv2.IMREAD_REDUCED_COLOR_4, 8: cv2.IMREAD_REDUCED_COLOR_8}.get(round(1.0 / scale))
+    flag = {2: cv2.IMREAD_REDUCED_GRAYSCALE_2, 4: cv2.IMREAD_REDUCED_GRAYSCALE_4, 8: cv2.IMREAD_REDUCED_GRAYSCALE_8}.get(round(1.0 / scale))
     if flag is None: return None
     with open(path, 'rb') as stream:
         raw = stream.read(os.fstat(stream.fileno()).st_size)
@@ -2007,13 +2008,13 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         proxy_decode = max((estimate_raw_proxy_decode_bytes(frame, None, is_luma=True) for frame in sources), default=0)
         decode_peak = max(int(sensor_pixels * 2 + est_h * est_w * 4), proxy_decode)
     elif use_jpeg_proxy:
-        # The reduced decode holds the encoded file buffer alongside the BGR
-        # proxy and its gray conversion, so bound the peak by both.
+        # The reduced decode holds the encoded file buffer alongside the uint8
+        # gray proxy and its uint16 conversion, so bound the peak by both.
         try:
             encoded = os.path.getsize(sources[0].path)
         except OSError:
             encoded = 0
-        decode_peak = encoded + est_h * est_w * 3 * 2
+        decode_peak = encoded + est_h * est_w * 3
     else:
         decode_peak = max(_decode_bytes(frame) for frame in sources)
     needed = _alignment_memory(est_h, est_w, decode_peak)
