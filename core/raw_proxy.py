@@ -465,22 +465,33 @@ def _read_linear_raw_tiff_proxy(
         else:
             require_memory(int(sampled.nbytes) + resize_bytes)
             sampled = np.ascontiguousarray(sampled, dtype=np.uint16)
+    is_bgr = False
     if sampled_is_u16 and needs_calib:
         lut_u16 = _luma_lut(float(black_val), float(white_val), gamma_a, gamma_b, 1.0, np.dtype(np.uint16).str)
-        rows, cols = int(sampled.shape[0]), int(sampled.shape[1])
-        chunk_rows = max(1, _CALIBRATE_STRIP_PIXELS // max(1, cols * 3))
         if not sampled.flags.writeable and not reserved_readonly_calib:
             require_memory(int(sampled.nbytes) + resize_bytes)
         dst = sampled if sampled.flags.writeable else np.empty_like(sampled)
-        for r0 in range(0, rows, chunk_rows):
-            r1 = min(rows, r0 + chunk_rows)
-            np.take(lut_u16, sampled[r0:r1], out=dst[r0:r1])
+        from core._native import load_native
+        lut_fn = getattr(load_native(), "of_lut_swap_bgr_u16", None)
+        if lut_fn is not None and sampled.flags.aligned:
+            lut_fn(sampled, dst, lut_u16, 0, -1, 1)
+            is_bgr = True
+        else:
+            rows, cols = sampled.shape[:2]
+            chunk_rows = max(1, _CALIBRATE_STRIP_PIXELS // max(1, cols * 3))
+            for r0 in range(0, rows, chunk_rows):
+                r1 = min(rows, r0 + chunk_rows)
+                np.take(lut_u16, sampled[r0:r1], out=dst[r0:r1])
         sampled = dst
+        del dst
     if (sampled.shape[0], sampled.shape[1]) != (pre_h, pre_w):
         sampled = cv2.resize(sampled, (pre_w, pre_h), interpolation=cv2.INTER_AREA)
     if orientation != 1:
         sampled = _apply_orientation_value(sampled, orientation)
-    out = cv2.cvtColor(sampled, cv2.COLOR_RGB2GRAY if is_luma else cv2.COLOR_RGB2BGR)
+    if is_bgr:
+        out = cv2.cvtColor(sampled, cv2.COLOR_BGR2GRAY) if is_luma else sampled
+    else:
+        out = cv2.cvtColor(sampled, cv2.COLOR_RGB2GRAY if is_luma else cv2.COLOR_RGB2BGR)
     del sampled
     if out.dtype != out_dtype:
         if out.dtype == np.uint16 and out_dtype == np.uint8:
