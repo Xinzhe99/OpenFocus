@@ -837,10 +837,20 @@ def fits_in_budget(required_bytes: int, budget: int) -> bool:
     return required_bytes >= 0 and (required_bytes == 0 or (budget > 0 and required_bytes <= budget))
 
 _HEAVY_JOB_LOCK = threading.RLock()
+_HEAVY_JOB_WAIT_LOCK = threading.Lock()
+_HEAVY_JOB_FOREGROUND_WAITERS = 0
+
+
+def heavy_job_waiting() -> bool:
+    """True while a foreground heavy job is waiting to acquire the global lock."""
+    return _HEAVY_JOB_FOREGROUND_WAITERS > 0
+
 
 @contextmanager
 def heavy_job(should_cancel=None, *, preempt_background: bool = True):
     """Serialize heavy job lifetimes, allowing same-thread nested stages."""
+    global _HEAVY_JOB_FOREGROUND_WAITERS
+
     def check_cancel():
         if should_cancel is not None and should_cancel():
             from core.registration import RegistrationCancelled
@@ -850,12 +860,22 @@ def heavy_job(should_cancel=None, *, preempt_background: bool = True):
         cancel_prewarm = getattr(sys.modules.get('core.render_process'), 'cancel_prewarm', None)
         if callable(cancel_prewarm):
             cancel_prewarm()
+    check_cancel()
     waited = 0
-    while True:
-        check_cancel()
-        if _HEAVY_JOB_LOCK.acquire(timeout=0.05):
-            break
-        waited += 1
+    if not _HEAVY_JOB_LOCK.acquire(blocking=False):
+        if preempt_background:
+            with _HEAVY_JOB_WAIT_LOCK:
+                _HEAVY_JOB_FOREGROUND_WAITERS += 1
+        try:
+            while True:
+                if _HEAVY_JOB_LOCK.acquire(timeout=0.05):
+                    break
+                waited += 1
+                check_cancel()
+        finally:
+            if preempt_background:
+                with _HEAVY_JOB_WAIT_LOCK:
+                    _HEAVY_JOB_FOREGROUND_WAITERS -= 1
     try:
         if waited:
             log_debug('heavy_job.waited', waited_ms=waited * 50)
