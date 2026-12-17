@@ -306,6 +306,49 @@ def test_png_skips_fast_encode_when_only_streamed_working_set_fits(tmp_path, mon
     np.testing.assert_array_equal(decode_image(str(path)), pixels)
 
 
+def _minimal_png_prefix(size: int = 64) -> bytes:
+    """Header-valid PNG prefix accepted by the post-encode writer checks."""
+    buf = bytearray(size)
+    buf[:8] = b'\x89PNG\r\n\x1a\n'
+    buf[12:16] = b'IHDR'
+    return bytes(buf)
+
+
+def test_fast_png_encode_admits_image_above_legacy_48mb_cap(tmp_path, monkeypatch):
+    imagecodecs = pytest.importorskip('imagecodecs')
+    assert image_utils._FAST_PNG_MAX_IMAGE_BYTES == 256 * 1024 * 1024
+    pixels = make_textured_frame((3480, 4864, 3), np.uint8, seed=606)
+    assert pixels.nbytes > 48 * 1024 * 1024
+    calls = []
+
+    def spy_encode(arr, **kwargs):
+        calls.append(kwargs)
+        return _minimal_png_prefix()
+
+    monkeypatch.setattr(imagecodecs, 'spng_encode', spy_encode, raising=False)
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda snapshot: 2 * 1024 ** 3)
+    path = tmp_path / 'large.png'
+    assert imwrite_auto(path, pixels, get_imwrite_params('.png'), exif=b'',
+                        should_cancel=lambda: False)
+    assert calls == [{'level': 0}]
+
+
+def test_large_png_falls_back_to_streamed_encoder_on_low_ram_budget(tmp_path, monkeypatch):
+    imagecodecs = pytest.importorskip('imagecodecs')
+    pixels = make_textured_frame((3480, 4864, 3), np.uint8, seed=607)
+    assert pixels.nbytes > 48 * 1024 * 1024
+
+    def unexpected_full_encode(*args, **kwargs):
+        pytest.fail('PNG encode exceeded the in-memory budget')
+
+    monkeypatch.setattr(imagecodecs, 'spng_encode', unexpected_full_encode, raising=False)
+    monkeypatch.setattr(resource_policy, 'ram_budget', lambda snapshot: 64 * 1024 ** 2)
+    path = tmp_path / 'large_low_ram.png'
+    assert imwrite_auto(path, pixels, get_imwrite_params('.png'), exif=b'',
+                        should_cancel=lambda: False)
+    np.testing.assert_array_equal(decode_image(str(path)), pixels)
+
+
 def test_source_cache_retains_two_frames_with_midrange_budget():
     GiB = 1024 ** 3
     MiB = 1024 ** 2

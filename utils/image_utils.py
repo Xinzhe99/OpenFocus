@@ -1266,8 +1266,11 @@ def _write_encoded_png(handle, encoded, exif, profile, should_cancel):
         handle.write(pixels[offset:offset + chunk_bytes])
 
 
+_FAST_PNG_MAX_IMAGE_BYTES = 256 * 1024 * 1024  # 8K-10K uint8 BGR/BGRA; ram_budget guard below is the real admission control
+
+
 def _try_fast_png_encode(handle, image, params, meta, profile, should_cancel) -> bool:
-    if (image.dtype != np.uint8 or image.nbytes > 48 * 1024 * 1024 or not image.flags.c_contiguous
+    if (image.dtype != np.uint8 or image.nbytes > _FAST_PNG_MAX_IMAGE_BYTES or not image.flags.c_contiguous
             or not (image.ndim == 2 or (image.ndim == 3 and image.shape[2] in (3, 4)))):
         return False
     level = 3
@@ -1290,11 +1293,8 @@ def _try_fast_png_encode(handle, image, params, meta, profile, should_cancel) ->
     row_bytes = width * samples
     scanline_bytes = (row_bytes + 1) * height
     encoded_bound = scanline_bytes + scanline_bytes // 64 + 64 * 1024
-    scratch = 3 * encoded_bound + 3 * row_bytes + 16 * 1024 ** 2
-    if samples > 1:
-        scratch += image.nbytes
-    if is_mapped_frame(image):
-        scratch += image.nbytes
+    scratch = (3 * encoded_bound + 3 * row_bytes + 16 * 1024 ** 2
+               + image.nbytes * (int(samples > 1) + int(is_mapped_frame(image))))
     if ram_budget(probe_memory()) < scratch:
         return False
     _check_write_cancelled(should_cancel)
