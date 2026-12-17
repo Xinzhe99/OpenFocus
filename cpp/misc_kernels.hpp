@@ -15,6 +15,20 @@ void block_variance_u8_band(const ArrayView& src, int64_t orig_h, int64_t orig_w
 void block_variance_f32(const ArrayView& gray, int64_t orig_h, int64_t orig_w,
                         int64_t block_size, const ArrayView& out_var);
 
+// DCT argmax reduction, median, and selected-block copy. argmax_update_blocks
+// keeps each block's strict `>` running maximum of var_map across frames;
+// median_filter_i32_band is the edge-replicated int32 median over rows
+// [y_start, y_stop); copy_selected_blocks copies every block of a
+// uint8/uint16/float32 frame whose final_idx entry equals frame_idx into a
+// uint8/float32 mosaic (uint16 sources scale by 255/65535 when `is_u16`).
+void dct_argmax_update_blocks(const ArrayView& var_map, const ArrayView& max_var,
+                              const ArrayView& best_idx, int64_t frame_idx);
+void dct_median_filter_i32_band(const ArrayView& src, const ArrayView& dst, int64_t ksize,
+                                int64_t y_start, int64_t y_stop);
+void dct_copy_selected_blocks(const ArrayView& src, const ArrayView& final_idx,
+                              const ArrayView& dst, int64_t orig_h, int64_t orig_w,
+                              int64_t block_size, int64_t frame_idx, bool is_u16);
+
 // StackMFF RGB packing and luma. Pack sources are uint8/uint16 RGB pixels
 // (channel 0 = R); destinations are float32 (optionally gain-clamped) or a
 // plain uint8 BGR swap. Luma destinations are float32 planes.

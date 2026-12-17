@@ -46,6 +46,9 @@ def native_info() -> dict[str, Any]:
 _MISC_KERNEL_NAMES = frozenset((
     "of_block_variance_u8_band",
     "of_block_variance_f32",
+    "of_dct_argmax_update_blocks",
+    "of_dct_median_filter_i32_band",
+    "of_dct_copy_selected_blocks",
     "of_smf_pack_rgb_window",
     "of_smf_pack_rgb_indexed",
     "of_smf_rgb_u8_to_luma_window",
