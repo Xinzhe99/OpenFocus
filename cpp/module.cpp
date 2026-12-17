@@ -264,6 +264,10 @@ openfocus::ArrayView make_array_view(const NDArray& arr) {
         view.itemsize = 4;
         view.is_signed = false;
         view.is_float = false;
+    } else if (dt == nb::dtype<int64_t>()) {
+        view.itemsize = 8;
+        view.is_signed = true;
+        view.is_float = false;
     } else if (dt == nb::dtype<float>()) {
         view.itemsize = 4;
         view.is_signed = true;
@@ -2085,6 +2089,23 @@ void of_smf_pack_rows_f32_py(ConstAnyCpuArray src, int64_t y_start, int64_t y_st
     openfocus::misc::smf_pack_rows_f32(sv, y_start, y_stop, dv, rgb, is_u16);
 }
 
+void of_v2_weighted_sum_layers_py(ConstAnyCpuArray probs_flat, int64_t p_start, int64_t p_stop,
+                                  AnyCpuArray out_flat) {
+    const auto pv = make_array_view(probs_flat);
+    const auto ov = make_array_view(out_flat);
+    nb::gil_scoped_release release;
+    openfocus::misc::v2_weighted_sum_layers(pv, p_start, p_stop, ov);
+}
+
+void of_v2_scatter_strip_py(ConstAnyCpuArray src, ConstAnyCpuArray idx_strip, int64_t layer,
+                            AnyCpuArray out_strip, bool is_rgb, double gain, double clamp_max) {
+    const auto sv = make_array_view(src);
+    const auto iv = make_array_view(idx_strip);
+    const auto ov = make_array_view(out_strip);
+    nb::gil_scoped_release release;
+    openfocus::misc::v2_scatter_strip(sv, iv, layer, ov, is_rgb, gain, clamp_max);
+}
+
 double of_sum_u16_2d_norm_f64_py(ConstAnyCpuArray arr, int64_t start, int64_t stop) {
     const auto av = make_array_view(arr);
     nb::gil_scoped_release release;
@@ -2481,6 +2502,8 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_smf_rgb_u8_to_luma_indexed", &of_smf_rgb_u8_to_luma_indexed_py);
     m.def("of_smf_u8_to_luma_rows", &of_smf_u8_to_luma_rows_py);
     m.def("of_smf_pack_rows_f32", &of_smf_pack_rows_f32_py);
+    m.def("of_v2_weighted_sum_layers", &of_v2_weighted_sum_layers_py);
+    m.def("of_v2_scatter_strip", &of_v2_scatter_strip_py);
     m.def("of_sum_u16_2d_norm_f64", &of_sum_u16_2d_norm_f64_py);
     m.def("of_sum_u16_3ch_norm_f64", &of_sum_u16_3ch_norm_f64_py);
     m.def("of_apply_lut_bgr_rev_rows", &of_apply_lut_bgr_rev_rows_py);

@@ -55,6 +55,8 @@ _MISC_KERNEL_NAMES = frozenset((
     "of_smf_rgb_u8_to_luma_indexed",
     "of_smf_u8_to_luma_rows",
     "of_smf_pack_rows_f32",
+    "of_v2_weighted_sum_layers",
+    "of_v2_scatter_strip",
     "of_sum_u16_2d_norm_f64",
     "of_sum_u16_3ch_norm_f64",
     "of_apply_lut_bgr_rev_rows",

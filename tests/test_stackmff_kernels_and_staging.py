@@ -164,6 +164,45 @@ def test_v2_direct_tiff_preserves_integer_exposure(tmp_path):
     np.testing.assert_array_equal(fused, expected)
 
 
+def test_v2_scatter_selection_and_sample_degrade_without_kernels():
+    # Frozen-build regression: the optional kernel module can be None, or
+    # turn into None mid-sample when a Numba specialization is unavailable.
+    # Selection must degrade to (None, ()) and _sample must keep its
+    # pure-NumPy reconstruction instead of crashing on the None kernels.
+    assert stackmff_v2._select_v2_scatter_kernel(
+        None, np.uint16, np.float32, True, 1.0, False) == (None, ())
+
+    rng = np.random.default_rng(4242)
+    frames = [rng.integers(0, 256, (130, 17, 3), dtype=np.uint8) for _ in range(3)]
+    index = rng.integers(0, 3, (130, 17)).astype(np.int64)
+    with patch.object(neural_common, 'load_stackmff_kernels', return_value=None):
+        fused = stackmff_v2._sample(frames, index)
+    stacked = np.stack(frames)
+    np.testing.assert_array_equal(
+        fused, np.take_along_axis(stacked, index[None, ..., None], axis=0)[0].astype(np.float32))
+
+
+def test_v2_sample_falls_back_when_scatter_kernels_are_unavailable():
+    # Layer 0 spans both 128-row strips: once the first strip reports
+    # unavailability, later strips must not re-enter kernel selection with
+    # ``kernels`` already None.
+    class _UnavailableKernels:
+        def __getattr__(self, name):
+            def unavailable(*args, **kwargs):
+                raise neural_common.StackMFFKernelUnavailable()
+            return unavailable
+
+    rng = np.random.default_rng(4243)
+    frames = [rng.integers(0, 256, (130, 17, 3), dtype=np.uint8) for _ in range(3)]
+    index = rng.integers(0, 3, (130, 17)).astype(np.int64)
+    index[0, 0] = index[129, 0] = 0
+    with patch.object(neural_common, 'load_stackmff_kernels', return_value=_UnavailableKernels()):
+        fused = stackmff_v2._sample(frames, index)
+    stacked = np.stack(frames)
+    np.testing.assert_array_equal(
+        fused, np.take_along_axis(stacked, index[None, ..., None], axis=0)[0].astype(np.float32))
+
+
 @pytest.mark.skipif(not is_ai_fusion_available(), reason='ONNX Runtime not installed')
 @pytest.mark.parametrize('dtype', [np.uint16, np.uint8])
 @pytest.mark.parametrize('alg_mode', [

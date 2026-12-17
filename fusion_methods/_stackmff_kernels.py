@@ -1,10 +1,11 @@
 """CPU kernels for StackMFF RGB TIFF packing, luma, resizing, and color reconstruction.
 
-Packing and luma kernels dispatch to the C++ ``core._openfocus_native`` misc
-kernels when built, then to Numba, and otherwise raise
-``StackMFFKernelUnavailable`` so every call site keeps its pure-NumPy
-reference. The weighted/resize kernels stay Numba-only and degrade to the same
-exception when numba is absent. The module imports cleanly without numba.
+Packing, luma, and StackMFF-V2 reconstruction kernels dispatch to the C++
+``core._openfocus_native`` misc kernels when built, then to Numba, and
+otherwise raise ``StackMFFKernelUnavailable`` so every call site keeps its
+pure-NumPy reference. The remaining weighted/resize kernels stay Numba-only
+and degrade to the same exception when numba is absent. The module imports
+cleanly without numba.
 """
 
 import numpy as np
@@ -393,8 +394,7 @@ pack_rgb_u16_to_bgr_f32_rows = _make_pack_rows_f32('pack_rgb_u16_to_bgr_f32_rows
 pack_rgb_u8_to_bgr_f32_rows = _make_pack_rows_f32('pack_rgb_u8_to_bgr_f32_rows', is_rgb=True)
 
 
-@_optional_kernel
-def v2_weighted_sum_layers(probs_flat, p_start, p_stop, out_flat):
+def _v2_weighted_sum_layers_impl(probs_flat, p_start, p_stop, out_flat):
     n_layers, block = probs_flat.shape[0], 1024
     for b0 in range(p_start, p_stop, block):
         b1 = min(p_stop, b0 + block)
@@ -409,6 +409,22 @@ def v2_weighted_sum_layers(probs_flat, p_start, p_stop, out_flat):
             wn = np.float32(n + 1)
             for i in range(b0, b1):
                 out_flat[i] = np.float32(out_flat[i] + np.float32(probs_flat[n, i] * wn))
+
+
+_v2_weighted_sum_layers_njit = _optional_kernel(_v2_weighted_sum_layers_impl)
+
+
+def v2_weighted_sum_layers(probs_flat, p_start, p_stop, out_flat):
+    native = _native.misc_kernel('of_v2_weighted_sum_layers')
+    if native is not None:
+        native(probs_flat, p_start, p_stop, out_flat)
+        return
+    _v2_weighted_sum_layers_njit(probs_flat, p_start, p_stop, out_flat)
+
+
+v2_weighted_sum_layers.__name__ = 'v2_weighted_sum_layers'
+# ``py_func`` keeps the pre-native introspection contract.
+v2_weighted_sum_layers.py_func = _v2_weighted_sum_layers_impl
 
 
 def _make_v2_scatter(name, *, is_rgb=False, is_u16=False, is_f32=False, out_f32=True):
@@ -433,7 +449,25 @@ def _make_v2_scatter(name, *, is_rgb=False, is_u16=False, is_f32=False, out_f32=
 
     fn = _f32 if out_f32 else _u8
     fn.__name__ = name
-    return _optional_kernel(fn)
+    njit_fn = _optional_kernel(fn)
+    if out_f32:
+        def dispatcher(src, idx_strip, layer, out_strip, gain, clamp_max):
+            native = _native.misc_kernel('of_v2_scatter_strip')
+            if native is not None:
+                native(src, idx_strip, layer, out_strip, is_rgb, gain, clamp_max)
+                return
+            njit_fn(src, idx_strip, layer, out_strip, gain, clamp_max)
+    else:
+        def dispatcher(src, idx_strip, layer, out_strip):
+            native = _native.misc_kernel('of_v2_scatter_strip')
+            if native is not None:
+                native(src, idx_strip, layer, out_strip, is_rgb, 1.0, 255.0)
+                return
+            njit_fn(src, idx_strip, layer, out_strip)
+    dispatcher.__name__ = name
+    # ``py_func`` keeps the pre-native introspection contract.
+    dispatcher.py_func = fn
+    return dispatcher
 
 
 v2_scatter_strip_rgb_u16_to_f32 = _make_v2_scatter('v2_scatter_strip_rgb_u16_to_f32', is_rgb=True, is_u16=True)

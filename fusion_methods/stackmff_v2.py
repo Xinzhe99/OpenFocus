@@ -90,6 +90,8 @@ def _whole_depth(frames, model, device, threads, should_cancel):
 
 
 def _select_v2_scatter_kernel(kernels, in_dtype, out_dtype, is_c, gain, normalize_for_exposure):
+    if kernels is None:
+        return None, ()
     spec = _V2_SCATTER_KERNELS.get((np.dtype(in_dtype).type, np.dtype(out_dtype).type, bool(is_c)))
     if spec is None:
         return None, ()
@@ -154,6 +156,7 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
                                 idx_strip, layer, out[start:stop], *scatter_args)
                 except common.StackMFFKernelUnavailable:
                     kernels = None
+                    can_kernel = False
                     strip_rgb_bufs.clear()
                 else:
                     continue
@@ -176,6 +179,7 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
                                 scattered = True
                             except common.StackMFFKernelUnavailable:
                                 kernels = None
+                                can_kernel = False
                                 strip_rgb_bufs.clear()
                             finally:
                                 del src
