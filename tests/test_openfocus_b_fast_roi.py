@@ -165,10 +165,28 @@ def test_openfocus_b_impl_row_spans_bit_exact(monkeypatch, feather):
         frames.append(frame)
     options = dict(thread_count=1, use_gpu=False, feather=feather)
     optimized = bc.openfocus_b_impl(frames, **options)
+
     full_spans = lambda depth, c, cancel: [(0, int(depth.shape[0]))] * c
     monkeypatch.setattr(bc, '_active_row_spans', full_spans)
+    monkeypatch.setattr(bc, '_tile_row_spans',
+                        lambda tiles, height: [(0, height)] * tiles.shape[2])
     reference = bc.openfocus_b_impl(frames, **options)
     np.testing.assert_array_equal(optimized, reference)
+
+
+def test_tile_row_spans_band_boundaries():
+    """Tile-derived spans clip to _MERGE_TILE bands and cover the exact rows."""
+    height, width, count = 301, 257, 5
+    step = 65535 // (count - 1)
+    depth = np.zeros((height, width), np.uint16)
+    depth[127] = step                 # last row of band 0
+    depth[128] = 2 * step             # first row of band 1
+    depth[256] = 4 * step + 1         # first row of the partial band
+    tiles = np.zeros(((height + bc._MERGE_TILE - 1) // bc._MERGE_TILE,
+                      (width + bc._MERGE_TILE - 1) // bc._MERGE_TILE, count), bool)
+    bc._active_sources(depth, count, None, tiles=tiles)
+    assert bc._tile_row_spans(tiles, height) == [
+        (0, 301), (0, 128), (128, 256), (0, 301), (256, 301)]
 
 
 def test_openfocus_b_impl_band_resolution_matches_full_merge(tmp_path, monkeypatch):

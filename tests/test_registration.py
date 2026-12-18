@@ -695,8 +695,9 @@ def _run_catch(fn, errors):
 def test_memory_admission_guards(tmp_path, monkeypatch):
     from core import image_loader
 
-    snap = resource_policy.probe_resources()
-    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a, **k: replace(snap, available_ram=1, total_ram=16 * 1024**3))
+    snapshot = replace(resource_policy.probe_resources(), available_ram=1, total_ram=16 * 1024**3)
+    monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a, **k: snapshot)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda *a, **k: snapshot)
     with pytest.raises(resource_policy.ResourceLimitError):
         ImageRegistration('ecc').process(_shifted_stack(size=(96, 128), n=4)[0], thread_count=4)
 
@@ -708,8 +709,7 @@ def test_memory_admission_guards(tmp_path, monkeypatch):
     assert not decoded
 
     img = np.zeros((32, 1024, 3), dtype=np.uint16)[..., ::-1]
-    monkeypatch.setattr(resource_policy, 'probe_resources', lambda: resource_policy.ResourceSnapshot(
-        available_ram=3 * 1024**3, total_ram=4 * 1024**3, commit_headroom=160 * 1024))
+    snapshot = resource_policy.ResourceSnapshot(available_ram=3 * 1024**3, total_ram=4 * 1024**3, commit_headroom=160 * 1024)
     with pytest.raises(resource_policy.ResourceLimitError) as exc:
         ImageRegistration('ecc', downscale_width=64, defer_warps=True).process([img, img], thread_count=1)
     assert exc.value.admission['required_bytes'] >= img.nbytes

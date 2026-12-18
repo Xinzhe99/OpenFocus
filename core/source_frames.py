@@ -2165,10 +2165,9 @@ def _match_through_table(image, gain, output, should_cancel):
     from core.registration import _warp_thread_budget
     from fusion_methods._openfocus_execution import cancellation_check, run_bands, uses_rows
     from fusion_methods._openfocus_kernels import table_rows
-    table = _exposure_table(gain, image.dtype, image.shape)
-    if image.ndim == 3 and image.flags.c_contiguous and output.flags.c_contiguous and (table == table[:, :1]).all():
-        table = np.ascontiguousarray(table[:, :1])
+    if image.ndim == 3 and image.shape[2] == 3 and not isinstance(gain, tuple) and image.flags.c_contiguous and output.flags.c_contiguous:
         image, output = image.reshape(image.shape[0], -1), output.reshape(output.shape[0], -1)
+    table = _exposure_table(gain, image.dtype, image.shape)
     workers = 1 if uses_rows() else _warp_thread_budget()
     if workers > 1:
         _run_row_bands(image.shape[0], 128, cancellation_check(lambda: _check_resolution_cancel(should_cancel)),

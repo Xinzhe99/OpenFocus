@@ -300,6 +300,18 @@ def _active_row_spans(depth, count, should_cancel):
     return list(zip(row_min.tolist(), row_max.tolist()))
 
 
+def _tile_row_spans(tiles, height):
+    """Conservative ``[row_min, row_max)`` spans from per-tile activity."""
+    hit = tiles.any(axis=1)
+    first = np.argmax(hit, axis=0) * _MERGE_TILE
+    stop = (hit.shape[0] - np.argmax(hit[::-1], axis=0)) * _MERGE_TILE
+    spanned = hit.any(axis=0)
+    spanned[0] = False
+    row_min = np.where(spanned, first, 0)
+    row_max = np.where(spanned, np.minimum(stop, height), height)
+    return list(zip(row_min.tolist(), row_max.tolist()))
+
+
 def _band_frame_resolvable(source):
     """True when ``resolve_region`` can produce a row band without a full-frame decode."""
     from core import openfocus_alignment as _oa
@@ -774,7 +786,10 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         bands, columns = ((side + _MERGE_TILE - 1) // _MERGE_TILE for side in depth.shape)
         tiles = np.zeros((bands, columns, count), dtype=bool) if bands * columns * count <= _MAX_MERGE_MASK_BYTES else None
         active = _active_sources(depth, count, should_cancel, tiles=tiles)
-        spans = _active_row_spans(depth, count, should_cancel)
+        if tiles is not None and depth.dtype == np.uint16:
+            spans = _tile_row_spans(tiles, int(depth.shape[0]))
+        else:
+            spans = _active_row_spans(depth, count, should_cancel)
         source_frames.SOURCE_CACHE.clear()
         if result is None:
             result = create_frame(shape, np.uint16)

@@ -292,7 +292,7 @@ def test_low_memory_preserves_checkpoint_and_current_edits(tmp_path, monkeypatch
     before = doc.working.copy()
     snapshot = resource_policy.ResourceSnapshot(
         total_ram=2 * 1024 ** 3, available_ram=1024 ** 3)
-    monkeypatch.setattr(resource_policy, 'probe_resources', lambda: snapshot)
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
 
     with pytest.raises(resource_policy.ResourceLimitError):
         doc.save_checkpoint(path)

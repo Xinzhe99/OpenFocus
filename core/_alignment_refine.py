@@ -91,9 +91,9 @@ def _gated_fit_grid(h, w, x0, y0, long_side):
     # A fixed 4 px rim lets the acceptance grid straddle the blurred border on
     # large levels; keep the rim proportional there.
     margin = max(_REFINE_RIM, min(h, w) // 16) if long_side > _REFINE_RIM_LONG_SIDE else _REFINE_RIM
-    yy, xx = np.mgrid[margin + stepy // 2:h - margin:stepy, margin + stepx // 2:w - margin:stepx]
-    xx = np.ascontiguousarray(xx, dtype=np.float32).ravel()
-    yy = np.ascontiguousarray(yy, dtype=np.float32).ravel()
+    xs = np.arange(margin + stepx // 2, w - margin, stepx, dtype=np.float32)
+    ys = np.arange(margin + stepy // 2, h - margin, stepy, dtype=np.float32)
+    xx, yy = np.tile(xs, ys.size), np.repeat(ys, xs.size)
     return xx, yy, xx - x0, yy - y0, stepx, stepy
 
 
