@@ -787,7 +787,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     """Fuse ordered sources in mapped, cancellable pyramid passes."""
     import sys
     from core._native import load_native
-    from core.source_frames import without_source_cache_growth
+    from core.source_frames import without_source_cache_growth, without_storing_resolved_frames
     from fusion_methods._openfocus_execution import _current
     from fusion_methods.openfocus_ab import _check_cancel
     from fusion_methods import openfocus_bc as _bc_mod
@@ -884,7 +884,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
 
     def prepare_pyramid_source(_index, frame, cancelled):
         _check_cancel(cancelled)
-        with without_source_cache_growth():
+        with without_source_cache_growth(), without_storing_resolved_frames():
             return _source_codes(frame, img_resize, cancelled)
 
     prepared_iter = _frame_prefetch._iter_prefetched(frames, prepare_pyramid_source, enabled=slots > 0,

@@ -123,8 +123,10 @@ def _finish_depth_output(depth_codes, step, cancel, gpu, device_callback, return
 
 def _resolve_with_warp(frame, warp, should_cancel):
     from core.registration import _deferred_ecc_gpu
-    from core.source_frames import resolve_frame, without_source_cache_growth
-    with without_source_cache_growth():
+    from core.source_frames import (
+        resolve_frame, without_source_cache_growth, without_storing_resolved_frames,
+    )
+    with without_source_cache_growth(), without_storing_resolved_frames():
         token = _deferred_ecc_gpu.set(warp)
         try:
             return resolve_frame(frame, should_cancel=should_cancel)
@@ -756,16 +758,24 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
 
     if gpu is not None and half_resolution:
         from fusion_methods._openfocus_gpu import GpuError, log_fallback
+        streaming_gpu = bool(getattr(getattr(gpu, 'device_ingest', None), 'is_streaming', False))
         try:
             kw = {'live_preview': _live_preview, **({} if preserve_detail else {'preserve_detail': False})}
             accelerated = gpu.full_depth(frames, shape, img_resize, kernel_size, smoothing, feather,
                                          should_cancel, progress_callback, **kw)
         except GpuError as exc:
+            if streaming_gpu:
+                raise
             gpu.failed = True
             log_fallback(exc)
             accelerated = None
         if accelerated is not None:
             return _finish_depth_output(accelerated, step, cancel, gpu, device_callback, return_codes)
+        if streaming_gpu:
+            raise GpuError('OpenFocus B streaming device ingest requires GPU full-depth workspace')
+    elif getattr(getattr(gpu, 'device_ingest', None), 'is_streaming', False):
+        from fusion_methods._openfocus_gpu_base import GpuError
+        raise GpuError('OpenFocus B streaming device ingest requires GPU half-resolution depth')
 
     smooth = _smooth_param(smoothing)
     native = __import__('core._native', fromlist=['load_native']).load_native() if _depth_native_hooks_default() else None

@@ -596,11 +596,13 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             if getattr(device_ingest, 'is_streaming', False):
                 raise
             log_fallback(exc)
+    from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+    require_streaming_device_path(device_ingest, gpu is not None, 'OpenFocus B')
     gpu_state = gpu
     depth_progress = (lambda idx, _tot: progress_callback(idx + 1, total)) if progress_callback is not None else None
     from fusion_methods._openfocus_gpu_dispatch import half_jpeg_depth_eligible
     use_gpu_half_jpeg = gpu is not None and depth_override is None and half_jpeg_depth_eligible(frames, img_resize, False)
-    depth_proxies = (None if use_gpu_half_jpeg else
+    depth_proxies = (None if (use_gpu_half_jpeg or getattr(device_ingest, 'is_streaming', False)) else
                      _depth_proxy_frames(frames, shape, should_cancel, thread_count=thread_count)
                      if (depth_override is None and img_resize is None) else None)
     if depth_proxies is not None:
@@ -634,6 +636,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     is_8bit = all(frame.dtype == np.uint8 for frame in frames)
     active = tiles = result = output = None
     spans = None
+    can_gpu_band = False
     merge_progress = activity_steps
 
     def prepare_merge_source(index, source, cancelled):
@@ -646,12 +649,39 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             else:
                 source_frames.validate_frame_source(source)
             return None
-        with source_frames.without_source_cache_growth():
+        with source_frames.without_source_cache_growth(), source_frames.without_storing_resolved_frames():
             if device_ingest is not None and device_ingest.passthrough and source.dtype in (np.uint8, np.uint16):
-                from core._device_ingest_handoff import raw_source_pixels
+                from core._device_ingest_handoff import (
+                    lanczos_source_row_span, raw_source_pixels, raw_source_pixels_band, raw_source_shape,
+                )
+                if (can_gpu_band and index > 0 and spans is not None
+                        and device_ingest.interpolation == 'lanczos'
+                        and (device_epilogue is None or device_epilogue.base_frame_index != index)):
+                    y0, y1 = spans[index]
+                    if 0 < y1 - y0 < shape[0] * 0.85:
+                        raw_sh = raw_source_shape(source) or source.shape[:2]
+                        src_span = lanczos_source_row_span(
+                            device_ingest.matrix(index), y0, y1, shape[1], raw_sh[0])
+                        if src_span is not None:
+                            src_y0, src_y1 = src_span
+                            pixels = raw_source_pixels_band(source, src_y0, src_y1, should_cancel=cancelled)
+                            if pixels is not None:
+                                return pixels, 256 if pixels.dtype == np.uint8 else 1, (y0, y1, src_y0, int(raw_sh[0]))
                 pixels = raw_source_pixels(source, should_cancel=cancelled)
                 if pixels is not None:
                     return pixels, 256 if pixels.dtype == np.uint8 else 1, None
+            if (can_gpu_band and index > 0 and spans is not None and device_ingest is None
+                    and img_resize is None and source.dtype in (np.uint8, np.uint16)):
+                y0, y1 = spans[index]
+                if 0 < y1 - y0 < shape[0] * 0.85:
+                    pixels = source_frames.resolve_frame(source, should_cancel=cancelled)
+                    if pixels.shape == shape:
+                        sub = pixels[y0:y1]
+                        if (not source_frames.is_direct_rgb_tiff(source)
+                                and not isinstance(getattr(pixels, 'base', None), np.memmap)
+                                and (y1 - y0) * 4 < shape[0] and sub.flags.c_contiguous):
+                            sub = np.array(sub, copy=True, order='C')
+                        return sub, 256 if sub.dtype == np.uint8 else 1, (y0, y1)
             if index and gpu is None and img_resize is None:
                 band = None
                 if spans is not None and source.dtype in (np.uint8, np.uint16):
@@ -702,7 +732,10 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     try:
                         if resident_flag:
                             try:
-                                gpu.resident_frame(frame, index, count, source_scale)
+                                if band is not None:
+                                    gpu.resident_frame_band(frame, index, count, source_scale, band)
+                                else:
+                                    gpu.resident_frame(frame, index, count, source_scale)
                             except GpuError as exc:
                                 return exc
                         elif band is not None:
@@ -753,7 +786,19 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             gpu = None
     if resident:
         try:
+            from fusion_methods._openfocus_gpu import Merge as _GpuMerge
             active = _active_sources(depth, count, should_cancel)
+            can_gpu_band = (
+                img_resize is None and count >= 2
+                and hasattr(gpu, 'resident_frame_band')
+                and 'resident_frame' not in getattr(gpu, '__dict__', {})
+                and getattr(_GpuMerge, 'resident_frame', None) is not None
+                and getattr(type(gpu), 'resident_frame', None) is getattr(_GpuMerge, 'resident_frame', None)
+                and (device_ingest is None or (
+                    device_ingest.passthrough and device_ingest.interpolation == 'lanczos'))
+            )
+            if can_gpu_band:
+                spans = _active_row_spans(depth, count, should_cancel)
             source_frames.SOURCE_CACHE.clear()
             direct_u8 = is_8bit and hasattr(gpu, 'finish_merge_u8')
             device_epi = (
@@ -779,10 +824,14 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         finally:
             gpu.end_merge()
         if failure is not None:
+            if getattr(device_ingest, 'is_streaming', False):
+                raise failure
             gpu.failed = True
             log_fallback(failure)
             gpu = None
     if not resident or failure is not None:
+        if getattr(device_ingest, 'is_streaming', False):
+            raise GpuError('OpenFocus B streaming device ingest requires GPU-resident merge')
         bands, columns = ((side + _MERGE_TILE - 1) // _MERGE_TILE for side in depth.shape)
         tiles = np.zeros((bands, columns, count), dtype=bool) if bands * columns * count <= _MAX_MERGE_MASK_BYTES else None
         active = _active_sources(depth, count, should_cancel, tiles=tiles)
@@ -856,6 +905,8 @@ def openfocus_c_impl(input_source, img_resize=None, thread_count: int = None, bl
                 if device_callback is not None:
                     device_callback(gpu.device_name)
                 return result
+        from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+        require_streaming_device_path(device_ingest, False, 'OpenFocus C')
         from fusion_methods._openfocus_pyramid import fuse_pyramid
         result = fuse_pyramid(frames, shape, img_resize, smoothing * (5.0 / 3.0),
                               should_cancel, progress_callback, focus_callback, live_preview=live_preview)

@@ -22,6 +22,7 @@ from fusion_methods._openfocus_gpu_base import (
     _admit_workspace,
     _check_float_frame,
     _compute_ping_pong,
+    _prepare_gpu_upload,
     _prepare_resized_f32,
     _release_buffers,
     _source_staging_bytes_common,
@@ -35,23 +36,26 @@ from utils.image_utils import fuse_output_dtype
 _DCT_K = r'''
 #pragma OPENCL FP_CONTRACT OFF
 
-static inline uint cv_bgr_to_gray_u8(__global const uchar* src, size_t pos, int C) {
+static inline uint cv_bgr_to_gray_u8(__global const uchar* src, size_t pos, int C, int bgr_rev) {
     if (C == 1) return (uint)src[pos];
     size_t b = pos * (size_t)C;
-    return ((uint)src[b] * 3735u + (uint)src[b + 1] * 19235u + (uint)src[b + 2] * 9798u + 16384u) >> 15;
+    uint c0 = (uint)src[b + ((bgr_rev && C == 3) ? 2 : 0)];
+    uint c1 = (uint)src[b + 1];
+    uint c2 = (uint)src[b + ((bgr_rev && C == 3) ? 0 : 2)];
+    return (c0 * 3735u + c1 * 19235u + c2 * 9798u + 16384u) >> 15;
 }
 
 __kernel void dct_block_var_argmax_u8_b8(
     __global const uchar* src, __global float* max_var, __global int* best_idx,
     const int orig_h, const int orig_w, const int map_h, const int map_w,
-    const int C, const int frame_idx, const int first_frame)
+    const int C, const int bgr_rev, const int frame_idx, const int first_frame)
 {
     int bx = get_group_id(0), by = get_group_id(1);
     if (bx >= map_w || by >= map_h) return;
     int tx = get_local_id(0), ty = get_local_id(1), tid = (ty << 3) | tx;
     int sy = min(by * 8 + ty, orig_h - 1);
     int sx_i = min(bx * 8 + tx, orig_w - 1);
-    uint v = cv_bgr_to_gray_u8(src, (size_t)sy * (size_t)orig_w + (size_t)sx_i, C);
+    uint v = cv_bgr_to_gray_u8(src, (size_t)sy * (size_t)orig_w + (size_t)sx_i, C, bgr_rev);
     __local uint l_sx[64], l_sx2[64];
     l_sx[tid] = v; l_sx2[tid] = v * v;
     barrier(CLK_LOCAL_MEM_FENCE);
@@ -68,10 +72,48 @@ __kernel void dct_block_var_argmax_u8_b8(
     }
 }
 
+__kernel void dct_block_var_argmax_u16_b8(
+    __global const ushort* src, __global float* max_var, __global int* best_idx,
+    const int orig_h, const int orig_w, const int map_h, const int map_w,
+    const int C, const int bgr_rev, const int frame_idx, const int first_frame)
+{
+    int bx = get_group_id(0), by = get_group_id(1);
+    if (bx >= map_w || by >= map_h) return;
+    int tx = get_local_id(0), ty = get_local_id(1), tid = (ty << 3) | tx;
+    int sy = min(by * 8 + ty, orig_h - 1);
+    int sx_i = min(bx * 8 + tx, orig_w - 1);
+    size_t p = (size_t)sy * (size_t)orig_w + (size_t)sx_i;
+    const float kscale = 255.0f / 65535.0f;
+    float v;
+    if (C == 1) {
+        v = (float)src[p] * kscale;
+    } else {
+        size_t b = p * (size_t)C;
+        float c0 = (float)src[b + ((bgr_rev && C == 3) ? 2 : 0)] * kscale;
+        float c1 = (float)src[b + 1] * kscale;
+        float c2 = (float)src[b + ((bgr_rev && C == 3) ? 0 : 2)] * kscale;
+        v = (0.114f * c0 + 0.587f * c1) + 0.299f * c2;
+    }
+    __local float l_sx[64], l_sx2[64];
+    l_sx[tid] = v; l_sx2[tid] = v * v;
+    barrier(CLK_LOCAL_MEM_FENCE);
+    for (int s = 32; s > 1; s >>= 1) {
+        if (tid < s) { l_sx[tid] += l_sx[tid + s]; l_sx2[tid] += l_sx2[tid + s]; }
+        barrier(CLK_LOCAL_MEM_FENCE);
+    }
+    if (tid == 0) {
+        const float inv = 1.0f / 64.0f;
+        float m = (l_sx[0] + l_sx[1]) * inv;
+        float var = (l_sx2[0] + l_sx2[1]) * inv - m * m;
+        size_t pos = (size_t)by * (size_t)map_w + (size_t)bx;
+        if (first_frame || var > max_var[pos]) { max_var[pos] = var; best_idx[pos] = frame_idx; }
+    }
+}
+
 __kernel void dct_block_var_argmax_u8(
     __global const uchar* src, __global float* max_var, __global int* best_idx,
     const int orig_h, const int orig_w, const int map_h, const int map_w,
-    const int block_size, const int C, const int frame_idx, const int first_frame)
+    const int block_size, const int C, const int bgr_rev, const int frame_idx, const int first_frame)
 {
     int bx = get_global_id(0), by = get_global_id(1);
     if (bx >= map_w || by >= map_h) return;
@@ -85,7 +127,7 @@ __kernel void dct_block_var_argmax_u8(
             size_t row = (size_t)(interior ? (y0 + dy) : min(y0 + dy, max_y)) * (size_t)orig_w;
             for (int dx = 0; dx < block_size; ++dx) {
                 int sx_i = interior ? (x0 + dx) : min(x0 + dx, max_x);
-                uint v = cv_bgr_to_gray_u8(src, row + (size_t)sx_i, C);
+                uint v = cv_bgr_to_gray_u8(src, row + (size_t)sx_i, C, bgr_rev);
                 sx += v; sx2 += v * v;
             }
         }
@@ -98,7 +140,7 @@ __kernel void dct_block_var_argmax_u8(
             size_t row = (size_t)min(y0 + dy, max_y) * (size_t)orig_w;
             float row_s = 0.0f, row_s2 = 0.0f;
             for (int dx = 0; dx < block_size; ++dx) {
-                float v = (float)cv_bgr_to_gray_u8(src, row + (size_t)min(x0 + dx, max_x), C);
+                float v = (float)cv_bgr_to_gray_u8(src, row + (size_t)min(x0 + dx, max_x), C, bgr_rev);
                 row_s = row_s + v; row_s2 = row_s2 + v * v;
             }
             col_s = col_s + row_s * inv_side; col_s2 = col_s2 + row_s2 * inv_side;
@@ -114,7 +156,7 @@ __kernel void dct_block_var_argmax_u8(
 __kernel void NAME( \
     __global const SRC_T* src, __global float* max_var, __global int* best_idx, \
     const int orig_h, const int orig_w, const int map_h, const int map_w, \
-    const int block_size, const int C, const int frame_idx, const int first_frame) \
+    const int block_size, const int C, const int bgr_rev, const int frame_idx, const int first_frame) \
 { \
     int bx = get_global_id(0), by = get_global_id(1); \
     if (bx >= map_w || by >= map_h) return; \
@@ -129,9 +171,9 @@ __kernel void NAME( \
             if (C == 1) { SRC_T raw0 = src[p]; v = (CONV_EXPR); } \
             else { \
                 size_t b = p * (size_t)C; \
-                SRC_T raw0 = src[b]; float c0 = (CONV_EXPR); \
-                raw0 = src[b + 1];   float c1 = (CONV_EXPR); \
-                raw0 = src[b + 2];   float c2 = (CONV_EXPR); \
+                SRC_T raw0 = src[b + ((bgr_rev && C == 3) ? 2 : 0)]; float c0 = (CONV_EXPR); \
+                raw0 = src[b + 1];                                    float c1 = (CONV_EXPR); \
+                raw0 = src[b + ((bgr_rev && C == 3) ? 0 : 2)];        float c2 = (CONV_EXPR); \
                 v = (0.114f * c0 + 0.587f * c1) + 0.299f * c2; \
             } \
             row_s = row_s + v; row_s2 = row_s2 + v * v; \
@@ -191,7 +233,7 @@ __kernel void dct_mark_active_i32(
 __kernel void NAME( \
     __global const SRC_T* src, __global const int* final_idx, __global DST_T* out, \
     const int orig_h, const int orig_w, const int map_w, const int block_size, \
-    const int C, const int frame_idx) \
+    const int C, const int bgr_rev, const int frame_idx) \
 { \
     int x = get_global_id(0), y = get_global_id(1); \
     if (x >= orig_w || y >= orig_h) return; \
@@ -203,9 +245,9 @@ __kernel void NAME( \
         out[ob] = v; out[ob + 1] = v; out[ob + 2] = v; \
     } else { \
         size_t ib = p * (size_t)C; \
-        SRC_T raw0 = src[ib]; out[ob] = (CONV_EXPR); \
-        raw0 = src[ib + 1];   out[ob + 1] = (CONV_EXPR); \
-        raw0 = src[ib + 2];   out[ob + 2] = (CONV_EXPR); \
+        SRC_T raw0 = src[ib + ((bgr_rev && C == 3) ? 2 : 0)]; out[ob] = (CONV_EXPR); \
+        raw0 = src[ib + 1];                                    out[ob + 1] = (CONV_EXPR); \
+        raw0 = src[ib + ((bgr_rev && C == 3) ? 0 : 2)];        out[ob + 2] = (CONV_EXPR); \
     } \
 }
 
@@ -216,9 +258,10 @@ DEFINE_COPY_BLOCKS(dct_copy_f32_f32, float, float, raw0)
 '''
 
 _KERNEL_NAMES = (
-    'dct_block_var_argmax_u8_b8', 'dct_block_var_argmax_u8', 'dct_block_var_argmax_u16',
-    'dct_block_var_argmax_f32', 'dct_median_filter_i32', 'dct_mark_active_i32',
-    'dct_copy_u8_u8', 'dct_copy_u8_f32', 'dct_copy_u16_f32', 'dct_copy_f32_f32',
+    'dct_block_var_argmax_u8_b8', 'dct_block_var_argmax_u16_b8', 'dct_block_var_argmax_u8',
+    'dct_block_var_argmax_u16', 'dct_block_var_argmax_f32', 'dct_median_filter_i32',
+    'dct_mark_active_i32', 'dct_copy_u8_u8', 'dct_copy_u8_f32', 'dct_copy_u16_f32',
+    'dct_copy_f32_f32',
 )
 _PROGRAM_CACHE = None
 _CACHE = ModuleProgramCache(globals(), _KERNEL_NAMES, _DCT_K)
@@ -255,6 +298,9 @@ class GpuDct(GpuBase):
         self._init_device(_CACHE, 'OpenCL GPU DCT')
         self._b8_local = _supports_b8_local(self.cl, self.device, self.k['dct_block_var_argmax_u8_b8'])
 
+    def _run(self, kernel, gsize, *args, lsize=None, wait_for=None, pad=True):
+        return super()._run(kernel, gsize, *args, lsize=lsize, wait_for=wait_for, pad=pad)
+
     def fuse(self, frames, block_size, kernel_size, should_cancel=None, progress_callback=None, device_ingest=None):
         kw = {'device_ingest': device_ingest} if device_ingest is not None else {}
         return self._execute_locked(should_cancel, lambda wrap_cb: self._fuse_locked(
@@ -262,7 +308,9 @@ class GpuDct(GpuBase):
 
     def _fuse_locked(self, frames, block_size, kernel_size, should_cancel, progress_callback, device_ingest=None):
         from core import resource_policy
-        from core.source_frames import resolve_frame, without_source_cache_growth
+        from core.source_frames import (
+            resolve_frame, without_source_cache_growth, without_storing_resolved_frames,
+        )
 
         _require_fusion_frames(frames)
         block_size, ksize = max(2, int(block_size)), int(kernel_size) | 1
@@ -309,17 +357,17 @@ class GpuDct(GpuBase):
             if device_path:
                 return prepare_raw_ingest_upload(frames[index], orig_h, orig_w, 'DCT', cancelled)
             _check_cancel(cancelled)
-            with without_source_cache_growth():
+            with without_source_cache_growth(), without_storing_resolved_frames():
                 raw = resolve_frame(frames[index], should_cancel=cancelled)
             _check_cancel(cancelled)
             _check_float_frame(raw)
             if raw.shape[:2] != (orig_h, orig_w):
                 host_src = _prepare_resized_f32(raw, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
-                return host_src, 3, _upload_kind(host_src.dtype)
+                return host_src, 3, _upload_kind(host_src.dtype), 0
             channels, dtype = _validate_and_normalize_dtype(raw, orig_h, orig_w, 'DCT')
-            host_src = np.ascontiguousarray(raw, dtype=dtype)
+            host_src, bgr_rev = _prepare_gpu_upload(raw, dtype)
             del raw
-            return host_src, channels, _upload_kind(dtype)
+            return host_src, channels, _upload_kind(dtype), (1 if bgr_rev else 0)
 
         src_bufs, max_var_buf = (), None
         idx_buf = active_buf = out_buf = uploader = pass1_iter = pass3_iter = None
@@ -336,18 +384,15 @@ class GpuDct(GpuBase):
             max_var_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 4 * n_blocks))
             idx_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, 4 * n_blocks))
             if ping_pong:
-                uploader = _PinnedUploader(self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes)
+                uploader = _PinnedUploader(
+                    self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes,
+                )
 
             use_b8 = (block_size == 8) and bool(getattr(self, '_b8_local', False))
             pass1_iter = _frame_prefetch._iter_prefetched_indices(range(count), prepare_upload, slots=prefetch_slots, item_bytes=src_bytes, should_cancel=should_cancel)
             ring = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn)
             for item in pass1_iter:
-                index, payload = item
-                if device_path:
-                    h_src, ch, kind, bgr_rev = payload
-                else:
-                    h_src, ch, kind = payload
-                    bgr_rev = None
+                index, (h_src, ch, kind, bgr_rev) = item
                 slot, src_buf, wait_upload, upload = ring.begin(index, h_src)
                 in_flight = True
                 if device_path:
@@ -355,14 +400,14 @@ class GpuDct(GpuBase):
                         device_ingest, self.q, src_buf, work_buf, code_buf, h_src,
                         index, orig_h, orig_w, ch, bgr_rev, wait_for=wait_upload)
                     wait_upload = None
-                if use_b8 and kind == 'u8':
-                    last_ev = self._run(self.k['dct_block_var_argmax_u8_b8'], (map_w * 8, map_h * 8), src_buf, max_var_buf,
+                if use_b8 and kind in ('u8', 'u16'):
+                    last_ev = self._run(self.k[f'dct_block_var_argmax_{kind}_b8'], (map_w * 8, map_h * 8), src_buf, max_var_buf,
                                         idx_buf, np.int32(orig_h), np.int32(orig_w), np.int32(map_h), np.int32(map_w),
-                                        np.int32(ch), np.int32(index), np.int32(index == 0), lsize=(8, 8), wait_for=wait_upload)
+                                        np.int32(ch), np.int32(bgr_rev), np.int32(index), np.int32(index == 0), lsize=(8, 8), wait_for=wait_upload)
                 else:
                     last_ev = self._run(self.k[f'dct_block_var_argmax_{kind}'], (map_w, map_h), src_buf, max_var_buf,
                                         idx_buf, np.int32(orig_h), np.int32(orig_w), np.int32(map_h), np.int32(map_w),
-                                        np.int32(block_size), np.int32(ch), np.int32(index), np.int32(index == 0), wait_for=wait_upload)
+                                        np.int32(block_size), np.int32(ch), np.int32(bgr_rev), np.int32(index), np.int32(index == 0), wait_for=wait_upload)
                 if not ring.end(slot, last_ev, (h_src, upload)):
                     in_flight = False
                     del h_src, upload
@@ -416,12 +461,7 @@ class GpuDct(GpuBase):
             pass3_iter = _frame_prefetch._iter_prefetched_indices(active_indices, prepare_upload, slots=pass3_slots, item_bytes=src_bytes, should_cancel=should_cancel)
             ring3, next_progress = _SlotRing(self.cl, self.q, src_bufs, ping_pong, uploader, cancel_fn), 0
             for step_pos, item in enumerate(pass3_iter):
-                index, payload = item
-                if device_path:
-                    h_src, ch, kind, bgr_rev = payload
-                else:
-                    h_src, ch, kind = payload
-                    bgr_rev = None
+                index, (h_src, ch, kind, bgr_rev) = item
                 slot, src_buf, wait_upload, upload = ring3.begin(step_pos, h_src)
                 in_flight = True
                 if device_path:
@@ -432,7 +472,7 @@ class GpuDct(GpuBase):
                 last_ev = self._run(
                     self.k[f"dct_copy_{kind}_{'u8' if is_u8_out else 'f32'}"], (orig_w, orig_h),
                     src_buf, idx_buf, out_buf, np.int32(orig_h), np.int32(orig_w),
-                    np.int32(map_w), np.int32(block_size), np.int32(ch), np.int32(index), wait_for=wait_upload)
+                    np.int32(map_w), np.int32(block_size), np.int32(ch), np.int32(bgr_rev), np.int32(index), wait_for=wait_upload)
                 if not ring3.end(slot, last_ev, (h_src, upload)):
                     in_flight = False
                     del h_src, upload

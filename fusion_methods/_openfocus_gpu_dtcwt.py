@@ -609,6 +609,9 @@ class GpuDtcwt(GpuBase):
     def __init__(self):
         self._init_device(_CACHE, 'OpenCL GPU DTCWT', discover_only=True)
 
+    def _run(self, kernel, gsize, *args, lsize=None, wait_for=None, pad=True):
+        return super()._run(kernel, gsize, *args, lsize=lsize, wait_for=wait_for, pad=pad)
+
     def fuse(self, images, nlevels, should_cancel=None, progress_callback=None, device_ingest=None):
         kw = {'device_ingest': device_ingest} if device_ingest is not None else {}
         return self._execute_locked(
@@ -705,7 +708,9 @@ class GpuDtcwt(GpuBase):
 
     def _fuse_locked(self, images, nlevels, should_cancel, progress_callback, device_ingest=None):
         from core import resource_policy
-        from core.source_frames import resolve_frame, without_source_cache_growth
+        from core.source_frames import (
+            resolve_frame, without_source_cache_growth, without_storing_resolved_frames,
+        )
 
         if not images or len(images) < 2:
             raise ValueError('At least two images are required for fusion.')
@@ -775,7 +780,7 @@ class GpuDtcwt(GpuBase):
             _check_cancel(cancelled)
             if device_path:
                 return prepare_raw_ingest_upload(images[index], orig_h, orig_w, 'DTCWT', cancelled)
-            with without_source_cache_growth():
+            with without_source_cache_growth(), without_storing_resolved_frames():
                 raw = resolve_frame(images[index], should_cancel=cancelled)
             _check_cancel(cancelled)
             _check_float_frame(raw)

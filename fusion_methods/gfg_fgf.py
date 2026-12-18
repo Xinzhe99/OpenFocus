@@ -204,6 +204,8 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
                               device_callback=device_callback, **kw)
         if result is not None:
             return result
+    from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+    require_streaming_device_path(device_ingest, False, 'GFG-FGF')
 
     from core.registration import carry_warp_accelerator
     from core.source_frames import process_frame, resolve_frame, without_source_cache_growth

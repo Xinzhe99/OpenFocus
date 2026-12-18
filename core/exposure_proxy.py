@@ -152,6 +152,8 @@ def _measured_mean(thumbnail: np.ndarray, ops, full_shape, should_cancel,
         if isinstance(mean, tuple):
             mean = tuple(value * (channel_gains[index] if channel_gains else 1.0) * scalar_gain
                          for index, value in enumerate(mean))
+        elif channel_gains is not None:
+            return None
         else:
             mean = mean * scalar_gain
     return mean
@@ -173,9 +175,94 @@ def raw_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: bool
     return None if warped is None else _exposure_mean(warped, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
 
 
+def _direct_tiff_proxy_source(frame: Any):
+    """The root uncompressed RGB TIFF ``SourceFrame`` when geometry-only."""
+    from core.source_frames import SourceFrame
+    if type(frame) is not SourceFrame:
+        return None
+    if (frame.transforms or frame.scale != 1.0 or frame.orientation != 1 or not frame.path or not frame.fingerprint
+            or (frame._rgb_tiff_offset is None and frame._direct_tiff_hint is None)
+            or frame.linear_metadata is not None
+            or len(frame.shape) != 3 or frame.shape[2] != 3
+            or np.dtype(frame.dtype) not in (np.dtype(np.uint8), np.dtype(np.uint16))):
+        return None
+    return frame
+
+
+def unwrap_direct_tiff_exposure_chain(frame: Any) -> Optional[tuple]:
+    """Geometry-only wrapper chain down to a direct RGB TIFF ``SourceFrame``, else ``None``."""
+    from core import raw_proxy
+    return raw_proxy.unwrap_geometry_chain(frame, _direct_tiff_proxy_source)
+
+
+def is_direct_tiff_exposure_proxy(frame: Any) -> bool:
+    """Whether ``direct_tiff_proxy_exposure_mean`` should supply upfront gains for direct RGB TIFFs."""
+    from core import precision
+    if not precision.is_fast():
+        return False
+    chain = unwrap_direct_tiff_exposure_chain(frame)
+    return (chain is not None
+            and max(int(chain[0].shape[0]), int(chain[0].shape[1])) >= _PROXY_MIN_EDGE)
+
+
+def estimate_direct_tiff_proxy_bytes(frame: Any) -> int:
+    """Transient workspace for one strided 1/8 direct-TIFF mmap exposure measurement."""
+    chain = unwrap_direct_tiff_exposure_chain(frame)
+    if chain is None:
+        return 0
+    source = chain[0]
+    thumb_h = max(1, (int(source.shape[0]) + (1 << _REDUCTION_SHIFT) - 1) >> _REDUCTION_SHIFT)
+    thumb_w = max(1, (int(source.shape[1]) + (1 << _REDUCTION_SHIFT) - 1) >> _REDUCTION_SHIFT)
+    return thumb_h * thumb_w * 3 * int(np.dtype(source.dtype).itemsize) * 2 + 1024 * 1024
+
+
+def direct_tiff_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: bool = False,
+                                    match_rgb: bool = False):
+    """Exposure mean of a direct RGB TIFF via a strided 1/8 mmap view (zero full-frame copy)."""
+    from core import precision
+    from core._fast_header_scan import open_direct_rgb_tiff_mmap
+    from core.registration import _check_cancel
+    if not precision.is_fast() or isinstance(frame, np.ndarray):
+        return None
+    chain = unwrap_direct_tiff_exposure_chain(frame)
+    if chain is None:
+        return None
+    source, ops = chain
+    if max(int(source.shape[0]), int(source.shape[1])) < _PROXY_MIN_EDGE:
+        return None
+    _check_cancel(should_cancel)
+    try:
+        source.validate_source()
+        mapped = open_direct_rgb_tiff_mmap(source)
+    except OSError:
+        return None
+    if mapped is None:
+        return None
+    arr, closer = mapped
+    try:
+        _check_cancel(should_cancel)
+        step = 1 << _REDUCTION_SHIFT
+        thumbnail = np.ascontiguousarray(arr[::step, ::step, ::-1])
+    finally:
+        arr = None
+        closer()
+    _check_cancel(should_cancel)
+    if not thumbnail.size:
+        return None
+    if any(kind not in ('crop', 'exposure') for kind, _payload, _shape in ops):
+        from core import raw_proxy
+        from utils.image_utils import _exposure_mean
+        warped = raw_proxy.apply_proxy_geometry_ops(thumbnail, source.shape, ops, should_cancel=should_cancel)
+        del thumbnail
+        return None if warped is None else _exposure_mean(
+            warped, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+    return _measured_mean(thumbnail, ops, source.shape, should_cancel,
+                          normalize_uint16=normalize_uint16, match_rgb=match_rgb)
+
+
 def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: bool = False,
                              match_rgb: bool = False):
-    """Exposure mean of ``frame`` from a 1/8 JPEG thumbnail; ``None`` when the proxy cannot serve it.
+    """Exposure mean of ``frame`` from a 1/8 JPEG or direct-TIFF proxy; ``None`` when unavailable.
 
     Callers must have already resolved in-memory, scope-cached, and source-cached
     pixels; this helper never decodes a frame that is already resident. A
@@ -187,7 +274,8 @@ def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: boo
         return None
     chain = unwrap_jpeg_exposure_chain(frame)
     if chain is None:
-        return None
+        return direct_tiff_proxy_exposure_mean(
+            frame, should_cancel, normalize_uint16=normalize_uint16, match_rgb=match_rgb)
     source, ops = chain
     if max(int(source.shape[0]), int(source.shape[1])) < _PROXY_MIN_EDGE:
         return None
@@ -208,13 +296,27 @@ def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: boo
                           normalize_uint16=normalize_uint16, match_rgb=match_rgb)
 
 
+def is_fast_exposure_proxy(frame: Any) -> bool:
+    """Whether ``frame`` has a lightweight 1/8 JPEG or direct-TIFF exposure proxy."""
+    return is_jpeg_exposure_proxy(frame) or is_direct_tiff_exposure_proxy(frame)
+
+
+def estimate_fast_proxy_bytes(frame: Any, *, match_rgb: bool = False) -> int:
+    """Transient workspace bytes for a JPEG or direct-TIFF exposure proxy, or 0."""
+    if is_jpeg_exposure_proxy(frame):
+        return estimate_proxy_decode_bytes(frame, match_rgb=match_rgb)
+    if is_direct_tiff_exposure_proxy(frame):
+        return estimate_direct_tiff_proxy_bytes(frame)
+    return 0
+
+
 def fast_jpeg_exposure_frames(input_source, gains_fn, should_cancel, *,
                               reference_index, thread_count, retain_aligned_pixels):
-    """Apply explicit 1/8-JPEG proxy exposure gains so GPU ingest stays enabled."""
+    """Apply explicit 1/8-JPEG or direct-TIFF proxy exposure gains so GPU ingest stays enabled."""
     from dataclasses import replace
     from core import precision, source_frames
     if not (precision.is_fast() and isinstance(input_source, list) and input_source
-            and all(is_jpeg_exposure_proxy(f) for f in input_source)):
+            and all(is_jpeg_exposure_proxy(f) or is_direct_tiff_exposure_proxy(f) for f in input_source)):
         return None
     gains = gains_fn(input_source, should_cancel, reference_index=reference_index,
                      normalize_uint16=True, thread_count=thread_count)

@@ -179,7 +179,8 @@ def test_lanczos_fused_merge_matches_three_step_pipeline(chain, dtype, u16_depth
     # Reference: three-step ingest -> pack -> depth-gated macro merge.
     event = chain.ingest_to_device_buffer(chain.q, src, work, src_shape=image.shape,
                                           dst_shape=(height, width), src_dtype=dtype,
-                                          matrix=matrix, gain=gain, interpolation='lanczos')
+                                          matrix=matrix, gain=gain, interpolation='lanczos',
+                                          reverse_gain=reverse)
     chain.pack_to_codes(chain.q, work, codes, pixels=pixels, channels=channels,
                         dtype=dtype, reverse=reverse, wait_for=[event])
     _, _, _, kernels = _get_or_build_merge_program(cl, chain.device)

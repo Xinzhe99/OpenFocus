@@ -137,6 +137,8 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                               device_callback=device_callback, **kw)
         if result is not None:
             return result
+    from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+    require_streaming_device_path(device_ingest, False, 'Guided Filter')
 
     from core.registration import carry_warp_accelerator
     from core.source_frames import resolve_frame, without_source_cache_growth

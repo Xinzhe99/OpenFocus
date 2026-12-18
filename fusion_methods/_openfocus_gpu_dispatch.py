@@ -76,3 +76,57 @@ def half_jpeg_depth_eligible(frames, img_resize, preserve_detail: bool) -> bool:
         return False
     from fusion_methods.openfocus_depth import _half_jpeg_pass_eligible
     return all(_half_jpeg_pass_eligible(frame) for frame in frames)
+
+
+def gf_prepare_run(gpu, frames, height, width, img_resize, label, should_cancel, progress_callback,
+                   need_fn, largest_fn):
+    """Compute GF/GFG staging, admit workspace & ping-pong, and emit initial progress."""
+    import numpy as np
+    from fusion_methods import _openfocus_gpu as _ogpu
+    from fusion_methods import _openfocus_gpu_base as _base
+    from fusion_methods.openfocus_ab import _check_cancel
+    from utils.image_utils import fuse_output_dtype
+
+    shape, n, count = (height, width, 3), height * width, len(frames)
+    total_steps = count * 2
+    if progress_callback is not None:
+        progress_callback(0, total_steps)
+    _check_cancel(should_cancel)
+    out_dtype = fuse_output_dtype(frames)
+    is_u8_out = out_dtype == np.uint8
+    out_itemsize = 1 if is_u8_out else 4
+    out_bytes = n * 3 * out_itemsize
+    readback_bytes = min(max(3 * out_itemsize, out_bytes), _base._READBACK_BUFFER_BYTES)
+    snapshot, host_budget, source_peak, src_bytes, staging = _ogpu._gf_host_staging(
+        frames, shape, img_resize, out_bytes, readback_bytes, label, should_cancel,
+    )
+    need = need_fn(n, src_bytes, readback_bytes)
+    limit, _ = _base._admit_workspace(gpu.device, snapshot, host_budget, staging, need,
+                                      largest_fn(n, src_bytes, readback_bytes), label)
+    _, prefetch_slots, ping_pong = _base._compute_ping_pong(
+        gpu.device, count, need, src_bytes, limit, host_budget, staging, source_peak,
+    )
+    return (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
+            readback_bytes, src_bytes, prefetch_slots, ping_pong)
+
+
+def gf_readback_output(gpu, shape, n, out_dtype, out_itemsize, readback_bytes,
+                       kern, run_fn, acc_buf, should_cancel, progress_callback, total_steps):
+    """Read back normalized GF/GFG output in bounded chunks and finalize progress."""
+    import numpy as np
+    from fusion_methods._openfocus_gpu_base import _readback_chunks, _release_buffers
+    from fusion_methods.openfocus_ab import _check_cancel
+
+    _check_cancel(should_cancel)
+    out = np.empty(shape, dtype=out_dtype)
+    dst_buf = gpu.cl.Buffer(gpu.ctx, gpu.mf.WRITE_ONLY, readback_bytes)
+    try:
+        chunk_pixels = max(1, readback_bytes // (3 * out_itemsize))
+        _readback_chunks(gpu.cl, gpu.q, dst_buf, out.reshape(n, 3), n, chunk_pixels,
+                         kern, run_fn, acc_buf, should_cancel)
+    finally:
+        _release_buffers(dst_buf)
+    if progress_callback is not None:
+        progress_callback(total_steps, total_steps)
+    _check_cancel(should_cancel)
+    return out

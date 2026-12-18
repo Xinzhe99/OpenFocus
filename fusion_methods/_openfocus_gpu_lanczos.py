@@ -20,7 +20,7 @@ __kernel void k_opencl_ingest_lanczos4_$tag(
         __global const $pixel *src, __global float *dst,
         double a, double b, double c, double d, double e, double f,
         double g, double h, double i, __global const $coeff *weights,
-        float g0, float g1, float g2, int src_h, int src_w, int channels,
+        float g0, float g1, float g2, float g3, int src_h, int src_w, int channels,
         int dst_h, int dst_w, float hi) {
     int x = get_global_id(0), y = get_global_id(1);
     if (x >= dst_w || y >= dst_h) return;
@@ -81,31 +81,20 @@ __kernel void k_opencl_ingest_lanczos4_$tag(
             }
         }
         float value = (float)($rounded);
-        float gain = ch == 0 ? g0 : ch == 1 ? g1 : ch == 2 ? g2 : 1.0f;
+        float gain = ch == 0 ? g0 : ch == 1 ? g1 : ch == 2 ? g2 : g3;
         dst[((size_t)y * dst_w + x) * channels + ch] = clamp(value * gain, 0.0f, hi);
     }
 }
 ''')
-_MERGE_BODY = Template('''
-__kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
-        __global ushort *acc, __global const $pixel *src, __global const $depth_t *depth,
+_GRAY_BODY = Template('''
+__kernel void k_opencl_ingest_lanczos4_gray_$tag(
+        __global const $pixel *src, __global ushort *dst,
         double a, double b, double c, double d, double e, double f,
         double g, double h, double i, __global const $coeff *weights,
         float g0, float g1, float g2, int src_h, int src_w, int channels,
-        int dst_h, int dst_w, int step, int index, int scale, int reverse) {
+        int dst_h, int dst_w, int scale) {
     int x = get_global_id(0), y = get_global_id(1);
     if (x >= dst_w || y >= dst_h) return;
-    size_t pixel = (size_t)y * dst_w + x;
-    long dcode = (long)depth[pixel];
-    if ($check_bounds && (dcode < 0 || dcode > 131070)) return;
-    long delta = dcode - (long)step * index;
-    int weight = 1024;
-    if (delta >= 0) { if (delta > step) return; }
-    else {
-        if (delta <= -step) return;
-        weight = 1024 - (int)(((-delta) << 10) / step);
-        if (weight <= 0) return;
-    }
     int dx = dst_h >= 16 ? (x & 63) : x % (1024 / dst_h);
     int x0 = x - dx;
     double dscale = 32.0 / (((g * x0 + h * y) + i) + g * dx);
@@ -115,6 +104,7 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
     int sx = (qx >> 5) - 3, sy = (qy >> 5) - 3;
     __global const $coeff *coeffs = weights + (((qy & 31) * 32 + (qx & 31)) * 64);
     int inside = sx >= 0 && sx + 7 < src_w && sy >= 0 && sy + 7 < src_h;
+    size_t dst_p = (size_t)y * dst_w + x;
     if (channels == 3) {
         $acc s0 = $zero, s1 = $zero, s2 = $zero;
         if (inside) {
@@ -150,23 +140,15 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
         float n0 = clamp((float)($rounded0) * g0, 0.0f, 1.0f);
         float n1 = clamp((float)($rounded1) * g1, 0.0f, 1.0f);
         float n2 = clamp((float)($rounded2) * g2, 0.0f, 1.0f);
-        int v0 = (int)($pixel)clamp(rint((reverse ? n2 : n0) * $maxv), 0.0f, $maxv) * scale;
-        int v1 = (int)($pixel)clamp(rint(n1 * $maxv), 0.0f, $maxv) * scale;
-        int v2 = (int)($pixel)clamp(rint((reverse ? n0 : n2) * $maxv), 0.0f, $maxv) * scale;
-        size_t base = pixel * 3;
-        if (weight == 1024) {
-            acc[base + 0] = (ushort)v0;
-            acc[base + 1] = (ushort)v1;
-            acc[base + 2] = (ushort)v2;
-        } else {
-            int invw = 1024 - weight;
-            acc[base + 0] = (ushort)(((int)acc[base + 0] * invw + v0 * weight) >> 10);
-            acc[base + 1] = (ushort)(((int)acc[base + 1] * invw + v1 * weight) >> 10);
-            acc[base + 2] = (ushort)(((int)acc[base + 2] * invw + v2 * weight) >> 10);
-        }
+        ulong p0 = (ulong)($pixel)clamp(rint(n0 * $maxv), 0.0f, $maxv);
+        ulong p1 = (ulong)($pixel)clamp(rint(n1 * $maxv), 0.0f, $maxv);
+        ulong p2 = (ulong)($pixel)clamp(rint(n2 * $maxv), 0.0f, $maxv);
+        dst[dst_p] = (ushort)(((p0 + p1 + p2) * (ulong)scale * 85ul) >> 8);
         return;
     }
-    for (int ch = 0; ch < channels; ++ch) {
+    int use_ch = channels >= 3 ? 3 : channels;
+    ulong total = 0;
+    for (int ch = 0; ch < use_ch; ++ch) {
         $acc sum = $zero;
         if (inside) {
             __global const $pixel *row = src + ((size_t)sy * src_w + sx) * channels + ch;
@@ -188,7 +170,206 @@ __kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
                 }
             }
         }
-        float gain = ch == 0 ? g0 : ch == 1 ? g1 : ch == 2 ? g2 : 1.0f;
+        float gain = ch == 0 ? g0 : ch == 1 ? g1 : g2;
+        float norm = clamp((float)($rounded) * gain, 0.0f, 1.0f);
+        total += (ulong)($pixel)clamp(rint(norm * $maxv), 0.0f, $maxv);
+    }
+    if (channels == 1) dst[dst_p] = (ushort)(total * (ulong)scale);
+    else if (channels >= 3) dst[dst_p] = (ushort)((total * (ulong)scale * 85ul) >> 8);
+    else dst[dst_p] = (ushort)((total / 3ul) * (ulong)scale);
+}
+''')
+_IDENTITY_GRAY_BODY = Template('''
+__kernel void k_opencl_ingest_identity_gray_$tag(
+        __global const $pixel *src, __global ushort *dst,
+        float g0, float g1, float g2, int channels, ulong n_pixels, int scale) {
+    size_t p = get_global_id(0);
+    if (p >= (size_t)n_pixels) return;
+    if (channels == 3) {
+        size_t base = p * 3;
+        float n0 = clamp((float)src[base + 0] * g0, 0.0f, 1.0f);
+        float n1 = clamp((float)src[base + 1] * g1, 0.0f, 1.0f);
+        float n2 = clamp((float)src[base + 2] * g2, 0.0f, 1.0f);
+        ulong p0 = (ulong)($pixel)clamp(rint(n0 * $maxv), 0.0f, $maxv);
+        ulong p1 = (ulong)($pixel)clamp(rint(n1 * $maxv), 0.0f, $maxv);
+        ulong p2 = (ulong)($pixel)clamp(rint(n2 * $maxv), 0.0f, $maxv);
+        dst[p] = (ushort)(((p0 + p1 + p2) * (ulong)scale * 85ul) >> 8);
+        return;
+    }
+    int use_ch = channels >= 3 ? 3 : channels;
+    ulong total = 0;
+    size_t base = p * (size_t)channels;
+    for (int ch = 0; ch < use_ch; ++ch) {
+        float gain = ch == 0 ? g0 : ch == 1 ? g1 : g2;
+        float norm = clamp((float)src[base + ch] * gain, 0.0f, 1.0f);
+        total += (ulong)($pixel)clamp(rint(norm * $maxv), 0.0f, $maxv);
+    }
+    if (channels == 1) dst[p] = (ushort)(total * (ulong)scale);
+    else if (channels >= 3) dst[p] = (ushort)((total * (ulong)scale * 85ul) >> 8);
+    else dst[p] = (ushort)((total / 3ul) * (ulong)scale);
+}
+''')
+_IDENTITY_MERGE_BODY = Template('''
+__kernel void k_opencl_merge_identity_${tag}_${dtag}(
+        __global ushort *acc, __global const $pixel *src, __global const $depth_t *depth,
+        float g0, float g1, float g2, int channels, int dst_w, int step, int index,
+        int scale, int reverse, int dst_y_off, int band_h, int src_y_off) {
+    int x = get_global_id(0), yl = get_global_id(1);
+    if (x >= dst_w || yl >= band_h) return;
+    int y = yl + dst_y_off;
+    size_t pixel = (size_t)y * (size_t)dst_w + (size_t)x;
+    int weight = 1024;
+    if (index != 0) {
+        long dcode = (long)depth[pixel];
+        if ($check_bounds && (dcode < 0 || dcode > 131070)) return;
+        long delta = dcode - (long)step * index;
+        if (delta >= 0) { if (delta > step) return; }
+        else {
+            if (delta <= -step) return;
+            weight = 1024 - (int)(((-delta) << 10) / step);
+            if (weight <= 0) return;
+        }
+    }
+    size_t src_px = (size_t)(y - src_y_off) * (size_t)dst_w + (size_t)x;
+    if (channels == 3) {
+        size_t sb = src_px * 3;
+        float n0 = clamp((float)src[sb + 0] * g0, 0.0f, 1.0f);
+        float n1 = clamp((float)src[sb + 1] * g1, 0.0f, 1.0f);
+        float n2 = clamp((float)src[sb + 2] * g2, 0.0f, 1.0f);
+        int v0 = (int)($pixel)clamp(rint((reverse ? n2 : n0) * $maxv), 0.0f, $maxv) * scale;
+        int v1 = (int)($pixel)clamp(rint(n1 * $maxv), 0.0f, $maxv) * scale;
+        int v2 = (int)($pixel)clamp(rint((reverse ? n0 : n2) * $maxv), 0.0f, $maxv) * scale;
+        size_t base = pixel * 3;
+        if (weight == 1024) {
+            acc[base + 0] = (ushort)v0;
+            acc[base + 1] = (ushort)v1;
+            acc[base + 2] = (ushort)v2;
+        } else {
+            int invw = 1024 - weight;
+            acc[base + 0] = (ushort)(((int)acc[base + 0] * invw + v0 * weight) >> 10);
+            acc[base + 1] = (ushort)(((int)acc[base + 1] * invw + v1 * weight) >> 10);
+            acc[base + 2] = (ushort)(((int)acc[base + 2] * invw + v2 * weight) >> 10);
+        }
+        return;
+    }
+    for (int ch = 0; ch < channels; ++ch) {
+        float gain = ch == 0 ? g0 : ch == 1 ? g1 : ch == 2 ? g2 : (1.0f / $maxv);
+        float norm = clamp((float)src[src_px * (size_t)channels + ch] * gain, 0.0f, 1.0f);
+        int value = (int)($pixel)clamp(rint(norm * $maxv), 0.0f, $maxv) * scale;
+        size_t k = pixel * (size_t)channels + ch;
+        acc[k] = (weight == 1024) ? (ushort)value
+                                  : (ushort)(((int)acc[k] * (1024 - weight) + value * weight) >> 10);
+    }
+}
+''')
+_MERGE_BODY = Template('''
+__kernel void k_opencl_merge_lanczos4_${tag}_${dtag}(
+        __global ushort *acc, __global const $pixel *src, __global const $depth_t *depth,
+        double a, double b, double c, double d, double e, double f,
+        double g, double h, double i, __global const $coeff *weights,
+        float g0, float g1, float g2, int src_full_h, int src_w, int channels,
+        int dst_full_h, int dst_w, int step, int index, int scale, int reverse,
+        int dst_y_off, int band_h, int src_y_off, int src_band_h) {
+    int x = get_global_id(0), yl = get_global_id(1);
+    if (x >= dst_w || yl >= band_h) return;
+    int y = yl + dst_y_off;
+    size_t pixel = (size_t)y * dst_w + x;
+    int weight = 1024;
+    if (index != 0) {
+        long dcode = (long)depth[pixel];
+        if ($check_bounds && (dcode < 0 || dcode > 131070)) return;
+        long delta = dcode - (long)step * index;
+        if (delta >= 0) { if (delta > step) return; }
+        else {
+            if (delta <= -step) return;
+            weight = 1024 - (int)(((-delta) << 10) / step);
+            if (weight <= 0) return;
+        }
+    }
+    int dx = dst_full_h >= 16 ? (x & 63) : x % (1024 / dst_full_h);
+    int x0 = x - dx;
+    double dscale = 32.0 / (((g * x0 + h * y) + i) + g * dx);
+    double fx = (((a * x0 + b * y) + c) + a * dx) * dscale;
+    double fy = (((d * x0 + e * y) + f) + d * dx) * dscale;
+    int qx = convert_int_rte(fx), qy = convert_int_rte(fy);
+    int sx = (qx >> 5) - 3, sy = (qy >> 5) - 3;
+    __global const $coeff *coeffs = weights + (((qy & 31) * 32 + (qx & 31)) * 64);
+    int src_y_end = src_y_off + src_band_h;
+    int inside = sx >= 0 && sx + 7 < src_w && sy >= src_y_off && sy + 7 < src_y_end && sy >= 0 && sy + 7 < src_full_h;
+    if (channels == 3) {
+        $acc s0 = $zero, s1 = $zero, s2 = $zero;
+        if (inside) {
+            __global const $pixel *row = src + ((size_t)(sy - src_y_off) * src_w + sx) * 3;
+            size_t row_step = (size_t)src_w * 3;
+            for (int j = 0; j < 8; ++j, row += row_step) {
+                __global const $coeff *w = coeffs + j * 8;
+                $coeff w0 = w[0];
+                $acc r0 = row[0] * w0, r1 = row[1] * w0, r2 = row[2] * w0;
+                for (int k = 1; k < 8; ++k) {
+                    $coeff wk = w[k];
+                    __global const $pixel *p = row + k * 3;
+                    r0 += p[0] * wk;
+                    r1 += p[1] * wk;
+                    r2 += p[2] * wk;
+                }
+                s0 += r0; s1 += r1; s2 += r2;
+            }
+        } else {
+            for (int j = 0; j < 8; ++j) {
+                int yy = sy + j;
+                if (yy < 0 || yy >= src_full_h || yy < src_y_off || yy >= src_y_end) continue;
+                __global const $pixel *row = src + (size_t)(yy - src_y_off) * src_w * 3;
+                for (int k = 0; k < 8; ++k) {
+                    int xx = sx + k;
+                    if (xx < 0 || xx >= src_w) continue;
+                    $coeff wk = coeffs[j * 8 + k];
+                    __global const $pixel *p = row + (size_t)xx * 3;
+                    s0 += p[0] * wk; s1 += p[1] * wk; s2 += p[2] * wk;
+                }
+            }
+        }
+        float n0 = clamp((float)($rounded0) * g0, 0.0f, 1.0f);
+        float n1 = clamp((float)($rounded1) * g1, 0.0f, 1.0f);
+        float n2 = clamp((float)($rounded2) * g2, 0.0f, 1.0f);
+        int v0 = (int)($pixel)clamp(rint((reverse ? n2 : n0) * $maxv), 0.0f, $maxv) * scale;
+        int v1 = (int)($pixel)clamp(rint(n1 * $maxv), 0.0f, $maxv) * scale;
+        int v2 = (int)($pixel)clamp(rint((reverse ? n0 : n2) * $maxv), 0.0f, $maxv) * scale;
+        size_t base = pixel * 3;
+        if (weight == 1024) {
+            acc[base + 0] = (ushort)v0;
+            acc[base + 1] = (ushort)v1;
+            acc[base + 2] = (ushort)v2;
+        } else {
+            int invw = 1024 - weight;
+            acc[base + 0] = (ushort)(((int)acc[base + 0] * invw + v0 * weight) >> 10);
+            acc[base + 1] = (ushort)(((int)acc[base + 1] * invw + v1 * weight) >> 10);
+            acc[base + 2] = (ushort)(((int)acc[base + 2] * invw + v2 * weight) >> 10);
+        }
+        return;
+    }
+    for (int ch = 0; ch < channels; ++ch) {
+        $acc sum = $zero;
+        if (inside) {
+            __global const $pixel *row = src + ((size_t)(sy - src_y_off) * src_w + sx) * channels + ch;
+            for (int j = 0; j < 8; ++j, row += (size_t)src_w * channels) {
+                __global const $coeff *w = coeffs + j * 8;
+                $acc r = row[0] * w[0];
+                for (int k = 1; k < 8; ++k) r += row[k * channels] * w[k];
+                sum += r;
+            }
+        } else {
+            for (int j = 0; j < 8; ++j) {
+                int yy = sy + j;
+                if (yy < 0 || yy >= src_full_h || yy < src_y_off || yy >= src_y_end) continue;
+                __global const $pixel *row = src + (size_t)(yy - src_y_off) * src_w * channels + ch;
+                for (int k = 0; k < 8; ++k) {
+                    int xx = sx + k;
+                    if (xx < 0 || xx >= src_w) continue;
+                    sum += row[xx * channels] * coeffs[j * 8 + k];
+                }
+            }
+        }
+        float gain = ch == 0 ? g0 : ch == 1 ? g1 : ch == 2 ? g2 : (1.0f / $maxv);
         float norm = clamp((float)($rounded) * gain, 0.0f, 1.0f);
         int value = (int)($pixel)clamp(rint(norm * $maxv), 0.0f, $maxv) * scale;
         size_t k = pixel * channels + ch;
@@ -208,6 +389,12 @@ _U16_SUB = dict(tag='u16', pixel='ushort', coeff='float', acc='float', zero='0.0
 _SOURCE = (
     '#pragma OPENCL EXTENSION cl_khr_fp64 : enable\n#pragma OPENCL FP_CONTRACT OFF\n'
     + _BODY.substitute(**_U8_SUB) + _BODY.substitute(**_U16_SUB)
+    + _GRAY_BODY.substitute(**_U8_SUB) + _GRAY_BODY.substitute(**_U16_SUB)
+    + _IDENTITY_GRAY_BODY.substitute(**_U8_SUB) + _IDENTITY_GRAY_BODY.substitute(**_U16_SUB)
+    + _IDENTITY_MERGE_BODY.substitute(**_U8_SUB, dtag='u16', depth_t='ushort', check_bounds='0')
+    + _IDENTITY_MERGE_BODY.substitute(**_U8_SUB, dtag='i64', depth_t='long', check_bounds='1')
+    + _IDENTITY_MERGE_BODY.substitute(**_U16_SUB, dtag='u16', depth_t='ushort', check_bounds='0')
+    + _IDENTITY_MERGE_BODY.substitute(**_U16_SUB, dtag='i64', depth_t='long', check_bounds='1')
     + _MERGE_BODY.substitute(**_U8_SUB, dtag='u16', depth_t='ushort', check_bounds='0')
     + _MERGE_BODY.substitute(**_U8_SUB, dtag='i64', depth_t='long', check_bounds='1')
     + _MERGE_BODY.substitute(**_U16_SUB, dtag='u16', depth_t='ushort', check_bounds='0')
@@ -231,7 +418,10 @@ class _Resources:
     program: object = None
     verified: bool = False
     kernels: tuple = ()
+    gray_kernels: tuple = ()
+    identity_gray_kernels: tuple = ()
     merge_kernels: tuple = ()
+    identity_merge_kernels: tuple = ()
 
 
 _lock = Lock()
@@ -264,8 +454,14 @@ def _program(cl, device, context, verify):
             raise GpuError('OpenCL Lanczos4 requires fp64 and round-to-nearest')
         program = _build_cached_program(cl, device, context, _SOURCE)
         entry.kernels = tuple(cl.Kernel(program, f'k_opencl_ingest_lanczos4_{tag}') for tag in ('u8', 'u16'))
+        entry.gray_kernels = tuple(cl.Kernel(program, f'k_opencl_ingest_lanczos4_gray_{tag}') for tag in ('u8', 'u16'))
+        entry.identity_gray_kernels = tuple(cl.Kernel(program, f'k_opencl_ingest_identity_gray_{tag}') for tag in ('u8', 'u16'))
         entry.merge_kernels = tuple(
             tuple(cl.Kernel(program, f'k_opencl_merge_lanczos4_{tag}_{dtag}') for dtag in ('u16', 'i64'))
+            for tag in ('u8', 'u16')
+        )
+        entry.identity_merge_kernels = tuple(
+            tuple(cl.Kernel(program, f'k_opencl_merge_identity_{tag}_{dtag}') for dtag in ('u16', 'i64'))
             for tag in ('u8', 'u16')
         )
         entry.program = program
@@ -285,7 +481,7 @@ def lanczos_program(cl, device, context, *, verify: bool = True):
 def _enqueue(kernel, queue, src, dst, matrix, weights, gain, src_shape, dst_shape, hi, wait_for=None):
     height, width = dst_shape
     return _enqueue_kernel(kernel, queue, (width, height), None, src, dst, *matrix.flat, weights,
-                           *gain[:3], *map(np.int32, src_shape), np.int32(height), np.int32(width),
+                           *gain[:4], *map(np.int32, src_shape), np.int32(height), np.int32(width),
                            np.float32(hi), wait_for=wait_for, pad=True)
 
 
@@ -315,16 +511,54 @@ def run_lanczos_ingest(chain, queue, src_dev_buf, dst_dev_buf, *, src_shape, dst
                         src_shape, dst_shape, hi, wait_for)
 
 
+def run_lanczos_depth_gray(chain, queue, src_dev_buf, gray_dev_buf, *, src_shape, dst_shape,
+                           src_dtype, matrix, gain=None, scale: int = 1, reverse: bool = False,
+                           wait_for=None):
+    """Fused Lanczos4 warp + exposure gain + pack + OpenFocus B gray16 in one kernel."""
+    from fusion_methods._openfocus_gpu_post import _gain_vector, _is_identity_matrix
+
+    dtype = np.dtype(src_dtype)
+    if dtype not in (np.uint8, np.uint16) or not 1 <= src_shape[2] <= 4:
+        return None
+    inverse = np.asarray(matrix, np.float64)
+    if inverse.size != 9:
+        return None
+    t_idx = dtype.itemsize - 1
+    peak = float(np.iinfo(dtype).max)
+    gain_vec = _gain_vector(gain, reverse=bool(reverse and src_shape[2] == 3)) / np.float32(peak)
+    height, width = int(dst_shape[0]), int(dst_shape[1])
+    use_identity = (int(src_shape[0]) == height and int(src_shape[1]) == width and _is_identity_matrix(inverse))
+    with _lock:
+        entry = _program(chain.cl, chain.device, chain.ctx, True)
+        if use_identity:
+            n_pixels = height * width
+            event = _enqueue_kernel(
+                entry.identity_gray_kernels[t_idx], queue if queue is not None else chain.q,
+                (n_pixels,), None, src_dev_buf, gray_dev_buf, *gain_vec[:3],
+                np.int32(src_shape[2]), np.uint64(n_pixels), np.int32(scale),
+                wait_for=wait_for, pad=True,
+            )
+        else:
+            event = _enqueue_kernel(
+                entry.gray_kernels[t_idx], queue if queue is not None else chain.q,
+                (width, height), None, src_dev_buf, gray_dev_buf, *inverse.flat,
+                entry.weights[t_idx], *gain_vec[:3], *map(np.int32, src_shape),
+                np.int32(height), np.int32(width), np.int32(scale), wait_for=wait_for, pad=True,
+            )
+    return event
+
+
 def try_lanczos_merge(ingest, queue, acc_buf, src_buf, depth_buf, *, u16_depth,
-                      src_shape, dst_shape, src_dtype, index, step, scale, reverse, wait_for=None):
+                      src_shape, dst_shape, src_dtype, index, step, scale, reverse, wait_for=None,
+                      dst_y_off: int = 0, band_h=None, src_y_off: int = 0, src_full_h=None):
     """Run depth-gated fused Lanczos4 merge when eligible, else return None."""
-    if index <= 0 or ingest.interpolation != 'lanczos':
+    if index < 0 or ingest.interpolation != 'lanczos':
         return None
     matrix = ingest.matrix(index)
     dtype = np.dtype(src_dtype)
     if matrix is None or dtype not in (np.uint8, np.uint16) or not 1 <= src_shape[2] <= 4:
         return None
-    from fusion_methods._openfocus_gpu_post import _gain_vector
+    from fusion_methods._openfocus_gpu_post import _gain_vector, _is_identity_matrix
 
     chain = ingest.chain
     inverse = np.asarray(matrix, np.float64)
@@ -332,48 +566,77 @@ def try_lanczos_merge(ingest, queue, acc_buf, src_buf, depth_buf, *, u16_depth,
         raise GpuError('Lanczos4 merge matrix must be a 3x3 homography')
     t_idx, d_idx = dtype.itemsize - 1, 0 if u16_depth else 1
     peak = float(np.iinfo(dtype).max)
-    gain_vec = _gain_vector(ingest.gain(index)) / np.float32(peak)
+    gain_vec = _gain_vector(ingest.gain(index), reverse=bool(reverse and src_shape[2] == 3)) / np.float32(peak)
     height, width = int(dst_shape[0]), int(dst_shape[1])
+    bh = height if band_h is None else int(band_h)
+    src_band_h = int(src_shape[0])
+    sfh = src_band_h if src_full_h is None else int(src_full_h)
+    use_identity = (
+        sfh == height and int(src_shape[1]) == width
+        and src_y_off <= dst_y_off and dst_y_off + bh <= src_y_off + src_band_h
+        and _is_identity_matrix(inverse)
+    )
     with _lock:
         entry = _program(chain.cl, chain.device, chain.ctx, True)
-        event = _enqueue_kernel(
-            entry.merge_kernels[t_idx][d_idx], queue if queue is not None else chain.q,
-            (width, height), None, acc_buf, src_buf, depth_buf, *inverse.flat,
-            entry.weights[t_idx], *gain_vec[:3], *map(np.int32, src_shape),
-            np.int32(height), np.int32(width), np.int32(step), np.int32(index),
-            np.int32(scale), np.int32(1 if reverse else 0), wait_for=wait_for, pad=True,
-        )
+        if use_identity:
+            event = _enqueue_kernel(
+                entry.identity_merge_kernels[t_idx][d_idx], queue if queue is not None else chain.q,
+                (width, bh), None, acc_buf, src_buf, depth_buf, *gain_vec[:3],
+                np.int32(src_shape[2]), np.int32(width), np.int32(step), np.int32(index),
+                np.int32(scale), np.int32(1 if reverse else 0),
+                np.int32(dst_y_off), np.int32(bh), np.int32(src_y_off), wait_for=wait_for, pad=True,
+            )
+        else:
+            event = _enqueue_kernel(
+                entry.merge_kernels[t_idx][d_idx], queue if queue is not None else chain.q,
+                (width, bh), None, acc_buf, src_buf, depth_buf, *inverse.flat,
+                entry.weights[t_idx], *gain_vec[:3], np.int32(sfh), np.int32(src_shape[1]),
+                np.int32(src_shape[2]), np.int32(height), np.int32(width), np.int32(step),
+                np.int32(index), np.int32(scale), np.int32(1 if reverse else 0),
+                np.int32(dst_y_off), np.int32(bh), np.int32(src_y_off), np.int32(src_band_h),
+                wait_for=wait_for, pad=True,
+            )
     chain.note_frame_upload()
     chain.frames_seen += 1
     return event
 
 
-def merge_device_ingest_frame(merge_gpu, src_buf, image, index, step, scale, bgr_rev, is_u8, wait_upload):
+def merge_device_ingest_frame(merge_gpu, src_buf, image, index, step, scale, bgr_rev, is_u8, wait_upload,
+                              *, band=None):
     """Run fused Lanczos4 merge or fall back to ingest + pack for OpenFocus B."""
     height, width = merge_gpu._merge_shape[:2]
     channels = 1 if image.ndim == 2 else image.shape[2]
     ingest, epilogue = merge_gpu.device_ingest, merge_gpu.device_epilogue
     is_base = (merge_gpu._device_base is not None and epilogue is not None
                and epilogue.base_frame_index == index)
-    if not is_base and index > 0:
+    if not is_base:
+        band_kw = {}
+        if band is not None:
+            dst_y0, dst_y1, src_y0, src_full_h = band
+            band_kw = dict(dst_y_off=dst_y0, band_h=dst_y1 - dst_y0,
+                           src_y_off=src_y0, src_full_h=src_full_h)
         event = try_lanczos_merge(
             ingest, merge_gpu.queue, merge_gpu._merge_acc, src_buf, merge_gpu._merge_depth,
             u16_depth=merge_gpu._merge_u16_depth, src_shape=(image.shape[0], image.shape[1], channels),
             dst_shape=(height, width), src_dtype=image.dtype, index=index, step=step,
-            scale=scale, reverse=bgr_rev, wait_for=wait_upload)
+            scale=scale, reverse=bgr_rev, wait_for=wait_upload, **band_kw)
         if event is not None:
             return event
     chain = ingest.chain
-    chain.note_frame_upload()
-    chain.ingest_to_device_buffer(
+    pixels = height * width
+    if merge_gpu._device_work is None:
+        merge_gpu._device_work = chain._buffer(pixels * channels * 4, chain.mf.READ_WRITE)
+    if merge_gpu._device_codes is None:
+        merge_gpu._device_codes = chain._buffer(pixels * channels * 2, chain.mf.READ_WRITE)
+    ingest_event = chain.ingest_and_capture_base(
         merge_gpu.queue, src_buf, merge_gpu._device_work,
         src_shape=(image.shape[0], image.shape[1], channels), dst_shape=(height, width),
         src_dtype=image.dtype, matrix=ingest.matrix(index),
-        gain=ingest.gain(index), interpolation=ingest.interpolation, wait_for=wait_upload)
-    if is_base:
-        chain.downsample_base_on_device(
-            merge_gpu.queue, merge_gpu._device_work, merge_gpu._device_base, height, width,
-            channels, scale=epilogue.base_scale, value_scale=255.0)
+        gain=ingest.gain(index), interpolation=ingest.interpolation,
+        reverse_rgb=bool(bgr_rev), wait_for=wait_upload,
+        base_small_dev_buf=merge_gpu._device_base if is_base else None,
+        base_scale=epilogue.base_scale if epilogue is not None else 8,
+    )
     chain.pack_to_codes(merge_gpu.queue, merge_gpu._device_work, merge_gpu._device_codes,
                         pixels=height * width, channels=channels,
                         dtype=np.uint8 if is_u8 else np.uint16, reverse=bgr_rev)
@@ -403,7 +666,7 @@ def _self_check(cl, queue, program, weights_u8, weights_u16):
     height, width, channels = shape = (208, 96, 3)
     actual = np.empty(shape, np.float32)
     dst = cl.Buffer(queue.context, cl.mem_flags.WRITE_ONLY, actual.nbytes)
-    gain = np.ones(3, np.float32)
+    gain = np.ones(4, np.float32)
     for dtype, tag, weights in ((np.uint8, 'u8', weights_u8), (np.uint16, 'u16', weights_u16)):
         kernel = cl.Kernel(program, f'k_opencl_ingest_lanczos4_{tag}')
         hi = np.iinfo(dtype).max

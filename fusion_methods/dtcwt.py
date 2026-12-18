@@ -171,6 +171,8 @@ def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
         if use_gpu and dtcwt is not None and (res := _try_gpu(images, N, should_cancel, progress, device_callback,
                                                               device_ingest=device_ingest)) is not None:
             return res
+        from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+        require_streaming_device_path(device_ingest, False, 'DTCWT')
         height, width = images[0].shape[:2]
         frames = len(images)
         fixed, per_worker = estimate_working_set(height, width, N, frames)
@@ -660,6 +662,8 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
     check_cancel(should_cancel)
     if use_gpu and (res := _try_gpu(images, N, should_cancel, progress, device_callback, device_ingest=device_ingest)) is not None:
         return res
+    from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+    require_streaming_device_path(device_ingest, False, 'DTCWT')
 
     out_dtype, (h, w), n_frames = fuse_output_dtype(images), images[0].shape[:2], len(images)
     try:

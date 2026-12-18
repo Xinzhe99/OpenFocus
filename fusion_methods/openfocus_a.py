@@ -457,7 +457,7 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                      use_gpu: bool = True, device_callback=None, *, live_preview=None,
                      device_ingest=None, device_epilogue=None):
     """Fuse with the Weber-normalized Burt-pyramid focus response."""
-    from core.source_frames import without_source_cache_growth
+    from core.source_frames import without_source_cache_growth, without_storing_resolved_frames
     from fusion_methods import openfocus_ab
     from fusion_methods.openfocus_ab import _check_cancel, _collect_images, _frame_pass_workers, _ordered_frame_results
 
@@ -476,6 +476,8 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                                     device_callback=device_callback, blend_smoothing=blend_smoothing,
                                     **kw)) is not None:
             return gpu_res
+    from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+    require_streaming_device_path(device_ingest, False, 'OpenFocus A')
 
     workers = _frame_pass_workers(frames, img_resize, 'openfocus_a', thread_count)
     if progress_callback is not None:
@@ -484,27 +486,27 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
 
     def produce_response(index, cancelled):
         source = frames[index]
-        with without_source_cache_growth():
+        with without_source_cache_growth(), without_storing_resolved_frames():
             code = frame_codes(source, img_resize, cancelled)
         return _response(code, radius, cancelled, _check_cancel, u8=source.dtype == np.uint8)
 
     def produce_hard(index, cancelled):
         source = frames[index]
-        with without_source_cache_growth():
+        with without_source_cache_growth(), without_storing_resolved_frames():
             frame = openfocus_ab._prepare_frame(source, img_resize, cancelled)
         return frame, _weber_burt_response(_a_gray_f32(frame), radius, blend_smoothing,
                                            cancelled, _check_cancel)
 
     def produce(index, cancelled):
         source = frames[index]
-        with without_source_cache_growth():
+        with without_source_cache_growth(), without_storing_resolved_frames():
             code = frame_codes(source, img_resize, cancelled)
         response = _response(code, radius, cancelled, _check_cancel, u8=source.dtype == np.uint8)
-        with without_source_cache_growth():
+        with without_source_cache_growth(), without_storing_resolved_frames():
             return openfocus_ab._prepare_frame(source, img_resize, cancelled), response
 
     def prepare(index, cancelled):
-        with without_source_cache_growth():
+        with without_source_cache_growth(), without_storing_resolved_frames():
             return openfocus_ab._prepare_frame(frames[index], img_resize, cancelled)
 
     def produce_raw(index, cancelled):

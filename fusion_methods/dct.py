@@ -117,6 +117,8 @@ def dct_focus_stack_fusion(
                 from utils.image_utils import imwrite_auto
                 imwrite_auto(output_path, result)
             return result
+    from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+    require_streaming_device_path(device_ingest, False, 'DCT')
 
     normalized_images, (orig_h, orig_w) = _normalize_image_stack(images, check_cancel=check_cancel)
     pad_h = ((orig_h + block_size - 1) // block_size) * block_size
