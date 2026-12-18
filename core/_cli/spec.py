@@ -39,10 +39,8 @@ class JsonAwareArgumentParser(CliArgumentParser):
         super().error(message)
 
 
-# ---------------------------------------------------------------------------
 # Declarative option groups (single source of truth for flat CLI, fuse, batch,
 # video, batch --config OVERRIDE_KEYS, and `openfocus describe`)
-# ---------------------------------------------------------------------------
 
 _FUSION_OPTIONS = (
     (("--method", "-m"), {"default": FUSION_DEFAULT, "choices": "_methods",

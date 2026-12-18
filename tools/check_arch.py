@@ -51,6 +51,7 @@ DEFAULT_FUSION_IDS = frozenset({
 _HEX_RE = re.compile(r"#[0-9a-fA-F]{6}\b")
 _INLINE_CODE_RE = re.compile(r"`([^`\r\n]+)`")
 _FEATURE_MAP_FILE_EXTS = (".py", ".md", ".json", ".yml", ".yaml", ".toml", ".ini")
+_AGENT_DOC_MAPS = ("docs/FEATURE_MAP.md", "docs/ARCHITECTURE_MAP.md", "docs/EXECUTION_BACKENDS.md")
 _FENCE_OPEN_RE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 _CLI_PREFIXES = frozenset({"python", "python3", "pytest", "ruff", "git", "gh", "pip", "uv", "openfocus"})
@@ -244,39 +245,42 @@ def _walk_imports(node: ast.AST, pkg_parts: list[str], depth: int = 0) -> Iterat
 
 
 def _check_feature_map_paths(root: Path) -> list[Violation]:
-    if not (fmap := root / "docs" / "FEATURE_MAP.md").is_file():
-        return []
+    """OF-DOCS-001: every backticked repo path in the agent doc maps must exist."""
     root_resolved = root.resolve()
     violations: list[Violation] = []
-    fence: tuple[str, int] | None = None
-    for lineno, line in enumerate(fmap.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-        if fence is None:
-            if (m := _FENCE_OPEN_RE.match(line)) and (m.group(1)[0] != "`" or "`" not in m.group(2)):
-                fence = (m.group(1)[0], len(m.group(1)))
-                continue
-        else:
-            if re.match(rf"^[ ]{{0,3}}{re.escape(fence[0])}{{{fence[1]},}}[ \t]*$", line):
-                fence = None
+    for doc_rel in _AGENT_DOC_MAPS:
+        doc = root / doc_rel
+        if not doc.is_file():
             continue
-        for match in _INLINE_CODE_RE.finditer(line):
-            tok = match.group(1).strip()
-            if (not tok or "://" in tok or "*" in tok or "?" in tok or tok.startswith("-")
-                    or (any(c.isspace() for c in tok) and (tok.split()[0] in _CLI_PREFIXES or " --" in tok))
-                    or not ("/" in tok or "\\" in tok or tok.endswith(_FEATURE_MAP_FILE_EXTS))):
+        fence: tuple[str, int] | None = None
+        for lineno, line in enumerate(doc.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if fence is None:
+                if (m := _FENCE_OPEN_RE.match(line)) and (m.group(1)[0] != "`" or "`" not in m.group(2)):
+                    fence = (m.group(1)[0], len(m.group(1)))
+                    continue
+            else:
+                if re.match(rf"^[ ]{{0,3}}{re.escape(fence[0])}{{{fence[1]},}}[ \t]*$", line):
+                    fence = None
                 continue
-            missing = tok.startswith(("/", "\\")) or bool(_WINDOWS_DRIVE_RE.match(tok)) or Path(tok).is_absolute()
-            if not missing:
-                rel_path = Path(tok.rstrip("/\\"))
-                if ".." in rel_path.parts or not rel_path.parts:
-                    missing = True
-                else:
-                    try:
-                        cand = (root_resolved / rel_path).resolve()
-                        missing = (not cand.is_relative_to(root_resolved)) or (not cand.exists())
-                    except OSError:
+            for match in _INLINE_CODE_RE.finditer(line):
+                tok = match.group(1).strip()
+                if (not tok or "://" in tok or "*" in tok or "?" in tok or tok.startswith("-")
+                        or (any(c.isspace() for c in tok) and (tok.split()[0] in _CLI_PREFIXES or " --" in tok))
+                        or not ("/" in tok or "\\" in tok or tok.endswith(_FEATURE_MAP_FILE_EXTS))):
+                    continue
+                missing = tok.startswith(("/", "\\")) or bool(_WINDOWS_DRIVE_RE.match(tok)) or Path(tok).is_absolute()
+                if not missing:
+                    rel_path = Path(tok.rstrip("/\\"))
+                    if ".." in rel_path.parts or not rel_path.parts:
                         missing = True
-            if missing:
-                violations.append(_err("docs", "docs/FEATURE_MAP.md", lineno, f"references missing repository path '{tok}'."))
+                    else:
+                        try:
+                            cand = (root_resolved / rel_path).resolve()
+                            missing = (not cand.is_relative_to(root_resolved)) or (not cand.exists())
+                        except OSError:
+                            missing = True
+                if missing:
+                    violations.append(_err("docs", doc_rel, lineno, f"references missing repository path '{tok}'."))
     return violations
 
 

@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
 from controllers.output_manager import workspace_fusions
 from core.algorithms import (
     FUSION_DEFAULT, alignment_steps, default_base_frame, desktop_registration_parameters,
-    fusion_algorithms, get_fusion, registration_parameter_specs,
+    fusion_algorithms, get_fusion, get_fusion_or_none, registration_parameter_specs,
     resolve_fusion_parameters,
 )
 from core.compare_worker import AlignmentWorker, DisplayWorker, PreviewWorker
@@ -42,6 +42,11 @@ from widgets.flow_layout import FlowPanel
 
 def _method_label(method):
     return trans.t(get_fusion(method).label_key)
+
+
+def _supports_resize(algorithm):
+    spec = get_fusion_or_none(algorithm)
+    return True if spec is None else spec.supports_resize
 
 
 def _contains(bounds, region):
@@ -1102,7 +1107,7 @@ class CompareDialog(QDialog):
             records = sorted(
                 records,
                 key=lambda rec: (
-                    rec.context.algorithm == "dct",
+                    not _supports_resize(rec.context.algorithm),
                     not self._registration_is_reversed([rec.context.algorithm])
                     if opening and not self._results else False,
                 ),
@@ -1222,7 +1227,7 @@ class CompareDialog(QDialog):
                 height, width = image.shape[:2]
             if not _contains(ctx.roi_rect, (x, y, width, height)):
                 return None
-        elif not grid_unknown and (width, height) != (grid_w, grid_h) and ctx.algorithm != "dct":
+        elif not grid_unknown and (width, height) != (grid_w, grid_h) and _supports_resize(ctx.algorithm):
             return None
         if has_context_frames and any(
             (f.offset_x, f.offset_y) != frame_offset or f.image.shape[:2] != (height, width) for f in ctx.frames
@@ -1231,7 +1236,7 @@ class CompareDialog(QDialog):
         bounds = (x, y, width, height)
         if not _contains((0, 0, grid_w, grid_h), bounds) or (roi and not _contains(bounds, self.ref_canvas.region())):
             return None
-        if grid_unknown and has_context_frames and ctx.algorithm == "dct" and (width, height) != (grid_w, grid_h):
+        if grid_unknown and has_context_frames and not _supports_resize(ctx.algorithm) and (width, height) != (grid_w, grid_h):
             if ctx.fusion_details is None or ctx.fusion_details.input_size != (width, height):
                 return None
         return image, bounds, (grid_unknown and has_context_frames)

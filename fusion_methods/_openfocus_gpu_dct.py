@@ -32,6 +32,9 @@ from fusion_methods._openfocus_gpu_base import (
 from fusion_methods.dct import _DCT_OPENCL_MIN_EDGE
 from fusion_methods.openfocus_ab import _check_cancel, _require_fusion_frames
 from utils.image_utils import fuse_output_dtype
+from utils.logging_setup import get_logger
+
+_LOG = get_logger(__name__)
 
 _DCT_K = r'''
 #pragma OPENCL FP_CONTRACT OFF
@@ -289,6 +292,7 @@ def _supports_b8_local(cl, device, kernel) -> bool:
         item_sizes = getattr(device, 'max_work_item_sizes', (8, 8))
         return max_wg >= 64 and len(item_sizes) >= 2 and min(item_sizes[:2]) >= 8 and int(getattr(device, 'local_mem_size', 1024)) >= 512
     except Exception:
+        _LOG.debug('b8 local-workgroup support probe failed', exc_info=True)
         return False
 
 class GpuDct(GpuBase):

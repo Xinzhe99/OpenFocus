@@ -18,6 +18,10 @@ Prose pipeline walkthrough: [ARCHITECTURE.md](ARCHITECTURE.md) - feature-to-file
 | Registration & alignment | `core/registration.py` | - |
 | Fusion dispatch | `core/multi_focus_fusion.py` | - |
 | Fusion kernels (headless PyPI wheel) | `fusion_methods/` | OF-ARCH-001 |
+| Execution backends & route planning (`ExecutionRoute`, `inspect_backends`) | `core/execution_backends.py` | OF-ARCH-001 |
+| Single-pass streaming align+fuse gate (`check_streaming_eligibility`) | `core/stream_align_fuse.py` | - |
+| Fast header scan & zero-copy TIFF mmap | `core/_fast_header_scan.py` | - |
+| Neural inference runtime & shared state | `fusion_methods/_neural_state.py`, `fusion_methods/neural_runtime.py` | OF-ARCH-001 |
 | Render orchestration | `controllers/render_manager.py` | - |
 | Output listing & export | `controllers/output_manager.py`, `controllers/export_manager.py` | - |
 | Live preview engine | `core/live_preview.py` | OF-ARCH-006 |
@@ -62,4 +66,4 @@ python tools/check_arch.py --write-baseline      # re-seed tools/arch_baseline.j
 ```
 
 - `tests/test_architecture.py` and `tests/test_arch_guardrails.py` cover every rule with synthetic AST fixtures.
-- Related specs: `docs/FEATURE_MAP.md`, `docs/ARCHITECTURE.md`, `docs/AGENT_CONTROL_SPEC.md`, `docs/ALGORITHM_EXTENSIBILITY_SPEC.md`, `docs/FUSION_METHODS.md`.
+- Related specs: `docs/FEATURE_MAP.md`, `docs/ARCHITECTURE.md`, `docs/EXECUTION_BACKENDS.md`, `docs/AGENT_CONTROL_SPEC.md`, `docs/ALGORITHM_EXTENSIBILITY_SPEC.md`, `docs/FUSION_METHODS.md`.

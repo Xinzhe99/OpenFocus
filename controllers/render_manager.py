@@ -1786,7 +1786,7 @@ class RenderManager:
 
         source_paths = () if (not independent_stack and len(getattr(window, "image_source_paths", ()) or ()) != len(source_ref)) else self._render_context["source_paths"]
         descriptor = get_fusion(method) if need_fusion else None
-        native_preparation = method == "openfocus_b"
+        native_preparation = bool(descriptor is not None and descriptor.retains_native_preparation)
         preparation_key = (alignment_key,) + ((processing["exposure_reference_index"], processing["exposure_match_rgb"]) if processing["exposure_match"] else ())
         if native_preparation:
             from core.frame_storage import storage_directory

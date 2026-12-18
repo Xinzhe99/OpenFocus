@@ -27,9 +27,7 @@ except (ImportError, ResourceLimitError):
 _HAS_NUMBA = bool(_NUMBA_OK)
 
 
-# --------------------------------------------------------------------------
 # Numba tier: exact kernels, unchanged from the original GFG-FGF port.
-# --------------------------------------------------------------------------
 
 @njit(nogil=True)
 def _reflect(i, n):
@@ -533,11 +531,9 @@ def _njit_quantize_gfg_rows(acc, out, start, stop):
                 out[y, x, c] = zero if v < zero else (scale if v > scale else v)
 
 
-# --------------------------------------------------------------------------
 # Pure-NumPy tier: bit-exact vectorized fallbacks for frozen, numba-free
 # builds. Accumulation order, float32 operation order, and the skip/clamp
 # decisions match the Numba kernels above.
-# --------------------------------------------------------------------------
 
 _U16_SCALE = np.float32(255.0 / 65535.0)
 _INV255 = np.float32(255.0)
@@ -1130,9 +1126,7 @@ def _np_quantize_gfg_rows(acc, out, start, stop):
         out[start:stop] = v
 
 
-# --------------------------------------------------------------------------
 # Public dispatch: native C++ kernels, then Numba, then the NumPy fallback.
-# --------------------------------------------------------------------------
 
 def _gfg_kernel(name):
     """Resolve one ``of_gfg_*`` native export, or None without the extension."""

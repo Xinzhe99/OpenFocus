@@ -8,6 +8,10 @@ kernels while guaranteeing coalesced full-warp occupancy.
 """
 from __future__ import annotations
 
+from utils.logging_setup import get_logger
+
+_LOG = get_logger(__name__)
+
 _KERNEL_WG_CACHE: dict[tuple[int, int], int] = {}
 
 
@@ -25,7 +29,7 @@ def _kernel_max_wg(kernel, device) -> int:
         if kwg > 0:
             max_wg = min(max_wg, kwg)
     except Exception:
-        pass
+        _LOG.debug('kernel workgroup size probe failed; keeping device limit', exc_info=True)
     if len(_KERNEL_WG_CACHE) > 256:
         _KERNEL_WG_CACHE.clear()
     _KERNEL_WG_CACHE[key] = max_wg
