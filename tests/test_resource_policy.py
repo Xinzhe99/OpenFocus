@@ -99,7 +99,7 @@ def test_rejected_admissions_and_single_probe_records(monkeypatch):
     assert caught.value.admission["required_bytes"] == 100 * GiB
 
     probes = iter([_snapshot(commit_headroom=0, process_commit_headroom=GiB)])
-    monkeypatch.setattr(policy, "probe_resources", lambda: next(probes))
+    monkeypatch.setattr(policy, "probe_memory", lambda: next(probes))
     with pytest.raises(policy.ResourceLimitError) as caught:
         policy.require_memory(123)
     assert caught.value.admission == {
@@ -126,7 +126,8 @@ def test_cpu_affinity_ram_probe_and_no_topology_query(monkeypatch):
     with monkeypatch.context() as probe:
         probe.setattr(memory, "admission_memory_bytes", lambda: (next(available), 16 * GiB, None, None))
         probe.setattr(memory, "process_rss_bytes", lambda: GiB)
-        assert policy.require_memory(64 * MiB, policy.probe_memory()) >= 64 * MiB
+        probe.setattr(policy, "cpu_limits", lambda: pytest.fail("CPU topology queried for RAM admission"))
+        assert policy.require_memory(64 * MiB) >= 64 * MiB
         for _ in range(2):
             with pytest.raises(policy.ResourceLimitError):
                 policy.require_memory(64 * MiB, policy.probe_memory())

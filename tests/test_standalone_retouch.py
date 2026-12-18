@@ -260,7 +260,7 @@ def test_standalone_rejects_insufficient_memory_before_any_pixel_decode(tmp_path
     pixels = np.arange(3 * 5 * 3, dtype=np.uint16).reshape(3, 5, 3)
     for path in (base, source):
         _write(path, pixels)
-    monkeypatch.setattr(resource_policy, 'probe_resources', lambda: resource_policy.ResourceSnapshot(
+    monkeypatch.setattr(resource_policy, 'probe_memory', lambda: resource_policy.ResourceSnapshot(
         available_ram=1, total_ram=8 * 1024**3))
     attempts = []
 

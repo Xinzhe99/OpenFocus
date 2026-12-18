@@ -1172,11 +1172,11 @@ def count_frames(path: str) -> int:
 
 
 def _collapse_repeats(paths: list) -> list:
-    out = []
+    out, prev_key = [], None
     for path in paths:
-        if out and os.path.normcase(os.path.abspath(out[-1])) == os.path.normcase(os.path.abspath(path)):
-            continue
-        out.append(path)
+        if (key := os.path.normcase(os.path.abspath(path))) != prev_key:
+            prev_key = key
+            out.append(path)
     return out
 
 
@@ -1577,7 +1577,7 @@ class ImageStackLoader:
         from utils.logging_setup import log_operation
         from utils.scalebar import detect_px_size_um
         self.last_load_outcome = None
-        if not (sources := _collapse_repeats(list(filepaths))):
+        if not (sources := _collapse_repeats(filepaths)):
             return self._fail("no_file_paths", "No file paths provided")
         images, names, paths, px_sizes, exifs, profiles, failed, exif = [], [], [], [], [], [], 0, b""
         snapshot = probe_resources()
