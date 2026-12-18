@@ -12,7 +12,7 @@ requested level; callers fall back to the CPU solver.
 """
 from __future__ import annotations
 
-from threading import Lock
+from threading import Lock, Semaphore, local as thread_local
 
 import numpy as np
 
@@ -22,7 +22,10 @@ from utils.logging_setup import get_logger
 
 _LOG = get_logger(__name__)
 _cache_lock = Lock()
+_STAGE1_SEM = Semaphore(2)
 _PROGRAM_CACHE = None
+_CACHE_GEN = 0
+_THREAD_STATE = thread_local()
 _MAX_WG_PRECOMPUTE = 64
 _MAX_WG_IC = 128
 _MAX_PRE_THREADS = 16384
@@ -225,7 +228,7 @@ __kernel void k_ecc_reduce(
 
 /* ---------- V4 stage-1 preprocessing: area resize + gray + mean ---------- */
 
-inline uint _fetch_px(__global const uchar* raw, const int idx, const int is_u16) {
+inline uint _fetch_px(__global const uchar* raw, const size_t idx, const int is_u16) {
     if (is_u16) return (uint)((__global const ushort*)raw)[idx];
     return (uint)raw[idx];
 }
@@ -258,7 +261,7 @@ __kernel void k_stage1_area_gray_and_mean(
                 const float wx = min(fx1, (float)(ix + 1)) - max(fx0, (float)ix);
                 const float wgt = wx * wy;
                 if (wgt <= 0.0f) continue;
-                const int base = (iy * raw_w + ix) * pc;
+                const size_t base = ((size_t)iy * (size_t)raw_w + (size_t)ix) * (size_t)pc;
                 a0 += (float)_fetch_px(raw, base, is_u16) * wgt;
                 if (nch > 1) {
                     a1 += (float)_fetch_px(raw, base + 1, is_u16) * wgt;
@@ -388,7 +391,8 @@ __kernel void k_ecc_sum(
 
 __kernel void k_ecc_eval_rho(
     __global const float* tpl, __global const float* src, __global double* partial,
-    const int w, const int h, const int all_in,
+    const int w, const int h, const int y0, const int x0, const int rh, const int rw,
+    const int all_in,
     const double m00, const double m01, const double m02,
     const double m10, const double m11, const double m12,
     const double m20, const double m21, const double m22)
@@ -399,8 +403,9 @@ __kernel void k_ecc_eval_rho(
     double st = 0.0, st2 = 0.0, sw = 0.0, sw2 = 0.0, stw = 0.0, cnt = 0.0;
     const double w_max = (double)(w - 1), h_max = (double)(h - 1);
     const int is_affine = (fabs(m20) < 1e-13 && fabs(m21) < 1e-13 && fabs(m22 - 1.0) < 1e-12);
-    for (int idx = get_global_id(0); idx < w * h; idx += get_global_size(0)) {
-        const int y = idx / w, x = idx - y * w;
+    for (int idx = get_global_id(0); idx < rh * rw; idx += get_global_size(0)) {
+        const int ry = idx / rw, rx = idx - ry * rw;
+        const int y = y0 + ry, x = x0 + rx;
         const double xf = (double)x, yf = (double)y;
         const double nx = m00 * xf + m01 * yf + m02;
         const double ny = m10 * xf + m11 * yf + m12;
@@ -423,7 +428,7 @@ __kernel void k_ecc_eval_rho(
             const double v10 = src[(iy + 1) * w + ix], v11 = src[(iy + 1) * w + ix + 1];
             const double iw = (v00 + fx * (v01 - v00)) * (1.0 - fy)
                             + (v10 + fx * (v11 - v10)) * fy;
-            const double tv = tpl[idx];
+            const double tv = tpl[y * w + x];
             st += tv; st2 += tv * tv; sw += iw; sw2 += iw * iw; stw += tv * iw; cnt += 1.0;
         }
     }
@@ -464,6 +469,10 @@ def _get_or_build_program(cl, device):
         else:
             program = _build_cached_program(cl, device, context, _SOURCE)
             _PROGRAM_CACHE = (key, context, program)
+        gen = _CACHE_GEN
+    cached = getattr(_THREAD_STATE, 'entry', None)
+    if cached is not None and cached[0] == gen and cached[1] == key and cached[2] is context:
+        return cached[3], context, cached[4]
     # A queue and its kernel objects are per-thread so independent frame pairs
     # can overlap on the device instead of serializing behind one shared queue.
     queue = cl.CommandQueue(context, device=device)
@@ -475,14 +484,16 @@ def _get_or_build_program(cl, device):
                'copy_image': cl.Kernel(program, 'k_copy_to_image'),
                'sum_roi': cl.Kernel(program, 'k_ecc_sum'),
                'eval_rho': cl.Kernel(program, 'k_ecc_eval_rho')}
+    _THREAD_STATE.entry = (gen, key, context, queue, kernels)
     return queue, context, kernels
 
 
 def _invalidate_program_cache(context=None):
-    global _PROGRAM_CACHE
+    global _PROGRAM_CACHE, _CACHE_GEN
     from fusion_methods._openfocus_gpu import _invalidate_shared_context
     with _cache_lock:
         _PROGRAM_CACHE = None
+        _CACHE_GEN += 1
         _invalidate_shared_context(context)
 
 
@@ -555,6 +566,13 @@ class DevicePyramid:
             _release_buffers([lvl.buf for lvl in self._levels])
             self._levels = []
 
+    def __del__(self):
+        if getattr(self, '_levels', None):
+            try:
+                self.close()
+            except (RuntimeError, ImportError, AttributeError):
+                pass
+
 
 def _gaussian5_weights():
     """The 5-tap kernel cv2.GaussianBlur(..., (5, 5), 0) actually uses (sigma=1.1)."""
@@ -607,35 +625,44 @@ def stage1_pyramid(pixels, *, out_w=None, out_h=None, coeffs=None,
     quant = 65535.0 if is_u16 else 255.0
     weights = gaussian or _gaussian5_weights()
 
+    from contextlib import nullcontext
+    from fusion_methods._openfocus_gpu_base import _release_buffers
     cl_mod, device = _opencl_device()
     queue, context, kernels = _get_or_build_program(cl_mod, device)
-    raw_buf = cl_mod.Buffer(
-        context, cl_mod.mem_flags.READ_ONLY | cl_mod.mem_flags.COPY_HOST_PTR, hostbuf=img)
-    gray_buf = cl_mod.Buffer(context, cl_mod.mem_flags.READ_WRITE, out_w * out_h * 4)
-    wg_x = min(16, out_w)
-    wg_y = min(16, max(1, 256 // wg_x))
-    gx = ((out_w + wg_x - 1) // wg_x) * wg_x
-    gy = ((out_h + wg_y - 1) // wg_y) * wg_y
-    groups = (gx // wg_x) * (gy // wg_y)
-    partial = cl_mod.Buffer(context, cl_mod.mem_flags.READ_WRITE, groups * 8)
-    kernels['stage1'](
-        queue, (gx, gy), (wg_x, wg_y), raw_buf, gray_buf, partial,
-        np.int32(raw_w), np.int32(raw_h), np.int32(pc), np.int32(1 if is_u16 else 0),
-        np.int32(out_w), np.int32(out_h),
-        np.float32(coeffs[0]), np.float32(coeffs[1]), np.float32(coeffs[2]), np.int32(nch),
-        np.float32(norm_scale))
-    host_partial = np.empty(groups, np.float64)
-    cl_mod.enqueue_copy(queue, host_partial, partial, is_blocking=True)
-    mean = float(host_partial.sum()) / float(out_w * out_h)
-    raw_buf.release()
-    partial.release()
+    raw_buf = partial = gray_buf = None
+    sem = _STAGE1_SEM if img.nbytes >= 16 * 1024 * 1024 else nullcontext()
+    with sem:
+        try:
+            raw_buf = cl_mod.Buffer(
+                context, cl_mod.mem_flags.READ_ONLY | cl_mod.mem_flags.COPY_HOST_PTR, hostbuf=img)
+            gray_buf = cl_mod.Buffer(context, cl_mod.mem_flags.READ_WRITE, out_w * out_h * 4)
+            wg_x = min(16, out_w)
+            wg_y = min(16, max(1, 256 // wg_x))
+            gx = ((out_w + wg_x - 1) // wg_x) * wg_x
+            gy = ((out_h + wg_y - 1) // wg_y) * wg_y
+            groups = (gx // wg_x) * (gy // wg_y)
+            partial = cl_mod.Buffer(context, cl_mod.mem_flags.READ_WRITE, groups * 8)
+            kernels['stage1'](
+                queue, (gx, gy), (wg_x, wg_y), raw_buf, gray_buf, partial,
+                np.int32(raw_w), np.int32(raw_h), np.int32(pc), np.int32(1 if is_u16 else 0),
+                np.int32(out_w), np.int32(out_h),
+                np.float32(coeffs[0]), np.float32(coeffs[1]), np.float32(coeffs[2]), np.int32(nch),
+                np.float32(norm_scale))
+            host_partial = np.empty(groups, np.float64)
+            cl_mod.enqueue_copy(queue, host_partial, partial, is_blocking=True)
+            mean = float(host_partial.sum()) / float(out_w * out_h)
+        finally:
+            _release_buffers(raw_buf, partial)
+            if gray_buf is not None and 'mean' not in locals():
+                _release_buffers(gray_buf)
 
     shapes = _pyramid_shapes(out_h, out_w, max_levels)
-    levels = [_Level(cl_mod.Buffer(context, cl_mod.mem_flags.READ_WRITE, h * w * 4), h, w)
-              for h, w in shapes]
-    taps = (np.float32(weights[0]), np.float32(weights[1]), np.float32(weights[2]),
-            np.float32(weights[3]), np.float32(weights[4]))
+    levels = []
     try:
+        levels = [_Level(cl_mod.Buffer(context, cl_mod.mem_flags.READ_WRITE, h * w * 4), h, w)
+                  for h, w in shapes]
+        taps = (np.float32(weights[0]), np.float32(weights[1]), np.float32(weights[2]),
+                np.float32(weights[3]), np.float32(weights[4]))
         kernels['blur_down'](
             queue, (((out_w + 15) // 16) * 16, ((out_h + 15) // 16) * 16), (16, 16),
             gray_buf, levels[0].buf, None, np.int32(out_w), np.int32(out_h),
@@ -647,8 +674,12 @@ def stage1_pyramid(pixels, *, out_w=None, out_h=None, coeffs=None,
                 levels[index].buf, None, levels[index + 1].buf,
                 np.int32(levels[index].w), np.int32(levels[index].h),
                 np.int32(hw), np.int32(hh), *taps, np.int32(1), np.float32(0.0))
+        queue.finish()
+    except BaseException:
+        _release_buffers([lvl.buf for lvl in levels])
+        raise
     finally:
-        gray_buf.release()
+        _release_buffers(gray_buf)
     return DevicePyramid(levels, mean, context)
 
 
@@ -785,17 +816,25 @@ class _Workspace:
                 'cnt': int(round(acc[3])), 'raw_g': acc[4:4 + P].copy(),
                 'oob_j': acc[14:14 + P].copy(), 'oob_jt': acc[22:22 + P].copy()}
 
-    def eval_rho(self, tpl_level, src_level, W, all_in):
+    def eval_rho(self, tpl_level, src_level, W, all_in, roi=None):
         cl, q = self._cl, self._queue
         h, w = tpl_level.h, tpl_level.w
-        n = h * w
-        wg = min(256, max(1, n))
+        if roi is None:
+            y0, y1, x0, x1 = 0, h, 0, w
+        else:
+            y0, y1, x0, x1 = roi
+        rh, rw = y1 - y0, x1 - x0
+        n = rh * rw
+        if n <= 0:
+            return -2.0, 0
+        wg = 1 << (min(256, max(1, n)).bit_length() - 1)
         groups = max(1, min((n + wg - 1) // wg, 1024))
         part_buf = self._buf('rho_part', groups * 6 * 8)
         M = np.asarray(W, np.float64)
         self._kernels['eval_rho'](
             q, (groups * wg,), (wg,), tpl_level.buf, src_level.buf, part_buf,
-            np.int32(w), np.int32(h), np.int32(1 if all_in else 0),
+            np.int32(w), np.int32(h), np.int32(y0), np.int32(x0), np.int32(rh), np.int32(rw),
+            np.int32(1 if all_in else 0),
             *(np.float64(v) for v in M.ravel()))
         host = np.empty((groups, 6), np.float64)
         cl.enqueue_copy(q, host, part_buf, is_blocking=True)
@@ -946,8 +985,12 @@ def _solve_level_gpu(ws, img_buf, tpl, src, W_init, P, max_iter, eps_px):
         if abs(W_last[2, 2]) > 1e-7:
             W_last = W_last / W_last[2, 2]
             last_all_in = cpu._roi_all_in(W_last, w, h, y0, y1, x0, x1)
-            rho_last, valid_last = cpu._eval_rho_warped(
-                _level_host(tpl, ws), _level_host(src, ws), W_last, y0, y1, x0, x1, last_all_in)
+            if isinstance(tpl, _Level) and isinstance(src, _Level):
+                rho_last, valid_last = ws.eval_rho(
+                    tpl, src, W_last, last_all_in, roi=(y0, y1, x0, x1))
+            else:
+                rho_last, valid_last = cpu._eval_rho_warped(
+                    _level_host(tpl, ws), _level_host(src, ws), W_last, y0, y1, x0, x1, last_all_in)
             if valid_last > 0 and (rho_last > best_rho or (converged and rho_last >= best_rho - 5e-3)):
                 best_rho, best_M = float(rho_last), M.copy()
 
@@ -1012,6 +1055,10 @@ def find_transform_ecc_homography_pyramids_gpu(
                     hf, wf = tpl_pyr[lvl - 1].shape
                     W = cpu._scale_homography(W, wf / float(wl), hf / float(hl))
         finally:
+            try:
+                queue.finish()
+            except Exception:
+                _LOG.debug('OpenCL ECC queue drain failed during cleanup', exc_info=True)
             ws.close()
     except GpuError:
         raise
@@ -1075,7 +1122,11 @@ def find_transform_ecc_homography_device_gpu(
                 P = 6 if lvl > 0 else 8
                 lvl_iter = min(max_iter, (16 if lvl == n_levels - 1 else 12)) if lvl > 0 else max_iter
                 lvl_eps = eps * (10.0 if lvl > 0 else 2.0)
-                W_next, _rho = _solve_level_gpu(ws, sl, tl, sl, W, P, lvl_iter, lvl_eps)
+                img = ws._level_image(sl)
+                try:
+                    W_next, _rho = _solve_level_gpu(ws, img, tl, sl, W, P, lvl_iter, lvl_eps)
+                finally:
+                    img.release()
                 if W_next is not None and cpu._homography_plausible(W_next, wl, hl):
                     W = W_next
                 if lvl > 0:
@@ -1086,6 +1137,10 @@ def find_transform_ecc_homography_device_gpu(
             final_cc, valid_final = ws.eval_rho(
                 tpl_dev.level(0), src_dev.level(0), W, cpu._roi_all_in(W, w, h, 0, h, 0, w))
         finally:
+            try:
+                queue.finish()
+            except Exception:
+                _LOG.debug('OpenCL ECC queue drain failed during cleanup', exc_info=True)
             ws.close()
     except GpuError:
         raise

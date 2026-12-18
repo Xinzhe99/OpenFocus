@@ -60,33 +60,24 @@ def _map_frames(images, fn, streaming, should_cancel):
             for image in images]
 
 
-def _stream_fusion_eligible(args, images, steps, fusion_order, reference_index):
+def _stream_fusion_eligible(args, images, steps, fusion_order, reference_index, *, transparent=False):
     """True when this still may skip the registration pass for single-pass streaming fusion."""
     if getattr(args, "video_source", None) == "rendered" and not args.output:
         return False  # rendered-video export returns before fusion ever runs
-    if getattr(args, '_fusion_color_plan', None) is not None:
-        return False  # the colour plan transforms frames after registration
-    if getattr(args, "exposure_match", True) and reference_index not in (None, 0):
-        return False  # streaming exposure proxy gains always target frame 0
-    from core.stream_align_fuse import can_stream_align_and_fuse
-    spec = get_fusion(args.method)
-    tiling = False
-    if getattr(args, "tile_enabled", True) and spec.external_tiling_supported and images:
-        from constants import TILE_THRESHOLD
-        from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
-        threshold = getattr(args, 'tile_threshold', None)
-        threshold = TILE_THRESHOLD if threshold is None else threshold
-        h, w = int(images[0].shape[0]), int(images[0].shape[1])
-        if spec.tile_decider is not None:
-            tiling = threshold != _DEFAULT_TILE_THRESHOLD and max(h, w) > threshold
-        else:
-            tiling = (max(h, w) > threshold
-                      if (spec.external_tiling_default or threshold != _DEFAULT_TILE_THRESHOLD) else False)
-    return can_stream_align_and_fuse(
-        steps=steps, algorithm=args.method, use_gpu=not args.cpu, tiling=tiling,
-        mask_regions=None, img_resize=None, reg_params=args._registration_parameters,
-        sort_mode=fusion_order, base_frame=getattr(args, "base_frame", "none"),
-        save_aligned=False, frames=images, exposure_match=bool(getattr(args, "exposure_match", True)))
+    from core.stream_align_fuse import check_streaming_eligibility
+    return bool(check_streaming_eligibility(
+        steps=steps, algorithm=args.method, use_gpu=not args.cpu, frames=images,
+        reg_params=args._registration_parameters, sort_mode=fusion_order,
+        base_frame=getattr(args, "base_frame", "none"), save_aligned=False,
+        tile_enabled=getattr(args, "tile_enabled", True),
+        tile_threshold=getattr(args, "tile_threshold", None),
+        transparent=transparent,
+        auto_defect_repair=getattr(args, "auto_defect_repair", False),
+        defect_mask_path=getattr(args, "defect_mask_path", None),
+        dust_map=getattr(args, "dust_map", None),
+        fusion_color=getattr(args, "_fusion_color_plan", None),
+        exposure_match=bool(getattr(args, "exposure_match", True)),
+        exposure_reference_index=reference_index))
 
 
 def _fuse_stack_admitted_body(images, args):
@@ -136,7 +127,7 @@ def _fuse_stack_admitted_body(images, args):
     steps = alignment_steps(args.align)
     need_fusion = bool(args.method and args.method != "none")
     stream_fast = bool(steps and need_fusion) and _stream_fusion_eligible(
-        args, images, steps, fusion_order, reference_index)
+        args, images, steps, fusion_order, reference_index, transparent=bool(transparent))
     if args.align != "none" and not stream_fast:
         if not streaming_sources:
             images = materialize_frames(images, should_cancel)
@@ -147,6 +138,7 @@ def _fuse_stack_admitted_body(images, args):
             accelerate_ecc=not args.cpu,
             defer_warps=defers_warps(steps, False, need_fusion, args.method),
             recover_ecc=need_fusion and "ecc" in steps,
+            compute_digest=False,
         )
         with performance_profile.current().stage('registration', resources=True):
             images = reg.process(images, output_path=None, thread_count=args.threads,
@@ -220,7 +212,8 @@ def _fuse_stack_admitted_body(images, args):
             fused, _plan = stream_align_and_fuse(
                 images, fusion=fusion, reg_params=args._registration_parameters,
                 exposure_match=bool(getattr(args, "exposure_match", True)), thread_count=args.threads,
-                should_cancel=should_cancel, progress_callback=None, fusion_kwargs=stream_kwargs)
+                should_cancel=should_cancel, progress_callback=None, fusion_kwargs=stream_kwargs,
+                cache_plan=False)
         else:
             fused = fusion.fuse(**fuse_kwargs)
     info = fusion.get_info()

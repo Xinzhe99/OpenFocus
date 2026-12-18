@@ -3,7 +3,8 @@
 One-page map of the layers, import boundaries, pipeline data flow, and the
 static guardrails that enforce them. Feature-to-file ownership lives in
 [FEATURE_MAP.md](FEATURE_MAP.md); rule texts and fix guidance live in
-`tools/check_arch.py`.
+`tools/check_arch.py`. Execution backend families, streaming gates, and
+fast-path routing: [EXECUTION_BACKENDS.md](EXECUTION_BACKENDS.md).
 
 ## Layers and import boundaries
 

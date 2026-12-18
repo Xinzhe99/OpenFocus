@@ -21,36 +21,52 @@ a non-identity transform must leave ``valid_bounds`` full-frame.
 from __future__ import annotations
 
 from functools import partial
+import math
 
 import cv2
 import numpy as np
 
 from fusion_methods._openfocus_gpu_post import DeviceIngestPlan
 
-_PASSTHROUGH_INTERPOLATION = ('lanczos', 'linear', 'bicubic')
+_PASSTHROUGH_INTERPOLATION = ('lanczos', 'linear', 'cubic', 'bicubic')
 
 
 def _processor_gain(frame):
-    """``(has_exposure, gain)`` for the ``_ExposureGain`` on ``frame``'s chain.
+    """``(has_exposure, gain)`` for all ``_ExposureGain`` wrappers on ``frame``'s chain.
 
     ``has_exposure`` is ``False`` when no exposure processor is present (the
-    caller then leaves ``gain`` as ``None`` == no gain).  ``gain`` is the scalar
-    or per-channel tuple the processor carries, or ``None`` when present but not
-    yet resolved.
+    caller then leaves ``gain`` as ``None`` == no gain).  ``gain`` is the
+    composed scalar or per-channel tuple across every ``_ExposureGain`` on the
+    chain, or ``None`` when any processor has not yet resolved its gain.
     """
     from core.source_frames import _ExposureGain, ProcessedFrame
 
+    has_exposure = False
+    scalar_gain = 1.0
+    channel_gains = None
     node = frame
     while isinstance(node, ProcessedFrame):
         if type(node.processor) is _ExposureGain:
+            has_exposure = True
             gain = getattr(node.processor, 'gain', None)
             if isinstance(gain, (int, float, np.floating)):
-                return True, float(gain)
-            if isinstance(gain, (tuple, list, np.ndarray)):
-                return True, tuple(float(v) for v in gain)
-            return True, None
+                scalar_gain *= float(gain)
+            elif isinstance(gain, (tuple, list, np.ndarray)):
+                vals = tuple(float(v) for v in gain)
+                if channel_gains is None:
+                    channel_gains = vals
+                elif len(channel_gains) == len(vals):
+                    channel_gains = tuple(a * b for a, b in zip(channel_gains, vals))
+                else:
+                    return True, None
+            else:
+                return True, None
         node = node.source
-    return False, None
+    if not has_exposure:
+        return False, None
+    if channel_gains is not None:
+        return True, tuple(v * scalar_gain for v in channel_gains)
+    return True, scalar_gain
 
 
 def raw_source_shape(frame):
@@ -84,12 +100,16 @@ def extract_frame_geometry(frame):
     while isinstance(raw, ProcessedFrame):
         matched = _match_alignment_processor(raw.processor)
         if matched is not None and matched[0] == 'alignment':
+            if aligned:
+                return None  # composed multi-stage alignment stays on host warp
             transform = matched[1]
             inverse = np.asarray(transform.inverse_matrix, np.float64).reshape(3, 3)
             interpolation = matched[2] or 'lanczos'
             aligned, raw = True, raw.source
             continue
         if matched is not None and matched[0] == 'perspective':
+            if aligned:
+                return None  # composed multi-stage alignment stays on host warp
             warp = matched[1]
             matrix = np.asarray(warp.matrix, np.float64).reshape(3, 3)
             _, inverted = cv2.invert(matrix)
@@ -103,8 +123,10 @@ def extract_frame_geometry(frame):
             raw = raw.source
             continue
         if (isinstance(raw.processor, partial) and raw.processor.func is _crop_pixels):
+            if aligned:
+                return None  # crop below alignment is not an L5b inset
             kw = raw.processor.keywords
-            crop_offset = (int(kw['x']), int(kw['y']))
+            crop_offset = (crop_offset[0] + int(kw['x']), crop_offset[1] + int(kw['y']))
             raw = raw.source
             continue
         return None  # ROI / tile / color-transform processor: not L5b-safe
@@ -175,10 +197,54 @@ def build_device_ingest_plan(chain, frames, gains=None):
         if has_exp and gain is None:
             return empty  # an exposure processor without a known gain cannot be device-applied
         exposure_gains.append(gain)
-    if not aligned:
-        return empty  # an unaligned stack has nothing for the device to warp
+    has_exposure = any(g is not None and g != 1.0 for g in exposure_gains)
+    if not aligned and not has_exposure:
+        return empty  # an unaligned stack without active exposure has nothing for the device to apply
     return DeviceIngestPlan(chain=chain, matrices=matrices, exposure_gains=exposure_gains,
                             interpolation=interpolation, crop_rect=crop_rect, passthrough=True)
+
+
+def lanczos_source_row_span(matrix, dst_y0: int, dst_y1: int, dst_w: int, src_h: int):
+    """Conservative source row slice ``(src_y0, src_y1)`` covering Lanczos4 taps for ``[dst_y0, dst_y1)``."""
+    if matrix is None or dst_y1 <= dst_y0 or dst_w <= 0 or src_h <= 0:
+        return None
+    m = np.asarray(matrix, np.float64).reshape(3, 3)
+    d, e, f = float(m[1, 0]), float(m[1, 1]), float(m[1, 2])
+    g, h, i = float(m[2, 0]), float(m[2, 1]), float(m[2, 2])
+    min_sy = math.inf
+    max_sy = -math.inf
+    for cx in (0.0, float(dst_w - 1)):
+        for cy in (float(dst_y0), float(dst_y1 - 1)):
+            w = g * cx + h * cy + i
+            if not math.isfinite(w) or w <= 1e-6:
+                return None
+            sy = (d * cx + e * cy + f) / w
+            if not math.isfinite(sy):
+                return None
+            if sy < min_sy:
+                min_sy = sy
+            if sy > max_sy:
+                max_sy = sy
+    src_y0 = max(0, math.floor(min_sy) - 4)
+    src_y1 = min(int(src_h), math.ceil(max_sy) + 5)
+    if src_y1 <= src_y0 or (src_y1 - src_y0) >= int(src_h) * 0.85:
+        return None
+    return src_y0, src_y1
+
+
+def raw_source_pixels_band(frame, src_y0: int, src_y1: int, should_cancel=None):
+    """Un-baked pixel row slice ``[src_y0:src_y1)`` behind ``frame``."""
+    from core.source_frames import ProcessedFrame, is_direct_rgb_tiff, resolve_frame
+
+    found = extract_frame_geometry(frame) if isinstance(frame, ProcessedFrame) else None
+    raw = found[0] if found is not None else frame
+    pixels = resolve_frame(raw, should_cancel=should_cancel)
+    sliced = pixels[src_y0:src_y1]
+    if is_direct_rgb_tiff(raw) or isinstance(getattr(pixels, 'base', None), np.memmap):
+        return sliced
+    if (src_y1 - src_y0) * 4 < pixels.shape[0] and sliced.flags.c_contiguous:
+        return np.array(sliced, copy=True, order='C')
+    return sliced
 
 
 def raw_source_pixels(frame, should_cancel=None):
@@ -202,4 +268,5 @@ def passthrough_source_bytes(frame) -> int:
 
 
 __all__ = ['build_device_ingest_plan', 'extract_frame_geometry', 'extract_frame_geometry_safe',
-           'passthrough_source_bytes', 'raw_source_pixels', 'raw_source_shape']
+           'lanczos_source_row_span', 'passthrough_source_bytes', 'raw_source_pixels',
+           'raw_source_pixels_band', 'raw_source_shape']

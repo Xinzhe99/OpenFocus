@@ -33,7 +33,10 @@ from core._alignment_refine import (
 )
 
 from core._alignment_fingerprint import (
-    SourceFingerprint, _build_file_source_fingerprint, _build_source_fingerprint,
+    SourceFingerprint, _alignment_memory, _alignment_pyramid_bytes, _alignment_spill_bytes,
+    _build_descriptor_source_fingerprint, _build_file_source_fingerprint,
+    _build_source_fingerprint, _direct_tiff_alignment_den, _plan_alignment_workers,
+    _prepare_direct_tiff_proxy_source, _try_prepare_direct_tiff_gray, estimate_alignment_bytes,
 )
 from core._alignment_grid import (
     _centered_coord, _decide, _div_f32_safe, _grid_4d_tables, _rot_trig_f32,
@@ -155,14 +158,16 @@ def _run_row_bands(rows, band, should_cancel, fn, *args, parallel_pixels=0, work
             return
         fn(*args, 0, rows)
         return
-    wave = workers * band
+    wave = max(workers * band, 4096 if parallel_pixels >= 4_000_000 else workers * band)
     for w_start in range(0, rows, wave):
         _check_cancel(should_cancel)
         w_stop = min(rows, w_start + wave)
-        if w_stop - w_start > band and _run_parallel_ranges(fn, args, (
-            (s, min(w_stop, s + band)) for s in range(w_start, w_stop, band)
-        )):
-            continue
+        span = w_stop - w_start
+        if span > band and (n_chunks := min(workers, (span + band - 1) // band)) > 1:
+            if _run_parallel_ranges(fn, args, (
+                (w_start + span * i // n_chunks, w_start + span * (i + 1) // n_chunks) for i in range(n_chunks)
+            )):
+                continue
         for start in range(w_start, w_stop, band):
             if start != w_start:
                 _check_cancel(should_cancel)
@@ -312,6 +317,9 @@ def _file_digest(path, should_cancel):
             digest.update(buffer[:count])
     _check_cancel(should_cancel)
     return digest.hexdigest()
+
+
+_ORIGINAL_FILE_DIGEST = _file_digest
 
 
 def _can_use_file_digest(frame, *, allow_mapped_tiff=False):
@@ -940,11 +948,12 @@ def _apply_translation_region_resolved(source_or_image, image, direct_tiff, tran
     return _trim_region_channels(output, channels)
 
 
-def fast_downsize(img, should_cancel=None, *, spillable=False):
+def fast_downsize(img, should_cancel=None, *, spillable=False, out=None):
     """2x2 mean (sum+2)>>2, ceil dimensions and edge tail."""
     h, w = img.shape
-    oh = (h + 1) // 2
-    out = _alloc_alignment_plane((oh, (w + 1) // 2), np.uint16, spillable=spillable)
+    oh, ow = (h + 1) // 2, (w + 1) // 2
+    if out is None or out.shape != (oh, ow) or out.dtype != np.uint16 or not out.flags.c_contiguous:
+        out = _alloc_alignment_plane((oh, ow), np.uint16, spillable=spillable)
     if _native_kernels.available() and img.dtype == np.uint16 and img.ndim == 2:
         _run_row_bands(
             oh, 128, should_cancel, _native_kernels.fast_downsize_u16_rows, img, out,
@@ -961,12 +970,15 @@ def fast_downsize(img, should_cancel=None, *, spillable=False):
     return out
 
 
-def build_pyramid(img, min_dim=16, should_cancel=None, *, spillable=False):
+def build_pyramid(img, min_dim=16, should_cancel=None, *, spillable=False, reuse_levels=None):
     """CreatePyramid semantics: while min(w,h) >= min_dim: append(half)."""
     lev = [np.ascontiguousarray(img, dtype=np.uint16)]
+    idx = 1
     while min(lev[-1].shape) >= min_dim:
         _check_cancel(should_cancel)
-        lev.append(fast_downsize(lev[-1], should_cancel, spillable=spillable))
+        buf = reuse_levels[idx] if (reuse_levels is not None and idx < len(reuse_levels)) else None
+        lev.append(fast_downsize(lev[-1], should_cancel, spillable=spillable, out=buf))
+        idx += 1
     return lev
 
 
@@ -1468,40 +1480,7 @@ def _alignment_stack_geometry(sources):
     return h, w
 
 
-def _alignment_memory(height, width, decode_peak, plane_limit=None):
-    planes = height * width * 16
-    if plane_limit is not None:
-        planes = min(planes, plane_limit)
-    # width*1024 + 16MiB is the shared wide-search/hash scratch. Gated refinement
-    # runs serially after it inside the same headroom: its two uint16 planes peak
-    # at 4MiB (1024 level cap), the sepFilter2D band at 512KiB+4 rows, and each
-    # 80x64 grid vector at a few MiB.
-    return planes + decode_peak + width * 1024 + 16 * 1024 * 1024
-
-
-def _alignment_pyramid_bytes(height, width):
-    total = height * width * 2
-    while min(height, width) >= 64:
-        height, width = (height + 1) // 2, (width + 1) // 2
-        total += height * width * 2
-    return total
-
-
-def _alignment_spill_bytes(height, width, count, reference_frame):
-    plane = height * width * 2
-    if count == 1:
-        return plane
-    pyramids = 3 if count > 3 and reference_frame not in (1, count) else 2
-    return plane + pyramids * _alignment_pyramid_bytes(height, width)
-
-
-def estimate_alignment_bytes(sources):
-    """Anchor/previous gray, two pyramids, current decode and bounded scoring."""
-    h, w = _alignment_stack_geometry(sources)
-    return _alignment_memory(h, w, max(_decode_bytes(frame) for frame in sources))
-
-
-def _warp_alignment(image, f8, should_cancel, *, spillable: bool = False):
+def _warp_alignment(image, f8, should_cancel, *, spillable: bool = False, out=None):
     tx, ty, cx, cy, rotation, mx, my, _ = f8
     _check_cancel(should_cancel)
     if tx == cx and ty == cy and rotation == 0 and mx == 1 and my == 1:
@@ -1511,8 +1490,12 @@ def _warp_alignment(image, f8, should_cancel, *, spillable: bool = False):
     _check_cancel(should_cancel)
     fields = gpu_params(f8)
     h, w = image.shape[:2]
-    output = (_alloc_alignment_plane(image.shape, image.dtype, spillable=True)
-              if spillable else np.empty_like(image))
+    if (out is not None and out.shape == image.shape and out.dtype == image.dtype
+            and out.flags.c_contiguous and out.flags.writeable and out is not image):
+        output = out
+    else:
+        output = (_alloc_alignment_plane(image.shape, image.dtype, spillable=True)
+                  if spillable else np.empty_like(image))
     if (_native_kernels.available() and image.ndim in (2, 3)
             and image.dtype in (np.uint8, np.uint16, np.float32, np.float64)):
         bgr_rev = _is_bgr_rev(image)
@@ -1888,12 +1871,12 @@ def _jpeg_alignment_dct_scale(sources, w, h):
     50% still reaches 1/4 DCT alignment; a stack whose frames disagree falls
     back to full resolution.
     """
+    from core import precision
     from core.image_loader import is_scaled_jpeg
     from core.source_frames import SourceFrame
     ref = sources[0]
-    ref_native = (tuple(ref.native_shape[:2]) if getattr(ref, 'native_shape', None)
-                  else tuple(ref.shape[:2]))
-    scale = 1.0
+    ref_native = tuple(ref.native_shape[:2]) if getattr(ref, 'native_shape', None) else tuple(ref.shape[:2])
+    fast_mode, scale = precision.is_fast(), 1.0
     for den in (2, 4, 8):
         dct = 1.0 / den
         qualifies = True
@@ -1910,7 +1893,7 @@ def _jpeg_alignment_dct_scale(sources, w, h):
                 qualifies = False
                 break
             ph, pw = _jpeg_dct_proxy_dims(f, den)
-            min_long = _REFINE_LEVEL_CAP if (den == 2 or f.scale < 0.5) else 2560
+            min_long = _REFINE_LEVEL_CAP if (den == 2 or f.scale < 0.5) else (1920 if fast_mode else 2560)
             if not (max(ph, pw) >= min_long and min(ph, pw) >= 512):
                 qualifies = False
                 break
@@ -1942,7 +1925,8 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
                             progress_callback=None, failure_policy='fail',
                             max_shift_x_ratio=None, max_shift_y_ratio=None,
                             max_rotation_deg=None, max_scale_change=None,
-                            alignment_roi=None, auto_crop=True, interpolation=None, on_frame_solved=None):
+                            alignment_roi=None, auto_crop=True, interpolation=None,
+                            on_frame_solved=None, compute_digest=True):
     """Sequential wide search; rotation in degrees, magnification in percent."""
     _check_cancel(should_cancel)
     ratio = _check_finite_range(max_shift_ratio, 'max_shift_ratio', 1)
@@ -1999,7 +1983,12 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
     if use_jpeg_proxy:
         proxy_h, proxy_w = _jpeg_dct_proxy_dims(sources[0], int(round(1.0 / jpeg_dct_scale)))
         scale_x, scale_y = float(w) / float(proxy_w), float(h) / float(proxy_h)
-    use_proxy_dims = use_raw_proxy or use_jpeg_proxy
+    tiff_proxy_den = _direct_tiff_alignment_den(sources, w, h) if (not use_raw_proxy and not use_jpeg_proxy) else 1
+    use_tiff_proxy = tiff_proxy_den > 1
+    if use_tiff_proxy:
+        proxy_h, proxy_w = h // tiff_proxy_den, w // tiff_proxy_den
+        scale_x = scale_y = float(tiff_proxy_den)
+    use_proxy_dims = use_raw_proxy or use_jpeg_proxy or use_tiff_proxy
 
     est_h, est_w = (proxy_h, proxy_w) if use_proxy_dims else (h, w)
     if use_raw_proxy:
@@ -2015,8 +2004,12 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         except OSError:
             encoded = 0
         decode_peak = encoded + est_h * est_w * 3
+    elif use_tiff_proxy:
+        decode_peak = est_h * est_w * 3 * max(int(np.dtype(f.dtype).itemsize) for f in sources) + est_h * est_w * 2
     else:
-        decode_peak = max(_decode_bytes(frame) for frame in sources)
+        decode_peak = max(
+            (int(f.shape[0]) * int(f.shape[1]) * 2 if (not getattr(f, 'transforms', ()) and getattr(f, 'scale', 1.0) == 1.0 and getattr(f, 'orientation', 1) == 1 and (getattr(f, '_direct_tiff_hint', None) is not None or getattr(f, '_rgb_tiff_offset', None) is not None)) else _decode_bytes(f))
+            for f in sources)
     needed = _alignment_memory(est_h, est_w, decode_peak)
     low_ram_spill = False
     snapshot = resource_policy.probe_resources()
@@ -2049,24 +2042,11 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         log_action('openfocus_alignment_low_ram_degrade', required_bytes=min_needed, budget_bytes=ceiling_now)
 
     host_budget = getattr(plan, 'ram_budget', 0) or 0
-    prefetch_workers = 0
-    search_threads = nullcontext()
-    if not low_ram_spill and len(sources) >= 2 and host_budget > needed:
-        align_workers = min(_alignment_workers(est_h * est_w, min_items=1),
-                            resource_policy.cpu_capacity(snapshot, resource_policy.PREFERENCE_BALANCED))
-        if align_workers > 1:
-            scratch_bytes = (max(2 * _HASH_CHUNK_BYTES, est_w * 512)
-                             if not use_raw_proxy and any(np.dtype(f.dtype).kind == 'f' for f in sources)
-                             else max(_HASH_CHUNK_BYTES, est_w * 16))
-            per_prefetch = max(decode_peak + est_h * est_w * 2 + scratch_bytes,
-                               _alignment_pyramid_bytes(est_h, est_w) + est_w * 64)
-            cache_growth = 0 if use_proxy_dims else source_cache_growth_bytes(sources)
-            prefetch_workers = max(0, min(16, len(sources) - 1,
-                                          max(1, align_workers // 2 if align_workers <= 4 else (align_workers * 3) // 4),
-                                          (host_budget - needed - cache_growth) // per_prefetch))
-            if prefetch_workers:
-                from core.registration import deferred_warp_threads
-                search_threads = deferred_warp_threads(max(2, align_workers - min(prefetch_workers, align_workers // 2)))
+    prefetch_workers, search_threads = (
+        (0, nullcontext()) if low_ram_spill else _plan_alignment_workers(
+            sources, est_h, est_w, decode_peak, needed, host_budget, snapshot,
+            use_raw_proxy=use_raw_proxy, use_jpeg_proxy=use_jpeg_proxy,
+            use_proxy_dims=use_proxy_dims, compute_digest=compute_digest))
 
     has_right_chain = 0 < ref < len(sources) - 1
     order = (ref, *range(ref - 1, -1, -1), *range(ref + 1, len(sources)))
@@ -2125,11 +2105,12 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             )
             gray, uniform = _gray16_uniform(gray, cancelled, spillable=False)
             uniform = min(gray.shape) >= 2 and uniform
-            return _finish_source(_build_file_source_fingerprint(frame, cancelled, include_context=True),
-                                  gray, uniform, cancelled)
+            fp = (_build_descriptor_source_fingerprint(frame, include_context=True) if not compute_digest
+                  else _build_file_source_fingerprint(frame, cancelled, include_context=True))
+            return _finish_source(fp, gray, uniform, cancelled)
 
         if use_jpeg_proxy:
-            digest_box = []
+            digest_box = [] if compute_digest else None
             with without_source_cache_growth() if low_ram_spill else nullcontext():
                 image = _decode_jpeg_dct(frame.path, jpeg_dct_scale, frame.orientation, cancelled, digest_out=digest_box)
             if image is None:
@@ -2140,9 +2121,16 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             gray, uniform = _gray16_uniform(region_img, cancelled, spillable=low_ram_spill)
             uniform = min(gray.shape) >= 2 and uniform
             del image, region_img
-            fp = _build_file_source_fingerprint(frame, cancelled, include_context=True,
-                                                pre_digest=(digest_box[0] if digest_box else None))
+            fp = (_build_descriptor_source_fingerprint(frame, include_context=True) if not compute_digest
+                  else _build_file_source_fingerprint(frame, cancelled, include_context=True,
+                                                      pre_digest=(digest_box[0] if digest_box else None)))
             return _finish_source(fp, gray, uniform, cancelled)
+
+        if use_tiff_proxy:
+            return _finish_source(*_prepare_direct_tiff_proxy_source(frame, tiff_proxy_den, (rx0_p, ry0_p, rw_p, rh_p) if roi is not None else None, compute_digest, low_ram_spill, cancelled), cancelled)
+
+        if not low_ram_spill and (direct := _try_prepare_direct_tiff_gray(frame, roi, compute_digest, cancelled)) is not None:
+            return _finish_source(*direct, cancelled)
 
         with without_source_cache_growth() if low_ram_spill else nullcontext():
             image = resolve_frame(frame, should_cancel=cancelled)
@@ -2153,7 +2141,8 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             from core.image_loader import _has_transparency, UnsupportedTransparency
             if _has_transparency(image):
                 raise UnsupportedTransparency('Registration of transparent images is unsupported')
-        identity = _build_source_fingerprint(frame, image, cancelled, include_context=True)
+        identity = (_build_descriptor_source_fingerprint(frame, include_context=True) if (not compute_digest and _can_use_file_digest(frame))
+                    else _build_source_fingerprint(frame, image, cancelled, include_context=True))
         region_img = image[ry0:ry0 + roi[3], rx0:rx0 + roi[2]] if roi is not None else image
         gray, uniform = _gray16_uniform(region_img, cancelled, spillable=low_ram_spill)
         uniform = min(gray.shape) >= 2 and uniform
@@ -2217,15 +2206,22 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
         anchor_source, previous, previous_index, prev_pyr = index, gray, index, curr_pyr
         _identity_source(index, identity, index, None if on_frame_solved is None else (float(curr_pyr[-1].mean()) if curr_pyr else float(gray.mean())) / 256.0)
 
+    prev_warp_buf = None
+    prev_pyr_bufs = None
+
     def _solve(index, identity, gray, curr_pyr, mean=None):
-        nonlocal previous, anchor, prev_pyr, anchor_pyr, prev_uniform
+        nonlocal previous, anchor, prev_pyr, anchor_pyr, prev_uniform, prev_warp_buf, prev_pyr_bufs
         pair = np.array(_IDENTITY_F8, np.float32)
         rounds, failure = 0, ''
         if index != anchor_source and active_search and not prev_uniform:
             if not _alignment_pixels_equal(previous, gray, should_cancel):
+                keep_anchor_pyr = has_right_chain and index == ref - 1 and previous_index == ref
                 if prev_pyr is None:
-                    prev_pyr = build_pyramid(previous, 64, should_cancel, spillable=low_ram_spill)
-                if has_right_chain and index == ref - 1 and previous_index == ref:
+                    reuse = None if (low_ram_spill or keep_anchor_pyr) else prev_pyr_bufs
+                    prev_pyr = build_pyramid(previous, 64, should_cancel, spillable=low_ram_spill, reuse_levels=reuse)
+                    if not low_ram_spill and not keep_anchor_pyr:
+                        prev_pyr_bufs = prev_pyr
+                if keep_anchor_pyr:
                     anchor_pyr = prev_pyr
                 if curr_pyr is None:
                     curr_pyr = build_pyramid(gray, 64, should_cancel, spillable=low_ram_spill)
@@ -2253,10 +2249,13 @@ def estimate_alignment_plan(sources, *, max_shift_ratio=.05, reference_frame=1,
             identity, previous_index, rounds, failure,
         ), mean)
         if index == order[-1]:
-            previous = anchor = prev_pyr = anchor_pyr = None
+            previous = anchor = prev_pyr = anchor_pyr = prev_warp_buf = prev_pyr_bufs = None
             return
         warp_f8 = _map_f8_est(total, map_x_off, map_y_off, map_sx, map_sy)
-        previous = _warp_alignment(gray, warp_f8, should_cancel, spillable=low_ram_spill)
+        if not low_ram_spill and prev_warp_buf is None and gray.ndim == 2:
+            prev_warp_buf = np.empty_like(gray)
+        previous = _warp_alignment(gray, warp_f8, should_cancel, spillable=low_ram_spill,
+                                   out=(None if low_ram_spill else prev_warp_buf))
         prev_pyr = curr_pyr if previous is gray else None
         prev_uniform = False
 

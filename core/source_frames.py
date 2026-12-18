@@ -195,6 +195,9 @@ def without_source_cache_growth():
     return _contextvar_scope(_retain_decoded_sources, False)
 
 
+def without_storing_resolved_frames(): return _contextvar_scope(_store_resolved_frame, False)
+
+
 _decode_condition = threading.Condition()
 _active_decodes = 0
 _decode_draining = False
@@ -1291,6 +1294,7 @@ class SourceFrame(_FrameViewMixin):
     raw_sensor_shape: tuple = ()
     _rgb_tiff_offset: int | None = None
     _rgb_tiff_generation: tuple | None = None
+    _direct_tiff_hint: tuple | None = None
     _jpeg_components: int = 0
     _jpeg_single_scan: bool = False
     _tiff_strip_bytes: int = 0
@@ -1783,6 +1787,9 @@ def _read_direct_rgb_tiff_region(frame, x, y, width, height, *, channels=None, s
                                        x, y, width, height, channels, should_cancel, admit=False)
     _check_resolution_cancel(should_cancel)
     return output
+
+
+from core._fast_header_scan import direct_rgb_tiff_gray16  # noqa: E402,F401
 
 
 def _is_uncompressed_contiguous_linear_dng(frame):
@@ -2466,30 +2473,10 @@ def validate_frame_source(source):
         original.validate_source()
 
 
-def _map_direct_tiff_frame(frame, is_linear_dng):
-    with _open_verified_tiff_stream(frame, linear_dng=is_linear_dng) as (_, generation, info):
-        if generation is not None and info is not None:
-            offset = info.dataoffsets[0] if is_linear_dng else info
-            return replace(frame, _rgb_tiff_offset=offset, _rgb_tiff_generation=generation)
-    return frame
-
-
-def map_native_rgb_tiffs(frames, should_cancel=None):
-    result = []
-    for frame in frames:
-        _check_resolution_cancel(should_cancel)
-        if type(frame) is ProcessedFrame and isinstance(frame.processor, FusionColorTransform):
-            source, = map_native_rgb_tiffs((frame.source,), should_cancel)
-            result.append(frame if source is frame.source else replace(frame, source=source))
-            continue
-        if isinstance(frame, SourceFrame) and frame.scale == 1 and not frame.transforms and frame.orientation == 1:
-            ext = os.path.splitext(frame.path)[1].lower()
-            is_tiff_rgb = not frame.raw_sensor_shape and frame.linear_metadata is None and ext in ('.tif', '.tiff')
-            is_dng_u16 = frame.linear_metadata is not None and frame.dtype == np.dtype(np.uint16) and ext in ('.dng', '.tif', '.tiff')
-            if is_tiff_rgb or is_dng_u16:
-                frame = _map_direct_tiff_frame(frame, is_dng_u16)
-        result.append(frame)
-    return result
+from core._fast_header_scan import (  # noqa: E402,F401
+    map_direct_tiff_frame as _map_direct_tiff_frame,
+    map_native_rgb_tiffs,
+)
 
 
 def materialize_for_repeated_access(frames, should_cancel=None, *, thread_count=0, resource_preference='balanced',
@@ -2534,7 +2521,8 @@ def transform_frame(frame, operation, **params):
         shape = frame.shape
     preview_op = _scale_resize_op({'operation': operation, 'width': shape[1], 'height': shape[0]}) if operation == 'resize' else op
     preview = store_preview(_small(_operation(display_image(frame), preview_op))) if preview_ready(frame) else None
-    return replace(frame, shape=shape, preview=preview, transforms=frame.transforms + (op,))
+    return replace(frame, shape=shape, preview=preview, transforms=frame.transforms + (op,),
+                   _rgb_tiff_offset=None, _rgb_tiff_generation=None, _direct_tiff_hint=None)
 
 
 def _tiff_orientation(page):
@@ -2818,9 +2806,12 @@ def _scan_tiff(tif, path, stamp, scale, header_only, page_index, should_cancel, 
                 preview, full = _eager_tiff_page_preview(tif, path, index, page, orientation, scale, should_cancel)
         _check_preview_cancel(should_cancel)
         strip_bytes = strip_tiff_page_bytes(page, tif.filehandle.size) if orientation == 1 and scale == 1.0 else 0
+        from core._fast_header_scan import tiff_direct_hint_from_page
+        direct_hint = tiff_direct_hint_from_page(tif, page, orientation, scale)
         frame = _make_source_frame(
             path, index, h, w, 3, np.dtype(page.dtype), preview, stamp, scale, orientation,
-            grayscale=(page.samplesperpixel in (1, 2) and page.photometric in (0, 1)), _tiff_strip_bytes=strip_bytes)
+            grayscale=(page.samplesperpixel in (1, 2) and page.photometric in (0, 1)),
+            _tiff_strip_bytes=strip_bytes, _direct_tiff_hint=direct_hint)
         frames.append(frame)
         if full is not None and frame.shape == full.shape and frame.dtype == full.dtype:
             _retain_resolved_pixels(frame, full)
@@ -3014,7 +3005,14 @@ def scan_source(path, scale=1.0, *, linear=False, header_only=False, page_index=
     path = os.path.abspath(os.fspath(path))
     if not math.isfinite(scale) or not 0 < scale <= 1:
         raise ValueError('Source scale must be in (0, 1]')
-    stamp, extension, frames = _fingerprint(path), os.path.splitext(path)[1].lower(), []
+    extension = os.path.splitext(path)[1].lower()
+    if header_only and scale == 1.0 and not linear:
+        from core._fast_header_scan import try_fast_scan_header
+        started = time.perf_counter()
+        if (fast := try_fast_scan_header(path, extension, scale, page_index, should_cancel, metadata_out, px_size_out, profiles_out)) is not None:
+            _record_decode_phase('file_open_meta', started)
+            return fast[0]
+    stamp, frames = _fingerprint(path), []
     tiff_source = extension in ('.tif', '.tiff')
     tif_context = nullcontext(None)
     if tiff_source or (extension == '.dng' and is_raw_source(path) and is_dng_file(path)):

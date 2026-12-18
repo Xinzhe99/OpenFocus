@@ -952,7 +952,7 @@ def score_grid_4d_parallel(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_tab
 def score_grid_4d_waves(args, total, samples, workers, check_cancel, should_cancel):
     """Run score_grid_4d_parallel across cancellation-bounded waves."""
     best_k, best_score = -1, np.float32(np.inf)
-    wave = total if should_cancel is None else min(total, max(1, 1_048_576 // samples) * workers)
+    wave = total if should_cancel is None else min(total, max(1, 4_194_304 // samples) * workers)
     for lo in range(0, total, wave):
         check_cancel(should_cancel)
         res = score_grid_4d_parallel(*args, lo, min(total, lo + wave), workers)

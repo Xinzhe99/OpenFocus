@@ -210,25 +210,16 @@ def _readable_frame_signature(images, filenames, loader) -> str:
 
 def _watch_stream_eligible(config: WatchFolderConfig, frames, steps) -> bool:
     """True when this stack may skip the registration pass for single-pass streaming fusion."""
-    if config.exposure_match and config.exposure_reference_index not in (None, 0):
-        return False  # streaming exposure proxy gains always target frame 0
-    from core.stream_align_fuse import can_stream_align_and_fuse
-    spec = get_fusion(config.fusion_method)
-    tiling = False
-    if config.tile_enabled and spec.external_tiling_supported and frames:
-        from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
-        threshold = TILE_THRESHOLD if config.tile_threshold is None else config.tile_threshold
-        h, w = int(frames[0].shape[0]), int(frames[0].shape[1])
-        if spec.tile_decider is not None:
-            tiling = threshold != _DEFAULT_TILE_THRESHOLD and max(h, w) > threshold
-        else:
-            tiling = (max(h, w) > threshold
-                      if (spec.external_tiling_default or threshold != _DEFAULT_TILE_THRESHOLD) else False)
-    return can_stream_align_and_fuse(
-        steps=steps, algorithm=config.fusion_method, use_gpu=config.use_gpu, tiling=tiling,
-        mask_regions=None, img_resize=None, reg_params=config.registration_parameters,
-        sort_mode=config.sort_mode, base_frame=config.base_frame, save_aligned=False,
-        frames=frames, exposure_match=bool(config.exposure_match))
+    from core.stream_align_fuse import check_streaming_eligibility
+    return bool(check_streaming_eligibility(
+        steps=steps, algorithm=config.fusion_method, use_gpu=config.use_gpu, frames=frames,
+        reg_params=config.registration_parameters, sort_mode=config.sort_mode,
+        base_frame=config.base_frame, save_aligned=False,
+        tile_enabled=config.tile_enabled, tile_threshold=config.tile_threshold,
+        auto_defect_repair=config.auto_defect_repair,
+        defect_mask_path=config.defect_mask_path,
+        exposure_match=bool(config.exposure_match),
+        exposure_reference_index=config.exposure_reference_index))
 
 
 def _default_render_stack(
@@ -344,7 +335,7 @@ def _render_stack_body(
                     fused, _plan = stream_align_and_fuse(
                         fusion_input, fusion=fusion, reg_params=config.registration_parameters,
                         exposure_match=config.exposure_match, thread_count=config.thread_count,
-                        should_cancel=should_cancel, progress_callback=None)
+                        should_cancel=should_cancel, progress_callback=None, cache_plan=False)
                 else:
                     fused = fusion.fuse(fusion_input, thread_count=config.thread_count, should_cancel=should_cancel)
                 if config.sensor_denoise:

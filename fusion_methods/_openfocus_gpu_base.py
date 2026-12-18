@@ -574,6 +574,9 @@ class _PinnedUploader:
             except Exception:
                 _LOG.debug('OpenCL DMA event wait failed during cleanup', exc_info=True)
             self._dma_events[slot] = None
+        if self._ring is not None:
+            self._ring.release()
+            self._ring = None
 
 
 def _device_cache_key(device):

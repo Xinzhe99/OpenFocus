@@ -1,6 +1,6 @@
 # OpenFocus Agent & Contributor Guide
 
-See [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) and [CONTRIBUTING.md](CONTRIBUTING.md); run `python tools/verify.py arch` (plus `fast --changed` / targeted `pytest`) before pushing.
+See [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md), [docs/EXECUTION_BACKENDS.md](docs/EXECUTION_BACKENDS.md) and [CONTRIBUTING.md](CONTRIBUTING.md); run `python tools/verify.py arch` (plus `fast --changed` / targeted `pytest`) before pushing.
 
 ## Public materials & workflow
 

@@ -10,7 +10,7 @@ from core.frame_storage import is_mapped_frame, store_frame
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled, apply_alignment_plan
 from core.render_context import RegistrationDetails
-from core.stream_align_fuse import can_stream_align_and_fuse, stream_align_and_fuse
+from core.stream_align_fuse import check_streaming_eligibility, stream_align_and_fuse
 from utils import performance_profile, sensor_cleanup
 from utils.image_utils import prepare_fusion_input, quantize_fuse_output
 
@@ -22,23 +22,25 @@ def try_stream_render_align_fuse(worker, *, manual_cleanup: bool):
     success, or ``None`` when the render should follow the classic two-pass
     path (cached alignment hit, ROI, masks, preview, non-streaming method, etc.).
     """
-    if (worker.preview or not worker.need_fusion or worker.roi_rect is not None
-            or manual_cleanup or worker.auto_defect_repair or worker.fusion_masks
-            or worker.fusion_color is not None or worker.exposure_match_rgb
-            or worker.exposure_reference_index is not None
-            or worker._reverse_registration or worker.alignment_roi is not None
-            or worker.alignment_report is not None):
+    if worker.preview or not worker.need_fusion or not worker.algorithm or worker.algorithm == 'none':
         return None
     frames = list(worker.raw_images)
     tile_kw = worker._tile_kwargs(worker.algorithm)
-    tile_threshold = tile_kw['tile_threshold'] if tile_kw['tile_enabled'] else None
-    tiling = bool(tile_threshold is not None and max(frames[0].shape[:2]) > tile_threshold) if frames else False
-    if not can_stream_align_and_fuse(
-        steps=worker.alignment, algorithm=worker.algorithm, use_gpu=worker.use_gpu,
-        tiling=tiling, mask_regions=None, img_resize=None,
+    if not check_streaming_eligibility(
+        steps=worker.alignment, algorithm=worker.algorithm, use_gpu=worker.use_gpu, frames=frames,
         reg_params=worker.registration_parameters, sort_mode=worker.sort_mode,
-        base_frame=worker.base_frame, save_aligned=False, frames=frames,
-        alignment_roi=worker.alignment_roi, exposure_match=worker.exposure_match,
+        base_frame=worker.base_frame, tile_enabled=bool(tile_kw['tile_enabled']),
+        tile_threshold=tile_kw['tile_threshold'], preview=worker.preview,
+        need_fusion=worker.need_fusion, roi_rect=worker.roi_rect, manual_cleanup=manual_cleanup,
+        auto_defect_repair=worker.auto_defect_repair,
+        defect_mask_path=getattr(worker, 'defect_mask_path', None),
+        flat_field_path=getattr(worker, 'flat_field_path', None),
+        mask_regions=worker.fusion_masks,
+        fusion_color=worker.fusion_color, exposure_match=worker.exposure_match,
+        exposure_match_rgb=worker.exposure_match_rgb, allow_exposure_match_rgb=False,
+        exposure_reference_index=worker.exposure_reference_index,
+        reverse_registration=worker._reverse_registration, alignment_roi=worker.alignment_roi,
+        allow_alignment_roi=False, alignment_report=worker.alignment_report,
     ):
         return None
     worker._cache_source_images = list(frames)

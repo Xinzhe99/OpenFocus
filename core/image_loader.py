@@ -109,14 +109,13 @@ class DecodedSource:
 
 
 def _is_dng_tiff(path):
-    if os.path.splitext(path)[1].lower() not in _TIFF_EXTENSIONS:
-        return False
+    if os.path.splitext(path)[1].lower() not in _TIFF_EXTENSIONS: return False
+    from core._fast_header_scan import fast_is_dng_tiff
+    if (fast := fast_is_dng_tiff(path)) is not None: return fast
     try:
         import tifffile
-        with tifffile.TiffFile(path) as tif:
-            return bool(tif.is_dng)
-    except (OSError, ValueError, tifffile.TiffFileError):
-        return False
+        with tifffile.TiffFile(path) as tif: return bool(tif.is_dng)
+    except (OSError, ValueError, tifffile.TiffFileError): return False
 
 
 def is_raw_source(path):

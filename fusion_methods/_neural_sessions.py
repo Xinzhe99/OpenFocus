@@ -25,6 +25,11 @@ import numpy as np
 from core.models.attention_workspace import (
     V4_ONNX_SHA256, V4_ONNX_SIZE, released_attention_workspace_bytes, v4_torch_workspace_bytes,
 )
+from fusion_methods._neural_state import (
+    OPERATOR_PROFILE_DIR_ENV, OPERATOR_PROFILE_ENV, VRAM_GATED_KINDS,
+    _LOCK, _LOG, _NATIVE_ORDER, _NATIVE_TORCH, _NVIDIA_NATIVE, _ORT_ORDER, _PROVIDER,
+    _RuntimeResetError, _STATE,
+)
 from utils.logging_setup import get_logger, log_action
 from utils.performance_profile import current as _profile
 
@@ -33,23 +38,9 @@ def _bind_runtime_symbols():
     from fusion_methods import neural_runtime as _runtime_module
     global _runtime
     _runtime = _runtime_module
-    global OPERATOR_PROFILE_DIR_ENV, OPERATOR_PROFILE_ENV, VRAM_GATED_KINDS, _LOCK, _LOG
-    global _NATIVE_ORDER, _NATIVE_TORCH, _NVIDIA_NATIVE, _ORT_ORDER, _PROVIDER
-    global _RuntimeResetError, _STATE, _checkout_v4_cuda_worker, _memory_unreadable
-    global _record_admission, _vram_snapshot, _vram_unknown, _worker_command_for_device
-    global display_name, finish_inference_job, is_accelerator, native_startup_bytes
-    OPERATOR_PROFILE_DIR_ENV = _runtime.OPERATOR_PROFILE_DIR_ENV
-    OPERATOR_PROFILE_ENV = _runtime.OPERATOR_PROFILE_ENV
-    VRAM_GATED_KINDS = _runtime.VRAM_GATED_KINDS
-    _LOCK = _runtime._LOCK
-    _LOG = _runtime._LOG
-    _NATIVE_ORDER = _runtime._NATIVE_ORDER
-    _NATIVE_TORCH = _runtime._NATIVE_TORCH
-    _NVIDIA_NATIVE = _runtime._NVIDIA_NATIVE
-    _ORT_ORDER = _runtime._ORT_ORDER
-    _PROVIDER = _runtime._PROVIDER
-    _RuntimeResetError = _runtime._RuntimeResetError
-    _STATE = _runtime._STATE
+    global _checkout_v4_cuda_worker, _memory_unreadable, _record_admission, _vram_snapshot
+    global _vram_unknown, _worker_command_for_device, display_name, finish_inference_job
+    global is_accelerator, native_startup_bytes
     _checkout_v4_cuda_worker = _runtime._checkout_v4_cuda_worker
     _memory_unreadable = _runtime._memory_unreadable
     _record_admission = _runtime._record_admission

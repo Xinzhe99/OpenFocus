@@ -33,10 +33,10 @@ from fusion_methods.openfocus_a import _a_smooth_radius, _pyramid_plan
 from fusion_methods.openfocus_ab import _check_cancel
 
 _KERNEL_NAMES = (
-    'a_gray_u8', 'a_gray_u16', 'a_gray_f32', 'a_down2_f32', 'a_weber_lap_f32',
-    'a_accum_level_f32', 'a_iir_h_f32', 'a_iir_v_f32',
-    'a_wavg_u8', 'a_wavg_u16', 'a_wavg_f32',
-    'a_wavg_u8_bgr_rev', 'a_wavg_u16_bgr_rev', 'a_wavg_f32_bgr_rev',
+    'a_gray_u8', 'a_gray_u16', 'a_gray_f32', 'a_gray_n8', 'a_gray_n16', 'a_down2_f32', 'a_weber_lap_f32',
+    'a_accum_level_f32', 'a_accum_all_levels_f32', 'a_transpose_f32', 'a_iir_h_f32', 'a_iir_v_f32',
+    'a_wavg_u8', 'a_wavg_u16', 'a_wavg_f32', 'a_wavg_n8', 'a_wavg_n16',
+    'a_wavg_u8_bgr_rev', 'a_wavg_u16_bgr_rev', 'a_wavg_f32_bgr_rev', 'a_wavg_n8_bgr_rev', 'a_wavg_n16_bgr_rev',
     'a_finalize_f32', 'sample_focus_plane',
 )
 
@@ -51,6 +51,8 @@ _A_K = r'''
 #define A_SCORE_FLOOR 1e-6f
 #define PIX_F32(x) ((float)(x))
 #define PIX_U16(x) ((float)(x) * A_INV257)
+#define PIX_N8(x) (clamp(rint((float)(x) * 255.0f), 0.0f, 255.0f))
+#define PIX_N16(x) (clamp(rint((float)(x) * 65535.0f), 0.0f, 65535.0f) * A_INV257)
 
 #define DEFINE_A_GRAY(NAME, PIXEL_T, CONV) \
 __kernel void NAME(__global const PIXEL_T* src, __global float* out, \
@@ -75,6 +77,8 @@ __kernel void NAME(__global const PIXEL_T* src, __global float* out, \
 DEFINE_A_GRAY(a_gray_u8, uchar, PIX_F32)
 DEFINE_A_GRAY(a_gray_u16, ushort, PIX_U16)
 DEFINE_A_GRAY(a_gray_f32, float, PIX_F32)
+DEFINE_A_GRAY(a_gray_n8, float, PIX_N8)
+DEFINE_A_GRAY(a_gray_n16, float, PIX_N16)
 
 __kernel void a_down2_f32(__global const float* src, __global float* out,
                           const int H, const int W, const int OH, const int OW)
@@ -126,6 +130,33 @@ __kernel void a_accum_level_f32(__global const float* lap, __global float* score
     if (x >= W || y >= H) return;
     size_t i = (size_t)y * W + x;
     score[i] += a_bilinear_sample(lap, offset, y, x, LH, LW, H, W);
+}
+
+__kernel void a_accum_all_levels_f32(__global const float* lap, __global float* score,
+                                     __global const int* meta, const int n_extra,
+                                     const int H, const int W)
+{
+    int x = get_global_id(0), y = get_global_id(1);
+    if (x >= W || y >= H) return;
+    size_t i = (size_t)y * W + x;
+    float acc = score[i];
+    for (int lvl = 0; lvl < n_extra; ++lvl) {
+        int base = lvl * 3;
+        acc += a_bilinear_sample(lap, meta[base], y, x, meta[base + 1], meta[base + 2], H, W);
+    }
+    score[i] = acc;
+}
+
+__kernel void a_transpose_f32(__global const float* src, __global float* dst,
+                              const int H, const int W)
+{
+    __local float tile[16][17];
+    int lx = get_local_id(0), ly = get_local_id(1);
+    int gx = get_group_id(0) * 16 + lx, gy = get_group_id(1) * 16 + ly;
+    if (gx < W && gy < H) tile[ly][lx] = src[(size_t)gy * W + gx];
+    barrier(CLK_LOCAL_MEM_FENCE);
+    int ox = get_group_id(1) * 16 + lx, oy = get_group_id(0) * 16 + ly;
+    if (ox < H && oy < W) dst[(size_t)oy * H + ox] = tile[lx][ly];
 }
 
 __kernel void a_iir_h_f32(__global float* score, const int H, const int W,
@@ -186,6 +217,7 @@ __kernel void NAME(__global const PIXEL_T* image, __global const float* score, \
     float fourth = square * square; \
     float eighth = fourth * fourth; \
     float weight = eighth * eighth; \
+    if (weight < 1e-12f) return; \
     weight_sum[k] += weight; \
     for (int c = 0; c < C; ++c) { \
         size_t sidx = (BGR_REV && C == 3) ? (k * 3 + (2 - c)) : (k * C + c); \
@@ -196,9 +228,13 @@ __kernel void NAME(__global const PIXEL_T* image, __global const float* score, \
 DEFINE_A_WAVG(a_wavg_u8, uchar, PIX_F32, 0)
 DEFINE_A_WAVG(a_wavg_u16, ushort, PIX_U16, 0)
 DEFINE_A_WAVG(a_wavg_f32, float, PIX_F32, 0)
+DEFINE_A_WAVG(a_wavg_n8, float, PIX_N8, 0)
+DEFINE_A_WAVG(a_wavg_n16, float, PIX_N16, 0)
 DEFINE_A_WAVG(a_wavg_u8_bgr_rev, uchar, PIX_F32, 1)
 DEFINE_A_WAVG(a_wavg_u16_bgr_rev, ushort, PIX_U16, 1)
 DEFINE_A_WAVG(a_wavg_f32_bgr_rev, float, PIX_F32, 1)
+DEFINE_A_WAVG(a_wavg_n8_bgr_rev, float, PIX_N8, 1)
+DEFINE_A_WAVG(a_wavg_n16_bgr_rev, float, PIX_N16, 1)
 
 __kernel void a_finalize_f32(__global const float* accumulated, __global const float* weight_sum,
                              __global float* out, const int start, const int n, const int C)
@@ -280,7 +316,9 @@ class GpuA(GpuBase):
     def _fuse_locked(self, frames, img_resize, radius, should_cancel, progress_callback,
                      *, blend_smoothing=4.0, live_preview=None, device_ingest=None, device_epilogue=None):
         from core import resource_policy
-        from core.source_frames import resolve_frame, without_source_cache_growth
+        from core.source_frames import (
+            resolve_frame, without_source_cache_growth, without_storing_resolved_frames,
+        )
 
         shape = frames[0].shape
         if img_resize is not None:
@@ -304,6 +342,8 @@ class GpuA(GpuBase):
             and img_resize is None and channels <= 4
             and device_ingest.dst_shape(height, width) == (height, width)
         )
+        from fusion_methods._gpu_ingest_helper import require_streaming_device_path
+        require_streaming_device_path(device_ingest, device_path, 'OpenFocus A')
         device_base_index = (device_epilogue.base_frame_index
                              if device_path and device_epilogue is not None else None)
         native_upload = img_resize is None
@@ -367,7 +407,7 @@ class GpuA(GpuBase):
 
         gray_bufs = lap_buf = None
         score_buf = max_buf = wsum_buf = accum_buf = dst_buf = None
-        device_work = device_codes = base_small = out_dev = None
+        device_work = device_codes = base_small = out_dev = lap_meta_buf = None
         src_bufs = ()
         reader = prepared_iter = uploader = None
         in_flight = False
@@ -378,16 +418,27 @@ class GpuA(GpuBase):
             max_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * 4))
             wsum_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * 4))
             accum_buf = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, n * channels * 4))
+            if levels_count > 1:
+                meta = []
+                off = 0
+                for lvl in range(1, levels_count):
+                    lh, lw = pyr_shapes[lvl]
+                    meta.extend((off, lh, lw))
+                    off += lh * lw
+                meta_arr = np.asarray(meta, dtype=np.int32)
+                lap_meta_buf = self.cl.Buffer(
+                    self.ctx, self.mf.READ_ONLY | self.mf.COPY_HOST_PTR, hostbuf=meta_arr)
 
             _, prefetch_slots, ping_pong = _compute_ping_pong(
                 self.device, total, need, src_bytes, limit, host_budget, staging, source_peak)
             src_bufs = tuple(self.cl.Buffer(self.ctx, self.mf.READ_ONLY, src_bytes)
                              for _ in range(2 if ping_pong else 1))
             if ping_pong:
-                uploader = _PinnedUploader(self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes)
+                uploader = _PinnedUploader(
+                    self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes,
+                )
             if device_path:
                 device_work = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, ws[0]))
-                device_codes = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, ws[1]))
                 if base_small_bytes:
                     base_small = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, base_small_bytes)
                 if device_epilogue is not None:
@@ -396,9 +447,14 @@ class GpuA(GpuBase):
                 reader = _PreviewPlaneReader(self.cl, self.ctx, self.q, self.k['sample_focus_plane'],
                                              (height, width), np.float32)
 
+            from contextlib import nullcontext
+            from core.frame_resolution_cache import within_retention_limit
+            skip_res_store = (device_path and device_ingest.passthrough) or not within_retention_limit(frames)
+
             def prepare_frame(_index, source, cancelled):
                 _check_cancel(cancelled)
-                with without_source_cache_growth():
+                store_ctx = without_storing_resolved_frames() if skip_res_store else nullcontext()
+                with without_source_cache_growth(), store_ctx:
                     if device_path and device_ingest.passthrough:
                         from core._device_ingest_handoff import raw_source_pixels
                         raw = raw_source_pixels(source, should_cancel=cancelled)
@@ -441,25 +497,22 @@ class GpuA(GpuBase):
                 _check_cancel(should_cancel)
                 src_tag = ('u8' if host_src.dtype == np.uint8
                            else 'u16' if host_src.dtype == np.uint16 else 'f32')
+                ingest_event = None
                 if device_path:
                     chain = device_ingest.chain
-                    chain.note_frame_upload()
-                    chain.ingest_to_device_buffer(
+                    ingest_event = chain.ingest_and_capture_base(
                         self.q, src_buf, device_work,
                         src_shape=(up_h, up_w, channels), dst_shape=(height, width),
                         src_dtype=host_src.dtype, matrix=device_ingest.matrix(index),
                         gain=device_ingest.gain(index),
-                        interpolation=device_ingest.interpolation, wait_for=wait_upload)
-                    if (base_small is not None and device_base_index is not None
-                            and index == device_base_index):
-                        chain.downsample_base_on_device(
-                            self.q, device_work, base_small, height, width, channels,
-                            scale=device_epilogue.base_scale, value_scale=255.0)
-                    chain.pack_to_codes(self.q, device_work, device_codes, pixels=n,
-                                        channels=channels,
-                                        dtype=np.uint8 if src_tag == 'u8' else np.uint16,
-                                        reverse=bgr_rev)
-                    src_buf, bgr_rev = device_codes, False
+                        interpolation=device_ingest.interpolation,
+                        reverse_rgb=bool(bgr_rev), wait_for=wait_upload,
+                        base_small_dev_buf=(base_small if (base_small is not None
+                                and device_base_index is not None and index == device_base_index)
+                                else None),
+                        base_scale=device_epilogue.base_scale if device_epilogue is not None else 8,
+                    )
+                    src_buf, src_tag, wait_upload = device_work, ('n8' if src_tag == 'u8' else 'n16'), None
                 self._run(self.k[f'a_gray_{src_tag}'], (width, height), src_buf, gray_bufs[0],
                           np.int32(height), np.int32(width), np.int32(channels), np.int32(bgr_rev),
                           wait_for=wait_upload)
@@ -479,14 +532,21 @@ class GpuA(GpuBase):
                               np.int32(cur_h), np.int32(cur_w), np.int32(red_h), np.int32(red_w),
                               np.float32(last_weight / 2048.0) if weighted else np.float32(1.0))
                     if level:
-                        self._run(self.k['a_accum_level_f32'], (width, height), lap_buf, score_buf,
-                                  np.int32(offset), np.int32(cur_h), np.int32(cur_w),
-                                  np.int32(height), np.int32(width))
                         offset += cur_h * cur_w
+                if levels_count > 1:
+                    self._run(self.k['a_accum_all_levels_f32'], (width, height), lap_buf, score_buf,
+                              lap_meta_buf, np.int32(levels_count - 1),
+                              np.int32(height), np.int32(width))
                 if r_smooth:
                     _check_cancel(should_cancel)
-                    self._run(self.k['a_iir_h_f32'], (1, height), score_buf,
-                              np.int32(height), np.int32(width), iir_a, iir_b)
+                    gw_t = ((width + 15) // 16) * 16
+                    gh_t = ((height + 15) // 16) * 16
+                    self._run(self.k['a_transpose_f32'], (gw_t, gh_t), score_buf, gray_bufs[0],
+                              np.int32(height), np.int32(width), lsize=(16, 16), pad=False)
+                    self._run(self.k['a_iir_v_f32'], (height, 1), gray_bufs[0],
+                              np.int32(width), np.int32(height), iir_a, iir_b)
+                    self._run(self.k['a_transpose_f32'], (gh_t, gw_t), gray_bufs[0], score_buf,
+                              np.int32(width), np.int32(height), lsize=(16, 16), pad=False)
                     self._run(self.k['a_iir_v_f32'], (width, 1), score_buf,
                               np.int32(height), np.int32(width), iir_a, iir_b)
                 _check_cancel(should_cancel)
@@ -495,7 +555,8 @@ class GpuA(GpuBase):
                                        max_buf, wsum_buf, accum_buf,
                                        np.int32(height), np.int32(width), np.int32(channels),
                                        np.int32(index == 0))
-                deferred = ring.end(slot, last_event, (host_src, upload), keep_pinned_only=True)
+                slot_ev = ingest_event if ingest_event is not None else last_event
+                deferred = ring.end(slot, slot_ev, (host_src, upload), keep_pinned_only=True)
                 if not deferred:
                     in_flight = False
                 if reader is not None and live_preview.tracks():
@@ -512,8 +573,8 @@ class GpuA(GpuBase):
             if uploader is not None:
                 uploader.close()
                 uploader = None
-            _release_buffers(src_bufs, gray_bufs, lap_buf)
-            src_bufs = gray_bufs = lap_buf = None
+            _release_buffers(src_bufs, gray_bufs, lap_buf, lap_meta_buf)
+            src_bufs = gray_bufs = lap_buf = lap_meta_buf = None
             _check_cancel(should_cancel)
             in_flight = True
             out = np.empty(shape, dtype=out_dtype)
@@ -558,5 +619,5 @@ class GpuA(GpuBase):
             for obj in (uploader, prepared_iter, reader):
                 if obj is not None:
                     obj.close()
-            _release_buffers(gray_bufs, lap_buf, score_buf, max_buf, wsum_buf, accum_buf,
+            _release_buffers(gray_bufs, lap_buf, lap_meta_buf, score_buf, max_buf, wsum_buf, accum_buf,
                              src_bufs, dst_buf, device_work, device_codes, base_small, out_dev)

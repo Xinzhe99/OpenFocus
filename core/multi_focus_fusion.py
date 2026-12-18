@@ -14,6 +14,7 @@ from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TIL
 from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
 from core.algorithm_adapters import _stack_footprint_exceeds
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
+from core.execution_backends import plan_classical_device_route
 from core.frame_storage import (capture_scratch, create_frame, create_transient_frame, is_mapped_frame,
                                 run_with_scratch, store_frame)
 from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
@@ -164,7 +165,7 @@ class MultiFocusFusion:
         self._ensure_supported_algorithm(algorithm)
         self.algorithm, self.use_gpu = algorithm, bool(use_gpu)
         self.fusion_parameters = resolve_fusion_parameters(algorithm, fusion_parameters)
-        self.fusion_details = self._actual_device = self.prepared_cache = self.ecc_warp_device = None
+        self.fusion_details = self._actual_device = self.prepared_cache = self.ecc_warp_device = self.last_route = None
         self.device_transfer_counts = {}
         self._fallback_reasons, self._device_lock, self.registration_warp_devices = (), threading.Lock(), {}
         self.tile_enabled, self.tile_block_size = bool(tile_enabled), int(tile_block_size)
@@ -309,7 +310,7 @@ class MultiFocusFusion:
         except (TypeError, ValueError):
             req_threads = 0
         # 1/8 thumbnails are a few megabytes, so an all-proxy stack may run wider.
-        proxy_ready = bool(frames) and all(exposure_proxy.is_jpeg_exposure_proxy(f) for f in frames)
+        proxy_ready = bool(frames) and all(exposure_proxy.is_fast_exposure_proxy(f) for f in frames)
         worker_cap = max(4, min(12, (os.cpu_count() or 1) // 2)) if proxy_ready else 4
         workers = 1 if (len(frames) == 1 or req_threads == 1) else min(worker_cap, len(frames), max(1, os.cpu_count() or 1))
         if workers > 1 and req_threads > 0:
@@ -320,8 +321,7 @@ class MultiFocusFusion:
                         scope is not None and scope.get(f, should_cancel=should_cancel) is not None) or (
                         isinstance(f, source_frames.SourceFrame) and f.cached_pixels() is not None):
                     return 0
-                if exposure_proxy.is_jpeg_exposure_proxy(f):
-                    return exposure_proxy.estimate_proxy_decode_bytes(f, match_rgb=match_rgb)
+                if (pb := exposure_proxy.estimate_fast_proxy_bytes(f, match_rgb=match_rgb)) > 0: return pb
                 chain = raw_proxy.unwrap_raw_geometry_chain(f)
                 return max(raw_proxy.estimate_raw_proxy_decode_bytes(chain[0], 1024, is_luma=False),
                            raw_proxy.estimate_raw_full_decode_bytes(chain[0])) if chain is not None else source_frames.frame_resolution_bytes(f)
@@ -822,7 +822,8 @@ class MultiFocusFusion:
             tile_raw_exposure or (not streaming_sources or native_neural_tiles) and tiling and isinstance(input_source, list)
             and not resize_for_tiles and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')))
         native_u16_algo = self.algorithm in _NATIVE_U16_ALGOS and img_resize is None and all(f.dtype in (np.uint8, np.uint16, np.float32) for f in input_source)
-        native_u16_backend = native_codes or (native_u16_algo and not self.exposure_match)
+        gpu_fast_u16 = (native_u16_algo and self.use_gpu and not tiling and not mask_regions and streaming_sources and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in input_source) and __import__('core.precision', fromlist=['is_fast']).is_fast() and ensure_openfocus_gpu_available())
+        native_u16_backend = native_codes or (native_u16_algo and (not self.exposure_match or gpu_fast_u16))
         normalize_sources = not deferred_exposure and not native_u16_backend and has_uint16
         normalize_with_gain = normalize_sources and streaming_sources and self.exposure_match
         snapshot = policy.probe_memory()
@@ -839,7 +840,7 @@ class MultiFocusFusion:
         native_stack_bytes = sum(f.nbytes for f in input_source)
         large_native_stack = native_codes and native_stack_bytes > _PREPARED_CACHE_BYTES
         over_native_cap = native_codes and native_stack_bytes > _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES
-        if not reuse_preparation and (native_neural_tiles or large_native_stack or (streaming_sources and not native_codes)):
+        if not reuse_preparation and (native_neural_tiles or large_native_stack or streaming_sources):
             with _profile().stage('prepare_tile_sources'):
                 input_source = source_frames.map_native_rgb_tiffs(input_source, should_cancel)
         if native_neural_tiles and not reuse_preparation:
@@ -874,19 +875,19 @@ class MultiFocusFusion:
                 not isinstance(f, np.ndarray) and (_scope_now is None or _scope_now.get(f, should_cancel=should_cancel) is None)
                 and not (hasattr(f, 'cached_pixels') and f.cached_pixels() is not None)
                 and raw_proxy.unwrap_raw_geometry_chain(f) is not None for f in input_source))
-        reuse_only = streaming_sources and not self.retain_aligned_pixels and (self.algorithm in ('openfocus_a', 'openfocus_c') or can_proxy_b_depth)
-        if over_native_cap and self.algorithm == 'openfocus_b':
-            # Beyond the native prepared cap the non-forced full-frame pass borrows
-            # cached frames under reuse_only instead of building a whole-stack copy.
-            reuse_only = True
+        reuse_only = streaming_sources and not self.retain_aligned_pixels and (
+            self.algorithm in ('openfocus_a', 'openfocus_c') or can_proxy_b_depth or streaming_ingest is not None
+            or (self.algorithm == 'openfocus_b' and all(source_frames.is_direct_rgb_tiff(f) for f in input_source)))
+        if over_native_cap and self.algorithm == 'openfocus_b': reuse_only = True
         exposure_gains_ = streaming_gains if streaming_gains is not None else (cached_gains if reuse_preparation else None)
         if not reuse_preparation and self.exposure_match and streaming_gains is None and not getattr(streaming_ingest, 'handles_exposure', False):
             input_source, exposure_gains_ = self._apply_lease_exposure(
-                input_source, native_codes=native_codes, streaming_sources=streaming_sources,
-                deferred_exposure=deferred_exposure, native_u16_backend=native_u16_backend,
+                input_source, native_codes=native_codes and streaming_ingest is None, streaming_sources=streaming_sources,
+                deferred_exposure=deferred_exposure or streaming_ingest is not None, native_u16_backend=native_u16_backend,
                 native_u16_algo=native_u16_algo, normalize_with_gain=normalize_with_gain,
                 processed_reference=processed_reference, normalized_owned=normalized_owned,
                 reuse_only=reuse_only, requested_thread_count=req_threads, should_cancel=should_cancel)
+            if streaming_ingest is not None and not streaming_ingest.exposure_gains and exposure_gains_ is not None: streaming_ingest.exposure_gains = list(exposure_gains_)
         neural_streaming_tiles = spec.neural and tiling and streaming_sources
         if neural_streaming_tiles and not (reuse_preparation or native_neural_tiles):
             before_snapshot = input_source
@@ -912,29 +913,21 @@ class MultiFocusFusion:
                 tile_source, tile_resize = self._resize_tile_sources(input_source, img_resize, should_cancel), None
         _check_cancel(should_cancel)
         source_all_uint8 = all(dtype == np.uint8 for _, dtype in frame_specs)
-        device_epilogue_plan = None
-        if (self.use_gpu and not tiling and not mask_regions and img_resize is None and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS
-                and self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'gfgfgf', 'dct', 'dtcwt')):
-            from core.precision import is_fast
-            if is_fast() and ensure_openfocus_gpu_available():
-                from fusion_methods._openfocus_gpu_base import GpuError
-                from fusion_methods._openfocus_gpu_post import DeviceEpiloguePlan, GpuPostChain
-                from core._device_ingest_handoff import build_device_ingest_plan
-                try:
-                    chain = streaming_ingest.chain if streaming_ingest is not None else GpuPostChain()
-                except GpuError:
-                    chain = None
-                if chain is not None:
-                    kwargs['device_ingest'] = streaming_ingest if streaming_ingest is not None else build_device_ingest_plan(chain, input_source, exposure_gains_)
-                    if self.algorithm in ('openfocus_a', 'openfocus_b', 'openfocus_c'):
-                        device_epilogue_plan = DeviceEpiloguePlan(
-                            base_frame_index=None if self.base_frame == 'none' else (count - 1 if self.base_frame == 'last' else 0),
-                            base_sigma=self.BASE_CORRECTION_SIGMA,
-                            base_scale=self.BASE_CORRECTION_DOWNSAMPLE,
-                            sharpen_strength=sharpen_strength,
-                            out_dtype=np.dtype(np.uint8 if source_all_uint8 else np.float32),
-                            chain=chain)
-                        kwargs['device_epilogue'] = device_epilogue_plan
+        device_ingest, device_epilogue_plan, route = plan_classical_device_route(
+            algorithm=self.algorithm, use_gpu=self.use_gpu, tiling=tiling, mask_regions=mask_regions,
+            img_resize=img_resize, height=height, width=width, min_pixels=self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS,
+            count=count, base_frame=self.base_frame, base_sigma=self.BASE_CORRECTION_SIGMA,
+            base_scale=self.BASE_CORRECTION_DOWNSAMPLE, sharpen_strength=sharpen_strength,
+            source_all_uint8=source_all_uint8, input_source=input_source, exposure_gains=exposure_gains_,
+            exposure_match=self.exposure_match, exposure_match_rgb=self.exposure_match_rgb,
+            reuse_only=reuse_only, streaming_ingest=streaming_ingest,
+            ensure_gpu_available=ensure_openfocus_gpu_available)
+        if device_ingest is not None:
+            kwargs['device_ingest'] = device_ingest
+        if device_epilogue_plan is not None:
+            kwargs['device_epilogue'] = device_epilogue_plan
+        self.last_route = route
+        log_action('fusion.route', **route.to_dict())
         if self.algorithm == 'stackmffv2' and tiling:
             result = self._fuse_stackmffv2(
                 tile_source, tile_resize, should_cancel=should_cancel, progress_callback=progress_callback,
