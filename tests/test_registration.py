@@ -693,8 +693,9 @@ def _run_catch(fn, errors):
 
 
 def test_memory_admission_guards(tmp_path, monkeypatch):
-    from core import image_loader
+    from core import image_loader, source_frames
 
+    monkeypatch.setattr(source_frames, "SOURCE_CACHE", source_frames.FrameCache())
     snapshot = replace(resource_policy.probe_resources(), available_ram=1, total_ram=16 * 1024**3)
     monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a, **k: snapshot)
     monkeypatch.setattr(resource_policy, 'probe_memory', lambda *a, **k: snapshot)
