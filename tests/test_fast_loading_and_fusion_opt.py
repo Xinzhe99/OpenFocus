@@ -822,6 +822,3 @@ def test_lanczos_4ch_alpha_channel_preserved_on_gpu(dtype, alpha_val):
         work_buf.release()
         src_buf.release()
         dep_buf.release()
-
-
-
