@@ -4,7 +4,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 > Every backticked repository file or directory path in this document (outside fenced code blocks) is checked automatically by `OF-DOCS-001` in `tools/check_arch.py`. Update this map in the same PR when adding, moving, or retiring modules.
 
-> Layer boundaries, import rules, and the pipeline data flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). `widgets/` holds reusable Qt display widgets (overlays, showcases, magnifiers) consumed by controllers and dialogs; each maps under the feature section that owns it.
+> Layer boundaries, import rules, and the pipeline data flow: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); execution backend families, streaming gates, and fast-path routing: [docs/EXECUTION_BACKENDS.md](docs/EXECUTION_BACKENDS.md). `widgets/` holds reusable Qt display widgets (overlays, showcases, magnifiers) consumed by controllers and dialogs; each maps under the feature section that owns it.
 
 ## 1. Main Workspace, Source Loading & Stack Management
 
@@ -14,9 +14,9 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 2. Registration, Fusion Algorithms & Neural Runtime
 
-- **Source Modules**: `core/algorithms.py`, `core/registration.py`, `core/openfocus_alignment.py`, `core/multi_focus_fusion.py`, `core/live_preview.py`, `core/background_fill.py`, `core/workers.py`, `controllers/render_manager.py`, `fusion_methods/openfocus_ab.py`, `fusion_methods/openfocus_bc.py`, `fusion_methods/dct.py`, `fusion_methods/dtcwt.py`, `fusion_methods/gff.py`, `fusion_methods/gfg_fgf.py`, `fusion_methods/neural_runtime.py`, `fusion_methods/_openfocus_gpu_base.py`, `fusion_methods/_openfocus_gpu.py`, `fusion_methods/stackmffv4.py`, `core/models/stackmff_v4/network.py`, `core/inference_worker.py`, `utils/sensor_cleanup.py`
+- **Source Modules**: `core/algorithms.py`, `core/registration.py`, `core/openfocus_alignment.py`, `core/multi_focus_fusion.py`, `core/execution_backends.py`, `core/stream_align_fuse.py`, `core/_fast_header_scan.py`, `core/live_preview.py`, `core/background_fill.py`, `core/workers.py`, `controllers/render_manager.py`, `fusion_methods/openfocus_ab.py`, `fusion_methods/openfocus_bc.py`, `fusion_methods/dct.py`, `fusion_methods/dtcwt.py`, `fusion_methods/gff.py`, `fusion_methods/gfg_fgf.py`, `fusion_methods/neural_runtime.py`, `fusion_methods/_neural_state.py`, `fusion_methods/_openfocus_gpu_base.py`, `fusion_methods/_openfocus_gpu.py`, `fusion_methods/_gpu_ingest_helper.py`, `fusion_methods/stackmffv4.py`, `core/models/stackmff_v4/network.py`, `core/inference_worker.py`, `utils/sensor_cleanup.py`
 - **Agent Control (`ctl`)**: `method.set`, `method.parameters`, `align.set`, `render.start`, `render.cancel`, `render.state`
-- **Primary Tests**: `tests/test_algorithms.py`, `tests/test_fusion_methods.py`, `tests/test_stackmffv4.py`, `tests/test_sensor_cleanup.py`
+- **Primary Tests**: `tests/test_algorithms.py`, `tests/test_fusion_methods.py`, `tests/test_stackmffv4.py`, `tests/test_sensor_cleanup.py`, `tests/test_execution_backend_contracts.py`
 
 ## 3. Outputs, Export, Projects, Recovery & Annotations
 
