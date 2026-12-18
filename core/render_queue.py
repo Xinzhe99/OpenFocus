@@ -145,7 +145,7 @@ class RenderQueueManager(QObject):
         super().__init__(parent)
         self._runner, self._cancel_runner, self._is_pipeline_busy = runner, cancel_runner, is_pipeline_busy
         self._items: list[RenderQueueItem] = []
-        self._active_job_id: Optional[str] = None
+        self._active_item: Optional[RenderQueueItem] = None
         self._paused = self.restoring = self._draining = False
         self.prepare_source = None
 
@@ -203,7 +203,7 @@ class RenderQueueManager(QObject):
             self.pending_changed.emit()
             self.queue_changed.emit()
             return True
-        if item.status == STATUS_RUNNING and self._active_job_id == job_id:
+        if item.status == STATUS_RUNNING and item is self._active_item:
             if callable(self._cancel_runner):
                 self._cancel_runner(item)
             else:
@@ -273,7 +273,7 @@ class RenderQueueManager(QObject):
         return self._find(job_id)
 
     def active_job(self) -> Optional[RenderQueueItem]:
-        return None if self._active_job_id is None else self._find(self._active_job_id)
+        return self._active_item
 
     def pending_count(self) -> int:
         return sum(1 for item in self._items if item.status == STATUS_QUEUED)
@@ -282,7 +282,7 @@ class RenderQueueManager(QObject):
         return sum(1 for item in self._items if item.status in (STATUS_QUEUED, STATUS_RUNNING))
 
     def is_running(self) -> bool:
-        return self._active_job_id is not None
+        return self._active_item is not None
 
     def cancel_pending_jobs(self) -> int:
         """Cancel every currently queued job."""
@@ -297,8 +297,8 @@ class RenderQueueManager(QObject):
         return len(cancelled)
 
     def notify_job_progress(self, job_id: str, percent: int, stage_text: str = "") -> None:
-        item = self._find(job_id)
-        if item is None or item.status != STATUS_RUNNING:
+        item = self._active_item
+        if item is None or item.job_id != job_id or item.status != STATUS_RUNNING:
             return
         item.progress = pct = max(0, min(100, int(percent)))
         if stage_text:
@@ -306,15 +306,14 @@ class RenderQueueManager(QObject):
         self.job_progress.emit(job_id, pct, item.progress_text)
 
     def _finish_running(self, job_id: str, status: str, outcome: str) -> Optional[RenderQueueItem]:
-        item = self._find(job_id)
-        if item is None or item.status != STATUS_RUNNING:
+        item = self._active_item
+        if item is None or item.job_id != job_id or item.status != STATUS_RUNNING:
             return None
         now = time.time()
         item.status, item.finished_at, item.roi_snapshot = status, now, None
         if item.started_at is not None:
             item.elapsed_seconds = max(0.0, now - item.started_at)
-        if self._active_job_id == job_id:
-            self._active_job_id = None
+        self._active_item = None
         from utils.feature_telemetry import record_feature_event
         record_feature_event(feature="render_queue", outcome=outcome, source="gui")
         return item
@@ -377,7 +376,7 @@ class RenderQueueManager(QObject):
         self._draining = True
         try:
             ran_any = False
-            while not self._paused and self._active_job_id is None:
+            while not self._paused and self._active_item is None:
                 if self._pipeline_busy() or (item := self._next_queued()) is None or self._runner is None:
                     break
                 if item.source_issue:
@@ -386,34 +385,34 @@ class RenderQueueManager(QObject):
                 if self.prepare_source is not None and not self.prepare_source(item):
                     break
                 item.status, item.started_at, item.progress, item.progress_text = STATUS_RUNNING, time.time(), 0, ""
-                self._active_job_id, ran_any = item.job_id, True
+                self._active_item, ran_any = item, True
                 self.pending_changed.emit()
                 self.job_started.emit(item.job_id)
                 self.queue_changed.emit()
-                if self._active_job_id != item.job_id:
+                if self._active_item is not item:
                     continue
                 try:
                     outcome = self._runner(item)
                 except Exception as exc:
-                    if self._active_job_id == item.job_id and item.status == STATUS_RUNNING:
+                    if self._active_item is item and item.status == STATUS_RUNNING:
                         self.notify_job_failed(item.job_id, str(exc))
                     continue
                 if outcome in ("busy", "loading"):
-                    if self._active_job_id == item.job_id and item.status == STATUS_RUNNING:
-                        item.status, item.started_at, self._active_job_id = STATUS_QUEUED, None, None
+                    if self._active_item is item and item.status == STATUS_RUNNING:
+                        item.status, item.started_at, self._active_item = STATUS_QUEUED, None, None
                         self.pending_changed.emit()
                         self.queue_changed.emit()
                     break
                 if outcome in (None, True, "started", "preflight"):
-                    if self._active_job_id is not None:
+                    if self._active_item is not None:
                         break
                     continue
                 if outcome == "cancelled":
                     self.notify_job_cancelled(item.job_id)
                     continue
-                if self._active_job_id == item.job_id and item.status == STATUS_RUNNING:
+                if self._active_item is item and item.status == STATUS_RUNNING:
                     self.notify_job_failed(item.job_id, str(outcome) if outcome is not False else "Render failed to start")
-            if ran_any and self._active_job_id is None and self.pending_count() == 0:
+            if ran_any and self._active_item is None and self.pending_count() == 0:
                 self.all_jobs_finished.emit()
         finally:
             self._draining = False
