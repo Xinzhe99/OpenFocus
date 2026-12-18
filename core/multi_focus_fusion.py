@@ -1420,7 +1420,7 @@ class MultiFocusFusion:
                     try:
                         progress_callback(completed_tiles, total_tiles)
                     except Exception:
-                        pass
+                        logger.debug('tile progress callback failed', exc_info=True)
                 _check_cancel(should_cancel)
         _check_cancel(should_cancel)
         with profile.stage('normalize'):

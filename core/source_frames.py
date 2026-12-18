@@ -62,6 +62,7 @@ class FrameCache:
                 return self.max_bytes
             budget = policy.ram_budget(snap)
         except Exception:
+            logger.debug('cache budget adaptation failed', exc_info=True)
             return self.max_bytes
         target = min(1024 * 1024 ** 2, max(min(64 * 1024 ** 2, budget // 2), budget // 5))
         with self._lock:

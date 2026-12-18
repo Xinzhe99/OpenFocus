@@ -23,6 +23,7 @@ import numpy as np
 
 from constants import RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES
 from core.render_context import RenderContext, SourceFrame
+from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
 from utils.image_utils import _as_bgr
 from utils.logging_setup import get_logger
 
@@ -39,14 +40,13 @@ DEFAULT_MAX_BYTES = RETOUCH_UNDO_DEFAULT_MIB * 1024 * 1024
 
 
 def _preview_source(image):
-    from core.source_frames import ProcessedFrame
     while isinstance(image, ProcessedFrame):
         image = image.source
     return image
 
 
 def _navigation_edge(frames):
-    from core.source_frames import PREVIEW_EDGE, SourceFrame as LazySourceFrame
+    from core.source_frames import PREVIEW_EDGE
 
     bytes_per_pixel = 0
     for frame in frames:
@@ -59,7 +59,7 @@ def _navigation_edge(frames):
 
 
 def _strip_fallback(image, edge=_STRIP_EDGE):
-    from core.source_frames import SourceFrame as LazySourceFrame, _small, display_image
+    from core.source_frames import _small, display_image
     source = _preview_source(image)
     is_display = bool(getattr(source, 'preview_is_display', False))
     if isinstance(source, LazySourceFrame):
@@ -102,7 +102,7 @@ def prepare_retouch_document(base_image, context, *, cancelled=None, restoring=F
     """Prepare strip icons and frame-local navigation pixels on the pixel worker."""
     from core.aligned_previews import registered_preview
     from core.frame_storage import frame_region
-    from core.source_frames import _small, resolve_frame
+    from core.source_frames import _small
 
     base = resolve_frame(base_image, should_cancel=cancelled)
     max_strokes, max_bytes = undo_limits if undo_limits is not None else (DEFAULT_MAX_STROKES, DEFAULT_MAX_BYTES)
@@ -784,7 +784,6 @@ class RetouchDocument:
             raise ValueError("base image does not match the render context")
         from core.frame_storage import scratch_directory, storage_directory, store_frame
         from core.image_loader import _has_transparency, UnsupportedTransparency
-        from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame
 
         def transparent(image):
             if isinstance(image, (LazySourceFrame, ProcessedFrame)):
@@ -902,7 +901,6 @@ class RetouchDocument:
     def source_pixels(self, index: int):
         """Resolve the selected captured frame, retaining recent frames within budget."""
         from core.frame_storage import is_mapped_frame, store_frame
-        from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
 
         image = self.frames[index].image
         if not isinstance(image, (LazySourceFrame, ProcessedFrame)):
@@ -911,17 +909,20 @@ class RetouchDocument:
             if index in self._source_cache:
                 self._source_cache.move_to_end(index)
                 return self._source_cache[index]
-            pixels = resolve_frame(image)
-            from core.image_loader import _has_transparency, UnsupportedTransparency
-            if _has_transparency(pixels):
-                raise UnsupportedTransparency("Retouching transparent images is unsupported")
-            if not is_mapped_frame(pixels) and int(pixels.nbytes) >= 4 * 1024 * 1024:
-                pixels = store_frame(pixels)
+        pixels = resolve_frame(image)
+        from core.image_loader import _has_transparency, UnsupportedTransparency
+        if _has_transparency(pixels):
+            raise UnsupportedTransparency("Retouching transparent images is unsupported")
+        if not is_mapped_frame(pixels) and int(pixels.nbytes) >= 4 * 1024 * 1024:
+            pixels = store_frame(pixels)
+        with self._source_lock:
+            if index in self._source_cache:
+                self._source_cache.move_to_end(index)
+                return self._source_cache[index]
             self._remember_pixels(index, pixels)
             return pixels
 
     def _source_reader(self, index: int):
-        from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame
         image = self.frames[index].image
         if not isinstance(image, (LazySourceFrame, ProcessedFrame)):
             return image
@@ -954,7 +955,6 @@ class RetouchDocument:
             self._background_map_bytes(fill) for fill in self._background_fills.values())
 
     def _first_usable_frame(self) -> int:
-        from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame
         for index, frame in enumerate(self.frames):
             image = frame.image
             if image is not None and image.size and (isinstance(image, (LazySourceFrame, ProcessedFrame)) or np.any(image)):
@@ -970,8 +970,6 @@ class RetouchDocument:
         from core.frame_storage import store_frame
         from core.image_loader import _has_transparency, UnsupportedTransparency
         from core.registration import RegistrationCancelled
-        from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
-
         image = frame.image
         if isinstance(image, (LazySourceFrame, ProcessedFrame)):
             image = resolve_frame(image, should_cancel=cancelled)

@@ -77,6 +77,7 @@ def device_available():
         import pyopencl as cl
         return (device := _device(cl)) is not None and _ieee_float32(cl, device)
     except Exception:
+        log.debug('reduce_focus device probe failed', exc_info=True)
         return False
 
 def _get_or_build_kernel(cl, device):

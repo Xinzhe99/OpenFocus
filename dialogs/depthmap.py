@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 from controllers.output_manager import workspace_fusions
 from core.algorithms import (
     FUSION_DEFAULT, alignment_steps, depth_algorithms, desktop_registration_parameters,
-    get_fusion, registration_parameter_specs, resolve_fusion_parameters,
+    get_fusion, get_fusion_or_none, registration_parameter_specs, resolve_fusion_parameters,
 )
 from core.depth_measurement import DepthCalibration, DepthProfile, measure_step, sample_profile
 from dialogs.depth_measurement import (
@@ -2546,7 +2546,7 @@ class DepthMapDialog(QDialog):
         result = outcome[0]
         self._visual_cache = result["cache"]
         if self._map_rendered and self._export_worker is None:
-            self.status_lbl.setText(trans.t("depth_rendered_c_ready" if self._map_method == "openfocus_c" else "depth_rendered_ready"))
+            self.status_lbl.setText(trans.t(spec.depth_ready_label_key if (spec := get_fusion_or_none(self._map_method)) is not None else "depth_rendered_ready"))
         self._mesh_height, self._mesh_texture, self._visual_ready_revision = result.get("mesh"), result.get("texture"), worker.revision
         rgb = cv2.cvtColor(result["preview"], cv2.COLOR_BGR2RGB)
         self.preview_lbl.setPixmap(QPixmap.fromImage(QImage(rgb.data, rgb.shape[1], rgb.shape[0], 3 * rgb.shape[1], QImage.Format.Format_RGB888)))

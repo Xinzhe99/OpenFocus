@@ -54,8 +54,8 @@ def fusion_unavailable_reason(spec, ai_available):
     """Return a localized explanation for a missing optional backend."""
     if spec.neural and ai_available is False:
         return trans.t("msg_stackmff_unavailable_text")
-    if spec.id == 'dtcwt' and not all(map(_package_available, ('dtcwt', 'scipy', 'six'))):
-        return trans.t("env_dtcwt_unavailable")
+    if spec.optional_packages and not all(map(_package_available, spec.optional_packages)):
+        return trans.t(spec.unavailable_key)
     return ""
 
 

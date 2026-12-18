@@ -23,7 +23,7 @@ from PyQt6.QtWidgets import (
     QTextEdit,
 )
 
-from core.algorithms import get_fusion
+from core.algorithms import get_fusion, get_fusion_or_none
 from locales import trans
 from utils import show_message_box, show_warning_box
 from utils.file_dialogs import FileDialog
@@ -959,7 +959,7 @@ class SourceManager(QObject):
 
     def _wants_v4_cuda(self):
         combo = getattr(self.window, "combo_fusion", None)
-        return getattr(self.window, "use_gpu", False) and combo is not None and combo.currentData() == "stackmffv4"
+        return bool(getattr(self.window, "use_gpu", False) and combo is not None and (spec := get_fusion_or_none(combo.currentData())) is not None and spec.linear_neural)
 
     def schedule_v4_prewarm(self) -> None:
         window = self.window

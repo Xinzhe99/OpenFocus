@@ -532,6 +532,7 @@ def _memory_rejection_details(required_bytes, snapshot, ceiling, context=None):
         safe = _sanitize_admission_context(context)
         details.update({k: v for k, v in safe.items() if k not in details})
     except Exception:
+        log_debug('resource_admission_details_failed')
         return None
     try:
         log_action('resource_admission', **details)

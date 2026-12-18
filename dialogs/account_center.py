@@ -261,9 +261,7 @@ class AccountCenterDialog(QDialog):
             self.tabs.setCurrentIndex(initial_tab)
             self._on_main_tab_changed(initial_tab)
 
-    # ------------------------------------------------------------------
     # Lifecycle & state-store bindings
-    # ------------------------------------------------------------------
     def _shutdown_dialog(self) -> None:
         self._disconnect_state_store()
         self._runner.shutdown()
@@ -428,9 +426,7 @@ class AccountCenterDialog(QDialog):
             for idx in range(4):
                 self._load_activity_subtab(idx, force=True)
 
-    # ------------------------------------------------------------------
     # Declarative UI builders
-    # ------------------------------------------------------------------
     @staticmethod
     def _wrap_scroll(host: QWidget, cid: str, obj_name: str) -> QScrollArea:
         if not host.objectName():
@@ -607,9 +603,7 @@ class AccountCenterDialog(QDialog):
             setter([])
         return self._wrap_scroll(host, "account_tab_activity", "accountTabActivity")
 
-    # ------------------------------------------------------------------
     # Account, recharge, privacy & profile actions
-    # ------------------------------------------------------------------
     def set_payment_region(self, region: str) -> None:
         normalized = "cn" if str(region or "").lower() == "cn" else "global"
         if normalized != self._payment_region or self._billing_layout.count() == 0:
@@ -813,9 +807,7 @@ class AccountCenterDialog(QDialog):
         self._runner.submit(lambda: self._client.update_profile(privacy=settings), key="account_save_privacy", on_success=_on_ok, on_error=_on_err)
         return True
 
-    # ------------------------------------------------------------------
     # Activity lists
-    # ------------------------------------------------------------------
     def _render_activity_list(self, layout: QVBoxLayout, items: Sequence[Any], empty_key: str, build_row: Callable[[Any], tuple[QWidget, QPushButton]]) -> None:
         _clear_layout(layout)
         if not items:
@@ -889,9 +881,7 @@ class AccountCenterDialog(QDialog):
         dlg.show()
         return dlg
 
-    # ------------------------------------------------------------------
     # Message Box / notifications
-    # ------------------------------------------------------------------
     def _build_messages_tab(self) -> QWidget:
         tab = QWidget()
         _set_cid(tab, "account_tab_messages", object_name="accountTabMessages")

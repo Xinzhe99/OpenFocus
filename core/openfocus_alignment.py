@@ -93,12 +93,12 @@ def _alignment_workers(work_items, min_items=_PARALLEL_PIXEL_THRESHOLD):
         return 1
     reg = sys.modules.get('core.registration')
     var = getattr(reg, '_deferred_warp_threads', None) if reg is not None else None
-    explicit = var.get() if var is not None else None
-    if explicit is not None:
+    if (explicit := var.get() if var is not None else None) is not None:
         try:
             value = explicit() if callable(explicit) else explicit
             return max(1, min(_MAX_ALIGNMENT_WORKERS, int(value)))
         except Exception:
+            logger.debug('deferred warp-thread worker override failed', exc_info=True)
             return 1
     return min(_MAX_ALIGNMENT_WORKERS, max(1, os.cpu_count() or 1))
 

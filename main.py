@@ -212,7 +212,7 @@ from constants import (
 )
 from core.algorithms import (
     CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, desktop_registration_parameters, fusion_algorithms,
-    fusion_defaults, get_fusion, get_registration, live_preview_fusion_ids,
+    fusion_defaults, get_fusion, get_fusion_or_none, get_registration, live_preview_fusion_ids,
     registration_algorithms, registration_parameter_specs, resolve_fusion_parameters,
 )
 from core.app import OpenFocusApplication, _serve_instance_request, process_command_line_args
@@ -1086,7 +1086,7 @@ class OpenFocus(QMainWindow):
             self._maybe_probe_device_kind()
             opencl_name = openfocus_gpu_name() or 'OpenCL'
             method = self.combo_fusion.currentData()
-            if method == 'stackmffv4':
+            if (spec := get_fusion_or_none(method)) is not None and spec.linear_neural:
                 capability = neural_runtime.prefer_v4_device(capability)
             result = self.render_manager.last_result if self.render_manager.last_state == 'done' else None
             unadmitted, capability = neural_runtime.unadmitted_accelerator(), neural_runtime.admitted_kind(capability)

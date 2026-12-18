@@ -135,8 +135,9 @@ def print_error(args, error, *, source=None) -> None:
     if args is not None:
         try:
             args._last_error = formatted.removeprefix("error: ").strip()
-        except Exception:
-            pass
+        except (AttributeError, TypeError):
+            from utils.logging_setup import get_logger
+            get_logger(__name__).debug("Could not attach _last_error to %r", type(args).__name__)
     print(formatted, file=sys.stderr)
 
 

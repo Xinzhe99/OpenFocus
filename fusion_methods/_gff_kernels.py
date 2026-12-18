@@ -30,10 +30,8 @@ from fusion_methods._gfg_kernels import _norm_px, _reflect, _reflect101, active_
 active_bboxes_rows = active_bboxes_i32_rows
 
 
-# --------------------------------------------------------------------------
 # Reference tier: exact kernels, unchanged from the original Guided Filter
 # port. Numba compiles them when available; plain Python runs them otherwise.
-# --------------------------------------------------------------------------
 
 @njit(nogil=True)
 def _njit_sum_to_f32_rows(raw, lut, mode, out, y0, y1):
@@ -310,9 +308,7 @@ def _njit_reconstruct_rows(bn, bd, dn, dd, out, start, stop):
                 out[y, x, c] = zero if val < zero else (scale if val > scale else val)
 
 
-# --------------------------------------------------------------------------
 # Public dispatch: native C++ kernels, then the reference kernels above.
-# --------------------------------------------------------------------------
 
 def _gff_kernel(name):
     """Resolve one ``of_gff_*`` native export, or None without the extension."""

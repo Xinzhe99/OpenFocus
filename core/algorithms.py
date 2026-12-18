@@ -70,6 +70,12 @@ class FusionAlgorithm:
     supports_live_preview: bool = False
     manual_tiling_supported: bool = True
     tile_threshold_configurable: bool = True
+    supports_resize: bool = True
+    retains_native_preparation: bool = False
+    linear_neural: bool = False
+    optional_packages: tuple[str, ...] = ()
+    unavailable_key: str = ''
+    depth_ready_label_key: str = 'depth_rendered_ready'
 
 
 @dataclass(frozen=True)
@@ -111,7 +117,8 @@ _FUSION_BOOL_FIELDS = (
     'default_exposure_match', 'default_base_correct', 'order_sensitive',
     'external_tiling_default', 'external_tiling_supported', 'streaming_sources',
     'experimental', 'legacy', 'opencl', 'tile_on_memory_pressure',
-    'supports_live_preview', 'manual_tiling_supported', 'tile_threshold_configurable')
+    'supports_live_preview', 'manual_tiling_supported', 'tile_threshold_configurable',
+    'supports_resize', 'retains_native_preparation', 'linear_neural')
 
 
 def _validate_namespace(id: str, role: str, parameters: tuple[ParameterSpec, ...], reserved: frozenset[str]) -> None:
@@ -244,6 +251,13 @@ def register_fusion(spec: FusionAlgorithm) -> None:
             raise ValueError(f'{field} must be boolean')
     if type(spec.base_frame_side) is not str or spec.base_frame_side not in ('first', 'last'):
         raise ValueError(f'Invalid base_frame_side: {spec.base_frame_side!r}')
+    if not isinstance(spec.optional_packages, tuple) or any(
+            not isinstance(pkg, str) or not pkg for pkg in spec.optional_packages):
+        raise ValueError('optional_packages must be a tuple of non-empty strings')
+    if not isinstance(spec.unavailable_key, str):
+        raise ValueError('unavailable_key must be a string')
+    if not isinstance(spec.depth_ready_label_key, str) or not spec.depth_ready_label_key:
+        raise ValueError('depth_ready_label_key must be a non-empty string')
     if spec.sort_frames and spec.order_sensitive:
         raise ValueError('A sortable method cannot also require the input order')
     if spec.tile_on_memory_pressure and (not spec.tile_decider or not spec.resource_estimator):
@@ -335,6 +349,10 @@ def get_fusion(id: str) -> FusionAlgorithm:
         return _FUSION[id]
     except (KeyError, TypeError):
         raise ValueError(f'Unknown fusion algorithm: {id!r}') from None
+
+
+def get_fusion_or_none(id: object) -> FusionAlgorithm | None:
+    return _FUSION.get(id) if isinstance(id, str) else None
 
 
 def get_registration(id: str) -> RegistrationAlgorithm:
@@ -485,17 +503,17 @@ _FUSION_CLASS = 'core.multi_focus_fusion:MultiFocusFusion.'
 FUSION_DEFAULT = 'openfocus_b'
 CROP_ONLY_ALIGNMENT = 'center_crop'
 
-register_fusion(FusionAlgorithm('stackmffv4', 'radio_stackmff_v4', 'StackMFF V4', 'StackMFFV4', _FUSION_CLASS + '_fuse_stackmffv4', (_MODE,), DepthSpec(_ADAPTER + 'depth_stackmffv4', (_MODE,), render_attached=True), hint_key='radio_stackmff_v4_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, roi=_ADAPTER + 'roi_neural', promotes_color=True, tile_decider=_ADAPTER + 'stackmffv4_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_stackmffv4', depth_planner='core.depth_map:_plan_stackmffv4_depth', weights='weights/stackmff_v4_flash.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=True, legacy=False))
+register_fusion(FusionAlgorithm('stackmffv4', 'radio_stackmff_v4', 'StackMFF V4', 'StackMFFV4', _FUSION_CLASS + '_fuse_stackmffv4', (_MODE,), DepthSpec(_ADAPTER + 'depth_stackmffv4', (_MODE,), render_attached=True), hint_key='radio_stackmff_v4_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, roi=_ADAPTER + 'roi_neural', promotes_color=True, tile_decider=_ADAPTER + 'stackmffv4_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_stackmffv4', depth_planner='core.depth_map:_plan_stackmffv4_depth', weights='weights/stackmff_v4_flash.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=True, legacy=False, linear_neural=True))
 register_fusion(FusionAlgorithm('stackmffv3', 'radio_stackmff', 'StackMFF V3', 'StackMFFV3', _FUSION_CLASS + '_fuse_stackmffv3', (_MODE, _V3_SCALE), DepthSpec(_ADAPTER + 'depth_neural', (_MODE, _V3_SCALE), render_attached=True), hint_key='radio_stackmff_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, roi=_ADAPTER + 'roi_neural', promotes_color=True, tile_decider=_ADAPTER + 'attention_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_ai_batched', depth_planner='core.depth_map:_plan_neural_depth', weights='weights/stackmff_v3_final.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=False, legacy=True))
 register_fusion(FusionAlgorithm('stackmffv2', 'radio_stackmff_v2', 'StackMFF V2', 'StackMFFV2', _FUSION_CLASS + '_fuse_stackmffv2', (), DepthSpec(_ADAPTER + 'depth_stackmffv2', (), render_attached=True), hint_key='radio_stackmff_v2_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, order_sensitive=True, promotes_color=True, tile_decider=_ADAPTER + 'stackmffv2_needs_tiles', depth_planner='core.depth_map:_plan_stackmffv2_depth', weights='weights/stackmff_v2_final.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=False, legacy=True))
 register_fusion(FusionAlgorithm('stackmff', 'radio_stackmff_v1', 'StackMFF', 'StackMFF', _FUSION_CLASS + '_fuse_stackmff', (), hint_key='radio_stackmff_v1_hint', environment=_FUSION_CLASS + '_validate_ai_environment', neural=True, promotes_color=True, tile_decider=_ADAPTER + 'attention_needs_tiles', tile_runner=_FUSION_CLASS + '_fuse_tiled_stackmff', weights='weights/stackmff_final.onnx', category='ai', family='stackmff', streaming_sources=True, experimental=False, legacy=True))
 register_fusion(FusionAlgorithm('openfocus_a', 'radio_openfocus_a', 'OpenFocus A', 'OpenFocusA', _FUSION_CLASS + '_fuse_openfocus_a', (_R_OF, _S_A), hint_key='radio_openfocus_a_hint', sort_frames=True, environment=_FUSION_CLASS + '_validate_spatial_environment', resource_estimator=_ADAPTER + 'openfocus_a_resources', tile_decider=_ADAPTER + 'openfocus_a_needs_tiles', roi=_ADAPTER + 'roi_openfocus_a', category='spatial', family='openfocus', resize_interpolation='area', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, base_frame_side='first', supports_live_preview=True, manual_tiling_supported=False))
-register_fusion(FusionAlgorithm('openfocus_b', 'radio_openfocus_b', 'OpenFocus B', 'OpenFocusB', _FUSION_CLASS + '_fuse_openfocus_b', (_R_OF, _S_B, _FEATHER_B), DepthSpec(_ADAPTER + 'depth_openfocus_b', (_R_OF, _S_B, _FEATHER_B), render_attached=True, streaming_sources=True), hint_key='radio_openfocus_b_hint', sort_frames=True, environment=_FUSION_CLASS + '_validate_spatial_environment', resource_estimator=_ADAPTER + 'openfocus_b_resources', tile_decider=_ADAPTER + 'openfocus_b_needs_tiles', roi=_ADAPTER + 'roi_openfocus_b', category='spatial', family='openfocus', resize_interpolation='area', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, base_frame_side='first', supports_live_preview=True, manual_tiling_supported=False))
+register_fusion(FusionAlgorithm('openfocus_b', 'radio_openfocus_b', 'OpenFocus B', 'OpenFocusB', _FUSION_CLASS + '_fuse_openfocus_b', (_R_OF, _S_B, _FEATHER_B), DepthSpec(_ADAPTER + 'depth_openfocus_b', (_R_OF, _S_B, _FEATHER_B), render_attached=True, streaming_sources=True), hint_key='radio_openfocus_b_hint', sort_frames=True, environment=_FUSION_CLASS + '_validate_spatial_environment', resource_estimator=_ADAPTER + 'openfocus_b_resources', tile_decider=_ADAPTER + 'openfocus_b_needs_tiles', roi=_ADAPTER + 'roi_openfocus_b', category='spatial', family='openfocus', resize_interpolation='area', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, base_frame_side='first', supports_live_preview=True, manual_tiling_supported=False, retains_native_preparation=True))
 register_fusion(FusionAlgorithm('guided_filter', 'radio_guided_filter', 'Guided Filter', 'GuidedFilter', _FUSION_CLASS + '_fuse_guided_filter', (_K_GUIDED,), hint_key='radio_guided_filter_hint', environment=_FUSION_CLASS + '_validate_spatial_environment', resource_estimator=_ADAPTER + 'guided_resources', parallel_frames=True, roi=_ADAPTER + 'roi_guided', promotes_color=True, tile_decider=_ADAPTER + 'guided_needs_tiles', category='spatial', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, tile_on_memory_pressure=True, supports_live_preview=True))
 register_fusion(FusionAlgorithm('gfgfgf', 'radio_gfg', 'GFG-FGF', 'GFGFGF', _FUSION_CLASS + '_fuse_gfgfgf', (_K_GFG,), DepthSpec(_ADAPTER + 'depth_gfg', (_K_GFG,), streaming_sources=True), hint_key='radio_gfg_hint', environment=_FUSION_CLASS + '_validate_spatial_environment', resource_estimator=_ADAPTER + 'gfg_resources', parallel_frames=True, roi=_ADAPTER + 'roi_gfg', promotes_color=True, tile_decider=_ADAPTER + 'gfg_needs_tiles', category='spatial', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, tile_on_memory_pressure=True, supports_live_preview=True))
-register_fusion(FusionAlgorithm('openfocus_c', 'radio_openfocus_c', 'OpenFocus C', 'OpenFocusC', _FUSION_CLASS + '_fuse_openfocus_c', (_S_C,), DepthSpec(_ADAPTER + 'depth_openfocus_c', (_S_C,), render_attached=True, streaming_sources=True), hint_key='radio_openfocus_c_hint', sort_frames=True, environment=_FUSION_CLASS + '_validate_spatial_environment', resource_estimator=_ADAPTER + 'openfocus_c_resources', roi=_ADAPTER + 'roi_openfocus_c', category='transform', family='openfocus', resize_interpolation='area', external_tiling_default=False, external_tiling_supported=False, streaming_sources=True, experimental=False, opencl=True, base_frame_side='first', supports_live_preview=True, manual_tiling_supported=False))
-register_fusion(FusionAlgorithm('dct', 'radio_dct', 'DCT', 'DCT', _FUSION_CLASS + '_fuse_dct', (_K_DCT,), DepthSpec(_ADAPTER + 'depth_dct', (_K_DCT,), streaming_sources=True), environment=_FUSION_CLASS + '_validate_dct_environment', resource_estimator=_ADAPTER + 'dct_resources', parallel_frames=True, hint_key='radio_dct_hint', roi=_ADAPTER + 'roi_dct', promotes_color=True, tile_decider=_ADAPTER + 'dct_needs_tiles', category='transform', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, tile_on_memory_pressure=True, supports_live_preview=True))
-register_fusion(FusionAlgorithm('dtcwt', 'radio_dtcwt', 'DTCWT', 'DTCWT', _FUSION_CLASS + '_fuse_dtcwt', (_LEVELS,), DepthSpec(_ADAPTER + 'depth_dtcwt', (_LEVELS,), streaming_sources=True), environment=_FUSION_CLASS + '_validate_transform_environment', hint_key='radio_dtcwt_hint', resource_estimator=_ADAPTER + 'dtcwt_resources', parallel_frames=True, ordered_plan=True, roi=_ADAPTER + 'roi_dtcwt', promotes_color=True, tile_decider=_ADAPTER + 'dtcwt_needs_tiles', category='transform', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, tile_on_memory_pressure=True, tile_threshold_configurable=False, supports_live_preview=True))
+register_fusion(FusionAlgorithm('openfocus_c', 'radio_openfocus_c', 'OpenFocus C', 'OpenFocusC', _FUSION_CLASS + '_fuse_openfocus_c', (_S_C,), DepthSpec(_ADAPTER + 'depth_openfocus_c', (_S_C,), render_attached=True, streaming_sources=True), hint_key='radio_openfocus_c_hint', sort_frames=True, environment=_FUSION_CLASS + '_validate_spatial_environment', resource_estimator=_ADAPTER + 'openfocus_c_resources', roi=_ADAPTER + 'roi_openfocus_c', category='transform', family='openfocus', resize_interpolation='area', external_tiling_default=False, external_tiling_supported=False, streaming_sources=True, experimental=False, opencl=True, base_frame_side='first', supports_live_preview=True, manual_tiling_supported=False, depth_ready_label_key='depth_rendered_c_ready'))
+register_fusion(FusionAlgorithm('dct', 'radio_dct', 'DCT', 'DCT', _FUSION_CLASS + '_fuse_dct', (_K_DCT,), DepthSpec(_ADAPTER + 'depth_dct', (_K_DCT,), streaming_sources=True), environment=_FUSION_CLASS + '_validate_dct_environment', resource_estimator=_ADAPTER + 'dct_resources', parallel_frames=True, hint_key='radio_dct_hint', roi=_ADAPTER + 'roi_dct', promotes_color=True, tile_decider=_ADAPTER + 'dct_needs_tiles', category='transform', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, tile_on_memory_pressure=True, supports_live_preview=True, supports_resize=False))
+register_fusion(FusionAlgorithm('dtcwt', 'radio_dtcwt', 'DTCWT', 'DTCWT', _FUSION_CLASS + '_fuse_dtcwt', (_LEVELS,), DepthSpec(_ADAPTER + 'depth_dtcwt', (_LEVELS,), streaming_sources=True), environment=_FUSION_CLASS + '_validate_transform_environment', hint_key='radio_dtcwt_hint', resource_estimator=_ADAPTER + 'dtcwt_resources', parallel_frames=True, ordered_plan=True, roi=_ADAPTER + 'roi_dtcwt', promotes_color=True, tile_decider=_ADAPTER + 'dtcwt_needs_tiles', category='transform', external_tiling_default=False, streaming_sources=True, experimental=False, opencl=True, tile_on_memory_pressure=True, tile_threshold_configurable=False, supports_live_preview=True, optional_packages=('dtcwt', 'scipy', 'six'), unavailable_key='env_dtcwt_unavailable'))
 register_registration(RegistrationAlgorithm('none', 'check_align_none', '', hint_key='check_align_none_hint', experimental=False))
 register_registration(RegistrationAlgorithm('homography', 'check_align_homography', 'Homography', _ADAPTER + 'registration_homography', _PERSPECTIVE_ALIGN_PARAMS, hint_key='check_align_homography_hint', experimental=False, legacy=True))
 register_registration(RegistrationAlgorithm('ecc', 'check_align_ecc', 'ECC', _ADAPTER + 'registration_ecc', _PERSPECTIVE_ALIGN_PARAMS + _ECC_CONVERGENCE_PARAMS, hint_key='check_align_ecc_hint', experimental=False))

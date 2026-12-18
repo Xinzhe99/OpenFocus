@@ -7,7 +7,6 @@
 3. Both (组合配准: Homography + ECC)
 """
 
-import argparse
 import concurrent.futures
 from collections import OrderedDict, deque
 from contextlib import contextmanager, nullcontext
@@ -18,7 +17,6 @@ import hashlib
 import json
 import math
 import os
-import sys
 import threading
 import time
 from typing import List, Optional, Union
@@ -335,6 +333,7 @@ def _warp_thread_budget():
         threads = max(1, int(threads))
         return 1 if (threads == 1 or not _active_backend_bounds_threads()) else threads
     except Exception:
+        logger.debug("Warp thread budget lookup failed; lending no threads", exc_info=True)
         return 1
 
 
@@ -2762,31 +2761,3 @@ def register_images(input_source: Union[str, List[np.ndarray]],
                     output_path: Optional[str] = None) -> List[np.ndarray]:
     """便捷函数:一次性完成图像配准"""
     return ImageRegistration(method=method).process(input_source, output_path=output_path)
-
-
-def main():
-    """Command line interface"""
-    from core.algorithms import registration_algorithms
-    parser = argparse.ArgumentParser(description='Image Stack Registration Tool')
-    parser.add_argument('--input_path', default='./coral_best_zoom', help='Input image directory path')
-    parser.add_argument('--output', default=r'E:\FinishedProjects\XuChuang\regi_test', help='Output directory path')
-    parser.add_argument('--mode', default='homography',
-                        choices=[spec.id for spec in registration_algorithms()],
-                        help='Registered alignment method')
-    args = parser.parse_args()
-    start_time = time.time()
-    try:
-        print(f"\n=== {args.mode.upper()} Alignment ===")
-        output_dir = os.path.join(args.output, f'{args.mode}_result')
-        processed_images = ImageRegistration(method=args.mode).process(args.input_path, output_dir)
-        print(f"Alignment completed. Results saved to: {output_dir}")
-        print(f"Processed {len(processed_images)} images")
-        print(f"\nTotal processing time: {time.time() - start_time:.2f} seconds")
-    except Exception as e:
-        print(f"Error: {e}")
-        return 1
-    return 0
-
-
-if __name__ == '__main__':
-    sys.exit(main())

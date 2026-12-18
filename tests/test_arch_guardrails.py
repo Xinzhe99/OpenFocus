@@ -232,6 +232,27 @@ def test_of_arch_007_detects_added_and_untracked_modules_via_git(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# OF-DOCS-001: every agent doc map is path-verified, not just FEATURE_MAP
+# ---------------------------------------------------------------------------
+
+
+def test_of_docs_001_scans_architecture_map_and_execution_backends(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "core").mkdir(parents=True)
+    (repo / "core" / "ok.py").write_text("X = 1\n", encoding="utf-8")
+    _write(repo, "docs/FEATURE_MAP.md", "# Feature Map\n- Valid: `core/ok.py`\n")
+    _write(repo, "docs/ARCHITECTURE_MAP.md", "# Architecture Map\n- Missing owner: `core/gone.py`\n")
+    _write(repo, "docs/EXECUTION_BACKENDS.md", "# Backends\n- `core/ok.py`\n- `fusion_methods/nope.py`\n")
+
+    _, violations = check_arch.run_check(repo)
+    docs = [(v.path, v.summary) for v in violations if v.rule_id == "OF-DOCS-001"]
+    assert docs == [
+        ("docs/ARCHITECTURE_MAP.md", "references missing repository path 'core/gone.py'."),
+        ("docs/EXECUTION_BACKENDS.md", "references missing repository path 'fusion_methods/nope.py'."),
+    ]
+
+
+# ---------------------------------------------------------------------------
 # docs/ARCHITECTURE_MAP.md contract
 # ---------------------------------------------------------------------------
 
