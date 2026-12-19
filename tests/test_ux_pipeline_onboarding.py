@@ -340,14 +340,25 @@ def test_onboarding_tour_never_wedges_on_cancel_and_guards_step4(qapp):
         tour.trigger_step_action()
         assert clicks == [True]
 
-        # Step 4 without output hides action button and explains why
+        # Step 4 without output still spotlights btn_wipe visually while blocking click-through
         tour.go_to(3)
         qapp.processEvents()
         assert tour.steps[tour.current_index].key == "compare"
         assert not tour.card.btn_action.isVisible()
         assert tour.card.lbl_status.text() == trans.t("wipe_need_result")
         wipe_target = win.btn_wipe.mapTo(win, win.btn_wipe.rect().center())
+        assert any(rect.contains(wipe_target) for rect in tour.backdrop._target_rects)
         assert win.childAt(wipe_target) is tour.backdrop
+
+        # Once output exists, click-through unlocks for btn_wipe
+        win.fusion_result = object()
+        tour._sync_ui()
+        qapp.processEvents()
+        assert any(rect.contains(wipe_target) for rect in tour.backdrop._target_rects)
+        assert win.childAt(wipe_target) is win.btn_wipe
+        win.fusion_result = None
+        tour._sync_ui()
+        qapp.processEvents()
 
         # retranslate() method works cleanly
         tour.retranslate()

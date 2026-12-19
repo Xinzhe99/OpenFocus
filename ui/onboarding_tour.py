@@ -83,9 +83,7 @@ def _has_compare_output(window: QWidget) -> bool:
 
 
 def _resolve_compare_target(window: QWidget) -> Optional[QRect]:
-    if not _has_compare_output(window) or getattr(window, "roi_mode_active", False):
-        return None
-    if getattr(window, "wipe_active", False):
+    if _has_compare_output(window) and getattr(window, "wipe_active", False):
         if (canvas := _mapped_rect(window, getattr(window, "wipe_widget", None))) is not None:
             return canvas
     return _mapped_rect(window, getattr(window, "btn_wipe", None))
@@ -611,7 +609,9 @@ class OnboardingTour(QObject):
             self._backdrop.hide()
         else:
             interaction_rects = target_rects
-            if step.key == "algorithms" and (scroll_rect := _mapped_rect(self.window, getattr(getattr(self.window, "right_panel_components", None), "config_scroll", None))) is not None:
+            if step.key == "compare" and (not _has_compare_output(self.window) or getattr(self.window, "roi_mode_active", False)):
+                interaction_rects = ()
+            elif step.key == "algorithms" and (scroll_rect := _mapped_rect(self.window, getattr(getattr(self.window, "right_panel_components", None), "config_scroll", None))) is not None:
                 interaction_rects = (scroll_rect,)
             if not self._backdrop.isVisible():
                 self._backdrop.show()
