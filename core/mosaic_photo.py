@@ -7,8 +7,8 @@ from io import BytesIO
 import math
 from typing import Callable, Iterable, Sequence
 import numpy as np
-from scipy import sparse
-from scipy.sparse.linalg import lsqr
+from utils import sparse_solvers as sparse
+from utils.sparse_solvers import lsqr
 from utils import image_utils
 
 Cancel = Callable[[], bool] | None
