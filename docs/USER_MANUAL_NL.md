@@ -767,9 +767,9 @@ Het statuspaneel toont gebruikt en totaal fysiek geheugen wanneer het besturings
 
 | Modus | Gedrag |
 |---|---|
-| Gebalanceerd (standaard) | Houdt ongeveer 20 % van de fysieke cores en een geheugenreserve vrij voor de desktop |
+| Maximaal (standaard) | Gebruikt elke fysieke core die het geheugenbudget toestaat |
+| Gebalanceerd | Houdt ongeveer 20 % van de fysieke cores en een geheugenreserve vrij voor de desktop |
 | Responsief | Gebruikt ongeveer de helft van de cores en een kleiner in-flight-venster; langzamere renders, meest responsieve machine |
-| Maximaal | Gebruikt elke fysieke core die het geheugenbudget toestaat |
 
 De planner houdt rekening met fysieke cores, CPU-affiniteit en quota en voert één parallelle laag tegelijk uit. Zware taken delen toelating via voorbereiding en publicatie; annuleren wacht tot de actieve native aanroep is voltooid. Onbekend of onvoldoende geheugen geeft een resourcefout. Het gekozen tegelraster blijft ongewijzigd; zelf kleinere tegels kiezen kan de uitvoerpixels veranderen.
 
@@ -975,7 +975,7 @@ Voeg voor één rendering bijvoorbeeld `--align openfocus --alignment-report ali
 | `--kernel, -k` | Alleen voor methoden die `kernel_size` declareren |
 | `--sharpen-output` | Milde onscherpe maskering op het gefuseerde resultaat toepassen (standaard uit) |
 | `--threads, -t` | Bovengrens voor workerthreads; `0` = automatisch (standaard), positieve waarden beperken de gelijktijdigheid |
-| `--resource-preference` | Resourcemodus: `balanced` (standaard), `responsive` of `maximum` |
+| `--resource-preference` | Resourcemodus: `maximum` (standaard), `balanced` of `responsive` |
 | `--batch-size` | Bovengrens voor AI-tegelbatch (standaard 2); de werkelijke inferentie gebruikt momenteel één tegel per aanroep |
 | `--ai-mode` | StackMFF V3: `soft` (standaard, waarschijnlijkheidsgewogen menging) of `hard` (waarschijnlijkste frame per pixel) |
 | `--cpu` | CPU forceren, ook als een GPU beschikbaar is |

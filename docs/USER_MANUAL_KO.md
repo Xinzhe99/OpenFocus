@@ -989,9 +989,9 @@ Windows에서는 별도의 후보 버전을 준비하고 전환할 때 포터블
 
 | 모드 | 동작 |
 |---|---|
-| 균형(기본값) | 물리 코어의 약 20%와 메모리 여유를 데스크톱용으로 남깁니다 |
+| 최대(기본값) | 메모리 예산이 허용하는 모든 물리 코어를 씁니다 |
+| 균형 | 물리 코어의 약 20%와 메모리 여유를 데스크톱용으로 남깁니다 |
 | 반응 우선 | 코어의 약 절반과 더 작은 처리 창을 씁니다. 렌더링은 느리지만 시스템이 가장 쾌적합니다 |
-| 최대 | 메모리 예산이 허용하는 모든 물리 코어를 씁니다 |
 
 계획기는 물리 코어, CPU affinity, 할당량을 고려하고 한 번에 하나의 병렬 계층만
 실행합니다. 무거운 작업은 준비부터 게시까지 같은 admission을 공유하고, 취소는 실행 중인
@@ -1437,7 +1437,7 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `--sensor-denoise` | 융합된 출력 프레임에 보수적인 센서 노이즈 제거 적용 |
 | `--kernel, -k` | `kernel_size`를 선언한 방식의 커널 크기. A/B/C 매개변수는 `--param`으로 지정합니다 |
 | `--threads, -t` | 스레드 수 상한. `0`은 자동(기본값), 양수는 동시 작업 수를 제한 |
-| `--resource-preference` | 리소스 모드: `balanced`(기본값), `responsive`, `maximum` |
+| `--resource-preference` | 리소스 모드: `maximum`(기본값), `balanced`, `responsive` |
 | `--batch-size` | AI 타일 배치 상한(기본값 2). 현재 호출당 타일 하나를 추론 |
 | `--ai-mode` | StackMFF V3 출력: `soft`(기본값, 확률 혼합) 또는 `hard`(픽셀별 가장 확률 높은 프레임) |
 | `--cpu` | GPU가 있어도 CPU를 강제로 사용 |

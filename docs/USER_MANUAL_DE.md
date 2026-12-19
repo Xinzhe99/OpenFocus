@@ -766,9 +766,9 @@ Das Statusfeld zeigt belegten und gesamten physischen Speicher, wenn das Betrieb
 
 | Modus | Verhalten |
 |---|---|
-| Ausgeglichen (Standard) | Hält rund 20 % der physischen Kerne und eine Speicherreserve für den Desktop frei |
+| Maximal (Standard) | Verwendet jeden physischen Kern, den das Speicherbudget zulässt |
+| Ausgeglichen | Hält rund 20 % der physischen Kerne und eine Speicherreserve für den Desktop frei |
 | Reaktionsschnell | Verwendet etwa die Hälfte der Kerne und ein kleineres In-Flight-Fenster; langsamere Renderings, reaktionsfähigster Rechner |
-| Maximal | Verwendet jeden physischen Kern, den das Speicherbudget zulässt |
 
 Der Planer berücksichtigt physische Kerne, CPU-Affinität und Kontingente und führt jeweils eine parallele Ebene aus. Schwere Aufträge teilen sich die Zulassung über Vorbereitung und Veröffentlichung; ein Abbruch wartet, bis der aktive native Aufruf beendet ist. Unbekannter oder unzureichender Speicher erzeugt einen Ressourcenfehler. Das gewählte Kachelraster bleibt unverändert; kleinere Kacheln selbst zu wählen kann die Ausgabepixel verändern.
 
@@ -974,7 +974,7 @@ Für ein einzelnes Rendering lässt sich beispielsweise `--align openfocus --ali
 | `--kernel, -k` | Nur für Methoden mit deklariertem `kernel_size` |
 | `--sharpen-output` | Mildes Unscharfmaskieren auf das Fusionsergebnis anwenden (standardmäßig aus) |
 | `--threads, -t` | Thread-Obergrenze; `0` = automatisch (Standard), positive Werte begrenzen die Parallelität |
-| `--resource-preference` | Ressourcenmodus: `balanced` (Standard), `responsive` oder `maximum` |
+| `--resource-preference` | Ressourcenmodus: `maximum` (Standard), `balanced` oder `responsive` |
 | `--batch-size` | KI-Kachel-Batch-Obergrenze (Standard 2); die tatsächliche Inferenz verwendet derzeit eine Kachel pro Aufruf |
 | `--ai-mode` | StackMFF V3: `soft` (Standard, wahrscheinlichkeitsgewichtete Mischung) oder `hard` (wahrscheinlichstes Bild pro Pixel) |
 | `--cpu` | CPU erzwingen, auch wenn eine GPU verfügbar ist |
