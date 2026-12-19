@@ -455,11 +455,7 @@ def _sanitize_admission_context(context: Optional[Mapping[str, object]]) -> dict
         value = context.get(key)
         if isinstance(value, bool):
             continue
-        if isinstance(value, int):
-            safe[key] = value
-        elif isinstance(value, str) and 0 < len(value) <= 64:
-            safe[key] = value
-        elif isinstance(value, tuple) and value and all(
+        if isinstance(value, int) or isinstance(value, str) and 0 < len(value) <= 64 or isinstance(value, tuple) and value and all(
                 isinstance(item, int) and not isinstance(item, bool) for item in value):
             safe[key] = value
     return safe

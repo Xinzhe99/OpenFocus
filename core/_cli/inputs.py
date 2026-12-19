@@ -82,9 +82,7 @@ def _filter_companion_jpegs(paths: List[str]) -> List[str]:
         stem, ext = os.path.splitext(os.path.basename(p))
         ext_low = ext.lower()
         stem_low = stem.lower()
-        if ext_low in RAW_FORMATS:
-            raw_stems.add(stem_low)
-        elif ext_low in (".tif", ".tiff") and stem_low in jpeg_stems and is_raw_source(p):
+        if ext_low in RAW_FORMATS or ext_low in (".tif", ".tiff") and stem_low in jpeg_stems and is_raw_source(p):
             raw_stems.add(stem_low)
     if not raw_stems:
         return paths
@@ -316,8 +314,8 @@ def _load_images_admitted(paths, thread_count, resource_preference,
                 del item
         finally:
             decoded.close()
-    except _DecodeCancelled:
-        raise RuntimeError("Loading cancelled")
+    except _DecodeCancelled as exc:
+        raise RuntimeError("Loading cancelled") from exc
     if stack_args is not None:
         _set_stack_colors(stack_args, images, profiles,
                           allow_conversion=not any(frame.grayscale for frame in manifest))

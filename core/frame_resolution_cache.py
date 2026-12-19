@@ -537,12 +537,11 @@ def render_scope(frames, *, mandatory_bytes=0, should_cancel=None, reuse_only=Fa
 
     scope = ScopedCache(() if reuse_only else frames, mandatory_bytes=mandatory_bytes, should_cancel=should_cancel)
     scope.read_only = reuse_only
-    with scratch_directory():
-        with active(scope):
-            try:
-                yield scope
-            finally:
-                scope.close()
+    with scratch_directory(), active(scope):
+        try:
+            yield scope
+        finally:
+            scope.close()
 
 
 def skip_store_if_unretained(frames, *, force: bool = False):

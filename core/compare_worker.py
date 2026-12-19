@@ -474,9 +474,9 @@ class PreviewWorker(_CancellableWorker):
                            shared_parameters=self.shared, region=self.region, roi_only=self.roi_only,
                            **frame_details(self.images)) as operation:
             try:
-                with heavy_job(self._should_cancel):
-                    with frame_resolution_cache.render_scope(self.images, should_cancel=self._should_cancel):
-                        failed = self._run_admitted()
+                with (heavy_job(self._should_cancel),
+                      frame_resolution_cache.render_scope(self.images, should_cancel=self._should_cancel)):
+                    failed = self._run_admitted()
                 if failed:
                     operation.fail()
                 if self._should_cancel():

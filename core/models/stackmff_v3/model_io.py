@@ -22,9 +22,10 @@ def run_args(run_dir):
     run_dir = run_dir.rstrip('/')
     for cand in (run_dir + '.out', os.path.join(run_dir, 'train_events.txt')):
         if os.path.exists(cand):
-            for l in open(cand):
-                if l.startswith('args: '):
-                    return json.loads(l[6:])
+            with open(cand, encoding='utf-8') as f:
+                for line in f:
+                    if line.startswith('args: '):
+                        return json.loads(line[6:])
     raise FileNotFoundError(f'no args line for {run_dir}')
 
 

@@ -193,15 +193,12 @@ def _numeric_fields(fields, depth=0):
     if not isinstance(fields, dict):
         return result
     for key, value in fields.items():
-        if (key in _NUMBERS or key == 'value') and _finite_num(value):
+        if ((key in _NUMBERS or key == 'value') and _finite_num(value)
+                or (key == 'sharpen_strength' and type(value) is int and 0 <= value <= MAX_SHARPEN_STRENGTH)):
             result[key] = value
-        elif key == 'sharpen_strength' and type(value) is int and 0 <= value <= MAX_SHARPEN_STRENGTH:
-            result[key] = value
-        elif key in _SHAPES and _int_seq(value, 1, 4):
-            result[key] = list(value)
-        elif key in _RECT_FIELDS and _int_seq(value, 4, 4):
-            result[key] = list(value)
-        elif key == 'fusion_order' and _int_seq(value, 0, 4096, list_only=True):
+        elif ((key in _SHAPES and _int_seq(value, 1, 4))
+                or (key in _RECT_FIELDS and _int_seq(value, 4, 4))
+                or (key == 'fusion_order' and _int_seq(value, 0, 4096, list_only=True))):
             result[key] = list(value)
         elif key == 'points' and isinstance(value, list) and len(value) <= 128 and all(
                 isinstance(p, list) and len(p) == 2 and all(type(x) is int and abs(x) <= 10**7 for x in p)
@@ -222,19 +219,16 @@ def _numeric_fields(fields, depth=0):
                 and isinstance(item.get('dtype'), str) and item['dtype'] in _DTYPES
             ]:
                 result[key] = shapes
-        elif (key in _BOOL_FIELDS or key == 'value') and type(value) is bool:
-            result[key] = value
-        elif key in _METHOD_FIELDS and isinstance(value, str) and value in _METHODS:
-            result[key] = value
-        elif (key in ('registration', 'align', 'alignment') and isinstance(value, list)
-              and len(value) <= 8 and all(isinstance(i, str) and i in _METHODS for i in value)):
+        elif (((key in _BOOL_FIELDS or key == 'value') and type(value) is bool)
+                or (key in _METHOD_FIELDS and isinstance(value, str) and value in _METHODS)
+                or (key in ('registration', 'align', 'alignment') and isinstance(value, list)
+                    and len(value) <= 8 and all(isinstance(i, str) and i in _METHODS for i in value))):
             result[key] = value
         elif key == 'adapter' and isinstance(value, str) and _GPU_MODEL.fullmatch(value):
             result['gpu_model'] = value
-        elif key == 'control' and isinstance(value, str) and len(value) <= 200 and (
-                value in _CONTROLS or _CONTROL_ID.fullmatch(value)):
-            result[key] = value
-        elif key in _ENUMS and isinstance(value, str) and value in _ENUMS[key]:
+        elif ((key == 'control' and isinstance(value, str) and len(value) <= 200
+                and (value in _CONTROLS or _CONTROL_ID.fullmatch(value)))
+                or (key in _ENUMS and isinstance(value, str) and value in _ENUMS[key])):
             result[key] = value
         elif key in _NESTED and depth < 2 and (nested := _numeric_fields(value, depth + 1)):
             result[key] = nested

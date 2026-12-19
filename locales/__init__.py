@@ -375,9 +375,7 @@ class TranslationManager(QObject):
             if code in codes or code in self._unavailable_packs:
                 continue
             if (code in ("ja", "es") and not self._extra_attempted
-                    and find_spec("._extra", __name__) is not None):
-                codes.add(code)
-            elif find_spec(f".{code}", __name__) is not None:
+                    and find_spec("._extra", __name__) is not None) or find_spec(f".{code}", __name__) is not None:
                 codes.add(code)
         for code in sorted(self._scan_extra_pack_codes() - set(self.PACK_ORDER)):
             self._load_pack(code)

@@ -145,11 +145,12 @@ class _TileCrop(ProcessedFrame):
                     (self.should_cancel is not None and self.should_cancel()))
 
         cancel(cancelled)
-        with _profile().stage('resolve_region'):
-            with borrow_frame_region(self.source, self.region, should_cancel=cancelled) as pixels:
-                if pixels.shape != self.shape:
-                    raise ValueError('All frames must have the same dimensions')
-                crop = self.processor(pixels)
+        with _profile().stage('resolve_region'), borrow_frame_region(
+            self.source, self.region, should_cancel=cancelled
+        ) as pixels:
+            if pixels.shape != self.shape:
+                raise ValueError('All frames must have the same dimensions')
+            crop = self.processor(pixels)
         cancel(cancelled)
         return crop
 

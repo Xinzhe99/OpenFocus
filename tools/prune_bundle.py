@@ -306,14 +306,10 @@ def collect_removals(root: Path, platform: str):
             else:
                 stem = _library_stem(name)
                 if (current.name == "imagecodecs"
-                        and name.split(".", 1)[0].lower() in IMAGECODECS_PRUNE_STEMS):
-                    category = "imagecodecs-unused"
-                elif (current.name == "PIL"
+                        and name.split(".", 1)[0].lower() in IMAGECODECS_PRUNE_STEMS) or (current.name == "PIL"
                         and name.split(".", 1)[0].lower() in PIL_PRUNE_STEMS):
                     category = "imagecodecs-unused"
-                elif stem.startswith(QT_UNUSED_MODULE_PREFIXES) and not _stem_protected(stem, platform):
-                    category = "qt-unused-modules"
-                elif (stem.startswith(QT_UNUSED_FFMPEG_PREFIXES)
+                elif stem.startswith(QT_UNUSED_MODULE_PREFIXES) and not _stem_protected(stem, platform) or (stem.startswith(QT_UNUSED_FFMPEG_PREFIXES)
                         and any(p in ("PyQt6", "Qt6") for p in relative.parts[:-1])):
                     category = "qt-unused-modules"
                 elif _is_stray_dev_file(name, relative, patterns):
