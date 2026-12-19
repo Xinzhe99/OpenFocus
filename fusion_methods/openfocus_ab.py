@@ -5,12 +5,11 @@ from typing import List
 
 import cv2
 import numpy as np
-from constants import OPENFOCUS_MAX_IN_FLIGHT_FRAMES, RESOURCE_PREFERENCE_DEFAULT
+from constants import (FUSION_IMAGE_EXTS as _IMAGE_EXTS, OPENFOCUS_MAX_IN_FLIGHT_FRAMES,
+                       RESOURCE_PREFERENCE_DEFAULT)
 
 from core.frame_storage import capture_scratch, create_frame, run_with_scratch, store_frame
 from utils.sorting import natural_sort_key
-
-_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp', '.tif', '.tiff', '.bmp')
 
 
 def _collect_directory_sources(directory, should_cancel=None):

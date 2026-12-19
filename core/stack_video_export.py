@@ -45,9 +45,10 @@ PLAYBACK_MODES: tuple[str, ...] = ("forward", "ping_pong", "reverse")
 RESOLUTION_PRESETS: dict[str, int] = {"original": 0, "4k": 3840, "1080p": 1920, "720p": 1280}
 RESOLUTION_ORDER: tuple[str, ...] = ("original", "4k", "1080p", "720p")
 
+from constants import JPEG_EXTS as _JPEG_EXTS
+
 _REPLAY_CACHE_HARD_CAP_BYTES = 256 * 1024 * 1024
 _STDERR_RING_LIMIT_BYTES = 8192
-_JPEG_EXTS = frozenset((".jpg", ".jpeg", ".jpe", ".jfif"))
 _DEFAULT_CRF_QUALITY = {"high": 16, "balanced": 20, "compact": 26}
 
 

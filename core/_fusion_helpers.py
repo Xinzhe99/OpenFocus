@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from constants import FUSION_IMAGE_EXTS as _IMAGE_EXTS
 from core import frame_resolution_cache as _frc, image_loader, raw_proxy, resource_policy as policy, source_frames
 from core.frame_storage import (ScratchSpaceError, capture_scratch, create_frame, run_with_scratch,
                                 store_frame)
@@ -18,7 +19,6 @@ from utils.image_utils import apply_exposure_gain
 from utils.logging_setup import log_debug
 from utils.sorting import natural_sort_key
 
-_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp', '.tif', '.tiff', '.bmp')
 _PLANNED_TILE_OVERLAP_FLOOR = 128
 
 

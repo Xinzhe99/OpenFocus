@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """StackMFF (V1) on the StackMFF V3 all-attention backbone.
 
 The retrained wrapper and weights derive from the StackMFF V3 research release

@@ -29,7 +29,7 @@ from dialogs.advanced_settings_profile import (
     ProfileIO, ProfileSignals, validate_tile_values,
 )
 from locales import trans
-from ui._qt_builders import make_button, make_hbox, make_vbox, set_confirmation_button_order
+from ui._qt_builders import make_button, make_hbox, make_vbox, repolish, set_confirmation_button_order
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from ui.parameter_help import add_help_row
@@ -873,11 +873,6 @@ class AdvancedSettingsDialog(QDialog):
         self.chk_dev_community.toggled.connect(self._on_dev_community_toggled)
         self._refresh_developer_ui(sync_checkbox=True)
 
-    def _current_theme_palette(self) -> dict[str, str]:
-        from ui import styles
-        from utils.design_tokens import palette
-        return palette(str(getattr(self.window_main, "ui_theme", None) or styles.CURRENT_THEME or "light"))
-
     def _toggle_dev_key_visibility(self, visible: bool) -> None:
         self.edit_dev_key.setEchoMode(QLineEdit.EchoMode.Normal if visible else QLineEdit.EchoMode.Password)
         self.btn_dev_key_toggle.setText(trans.t("dev_key_hide" if visible else "dev_key_show"))
@@ -887,8 +882,8 @@ class AdvancedSettingsDialog(QDialog):
             self.lbl_dev_feedback.clear()
             self.lbl_dev_feedback.hide()
             return
-        p = self._current_theme_palette()
-        self.lbl_dev_feedback.setStyleSheet(f"color: {p.get({'success': 'success', 'danger': 'danger'}.get(tone, 'textMuted'), p['textMuted'])};")
+        self.lbl_dev_feedback.setProperty("devTone", tone if tone in ("success", "danger") else "muted")
+        repolish(self.lbl_dev_feedback)
         self.lbl_dev_feedback.setText(text)
         self.lbl_dev_feedback.show()
 
@@ -922,25 +917,19 @@ class AdvancedSettingsDialog(QDialog):
         grant = load_developer_grant()
         unlocked = grant is not None and grant.is_active()
         has_community = grant is not None and grant.has_feature(FEATURE_COMMUNITY)
-        p = self._current_theme_palette()
-        self.dev_status_card.setStyleSheet(
-            f"QFrame#devStatusCard {{ background-color: {p['surfaceSunken']}; border: 1px solid {p['border']}; border-radius: 8px; }}"
-        )
         if unlocked:
             self.lbl_dev_status_badge.setText(trans.t("dev_status_unlocked"))
-            bg, fg, bd, detail_color = p["successSoft"], p["success"], p["success"], p["text"]
             fmt_key = "dev_status_unlocked_expires" if grant.expires_at else "dev_status_unlocked_detail"
             detail = trans.t(fmt_key).format(prefix=grant.key_prefix or "—", label=grant.label or "Developer",
                                              features=", ".join(grant.features), expires=grant.expires_at)
         else:
             self.lbl_dev_status_badge.setText(trans.t("dev_status_locked"))
-            bg, fg, bd, detail_color = p["surfaceHover"], p["textMuted"], p["borderStrong"], p["textMuted"]
             detail = trans.t("dev_status_locked_detail")
-        self.lbl_dev_status_badge.setStyleSheet(
-            f"QLabel#devStatusBadge {{ background-color: {bg}; color: {fg}; border: 1px solid {bd}; border-radius: 6px; padding: 2px 10px; font-weight: 600; }}"
-        )
+        self.lbl_dev_status_badge.setProperty("devUnlocked", unlocked)
+        repolish(self.lbl_dev_status_badge)
         self.lbl_dev_status_detail.setText(detail)
-        self.lbl_dev_status_detail.setStyleSheet(f"color: {detail_color};")
+        self.lbl_dev_status_detail.setProperty("devUnlocked", unlocked)
+        repolish(self.lbl_dev_status_detail)
 
         for w in (self.btn_dev_verify, self.edit_dev_key, self.btn_dev_key_toggle):
             w.setEnabled(not self._dev_verifying)

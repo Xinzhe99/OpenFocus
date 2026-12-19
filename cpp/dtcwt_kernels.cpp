@@ -385,10 +385,6 @@ inline void colifilt_tap4_v(const float* src, int64_t ss0, int64_t ss1, const in
     out[3] = dot5(t0, t1, t2, t3, t4, fa[1], fa[3], fa[5], fa[7], fa[9]);
 }
 
-// ---------------------------------------------------------------------------
-// Kernels
-// ---------------------------------------------------------------------------
-
 // _dtcwt_kernels._vote: 3x3 majority vote with lowest-label tie-break.
 void vote_rows(const ArrayView& labels, const ArrayView& output, int64_t start, int64_t stop) {
     require_i32(labels, 2, "vote labels");

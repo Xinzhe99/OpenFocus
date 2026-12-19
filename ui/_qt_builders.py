@@ -240,3 +240,10 @@ def pin_button_min_width(btn: QPushButton, *labels: str, floor: int = 68, paddin
     width = max(floor, *(metrics.horizontalAdvance(label) + padding for label in labels if label))
     btn.setMinimumWidth(width)
     return width
+
+
+def repolish(widget: QWidget) -> None:
+    """Re-evaluate QSS rules after toggling a widget's dynamic property or theme."""
+    if (st := widget.style()) is not None:
+        st.unpolish(widget)
+        st.polish(widget)

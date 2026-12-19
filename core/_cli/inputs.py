@@ -36,7 +36,7 @@ def _load_standard_stack(paths, args, *, folder=None):
     )
 
 
-_COMPANION_JPEG_EXTS = frozenset({".jpg", ".jpeg", ".jpe", ".jfif"})
+from constants import JPEG_EXTS as _COMPANION_JPEG_EXTS
 
 
 def _cli_raw_develop_settings(args):

@@ -1,5 +1,5 @@
 """Shared staging, cancellation and resource planning for neural fusion."""
-from constants import RESOURCE_PREFERENCE_DEFAULT
+from constants import FUSION_IMAGE_EXTS as _IMAGE_EXTS, RESOURCE_PREFERENCE_DEFAULT
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
@@ -14,7 +14,6 @@ from utils.sorting import natural_sort_key
 
 ATTENTION_PAD_ALIGN = 64
 _U16_TO_F32 = np.float32(255.0 / 65535.0)
-_IMAGE_EXTS = ('.png', '.jpg', '.jpeg', '.jpe', '.jfif', '.webp', '.tif', '.tiff', '.bmp')
 
 _STACKMFF_KERNELS = None
 _STACKMFF_KERNELS_DISABLED = False

@@ -530,10 +530,6 @@ void run_map(const SaliencyCtx& ctx, float* out_sal, int num_threads) {
                  });
 }
 
-// --------------------------------------------------------------------------
-// nanobind bindings
-// --------------------------------------------------------------------------
-
 using ConstAnyCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
 using AnyCpuArray = nb::ndarray<nb::device::cpu>;
 

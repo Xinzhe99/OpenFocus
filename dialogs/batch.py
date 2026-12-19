@@ -195,7 +195,6 @@ class BatchProcessingDialog(QDialog):
         split.setStretchFactor(0, 1)
         split.setStretchFactor(1, 1)
 
-        # Left-hand source selection panes
         self.import_mode_group, mode_lay = make_group(trans.t('batch_import_mode'), spacing=6)
         self._add_checkables(mode_lay, QRadioButton, (
             ('rb_multiple_folders', 'batch_mode_multi', self._on_import_mode_selected, True, None),
@@ -296,7 +295,6 @@ class BatchProcessingDialog(QDialog):
         layout.addWidget(self.ome_group, 1)
         layout.addStretch()
 
-        # Right-hand tabs: Method, Output, Advanced
         output_group = QWidget()
         output_lay = make_vbox(output_group, margins=10, spacing=12)
         format_card, fmt_card_lay = make_group(trans.t('batch_output_format'), spacing=8)
@@ -461,7 +459,6 @@ class BatchProcessingDialog(QDialog):
         self.finished.connect(lambda _res: self.sensor_cleanup.stop_inspection())
         _add_all(leg_lay, self.downscale_label, self.downscale_slider, self.downscale_value, self.chk_grouping, self.group_controls, self.group_note, self.flat_field_group, self.sensor_cleanup)
 
-    # Drag & drop and folder/video picking
     def _fit_folder_list(self) -> None:
         queue = self.folder_list
         if rows := min(queue.count(), 6):
@@ -556,7 +553,6 @@ class BatchProcessingDialog(QDialog):
         if len(sizes := splitter.sizes()) >= 2 and sizes[0] != width:
             splitter.setSizes([width, max(1, sum(sizes) - width), *sizes[2:]])
 
-    # OME-TIFF preview
     def preload_ome_tiffs(self, paths, scale_factor=1.0, *, focused=False) -> None:
         self.load_scale_factor, self._ome_focused = scale_factor, focused
         if focused:
@@ -669,7 +665,6 @@ class BatchProcessingDialog(QDialog):
         val = str(get_settings().value(BATCH_PICK_DIR_KEY, "") or "")
         return val if val and os.path.isdir(val) else ""
 
-    # Import & thumbnail workers
     def _start_import(self, mode: str, on_thumbnails=None, on_stack=None, folder_paths=None, folder_path=None, sort_by: str = 'filename', scale_factor=None) -> bool:
         if mode == 'stack' and self.chk_grouping.isChecked():
             return bool(self._warn(trans.t('batch_group_split_error')))
@@ -870,7 +865,6 @@ class BatchProcessingDialog(QDialog):
                 self.folder_thumbnails.pop(row)
         self._update_folder_placeholder()
 
-    # Mode & format switching
     def on_output_option_changed(self):
         self.subfolder_controls.setVisible(self.rb_subfolder.isChecked())
         self.custom_folder_controls.setVisible(self.rb_custom_folder.isChecked())
@@ -931,7 +925,6 @@ class BatchProcessingDialog(QDialog):
             w.setVisible(is_jpg)
         self.depth_hint.hide()
 
-    # Single-folder split preview & adaptive split worker
     def _effective_single_folder_entries(self):
         from utils.path_identity import same_path
         mask = self.sensor_cleanup.path.text().strip()
@@ -1066,7 +1059,6 @@ class BatchProcessingDialog(QDialog):
         self.single_folder_path_label.setToolTip(folder_path)
         self.update_single_folder_preview()
 
-    # Accessors & method/option synchronization
     @property
     def folder_paths(self):
         return self._ome_paths if self.rb_ome_tiff.isChecked() else self._folder_paths
@@ -1252,7 +1244,6 @@ class BatchProcessingDialog(QDialog):
         self.params_rule.setVisible(self._fusion_has_specs or self._registration_has_specs)
         self._sync_option_states()
 
-    # Settings collection & validation
     def get_processing_settings(self):
         if reason := self._method_lock_reason():
             raise ValueError(reason)

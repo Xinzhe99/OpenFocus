@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 StackMFF-V3 (all-attention variant) for multi-focus image stack fusion.
 

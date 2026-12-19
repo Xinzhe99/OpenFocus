@@ -4,14 +4,13 @@ from typing import Optional
 from PyQt6.QtCore import QSize
 from PyQt6.QtWidgets import QDoubleSpinBox, QWidget
 
+from ui._qt_builders import repolish
+
 
 def hide_spin_buttons(spinbox):
     """Hide step controls without Qt's NoButtons stylesheet geometry bug."""
-    spinbox.setStyleSheet(
-        "QSpinBox { padding-right: 8px; }"
-        " QSpinBox::up-button, QSpinBox::down-button { width: 0px; height: 0px; border: none; }"
-        " QSpinBox::up-arrow, QSpinBox::down-arrow { image: none; width: 0px; height: 0px; }"
-    )
+    spinbox.setProperty("hideSpinButtons", True)
+    repolish(spinbox)
 
 
 class StepperSpinBox(QDoubleSpinBox):

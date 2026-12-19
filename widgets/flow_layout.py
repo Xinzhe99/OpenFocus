@@ -71,7 +71,6 @@ class FlowPanel(QWidget):
         self._flow = FlowLayout(self, 0, h_spacing, v_spacing)
         self.setLayout(self._flow)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        self.setStyleSheet("FlowPanel { background: transparent; }")
         policy = QSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)

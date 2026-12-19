@@ -1042,7 +1042,6 @@ class DepthMapDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(trans.t("depth_dialog_title"))
-        self.setStyleSheet("")
         self.window_main = parent
         self._index01 = self._map_method = self._worker = self._worker_outcome = self._export_worker = None
         self._export_outcome = self._visual_worker = self._visual_outcome = self._measurement_worker = None

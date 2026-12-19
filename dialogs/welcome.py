@@ -7,9 +7,8 @@ from PyQt6.QtWidgets import (
 )
 
 from locales import trans
-from ui import styles
 from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
-from utils.design_tokens import PALETTES, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
+from utils.design_tokens import PALETTES, SPACE
 from utils.settings_store import DEFAULT_THEME
 
 
@@ -40,10 +39,7 @@ class WelcomeDialog(QDialog):
         self._scroll.setWidget(content)
         root.addWidget(self._scroll, 1)
 
-        heading = _plain_label(trans.t('welcome_heading'))
-        heading.setStyleSheet(
-            f"font-size: {ui_font_sizes(styles.CURRENT_FONT_SIZE)['title']}pt; font-weight: {WEIGHT['bold']};"
-        )
+        heading = _plain_label(trans.t('welcome_heading'), object_name='welcomeHeading')
         layout.addWidget(heading)
         layout.addWidget(_plain_label(trans.t('welcome_body')))
 
@@ -122,7 +118,6 @@ class WelcomeDialog(QDialog):
         self._action_row.addWidget(self.btn_start_tour)
         root.addLayout(self._action_row)
 
-        self._apply_card_theme()
         self._settings_button.toggled.connect(self._show_preferences)
         self._preferences.hide()
         self._fit(560)
@@ -133,17 +128,7 @@ class WelcomeDialog(QDialog):
     def _on_theme_selected(self, index: int) -> None:
         if self._main_window is not None:
             self._main_window.apply_theme(self._theme_combo.itemData(index))
-            self._apply_card_theme()
             self._fit(self.width())
-
-    def _apply_card_theme(self) -> None:
-        t = palette(getattr(self._main_window, 'ui_theme', styles.CURRENT_THEME))
-        self._scroll.widget().setStyleSheet(
-            f"QFrame#welcomeStepCard {{ background-color: {t['surfaceSunken']}; "
-            f"border: 1px solid {t['border']}; border-radius: {RADIUS['md']}px; }}"
-            f"QLabel#welcomeStepTitle {{ color: {t['text']}; font-weight: {WEIGHT['semibold']}; background: transparent; }}"
-            f"QLabel#welcomeStepDesc {{ color: {t['textMuted']}; background: transparent; }}"
-        )
 
     def _load_demo(self) -> None:
         self._finish_and_run(getattr(self._main_window, 'load_demo_stack', None))
