@@ -845,9 +845,21 @@ class AccountCenterDialog(QDialog):
 
     def set_my_comments(self, comments: Sequence[Any]) -> None:
         self._comments = list(comments)
+
+        def _build_comment_row(c: Any):
+            cid = str(_get(c, "comment_id", "") or _get(c, "id", ""))
+            return (
+                QLabel(str(_get(c, "content", ""))),
+                make_button(
+                    t_gallery("account_center_delete_comment_btn"),
+                    lambda _=False, target_id=cid: self._delete_comment(target_id),
+                    control_id=f"account_delete_comment_{cid}",
+                ),
+            )
+
         self._render_activity_list(
             self._comments_layout, self._comments, "account_center_comments_empty",
-            lambda c: (QLabel(str(_get(c, "content", ""))), make_button(t_gallery("account_center_delete_comment_btn"), lambda _=False, cid=str(_get(c, "comment_id", "") or _get(c, "id", "")): self._delete_comment(cid), control_id=f"account_delete_comment_{_get(c, 'comment_id', '') or _get(c, 'id', '')}")),
+            _build_comment_row,
         )
 
     def _delete_comment(self, comment_id: str) -> None:

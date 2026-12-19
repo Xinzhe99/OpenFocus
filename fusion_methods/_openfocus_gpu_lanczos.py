@@ -628,7 +628,7 @@ def merge_device_ingest_frame(merge_gpu, src_buf, image, index, step, scale, bgr
         merge_gpu._device_work = chain._buffer(pixels * channels * 4, chain.mf.READ_WRITE)
     if merge_gpu._device_codes is None:
         merge_gpu._device_codes = chain._buffer(pixels * channels * 2, chain.mf.READ_WRITE)
-    ingest_event = chain.ingest_and_capture_base(
+    chain.ingest_and_capture_base(
         merge_gpu.queue, src_buf, merge_gpu._device_work,
         src_shape=(image.shape[0], image.shape[1], channels), dst_shape=(height, width),
         src_dtype=image.dtype, matrix=ingest.matrix(index),

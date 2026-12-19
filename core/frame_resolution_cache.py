@@ -208,9 +208,6 @@ def _lazy_frame_stats(frames):
             stack.append(source)
     return total, biggest
 
-def _frame_need(frames):
-    return _lazy_frame_stats(frames)[0]
-
 def mandatory_staging_bytes(frames, *, alignment_steps=0, exposure_match=False, deferred=False):
     """Conservative disk reserve the pipeline itself may need while caching."""
     from core.frame_storage import estimate_fusion_space, estimate_registration_space

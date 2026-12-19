@@ -184,11 +184,6 @@ _PARSER_OPTIONS = (
     (("--output-dir", "-d"), {"default": None, "help": _help_spec("output_dir_help")}),
 )
 
-_POST_VIDEO_OPTIONS = (
-    *_RAW_OPTIONS, *_FUSION_OPTIONS, *_PIPELINE_OPTIONS,
-    *_PERF_OPTIONS, *_EXPORT_OPTIONS, *_MACHINE_OPTIONS,
-)
-
 # Batch --config per-folder override allowlist (derived from the single source of truth).
 OVERRIDE_KEYS = frozenset({
     "method", "align", "kernel", "radius", "smoothing", "feather", "ai_mode",

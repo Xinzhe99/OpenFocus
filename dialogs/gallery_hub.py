@@ -2374,8 +2374,8 @@ class GalleryHubDialog(_GalleryBaseDialog):
             if body_txt:
                 text_col.addWidget(_lbl(body_txt, object_name="announcementBody", word_wrap=True))
             b_row.addLayout(text_col, 1)
-            if _is_safe_https_url(link_url):
-                b_row.addWidget(_btn(t_gallery("gallery_btn_open"), lambda _=False, target=link_url.strip(): QDesktopServices.openUrl(QUrl(target)), cid=f"gallery_announcement_link_{cid_suffix}", flat=True, pointer=True))
+            if _is_safe_https_url(link_url) and (target_url := link_url.strip()):
+                b_row.addWidget(_btn(t_gallery("gallery_btn_open"), lambda _=False, target=target_url: QDesktopServices.openUrl(QUrl(target)), cid=f"gallery_announcement_link_{cid_suffix}", flat=True, pointer=True))
             self._announcements_layout.addWidget(banner)
             shown += 1
         self.announcements_container.setVisible(shown > 0)

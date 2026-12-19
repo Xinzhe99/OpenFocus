@@ -470,9 +470,10 @@ def _finish_section(stream, start_pos: int, large_format: bool) -> Tuple[int, in
     if (end_pos - start_pos) % 2:
         stream.write(b"\x00")
         end_pos += 1
-    if not large_format and (length := end_pos - start_pos) > _PSD_V1_MAX_U32:
+    length = end_pos - start_pos
+    if not large_format and length > _PSD_V1_MAX_U32:
         raise ValueError("Layered PSD v1 exceeds 4 GiB limit; please save with the .psb extension")
-    return end_pos - start_pos, end_pos
+    return length, end_pos
 
 def _write_psd_stream(
     stream, comp_rgb: np.ndarray, comp_alpha: Optional[np.ndarray],

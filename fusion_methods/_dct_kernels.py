@@ -267,7 +267,6 @@ def _np_block_variance_f32(gray, orig_h, orig_w, block_size, out_var):
     grid = gray[:orig_h]
     full_starts = np.arange(full_bx) * block_size
     tail_starts = np.arange(full_bx, map_w) * block_size
-    dx_range = np.arange(block_size)
     for by in range(map_h):
         col_s = np.zeros(map_w, dtype=np.float32)
         col_s2 = np.zeros(map_w, dtype=np.float32)

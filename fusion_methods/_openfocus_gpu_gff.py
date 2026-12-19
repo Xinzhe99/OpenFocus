@@ -673,7 +673,7 @@ class GpuGff(GpuBase):
             rb_b = np.empty((_READBACK_ROWS, width, 4), np.float32)
             rb_d = np.empty((_READBACK_ROWS, width, 4), np.float32)
             inv_avg = np.float32(1.0 / ((2 * rad_avg + 1) * (2 * rad_avg + 1)))
-            local_16, local_128, local_256 = (16, 16), (128, 1), (256, 1)
+            local_16, local_128 = (16, 16), (128, 1)
             active_indices = [idx for idx in range(count) if active[idx]]
             act_slots = min(prefetch_slots, max(0, len(active_indices) - 1)) if active_indices else 0
             prefetch = _frame_prefetch._iter_prefetched(

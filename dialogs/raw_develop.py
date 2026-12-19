@@ -198,7 +198,7 @@ class RawDevelopDialog(QDialog):
         self.chk_actual_pixels = QCheckBox(trans.t("raw_develop_actual_pixels"), preview_card)
         self.chk_actual_pixels.setProperty("controlId", "chk_raw_actual_pixels")
         self.chk_actual_pixels.toggled.connect(self._on_preview_mode_changed)
-        self.btn_cancel_preview = make_button(trans.t("cancel"), self._cancel_actual_preview, enabled=False,
+        self.btn_cancel_preview = make_button(trans.t("btn_cancel"), self._cancel_actual_preview, enabled=False,
                                               auto_default=False,
                                               control_id="btn_raw_cancel_preview", parent=preview_card)
         mode_row.addWidget(self.chk_actual_pixels)

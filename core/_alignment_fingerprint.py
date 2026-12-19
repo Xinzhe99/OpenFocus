@@ -551,15 +551,18 @@ def _plan_jpeg_ecc(source, downscale_width, *, metadata_only=False):
         if (raw_height, raw_width) != geometry:
             return None
     req_w, req_h = (height, width) if rotated else (width, height)
-    for divisor, flag in ((8, cv2.IMREAD_REDUCED_GRAYSCALE_8), (4, cv2.IMREAD_REDUCED_GRAYSCALE_4),
-                          (2, cv2.IMREAD_REDUCED_GRAYSCALE_2), (1, cv2.IMREAD_GRAYSCALE)):
+    selected_flag = cv2.IMREAD_GRAYSCALE
+    dec_w, dec_h = raw_width, raw_height
+    for divisor, candidate_flag in ((8, cv2.IMREAD_REDUCED_GRAYSCALE_8), (4, cv2.IMREAD_REDUCED_GRAYSCALE_4),
+                                    (2, cv2.IMREAD_REDUCED_GRAYSCALE_2), (1, cv2.IMREAD_GRAYSCALE)):
         dec_w, dec_h = (raw_width + divisor - 1) // divisor, (raw_height + divisor - 1) // divisor
+        selected_flag = candidate_flag
         if dec_w >= req_w and dec_h >= req_h:
             break
     coefficients = 0 if source._jpeg_single_scan else _jpeg_full_buffer_bytes(raw_width, raw_height, bands)
     encoded = source.fingerprint[0]
     workspace = encoded + coefficients + 2 * dec_w * dec_h + 2 * width * height + 128 * raw_width + 128 * 1024
-    return _JpegEccPreparation((width, height), scale, flag, encoded, workspace)
+    return _JpegEccPreparation((width, height), scale, selected_flag, encoded, workspace)
 
 
 def _decode_jpeg_ecc(source, plan, should_cancel, *, want_identity=True, compute_digest=True):

@@ -687,7 +687,6 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                             sub = np.array(sub, copy=True, order='C')
                         return sub, 256 if sub.dtype == np.uint8 else 1, (y0, y1)
             if index and gpu is None and img_resize is None:
-                band = None
                 if spans is not None and source.dtype in (np.uint8, np.uint16):
                     y0, y1 = spans[index]
                     if 0 < y1 - y0 < shape[0] * 0.75 and _band_frame_resolvable(source):

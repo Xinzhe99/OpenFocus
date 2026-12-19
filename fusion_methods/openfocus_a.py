@@ -21,13 +21,6 @@ _BACKGROUND_RAM_LIMIT_BYTES = _DEFAULT_BACKGROUND_RAM_LIMIT
 _A_BACKGROUND = 2
 _pf_window_open = contextvars.ContextVar("openfocus_a_pf_window", default=False)
 
-def _a_native_hooks_default():
-    km = sys.modules.get('fusion_methods._openfocus_kernels')
-    return km is None or all(
-        getattr(km, a, None) is getattr(km, f'_DEFAULT_{a.upper()}', None)
-        for a in ('gray_rows', 'down2_rows', 'burt_laplacian_rows', 'select_rows', 'blend_low_response_rows')
-    )
-
 def _down2(gray, should_cancel, check_cancel):
     height, width = gray.shape
     result = create_frame(((height + 1) // 2, (width + 1) // 2), np.int32)
@@ -491,7 +484,7 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         return frame, None
 
     soft, feather, _soft_gamma = blend_mode == 'soft', blend_mode == 'feather', float(soft_gamma)
-    total_steps, step, output, best = len(frames) * (2 if feather else 1), 0, None, None
+    total_steps, step, output = len(frames) * (2 if feather else 1), 0, None
     native = _weber_native(frames) if hard else None
     producer = produce_raw if native is not None else produce_hard if hard else produce if soft else produce_response
     produced = _ordered_frame_results(len(frames), producer, workers, should_cancel)

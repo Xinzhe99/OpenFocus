@@ -40,7 +40,6 @@ __all__ = [
 ]
 
 _logger = get_logger(__name__)
-PREVIEW_SIZES = _live_preview_helpers.PREVIEW_SIZES
 DEFAULT_PREVIEW_SIZE: str = "medium"
 LIVE_PREVIEW_METHODS: tuple[str, ...] = ("openfocus_a", "openfocus_b", "openfocus_c")
 
@@ -731,14 +730,6 @@ def _b_guided_smooth(raw_depth: np.ndarray, guide: np.ndarray, smoothing: float,
         _fast_blur_f32(d * w_conf, sigma_lo, num, tmp)
         d = guide * d_hi + inv_guide * (num * inv_den)
     return d
-
-
-
-def lru_put(cache: OrderedDict, key: Any, val: Any, max_entries: int) -> Any:
-    cache[key] = val
-    while len(cache) > max_entries:
-        cache.popitem(last=False)
-    return val
 
 
 class LivePreviewSession:

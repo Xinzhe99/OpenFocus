@@ -16,10 +16,12 @@ class _ScanViewModel(QAbstractTableModel):
         self.expected = scan.expected_planes
         self.counts = tuple(view.available_count for view in scan.views)
 
-    def rowCount(self, parent=QModelIndex()):
+    _INVALID_INDEX = QModelIndex()
+
+    def rowCount(self, parent=_INVALID_INDEX):
         return 0 if parent.isValid() else len(self.scan.views)
 
-    def columnCount(self, parent=QModelIndex()):
+    def columnCount(self, parent=_INVALID_INDEX):
         return 0 if parent.isValid() else len(self.HEADERS)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):

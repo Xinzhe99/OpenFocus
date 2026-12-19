@@ -361,6 +361,7 @@ def test_raw_develop_menu_translations_and_1to1_region_cache(qapp, tmp_path, mon
         assert len(decode_calls) == 2
         dlg = RawDevelopDialog()
         assert not hasattr(dlg, "lbl_jpeg_bypass") and dlg.property("helpTopic") == "raw_preview"
+        assert dlg.btn_cancel_preview.text() == trans.t("btn_cancel") and dlg.btn_cancel_preview.text() != "cancel"
         dlg.close()
         dlg.deleteLater()
         assert not rd.has_cached_raw_develop_region(str(raw_file), cfg2)

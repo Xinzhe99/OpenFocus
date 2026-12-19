@@ -880,7 +880,6 @@ class GpuGfg(GpuBase):
             active, ymin, ymax, xmin, xmax = self._active_bboxes_from_host(
                 idx_host, count, height, width, should_cancel)
             del val_host, sob_host
-            val_host = sob_host = None
             acc_host = create_frame((height, width, 4), np.float32)
             acc_host[...] = 0
             active_indices = [idx for idx in range(count) if active[idx]]
