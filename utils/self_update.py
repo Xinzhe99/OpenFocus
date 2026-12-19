@@ -280,7 +280,7 @@ def extract_zip(zip_path: str, dest_root: str, on_progress: Optional[Callable[[i
                 link = link_bytes.decode("utf-8")
                 _validate_symlink(root, target, link, "Archive symlink escapes the staging directory")
                 os.makedirs(os.path.dirname(target), exist_ok=True)
-                if os.path.lexists(target) and not os.path.isdir(target):
+                if os.path.islink(target) or (os.path.lexists(target) and not os.path.isdir(target)):
                     os.unlink(target)
                 os.symlink(link, target)
             else:

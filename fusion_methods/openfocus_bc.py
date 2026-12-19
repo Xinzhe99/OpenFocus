@@ -639,7 +639,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     can_gpu_band = False
     merge_progress = activity_steps
 
-    def prepare_merge_source(index, source, cancelled):
+    def prepare_merge_source(index, source, cancelled, *, resident_flag=False):
         _check_cancel(cancelled)
         if img_resize is None and source.shape != shape:
             raise ValueError('OpenFocus B requires frames with matching shapes')
@@ -651,10 +651,10 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             return None
         from core.frame_resolution_cache import skip_store_if_unretained
         store_ctx = skip_store_if_unretained(
-            frames, force=bool(device_ingest is not None and device_ingest.passthrough),
+            frames, force=bool(resident_flag and device_ingest is not None and device_ingest.passthrough),
         )
         with source_frames.without_source_cache_growth(), store_ctx:
-            if device_ingest is not None and device_ingest.passthrough and source.dtype in (np.uint8, np.uint16):
+            if resident_flag and device_ingest is not None and device_ingest.passthrough and source.dtype in (np.uint8, np.uint16):
                 from core._device_ingest_handoff import (
                     lanczos_source_row_span, raw_source_pixels, raw_source_pixels_band, raw_source_shape,
                 )
@@ -674,7 +674,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 pixels = raw_source_pixels(source, should_cancel=cancelled)
                 if pixels is not None:
                     return pixels, 256 if pixels.dtype == np.uint8 else 1, None
-            if (can_gpu_band and index > 0 and spans is not None and device_ingest is None
+            if (resident_flag and can_gpu_band and index > 0 and spans is not None and device_ingest is None
                     and img_resize is None and source.dtype in (np.uint8, np.uint16)):
                 y0, y1 = spans[index]
                 if 0 < y1 - y0 < shape[0] * 0.85:
@@ -726,7 +726,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             slots = _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, count, max_slots=3 if per_slot <= 1024 ** 3 else 2, thread_count=thread_count)
         if slots and gpu is None and _frame_prefetch._row_parallel_warp(frames):
             slots = 0
-        prepared_iter = _iter_active_merge_sources(frames, active, slots, prepare_merge_source, thread_count, should_cancel)
+        prepare_for_pass = lambda i, s, c: prepare_merge_source(i, s, c, resident_flag=resident_flag)
+        prepared_iter = _iter_active_merge_sources(frames, active, slots, prepare_for_pass, thread_count, should_cancel)
         try:
             for index, prepared in prepared_iter:
                 _check_cancel(should_cancel)
@@ -833,6 +834,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             log_fallback(failure)
             gpu = None
     if not resident or failure is not None:
+        can_gpu_band = False
         if getattr(device_ingest, 'is_streaming', False):
             raise GpuError('OpenFocus B streaming device ingest requires GPU-resident merge')
         bands, columns = ((side + _MERGE_TILE - 1) // _MERGE_TILE for side in depth.shape)
