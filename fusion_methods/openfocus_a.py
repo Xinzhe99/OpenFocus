@@ -519,9 +519,9 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         return frame, None
 
     soft, feather, _soft_gamma = blend_mode == 'soft', blend_mode == 'feather', float(soft_gamma)
-    total_steps, step, output, best = len(frames) * (3 if soft else 2 if feather else 1), 0, None, None
+    total_steps, step, output, best = len(frames) * (2 if feather else 1), 0, None, None
     native = _weber_native(frames) if hard else None
-    producer = produce_raw if native is not None else produce_hard if hard else produce_response
+    producer = produce_raw if native is not None else produce_hard if hard else produce if soft else produce_response
     produced = _ordered_frame_results(len(frames), producer, workers, should_cancel)
     weber_ws = native.of_a_weber_workspace() if native is not None and hasattr(native, 'of_a_weber_workspace') else None
 
@@ -588,65 +588,54 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
 
             output = _accumulate_frames(produced, lambda _idx, frame: (frame, None), _feather_step)
         elif soft:
-            def _log_rows(response, out=None):
-                out = np.empty_like(response) if out is None else out
-                run_bands(response.shape[0], 128, lambda s, e: (
-                    _check_cancel(should_cancel), np.log(np.maximum(response[s:e], 1e-12, dtype=np.float32), out=out[s:e])),
-                    scratch_bytes=min(128, response.shape[0]) * response.shape[1] * 4)
-                return out
-
-            log_max = cached_logs = None
-            for index, response in produced:
+            # Single-pass numerically stable online log-sum-exp softmax (eliminates 3-pass recomputation and log cache).
+            log_max = denom = None
+            for index, (frame, response) in produced:
                 _check_cancel(should_cancel)
                 if log_max is None:
-                    log_max = _log_rows(response)
-                    if (cached_logs := _soft_log_cache(response, frames, img_resize, workers)) is not None:
-                        np.copyto(cached_logs[0], log_max)
+                    log_max = np.empty_like(response)
+                    denom = np.ones_like(response)
+                    output = np.empty(frame.shape, np.float32)
+
+                    def _init_soft(s, e, _f=frame, _r=response):
+                        _check_cancel(should_cancel)
+                        np.log(np.maximum(_r[s:e], 1e-12, dtype=np.float32), out=log_max[s:e])
+                        np.copyto(output[s:e], _f[s:e], casting='unsafe')
+
+                    run_bands(response.shape[0], 128, _init_soft, scratch_bytes=min(128, response.shape[0]) * response.shape[1] * 8)
                 else:
-                    lr = _log_rows(response, None if cached_logs is None else cached_logs[index])
-                    np.maximum(log_max, lr, out=log_max)
-                    del lr
-                del response
+                    def _update_soft(s, e, _f=frame, _r=response):
+                        _check_cancel(should_cancel)
+                        rows = slice(s, e)
+                        lr = np.log(np.maximum(_r[rows], 1e-12, dtype=np.float32))
+                        cur_max = log_max[rows]
+                        new_max = np.maximum(cur_max, lr)
+                        rescale = np.exp(_soft_gamma * (cur_max - new_max))
+                        w = np.exp(_soft_gamma * (lr - new_max))
+                        denom[rows] = denom[rows] * rescale + w
+                        if _f.ndim == 3:
+                            output[rows] *= rescale[:, :, None]
+                            output[rows] += w[:, :, None] * _f[rows]
+                        else:
+                            output[rows] *= rescale
+                            output[rows] += w * _f[rows]
+                        np.copyto(cur_max, new_max)
+
+                    run_bands(response.shape[0], 128, _update_soft, scratch_bytes=min(128, response.shape[0]) * response.shape[1] * 32)
                 if live_preview is not None:
                     live_preview.update_best(log_max, index, len(frames))
+                del frame, response
                 _tick()
             _check_cancel(should_cancel)
             produced.close()
-
-            denom = np.zeros_like(log_max)
-            responses = _ordered_frame_results(len(frames), produce_response, workers, should_cancel) if cached_logs is None else enumerate(cached_logs)
-            if cached_logs is None:
-                produced = responses
-            for _, response in responses:
-                _check_cancel(should_cancel)
-                lr = _log_rows(response) if cached_logs is None else response
-
-                def _accum_denom(s, e):
+            if output is not None and denom is not None:
+                def _norm_soft(s, e):
                     _check_cancel(should_cancel)
-                    denom[s:e] += np.exp(_soft_gamma * (lr[s:e] - log_max[s:e]))
+                    d = np.where(denom[s:e] > 0, denom[s:e], np.float32(1.0))
+                    output[s:e] /= (d[:, :, None] if output.ndim == 3 else d)
 
-                run_bands(denom.shape[0], 128, _accum_denom, scratch_bytes=min(128, denom.shape[0]) * denom.shape[1] * 24)
-                del response, lr
-                _tick()
-            _check_cancel(should_cancel)
-            produced.close()
-            del responses
-
-            produced = _ordered_frame_results(len(frames), produce if cached_logs is None else prepare, workers, should_cancel)
-
-            def _soft_prep(index, result):
-                if cached_logs is None:
-                    frame, response = result
-                    return frame, _log_rows(response)
-                return result, cached_logs[index]
-
-            def _soft_step(_index, frame, lr, s, e, acc):
-                rows = slice(s, e)
-                weight = np.exp(_soft_gamma * (lr[rows] - log_max[rows])) / np.where(denom[rows] > 0, denom[rows], 1.0)
-                acc[rows] += (weight[:, :, None] if frame.ndim == 3 else weight) * frame[rows]
-
-            output = _accumulate_frames(produced, _soft_prep, _soft_step)
-            del cached_logs, log_max, denom
+                run_bands(output.shape[0], 128, _norm_soft, scratch_bytes=min(128, output.shape[0]) * output.shape[1] * 8)
+            del log_max, denom
         else:
             def accumulate(start, stop, frame, score, first):
                 _check_cancel(should_cancel)

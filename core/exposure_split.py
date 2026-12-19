@@ -78,13 +78,18 @@ def compute_ev100(
 
 def quantize_ev(ev: float, step: float = DEFAULT_EV_STEP) -> float:
     """Quantize an EV offset to the nearest multiple of *step*."""
+    ev_val = float(ev)
+    if not math.isfinite(ev_val):
+        return 0.0
     try:
         step_val = float(step)
     except (TypeError, ValueError):
         step_val = DEFAULT_EV_STEP
     if not math.isfinite(step_val) or step_val <= 0.0:
         step_val = DEFAULT_EV_STEP
-    rounded = round(round(float(ev) / step_val) * step_val, 2)
+    ratio = ev_val / step_val
+    buckets = math.copysign(math.floor(abs(ratio) + 0.5 + 1e-12), ratio)
+    rounded = round(buckets * step_val, 2)
     return 0.0 if abs(rounded) < 1e-9 else rounded
 
 

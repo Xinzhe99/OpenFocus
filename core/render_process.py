@@ -999,28 +999,26 @@ class RenderProcessWorker(RenderWorker):
         _cleanup_files(exchange.files - adopted, exchange.directories)
         self._process = self._cancel_event = None
 
-    def _start_and_collect(self, process, parent, child, cancel_event, exchange,
-                           source_revision, *, persistent_msg=None):
+    def _start_and_collect(self, process, parent, child, cancel_event, exchange, source_revision, *, persistent_msg=None):
         if process.pid is None:
+            for fd, flags in ((0, os.O_RDONLY), (1, os.O_WRONLY), (2, os.O_WRONLY)):
+                try:
+                    os.fstat(fd)
+                except OSError:
+                    dn = os.open(os.devnull, flags)
+                    try: os.dup2(dn, fd)
+                    finally: os.close(dn) if dn != fd else None
             log_action('render_dispatch.spawn_started')
             process.start()
             log_action('render_dispatch.spawn_completed')
-        if child is not None:
-            child.close()
-        self.child_pid = process.pid
-        persistent = persistent_msg is not None
-        if persistent:
-            parent.send(persistent_msg)
-        idle_confirmed = self._poll_child_exchange(
-            process, parent, cancel_event, exchange, stop_on_idle=persistent)
-        if not idle_confirmed and not process.is_alive():
-            process.join()
-        if self.is_cancelled:
-            raise RegistrationCancelled()
-        if ((not idle_confirmed and process.exitcode not in (0, None))
-                or (exchange.packet is None and exchange.error is None)):
-            exit_code_raw = process.exitcode if (not persistent or not process.is_alive()) else -1
-            self._raise_child_crash(exit_code_raw, exchange)
+        if child is not None: child.close()
+        self.child_pid, persistent = process.pid, persistent_msg is not None
+        if persistent: parent.send(persistent_msg)
+        idle_confirmed = self._poll_child_exchange(process, parent, cancel_event, exchange, stop_on_idle=persistent)
+        if not idle_confirmed and not process.is_alive(): process.join()
+        if self.is_cancelled: raise RegistrationCancelled()
+        if (not idle_confirmed and process.exitcode not in (0, None)) or (exchange.packet is None and exchange.error is None):
+            self._raise_child_crash(process.exitcode if (not persistent or not process.is_alive()) else -1, exchange)
         result, adopted = self._finalize_exchange_result(exchange, source_revision)
         return result, adopted, idle_confirmed
 

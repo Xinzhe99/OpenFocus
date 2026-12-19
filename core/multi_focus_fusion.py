@@ -725,8 +725,7 @@ class MultiFocusFusion:
     def _lookup_prepared_cache(self, input_source, identity_sources, h, w, img_resize,
                                processed_reference, tile_raw_exposure, should_cancel):
         cached, cached_gains, native_sources = self.prepared_cache, None, None
-        options = (self.exposure_match, self.sort_mode, img_resize, processed_reference,
-                   self.exposure_match and self.exposure_match_rgb)
+        options = (self.algorithm, tuple(sorted(self.fusion_parameters.items())), self.exposure_match, self.sort_mode, img_resize, processed_reference, self.exposure_match and self.exposure_match_rgb)
         if (self.algorithm == 'openfocus_b' and self.retain_preparation
                 and sum(f.nbytes for f in input_source) + h * w <= _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES):
             native_sources = source_frames.NativePreparedCache.source_identities(identity_sources, should_cancel)
@@ -1042,6 +1041,7 @@ class MultiFocusFusion:
         self._ensure_supported_algorithm(algorithm)
         self.algorithm, self._actual_device, self._fallback_reasons = algorithm, None, ()
         self.fusion_parameters = resolve_fusion_parameters(algorithm)
+        self.prepared_cache = self.fusion_details = None
         self._validate_environment()
 
     def set_tile_mode(self, enabled: bool):
@@ -1374,7 +1374,6 @@ class MultiFocusFusion:
             fused_tile = self._normalize_tile_output(fused_tile, (y1 - y0, x1 - x0))
             fh, fw = fused_tile.shape[:2]
             return x0, y0, fh, fw, fused_tile, self._compute_tile_weights(x0, y0, x1, y1, fw, fh, w, h, overlap), tile_focus, (tile_preview.latest_gray if tile_preview is not None else None)
-        from collections import deque
         from core._native import load_native
         native_tile = load_native()
         if native_tile is not None and not (hasattr(native_tile, 'of_tile_accumulate') and hasattr(native_tile, 'of_tile_finalize')):
@@ -1395,32 +1394,32 @@ class MultiFocusFusion:
             self._accumulate_tile_blend(
                 acc, weight, x0, y0, fh, fw, fused_tile, weight2d, channels,
                 native_tile=native_tile, threads=optimal_threads)
-        window, scratch, next_to_submit, process_tile = deque(), capture_scratch(), 0, carry_warp_accelerator(process_single_tile)
-        # A tiled lazy stack would otherwise retain one crop mapping per tile per
-        # frame; past the retention ceiling, stream tiles and reuse only cached snapshots.
+        pending, scratch, next_to_submit, process_tile = set(), capture_scratch(), 0, carry_warp_accelerator(process_single_tile)
         reuse_lazy = (descriptor.streaming_sources and imgs is not None
                       and any(not source_frames.frame_has_mapped_pixels(f) for f in imgs)
                       and sum(f.nbytes for f in imgs) > _frc._retained_frame_limit())
         with (native_execution_scope() if native_codes else nullcontext()), \
                 _reuse_only_ctx(reuse_lazy), \
                 concurrent.futures.ThreadPoolExecutor(max_workers=optimal_threads, initializer=_worker_native_limit if native_codes else None) as executor:
-            while next_to_submit < total_tiles or window:
+            while next_to_submit < total_tiles or pending:
                 _check_cancel(should_cancel)
-                while next_to_submit < total_tiles and len(window) < optimal_threads:
-                    window.append(executor.submit(run_with_scratch, scratch, process_tile, tile_coords[next_to_submit]))
+                while next_to_submit < total_tiles and len(pending) < optimal_threads:
+                    pending.add(executor.submit(run_with_scratch, scratch, process_tile, tile_coords[next_to_submit]))
                     next_to_submit += 1
                 with profile.stage('wait_for_tile'):
-                    result = window.popleft().result()
-                _check_cancel(should_cancel)
-                with profile.stage('accumulate'):
-                    _reduce(result)
-                del result
-                completed_tiles += 1
-                if progress_callback is not None:
-                    try:
-                        progress_callback(completed_tiles, total_tiles)
-                    except Exception:
-                        logger.debug('tile progress callback failed', exc_info=True)
+                    done, pending = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+                for fut in done:
+                    result = fut.result()
+                    _check_cancel(should_cancel)
+                    with profile.stage('accumulate'):
+                        _reduce(result)
+                    del result
+                    completed_tiles += 1
+                    if progress_callback is not None:
+                        try:
+                            progress_callback(completed_tiles, total_tiles)
+                        except Exception:
+                            logger.debug('tile progress callback failed', exc_info=True)
                 _check_cancel(should_cancel)
         _check_cancel(should_cancel)
         with profile.stage('normalize'):
@@ -1451,7 +1450,7 @@ class MultiFocusFusion:
             nd = lambda arr: arr if type(arr) is np.ndarray else arr.view(np.ndarray)
             native_tile.of_tile_accumulate(nd(acc), nd(weight), nd(fused_tile), nd(weight2d), int(x0), int(y0), max(1, min(4, threads)))
         else:
-            acc[y0:y1, x0:x1, :channels] += fused_tile.astype(np.float32) * weight2d[:, :, np.newaxis]
+            acc[y0:y1, x0:x1, :channels] += np.multiply(w := fused_tile.astype(np.float32, copy=True), weight2d[:, :, np.newaxis], out=w)
             weight[y0:y1, x0:x1, 0] += weight2d
         if focus is not None and tile_focus is not None:
             if tile_focus.dtype == np.float32:

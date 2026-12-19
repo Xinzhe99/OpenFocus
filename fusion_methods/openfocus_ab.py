@@ -136,6 +136,7 @@ def _ordered_frame_results(count, produce, workers, should_cancel):
         return
 
     with deferred_alignment_pipeline() as timing_pipeline:
+        from contextvars import copy_context
         produce = timing_pipeline.wrap_producer(carry_warp_accelerator(produce))
         scratch = capture_scratch()
         with ThreadPoolExecutor(max_workers=workers, initializer=_worker_native_limit) as pool:
@@ -143,7 +144,8 @@ def _ordered_frame_results(count, produce, workers, should_cancel):
             next_index = 0
             try:
                 while next_index < min(workers, count):
-                    window.append(pool.submit(run_with_scratch, scratch, produce, next_index, cancelled))
+                    window.append(pool.submit(
+                        copy_context().run, run_with_scratch, scratch, produce, next_index, cancelled))
                     next_index += 1
                 index = 0
                 while window:
@@ -164,7 +166,8 @@ def _ordered_frame_results(count, produce, workers, should_cancel):
                     index += 1
                     _check_cancel(cancelled)
                     if next_index < count:
-                        window.append(pool.submit(run_with_scratch, scratch, produce, next_index, cancelled))
+                        window.append(pool.submit(
+                            copy_context().run, run_with_scratch, scratch, produce, next_index, cancelled))
                         next_index += 1
             finally:
                 stop.set()

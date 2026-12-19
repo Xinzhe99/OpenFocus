@@ -821,17 +821,17 @@ def _align_homography_impl(
                 pts_last = np.float32([last_kps[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2) / last_scale
                 H_local, mask = cv2.findHomography(pts_curr, pts_last, cv2.RANSAC, 5.0)
                 _check_cancel(should_cancel)
-                if H_local is not None and roi is not None:
-                    H_local = conjugate_roi_matrix(H_local, roi[0], roi[1])
-                bound_reason = (
-                    validate_transform_bounds(
-                        H_local, (h_orig, w_orig),
-                        max_shift_x_ratio=max_shift_x_ratio, max_shift_y_ratio=max_shift_y_ratio,
-                        max_rotation_deg=max_rotation_deg, max_scale_change=max_scale_change,
-                        center=roi_center,
-                    )
-                    if H_local is not None else 'homography estimation failed'
-                )
+                inlier_idx = mask.ravel().astype(bool) if mask is not None else None
+                min_inliers = max(4, min(len(good_matches), max(6 if len(good_matches) >= 8 else 4, int(math.ceil(0.35 * len(good_matches))))))
+                bound_reason = 'homography estimation failed' if H_local is None else None
+                if bound_reason is None and inlier_idx is not None:
+                    if (inliers := int(np.count_nonzero(inlier_idx))) < min_inliers:
+                        bound_reason = f'insufficient homography inliers ({inliers}/{len(good_matches)})'
+                    elif not np.all(np.isfinite(reproj := np.linalg.norm(cv2.perspectiveTransform(pts_curr[inlier_idx], H_local) - pts_last[inlier_idx], axis=-1))) or float(np.median(reproj)) > 5.0:
+                        bound_reason = 'homography reprojection error too high'
+                if bound_reason is None:
+                    H_local = conjugate_roi_matrix(H_local, roi[0], roi[1]) if roi is not None else H_local
+                    bound_reason = validate_transform_bounds(H_local, (h_orig, w_orig), max_shift_x_ratio=max_shift_x_ratio, max_shift_y_ratio=max_shift_y_ratio, max_rotation_deg=max_rotation_deg, max_scale_change=max_scale_change, center=roi_center)
                 if bound_reason is not None:
                     logger.warning("Frame %d alignment rejected (%s).", idx, bound_reason)
                     if failure_policy == 'fail':
@@ -2146,7 +2146,7 @@ def _align_ecc_impl(
                             fast=fast_mode, use_gpu=use_gpu, w_init=warm)
                 else:
                     cc, warp_matrix = pyr_solver(
-                        prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
+                        prev_gray.host_levels() if isinstance(prev_gray, DevicePyramid) else prev_gray, curr_gray.host_levels() if isinstance(curr_gray, DevicePyramid) else curr_gray, max_iter=iterations, eps=epsilon,
                         num_threads=max_workers if len(images) == 2 else 1,
                         fast=fast_mode, use_gpu=use_gpu,
                         w_init=warm_warp[0] if (max_workers == 1 and use_gpu and fast_mode) else None)
@@ -2172,9 +2172,9 @@ def _align_ecc_impl(
             warp_matrix[2, 1] *= scale_factor
             if roi is not None:
                 warp_matrix = conjugate_roi_matrix(warp_matrix, roi[0], roi[1])
-        except cv2.error as exc:
+        except (cv2.error, TypeError, ValueError) as exc:
             _check_cancel(should_cancel)
-            if recovery_report is not None and exc.code not in (None, cv2.Error.StsNoConv):
+            if recovery_report is not None and isinstance(exc, cv2.error) and exc.code not in (None, cv2.Error.StsNoConv):
                 raise
             if failure_policy == 'fail':
                 raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge') from exc
@@ -2499,7 +2499,7 @@ class ImageRegistration:
             self.auto_crop = bool(self.parameters['auto_crop'])
         if self.openfocus_interpolation is not None:
             interpolation_flag(self.openfocus_interpolation)
-        self._downscale_width_explicit = downscale_width is not None
+        self._downscale_width_explicit = downscale_width is not None and int(downscale_width) != 1024
         self.downscale_width = int(downscale_width) if downscale_width is not None else 1024
         self.brightness_reference = brightness_reference if brightness_reference in ('first', 'last') else 'first'
         self.use_gpu = bool(use_gpu)

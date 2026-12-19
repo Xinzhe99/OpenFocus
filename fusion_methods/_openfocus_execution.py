@@ -207,8 +207,9 @@ class _Execution:
             self.pool = ThreadPoolExecutor(max_workers=self.workers, initializer=_worker_native_limit)
         futures = []
         try:
+            from contextvars import copy_context
             for slot in range(workers):
-                futures.append(self.pool.submit(run_with_scratch, scratch, work, slot))
+                futures.append(self.pool.submit(copy_context().run, run_with_scratch, scratch, work, slot))
             pending = set(futures)
             while pending:
                 self.check()

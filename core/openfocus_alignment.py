@@ -445,15 +445,15 @@ def _band_is_uniform(band):
 def _alignment_gray16(image, should_cancel, *, spillable: bool = False):
     if image.dtype.kind != 'f':
         return _gray16(image, should_cancel, spillable=spillable)
-    _validate_internal_float(image, should_cancel)
     gray = _alloc_alignment_plane(image.shape[:2], np.uint16, spillable=spillable)
     take = min(image.shape[2], 3) if image.ndim == 3 else 1
     rows = max(1, min(128, _HASH_CHUNK_BYTES // (image.shape[1] * take * 10)))
     for start in range(0, len(image), rows):
         _check_cancel(should_cancel)
         band = image[start:start + rows]
-        color = band[:, :, :take] if image.ndim == 3 else band
-        scaled = color.astype(np.float64)
+        if not np.isfinite(band).all() or band.min() < 0 or band.max() > 255:
+            raise ValueError('Internal floating alignment pixels must be finite and in [0, 255]')
+        scaled = (band[:, :, :take] if image.ndim == 3 else band).astype(np.float64)
         scaled *= 257.
         np.rint(scaled, out=scaled)
         codes = scaled.astype(np.uint16)
