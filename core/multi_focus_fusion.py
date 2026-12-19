@@ -248,7 +248,7 @@ class MultiFocusFusion:
         if frame is None:
             return None
         frame = source_frames.resolve_frame(frame, should_cancel=should_cancel)
-        if deferred_exposure and gain is not None and frame.dtype == np.uint8 and not any(i.dtype == np.uint16 for i in input_source):
+        if deferred_exposure and gain is not None and frame.dtype == np.uint8 and isinstance(input_source, (list, tuple)) and not any(i.dtype == np.uint16 for i in input_source):
             frame, gain = apply_exposure_gain(frame, gain), None
         out, _ = _normalize_float_frame(frame, should_cancel)
         return apply_exposure_gain(out, gain) if gain is not None and (isinstance(input_source, str) or deferred_exposure) else out
@@ -596,7 +596,7 @@ class MultiFocusFusion:
         if spec.supports_live_preview and live_preview is not None:
             kwargs['live_preview'] = live_preview
         run_input, prefetcher = input_source, None
-        if streaming_sources and self.algorithm in ('openfocus_a', 'openfocus_c') and not mask_regions and req_threads != 1:
+        if streaming_sources and self.algorithm in ('openfocus_a', 'openfocus_c') and not mask_regions and req_threads != 1 and not getattr(kwargs.get('device_ingest'), 'passthrough', False):
             run_input, prefetcher = _prepare_raw_prefetch_sources(
                 input_source, should_cancel, image_shape=(h, w), use_gpu=bool(self.use_gpu), allow_pool=True, requested_thread_count=req_threads)
         with _reuse_only_ctx(reuse_only), _profile().stage('full_frame'):
@@ -1558,9 +1558,9 @@ class MultiFocusFusion:
         return pos
 
     def _stage_borrowed_band_chunks(self, imgs, tile_coords, total, count, tile_plan, normalize_stack,
-                                    exposure_gains, profile, should_cancel, consume_tile, consume_chunk):
+                                    exposure_gains, profile, should_cancel, consume_tile, consume_chunk, start_pos=0):
         from fusion_methods.neural_common import copy_tile_colors
-        pos, band_budget = 0, min(_MAX_NEURAL_CHUNK_BYTES, max(1, tile_plan.ram_budget // 2))
+        pos, band_budget = start_pos, min(_MAX_NEURAL_CHUNK_BYTES, max(1, tile_plan.ram_budget // 2))
         while pos < total:
             _check_cancel(should_cancel)
             band_y0, band_y1, band_end = self._next_tile_band(tile_coords, pos)
@@ -1706,7 +1706,7 @@ class MultiFocusFusion:
         if (pos < total and imgs is not None and total - pos > 1 and _MAX_NEURAL_CHUNK_BYTES > 1
                 and self.algorithm != 'stackmff' and any(not isinstance(f, np.ndarray) for f in imgs)):
             pos = self._stage_borrowed_band_chunks(imgs, tile_coords, total, count, tile_plan, normalize_stack,
-                                                     exposure_gains, profile, should_cancel, _consume_tile, _consume_chunk)
+                                                     exposure_gains, profile, should_cancel, _consume_tile, _consume_chunk, start_pos=pos)
         for index in range(pos, total):
             _check_cancel(should_cancel)
             _consume_tile(index, tile_coords[index])

@@ -451,7 +451,7 @@ class GpuDct(GpuBase):
                 _check_cancel(should_cancel)
                 final_index_map = np.ascontiguousarray(median_filter(filtered, size=ksize, mode='nearest'), dtype=np.int32)
                 del best_index_map, filtered
-                unique_set = set(int(v) for v in np.unique(final_index_map))
+                unique_set = {int(v) for v in np.unique(final_index_map)}
                 active_indices = [i for i in range(count) if i in unique_set]
                 in_flight = True
                 self.cl.enqueue_copy(self.q, idx_buf, final_index_map, is_blocking=True)

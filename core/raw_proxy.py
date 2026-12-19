@@ -353,13 +353,15 @@ def apply_proxy_geometry_ops(
                                  borderMode=cv2.BORDER_CONSTANT)
             cur_full_h, cur_full_w = int(out_shape[0]), int(out_shape[1])
         elif kind == "exposure":
-            if payload.gain is None:
+            if payload.gain is None or (isinstance(payload.gain, tuple) and cur.ndim != 3):
                 return None
             if payload.normalize and cur.dtype != np.float32:
                 scale = np.float32(255.0 / 65535.0) if cur.dtype == np.uint16 else np.float32(1.0)
                 cur = cur.astype(np.float32) * scale
             if payload.gain != 1.0:
                 cur = payload.preview(cur, is_display=False, linear_metadata=None)
+                if cur is None:
+                    return None
             cur_full_h, cur_full_w = int(out_shape[0]), int(out_shape[1])
         else:
             return None
@@ -405,7 +407,7 @@ def _handle_proxy_exc(exc: Exception, should_cancel) -> None:
     from core.registration import RegistrationCancelled
     from core.resource_policy import ResourceLimitError
     if isinstance(exc, (RegistrationCancelled, ResourceLimitError)):
-        raise
+        raise exc
     if should_cancel is not None and should_cancel():
         raise RegistrationCancelled() from exc
 
