@@ -18,16 +18,15 @@ from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPointF, QRectF, QSignalBlocker, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPainterPath, QPen, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
-    QFrame, QLabel, QLineEdit, QProgressBar, QRadioButton, QScrollArea,
-    QSizePolicy, QSlider, QVBoxLayout, QWidget,
+    QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFrame, QLabel,
+    QLineEdit, QProgressBar, QRadioButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget,
 )
 
 from core.algorithms import FUSION_DEFAULT, get_fusion, live_preview_fusion_ids, resolve_fusion_parameters
 from core.live_preview import session_get_source_frame, session_proxy_size, session_render, unpack_render_result
 from locales import trans
 from ui import styles
-from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
+from ui._qt_builders import make_button, make_card, make_hbox, make_vbox, pin_button_min_width
 from constants import ALIGN_DEFAULT
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
@@ -45,9 +44,7 @@ LIVE_PREVIEW_METHODS: tuple[tuple[str, str, str], ...] = (
     ("openfocus_c", "live_preview_method_c", "OpenFocus - C"),
 )
 PREVIEW_SIZE_PRESETS: tuple[tuple[str, str], ...] = (
-    ("small", "live_preview_size_small"),
-    ("medium", "live_preview_size_medium"),
-    ("large", "live_preview_size_large"),
+    ("small", "live_preview_size_small"), ("medium", "live_preview_size_medium"), ("large", "live_preview_size_large"),
 )
 _METHOD_SHORT_NAMES: dict[str, str] = {mid: short for mid, _lk, short in LIVE_PREVIEW_METHODS}
 _BUILTIN_METHOD_META: dict[str, tuple[str, str]] = {mid: (lk, s) for mid, lk, s in LIVE_PREVIEW_METHODS}
@@ -1092,6 +1089,7 @@ class LivePreviewDialog(QDialog):
         for w in (self.lbl_size, self.combo_size):
             size_lay.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
         self.btn_zoom_fit = self._btn("live_preview_zoom_fit", self.canvas.fit_to_window, cid="live_preview_zoom_fit", tip_key="live_preview_fit_hint", parent=bottom_left)
+        pin_button_min_width(self.btn_zoom_fit, trans.t("live_preview_zoom_fit"), "1000%")
         self.btn_zoom_100 = self._btn("live_preview_zoom_100", self.canvas.set_actual_size, cid="live_preview_zoom_100", parent=bottom_left)
         self.btn_split_compare = self._btn("live_preview_split_compare", obj="livePreviewModeBtn", cid="live_preview_split_compare", tip_key="live_preview_split_compare_hint", checkable=True, parent=bottom_left)
         self.btn_split_compare.toggled.connect(self._on_split_compare_toggled)
@@ -1258,6 +1256,7 @@ class LivePreviewDialog(QDialog):
             self.method_radios[mid].setText(trans.t(label_key) if label_key else short)
         for attr, key in _RETRANSLATE_TEXTS:
             getattr(self, attr).setText(trans.t(key))
+        pin_button_min_width(self.btn_zoom_fit, trans.t("live_preview_zoom_fit"), "1000%")
         self.btn_apply_render.setText(trans.t("live_preview_btn_apply_render").replace("&", "&&"))
         for attr, key in _RETRANSLATE_TIPS:
             getattr(self, attr).setToolTip(trans.t(key))
