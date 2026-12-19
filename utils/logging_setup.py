@@ -366,7 +366,7 @@ def log_operation(name: str, *, cancel_on=(), **details):
         try:
             yield operation
         except BaseException as exc:
-            if isinstance(exc, KeyboardInterrupt) or isinstance(exc, cancel_on):
+            if isinstance(exc, (KeyboardInterrupt, *(cancel_on if isinstance(cancel_on, tuple) else (cancel_on,)))):
                 operation.cancel()
             elif isinstance(exc, SystemExit):
                 operation.status = "completed" if exc.code in (None, 0) else "failed"

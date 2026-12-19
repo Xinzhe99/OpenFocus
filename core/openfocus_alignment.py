@@ -171,16 +171,15 @@ def _run_row_bands(rows, band, should_cancel, fn, *args, parallel_pixels=0, work
 
 def _with_direct_tiff_view(source, src_shape, src_dtype, fn, *, y0=None, y1=None):
     """Map a direct-RGB TIFF temporarily, pass full array or row band to ``fn``, and release views."""
-    with source._open_direct_tiff() as stream:
-        with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-            rgb_full = np.ndarray(
-                src_shape, dtype=src_dtype, buffer=mm, offset=source._rgb_tiff_offset,
-            )
-            view = rgb_full[y0:y1] if y0 is not None else rgb_full
-            try:
-                return fn(view)
-            finally:
-                del view, rgb_full
+    with source._open_direct_tiff() as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+        rgb_full = np.ndarray(
+            src_shape, dtype=src_dtype, buffer=mm, offset=source._rgb_tiff_offset,
+        )
+        view = rgb_full[y0:y1] if y0 is not None else rgb_full
+        try:
+            return fn(view)
+        finally:
+            del view, rgb_full
 
 
 def _copy_bgr_rev_crop(crop, is_bgr_rev_src, should_cancel, *, workers=None):

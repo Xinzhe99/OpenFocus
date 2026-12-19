@@ -1521,7 +1521,7 @@ class GpuBase:
                 return fn(wrap_cb)
             except CallbackFailure as exc:
                 self._drain_queue()
-                raise exc.__cause__
+                raise exc.__cause__ from None
             except (self.cl.Error, MemoryError) as exc:
                 self._invalidate_cache(getattr(self, 'ctx', None))
                 self._drain_queue()

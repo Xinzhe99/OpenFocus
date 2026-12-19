@@ -497,7 +497,7 @@ class Merge:
                 return engine.depth(frames, kernel_size, smoothing, feather, shape, len(frames), should_cancel, progress, **kw)
             except CallbackFailure as exc:
                 self._drain_queue()
-                raise exc.__cause__
+                raise exc.__cause__ from None
             except (self.cl.Error, MemoryError) as exc:
                 _invalidate_program_cache(self.context)
                 self._drain_queue()

@@ -125,8 +125,8 @@ class Layout:
 def _number(value, name: str, low: float, high: float) -> float:
     try:
         number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        raise WatermarkError("bad_config", name)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise WatermarkError("bad_config", name) from exc
     if not math.isfinite(number) or number < low or number > high:
         raise WatermarkError("bad_config", name)
     return number

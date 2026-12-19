@@ -170,14 +170,14 @@ def read_discovery(path=None):
     path = Path(path) if path is not None else discovery_path()
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
         raise ControlError(
             "not_running",
             "OpenFocus is not running or its control channel is unavailable.",
-            "Launch it with `openfocus gui` or add --launch.")
+            "Launch it with `openfocus gui` or add --launch.") from exc
     except (OSError, ValueError) as exc:
         raise ControlError("not_running", f"Unreadable control file: {exc}",
-                           "Launch the GUI to recreate it.")
+                           "Launch the GUI to recreate it.") from exc
     if not isinstance(payload, dict) or payload.get("schema") != SCHEMA:
         raise ControlError("not_running", "Control file has an unknown schema.",
                            "Start the GUI from this version.")
@@ -217,7 +217,7 @@ def decode(line):
     try:
         payload = json.loads(line.decode("utf-8") if isinstance(line, bytes) else line)
     except (UnicodeDecodeError, ValueError) as exc:
-        raise ControlError("bad_request", f"Malformed JSON: {exc}")
+        raise ControlError("bad_request", f"Malformed JSON: {exc}") from exc
     if not isinstance(payload, dict):
         raise ControlError("bad_request", "Request must be a JSON object")
     return payload

@@ -106,9 +106,9 @@ def _file_lock(directory, name, cancel=None, deadline=None):
                     raise ReportError("Report operation cancelled")
                 try:
                     return operation()
-                except PermissionError:
+                except PermissionError as exc:
                     if _cancelled(cancel, deadline):
-                        raise ReportError("Report operation cancelled")
+                        raise ReportError("Report operation cancelled") from exc
                     if os.name != "nt" or attempt == 10:
                         raise
                     _wait_step(cancel)

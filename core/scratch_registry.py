@@ -155,16 +155,13 @@ def _live_registry_paths(directory: Path) -> set | None:
     for entry in directory.glob(f"*{_SUFFIX}"):
         if entry != _handle_path:
             try:
-                probe = open(entry, "r+", **_ENCODING)
+                with open(entry, "r+", **_ENCODING) as probe:
+                    if _try_lock(probe):
+                        continue
             except FileNotFoundError:
                 continue
             except OSError:
                 return None
-            try:
-                if _try_lock(probe):
-                    continue
-            finally:
-                probe.close()
         try:
             live.update(line for line in entry.read_text(**_ENCODING).splitlines() if line)
         except (OSError, ValueError):
@@ -192,31 +189,28 @@ def _sweep_stale_registries(directory: Path, live=frozenset()):
     for entry in directory.glob(f"*{_SUFFIX}"):
         if _handle_path is not None and entry == _handle_path:
             continue
-        try:
-            probe = open(entry, "r+", **_ENCODING)
-        except OSError:
-            continue
         leftover = False
         try:
-            if not _try_lock(probe):
-                continue
-            lines = probe.read().splitlines()
-            dirs = {_norm(l) for l in lines if os.path.isabs(l) and Path(l).name.startswith("openfocus_video_")}
-            for line in reversed(lines):
-                target = _safe_target(line, dirs)
-                if target is not None and not _owned_by_live(target, live):
-                    size = _remove(target)
-                    if target.exists():
-                        leftover = True
-                    else:
-                        removed += 1
-                        freed += size
-            if not leftover and os.name != "nt":
-                _unlink_quietly(entry)
-        except (OSError, ValueError):
+            with open(entry, "r+", **_ENCODING) as probe:
+                if not _try_lock(probe):
+                    continue
+                lines = probe.read().splitlines()
+                dirs = {_norm(l) for l in lines if os.path.isabs(l) and Path(l).name.startswith("openfocus_video_")}
+                for line in reversed(lines):
+                    target = _safe_target(line, dirs)
+                    if target is not None and not _owned_by_live(target, live):
+                        size = _remove(target)
+                        if target.exists():
+                            leftover = True
+                        else:
+                            removed += 1
+                            freed += size
+                if not leftover and os.name != "nt":
+                    _unlink_quietly(entry)
+        except OSError:
+            continue
+        except ValueError:
             leftover = True
-        finally:
-            probe.close()
         if not leftover and os.name == "nt":
             _unlink_quietly(entry)
     return removed, freed

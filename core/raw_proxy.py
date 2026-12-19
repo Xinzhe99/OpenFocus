@@ -246,10 +246,10 @@ def unwrap_jpeg_proxy_source(frame: Any):
         if isinstance(current, (PreparedFrame, RetainedFrame)):
             return None
         proc = current.processor
-        if (isinstance(proc, _ExposureGain) or isinstance(proc, PerspectiveWarp)
-                or (isinstance(proc, partial) and proc.func is _crop_pixels)
-                or (isinstance(proc, partial) and proc.func in (_oa._ORIGINAL_APPLY_ALIGNMENT, _oa.apply_alignment))
-                or (isinstance(proc, partial) and proc.func in (_oa._ORIGINAL_APPLY_TRANSLATION, _oa.apply_translation))):
+        if (isinstance(proc, (_ExposureGain, PerspectiveWarp))
+                or (isinstance(proc, partial) and proc.func in (
+                    _crop_pixels, _oa._ORIGINAL_APPLY_ALIGNMENT, _oa.apply_alignment,
+                    _oa._ORIGINAL_APPLY_TRANSLATION, _oa.apply_translation))):
             current = current.source
             continue
         return None

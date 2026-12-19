@@ -2614,9 +2614,9 @@ def _validate_tiff_alpha(page, should_cancel=None):
                 raise UnsupportedTransparency('Transparent TIFF pages are unsupported')
     except UnsupportedTransparency:
         raise
-    except (ImportError, ValueError):
+    except (ImportError, ValueError) as exc:
         if samples == 2 or separate:
-            raise UnsupportedTransparency('TIFF alpha cannot be validated without a TIFF codec')
+            raise UnsupportedTransparency('TIFF alpha cannot be validated without a TIFF codec') from exc
         _check_opencv_lzw_alpha(page, should_cancel)
 
 

@@ -306,7 +306,7 @@ def _read_bundle_marker(bundle: Path) -> dict:
     except VariantError:
         raise
     except (OSError, ValueError) as exc:
-        raise VariantError(f"missing or unreadable {path.name}: {exc}")
+        raise VariantError(f"missing or unreadable {path.name}: {exc}") from exc
     if not isinstance(data, dict) or not str(data.get("variant") or ""):
         raise VariantError(f"{path.name} is not a variant record")
     return data

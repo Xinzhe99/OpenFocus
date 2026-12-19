@@ -22,8 +22,8 @@ PARITY_TOLERANCE = 1e-3
 def _require(module, hint):
     try:
         return __import__(module)
-    except ImportError:
-        raise SystemExit(f"{module} is required to export the ONNX models: {hint}")
+    except ImportError as exc:
+        raise SystemExit(f"{module} is required to export the ONNX models: {hint}") from exc
 
 
 def _variants():
