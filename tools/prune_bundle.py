@@ -127,8 +127,11 @@ PROTECTED_NAME_PREFIXES = (
     "qt6network", "qt6svg", "qtsvg", "qt6test", "qttest",
 )
 
-# Dead scipy subpackages: direct children of any "scipy" package directory.
-# scipy/optimize/_highspy is intentionally absent -- see the module docstring.
+# Unused third-party scientific packages replaced by native C++17 / NumPy
+# modules. Excluded at PyInstaller build time; also pruned here if any hook
+# or environment package pulls them into a frozen tree.
+SCIPY_RUNTIME_DIRS = frozenset({"scipy", "scipy.libs", "dtcwt"})
+SCIPY_RUNTIME_DIST_INFO_PREFIXES = ("scipy-", "dtcwt-")
 SCIPY_PRUNE_PACKAGES = frozenset({
     "stats", "interpolate", "integrate", "signal", "cluster",
     "odr", "datasets", "io", "misc", "fftpack", "differentiate",
@@ -231,6 +234,15 @@ def _stem_protected(stem: str, platform: str) -> bool:
     return stem.startswith(prefixes)
 
 
+def _is_scipy_runtime_dir(name: str) -> bool:
+    """True for a scipy/dtcwt package, shared-libs, or dist-info directory."""
+    lower = name.lower()
+    if lower in SCIPY_RUNTIME_DIRS:
+        return True
+    return (lower.endswith(".dist-info")
+            and lower.startswith(SCIPY_RUNTIME_DIST_INFO_PREFIXES))
+
+
 def _is_numba_runtime_dir(name: str) -> bool:
     """True for a numba/llvmlite package or dist-info directory basename."""
     lower = name.lower()
@@ -284,7 +296,7 @@ def collect_removals(root: Path, platform: str):
         kept = []
         for name in dirnames:
             child = current / name
-            if name in SCIPY_PRUNE_PACKAGES and current.name == "scipy":
+            if _is_scipy_runtime_dir(name):
                 subtree_dirs.append((child, "scipy-subpackages"))
             elif name in QT_UNUSED_PLUGIN_CATEGORIES and current.name == "plugins":
                 subtree_dirs.append((child, "qt-unused-modules"))

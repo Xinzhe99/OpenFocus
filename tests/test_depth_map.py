@@ -785,7 +785,6 @@ def test_gfg_depth_reuses_fusions_downsampled_focus_decision(monkeypatch):
 
 
 def test_dtcwt_depth_preserves_near_tied_wavelet_energy():
-    pytest.importorskip("dtcwt")
     from fusion_methods.dtcwt import dtcwt
     from utils.image_utils import normalize_fuse_input
 

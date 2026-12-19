@@ -50,8 +50,10 @@ def test_there_are_no_optional_dependency_groups():
 def test_the_ai_stack_is_a_base_dependency():
     deps = [Requirement(dep) for dep in _project()["dependencies"]]
     names = {dep.name for dep in deps}
-    for required in ("onnxruntime", "onnxruntime-directml", "numpy", "opencv-python-headless", "scipy"):
+    for required in ("onnxruntime", "onnxruntime-directml", "numpy", "opencv-python-headless"):
         assert required in names, f"{required} must be declared for the supported platforms"
+    for removed in ("scipy", "dtcwt", "six"):
+        assert removed not in names, f"{removed} was replaced by native C++17/NumPy implementations"
     runtime = [dep for dep in deps if dep.name.startswith("onnxruntime")]
     for platform, machine, expected in (
         ("win32", "AMD64", "onnxruntime-directml"),

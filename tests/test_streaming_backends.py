@@ -10,7 +10,13 @@ import weakref
 import cv2
 import numpy as np
 import pytest
-from scipy.ndimage import median_filter
+from utils.ndimage import median_filter_nearest
+
+
+def median_filter(arr, size=3, mode="nearest"):
+    if mode != "nearest":
+        raise ValueError(f"unsupported mode: {mode}")
+    return median_filter_nearest(arr, size)
 
 from core.registration import RegistrationCancelled
 from fusion_methods import dct, gff, gfg_fgf

@@ -116,7 +116,6 @@ jobs:
             --hidden-import PyQt6.QtNetwork `
             --hidden-import PyQt6.QtSvg `
             --copy-metadata imageio `
-            --collect-data dtcwt `
             --exclude-module imageio_ffmpeg `
             --exclude-module torch `
             --exclude-module matplotlib `
@@ -154,21 +153,12 @@ jobs:
             --exclude-module xmlrpc `
             --exclude-module curses `
             --exclude-module venv `
-            --exclude-module scipy.stats `
-            --exclude-module scipy.interpolate `
-            --exclude-module scipy.integrate `
-            --exclude-module scipy.signal `
-            --exclude-module scipy.cluster `
-            --exclude-module scipy.odr `
-            --exclude-module scipy.datasets `
-            --exclude-module scipy.io `
-            --exclude-module scipy.misc `
-            --exclude-module scipy.fftpack `
-            --exclude-module scipy.differentiate `
+            --exclude-module scipy `
+            --exclude-module dtcwt `
+            --exclude-module six `
             main.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # Excludes are verified by a runtime import audit; pdb, pydoc,
-          # unittest and scipy.optimize._highspy must stay bundled.
+          # Excludes are verified by a runtime import audit.
 
       - name: Prune unused runtime files
         shell: pwsh
@@ -417,7 +407,6 @@ jobs:
             --hidden-import PyQt6.QtNetwork \
             --hidden-import PyQt6.QtSvg \
             --copy-metadata imageio \
-            --collect-data dtcwt \
             --exclude-module imageio_ffmpeg \
             --exclude-module torch \
             --exclude-module matplotlib \
@@ -455,20 +444,11 @@ jobs:
             --exclude-module xmlrpc \
             --exclude-module curses \
             --exclude-module venv \
-            --exclude-module scipy.stats \
-            --exclude-module scipy.interpolate \
-            --exclude-module scipy.integrate \
-            --exclude-module scipy.signal \
-            --exclude-module scipy.cluster \
-            --exclude-module scipy.odr \
-            --exclude-module scipy.datasets \
-            --exclude-module scipy.io \
-            --exclude-module scipy.misc \
-            --exclude-module scipy.fftpack \
-            --exclude-module scipy.differentiate \
+            --exclude-module scipy \
+            --exclude-module dtcwt \
+            --exclude-module six \
             main.py
-          # Excludes are verified by a runtime import audit; pdb, pydoc,
-          # unittest and scipy.optimize._highspy must stay bundled.
+          # Excludes are verified by a runtime import audit.
 
       - name: Prune unused runtime files
         run: python tools/prune_bundle.py dist/OpenFocus.app --platform macos
@@ -603,7 +583,7 @@ jobs:
             --hidden-import core.registration --hidden-import core.torch_backend \
             --hidden-import PyQt6.QtCore --hidden-import PyQt6.QtGui \
             --hidden-import PyQt6.QtWidgets --hidden-import PyQt6.QtNetwork \
-            --hidden-import PyQt6.QtSvg --copy-metadata imageio --collect-data dtcwt \
+            --hidden-import PyQt6.QtSvg --copy-metadata imageio \
             --exclude-module imageio_ffmpeg \
             --exclude-module torch --exclude-module matplotlib --exclude-module tkinter \
             --exclude-module IPython --exclude-module pytest \
@@ -621,14 +601,8 @@ jobs:
             --exclude-module turtledemo --exclude-module ensurepip --exclude-module pip \
             --exclude-module setuptools --exclude-module xmlrpc --exclude-module curses \
             --exclude-module venv \
-            --exclude-module scipy.stats --exclude-module scipy.interpolate \
-            --exclude-module scipy.integrate --exclude-module scipy.signal \
-            --exclude-module scipy.cluster --exclude-module scipy.odr \
-            --exclude-module scipy.datasets --exclude-module scipy.io \
-            --exclude-module scipy.misc --exclude-module scipy.fftpack \
-            --exclude-module scipy.differentiate main.py
-          # Excludes are verified by a runtime import audit; pdb, pydoc,
-          # unittest and scipy.optimize._highspy must stay bundled.
+            --exclude-module scipy --exclude-module dtcwt --exclude-module six main.py
+          # Excludes are verified by a runtime import audit.
       - name: Prune unused runtime files
         run: python tools/prune_bundle.py dist/OpenFocus/_internal --platform linux
       - name: Verify packaged resources and Qt plugins

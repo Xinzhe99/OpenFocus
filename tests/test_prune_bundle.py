@@ -304,19 +304,8 @@ def test_qtdbus_removal_is_windows_only(tmp_path):
 def test_scipy_dead_subpackages_pruned_and_highs_chain_kept(tmp_path, platform):
     root, payload = _build_bundle(tmp_path, platform)
     summary = prune(root, platform)
-    scipy_dir = payload / "scipy"
-    for dead in SCIPY_PRUNE_PACKAGES:
-        assert not (scipy_dir / dead).exists(), dead
-    assert summary["scipy-subpackages"][0] == 2 * len(SCIPY_PRUNE_PACKAGES)
-    # scipy/optimize/__init__.py imports _highspy unconditionally for linprog
-    # and OpenFocus calls scipy.optimize.least_squares: both stay bundled.
-    assert (scipy_dir / "optimize" / "_highspy" / "_highs_wrapper.pyd").exists()
-    assert (scipy_dir / "optimize" / "_linprog_highs.py").exists()
-    assert (scipy_dir / "optimize" / "_lsq" / "__init__.py").exists()
-    for kept in ("ndimage", "sparse", "spatial", "special", "fft", "linalg",
-                 "constants", "_lib"):
-        assert (scipy_dir / kept / "__init__.py").exists(), kept
-    assert "_highspy" not in SCIPY_PRUNE_PACKAGES
+    assert not (payload / "scipy").exists()
+    assert summary["scipy-subpackages"][0] > 0
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
@@ -329,7 +318,6 @@ def test_numba_runtime_dirs_pruned_everywhere(tmp_path, platform):
     assert summary["numba-runtime"][0] == 9
     # The exclusion is build-side only: the runtime surface must survive.
     assert (payload / "numpy" / "linalg" / "__init__.py").exists()
-    assert (payload / "scipy" / "optimize" / "_highspy" / "_highs_wrapper.pyd").exists()
     assert (payload / "pyopencl" / "cl" / "pyopencl-airy.cl").exists()
     for name in SHIPPED_RESOURCES:
         assert (payload / name).exists(), name
@@ -505,12 +493,12 @@ def test_numba_and_llvmlite_are_excluded_from_every_platform_build():
 
 
 def test_dead_scipy_subpackages_are_excluded_and_the_highs_chain_is_not():
-    excluded = _excluded_modules()
-    assert {"scipy." + name for name in SCIPY_PRUNE_PACKAGES} <= excluded
-    # scipy.optimize imports scipy.optimize._highspy unconditionally (linprog)
-    # and OpenFocus calls scipy.optimize.least_squares; nothing under
-    # scipy.optimize may be excluded.
-    assert not any(name.startswith("scipy.optimize") for name in excluded)
+    commands = _pyinstaller_commands()
+    for command in commands:
+        assert "--exclude-module scipy" in command
+        assert "--exclude-module dtcwt" in command
+        assert "--exclude-module six" in command
+        assert "--collect-data dtcwt" not in command
 
 
 def test_runtime_imported_modules_are_never_excluded():
@@ -562,62 +550,27 @@ def test_prunes_d3dcompiler_qt_labs_czi_and_pil_avif(tmp_path):
     assert pil_core.exists()
 
 
-_SCIPY_SURFACE = (importlib.util.find_spec("scipy") is not None
-                  and importlib.util.find_spec("dtcwt") is not None)
-
-
-@pytest.mark.skipif(not _SCIPY_SURFACE, reason="scipy/dtcwt are runtime dependencies")
 def test_excluded_scipy_subpackages_are_not_needed_by_the_runtime_surface():
-    """Every scipy exclusion in release.yml stays off the runtime import path.
-
-    Imports AND exercises the entry points OpenFocus ships (median_filter,
-    lsmr/lsqr, cKDTree.query, least_squares, a dtcwt forward transform) in a
-    clean interpreter, then fails if any excluded module was loaded.
-    """
-    scipy_excluded = sorted(name for name in _excluded_modules()
-                            if name.startswith("scipy."))
-    assert scipy_excluded
+    """OpenFocus's native ndimage, sparse solvers, and DTCWT load zero scipy/dtcwt/six."""
     script = "\n".join([
         "import json, sys",
         "import numpy as np",
-        # fusion_methods/dtcwt.py installs both shims before importing dtcwt;
-        # upstream dtcwt 0.14 still calls np.asfarray/np.issubsctype, which
-        # NumPy 2 removed. Mirror them so the probe matches the frozen app.
-        "if not hasattr(np, 'asfarray'):",
-        "    def _asfarray_compat(arr, dtype=None):",
-        "        target = dtype or np.float64",
-        "        return np.asarray(arr, dtype=(target if np.dtype(target).kind in ('f', 'c') else np.float64))",
-        "    np.asfarray = _asfarray_compat",
-        "if not hasattr(np, 'issubsctype'):",
-        "    def _issubsctype_compat(arg1, arg2):",
-        "        try:",
-        "            d1 = arg1 if isinstance(arg1, np.dtype) else np.dtype(arg1)",
-        "        except TypeError:",
-        "            d1 = np.asarray(arg1).dtype",
-        "        return np.issubdtype(d1, arg2 if isinstance(arg2, np.dtype) else np.dtype(arg2))",
-        "    np.issubsctype = _issubsctype_compat",
-        "import scipy.ndimage",
-        "from scipy.sparse.linalg import LinearOperator, lsmr, lsqr",
-        "from scipy.spatial import cKDTree",
-        "from scipy.optimize import least_squares",
-        "import dtcwt, dtcwt.coeffs",
-        "scipy.ndimage.median_filter(np.ones((5, 5)), size=3)",
-        "linear_op = LinearOperator((3, 3), matvec=lambda vector: vector,"
-        " rmatvec=lambda vector: vector)",
+        "from utils.ndimage import median_filter_nearest, maximum_filter_3x3_reflect, convolve_2d",
+        "from utils.sparse_solvers import LinearOperator, lsmr, lsqr, least_squares_bounded",
+        "from fusion_methods import _dtcwt_transform as dtcwt_mod",
+        "median_filter_nearest(np.ones((5, 5), dtype=np.float32), 3)",
+        "maximum_filter_3x3_reflect(np.ones((5, 5), dtype=np.float32))",
+        "convolve_2d(np.ones((5, 5), dtype=np.float32), np.ones((3, 3), dtype=np.float32))",
+        "linear_op = LinearOperator((3, 3), matvec=lambda vector: vector, rmatvec=lambda vector: vector)",
         "lsmr(linear_op, np.ones(3))",
         "lsqr(linear_op, np.ones(3))",
-        "cKDTree(np.zeros((2, 2))).query(np.zeros((1, 2)))",
-        "least_squares(lambda parameters: parameters, np.zeros(2))",
-        "dtcwt.Transform2d().forward(np.random.default_rng(0).random((16, 16)), nlevels=2)",
-        "loaded = sorted(m for m in sys.modules if m.split('.')[0] == 'scipy')",
+        "least_squares_bounded(lambda parameters: parameters, np.zeros(2))",
+        "dtcwt_mod.Transform2d().forward(np.random.default_rng(0).random((16, 16)), nlevels=2)",
+        "loaded = sorted(m for m in sys.modules if m.split('.')[0] in ('scipy', 'dtcwt', 'six'))",
         "print(json.dumps(loaded))",
     ])
     proc = subprocess.run([sys.executable, "-c", script],
                           capture_output=True, text=True, timeout=300)
     assert proc.returncode == 0, proc.stderr
-    loaded = set(json.loads(proc.stdout.strip().splitlines()[-1]))
-    for name in scipy_excluded:
-        assert not any(module == name or module.startswith(name + ".")
-                       for module in loaded), (
-            f"{name} is excluded from the release builds but the runtime "
-            "surface imports it")
+    loaded = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert loaded == [], f"Unexpected third-party modules loaded: {loaded}"

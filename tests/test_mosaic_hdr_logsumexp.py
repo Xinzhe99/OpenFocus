@@ -6,9 +6,13 @@ import warnings
 
 import numpy as np
 import pytest
-from scipy.special import logsumexp as scipy_logsumexp
 
 from core.mosaic_hdr import _logsumexp
+
+try:
+    from scipy.special import logsumexp as scipy_logsumexp
+except ImportError:
+    scipy_logsumexp = None
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NEG_INF = -np.inf
@@ -47,6 +51,7 @@ def _parity_cases():
     yield pytest.param(np.array([3, 4, 5]), None, False, id="ints-promote-to-float64")
 
 
+@pytest.mark.skipif(scipy_logsumexp is None, reason="scipy not installed")
 @pytest.mark.parametrize("array,axis,keepdims", _parity_cases())
 def test_logsumexp_matches_scipy_bit_for_bit(array, axis, keepdims):
     got = np.asarray(_logsumexp(array, axis=axis, keepdims=keepdims))
@@ -63,9 +68,9 @@ def test_logsumexp_overflow_and_underflow_stay_finite():
               -np.array([1e308, 1e308]))
     for array in arrays:
         got = _logsumexp(array)
-        want = scipy_logsumexp(array)
         assert np.isfinite(got), f"unstable result for {array}"
-        np.testing.assert_array_equal(got, want)
+        if scipy_logsumexp is not None:
+            np.testing.assert_array_equal(got, scipy_logsumexp(array))
     np.testing.assert_allclose(float(_logsumexp(arrays[0])), 710.0 + np.log(3.0), rtol=0.0, atol=1e-12)
     np.testing.assert_allclose(float(_logsumexp(arrays[1])),
                                -1070.0 + np.log1p(np.exp(-5.0) + np.exp(-10.0)), rtol=0.0, atol=1e-12)
@@ -79,8 +84,8 @@ def test_logsumexp_all_negative_inf_slices_return_minus_inf_without_nan():
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             got = np.asarray(_logsumexp(array, axis=axis, keepdims=keepdims))
-        want = np.asarray(scipy_logsumexp(array, axis=axis, keepdims=keepdims))
-        _assert_identical(got, want)
+        if scipy_logsumexp is not None:
+            _assert_identical(got, np.asarray(scipy_logsumexp(array, axis=axis, keepdims=keepdims)))
         assert not np.isnan(got).any()
 
 
@@ -90,9 +95,12 @@ def test_logsumexp_empty_reductions_are_safe():
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             got = np.asarray(_logsumexp(array, axis=axis))
-        want = np.asarray(scipy_logsumexp(array, axis=axis))
-        assert got.shape == want.shape
-        np.testing.assert_array_equal(got, want)
+        if scipy_logsumexp is not None:
+            want = np.asarray(scipy_logsumexp(array, axis=axis))
+            assert got.shape == want.shape
+            np.testing.assert_array_equal(got, want)
+        else:
+            assert np.all(got == NEG_INF)
     assert _logsumexp(np.zeros(0)) == NEG_INF
     # scipy raises IndexError for axis=None over a >=2-D empty array; the pure
     # NumPy helper instead collapses every axis to a -inf scalar.

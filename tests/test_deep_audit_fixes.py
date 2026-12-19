@@ -82,25 +82,33 @@ def test_control_server_tracked_start_load_chains_caller_on_finished(qapp):
             if cb is not None:
                 cb(None)
 
+    import uuid
     mgr = DummySourceManager()
     orig_start = mgr._start_load_worker
     window = SimpleNamespace(source_manager=mgr)
-    server = ControlServer(window, socket_name="of-test-chain")
-    server._original_start_load = orig_start
-    server._tracked_start_load(on_finished=lambda err: called.append(err))
-    assert called == [None]
-    assert server._load_finished is True
+    server = ControlServer(window, socket_name=f"of-test-chain-{uuid.uuid4().hex[:8]}")
+    try:
+        server._original_start_load = orig_start
+        server._tracked_start_load(on_finished=lambda err: called.append(err))
+        assert called == [None]
+        assert server._load_finished is True
+    finally:
+        server.close()
 
 
 @pytest.mark.parametrize("bad_scale", [0, 0.0, -1, False, True, float("nan"), float("inf")])
 def test_control_server_stack_load_rejects_invalid_scale(qapp, bad_scale):
+    import uuid
     from core.control.protocol import ControlError
     from core.control.server import ControlServer
 
     window = SimpleNamespace(source_manager=SimpleNamespace(_load_worker=None))
-    server = ControlServer(window, socket_name="of-test-scale")
-    with pytest.raises(ControlError, match="scale"):
-        server._cmd_stack_load({"folder": "/tmp/dummy", "scale": bad_scale})
+    server = ControlServer(window, socket_name=f"of-test-scale-{uuid.uuid4().hex[:8]}")
+    try:
+        with pytest.raises(ControlError, match="scale"):
+            server._cmd_stack_load({"folder": "/tmp/dummy", "scale": bad_scale})
+    finally:
+        server.close()
 
 
 def test_full_frame_skips_raw_prefetch_when_device_ingest_passthrough_active(monkeypatch):

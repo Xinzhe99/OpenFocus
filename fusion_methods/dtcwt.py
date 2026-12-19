@@ -19,25 +19,7 @@ from utils.ndimage import convolve_2d as convolve, maximum_filter_3x3_reflect
 
 logger = get_logger(__name__)
 
-if not hasattr(np, "asfarray"):
-    def _asfarray_compat(arr, dtype=None):
-        target = dtype or np.float64
-        return np.asarray(arr, dtype=(target if np.dtype(target).kind in ("f", "c") else np.float64))
-    np.asfarray = _asfarray_compat
-
-if not hasattr(np, "issubsctype"):
-    def _issubsctype_compat(arg1, arg2):
-        try:
-            d1 = arg1 if isinstance(arg1, np.dtype) else np.dtype(arg1)
-        except TypeError:
-            d1 = np.asarray(arg1).dtype
-        return np.issubdtype(d1, arg2 if isinstance(arg2, np.dtype) else np.dtype(arg2))
-    np.issubsctype = _issubsctype_compat
-
-try:
-    import dtcwt
-except ImportError:
-    dtcwt = None
+from fusion_methods import _dtcwt_transform as dtcwt
 
 
 def maximum_filter(arr, size=3, mode="reflect"):
@@ -45,8 +27,8 @@ def maximum_filter(arr, size=3, mode="reflect"):
         return maximum_filter_3x3_reflect(arr)
     raise ValueError(f"unsupported maximum_filter parameters: size={size}, mode={mode}")
 
-_ORIGINAL_DTCWT_FORWARD = dtcwt.Transform2d.forward if dtcwt is not None else None
-_ORIGINAL_DTCWT_INVERSE = dtcwt.Transform2d.inverse if dtcwt is not None else None
+_ORIGINAL_DTCWT_FORWARD = dtcwt.Transform2d.forward
+_ORIGINAL_DTCWT_INVERSE = dtcwt.Transform2d.inverse
 _EMPTY_PACKED_HP = np.empty((0, 1, 6), dtype=np.complex64)
 _DTCWT_MAX_WORKERS = min(8, max(1, (os.cpu_count() or 4) - 1))
 _DTCWT_ACTIVITY_WORKERS = 2

@@ -860,7 +860,7 @@ def test_the_scaled_index_median_keeps_the_window_on_uint16_maps():
     """More than 256 frames give a uint16 frame-index map, and the window
     scales past OpenCV's 16-bit limit (>5) on large sensors.  The window must
     not be clamped: the map is filtered with the whole scaled window."""
-    from scipy.ndimage import median_filter
+    from utils.ndimage import median_filter_nearest
 
     rng = np.random.default_rng(11)
     idx = rng.integers(0, 400, size=(23, 19)).astype(np.uint16)
@@ -870,21 +870,21 @@ def test_the_scaled_index_median_keeps_the_window_on_uint16_maps():
         got = bf._median_blur_index(idx, size)
     assert got.dtype == np.uint16
     np.testing.assert_array_equal(
-        got, median_filter(idx, size=(size, size), mode="nearest"))
+        got, median_filter_nearest(idx, size))
 
 
 def test_the_banded_index_median_matches_a_whole_image_filter(monkeypatch):
     """The wide-window fallback filters bands of rows with a half-window halo,
     so it is identical to one whole-image filter with edge replication."""
     import core.background_fill as bf
-    from scipy.ndimage import median_filter
+    from utils.ndimage import median_filter_nearest
 
     rng = np.random.default_rng(3)
     idx = rng.integers(0, 500, size=(41, 27)).astype(np.uint16)
     monkeypatch.setattr(bf, "INDEX_MEDIAN_BAND_BYTES", 27 * 2 * 9)   # 3 rows a band
     got = bf._median_blur_index(idx, 7)
     np.testing.assert_array_equal(
-        got, median_filter(idx, size=(7, 7), mode="nearest"))
+        got, median_filter_nearest(idx, 7))
 
 
 def test_edge_frame_map_filters_a_uint16_index_map_with_a_wide_window():

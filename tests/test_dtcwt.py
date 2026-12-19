@@ -872,7 +872,7 @@ def test_dtcwt_gpu_clears_source_cache_and_emits_no_kernel_warnings(monkeypatch)
 
 @pytest.mark.parametrize("shape", [(1, 1), (1, 9), (11, 1), (131, 53)])
 def test_dtcwt_compiled_vote_matches_scipy_and_python(shape):
-    from scipy.ndimage import convolve
+    from utils.ndimage import convolve_2d as convolve
     from fusion_methods._dtcwt_kernels import _vote, consistent_vote
 
     rng = np.random.default_rng(99)
