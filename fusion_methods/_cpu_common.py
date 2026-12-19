@@ -159,6 +159,7 @@ def reduce_active_bboxes(row_parallel: bool, strip_pool, row_workers: int, h: in
     return wins, ymin, ymax, xmin, xmax
 
 def run_bounded_window(indices, max_workers: int, scratch, worker_fn, on_result, cancel_fn) -> None:
+    from contextvars import copy_context
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
         window, pos, n = deque(), 0, len(indices)
         try:
@@ -166,7 +167,8 @@ def run_bounded_window(indices, max_workers: int, scratch, worker_fn, on_result,
                 cancel_fn()
                 while pos < n and len(window) < max_workers:
                     idx = indices[pos]
-                    window.append((idx, pool.submit(run_with_scratch, scratch, worker_fn, idx)))
+                    window.append((idx, pool.submit(
+                        copy_context().run, run_with_scratch, scratch, worker_fn, idx)))
                     pos += 1
                 for _, pending in window:
                     if pending.done() and pending.exception() is not None:

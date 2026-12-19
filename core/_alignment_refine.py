@@ -177,17 +177,17 @@ def _refine_gated(a, b, f, hx, hy, rot, mag, scale, init, long_side, range_box,
         j, gram, cond = _gated_centered_gram(cols)
         if not math.isfinite(cond) or cond > _REFINE_COND_LIMIT:
             break
-        z = np.linalg.solve(gram, j @ r)
-        picks = iter(z)
+        if cond > 1e3:
+            gram = gram + np.eye(len(gram), dtype=gram.dtype) * max(1e-6, float(np.trace(gram)) / len(gram) * 1e-4)
+        picks = iter(np.linalg.solve(gram, j @ r))
         du, dv = next(picks) if hx else 0., next(picks) if hy else 0.
         dc, ds = next(picks) / rad if mag else 0., next(picks) / rad if rot else 0.
         change = math.hypot(du, dv) + math.hypot(dc, ds) * rad
-        if not _REFINE_CHANGE_MIN <= change <= _REFINE_CHANGE_MAX:
+        if not math.isfinite(change) or change < _REFINE_CHANGE_MIN:
             break
-        u0 += du
-        v0 += dv
-        c += dc
-        s += ds
+        if change > _REFINE_CHANGE_MAX:
+            du, dv, dc, ds = (v * (_REFINE_CHANGE_MAX / change) for v in (du, dv, dc, ds))
+        u0, v0, c, s = u0 + du, v0 + dv, c + dc, s + ds
         if not mag:
             norm = math.hypot(c, s) * m
             if norm <= 0:

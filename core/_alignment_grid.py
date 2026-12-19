@@ -187,3 +187,21 @@ def _decide(ssum, ssq, cnt):
     score = np.where(ok, score, np.float32(np.inf))
     win = int(np.argmin(score))
     return (-1, np.float32(np.inf)) if not np.isfinite(score[win]) else (win, score[win])
+
+
+def validate_homography_inliers(H_local, mask, pts_curr, pts_last, match_count: int) -> str | None:
+    """Return a rejection reason when RANSAC homography lacks inliers or geometric accuracy."""
+    if H_local is None:
+        return 'homography estimation failed'
+    if mask is None:
+        return None
+    import cv2
+    inlier_idx = mask.ravel().astype(bool)
+    inliers = int(np.count_nonzero(inlier_idx))
+    min_inliers = max(4, min(match_count, min(20, max(6 if match_count >= 8 else 4, int(math.ceil(0.25 * match_count))))))
+    if inliers < min_inliers:
+        return f'insufficient homography inliers ({inliers}/{match_count})'
+    reproj = np.linalg.norm(cv2.perspectiveTransform(pts_curr[inlier_idx], H_local) - pts_last[inlier_idx], axis=-1)
+    if reproj.size and (not np.all(np.isfinite(reproj)) or float(np.median(reproj)) > 5.0):
+        return 'homography reprojection error too high'
+    return None

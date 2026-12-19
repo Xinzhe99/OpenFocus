@@ -1826,7 +1826,6 @@ class OpenFocus(QMainWindow):
     def _on_update_state(self, state: str, tag: str, percent: int) -> None:
         from controllers.update_manager import STATE_READY
         if state == STATE_READY and tag:
-            self._show_status_message(trans.t('update_status_ready').format(version=tag), 8000)
             self._show_update_banner(tag, ready=True)
         elif not tag and getattr(self, "update_banner", None) is not None:
             self.update_banner.hide_banner()

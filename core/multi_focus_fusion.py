@@ -15,6 +15,7 @@ from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage a
 from core.algorithm_adapters import _stack_footprint_exceeds
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.execution_backends import plan_classical_device_route
+from core.precision import is_fast
 from core.frame_storage import (capture_scratch, create_frame, create_transient_frame, is_mapped_frame,
                                 run_with_scratch, store_frame)
 from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
@@ -143,7 +144,7 @@ from core._fusion_helpers import (_IMAGE_EXTS, _PLANNED_TILE_OVERLAP_FLOOR, _Sli
                                   _has_lazy_raw_source, _list_dir_images, _materialize_streaming_stack,
                                   _normalize_float_frame, _planned_tile_overlap, _prepare_raw_prefetch_sources,
                                   _resolve_model_weights, _reuse_only_ctx, _root_source_frame,
-                                  _tile_axis_starts, _uncached_raw_targets)
+                                  _tile_axis_starts, _uncached_raw_targets, _wait_next_tiles)
 
 
 class MultiFocusFusion:
@@ -681,7 +682,6 @@ class MultiFocusFusion:
             has_disk = (method_b and 32 * 1024 * 1024 <= total_disk <= _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES
                         and any(isinstance(input_source[i], source_frames.ProcessedFrame) for i in indices)
                         and _fs.assess_scratch(0, total_disk, 0).get('status') == 'ok')
-            from core.precision import is_fast
             proxy_b = can_proxy_b_depth or (method_b and img_resize is None and (
                 (self.use_gpu and is_fast() and ensure_openfocus_gpu_available())
                 or (h >= 256 and w >= 256 and not self.retain_preparation
@@ -1037,10 +1037,9 @@ class MultiFocusFusion:
             exposure_gains=kwargs.get('exposure_gains'), source_all_uint8=kwargs.get('source_all_uint8'),
             focus_callback=kwargs.get('focus_callback'), tile_grid_callback=self._record_tile_grid, **tail)
 
-    
     def set_algorithm(self, algorithm: str):
         self._ensure_supported_algorithm(algorithm)
-        self.algorithm, self._actual_device, self._fallback_reasons = algorithm, None, ()
+        self.algorithm, self._actual_device, self._fallback_reasons, self.fusion_details = algorithm, None, (), None
         self.fusion_parameters = resolve_fusion_parameters(algorithm)
         self._validate_environment()
 
@@ -1376,7 +1375,7 @@ class MultiFocusFusion:
             return x0, y0, fh, fw, fused_tile, self._compute_tile_weights(x0, y0, x1, y1, fw, fh, w, h, overlap), tile_focus, (tile_preview.latest_gray if tile_preview is not None else None)
         from collections import deque
         from core._native import load_native
-        native_tile = load_native()
+        native_tile, fast_unordered = load_native(), is_fast()
         if native_tile is not None and not (hasattr(native_tile, 'of_tile_accumulate') and hasattr(native_tile, 'of_tile_finalize')):
             native_tile = None
         tile_preview_canvas = tile_preview_shape = None
@@ -1407,20 +1406,21 @@ class MultiFocusFusion:
             while next_to_submit < total_tiles or window:
                 _check_cancel(should_cancel)
                 while next_to_submit < total_tiles and len(window) < optimal_threads:
-                    window.append(executor.submit(run_with_scratch, scratch, process_tile, tile_coords[next_to_submit]))
+                    window.append(executor.submit(contextvars.copy_context().run, run_with_scratch, scratch, process_tile, tile_coords[next_to_submit]))
                     next_to_submit += 1
                 with profile.stage('wait_for_tile'):
-                    result = window.popleft().result()
-                _check_cancel(should_cancel)
-                with profile.stage('accumulate'):
-                    _reduce(result)
-                del result
-                completed_tiles += 1
-                if progress_callback is not None:
-                    try:
-                        progress_callback(completed_tiles, total_tiles)
-                    except Exception:
-                        logger.debug('tile progress callback failed', exc_info=True)
+                    ready = _wait_next_tiles(window, fast_unordered)
+                for result in ready:
+                    _check_cancel(should_cancel)
+                    with profile.stage('accumulate'):
+                        _reduce(result)
+                    del result
+                    completed_tiles += 1
+                    if progress_callback is not None:
+                        try:
+                            progress_callback(completed_tiles, total_tiles)
+                        except Exception:
+                            logger.debug('tile progress callback failed', exc_info=True)
                 _check_cancel(should_cancel)
         _check_cancel(should_cancel)
         with profile.stage('normalize'):
@@ -1451,7 +1451,7 @@ class MultiFocusFusion:
             nd = lambda arr: arr if type(arr) is np.ndarray else arr.view(np.ndarray)
             native_tile.of_tile_accumulate(nd(acc), nd(weight), nd(fused_tile), nd(weight2d), int(x0), int(y0), max(1, min(4, threads)))
         else:
-            acc[y0:y1, x0:x1, :channels] += fused_tile.astype(np.float32) * weight2d[:, :, np.newaxis]
+            acc[y0:y1, x0:x1, :channels] += np.multiply(w := fused_tile.astype(np.float32, copy=True), weight2d[:, :, np.newaxis], out=w)
             weight[y0:y1, x0:x1, 0] += weight2d
         if focus is not None and tile_focus is not None:
             if tile_focus.dtype == np.float32:

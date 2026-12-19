@@ -64,22 +64,25 @@ public:
         }
         cv_start_.notify_all();
 
+        struct RunGuard {
+            PersistentThreadPool* pool;
+            ~RunGuard() noexcept {
+                g_in_pool_worker = false;
+                if (pool->remaining_helpers_.load(std::memory_order_acquire) != 0) {
+                    std::unique_lock<std::mutex> lock(pool->state_mutex_);
+                    pool->cv_done_.wait(lock, [this]() {
+                        return pool->remaining_helpers_.load(std::memory_order_acquire) == 0;
+                    });
+                }
+                std::lock_guard<std::mutex> lock(pool->state_mutex_);
+                pool->job_fn_ = nullptr;
+                pool->job_ctx_ = nullptr;
+                pool->active_helpers_ = 0;
+            }
+        } guard{this};
+
         g_in_pool_worker = true;
         worker_loop(0);
-        g_in_pool_worker = false;
-
-        if (remaining_helpers_.load(std::memory_order_acquire) != 0) {
-            std::unique_lock<std::mutex> lock(state_mutex_);
-            cv_done_.wait(lock, [this]() {
-                return remaining_helpers_.load(std::memory_order_acquire) == 0;
-            });
-        }
-        {
-            std::lock_guard<std::mutex> lock(state_mutex_);
-            job_fn_ = nullptr;
-            job_ctx_ = nullptr;
-            active_helpers_ = 0;
-        }
     }
 
     void shutdown() {
