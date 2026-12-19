@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """StackMFF V4 (StreamFocusNet Flash) back-end: order-invariant streaming fusion."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from fusion_methods import neural_common as common
 from fusion_methods.stackmffv3 import (
     _blend_tile,
@@ -28,7 +29,7 @@ def _probabilities(batch_input, model, device, mode, should_cancel=None, threads
 
 
 def _prepare_inference(frames, model_path, use_gpu, thread_count=None,
-                       resource_preference='balanced', execution_plan=None,
+                       resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
                        result_count=1, fixed_bytes=0):
     from fusion_methods.neural_runtime import resolve_job_device
     device = resolve_job_device(use_gpu, linear_layers=True, model_path=model_path)
@@ -39,7 +40,7 @@ def _prepare_inference(frames, model_path, use_gpu, thread_count=None,
 
 
 def _stackmffv4_batch_impl(tiles_list, model_path, use_gpu, mode='soft', should_cancel=None,
-                           thread_count=None, resource_preference='balanced', execution_plan=None,
+                           thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
                            focus_callback=None, *, tile_plan=None):
     from fusion_methods import neural_runtime
 
@@ -69,7 +70,7 @@ def _stackmffv4_batch_impl(tiles_list, model_path, use_gpu, mode='soft', should_
 
 def _stackmffv4_impl(input_source, img_resize, model_path, use_gpu, mode='soft',
                      progress_callback=None, should_cancel=None, thread_count=None,
-                     resource_preference='balanced', execution_plan=None,
+                     resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
                      focus_callback=None, *, tile_plan=None):
     return common.run_whole_stack_fusion(
         input_source, img_resize, progress_callback, should_cancel, execution_plan, tile_plan,
@@ -82,7 +83,7 @@ def _stackmffv4_impl(input_source, img_resize, model_path, use_gpu, mode='soft',
 
 
 def model_probabilities(frames, model_path, use_gpu, sigma=0.0, should_cancel=None,
-                        thread_count=None, resource_preference='balanced', execution_plan=None):
+                        thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None):
     """Per-pixel [N, H, W] probabilities from StackMFF V4 at native single scale."""
     return common.model_probabilities_common(
         frames, model_path, use_gpu, sigma, should_cancel, thread_count,

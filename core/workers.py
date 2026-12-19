@@ -10,8 +10,8 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from constants import (DEFAULT_THREAD_COUNT, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD,
-                       OPENFOCUS_WIDE_ALIGNMENT_BACKEND, PERSPECTIVE_PLAN_BACKEND)
+from constants import (DEFAULT_THREAD_COUNT, RESOURCE_PREFERENCE_DEFAULT, TILE_BLOCK_SIZE, TILE_OVERLAP,
+                       TILE_THRESHOLD, OPENFOCUS_WIDE_ALIGNMENT_BACKEND, PERSPECTIVE_PLAN_BACKEND)
 from core import frame_resolution_cache as _frc, frame_storage as _fs, image_loader, render_context, source_frames
 from core.algorithms import alignment_steps, desktop_registration_parameters, get_fusion, resolve_fusion_parameters
 from core.frame_storage import estimate_fusion_space, is_mapped_frame, scratch_directory, store_frame
@@ -162,7 +162,7 @@ def _registration_process(registration, images, reverse=False, **process_kwargs)
 
 def _align_ordered(images, *, method, parameters, downscale_width, exposure_match, use_gpu, defer_warps,
                    reversed_inputs=False, alignment_roi=None, recover_ecc=False, thread_count=0,
-                   resource_preference='balanced', should_cancel=None, progress_callback=None, **process_kwargs):
+                   resource_preference=RESOURCE_PREFERENCE_DEFAULT, should_cancel=None, progress_callback=None, **process_kwargs):
     registration = ImageRegistration(
         method=method, parameters=parameters, downscale_width=downscale_width,
         brightness_reference='last' if exposure_match else 'first', accelerate_ecc=use_gpu,
@@ -189,7 +189,7 @@ def _preflight_defect_mask(mask_path, scale_factor, paths, should_cancel, *, req
 
 
 def _materialize_pipeline_stack(images, raw_images, should_cancel, *, need_fusion, exposure_match, steps_count=0,
-                                manual_cleanup=False, thread_count=0, resource_preference='balanced', progress_callback=None):
+                                manual_cleanup=False, thread_count=0, resource_preference=RESOURCE_PREFERENCE_DEFAULT, progress_callback=None):
     staging = _processing_space(images) if manual_cleanup else 0
     preferred = (_processing_space(raw_images, steps_count) if steps_count else 0) + (
         estimate_fusion_space(raw_images, exposure_match) if need_fusion else 0)
@@ -373,7 +373,7 @@ class StackLoadWorker(_BaseWorker):
     preparing = pyqtSignal()
 
     def __init__(self, loader, folder=None, video=None, filepaths=None, scale=1.0,
-                 thread_count: int = 0, resource_preference: str = "balanced", exclude_paths=(),
+                 thread_count: int = 0, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT, exclude_paths=(),
                  linear_raw=False, expected_metadata=None, filter_append_paths=None, *, demo=False):
         super().__init__()
         self.loader, self.folder, self.video, self.filepaths = loader, folder, video, filepaths
@@ -513,7 +513,7 @@ class RenderWorker(_BaseWorker):
                  reg_downscale_width=None, thread_count=DEFAULT_THREAD_COUNT, ai_batch_size=2,
                  roi_rect=None, roi_mode='crop', roi_base_index=0, use_gpu=True, base_frame='none',
                  sort_mode='asc', exposure_match=False, exposure_reference_index=None, exposure_match_rgb=False,
-                 disk_cache=None, resource_preference='balanced', preview=False, sharpen_output=False,
+                 disk_cache=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, preview=False, sharpen_output=False,
                  sharpen_strength=DEFAULT_SHARPEN_STRENGTH, defect_mask_path='', sensor_denoise=False,
                  auto_defect_repair=False, roi_preprocessed=False, roi_defect_repair=None, aligned_defect_repair=None,
                  load_scale_factor=1.0, source_paths=None, collect_alignment_report=False, prepared_cache=None,

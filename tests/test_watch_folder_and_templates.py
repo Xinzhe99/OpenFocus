@@ -838,8 +838,9 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
         assert seen['registration']['parameters'] == {'interpolation': 'linear'}
         assert seen['registration']['downscale_width'] == 512
         assert seen['registration']['brightness_reference'] == 'last'
+        from constants import RESOURCE_PREFERENCE_DEFAULT
         assert seen['fusion'] == {
-            'algorithm': 'dct', 'use_gpu': False, 'resource_preference': 'balanced',
+            'algorithm': 'dct', 'use_gpu': False, 'resource_preference': RESOURCE_PREFERENCE_DEFAULT,
             'fusion_parameters': {'kernel_size': 25}, 'base_frame': 'last', 'sort_mode': 'desc',
             'exposure_match': True, 'exposure_reference_index': 1, 'exposure_match_rgb': True,
             'tile_enabled': True,

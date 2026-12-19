@@ -10,7 +10,7 @@ from typing import Any, List, Optional, Tuple, Union
 
 import numpy as np
 
-from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, RESOURCE_PREFERENCE_DEFAULT
 from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
 from core.algorithm_adapters import _stack_footprint_exceeds
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
@@ -161,7 +161,7 @@ class MultiFocusFusion:
     def __init__(self, algorithm: str = FUSION_DEFAULT, use_gpu: bool = True, tile_enabled: bool = True,
                  tile_block_size: int = TILE_BLOCK_SIZE, tile_overlap: int = TILE_OVERLAP,
                  tile_threshold: int = TILE_THRESHOLD, ai_batch_size: int = 2, base_frame: str = "none",
-                 sort_mode: str = "asc", exposure_match: bool = True, resource_preference: str = "balanced",
+                 sort_mode: str = "asc", exposure_match: bool = True, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT,
                  fusion_parameters=None, *, exposure_reference_index: int | None = None, exposure_match_rgb: bool = False):
         self._ensure_supported_algorithm(algorithm)
         self.algorithm, self.use_gpu = algorithm, bool(use_gpu)
@@ -178,7 +178,7 @@ class MultiFocusFusion:
         self.exposure_match_rgb, self.deferred_alignment_seconds = bool(exposure_match_rgb), 0.0
         self.retain_aligned_pixels = self.retain_preparation = False
         from core.resource_policy import PREFERENCES
-        self.resource_preference = resource_preference if resource_preference in PREFERENCES else "balanced"
+        self.resource_preference = resource_preference if resource_preference in PREFERENCES else RESOURCE_PREFERENCE_DEFAULT
         self._validate_environment()
 
     def _ensure_supported_algorithm(self, algorithm: str) -> None:

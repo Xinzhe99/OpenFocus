@@ -5,6 +5,7 @@ measure (core.depth_map), previews it colorized, and exports visualizations,
 frame indices, or an image assembled from the selected source frames. Custom
 color schemes are interpolated from user color stops and persisted in QSettings.
 """
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import hashlib
 import json
 import os
@@ -15,10 +16,9 @@ import numpy as np
 from PyQt6.QtCore import QLocale, QPointF, QRectF, QSignalBlocker, QSize, QThread, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (
-    QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout,
-    QFrame, QGridLayout, QGroupBox, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QScrollArea, QSizePolicy,
-    QSlider, QTabWidget, QToolButton, QWidget,
+    QCheckBox, QColorDialog, QComboBox, QDialog, QDoubleSpinBox, QFormLayout, QFrame, QGridLayout,
+    QGroupBox, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QScrollArea,
+    QSizePolicy, QSlider, QTabWidget, QToolButton, QWidget,
 )
 
 from controllers.output_manager import workspace_fusions
@@ -393,7 +393,7 @@ class DepthWorker(QThread):
             progress_callback=lambda i, n: self.progress.emit(i, n),
             should_cancel=lambda: self._cancelled,
             thread_count=self.registration_settings.get("thread_count", 0),
-            resource_preference=self.registration_settings.get("resource_preference", "balanced"),
+            resource_preference=self.registration_settings.get("resource_preference", RESOURCE_PREFERENCE_DEFAULT),
         )
 
     def _run_admitted(self):
@@ -451,7 +451,7 @@ class DepthWorker(QThread):
             snapshots = materialize_frames(
                 frames, should_cancel=lambda: self._cancelled,
                 thread_count=self.registration_settings.get("thread_count", 0),
-                resource_preference=self.registration_settings.get("resource_preference", "balanced"),
+                resource_preference=self.registration_settings.get("resource_preference", RESOURCE_PREFERENCE_DEFAULT),
             )
             if len(snapshots) != len(frames) or not snapshots:
                 raise ValueError("Depth input frames are incomplete")
@@ -1521,7 +1521,7 @@ class DepthMapDialog(QDialog):
         self._use_gpu = bool(getattr(win, "use_gpu", False))
         self._registration_settings = {
             "thread_count": int(getattr(win, "thread_count", 4)),
-            "resource_preference": getattr(win, "resource_preference", "balanced"),
+            "resource_preference": getattr(win, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
             "use_gpu": self._use_gpu,
             "reg_downscale_width": int(getattr(win, "reg_downscale_width", 1024)),
             "exposure_match": bool(getattr(win, "exposure_match", False)),

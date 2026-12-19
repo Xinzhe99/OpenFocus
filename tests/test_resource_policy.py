@@ -190,7 +190,8 @@ def test_plan_execution_reserves_overrides_and_working_sets():
     with pytest.raises(policy.ResourceLimitError):
         policy.plan_execution(_workload(), _snapshot(), ram_budget_override=499)
 
-    assert policy.plan_execution(_workload(), _snapshot(), user_threads=0).workers == 6
+    assert policy.plan_execution(_workload(), _snapshot(), user_threads=0).workers == 8
+    assert policy.plan_execution(_workload(), _snapshot(), preference=policy.PREFERENCE_BALANCED, user_threads=0).workers == 6
     capped = policy.plan_execution(_workload(), _snapshot(), user_threads=3, user_batch=2)
     assert (capped.workers, capped.native_threads) == (2, 1)
     native = policy.plan_execution(_workload(parallel_layer="native"), _snapshot(), user_threads=3, user_batch=8)

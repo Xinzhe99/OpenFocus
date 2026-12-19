@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from copy import deepcopy
-from constants import DEFAULT_THREAD_COUNT
+from constants import DEFAULT_THREAD_COUNT, RESOURCE_PREFERENCE_DEFAULT
 from core.algorithms import alignment_steps, desktop_registration_parameters
 from core.frame_storage import scratch_directory
 from core.registration import ImageRegistration
@@ -65,7 +65,7 @@ class ROIAlignmentWorker(_BaseWorker):
     error_signal = pyqtSignal(str)
 
     def __init__(self, raw_images, reg_downscale_width=None, thread_count: int = DEFAULT_THREAD_COUNT,
-                 resource_preference="balanced", alignment="ecc", registration_parameters=None,
+                 resource_preference=RESOURCE_PREFERENCE_DEFAULT, alignment="ecc", registration_parameters=None,
                  exposure_match=True, reverse_registration=False, use_gpu=True,
                  alignment_roi=None, *, auto_defect_repair=False):
         super().__init__()

@@ -23,7 +23,7 @@ def settings_window(qapp):
         window._fusion_parameters_by_method.get(method, {}))
     window.set_fusion_parameters = lambda method, values: window._fusion_parameters_by_method.__setitem__(
         method, dict(values))
-    window.resource_preference = "balanced"
+    window.resource_preference = "maximum"
     window.restore_last_stack = False
     window.ask_load_scale = True
     window.saved = []
@@ -536,20 +536,22 @@ def test_beta_preference_rolls_back_if_settings_save_fails(settings_window):
 
 
 def test_resource_mode_is_a_visible_draft(settings_window):
-    """Resource mode commits like every other field and defaults to balanced."""
+    """Resource mode commits like every other field and defaults to maximum."""
+    from constants import RESOURCE_PREFERENCE_DEFAULT
     from dialogs.advanced_settings import AdvancedSettingsDialog
     dialog = AdvancedSettingsDialog(settings_window)
-    assert dialog.combo_resources.currentData() == "balanced"
+    assert dialog.combo_resources.itemData(0) == RESOURCE_PREFERENCE_DEFAULT
+    assert dialog.combo_resources.currentData() == RESOURCE_PREFERENCE_DEFAULT
     dialog.combo_resources.setCurrentIndex(
         dialog.combo_resources.findData("responsive"))
     dialog.reject()
-    assert settings_window.resource_preference == "balanced"
+    assert settings_window.resource_preference == RESOURCE_PREFERENCE_DEFAULT
 
     dialog = AdvancedSettingsDialog(settings_window)
     dialog.combo_resources.setCurrentIndex(
-        dialog.combo_resources.findData("maximum"))
+        dialog.combo_resources.findData("balanced"))
     dialog._apply()
-    assert settings_window.resource_preference == "maximum"
+    assert settings_window.resource_preference == "balanced"
     dialog.deleteLater()
 
 

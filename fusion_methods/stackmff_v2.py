@@ -6,7 +6,7 @@ over the padded inference, then the nearest source frame is sampled.
 
 import numpy as np
 
-from constants import TILE_OVERLAP
+from constants import TILE_OVERLAP, RESOURCE_PREFERENCE_DEFAULT
 from fusion_methods import neural_common as common
 from utils.image_utils import apply_exposure_gain, fuse_output_dtype
 
@@ -26,7 +26,7 @@ _V2_SCATTER_KERNELS = {
 }
 
 
-def _prepare_inference(frames, model_path, use_gpu, thread_count=None, resource_preference='balanced',
+def _prepare_inference(frames, model_path, use_gpu, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                        execution_plan=None, result_count=1, fixed_bytes=0, height=None, width=None,
                        device=None):
     """Admit the retrained model and its attention workspace."""
@@ -215,7 +215,7 @@ def _sample(frames, index, should_cancel=None, *, dtype=np.float32, round_uint8=
 
 
 def infer(frames, model_path, use_gpu, should_cancel=None, execution_plan=None,
-          thread_count=None, resource_preference='balanced'):
+          thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT):
     """Return (fused pixels, depth 0-1, index 0..N-1) for one whole tile."""
     with common.neural_lease(execution_plan, should_cancel):
         return _infer_under_lease(frames, model_path, use_gpu, should_cancel,
@@ -223,7 +223,7 @@ def infer(frames, model_path, use_gpu, should_cancel=None, execution_plan=None,
 
 
 def _infer_under_lease(frames, model_path, use_gpu, should_cancel=None, execution_plan=None,
-                       thread_count=None, resource_preference='balanced'):
+                       thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT):
     common.cancel(should_cancel)
     out_dtype = np.float32 if any(f.dtype == np.uint16 for f in frames) else fuse_output_dtype(frames)
     model, device, plan = _prepare_inference(
@@ -235,7 +235,7 @@ def _infer_under_lease(frames, model_path, use_gpu, should_cancel=None, executio
 
 
 def stackmffv2_impl(input_source, img_resize, model_path, use_gpu, should_cancel=None,
-                    progress_callback=None, thread_count=None, resource_preference='balanced',
+                    progress_callback=None, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                     execution_plan=None, tile_size=None, tile_overlap=TILE_OVERLAP,
                     exposure_gains=None, source_all_uint8=None, focus_callback=None,
                     tile_grid_callback=None, **kwargs):
@@ -263,7 +263,7 @@ def stackmffv2_impl(input_source, img_resize, model_path, use_gpu, should_cancel
 
 
 def depth_positions(images, model_path, use_gpu, should_cancel=None, execution_plan=None,
-                    thread_count=None, resource_preference='balanced', tile_size=None,
+                    thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, tile_size=None,
                     tile_overlap=TILE_OVERLAP, progress_callback=None):
     """Sampled layer positions, with adaptive whole-stack spatial tiling."""
     with common.neural_lease(execution_plan, should_cancel):
@@ -274,7 +274,7 @@ def depth_positions(images, model_path, use_gpu, should_cancel=None, execution_p
 
 def _depth_positions_under_lease(images, model_path, use_gpu, should_cancel=None,
                                  execution_plan=None, thread_count=None,
-                                 resource_preference='balanced', tile_size=None,
+                                 resource_preference=RESOURCE_PREFERENCE_DEFAULT, tile_size=None,
                                  tile_overlap=TILE_OVERLAP, progress_callback=None):
     from core.resource_policy import ResourceLimitError
     from fusion_methods.stackmff_v2_tiled import _Source, _tiled_depth_under_lease

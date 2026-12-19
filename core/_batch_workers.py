@@ -11,7 +11,7 @@ from core.frame_storage import scratch_directory
 from core.fusion_diagnostics import log_effective_fusion
 from core.registration import RegistrationCancelled
 from core.registration_errors import RejectedAlignmentFrame
-from core.resource_policy import heavy_job, require_memory
+from core.resource_policy import heavy_job, require_memory, PREFERENCE_DEFAULT
 from core.storage_preflight import open_render_scope
 from core.transparency import restore_transparent_canvas
 from locales import trans
@@ -64,7 +64,7 @@ class BatchImportWorker(_BaseWorker):
     stack_loaded = pyqtSignal(str, object, str)
 
     def __init__(self, mode: str, folder_paths=None, folder_path=None, scale_factor: float = 1.0,
-                 sort_by: str = 'filename', thread_count: int = 0, resource_preference: str = "balanced",
+                 sort_by: str = 'filename', thread_count: int = 0, resource_preference: str = PREFERENCE_DEFAULT,
                  parent=None, exclude_paths=()):
         super().__init__(parent)
         self.mode, self.folder_paths, self.folder_path = mode, list(folder_paths or []), folder_path
@@ -232,7 +232,7 @@ class BatchWorker(_BaseWorker):
                  tile_enabled=None, tile_block_size=None, tile_overlap=None, tile_threshold=None, thread_count: int = 0,
                  ai_batch_size: int = 2, import_mode="multiple_folders", split_method=None, split_param=None,
                  single_folder_images_with_times=None, use_gpu: bool = True, exposure_match: bool = True,
-                 resource_preference="balanced", runtime_settings=None, registration_parameters=None, *,
+                 resource_preference=PREFERENCE_DEFAULT, runtime_settings=None, registration_parameters=None, *,
                  retry_tasks=None, previous_artifacts=()):
         super().__init__()
         self.resource_preference, self.output_type, self.output_path = resource_preference, output_type, output_path
@@ -536,7 +536,7 @@ class BatchWorker(_BaseWorker):
 
     def _load_linear_raw_checked(self, raw_paths, scale):
         self.image_loader.should_cancel = lambda: self.is_cancelled
-        ok, msg, images, names = self.image_loader.load_linear_raw_stack(raw_paths, scale_factor=scale, thread_count=self.thread_count, resource_preference=getattr(self, 'resource_preference', 'balanced'))
+        ok, msg, images, names = self.image_loader.load_linear_raw_stack(raw_paths, scale_factor=scale, thread_count=self.thread_count, resource_preference=getattr(self, 'resource_preference', PREFERENCE_DEFAULT))
         self._folder_load_outcome = getattr(self.image_loader, 'last_load_outcome', None)
         self._raise_if_cancelled()
         if not ok or not images or getattr(self.image_loader, 'linear_dng_metadata', None) is None:
@@ -736,7 +736,7 @@ class BatchWorker(_BaseWorker):
             images, filenames = self._load_linear_raw_checked(source_paths, scale)
         else:
             self._linear_dng_metadata = None
-            success, message, images, filenames = self.image_loader.load_from_folder(folder_path, scale_factor=scale, thread_count=self.thread_count, resource_preference=getattr(self, 'resource_preference', 'balanced'), exclude_paths=self._excluded_frame_paths)
+            success, message, images, filenames = self.image_loader.load_from_folder(folder_path, scale_factor=scale, thread_count=self.thread_count, resource_preference=getattr(self, 'resource_preference', PREFERENCE_DEFAULT), exclude_paths=self._excluded_frame_paths)
             self._raise_if_cancelled()
             self._folder_load_outcome = getattr(self.image_loader, 'last_load_outcome', None)
             if getattr(self.image_loader, 'failed_count', 0) or not success or not images:

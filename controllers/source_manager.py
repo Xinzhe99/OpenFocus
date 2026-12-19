@@ -1,3 +1,4 @@
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from functools import partial
@@ -9,8 +10,7 @@ from typing import Any
 from PyQt6.QtCore import QEvent, QItemSelection, QItemSelectionModel, QObject, QPoint, QThread, QTimer, Qt
 from PyQt6.QtGui import QAction, QDragEnterEvent, QDropEvent, QFont, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
-    QAbstractSpinBox,
-    QApplication,
+    QAbstractSpinBox, QApplication,
     QDialog,
     QLabel,
     QLineEdit,
@@ -784,7 +784,7 @@ class SourceManager(QObject):
             thread_count=getattr(window, "thread_count", 0),
             exclude_paths=([window.defect_mask_path] if not demo and prepare_options is None
                            and getattr(window, "defect_mask_path", "") else []),
-            resource_preference=getattr(window, "resource_preference", "balanced"),
+            resource_preference=getattr(window, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
             linear_raw=linear_raw,
             expected_metadata=current_metadata if append and window.raw_images else None,
             **worker_options,

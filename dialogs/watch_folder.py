@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem, QWidget,
 )
 
-from constants import AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from constants import AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, RESOURCE_PREFERENCE_DEFAULT
 from controllers.render_manager import _base_frame
 from core.algorithms import FUSION_DEFAULT, fusion_algorithms, get_fusion
 from core.capture_review import CaptureReport, compile_step_pattern
@@ -389,7 +389,7 @@ class WatchFolderDialog(QDialog):
             play_sound=bool(getattr(w, "render_complete_sound", False)),
             ledger_path=os.path.join(output_dir, ".openfocus_watch_ledger.json") if output_dir else None,
             thread_count=int(getattr(w, "thread_count", 0) or 0),
-            resource_preference=str(getattr(w, "resource_preference", "balanced") or "balanced"),
+            resource_preference=str(getattr(w, "resource_preference", RESOURCE_PREFERENCE_DEFAULT) or RESOURCE_PREFERENCE_DEFAULT),
             use_gpu=bool(getattr(w, "use_gpu", True)),
             capture_step_pattern=self.step_pattern_edit.text().strip(),
             fusion_parameters=dict(fusion_params(fusion_method)) if callable(fusion_params) else {},

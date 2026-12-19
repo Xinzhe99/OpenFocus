@@ -1,4 +1,5 @@
 """Registration and fusion execution for stills and grouped folders."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import argparse
 import os
 import time
@@ -43,7 +44,7 @@ def _fuse_stack_admitted(images, args):
         frames, alignment_steps=len(alignment_steps(getattr(args, 'align', 'none'))),
         exposure_match=bool(getattr(args, 'exposure_match', True)), deferred=spec.streaming_sources)
     from core.resource_policy import log_render_resources
-    log_render_resources('start', getattr(args, "resource_preference", "balanced"))
+    log_render_resources('start', getattr(args, "resource_preference", RESOURCE_PREFERENCE_DEFAULT))
     try:
         with render_scope(frames, mandatory_bytes=mandatory, reuse_only=reuse_only,
                           should_cancel=getattr(args, '_should_cancel', None)), \
@@ -142,7 +143,7 @@ def _fuse_stack_admitted_body(images, args):
         )
         with performance_profile.current().stage('registration', resources=True):
             images = reg.process(images, output_path=None, thread_count=args.threads,
-                                 resource_preference=getattr(args, "resource_preference", "balanced"),
+                                 resource_preference=getattr(args, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
                                  should_cancel=should_cancel)
         facade()._say(f"Registration ({args.align}) done in {time.time() - t0:.1f}s")
     video_frames = images if getattr(args, "video_source", None) == "rendered" else None
@@ -159,7 +160,7 @@ def _fuse_stack_admitted_body(images, args):
     spec = get_fusion(args.method)
     fusion_kwargs = dict(
         algorithm=args.method, use_gpu=not args.cpu, fusion_parameters=args._fusion_parameters,
-        resource_preference=getattr(args, "resource_preference", "balanced"),
+        resource_preference=getattr(args, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
         base_frame=getattr(args, "base_frame", "none"), sort_mode=fusion_order,
         exposure_match=getattr(args, "exposure_match", True), exposure_reference_index=reference_index,
         exposure_match_rgb=getattr(args, "exposure_match_rgb", False), ai_batch_size=args.batch_size,
@@ -221,7 +222,7 @@ def _fuse_stack_admitted_body(images, args):
         profile.set(
             'render', algorithm=args.method, mode=args._fusion_parameters.get('mode'), frames=len(images),
             source_dtype=str(images[0].dtype) if len(images) else None, output_shape=list(fused.shape),
-            device=info['device'], resource_preference=getattr(args, "resource_preference", "balanced"),
+            device=info['device'], resource_preference=getattr(args, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
             use_gpu_requested=not args.cpu, tile_block_size=fusion.tile_block_size,
             tile_overlap=fusion.tile_overlap, tile_enabled=fusion.tile_enabled,
         )

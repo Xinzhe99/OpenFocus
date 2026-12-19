@@ -21,7 +21,7 @@ from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (QApplication, QColorDialog, QFileDialog,
                              QLineEdit, QMenu)
 
-from constants import TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, app_display_version
+from constants import TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, app_display_version, RESOURCE_PREFERENCE_DEFAULT
 from core.control.color_dialogs import (install_non_native_color_dialogs,
                                         uninstall_non_native_color_dialogs)
 from core.control.protocol import (
@@ -843,7 +843,7 @@ class ControlServer(QObject):
                 "tile_overlap": int(getattr(window, "tile_overlap", TILE_OVERLAP)),
                 "tile_threshold": int(getattr(window, "tile_threshold", TILE_THRESHOLD)),
                 "ai_batch_size": int(getattr(window, "ai_batch_size", 2)),
-                "resource_preference": getattr(window, "resource_preference", "balanced"),
+                "resource_preference": getattr(window, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
                 "reg_downscale_width": int(getattr(window, "reg_downscale_width", 1024)),
                 "storage_directory": getattr(window, "storage_directory", "") or "",
                 "profile_performance": bool(getattr(window, "profile_performance", False)),

@@ -10,10 +10,9 @@ from PyQt6 import sip
 from PyQt6.QtCore import QObject, QRectF, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QProgressBar, QWidget
 
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from controllers._manager_common import exec_message_box, record_feature, refresh_wipe, retire_qthread
-from core.algorithms import (
-    CROP_ONLY_ALIGNMENT, alignment_steps, default_base_frame, fusion_algorithms, get_fusion, get_registration,
-)
+from core.algorithms import CROP_ONLY_ALIGNMENT, alignment_steps, default_base_frame, fusion_algorithms, get_fusion, get_registration
 from core.display_profiles import display_profile_for
 from core.experimental import alignment_is_locked
 from locales import trans
@@ -1816,7 +1815,7 @@ class RenderManager:
             self._render_context["live_source_rows"] = tuple(reversed(included_idx) if processing["stack_reverse_order"] else included_idx)
 
         worker_kwargs = {k: processing[k] for k in ("base_frame", "exposure_match", "exposure_reference_index", "exposure_match_rgb", "sharpen_output", "sharpen_strength")}
-        for key, default in (("tile_block_size", None), ("tile_overlap", None), ("tile_threshold", None), ("thread_count", 0), ("resource_preference", "balanced"), ("ai_batch_size", 2), ("use_gpu", True)):
+        for key, default in (("tile_block_size", None), ("tile_overlap", None), ("tile_threshold", None), ("thread_count", 0), ("resource_preference", RESOURCE_PREFERENCE_DEFAULT), ("ai_batch_size", 2), ("use_gpu", True)):
             worker_kwargs[key] = setting(key, default)
         worker_cls = globals().get("RenderProcessWorker") or __getattr__("RenderProcessWorker")
         self.worker = worker_cls(

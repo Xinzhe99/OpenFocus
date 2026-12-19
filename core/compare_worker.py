@@ -1,4 +1,5 @@
 """Cooperative alignment and comparison renders, independent of dialog state."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from collections import OrderedDict
 from contextlib import nullcontext
 from copy import deepcopy
@@ -73,7 +74,7 @@ def align_frames(images, alignment, shared, should_cancel, reverse_registration=
         frames = _registration_process(
             ImageRegistration(**settings), frames, reverse_registration, output_path=None,
             thread_count=max(0, int(shared.get("thread_count", 0))),
-            resource_preference=shared.get("resource_preference", "balanced"), should_cancel=should_cancel)
+            resource_preference=shared.get("resource_preference", RESOURCE_PREFERENCE_DEFAULT), should_cancel=should_cancel)
     if reverse_registration:
         frames = list(reversed(frames))
     if should_cancel():
@@ -299,7 +300,7 @@ class PreviewWorker(_CancellableWorker):
         constructor = {
             'algorithm': method, 'fusion_parameters': resolve_fusion_parameters(method, own),
             'use_gpu': bool(shared.get('use_gpu', True)),
-            'resource_preference': shared.get('resource_preference', 'balanced'),
+            'resource_preference': shared.get('resource_preference', RESOURCE_PREFERENCE_DEFAULT),
             'tile_enabled': False if method in ('openfocus_a', 'openfocus_b', 'openfocus_c') else bool(shared.get('tile_enabled', True)),
             'ai_batch_size': int(shared.get('ai_batch_size', 2)), 'base_frame': options.get('base_frame', 'none'),
             'sort_mode': shared.get('sort_mode', 'asc'), 'exposure_match': bool(options.get('exposure_match', False)),

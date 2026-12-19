@@ -19,6 +19,7 @@ indices before it is blended into the global accumulator.
 """
 from __future__ import annotations
 
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import os
 
 import numpy as np
@@ -86,7 +87,7 @@ def _select_active(tile_probs: np.ndarray, count: int) -> tuple[int, ...]:
 
 
 def select_tile_active_frames(frames, tiles, model_path, use_gpu, mode='soft', should_cancel=None,
-                              thread_count=None, resource_preference='balanced', *, preview_probs=None):
+                              thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, *, preview_probs=None):
     """Return one ordered original-frame-index tuple per tile, or ``None`` when the gate fails."""
     from core.registration import _check_cancel
     count = len(frames)
@@ -138,7 +139,7 @@ def fuse_tiled_stackmffv4_sparse(self, imgs, img_dir, height, width, channels, b
     exposure_gains = kwargs.pop('exposure_gains', None)
     thread_count = kwargs.pop('thread_count', None)
     focus_callback = kwargs.pop('focus_callback', None)
-    resource_preference = kwargs.get('resource_preference', 'balanced')
+    resource_preference = kwargs.get('resource_preference', RESOURCE_PREFERENCE_DEFAULT)
 
     def _fallback():
         return self._fuse_tiled_neural(imgs, img_dir, height, width, channels, requested_block, overlap,

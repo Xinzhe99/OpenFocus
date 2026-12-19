@@ -3,6 +3,8 @@ from math import ceil
 
 import numpy as np
 
+from constants import RESOURCE_PREFERENCE_DEFAULT
+
 DEPTH_KERNEL_STARTUP_BYTES = 256 * 1024 * 1024
 _V4_WHOLEFRAME_MAX_EDGE = 16384
 
@@ -319,7 +321,7 @@ def depth_stackmffv2(images, progress_callback=None, should_cancel=None, **param
         images, progress_callback, should_cancel,
         model_path=parameters.get('model_path'), use_gpu=parameters.get('use_gpu', True),
         execution_plan=parameters.get('execution_plan'), thread_count=parameters.get('thread_count'),
-        resource_preference=parameters.get('resource_preference', 'balanced'))
+        resource_preference=parameters.get('resource_preference', RESOURCE_PREFERENCE_DEFAULT))
 
 
 def depth_openfocus_b(images, progress_callback=None, should_cancel=None, **parameters):
