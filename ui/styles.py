@@ -345,6 +345,14 @@ def _add_label_dialog_qss(theme: str, font_size=FONT["body"]) -> str:
         *_surface_button_rules("QDialog QPushButton", t, r["sm"], f"{s['xs'] + 2}px {s['lg']}px", extra="min-height: 26px;", include_pressed=False, include_disabled=False),
         ("QDialog QPushButton#previewNavButton", "padding: 0px; min-width: 30px; font-weight: bold;"),
         ("QDialog QCheckBox", f"color: {t['text']}; spacing: {s['sm']}px;"),
+        ("QFrame#labelPreviewCanvas", f"background: {t['canvas']}; border: 1px solid {t['border']}; border-radius: {r['sm']}px;"),
+        ("QLabel#mutedLabel", f"color: {t['textMuted']};"),
+        ("QLabel#labelError", f"color: {t['danger']};"),
+        ("QPushButton:checked", f"background: {t['accentSoft']}; color: {t['accentSoftText']};"),
+        ("QPushButton#primaryButton:enabled", f"background: {t['accent']}; color: {t['textOnAccent']};"),
+        ("QPushButton#primaryButton:enabled:hover", f"background: {t['accentHover']};"),
+        ("QPushButton:focus", f"border-color: {t['borderFocus']};"),
+        ("QPushButton:disabled", f"background: {t['controlDisabled']}; color: {t['textFaint']};"),
     ])
 
 
@@ -478,3 +486,182 @@ def widget_theme(widget) -> str:
             return theme
         widget = widget.parentWidget()
     return CURRENT_THEME
+
+
+def community_dialog_qss(theme: str) -> str:
+    c, f = palette(theme), ui_font_sizes(CURRENT_FONT_SIZE)
+    return _rules([
+        ("QDialog#communityDialog, QWidget#communityContent, QScrollArea#communityScroll", f"background: {c['bg']};"),
+        ("QFrame#communityCard", f"background: {c['surface']}; border: 1px solid {c['border']}; border-radius: {RADIUS['lg']}px;"),
+        ("QLabel#communityTitle", f"font-size: {f['display']}pt; font-weight: {WEIGHT['bold']}; color: {c['text']};"),
+        ("QLabel#communitySection", f"font-size: {f['subtitle']}pt; font-weight: {WEIGHT['semibold']}; color: {c['text']};"),
+        ("QLabel#communityMuted", f"color: {c['textMuted']};"),
+        ("QLabel#communityAccent", f"color: {c['accentSoftText']};"),
+        ("QLabel#communityLink", "border: 1px solid transparent;"),
+        ("QLabel#communityLink:focus", f"border-color: {c['borderFocus']}; border-radius: {RADIUS['xs']}px;"),
+        ('QLabel[qrCanvas="true"]', "background: white;"),
+        ("QListWidget#communityNames", "background: transparent; border: none;"),
+        ("QListWidget#communityNames::item", f"padding: {SPACE['sm']}px; border-radius: {RADIUS['sm']}px; background: {c['surfaceSunken']}; color: {c['text']};"),
+        ("QListWidget#communityNames::item:selected", f"background: {c['accentSoft']}; color: {c['accentSoftText']};"),
+    ])
+
+
+def account_dialog_qss(theme: str) -> str:
+    c, f = palette(theme), ui_font_sizes(CURRENT_FONT_SIZE)
+    return _rules([
+        ("QDialog#accountDialog", f"background: {c['bg']};"),
+        ("QFrame#accountCard", f"background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 18px;"),
+        ("QLabel#accountHeading", f"color: {c['text']}; font-size: {f['display']}pt; font-weight: 700;"),
+        ("QLabel#accountSubtitle, QLabel#accountSeparator", f"color: {c['textMuted']}; font-size: {f['body']}pt;"),
+        ("QLabel#accountAgreement, QLabel#accountStatus", f"color: {c['textMuted']};"),
+        ("QCheckBox#accountConsent::indicator", f"width: 16px; height: 16px; border: 2px solid {c['textMuted']}; border-radius: 4px; background: {c['controlBg']};"),
+        ("QCheckBox#accountConsent::indicator:checked", f'background: {c["accent"]}; border-color: {c["accent"]}; image: url("{_ASSETS["check_white"]}");'),
+        ("QPushButton#accountSocial", f"background: {c['surfaceHover']}; color: {c['text']}; border: 0; border-radius: 10px; min-height: 36px; font-weight: 600;"),
+        ("QPushButton#accountSocial:hover", f"background: {c['surfaceActive']};"),
+        ("QPushButton#accountEmail, QPushButton#primaryButton", f"background: {c['accent']}; color: {c['textOnAccent']}; border: 0; border-radius: 10px; min-height: 36px; font-weight: 600;"),
+        ("QPushButton#accountEmail:hover, QPushButton#primaryButton:hover", f"background: {c['accentHover']};"),
+        ("QPushButton#accountClose", f"background: transparent; color: {c['textMuted']}; border: 0; padding: 4px;"),
+        ("QPushButton#accountClose:hover", f"color: {c['accent']};"),
+        ("QPushButton#accountSocial:disabled, QPushButton#accountEmail:disabled, QPushButton#primaryButton:disabled", f"background: {c['controlDisabled']}; color: {c['textFaint']};"),
+        ("QLineEdit#accountEmailInput", f"background: {c['controlBg']}; color: {c['text']}; border: 1px solid {c['controlBorder']}; border-radius: 10px; padding: 0 14px; min-height: 36px;"),
+        ("QLineEdit#accountEmailInput:focus", f"border: 1px solid {c['accent']};"),
+    ])
+
+
+def render_substacks_qss(theme: str) -> str:
+    t, f = palette(theme), ui_font_sizes(CURRENT_FONT_SIZE)
+    return _rules([
+        ("QDialog#renderSubstacksDialog", f"background-color: {t['bg']}; color: {t['text']};"),
+        ("QLabel#substackDialogTitle", f"color: {t['text']}; font-size: {f['title']}pt; font-weight: {WEIGHT['semibold']};"),
+        ("QFrame#substackDivider", f"color: {t['border']}; background-color: {t['border']}; max-height: 1px; margin: {SPACE['xs']}px 0;"),
+        ("QLabel#substackSummaryPill", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px; padding: {SPACE['xs']}px {SPACE['sm']}px; font-weight: {WEIGHT['medium']};"),
+        ("QListWidget#substackPreviewList", f"background-color: {t['surfaceSunken']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px; padding: {SPACE['xs']}px;"),
+        ("QListWidget#substackPreviewList::item", f"padding: {SPACE['xs']}px {SPACE['sm']}px; border-bottom: 1px solid {t['border']};"),
+    ])
+
+
+def watch_folder_qss(theme: str) -> str:
+    t, f = palette(theme), ui_font_sizes(CURRENT_FONT_SIZE)
+    return _rules([
+        ("QDialog#watchFolderDialog", f"background-color: {t['bg']}; color: {t['text']};"),
+        ("QDialog#watchFolderDialog QScrollArea#watchConfigScroll, QDialog#watchFolderDialog QWidget#watchConfigContent", "background: transparent; border: none;"),
+        ("QDialog#watchFolderDialog QLabel#watchTitleLabel", f"color: {t['text']}; font-size: {f['title']}pt; font-weight: {WEIGHT['semibold']}; background: transparent;"),
+        ("QDialog#watchFolderDialog QLabel#watchCountBadge", f"color: {t['textMuted']}; background-color: {t['surfaceSunken']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 4px 12px; font-weight: 500;"),
+        ("QLabel#watchStatusBadge", f"color: {t['textMuted']}; background-color: {t['surfaceActive']}; border: 1px solid {t['border']}; border-radius: 10px; padding: 4px 12px; font-weight: 600;"),
+        ('QLabel#watchStatusBadge[watchActive="true"]', f"color: {t['accentSoftText']}; background-color: {t['accentSoft']}; border: 1px solid {t['accent']};"),
+    ])
+
+
+def onboarding_coach_qss(theme: str) -> str:
+    t = palette(theme)
+    return _rules([
+        ("QFrame#onboardingCoachCard", f"background-color: {t['surface']}; border: 2px solid {t['accent']}; border-radius: {RADIUS['md']}px;"),
+        ("QLabel#onboardingStepBadge", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-radius: {RADIUS['sm']}px; padding: 2px 8px; font-weight: {WEIGHT['semibold']}; font-size: 8.5pt;"),
+        ("QLabel#onboardingTitle", f"color: {t['text']}; font-size: 11.5pt; font-weight: {WEIGHT['bold']};"),
+        ("QLabel#onboardingBody", f"color: {t['textMuted']}; font-size: 9.5pt;"),
+        ("QLabel#onboardingShortcuts", f"background-color: {t['surfaceSunken']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px; padding: 8px 10px; font-size: 8.5pt;"),
+        ("QLabel#onboardingHintPill", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-radius: {RADIUS['sm']}px; padding: 5px 8px; font-size: 8.5pt; font-weight: {WEIGHT['semibold']};"),
+        ('QLabel#onboardingHintPill[completed="true"]', f"background-color: {t['successSoft']}; color: {t['success']};"),
+        ("QPushButton#onboardingCloseBtn", f"background: transparent; color: {t['textMuted']}; border: none; border-radius: 11px; font-size: 12pt; font-weight: {WEIGHT['semibold']}; padding: 0; min-height: 22px;"),
+        ("QPushButton#onboardingCloseBtn:hover", f"background-color: {t['surfaceHover']}; color: {t['text']};"),
+        ("QPushButton#onboardingSkipBtn", f"background: transparent; color: {t['textMuted']}; border: none; padding: 4px 6px;"),
+        ("QPushButton#onboardingSkipBtn:hover", f"color: {t['text']};"),
+        ('QWidget[tourDot="active"]', f"background-color: {t['accent']}; border-radius: 3px; border: none;"),
+        ('QWidget[tourDot="complete"]', f"background-color: {t['success']}; border-radius: 3px; border: none;"),
+        ('QWidget[tourDot="pending"]', f"background-color: {t['borderStrong']}; border-radius: 3px; border: none;"),
+    ])
+
+
+def danmaku_popover_qss(theme: str) -> str:
+    p = palette(theme)
+    bg = rgba(p["surface"], 0.96 if theme == "light" else 0.94)
+    return _rules([
+        ("QFrame#danmaku_action_popover", f"background-color: {bg}; border: 1px solid {p['borderStrong']}; border-radius: {RADIUS['md']}px;"),
+        ("QLabel#danmakuPopoverPreview", f"color: {p['text']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['medium']}; background: transparent;"),
+        ("QLabel#danmakuPopoverOriginal, QLabel#danmakuReportTitle", f"color: {p['textMuted']}; font-size: {FONT['caption']}pt; background: transparent;"),
+        ("QScrollArea#danmakuReportPanel, QWidget#danmakuReportOptions", "background: transparent;"),
+        ("QPushButton", f"background-color: {p['surfaceHover']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px; padding: 3px 8px; font-size: {FONT['caption']}pt;"),
+        ("QPushButton:hover", f"background-color: {p['surfaceActive']};"),
+        ("QPushButton#btn_danmaku_upvote:checked", f"background-color: {p['accent']}; color: {p['textOnAccent']}; border-color: {p['accent']};"),
+        ("QPushButton#btn_danmaku_downvote:checked", f"background-color: {p['danger']}; color: {p['textOnAccent']}; border-color: {p['danger']};"),
+        ("QPushButton#danmakuPopoverClose", f"background: transparent; border: none; color: {p['textMuted']}; padding: 0;"),
+        ("QPushButton#danmakuPopoverClose:hover", f"color: {p['text']};"),
+    ])
+
+
+def danmaku_composer_qss(theme: str) -> str:
+    p = palette(theme)
+    bg = rgba(p["surface"], 0.96 if theme == "light" else 0.92)
+    return _rules([
+        ("QFrame#gallery_danmaku_composer", f"background-color: {bg}; border: 1px solid {p['borderStrong']}; border-radius: {RADIUS['md']}px;"),
+        ("QLineEdit#gallery_danmaku_input", f"background-color: {p['controlBg']}; color: {p['text']}; border: 1px solid {p['controlBorder']}; border-radius: {RADIUS['sm']}px; padding: 4px 8px; font-size: {FONT['body']}pt;"),
+        ("QLineEdit#gallery_danmaku_input:focus", f"border-color: {p['borderFocus']};"),
+        ("QLabel#danmakuCharCounter", f"color: {p['textMuted']}; font-size: {FONT['caption']}pt; background: transparent;"),
+        ("QLabel#danmakuCooldownLabel", f"color: {p['warning']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['semibold']}; background: transparent;"),
+        ("QPushButton#btn_danmaku_send", f"background-color: {p['accent']}; color: {p['textOnAccent']}; border: none; border-radius: {RADIUS['sm']}px; padding: 4px 10px; font-weight: {WEIGHT['semibold']};"),
+        ("QPushButton#btn_danmaku_send:disabled", f"background-color: {p['controlDisabled']}; color: {p['textFaint']};"),
+        ("QPushButton#btn_danmaku_cancel, QPushButton#btn_danmaku_all_comments", f"background-color: {p['surfaceHover']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px; padding: 4px 8px;"),
+    ])
+
+
+def gallery_comment_drawer_qss(theme: str) -> str:
+    p = palette(theme)
+    bg = rgba(p["surface"], 0.96 if theme == "light" else 0.94)
+    card_bg = rgba(p["surfaceHover"], 0.90 if theme == "light" else 0.85)
+    return _rules([
+        ("QFrame#gallery_comment_drawer", f"background-color: {bg}; border-left: 1px solid {p['borderStrong']}; border-radius: {RADIUS['md']}px;"),
+        ("QScrollArea#commentDrawerScroll, QScrollArea#commentDrawerScroll > QWidget > QWidget", "background: transparent;"),
+        ("QLabel#commentDrawerTitle", f"color: {p['text']}; font-size: {FONT['subtitle']}pt; font-weight: {WEIGHT['semibold']}; background: transparent;"),
+        ("QLabel#commentAuthor", f"color: {p['text']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['semibold']}; background: transparent;"),
+        ("QLabel#commentAuthorTag", f"background-color: {p['accentSoft']}; color: {p['accentSoftText']}; border-radius: {RADIUS['xs']}px; padding: 1px 5px; font-size: {FONT['caption']}pt;"),
+        ("QLabel#commentBody", f"color: {p['text']}; font-size: {FONT['body']}pt; background: transparent;"),
+        ("QLabel#commentEmpty", f"color: {p['textMuted']}; font-size: {FONT['body']}pt; background: transparent;"),
+        ("QFrame#commentCard, QFrame#replyCard", f"background-color: {card_bg}; border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px;"),
+        ("QPushButton", f"background: transparent; color: {p['textMuted']}; border: none; font-size: {FONT['caption']}pt; padding: 2px 4px;"),
+        ("QPushButton:hover", f"color: {p['text']};"),
+        ("QPushButton:checked", f"color: {p['accent']}; font-weight: {WEIGHT['semibold']};"),
+    ])
+
+
+def gallery_showcase_qss(theme: str) -> str:
+    p, is_light = palette(theme), theme == "light"
+    glass = rgba(p["surface"], 0.86) if is_light else rgba(p["bg"], 0.68)
+    glass_hover = rgba(p["surfaceHover"], 0.94) if is_light else rgba(p["surfaceActive"], 0.85)
+    slide_bg = rgba(p["surface"], 0.78) if is_light else rgba(p["bg"], 0.48)
+    slide_hover = rgba(p["surfaceHover"], 0.95) if is_light else rgba(p["surfaceActive"], 0.85)
+    accent, danger = p["accent"], p["danger"]
+    return _rules([
+        ("QLabel#gallery_source_badge", f"background-color: {glass}; color: {p['text']}; border: 1px solid {rgba(p['borderStrong'], 0.75 if is_light else 0.65)}; border-radius: {RADIUS['sm']}px; padding: 2px 8px; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['semibold']};"),
+        ("QFrame#gallery_meta_panel, QFrame#gallery_action_bar", f"background-color: {glass}; border: 1px solid {rgba(p['borderStrong'], 0.75 if is_light else 0.55)}; border-radius: {RADIUS['md']}px;"),
+        ("QPushButton#btn_gallery_author", f"background: transparent; color: {p['text']}; border: none; padding: 0; font-size: {FONT['subtitle']}pt; font-weight: {WEIGHT['semibold']};"),
+        ("QPushButton#btn_gallery_author:hover", f"color: {accent};"),
+        ("QLabel#gallery_openfocus_badge", f"background-color: {rgba(accent, 0.14 if is_light else 0.16)}; color: {p['accentSoftText']}; border: 1px solid {rgba(accent, 0.40)}; border-radius: {RADIUS['xs']}px; padding: 1px 5px; font-size: 8pt; font-weight: {WEIGHT['medium']};"),
+        ("QLabel#gallery_exif_summary", f"color: {p['textMuted']}; font-size: {FONT['caption']}pt; background: transparent;"),
+        ("QFrame#gallery_action_bar QPushButton", f"background: transparent; color: {p['text']}; border: 1px solid transparent; border-radius: {RADIUS['sm']}px; padding: 4px 8px; font-size: {FONT['body']}pt;"),
+        ("QFrame#gallery_action_bar QPushButton:hover", f"background-color: {glass_hover};"),
+        ("QPushButton#btn_gallery_prev_slide, QPushButton#btn_gallery_next_slide", f"background-color: {slide_bg}; color: {p['text']}; border: 1px solid {rgba(p['borderStrong'], 0.68 if is_light else 0.42)}; border-radius: 18px; padding: 0;"),
+        ("QPushButton#btn_gallery_prev_slide:hover, QPushButton#btn_gallery_next_slide:hover", f"background-color: {slide_hover}; border-color: {accent};"),
+        ("QPushButton#btn_gallery_like:checked", f"color: {danger}; font-weight: {WEIGHT['semibold']};"),
+    ])
+
+
+def gallery_showcase_window_qss(theme: str) -> str:
+    p, is_light = palette(theme), theme == "light"
+    glass = rgba(p["surface"], 0.86) if is_light else rgba(p["bg"], 0.72)
+    border_rule = f"1px solid {rgba(p['borderStrong'], 0.55)}" if is_light else "none"
+    hover_bg = rgba(p["surfaceHover"] if is_light else p["surfaceActive"], 0.92)
+    frame_border = rgba(p["borderStrong"], 0.70 if is_light else 0.50)
+    return _rules([
+        ("QWidget#gallery_showcase_window", f"background-color: {p['canvas']}; border: {border_rule};"),
+        ("QFrame#gallery_window_controls, QFrame#galleryFusionStatusBar", f"background-color: {glass}; border: 1px solid {frame_border}; border-radius: {RADIUS['md']}px;"),
+        ("QFrame#gallery_window_controls QPushButton", f"background: transparent; color: {p['textMuted']}; border: none; border-radius: {RADIUS['sm']}px; font-size: {FONT['body']}pt; padding: 0;"),
+        ("QFrame#gallery_window_controls QPushButton:hover", f"color: {p['text']}; background-color: {hover_bg};"),
+        ("QPushButton#btn_gallery_win_close:hover", f"color: {p['danger']}; background-color: {rgba(p['danger'], 0.20)};"),
+        ("QLabel#galleryFusionStatusLabel", f"color: {p['text']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['medium']}; background: transparent;"),
+        ("QProgressBar#galleryFusionProgress", f"background: {p['bg']}; border: none; border-radius: 3px;"),
+        ("QProgressBar#galleryFusionProgress::chunk", f"background: {p['accent']}; border-radius: 3px;"),
+        ("QPushButton#btn_gallery_return_workspace", f"background: transparent; color: {p['text']}; border: none; border-radius: {RADIUS['sm']}px; padding: 3px 10px; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['medium']};"),
+        ("QPushButton#btn_gallery_return_workspace:hover", f"color: {p['text']}; background-color: {hover_bg};"),
+        ('QPushButton#btn_gallery_return_workspace[primary="true"]', f"background-color: {p['accent']}; color: {p['textOnAccent']}; border: none; padding: 3px 12px; font-weight: {WEIGHT['semibold']};"),
+        ('QPushButton#btn_gallery_return_workspace[primary="true"]:hover', f"background-color: {p['accentHover']};"),
+    ])

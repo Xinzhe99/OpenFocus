@@ -2,7 +2,7 @@
   "file_line_budgets": {
     "controllers/export_manager.py": 1811,
     "controllers/gallery_controller.py": 1643,
-    "controllers/label_manager.py": 1775,
+    "controllers/label_manager.py": 1763,
     "controllers/output_manager.py": 2256,
     "controllers/render_manager.py": 2598,
     "controllers/source_manager.py": 2296,
@@ -17,7 +17,7 @@
     "core/image_loader.py": 1758,
     "core/live_preview.py": 1579,
     "core/multi_focus_fusion.py": 1766,
-    "core/openfocus_alignment.py": 2292,
+    "core/openfocus_alignment.py": 2291,
     "core/registration.py": 2763,
     "core/source_frames.py": 3040,
     "core/stack_video_export.py": 1317,
@@ -37,8 +37,8 @@
     "utils/image_utils.py": 1743,
     "utils/retouch.py": 1815,
     "utils/sensor_cleanup.py": 1326,
-    "widgets/danmaku_overlay.py": 1539,
-    "widgets/gallery_showcase.py": 1484,
+    "widgets/danmaku_overlay.py": 1519,
+    "widgets/gallery_showcase.py": 1439,
     "widgets/magnifier_label.py": 1351
   },
   "hardcoded_algorithm_ids": {},
@@ -75,18 +75,10 @@
     "utils/usage_analytics.py": 1
   },
   "inline_stylesheets": {
-    "controllers/label_manager.py": 2,
-    "dialogs/_community_layout.py": 2,
+    "controllers/label_manager.py": 1,
     "dialogs/about.py": 1,
-    "dialogs/account.py": 1,
     "dialogs/depthmap.py": 1,
-    "dialogs/font_size.py": 3,
-    "dialogs/render_substacks.py": 1,
-    "dialogs/watch_folder.py": 2,
-    "ui/image_panels.py": 1,
-    "ui/onboarding_tour.py": 1,
-    "widgets/danmaku_overlay.py": 2,
-    "widgets/gallery_showcase.py": 3
+    "dialogs/font_size.py": 3
   },
   "lock_serialized_decode": {},
   "prod_prints": {},

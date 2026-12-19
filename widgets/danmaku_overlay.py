@@ -29,7 +29,7 @@ from locales.gallery_i18n import (
 )
 from ui._qt_builders import configure_layout, make_button, make_hbox, make_vbox
 from utils.community_icons import community_icon, community_icon_color, draw_community_icon
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, rgba
+from utils.design_tokens import RADIUS, SPACE, palette
 from utils.frame_pixels import is_qobject_alive
 
 DANMAKU_POSITIONS: tuple[str, ...] = ("top", "middle", "bottom", "full")
@@ -369,21 +369,10 @@ class DanmakuActionPopover(QFrame):
             btn.setIconSize(QSize(12, 12))
 
     def apply_theme(self, theme: str) -> None:
+        from ui import styles
+
         self._theme = theme
-        p = palette(theme)
-        bg = rgba(p["surface"], 0.96 if theme == "light" else 0.94)
-        self.setStyleSheet(
-            f"QFrame#danmaku_action_popover {{ background-color: {bg}; border: 1px solid {p['borderStrong']}; border-radius: {RADIUS['md']}px; }}"
-            f" QLabel#danmakuPopoverPreview {{ color: {p['text']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['medium']}; background: transparent; }}"
-            f" QLabel#danmakuPopoverOriginal, QLabel#danmakuReportTitle {{ color: {p['textMuted']}; font-size: {FONT['caption']}pt; background: transparent; }}"
-            " QScrollArea#danmakuReportPanel, QWidget#danmakuReportOptions { background: transparent; }"
-            f" QPushButton {{ background-color: {p['surfaceHover']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px; padding: 3px 8px; font-size: {FONT['caption']}pt; }}"
-            f" QPushButton:hover {{ background-color: {p['surfaceActive']}; }}"
-            f" QPushButton#btn_danmaku_upvote:checked {{ background-color: {p['accent']}; color: {p['textOnAccent']}; border-color: {p['accent']}; }}"
-            f" QPushButton#btn_danmaku_downvote:checked {{ background-color: {p['danger']}; color: {p['textOnAccent']}; border-color: {p['danger']}; }}"
-            f" QPushButton#danmakuPopoverClose {{ background: transparent; border: none; color: {p['textMuted']}; padding: 0; }}"
-            f" QPushButton#danmakuPopoverClose:hover {{ color: {p['text']}; }}"
-        )
+        self.setStyleSheet(styles.danmaku_popover_qss(theme))
         self._sync_popover_icons()
 
     def retranslate(self) -> None:
@@ -614,19 +603,10 @@ class DanmakuComposerBar(QFrame):
         super().keyPressEvent(event)
 
     def apply_theme(self, theme: str) -> None:
+        from ui import styles
+
         self._theme = theme
-        p = palette(theme)
-        bg = rgba(p["surface"], 0.96 if theme == "light" else 0.92)
-        self.setStyleSheet(
-            f"QFrame#gallery_danmaku_composer {{ background-color: {bg}; border: 1px solid {p['borderStrong']}; border-radius: {RADIUS['md']}px; }}"
-            f" QLineEdit#gallery_danmaku_input {{ background-color: {p['controlBg']}; color: {p['text']}; border: 1px solid {p['controlBorder']}; border-radius: {RADIUS['sm']}px; padding: 4px 8px; font-size: {FONT['body']}pt; }}"
-            f" QLineEdit#gallery_danmaku_input:focus {{ border-color: {p['borderFocus']}; }}"
-            f" QLabel#danmakuCharCounter {{ color: {p['textMuted']}; font-size: {FONT['caption']}pt; background: transparent; }}"
-            f" QLabel#danmakuCooldownLabel {{ color: {p['warning']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['semibold']}; background: transparent; }}"
-            f" QPushButton#btn_danmaku_send {{ background-color: {p['accent']}; color: {p['textOnAccent']}; border: none; border-radius: {RADIUS['sm']}px; padding: 4px 10px; font-weight: {WEIGHT['semibold']}; }}"
-            f" QPushButton#btn_danmaku_send:disabled {{ background-color: {p['controlDisabled']}; color: {p['textFaint']}; }}"
-            f" QPushButton#btn_danmaku_cancel, QPushButton#btn_danmaku_all_comments {{ background-color: {p['surfaceHover']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px; padding: 4px 8px; }}"
-        )
+        self.setStyleSheet(styles.danmaku_composer_qss(theme))
 
     def retranslate(self) -> None:
         self.input_edit.setPlaceholderText(gallery_tr("gallery_danmaku_placeholder"))
