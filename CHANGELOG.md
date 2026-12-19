@@ -5,6 +5,54 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-20
+
+### Added
+- Added cross-platform native title-bar dark/light synchronization across all
+  windows and dialogs on Windows (DWM) and macOS (`NSWindow` appearance).
+- Added a quick Command Finder (`Ctrl+K` / `⌘K`) pill to the left of a compact
+  circle-question Help pill in the desktop menu bar.
+- Unified execution backend routing (`core/execution_backends.py`) and expanded
+  permanent static guardrails (`ruff` `F401`/`F811`/`F841`/`B007`/`B008`,
+  29-module cross-platform `mypy`, zero `prod_prints` / `silent_excepts` /
+  `hardcoded_algorithm_ids` / `hardcoded_ui_hex` / `lock_serialized_decode`).
+
+### Changed
+- Centralized `RESOURCE_PREFERENCE_DEFAULT = "maximum"` so desktop, CLI, batch,
+  and watch-folder workflows run at full speed out of the box, and synced all 12
+  user manuals and performance docs.
+- Accelerated default pipeline and I/O across the stack: reused OpenFocus B tile
+  activity, switched OpenFocus A soft blending to single-pass float64 online
+  log-sum-exp (~38% lower 8K peak RAM), avoided full-size copies of cropped
+  Linear DNG previews, streamlined PSD/PSB compressed strips, PackBits TIFF
+  export, Linear DNG RGB16 strip conversion, combined RAW proxy calibration +
+  channel exchange, bounded ORF focus metadata scanning, smarter companion JPEG
+  and Watch Folder directory metadata reuse, faster CLI RAW/JPEG pairing,
+  partial-hit Method Compare ROI caching, bounded Retouch large brush masks,
+  reduced Mosaic blending temporaries, and direct Render Queue progress access.
+- Migrated 12 static/property-driven inline stylesheets across 8 UI files into
+  the central theme stylesheet, unified `JPEG_EXTS`/`FUSION_IMAGE_EXTS` and
+  `repolish()`, removed verified dead code and stale comments, and ratcheted
+  architecture line budgets down by 90 lines.
+- Incremental in-app updates cover the five most recent published stable
+  releases: eligible OpenFocus 2.1.6–2.2.0 installations on Windows x64,
+  macOS Apple silicon, and Linux x86-64 (and 2.1.7–2.2.0 on macOS Intel) can
+  update to 2.2.1 with a smaller download.
+
+### Fixed
+- Fixed duplicate "update ready" status bar messages after background update
+  downloads completed.
+- Fixed Onboarding Tour step 4 failing to spotlight the Compare toggle button
+  before a rendered output exists.
+- Fixed Live Preview zoom-fit button toolbar jitter by pinning minimum width.
+- Fixed missing Cancel button translation (`cancel` -> `btn_cancel`) in the RAW
+  Develop dialog.
+- Fixed worker-pool `ContextVar` propagation, `ImageRegistration` explicit
+  `downscale_width=None` FAST-mode handling, `DevicePyramid.host_levels()`
+  fallback, capped macro RANSAC homography validation, `BIT_EXACT`-gated tiled
+  reduction, `LivePreviewSession` unknown-RAM guard, startup `QTimer` window
+  lifetime guards, and 8K GPU/streaming edge cases.
+
 ## [2.2.0] - 2026-12-17
 
 ### Added
