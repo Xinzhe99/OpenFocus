@@ -1127,8 +1127,8 @@ Rules the planner enforces:
 - **Available CPU capacity.** Physical-core discovery uses platform topology;
   affinity and cgroup quotas constrain the usable budget. Unknown topology is
   handled conservatively rather than reported as a measured core count.
-- **Resource mode** (Balanced / Responsive / Maximum) scales the core share
-  (80% / 50% / 100%) and never touches the numeric path.
+- **Resource mode** (Maximum [default] / Balanced / Responsive) scales the core share
+  (100% / 80% / 50%) and never touches the numeric path.
 
 ## Streaming back-ends (v1.69)
 
@@ -1196,7 +1196,7 @@ disabled, with one tile per inference call on every device.
   the caller restores source depth. General GPU preferences no longer select
   the numerically different CuPy registration backend.
 - New settings and CLI use automatic threads (`0`); saved positive limits are
-  preserved. CLI accepts `--resource-preference balanced|responsive|maximum`.
+  preserved. CLI accepts `--resource-preference maximum|balanced|responsive` (default: `maximum`).
 
 At that review (Windows/Python 3.12): **1021 passed, 12 skipped**. The eight
 fusion algorithms registered at that time matched baseline `4659b7b`

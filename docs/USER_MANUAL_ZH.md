@@ -1232,9 +1232,9 @@ GUI 图像栈做过旋转、翻转、平场校正或其他源修改后，不能�
 
 | 模式 | 行为 |
 |---|---|
-| 均衡（默认） | 为桌面保留约 20% 物理核心和内存余量 |
+| 全速（默认） | 在内存预算内使用全部物理核心 |
+| 均衡 | 为桌面保留约 20% 物理核心和内存余量 |
 | 优先流畅 | 约一半核心与更小的在途窗口；渲染更慢，机器最流畅 |
-| 全速 | 在内存预算内使用全部物理核心 |
 
 规划器同时考虑物理核心、CPU affinity 和配额，每次只运行一层并行。重计算任务从准备到发布共用准入；取消会等待当前 native 调用实际结束。可用内存未知或不足时会报告资源错误，保持所选分块网格不变；手动缩小分块可能改变输出像素。
 
@@ -1681,7 +1681,7 @@ openfocus retouch replay edits.ofretouch --base fused.png --sources frame1.png f
 | `--sensor-denoise` | 在融合后的输出帧上做保守的传感器降噪 |
 | `--kernel, -k` | 适用于声明 `kernel_size` 的算法；OpenFocus A/B 使用 `--param radius=...` |
 | `--threads, -t` | 工作线程上限；`0` 表示自动（默认），正数限制并发 |
-| `--resource-preference` | 资源调度偏好：`balanced`（默认）、`responsive`、`maximum` |
+| `--resource-preference` | 资源调度偏好：`maximum`（默认）、`balanced`、`responsive` |
 | `--batch-size` | AI 分块批量上限（默认 2）；当前实际每次推理一个分块 |
 | `--ai-mode` | StackMFF V3 输出：`soft`（默认，按概率混合）或 `hard`（逐像素取最可能帧） |
 | `--cpu` | 即使有 GPU 也强制 CPU |

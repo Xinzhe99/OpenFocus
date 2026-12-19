@@ -738,9 +738,9 @@ Panel stanu pokazuje używaną i całkowitą pamięć fizyczną, gdy system oper
 
 | Tryb | Zachowanie |
 |---|---|
-| Zrównoważony (domyślnie) | Zostawia około 20 % fizycznych rdzeni i zapas pamięci dla pulpitu |
+| Maksymalny (domyślnie) | Używa wszystkich fizycznych rdzeni, na ile pozwala budżet pamięci |
+| Zrównoważony | Zostawia około 20 % fizycznych rdzeni i zapas pamięci dla pulpitu |
 | Responsywny | Używa około połowy rdzeni i mniejszego okna zadań; wolniejsze renderowanie, najbardziej responsywna maszyna |
-| Maksymalny | Używa wszystkich fizycznych rdzeni, na ile pozwala budżet pamięci |
 
 Planista uwzględnia fizyczne rdzenie, powinowactwo CPU i limity oraz uruchamia jedną warstwę równoległą naraz. Ciężkie zadania wspólnie przechodzą dopuszczenie przez przygotowanie i publikację; anulowanie czeka na zakończenie aktywnego wywołania natywnego. Nieznana lub niewystarczająca pamięć daje błąd zasobów. Wybrana siatka kafelków pozostaje bez zmian; ręczne zmniejszenie kafelków może zmienić piksele wyniku.
 
@@ -956,7 +956,7 @@ Na przykład dodaj `--align openfocus --alignment-report alignment.json` do poje
 | `--kernel, -k` | Tylko dla metod deklarujących `kernel_size` |
 | `--ai-mode {soft,hard}` | Wyjście StackMFF V3: mieszanie ważone prawdopodobieństwami (domyślnie) lub najbardziej prawdopodobna klatka dla każdego piksela |
 | `--threads, -t` | Górny limit wątków roboczych; `0` = automatycznie (domyślnie), wartości dodatnie ograniczają współbieżność |
-| `--resource-preference` | `balanced` (domyślnie), `responsive` lub `maximum`; steruje planowaniem zasobów |
+| `--resource-preference` | `maximum` (domyślnie), `balanced` lub `responsive`; steruje planowaniem zasobów |
 | `--batch-size` | Górny limit partii kafelków AI (domyślnie 2); faktyczne wnioskowanie używa obecnie jednego kafelka na wywołanie |
 | `--cpu` | Wymusza CPU, nawet gdy dostępny jest GPU |
 | `--downscale` | Szerokość skalowania przy wykrywaniu cech rejestracji |

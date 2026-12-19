@@ -726,9 +726,9 @@ Il pannello di stato mostra la memoria fisica usata e totale quando il sistema o
 
 | Modalità | Comportamento |
 |---|---|
-| Bilanciata (predefinita) | Lascia liberi circa il 20% dei core fisici e una riserva di memoria per il desktop |
+| Massima (predefinita) | Usa tutti i core fisici consentiti dal budget di memoria |
+| Bilanciata | Lascia liberi circa il 20% dei core fisici e una riserva di memoria per il desktop |
 | Reattiva | Usa circa metà dei core e una finestra di lavoro più piccola; rendering più lenti, macchina più reattiva |
-| Massima | Usa tutti i core fisici consentiti dal budget di memoria |
 
 Il pianificatore considera core fisici, affinità e quote CPU, ed esegue un solo strato parallelo alla volta. I lavori pesanti condividono l'ammissione durante preparazione e pubblicazione; l'annullamento attende la chiamata nativa attiva. Memoria sconosciuta o insufficiente produce un errore di risorse. La griglia di tasselli scelta resta invariata; scegliere tasselli più piccoli può cambiare i pixel di output.
 
@@ -939,7 +939,7 @@ Ad esempio, aggiungi `--align openfocus --alignment-report alignment.json` a un 
 | `--kernel, -k` | Solo per metodi che dichiarano `kernel_size` |
 | `--ai-mode {soft,hard}` | Output StackMFF V3: miscelazione ponderata per probabilità (predefinita) o fotogramma più probabile per pixel |
 | `--threads, -t` | Limite superiore dei thread di lavoro; `0` = automatico (predefinito), i valori positivi limitano la concorrenza |
-| `--resource-preference` | `balanced` (predefinito), `responsive` o `maximum`; controlla la pianificazione delle risorse |
+| `--resource-preference` | `maximum` (predefinito), `balanced` o `responsive`; controlla la pianificazione delle risorse |
 | `--batch-size` | Limite superiore del batch di tasselli IA (2 predefinito); l'inferenza attuale usa un tassello per chiamata |
 | `--cpu` | Forza la CPU anche se è disponibile una GPU |
 | `--downscale` | Larghezza di riduzione per il rilevamento caratteristiche della registrazione |

@@ -725,9 +725,9 @@ O painel de status mostra memória física usada e total quando o sistema operac
 
 | Modo | Comportamento |
 |---|---|
-| Equilibrado (padrão) | Mantém livres cerca de 20% dos núcleos físicos e uma reserva de memória para o desktop |
+| Máximo (padrão) | Usa todos os núcleos físicos permitidos pelo orçamento de memória |
+| Equilibrado | Mantém livres cerca de 20% dos núcleos físicos e uma reserva de memória para o desktop |
 | Responsivo | Usa cerca de metade dos núcleos e uma janela de trabalho menor; renderizações mais lentas, máquina mais responsiva |
-| Máximo | Usa todos os núcleos físicos permitidos pelo orçamento de memória |
 
 O planejador considera núcleos físicos, afinidade e cotas de CPU, e executa uma única camada paralela por vez. Trabalhos pesados compartilham a admissão durante preparação e publicação; cancelar aguarda a chamada nativa ativa. Memória desconhecida ou insuficiente produz um erro de recursos. A grade de blocos selecionada permanece inalterada; escolher blocos menores pode mudar os pixels de saída.
 
@@ -936,7 +936,7 @@ Por exemplo, adicione `--align openfocus --alignment-report alignment.json` a um
 | `--kernel, -k` | Somente para métodos que declaram `kernel_size` |
 | `--ai-mode {soft,hard}` | Saída do StackMFF V3: mistura ponderada por probabilidade (padrão) ou quadro mais provável por pixel |
 | `--threads, -t` | Limite superior de threads de trabalho; `0` = automático (padrão), valores positivos limitam a concorrência |
-| `--resource-preference` | `balanced` (padrão), `responsive` ou `maximum`; controla o agendamento de recursos |
+| `--resource-preference` | `maximum` (padrão), `balanced` ou `responsive`; controla o agendamento de recursos |
 | `--batch-size` | Limite superior do lote de blocos de IA (2 padrão); a inferência atual usa um bloco por chamada |
 | `--cpu` | Força a CPU mesmo com GPU disponível |
 | `--downscale` | Largura de redução para detecção de características do registro |

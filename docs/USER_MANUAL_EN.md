@@ -1674,9 +1674,9 @@ much of the machine a render may use. It never changes the fused image.
 
 | Mode | Behaviour |
 |---|---|
-| Balanced (default) | Keeps roughly 20% of the physical cores and a memory reserve free for the desktop |
+| Maximum (default) | Uses every physical core the memory budget allows |
+| Balanced | Keeps roughly 20% of the physical cores and a memory reserve free for the desktop |
 | Responsive | Uses about half the cores and a smaller in-flight window; slower renders, most responsive machine |
-| Maximum | Uses every physical core the memory budget allows |
 
 The planner considers physical cores, CPU affinity and quotas, and runs one
 parallel layer at a time. Heavy jobs share admission through preparation and
@@ -2187,7 +2187,7 @@ an input or another output. Batch, grouped and dry-run modes reject this option.
 | `--kernel, -k` | Odd kernel size for methods that declare `kernel_size`; OpenFocus A/B use `--param radius=...` |
 | `--ai-mode {soft,hard}` | StackMFF V3/V4 output. Probability-weighted blend (default) or most probable frame per pixel. |
 | `--threads, -t` | Worker thread upper limit; `0` = automatic (default), positive values cap concurrency |
-| `--resource-preference` | `balanced` (default), `responsive`, or `maximum`; controls resource scheduling |
+| `--resource-preference` | `maximum` (default), `balanced`, or `responsive`; controls resource scheduling |
 | `--batch-size` | AI tile batch upper limit (default 2); actual inference currently uses one tile per call |
 | `--cpu` | Force CPU even if a GPU is available |
 | `--downscale` | Registration feature-detection downscale width |

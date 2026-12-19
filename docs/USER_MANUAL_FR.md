@@ -728,9 +728,9 @@ Le panneau d'état affiche la mémoire physique utilisée et totale lorsque le s
 
 | Mode | Comportement |
 |---|---|
-| Équilibré (par défaut) | Laisse libres environ 20 % des cœurs physiques et une réserve de mémoire pour le bureau |
+| Maximum (par défaut) | Utilise tous les cœurs physiques autorisés par le budget mémoire |
+| Équilibré | Laisse libres environ 20 % des cœurs physiques et une réserve de mémoire pour le bureau |
 | Réactif | Utilise environ la moitié des cœurs et une fenêtre de travail plus petite ; rendus plus lents, machine plus réactive |
-| Maximum | Utilise tous les cœurs physiques autorisés par le budget mémoire |
 
 Le planificateur tient compte des cœurs physiques, de l'affinité et des quotas CPU, et exécute une seule couche parallèle à la fois. Les tâches lourdes partagent l'admission pendant la préparation et la publication ; l'annulation attend la fin de l'appel natif actif. Une mémoire inconnue ou insuffisante produit une erreur de ressources. La grille de tuiles choisie reste inchangée ; choisir des tuiles plus petites peut modifier les pixels de sortie.
 
@@ -941,7 +941,7 @@ Par exemple, ajoutez `--align openfocus --alignment-report alignment.json` à un
 | `--kernel, -k` | Uniquement pour les méthodes déclarant `kernel_size` |
 | `--ai-mode {soft,hard}` | Sortie StackMFF V3 : mélange pondéré par les probabilités (défaut) ou image la plus probable par pixel |
 | `--threads, -t` | Limite supérieure de threads de travail ; `0` = automatique (défaut), les valeurs positives plafonnent la concurrence |
-| `--resource-preference` | `balanced` (défaut), `responsive` ou `maximum` ; contrôle l'ordonnancement des ressources |
+| `--resource-preference` | `maximum` (défaut), `balanced` ou `responsive` ; contrôle l'ordonnancement des ressources |
 | `--batch-size` | Limite supérieure du lot de tuiles IA (2 par défaut) ; l'inférence actuelle utilise une tuile par appel |
 | `--cpu` | Force le CPU même si un GPU est disponible |
 | `--downscale` | Largeur de réduction pour la détection de caractéristiques du recalage |

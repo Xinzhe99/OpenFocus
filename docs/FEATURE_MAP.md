@@ -44,7 +44,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 7. Desktop UI Shell, Design Tokens, Themes, i18n & Context Help
 
-- **Source Modules**: `ui/styles.py`, `utils/design_tokens.py`, `ui/right_panel.py`, `ui/context_help.py`, `ui/algorithm_parameters.py`, `ui/onboarding_tour.py`, `locales/__init__.py`, `locales/context_help_i18n.py`, `dialogs/settings.py`, `dialogs/advanced_settings.py`
+- **Source Modules**: `ui/styles.py`, `utils/design_tokens.py`, `ui/_qt_builders.py`, `ui/native_titlebar.py`, `ui/utility_pills.py`, `ui/right_panel.py`, `ui/context_help.py`, `ui/algorithm_parameters.py`, `ui/onboarding_tour.py`, `locales/__init__.py`, `locales/context_help_i18n.py`, `dialogs/settings.py`, `dialogs/advanced_settings.py`
 - **Agent Control (`ctl`)**: `ui.actions`, `ui.trigger`, `ui.tree`, `ui.click`, `ui.grab`
 - **Primary Tests**: `tests/test_ui_themes.py`, `tests/test_context_help.py`, `tests/test_locale_duplicate_keys.py`, `tests/test_i18n_placeholders.py`
 

@@ -726,9 +726,9 @@ El panel de estado muestra la memoria física usada y total cuando el sistema op
 
 | Modo | Comportamiento |
 |---|---|
-| Equilibrado (predeterminado) | Mantiene libres aproximadamente el 20 % de los núcleos físicos y una reserva de memoria para el escritorio |
+| Máximo (predeterminado) | Usa todos los núcleos físicos que permite el presupuesto de memoria |
+| Equilibrado | Mantiene libres aproximadamente el 20 % de los núcleos físicos y una reserva de memoria para el escritorio |
 | Con capacidad de respuesta | Usa cerca de la mitad de los núcleos y una ventana de trabajo menor; renderizados más lentos, máquina más ágil |
-| Máximo | Usa todos los núcleos físicos que permite el presupuesto de memoria |
 
 El planificador considera los núcleos físicos, la afinidad y las cuotas de CPU, y ejecuta una sola capa paralela a la vez. Los trabajos pesados comparten la admisión durante la preparación y la publicación; cancelar espera a que termine la llamada nativa activa. Una memoria desconocida o insuficiente produce un error de recursos. La cuadrícula de mosaicos seleccionada no cambia; elegir mosaicos más pequeños puede cambiar los píxeles de salida.
 
@@ -939,7 +939,7 @@ Por ejemplo, añade `--align openfocus --alignment-report alignment.json` a un r
 | `--kernel, -k` | Solo para métodos que declaran `kernel_size` |
 | `--ai-mode {soft,hard}` | Salida de StackMFF V3: mezcla ponderada por probabilidad (predeterminada) o fotograma más probable por píxel |
 | `--threads, -t` | Límite superior de hilos de trabajo; `0` = automático (predeterminado), los valores positivos limitan la concurrencia |
-| `--resource-preference` | `balanced` (predeterminado), `responsive` o `maximum`; controla la planificación de recursos |
+| `--resource-preference` | `maximum` (predeterminado), `balanced` o `responsive`; controla la planificación de recursos |
 | `--batch-size` | Límite superior del lote de mosaicos de IA (2 por defecto); la inferencia actual usa un mosaico por llamada |
 | `--cpu` | Fuerza la CPU aunque haya una GPU disponible |
 | `--downscale` | Ancho de reducción para la detección de características del registro |
