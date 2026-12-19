@@ -17,10 +17,10 @@ Exit codes: 0 success, 1 processing error, 2 usage error.
 """
 # Must precede any numpy/torch import (lazy in execution paths below): two
 # OpenMP runtimes otherwise abort once registration and AI models coexist.
+from __future__ import annotations
 import importlib
 import os
 import sys
-from typing import List
 
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
@@ -174,7 +174,7 @@ def _ensure_utf8_stdio() -> None:
             pass
 
 
-def run_cli(argv: List[str]) -> int:
+def run_cli(argv: list[str]) -> int:
     _ensure_utf8_stdio()
     if argv:
         head = argv[0]
