@@ -1,7 +1,6 @@
 """Targeted regression tests for vetted core fixes and concurrency hygiene."""
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-import math
 import threading
 
 import numpy as np
@@ -242,4 +241,3 @@ def test_update_ready_state_does_not_duplicate_status_bar_message():
     assert shown_messages == []
     assert banners == [('v2.2.0', True)]
     assert refreshed == [True]
-
