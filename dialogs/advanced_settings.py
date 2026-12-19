@@ -94,22 +94,8 @@ _FIELD_SPECS = (
 
 
 def _section(parent_layout, title=None) -> QFormLayout:
-    if title:
-        head = QLabel(title, objectName="settingsSection")
-        font = head.font()
-        font.setBold(True)
-        head.setFont(font)
-        parent_layout.addWidget(head)
-    form = QFormLayout()
-    form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
-    form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft)
-    form.setHorizontalSpacing(16)
-    form.setVerticalSpacing(6)
-    parent_layout.addLayout(form)
-    if title:
-        head._settings_filter_section = form
-    return form
+    from ui.studio_panels import make_settings_section_card
+    return make_settings_section_card(parent_layout, title)
 
 
 def _note(parent_layout, text: str) -> QLabel:
@@ -240,7 +226,9 @@ class AdvancedSettingsDialog(QDialog):
         register_help_target(self._gallery_scroll_page, "adv_gallery")
         register_help_target(self._developer_scroll_page, "adv_developer")
         root.addLayout(footer_row)
+        from ui.studio_panels import install_settings_sidebar
         ok_btn.setDefault(True)
+        install_settings_sidebar(self, root, self.tabs)
         self.tabs.currentChanged.connect(self._on_tab_changed)
         for sig in (self.manual_tile_disclosure.toggled, self.registration_options_disclosure.toggled,
                     self.ecc_registration_disclosure.toggled, self.homography_registration_disclosure.toggled,

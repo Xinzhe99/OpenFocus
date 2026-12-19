@@ -20,6 +20,7 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QStyle,
     QStyleOptionButton,
     QStylePainter,
@@ -39,8 +40,8 @@ from widgets.source_list import SourceListWidget
 if TYPE_CHECKING:
     from ui.context_help import ContextHelpBeacon
 
-PANEL_TEXT_WIDTH = 300
-PANEL_MIN_WIDTH = 280
+PANEL_TEXT_WIDTH = 340
+PANEL_MIN_WIDTH = 316
 _PANEL_H_MARGIN = 20
 _LABEL_CHROME = 28
 _SourceListWidget = SourceListWidget
@@ -318,8 +319,9 @@ class IconActionButton(ElidingButton):
         self._icon_kind, self._badge_count, self._active_indicator = icon_kind, 0, False
         self.setObjectName("iconActionButton")
         self.setStyleSheet("")
-        self.setFixedSize(34, 34)
-        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(34)
+        self.setMinimumWidth(36)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def set_badge_count(self, count: int) -> None:
         if (count := max(0, int(count))) != self._badge_count:
@@ -335,10 +337,10 @@ class IconActionButton(ElidingButton):
             self.update()
 
     def sizeHint(self):  # noqa: N802
-        return QSize(34, 34)
+        return QSize(36, 36)
 
     def minimumSizeHint(self):  # noqa: N802
-        return QSize(34, 34)
+        return QSize(36, 36)
 
     def _update_tooltip(self) -> None:
         target = self._explicit_tip or self._full_text
@@ -428,13 +430,22 @@ def _make_workspace_parameter_panel(group_layout, header_row_layout, control_id,
             self.disclosure.setObjectName("paramDisclosureButton")
             self.disclosure.setProperty("controlId", control_id)
             self.disclosure.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            self.disclosure.setIconSize(QSize(13, 13))
             self.disclosure.setCheckable(True)
             self.disclosure.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            self.disclosure.setCursor(Qt.CursorShape.PointingHandCursor)
             self.disclosure.hide()
             self.hide()
             header_row_layout.addWidget(self.disclosure)
             group_layout.addWidget(self)
             self.disclosure.toggled.connect(self._show_parameters)
+            self.sync_disclosure_icon("light")
+
+        def sync_disclosure_icon(self, theme: str) -> None:
+            from ui.studio_widgets import make_studio_icon, safe_theme
+            t = palette(safe_theme(theme))
+            kind = "chevron_down" if self.disclosure.isChecked() else "chevron_right"
+            self.disclosure.setIcon(make_studio_icon(kind, t["accentSoftText"] if self.disclosure.isChecked() else t["textMuted"], 13))
 
         def add_collapsible_widget(self, widget, layout):
             widget.hide()
@@ -454,7 +465,8 @@ def _make_workspace_parameter_panel(group_layout, header_row_layout, control_id,
                 self._show_parameters(self.disclosure.isChecked())
 
         def _show_parameters(self, expanded):
-            self.disclosure.setArrowType(Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow)
+            win = self.window()
+            self.sync_disclosure_icon(getattr(win, "ui_theme", "light") if win is not None else "light")
             visible = (not self._hide_in_workspace) and expanded and not self.disclosure.isHidden()
             self.setVisible(visible)
             for widget in self._extra_widgets:
@@ -503,6 +515,44 @@ class RightPanelComponents:
     lbl_reg_align_area: QLabel = None
     btn_reg_align_area: QPushButton = None
     btn_reg_clear_align_area: QPushButton = None
+    inspector_tabs: object = None
+    inspector_stack: Optional[QStackedWidget] = None
+    option_rows: tuple = ()
+    options_group: Optional[QGroupBox] = None
+    source_section: object = None
+    output_section: object = None
+
+    def update_tab_counts(self, source_count: int, output_count: int) -> None:
+        tabs = self.inspector_tabs
+        if tabs is not None and not sip.isdeleted(tabs):
+            tabs.set_badge(1, source_count if source_count > 0 else None)
+            tabs.set_badge(2, output_count if output_count > 0 else None)
+
+    def apply_studio_theme(self, theme: str) -> None:
+        if self.inspector_tabs is not None and not sip.isdeleted(self.inspector_tabs):
+            self.inspector_tabs.apply_theme(theme)
+        for row in self.option_rows:
+            if row is not None and not sip.isdeleted(row):
+                row.apply_theme(theme)
+        for sec in (self.source_section, self.output_section):
+            if sec is not None and not sip.isdeleted(sec) and hasattr(sec, "apply_theme"):
+                sec.apply_theme(theme)
+        for panel in (self.fusion_parameter_panel, self.registration_parameter_panel):
+            if panel is not None and not sip.isdeleted(panel) and hasattr(panel, "sync_disclosure_icon"):
+                panel.sync_disclosure_icon(theme)
+
+    def retranslate_studio(self) -> None:
+        if self.inspector_tabs is not None and not sip.isdeleted(self.inspector_tabs):
+            labels = ("合成", "源帧", "输出") if trans.current_lang == "zh" else ("Stack", "Frames", "Outputs")
+            self.inspector_tabs.set_labels(labels)
+        if self.options_group is not None and not sip.isdeleted(self.options_group):
+            self.options_group.setTitle("处理选项" if trans.current_lang == "zh" else "Options")
+        for row in self.option_rows:
+            if row is not None and not sip.isdeleted(row):
+                row.sync_from_checkbox()
+        for sec in (self.source_section, self.output_section):
+            if sec is not None and not sip.isdeleted(sec) and hasattr(sec, "retranslate"):
+                sec.retranslate()
 
     def schedule_fit_configuration(self, *, output_changed: bool = False) -> None:
         if sip.isdeleted(self.widget):
@@ -534,18 +584,22 @@ class RightPanelComponents:
     def fit_configuration(self, *, restored: bool | None = None, output_changed: bool = False) -> None:
         if not self.widget.isVisible():
             return
+        count = self.output_list.count()
+        self._last_output_count = count
+        if self.inspector_stack is not None:
+            self.update_tab_counts(self.file_list.count(), count)
+            return
         config = self.config_scroll.widget()
         config.layout().activate()
         preferred = config.sizeHint().height()
-        count = self.output_list.count()
         if restored is None and not output_changed and preferred == self.config_scroll.maximumHeight():
-            self._last_output_count = count
             return
 
         sizes = self.splitter.sizes()
+        if len(sizes) < 3:
+            return
         self.config_scroll.setMaximumHeight(preferred)
         if restored and sizes[0] <= preferred:
-            self._last_output_count = count
             return
 
         source_min = self.splitter.widget(1).minimumSizeHint().height()
@@ -553,10 +607,6 @@ class RightPanelComponents:
         available = max(0, sum(sizes) - source_min - output_min)
         config_height = min(preferred, available)
         if output_changed:
-            # The output count just changed: size the output section to its
-            # rows (growing only, capped level with the source list), or
-            # back down when outputs were removed. Plain config fits keep
-            # the proportional split below so manual drags are respected.
             target = self._output_target_height(count, output_min, sizes, config_height)
             if count == 0:
                 output_height = output_min
@@ -566,11 +616,9 @@ class RightPanelComponents:
                 output_height = min(sizes[2], target)
             list_total = sum(sizes) - config_height
             output_height = max(output_min, min(output_height, list_total - source_min))
-            self._last_output_count = count
             self.splitter.setSizes([config_height, list_total - output_height, output_height])
             return
 
-        self._last_output_count = count
         extra = available - config_height
         source_extra, output_extra = max(0, sizes[1] - source_min), max(0, sizes[2] - output_min)
         source_share = (3 * extra // 5) if (restored is False or not (source_extra or output_extra)) else (
@@ -580,7 +628,7 @@ class RightPanelComponents:
 
 
 def _create_method_group(title_key: str, populate_fn, default_id: str, param_control_id: str, *, show_sliders: bool = False, hide_in_workspace: bool = False):
-    group, layout = make_group(trans.t(title_key), margins=8, spacing=6)
+    group, layout = make_group(trans.t(title_key), margins=(0, 2, 0, 0), spacing=8)
     combo = QComboBox()
     populate_fn(combo)
     label_recommended(combo, default_id)
@@ -597,7 +645,8 @@ def _create_method_group(title_key: str, populate_fn, default_id: str, param_con
 
 def _wrap_list_section(list_widget: QListWidget, *, object_name: str, tooltip_key: str, header_widget: QWidget):
     section = QWidget()
-    layout = make_vbox(section, margins=10, spacing=6)
+    layout = make_vbox(section, margins=(12, 8, 12, 8), spacing=6)
+    header_widget.setObjectName("sectionHeader")
     if object_name == "outputList":
         header_row = make_hbox(margins=0, spacing=6)
         header_row.addWidget(header_widget, 1)
@@ -623,17 +672,28 @@ def _wrap_list_section(list_widget: QListWidget, *, object_name: str, tooltip_ke
 def create_right_panel(*, window=None) -> RightPanelComponents:
     from ui.algorithm_combo import fill_alignment_combo, fill_fusion_combo
     from ui.context_help import ContextHelpBeacon, register_help_target
+    from ui.studio_widgets import AnimatedSegmentedControl, ToggleOptionRow
 
     right_panel = QFrame()
     right_panel.setObjectName("rightPanel")
     right_panel.setMinimumWidth(PANEL_MIN_WIDTH)
     right_layout = make_vbox(right_panel, margins=0, spacing=0)
 
+    tab_bar_wrap = QWidget(right_panel)
+    tab_bar_layout = make_hbox(tab_bar_wrap, margins=(14, 12, 14, 8), spacing=0)
+    tab_labels = ("合成", "源帧", "输出") if trans.current_lang == "zh" else ("Stack", "Frames", "Outputs")
+    inspector_tabs = AnimatedSegmentedControl(tab_labels, compact=True, parent=tab_bar_wrap)
+    tab_bar_layout.addWidget(inspector_tabs)
+    right_layout.addWidget(tab_bar_wrap)
+
     right_splitter = QSplitter(Qt.Orientation.Vertical)
-    right_layout.addWidget(right_splitter)
+    right_layout.addWidget(right_splitter, 1)
+
+    inspector_stack = QStackedWidget(right_splitter)
+    right_splitter.addWidget(inspector_stack)
 
     config_widget = _ConfigurationContents()
-    config_layout = make_vbox(config_widget, margins=(10, 6, 10, 8), spacing=6)
+    config_layout = make_vbox(config_widget, margins=(14, 4, 14, 14), spacing=12)
 
     context_help_host = QWidget(config_widget)
     beacon_row = make_hbox(context_help_host, margins=0, spacing=0)
@@ -675,11 +735,61 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     config_layout.addWidget(registration_group)
     config_layout.addWidget(method_group)
 
-    btn_render = _eliding_btn(config_widget, "btn_render", obj_name="primaryButton", policy=QSizePolicy.Policy.Expanding)
-    btn_render.setFixedHeight(34)
+    chks = {}
+    for key, checked in (
+        ("chk_reverse_order", False), ("chk_exposure_match", True), ("chk_exposure_match_rgb", False),
+        ("chk_auto_defect_repair", False), ("chk_base_correct", False), ("chk_sharpen_output", False),
+    ):
+        box = ElidingCheckBox(trans.t(key), trans.t(key + "_hint"), right_panel)
+        box.setChecked(checked)
+        box.hide()
+        chks[key] = box
+
+    options_group, options_layout = make_group(
+        "处理选项" if trans.current_lang == "zh" else "Options", margins=(0, 2, 0, 0), spacing=6
+    )
+    option_rows = []
+    for opt_key in ("chk_exposure_match", "chk_auto_defect_repair", "chk_sharpen_output", "chk_reverse_order"):
+        row_widget = ToggleOptionRow(chks[opt_key], options_group)
+        options_layout.addWidget(row_widget)
+        option_rows.append(row_widget)
+    config_layout.addWidget(options_group)
+    config_layout.addStretch(1)
+
+    config_scroll = QScrollArea()
+    config_scroll.setWidgetResizable(True)
+    config_scroll.setFrameShape(QFrame.Shape.NoFrame)
+    config_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    config_scroll.setWidget(config_widget)
+    inspector_stack.addWidget(config_scroll)
+
+    from ui.studio_panels import OutputGallerySection, SourceFramesSection
+
+    source_images_label = QLabel(trans.t("label_source_images").format(0))
+    file_list = SourceListWidget()
+    file_list.setUniformItemSizes(True)
+    source_list_widget = SourceFramesSection(file_list, source_images_label)
+    inspector_stack.addWidget(source_list_widget)
+
+    output_label = QLabel(trans.t("label_output").format(0))
+    output_list = OutputListWidget()
+    output_list.setDragEnabled(True)
+    output_list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+    output_list_widget = OutputGallerySection(output_list, output_label, window=window)
+    inspector_stack.addWidget(output_list_widget)
+
+    inspector_tabs.currentIndexChanged.connect(inspector_stack.setCurrentIndex)
+
+    dock = QFrame(right_panel)
+    dock.setObjectName("inspectorDock")
+    dock_layout = make_vbox(dock, margins=(14, 12, 14, 12), spacing=8)
+
+    btn_render = _eliding_btn(dock, "btn_render", obj_name="primaryButton", policy=QSizePolicy.Policy.Expanding)
+    btn_render.setFixedHeight(38)
+    dock_layout.addWidget(btn_render)
 
     def _icon_btn(kind: str, label_key: str, hint_key: str, *, enabled: bool = True) -> IconActionButton:
-        btn = IconActionButton(kind, trans.t(label_key), config_widget)
+        btn = IconActionButton(kind, trans.t(label_key), dock)
         btn.setToolTip(f"{trans.t(label_key)}\n{trans.t(hint_key)}")
         btn.setEnabled(enabled)
         return btn
@@ -689,9 +799,9 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     btn_reset = _icon_btn("reset", "btn_reset", "ctx_help_btn_reset_hint")
     btn_render_more = _icon_btn("render_more", "ctx_help_btn_menu_more", "ctx_help_btn_menu_more_hint")
 
-    btn_enqueue = _eliding_btn(config_widget, "btn_enqueue", obj_name="secondaryButton", hint_key="btn_enqueue_hint", hidden=True)
-    btn_render_queue = _eliding_btn(config_widget, "btn_render_queue", obj_name="secondaryButton", hint_key="btn_render_queue_hint", hidden=True)
-    btn_compare = _eliding_btn(config_widget, "btn_compare_all", obj_name="secondaryButton", hint_key="btn_compare_all_hint", hidden=True)
+    btn_enqueue = _eliding_btn(dock, "btn_enqueue", obj_name="secondaryButton", hint_key="btn_enqueue_hint", hidden=True)
+    btn_render_queue = _eliding_btn(dock, "btn_render_queue", obj_name="secondaryButton", hint_key="btn_render_queue_hint", hidden=True)
+    btn_compare = _eliding_btn(dock, "btn_compare_all", obj_name="secondaryButton", hint_key="btn_compare_all_hint", hidden=True)
 
     more_menu = QMenu(btn_render_more)
 
@@ -711,52 +821,20 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
     btn_render_more._popup_menu = more_menu
     btn_render_more.clicked.connect(lambda: more_menu.exec(btn_render_more.mapToGlobal(QPoint(0, btn_render_more.height() + 2))))
 
-    action_bar = make_hbox(margins=(0, 2, 0, 0), spacing=6)
-    action_bar.addWidget(btn_render, 1)
+    action_bar = make_hbox(margins=0, spacing=8)
     for btn in (btn_live_preview, btn_render_settings, btn_reset, btn_render_more):
-        action_bar.addWidget(btn)
-    config_layout.addLayout(action_bar)
+        action_bar.addWidget(btn, 1)
+    dock_layout.addLayout(action_bar)
+    right_layout.addWidget(dock)
 
-    chks = {}
-    for key, checked in (
-        ("chk_reverse_order", False), ("chk_exposure_match", True), ("chk_exposure_match_rgb", False),
-        ("chk_auto_defect_repair", False), ("chk_base_correct", False), ("chk_sharpen_output", False),
-    ):
-        box = ElidingCheckBox(trans.t(key), trans.t(key + "_hint"), right_panel)
-        box.setChecked(checked)
-        box.hide()
-        chks[key] = box
-
-    config_layout.addStretch()
-    config_scroll = QScrollArea()
-    config_scroll.setWidgetResizable(True)
-    config_scroll.setFrameShape(QFrame.Shape.NoFrame)
-    config_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    config_scroll.setWidget(config_widget)
-    right_splitter.addWidget(config_scroll)
-
-    source_images_label = QLabel(trans.t("label_source_images").format(0))
-    file_list = SourceListWidget()
-    file_list.setUniformItemSizes(True)
-    source_list_widget = _wrap_list_section(file_list, object_name="sourceList", tooltip_key="source_list_interaction_hint", header_widget=source_images_label)
-    right_splitter.addWidget(source_list_widget)
-
-    output_label = QLabel(trans.t("label_output").format(0))
-    output_list = OutputListWidget()
-    output_list.setDragEnabled(True)
-    output_list.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
-    output_list_widget = _wrap_list_section(output_list, object_name="outputList", tooltip_key="output_list_interaction_hint", header_widget=output_label)
-    right_splitter.addWidget(output_list_widget)
-
-    for idx, stretch in ((0, 0), (1, 3), (2, 3)):
-        right_splitter.setStretchFactor(idx, stretch)
-
-    status_widget = QFrame()
+    status_wrap = QWidget(right_panel)
+    status_wrap_layout = make_vbox(status_wrap, margins=(14, 0, 14, 12), spacing=0)
+    status_widget = QFrame(status_wrap)
     status_widget.setObjectName("statusPanel")
     status_layout = QGridLayout(status_widget)
-    status_layout.setContentsMargins(14, 10, 14, 10)
-    status_layout.setHorizontalSpacing(18)
-    status_layout.setVerticalSpacing(6)
+    status_layout.setContentsMargins(12, 9, 12, 9)
+    status_layout.setHorizontalSpacing(12)
+    status_layout.setVerticalSpacing(4)
 
     lbl_status_loaded = ElidingLabel(trans.t("status_loaded").format(0))
     lbl_status_gpu = _DeviceStatusLabel(trans.t("status_gpu").format("-"))
@@ -766,7 +844,8 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         status_layout.addWidget(lbl, row, col)
     status_layout.setColumnStretch(0, 4)
     status_layout.setColumnStretch(1, 5)
-    right_layout.addWidget(status_widget)
+    status_wrap_layout.addWidget(status_widget)
+    right_layout.addWidget(status_wrap)
 
     control_widgets = {
         "combo_fusion": combo_fusion, "combo_align": combo_align,
@@ -803,6 +882,9 @@ def create_right_panel(*, window=None) -> RightPanelComponents:
         lbl_status_gpu=lbl_status_gpu, lbl_status_memory=lbl_status_memory,
         btn_context_help=btn_context_help, context_help_host=context_help_host,
         btn_render_more=btn_render_more,
+        inspector_tabs=inspector_tabs, inspector_stack=inspector_stack,
+        option_rows=tuple(option_rows), options_group=options_group,
+        source_section=source_list_widget, output_section=output_list_widget,
         **chks,
     )
     config_widget.layoutChanged.connect(components.schedule_fit_configuration)

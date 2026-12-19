@@ -51,11 +51,11 @@ class UpdateBanner(QWidget):
         self._theme = theme
         p = palette(theme)
         self.setStyleSheet(
-            f"QWidget#updateBanner {{ background-color: {p['accentSoft']}; border-bottom: 1px solid {p['accentSoftText']}; }}"
-            f" QLabel#updateBannerText {{ color: {p['text']}; background: transparent; }}"
-            f" QLabel#updateBannerHint {{ color: {p['textMuted']}; background: transparent; }}"
+            f"QWidget#updateBanner {{ background-color: {p['surface']}; border-bottom: 1px solid {p['border']}; }}"
+            f" QLabel#updateBannerText {{ color: {p['text']}; background: transparent; font-weight: 600; }}"
+            f" QLabel#updateBannerHint {{ color: {p['textMuted']}; background: transparent; font-size: 10pt; }}"
             f" QPushButton#updateBannerClose {{ background: transparent; border: none; font-size: 15px; padding: 0; color: {p['text']}; }}"
-            f" QPushButton#updateBannerClose:hover {{ background: {p['surfaceActive']}; border-radius: 11px; }}"
+            f" QPushButton#updateBannerClose:hover {{ background: {p['surfaceActive']}; border-radius: 10px; }}"
         )
 
     @property

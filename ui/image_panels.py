@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
 from locales import trans
 from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
 from utils.design_tokens import RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
+from ui.studio_widgets import GlassPillFrame
 from widgets.magnifier_label import MagnifierLabel
 from widgets.sharpness_curve import SharpnessCurveWidget
 from widgets.wipe_compare import WipeCompareWidget
@@ -34,31 +35,34 @@ def _panel_qss(theme: str) -> str:
     t = palette(theme)
     caption_pt = ui_font_sizes(styles.CURRENT_FONT_SIZE)["caption"]
     return styles._rules([
-        ("QWidget#panelRoot", f"background-color: {t['bg']};"),
-        ("QLabel#panelTitle", f"background-color: {t['surface']}; color: {t['textMuted']}; border-bottom: 1px solid {t['border']}; font-size: {caption_pt}pt; font-weight: {WEIGHT['semibold']}; padding-left: {SPACE['md']}px;"),
-        ("QLabel#panelTitleText", f"background: transparent; color: {t['textMuted']}; border: none; font-size: {caption_pt}pt; font-weight: {WEIGHT['semibold']};"),
-        ("QLabel#panelCanvas, QLabel#panelCanvasHint, QWidget#livePreviewPage", f"background-color: {t['canvas']}; color: {t['canvasText']};"),
+        ("QWidget#panelRoot", f"background-color: {t['surface']}; border: none; border-radius: {RADIUS['md']}px;"),
+        ("QLabel#panelTitle", f"background-color: transparent; color: {t['textMuted']}; border: none; font-size: {caption_pt}pt; font-weight: {WEIGHT['semibold']}; padding-left: {SPACE['md']}px;"),
+        ("QLabel#panelTitleText", f"background: transparent; color: {t['text']}; border: none; font-size: {ui_font_sizes(styles.CURRENT_FONT_SIZE)['body']}pt; font-weight: {WEIGHT['semibold']};"),
+        ("QLabel#panelCanvas, QLabel#panelCanvasHint", f"background-color: {t['canvas']}; color: {t['canvasText']}; border-bottom-left-radius: {RADIUS['md']}px; border-bottom-right-radius: {RADIUS['md']}px;"),
+        ("QWidget#livePreviewPage", f"background-color: {t['canvas']}; color: {t['canvasText']};"),
+        ("QLabel#panelCanvasHint", f"background-color: {t['canvas']}; color: {t['canvasText']}; font-size: {ui_font_sizes(styles.CURRENT_FONT_SIZE)['subtitle']}pt;"),
         ("QLabel#exposureReferenceBadge", f"font-size: {caption_pt}pt; font-weight: {WEIGHT['regular']};"),
-        ("QWidget#panelTitleBar", f"background-color: {t['surface']}; border-bottom: 1px solid {t['border']};"),
-        ("QWidget#panelControlBar", f"background-color: {t['surface']}; border-top: 1px solid {t['border']};"),
-        ("QLabel#livePreviewStatus", f"background-color: {t['surface']}; color: {t['textMuted']}; border-top: 1px solid {t['border']}; padding: 4px {SPACE['md']}px;"),
-        ("QPushButton#zoomBarButton", f"background-color: transparent; color: {t['textMuted']}; border: 1px solid {t['border']}; border-radius: 12px; min-width: 26px; height: 24px; padding: 0 7px; font-size: {caption_pt}pt; font-weight: {WEIGHT['semibold']};"),
-        ("QPushButton#zoomBarButton:hover", f"background-color: {t['surfaceHover']}; color: {t['text']}; border-color: {t['borderStrong']};"),
-        ("QPushButton#zoomBarButton:checked", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accentSoftText']};"),
-        ("QPushButton#zoomBarButton:disabled", f"color: {t['textFaint']}; border-color: {t['border']}; background-color: transparent;"),
-        ("QPushButton#zoomReadoutButton", f"background-color: transparent; color: {t['textMuted']}; border: 1px solid transparent; border-radius: {RADIUS['sm']}px; padding: 2px 6px; min-width: 48px; font-size: {caption_pt}pt; font-weight: {WEIGHT['medium']};"),
+        ("QWidget#panelTitleBar", "background-color: transparent; border: none;"),
+        ("QWidget#panelControlBar", f"background-color: transparent; border: none; border-bottom-left-radius: {RADIUS['md']}px; border-bottom-right-radius: {RADIUS['md']}px;"),
+        ("QFrame#glassHudPill", "background: transparent; border: none;"),
+        ("QLabel#livePreviewStatus", f"background-color: {t['surface']}; color: {t['textMuted']}; border: none; padding: 4px {SPACE['md']}px;"),
+        ("QPushButton#zoomBarButton", f"background-color: transparent; color: {t['textMuted']}; border: 1px solid transparent; border-radius: {RADIUS['xs'] + 2}px; min-width: 24px; min-height: 24px; max-height: 24px; height: 24px; padding: 0 6px; font-size: {caption_pt}pt; font-weight: {WEIGHT['semibold']};"),
+        ("QPushButton#zoomBarButton:hover", f"background-color: {t['surfaceHover']}; color: {t['text']}; border-color: {t['border']};"),
+        ("QPushButton#zoomBarButton:checked", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accent']};"),
+        ("QPushButton#zoomBarButton:disabled", f"color: {t['textFaint']}; border-color: transparent; background-color: transparent;"),
+        ("QPushButton#zoomReadoutButton", f"background-color: transparent; color: {t['text']}; border: 1px solid transparent; border-radius: {RADIUS['xs'] + 2}px; padding: 0px 6px; min-width: 42px; min-height: 24px; max-height: 24px; height: 24px; font-size: {caption_pt}pt; font-weight: {WEIGHT['semibold']};"),
         ("QPushButton#zoomReadoutButton:hover:enabled", f"background-color: {t['surfaceHover']}; color: {t['text']};"),
         ("QPushButton#zoomReadoutButton:disabled", f"color: {t['textFaint']};"),
-        ("QSlider#resultZoomSlider", "min-height: 20px;"),
-        ("QSlider#resultZoomSlider::groove:horizontal", f"height: 4px; background-color: {t['border']}; border-radius: 2px;"),
-        ("QSlider#resultZoomSlider::sub-page:horizontal", f"background-color: {t['accent']}; border-radius: 2px;"),
-        ("QSlider#resultZoomSlider::handle:horizontal", f"background-color: {t['surface']}; border: 1.5px solid {t['borderStrong']}; width: 12px; height: 12px; margin: -5px 0; border-radius: 6px;"),
+        ("QSlider#resultZoomSlider", "min-height: 20px; max-height: 20px;"),
+        ("QSlider#resultZoomSlider::groove:horizontal", f"height: 3px; background-color: {t['surfaceActive']}; border-radius: 1px;"),
+        ("QSlider#resultZoomSlider::sub-page:horizontal", f"background-color: {t['accent']}; border-radius: 1px;"),
+        ("QSlider#resultZoomSlider::handle:horizontal", f"background-color: {t['surface']}; border: 2px solid {t['accent']}; width: 10px; height: 10px; margin: -5px 0; border-radius: 6px;"),
         ("QSlider#resultZoomSlider::handle:horizontal:hover", f"border-color: {t['accent']};"),
         ("QSlider#resultZoomSlider::handle:horizontal:disabled", f"background-color: {t['surface']}; border-color: {t['border']};"),
-        ("QPushButton#panelToggle", f"background-color: transparent; color: {t['textMuted']}; border: 1px solid transparent; border-radius: {RADIUS['sm']}px; padding: 2px {SPACE['sm']}px;"),
-        ("QPushButton#panelToggle:hover", f"background-color: {t['surfaceHover']};"),
-        ("QPushButton#panelToggle:checked", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accentSoftText']};"),
-        ("QPushButton#panelToggle:disabled", f"color: {t['textFaint']};"),
+        ("QPushButton#panelToggle", f"background-color: {t['surfaceSunken']}; color: {t['textMuted']}; border: none; border-radius: {RADIUS['xs'] + 1}px; padding: 2px {SPACE['sm']}px; min-height: 22px; font-size: {caption_pt}pt; font-weight: {WEIGHT['medium']};"),
+        ("QPushButton#panelToggle:hover", f"background-color: {t['surfaceHover']}; color: {t['text']};"),
+        ("QPushButton#panelToggle:checked", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']};"),
+        ("QPushButton#panelToggle:disabled", f"background-color: transparent; color: {t['textFaint']};"),
     ])
 
 
@@ -291,42 +295,46 @@ def _make_fit_window_icon(theme: str) -> QIcon:
     return icon
 
 
-class _ResultZoomBar(QWidget):
-    """Zoom controls whose signal connections follow the widget lifetime."""
+class _ResultZoomBar(GlassPillFrame):
+    """Floating frosted-glass HUD zoom capsule anchored over the bottom center of a canvas."""
 
     _SLIDER_MAX = 1000
 
     def __init__(self, image_label, *, panel="result"):
-        super().__init__()
+        super().__init__(image_label)
         self._image_label = image_label
         self._zoom_prefix = f"{panel}_zoom"
         image_label.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        image_label.installEventFilter(self)
         self._actual_pixels_shortcut = QShortcut(QKeySequence("Ctrl+1"), image_label)
         self._actual_pixels_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
         self._actual_pixels_shortcut.setAutoRepeat(False)
         self._actual_pixels_shortcut.activated.connect(self._on_zoom_100)
         self._theme = "light"
-        self.setObjectName("panelControlBar")
+        self.setFixedHeight(36)
 
-        layout = make_hbox(self, margins=(8, 3, 8, 3), spacing=6)
-        layout.addStretch()
+        layout = make_hbox(self, margins=(12, 6, 12, 6), spacing=6)
 
         self._zoom_100 = make_button("1:1", self._on_zoom_100, checkable=True, object_name="zoomBarButton", control_id=f"{self._zoom_prefix}_100")
         self._zoom_fit = make_button("", self._on_zoom_fit, checkable=True, object_name="zoomBarButton", control_id=f"{self._zoom_prefix}_fit")
-        self._zoom_fit.setIconSize(QSize(14, 14))
+        self._zoom_fit.setIconSize(QSize(13, 13))
         self._zoom_out = make_button("−", lambda: image_label.zoom_view(False), object_name="zoomBarButton", control_id=f"{self._zoom_prefix}_out")
         self._zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self._zoom_slider.setObjectName("resultZoomSlider")
         self._zoom_slider.setRange(0, self._SLIDER_MAX)
-        self._zoom_slider.setFixedWidth(136)
+        self._zoom_slider.setMinimumWidth(68)
+        self._zoom_slider.setMaximumWidth(136)
+        self._zoom_slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._zoom_slider.setProperty("controlId", f"{self._zoom_prefix}_slider")
         self._zoom_in = make_button("+", lambda: image_label.zoom_view(True), object_name="zoomBarButton", control_id=f"{self._zoom_prefix}_in")
         self._zoom_level = make_button("", self._on_zoom_readout_clicked, object_name="zoomReadoutButton", control_id=f"{self._zoom_prefix}_readout")
         self._zoom_level.setFlat(True)
 
-        for w in (self._zoom_100, self._zoom_fit, self._zoom_out, self._zoom_slider, self._zoom_in, self._zoom_level):
-            layout.addWidget(w)
-        layout.addStretch()
+        for w in (self._zoom_100, self._zoom_fit, self._zoom_out):
+            layout.addWidget(w, 0)
+        layout.addWidget(self._zoom_slider, 1)
+        for w in (self._zoom_in, self._zoom_level):
+            layout.addWidget(w, 0)
 
         self._zoom_slider.sliderMoved.connect(lambda v: self._apply_slider_value(v, interactive=True))
         self._zoom_slider.sliderReleased.connect(lambda: self._apply_slider_value(self._zoom_slider.value(), interactive=False))
@@ -335,8 +343,29 @@ class _ResultZoomBar(QWidget):
         trans.languageChanged.connect(self._translate_controls)
         self.apply_theme(self._theme)
         self._translate_controls()
+        self._reposition()
+
+    def _reposition(self) -> None:
+        parent = self._image_label
+        if parent is None:
+            return
+        pw, ph = parent.width(), parent.height()
+        if pw <= 0 or ph <= 0:
+            return
+        target_w = min(332, max(224, pw - 24))
+        target_h = self.height()
+        x = max(8, (pw - target_w) // 2)
+        y = max(8, ph - target_h - 14)
+        self.setGeometry(x, y, min(target_w, max(120, pw - 16)), target_h)
+        self.raise_()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self._image_label and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._reposition()
+        return super().eventFilter(watched, event)
 
     def apply_theme(self, theme: str) -> None:
+        super().apply_theme(theme)
         self._theme = theme or "light"
         self._zoom_fit.setIcon(_make_fit_window_icon(self._theme))
 
@@ -386,6 +415,8 @@ class _ResultZoomBar(QWidget):
     def _update_controls(self):
         zoom, minimum, maximum, available = self._image_label.view_zoom_state()
         self.setVisible(available)
+        if available:
+            self._reposition()
         actual_pct = self._actual_pct(zoom)
         self._zoom_100.setEnabled(available)
         self._actual_pixels_shortcut.setEnabled(available)
@@ -534,12 +565,12 @@ def _create_panel_shell(title_key: str, hint_key: str, canvas_object_name: str, 
     container = QWidget()
     container.setMinimumWidth(200)
     container.setObjectName("panelRoot")
-    layout = make_vbox(container, margins=0, spacing=0)
+    layout = make_vbox(container, margins=1, spacing=0)
 
     title_bar = QWidget()
     title_bar.setObjectName("panelTitleBar")
-    title_bar.setMinimumHeight(26)
-    title_layout = make_hbox(title_bar, margins=(SPACE["md"], 0, 6, 0), spacing=6)
+    title_bar.setMinimumHeight(38)
+    title_layout = make_hbox(title_bar, margins=(SPACE["md"], 0, SPACE["sm"], 0), spacing=6)
     title = QLabel(trans.t(title_key))
     title.setObjectName("panelTitleText")
     title.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
@@ -554,9 +585,9 @@ def _create_panel_shell(title_key: str, hint_key: str, canvas_object_name: str, 
 
     control_bar = QWidget()
     control_bar.setObjectName("panelControlBar")
-    control_bar.setFixedHeight(52)
+    control_bar.setFixedHeight(42)
     control_bar.setVisible(False)
-    control_layout = make_hbox(control_bar, margins=(12, 0, 12, 0), spacing=8)
+    control_layout = make_hbox(control_bar, margins=(10, 0, 10, 0), spacing=8)
 
     info_widget.setObjectName("mutedLabel")
     info_widget.setMinimumWidth(64)
@@ -606,7 +637,7 @@ def create_source_panel() -> SourcePanel:
     image_label.fusion_mask_editor = fusion_mask_editor
     zoom_bar = _ResultZoomBar(image_label, panel="source")
 
-    for w, stretch in ((title_bar, 0), (fusion_mask_editor, 0), (image_label, 1), (zoom_bar, 0), (sharpness_curve, 0), (control_bar, 0)):
+    for w, stretch in ((title_bar, 0), (fusion_mask_editor, 0), (image_label, 1), (sharpness_curve, 0), (control_bar, 0)):
         layout.addWidget(w, stretch)
 
     register_help_target(fusion_mask_btn, "fusion_mask")
@@ -684,7 +715,6 @@ def create_result_panel() -> ResultPanel:
     result_page = QWidget()
     result_page_layout = make_vbox(result_page, margins=0, spacing=0)
     result_page_layout.addWidget(image_label, 1)
-    result_page_layout.addWidget(zoom_bar)
     result_page_layout.addWidget(control_bar)
 
     view_stack = QStackedWidget()

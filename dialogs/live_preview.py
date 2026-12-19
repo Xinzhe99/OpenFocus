@@ -1230,11 +1230,9 @@ class LivePreviewDialog(QDialog):
         self._theme = theme or "light"
         t, points = palette(self._theme), styles.CURRENT_FONT_SIZE
         f = ui_font_sizes(points)
-        extra_qss = f"""
-        QFrame#livePreviewOverlay {{ background-color: {t['surface']}; border: 1px solid {t['borderStrong']}; border-radius: {RADIUS['md']}px; }}
-        QLabel#livePreviewBadge {{ background-color: {t['surface']}; color: {t['textMuted']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px; padding: 3px 9px; font-size: {f['caption'] + 1}pt; font-weight: {WEIGHT['medium']}; }}
-        QPushButton#livePreviewModeBtn:checked {{ background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accent']}; font-weight: {WEIGHT['semibold']}; }}
-        """
+        extra_qss = (f"QFrame#livePreviewOverlay {{ background-color: {t['surface']}; border: 1px solid {t['borderStrong']}; border-radius: {RADIUS['md']}px; }}\n"
+            f"QLabel#livePreviewBadge {{ background-color: {t['surface']}; color: {t['textMuted']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px; padding: 3px 9px; font-size: {f['caption'] + 1}pt; font-weight: {WEIGHT['medium']}; }}\n"
+            f"QPushButton#livePreviewModeBtn:checked {{ background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accent']}; font-weight: {WEIGHT['semibold']}; }}")
         self.setStyleSheet(styles.build_stylesheet(self._theme, font_size=points) + extra_qss)
         for w in (self.canvas, self.histogram_widget, self.substack_slider):
             w.set_theme(self._theme)
@@ -1247,6 +1245,7 @@ class LivePreviewDialog(QDialog):
             reset_h = max(reset_h, self.btn_reset_substack.sizeHint().height())
             sidebar_w = max(sidebar_w, self._sidebar_scroll.widget().minimumSizeHint().width() + self._sidebar_scroll.verticalScrollBar().sizeHint().width())
         self.btn_reset_substack.setFixedHeight(reset_h)
+        self.btn_zoom_fit.setMinimumWidth(max(68, self.btn_zoom_fit.fontMetrics().horizontalAdvance("1000%") + 28))
         self._sidebar_scroll.setFixedWidth(sidebar_w)
         self._preview_toolbar.relayout()
 

@@ -145,7 +145,9 @@ class _PackDialog(QDialog):
 class InlineBanner(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
-        row = make_hbox(self, margins=(8, 2, 8, 2))
+        self.setObjectName("inlineBanner")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        row = make_hbox(self, margins=(14, 5, 14, 5), spacing=8)
         self.label = _plain_label(self)
         self.action_button = make_button('', parent=self, object_name='secondaryButton')
         self.dismiss_button = make_button('', parent=self, object_name='secondaryButton')

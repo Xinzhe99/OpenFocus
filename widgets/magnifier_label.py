@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import QApplication, QLabel
 
 from locales import trans
 from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
+from widgets.canvas_empty_state import paint_empty_state
 
 MAGNIFIER_MIN_SIZE = 64.0
 MAGNIFIER_MAX_SIZE = 1024.0
@@ -273,7 +274,6 @@ class MagnifierLabel(QLabel):
             self.roiDeleted.emit() if rect is None else self.roiChanged.emit(rect)
         self.update()
         return changed
-
     def _has_pixmap(self) -> bool:
         return self._base_pixmap is not None and not self._base_pixmap.isNull()
 
@@ -1221,7 +1221,7 @@ class MagnifierLabel(QLabel):
 
     def paintEvent(self, event):
         if not self._has_pixmap():
-            super().paintEvent(event)
+            if not paint_empty_state(self): super().paintEvent(event)
             return
         self._update_scaled_pixmap(clamp=False, schedule_update=False)
         painter = QPainter(self)

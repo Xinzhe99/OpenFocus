@@ -780,14 +780,15 @@ def test_depth_surface_uses_the_new_theme_without_moving_camera(qapp, theme_envi
     import numpy as np
     from PyQt6.QtGui import QColor
     from ui.styles import get_theme_style, set_current_theme
+    from utils.design_tokens import palette
     from widgets.depth_surface import DepthSurface
 
     surface = DepthSurface()
     surface.resize(390, 260)
     surface.set_surface(np.full((120, 160), 0.5, np.float32))
     try:
-        for theme, surround in (("light", "#F9FAFB"), ("gray", "#606060"),
-                                ("dark", "#12161B")):
+        for theme in ("light", "gray", "dark"):
+            surround = palette(theme)["inspectionCanvas"]
             set_current_theme(theme)
             qapp.setStyleSheet(get_theme_style(theme))
             image = surface.grab().toImage()

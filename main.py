@@ -836,8 +836,8 @@ class OpenFocus(QMainWindow):
 
         main_container, image_display_container = QWidget(), QWidget()
         self.setCentralWidget(main_container)
-        main_layout = make_vbox(main_container, margins=0, spacing=0)
-        image_display_layout = make_vbox(image_display_container, margins=0, spacing=0)
+        from ui import modern_chrome
+        main_layout, image_display_layout = modern_chrome.build_layouts(self, main_container, image_display_container)
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.view_splitter = QSplitter(Qt.Orientation.Horizontal)
 
@@ -848,7 +848,7 @@ class OpenFocus(QMainWindow):
         bind_magnifier_settings(self.lbl_source_img, 'source')
         bind_magnifier_settings(self.lbl_result_img, 'result')
         bind_wipe_divider_settings(self.wipe_widget)
-        self.lbl_source_img.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        modern_chrome.prepare_source_canvas(self, self.lbl_source_img)
         self.sharpness_curve.set_tooltip_base(trans.t('sharpness_curve_tooltip'))
         self.wipe_active, self._live_preview_dialog = False, None
         self._wipe_normal_sizes: list[int] | None = None

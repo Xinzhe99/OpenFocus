@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer
+from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRect, QRectF, Qt, QTimer, QVariantAnimation
 from PyQt6.QtGui import QColor, QPainter, QPainterPath, QPen, QRegion
 from PyQt6.QtWidgets import (
     QAbstractButton,
@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QComboBox,
     QFrame,
+    QGraphicsDropShadowEffect,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
@@ -55,14 +56,29 @@ def _mapped_rect(window: QWidget, widget: Optional[QWidget], *, clamp_to: Option
 
 
 def _resolve_source_target(window: QWidget) -> Optional[QRect]:
-    return _mapped_rect(window, getattr(window, "source_control_bar", None)) or _mapped_rect(
-        window, getattr(window, "lbl_source_img", None)
-    )
+    fs = getattr(window, "_studio_filmstrip", None)
+    if fs is not None and not sip.isdeleted(fs):
+        file_list = getattr(window, "file_list", None)
+        if file_list is not None and not sip.isdeleted(file_list) and file_list.count() > 0:
+            if fs.strip.count() != file_list.count():
+                fs.rebuild_from_source()
+            if not fs.isVisible() or fs.maximumHeight() < 60 or fs.height() < 60:
+                fs.set_expanded(True, animate=False)
+                for w in (window.centralWidget(), fs.parentWidget(), fs):
+                    if w is not None and not sip.isdeleted(w) and w.layout() is not None:
+                        w.layout().activate()
+    filmstrip = _mapped_rect(window, fs)
+    ctrl = _mapped_rect(window, getattr(window, "source_control_bar", None))
+    if filmstrip and ctrl:
+        return filmstrip.united(ctrl)
+    return filmstrip or ctrl or _mapped_rect(window, getattr(window, "lbl_source_img", None))
 
 
 def _resolve_algorithms_target(window: QWidget) -> Optional[QRect]:
     if (rpc := getattr(window, "right_panel_components", None)) is None:
         return None
+    if (tabs := getattr(rpc, "inspector_tabs", None)) is not None and not sip.isdeleted(tabs) and tabs.current_index() != 0:
+        tabs.set_current_index(0, animate=False, emit=True)
     scroll = getattr(rpc, "config_scroll", None)
     viewport = scroll.viewport() if scroll is not None else None
     reg_rect = _mapped_rect(window, getattr(rpc, "registration_group", None), clamp_to=viewport)
@@ -88,10 +104,18 @@ def _resolve_compare_target(window: QWidget) -> Optional[QRect]:
     if getattr(window, "wipe_active", False):
         if (canvas := _mapped_rect(window, getattr(window, "wipe_widget", None))) is not None:
             return canvas
-    return _mapped_rect(window, getattr(window, "btn_wipe", None))
+    btn_rect = _mapped_rect(window, getattr(window, "btn_wipe", None))
+    if btn_rect is not None:
+        return btn_rect
+    header = getattr(window, "_workspace_header", None)
+    return _mapped_rect(window, getattr(header, "mode_switcher", None)) if header is not None else None
 
 
 def _resolve_output_target(window: QWidget) -> Optional[QRect]:
+    rpc = getattr(window, "right_panel_components", None)
+    if rpc is not None and (tabs := getattr(rpc, "inspector_tabs", None)) is not None and not sip.isdeleted(tabs):
+        if tabs.current_index() != 2:
+            tabs.set_current_index(2, animate=False, emit=True)
     out_list = getattr(window, "output_list", None)
     return _mapped_rect(window, out_list.parentWidget() or out_list) if (out_list is not None and not sip.isdeleted(out_list)) else None
 
@@ -117,22 +141,43 @@ def _try_toggle_wipe_action(tour: "OnboardingTour") -> None:
 
 
 class _SpotlightBackdrop(QWidget):
-    """Full-window dimmed overlay with a genuine click-through spotlight hole."""
+    """Full-window dimmed overlay with click-through spotlight hole and smooth pulse halo."""
 
     def __init__(self, parent: QWidget):
         super().__init__(parent)
         self._target_rects: tuple[QRect, ...] = ()
         self._card_rect: Optional[QRect] = None
         self._theme = "dark"
+        self._pulse = 0.0
         self.setObjectName("onboardingSpotlightBackdrop")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+        self._pulse_anim = QVariantAnimation(self)
+        self._pulse_anim.setDuration(1500)
+        self._pulse_anim.setStartValue(0.0)
+        self._pulse_anim.setEndValue(1.0)
+        self._pulse_anim.setLoopCount(-1)
+        self._pulse_anim.valueChanged.connect(self._on_pulse)
+
+    def _on_pulse(self, val) -> None:
+        self._pulse = float(val)
+        self.update()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        self._pulse_anim.stop()
+        super().hideEvent(event)
 
     def set_geometry_state(self, *, theme: str, target_rects: tuple[QRect, ...], interaction_rects: tuple[QRect, ...],
                            card_rect: Optional[QRect], allow_click_through: bool) -> None:
         self._theme = theme
         self._target_rects = target_rects
         self._card_rect = QRect(card_rect) if card_rect is not None else None
+        if target_rects and self.isVisible():
+            if self._pulse_anim.state() != QVariantAnimation.State.Running:
+                self._pulse_anim.start()
+        else:
+            self._pulse_anim.stop()
         if allow_click_through and interaction_rects:
             mask = QRegion(self.rect())
             for rect in interaction_rects:
@@ -149,27 +194,31 @@ class _SpotlightBackdrop(QWidget):
         event.accept()
 
     def paintEvent(self, _event):  # noqa: N802
+        import math
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        scrim = QColor(15, 23, 42, 128) if self._theme == "light" else QColor(0, 0, 0, 158)
+        scrim = QColor(15, 23, 42, 118) if self._theme == "light" else QColor(0, 0, 0, 154)
         accent = QColor(palette(self._theme)["accent"])
 
         full_path = QPainterPath()
         full_path.addRect(QRectF(self.rect()))
-        holes, radius = [], float(RADIUS["md"])
+        holes: list[QRectF] = []
+        radius = float(RADIUS["md"])
         for rect in self._target_rects:
-            hole = QRectF(rect.adjusted(-5, -5, 5, 5))
+            hole = QRectF(rect.adjusted(-6, -6, 6, 6))
             holes.append(hole)
             hp = QPainterPath()
             hp.addRoundedRect(hole, radius, radius)
             full_path = full_path.subtracted(hp)
         painter.fillPath(full_path, scrim)
+        wave = 0.5 - 0.5 * math.cos(self._pulse * 2.0 * math.pi)
         ring, halo = QColor(accent), QColor(accent)
-        ring.setAlpha(235)
-        halo.setAlpha(95)
+        ring.setAlpha(240)
+        halo.setAlpha(int(55 + 65 * wave))
+        spread = 2.0 + 3.5 * wave
         for hole in holes:
-            painter.setPen(QPen(halo, 4.0))
-            painter.drawRoundedRect(hole.adjusted(-2.0, -2.0, 2.0, 2.0), radius + 2.0, radius + 2.0)
+            painter.setPen(QPen(halo, 3.0))
+            painter.drawRoundedRect(hole.adjusted(-spread, -spread, spread, spread), radius + spread, radius + spread)
             painter.setPen(QPen(ring, 2.0))
             painter.drawRoundedRect(hole, radius, radius)
 
@@ -203,6 +252,12 @@ class _CoachCard(QFrame):
         self._tour, self._theme = tour, "dark"
         self.setObjectName("onboardingCoachCard")
         self.setFixedWidth(364)
+        shadow = QGraphicsDropShadowEffect(self)
+        shadow.setBlurRadius(32)
+        shadow.setOffset(0, 10)
+        shadow.setColor(QColor(15, 23, 42, 48))
+        self._shadow = shadow
+        self.setGraphicsEffect(shadow)
 
         root = make_vbox(self, margins=(SPACE["lg"], SPACE["md"], SPACE["lg"], SPACE["md"]), spacing=SPACE["sm"] + 2)
         top_row = make_hbox(margins=0, spacing=SPACE["sm"])
@@ -285,18 +340,19 @@ class _CoachCard(QFrame):
 
     def _apply_styles(self, *, index: int, completed: bool) -> None:
         t = palette(self._theme)
+        self._shadow.setColor(QColor(15, 23, 42, 42) if self._theme == "light" else QColor(0, 0, 0, 155))
         status_bg = t["successSoft"] if completed else t["accentSoft"]
         status_fg = t["success"] if completed else t["accentSoftText"]
         self.setStyleSheet(styles._rules([
-            ("QFrame#onboardingCoachCard", f"background-color: {t['surface']}; border: 2px solid {t['accent']}; border-radius: {RADIUS['md']}px;"),
-            ("QLabel#onboardingStepBadge", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-radius: {RADIUS['sm']}px; padding: 2px 8px; font-weight: {WEIGHT['semibold']}; font-size: 8.5pt;"),
-            ("QLabel#onboardingTitle", f"color: {t['text']}; font-size: 11.5pt; font-weight: {WEIGHT['bold']};"),
+            ("QFrame#onboardingCoachCard", f"background-color: {t['surface']}; border: 1px solid {t['borderStrong']}; border-radius: {RADIUS['lg']}px;"),
+            ("QLabel#onboardingStepBadge", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-radius: {RADIUS['xs']}px; padding: 2px 8px; font-weight: {WEIGHT['semibold']}; font-size: 8.5pt;"),
+            ("QLabel#onboardingTitle", f"color: {t['text']}; font-size: 12pt; font-weight: {WEIGHT['bold']};"),
             ("QLabel#onboardingBody", f"color: {t['textMuted']}; font-size: 9.5pt;"),
             ("QLabel#onboardingShortcuts", f"background-color: {t['surfaceSunken']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px; padding: 8px 10px; font-size: 8.5pt;"),
-            ("QLabel#onboardingHintPill", f"background-color: {status_bg}; color: {status_fg}; border-radius: {RADIUS['sm']}px; padding: 5px 8px; font-size: 8.5pt; font-weight: {WEIGHT['semibold']};"),
-            ("QPushButton#onboardingCloseBtn", f"background: transparent; color: {t['textMuted']}; border: none; border-radius: 11px; font-size: 12pt; font-weight: {WEIGHT['semibold']}; padding: 0; min-height: 22px;"),
+            ("QLabel#onboardingHintPill", f"background-color: {status_bg}; color: {status_fg}; border-radius: {RADIUS['sm']}px; padding: 6px 10px; font-size: 8.5pt; font-weight: {WEIGHT['semibold']};"),
+            ("QPushButton#onboardingCloseBtn", f"background: transparent; color: {t['textMuted']}; border: none; border-radius: 11px; font-size: 12pt; font-weight: {WEIGHT['semibold']}; padding: 0; min-height: 22px; max-height: 22px;"),
             ("QPushButton#onboardingCloseBtn:hover", f"background-color: {t['surfaceHover']}; color: {t['text']};"),
-            ("QPushButton#onboardingSkipBtn", f"background: transparent; color: {t['textMuted']}; border: none; padding: 4px 6px;"),
+            ("QPushButton#onboardingSkipBtn", f"background: transparent; color: {t['textMuted']}; border: none; padding: 0px 8px; min-height: 30px;"),
             ("QPushButton#onboardingSkipBtn:hover", f"color: {t['text']};"),
         ]))
         for i, dot in enumerate(self._dots):
@@ -438,8 +494,10 @@ class OnboardingTour(QObject):
             self._connections.append((signal, slot))
 
     def _connect_signals(self) -> None:
+        filmstrip = getattr(self.window, "_studio_filmstrip", None)
         for obj, attr, slot in (
             (getattr(self.window, "stack_slider", None), "actionTriggered", self._on_slider_moved),
+            (getattr(filmstrip, "strip", None), "currentRowChanged", self._on_slider_moved),
             (getattr(self.window, "combo_fusion", None), "currentIndexChanged", self._on_algorithm_changed),
             (getattr(self.window, "combo_align", None), "currentIndexChanged", self._on_algorithm_changed),
             (getattr(self.window, "btn_render", None), "clicked", self._queue_ui_sync),

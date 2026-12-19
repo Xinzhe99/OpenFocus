@@ -15,45 +15,51 @@ from __future__ import annotations
 from typing import Dict
 
 _LIGHT: Dict[str, str] = {
-    "bg": "#F5F6F8", "surface": "#FFFFFF", "surfaceSunken": "#F9FAFB", "surfaceHover": "#F3F4F6",
-    "surfaceActive": "#E9EBEF", "border": "#E5E7EB", "borderStrong": "#C9CED6", "borderFocus": "#2563EB",
-    "text": "#111827", "textMuted": "#6B7280", "textFaint": "#9CA3AF", "textOnAccent": "#FFFFFF",
-    "accent": "#2563EB", "accentHover": "#1D4ED8", "accentPressed": "#1E40AF", "accentSoft": "#EFF6FF",
-    "accentSoftText": "#1D4ED8", "link": "#0969DA", "success": "#059669", "successSoft": "#ECFDF5",
-    "warning": "#B45309", "warningSoft": "#FFFBEB", "danger": "#C0392B", "dangerSoft": "#FEF2F2",
-    "controlBg": "#FFFFFF", "controlBorder": "#A5ADB8", "controlDisabled": "#F3F4F6", "canvas": "#EDEFF2",
-    "canvasText": "#545C68", "wipeCanvas": "#FFFFFF", "retouchCanvas": "#161616",
-    "inspectionCanvas": "#F9FAFB", "curveLine": "#2563EB",
-    "shadow": "rgba(17, 24, 39, 0.08)", "shadowStrong": "rgba(17, 24, 39, 0.16)",
-    "scrim": "rgba(17, 24, 39, 0.32)",
+    "bg": "#F2F4F8", "surface": "#FFFFFF", "surfaceSunken": "#EAEEF4", "surfaceHover": "#E5EAF1",
+    "surfaceActive": "#DCE3EC", "border": "#E3E7EE", "borderStrong": "#CBD3DF", "borderFocus": "#2563EB",
+    "text": "#111827", "textMuted": "#5B6472", "textFaint": "#94A0B2", "textOnAccent": "#FFFFFF",
+    "accent": "#2563EB", "accentHover": "#1D4ED8", "accentPressed": "#1E40AF", "accentSoft": "#EBF2FF",
+    "accentSoftText": "#1D4ED8", "link": "#0969DA", "success": "#059669", "successSoft": "#E9FBF4",
+    "warning": "#B45309", "warningSoft": "#FFF8E8", "danger": "#C0392B", "dangerSoft": "#FEF2F2",
+    "controlBg": "#FFFFFF", "controlBorder": "#D6DDE8", "controlDisabled": "#EFF2F6", "canvas": "#E7ECF2",
+    "canvasText": "#525D6E", "wipeCanvas": "#FFFFFF", "retouchCanvas": "#161616",
+    "inspectionCanvas": "#F2F4F8", "curveLine": "#2563EB",
+    "tooltipBg": "#1E2430", "tooltipText": "#F8FAFC", "tooltipBorder": "#2D3648",
+    "shadow": "rgba(15, 23, 42, 0.08)", "shadowStrong": "rgba(15, 23, 42, 0.16)",
+    "scrim": "rgba(15, 23, 42, 0.36)",
+    "railBg": "#F2F4F8", "railHover": "#E5EAF1", "railActive": "#DCE9FF", "railText": "#475569",
 }
 
 _DARK: Dict[str, str] = {
-    "bg": "#0F1115", "surface": "#161A20", "surfaceSunken": "#12161B", "surfaceHover": "#1E232B",
-    "surfaceActive": "#262C35", "border": "#262C35", "borderStrong": "#3A424E", "borderFocus": "#4C8DFF",
-    "text": "#E6E9EF", "textMuted": "#9AA4B2", "textFaint": "#6B7480", "textOnAccent": "#FFFFFF",
-    "accent": "#4C8DFF", "accentHover": "#6BA1FF", "accentPressed": "#3B7AEB", "accentSoft": "#16243D",
-    "accentSoftText": "#8CB8FF", "link": "#6CB6FF", "success": "#34D399", "successSoft": "#0F2A22",
-    "warning": "#FBBF24", "warningSoft": "#2A2312", "danger": "#F87171", "dangerSoft": "#2C1618",
-    "controlBg": "#1B2028", "controlBorder": "#5C6775", "controlDisabled": "#1A1E25", "canvas": "#0B0D10",
-    "canvasText": "#AEB7C3", "wipeCanvas": "#181818", "retouchCanvas": "#161616",
-    "inspectionCanvas": "#12161B", "curveLine": "#4DA3FF",
-    "shadow": "rgba(0, 0, 0, 0.45)", "shadowStrong": "rgba(0, 0, 0, 0.65)", "scrim": "rgba(0, 0, 0, 0.55)",
+    "bg": "#0B0E14", "surface": "#151A24", "surfaceSunken": "#1B212E", "surfaceHover": "#212838",
+    "surfaceActive": "#2A3346", "border": "#222938", "borderStrong": "#353F54", "borderFocus": "#5A9BFF",
+    "text": "#F1F5F9", "textMuted": "#94A3B8", "textFaint": "#64748B", "textOnAccent": "#FFFFFF",
+    "accent": "#3B82F6", "accentHover": "#5B9BFF", "accentPressed": "#2563EB", "accentSoft": "#172744",
+    "accentSoftText": "#8CBCFF", "link": "#6FB1FF", "success": "#34D399", "successSoft": "#103026",
+    "warning": "#F3C05A", "warningSoft": "#33280E", "danger": "#FF6B6B", "dangerSoft": "#361619",
+    "controlBg": "#1A202D", "controlBorder": "#323C50", "controlDisabled": "#131720", "canvas": "#07090D",
+    "canvasText": "#8E9AAD", "wipeCanvas": "#141416", "retouchCanvas": "#101010",
+    "inspectionCanvas": "#0E1117", "curveLine": "#5AA2FF",
+    "tooltipBg": "#232B3A", "tooltipText": "#F8FAFC", "tooltipBorder": "#3A465C",
+    "shadow": "rgba(0, 0, 0, 0.50)", "shadowStrong": "rgba(0, 0, 0, 0.72)", "scrim": "rgba(0, 0, 0, 0.60)",
+    "railBg": "#0E1117", "railHover": "#181E29", "railActive": "#182C4A", "railText": "#94A3B8",
 }
 
 _GRAY_CANVAS = "#606060"
 
 _GRAY: Dict[str, str] = {
-    "bg": "#323232", "surface": "#3B3B3B", "surfaceSunken": "#363636", "surfaceHover": "#464646",
-    "surfaceActive": "#515151", "border": "#555555", "borderStrong": "#8D8D8D", "borderFocus": "#97C9C3",
-    "text": "#F1F1F1", "textMuted": "#C4C4C4", "textFaint": "#AFAFAF", "textOnAccent": "#182825",
+    "bg": "#2E2E2E", "surface": "#3A3A3A", "surfaceSunken": "#434343", "surfaceHover": "#4B4B4B",
+    "surfaceActive": "#555555", "border": "#505050", "borderStrong": "#808080", "borderFocus": "#97C9C3",
+    "text": "#F1F1F1", "textMuted": "#C4C4C4", "textFaint": "#A6A6A6", "textOnAccent": "#182825",
     "accent": "#97C9C3", "accentHover": "#ABD7D1", "accentPressed": "#83B4AE", "accentSoft": "#424A49",
     "accentSoftText": "#BDE0DB", "link": "#B2D8D3", "success": "#8ED3B3", "successSoft": "#2E443B",
     "warning": "#F2CB7E", "warningSoft": "#4B3D29", "danger": "#FF9C9C", "dangerSoft": "#4D3335",
-    "controlBg": "#3F3F3F", "controlBorder": "#8D8D8D", "controlDisabled": "#343434",
+    "controlBg": "#404040", "controlBorder": "#747474", "controlDisabled": "#333333",
     "canvas": _GRAY_CANVAS, "canvasText": "#E2E2E2", "wipeCanvas": _GRAY_CANVAS,
     "retouchCanvas": _GRAY_CANVAS, "inspectionCanvas": _GRAY_CANVAS, "curveLine": "#C4C4C4",
+    "tooltipBg": "#222222", "tooltipText": "#F5F5F5", "tooltipBorder": "#4E4E4E",
     "shadow": "rgba(0, 0, 0, 0.30)", "shadowStrong": "rgba(0, 0, 0, 0.52)", "scrim": "rgba(0, 0, 0, 0.55)",
+    "railBg": "#2B2B2B", "railHover": "#3A3A3A", "railActive": "#43504E", "railText": "#D2D2D2",
 }
 
 PALETTES: Dict[str, Dict[str, str]] = {"light": _LIGHT, "dark": _DARK, "gray": _GRAY}
@@ -70,12 +76,12 @@ FIXED: Dict[str, str] = {
 SPACE = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "2xl": 32, "3xl": 48}
 
 # Qt rejects border-radius > half the box; 14px is half of the 28px "?" chip so it stays circular.
-RADIUS = {"xs": 4, "sm": 6, "md": 10, "lg": 14, "xl": 20, "pill": 14}
+RADIUS = {"xs": 5, "sm": 8, "md": 12, "lg": 16, "xl": 22, "pill": 14}
 
-FONT = {"caption": 8, "body": 10, "label": 10, "subtitle": 11, "title": 13, "display": 20}
+FONT = {"caption": 9, "body": 11, "label": 11, "subtitle": 12, "title": 14, "display": 22}
 
-UI_FONT_PRESETS = {'small': 9, 'medium': FONT['body'], 'large': 13}
-UI_FONT_RANGE = (8, 18)
+UI_FONT_PRESETS = {'small': 10, 'medium': FONT['body'], 'large': 14}
+UI_FONT_RANGE = (9, 18)
 
 
 def ui_font_sizes(body_size):

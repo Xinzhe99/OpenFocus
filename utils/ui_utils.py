@@ -2,8 +2,8 @@ import os
 import sys
 from typing import Optional
 
-from PyQt6.QtCore import QEvent, QObject
-from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QStyle
+from PyQt6.QtCore import QEvent, QObject, Qt
+from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QLabel, QMessageBox, QStyle
 from PyQt6.QtGui import QPixmap, QImage
 
 
@@ -191,9 +191,19 @@ def _configure_message_box_confirmation(box: QMessageBox) -> None:
 def style_message_box(box):
     """Apply the current theme and confirmation roles to a populated QMessageBox."""
     _configure_message_box_confirmation(box)
+    if isinstance(box, QMessageBox):
+        if hasattr(QMessageBox, "Option"):
+            box.setOption(QMessageBox.Option.DontUseNativeDialog)
+        box.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        for lbl in box.findChildren(QLabel):
+            lbl.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            lbl.setAutoFillBackground(False)
+            if lbl.hasSelectedText():
+                lbl.setSelection(0, 0)
     try:
-        from ui.styles import CURRENT_MESSAGE_BOX_STYLE
+        from ui.styles import CURRENT_MESSAGE_BOX_STYLE, sync_dialog_titlebar
         box.setStyleSheet(CURRENT_MESSAGE_BOX_STYLE)
+        box._sync_titlebar_fn = sync_dialog_titlebar
     except Exception:
         pass
     if isinstance(box, QObject) and getattr(box, "_button_width_guard", None) is None:
@@ -207,6 +217,8 @@ class _ButtonWidthGuard(QObject):
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Show and isinstance(obj, QMessageBox):
+            if callable(sync_fn := getattr(obj, "_sync_titlebar_fn", None)):
+                sync_fn(obj)
             for button in obj.buttons():
                 button.ensurePolished()
                 button.setMinimumWidth(button.sizeHint().width())
@@ -241,12 +253,16 @@ def show_custom_message_box(
         from ui.styles import CURRENT_MESSAGE_BOX_STYLE
         style_sheet = CURRENT_MESSAGE_BOX_STYLE
     msg_box = QMessageBox(parent)
+    if hasattr(QMessageBox, "Option"):
+        msg_box.setOption(QMessageBox.Option.DontUseNativeDialog)
     msg_box.setWindowTitle(title)
     msg_box.setText(text)
     if informative_text:
         msg_box.setInformativeText(informative_text)
     msg_box.setIcon(icon)
-    msg_box.setStyleSheet(style_sheet)
+    style_message_box(msg_box)
+    if style_sheet:
+        msg_box.setStyleSheet(style_sheet)
     msg_box.exec()
 
 

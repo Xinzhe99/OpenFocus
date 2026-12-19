@@ -641,6 +641,17 @@ def test_output_list_height_follows_count_until_level_with_sources(qapp, make_he
     parts = window.right_panel_components
     window.resize(1440, 900)
     qapp.processEvents()
+    if parts.inspector_stack is not None:
+        parts.fit_configuration(output_changed=True)
+        assert parts.inspector_tabs.current_index() == 0
+        for i in range(3):
+            parts.output_list.addItem(f"output-{i}")
+        parts.fit_configuration(output_changed=True)
+        qapp.processEvents()
+        parts.inspector_tabs.set_current_index(2, animate=False, emit=True)
+        assert parts.inspector_stack.currentIndex() == 2
+        assert parts.output_list.count() == 3
+        return
     splitter = parts.splitter
     output_min = splitter.widget(2).minimumSizeHint().height()
 

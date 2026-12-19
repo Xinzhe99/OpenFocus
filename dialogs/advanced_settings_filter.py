@@ -68,8 +68,8 @@ class _Row:
 
 
 class _Group:
-    def __init__(self, layout, heading=None, disclosure=None):
-        self.heading, self.disclosure = heading or disclosure, disclosure
+    def __init__(self, layout, heading=None, disclosure=None, container=None):
+        self.heading, self.disclosure, self.container = heading or disclosure, disclosure, container
         self.was_open = disclosure.isChecked() if disclosure is not None else False
         self.rows = tuple(_rows(layout))
 
@@ -79,6 +79,8 @@ class _Group:
         matches = False
         for row in self.rows:
             matches = row.filter(query, inherited) or matches
+        if self.container is not None:
+            self.container.setVisible(matches or not query)
         if self.heading is not None:
             self.heading.setVisible(matches or not query)
         if self.disclosure is not None:
@@ -104,7 +106,11 @@ def _rows(layout):
     while index < layout.count():
         item = layout.itemAt(index)
         widget = item.widget()
-        if widget is not None and hasattr(widget, '_settings_filter_content'):
+        if widget is not None and hasattr(widget, '_settings_filter_card'):
+            form, head = widget._settings_filter_card
+            yield _Group(form, heading=head, container=widget)
+            index += 1
+        elif widget is not None and hasattr(widget, '_settings_filter_content'):
             yield _Group(widget._settings_filter_content.layout(), disclosure=widget)
             index += 2
         elif widget is not None and hasattr(widget, '_settings_filter_section'):
