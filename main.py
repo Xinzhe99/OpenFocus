@@ -4584,16 +4584,9 @@ class OpenFocus(QMainWindow):
                     action.setChecked(action.data() == mode)
 
     def _enable_dark_title_bar(self, dark: bool = True):
-        if sys.platform != "win32" or self.windowHandle() is None:
-            return
-        try:
-            import ctypes
-            hwnd, value = int(self.windowHandle().winId()), ctypes.c_int(1 if dark else 0)
-            for attribute in (20, 19):
-                if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value), 4) == 0:
-                    break
-        except Exception:
-            _log_suppressed("DWM title bar theme update")
+        from ui.native_titlebar import apply_native_titlebar_theme, sync_app_native_titlebars
+        sync_app_native_titlebars(dark=dark)
+        apply_native_titlebar_theme(self, dark=dark)
 
     def show_contact_info(self):
         from dialogs.about import ContactInfoDialog
