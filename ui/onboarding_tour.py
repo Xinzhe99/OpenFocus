@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
 from locales import trans
 from ui._qt_builders import make_button, make_hbox, make_vbox
 import ui.styles as styles
-from utils.design_tokens import RADIUS, SPACE, WEIGHT, palette
+from utils.design_tokens import RADIUS, SPACE, palette
 
 
 @dataclass(frozen=True)
@@ -282,25 +282,15 @@ class _CoachCard(QFrame):
         self.adjustSize()
 
     def _apply_styles(self, *, index: int, completed: bool) -> None:
-        t = palette(self._theme)
-        status_bg = t["successSoft"] if completed else t["accentSoft"]
-        status_fg = t["success"] if completed else t["accentSoftText"]
-        self.setStyleSheet(styles._rules([
-            ("QFrame#onboardingCoachCard", f"background-color: {t['surface']}; border: 2px solid {t['accent']}; border-radius: {RADIUS['md']}px;"),
-            ("QLabel#onboardingStepBadge", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-radius: {RADIUS['sm']}px; padding: 2px 8px; font-weight: {WEIGHT['semibold']}; font-size: 8.5pt;"),
-            ("QLabel#onboardingTitle", f"color: {t['text']}; font-size: 11.5pt; font-weight: {WEIGHT['bold']};"),
-            ("QLabel#onboardingBody", f"color: {t['textMuted']}; font-size: 9.5pt;"),
-            ("QLabel#onboardingShortcuts", f"background-color: {t['surfaceSunken']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: {RADIUS['sm']}px; padding: 8px 10px; font-size: 8.5pt;"),
-            ("QLabel#onboardingHintPill", f"background-color: {status_bg}; color: {status_fg}; border-radius: {RADIUS['sm']}px; padding: 5px 8px; font-size: 8.5pt; font-weight: {WEIGHT['semibold']};"),
-            ("QPushButton#onboardingCloseBtn", f"background: transparent; color: {t['textMuted']}; border: none; border-radius: 11px; font-size: 12pt; font-weight: {WEIGHT['semibold']}; padding: 0; min-height: 22px;"),
-            ("QPushButton#onboardingCloseBtn:hover", f"background-color: {t['surfaceHover']}; color: {t['text']};"),
-            ("QPushButton#onboardingSkipBtn", f"background: transparent; color: {t['textMuted']}; border: none; padding: 4px 6px;"),
-            ("QPushButton#onboardingSkipBtn:hover", f"color: {t['text']};"),
-        ]))
+        from ui._qt_builders import repolish
+
+        self.setStyleSheet(styles.onboarding_coach_qss(self._theme))
+        self.lbl_status.setProperty("completed", completed)
+        repolish(self.lbl_status)
         for i, dot in enumerate(self._dots):
             dot.setFixedSize(16 if i == index else 6, 6)
-            dot_color = t["accent"] if i == index else (t["success"] if i < index else t["borderStrong"])
-            dot.setStyleSheet(f"background-color: {dot_color}; border-radius: 3px; border: none;")
+            dot.setProperty("tourDot", "active" if i == index else ("complete" if i < index else "pending"))
+            repolish(dot)
 
 
 _STEP_SPECS = (

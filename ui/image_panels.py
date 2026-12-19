@@ -56,6 +56,7 @@ def _panel_qss(theme: str) -> str:
         ("QSlider#resultZoomSlider::handle:horizontal:hover", f"border-color: {t['accent']};"),
         ("QSlider#resultZoomSlider::handle:horizontal:disabled", f"background-color: {t['surface']}; border-color: {t['border']};"),
         ("QPushButton#panelToggle", f"background-color: transparent; color: {t['textMuted']}; border: 1px solid transparent; border-radius: {RADIUS['sm']}px; padding: 2px {SPACE['sm']}px;"),
+        ('QPushButton#panelToggle[compactToggle="true"]', "padding: 2px 4px;"),
         ("QPushButton#panelToggle:hover", f"background-color: {t['surfaceHover']};"),
         ("QPushButton#panelToggle:checked", f"background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accentSoftText']};"),
         ("QPushButton#panelToggle:disabled", f"color: {t['textFaint']};"),
@@ -588,7 +589,7 @@ def create_source_panel() -> SourcePanel:
     align_area_btn = make_button(trans.t("btn_align_area"), checkable=True, enabled=False, tooltip=trans.t("btn_align_area_hint"), object_name="panelToggle", control_id="btn_align_area")
     clear_align_area_btn = make_button("×", tooltip=trans.t("btn_clear_align_area_hint"), object_name="panelToggle", control_id="btn_clear_align_area")
     clear_align_area_btn.setFixedWidth(26)
-    clear_align_area_btn.setStyleSheet("padding: 2px 4px;")
+    clear_align_area_btn.setProperty("compactToggle", True)
     clear_align_area_btn.setVisible(False)
     show_aligned_btn = make_button(trans.t("btn_show_aligned"), checkable=True, enabled=False, tooltip=trans.t("btn_show_aligned_hint"), object_name="panelToggle", control_id="btn_show_aligned")
     fusion_mask_btn = make_button(trans.t("fusion_mask_tool"), checkable=True, enabled=False, tooltip=trans.t("fusion_mask_tool_hint"), object_name="panelToggle", control_id="btn_fusion_mask")

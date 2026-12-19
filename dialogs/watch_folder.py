@@ -25,7 +25,7 @@ from ui import styles as ui_styles
 from ui._qt_builders import button_bar, make_button, make_group, make_hbox, make_vbox
 from ui.algorithm_combo import apply_method_availability, desktop_alignment_lock_reason, fill_alignment_combo, fill_fusion_combo
 from ui.context_help import register_help_target
-from utils.design_tokens import WEIGHT, palette, ui_font_sizes
+from utils.design_tokens import palette, ui_font_sizes
 from utils.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
@@ -632,47 +632,35 @@ class WatchFolderDialog(QDialog):
         self._show_capture_report(self.engine.capture_review.report)
 
     def _refresh_status_badge(self) -> None:
-        tokens = palette(self._theme)
+        from ui._qt_builders import repolish
+
         key_map = {
-            "idle": ("watch_folder_status_idle", tokens["textMuted"], tokens["surfaceActive"], tokens["border"]),
-            "watching": ("watch_folder_status_watching", tokens["accentSoftText"], tokens["accentSoft"], tokens["accent"]),
-            "paused": ("watch_folder_status_paused", tokens["textMuted"], tokens["surfaceActive"], tokens["border"]),
-            "processing": ("watch_folder_status_processing", tokens["accentSoftText"], tokens["accentSoft"], tokens["accent"]),
+            "idle": ("watch_folder_status_idle", False),
+            "watching": ("watch_folder_status_watching", True),
+            "paused": ("watch_folder_status_paused", False),
+            "processing": ("watch_folder_status_processing", True),
         }
-        t_key, fg, bg, border = key_map.get(self._status_code, key_map["idle"])
+        t_key, active = key_map.get(self._status_code, key_map["idle"])
         count = self.engine.waiting_frames
         if self._status_code == "watching" and count:
             config = self.engine.config
             text = trans.t("watch_folder_wait_expected_frames").format(count=count, expected=max(config.min_frames, config.expected_frames))
-            _, fg, bg, border = key_map["idle"]
+            active = False
         else:
             text = trans.t(t_key)
         self.lbl_status_badge.setText(text)
-        self.lbl_status_badge.setStyleSheet(
-            f"QLabel#watchStatusBadge {{ color: {fg}; background-color: {bg};"
-            f" border: 1px solid {border}; border-radius: 10px; padding: 4px 12px; font-weight: 600; }}"
-        )
+        self.lbl_status_badge.setProperty("watchActive", active)
+        repolish(self.lbl_status_badge)
 
     def apply_theme(self, theme: str = "light") -> None:
         """Apply Light, Dark, or Gray palette styling to this dialog."""
         self._theme = theme if theme in ("light", "dark", "gray") else "light"
-        t, f = palette(self._theme), ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
+        f = ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
         title_font = QFont(self.lbl_title.font())
         title_font.setPointSize(f["title"])
         title_font.setBold(True)
         self.lbl_title.setFont(title_font)
-        self.setStyleSheet(f"""
-            QDialog#watchFolderDialog {{ background-color: {t['bg']}; color: {t['text']}; }}
-            QDialog#watchFolderDialog QScrollArea#watchConfigScroll,
-            QDialog#watchFolderDialog QWidget#watchConfigContent {{ background: transparent; border: none; }}
-            QDialog#watchFolderDialog QLabel#watchTitleLabel {{
-                color: {t['text']}; font-size: {f['title']}pt; font-weight: {WEIGHT['semibold']}; background: transparent;
-            }}
-            QDialog#watchFolderDialog QLabel#watchCountBadge {{
-                color: {t['textMuted']}; background-color: {t['surfaceSunken']};
-                border: 1px solid {t['border']}; border-radius: 10px; padding: 4px 12px; font-weight: 500;
-            }}
-        """)
+        self.setStyleSheet(ui_styles.watch_folder_qss(self._theme))
         self.settle_spin.reapply_theme()
         self.expected_frames_spin.reapply_theme()
         self._refresh_status_badge()

@@ -19,7 +19,7 @@ from ui import styles as ui_styles
 from ui._qt_builders import button_bar, make_group, make_vbox
 from ui.context_help import register_help_target
 from constants import ALIGN_DEFAULT
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
+from utils.design_tokens import FONT, SPACE, ui_font_sizes
 
 
 def _make_spin(control_id: str, lo: int, hi: int, val: int) -> QSpinBox:
@@ -260,17 +260,8 @@ class RenderSubstacksDialog(QDialog):
     def apply_theme(self, theme: str = "light") -> None:
         """Apply Light / Dark / Gray tokens from ``utils.design_tokens``."""
         self._theme = theme if theme in ("light", "dark", "gray") else "light"
-        t, f = palette(self._theme), ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
-        self.setStyleSheet(f"""
-            QDialog#renderSubstacksDialog {{ background-color: {t["bg"]}; color: {t["text"]}; }}
-            QLabel#substackDialogTitle {{ color: {t["text"]}; font-size: {f['title']}pt; font-weight: {WEIGHT["semibold"]}; }}
-            QFrame#substackDivider {{ color: {t["border"]}; background-color: {t["border"]}; max-height: 1px; margin: {SPACE["xs"]}px 0; }}
-            QLabel#substackSummaryPill {{ background-color: {t["accentSoft"]}; color: {t["accentSoftText"]};
-                border: 1px solid {t["border"]}; border-radius: {RADIUS["sm"]}px; padding: {SPACE["xs"]}px {SPACE["sm"]}px; font-weight: {WEIGHT["medium"]}; }}
-            QListWidget#substackPreviewList {{ background-color: {t["surfaceSunken"]}; color: {t["text"]};
-                border: 1px solid {t["border"]}; border-radius: {RADIUS["sm"]}px; padding: {SPACE["xs"]}px; }}
-            QListWidget#substackPreviewList::item {{ padding: {SPACE["xs"]}px {SPACE["sm"]}px; border-bottom: 1px solid {t["border"]}; }}
-        """)
+        f = ui_font_sizes(ui_styles.CURRENT_FONT_SIZE)
+        self.setStyleSheet(ui_styles.render_substacks_qss(self._theme))
         min_w = 460
         if f['body'] > FONT['body']:
             m = self.layout().contentsMargins()

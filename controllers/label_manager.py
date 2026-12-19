@@ -44,7 +44,7 @@ from locales import trans
 from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
 from ui.styles import get_add_label_dialog_style
 from utils import LabelAdder, build_label_text, cv2_to_pixmap, pixmap_to_cv2, show_warning_box
-from utils.design_tokens import FONT, RADIUS, SPACE, palette
+from utils.design_tokens import FONT, SPACE
 from utils.fonts import default_annotation_font_size
 from utils.label_model import Label, LabelSet, normalize_target
 from utils.logging_setup import get_logger
@@ -747,19 +747,7 @@ class LabelManager:
         from widgets.exif_macro_bar import ExifMacroChipBar, create_macro_preview_label, macro_chip_bar_stylesheet
         from widgets.label_preview import LabelPreview
 
-        theme = palette(CURRENT_THEME)
-        dialog.setStyleSheet(get_add_label_dialog_style(CURRENT_THEME) + macro_chip_bar_stylesheet(CURRENT_THEME) + f"""
-            QFrame#labelPreviewCanvas {{
-                background: {theme['canvas']}; border: 1px solid {theme['border']}; border-radius: {RADIUS['sm']}px;
-            }}
-            QLabel#mutedLabel {{ color: {theme['textMuted']}; }}
-            QLabel#labelError {{ color: {theme['danger']}; }}
-            QPushButton:checked {{ background: {theme['accentSoft']}; color: {theme['accentSoftText']}; }}
-            QPushButton#primaryButton:enabled {{ background: {theme['accent']}; color: {theme['textOnAccent']}; }}
-            QPushButton#primaryButton:enabled:hover {{ background: {theme['accentHover']}; }}
-            QPushButton:focus {{ border-color: {theme['borderFocus']}; }}
-            QPushButton:disabled {{ background: {theme['controlDisabled']}; color: {theme['textFaint']}; }}
-        """)
+        dialog.setStyleSheet(get_add_label_dialog_style(CURRENT_THEME) + macro_chip_bar_stylesheet(CURRENT_THEME))
 
         root = make_vbox(dialog, margins=(SPACE["md"], SPACE["md"], SPACE["md"], SPACE["sm"]), spacing=SPACE["sm"])
         workspace = WorkspaceSplitter()

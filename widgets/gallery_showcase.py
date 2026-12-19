@@ -23,7 +23,7 @@ from locales import trans
 from locales.gallery_i18n import current_ui_language, resolve_comment_translation, should_display_comment_for_mode
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from utils.community_icons import community_icon, community_icon_color
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, rgba
+from utils.design_tokens import SPACE, palette
 from utils.frame_pixels import is_qobject_alive
 from widgets.danmaku_overlay import (
     DANMAKU_COOLDOWN_SEC,
@@ -319,23 +319,10 @@ class CommentReplyDrawer(QFrame):
             btn_up.setIconSize(QSize(11, 11))
 
     def apply_theme(self, theme: str) -> None:
+        from ui import styles
+
         self._theme = theme
-        p = palette(theme)
-        bg = rgba(p["surface"], 0.96 if theme == "light" else 0.94)
-        card_bg = rgba(p["surfaceHover"], 0.90 if theme == "light" else 0.85)
-        self.setStyleSheet(
-            f"QFrame#gallery_comment_drawer {{ background-color: {bg}; border-left: 1px solid {p['borderStrong']}; border-radius: {RADIUS['md']}px; }}"
-            " QScrollArea#commentDrawerScroll, QScrollArea#commentDrawerScroll > QWidget > QWidget { background: transparent; }"
-            f" QLabel#commentDrawerTitle {{ color: {p['text']}; font-size: {FONT['subtitle']}pt; font-weight: {WEIGHT['semibold']}; background: transparent; }}"
-            f" QLabel#commentAuthor {{ color: {p['text']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['semibold']}; background: transparent; }}"
-            f" QLabel#commentAuthorTag {{ background-color: {p['accentSoft']}; color: {p['accentSoftText']}; border-radius: {RADIUS['xs']}px; padding: 1px 5px; font-size: {FONT['caption']}pt; }}"
-            f" QLabel#commentBody {{ color: {p['text']}; font-size: {FONT['body']}pt; background: transparent; }}"
-            f" QLabel#commentEmpty {{ color: {p['textMuted']}; font-size: {FONT['body']}pt; background: transparent; }}"
-            f" QFrame#commentCard, QFrame#replyCard {{ background-color: {card_bg}; border: 1px solid {p['border']}; border-radius: {RADIUS['sm']}px; }}"
-            f" QPushButton {{ background: transparent; color: {p['textMuted']}; border: none; font-size: {FONT['caption']}pt; padding: 2px 4px; }}"
-            f" QPushButton:hover {{ color: {p['text']}; }}"
-            f" QPushButton:checked {{ color: {p['accent']}; font-weight: {WEIGHT['semibold']}; }}"
-        )
+        self.setStyleSheet(styles.gallery_comment_drawer_qss(theme))
         self._sync_drawer_icons()
 
     def _clear_rows(self) -> None:
@@ -1062,26 +1049,10 @@ class GalleryShowcaseWidget(QWidget):
             btn.setIcon(community_icon(name, primary, size=sz, stroke_width=sw))
 
     def apply_theme(self, theme: str) -> None:
+        from ui import styles
+
         self._theme = theme
-        p, is_light = palette(theme), theme == "light"
-        glass = rgba(p["surface"], 0.86) if is_light else rgba(p["bg"], 0.68)
-        glass_hover = rgba(p["surfaceHover"], 0.94) if is_light else rgba(p["surfaceActive"], 0.85)
-        slide_bg = rgba(p["surface"], 0.78) if is_light else rgba(p["bg"], 0.48)
-        slide_hover = rgba(p["surfaceHover"], 0.95) if is_light else rgba(p["surfaceActive"], 0.85)
-        accent, danger = p["accent"], p["danger"]
-        self.setStyleSheet(
-            f"QLabel#gallery_source_badge {{ background-color: {glass}; color: {p['text']}; border: 1px solid {rgba(p['borderStrong'], 0.75 if is_light else 0.65)}; border-radius: {RADIUS['sm']}px; padding: 2px 8px; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['semibold']}; }}"
-            f" QFrame#gallery_meta_panel, QFrame#gallery_action_bar {{ background-color: {glass}; border: 1px solid {rgba(p['borderStrong'], 0.75 if is_light else 0.55)}; border-radius: {RADIUS['md']}px; }}"
-            f" QPushButton#btn_gallery_author {{ background: transparent; color: {p['text']}; border: none; padding: 0; font-size: {FONT['subtitle']}pt; font-weight: {WEIGHT['semibold']}; }}"
-            f" QPushButton#btn_gallery_author:hover {{ color: {accent}; }}"
-            f" QLabel#gallery_openfocus_badge {{ background-color: {rgba(accent, 0.14 if is_light else 0.16)}; color: {p['accentSoftText']}; border: 1px solid {rgba(accent, 0.40)}; border-radius: {RADIUS['xs']}px; padding: 1px 5px; font-size: 8pt; font-weight: {WEIGHT['medium']}; }}"
-            f" QLabel#gallery_exif_summary {{ color: {p['textMuted']}; font-size: {FONT['caption']}pt; background: transparent; }}"
-            f" QFrame#gallery_action_bar QPushButton {{ background: transparent; color: {p['text']}; border: 1px solid transparent; border-radius: {RADIUS['sm']}px; padding: 4px 8px; font-size: {FONT['body']}pt; }}"
-            f" QFrame#gallery_action_bar QPushButton:hover {{ background-color: {glass_hover}; }}"
-            f" QPushButton#btn_gallery_prev_slide, QPushButton#btn_gallery_next_slide {{ background-color: {slide_bg}; color: {p['text']}; border: 1px solid {rgba(p['borderStrong'], 0.68 if is_light else 0.42)}; border-radius: 18px; padding: 0; }}"
-            f" QPushButton#btn_gallery_prev_slide:hover, QPushButton#btn_gallery_next_slide:hover {{ background-color: {slide_hover}; border-color: {accent}; }}"
-            f" QPushButton#btn_gallery_like:checked {{ color: {danger}; font-weight: {WEIGHT['semibold']}; }}"
-        )
+        self.setStyleSheet(styles.gallery_showcase_qss(theme))
         self._sync_hud_icons()
         self.danmaku_overlay.apply_theme(theme)
         self.comment_drawer.apply_theme(theme)
@@ -1437,25 +1408,9 @@ class GalleryShowcaseWindow(QWidget):
 
     def apply_theme(self, theme: str) -> None:
         self._theme = theme
-        p, is_light = palette(theme), theme == "light"
-        glass = rgba(p["surface"], 0.86) if is_light else rgba(p["bg"], 0.72)
-        border_rule = f"1px solid {rgba(p['borderStrong'], 0.55)}" if is_light else "none"
-        hover_bg = rgba(p["surfaceHover"] if is_light else p["surfaceActive"], 0.92)
-        frame_border = rgba(p["borderStrong"], 0.70 if is_light else 0.50)
-        self.setStyleSheet(
-            f"QWidget#gallery_showcase_window {{ background-color: {p['canvas']}; border: {border_rule}; }}"
-            f" QFrame#gallery_window_controls, QFrame#galleryFusionStatusBar {{ background-color: {glass}; border: 1px solid {frame_border}; border-radius: {RADIUS['md']}px; }}"
-            f" QFrame#gallery_window_controls QPushButton {{ background: transparent; color: {p['textMuted']}; border: none; border-radius: {RADIUS['sm']}px; font-size: {FONT['body']}pt; padding: 0; }}"
-            f" QFrame#gallery_window_controls QPushButton:hover {{ color: {p['text']}; background-color: {hover_bg}; }}"
-            f" QPushButton#btn_gallery_win_close:hover {{ color: {p['danger']}; background-color: {rgba(p['danger'], 0.20)}; }}"
-            f" QLabel#galleryFusionStatusLabel {{ color: {p['text']}; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['medium']}; background: transparent; }}"
-            f" QProgressBar#galleryFusionProgress {{ background: {p['bg']}; border: none; border-radius: 3px; }}"
-            f" QProgressBar#galleryFusionProgress::chunk {{ background: {p['accent']}; border-radius: 3px; }}"
-            f" QPushButton#btn_gallery_return_workspace {{ background: transparent; color: {p['text']}; border: none; border-radius: {RADIUS['sm']}px; padding: 3px 10px; font-size: {FONT['caption']}pt; font-weight: {WEIGHT['medium']}; }}"
-            f" QPushButton#btn_gallery_return_workspace:hover {{ color: {p['text']}; background-color: {hover_bg}; }}"
-            f" QPushButton#btn_gallery_return_workspace[primary=\"true\"] {{ background-color: {p['accent']}; color: {p['textOnAccent']}; border: none; padding: 3px 12px; font-weight: {WEIGHT['semibold']}; }}"
-            f" QPushButton#btn_gallery_return_workspace[primary=\"true\"]:hover {{ background-color: {p['accentHover']}; }}"
-        )
+        from ui import styles
+
+        self.setStyleSheet(styles.gallery_showcase_window_qss(theme))
         self._sync_window_control_icons()
         if is_qobject_alive(self.showcase):
             self.showcase.apply_theme(theme)
