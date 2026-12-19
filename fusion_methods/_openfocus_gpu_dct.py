@@ -439,7 +439,7 @@ class GpuDct(GpuBase):
                 active_buf = max_var_buf = None
                 active_indices = [i for i in range(count) if active_flags[i]]
             else:
-                from scipy.ndimage import median_filter
+                from utils.ndimage import median_filter_nearest
                 _release_buffers(max_var_buf)
                 max_var_buf = None
                 best_index_map = np.empty((map_h, map_w), dtype=np.int32)
@@ -447,9 +447,9 @@ class GpuDct(GpuBase):
                 self.cl.enqueue_copy(self.q, best_index_map, idx_buf, is_blocking=True)
                 in_flight = False
                 _check_cancel(should_cancel)
-                filtered = median_filter(best_index_map, size=ksize, mode='nearest')
+                filtered = median_filter_nearest(best_index_map, ksize)
                 _check_cancel(should_cancel)
-                final_index_map = np.ascontiguousarray(median_filter(filtered, size=ksize, mode='nearest'), dtype=np.int32)
+                final_index_map = np.ascontiguousarray(median_filter_nearest(filtered, ksize), dtype=np.int32)
                 del best_index_map, filtered
                 unique_set = {int(v) for v in np.unique(final_index_map)}
                 active_indices = [i for i in range(count) if i in unique_set]
