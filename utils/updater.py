@@ -10,6 +10,9 @@ import threading
 from typing import Callable, Optional, Tuple
 
 from utils.release_notes import LANGUAGES, RELEASE_NOTES, localized_bodies
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 RELEASES_API_URL = "https://openfocus.top/api/updates"
 RELEASES_PAGE_URL = "https://openfocus.top/#download"
@@ -319,6 +322,7 @@ def fetch_release_notes(current_version: str, latest_tag: str, max_releases: int
         try:
             data = _api_get(RELEASES_API_URL, timeout)
         except Exception:
+            _logger.debug("Release notes fetch failed", exc_info=True)
             return ""
         releases = data.get("releases", []) if isinstance(data, dict) else []
     return format_release_notes(current_version, latest_tag, releases, language, max_releases)
@@ -404,6 +408,7 @@ def _write_download_response(response, paths, offset, expected_size, identity, o
             try:
                 chunk = response.read(256 * 1024)
             except (OSError, HTTPException) as exc:
+                _logger.debug("Download stream read failed after %d bytes", done, exc_info=True)
                 return done, total, resumable, exc
             if not chunk:
                 return done, total, resumable, None

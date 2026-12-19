@@ -27,6 +27,9 @@ from utils.image_utils import (
     _register_exif_tag_types,
     _sanitize_exif,
 )
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 RAW_TIFF_MAGICS = frozenset({
     b"II*\x00", b"MM\x00*", b"IIRO", b"IIRS", b"MMOR", b"IIU\x00", b"II+\x00", b"MM\x00+",
@@ -96,6 +99,7 @@ def _try_serialize_exif(exif_obj: PILImage.Exif) -> bytes:
     try:
         return exif_obj.tobytes()
     except Exception:
+        _logger.debug("EXIF serialization failed", exc_info=True)
         return b""
 
 
@@ -105,6 +109,7 @@ def _get_sub_ifd(src: PILImage.Exif, tag: int) -> dict:
     try:
         return dict(src.get_ifd(tag))
     except Exception:
+        _logger.debug("EXIF sub-IFD %d unreadable", tag, exc_info=True)
         return {}
 
 
@@ -143,7 +148,7 @@ def _build_sanitized_exif(src, raw_exif_ifd, raw_gps_ifd, *, probe_fn=None) -> P
             try:
                 ifd0_items.append((tag, src[tag]))
             except Exception:
-                pass
+                _logger.debug("EXIF tag %d skipped", tag, exc_info=True)
     for tag, val in _collect_sanitized_tags(
         ifd0_items, probe_fn=(lambda k, v: probe_fn(k, v)) if probe_fn else None
     ).items():
@@ -169,13 +174,13 @@ def sanitize_exif_resilient(src: PILImage.Exif) -> bytes:
             if isinstance(u := src[_DNG_UNIQUE_CAMERA_MODEL_TAG], str) and u.strip("\x00 "):
                 src[272] = u.strip("\x00 ")
     except Exception:
-        pass
+        _logger.debug("DNG model tag fixup skipped", exc_info=True)
     if not (isinstance(src.get(_EXIF_IFD), dict) or isinstance(src.get(_GPS_IFD), dict)):
         try:
             if (sanitized := _sanitize_exif(src)) is not None and (encoded := sanitized.tobytes()):
                 return encoded
         except Exception:
-            pass
+            _logger.debug("EXIF sanitize attempt failed", exc_info=True)
     raw_exif_ifd, raw_gps_ifd = _get_sub_ifd(src, _EXIF_IFD), _get_sub_ifd(src, _GPS_IFD)
     if encoded := _try_serialize_exif(_build_sanitized_exif(src, raw_exif_ifd, raw_gps_ifd)):
         return encoded
@@ -192,6 +197,7 @@ def sanitize_exif_resilient(src: PILImage.Exif) -> bytes:
             probe.tobytes()
             return True
         except Exception:
+            _logger.debug("EXIF tag probe failed", exc_info=True)
             return False
 
     return _try_serialize_exif(_build_sanitized_exif(src, raw_exif_ifd, raw_gps_ifd, probe_fn=_test_probe))
@@ -336,6 +342,7 @@ def read_tiff_raw_exif_from_stream(stream, magic: bytes) -> bytes:
             src.load_from_fp(stream, struct.unpack(endian + "Q", rest[4:12])[0])
             return sanitize_exif_resilient(src)
         except Exception:
+            _logger.debug("BigTIFF EXIF load failed", exc_info=True)
             return b""
 
     if len(offset_bytes := stream.read(4)) != 4:
@@ -350,7 +357,7 @@ def read_tiff_raw_exif_from_stream(stream, magic: bytes) -> bytes:
             src.load_from_fp(stream, ifd_offset)
             loaded_ok = bool(len(src))
         except Exception:
-            pass
+            _logger.debug("EXIF IFD0 load skipped", exc_info=True)
     has_exif_ifd = False
     if loaded_ok:
         try:
@@ -378,7 +385,7 @@ def read_tiff_raw_exif_from_stream(stream, magic: bytes) -> bytes:
                                 if sub_tag == _EXIF_IFD:
                                     has_exif_ifd = True
                         except Exception:
-                            pass
+                            _logger.debug("EXIF sub-IFD load skipped", exc_info=True)
             if not has_exif_ifd and embedded_jpeg is not None:
                 if app1 := extract_jpeg_app1_exif(stream, start_offset=embedded_jpeg[0], max_length=embedded_jpeg[1]):
                     donor = PILImage.Exif()
@@ -391,7 +398,7 @@ def read_tiff_raw_exif_from_stream(stream, magic: bytes) -> bytes:
                             if merged := {**extra, **_get_sub_ifd(src, sub_tag)}:
                                 src[sub_tag] = merged
         except Exception:
-            pass
+            _logger.debug("Embedded JPEG EXIF merge skipped", exc_info=True)
     return sanitize_exif_resilient(src) if len(src) else b""
 
 
@@ -468,7 +475,7 @@ def read_cr3_exif_from_stream(stream) -> bytes:
                 if sub_dict := dict(ifd0.get_ifd(sub)):
                     combined[sub] = sub_dict
         except Exception:
-            pass
+            _logger.debug("CR3 CMT1 EXIF parse skipped", exc_info=True)
     for box_name, sub_ifd in ((b"CMT2", _EXIF_IFD), (b"CMT4", _GPS_IFD)):
         if box_name in cmt_blobs:
             try:
@@ -477,7 +484,7 @@ def read_cr3_exif_from_stream(stream) -> bytes:
                 if tags := dict(box_exif.items()):
                     combined[sub_ifd] = {**_get_sub_ifd(combined, sub_ifd), **tags}
             except Exception:
-                pass
+                _logger.debug("CR3 CMT box EXIF parse skipped", exc_info=True)
     return sanitize_exif_resilient(combined) if len(combined) else b""
 
 
@@ -514,7 +521,7 @@ def read_raf_exif_from_stream(stream) -> bytes:
                 if encoded := sanitize_exif_resilient(src):
                     return encoded
             except Exception:
-                pass
+                _logger.debug("RAF embedded JPEG EXIF skipped", exc_info=True)
     if (identity := _raf_header_make_model(header)) is not None:
         fallback = PILImage.Exif()
         fallback.endian, fallback[271], fallback[272], fallback[274] = "<", identity[0], identity[1], 1
@@ -533,6 +540,7 @@ def read_container_raw_exif(path: str | os.PathLike, magic: bytes = b"") -> byte
             if stream.read(4) == b"ftyp":
                 return read_cr3_exif_from_stream(stream)
     except Exception:
+        _logger.debug("Container RAW EXIF read failed", exc_info=True)
         return b""
     return b""
 
@@ -567,6 +575,7 @@ def read_raw_timestamp(path_or_bytes) -> Optional[float]:
         exif = PILImage.Exif()
         exif.load(raw_bytes)
     except Exception:
+        _logger.debug("RAW EXIF timestamp parse failed", exc_info=True)
         return None
     exif_ifd = _get_sub_ifd(exif, _EXIF_IFD)
     for raw_val in (exif_ifd.get(36867), exif.get(36867), exif_ifd.get(36868), exif.get(36868), exif.get(306)):

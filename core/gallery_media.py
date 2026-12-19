@@ -17,7 +17,10 @@ from PIL import Image, ImageDraw, ImageOps
 
 from utils.fonts import load_font_for_text
 from utils.image_utils import imwrite_auto, read_image_exif, to_display_uint8
+from utils.logging_setup import get_logger
 from utils.raw_exif import read_raw_exif_bytes
+
+_logger = get_logger(__name__)
 
 DEFAULT_MAX_LONG_EDGE, DEFAULT_THUMB_LONG_EDGE = 2560, 480
 DEFAULT_MAIN_QUALITY, DEFAULT_THUMB_QUALITY = 84, 78
@@ -173,7 +176,7 @@ def _pil_or_raw_summary(open_arg, raw_arg) -> dict:
             if summary := _summary_from_pil_exif(read_image_exif(img)):
                 return summary
     except Exception:
-        pass
+        _logger.debug('PIL EXIF summary extraction failed', exc_info=True)
     return _summary_from_exif_bytes(read_raw_exif_bytes(raw_arg))
 
 def _extract_summary_from_source(path_or_bytes) -> dict:
@@ -185,6 +188,7 @@ def _extract_summary_from_source(path_or_bytes) -> dict:
         try:
             return _summary_from_pil_exif(read_image_exif(path_or_bytes))
         except Exception:
+            _logger.debug('PIL EXIF summary failed', exc_info=True)
             return {}
     if isinstance(path_or_bytes, (bytes, bytearray, memoryview)):
         if not (raw := bytes(path_or_bytes)):
@@ -219,6 +223,7 @@ def extract_exif_summary(path_or_bytes) -> dict:
     try:
         return _extract_summary_from_source(path_or_bytes)
     except Exception:
+        _logger.debug('EXIF summary extraction failed', exc_info=True)
         return {}
 
 def _format_watermark_label(attribution: str) -> str:

@@ -136,7 +136,7 @@ def _capture_error_details(exc):
         if error['stack_lines']:
             details['error'] = error
     except Exception:
-        pass
+        logger.debug('Error detail extraction failed', exc_info=True)
     return details
 
 
@@ -434,7 +434,7 @@ def _terminate_process(proc, cancel_event=None, *, bounded=False):
         try:
             cancel_event.set()
         except Exception:
-            pass
+            logger.debug('Cancel event set failed', exc_info=True)
         proc.join(_CANCEL_GRACE_SECONDS)
     if proc.is_alive():
         proc.terminate()
@@ -914,7 +914,7 @@ class RenderProcessWorker(RenderWorker):
                     try:
                         log_action('render_child_error', **evidence)
                     except Exception:
-                        pass
+                        logger.debug('Child error action log failed', exc_info=True)
                     logger.exception('could not complete isolated render', extra={
                         'report_child_evidence': evidence,
                         'report_workload': {'method': self.algorithm, 'registration': self.alignment,

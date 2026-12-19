@@ -16,6 +16,10 @@ import tempfile
 import zipfile
 from typing import Callable, Optional
 
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
+
 PORTABLE_MARKER = "OpenFocus.portable"
 GPU_VARIANT_MARKER = "OpenFocus.gpu-variant"
 STAGING_PREFIX = "OpenFocus_update_"
@@ -177,6 +181,7 @@ def _valid_macos_bundle(bundle: str) -> bool:
                         return True
         return False
     except (OSError, ValueError, KeyError, TypeError, plistlib.InvalidFileException):
+        _logger.debug("macOS bundle validation failed", exc_info=True)
         return False
 
 

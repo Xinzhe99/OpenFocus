@@ -120,6 +120,7 @@ def _context_help_pack(code: str) -> dict[str, str] | None:
         from .context_help_i18n import _context_help_pack as _load_pack
         return _load_pack(code)
     except Exception:
+        _logger.debug("context help pack failed for %s", code, exc_info=True)
         return None
 
 
@@ -224,7 +225,7 @@ class TranslationManager(QObject):
                 if offset is not None and int(offset.total_seconds()) == 28800:
                     detected = "zh"
             except Exception:
-                pass
+                _logger.debug("UTC offset detection failed", exc_info=True)
 
         self._translations = {}
         self._unavailable_packs = set()

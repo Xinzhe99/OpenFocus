@@ -23,6 +23,7 @@ def _safe_attr(owner, name):
     try:
         return getattr(owner, name, None)
     except Exception:
+        logging.getLogger("openfocus.core.torch_backend").debug('Torch attribute probe failed', exc_info=True)
         return None
 
 def _available(owner) -> bool:
@@ -31,6 +32,7 @@ def _available(owner) -> bool:
     try:
         return bool(owner.is_available())
     except Exception:
+        logging.getLogger("openfocus.core.torch_backend").debug('Accelerator availability probe failed', exc_info=True)
         return False
 
 def _probe_command(frozen_flag, fn_name):
@@ -59,6 +61,7 @@ def _run_rocm_probe():
             return 1
         return 0 if (torch.tensor([1.0, 2.0], device="cuda") + 1).cpu().tolist() == [2.0, 3.0] else 2
     except Exception:
+        logging.getLogger("openfocus.core.torch_backend").debug('ROCm probe failed', exc_info=True)
         return 2
 
 def _rocm_probe_command():
@@ -79,6 +82,7 @@ def _run_xpu_probe():
         values = torch.tensor([1.0, 2.0], device="xpu")
         return 0 if values[torch.tensor([1], device="xpu")].cpu().item() == 2.0 else 2
     except Exception:
+        logging.getLogger("openfocus.core.torch_backend").debug('XPU probe failed', exc_info=True)
         return 2
 
 def _xpu_probe_command():
@@ -169,7 +173,7 @@ def device_label(torch_module=None, kind=None):
         if kind == KIND_XPU:
             return str(module.xpu.get_device_name(0))
     except Exception:
-        pass
+        logging.getLogger("openfocus.core.torch_backend").debug('Device name lookup failed', exc_info=True)
     return display_name(kind)
 
 def resolve_device(use_gpu, torch_module=None):
@@ -208,6 +212,7 @@ def device_memory(kind, torch_module=None):
         free, total = int(free), int(total)
         return (free, total) if 0 <= free <= total and total > 0 else None
     except Exception:
+        logging.getLogger("openfocus.core.torch_backend").debug('Device memory query failed', exc_info=True)
         return None
 
 def mps_memory(torch_module=None):
@@ -217,6 +222,7 @@ def mps_memory(torch_module=None):
     try:
         recommended, allocated = int(module.mps.recommended_max_memory()), int(module.mps.driver_allocated_memory())
     except Exception:
+        logging.getLogger("openfocus.core.torch_backend").debug('MPS memory query failed', exc_info=True)
         return None
     return (recommended - allocated, recommended) if recommended > 0 and 0 <= allocated <= recommended else None
 

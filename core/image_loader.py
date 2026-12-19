@@ -80,7 +80,6 @@ class _ExifReadLimit(Exception):
 class _BoundedExifReader:
     def __init__(self, stream):
         self.stream, self.remaining = stream, _EXIF_SNAPSHOT_LIMIT
-
     def read(self, size=-1):
         if size < 0:
             raise OSError('Unbounded EXIF read')
@@ -89,10 +88,8 @@ class _BoundedExifReader:
         data = self.stream.read(size)
         self.remaining -= len(data)
         return data
-
     def seek(self, *args):
         return self.stream.seek(*args)
-
     def tell(self):
         return self.stream.tell()
 
@@ -399,6 +396,7 @@ def _decode_strips_parallel(page, maxworkers):
     try:
         return _decode_strip_runs(page, maxworkers)
     except Exception:
+        logger.debug('Parallel strip decode failed', exc_info=True)
         return None
 
 
@@ -438,7 +436,6 @@ def _decode_strip_runs(page, maxworkers):
     handle, counts, image = page.parent.filehandle, page.databytecounts, np.empty((rows, width, samples), dtype)
     stored, itemsize = dtype.newbyteorder(page.parent.byteorder), dtype.itemsize
     direct = stored == dtype
-
     def decode(block, first, last, segments):
         flat = block.reshape(-1)
         target, position = (flat.view(np.uint8) if direct else None), 0
@@ -747,6 +744,7 @@ def _decode_png_fast(path: str, raw_bytes: bytes, *, allow_transparent_png: bool
         decoder = getattr(imagecodecs, 'spng_decode' if raw_bytes[24] == 8 else 'png_decode', None)
         decoded = None if decoder is None else decoder(raw_bytes)
     except Exception:
+        logger.debug('imagecodecs PNG decode failed', exc_info=True)
         return None
     if decoded is None or decoded.dtype.type not in (np.uint8, np.uint16):
         return None
@@ -791,7 +789,6 @@ def decode_image(path: str, *, allow_transparent_png: bool = False, preserve_gra
     jpeg_mode = jpeg_size = raw_bytes = None
     png_fast, orientation = False, 1
     single_open = PIL_AVAILABLE and (ext in _JPEG_EXTENSIONS or ext == '.png')
-
     def _inspect_header(header, *, stream=None):
         nonlocal jpeg_mode, jpeg_size, png_fast, orientation
         validate_pil_header(path, header, stream=stream)
@@ -803,7 +800,7 @@ def decode_image(path: str, *, allow_transparent_png: bool = False, preserve_gra
             except SourceExifTooLarge:
                 raise
             except Exception:
-                pass
+                logger.debug('EXIF orientation read failed', exc_info=True)
         if header.mode == 'CMYK':
             return _apply_orientation_value(_downscale_page(cmyk_to_bgr(header, path, header.info.get('icc_profile', b'')), jpeg_scale, area_resizer), orientation)
         if single_open:
@@ -868,11 +865,13 @@ def _read_raw_exif_bytes(path: str) -> bytes:
             try:
                 return read_tiff_raw_exif_from_stream(fh, magic)
             except Exception:
+                logger.debug('TIFF raw EXIF stream read failed', exc_info=True)
                 return b""
     if len(magic) == 4 and os.path.isfile(path):
         try:
             return read_container_raw_exif(path, magic)
         except Exception:
+            logger.debug('Container raw EXIF read failed', exc_info=True)
             return b""
     return b""
 
@@ -888,6 +887,7 @@ def _exif_bytes_from_image(image, *, pre_exif=None) -> bytes:
         safe = export_exif(exif.tobytes())
         return safe.tobytes() if safe is not None else b''
     except Exception:
+        logger.debug('EXIF bytes extraction failed', exc_info=True)
         return b''
 
 
@@ -920,6 +920,7 @@ def _read_exif_bytes(path: str, page: Optional[int] = None) -> bytes:
     except SourceExifTooLarge:
         raise
     except Exception:
+        logger.debug('Safe EXIF read failed', exc_info=True)
         return b''
 
 
@@ -982,7 +983,6 @@ def _raw_output_icc_profile(output_color: Optional[str] = None) -> bytes:
     if output_color is None:
         from core.raw_develop import load_raw_develop_settings
         output_color = load_raw_develop_settings().output_color
-
     @lru_cache(maxsize=8)
     def _build(color_key: str) -> bytes:
         if color_key == "srgb":
@@ -1000,6 +1000,7 @@ def _raw_output_icc_profile(output_color: Optional[str] = None) -> bytes:
                 primaries, gamma = specs[color_key]
                 return bytes(imagecodecs.cms_profile("rgb", whitepoint=(0.3457, 0.3585), primaries=primaries, gamma=gamma))
         except Exception:
+            logger.debug('ICC profile build failed', exc_info=True)
             return b""
         return b""
     return _build(str(output_color or "srgb").strip().lower())
@@ -1166,7 +1167,7 @@ def count_frames(path: str) -> int:
             with tifffile.TiffFile(path) as tif:
                 return sum(1 for _ in tiff_source_pages(tif))
         except Exception:
-            pass
+            logger.debug('TIFF frame count failed', exc_info=True)
     return 1
 
 
@@ -1199,6 +1200,7 @@ def _decode_one_source(path: str, scale_factor: float, should_cancel=None,
     except _DecodeCancelled:
         raise
     except Exception as exc:
+        logger.debug('Source decode failed', exc_info=True)
         return DecodedSource(path, error=exc)
 
 
@@ -1230,6 +1232,7 @@ def _peek_source_size(path: str) -> Optional[Tuple[int, int, int, int]]:
                 ch = int(getattr(page, 'samplesperpixel', 1) or 1)
                 return (w, h, max(3, ch), int(np.dtype(page.dtype).itemsize)) if 1 <= ch <= 4 else None
         except Exception:
+            logger.debug('TIFF header probe failed', exc_info=True)
             return None
     if ext not in _PARALLEL_DECODE_FORMATS or not PIL_AVAILABLE:
         return None
@@ -1238,6 +1241,7 @@ def _peek_source_size(path: str) -> Optional[Tuple[int, int, int, int]]:
             w, h = image.size
             return int(w), int(h), max(3, min(4, len(image.getbands()))), (1 if image.mode in ("L", "RGB", "P", "CMYK") else 2)
     except Exception:
+        logger.debug('PIL header probe failed', exc_info=True)
         return None
 
 
@@ -1274,7 +1278,6 @@ def iter_decoded_sources(sources, scale_factor: float = 1.0, *, thread_count: in
                          should_cancel=None, allow_transparent_png=False, disk_backed=False):
     if not (sources := list(sources)):
         return
-
     def _check():
         if should_cancel is not None and should_cancel():
             raise _DecodeCancelled()
@@ -1348,7 +1351,6 @@ def drop_companion_jpeg_paths(paths: List[str]) -> List[str]:
 
 class ImageStackLoader:
     """图像栈加载器"""
-
     SUPPORTED_FORMATS = {'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.bmp', '.tiff', '.tif', '.webp'}
     if HEIF_AVAILABLE:
         SUPPORTED_FORMATS |= {'.heic', '.heif'}
@@ -1356,7 +1358,6 @@ class ImageStackLoader:
         SUPPORTED_FORMATS |= RAW_FORMATS
     from core.video_import import SUPPORTED_VIDEO_FORMATS as _VIDEO_FORMATS
     SUPPORTED_VIDEO_FORMATS = set(_VIDEO_FORMATS)
-
     def __init__(self):
         self.image_paths, self.images = [], []
         self.thumbnail_size = (600, 400)
@@ -1450,6 +1451,7 @@ class ImageStackLoader:
             except MemoryError:
                 raise
             except Exception as exc:
+                logger.debug('Linear RAW fetch failed', exc_info=True)
                 return self._fail(None, 'CANCELLED') if self.should_cancel() else self._fail(
                     "linear_raw_invalid", f"{trans.t('linear_raw_invalid')}\n{path}: {exc}")
             if self.should_cancel():
@@ -1583,10 +1585,8 @@ class ImageStackLoader:
         workers = max(1, min(len(sources), 8, int(thread_count or 8),
                              cpu_capacity(snapshot, resource_preference), ram_budget(snapshot) // _PREVIEW_WORKING_BYTES))
         stop_scans = Event()
-
         def scan_cancelled():
             return stop_scans.is_set() or self.should_cancel()
-
         def inspect(path):
             if scan_cancelled():
                 raise _DecodeCancelled()
@@ -1600,6 +1600,7 @@ class ImageStackLoader:
             except (SourceExifTooLarge, _DecodeCancelled, MemoryError):
                 raise
             except Exception as exc:
+                logger.debug('Source manifest scan failed', exc_info=True)
                 return ([], [], None), exc
         self._progress(0, len(sources))
         with log_operation('source_manifest', count=len(sources), preview_threads=workers), ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1647,7 +1648,6 @@ class ImageStackLoader:
             return self._fail(None, 'CANCELLED')
         self._commit_stack(images, paths, exif, exifs, profiles, px_sizes, failed=failed, outcome=("partial_decode" if failed else None))
         return True, f'Loaded {len(images)} image(s)' + (f' (failed: {failed})' if failed else ''), images, names
-
     def create_pixmaps(self, images: List[np.ndarray], max_size: Tuple[int, int] = (800, 600)) -> list:
         return [self._cv_to_pixmap(img, max_size) for img in images]
 

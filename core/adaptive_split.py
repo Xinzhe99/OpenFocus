@@ -11,6 +11,9 @@ from typing import Callable, Optional, Sequence
 
 import cv2
 import numpy as np
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 _JPEG_EXTENSIONS = frozenset({'.jpg', '.jpeg', '.jpe', '.jfif'})
 _TIFF_EXTENSIONS = frozenset({'.tif', '.tiff'})
@@ -166,6 +169,7 @@ def _extract_raw_thumbnail(path: str) -> tuple[Optional[np.ndarray], str]:
             rgb = raw.postprocess(use_camera_wb=True, output_bps=8, no_auto_bright=True, half_size=True)
             return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), "fallback"
     except Exception:
+        _logger.debug('RAW thumbnail extraction failed', exc_info=True)
         return None, "error"
 
 def _extract_tiff_thumbnail(path: str, page_index: Optional[int] = None) -> tuple[Optional[np.ndarray], str]:
@@ -185,11 +189,12 @@ def _extract_tiff_thumbnail(path: str, page_index: Optional[int] = None) -> tupl
                     tag = tif.pages[full_pages[0]].tags.get('Orientation')
                     return _apply_exif_orientation(bgr, int(tag.value) if tag is not None else 1), "tiff_thumb"
     except Exception:
-        pass
+        _logger.debug('TIFF thumbnail extraction failed', exc_info=True)
     try:
         from core.image_loader import decode_tiff_page
         return _to_bgr_uint8(decode_tiff_page(path, page_index=page_index, maxworkers=1)), "fallback"
     except Exception:
+        _logger.debug('TIFF fallback page decode failed', exc_info=True)
         return None, "error"
 
 def _extract_general_thumbnail(path: str) -> tuple[Optional[np.ndarray], str]:
@@ -205,7 +210,7 @@ def _extract_general_thumbnail(path: str) -> tuple[Optional[np.ndarray], str]:
                 if bgr is not None:
                     return (cv2.cvtColor(bgr, cv2.COLOR_RGB2BGR) if decoded.ndim == 3 and decoded.shape[2] >= 3 else bgr), "reduced"
         except Exception:
-            pass
+            _logger.debug('PNG thumbnail decode failed', exc_info=True)
     try:
         data = np.fromfile(path, dtype=np.uint8)
         if data.size > 0 and (img := cv2.imdecode(data, cv2.IMREAD_COLOR)) is not None:
@@ -216,6 +221,7 @@ def _extract_general_thumbnail(path: str) -> tuple[Optional[np.ndarray], str]:
         from core.image_loader import decode_image
         return _to_bgr_uint8(decode_image(path)), "fallback"
     except Exception:
+        _logger.debug('General fallback decode failed', exc_info=True)
         return None, "error"
 
 def extract_fast_thumbnail(path: str, frame_obj=None) -> tuple[Optional[np.ndarray], str]:
@@ -229,7 +235,7 @@ def extract_fast_thumbnail(path: str, frame_obj=None) -> tuple[Optional[np.ndarr
                 if (prev := display_image(frame_obj)) is not None and prev.size > 0:
                     return _to_bgr_uint8(prev), "preview"
             except Exception:
-                pass
+                _logger.debug('Frame preview display failed', exc_info=True)
     if not path or not os.path.isfile(path):
         return None, "error"
     ext = os.path.splitext(path)[1].lower()

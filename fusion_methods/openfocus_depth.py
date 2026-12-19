@@ -678,7 +678,7 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
             half_out = create_frame((height, width), np.uint16) if fuse_half else None
             gray_nd, half_nd = (_as_nd(gray), _as_nd(half_out)) if fuse_half else (None, None)
 
-            def measure_detail(start, stop, workspace):
+            def measure_detail(start, stop, workspace, gray=gray):
                 cancel()
                 pooled, columns = workspace
                 first, last = max(0, start - 2), min(height, stop + 2)
@@ -697,6 +697,7 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
                       scratch_bytes=width * (2 * scratch_rows + (8 if fuse_half else 4)) + (gray.shape[1] * 4 if fuse_half else 0),
                       workspace=lambda: (create_frame((scratch_rows, width), np.uint16), np.empty(width, np.int32)),
                       width=width)
+            del measure_detail
             gray = half_out if fuse_half else (_resamp.half_gray(gray, cancelled, axes=axes) if half_resolution else gray)
         extent = np.float32(max(gray.shape))
         fine = _filter(gray, np.float32(extent * fine_parameter / np.float32(100)), cancel)
@@ -720,7 +721,7 @@ def _activity_frames(frames, img_resize, kernel_size, thread_count, should_cance
                         gpu.release()
                 activity_rows(gray, fine, diff, start, stop)
         else:
-            run_bands(gray.shape[0], 128, lambda s, e: (cancel(), activity_rows(gray, fine, diff, s, e)))
+            run_bands(gray.shape[0], 128, lambda s, e, gray=gray, fine=fine: (cancel(), activity_rows(gray, fine, diff, s, e)))
         del gray, fine
         return _filter(diff, np.float32(extent * coarse_parameter / np.float32(100)), cancel, overwrite=True), detail
 
@@ -815,7 +816,7 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
                     if detail.shape != activity.shape:
                         run_bands(detail.shape[0], 128,
                                   lambda s, e: (cancel(), initialize_detail_rows(detail_second, detail_winner, s, e)))
-                run_bands(activity.shape[0], 128, lambda s, e: (
+                run_bands(activity.shape[0], 128, lambda s, e, activity=activity: (
                     cancel(),
                     initialize_detail_rows(detail_second, detail_winner, s, e) if (preserve_detail and detail.shape == activity.shape) else None,
                     initialize_activity_rows(activity, depth, votes, reciprocal, s, e)))
@@ -827,7 +828,7 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
                 if preserve_detail and not same_det:
                     run_bands(detail.shape[0], 128,
                               lambda s, e: (cancel(), select_detail_rows(detail, detail_best, detail_second, detail_winner, code, s, e)))
-                run_bands(activity.shape[0], 128, lambda s, e: (
+                run_bands(activity.shape[0], 128, lambda s, e, activity=activity, best=best: (
                     cancel(),
                     select_detail_rows(detail, detail_best, detail_second, detail_winner, code, s, e) if same_det else None,
                     select_activity_rows(activity, best, depth, votes, code, reciprocal, s, e)))
@@ -842,7 +843,7 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
         produced.close()
     cancel()
     if preserve_detail:
-        run_bands(best.shape[0], 128, lambda s, e: (cancel(), detail_confidence_rows(best, detail_best, detail_second, s, e)))
+        run_bands(best.shape[0], 128, lambda s, e, best=best: (cancel(), detail_confidence_rows(best, detail_best, detail_second, s, e)))
         del detail_best
     if votes is not None:
         hist = np.zeros(65536, np.int64)
@@ -850,7 +851,7 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
             confidence_hist_rows(best, votes, hist, rows.start, rows.stop)
         del votes
         guide_lut = _build_guide_lut(hist, best.size)
-        run_bands(best.shape[0], 128, lambda s, e: (cancel(), guide_rows(best, guide_lut, s, e)))
+        run_bands(best.shape[0], 128, lambda s, e, best=best: (cancel(), guide_rows(best, guide_lut, s, e)))
         low = np.float32(extent * np.float32(smooth * np.float32(64)) / np.float32(100))
         for _ in range(2):
             depth = _filter(depth, scale, cancel, best, low)

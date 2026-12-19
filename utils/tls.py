@@ -7,6 +7,10 @@ import threading
 from typing import Optional
 import urllib.request
 
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
+
 _STDLIB_URLOPEN = urllib.request.urlopen
 _ORIG_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
 _SSL_CONTEXT_LOCK = threading.Lock()
@@ -27,7 +31,7 @@ def ca_bundle_path() -> Optional[str]:
         if (path := certifi.where()) and os.path.isfile(path):
             return path
     except Exception:
-        pass
+        _logger.debug("certifi CA bundle unavailable", exc_info=True)
     return next((c for c in _SYSTEM_CA_FILES if os.path.isfile(c)), None)
 
 

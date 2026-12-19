@@ -9,6 +9,9 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from locales import trans
 from utils.image_utils import _Deferred, composite_transparent_for_display, to_display_uint8
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 cv2, np = _Deferred("cv2"), _Deferred("numpy")
 
@@ -77,6 +80,7 @@ def set_clipboard_payload(mime: QMimeData, clipboard=None) -> bool:
         clipboard.setMimeData(mime)
         return clipboard_mime_matches(mime, clipboard.mimeData())
     except Exception:
+        _logger.debug("clipboard payload verification failed", exc_info=True)
         return False
 
 

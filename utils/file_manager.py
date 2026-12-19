@@ -15,6 +15,10 @@ import sys
 from PyQt6.QtCore import QObject, QProcess, QTimer, QUrl
 from PyQt6.QtGui import QDesktopServices
 
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
+
 
 class _WindowsShellApi:
     """Minimal shell32 wrapper: ILCreateFromPathW + SHOpenFolderAndSelectItems."""
@@ -86,6 +90,7 @@ def _open_parent(path: str, opener=None) -> bool:
     try:
         return bool(opener(os.path.dirname(os.path.abspath(path))))
     except Exception:
+        _logger.debug("parent folder reveal failed", exc_info=True)
         return False
 
 

@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING
 import unicodedata
 
 from core.exif_macros import expand_exif_macros, extract_exif_metadata, has_exif_macros
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 if TYPE_CHECKING: import numpy as np
 
@@ -309,7 +312,7 @@ def context_exif_meta(window, target: str = "output", record=None, frame_index: 
                 from core.algorithms import get_fusion
                 method = get_fusion(code).display_name
         except Exception:
-            pass
+            _logger.debug("Current fusion method probe skipped", exc_info=True)
     if frames_count is None and window is not None and (raw_imgs := getattr(window, "raw_images", None)):
         frames_count = len(raw_imgs)
     if extract_time_from_filename and not filename:

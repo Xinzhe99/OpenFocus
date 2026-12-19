@@ -4,6 +4,9 @@ from typing import Optional
 
 from utils import app_paths
 from utils.file_modes import atomic_temp_write
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 RECOVERY_DIR_NAME = "recovery"
 SESSION_FILE = "session.ofproj"
@@ -76,6 +79,7 @@ def write_snapshot(window) -> bool:
         ok, _err = save_project(window, session_path(), recovery_document=document, private=True)
         return bool(ok)
     except Exception:
+        _logger.debug("Recovery snapshot write failed", exc_info=True)
         return False
 
 
@@ -89,6 +93,7 @@ def load_snapshot_state(path: Optional[str] = None, *, should_cancel=None) -> Op
         ok, _err, state = validate_project(target, should_cancel=should_cancel)
         return state if ok else None
     except Exception:
+        _logger.debug("Recovery snapshot validation failed", exc_info=True)
         return None
 
 
@@ -108,6 +113,7 @@ def mark_pending_restore(window) -> bool:
         )
         return True
     except Exception:
+        _logger.debug("Pending-restore marker write failed", exc_info=True)
         return False
 
 
@@ -123,6 +129,7 @@ def pending_restore():
         with open(path, "r", encoding="utf-8", errors="replace") as f:
             return f.read().strip()
     except Exception:
+        _logger.debug("Pending-restore read failed", exc_info=True)
         return None
 
 

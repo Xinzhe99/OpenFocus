@@ -32,12 +32,14 @@ from core._live_preview_helpers import (
     prepare_slot_cost, resolve_target_edge, scale_matrix, transform_to_3x3, translation_3x3,
     uniform_depth_histogram, valid_crop_from_matrices, weber_laplacian_response,
 )
+from utils.logging_setup import get_logger
 
 __all__ = [
     "PREVIEW_SIZES", "DEFAULT_PREVIEW_SIZE", "LIVE_PREVIEW_METHODS", "LivePreviewCancelled",
     "LivePreviewRequest", "LivePreviewResult", "LivePreviewSession", "extract_cached_transforms",
 ]
 
+_logger = get_logger(__name__)
 PREVIEW_SIZES = _live_preview_helpers.PREVIEW_SIZES
 DEFAULT_PREVIEW_SIZE: str = "medium"
 LIVE_PREVIEW_METHODS: tuple[str, ...] = ("openfocus_a", "openfocus_b", "openfocus_c")
@@ -76,6 +78,7 @@ def _opt_njit(fn):
     try:
         return _numba_njit(nogil=True, cache=True, fastmath=False)(fn)
     except Exception:
+        _logger.debug('Cached numba njit failed; retrying without cache', exc_info=True)
         return _numba_njit(nogil=True, cache=False, fastmath=False)(fn)
 
 
@@ -105,7 +108,6 @@ def _bind_native_kernels(mod) -> bool:
     fns = [getattr(mod, n, None) for n in _NATIVE_KERNEL_NAMES]
     if not all(fns):
         return False
-
     def argmax_chunk(w_sub, c_s, c_e):
         lh, lw = w_sub.shape[1:3]
         best = np.empty((lh, lw), dtype=np.uint8)
@@ -459,9 +461,6 @@ def extract_cached_transforms(aligned_frames: Sequence[Any] | None) -> Any:
     return _live_preview_helpers.NormalizedTransforms(tuple(matrices), src_shape, dst_size, pre_cropped, tuple(exposure_gains) if any(exposure_gains) else None)
 
 
-
-
-
 def _estimate_adjacent_pair(prev_f32: np.ndarray, curr_f32: np.ndarray, hann: np.ndarray, *, motion_type: int, max_shift_px: float) -> np.ndarray:
     try:
         (dx_pc, dy_pc), resp = cv2.phaseCorrelate(curr_f32, prev_f32, hann)
@@ -483,6 +482,7 @@ def _estimate_adjacent_pair(prev_f32: np.ndarray, curr_f32: np.ndarray, hann: np
             raise ValueError("ECC transform outside per-step sanity bounds")
         return np.linalg.inv(mat_inv)
     except Exception:
+        _logger.debug('ECC alignment failed; using translation', exc_info=True)
         return translation_3x3(dx_pc, dy_pc)
 
 
@@ -908,7 +908,6 @@ class LivePreviewSession:
         dh, dw = max(1, (h + 1) // 2), max(1, (w + 1) // 2)
         self._enforce_memory_budget(self._method_cache_lru[-1] if self._method_cache_lru else "", n * dh * dw * 3)
         draft = np.empty((n, dh, dw, 3), dtype=np.uint8)
-
         def _down_chunk(rng: tuple[int, int]) -> None:
             for i in range(rng[0], rng[1]):
                 _check_cancel(cancel_check)

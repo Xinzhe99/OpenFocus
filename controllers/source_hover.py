@@ -9,6 +9,9 @@ from PyQt6.QtWidgets import QToolTip
 
 from locales import trans
 from utils.frame_pixels import is_qobject_alive, window_unavailable
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 _FIELDS = (
     (271, 'source_hover_make'),
@@ -73,6 +76,7 @@ def _read_details(path, page, fingerprint):
         if (stat.st_size, stat.st_mtime_ns) != stamp:
             return {'fields': []}
     except Exception:
+        _logger.debug("source hover details read failed: %s", path, exc_info=True)
         return {'fields': []}
     return result
 

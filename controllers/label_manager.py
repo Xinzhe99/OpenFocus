@@ -183,7 +183,7 @@ class LabelManager:
             try:
                 window.update_source_view(window.current_display_index)
             except Exception:
-                pass
+                logger.debug("source view refresh failed", exc_info=True)
         if output:
             try:
                 item = getattr(window, "output_list", None) if prefer_output_item else None
@@ -195,7 +195,7 @@ class LabelManager:
                 elif not prefer_output_item and getattr(window, "registration_results", None) and getattr(window, "current_result_index", -1) >= 0:
                     window.update_result_view(window.current_result_index)
             except Exception:
-                pass
+                logger.debug("output view refresh failed", exc_info=True)
 
     def _after_model_change(self, refresh_source: bool = False, refresh_output: bool = False) -> None:
         self._bump_revision()
@@ -207,7 +207,7 @@ class LabelManager:
             from utils import recovery
             recovery.write_snapshot(window)
         except Exception:
-            pass
+            logger.debug("recovery snapshot write failed", exc_info=True)
         self._refresh_window_views(source=refresh_source, output=refresh_output, prefer_output_item=False)
 
     def _sync_delete_actions(self) -> None:

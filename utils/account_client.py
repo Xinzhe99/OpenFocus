@@ -419,7 +419,7 @@ def _http(method, url, body=None, token=None, timeout=15):
                 if isinstance(code, str) and code in _ERROR_CODES:
                     category = code
         except (OSError, HTTPException, ValueError, UnicodeError, RecursionError):
-            pass
+            _logger.debug("account_error_body_unreadable", exc_info=True)
         finally:
             exc.close()
         raise AccountError(category, exc.code, retry, edge_request_id=edge_request_id) from None

@@ -890,7 +890,7 @@ class SourceManager(QObject):
                             try:
                                 fn()
                             except Exception:
-                                pass
+                                _logger.debug("post-load refresh hook failed: %s", attr, exc_info=True)
                 accepted = True
                 worker._load_stack = window.raw_images
                 worker._load_revision = getattr(window, "source_revision", 0)
@@ -920,7 +920,7 @@ class SourceManager(QObject):
                         try:
                             persist()
                         except Exception:
-                            pass
+                            _logger.debug("settings persist after load error failed", exc_info=True)
                 if on_error is not None:
                     on_error(str(exc))
                     return
@@ -1557,7 +1557,6 @@ class SourceManager(QObject):
         reset_scale = getattr(options, "reset_scale_factor", None) or options.scale_factor
         source_px_um = getattr(window, "source_px_um", None)
         reset_px_um = source_px_um * options.scale_factor / reset_scale if source_px_um is not None else None
-
         if append and window.raw_images:
             if getattr(window, "source_transforms", None):
                 window.unrecoverable_source_changes = list(dict.fromkeys([
@@ -1615,6 +1614,7 @@ class SourceManager(QObject):
             if len(new_shapes) == 1 and existing_shape in new_shapes:
                 return True
         except Exception:
+            _logger.debug("dimension pre-check failed; assuming match", exc_info=True)
             return True
         return self._confirm_size_mismatch(trans.t("msg_size_mismatch_text"), trans.t("msg_size_mismatch_info"))
 
