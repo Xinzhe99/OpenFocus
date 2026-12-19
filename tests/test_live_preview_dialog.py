@@ -1228,3 +1228,22 @@ def test_session_render_passes_sensor_denoise(monkeypatch):
     captured.clear()
     session_render(_Sess(), method="openfocus_b", params={}, substack_range=None, draft=False, sensor_denoise=False)
     assert captured["sensor_denoise"] is False
+
+
+def test_zoom_fit_button_keeps_stable_minimum_width(qapp):
+    frames = _stack(3)
+    session = _MockLiveSession(frames)
+    with _open_dialog(qapp, frames, session_factory=lambda _sz: session) as dlg:
+        min_w = dlg.btn_zoom_fit.minimumWidth()
+        metrics = dlg.btn_zoom_fit.fontMetrics()
+        assert min_w >= 68
+        assert min_w >= metrics.horizontalAdvance("1000%") + 28
+        assert min_w >= metrics.horizontalAdvance(trans.t("live_preview_zoom_fit")) + 28
+        dlg._on_zoom_changed(0.5, False)
+        assert dlg.btn_zoom_fit.text() == "50%"
+        assert dlg.btn_zoom_fit.minimumWidth() == min_w
+        dlg._on_zoom_changed(10.0, False)
+        assert dlg.btn_zoom_fit.text() == "1000%"
+        assert dlg.btn_zoom_fit.minimumWidth() == min_w
+        dlg.retranslate()
+        assert dlg.btn_zoom_fit.minimumWidth() >= metrics.horizontalAdvance(trans.t("live_preview_zoom_fit")) + 28
