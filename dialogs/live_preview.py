@@ -1088,7 +1088,6 @@ class LivePreviewDialog(QDialog):
         for w in (self.lbl_size, self.combo_size):
             size_lay.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
         self.btn_zoom_fit = self._btn("live_preview_zoom_fit", self.canvas.fit_to_window, cid="live_preview_zoom_fit", tip_key="live_preview_fit_hint", parent=bottom_left)
-        pin_button_min_width(self.btn_zoom_fit, trans.t("live_preview_zoom_fit"), "1000%")
         self.btn_zoom_100 = self._btn("live_preview_zoom_100", self.canvas.set_actual_size, cid="live_preview_zoom_100", parent=bottom_left)
         self.btn_split_compare = self._btn("live_preview_split_compare", obj="livePreviewModeBtn", cid="live_preview_split_compare", tip_key="live_preview_split_compare_hint", checkable=True, parent=bottom_left)
         self.btn_split_compare.toggled.connect(self._on_split_compare_toggled)
@@ -1233,6 +1232,7 @@ class LivePreviewDialog(QDialog):
         QPushButton#livePreviewModeBtn:checked {{ background-color: {t['accentSoft']}; color: {t['accentSoftText']}; border-color: {t['accent']}; font-weight: {WEIGHT['semibold']}; }}
         """
         self.setStyleSheet(styles.build_stylesheet(self._theme, font_size=points) + extra_qss)
+        pin_button_min_width(self.btn_zoom_fit, trans.t("live_preview_zoom_fit"), "1000%")
         for w in (self.canvas, self.histogram_widget, self.substack_slider):
             w.set_theme(self._theme)
         for spin in self.findChildren(StepperSpinBox):

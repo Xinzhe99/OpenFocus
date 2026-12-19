@@ -162,13 +162,12 @@ def test_disabled_numba_leaves_quantization_on_numpy(monkeypatch):
 
 @pytest.mark.parametrize("workers", [1, 2])
 def test_quantize_overwrites_partial_native_output_after_compile_error(monkeypatch, workers):
-    from numba.core.errors import TypingError
     from utils import _image_kernels
 
     def fails_after_writing(src, dst, start, stop):
         dst[start:stop] = 0
         if start:
-            raise TypingError("test unsupported specialization")
+            raise RuntimeError("test unsupported specialization")
 
     monkeypatch.setattr(image_utils, "_load_image_kernels", lambda: _image_kernels)
     monkeypatch.setattr(_image_kernels, "worker_count", lambda *args: workers)

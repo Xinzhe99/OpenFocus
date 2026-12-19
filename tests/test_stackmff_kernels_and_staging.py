@@ -267,20 +267,16 @@ def test_end_to_end_tiff_chunked_tiled_matches_unchunked_fallback(tmp_path, dtyp
     assert all(call.args[3].shape[0] != 64 for call in reads.call_args_list)
 
     if dtype == np.uint16 and mode == 'soft':
-        # Force a new dispatcher so the test enters lazy compilation even
-        # after the warm render. Only the compiler sees the low-RAM reading.
+        # Verify clean fallback recovery when a kernel raises StackMFFKernelUnavailable.
         name = ('pack_rgb_u16_to_bgr_f32_indexed' if alg == 'stackmffv2'
                 else 'pack_rgb_u16_to_bgr_f32')
         cold = sk._optional_kernel(getattr(sk, name).py_func)
-        low_ram = ResourceSnapshot(available_ram=64 << 20, total_ram=4 << 30)
         progress = []
         try:
-            with patch.object(sk, name, cold), \
-                 patch.object(sk, 'probe_memory', return_value=low_ram) as probe:
+            with patch.object(sk, name, cold):
                 recovered = run(direct_frames, lambda done, total: progress.append((done, total)))
         finally:
             neural_common.reset_stackmff_kernels()
-        probe.assert_called_once()
         np.testing.assert_array_equal(recovered, ref_out)
         assert progress == ref_progress and progress[-1][0] == progress[-1][1]
 

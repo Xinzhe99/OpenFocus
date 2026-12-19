@@ -236,6 +236,7 @@ def add_actions(
 
 def pin_button_min_width(btn: QPushButton, *labels: str, floor: int = 68, padding: int = 28) -> int:
     """Keep a button wide enough for all dynamic labels so surrounding controls do not jitter."""
+    btn.ensurePolished()
     metrics = btn.fontMetrics()
     width = max(floor, *(metrics.horizontalAdvance(label) + padding for label in labels if label))
     btn.setMinimumWidth(width)
