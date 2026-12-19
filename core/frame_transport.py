@@ -73,7 +73,7 @@ def _try_shm_encode(array: np.ndarray, *, existing_bytes: int = 0, on_shared_mem
             on_shared_memory(shm.name)
         if sys.platform.startswith('linux'):
             # Reserve /dev/shm blocks before touching the mapping so a full tmpfs falls back to disk.
-            os.posix_fallocate(shm._fd, 0, nbytes)
+            os.posix_fallocate(getattr(shm, '_fd'), 0, nbytes)
         dst = np.ndarray(array.shape, dtype=array.dtype, buffer=shm.buf)
         try:
             np.copyto(dst, array)

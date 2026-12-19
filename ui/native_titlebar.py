@@ -31,7 +31,10 @@ def _has_native_titlebar(widget) -> bool:
 def _apply_win32_titlebar_theme(hwnd: int, dark: bool) -> bool:
     import ctypes
 
-    dwmapi = ctypes.windll.dwmapi
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    dwmapi = windll.dwmapi
     value = ctypes.c_int(1 if dark else 0)
     for attribute in (20, 19):
         if dwmapi.DwmSetWindowAttribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value)) == 0:
