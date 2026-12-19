@@ -11,7 +11,11 @@ from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)
 
-_STDLIB_URLOPEN = urllib.request.urlopen
+_STDLIB_URLOPEN = (
+    urllib.request.urlopen
+    if getattr(urllib.request.urlopen, "__module__", None) == "urllib.request"
+    else None
+)
 _ORIG_CREATE_DEFAULT_CONTEXT = ssl.create_default_context
 _SSL_CONTEXT_LOCK = threading.Lock()
 _SSL_CONTEXT_CACHE: dict[tuple[str, str, str, str], ssl.SSLContext] = {}
@@ -117,6 +121,9 @@ def https_handlers() -> tuple:
 
 def open_url(opener_fn, request, *, timeout):
     """Open a Request with the configured proxy routes and bundled TLS context."""
+    global _STDLIB_URLOPEN
+    if _STDLIB_URLOPEN is None and getattr(opener_fn, "__module__", None) == "urllib.request":
+        _STDLIB_URLOPEN = opener_fn
     if opener_fn is _STDLIB_URLOPEN:
         raw = urllib.request.getproxies()
         routes = _proxy_routes(raw)
