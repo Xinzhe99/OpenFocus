@@ -414,7 +414,10 @@ def test_plan_tiled_workers_caps_lazy_decode_concurrency(tmp_path, monkeypatch):
     monkeypatch.setattr(mff, 'memory_budget_bytes', lambda: 1300 * MiB)
     roomy = fusion._plan_tiled_workers(descriptor, 'dct', frames, 512, 512, 3, 4, 512,
                                        np.uint8, tile_coords, None, {})
-    assert roomy == 6  # CPU capacity binds before the decode cap
+    assert roomy == 8  # maximum default binds at physical core count before decode cap
+    balanced = MultiFocusFusion('dct', use_gpu=False, resource_preference='balanced')._plan_tiled_workers(
+        descriptor, 'dct', frames, 512, 512, 3, 4, 512, np.uint8, tile_coords, None, {})
+    assert balanced == 6  # balanced binds at 80% physical cores before decode cap
 
 
 @pytest.mark.parametrize('retain_limit,retains_crops', [(1 * MiB, False), (1 << 40, True)])

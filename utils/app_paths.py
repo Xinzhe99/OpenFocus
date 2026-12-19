@@ -31,7 +31,7 @@ def is_portable_mode() -> bool:
                 return False
             return True
     except Exception:
-        logging.getLogger(__name__).debug("portable mode probe failed", exc_info=True)
+        logging.getLogger(f"openfocus.{__name__}").debug("portable mode probe failed", exc_info=True)
     return False
 
 

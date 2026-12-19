@@ -12,11 +12,11 @@ import numpy as np
 
 from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, RESOURCE_PREFERENCE_DEFAULT
 from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
+from core.algorithm_adapters import _stack_footprint_exceeds as _stack_footprint_exceeds
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.execution_backends import plan_classical_device_route
 from core.precision import is_fast
-from core.frame_storage import (capture_scratch, create_frame, create_transient_frame, is_mapped_frame,
-                                run_with_scratch, store_frame)
+from core.frame_storage import capture_scratch, create_frame, create_transient_frame, is_mapped_frame, run_with_scratch, store_frame
 from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
 from core.render_context import FusionDetails
 from core.render_device import RenderDevice
@@ -137,7 +137,7 @@ def memory_budget_bytes() -> int:
 memory.configure_opencv_memory()
 
 
-from core._fusion_helpers import (_SlidingRawPrefetcher as _SlidingRawPrefetcher,
+from core._fusion_helpers import (_PLANNED_TILE_OVERLAP_FLOOR as _PLANNED_TILE_OVERLAP_FLOOR, _SlidingRawPrefetcher as _SlidingRawPrefetcher,
                                   _ai_effective_tiling, _crop_dir_frames, _effective_tile_overlap,
                                   _list_dir_images, _materialize_streaming_stack,
                                   _normalize_float_frame, _planned_tile_overlap, _prepare_raw_prefetch_sources,

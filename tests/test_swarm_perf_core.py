@@ -158,7 +158,7 @@ def test_openfocus_a_soft_cached_vs_streaming_parity_and_call_counts(monkeypatch
         frames, blend_mode='soft', use_gpu=False, thread_count=1,
     )
     assert counts['prepare'] == len(frames)
-    assert counts['response'] == 3 * len(frames)
+    assert counts['response'] == len(frames)  # single-pass float64 online LSE streaming
     np.testing.assert_array_equal(res_cached, res_streaming)
 
 
