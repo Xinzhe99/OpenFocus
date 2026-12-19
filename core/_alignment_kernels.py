@@ -4,53 +4,21 @@ These mirror the row-wise definitions in core.openfocus_alignment exactly:
 uint32 accumulation, truncating integer division, edge replication and the
 float32 sampler clamp order. Numba is optional; callers fall back to NumPy.
 """
-import threading
-
 import numpy as np
 
 from core._native import load_native
 
 prange = range
-_NUMBA_LOCK = threading.Lock()
-_NUMBA_READY = False
-_NUMBA_AVAILABLE = None
-_LAZY_NUMBA_TARGETS = []
 _INT_SRC_DTYPES = (np.uint8, np.uint16)
 _INT_DST_DTYPES = (np.uint8, np.uint16, np.uint32)
 _FLT_DTYPES = (np.float32, np.float64)
 
 
-class _LazyNjit:
-    """Defer numba import and JIT compilation until fallback execution."""
-
-    __slots__ = ("_fn", "_kwargs")
-
-    def __init__(self, fn, kwargs):
-        self._fn = fn
-        self._kwargs = kwargs
-
-    @property
-    def signatures(self):
-        compiled = globals().get(self._fn.__name__)
-        return () if compiled is self else compiled.signatures
-
-    def __call__(self, *args, **kwargs):
-        _check_numba()
-        return globals()[self._fn.__name__](*args, **kwargs)
-
-
 def njit(*args, **kwargs):
-    """Register a Numba kernel without importing numba at module load time."""
+    """Identity decorator retaining plain reference kernels without Numba."""
     if args and callable(args[0]) and len(args) == 1 and not kwargs:
-        fn = args[0]
-        _LAZY_NUMBA_TARGETS.append((fn.__name__, {}, fn))
-        return _LazyNjit(fn, {})
-
-    def _decorator(fn):
-        _LAZY_NUMBA_TARGETS.append((fn.__name__, kwargs, fn))
-        return _LazyNjit(fn, kwargs)
-
-    return _decorator
+        return args[0]
+    return lambda fn: fn
 
 
 _WEIGHTS = (12, 64, 37, 2)
@@ -68,15 +36,7 @@ def _as_ndarray(arr):
 
 
 def available():
-    if _native() is not None:
-        return True
-    if _NUMBA_AVAILABLE is False:
-        return False
-    try:
-        _check_numba()
-    except (ImportError, OSError, RuntimeError):
-        return False
-    return True
+    return _native() is not None
 
 
 @njit(cache=True, nogil=True)
@@ -560,24 +520,7 @@ def _nb_warp_translation_region_int_rows(image, out, src_h, src_w, src_y0, x_off
 
 
 def _check_numba():
-    global _NUMBA_READY, _NUMBA_AVAILABLE, njit, prange
-    if _NUMBA_READY:
-        return
-    with _NUMBA_LOCK:
-        if _NUMBA_READY:
-            return
-        try:
-            from numba import njit as _numba_njit, prange as _numba_prange
-            mod_globals = globals()
-            for name, kw, fn in _LAZY_NUMBA_TARGETS:
-                mod_globals[name] = _numba_njit(**kw)(fn)
-            njit = _numba_njit
-            prange = _numba_prange
-        except Exception as exc:
-            _NUMBA_AVAILABLE = False
-            raise RuntimeError("Neither native C++ alignment kernels nor Numba are available") from exc
-        _NUMBA_AVAILABLE = True
-        _NUMBA_READY = True
+    return None
 
 
 def _int_warp_ok(img, dst, bgr_rev):

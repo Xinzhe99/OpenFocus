@@ -6,7 +6,3 @@ mypy>=1.13
 packaging>=23.0
 tomli; python_version < "3.11"
 imageio-ffmpeg==0.8.2
-# Dev/CI reference-tier parity tests (test_cpp_alignment_kernels, test_compiler_cache);
-# production runtime and installers ship pure native C++ without numba.
-numba>=0.61.2,<0.63; sys_platform == 'darwin' and platform_machine == 'x86_64'
-numba>=0.61.2; sys_platform != 'darwin' or platform_machine != 'x86_64'

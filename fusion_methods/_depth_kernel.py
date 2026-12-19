@@ -1,134 +1,20 @@
-"""CPU Q12 recurrence, advanced in cancellable blocks."""
-from contextlib import contextmanager
-import errno
-import os
-import pickle
-import time
-from threading import Lock
+"""CPU Q12 recurrence reference fallback (native C++17 runs in production)."""
+import numpy as np
 
-from core.algorithm_adapters import DEPTH_KERNEL_STARTUP_BYTES
-from core.resource_policy import require_memory
-from utils.logging_setup import get_logger
-
-require_memory(DEPTH_KERNEL_STARTUP_BYTES)
-try:
-    from numba import njit as _numba_njit  # noqa: E402 - admit compiler memory first
-    NUMBA_AVAILABLE = True
-except ImportError:
-    # Frozen builds may exclude the optional compiler runtime; the C++ native
-    # extension or plain NumPy then carries the depth recurrence.
-    _numba_njit = None
-    NUMBA_AVAILABLE = False
-import numpy as np  # noqa: E402 - admit compiler memory first
-
-
-@contextmanager
-def _cache_access(directory):
-    """Serialize cache transactions, falling back to in-memory compilation."""
-    descriptor, held, locked = None, False, False
-    try:
-        for attempt in range(51):
-            try:
-                descriptor = os.open(os.path.join(directory, '.openfocus-numba.lock'),
-                                     os.O_CREAT | os.O_RDWR, 0o600)
-                break
-            except PermissionError:
-                if os.name != 'nt' or attempt == 50:
-                    raise
-                time.sleep(0.01)
-        if os.name == 'nt':
-            import msvcrt
-            initializing = os.fstat(descriptor).st_size == 0
-            attempts = 51 if initializing else 1
-            for attempt in range(attempts):
-                try:
-                    os.lseek(descriptor, 0, os.SEEK_SET)
-                    msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
-                    held = True
-                    break
-                except OSError as exc:
-                    if attempt + 1 == attempts or exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
-                        raise
-                    time.sleep(0.01)
-            if initializing and os.fstat(descriptor).st_size == 0:
-                os.lseek(descriptor, 0, os.SEEK_SET)
-                os.write(descriptor, b'\0')
-        else:
-            import fcntl
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            held = True
-        locked = True
-    except OSError:
-        pass
-    try:
-        yield locked
-    finally:
-        if descriptor is not None:
-            try:
-                if held and os.name == 'nt':
-                    os.lseek(descriptor, 0, os.SEEK_SET)
-                    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
-                elif held:
-                    fcntl.flock(descriptor, fcntl.LOCK_UN)
-            finally:
-                os.close(descriptor)
-
-
-class _GuardedCache:
-    """Make Numba's cache optional when storage or its index is unavailable."""
-
-    def __init__(self, cache):
-        self._cache = cache
-        self.cache_path = cache.cache_path
-
-    def _call(self, method, *args):
-        with _cache_access(self.cache_path) as locked:
-            if not locked:
-                return None
-            try:
-                return getattr(self._cache, method)(*args)
-            except (OSError, EOFError, pickle.UnpicklingError) as exc:
-                get_logger(__name__).debug('Numba cache unavailable: %s', exc)
-                return None
-
-    def load_overload(self, *args):
-        return self._call('load_overload', *args)
-
-    def save_overload(self, *args):
-        return self._call('save_overload', *args)
-
-    def flush(self):
-        return self._call('flush')
+NUMBA_AVAILABLE = False
 
 
 def njit(*args, **kwargs):
-    """Cache kernels when possible, retaining in-memory compilation otherwise."""
-    if _numba_njit is None:
-        # Without the optional compiler runtime the kernels stay plain functions.
-        if len(args) == 1 and not kwargs and callable(args[0]):
-            return args[0]
-        return lambda function: function
-
+    """Identity decorator retaining plain reference kernels without Numba."""
     def decorate(function):
-        try:
-            dispatcher = _numba_njit(*args, cache=True, **kwargs)(function)
-        except RuntimeError as exc:
-            if 'cannot cache function' not in str(exc):
-                raise
-            return _numba_njit(*args, **kwargs)(function)
-        # Numba's public dispatcher does not provide a cache error policy;
-        # wrap its cache so index and data stay paired across render processes.
-        cache = getattr(dispatcher, '_cache', None)
-        if (not isinstance(getattr(cache, 'cache_path', None), (str, os.PathLike))
-                or any(not callable(getattr(cache, name, None))
-                       for name in ('load_overload', 'save_overload', 'flush'))):
-            return _numba_njit(*args, **kwargs)(function)
-        dispatcher._cache = _GuardedCache(cache)
-        return dispatcher
+        if not hasattr(function, "signatures"):
+            function.signatures = ()
+        if not hasattr(function, "compile"):
+            function.compile = lambda *_a, **_kw: function
+        return function
+    if len(args) == 1 and not kwargs and callable(args[0]):
+        return decorate(args[0])
     return decorate
-
-
-_prepare_lock = Lock()
 
 
 @njit(nogil=True)
@@ -215,35 +101,6 @@ _DEFAULT_UNPACK_ROWS = _unpack_rows_T
 
 
 def prepare_depth_kernel(guided=True, should_cancel=None):
-    """Compile needed layouts before frame pools and workspace admission."""
-    from core._native import load_native
-    if (axis_block is _DEFAULT_AXIS_BLOCK and _pack_rows_T is _DEFAULT_PACK_ROWS
-            and _unpack_rows_T is _DEFAULT_UNPACK_ROWS):
-        native = load_native()
-        if native is not None and hasattr(native, 'of_depth_axis_iir'):
-            return
-    if not NUMBA_AVAILABLE:
-        return  # Nothing to precompile; kernels stay plain functions or native.
-    from numba import types
+    """No-op hook retained for callers; depth kernels are precompiled in C++17."""
     from fusion_methods.openfocus_ab import _check_cancel
-
-    pixels = types.Array(types.uint16, 2, 'C')
-    forward, accumulator = types.Array(types.uint32, 2, 'C'), types.Array(types.uint32, 1, 'C')
-    transpose_sig = (pixels, pixels, types.int64, types.int64)
-    with _prepare_lock:
-        for kernel in (_pack_rows_T, _unpack_rows_T):
-            _check_cancel(should_cancel)
-            if transpose_sig not in kernel.signatures:
-                require_memory(DEPTH_KERNEL_STARTUP_BYTES)
-                kernel.compile(transpose_sig)
-        for layout in ('C', 'F'):
-            source = types.Array(types.uint16, 2, layout)
-            guides = (types.none, pixels, types.Array(types.uint16, 2, 'F')) if guided else (types.none,)
-            for guide in guides:
-                _check_cancel(should_cancel)
-                first = pixels if guide is types.none else forward
-                sig = (source, guide, first, pixels, accumulator, *(types.int64,) * 8, types.boolean)
-                if sig not in axis_block.signatures:
-                    require_memory(DEPTH_KERNEL_STARTUP_BYTES)
-                    axis_block.compile(sig)
-                _check_cancel(should_cancel)
+    _check_cancel(should_cancel)

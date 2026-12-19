@@ -8,24 +8,14 @@ from core.resource_policy import require_memory
 from fusion_methods._openfocus_axes import _axis_plan, half_gray_axes
 from fusion_methods._openfocus_execution import cancellation_check, run_bands
 
-try:  # Frozen builds may exclude the optional compiler runtime.
-    from llvmlite import ir
-    from numba import types
-    from numba.extending import intrinsic
-except ImportError:
-    ir = types = intrinsic = None
-
-if intrinsic is None:
-    def njit(*args, **kwargs):
-        """Keep kernels plain when no compiler runtime exists; native C++ or NumPy carries them."""
-        def decorate(function):
-            function.signatures = frozenset()
-            return function
-        if len(args) == 1 and not kwargs and callable(args[0]):
-            return decorate(args[0])
-        return decorate
-else:
-    from fusion_methods._depth_kernel import njit
+def njit(*args, **kwargs):
+    """Identity decorator keeping reference kernels plain without Numba."""
+    def decorate(function):
+        function.signatures = frozenset()
+        return function
+    if len(args) == 1 and not kwargs and callable(args[0]):
+        return decorate(args[0])
+    return decorate
 
 _SUPPORT, _BAND_ROWS = np.float32(1.9989999532699585), 128
 _LUT = np.frombuffer(np.array([
@@ -39,59 +29,42 @@ _LUT = np.frombuffer(np.array([
     -0.023671394, -0.018128583, -0.013110672, -0.008734948, -0.005118754, -0.002379417, -0.000634261, -0.000000612,
 ], dtype=np.float32).tobytes(), dtype=np.float32)
 
-if intrinsic is None:
-    def _fma_f32(left, right, accumulator):
-        """Exact float32 fused product-sum, rounded once, without the compiler runtime.
-
-        Mirrors the ``llvm.fma`` intrinsic: left*right+accumulator is computed
-        exactly and rounded once to float32 with half-to-even ties, including
-        subnormals, overflow, and signed zeros.
-        """
-        la, lb, lc = float(left), float(right), float(accumulator)
-        na, da = la.as_integer_ratio()
-        nb, db = lb.as_integer_ratio()
-        nc, dc = lc.as_integer_ratio()
-        numerator = na * nb * dc + nc * da * db  # the exact sum over one power-of-two denominator
-        scale = da.bit_length() + db.bit_length() + dc.bit_length() - 3
-        if numerator == 0:
-            # Round-to-nearest gives +0 for an exact zero, unless both addends are -0.
-            if np.copysign(1.0, la * lb) < 0.0 and np.copysign(1.0, lc) < 0.0:
-                return np.float32(-0.0)
-            return np.float32(0.0)
-        negative = numerator < 0
-        magnitude = -numerator if negative else numerator
-        bits = magnitude.bit_length()
-        exponent = bits - 1 - scale
-        normal = exponent >= -126
-        keep = bits - 24 if normal else scale - 149  # the subnormal grid is 2**-149
-        if keep > 0:
-            quotient, remainder = divmod(magnitude, 1 << keep)
-            half = 1 << (keep - 1)
-            if remainder > half or (remainder == half and quotient & 1):
-                quotient += 1  # ties round to even
-        else:
-            quotient = magnitude << -keep
-        if normal:
-            if quotient == 1 << 24:  # the rounding carried into the next binade
-                quotient >>= 1
-                exponent += 1
-            if exponent > 127:
-                return np.float32(-np.inf) if negative else np.float32(np.inf)
-            value = np.ldexp(quotient, exponent - 23)
-        else:  # underflow to zero keeps the sign
-            value = np.ldexp(quotient, -149)
-        return np.float32(-value if negative else value)
-else:
-    @intrinsic
-    def _fma_f32(typing_context, left, right, accumulator):
-        if left != types.float32 or right != types.float32 or accumulator != types.float32:
-            return None
-
-        def codegen(context, builder, sig, arguments):
-            scalar = ir.FloatType()
-            return builder.call(builder.module.declare_intrinsic('llvm.fma', [scalar], ir.FunctionType(scalar, [scalar] * 3)), arguments)
-
-        return types.float32(types.float32, types.float32, types.float32), codegen
+def _fma_f32(left, right, accumulator):
+    """Exact float32 fused product-sum, rounded once (mirrors IEEE 754 fmaf)."""
+    la, lb, lc = float(left), float(right), float(accumulator)
+    na, da = la.as_integer_ratio()
+    nb, db = lb.as_integer_ratio()
+    nc, dc = lc.as_integer_ratio()
+    numerator = na * nb * dc + nc * da * db  # the exact sum over one power-of-two denominator
+    scale = da.bit_length() + db.bit_length() + dc.bit_length() - 3
+    if numerator == 0:
+        # Round-to-nearest gives +0 for an exact zero, unless both addends are -0.
+        if np.copysign(1.0, la * lb) < 0.0 and np.copysign(1.0, lc) < 0.0:
+            return np.float32(-0.0)
+        return np.float32(0.0)
+    negative = numerator < 0
+    magnitude = -numerator if negative else numerator
+    bits = magnitude.bit_length()
+    exponent = bits - 1 - scale
+    normal = exponent >= -126
+    keep = bits - 24 if normal else scale - 149  # the subnormal grid is 2**-149
+    if keep > 0:
+        quotient, remainder = divmod(magnitude, 1 << keep)
+        half = 1 << (keep - 1)
+        if remainder > half or (remainder == half and quotient & 1):
+            quotient += 1  # ties round to even
+    else:
+        quotient = magnitude << -keep
+    if normal:
+        if quotient == 1 << 24:  # the rounding carried into the next binade
+            quotient >>= 1
+            exponent += 1
+        if exponent > 127:
+            return np.float32(-np.inf) if negative else np.float32(np.inf)
+        value = np.ldexp(quotient, exponent - 23)
+    else:  # underflow to zero keeps the sign
+        value = np.ldexp(quotient, -149)
+    return np.float32(-value if negative else value)
 
 @njit(nogil=True, fastmath=False)
 def _lut_weight(argument):

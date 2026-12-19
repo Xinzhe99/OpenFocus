@@ -75,17 +75,8 @@ _NUMBA_STATE = 0  # 0 untried, 1 compiled, 2 unavailable
 _HAS_NUMBA = False
 
 
-def _opt_njit(fn):
-    from numba import njit as _numba_njit
-    try:
-        return _numba_njit(nogil=True, cache=True, fastmath=False)(fn)
-    except Exception:
-        _logger.debug('Cached numba njit failed; retrying without cache', exc_info=True)
-        return _numba_njit(nogil=True, cache=False, fastmath=False)(fn)
-
-
 def _ensure_numba() -> bool:
-    """Compile the optional preview kernels on first use; numba stays optional."""
+    """Bind the native C++17 preview kernels on first use."""
     global _HAS_NUMBA, _NUMBA_STATE
     if _NUMBA_STATE:
         return _HAS_NUMBA
@@ -93,14 +84,6 @@ def _ensure_numba() -> bool:
         if not _NUMBA_STATE:
             from core import _native
             ok = _bind_native_kernels(_native.load_native())
-            if not ok:
-                try:
-                    scope = globals()
-                    for name in _NUMBA_KERNEL_NAMES:
-                        scope[name] = _opt_njit(scope[name])
-                    ok = True
-                except Exception:
-                    ok = False
             _NUMBA_STATE, _HAS_NUMBA = (1, True) if ok else (2, False)
     return _HAS_NUMBA
 
