@@ -12,12 +12,25 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   windows and dialogs on Windows (DWM) and macOS (`NSWindow` appearance).
 - Added a quick Command Finder (`Ctrl+K` / `⌘K`) pill to the left of a compact
   circle-question Help pill in the desktop menu bar.
+- Added self-contained native C++17 `ndimage` (`of_median_filter_2d_nearest`,
+  `of_maximum_filter_3x3_reflect`), I/O & decode kernels (`cpp/io_kernels.cpp`:
+  fused TIFF byte-swap + predictor=2 + RGB↔BGR, PackBits RLE decode, and
+  zero-temporary-plane Bayer/X-Trans RAW proxies — 8×–146× faster with up to
+  50× lower peak RAM), built-in 2D DTCWT (`fusion_methods/_dtcwt_transform.py`,
+  native Python 3.13+ support), and self-contained sparse/nonlinear solvers
+  (`utils/sparse_solvers.py`).
 - Unified execution backend routing (`core/execution_backends.py`) and expanded
   permanent static guardrails (`ruff` `F401`/`F811`/`F841`/`B007`/`B008`,
   29-module cross-platform `mypy`, zero `prod_prints` / `silent_excepts` /
   `hardcoded_algorithm_ids` / `hardcoded_ui_hex` / `lock_serialized_decode`).
 
 ### Changed
+- Removed `scipy` (~108 MiB unpacked in desktop bundles), `dtcwt==0.14.0`, and
+  `six` from runtime dependencies and installers, and retired all residual
+  Numba / `llvmlite` runtime imports and dead JIT paths (-1,100+ lines) so the
+  entire runtime uses precompiled C++17 kernels plus clean NumPy fallbacks.
+- Deferred eager CLI, GUI panel, and locale catalog imports (`core/cli.py`,
+  `main.py`, `locales/__init__.py`) for ~14% faster `main` cold-start.
 - Centralized `RESOURCE_PREFERENCE_DEFAULT = "maximum"` so desktop, CLI, batch,
   and watch-folder workflows run at full speed out of the box, and synced all 12
   user manuals and performance docs.
@@ -30,10 +43,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and Watch Folder directory metadata reuse, faster CLI RAW/JPEG pairing,
   partial-hit Method Compare ROI caching, bounded Retouch large brush masks,
   reduced Mosaic blending temporaries, and direct Render Queue progress access.
-- Migrated 12 static/property-driven inline stylesheets across 8 UI files into
-  the central theme stylesheet, unified `JPEG_EXTS`/`FUSION_IMAGE_EXTS` and
-  `repolish()`, removed verified dead code and stale comments, and ratcheted
-  architecture line budgets down by 90 lines.
+- Migrated remaining static inline stylesheets into the central theme
+  stylesheet, decomposed four oversized fusion/UI orchestration functions,
+  unified `JPEG_EXTS`/`FUSION_IMAGE_EXTS` and `repolish()`, and ratcheted
+  architecture line budgets down across the codebase.
 - Incremental in-app updates cover the five most recent published stable
   releases: eligible OpenFocus 2.1.6–2.2.0 installations on Windows x64,
   macOS Apple silicon, and Linux x86-64 (and 2.1.7–2.2.0 on macOS Intel) can
@@ -44,14 +57,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   downloads completed.
 - Fixed Onboarding Tour step 4 failing to spotlight the Compare toggle button
   before a rendered output exists.
-- Fixed Live Preview zoom-fit button toolbar jitter by pinning minimum width.
+- Fixed Live Preview zoom-fit button toolbar jitter by pinning minimum width
+  after stylesheet polish across Windows, macOS, and Linux.
 - Fixed missing Cancel button translation (`cancel` -> `btn_cancel`) in the RAW
   Develop dialog.
-- Fixed worker-pool `ContextVar` propagation, `ImageRegistration` explicit
-  `downscale_width=None` FAST-mode handling, `DevicePyramid.host_levels()`
-  fallback, capped macro RANSAC homography validation, `BIT_EXACT`-gated tiled
-  reduction, `LivePreviewSession` unknown-RAM guard, startup `QTimer` window
-  lifetime guards, and 8K GPU/streaming edge cases.
+- Fixed 11 deep-audit stability edge cases including RAW passthrough
+  double-warp/exposure on OpenFocus A/C, OpenFocus B CPU fallback passthrough,
+  borrowed band chunk staging offsets, control-server load callback chaining
+  and invalid `scale` validation, directory-symlink self-updates, worker-pool
+  `ContextVar` propagation, `ImageRegistration` explicit `downscale_width=None`
+  FAST-mode handling, `DevicePyramid.host_levels()` fallback, and 8K
+  GPU/streaming edge cases.
 
 ## [2.2.0] - 2026-12-17
 
