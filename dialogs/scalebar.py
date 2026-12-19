@@ -5,7 +5,7 @@ import math
 from typing import Optional
 
 import numpy as np
-from PyQt6.QtCore import QRectF, QSignalBlocker, QTimer, Qt
+from PyQt6.QtCore import QSignalBlocker, QTimer, Qt
 from PyQt6.QtGui import QFont
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFontComboBox, QGroupBox, QLabel,

@@ -389,8 +389,7 @@ def _http(method, url, body=None, token=None, timeout=15):
     import urllib.parse
     import urllib.request
     from http.client import HTTPException
-    from utils._http_client import (EDGE_REQUEST_ID_PATTERN as _EDGE_REQUEST_ID_PATTERN,
-                                    RUN_ID as _RUN_ID, RUN_STARTED as _RUN_STARTED,
+    from utils._http_client import (RUN_ID as _RUN_ID, RUN_STARTED as _RUN_STARTED,
                                     build_opener_for_url, openfocus_headers,
                                     parse_edge_request_id, parse_retry_after_int, read_bounded)
     from utils.tls import classify_network_error, https_handlers

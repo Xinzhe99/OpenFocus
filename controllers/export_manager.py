@@ -7,7 +7,7 @@ from dataclasses import replace
 from time import monotonic
 from typing import Any, Optional
 
-from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import QInputDialog, QMessageBox, QProgressDialog
 
 from locales import trans

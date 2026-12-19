@@ -23,7 +23,10 @@ import numpy as np
 from constants import ALIGN_DEFAULT
 from core import _live_preview_helpers
 from core._live_preview_helpers import (
-    call_with_fallback, session_get_source_frame, session_proxy_size, session_render, unpack_render_result,
+    session_get_source_frame as session_get_source_frame,
+    session_proxy_size as session_proxy_size,
+    session_render as session_render,
+    unpack_render_result as unpack_render_result,
 )
 from core._live_preview_helpers import (
     PREVIEW_SIZES, approx_array_bytes, chunk_ranges, lru_get, lru_put, normalize_cached_transforms, normalize_hist_counts,
@@ -762,7 +765,7 @@ class LivePreviewSession:
         self._b_smooth_cache: OrderedDict[tuple[int, float, int, int], np.ndarray] = OrderedDict()
         self._c_gauss_levels = self._c_weight_levels = self._c_level_shapes = None
         from core.registration import RegistrationCancelled
-        from core.resource_policy import available_decode_budget, frame_ram_budget, heavy_job, probe_memory
+        from core.resource_policy import frame_ram_budget, heavy_job, probe_memory
         try:
             _check_cancel(cancel_check)
             with heavy_job(cancel_check):

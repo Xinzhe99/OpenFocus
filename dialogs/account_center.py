@@ -6,7 +6,6 @@ queued ``state_store`` completion signals (never issuing redundant synchronous
 """
 from __future__ import annotations
 
-import logging
 import re
 import webbrowser
 from typing import Any, Callable, Mapping, Sequence

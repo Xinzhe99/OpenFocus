@@ -15,12 +15,11 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPlainTextEdit,
-    QPushButton,
     QTextEdit,
     QWidget,
 )
 
-from core.algorithms import fusion_algorithms, registration_algorithms
+from core.algorithms import registration_algorithms
 from dialogs.help import HelpDialog
 from locales import trans
 from ui.context_help_diagrams import render_help_diagram

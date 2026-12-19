@@ -14,45 +14,39 @@ from __future__ import annotations
 import logging, os
 import re
 from collections import OrderedDict
-from functools import lru_cache, partial
-from math import ceil
+from functools import partial
 from typing import Optional
 import weakref
 
 import cv2
 import numpy as np
 from PyQt6.QtCore import (QEasingCurve, QEvent, QPointF, QPropertyAnimation,
-                          QRect, QRectF, QSize, Qt, QThread, QTimer, pyqtSignal)
-from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap,
-                         QPolygonF)
+                          QSize, Qt, QTimer)
+from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QPen, QPixmap)
 from PyQt6.QtWidgets import (
     QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
     QFrame, QGridLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea, QSizePolicy,
-    QSlider, QSpinBox, QSplitter, QStyle, QStyledItemDelegate, QStyleOptionButton,
-    QStyleOptionViewItem, QStylePainter, QToolTip, QWidget,
+    QMessageBox, QRadioButton, QScrollArea, QSizePolicy,
+    QSlider, QSpinBox, QSplitter, QStyle, QWidget,
 )
 
 from constants import (RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
                        RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES)
-from core.source_frames import PREVIEW_EDGE, display_image
+from core.source_frames import PREVIEW_EDGE
 from dialogs.render_settings import _OptionLabel
 from locales import trans
-from ui._qt_builders import (button_bar, make_button, make_card, make_hbox, make_vbox)
+from ui._qt_builders import (make_button, make_card, make_hbox, make_vbox)
 from ui.context_help import ContextHelpBeacon, ContextHelpManager, register_help_target
 from ui.styles import tokens
 from utils import memory
 from utils.colormap import get_lut, lut_preview_bgr
-from utils.design_tokens import SPACE, palette
+from utils.design_tokens import SPACE
 from utils.file_dialogs import FileDialog
 from utils.frame_pixels import is_qobject_alive, run_pixel_worker, safe_disconnect
 from utils.image_utils import thumbnail_bgr, to_display_uint8
 from utils.path_identity import same_path
-from utils.platform_utils import configure_native_worker_stack
-from utils.retouch import (RetouchDocument, _STRIP_EDGE, adjust_tones,
-                           prepare_retouch_document, retouch_filmstrip_preview)
+from utils.retouch import (RetouchDocument as RetouchDocument, _STRIP_EDGE, prepare_retouch_document)
 from utils.ui_utils import ask_confirmation, style_message_box
-from widgets.wipe_compare import WipeCompareWidget
 
 _logger = logging.getLogger(__name__)
 
@@ -255,15 +249,15 @@ def _decode_region_preview(image, edge: int, cancelled, metadata, *,
 # Re-exports: the worker and widget layers live in sibling modules; every symbol stays
 # importable and monkeypatchable from dialogs.retouch.
 from dialogs._retouch_workers import (
-    _AutoBackgroundDialog, _AutoBackgroundWorker, _CheckpointDialog, _CheckpointWorker,
-    _DepthMapWorker, _FilmstripPreviewWorker, _RetouchProgressDialog, _RetouchProjectWorker,
-    _SharpnessWorker, _SourceWorker, _StandaloneRetouchWorker, _TaskWorker, _ToneDialog,
-    _ToneWorker, _WorkerDialogMixin, _depth_legend_pixmap, _load_project_workspace,
-    _release_dialog_buffers, RetouchProjectLoadDialog, StandaloneRetouchLoadDialog,
+    _AutoBackgroundDialog, _CheckpointDialog, _DepthMapWorker, _RetouchProgressDialog, _RetouchProjectWorker,
+    _SharpnessWorker, _SourceWorker, _ToneDialog,
+    _release_dialog_buffers,
+    RetouchProjectLoadDialog as RetouchProjectLoadDialog,
+    StandaloneRetouchLoadDialog as StandaloneRetouchLoadDialog,
 )
 from dialogs._retouch_widgets import (
     _ColorSwatchWidget, _FilmstripDelegate, _NumberRow, _RetouchCanvas, _RetouchIconButton,
-    _RetouchNumberSpinBox, _ViewState, _display_retouch_image, _qimage_from_bgr,
+    _ViewState, _display_retouch_image, _qimage_from_bgr,
 )
 
 class RetouchDialog(QDialog):

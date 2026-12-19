@@ -1,7 +1,6 @@
 """Batch processing dialogs."""
 
 from constants import RESOURCE_PREFERENCE_DEFAULT
-import logging
 import os
 import tempfile
 from typing import Any, Optional, Tuple

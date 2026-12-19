@@ -6,7 +6,7 @@ from typing import Optional
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QDialog, QFrame, QLabel, QMessageBox, QProgressBar, QPushButton,
-    QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QScrollArea, QSizePolicy, QWidget,
 )
 
 from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration

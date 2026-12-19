@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from core.models.attention_workspace import V4_TORCH_CHUNK_SIZE, v4_torch_workspace_bytes
+from core.models.attention_workspace import V4_TORCH_CHUNK_SIZE
 
 
 class LayerNorm2d(nn.Module):

@@ -1896,7 +1896,7 @@ def _try_resolve_region_direct(frame, x, y, width, height, *, channels=None, sho
                                tile_mask=None):
     from core import frame_resolution_cache as _resolution_cache
     from core import openfocus_alignment as _oa
-    from core.registration import PerspectiveWarp, _ORIGINAL_PERSPECTIVE_CALL, _merge_cancel_callbacks
+    from core.registration import _merge_cancel_callbacks
     if isinstance(frame, ProcessedFrame):
         should_cancel = _merge_cancel_callbacks(should_cancel, frame.should_cancel)
     _check_resolution_cancel(should_cancel)

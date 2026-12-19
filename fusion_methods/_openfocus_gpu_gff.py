@@ -14,7 +14,6 @@ from fusion_methods._openfocus_gpu import (
     _alloc_fill_bboxes,
     _alloc_upload_ring,
     _gf_host_staging,
-    _gf_prepare_run,
     _gf_readback_output,
     _prepare_gf_upload,
     _rw_buf,
