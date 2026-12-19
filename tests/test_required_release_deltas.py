@@ -37,6 +37,7 @@ def test_verified_draft_can_be_held_for_release_acceptance(monkeypatch, tmp_path
     ('v2.1.8', 'v2.1.7', 'v2.1.6'),
     ('v2.1.9', 'v2.1.8', 'v2.1.7'),
     ('v2.2.0', 'v2.1.9', 'v2.1.8'),
+    ('v2.2.1', 'v2.2.0', 'v2.1.9'),
 ])
 def test_release_gate_requires_the_exact_delta_for_each_platform(
         tmp_path, missing_platform, tag, required_base, older_base):
