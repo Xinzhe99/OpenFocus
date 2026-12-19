@@ -70,10 +70,11 @@ def cached_status_probes():
     """Return status-bar device helpers without eagerly importing cv2/numpy/rawpy."""
     mff = sys.modules.get("core.multi_focus_fusion")
     nr = sys.modules.get("fusion_methods.neural_runtime")
+    _none = lambda: None
     return (
-        (mff.neural_device_kind if mff is not None else (lambda: None)),
-        (mff.openfocus_gpu_available if mff is not None else (lambda: None)),
-        (mff.openfocus_gpu_name if mff is not None else (lambda: None)),
-        (mff.short_render_device_name if mff is not None else _short_render_device_name),
-        (nr if nr is not None else _IdleNeuralRuntime),
+        getattr(mff, "neural_device_kind", _none),
+        getattr(mff, "openfocus_gpu_available", _none),
+        getattr(mff, "openfocus_gpu_name", _none),
+        getattr(mff, "short_render_device_name", _short_render_device_name),
+        nr if nr is not None else _IdleNeuralRuntime,
     )

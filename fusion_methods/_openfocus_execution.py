@@ -1,6 +1,7 @@
 """One bounded execution layer for an OpenFocus job and its ordered row passes."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
+from contextvars import copy_context
 from functools import wraps
 from inspect import signature
 from threading import Event
@@ -208,7 +209,7 @@ class _Execution:
         futures = []
         try:
             for slot in range(workers):
-                futures.append(self.pool.submit(run_with_scratch, scratch, work, slot))
+                futures.append(self.pool.submit(copy_context().run, run_with_scratch, scratch, work, slot))
             pending = set(futures)
             while pending:
                 self.check()

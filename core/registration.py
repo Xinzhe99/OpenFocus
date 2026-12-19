@@ -821,17 +821,16 @@ def _align_homography_impl(
                 pts_last = np.float32([last_kps[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2) / last_scale
                 H_local, mask = cv2.findHomography(pts_curr, pts_last, cv2.RANSAC, 5.0)
                 _check_cancel(should_cancel)
-                if H_local is not None and roi is not None:
-                    H_local = conjugate_roi_matrix(H_local, roi[0], roi[1])
-                bound_reason = (
-                    validate_transform_bounds(
-                        H_local, (h_orig, w_orig),
-                        max_shift_x_ratio=max_shift_x_ratio, max_shift_y_ratio=max_shift_y_ratio,
-                        max_rotation_deg=max_rotation_deg, max_scale_change=max_scale_change,
-                        center=roi_center,
+                from core._alignment_grid import validate_homography_inliers
+                bound_reason = validate_homography_inliers(H_local, mask, pts_curr, pts_last, len(good_matches))
+                if bound_reason is None:
+                    if roi is not None:
+                        H_local = conjugate_roi_matrix(H_local, roi[0], roi[1])
+                    bound_reason = validate_transform_bounds(
+                        H_local, (h_orig, w_orig), max_shift_x_ratio=max_shift_x_ratio,
+                        max_shift_y_ratio=max_shift_y_ratio, max_rotation_deg=max_rotation_deg,
+                        max_scale_change=max_scale_change, center=roi_center,
                     )
-                    if H_local is not None else 'homography estimation failed'
-                )
                 if bound_reason is not None:
                     logger.warning("Frame %d alignment rejected (%s).", idx, bound_reason)
                     if failure_policy == 'fail':
@@ -2146,8 +2145,9 @@ def _align_ecc_impl(
                             fast=fast_mode, use_gpu=use_gpu, w_init=warm)
                 else:
                     cc, warp_matrix = pyr_solver(
-                        prev_gray, curr_gray, max_iter=iterations, eps=epsilon,
-                        num_threads=max_workers if len(images) == 2 else 1,
+                        prev_gray.host_levels() if isinstance(prev_gray, DevicePyramid) else prev_gray,
+                        curr_gray.host_levels() if isinstance(curr_gray, DevicePyramid) else curr_gray,
+                        max_iter=iterations, eps=epsilon, num_threads=max_workers if len(images) == 2 else 1,
                         fast=fast_mode, use_gpu=use_gpu,
                         w_init=warm_warp[0] if (max_workers == 1 and use_gpu and fast_mode) else None)
             elif ecc_native is not None:
@@ -2441,7 +2441,7 @@ class ImageRegistration:
 
     _UNSET_STAGE_ROI = object()
 
-    def __init__(self, method='homography', downscale_width=1024,
+    def __init__(self, method='homography', downscale_width=None,
                  max_shift_ratio=None, brightness_reference='first',
                  use_gpu=False, parameters=None, *, defer_warps=False, accelerate_ecc=True,
                  alignment_roi=None, max_shift_x_ratio=None, max_shift_y_ratio=None,

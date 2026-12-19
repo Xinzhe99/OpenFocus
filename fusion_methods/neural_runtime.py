@@ -2,6 +2,7 @@
 import atexit
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
+from contextvars import copy_context
 from functools import lru_cache
 import hashlib
 import json
@@ -23,7 +24,7 @@ from fusion_methods._neural_state import (
     _IN_NEURAL_WORKER, _LOCK, _LOG, _NATIVE_ORDER, _NATIVE_TORCH, _NEURAL_POOL_LOCK,
     _NVIDIA_NATIVE, _ORT_ORDER, _PROVIDER, _RuntimeResetError, _STATE,
     OPERATOR_PROFILE_DIR_ENV, OPERATOR_PROFILE_ENV, RuntimeState,
-    UNIFIED_MEMORY_KINDS, VRAM_GATED_KINDS,
+    UNIFIED_MEMORY_KINDS, VRAM_GATED_KINDS, collect_neural_futures,
 )
 from utils.logging_setup import log_action
 from utils.performance_profile import current as _profile
@@ -519,30 +520,14 @@ def run_neural_tasks(workers, items, fn):
     for item in items[1:]:
         while True:
             try:
-                futures.append(pool.submit(_run, item))
+                futures.append(pool.submit(copy_context().run, _run, item))
                 break
             except RuntimeError:
                 with _NEURAL_POOL_LOCK:
-                    still_current = _STATE.neural_pool is pool
-                if still_current:
-                    raise
+                    if _STATE.neural_pool is pool:
+                        raise
                 pool = _get_neural_pool(min(workers, len(items)))
-    results = [None] * len(items)
-    first_exc = None
-    try:
-        results[0] = fn(items[0])
-    except BaseException as exc:
-        first_exc = exc
-    finally:
-        for i, fut in enumerate(futures, 1):
-            try:
-                results[i] = fut.result()
-            except BaseException as exc:
-                if first_exc is None:
-                    first_exc = exc
-        if first_exc is not None:
-            raise first_exc
-    return results
+    return collect_neural_futures(items[0], fn, futures)
 
 
 def softmax(x):

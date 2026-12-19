@@ -30,7 +30,7 @@ def _sample(plane):
     return plane if max(plane.shape) <= LIVE_PREVIEW_EDGE else plane[_sample_axes(*plane.shape)]
 
 def _quantize_u8(gray):
-    np.minimum(gray, 255, out=gray)
+    np.clip(gray, 0, 255, out=gray)
     np.rint(gray, out=gray)
     return gray.astype(np.uint8)
 

@@ -1011,7 +1011,7 @@ class RenderWorker(_BaseWorker):
                 self.stage_signal.emit(stage)
             elif stage == 'mask' and done == 0:
                 self.stage_signal.emit('mask')
-            if target > 0 and (unit := int(total)) > 0: done, total = (0, target) if int(done) <= 0 else (target, target) if int(done) >= unit else (min(target - 1, int(done) * target // unit), target)
+            if target > 0 and (unit := int(total)) > 0: done, total = (0, target) if int(done) <= 0 else (target, target) if int(done) >= unit else (max(1 if target > 1 else 0, min(target - 1, (int(done) * target + unit // 2) // unit)), target)
             self.progress_signal.emit(done, total)
         tiles = lambda done, total: _emit('fuse', False, done, total)
         tiles.preparation, tiles.mask = (lambda done, total: _emit('prepare', True, done, total)), (lambda done, total: _emit('mask', None, done, total))

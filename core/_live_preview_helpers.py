@@ -7,7 +7,7 @@ edge model and the decode-budget admission helpers.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 import math
 import os
@@ -23,6 +23,7 @@ __all__ = [
     "chunk_ranges", "lru_get", "lru_put", "uniform_depth_histogram", "adaptive_proxy_edge",
     "decode_lane_workers", "estimate_decode_slot_bytes", "reserve_decode_slot", "call_with_fallback",
     "jpeg_dct_plan", "decode_jpeg_reduced", "prepare_slot_cost", "weber_laplacian_response",
+    "approx_array_bytes",
     "default_preview_cache_bytes",
     "session_proxy_size", "session_get_source_frame", "session_render", "unpack_render_result",
 ]
@@ -347,3 +348,13 @@ def unpack_render_result(result, fallback_ms: float, *, fallback_draft: bool = F
     image = next((v for attr in ("image_bgr", "image", "fused") if (v := getattr(result, attr, None)) is not None), None)
     elapsed = getattr(result, "elapsed_ms", None)
     return image, getattr(result, "depth_histogram", None), float(elapsed) if elapsed is not None else fallback_ms, bool(getattr(result, "is_draft", fallback_draft))
+
+
+def approx_array_bytes(arrays: Iterable[Any]) -> int:
+    """Sum distinct NumPy array byte footprints across an iterable of arrays/None."""
+    seen, total = set(), 0
+    for arr in arrays:
+        if isinstance(arr, np.ndarray) and id(arr) not in seen:
+            seen.add(id(arr))
+            total += int(arr.nbytes)
+    return total

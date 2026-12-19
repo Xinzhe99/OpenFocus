@@ -26,7 +26,7 @@ from core._live_preview_helpers import (
     call_with_fallback, session_get_source_frame, session_proxy_size, session_render, unpack_render_result,
 )
 from core._live_preview_helpers import (
-    PREVIEW_SIZES, chunk_ranges, lru_get, lru_put, normalize_cached_transforms, normalize_hist_counts,
+    PREVIEW_SIZES, approx_array_bytes, chunk_ranges, lru_get, lru_put, normalize_cached_transforms, normalize_hist_counts,
     LIVE_PREVIEW_CLASSIC_METHODS,
     adaptive_proxy_edge, decode_jpeg_reduced, decode_lane_workers, default_preview_cache_bytes,
     prepare_slot_cost, resolve_target_edge, scale_matrix, transform_to_3x3, translation_3x3,
@@ -778,7 +778,8 @@ class LivePreviewSession:
                 snapshot = probe_memory()
                 if max_cache_bytes is None:
                     self._max_cache_bytes = default_preview_cache_bytes(frame_ram_budget(snapshot), _DEFAULT_MAX_CACHE_BYTES)
-                self._max_cache_bytes = min(self._max_cache_bytes, frame_ram_budget(snapshot))
+                if snapshot.ram_known:
+                    self._max_cache_bytes = min(self._max_cache_bytes, frame_ram_budget(snapshot))
                 self._prepare(sources=sources, cached_transforms=cached_transforms, aligned_frames=aligned_frames,
                               cancel_check=cancel_check, progress_cb=progress_cb, snapshot=snapshot)
         except (RegistrationCancelled, InterruptedError) as exc:
@@ -826,24 +827,19 @@ class LivePreviewSession:
     def max_cache_bytes(self) -> int:
         return self._max_cache_bytes
 
+    def _approx_memory_bytes_unlocked(self) -> int:
+        caches = (self._b_detail_top2_cache, self._b_activity_cache, self._b_draft_activity_cache)
+        return approx_array_bytes((
+            self._proxy_bgr, self._draft_bgr, self._pix_indices, self._b_gray_half, self._b_detail_half,
+            *(self._a_burt_levels or ()), *(self._c_gauss_levels or ()), *(self._c_weight_levels or ()),
+            *self._a_bg_mean_cache.values(), *self._b_smooth_cache.values(),
+            *(arr for cache in caches for entry in cache.values() for arr in entry),
+        ))
+
     @property
     def approx_memory_bytes(self) -> int:
-        def _add(arr: Any) -> None:
-            nonlocal total
-            if isinstance(arr, np.ndarray) and id(arr) not in seen:
-                seen.add(id(arr))
-                total += int(arr.nbytes)
         with self._lock:
-            seen, total = set(), 0
-            for item in (self._proxy_bgr, self._draft_bgr, self._pix_indices, self._b_gray_half, self._b_detail_half,
-                         *(self._a_burt_levels or ()), *(self._c_gauss_levels or ()), *(self._c_weight_levels or ()),
-                         *self._a_bg_mean_cache.values(), *self._b_smooth_cache.values()):
-                _add(item)
-            for cache in (self._b_detail_top2_cache, self._b_activity_cache, self._b_draft_activity_cache):
-                for entry in cache.values():
-                    for arr in entry:
-                        _add(arr)
-            return total
+            return self._approx_memory_bytes_unlocked()
 
     def _touch_method_cache(self, method: str) -> None:
         if method in self._method_cache_lru:
@@ -866,20 +862,24 @@ class LivePreviewSession:
     def _enforce_memory_budget(self, incoming_method: str, incoming_bytes: int) -> None:
         # No gc.collect() here: refcounting already frees evicted NumPy arrays;
         # a full GC pass would stall slider scrubbing on every cache trim.
-        while self._method_cache_lru and self.approx_memory_bytes + incoming_bytes > self._max_cache_bytes:
+        while self._method_cache_lru and self._approx_memory_bytes_unlocked() + incoming_bytes > self._max_cache_bytes:
             victim = next((m for m in self._method_cache_lru if m != incoming_method), None)
             if victim is None:
                 break
             self._evict_method_cache(victim)
-        if self._draft_bgr is not None and incoming_method != "openfocus_c" and self.approx_memory_bytes + incoming_bytes > self._max_cache_bytes:
+        if self._draft_bgr is not None and incoming_method != "openfocus_c" and self._approx_memory_bytes_unlocked() + incoming_bytes > self._max_cache_bytes:
             self._draft_bgr = None
 
     def _trim_render_caches(self, method: str) -> None:
         self._enforce_memory_budget(method, 0)
+        current = self._approx_memory_bytes_unlocked()
+        if current <= self._max_cache_bytes:
+            return
         for cache in (self._a_bg_mean_cache, self._b_smooth_cache, self._b_activity_cache,
                       self._b_draft_activity_cache, self._b_detail_top2_cache):
-            while cache and self.approx_memory_bytes > self._max_cache_bytes:
-                cache.popitem(last=False)
+            while cache and current > self._max_cache_bytes:
+                _, evicted = cache.popitem(last=False)
+                current -= int(evicted.nbytes) if isinstance(evicted, np.ndarray) else sum(int(a.nbytes) for a in evicted if isinstance(a, np.ndarray))
 
     def _pool_map(self, fn: Callable[[Any], Any], items: Iterable[Any]) -> Iterator[Any]:
         with self._lock:

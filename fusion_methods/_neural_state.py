@@ -115,9 +115,36 @@ class RuntimeState:
             pool.shutdown(wait=False)
 
 
+def collect_neural_futures(first_item, fn, futures):
+    """Run first_item inline, join futures, and cancel queued work on first failure."""
+    results = [None] * (len(futures) + 1)
+    first_exc = None
+    try:
+        results[0] = fn(first_item)
+    except BaseException as exc:
+        first_exc = exc
+        for fut in futures:
+            fut.cancel()
+    finally:
+        for i, fut in enumerate(futures, 1):
+            if first_exc is not None and fut.cancelled():
+                continue
+            try:
+                results[i] = fut.result()
+            except BaseException as exc:
+                if first_exc is None:
+                    first_exc = exc
+                    for pending in futures[i:]:
+                        pending.cancel()
+        if first_exc is not None:
+            raise first_exc
+    return results
+
+
 _STATE = RuntimeState()
 
 __all__ = [
+    'collect_neural_futures',
     '_IN_NEURAL_WORKER', '_LOCK', '_LOG', '_NATIVE_ORDER', '_NATIVE_TORCH',
     '_NEURAL_POOL_LOCK', '_NVIDIA_NATIVE', '_ORT_ORDER', '_PROVIDER',
     '_RuntimeResetError', '_STATE', 'OPERATOR_PROFILE_DIR_ENV', 'OPERATOR_PROFILE_ENV',
