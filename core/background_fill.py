@@ -214,7 +214,7 @@ def _median_blur_index(idx: np.ndarray, size: int, *, cancelled=None) -> np.ndar
         return np.array(idx, copy=True)
     if idx.dtype == np.uint8 or size <= 5:
         return cv2.medianBlur(idx, size)
-    from scipy.ndimage import median_filter
+    from utils.ndimage import median_filter_nearest
     height, width = idx.shape[:2]
     pad = size // 2
     rows = max(1, min(height, INDEX_MEDIAN_BAND_BYTES // max(width * max(int(idx.dtype.itemsize), 1), 1) - 2 * pad))
@@ -223,7 +223,7 @@ def _median_blur_index(idx: np.ndarray, size: int, *, cancelled=None) -> np.ndar
         _check_cancel(cancelled)
         stop = min(height, start + rows)
         low, high = max(0, start - pad), min(height, stop + pad)
-        out[start:stop] = median_filter(idx[low:high], size=(size, size), mode="nearest")[start - low:start - low + stop - start]
+        out[start:stop] = median_filter_nearest(idx[low:high], size)[start - low:start - low + stop - start]
     return out
 
 

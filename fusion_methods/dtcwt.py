@@ -15,6 +15,7 @@ from fusion_methods._dtcwt_kernels import _magnitude_scratch
 from fusion_methods.dct import _ensure_color_image
 from utils.image_utils import fuse_output_dtype
 from utils.logging_setup import get_logger
+from utils.ndimage import convolve_2d as convolve, maximum_filter_3x3_reflect
 
 logger = get_logger(__name__)
 
@@ -35,9 +36,14 @@ if not hasattr(np, "issubsctype"):
 
 try:
     import dtcwt
-    from scipy.ndimage import convolve, maximum_filter
 except ImportError:
-    dtcwt = maximum_filter = convolve = None
+    dtcwt = None
+
+
+def maximum_filter(arr, size=3, mode="reflect"):
+    if size == 3 and mode == "reflect":
+        return maximum_filter_3x3_reflect(arr)
+    raise ValueError(f"unsupported maximum_filter parameters: size={size}, mode={mode}")
 
 _ORIGINAL_DTCWT_FORWARD = dtcwt.Transform2d.forward if dtcwt is not None else None
 _ORIGINAL_DTCWT_INVERSE = dtcwt.Transform2d.inverse if dtcwt is not None else None
@@ -285,7 +291,7 @@ def _iter_prefetched_frames(images, indices, slots: int, should_cancel):
 
 def _legacy_activity_maps(image, nlevels: int):
     pyr = dtcwt.Transform2d().forward(_extract_legacy_luma(image), nlevels=nlevels)
-    return [maximum_filter(_focus_activity(pyr.highpasses[lvl]), size=3, mode="reflect") for lvl in range(nlevels)]
+    return [maximum_filter_3x3_reflect(_focus_activity(pyr.highpasses[lvl])) for lvl in range(nlevels)]
 
 
 def _update_max_idx(act, best, idx_map, frame_idx: int):
@@ -716,7 +722,7 @@ def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
         for i, pyr in enumerate(pyramids):
             for level in range(N):
                 check_cancel(should_cancel)
-                activity = maximum_filter(_focus_activity(pyr.highpasses[level]), size=3, mode='reflect')
+                activity = maximum_filter_3x3_reflect(_focus_activity(pyr.highpasses[level]))
                 if best_activity[level] is None:
                     best_activity[level], frame_indices[level] = store_frame(activity), create_frame(activity.shape, np.int32)
                     frame_indices[level][...] = 0

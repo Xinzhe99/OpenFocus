@@ -252,11 +252,11 @@ def dct_focus_stack_fusion(
         del tmp_map
         final_index_map = best_index_map
     else:
-        from scipy.ndimage import median_filter
-        filtered_map = median_filter(best_index_map, size=kernel_size, mode="nearest")
+        from utils.ndimage import median_filter_nearest
+        filtered_map = median_filter_nearest(best_index_map, kernel_size)
         del best_index_map
         check_cancel()
-        final_index_map = median_filter(filtered_map, size=kernel_size, mode="nearest").astype(np.int32, copy=False)
+        final_index_map = median_filter_nearest(filtered_map, kernel_size).astype(np.int32, copy=False)
         del filtered_map
 
     changed = final_index_map != raw_index_map

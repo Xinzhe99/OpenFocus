@@ -151,7 +151,7 @@ def _ordered_frame_map(count, max_workers, worker_fn, consume_fn, progress, shou
 
 
 def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8, thread_count=None):
-    from scipy.ndimage import median_filter
+    from utils.ndimage import median_filter_nearest
     from fusion_methods import dct as dct_mod
 
     if kernel_size % 2 == 0:
@@ -199,8 +199,7 @@ def _measure_dct(images, progress, should_cancel, kernel_size=7, block_size=8, t
             best[mask] = idx
 
     _ordered_frame_map(n, max_workers, worker_fn, consume_fn, progress, should_cancel)
-    best = median_filter(median_filter(best, size=kernel_size, mode="nearest"),
-                         size=kernel_size, mode="nearest")
+    best = median_filter_nearest(median_filter_nearest(best, kernel_size), kernel_size)
     out = create_frame((h, w), np.int32)
     col_idx = np.arange(w, dtype=np.intp) // block_size
     for y0 in range(0, h, 128):
@@ -506,8 +505,8 @@ def smooth_index_map(index01: np.ndarray, strength: int = 0) -> np.ndarray:
     if strength <= 0:
         return m
     k = min(2 * int(strength) + 1, 15)
-    from scipy.ndimage import median_filter
-    m = median_filter(m, size=k, mode="nearest")
+    from utils.ndimage import median_filter_nearest
+    m = median_filter_nearest(m, k)
     if strength >= 3:
         m = cv2.bilateralFilter(m, 9, 0.15, 9)
     return np.clip(m, 0.0, 1.0)

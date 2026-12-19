@@ -46,10 +46,10 @@ def build_height_field(index01: np.ndarray, max_side: int = 600,
         hf = np.divide(hf, weights, out=np.full_like(hf, np.nan), where=weights > 0)
         hf[weights < 1.0 - 1e-6] = np.nan
     if smooth:
-        from scipy.ndimage import median_filter
+        from utils.ndimage import median_filter_nearest
         mask = np.isfinite(hf)
         for _ in range(max(0, int(smooth))):
-            hf = median_filter(hf, size=5, mode="nearest")
+            hf = median_filter_nearest(hf, 5)
         hf[~mask] = np.nan
     return hf
 

@@ -71,4 +71,11 @@ void apply_lut_bgra_rows(const ArrayView& src, const ArrayView& lut, const Array
 void u16_bgr_rev_to_display_u8(const ArrayView& src, const ArrayView& dst,
                                int64_t start, int64_t stop);
 
+// Generic 2-D edge-replicated (mode="nearest") median filter supporting
+// uint8, uint16, int32, int64, float32, and float64, plus separable 3x3
+// reflect-mode maximum filter for float32/float64.
+void median_filter_2d_nearest(const ArrayView& src, const ArrayView& dst, int64_t ksize,
+                              int num_threads);
+void maximum_filter_3x3_reflect(const ArrayView& src, const ArrayView& dst, int num_threads);
+
 }  // namespace openfocus::misc

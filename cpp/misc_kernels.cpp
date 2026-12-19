@@ -5,6 +5,7 @@
 // native, Numba, and pure-NumPy dispatch tiers.
 
 #include "misc_kernels.hpp"
+#include "thread_pool.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -943,6 +944,195 @@ void v2_scatter_strip(const ArrayView& src, const ArrayView& idx, int64_t layer,
         v2_scatter_f32_typed<float>(src, idx, layer, out, is_rgb, gain, clamp_max);
     } else {
         v2_scatter_f32_typed<uint8_t>(src, idx, layer, out, is_rgb, gain, clamp_max);
+    }
+}
+
+namespace {
+
+template <typename T>
+void median_filter_2d_nearest_typed(const ArrayView& src, const ArrayView& dst, int64_t ksize,
+                                    int num_threads) {
+    const int64_t h = src.shape[0], w = src.shape[1];
+    if (h == 0 || w == 0) {
+        return;
+    }
+    const int64_t ss0 = src.stride[0], ss1 = src.stride[1];
+    const int64_t ds0 = dst.stride[0], ds1 = dst.stride[1];
+    const T* sbase = static_cast<const T*>(src.data);
+    T* dbase = static_cast<T*>(dst.data);
+    if (ksize <= 1) {
+        for (int64_t y = 0; y < h; ++y) {
+            const T* srow = sbase + y * ss0;
+            T* drow = dbase + y * ds0;
+            for (int64_t x = 0; x < w; ++x) {
+                drow[x * ds1] = srow[x * ss1];
+            }
+        }
+        return;
+    }
+    const int64_t lo = -(ksize >> 1);
+    const int64_t hi = lo + ksize - 1;
+    const int64_t win_n = ksize * ksize;
+    const int64_t mid = (win_n - 1) >> 1;
+    const int64_t y_lo = -lo;
+    const int64_t y_hi = h - hi;
+    const int64_t x_lo = -lo;
+    const int64_t x_hi = w - hi;
+    const auto clamp_i = [](int64_t i, int64_t n) { return i < 0 ? 0 : (i >= n ? n - 1 : i); };
+    const int eff_threads = (h * w >= 16384) ? num_threads : 1;
+    const int64_t band = std::max<int64_t>(16, (h + 15) / 16);
+
+    openfocus::parallel_bands(h, band, eff_threads, [&](int64_t y_start, int64_t y_stop) {
+        std::vector<T> buf(static_cast<size_t>(win_n));
+        std::vector<const T*> row_ptrs(static_cast<size_t>(ksize));
+        T* b = buf.data();
+        for (int64_t y = y_start; y < y_stop; ++y) {
+            const bool interior_y = (y_lo <= y) && (y < y_hi);
+            for (int64_t dy = lo; dy <= hi; ++dy) {
+                const int64_t yy = interior_y ? (y + dy) : clamp_i(y + dy, h);
+                row_ptrs[static_cast<size_t>(dy - lo)] = sbase + yy * ss0;
+            }
+            T* drow = dbase + y * ds0;
+            for (int64_t x = 0; x < w; ++x) {
+                const T center = sbase[y * ss0 + x * ss1];
+                const bool interior = interior_y && (x_lo <= x) && (x < x_hi);
+                bool uniform = true;
+                int64_t pos = 0;
+                if (interior) {
+                    for (int64_t dy = 0; dy < ksize; ++dy) {
+                        const T* srow = row_ptrs[static_cast<size_t>(dy)];
+                        for (int64_t dx = lo; dx <= hi; ++dx) {
+                            const T v = srow[(x + dx) * ss1];
+                            uniform = uniform && (v == center);
+                            b[static_cast<size_t>(pos++)] = v;
+                        }
+                    }
+                } else {
+                    for (int64_t dy = 0; dy < ksize; ++dy) {
+                        const T* srow = row_ptrs[static_cast<size_t>(dy)];
+                        for (int64_t dx = lo; dx <= hi; ++dx) {
+                            const T v = srow[clamp_i(x + dx, w) * ss1];
+                            uniform = uniform && (v == center);
+                            b[static_cast<size_t>(pos++)] = v;
+                        }
+                    }
+                }
+                if (uniform) {
+                    drow[x * ds1] = center;
+                } else if constexpr (std::is_floating_point_v<T>) {
+                    std::nth_element(b, b + mid, b + win_n, [](T a, T c) {
+                        return (std::isnan(c) && !std::isnan(a)) || (a < c);
+                    });
+                    drow[x * ds1] = b[mid];
+                } else {
+                    std::nth_element(b, b + mid, b + win_n);
+                    drow[x * ds1] = b[mid];
+                }
+            }
+        }
+    });
+}
+
+template <typename T>
+void maximum_filter_3x3_reflect_typed(const ArrayView& src, const ArrayView& dst, int num_threads) {
+    const int64_t h = src.shape[0], w = src.shape[1];
+    if (h == 0 || w == 0) {
+        return;
+    }
+    const int64_t ss0 = src.stride[0], ss1 = src.stride[1];
+    const int64_t ds0 = dst.stride[0], ds1 = dst.stride[1];
+    const T* sbase = static_cast<const T*>(src.data);
+    T* dbase = static_cast<T*>(dst.data);
+    std::vector<T> hmax(static_cast<size_t>(h * w));
+    T* hbase = hmax.data();
+    const int eff_threads = (h * w >= 32768) ? num_threads : 1;
+    const int64_t band = std::max<int64_t>(32, (h + 15) / 16);
+
+    openfocus::parallel_bands(h, band, eff_threads, [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const T* srow = sbase + y * ss0;
+            T* hrow = hbase + y * w;
+            if (w == 1) {
+                hrow[0] = srow[0];
+                continue;
+            }
+            hrow[0] = std::max(srow[0], srow[ss1]);
+            for (int64_t x = 1; x < w - 1; ++x) {
+                const T a = srow[(x - 1) * ss1];
+                const T b = srow[x * ss1];
+                const T c = srow[(x + 1) * ss1];
+                hrow[x] = std::max(a, std::max(b, c));
+            }
+            hrow[w - 1] = std::max(srow[(w - 2) * ss1], srow[(w - 1) * ss1]);
+        }
+    });
+
+    openfocus::parallel_bands(h, band, eff_threads, [&](int64_t y0, int64_t y1) {
+        for (int64_t y = y0; y < y1; ++y) {
+            const T* r0 = hbase + (y > 0 ? y - 1 : 0) * w;
+            const T* r1 = hbase + y * w;
+            const T* r2 = hbase + (y + 1 < h ? y + 1 : h - 1) * w;
+            T* drow = dbase + y * ds0;
+            for (int64_t x = 0; x < w; ++x) {
+                drow[x * ds1] = std::max(r0[x], std::max(r1[x], r2[x]));
+            }
+        }
+    });
+}
+
+}  // namespace
+
+void median_filter_2d_nearest(const ArrayView& src, const ArrayView& dst, int64_t ksize,
+                              int num_threads) {
+    if (src.ndim != 2 || dst.ndim != 2) {
+        throw std::invalid_argument("median_filter_2d_nearest requires 2-D arrays");
+    }
+    if (src.shape[0] != dst.shape[0] || src.shape[1] != dst.shape[1]) {
+        throw std::invalid_argument("median_filter_2d_nearest buffers must share one shape");
+    }
+    if (src.itemsize != dst.itemsize || src.is_float != dst.is_float || src.is_signed != dst.is_signed) {
+        throw std::invalid_argument("median_filter_2d_nearest buffers must share one dtype");
+    }
+    if (src.is_float) {
+        if (src.itemsize == 4) {
+            median_filter_2d_nearest_typed<float>(src, dst, ksize, num_threads);
+        } else if (src.itemsize == 8) {
+            median_filter_2d_nearest_typed<double>(src, dst, ksize, num_threads);
+        } else {
+            throw std::invalid_argument("unsupported float dtype for median_filter_2d_nearest");
+        }
+    } else if (src.is_signed) {
+        if (src.itemsize == 4) {
+            median_filter_2d_nearest_typed<int32_t>(src, dst, ksize, num_threads);
+        } else if (src.itemsize == 8) {
+            median_filter_2d_nearest_typed<int64_t>(src, dst, ksize, num_threads);
+        } else {
+            throw std::invalid_argument("unsupported signed dtype for median_filter_2d_nearest");
+        }
+    } else {
+        if (src.itemsize == 1) {
+            median_filter_2d_nearest_typed<uint8_t>(src, dst, ksize, num_threads);
+        } else if (src.itemsize == 2) {
+            median_filter_2d_nearest_typed<uint16_t>(src, dst, ksize, num_threads);
+        } else {
+            throw std::invalid_argument("unsupported unsigned dtype for median_filter_2d_nearest");
+        }
+    }
+}
+
+void maximum_filter_3x3_reflect(const ArrayView& src, const ArrayView& dst, int num_threads) {
+    if (src.ndim != 2 || dst.ndim != 2 || !src.is_float || !dst.is_float || src.itemsize != dst.itemsize) {
+        throw std::invalid_argument("maximum_filter_3x3_reflect requires matching 2-D float arrays");
+    }
+    if (src.shape[0] != dst.shape[0] || src.shape[1] != dst.shape[1]) {
+        throw std::invalid_argument("maximum_filter_3x3_reflect buffers must share one shape");
+    }
+    if (src.itemsize == 4) {
+        maximum_filter_3x3_reflect_typed<float>(src, dst, num_threads);
+    } else if (src.itemsize == 8) {
+        maximum_filter_3x3_reflect_typed<double>(src, dst, num_threads);
+    } else {
+        throw std::invalid_argument("unsupported float dtype for maximum_filter_3x3_reflect");
     }
 }
 
