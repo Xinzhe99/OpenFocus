@@ -189,7 +189,6 @@ def _parse_models(raw: Any, factory: Callable[[Mapping[str, Any]], Any], pred: O
 @dataclass(frozen=True)
 class CatalogEntry:
     """Server-driven localized catalog descriptor (interest, badge, or report reason)."""
-
     key: str
     labels: dict[str, str] = field(default_factory=dict)
     description: dict[str, str] = field(default_factory=dict)
@@ -983,6 +982,7 @@ class GalleryStateStore(QObject):
         try:
             return bool(self._network_checker())
         except Exception:
+            _logger.debug('Network prefetch permission check failed', exc_info=True)
             return True
 
     def _resolve_uid(self, user_id: Optional[str]) -> Optional[str]:
@@ -1037,7 +1037,7 @@ class GalleryStateStore(QObject):
             try:
                 self._executor.shutdown(wait=False, cancel_futures=True)
             except Exception:
-                pass
+                _logger.debug('Executor shutdown failed', exc_info=True)
 
     def _safe_emit(self, signal_name: str, *args: Any) -> None:
         if not self._closed:

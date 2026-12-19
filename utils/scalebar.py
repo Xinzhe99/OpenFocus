@@ -7,6 +7,10 @@ from typing import Optional
 import cv2
 import numpy as np
 
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
+
 BAR_FRACTION = 0.12
 _VALID_POSITIONS = ("bottom-right", "bottom-left", "top-right", "top-left", "custom")
 _VALID_COLORS = ("auto", "white", "black")
@@ -95,6 +99,7 @@ def detect_px_size_um(path: str) -> Optional[float]:
     try:
         tags = _read_dng_calibration_tags(path) if ext == ".dng" else _read_tiff_calibration_tags(path)
     except Exception:
+        _logger.debug("Scalebar calibration tags unreadable", exc_info=True)
         return None
     return _calibration_from_tags(*tags)
 

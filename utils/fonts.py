@@ -6,6 +6,10 @@ import os
 import sys
 from typing import Dict, List, Optional, Tuple
 
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
+
 _FALLBACK_CANDIDATES = (
     "C:/Windows/Fonts/msyh.ttc", "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf",
     "/System/Library/Fonts/Helvetica.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc",
@@ -43,6 +47,7 @@ def _pil_font():
         from PIL import ImageFont
         return ImageFont
     except Exception:
+        _logger.debug("PIL ImageFont import failed", exc_info=True)
         return None
 
 
@@ -107,6 +112,7 @@ def _styled_candidate(image_font, path, size, bold):
         face = image_font.truetype(path, size)
         family = face.getname()[0]
     except Exception:
+        _logger.debug("TrueType face load failed", exc_info=True)
         return None, ''
     return _indexed_face(image_font, family, size, bold) or face, family
 
@@ -148,6 +154,7 @@ def _glyph_signature(font, char: str):
         mask = font.getmask(char)
         return (mask.size, bytes(mask))
     except Exception:
+        _logger.debug("glyph mask render failed", exc_info=True)
         return None
 
 

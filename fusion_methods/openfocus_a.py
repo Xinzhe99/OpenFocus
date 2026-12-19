@@ -72,7 +72,7 @@ def _response(code, radius, should_cancel, check_cancel, *, u8=False):
         reduced = _down2(gray, should_cancel, check_cancel)
         laplacian = _expand_burt(reduced, gray.shape, should_cancel, check_cancel)
 
-        def difference(start, stop):
+        def difference(start, stop, laplacian=laplacian):
             check_cancel(should_cancel)
             rows = slice(start, stop)
             np.subtract(gray[rows], laplacian[rows], out=laplacian[rows])
@@ -85,13 +85,13 @@ def _response(code, radius, should_cancel, check_cancel, *, u8=False):
         factor = 1 << level
         columns = np.arange(width) // factor
 
-        def add_level(start, stop):
+        def add_level(start, stop, laplacian=laplacian):
             check_cancel(should_cancel)
             response[start:stop] += laplacian[(np.arange(start, stop) // factor)[:, None], columns]
 
         run_bands(height, 128, add_level, scratch_bytes=min(128, height) * width * 8)
         gray = reduced
-        del laplacian
+        del difference, add_level, laplacian
     run_bands(height, 128, lambda s, e: (check_cancel(should_cancel), np.minimum(response[s:e], 65535, out=response[s:e])))
     return response
 

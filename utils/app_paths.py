@@ -1,4 +1,5 @@
 """Shared application-data locations without GUI or third-party imports."""
+import logging
 import os
 import sys
 from pathlib import Path
@@ -30,7 +31,7 @@ def is_portable_mode() -> bool:
                 return False
             return True
     except Exception:
-        pass
+        logging.getLogger(__name__).debug("portable mode probe failed", exc_info=True)
     return False
 
 

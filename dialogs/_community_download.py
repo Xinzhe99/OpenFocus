@@ -6,10 +6,13 @@ from PyQt6.QtCore import QObject, QTimer
 
 from constants import app_display_version
 from utils.account_client import BASE_URL
+from utils.logging_setup import get_logger
 
 QR_BASE_URL = f'{BASE_URL}/v1/qr'
 QR_MAX_BYTES = 512 * 1024
 QR_MAX_DIMENSION = 1024
+
+_logger = get_logger(__name__)
 
 
 def __getattr__(name):
@@ -57,7 +60,7 @@ class _Fetch(Thread):
                         and reply.headers.get_content_type() == self._content_type):
                     self._read(reply)
         except (OSError, HTTPException, ValueError):
-            pass
+            _logger.debug("community fetch failed: %s", self._url, exc_info=True)
 
     def _read(self, reply):
         if reply.length is not None and reply.length > self._limit:

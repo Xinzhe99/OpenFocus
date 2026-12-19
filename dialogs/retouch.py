@@ -11,7 +11,7 @@ dialog open.
 """
 from __future__ import annotations
 
-import os
+import logging, os
 import re
 from collections import OrderedDict
 from functools import lru_cache, partial
@@ -54,6 +54,7 @@ from utils.retouch import (RetouchDocument, _STRIP_EDGE, adjust_tones,
 from utils.ui_utils import ask_confirmation, style_message_box
 from widgets.wipe_compare import WipeCompareWidget
 
+_logger = logging.getLogger(__name__)
 
 _EXPOSURE_KEY = Qt.Key.Key_X
 _TONES_KEY = Qt.Key.Key_T
@@ -814,7 +815,6 @@ class RetouchDialog(QDialog):
             sizes = self.splitter.sizes()
             if len(sizes) >= 2 and min(sizes[:2]) == 0:
                 self.splitter.setSizes([1, 1, max(240, sizes[2])])
-
     def _save_geometry(self) -> None:
         try:
             from utils.settings_store import get_settings
@@ -823,7 +823,7 @@ class RetouchDialog(QDialog):
                 settings.setValue("retouch/geometry", self.saveGeometry())
             settings.setValue("retouch/splitter", self.splitter.saveState())
         except Exception:
-            pass
+            _logger.debug("retouch geometry save failed", exc_info=True)
 
     def _install_filters(self) -> None:
         self.installEventFilter(self)
@@ -1044,7 +1044,6 @@ class RetouchDialog(QDialog):
         self._remember_display_preview(index, display)
         self._set_source_display(display, None)
         self._update_canvases()
-
     def _source_develop_threads(self, metadata) -> int:
         """Apply the user's thread setting to the selected frame's RAW development."""
         if metadata is None:
@@ -1059,6 +1058,7 @@ class RetouchDialog(QDialog):
             from utils.platform_utils import cpu_limits
             return max(1, int(cpu_limits()[0] or 1))
         except Exception:
+            _logger.debug("CPU limits unavailable for RAW develop threads", exc_info=True)
             return 1
 
     def _source_finished(self, worker):

@@ -230,7 +230,7 @@ class TransformManager:
                     try:
                         persist()
                     except Exception:
-                        pass
+                        logger.debug("settings persist after stack reset failed", exc_info=True)
                 _call_hook(window, "_sync_watermark_actions")
                 window.lbl_source_img.setFont(QFont(get_default_font(), 16))
                 _call_hook(window, "update_loaded_status")

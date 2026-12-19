@@ -473,7 +473,7 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
             sub_h, sub_w = sub_y1 - sub_y0, sub_x1 - sub_x0
             I_sub, p_sub = np.empty((sub_h, sub_w), dtype=np.float32), np.empty((sub_h, sub_w), dtype=np.float32)
             _dispatch_strips(strip_exec, row_workers, 0, sub_h,
-                             lambda s, e: kernels.area4_channel_and_mask_roi(
+                             lambda s, e, arr=arr, I_sub=I_sub, p_sub=p_sub: kernels.area4_channel_and_mask_roi(
                                  arr, lut, mode, channel_idx, idm_map, i,
                                  sub_y0, sub_x0, sub_h, sub_w, I_sub, p_sub, s, e),
                              check_cancel, min_rows=16)
@@ -485,7 +485,7 @@ def gfgfgf_impl(input_source, img_resize=None, kernel_size=7, thread_count: int 
             out_y0, out_y1 = max(0, smy0 * 4 - 4), min(h, smy1 * 4 + 4)
             out_x0, out_x1 = max(0, smx0 * 4 - 4), min(w, smx1 * 4 + 4)
             _dispatch_strips(strip_exec, row_workers, out_y0, out_y1,
-                             lambda s, e: kernels.upsample4_accum_roi_rows(
+                             lambda s, e, arr=arr, mean_a=mean_a, mean_b=mean_b: kernels.upsample4_accum_roi_rows(
                                  arr, lut, mode, channel_idx, mean_a, mean_b, h_sub, w_sub,
                                  smy0, smy1, smx0, smx1, out_x0, out_x1, imfu_result, sum_fdms, s, e),
                              check_cancel, min_rows=64)

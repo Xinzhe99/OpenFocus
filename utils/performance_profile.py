@@ -5,6 +5,7 @@ Standard-library only at import. Disabled by default via ``NULL_PROFILE`` (no cl
 from contextlib import contextmanager, nullcontext
 import heapq
 import json
+import logging
 import os
 import platform
 import subprocess
@@ -152,6 +153,7 @@ def _process_peak_rss():
         from utils.memory import peak_rss_bytes
         return int(peak_rss_bytes())
     except Exception:
+        logging.getLogger(__name__).debug("peak RSS probe failed", exc_info=True)
         return 0
 
 

@@ -11,7 +11,10 @@ from PyQt6.QtWidgets import QMessageBox
 from locales import trans
 from ui import styles as ui_styles
 from utils.frame_pixels import _PixelProgress, is_qobject_alive, window_unavailable
+from utils.logging_setup import get_logger
 from utils.platform_utils import configure_native_worker_stack
+
+_logger = get_logger(__name__)
 
 
 def _get_batch_worker():
@@ -147,7 +150,7 @@ class BatchManager:
                 try:
                     widget.setEnabled(True)
                 except Exception:
-                    pass
+                    _logger.debug("batch control re-enable failed: %s", name, exc_info=True)
             else:
                 widget.setEnabled(False)
 

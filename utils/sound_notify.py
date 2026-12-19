@@ -4,6 +4,10 @@ from __future__ import annotations
 import os
 import sys
 
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
+
 
 def is_headless_environment() -> bool:
     """True when running under offscreen/headless Qt or automated tests."""
@@ -21,7 +25,7 @@ def _qt_beep() -> bool:
             QApplication.beep()
             return True
     except Exception:
-        pass
+        _logger.debug("Qt completion beep unavailable", exc_info=True)
     return False
 
 
@@ -35,5 +39,6 @@ def play_completion_sound(enabled: bool = True, *, force: bool = False) -> bool:
             winsound.MessageBeep(winsound.MB_OK)
             return True
         except Exception:
+            _logger.debug("winsound completion beep failed", exc_info=True)
             return _qt_beep()
     return _qt_beep()

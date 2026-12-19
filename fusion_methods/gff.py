@@ -335,15 +335,16 @@ def gff_impl(input_source, img_resize, kernel_size=31, thread_count: int = None,
                                 np.copyto(best_saliency[block], sal[block], where=win)
                                 np.copyto(max_indices_half[block], k, where=win)
                         elif kernels is not None:
-                            _run_128_bands(lambda s, e: kernels.argmax_update_rows(sal, best_saliency, max_indices, k, s, e))
+                            _run_128_bands(lambda s, e, best_saliency=best_saliency: kernels.argmax_update_rows(sal, best_saliency, max_indices, k, s, e))
                         else:
-                            def _np_argmax(s, e):
+                            def _np_argmax(s, e, best_saliency=best_saliency):
                                 block = slice(s, e)
                                 win = sal[block] > best_saliency[block]
                                 np.copyto(best_saliency[block], sal[block], where=win)
                                 np.copyto(max_indices[block], k, where=win)
 
                             _run_128_bands(_np_argmax)
+                            del _np_argmax
                         del sal
                         if progress_callback is not None:
                             progress_callback(k + 1, total_steps)

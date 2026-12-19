@@ -181,6 +181,7 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
                 workers, height, _run_frame_band,
                 parallel=workers > 1 and height * width >= 262144 and height >= 2,
             )
+            del _run_frame_band
             if all(first == stop for first, stop in remaining):
                 del blend, image, src_view
                 continue

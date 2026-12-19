@@ -707,7 +707,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             raise ValueError('OpenFocus B requires frames with matching shapes')
         return frame, source_scale, None
 
-    def merge_sources(resident_flag):
+    def merge_sources(resident_flag, result, depth):
         nonlocal gpu, merge_progress
         host_budget = min(memory_budget_bytes(), resource_policy.ram_ceiling(resource_policy.probe_memory()))
         samples = prod(shape)
@@ -813,7 +813,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             )
             if not direct_u8 and not device_epi:
                 result = create_frame(shape, np.uint16)
-            if (failure := merge_sources(True)) is None:
+            if (failure := merge_sources(True, result, depth)) is None:
                 try:
                     if device_epi:
                         output = create_frame(shape, np.dtype(device_epilogue.out_dtype))
@@ -846,7 +846,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         source_frames.SOURCE_CACHE.clear()
         if result is None:
             result = create_frame(shape, np.uint16)
-        merge_sources(False)
+        merge_sources(False, result, depth)
     if focus_callback is not None:
         focus_callback(depth, (65535 // (count - 1)) * (count - 1))
     del depth

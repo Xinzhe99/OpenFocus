@@ -218,6 +218,7 @@ def _is_unmetered_windows() -> Optional[bool]:
             return False
         return True if hint.ConnectivityCost == 1 else None
     except Exception:
+        _logger.debug("Windows connectivity probe failed", exc_info=True)
         return None
 
 
@@ -229,7 +230,7 @@ def _is_unmetered_macos() -> Optional[bool]:
                 if (s := line.strip()).startswith("interface:") and (iface := s.split(":", 1)[1].strip().lower()):
                     return not iface.startswith(("pdp_ip", "ipsec", "utun", "ppp"))
     except Exception:
-        pass
+        _logger.debug("macOS default-route probe failed", exc_info=True)
     return None
 
 
@@ -244,7 +245,7 @@ def _is_unmetered_linux() -> Optional[bool]:
                             return False
                         break
     except Exception:
-        pass
+        _logger.debug("Linux route table probe failed", exc_info=True)
     try:
         res = subprocess.run(["nmcli", "-t", "-f", "METERED", "general"], capture_output=True, text=True, timeout=1.0, check=False)
         if res.returncode == 0:
@@ -253,7 +254,7 @@ def _is_unmetered_linux() -> Optional[bool]:
             if "no" in val:
                 return True
     except Exception:
-        pass
+        _logger.debug("nmcli metered probe failed", exc_info=True)
     return None
 
 
@@ -266,6 +267,7 @@ def is_unmetered_network() -> bool:
         try:
             return bool(override())
         except Exception:
+            _logger.debug("unmetered network override failed", exc_info=True)
             return True
     now = time.monotonic()
     with _network_cache_lock:
@@ -341,7 +343,7 @@ def _default_transport(method: str, url: str, headers: dict[str, str], body: Opt
             try:
                 exc.close()
             except Exception:
-                pass
+                _logger.debug("HTTP error response close failed", exc_info=True)
         return HttpResponse(status=int(exc.code), body=raw_err,
                             headers={k.lower(): v for k, v in exc.headers.items()} if exc.headers else {})
     except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, HTTPException) as exc:
@@ -414,6 +416,7 @@ class GalleryClient:
         try:
             return bool(self._network_checker())
         except Exception:
+            _logger.debug("unmetered network checker failed", exc_info=True)
             return True
 
     def has_session(self) -> bool:
@@ -423,6 +426,7 @@ class GalleryClient:
             try:
                 return bool(self._account_client.is_signed_in())
             except Exception:
+                _logger.debug("account sign-in probe failed", exc_info=True)
                 return False
         return self._token_provider is not None
 
@@ -467,6 +471,7 @@ class GalleryClient:
                 self.backoff.record_failure(mapped.code, retry_after=mapped.retry_after)
             raise mapped from None
         except Exception:
+            _logger.debug("account session refresh failed", exc_info=True)
             return False
 
     def _resolve_token(self, *, required: bool, deadline: Optional[float]) -> Optional[str]:

@@ -12,6 +12,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Iterable, Optional
 
 from utils.file_modes import atomic_temp_write
+from utils.logging_setup import get_logger
 
 if TYPE_CHECKING: from PyQt6.QtGui import QPixmap
 
@@ -63,6 +64,7 @@ def _pil_feature(name: str) -> bool:
         from PIL import features
         return bool(features.check(name))
     except Exception:
+        get_logger(__name__).debug(f"PIL feature check failed: {name}", exc_info=True)
         return False
 
 
@@ -94,6 +96,7 @@ def pixmap_to_cv2(pixmap) -> Optional[np.ndarray]:
         ptr.setsize(qimage.bytesPerLine() * h)
         return cv2.cvtColor(np.frombuffer(ptr, np.uint8).reshape((h, w, 4)), cv2.COLOR_RGBA2BGR)
     except Exception:
+        get_logger(__name__).debug("QPixmap to NumPy conversion failed", exc_info=True)
         return None
 
 
@@ -158,6 +161,7 @@ def cv2_to_pixmap(
             qimage = QImage(gray.data, w, h, w, QImage.Format.Format_Grayscale8)
         return QPixmap.fromImage(qimage)
     except Exception:
+        get_logger(__name__).debug("Pixmap rasterization failed", exc_info=True)
         return QPixmap()
 
 
@@ -310,6 +314,7 @@ def jp2_codec_available() -> bool:
         ok, buf = cv2.imencode(".jp2", np.zeros((32, 32, 3), dtype=np.uint8))
         return bool(ok and buf is not None and len(buf) > 0)
     except Exception:
+        get_logger(__name__).debug("JPEG 2000 codec probe failed", exc_info=True)
         return False
 
 
@@ -317,6 +322,7 @@ def _try_cv2_jp2(handle, work: np.ndarray, params: Optional[list], should_cancel
     try:
         ok, encoded = cv2.imencode(".jp2", work, params or [])
     except Exception:
+        get_logger(__name__).debug("JPEG 2000 strip encoding failed", exc_info=True)
         return False
     if ok and encoded is not None and len(encoded) > 0:
         _check_write_cancelled(should_cancel)
@@ -582,6 +588,7 @@ def export_exif(exif_bytes: bytes):
         src.load(exif_bytes)
         return _sanitize_exif(src)
     except Exception:
+        get_logger(__name__).debug("Source EXIF parse failed", exc_info=True)
         return None
 
 
@@ -591,8 +598,6 @@ def _serialize_export_exif(meta) -> bytes:
     try:
         return meta.tobytes()
     except (AttributeError, IndexError, KeyError, OverflowError, OSError, struct.error, TypeError, ValueError):
-        from utils.logging_setup import get_logger
-
         get_logger(__name__).debug("Export skipped unserializable source EXIF", exc_info=True)
         return b""
 
@@ -800,7 +805,6 @@ def _tiff_exif_parts(exif, *, exclude_ifd0=()):
                 flat.append(tag)
     except (ImportError, EOFError, IndexError, KeyError, OverflowError, OSError,
             struct.error, SyntaxError, TypeError, ValueError):
-        from utils.logging_setup import get_logger
         get_logger(__name__).debug("TIFF export skipped unparsable source EXIF", exc_info=True)
         return [], {}
     return flat, nested
@@ -944,9 +948,8 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
             first, actual, predictor = _compressed_tiff_strip(norm_f32(first_strip), params)
         if actual != compression:
             raise ValueError('TIFF codec changed the requested compression')
-    header, next_pointer = _tiff_header(
-        image.shape, out_dtype, exif, profile, rows, bigtiff=bigtiff, offset=offset,
-        compression=compression, predictor=predictor, options=options)
+    header, next_pointer = _tiff_header(image.shape, out_dtype, exif, profile, rows, bigtiff=bigtiff, offset=offset,
+                                        compression=compression, predictor=predictor, options=options)
     handle.write(header)
     del header
     offsets, counts, samples = [], [], (image.shape[2] if image.ndim == 3 else 1)
@@ -1016,9 +1019,8 @@ def _write_tiff_page(handle, image, exif, profile, params, should_cancel, bigtif
                     write_strip(pixels)
     _check_write_cancelled(should_cancel)
     end = handle.tell()
-    header, _ = _tiff_header(
-        image.shape, out_dtype, exif, profile, rows, bigtiff=bigtiff, offset=offset,
-        strip_offsets=offsets, strip_counts=counts, compression=compression, predictor=predictor, options=options)
+    header, _ = _tiff_header(image.shape, out_dtype, exif, profile, rows, bigtiff=bigtiff, offset=offset,
+                             strip_offsets=offsets, strip_counts=counts, compression=compression, predictor=predictor, options=options)
     handle.seek(offset)
     handle.write(header)
     handle.seek(end)
@@ -1053,9 +1055,8 @@ def _tiff_uses_bigtiff(page_specs, exif, profile, params, should_cancel, page_me
         if page_metadata is not None:
             raw, profile = page_metadata[index]
             exif = export_exif(raw)
-        header, _ = _tiff_header(
-            shape, eff_dtype, exif, profile if len(shape) == 3 else b'', rows,
-            compression=compression, predictor=2 if compression != 1 else 1, options=options)
+        header, _ = _tiff_header(shape, eff_dtype, exif, profile if len(shape) == 3 else b'', rows,
+                                 compression=compression, predictor=2 if compression != 1 else 1, options=options)
         position = (position + 1) // 2 * 2 + (len(header) if index == 0 else len(header) - 4)
         raw_bytes = prod(shape) * eff_dtype.itemsize
         position += raw_bytes if compression == 1 else raw_bytes * 2 + strips * 1024
@@ -1217,8 +1218,7 @@ def _write_streamed_jpeg(handle, image, params, exif, profile, should_cancel):
     rows, gray = _image_write_rows(image), image.ndim == 2
     size = image.shape[0] * image.shape[1] * (1 if gray else 4)
     exif_bytes = exif.tobytes() if exif else b''
-    scratch = (max(128 * 1024, image.shape[1] * 256) + rows * image.shape[1] * 12
-               + len(exif_bytes) * 2 + len(profile) * 4
+    scratch = (max(128 * 1024, image.shape[1] * 256) + rows * image.shape[1] * 12 + len(exif_bytes) * 2 + len(profile) * 4
                + (image.shape[0] * image.shape[1] * 8 if progressive or optimize else 0))
     require_memory(scratch)
     with scratch_directory():
@@ -1241,7 +1241,6 @@ def _write_streamed_jpeg(handle, image, params, exif, profile, should_cancel):
                     def write(self, data):
                         _check_write_cancelled(should_cancel)
                         return handle.write(data)
-
                     def flush(self):
                         return handle.flush()
 
@@ -1330,6 +1329,7 @@ def _try_fast_jpeg_encode(handle, image, params, meta, profile, should_cancel) -
     try:
         encoded = imagecodecs.jpeg8_encode(image, level=quality, colorspace=bgr_cs if image.ndim == 3 else 'GRAY')
     except Exception:
+        get_logger(__name__).debug("imagecodecs JPEG 8 encoding failed", exc_info=True)
         return False
     _write_encoded_jpeg(handle, encoded, meta, profile, should_cancel)
     return True

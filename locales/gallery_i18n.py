@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, MutableMapping
 from html import escape
+import logging
 import sys
 from typing import Any, Mapping
 
 from ._catalog import load_gallery_pack
+
+_logger = logging.getLogger(__name__)
 
 GALLERY_LANGUAGES: tuple[str, ...] = (
     "en", "zh", "ja", "es", "de", "fr", "it", "ko", "nl", "pl", "pt", "ru",
@@ -129,6 +132,7 @@ def _get_trans() -> Any:
         from locales import trans
         return trans
     except Exception:
+        _logger.debug("locales.trans lazy import failed", exc_info=True)
         return None
 
 
@@ -336,6 +340,7 @@ def current_ui_language(default: str = "en") -> str:
         lang = normalize_lang_code(getattr(trans, "current_lang", default))
         return lang or normalize_lang_code(default) or "en"
     except Exception:
+        _logger.debug("UI language resolution failed", exc_info=True)
         return normalize_lang_code(default) or "en"
 
 

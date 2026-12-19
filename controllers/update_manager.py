@@ -9,9 +9,12 @@ from PyQt6.QtCore import QObject, QThread, QTimer, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QApplication
 
 from utils import self_update
+from utils.logging_setup import get_logger
 from utils.updater import (
     SHA256_DIGEST_RE, DownloadCancelled, DownloadIntegrityError, InstallerOffer, UpdateOffer, is_beta,
 )
+
+_logger = get_logger(__name__)
 
 _ORPHAN_THREADS: list = []
 
@@ -193,6 +196,7 @@ class UpdateManager(QObject):
         try:
             return is_newer(tag, app_display_version())
         except Exception:
+            _logger.debug("version comparison failed for %s", tag, exc_info=True)
             return False
 
     def _is_staged_ready(self, tag: str) -> bool:
@@ -270,7 +274,7 @@ class UpdateManager(QObject):
                     and type(setup_size) is int and setup_size > 0):
                 self._installer = InstallerOffer(tag, setup_url, setup_digest, setup_size)
         except Exception:
-            pass
+            _logger.debug("cached update metadata parse failed", exc_info=True)
 
     def is_busy(self) -> bool:
         if self.state in (STATE_DOWNLOADING, STATE_STAGING, STATE_CANCELLING):
@@ -401,6 +405,7 @@ class UpdateManager(QObject):
             from utils.settings_store import get_settings
             tag = str(get_settings().value(LATEST_TAG_KEY, "") or "")
         except Exception:
+            _logger.debug("staged update state restore failed", exc_info=True)
             return False
         if self._is_staged_ready(tag):
             self._set_state(STATE_READY, tag, 100)

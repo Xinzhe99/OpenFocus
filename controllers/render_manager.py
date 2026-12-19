@@ -118,7 +118,7 @@ def _clear_output_selection(window) -> None:
         window.output_list.clearSelection()
         window.output_list.setCurrentRow(-1)
     except Exception:
-        pass
+        logger.debug("output list selection clear failed", exc_info=True)
 
 
 class _StorageProbe(QObject):
@@ -464,7 +464,6 @@ class RenderManager:
             values["tile_enabled"] = False
         elif fusion_spec is not None:
             from core.multi_focus_fusion import _DEFAULT_TILE_THRESHOLD
-
             values["tile_enabled"] = bool(values["tile_enabled"] and (fusion_spec.external_tiling_default or values["tile_threshold"] != _DEFAULT_TILE_THRESHOLD))
         values["defect_mask_path"] = opts.get("defect_mask_path", getattr(window, "defect_mask_path", ""))
         values["sensor_denoise"] = bool(opts.get("sensor_denoise", getattr(window, "sensor_denoise", False)))
@@ -498,6 +497,7 @@ class RenderManager:
         try:
             algorithm = window.current_fusion_method()
         except Exception:
+            logger.debug("fusion method unavailable for AI confirmation", exc_info=True)
             return False
         if algorithm == "none" or not get_fusion(algorithm).neural or not getattr(window, "use_gpu", True):
             return False
@@ -903,7 +903,7 @@ class RenderManager:
             try:
                 widget.setEnabled(bool(enabled))
             except Exception:
-                pass
+                logger.debug("render settings enable toggle failed", exc_info=True)
 
     def _stop_substack_timer(self) -> None:
         self._stop_chain_timer("_substack_chain_timer")
@@ -1133,7 +1133,7 @@ class RenderManager:
                 try:
                     widget.setEnabled(True)
                 except Exception:
-                    pass
+                    logger.debug("align control re-enable failed", exc_info=True)
         self._set_render_settings_enabled(True)
         self.refresh_action_labels()
 
@@ -2433,7 +2433,7 @@ class RenderManager:
             bar.show()
             self.window.statusBar().setVisible(True)
         except Exception:
-            pass
+            logger.debug("progress bar show failed", exc_info=True)
 
     def _hide_progress_bar(self, *, produced_output: bool = False) -> None:
         bar = getattr(self, "_status_bar_progress", None)

@@ -6,6 +6,10 @@ from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QStyle
 from PyQt6.QtGui import QPixmap, QImage
 
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
+
 
 def size_dialog_to_content(dialog, scroll, preferred_width=0):
     """Fit a dialog's scrollable content and fixed controls to its screen."""
@@ -195,7 +199,7 @@ def style_message_box(box):
         from ui.styles import CURRENT_MESSAGE_BOX_STYLE
         box.setStyleSheet(CURRENT_MESSAGE_BOX_STYLE)
     except Exception:
-        pass
+        _logger.debug("Message box theme style skipped", exc_info=True)
     if isinstance(box, QObject) and getattr(box, "_button_width_guard", None) is None:
         box._button_width_guard = _ButtonWidthGuard(box)
         box.installEventFilter(box._button_width_guard)

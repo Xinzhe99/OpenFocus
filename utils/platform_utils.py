@@ -4,6 +4,7 @@
 
 import os
 from functools import lru_cache
+import logging
 import platform
 import struct
 import sys
@@ -99,6 +100,7 @@ def cached_compute_gpu():
         kind = neural_device_kind()
         return None if kind is None else neural_runtime.is_accelerator(kind)
     except Exception:
+        logging.getLogger(__name__).debug("accelerator probe failed", exc_info=True)
         return None
 
 

@@ -11,9 +11,12 @@ import tempfile
 import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional, Tuple
+from utils.logging_setup import get_logger
 
 if TYPE_CHECKING:
     import numpy as np
+
+_logger = get_logger(__name__)
 
 GALLERY_CACHE_DIR_KEY = "gallery/cache_dir"
 GALLERY_DOWNLOAD_DIR_KEY = "gallery/download_dir"
@@ -116,10 +119,12 @@ def _read_setting_str(settings: Any, key: str) -> str:
             from utils.settings_store import get_settings
             settings = get_settings()
         except Exception:
+            _logger.debug('Gallery settings store unavailable', exc_info=True)
             return ""
     try:
         raw = settings.get(key, "") if isinstance(settings, dict) else settings.value(key, "")
     except Exception:
+        _logger.debug('Gallery setting lookup failed', exc_info=True)
         return ""
     return str(raw).strip() if raw is not None else ""
 
