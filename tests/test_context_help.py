@@ -599,8 +599,8 @@ def test_right_panel_icon_action_tooltips_and_help_beacon_labels(qapp, monkeypat
     plain_btn.deleteLater()
 
     for lang, expected_beacon in (
-        ("zh", "帮助（拖拽 / 按住 H）"),
-        ("en", "Help (Drag / Hold H)"),
+        ("zh", "帮助"),
+        ("en", "Help"),
     ):
         monkeypatch.setattr(trans, "current_lang", lang)
         parts = create_right_panel()
@@ -679,19 +679,37 @@ def test_output_list_height_follows_count_until_level_with_sources(qapp, make_he
 
 
 def test_help_beacon_mounts_in_menubar_corner_and_retranslates_without_clipping(qapp, make_help_window):
+    from ui.utility_pills import command_finder_shortcut_label
+
     window = make_help_window("zh")
     beacon = window.btn_context_help
+    finder = window.btn_find_command
     menubar = window.menuBar()
     assert beacon is not None
+    assert finder is not None
+    assert beacon._glyph_kind == "help_circle"
+    assert finder._glyph_kind == "search"
+    assert finder.text() == command_finder_shortcut_label()
     if not menubar.isNativeMenuBar():
         corner = menubar.cornerWidget(Qt.Corner.TopRightCorner)
-        assert corner is not None and corner.isAncestorOf(beacon)
+        assert corner is not None and corner.isAncestorOf(beacon) and corner.isAncestorOf(finder)
         assert not window.right_panel_components.context_help_host.isVisible()
-        assert beacon.text() == "帮助（拖拽 / 按住 H）"
+        assert finder.geometry().right() < beacon.geometry().left()
+        assert beacon.text() == "帮助"
         assert beacon.width() >= beacon.sizeHint().width()
+        assert finder.width() >= finder.sizeHint().width()
 
         trans.current_lang = "en"
         window.update_ui_text()
         qapp.processEvents()
-        assert beacon.text() == "Help (Drag / Hold H)"
+        assert beacon.text() == "Help"
         assert beacon.width() >= beacon.sizeHint().width()
+        assert finder.width() >= finder.sizeHint().width()
+        assert "Find a command" in finder.toolTip()
+
+    triggered = []
+    action = window.ui_objs["action_find_command"]
+    action.triggered.disconnect()
+    action.triggered.connect(lambda _checked=False: triggered.append(True))
+    finder.click()
+    assert triggered == [True]
