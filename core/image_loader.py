@@ -325,12 +325,9 @@ def _stored_tiff_layout(page):
 def _exchange_red_blue(image):
     if image.size == 0:
         return
-    if (image.dtype == np.uint16 and image.ndim == 3 and image.shape[2] == 3
-            and image.flags.c_contiguous and image.flags.aligned and image.flags.writeable):
-        from core._native import load_native
-        if (swap := getattr(load_native(), 'of_align_swap_bgr_inplace_rows', None)) is not None:
-            swap(image, 0, image.shape[0])
-            return
+    from core._tiff_io_native import native_tiff_postprocess
+    if image.ndim == 3 and image.shape[2] == 3 and native_tiff_postprocess(image, swap_rb=True):
+        return
     rows = max(1, _TIFF_SWAP_BAND_BYTES // (image.shape[1] * 3 * image.dtype.itemsize))
     band = np.empty((min(rows, image.shape[0]),) + image.shape[1:], image.dtype)
     for start in range(0, image.shape[0], rows):
@@ -350,7 +347,11 @@ def _read_stored_tiff_page(stream, layout):
         if not (got := stream.readinto(view[done:])):
             return None
         done += got
-    if not dtype.isnative:
+    need_swap = not dtype.isnative
+    from core._tiff_io_native import native_tiff_postprocess
+    if (need_swap or rgb) and native_tiff_postprocess(image, byteswap=need_swap, swap_rb=bool(rgb)):
+        return image
+    if need_swap:
         image = image.view(dtype).byteswap(inplace=True).view(dtype.newbyteorder('='))
     if rgb:
         _exchange_red_blue(image)
@@ -392,92 +393,23 @@ def validate_tiff_page(path, page):
     return True
 
 
-def _decode_strips_parallel(page, maxworkers):
+def _decode_strips_parallel(page, maxworkers, *, swap_rb=False):
+    from core._tiff_io_native import decode_strip_runs
     try:
-        return _decode_strip_runs(page, maxworkers)
+        return decode_strip_runs(page, maxworkers, swap_rb=swap_rb, fallback_swap=_exchange_red_blue)
     except Exception:
         logger.debug('Parallel strip decode failed', exc_info=True)
         return None
 
 
 def _contiguous_strip_runs(handle, offsets, counts, limit):
-    if hasattr(offsets, 'tolist'):
-        offsets, counts = offsets.tolist(), counts.tolist()
-    size, runs, first, start, end = handle.size, [], 0, 0, 0
-    for index, (offset, count) in enumerate(zip(offsets, counts)):
-        if offset <= 0 or count <= 0 or offset + count > size or (index and offset != end):
-            return None
-        if not index:
-            start = offset
-        end = offset + count
-        if end - start >= limit:
-            runs.append((first, index + 1, start, end - start))
-            first, start = index + 1, end
-    if first < len(offsets):
-        runs.append((first, len(offsets), start, end - start))
-    return runs
+    from core._tiff_io_native import contiguous_strip_runs
+    return contiguous_strip_runs(handle, offsets, counts, limit)
 
 
-def _decode_strip_runs(page, maxworkers):
-    import threading
-    import tifffile
-    predictor, dtype = int(page.predictor), page.dtype
-    if predictor not in (1, 2) or dtype not in (np.uint8, np.uint16):
-        return None
-    try:
-        decompress = tifffile.TIFF.DECOMPRESSORS[int(page.compression)]
-        unpredict = None if predictor == 1 else tifffile.TIFF.UNPREDICTORS[predictor]
-    except (KeyError, ImportError, NotImplementedError):
-        return None
-    rows, width, samples = int(page.imagelength), int(page.imagewidth), int(page.samplesperpixel)
-    per_strip, strips = int(page.rowsperstrip), len(page.dataoffsets)
-    if (workers := max(1, min(int(maxworkers or 1), strips, os.cpu_count() or 1))) < 2:
-        return None
-    handle, counts, image = page.parent.filehandle, page.databytecounts, np.empty((rows, width, samples), dtype)
-    stored, itemsize = dtype.newbyteorder(page.parent.byteorder), dtype.itemsize
-    direct = stored == dtype
-    def decode(block, first, last, segments):
-        flat = block.reshape(-1)
-        target, position = (flat.view(np.uint8) if direct else None), 0
-        for index in range(first, last):
-            count, seg = min(per_strip, rows - index * per_strip) * width * samples, segments[index - first]
-            if direct:
-                if decompress(seg, out=target[position * itemsize:(position + count) * itemsize]).size < count * itemsize:
-                    raise ValueError(f'strip {index} is shorter than its rows')
-                position += count
-            else:
-                decoded = np.frombuffer(decompress(seg, out=count * itemsize), stored)
-                if decoded.size < count:
-                    raise ValueError(f'strip {index} is shorter than its rows')
-                flat[:count] = decoded[:count]
-                flat = flat[count:]
-        if unpredict is not None:
-            unpredict(block, axis=-2, out=block)
-    runs = _contiguous_strip_runs(handle, page.dataoffsets, counts, max(1 << 18, -(-int(sum(counts)) // (workers * 4))))
-    read_lock = threading.Lock()
-    with ThreadPoolExecutor(workers) as pool:
-        if runs:
-            def decode_run(run):
-                first, last, offset, bytecount = run
-                with read_lock:
-                    handle.seek(offset)
-                    data = handle.read(bytecount)
-                if len(data) != bytecount:
-                    raise ValueError(f'{bytecount - len(data)} bytes of TIFF strips are missing')
-                view, segments, pos = memoryview(data), [], 0
-                for index in range(first, last):
-                    start, pos = pos, pos + int(counts[index])
-                    segments.append(view[start:pos])
-                decode(image[first * per_strip:min(rows, last * per_strip)], first, last, segments)
-            list(pool.map(decode_run, runs))
-        else:
-            stored_segments = [None] * strips
-            for data, index in handle.read_segments(page.dataoffsets, counts, lock=handle.lock, flat=True):
-                stored_segments[index] = data
-            step = -(-strips // workers)
-            list(pool.map(lambda s: decode(image[s * per_strip:min(rows, (s + step) * per_strip)],
-                                           s, min(s + step, strips), stored_segments[s:s + step]), range(0, strips, step)))
-    return image.reshape(rows, width) if samples == 1 else image
+def _decode_strip_runs(page, maxworkers, *, swap_rb=False):
+    from core._tiff_io_native import decode_strip_runs
+    return decode_strip_runs(page, maxworkers, swap_rb=swap_rb, fallback_swap=_exchange_red_blue)
 
 
 def _parallel_strip_page(page, size):
@@ -508,15 +440,18 @@ def _decode_compressed_tiff_page(tif, page, maxworkers):
     if maxworkers is None:
         from utils.platform_utils import physical_core_count
         maxworkers = min(_MAX_DECODE_WORKERS, physical_core_count())
+    swapped = False
     try:
-        if (image := _decode_strips_parallel(page, maxworkers)) is None:
+        if (image := _decode_strips_parallel(page, maxworkers, swap_rb=(channels == 3))) is not None:
+            swapped = (channels == 3)
+        else:
             image = page.asarray(maxworkers=maxworkers)
     except (KeyError, ImportError, OSError, RuntimeError, ValueError):
         return None
     shape = (rows, width, 3) if channels == 3 else (rows, width)
     if image.shape != shape or image.dtype != page.dtype or not image.dtype.isnative:
         return None
-    if channels == 3:
+    if channels == 3 and not swapped:
         _exchange_red_blue(image)
     return _orient_tiff_pixels(page, image)
 

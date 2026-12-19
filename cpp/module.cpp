@@ -28,6 +28,7 @@
 #include "dtcwt_kernels.hpp"
 #include "gfg_kernels.hpp"
 #include "gff_kernels.hpp"
+#include "io_kernels.hpp"
 #include "live_preview_kernels.hpp"
 #include "openfocus_a_weber.hpp"
 #include "fused_saliency_simd.hpp"
@@ -2532,6 +2533,7 @@ NB_MODULE(_openfocus_native, m) {
     openfocus::register_dtcwt_kernels(m);
     openfocus::register_gfg_kernels(m);
     openfocus::register_gff_kernels(m);
+    openfocus::register_io_kernels(m);
     openfocus::register_live_preview_kernels(m);
     openfocus::register_fused_saliency_kernels(m);
     openfocus::register_openfocus_a_weber(m);

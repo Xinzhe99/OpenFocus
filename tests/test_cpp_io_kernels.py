@@ -1,0 +1,153 @@
+"""Bit-exact parity and end-to-end tests for C++17 I/O & decode kernels (cpp/io_kernels.cpp)."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import tifffile
+
+from core import _native, image_loader, psd_export, raw_proxy
+
+
+def _require_io_kernels():
+    mod = _native.load_native()
+    if mod is None or not hasattr(mod, "of_io_tiff_postprocess_inplace"):
+        pytest.skip("Native C++17 io_kernels not built")
+    return mod
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("channels", [1, 3, 4])
+@pytest.mark.parametrize("byteswap", [False, True])
+@pytest.mark.parametrize("unpredict", [False, True])
+@pytest.mark.parametrize("swap_rb", [False, True])
+def test_tiff_postprocess_inplace_bit_exact(dtype, channels, byteswap, unpredict, swap_rb):
+    mod = _require_io_kernels()
+    if dtype == np.uint8 and byteswap:
+        return
+    rng = np.random.default_rng(77)
+    shape = (37, 53) if channels == 1 else (37, 53, channels)
+    raw = rng.integers(0, 256 if dtype == np.uint8 else 65536, shape, dtype=dtype)
+
+    expected = raw.copy()
+    if byteswap:
+        expected = expected.byteswap()
+    if unpredict:
+        expected = np.cumsum(expected, axis=1, dtype=dtype)
+    if swap_rb and channels >= 3:
+        expected = expected.copy()
+        expected[..., [0, 2]] = expected[..., [2, 0]]
+
+    actual = raw.copy()
+    mod.of_io_tiff_postprocess_inplace(actual, byteswap, unpredict, swap_rb, 2)
+    np.testing.assert_array_equal(actual, expected)
+
+
+def test_packbits_decode_roundtrip_and_edge_cases():
+    mod = _require_io_kernels()
+    rng = np.random.default_rng(19)
+    for payload in (
+        b"",
+        b"\x00" * 512,
+        bytes(range(256)) * 3,
+        b"AAAABBBBBBCDEFGH" + rng.integers(0, 256, 4096, dtype=np.uint8).tobytes(),
+    ):
+        encoded = psd_export.packbits_encode(payload)
+        decoded = psd_export.packbits_decode(encoded, expected_length=len(payload))
+        assert decoded == payload
+    # Header 128 is a PackBits no-op; must skip cleanly without corrupting output.
+    stream = np.frombuffer(bytes([128, 1, 10, 20, 128, 254, 77]), dtype=np.uint8)
+    dst = np.empty(16, dtype=np.uint8)
+    got = int(mod.of_io_packbits_decode(stream, dst))
+    assert dst[:got].tobytes() == bytes([10, 20, 77, 77, 77])
+
+
+@pytest.mark.parametrize("spec", [
+    {"dtype": np.uint16, "byteorder": ">", "compression": None, "predictor": 1},
+    {"dtype": np.uint8, "byteorder": "<", "compression": "packbits", "predictor": 1},
+    {"dtype": np.uint16, "byteorder": ">", "compression": "packbits", "predictor": 1},
+    {"dtype": np.uint16, "byteorder": ">", "compression": "zlib", "predictor": 2},
+])
+def test_tiff_loader_end_to_end_matches_reference(tmp_path, spec):
+    _require_io_kernels()
+    rng = np.random.default_rng(101)
+    h, w = 520, 520  # >= _PARALLEL_STRIP_MIN_PIXELS so parallel strip path runs
+    limit = 256 if spec["dtype"] == np.uint8 else 65536
+    rgb = rng.integers(0, limit, (h, w, 3), dtype=spec["dtype"])
+    path = tmp_path / "sample.tif"
+    tifffile.imwrite(
+        str(path), rgb,
+        photometric="rgb",
+        byteorder=spec["byteorder"],
+        compression=spec["compression"],
+        predictor=spec["predictor"] if spec["compression"] else None,
+        rowsperstrip=64,
+    )
+    loaded = image_loader.decode_image(str(path))
+    assert loaded is not None
+    expected_bgr = rgb[:, :, ::-1]
+    np.testing.assert_array_equal(loaded, expected_bgr)
+
+
+@pytest.mark.parametrize("out_dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("layout", [
+    ((0, 0), (0, 1), (1, 0), (1, 1)),  # RGGB
+    ((1, 1), (0, 1), (1, 0), (0, 0)),  # BGGR
+    ((0, 1), (0, 0), (1, 1), (1, 0)),  # GRBG
+])
+def test_bayer_proxies_match_python_fallback_bit_exact(monkeypatch, out_dtype, layout):
+    _require_io_kernels()
+    rng = np.random.default_rng(303)
+    vis = rng.integers(400, 16000, (130, 166), dtype=np.uint16)
+    blacks = (512.0, 510.0, 514.0, 508.0)
+    white = 15200.0
+    wb = (1.85, 1.0, 1.45)
+
+    native_luma = raw_proxy._bayer_luma_proxy(
+        vis, layout, blacks, white, wb, 1.25, 2.4, 12.92, np.dtype(out_dtype),
+        full_res=False, require_memory_fn=lambda _n: None,
+    )
+    native_bgr = raw_proxy._bayer_rgb_proxy(
+        vis, layout, blacks, white, wb, 1.25, 2.4, 12.92, np.dtype(out_dtype),
+        require_memory_fn=lambda _n: None,
+    )
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    ref_luma = raw_proxy._bayer_luma_proxy(
+        vis, layout, blacks, white, wb, 1.25, 2.4, 12.92, np.dtype(out_dtype),
+        full_res=False, require_memory_fn=lambda _n: None,
+    )
+    ref_bgr = raw_proxy._bayer_rgb_proxy(
+        vis, layout, blacks, white, wb, 1.25, 2.4, 12.92, np.dtype(out_dtype),
+        require_memory_fn=lambda _n: None,
+    )
+    np.testing.assert_array_equal(native_luma, ref_luma)
+    np.testing.assert_array_equal(native_bgr, ref_bgr)
+
+
+@pytest.mark.parametrize("out_dtype", [np.uint8, np.uint16])
+def test_xtrans_luma_proxy_matches_python_fallback_bit_exact(monkeypatch, out_dtype):
+    _require_io_kernels()
+    rng = np.random.default_rng(404)
+    vis = rng.integers(400, 16000, (132, 168), dtype=np.uint16)
+    # Standard Fujifilm 6x6 X-Trans CFA pattern (0=R, 1=G, 2=B).
+    colors = np.array([
+        [1, 2, 1, 1, 0, 1],
+        [0, 1, 0, 2, 1, 2],
+        [1, 2, 1, 1, 0, 1],
+        [1, 0, 1, 1, 2, 1],
+        [2, 1, 2, 0, 1, 0],
+        [1, 0, 1, 1, 2, 1],
+    ], dtype=np.uint8)
+    blacks = (512.0, 512.0, 512.0)
+    white = 15200.0
+    wb = (1.9, 1.0, 1.5)
+
+    native_luma = raw_proxy._xtrans_luma_proxy(
+        vis, colors, blacks, white, wb, 1.15, 2.4, 12.92, np.dtype(out_dtype),
+        require_memory_fn=lambda _n: None,
+    )
+    monkeypatch.setattr(_native, "load_native", lambda: None)
+    ref_luma = raw_proxy._xtrans_luma_proxy(
+        vis, colors, blacks, white, wb, 1.15, 2.4, 12.92, np.dtype(out_dtype),
+        require_memory_fn=lambda _n: None,
+    )
+    np.testing.assert_array_equal(native_luma, ref_luma)

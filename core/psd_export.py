@@ -109,7 +109,13 @@ def packbits_encode(data: bytes | bytearray | memoryview | np.ndarray) -> bytes:
     return _IMAGECODECS_PACKBITS_ENCODE(mv) if _IMAGECODECS_PACKBITS_ENCODE is not None else _packbits_encode_numpy(mv)
 
 def packbits_decode(data: bytes | bytearray | memoryview, expected_length: Optional[int] = None) -> bytes:
-    """Decode a PackBits RLE scanline (independent pure-Python decoder for verification)."""
+    """Decode a PackBits RLE scanline (native C++17 when available, pure Python fallback)."""
+    if expected_length is not None and expected_length >= 0:
+        from core._native import load_native
+        if (native_pb := getattr(load_native(), "of_io_packbits_decode", None)) is not None:
+            dst = np.empty(int(expected_length), dtype=np.uint8)
+            got = int(native_pb(np.frombuffer(data, dtype=np.uint8), dst))
+            return dst[:got].tobytes()
     buf, n, out, i = memoryview(data), len(data), bytearray(), 0
     while i < n:
         header = buf[i]
