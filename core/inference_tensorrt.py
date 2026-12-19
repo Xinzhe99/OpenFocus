@@ -168,7 +168,7 @@ class TensorRT:
                               _driver_version(), bytes(uuid).hex(), props.name,
                               props.major, props.minor, 'fp32-no-tf32')
         except (OSError, AttributeError, KeyError) as exc:
-            print(f'TensorRT disk cache disabled: {exc}', file=sys.stderr)
+            sys.stderr.write(f'TensorRT disk cache disabled: {exc}\n')
 
     def _build(self, graph, shape, stable_attention, workspace):
         trt = self.trt
@@ -204,7 +204,7 @@ class TensorRT:
                 if plan is not None:
                     engine = self.runtime.deserialize_cuda_engine(plan)
             except OSError as exc:
-                print(f'TensorRT disk cache unavailable: {exc}', file=sys.stderr)
+                sys.stderr.write(f'TensorRT disk cache unavailable: {exc}\n')
         if engine is not None:
             return self._bind(engine, shape)
         plan = self._build(graph, shape, reference is not None, workspace)
@@ -228,7 +228,7 @@ class TensorRT:
             try:
                 cache.store(plan)
             except OSError as exc:
-                print(f'TensorRT cache write failed: {exc}', file=sys.stderr)
+                sys.stderr.write(f'TensorRT cache write failed: {exc}\n')
         return session
 
     def _bind(self, engine, shape):

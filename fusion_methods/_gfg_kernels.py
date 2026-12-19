@@ -183,12 +183,6 @@ def _njit_gfg_focus_ia_rows(gray, mean_ksize, threshold, ia, y0, y1):
         _gfg_ia_row(gray, y, h, w, thr, True, csum, inv, ia[y])
 
 @njit(nogil=True)
-def _njit_gfg_focus_ia_exact(gray, mean_ksize, threshold):
-    ia = np.empty(gray.shape, np.float32)
-    _njit_gfg_focus_ia_rows(gray, mean_ksize, threshold, ia, 0, gray.shape[0])
-    return ia
-
-@njit(nogil=True)
 def _njit_gfg_focus_ia_area4_rows(gray, mean_ksize, threshold, I_sub, p_sub, ys0, ys1):
     if ys0 >= ys1:
         return
@@ -324,11 +318,6 @@ def _njit_fgf_coeffs_exact_roi(I_sub, p_sub, full_hs, full_ws, sub_y0, sub_x0,
         for ix in range(mw):
             mean_a[ry_m, ix], mean_b[ry_m, ix] = np.float32(csum2[ix, 0] * inv), np.float32(csum2[ix, 1] * inv)
     return mean_a, mean_b
-
-@njit(nogil=True)
-def _njit_fgf_coeffs_exact(I_sub, p_sub, r_sub, eps):
-    h, w = I_sub.shape
-    return _njit_fgf_coeffs_exact_roi(I_sub, p_sub, h, w, 0, 0, 0, h, 0, w, 0, h, 0, w, r_sub, eps)
 
 @njit(nogil=True)
 def _njit_fgf_apply_q(mean_a, I, mean_b):
@@ -706,12 +695,6 @@ def _np_gfg_focus_ia_rows(gray, mean_ksize, threshold, ia, y0, y1):
         ia[y] = _np_ia_row(gray, y, h, w, thr, True, csum, inv)
 
 
-def _np_gfg_focus_ia_exact(gray, mean_ksize, threshold):
-    ia = np.empty(gray.shape, np.float32)
-    _np_gfg_focus_ia_rows(gray, mean_ksize, threshold, ia, 0, gray.shape[0])
-    return ia
-
-
 def _np_gfg_focus_ia_area4_rows(gray, mean_ksize, threshold, I_sub, p_sub, ys0, ys1):
     if ys0 >= ys1:
         return
@@ -863,11 +846,6 @@ def _np_fgf_coeffs_exact_roi(I_sub, p_sub, full_hs, full_ws, sub_y0, sub_x0,
     return mean_a, mean_b
 
 
-def _np_fgf_coeffs_exact(I_sub, p_sub, r_sub, eps):
-    h, w = I_sub.shape
-    return _np_fgf_coeffs_exact_roi(I_sub, p_sub, h, w, 0, 0, 0, h, 0, w, 0, h, 0, w, r_sub, eps)
-
-
 def _np_fgf_apply_q(mean_a, I, mean_b):
     return mean_a * I + mean_b
 
@@ -999,12 +977,6 @@ def _np_active_bboxes_i32_rows(idx, num_imgs, y0, y1):
         np.minimum.at(xmin, flat_k, flat_x)
         np.maximum.at(xmax, flat_k, flat_x)
     return wins, ymin, ymax, xmin, xmax
-
-
-def _np_sample_mab_roi(mean_a, mean_b, my0, my1, mx0, mx1, ys, xs):
-    if my0 <= ys < my1 and mx0 <= xs < mx1:
-        return mean_a[ys - my0, xs - mx0], mean_b[ys - my0, xs - mx0]
-    return np.float32(0.0), np.float32(0.0)
 
 
 def _np_upsample4_accum_roi_rows(raw, lut, mode, ch, mean_a, mean_b, hs, ws, my0, my1,

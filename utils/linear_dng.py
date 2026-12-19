@@ -701,8 +701,10 @@ def load_linear_raw(path, scale_factor=1.0, *, before_decode=None, develop_setti
 
 
 def develop_linear(linear_bgr, metadata, *, develop_settings=None,
-                   workers=min(8, os.cpu_count() or 1), should_cancel=None):
+                   workers=None, should_cancel=None):
     """Render camera-linear pixels. A caller may lend workers within RAM admission."""
+    if workers is None:
+        workers = min(8, os.cpu_count() or 1)
     cancel = lambda: _check_cancel(should_cancel, lambda: InterruptedError('RAW development cancelled'))
     cancel()
     _validate_image(linear_bgr)

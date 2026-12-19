@@ -48,7 +48,6 @@ RESOLUTION_ORDER: tuple[str, ...] = ("original", "4k", "1080p", "720p")
 _REPLAY_CACHE_HARD_CAP_BYTES = 256 * 1024 * 1024
 _STDERR_RING_LIMIT_BYTES = 8192
 _JPEG_EXTS = frozenset((".jpg", ".jpeg", ".jpe", ".jfif"))
-_SUPPORTED_VIDEO_EXTS = frozenset((".mp4", ".mov", ".mkv", ".avi", ".webm"))
 _DEFAULT_CRF_QUALITY = {"high": 16, "balanced": 20, "compact": 26}
 
 

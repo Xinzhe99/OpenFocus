@@ -504,22 +504,24 @@ class FileDialog(QFileDialog):
         finally:
             dialog.deleteLater()
 
+    _NO_OPTIONS = QFileDialog.Option(0)
+
     @classmethod
     def getOpenFileName(cls, parent=None, caption="", directory="", filter="",
-                        initialFilter="", options=QFileDialog.Option(0)):
+                        initialFilter="", options=_NO_OPTIONS):
         files, sel = cls._pick(parent, caption, directory, filter, initialFilter, options,
                                cls.FileMode.ExistingFile, cls.AcceptMode.AcceptOpen)
         return (files[0] if files else ""), sel
 
     @classmethod
     def getOpenFileNames(cls, parent=None, caption="", directory="", filter="",
-                         initialFilter="", options=QFileDialog.Option(0)):
+                         initialFilter="", options=_NO_OPTIONS):
         return cls._pick(parent, caption, directory, filter, initialFilter, options,
                          cls.FileMode.ExistingFiles, cls.AcceptMode.AcceptOpen)
 
     @classmethod
     def getSaveFileName(cls, parent=None, caption="", directory="", filter="",
-                        initialFilter="", options=QFileDialog.Option(0)):
+                        initialFilter="", options=_NO_OPTIONS):
         files, sel = cls._pick(parent, caption, directory, filter, initialFilter, options,
                                cls.FileMode.AnyFile, cls.AcceptMode.AcceptSave)
         return (files[0] if files else ""), sel

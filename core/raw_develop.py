@@ -404,7 +404,6 @@ class _LinearPreviewEntry:
 _RAW_PREVIEW_CACHE: OrderedDict[tuple[Any, ...], _LinearPreviewEntry] = OrderedDict()
 _RAW_PREVIEW_CACHE_LOCK = threading.Lock()
 _RAW_PREVIEW_CACHE_MAX_ENTRIES = 6
-_RAW_PREVIEW_CACHE_MAX_BYTES = 32 * 1024 * 1024
 _RAW_PREVIEW_CEILING_MIN_BYTES = 32 * 1024 * 1024
 _RAW_PREVIEW_CEILING_MAX_BYTES = 512 * 1024 * 1024
 _RAW_REGION_CACHE_LOCK = threading.Lock()

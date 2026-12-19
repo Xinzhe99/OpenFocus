@@ -97,10 +97,7 @@
     "widgets/update_banner.py": 1
   },
   "lock_serialized_decode": {},
-  "prod_prints": {
-    "core/inference_tensorrt.py": 3,
-    "core/inference_worker.py": 2
-  },
+  "prod_prints": {},
   "silent_excepts": {},
   "unicode_safe_io": {}
 }

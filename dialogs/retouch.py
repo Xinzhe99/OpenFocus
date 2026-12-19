@@ -352,7 +352,8 @@ class RetouchDialog(QDialog):
         self._focus_signal = QApplication.instance().focusChanged
         self._focus_signal.connect(self._on_focus_changed)
         self.finished.connect(self._finish_close)
-        self.destroyed.connect(lambda _object=None, ref=weakref.ref(self): _release_dialog_buffers(ref))
+        self_ref = weakref.ref(self)
+        self.destroyed.connect(lambda _object=None, ref=self_ref: _release_dialog_buffers(ref))
 
     def _make_timer(self, slot, interval: int | None = None) -> QTimer:
         timer = QTimer(self, singleShot=True) if interval is None else QTimer(self, singleShot=True, interval=interval)
@@ -1024,7 +1025,6 @@ class RetouchDialog(QDialog):
         return preview if preview is not None else self._display_previews.get(index)
 
     def _display_preview_edge(self) -> int:
-        from core.source_frames import PREVIEW_EDGE
         from utils.retouch import _navigation_edge
         return max(1, min(PREVIEW_EDGE, _navigation_edge(self.doc.frames)))
 

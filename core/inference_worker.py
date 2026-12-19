@@ -144,7 +144,8 @@ class InferenceWorker:
                 self.trt = TensorRT(torch)
                 self.backends.insert(0, 'TENSORRT')
             except Exception as exc:
-                print(f'TensorRT unavailable: {exc}', file=sys.stderr, flush=True)
+                sys.stderr.write(f'TensorRT unavailable: {exc}\n')
+                sys.stderr.flush()
         self.active_key, self.sessions = None, {}
 
     def probe_models(self):
@@ -271,7 +272,9 @@ class InferenceWorker:
 def main():
     with os.fdopen(os.dup(sys.stdout.fileno()), 'w', encoding='utf-8') as output:
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
-        reply = lambda payload: print(json.dumps(payload, ensure_ascii=True), file=output, flush=True)
+        def reply(payload):
+            output.write(json.dumps(payload, ensure_ascii=True) + '\n')
+            output.flush()
         try:
             worker = InferenceWorker(enable_tensorrt=sys.argv[1:] != ['--torch-cuda'])
             if sys.argv[1:] == ['--probe']:

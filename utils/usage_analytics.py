@@ -34,7 +34,6 @@ def __getattr__(name):
 
 def _send(payload):
     import urllib.request
-    from utils._http_client import user_agent
     from utils.tls import open_url
 
     request = urllib.request.Request(

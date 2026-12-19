@@ -718,7 +718,7 @@ class _Workspace:
         return out_host
 
     def _precompute_run(self, tpl_buf, tw, th, y0, y1, x0, x1, mean_t, g_scale, cx, cy, inv_s, P):
-        cl, q = self._cl, self._queue
+        q = self._queue
         rh, rw = y1 - y0, x1 - x0
         n = rh * rw
         wg = min(_MAX_WG_PRECOMPUTE, max(1, n))
@@ -789,7 +789,7 @@ class _Workspace:
         return image
 
     def ic_step(self, img, prep, M, y0, x0, cx, cy, s, inv_s, P, all_in):
-        cl, q = self._cl, self._queue
+        q = self._queue
         rh, rw = prep['rh'], prep['rw']
         n = rh * rw
         wg = min(_MAX_WG_IC, max(1, n))
