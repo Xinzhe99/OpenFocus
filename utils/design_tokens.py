@@ -58,6 +58,15 @@ _GRAY: Dict[str, str] = {
 
 PALETTES: Dict[str, Dict[str, str]] = {"light": _LIGHT, "dark": _DARK, "gray": _GRAY}
 
+# Fixed painter colours that are the same in every theme by design: the
+# high-contrast glyph pair for colour stops, wipe-compare chrome drawn over
+# image scrims, help-diagram swatches, and the label calibration guide.
+FIXED: Dict[str, str] = {
+    "contrastLight": "#FFFFFF", "contrastDark": "#111111", "dangerFallback": "#DC2626",
+    "aiModeDark": "#242933", "aiModeLight": "#DCE4F0", "aiModeMid": "#8F99A8",
+    "calibrationGuide": "#40C8D5", "wipeTicks": "#333333", "wipeChipText": "#DDDDDD",
+}
+
 SPACE = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "2xl": 32, "3xl": 48}
 
 # Qt rejects border-radius > half the box; 14px is half of the 28px "?" chip so it stays circular.

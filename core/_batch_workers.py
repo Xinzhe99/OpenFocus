@@ -38,7 +38,7 @@ def _image_write_failure_text(exc):
         if code and (text := trans.t("image_write_" + code)) != "image_write_" + code:
             return text
     except Exception:
-        pass
+        logger.debug('Image write failure code lookup failed', exc_info=True)
     return str(exc)
 
 
@@ -265,12 +265,12 @@ class BatchWorker(_BaseWorker):
             resource_preference=resource_preference, thread_count=thread_count, min_batch=2)
 
     def _registration_width(self, images) -> int | None:
-        ratio = self.processing_settings.get('reg_scale_percent', 100)
-        if ratio is None or int(ratio) >= 100:
+        if (ratio := self.processing_settings.get('reg_scale_percent', 100)) is None or int(ratio) >= 100:
             return self.reg_downscale_width
         try:
             widest = max(int(img.shape[1]) for img in images)
         except Exception:
+            logger.debug('Registration downscale width fell back to cached value', exc_info=True)
             return self.reg_downscale_width
         return max(64, int(round(widest * int(ratio) / 100.0)))
 

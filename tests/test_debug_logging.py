@@ -133,7 +133,7 @@ def test_isolated_render_records_the_same_detail_as_its_window(
         exposure_match=False, tile_enabled=True, tile_block_size=64, tile_overlap=16,
         tile_threshold=32)
     results, errors = [], []
-    worker.finished_signal.connect(lambda *value: results.append(value))
+    worker.finished_signal.connect(lambda *value, sink=results: sink.append(value))
     worker.error_signal.connect(errors.append)
     worker.start()
     _wait(worker, qapp)

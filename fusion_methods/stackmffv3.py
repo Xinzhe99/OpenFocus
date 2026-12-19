@@ -165,7 +165,7 @@ def _blend_tile(probs, frames, mode, should_cancel=None, focus_callback=None, *,
         blend, src_view = _select_v3_blend_kernel(kernels, image, channels, is_hard, allow_strided=True)
         remaining = ((0, height),)
         if blend is not None and result.flags.c_contiguous:
-            def _run_frame_band(rng):
+            def _run_frame_band(rng, blend=blend, src_view=src_view):
                 y0, y1 = rng
                 for row in range(y0, y1, band_rows):
                     _cancel(should_cancel)

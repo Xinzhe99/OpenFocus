@@ -38,7 +38,7 @@ from ui.algorithm_combo import apply_method_availability, desktop_alignment_lock
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from utils import colormap as cmap
-from utils.design_tokens import palette
+from utils.design_tokens import FIXED, palette
 from utils.file_dialogs import FileDialog
 from utils.file_modes import apply_destination_mode
 from utils.image_utils import imwrite_auto
@@ -943,8 +943,8 @@ class _GradientBar(QLabel):
 def _contrasting_text_color(color: QColor) -> str:
     """Return dark or light foreground hex color with readable contrast."""
     if not color.isValid():
-        return "#FFFFFF"
-    return "#111111" if (0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()) >= 140 else "#FFFFFF"
+        return FIXED["contrastLight"]
+    return FIXED["contrastDark"] if (0.299 * color.red() + 0.587 * color.green() + 0.114 * color.blue()) >= 140 else FIXED["contrastLight"]
 
 
 class _CustomSchemeDialog(QDialog):
@@ -978,7 +978,7 @@ class _CustomSchemeDialog(QDialog):
 
     def _add_stop(self):
         pos = 1.0 if not self.stops else round(min(1.0, self.stops[-1][0] + 0.25), 3)
-        self.stops.append([pos, "#FFFFFF"])
+        self.stops.append([pos, FIXED["contrastLight"]])
         self._refresh()
 
     def _del_stop(self):

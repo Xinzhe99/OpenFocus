@@ -10,6 +10,10 @@ import os
 import re
 from typing import Any, Mapping, Optional
 
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
+
 EXIF_MACRO_TOKENS: tuple[str, ...] = (
     "{value}", "{filename}", "{date}", "{date_compact}", "{time}", "{time_short}", "{time_ms}",
     "{datetime}", "{camera}", "{lens}", "{aperture}", "{shutter}", "{iso}", "{focal_length}",
@@ -143,6 +147,7 @@ def _clean_text(value: Any) -> str:
         try:
             value = value.decode("utf-8", errors="ignore")
         except Exception:
+            logger.debug("EXIF text field decode failed", exc_info=True)
             return ""
     return str(value).replace("\x00", "").strip()
 
@@ -326,7 +331,7 @@ def extract_exif_metadata(
                 if v:
                     meta[k] = v
         except Exception:
-            pass
+            logger.debug("EXIF sub-IFD metadata extraction failed", exc_info=True)
     _apply_filename_metadata(meta, filename, extract_time_from_filename)
     for k, v in (("method", _clean_text(method)),
                  ("frames", _format_frames(frames) if frames is not None else "")):

@@ -245,6 +245,7 @@ def _read_bool(store: Any, key: str, default: bool = False) -> bool:
         raw = store.value(key, default)
         return raw if isinstance(raw, bool) else str(raw).strip().lower() in ("true", "1", "yes", "on")
     except Exception:
+        _logger.debug("Developer option %s read failed", key, exc_info=True)
         return default
 
 def _read_str(store: Any, key: str) -> str:
@@ -253,6 +254,7 @@ def _read_str(store: Any, key: str) -> str:
             return ""
         return raw.strip() if isinstance(raw := store.value(key, ""), str) else ""
     except Exception:
+        _logger.debug("Developer option %s read failed", key, exc_info=True)
         return ""
 
 def load_developer_grant(*, settings: Any = None) -> Optional[DeveloperGrant]:
@@ -265,6 +267,7 @@ def load_developer_grant(*, settings: Any = None) -> Optional[DeveloperGrant]:
         grant = DeveloperGrant.from_dict(data)
         return grant if grant.server_validated and grant.features else None
     except Exception:
+        _logger.debug("Persisted developer grant rejected", exc_info=True)
         return None
 
 def load_developer_key_secret(*, settings: Any = None) -> str:

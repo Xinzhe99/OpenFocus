@@ -8,6 +8,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from locales import trans
+from utils.design_tokens import FIXED
 from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 DIVIDER_HIT_RADIUS, ZOOM_STEP, ZOOM_MIN, ZOOM_MAX = 10, 1.15, 0.05, 20.0
@@ -363,7 +364,7 @@ class WipeCompareWidget(QWidget):
                 statuses.append(f"{'A' if side is self._left_regions else 'B'}: {side.error}")
             painter.restore()
 
-        white = "#ffffff"
+        white = FIXED["contrastLight"]
         if self._comparison_enabled and self.has_images():
             dx, hy = self._divider_x(), self.height() / 2.0
             for color, width in ((QColor(0, 0, 0, 170), 4), (QColor(white), 2)):
@@ -372,7 +373,7 @@ class WipeCompareWidget(QWidget):
             painter.setPen(QPen(QColor(theme["accent"]) if self.hasFocus() else QColor(0, 0, 0, 170), 2))
             painter.setBrush(QColor(white))
             painter.drawEllipse(QPointF(dx, hy), 11, 11)
-            painter.setPen(QPen(QColor("#333333"), 1))
+            painter.setPen(QPen(QColor(FIXED["wipeTicks"]), 1))
             for d in (-1, 1):
                 tip = QPointF(dx + d * 6, hy)
                 painter.drawLine(tip, QPointF(dx + d * 3, hy - 3))
@@ -396,7 +397,7 @@ class WipeCompareWidget(QWidget):
         tw, th = metrics.horizontalAdvance(text) + 16, metrics.height() + 6
         chip = QRect(8 if left else int(self.width() - tw - 8), 8, tw, th)
         painter.fillRect(chip, QColor(0, 0, 0, 150))
-        painter.setPen(QColor("#dddddd"))
+        painter.setPen(QColor(FIXED["wipeChipText"]))
         painter.drawText(chip, Qt.AlignmentFlag.AlignCenter, text)
 
     def wheelEvent(self, event) -> None:  # noqa: N802

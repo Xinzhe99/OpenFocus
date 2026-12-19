@@ -4,7 +4,7 @@ from __future__ import annotations
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen
 
-from utils.design_tokens import palette
+from utils.design_tokens import FIXED, palette
 
 
 def _alpha(color_css: str, alpha: int) -> QColor:
@@ -25,7 +25,7 @@ def render_help_diagram(kind: str, theme: str = "light") -> QImage:
         accent_text, surface = QColor(colors["accentSoftText"]), QColor(colors["surface"])
         muted, text_col = QColor(colors["textMuted"]), QColor(colors["text"])
         border, border_strong = QColor(colors["controlBorder"]), QColor(colors["borderStrong"])
-        danger = QColor(colors.get("danger", "#DC2626"))
+        danger = QColor(colors.get("danger", FIXED["dangerFallback"]))
 
         def box(x: float, y: float, bw: float, bh: float, fill: QColor,
                 stroke: QColor | None = None, r: float = 4.0, dash: bool = False):
@@ -112,11 +112,11 @@ def render_help_diagram(kind: str, theme: str = "light") -> QImage:
             label(28, 82, 90, 18, "Hard edge", muted, 7)
             label(156, 82, 90, 18, "Smooth transition", accent_text, 7, True)
         elif kind == "ai_mode":
-            dark, light = QColor("#242933"), QColor("#DCE4F0")
+            dark, light = QColor(FIXED["aiModeDark"]), QColor(FIXED["aiModeLight"])
             box(38, 14, 36, 32, light, border, 3.0)
             box(98, 14, 36, 32, dark, border, 3.0)
             label(148, 18, 92, 24, "60% / 40%", accent_text, 8, True)
-            box(66, 58, 36, 32, QColor("#8F99A8"), border, 3.0)
+            box(66, 58, 36, 32, QColor(FIXED["aiModeMid"]), border, 3.0)
             box(168, 58, 36, 32, light, accent, 3.0)
             label(42, 91, 84, 16, "Soft", muted, 7)
             label(144, 91, 84, 16, "Hard", accent_text, 7, True)

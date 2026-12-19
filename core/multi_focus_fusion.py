@@ -840,7 +840,7 @@ class MultiFocusFusion:
         native_stack_bytes = sum(f.nbytes for f in input_source)
         large_native_stack = native_codes and native_stack_bytes > _PREPARED_CACHE_BYTES
         over_native_cap = native_codes and native_stack_bytes > _frc.NATIVE_PREPARED_FRAME_LIMIT_BYTES
-        if not reuse_preparation and (native_neural_tiles or large_native_stack or streaming_sources):
+        if not reuse_preparation and not self.retain_aligned_pixels and (native_neural_tiles or large_native_stack or streaming_sources):
             with _profile().stage('prepare_tile_sources'):
                 input_source = source_frames.map_native_rgb_tiffs(input_source, should_cancel)
         if native_neural_tiles and not reuse_preparation:

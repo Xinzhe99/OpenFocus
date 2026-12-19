@@ -503,12 +503,12 @@ def _estimate_proxy_alignment(proxy_bgr: np.ndarray, align_method: str, *, worke
             gray = cv2.resize(gray, (est_w, est_h), interpolation=cv2.INTER_AREA)
         return cv2.GaussianBlur(gray.astype(np.float32) * np.float32(1.0 / 255.0), (0, 0), 1.0)
 
-    def _pair_worker(i: int) -> tuple[int, np.ndarray]:
-        _check_cancel(cancel_check)
-        return i - 1, _estimate_adjacent_pair(est_frames[i - 1], est_frames[i], hann, motion_type=motion_type, max_shift_px=max_shift)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="live-align") as pool:
         est_frames = list(pool.map(_prep_est, proxy_bgr))
         _check_cancel(cancel_check)
+        def _pair_worker(i: int, frames: list[np.ndarray] = est_frames) -> tuple[int, np.ndarray]:
+            _check_cancel(cancel_check)
+            return i - 1, _estimate_adjacent_pair(frames[i - 1], frames[i], hann, motion_type=motion_type, max_shift_px=max_shift)
         pair_mats: list[np.ndarray] = [np.empty(0)] * (n - 1)
         for completed, (pair_idx, mat) in enumerate(pool.map(_pair_worker, range(1, n)), start=1):
             pair_mats[pair_idx] = mat
@@ -1008,13 +1008,13 @@ class LivePreviewSession:
         proxy_stack[0] = first_proxy
         del first_proxy
 
-        def _load_one(idx: int) -> None:
+        def _load_one(idx: int, stack: np.ndarray = proxy_stack) -> None:
             img, _ = _load_single_proxy(load_items[idx], edge, cancel_check=cancel_check, unwrap_processed=unwrap_processed,
                                         decode_lock=decode_lock, exposure_procs=exposure_gains[idx] if exposure_gains else ())
             if img.shape[:2] == (base_h, base_w):
-                proxy_stack[idx] = img
+                stack[idx] = img
             else:
-                cv2.resize(img, (base_w, base_h), dst=proxy_stack[idx], interpolation=cv2.INTER_AREA)
+                cv2.resize(img, (base_w, base_h), dst=stack[idx], interpolation=cv2.INTER_AREA)
         io_workers = self._io_workers
         try:
             slot_costs = [prepare_slot_cost(item, edge) for item in load_items[:8]]

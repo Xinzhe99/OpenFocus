@@ -291,7 +291,7 @@ def test_spawned_repeated_render_and_context_borrowing(qapp, tmp_path, monkeypat
     options["algorithm"] = "openfocus_c"
     reference = RenderWorker(frames, **options)
     expected = []
-    reference.finished_signal.connect(lambda *args: expected.append(args))
+    reference.finished_signal.connect(lambda *args, sink=expected: sink.append(args))
     reference._run_admitted()
     second = render_process.RenderProcessWorker(
         frames, aligned_images=aligned, is_images_aligned=True,

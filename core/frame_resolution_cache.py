@@ -546,3 +546,11 @@ def render_scope(frames, *, mandatory_bytes=0, should_cancel=None, reuse_only=Fa
                 yield scope
             finally:
                 scope.close()
+
+
+def skip_store_if_unretained(frames, *, force: bool = False):
+    """Suppress ResolutionCache writes when forced (GPU passthrough) or stack exceeds retention."""
+    if force or not within_retention_limit(frames):
+        from core.source_frames import without_storing_resolved_frames
+        return without_storing_resolved_frames()
+    return contextlib.nullcontext()
