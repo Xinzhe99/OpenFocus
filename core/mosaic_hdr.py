@@ -3,8 +3,8 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 import cv2
 import numpy as np
-from scipy import sparse
-from scipy.sparse.linalg import LinearOperator, lsmr
+from utils import sparse_solvers as sparse
+from utils.sparse_solvers import LinearOperator, lsmr
 
 Cancel = Optional[Callable[[], bool]]
 _KNOTS = np.linspace(0.0, 1.0, 256)

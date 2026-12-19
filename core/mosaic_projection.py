@@ -6,8 +6,7 @@ import math
 from numbers import Integral
 from typing import Callable, Iterable, Sequence
 import numpy as np
-from scipy.optimize import least_squares
-from scipy.sparse import lil_matrix
+from utils.sparse_solvers import least_squares_bounded as least_squares
 
 Cancel = Callable[[], bool] | None
 _EPS = 1e-12
@@ -432,11 +431,11 @@ def fit_cameras(cameras: Sequence[CameraSpec], observations: Iterable[PairObserv
     _connected(len(cameras), pairs, anchor)
     if not prepared or row_count < len(initial):
         raise ValueError("Insufficient control point observations")
-    sparsity = lil_matrix((row_count, len(initial)), dtype=np.int8)
+    sparsity = np.zeros((row_count, len(initial)), dtype=np.bool_)
     for i, j, _, _, _, start, count, _weights in prepared:
         for index in (i, j):
             if index in slots:
-                sparsity[start:start + 3 * count, slots[index]:slots[index] + stride] = 1
+                sparsity[start:start + 3 * count, slots[index]:slots[index] + stride] = True
 
     def decode(parameters):
         result = list(cameras)
@@ -463,7 +462,7 @@ def fit_cameras(cameras: Sequence[CameraSpec], observations: Iterable[PairObserv
 
     initial_arr = np.array(initial, dtype=np.float64)
     before = residual(initial_arr)
-    solved = least_squares(residual, initial_arr, bounds=(lower, upper), jac_sparsity=sparsity.tocsr(),
+    solved = least_squares(residual, initial_arr, bounds=(lower, upper), jac_sparsity=sparsity,
                            loss=loss, f_scale=f_scale, max_nfev=int(max_nfev), xtol=1e-10, ftol=1e-10, gtol=1e-10)
     _poll(cancel)
     if not solved.success or not np.isfinite(solved.x).all():

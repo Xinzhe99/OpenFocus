@@ -6,8 +6,7 @@ import operator
 from typing import Callable, Sequence
 import cv2
 import numpy as np
-from scipy.sparse import coo_matrix
-from scipy.sparse.linalg import LinearOperator, lsmr
+from utils.sparse_solvers import LinearOperator, coo_matrix, lsmr
 
 __all__ = [
     "MosaicControlPoint", "MosaicPairQa", "MosaicQa", "ControlPointFit",

@@ -313,7 +313,6 @@ def _overlapping_pairs(frames, transforms, should_cancel):
     return boxes, pairs
 
 def _overlapping_camera_pairs(cameras, should_cancel):
-    from scipy.spatial import cKDTree
     directions, radii = [], []
     for camera in cameras:
         cx, cy = camera.center
@@ -324,12 +323,19 @@ def _overlapping_camera_pairs(cameras, should_cancel):
             return None
         directions.append(rotation_matrix(camera)[:, 2])
         radii.append(math.atan2(math.hypot(float(ux) - cx, float(uy) - cy), camera.focal))
-    tree, pairs = cKDTree(directions), []
-    for i, (direction, radius) in enumerate(zip(directions, radii)):
+    if len(directions) < 2:
+        return []
+    dirs = np.asarray(directions, dtype=np.float64)
+    dots = dirs @ dirs.T
+    rad_arr = np.asarray(radii, dtype=np.float64)
+    pairs = []
+    for i, radius in enumerate(radii):
         _cancel(should_cancel)
-        for j in tree.query_ball_point(direction, 2 * math.sin(radius) + 1e-10):
-            if (radii[j], j) < (radius, i) and direction @ directions[j] >= math.cos(radius + radii[j]) - 1e-10:
-                pairs.append((min(i, j), max(i, j)))
+        thresh = np.cos(radius + rad_arr) - 1e-10
+        for j in np.flatnonzero(dots[i] >= thresh):
+            j_int = int(j)
+            if (radii[j_int], j_int) < (radius, i):
+                pairs.append((min(i, j_int), max(i, j_int)))
     return pairs
 
 def _features_near_box(features, positions, box, tolerance):
