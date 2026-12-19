@@ -10,6 +10,10 @@ import time
 import cv2
 import numpy as np
 
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
+
 SUPPORTED_VIDEO_FORMATS = frozenset({'.mp4', '.avi', '.mov', '.mkv', '.wmv', '.flv', '.webm'})
 _WRITE_CHUNK_BYTES, _SPACE_CHECK_QUANTUM = 16 * 1024 * 1024, 64 * 1024 * 1024
 _SPAWN = multiprocessing.get_context('spawn')
@@ -296,7 +300,7 @@ class VideoDecodeSession:
                 try:
                     progress_callback(int(msg[1]), int(msg[2]))
                 except Exception:
-                    pass
+                    logger.debug('Video decode progress callback failed', exc_info=True)
                 return False, None
             return (True, 0) if msg[0] == 'done' else (False, None)
 
@@ -332,8 +336,6 @@ def extract_video_thumbnail(video_path: str, scale_factor: float = 1.0, should_c
 def load_video(video_path, scale, should_cancel, progress_callback=None, *, session=None):
     """Return ordered video frames in storage owned by the stack on success."""
     from core import frame_storage, scratch_registry
-    from utils.logging_setup import get_logger
-    logger = get_logger(__name__)
     directory = Path(tempfile.mkdtemp(prefix='openfocus-video-', dir=frame_storage.storage_directory()))
     pixels_path, result_path = directory / 'openfocus-video-frames.bin', directory / 'openfocus-video-result.json'
     images, adopted, progress, last_reported = [], False, None, (-1, -1)
@@ -348,7 +350,7 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
             try:
                 progress_callback(done, total)
             except Exception:
-                pass
+                logger.debug('Video decode progress callback failed', exc_info=True)
 
     try:
         for path in (directory, pixels_path, result_path):

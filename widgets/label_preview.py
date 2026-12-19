@@ -8,6 +8,7 @@ from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QLabel, QSizePolicy, QStyle
 
 from locales import trans
+from utils.design_tokens import FIXED
 from utils.frame_pixels import BoundedPreviewWorker, preview_label_config
 from utils.validators import LabelAdder, build_label_text
 
@@ -638,7 +639,7 @@ class LabelPreview(QLabel):
         self._rendered = QPixmap.fromImage(image)
         if (bounds := self._adder.last_bounds) is not None:
             painter = QPainter(self._rendered)
-            painter.setPen(QPen(QColor("#40c8d5"), max(1, min(image.width(), image.height()) // 300), Qt.PenStyle.DashLine))
+            painter.setPen(QPen(QColor(FIXED["calibrationGuide"]), max(1, min(image.width(), image.height()) // 300), Qt.PenStyle.DashLine))
             x, y, tw, th = bounds
             painter.drawRect(x, y, tw, th)
             painter.drawEllipse(x - 3, y + th - 3, 6, 6)

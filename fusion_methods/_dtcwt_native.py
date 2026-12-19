@@ -809,9 +809,9 @@ class _NativeDtcwtEngine:
         _dispatch(use_pool, row_workers, hp0_h, 1, lambda _b, a, b: _c2q_pair_rows(hp0, y2_0, 0, 5, scale, a, b))
         _dispatch(use_pool, row_workers, r, 1, lambda _b, a, b: _colfilter_v_add0_rows(z0, y2_0, y1_0, self.g0o, self.g1o, r, c, a, b))
         q_hl = np.empty((r, c), dtype=np.float32)
-        _dispatch(use_pool, row_workers, hp0_h, 1, lambda _b, a, b: (
+        _dispatch(use_pool, row_workers, hp0_h, 1, lambda _b, a, b, q_hl=q_hl: (
             _c2q_pair_rows(hp0, q_hl, 2, 3, scale, a, b), _c2q_pair_rows(hp0, z0, 1, 4, scale, a, b)))
-        _dispatch(use_pool, row_workers, r, 1, lambda _b, a, b: _colfilter_v_add0_rows(q_hl, z0, y2_0, self.g0o, self.g1o, r, c, a, b))
+        _dispatch(use_pool, row_workers, r, 1, lambda _b, a, b, q_hl=q_hl: _colfilter_v_add0_rows(q_hl, z0, y2_0, self.g0o, self.g1o, r, c, a, b))
         del q_hl
         _dispatch(use_pool, row_workers, r, 1, lambda _b, a, b: _colfilter_h_add0_rows(y1_0, y2_0, z0, self.g0o, self.g1o, c, a, b))
         del y1, y2

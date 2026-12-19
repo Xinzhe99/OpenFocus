@@ -7,6 +7,7 @@ and the provider tables without a top-level import cycle.
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import threading
+from typing import Any
 
 from utils.logging_setup import get_logger
 
@@ -67,7 +68,7 @@ class RuntimeState:
     hardware_adapters: tuple = ()
     probe_errors: tuple = ()
     unadmitted: object = None
-    neural_pool: object = None
+    neural_pool: Any = None
     neural_pool_workers: int = 0
     generation: int = 0
 

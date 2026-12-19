@@ -19,6 +19,9 @@ except ImportError:  # pragma: no cover
     Image = ImageCms = None
 
 from utils.image_utils import srgb_icc_profile, to_display_uint8
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 _TRANSFORM_CACHE_MAX, _FAST_BYTES_CACHE_MAX, _FAST_BYTES_MAX_LEN = 16, 32, 512 * 1024
 _TRANSFORM_CACHE: "OrderedDict[tuple[bytes, int], object]" = OrderedDict()
@@ -145,6 +148,7 @@ def describe_icc_profile(icc_profile: bytes) -> str:
     try:
         return str(ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(bytes(icc_profile)))) or "").strip()
     except Exception:
+        logger.debug("ICC profile description unavailable", exc_info=True)
         return ""
 
 def _apply_transform_strip(src_strip: np.ndarray, dst_strip: np.ndarray, transform, raw_mode: str) -> None:

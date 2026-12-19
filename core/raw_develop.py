@@ -594,6 +594,7 @@ def _try_extract_linear_dng_preview_entry(path: str, max_edge: int) -> Optional[
             else:
                 sampled = raw_page.asarray(maxworkers=4)[y0:y1, x0:x1]
     except Exception:
+        logger.debug("Linear DNG preview extraction failed", exc_info=True)
         return None
     oriented = _apply_exif_orientation(sampled, orientation)
     resized = _resize_rgb_to_max_edge(oriented, max_edge)

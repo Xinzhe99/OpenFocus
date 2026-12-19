@@ -670,8 +670,7 @@ def map_native_rgb_tiffs(frames, should_cancel=None):
             if wrappable:
                 source, = map_native_rgb_tiffs((frame.source,), should_cancel)
                 if source is not frame.source:
-                    new_proc = replace(proc, source=source) if isinstance(proc, PerspectiveWarp) else proc
-                    frame = replace(frame, source=source, processor=new_proc)
+                    frame = replace(frame, source=source)
                 result.append(frame)
                 continue
         if isinstance(frame, SourceFrame) and frame.scale == 1 and not frame.transforms and frame.orientation == 1:

@@ -11,6 +11,9 @@ from PyQt6.QtCore import QObject, pyqtSignal
 
 from core.algorithms import CROP_ONLY_ALIGNMENT, get_fusion, get_registration
 from locales import trans
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 STATUS_QUEUED = "queued"
 STATUS_RUNNING = "running"
@@ -359,6 +362,7 @@ class RenderQueueManager(QObject):
             try:
                 return bool(self._is_pipeline_busy())
             except Exception:
+                logger.debug("Pipeline busy probe failed", exc_info=True)
                 return False
         return False
 

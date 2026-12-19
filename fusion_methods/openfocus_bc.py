@@ -649,7 +649,11 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             else:
                 source_frames.validate_frame_source(source)
             return None
-        with source_frames.without_source_cache_growth(), source_frames.without_storing_resolved_frames():
+        from core.frame_resolution_cache import skip_store_if_unretained
+        store_ctx = skip_store_if_unretained(
+            frames, force=bool(device_ingest is not None and device_ingest.passthrough),
+        )
+        with source_frames.without_source_cache_growth(), store_ctx:
             if device_ingest is not None and device_ingest.passthrough and source.dtype in (np.uint8, np.uint16):
                 from core._device_ingest_handoff import (
                     lanczos_source_row_span, raw_source_pixels, raw_source_pixels_band, raw_source_shape,

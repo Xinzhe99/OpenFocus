@@ -10,6 +10,9 @@ import numpy as np
 from constants import TILE_BLOCK_SIZE, TILE_OVERLAP
 from core.algorithms import get_fusion, resolve_fusion_parameters, resolve_runner
 from core.frame_storage import create_frame, scratch_directory, store_frame
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 _U8_NORM_LUT = np.arange(256, dtype=np.float32) / np.float32(255.0)
 _NEURAL_WHOLE_FRAME_PIXELS = 80 * 1024 * 1024
@@ -62,7 +65,7 @@ def _tick(progress: Optional[Callable], i: int, n: int,
         try:
             progress(i, n)
         except Exception:
-            pass
+            logger.debug("Depth-map progress callback failed", exc_info=True)
 
 
 def _worker_count(thread_count, count):

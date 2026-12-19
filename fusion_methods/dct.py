@@ -215,12 +215,12 @@ def dct_focus_stack_fusion(
             del mean_val
             return mean_sq, raw
 
-    def reduce_variance(idx, var_map, raw=None):
+    def reduce_variance(idx, var_map, raw=None, max_map=max_variance_map, best_map=best_index_map):
         if kernels is not None:
-            kernels.argmax_update_blocks(var_map, max_variance_map, best_index_map, idx)
+            kernels.argmax_update_blocks(var_map, max_map, best_map, idx)
         else:
-            mask = var_map > max_variance_map
-            max_variance_map[mask], best_index_map[mask] = var_map[mask], idx
+            mask = var_map > max_map
+            max_map[mask], best_map[mask] = var_map[mask], idx
         if raw is not None:
             with frame_region(raw) as pixels:
                 _copy_masked_blocks(pixels, best_index_map, idx)

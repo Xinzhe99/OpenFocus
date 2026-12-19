@@ -123,10 +123,8 @@ def _finish_depth_output(depth_codes, step, cancel, gpu, device_callback, return
 
 def _resolve_with_warp(frame, warp, should_cancel):
     from core.registration import _deferred_ecc_gpu
-    from core.source_frames import (
-        resolve_frame, without_source_cache_growth, without_storing_resolved_frames,
-    )
-    with without_source_cache_growth(), without_storing_resolved_frames():
+    from core.source_frames import resolve_frame, without_source_cache_growth
+    with without_source_cache_growth():
         token = _deferred_ecc_gpu.set(warp)
         try:
             return resolve_frame(frame, should_cancel=should_cancel)

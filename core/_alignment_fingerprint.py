@@ -448,7 +448,8 @@ def _ecc_prepare_direct_tiff(source, roi, downscale_width, gpu_stage1_fn, resize
     """Zero-copy mmap ECC preparation for uncompressed direct RGB TIFFs."""
     import cv2
     from core._fast_header_scan import open_direct_rgb_tiff_mmap
-    from core.registration import _check_cancel, _perspective_source_file
+    from core.openfocus_alignment import _can_use_file_digest
+    from core.registration import _check_cancel, _perspective_source, _perspective_source_file
     from core.source_frames import SourceFrame
 
     if (type(source) is not SourceFrame or source.transforms or source.scale != 1.0
@@ -458,10 +459,10 @@ def _ecc_prepare_direct_tiff(source, roi, downscale_width, gpu_stage1_fn, resize
     _check_cancel(should_cancel)
     identity = None
     if need_identity:
-        identity = (
-            _perspective_source_file(source, should_cancel)
-            if compute_digest else _build_descriptor_source_fingerprint(source)
-        )
+        if not compute_digest:
+            identity = _build_descriptor_source_fingerprint(source)
+        elif _can_use_file_digest(source):
+            identity = _perspective_source_file(source, should_cancel)
     from utils.memory import scoped_opencv_threads
     resized = None
     target_h = target_w = 0
@@ -477,6 +478,8 @@ def _ecc_prepare_direct_tiff(source, roi, downscale_width, gpu_stage1_fn, resize
         rgb, closer = mapped
         view = None
         try:
+            if need_identity and identity is None:
+                identity = _perspective_source(source, rgb[..., ::-1], should_cancel)
             view = rgb[roi[1]:roi[1] + roi[3], roi[0]:roi[0] + roi[2]] if roi is not None else rgb
             target_h, target_w, scale = resize_geometry_fn(view.shape, downscale_width)
             if scale < 1.0 and view.nbytes >= 16 * 1024 * 1024:

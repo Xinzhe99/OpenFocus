@@ -11,6 +11,9 @@ import numpy as np
 
 from core import frame_storage as storage
 from core.source_frames import PreviewPixels
+from utils.logging_setup import get_logger
+
+logger = get_logger(__name__)
 
 _SHM_MIN_BYTES = 256 * 1024
 _SHM_MAX_BYTES = 512 * 1024 * 1024
@@ -22,14 +25,14 @@ def _close_shm(shm, *, unlink=False):
     try:
         shm.close()
     except Exception:
-        pass
+        logger.debug('Shared memory close failed', exc_info=True)
     if unlink and os.name != 'nt':
         try:
             shm.unlink()
         except FileNotFoundError:
             pass
         except Exception:
-            pass
+            logger.debug('Shared memory unlink failed', exc_info=True)
 
 
 def estimate_request_spill(frames):
@@ -61,6 +64,7 @@ def _try_shm_encode(array: np.ndarray, *, existing_bytes: int = 0, on_shared_mem
         if not snapshot.ram_known or policy.ram_ceiling(snapshot) < total_bytes * 2:
             return None
     except Exception:
+        logger.debug('Shared-memory spill probe failed', exc_info=True)
         return None
     shm = None
     try:
