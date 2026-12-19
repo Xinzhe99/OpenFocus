@@ -22,9 +22,9 @@ import cv2
 import numpy as np
 from PyQt6.QtCore import (QEasingCurve, QEvent, QPointF, QPropertyAnimation,
                           QSize, Qt, QTimer)
-from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QPen, QPixmap)
+from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QPixmap)
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
+    QAbstractItemView, QAbstractSpinBox, QApplication, QButtonGroup, QComboBox, QDialog,
     QFrame, QGridLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMessageBox, QRadioButton, QScrollArea, QSizePolicy,
     QSlider, QSpinBox, QSplitter, QStyle, QWidget,
@@ -33,7 +33,6 @@ from PyQt6.QtWidgets import (
 from constants import (RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
                        RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES)
 from core.source_frames import PREVIEW_EDGE
-from dialogs.render_settings import _OptionLabel
 from locales import trans
 from ui._qt_builders import (make_button, make_card, make_hbox, make_vbox, repolish)
 from ui.context_help import ContextHelpBeacon, ContextHelpManager, register_help_target
@@ -66,122 +65,6 @@ _FILMSTRIP_WORKERS = set()
 _FILMSTRIP_SIZE_MIN = 48
 _FILMSTRIP_SIZE_MAX = 112
 _FILMSTRIP_SIZE_STEP = 16
-
-
-def _canvas_shortcut_tip(hint: str, key: Qt.Key) -> str:
-    return f"{trans.t(hint)} ({chr(key)})"
-
-
-def _make_bold_label(text: str = "") -> QLabel:
-    lbl = QLabel(text)
-    font = lbl.font()
-    font.setBold(True)
-    lbl.setFont(font)
-    return lbl
-
-
-def _muted_label(text: str = "", *, wrap: bool = False, visible: bool = True,
-                 ignored: bool = False, control_id: str | None = None) -> QLabel:
-    lbl = QLabel(text)
-    lbl.setObjectName("mutedLabel")
-    if wrap:
-        lbl.setWordWrap(True)
-    if not visible:
-        lbl.setVisible(False)
-    if ignored:
-        lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-    if control_id:
-        lbl.setProperty("controlId", control_id)
-    return lbl
-
-
-def _eliding_btn(text: str, slot=None, *, tip: str | None = None, layout=None,
-                 stretch: int = 0, checkable: bool = False, visible: bool = True,
-                 object_name: str | None = None, control_id: str | None = None):
-    from ui.right_panel import ElidingButton
-
-    btn = ElidingButton(text)
-    btn.setAutoDefault(False)
-    if object_name:
-        btn.setObjectName(object_name)
-    if control_id:
-        btn.setProperty("controlId", control_id)
-    if tip:
-        btn.setToolTip(tip)
-    if checkable:
-        btn.setCheckable(True)
-    if not visible:
-        btn.setVisible(False)
-    if slot is not None:
-        (btn.toggled if checkable else btn.clicked).connect(slot)
-    if layout is not None:
-        layout.addWidget(btn, stretch) if stretch else layout.addWidget(btn)
-    return btn
-
-
-def _ensure_bgr(image: np.ndarray, *, contiguous: bool = False) -> np.ndarray:
-    if image.ndim == 2:
-        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    elif image.shape[2] == 4:
-        image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
-    return np.ascontiguousarray(image) if contiguous else image
-
-
-def _apply_invalid_tint(display: np.ndarray, valid: np.ndarray) -> np.ndarray:
-    masked = display.copy()
-    masked[~valid] = (80, 80, 160)
-    return masked
-
-
-def _cosmetic_pen(color, width: float, style: Qt.PenStyle = Qt.PenStyle.SolidLine) -> QPen:
-    pen = QPen(color, width, style)
-    pen.setCosmetic(True)
-    return pen
-
-
-def _set_blocked_value(widget, value) -> None:
-    widget.blockSignals(True)
-    widget.setValue(value)
-    widget.blockSignals(False)
-
-
-def _add_wrapped_option(layout, option):
-    """Use the render-settings label convention for narrow option columns."""
-    text = option.text()
-    option.setText("")
-    option.setAccessibleName(text)
-    label = _OptionLabel(option)
-    label.setText(text)
-    label.setToolTip(option.toolTip())
-    label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-    option.setProperty("retouchCompactOption", True)
-    style = option.style()
-    radio = isinstance(option, QRadioButton)
-    width = style.pixelMetric(QStyle.PixelMetric.PM_ExclusiveIndicatorWidth if radio
-                              else QStyle.PixelMetric.PM_IndicatorWidth)
-    height = style.pixelMetric(QStyle.PixelMetric.PM_ExclusiveIndicatorHeight if radio
-                               else QStyle.PixelMetric.PM_IndicatorHeight)
-    option.setFixedSize(max(width, 18), max(height, 18, label.fontMetrics().height()))
-    row = QWidget()
-    row_layout = make_hbox(row, margins=0, spacing=8)
-    row_layout.addWidget(option, 0, Qt.AlignmentFlag.AlignTop)
-    row_layout.addWidget(label, 1)
-    layout.addWidget(row)
-    return row
-
-
-def _make_check_option(layout, key: str, tip: str, slot, *, control_id: str | None = None,
-                       checked: bool = False) -> tuple[QCheckBox, QWidget]:
-    box = QCheckBox(trans.t(key))
-    if control_id:
-        box.setProperty("controlId", control_id)
-    box.setToolTip(tip)
-    if checked:
-        box.setChecked(True)
-    if slot is not None:
-        box.toggled.connect(slot)
-    row = _add_wrapped_option(layout, box)
-    return box, row
 
 
 def _decode_region_preview(image, edge: int, cancelled, metadata, *,
@@ -248,16 +131,18 @@ def _decode_region_preview(image, edge: int, cancelled, metadata, *,
 
 # Re-exports: the worker and widget layers live in sibling modules; every symbol stays
 # importable and monkeypatchable from dialogs.retouch.
+from dialogs._retouch_widgets import (
+    _ColorSwatchWidget, _FilmstripDelegate, _NumberRow, _RetouchCanvas, _RetouchIconButton,
+    _ViewState, _add_wrapped_option, _apply_invalid_tint, _canvas_shortcut_tip,
+    _cosmetic_pen as _cosmetic_pen, _display_retouch_image, _eliding_btn, _ensure_bgr,
+    _make_bold_label, _make_check_option, _muted_label, _qimage_from_bgr, _set_blocked_value,
+)
 from dialogs._retouch_workers import (
     _AutoBackgroundDialog, _CheckpointDialog, _DepthMapWorker, _RetouchProgressDialog, _RetouchProjectWorker,
     _SharpnessWorker, _SourceWorker, _ToneDialog,
     _release_dialog_buffers,
     RetouchProjectLoadDialog as RetouchProjectLoadDialog,
     StandaloneRetouchLoadDialog as StandaloneRetouchLoadDialog,
-)
-from dialogs._retouch_widgets import (
-    _ColorSwatchWidget, _FilmstripDelegate, _NumberRow, _RetouchCanvas, _RetouchIconButton,
-    _ViewState, _display_retouch_image, _qimage_from_bgr,
 )
 
 class RetouchDialog(QDialog):
@@ -369,11 +254,33 @@ class RetouchDialog(QDialog):
         return row
 
     def _build_ui(self) -> None:
-        from ui.right_panel import ElidingLabel
-
         outer = make_vbox(self, margins=(8, 6, 8, 4), spacing=3)
         no_key = trans.t("retouch_no_shortcut")
+        top, toolbar = self._build_header_and_toolbar(no_key)
+        self._build_canvases()
+        self._build_side_panel(no_key)
+        strip, status = self._build_filmstrip_and_status()
+        outer.addLayout(top)
+        outer.addWidget(toolbar)
+        outer.addWidget(self.splitter, 1)
+        outer.addWidget(strip)
+        outer.addLayout(status)
+        self._stroke_lock_widgets = [
+            self.btn_undo, self.btn_redo, self.btn_save_checkpoint,
+            self.btn_load_checkpoint, self.btn_save_project, self.btn_before,
+            self.btn_locate_frame, self.btn_shortcuts,
+            self.frame_list, self.frame_spin, self.frame_slider, self.btn_prev, self.btn_next,
+            self.rb_source, self.rb_restore, self.rb_exposure, self.rb_clone,
+            self.num_exposure, self.num_diameter, self.num_hardness, self.num_opacity,
+            self.num_color_tolerance, self.num_brightness, self.chk_auto_brightness,
+            self.spin_offset_x, self.spin_offset_y, self.btn_auto_align, self.btn_reset_offset,
+            self.rb_clone_area, self.rb_clone_pattern, self.btn_pick_clone,
+            self.chk_sharp, self.chk_depth_map, self.depth_overlay_controls,
+            self.btn_restore_all, self.btn_tones, self.btn_auto_bg, self.chk_missing,
+            self.btn_save_missing, self.btn_apply,
+        ]
 
+    def _build_header_and_toolbar(self, no_key: str):
         top = make_hbox(spacing=8)
         self.lbl_title = _make_bold_label()
         self.lbl_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -439,7 +346,9 @@ class RetouchDialog(QDialog):
         toolbar_layout.addWidget(self.btn_context_help)
         register_help_target(toolbar, "retouch_toolbar")
         register_help_target(self, "retouch_tools")
+        return top, toolbar
 
+    def _build_canvases(self) -> None:
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.left_panel = QWidget()
@@ -466,6 +375,7 @@ class RetouchDialog(QDialog):
         for panel in (self.left_panel, right_panel):
             self.splitter.addWidget(panel)
 
+    def _build_side_panel(self, no_key: str) -> None:
         self.side_scroll = QScrollArea()
         self.side_scroll.setWidgetResizable(True)
         self.side_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -523,6 +433,10 @@ class RetouchDialog(QDialog):
         side.addWidget(brush_card)
         register_help_target(brush_card, "retouch_brush_params")
 
+        self._build_source_and_clone_cards(side, no_key)
+        self._build_overlays_card_and_footer(side, no_key)
+
+    def _build_source_and_clone_cards(self, side, no_key: str) -> None:
         self.source_options_box, src_opts = make_card("card", margins=SPACE["sm"], spacing=SPACE["xs"])
         self.color_tolerance_swatch = _ColorSwatchWidget(size=18)
         self.color_tolerance_swatch.setProperty("controlId", "retouch_color_tolerance_swatch")
@@ -594,6 +508,7 @@ class RetouchDialog(QDialog):
         side.addWidget(self.clone_options_box)
         register_help_target(self.clone_options_box, "retouch_clone_options")
 
+    def _build_overlays_card_and_footer(self, side, no_key: str) -> None:
         overlays_card, ov_layout = make_card("card", margins=SPACE["sm"], spacing=SPACE["xs"])
         self.chk_sharp, _ = _make_check_option(
             ov_layout, "retouch_show_sharpness",
@@ -657,6 +572,9 @@ class RetouchDialog(QDialog):
         self.splitter.setStretchFactor(2, 0)
         self.splitter.setSizes([470, 470, 276])
 
+    def _build_filmstrip_and_status(self):
+        from ui.right_panel import ElidingLabel
+
         strip = QWidget()
         self._filmstrip = strip
         strip_layout = make_vbox(strip, margins=(4, 2, 4, 2), spacing=2)
@@ -714,7 +632,6 @@ class RetouchDialog(QDialog):
         strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         register_help_target(strip, "retouch_filmstrip")
 
-        # Keep changing status messages from resizing the workspace.
         status = make_vbox(margins=(6, 0, 6, 0), spacing=2)
         status_row = make_hbox()
         self.lbl_coords = QLabel()
@@ -728,27 +645,7 @@ class RetouchDialog(QDialog):
         status_row.addWidget(self.lbl_state, 1)
         status.addLayout(status_row)
         status.addWidget(self.lbl_undo_status)
-
-        outer.addLayout(top)
-        outer.addWidget(toolbar)
-        outer.addWidget(self.splitter, 1)
-        outer.addWidget(strip)
-        outer.addLayout(status)
-
-        self._stroke_lock_widgets = [
-            self.btn_undo, self.btn_redo, self.btn_save_checkpoint,
-            self.btn_load_checkpoint, self.btn_save_project, self.btn_before,
-            self.btn_locate_frame, self.btn_shortcuts,
-            self.frame_list, self.frame_spin, self.frame_slider, self.btn_prev, self.btn_next,
-            self.rb_source, self.rb_restore, self.rb_exposure, self.rb_clone,
-            self.num_exposure, self.num_diameter, self.num_hardness, self.num_opacity,
-            self.num_color_tolerance, self.num_brightness, self.chk_auto_brightness,
-            self.spin_offset_x, self.spin_offset_y, self.btn_auto_align, self.btn_reset_offset,
-            self.rb_clone_area, self.rb_clone_pattern, self.btn_pick_clone,
-            self.chk_sharp, self.chk_depth_map, self.depth_overlay_controls,
-            self.btn_restore_all, self.btn_tones, self.btn_auto_bg, self.chk_missing,
-            self.btn_save_missing, self.btn_apply,
-        ]
+        return strip, status
 
     def _size_filmstrip(self, size):
         view = self.frame_list

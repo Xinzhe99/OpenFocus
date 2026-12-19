@@ -7,12 +7,28 @@ from time import monotonic
 from typing import Any, List, Optional
 
 from PyQt6 import sip
-from PyQt6.QtCore import QObject, QRectF, QTimer, Qt, pyqtSignal, pyqtSlot
+from PyQt6.QtCore import QObject, QRectF, QTimer
 from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QProgressBar, QWidget
 
 from constants import RESOURCE_PREFERENCE_DEFAULT
 from controllers._manager_common import exec_message_box, record_feature, refresh_wipe, retire_qthread
-from core.algorithms import CROP_ONLY_ALIGNMENT, alignment_steps, default_base_frame, fusion_algorithms, get_fusion, get_registration
+from controllers._render_helpers import (
+    RenderSignals as RenderSignals,
+    _ALIGNMENT_REASON_KEYS as _ALIGNMENT_REASON_KEYS,
+    _ECC_SCALE_RECOVERY as _ECC_SCALE_RECOVERY,
+    _RENDER_STAGE_KEYS as _RENDER_STAGE_KEYS,
+    _STORAGE_UNSET as _STORAGE_UNSET,
+    _StorageCancellation as _StorageCancellation,
+    _StorageProbe as _StorageProbe,
+    _alignment_detail as _alignment_detail,
+    _base_frame as _base_frame,
+    _brightness_option as _brightness_option,
+    _clear_output_selection as _clear_output_selection,
+    _lazy as _lazy,
+    _set_window_registration_state as _set_window_registration_state,
+    _with_queued_develop as _with_queued_develop,
+)
+from core.algorithms import CROP_ONLY_ALIGNMENT, alignment_steps, fusion_algorithms, get_fusion, get_registration
 from core.display_profiles import display_profile_for
 from core.experimental import alignment_is_locked
 from locales import trans
@@ -23,27 +39,6 @@ from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH
 from utils.sound_notify import play_completion_sound
 
 logger = get_logger(__name__)
-
-_STORAGE_UNSET = object()
-_ECC_SCALE_RECOVERY = "ecc-scale-recovery"
-_RENDER_STAGE_KEYS = {
-    "waiting": "render_stage_waiting", "prepare": "render_stage_prepare", "align": "render_stage_align",
-    "fuse": "render_stage_fuse", "mask": "fusion_mask_applying",
-    "finalize": "render_stage_finalize", "publish": "render_stage_publish",
-}
-_ALIGNMENT_REASON_KEYS = {
-    "low detector quality": "alignment_reason_low_quality",
-    "motion outside limits": "alignment_reason_outside_limits",
-    "horizontal shift outside limits": "alignment_reason_shift_x_limit",
-    "vertical shift outside limits": "alignment_reason_shift_y_limit",
-    "rotation outside limits": "alignment_reason_rotation_limit",
-    "scale change outside limits": "alignment_reason_scale_limit",
-    "reference alignment fell back": "alignment_reason_reference_fallback",
-    "insufficient features": "alignment_reason_insufficient_features",
-    "insufficient matches": "alignment_reason_insufficient_matches",
-    "homography estimation failed": "alignment_reason_homography_failed",
-    "ECC failed to converge": "alignment_reason_ecc_failed",
-}
 
 
 def __getattr__(name):
@@ -58,115 +53,9 @@ def __getattr__(name):
     return dependency
 
 
-def _lazy(module, name):
-    """Resolve a deferred render dependency at call time; keeps GUI startup light."""
-    return getattr(__import__(module, fromlist=[name]), name)
-
-
 def is_ai_fusion_available():
     """AI-fusion availability gate resolved at call time so module import stays light."""
     return _lazy("core.multi_focus_fusion", "is_ai_fusion_available")()
-
-
-def _base_frame(method, enabled):
-    return default_base_frame(method, enabled)
-
-
-def _brightness_option(window, option: str, method: str) -> bool:
-    getter = getattr(window, "brightness_option_for", None)
-    return bool(getter(option, method)) if callable(getter) else bool(getattr(window, option, False))
-
-
-def _alignment_detail(entries, names, indices, *, status="failed"):
-    for entry in entries:
-        index = entry.get("frame_index")
-        if entry.get("status") != status or not isinstance(index, int) or not 0 <= index < len(names):
-            continue
-        number = indices[index] + 1 if index < len(indices) else index + 1
-        desc = trans.t("alignment_report_frame").format(
-            number=number, name=names[index], method=entry.get("method", ""), status=trans.t(f"alignment_report_{status}"),
-        )
-        reason = entry.get("reason")
-        if reason:
-            desc += f"\n{trans.t('alignment_detail_reason')}: {trans.t(_ALIGNMENT_REASON_KEYS[reason]) if reason in _ALIGNMENT_REASON_KEYS else reason}"
-        return desc
-    return ""
-
-
-def _with_queued_develop(frame, develop):
-    from dataclasses import replace
-
-    if isinstance(frame, _lazy("core.source_frames", "SourceFrame")) and frame._raw_kind:
-        return replace(frame, _raw_develop_override=develop)
-    if isinstance(frame, _lazy("core.source_frames", "ProcessedFrame")):
-        source = _with_queued_develop(frame.source, develop)
-        if source is not frame.source:
-            return replace(frame, source=source)
-    return frame
-
-
-def _set_window_registration_state(window, images, included=(), frame_ids=(), filenames=()) -> None:
-    window.registration_results = images
-    window.registered_source_indices = list(included)
-    window.registration_frame_ids = list(frame_ids)
-    window.registration_filenames = list(filenames)
-
-
-def _clear_output_selection(window) -> None:
-    try:
-        window.output_list.clearSelection()
-        window.output_list.setCurrentRow(-1)
-    except Exception:
-        logger.debug("output list selection clear failed", exc_info=True)
-
-
-class _StorageProbe(QObject):
-    completed = pyqtSignal(object)
-
-    def __init__(self, parent, on_complete):
-        super().__init__(parent)
-        self._on_complete = on_complete
-        self.completed.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
-
-    @pyqtSlot(object)
-    def _deliver(self, result):
-        # Qt drops queued delivery to this slot if the window destroys the probe.
-        self.deleteLater()
-        self._on_complete(result)
-
-    def start(self, estimate):
-        import threading
-
-        def run():
-            from core.frame_storage import assess_scratch, scratch_directory
-
-            try:
-                with scratch_directory(separate=True, explicit_directory=None):
-                    result = assess_scratch(*estimate)
-            except Exception as exc:
-                logger.info("storage preflight unavailable", exc_info=True)
-                result = {"status": "unknown", "directory": None, "explicit": False, "reason": str(exc)}
-            try:
-                self.completed.emit(result)
-            except RuntimeError:
-                pass
-
-        threading.Thread(target=run, name="openfocus-storage-preflight", daemon=True).start()
-
-
-class _StorageCancellation:
-    def __init__(self, manager, request):
-        self.manager, self.request = manager, request
-
-    def cancel(self):
-        self.manager.cancel_storage_preflight(self.request)
-
-
-class RenderSignals(QObject):
-    """Lightweight render lifecycle notifications for UI observers."""
-
-    render_started = pyqtSignal()
-    render_finished = pyqtSignal(bool)
 
 
 class RenderManager:
@@ -1640,23 +1529,11 @@ class RenderManager:
             and self._disk_cache_eligible() and getattr(window, "align_cache_enabled", True)
         ):
             source_images, effective_alignment, effective_aligned_images, effective_is_aligned, effective_last_alignment_options = stack_images, alignment_method, [], False, None
-            parameters = self._processing_parameters(method, queue_item=queue_item)
-            interp = registration_parameters.get("interpolation", "lanczos")
-            disk_cache_request = {
-                "mode": "load", "save": bool(need_fusion), "folder": getattr(window, "current_folder_path", ""),
-                "filenames": list(stack_filenames), "align_options": requested_steps, "downscale_width": downscale_width,
-                "scale_factor": getattr(window, "current_scale_factor", 1.0), "frame_shape": tuple(stack_images[0].shape[:2]) if stack_images else None,
-                "identity": {
-                    "source_revision": alignment_key[0], "included": list(included_idx),
-                    "frames": [{"name": n, "shape": list(im.shape), "dtype": im.dtype.str} for n, im in zip(stack_filenames, stack_images)],
-                    "brightness_reference": "last" if parameters["exposure_match"] else "first", "exposure_match": parameters["exposure_match"],
-                    "registration_backend": "opencv", "interpolation": "lanczos4" if interp == "lanczos" else interp,
-                    "registration_steps": list(requested_steps), "registration_parameters": registration_parameters,
-                },
-                "is_current": lambda: window.raw_images is source_ref and (queue_item is not None or getattr(window, "source_revision", 0) == source_revision),
-            }
-            if alignment_roi is not None:
-                disk_cache_request["identity"]["alignment_roi"] = list(alignment_roi)
+            disk_cache_request = self._build_disk_cache_request(
+                method, queue_item, stack_images, stack_filenames, included_idx, requested_steps,
+                registration_parameters, downscale_width, alignment_key, alignment_roi, need_fusion,
+                source_ref, source_revision,
+            )
         else:
             source_images, effective_alignment = stack_images, alignment_method
             effective_aligned_images = (reusable_aligned_slice if is_substack else window.aligned_images) if reusable else []
@@ -1694,8 +1571,92 @@ class RenderManager:
             self._abort_start("stack_changed", restore=True, abort_compare=True, abort_substack=True)
             return
 
+        fusion_color = self._init_render_context(
+            source_images=source_images, stack_images=stack_images, stack_filenames=stack_filenames,
+            included_idx=included_idx, full_included_idx=full_included_idx, alignment_method=alignment_method,
+            requested_steps=requested_steps, registration_parameters=registration_parameters,
+            method=method, need_fusion=need_fusion, queue_item=queue_item, queue_options=queue_options,
+            restored=restored, span=span, detached_source=detached_source, independent_stack=independent_stack,
+            is_substack=is_substack, substack_range=substack_range, is_stack_outputs=is_stack_outputs,
+            stack_outputs=stack_outputs, roi_rect=roi_rect, roi_mode=roi_mode, roi_base_index=roi_base_index,
+            roi_snapshot=roi_snapshot, use_roi_aligned_images=use_roi_aligned_images, reusable=reusable,
+            effective_is_aligned=effective_is_aligned, collect_report=collect_report,
+            cached_scale_recovery=cached_scale_recovery, cached_defect_repair=cached_defect_repair,
+            alignment_key=alignment_key, full_alignment_key=full_alignment_key,
+            source_content_revision=source_content_revision, memory_estimate=memory_estimate,
+            auto_defect_repair=auto_defect_repair, compare=compare,
+        )
+        processing = self._render_context["parameters"]
+        log_action(
+            "render_start", method=force_algorithm or fusion_method, align=alignment_method, preview=self._preview_mode,
+            frames=len(stack_images), loaded_frames=len(window.raw_images or []),
+            sharpen_output=processing["sharpen_output"], sharpen_strength=processing["sharpen_strength"],
+        )
+        self.last_error = self.last_result = self._control_progress = None
+        self.last_state, self._active_queue_job, self._render_interactive = "running", queue_item, interactive
+        self._render_context["started_at"] = monotonic()
+        if publish_cached_alignment:
+            self._render_context["registration_reuse"] = "session"
+            self.on_render_stage("waiting")
+            self.on_render_finished(effective_aligned_images, None, True, 0.0, 0.0, "CPU")
+            return
+
+        self._launch_render_worker(
+            source_ref=source_ref, source_images=source_images, stack_images=stack_images,
+            effective_aligned_images=effective_aligned_images, effective_is_aligned=effective_is_aligned,
+            effective_last_alignment_options=effective_last_alignment_options, effective_alignment=effective_alignment,
+            method=method, need_fusion=need_fusion, fusion_parameters=fusion_parameters,
+            registration_parameters=registration_parameters, requested_steps=requested_steps,
+            processing=processing, included_idx=included_idx, setting=setting, queue_item=queue_item,
+            independent_stack=independent_stack, is_substack=is_substack, is_stack_outputs=is_stack_outputs,
+            reusable=reusable, alignment_key=alignment_key, storage_override=storage_override,
+            roi_rect=roi_rect, roi_mode=roi_mode, roi_base_index=roi_base_index, roi_snapshot=roi_snapshot,
+            use_roi_aligned_images=use_roi_aligned_images, collect_report=collect_report, cleanup=cleanup,
+            mask_path=mask_path, sensor_denoise=sensor_denoise, auto_defect_repair=auto_defect_repair,
+            downscale_width=downscale_width, alignment_roi=alignment_roi, fusion_masks=fusion_masks,
+            fusion_color=fusion_color, disk_cache_request=disk_cache_request, memory_estimate=memory_estimate,
+            interactive=interactive, compare=compare,
+        )
+
+    def _build_disk_cache_request(
+        self, method, queue_item, stack_images, stack_filenames, included_idx, requested_steps,
+        registration_parameters, downscale_width, alignment_key, alignment_roi, need_fusion,
+        source_ref, source_revision,
+    ):
+        window = self.window
+        parameters = self._processing_parameters(method, queue_item=queue_item)
+        interp = registration_parameters.get("interpolation", "lanczos")
+        req = {
+            "mode": "load", "save": bool(need_fusion), "folder": getattr(window, "current_folder_path", ""),
+            "filenames": list(stack_filenames), "align_options": requested_steps, "downscale_width": downscale_width,
+            "scale_factor": getattr(window, "current_scale_factor", 1.0),
+            "frame_shape": tuple(stack_images[0].shape[:2]) if stack_images else None,
+            "identity": {
+                "source_revision": alignment_key[0], "included": list(included_idx),
+                "frames": [{"name": n, "shape": list(im.shape), "dtype": im.dtype.str} for n, im in zip(stack_filenames, stack_images)],
+                "brightness_reference": "last" if parameters["exposure_match"] else "first",
+                "exposure_match": parameters["exposure_match"],
+                "registration_backend": "opencv", "interpolation": "lanczos4" if interp == "lanczos" else interp,
+                "registration_steps": list(requested_steps), "registration_parameters": registration_parameters,
+            },
+            "is_current": lambda: window.raw_images is source_ref and (queue_item is not None or getattr(window, "source_revision", 0) == source_revision),
+        }
+        if alignment_roi is not None:
+            req["identity"]["alignment_roi"] = list(alignment_roi)
+        return req
+
+    def _init_render_context(
+        self, *, source_images, stack_images, stack_filenames, included_idx, full_included_idx,
+        alignment_method, requested_steps, registration_parameters, method, need_fusion, queue_item,
+        queue_options, restored, span, detached_source, independent_stack, is_substack, substack_range,
+        is_stack_outputs, stack_outputs, roi_rect, roi_mode, roi_base_index, roi_snapshot,
+        use_roi_aligned_images, reusable, effective_is_aligned, collect_report, cached_scale_recovery,
+        cached_defect_repair, alignment_key, full_alignment_key, source_content_revision,
+        memory_estimate, auto_defect_repair, compare,
+    ):
         from core.workers import _ordered_openfocus_registration
 
+        window = self.window
         profiles = getattr(window, "image_icc_profiles", ()) or ()
         frame_profiles = stack_outputs.get("frame_icc_profiles", ()) if is_stack_outputs else tuple(profiles[i] if i < len(profiles) else b"" for i in included_idx)
         linear_metadata = stack_outputs["linear_dng_metadata"] if is_stack_outputs else getattr(window, "linear_dng_metadata", None)
@@ -1764,25 +1725,22 @@ class RenderManager:
         if callable(frame_ids) and not independent_stack:
             identities = frame_ids("input")
             self._render_context["frame_ids"] = [identities[i] for i in included_idx]
-
         processing = self._render_context["parameters"]
         processing["auto_defect_repair"] = auto_defect_repair
         if is_stack_outputs:
             processing.update(stack_reverse_order=False, sort_mode="asc", registration_parameters=registration_parameters, sensor_denoise=False, defect_mask_path="")
-        log_action(
-            "render_start", method=force_algorithm or fusion_method, align=alignment_method, preview=self._preview_mode,
-            frames=len(stack_images), loaded_frames=len(window.raw_images or []),
-            sharpen_output=processing["sharpen_output"], sharpen_strength=processing["sharpen_strength"],
-        )
-        self.last_error = self.last_result = self._control_progress = None
-        self.last_state, self._active_queue_job, self._render_interactive = "running", queue_item, interactive
-        self._render_context["started_at"] = monotonic()
-        if publish_cached_alignment:
-            self._render_context["registration_reuse"] = "session"
-            self.on_render_stage("waiting")
-            self.on_render_finished(effective_aligned_images, None, True, 0.0, 0.0, "CPU")
-            return
+        return fusion_color
 
+    def _launch_render_worker(
+        self, *, source_ref, source_images, stack_images, effective_aligned_images, effective_is_aligned,
+        effective_last_alignment_options, effective_alignment, method, need_fusion, fusion_parameters,
+        registration_parameters, requested_steps, processing, included_idx, setting, queue_item,
+        independent_stack, is_substack, is_stack_outputs, reusable, alignment_key, storage_override,
+        roi_rect, roi_mode, roi_base_index, roi_snapshot, use_roi_aligned_images, collect_report, cleanup,
+        mask_path, sensor_denoise, auto_defect_repair, downscale_width, alignment_roi, fusion_masks,
+        fusion_color, disk_cache_request, memory_estimate, interactive, compare,
+    ) -> None:
+        window = self.window
         source_paths = () if (not independent_stack and len(getattr(window, "image_source_paths", ()) or ()) != len(source_ref)) else self._render_context["source_paths"]
         descriptor = get_fusion(method) if need_fusion else None
         native_preparation = bool(descriptor is not None and descriptor.retains_native_preparation)

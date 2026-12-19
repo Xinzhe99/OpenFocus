@@ -8,16 +8,19 @@ from collections import OrderedDict
 from math import ceil
 from typing import Optional
 
+import cv2
 import numpy as np
 from PyQt6.QtCore import (QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal)
 from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QPainter, QPainterPath, QPen, QPixmap)
 from PyQt6.QtWidgets import (
-    QLabel, QPushButton, QSizePolicy,
+    QCheckBox, QLabel, QPushButton, QRadioButton, QSizePolicy,
     QSlider, QSpinBox, QStyle, QStyledItemDelegate, QStyleOptionButton,
     QStyleOptionViewItem, QStylePainter, QToolTip, QWidget,
 )
 
 from core.source_frames import PREVIEW_EDGE
+from dialogs.render_settings import _OptionLabel
+from locales import trans
 from ui._qt_builders import (make_hbox, make_vbox)
 from ui.styles import tokens
 from utils.design_tokens import SPACE, palette
@@ -27,13 +30,128 @@ from utils.retouch import (_STRIP_EDGE)
 def _bind_dialog_symbols():
     """Function-nested back-edge; the arch cycle graph counts only top-level imports."""
     from dialogs import retouch as _retouch
-    global _FILMSTRIP_SIZE_MAX, _FILMSTRIP_WORKERS, _cosmetic_pen
+    global _FILMSTRIP_SIZE_MAX, _FILMSTRIP_WORKERS
     _FILMSTRIP_SIZE_MAX = _retouch._FILMSTRIP_SIZE_MAX
     _FILMSTRIP_WORKERS = _retouch._FILMSTRIP_WORKERS
-    _cosmetic_pen = _retouch._cosmetic_pen
 
 
 _bind_dialog_symbols()
+
+
+def _canvas_shortcut_tip(hint: str, key: Qt.Key) -> str:
+    return f"{trans.t(hint)} ({chr(key)})"
+
+
+def _make_bold_label(text: str = "") -> QLabel:
+    lbl = QLabel(text)
+    font = lbl.font()
+    font.setBold(True)
+    lbl.setFont(font)
+    return lbl
+
+
+def _muted_label(text: str = "", *, wrap: bool = False, visible: bool = True,
+                 ignored: bool = False, control_id: str | None = None) -> QLabel:
+    lbl = QLabel(text)
+    lbl.setObjectName("mutedLabel")
+    if wrap:
+        lbl.setWordWrap(True)
+    if not visible:
+        lbl.setVisible(False)
+    if ignored:
+        lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    if control_id:
+        lbl.setProperty("controlId", control_id)
+    return lbl
+
+
+def _eliding_btn(text: str, slot=None, *, tip: str | None = None, layout=None,
+                 stretch: int = 0, checkable: bool = False, visible: bool = True,
+                 object_name: str | None = None, control_id: str | None = None):
+    from ui.right_panel import ElidingButton
+
+    btn = ElidingButton(text)
+    btn.setAutoDefault(False)
+    if object_name:
+        btn.setObjectName(object_name)
+    if control_id:
+        btn.setProperty("controlId", control_id)
+    if tip:
+        btn.setToolTip(tip)
+    if checkable:
+        btn.setCheckable(True)
+    if not visible:
+        btn.setVisible(False)
+    if slot is not None:
+        (btn.toggled if checkable else btn.clicked).connect(slot)
+    if layout is not None:
+        layout.addWidget(btn, stretch) if stretch else layout.addWidget(btn)
+    return btn
+
+
+def _ensure_bgr(image: np.ndarray, *, contiguous: bool = False) -> np.ndarray:
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    elif image.shape[2] == 4:
+        image = cv2.cvtColor(image, cv2.COLOR_BGRA2BGR)
+    return np.ascontiguousarray(image) if contiguous else image
+
+
+def _apply_invalid_tint(display: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    masked = display.copy()
+    masked[~valid] = (80, 80, 160)
+    return masked
+
+
+def _cosmetic_pen(color, width: float, style: Qt.PenStyle = Qt.PenStyle.SolidLine) -> QPen:
+    pen = QPen(color, width, style)
+    pen.setCosmetic(True)
+    return pen
+
+
+def _set_blocked_value(widget, value) -> None:
+    widget.blockSignals(True)
+    widget.setValue(value)
+    widget.blockSignals(False)
+
+
+def _add_wrapped_option(layout, option):
+    """Use the render-settings label convention for narrow option columns."""
+    text = option.text()
+    option.setText("")
+    option.setAccessibleName(text)
+    label = _OptionLabel(option)
+    label.setText(text)
+    label.setToolTip(option.toolTip())
+    label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+    option.setProperty("retouchCompactOption", True)
+    style = option.style()
+    radio = isinstance(option, QRadioButton)
+    width = style.pixelMetric(QStyle.PixelMetric.PM_ExclusiveIndicatorWidth if radio
+                              else QStyle.PixelMetric.PM_IndicatorWidth)
+    height = style.pixelMetric(QStyle.PixelMetric.PM_ExclusiveIndicatorHeight if radio
+                               else QStyle.PixelMetric.PM_IndicatorHeight)
+    option.setFixedSize(max(width, 18), max(height, 18, label.fontMetrics().height()))
+    row = QWidget()
+    row_layout = make_hbox(row, margins=0, spacing=8)
+    row_layout.addWidget(option, 0, Qt.AlignmentFlag.AlignTop)
+    row_layout.addWidget(label, 1)
+    layout.addWidget(row)
+    return row
+
+
+def _make_check_option(layout, key: str, tip: str, slot, *, control_id: str | None = None,
+                       checked: bool = False) -> tuple[QCheckBox, QWidget]:
+    box = QCheckBox(trans.t(key))
+    if control_id:
+        box.setProperty("controlId", control_id)
+    box.setToolTip(tip)
+    if checked:
+        box.setChecked(True)
+    if slot is not None:
+        box.toggled.connect(slot)
+    row = _add_wrapped_option(layout, box)
+    return box, row
 
 class _ColorSwatchWidget(QWidget):
     """Lightweight live color swatch for Color Tolerance without stylesheet repolish."""
