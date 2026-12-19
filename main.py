@@ -1,8 +1,6 @@
 import errno
 import os
-import shutil
 import sys
-import tempfile
 import threading
 import weakref
 from collections import OrderedDict
@@ -207,34 +205,26 @@ from PyQt6.QtWidgets import (
     QMenu, QMessageBox, QProgressBar, QProgressDialog, QPushButton, QSplitter, QTextBrowser, QWidget,
 )
 from constants import (
-    AI_BATCH_SIZE, ALIGN_DEFAULT, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP,
-    TILE_THRESHOLD, WINDOW_HEIGHT, WINDOW_WIDTH,
+    AI_BATCH_SIZE, ALIGN_DEFAULT, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, WINDOW_HEIGHT, WINDOW_WIDTH,
 )
 from core.algorithms import (
-    CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, desktop_registration_parameters, fusion_algorithms,
-    fusion_defaults, get_fusion, get_fusion_or_none, get_registration, live_preview_fusion_ids,
-    registration_algorithms, registration_parameter_specs, resolve_fusion_parameters,
+    CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, desktop_registration_parameters, fusion_algorithms, fusion_defaults,
+    get_fusion, get_fusion_or_none, get_registration, live_preview_fusion_ids, registration_algorithms,
+    registration_parameter_specs, resolve_fusion_parameters,
 )
 from core.app import OpenFocusApplication, _serve_instance_request, process_command_line_args
 from core.display_profiles import display_profile_for
 from core.experimental import (
-    alignment_is_experimental, alignment_is_legacy, alignment_is_locked, experimental_enabled,
-    fusion_is_legacy, legacy_enabled,
+    alignment_is_experimental, alignment_is_legacy, alignment_is_locked, experimental_enabled, fusion_is_legacy, legacy_enabled,
 )
-from core.frame_storage import configure_storage_directory, restore_storage_directory, set_storage_fallback_notifier
 from locales import trans
 from ui._qt_builders import add_actions, make_button, make_hbox, make_vbox
 from ui.algorithm_combo import desktop_alignment_lock_reason, desktop_fusion_lock_reason, fill_alignment_combo, retranslate_fusion_combo
-from ui.image_panels import create_result_panel, create_source_panel
-from ui.menus import refresh_mosaic_action, setup_menus
-from ui.right_panel import bind_right_panel, create_right_panel, set_panel_label
 from utils import (
     get_default_font, get_monospace_font_family, get_ui_font_family, resource_path,
     show_error_box, show_message_box, show_warning_box, style_message_box, recovery,
 )
-from utils.feature_telemetry import record_feature_event
 from utils.file_dialogs import FileDialog
-from utils.image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from utils.platform_utils import get_ui_font_families
@@ -250,23 +240,15 @@ if TYPE_CHECKING:
     from controllers.update_manager import UpdateManager
 
 _LAZY_IMPORTS = {
-    'cv2': ('cv2', None),
-    'ImageStackLoader': ('core', 'ImageStackLoader'),
+    'cv2': ('cv2', None), 'ImageStackLoader': ('core', 'ImageStackLoader'),
     'is_ai_fusion_available': ('core', 'is_ai_fusion_available'),
-    'RenderManager': ('controllers.render_manager', 'RenderManager'),
-    'BatchManager': ('controllers.batch_manager', 'BatchManager'),
-    'UpdateManager': ('controllers.update_manager', 'UpdateManager'),
-    'ExportManager': ('controllers.export_manager', 'ExportManager'),
-    'LabelManager': ('controllers.label_manager', 'LabelManager'),
-    'OutputManager': ('controllers.output_manager', 'OutputManager'),
-    'SourceManager': ('controllers.source_manager', 'SourceManager'),
-    'TransformManager': ('controllers.transform_manager', 'TransformManager'),
-    'STATE_DOWNLOADING': ('controllers.update_manager', 'STATE_DOWNLOADING'),
-    'STATE_FAILED': ('controllers.update_manager', 'STATE_FAILED'),
-    'STATE_READY': ('controllers.update_manager', 'STATE_READY'),
-    'STATE_STAGING': ('controllers.update_manager', 'STATE_STAGING'),
-    'STATE_CANCELLING': ('controllers.update_manager', 'STATE_CANCELLING'),
-    'STATE_CANCELLED': ('controllers.update_manager', 'STATE_CANCELLED'),
+    'RenderManager': ('controllers.render_manager', 'RenderManager'), 'BatchManager': ('controllers.batch_manager', 'BatchManager'),
+    'UpdateManager': ('controllers.update_manager', 'UpdateManager'), 'ExportManager': ('controllers.export_manager', 'ExportManager'),
+    'LabelManager': ('controllers.label_manager', 'LabelManager'), 'OutputManager': ('controllers.output_manager', 'OutputManager'),
+    'SourceManager': ('controllers.source_manager', 'SourceManager'), 'TransformManager': ('controllers.transform_manager', 'TransformManager'),
+    'STATE_DOWNLOADING': ('controllers.update_manager', 'STATE_DOWNLOADING'), 'STATE_FAILED': ('controllers.update_manager', 'STATE_FAILED'),
+    'STATE_READY': ('controllers.update_manager', 'STATE_READY'), 'STATE_STAGING': ('controllers.update_manager', 'STATE_STAGING'),
+    'STATE_CANCELLING': ('controllers.update_manager', 'STATE_CANCELLING'), 'STATE_CANCELLED': ('controllers.update_manager', 'STATE_CANCELLED'),
 }
 
 
@@ -651,19 +633,28 @@ def _peek_lazy_attr(window, attr: str, private_attr: str):
     return getattr(window, attr, None)
 
 
+def _lazy_fn(module_name: str, attr: str):
+    def _call(*args, **kwargs):
+        fn = getattr(__import__(module_name, fromlist=[attr]), attr)
+        globals()[attr] = fn
+        return fn(*args, **kwargs)
+    return _call
+
+cv2_to_pixmap = _lazy_fn('utils.image_utils', 'cv2_to_pixmap')
+record_feature_event = _lazy_fn('utils.feature_telemetry', 'record_feature_event')
+
 def _restore_storage_directory(window):
+    from core.frame_storage import configure_storage_directory, restore_storage_directory
     try:
         configure_storage_directory(window.storage_directory)
     except OSError as exc:
+        import tempfile
         path = window.storage_directory
         restore_storage_directory(path)
         if exc.errno in (errno.ENOSPC, getattr(errno, 'EDQUOT', -1)):
             return trans.t("advanced_storage_invalid").format(error=str(exc))
         return trans.t("advanced_storage_fallback").format(path=path, error=str(exc), fallback=tempfile.gettempdir())
     return None
-
-
-
 
 class OpenFocus(QMainWindow):
     storage_fallback_notice = pyqtSignal(str, str, str)
@@ -782,6 +773,7 @@ class OpenFocus(QMainWindow):
         install_activity_logging(self)
         self.storage_fallback_notice.connect(self._show_storage_fallback)
         window_ref = weakref.ref(self)
+        from core.frame_storage import set_storage_fallback_notifier
         set_storage_fallback_notifier(lambda path, err, fb: (w := window_ref()) and w.storage_fallback_notice.emit(path, err, fb))
         if storage_warning is not None:
             self._storage_warning_timer = QTimer(self)
@@ -832,6 +824,9 @@ class OpenFocus(QMainWindow):
             self.statusBar().showMessage(msg, 15000)
 
     def init_ui(self):
+        from ui.image_panels import create_result_panel, create_source_panel
+        from ui.menus import setup_menus
+        from ui.right_panel import bind_right_panel, create_right_panel
         setup_menus(self)
         self.rebuild_recent_menu()
         self.ui_objs['menu_recent'].aboutToShow.connect(self._refresh_last_stack_action)
@@ -1537,6 +1532,7 @@ class OpenFocus(QMainWindow):
 
     def apply_experimental_features(self, *, fallback_to_stable: bool = False) -> None:
         """Refresh desktop gates; optionally fall back to Stable defaults when disabled."""
+        from ui.menus import refresh_mosaic_action
         refresh_mosaic_action(self)
         if getattr(self, 'combo_fusion', None) is None or getattr(self, 'combo_align', None) is None:
             return
@@ -2317,6 +2313,8 @@ class OpenFocus(QMainWindow):
             return
         from pathlib import Path
         from core.frame_storage import storage_directory
+        import shutil
+        import tempfile
         from utils import updater
         from utils.self_update import sanitize_tag
 
@@ -2692,6 +2690,7 @@ class OpenFocus(QMainWindow):
                 self.lbl_source_img.reset_magnifier_settings()
                 self.lbl_result_img.reset_magnifier_settings()
                 self.wipe_widget.set_divider_ratio()
+                from core.frame_storage import configure_storage_directory
                 configure_storage_directory(self.storage_directory)
                 self.drag_export_format = '.jpg'
                 self.reset_to_default()
@@ -5378,6 +5377,7 @@ class OpenFocus(QMainWindow):
         retranslate_fusion_combo(c.combo_fusion, none_label="radio_no_fusion", none_hint="radio_no_fusion_hint",
                                  window=self, include_current=include_legacy)
         label_recommended(c.combo_fusion, FUSION_DEFAULT)
+        from ui.right_panel import set_panel_label
         for attr, key, hint_key in (
             ('chk_base_correct', 'chk_base_correct', 'chk_base_correct_hint'),
             ('chk_exposure_match', 'chk_exposure_match', 'chk_exposure_match_hint'),

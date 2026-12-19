@@ -232,7 +232,10 @@ class TranslationManager(QObject):
         self._extra_attempted = False
         self._all_loaded = False
 
-        self._current_lang = detected if self.has_language(detected) else "en"
+        self._current_lang = (
+            detected if detected in self.PACK_ORDER
+            else (detected if detected and self.has_language(detected) else "en")
+        )
 
     def _ensure_en(self) -> None:
         """Build the English table on first use instead of at package import time."""
@@ -395,7 +398,10 @@ class TranslationManager(QObject):
 
     def get(self, key, default=None):
         self._ensure_en()
-        val = self._translations.get(self.current_lang, {}).get(key)
+        lang = self.current_lang
+        if lang != "en" and lang not in self._translations and not self.has_language(lang):
+            lang = "en"
+        val = self._translations.get(lang, {}).get(key)
         if val is None:
             val = self._translations.get("en", {}).get(key)
         return val if val is not None else (default if default is not None else key)
