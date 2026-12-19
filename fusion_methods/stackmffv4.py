@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """StackMFF V4 (StreamFocusNet Flash) back-end: order-invariant streaming fusion."""
 from constants import RESOURCE_PREFERENCE_DEFAULT
 from fusion_methods import neural_common as common

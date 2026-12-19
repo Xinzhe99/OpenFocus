@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Build a model and load its weights.
 
 * load_checkpoint(path): released weights (stackmff_v3_final.pth: {'model': state_dict, 'args': architecture}) or a

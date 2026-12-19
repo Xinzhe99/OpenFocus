@@ -42,3 +42,6 @@ RESOURCE_PREFERENCE_DEFAULT = "maximum"
 NATIVE_WORKER_STACK_BYTES = 8 * 1024 ** 2
 
 AI_BATCH_SIZE = 2
+
+JPEG_EXTS = frozenset((".jpg", ".jpeg", ".jpe", ".jfif"))
+FUSION_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".tif", ".tiff", ".bmp")

@@ -35,7 +35,7 @@ from constants import (RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
 from core.source_frames import PREVIEW_EDGE
 from dialogs.render_settings import _OptionLabel
 from locales import trans
-from ui._qt_builders import (make_button, make_card, make_hbox, make_vbox)
+from ui._qt_builders import (make_button, make_card, make_hbox, make_vbox, repolish)
 from ui.context_help import ContextHelpBeacon, ContextHelpManager, register_help_target
 from ui.styles import tokens
 from utils import memory
@@ -154,7 +154,7 @@ def _add_wrapped_option(layout, option):
     label.setText(text)
     label.setToolTip(option.toolTip())
     label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-    option.setStyleSheet('QCheckBox, QRadioButton { padding: 0; margin: 0; spacing: 0; }')
+    option.setProperty("retouchCompactOption", True)
     style = option.style()
     radio = isinstance(option, QRadioButton)
     width = style.pixelMetric(QStyle.PixelMetric.PM_ExclusiveIndicatorWidth if radio
@@ -374,7 +374,6 @@ class RetouchDialog(QDialog):
         outer = make_vbox(self, margins=(8, 6, 8, 4), spacing=3)
         no_key = trans.t("retouch_no_shortcut")
 
-        # Top header
         top = make_hbox(spacing=8)
         self.lbl_title = _make_bold_label()
         self.lbl_title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -386,7 +385,6 @@ class RetouchDialog(QDialog):
         top.addLayout(title_col, 1)
         top.addWidget(self.lbl_unsaved)
 
-        # Toolbar
         toolbar = QWidget()
         toolbar_layout = make_hbox(toolbar, margins=0, spacing=4)
         for attr, kind, name_key, cid, tip, slot in (
@@ -442,7 +440,6 @@ class RetouchDialog(QDialog):
         register_help_target(toolbar, "retouch_toolbar")
         register_help_target(self, "retouch_tools")
 
-        # Canvases + Splitter
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.setChildrenCollapsible(False)
         self.left_panel = QWidget()
@@ -469,7 +466,6 @@ class RetouchDialog(QDialog):
         for panel in (self.left_panel, right_panel):
             self.splitter.addWidget(panel)
 
-        # Side panel
         self.side_scroll = QScrollArea()
         self.side_scroll.setWidgetResizable(True)
         self.side_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -661,7 +657,6 @@ class RetouchDialog(QDialog):
         self.splitter.setStretchFactor(2, 0)
         self.splitter.setSizes([470, 470, 276])
 
-        # Filmstrip
         strip = QWidget()
         self._filmstrip = strip
         strip_layout = make_vbox(strip, margins=(4, 2, 4, 2), spacing=2)
@@ -2079,7 +2074,8 @@ class RetouchDialog(QDialog):
             label.setText("")
             return
         label.setText(trans.t(key))
-        label.setStyleSheet(f"color: {tokens()['danger']};" if state == "failed" else "")
+        label.setProperty("overlayState", "failed" if state == "failed" else "")
+        repolish(label)
         label.setVisible(True)
 
     def _launch_overlay_worker(self, worker, worker_attr: str, req_attr: str, cb_attr: str,
@@ -2153,7 +2149,8 @@ class RetouchDialog(QDialog):
                 and self.chk_sharp.isChecked() and not self._sharpness_maps
                 and self.lbl_sharp_state is not None):
             self.lbl_sharp_state.setText(f"{trans.t('retouch_sharp_computing')} ({done}/{total})")
-            self.lbl_sharp_state.setStyleSheet("")
+            self.lbl_sharp_state.setProperty("overlayState", "")
+            repolish(self.lbl_sharp_state)
             self.lbl_sharp_state.setVisible(True)
 
     def _on_sharpness_ready(self, request: int, maps) -> None:

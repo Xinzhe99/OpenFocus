@@ -334,7 +334,6 @@ def fast_scan_tiff_header(path: str, scale: float, should_cancel, metadata_out, 
                 if not isinstance(sf_vals, tuple) or any(v != 1 for v in sf_vals):
                     return None
 
-            # Extract EXIF directly from the open stream when requested and EXIF tags are present.
             exif_bytes = b""
             if metadata_out is not None and any(t in tags for t in _TIFF_EXIF_TAGS):
                 from core.image_loader import (

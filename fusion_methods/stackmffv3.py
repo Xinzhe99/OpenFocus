@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """StackMFF V3 back-end: pixel-wise source classification (soft/hard) over the stack."""
 from constants import RESOURCE_PREFERENCE_DEFAULT
 import numpy as np

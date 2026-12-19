@@ -139,10 +139,9 @@ PyramidPlan pyramid_plan(int64_t height, int64_t width, int radius) {
     return plan;
 }
 
-// Center-aligned bilinear source coordinate for one output axis. cv2.resize
-// (the IPP resize backend) maps with a double-precision ratio, clamps the
-// coordinate to the source extent, and keeps the float32 weight from the
-// double remainder; bilinear_value reproduces its fma interpolation exactly.
+// Center-aligned bilinear source coordinate for one output axis. Maps with a
+// double-precision ratio, clamps the coordinate to the source extent, and
+// keeps the float32 weight from the double remainder.
 struct BilinearAxis {
     int64_t c0, c1;
     float f;
@@ -340,7 +339,6 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
         throw std::invalid_argument("accum must be a contiguous float32 plane matching frame.shape");
     }
 
-    // Step 1: grayscale response plane.
     WeberWorkspace local_ws;
     if (ws == nullptr) {
         ws = &local_ws;
@@ -368,7 +366,6 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
                   height, width, num_threads);
     }
 
-    // Steps 2-3: Weber Burt pyramid response.
     const PyramidPlan plan = pyramid_plan(height, width, radius);
     const int levels = static_cast<int>(plan.shapes.size()) - 1;
     const float fraction = static_cast<float>(plan.last_weight) / 2048.0f;
@@ -448,7 +445,6 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
         current.swap(reduced);
     }
 
-    // Step 4: optional in-place bidirectional IIR smoothing of the score.
     if (blend_smoothing > 0.0 && std::min(height, width) >= 4) {
         const double smooth_scale =
                 std::max(1.0, static_cast<double>(std::max(height, width)) / 2000.0);
@@ -490,7 +486,6 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
         });
     }
 
-    // Step 5: clamp the score and fuse the Power-16 running-max accumulation.
     float* max_base = static_cast<float*>(max_score.data);
     float* weight_base = static_cast<float*>(weight_sum.data);
     float* accum_base = static_cast<float*>(accum.data);

@@ -7,7 +7,7 @@ from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QLabel, QWidget
 
 from locales import trans
-from ui._qt_builders import make_button, make_hbox
+from ui._qt_builders import make_button, make_hbox, repolish
 
 
 class UpdateBanner(QWidget):
@@ -46,17 +46,8 @@ class UpdateBanner(QWidget):
         self.retranslate()
 
     def apply_theme(self, theme: str) -> None:
-        from utils.design_tokens import palette
-
         self._theme = theme
-        p = palette(theme)
-        self.setStyleSheet(
-            f"QWidget#updateBanner {{ background-color: {p['accentSoft']}; border-bottom: 1px solid {p['accentSoftText']}; }}"
-            f" QLabel#updateBannerText {{ color: {p['text']}; background: transparent; }}"
-            f" QLabel#updateBannerHint {{ color: {p['textMuted']}; background: transparent; }}"
-            f" QPushButton#updateBannerClose {{ background: transparent; border: none; font-size: 15px; padding: 0; color: {p['text']}; }}"
-            f" QPushButton#updateBannerClose:hover {{ background: {p['surfaceActive']}; border-radius: 11px; }}"
-        )
+        repolish(self)
 
     @property
     def tag(self) -> str:

@@ -137,7 +137,6 @@ class ElidingButton(_ElidingTextMixin, QPushButton):
         self._full_text, self._elided_text, self._explicit_tip = "", "", ""
         self._cached_size_hint = None
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.setStyleSheet("padding-left: 5px; padding-right: 5px;")
         self.setText(text)
 
     def setText(self, text: str) -> None:  # noqa: N802
@@ -317,7 +316,6 @@ class IconActionButton(ElidingButton):
         super().__init__(text, parent)
         self._icon_kind, self._badge_count, self._active_indicator = icon_kind, 0, False
         self.setObjectName("iconActionButton")
-        self.setStyleSheet("")
         self.setFixedSize(34, 34)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 

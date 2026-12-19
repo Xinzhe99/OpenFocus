@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Dict, Iterable
 
-from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
+from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette, rgba, ui_font_sizes
 
 
 def _asset_url(name: str) -> str:
@@ -276,6 +276,31 @@ def build_stylesheet(theme: str = "dark", *, font_size=FONT["body"]) -> str:
         *_list_item_rules("QFrame#listCard QListWidget", t, r["xs"], s, hover_accent=True),
         ("QFrame#divider", f"background-color: {t['border']}; max-height: 1px; border: none;"),
         ("QWidget#badge", f"border-radius: {r['pill']}px; padding: 1px {s['sm']}px;"),
+        ("FlowPanel", "background: transparent;"),
+        ("ElidingButton", "padding-left: 5px; padding-right: 5px;"),
+        ('QSpinBox[hideSpinButtons="true"]', "padding-right: 8px;"),
+        ('QSpinBox[hideSpinButtons="true"]::up-button, QSpinBox[hideSpinButtons="true"]::down-button', "width: 0px; height: 0px; border: none;"),
+        ('QSpinBox[hideSpinButtons="true"]::up-arrow, QSpinBox[hideSpinButtons="true"]::down-arrow', "image: none; width: 0px; height: 0px;"),
+        ('QCheckBox[retouchCompactOption="true"], QRadioButton[retouchCompactOption="true"]', "padding: 0; margin: 0; spacing: 0;"),
+        ('QLabel[overlayState="failed"]', f"color: {t['danger']};"),
+        ("QLabel#welcomeHeading", f"font-size: {f['title']}pt; font-weight: {WEIGHT['bold']};"),
+        ("QFrame#welcomeStepCard", f"background-color: {t['surfaceSunken']}; border: 1px solid {t['border']}; border-radius: {r['md']}px;"),
+        ("QLabel#welcomeStepTitle", f"color: {t['text']}; font-weight: {WEIGHT['semibold']}; background: transparent;"),
+        ("QLabel#welcomeStepDesc", f"color: {t['textMuted']}; background: transparent;"),
+        ("QFrame#devStatusCard", f"background-color: {t['surfaceSunken']}; border: 1px solid {t['border']}; border-radius: 8px;"),
+        ("QLabel#devStatusBadge", f"background-color: {t['surfaceHover']}; color: {t['textMuted']}; border: 1px solid {t['borderStrong']}; border-radius: 6px; padding: 2px 10px; font-weight: 600;"),
+        ('QLabel#devStatusBadge[devUnlocked="true"]', f"background-color: {t['successSoft']}; color: {t['success']}; border: 1px solid {t['success']};"),
+        ("QLabel#devStatusDetail", f"color: {t['textMuted']};"),
+        ('QLabel#devStatusDetail[devUnlocked="true"]', f"color: {t['text']};"),
+        ('QLabel#lbl_developer_feedback', f"color: {t['textMuted']};"),
+        ('QLabel#lbl_developer_feedback[devTone="success"]', f"color: {t['success']};"),
+        ('QLabel#lbl_developer_feedback[devTone="danger"]', f"color: {t['danger']};"),
+        ("QWidget#updateBanner", f"background-color: {t['accentSoft']}; border-bottom: 1px solid {t['accentSoftText']};"),
+        ("QLabel#updateBannerText", f"color: {t['text']}; background: transparent;"),
+        ("QLabel#updateBannerHint", f"color: {t['textMuted']}; background: transparent;"),
+        ("QPushButton#updateBannerClose", f"background: transparent; border: none; font-size: 15px; padding: 0; color: {t['text']};"),
+        ("QPushButton#updateBannerClose:hover", f"background: {t['surfaceActive']}; border-radius: 11px;"),
+        ("QLabel#gallery_screensaver_toast", f"background-color: {rgba(PALETTES['dark']['bg'], 0.72)}; color: {PALETTES['dark']['text']}; border: 1px solid {rgba(PALETTES['dark']['borderStrong'], 0.65)}; border-radius: {RADIUS['pill']}px; padding: 6px 16px; font-size: {FONT['body']}pt; font-weight: {WEIGHT['medium']};"),
     ]
     return _rules(entries) + "\n" + arrow_qss(theme)
 

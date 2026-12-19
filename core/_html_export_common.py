@@ -10,12 +10,11 @@ from typing import Any, Callable, Optional, Sequence
 import cv2
 import numpy as np
 
+from constants import JPEG_EXTS as JPEG_EXTS
 from utils.file_modes import apply_destination_mode
 from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)
-
-JPEG_EXTS = frozenset((".jpg", ".jpeg", ".jpe", ".jfif"))
 
 
 def normalize_image_format(image_format: Any) -> str:

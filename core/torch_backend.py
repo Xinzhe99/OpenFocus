@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """One accelerator decision for every PyTorch back-end."""
 import logging
 import os

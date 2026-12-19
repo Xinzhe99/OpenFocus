@@ -8,7 +8,7 @@ from PyQt6.QtGui import QCloseEvent, QKeySequence, QResizeEvent, QShortcut
 from PyQt6.QtWidgets import QGraphicsOpacityEffect, QLabel, QWidget
 
 from ui._qt_builders import make_vbox
-from utils.design_tokens import FONT, RADIUS, SPACE, WEIGHT, palette, rgba
+from utils.design_tokens import SPACE
 from widgets.danmaku_overlay import DanmakuSettings, gallery_tr
 from widgets.gallery_showcase import GalleryShowcaseWidget, StaticBlurBackgroundCache
 
@@ -91,13 +91,6 @@ class GalleryScreensaverWindow(QWidget):
         self.close()
 
     def apply_theme(self, theme: str) -> None:
-        p = palette("dark")
-        self.lbl_exit_toast.setStyleSheet(
-            f"QLabel#gallery_screensaver_toast {{ background-color: {rgba(p['bg'], 0.72)};"
-            f" color: {p['text']}; border: 1px solid {rgba(p['borderStrong'], 0.65)};"
-            f" border-radius: {RADIUS['pill']}px; padding: 6px 16px;"
-            f" font-size: {FONT['body']}pt; font-weight: {WEIGHT['medium']}; }}"
-        )
         self.showcase.apply_theme("dark")
 
     @pyqtSlot()
