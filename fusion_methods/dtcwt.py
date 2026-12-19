@@ -1,3 +1,4 @@
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import concurrent.futures
 import math
 import os
@@ -182,7 +183,7 @@ def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
         plan = policy.plan_execution(
             policy.Workload(algorithm="dtcwt", frames=frames, height=height, width=width, channels=3, itemsize=1,
                             fixed_bytes=fixed, per_worker_bytes=per_worker, outer_tasks=frames),
-            preference="balanced", user_threads=thread_count,
+            preference=RESOURCE_PREFERENCE_DEFAULT, user_threads=thread_count,
         )
         for reason in plan.reasons:
             logger.info("resource plan: %s", reason)

@@ -1,4 +1,5 @@
 """Output planning, collision protection, reports, and image/DNG writing."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import json
 import os
 import sys
@@ -95,7 +96,7 @@ def _save_depth(args, fused_out: str) -> None:
             frames, args.method, parameters=parameters,
             model_path=_method_weights(spec), should_cancel=should_cancel,
             thread_count=getattr(args, "threads", 0),
-            resource_preference=getattr(args, "resource_preference", "balanced"),
+            resource_preference=getattr(args, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
             use_gpu=not args.cpu)
     if not imwrite_auto(path, colorize(idx, args.depth_colormap), should_cancel=should_cancel):
         raise RuntimeError(f"Failed to write depth map: {path}")

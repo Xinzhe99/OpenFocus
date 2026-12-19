@@ -6,7 +6,7 @@ import sys
 import time
 from typing import List, Optional
 
-from constants import app_display_version
+from constants import app_display_version, RESOURCE_PREFERENCE_DEFAULT
 from core.algorithms import get_fusion
 from core.cli_i18n import Message, selected_language
 from core._cli.args import (_cli_feature, _merge_override_args, _require_fusion_opt_in,
@@ -42,7 +42,7 @@ def _cli_performance_report(args, profile, outcome):
         report['finished_at'] = performance_profile.finished_now()
         report['runtime'] = performance_profile.runtime_metadata()
         from core.resource_policy import cpu_facts
-        report['runtime'].update(cpu_facts(getattr(args, 'resource_preference', 'balanced')))
+        report['runtime'].update(cpu_facts(getattr(args, 'resource_preference', RESOURCE_PREFERENCE_DEFAULT)))
         args._performance_report = report
     return report
 

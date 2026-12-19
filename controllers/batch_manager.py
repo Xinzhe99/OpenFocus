@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from copy import deepcopy
 import os
 import time
@@ -56,7 +57,7 @@ _RUNTIME_DEFAULTS = (
     ('tile_overlap', None),
     ('tile_threshold', None),
     ('thread_count', 0),
-    ('resource_preference', 'balanced'),
+    ('resource_preference', RESOURCE_PREFERENCE_DEFAULT),
     ('ai_batch_size', 2),
     ('use_gpu', True),
 )

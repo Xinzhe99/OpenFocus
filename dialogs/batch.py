@@ -1,5 +1,6 @@
 """Batch processing dialogs."""
 
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import logging
 import os
 import tempfile
@@ -9,10 +10,8 @@ from PyQt6.QtCore import QSignalBlocker, QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QKeySequence, QShortcut
 import PyQt6.QtWidgets as _qt_widgets
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QLabel, QLineEdit,
-    QListView, QListWidget, QListWidgetItem, QRadioButton, QScrollArea,
-    QSizePolicy, QSplitter, QTabWidget, QTreeWidget,
-    QTreeWidgetItem, QWidget,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFrame, QLabel, QLineEdit, QListView, QListWidget,
+    QListWidgetItem, QRadioButton, QScrollArea, QSizePolicy, QSplitter, QTabWidget, QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from core.algorithms import (
@@ -141,7 +140,7 @@ class BatchProcessingDialog(QDialog):
             for k, d in (
                 ('reg_downscale_width', None), ('tile_enabled', True), ('tile_block_size', None),
                 ('tile_overlap', None), ('tile_threshold', None), ('thread_count', 4),
-                ('resource_preference', 'balanced'), ('ai_batch_size', 2), ('use_gpu', True),
+                ('resource_preference', RESOURCE_PREFERENCE_DEFAULT), ('ai_batch_size', 2), ('use_gpu', True),
                 ('exposure_match_rgb', False),
             )
         }
@@ -689,7 +688,7 @@ class BatchProcessingDialog(QDialog):
             scale_factor=self.load_scale_factor if scale_factor is None else scale_factor,
             sort_by=sort_by, exclude_paths=[mask_path] if mode == 'thumbnails' and mask_path else [],
             thread_count=self._runtime_settings.get('thread_count', 0),
-            resource_preference=self._runtime_settings.get('resource_preference', 'balanced'),
+            resource_preference=self._runtime_settings.get('resource_preference', RESOURCE_PREFERENCE_DEFAULT),
         )
         worker.import_generation = self._import_generation
         self._import_worker, self._import_busy, self._import_mode = worker, True, mode

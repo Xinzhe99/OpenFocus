@@ -1,4 +1,5 @@
 """Streaming depth estimation returning a continuous frame index."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import ctypes
 from functools import lru_cache
 import os
@@ -326,7 +327,7 @@ def _half_jpeg_pass_workers(frames, target, thread_count):
             policy.Workload(algorithm='openfocus_b', frames=len(frames), height=height, width=width,
                             fixed_bytes=fixed, per_worker_bytes=per_worker,
                             outer_tasks=min(len(frames), _HALF_JPEG_PASS_WORKERS)),
-            preference='maximum' if thread_count is not None else 'balanced',
+            preference=RESOURCE_PREFERENCE_DEFAULT,
             user_threads=thread_count, ram_budget_override=budget)
     except policy.ResourceLimitError:
         return 1

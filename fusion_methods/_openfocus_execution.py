@@ -1,4 +1,5 @@
 """One bounded execution layer for an OpenFocus job and its ordered row passes."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from contextvars import copy_context
@@ -170,7 +171,7 @@ class _Execution:
             policy.Workload(algorithm=self.algorithm, height=self.height, width=self.width,
                             fixed_bytes=fixed, per_worker_bytes=max(1, int(scratch_bytes)), outer_tasks=tasks),
             snapshot=snapshot,
-            preference='maximum' if self.thread_count is not None else 'balanced',
+            preference=RESOURCE_PREFERENCE_DEFAULT,
             user_threads=self.thread_count, ram_budget_override=ram_override,
         )
 

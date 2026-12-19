@@ -5,7 +5,7 @@ from typing import List
 
 import cv2
 import numpy as np
-from constants import OPENFOCUS_MAX_IN_FLIGHT_FRAMES
+from constants import OPENFOCUS_MAX_IN_FLIGHT_FRAMES, RESOURCE_PREFERENCE_DEFAULT
 
 from core.frame_storage import capture_scratch, create_frame, run_with_scratch, store_frame
 from utils.sorting import natural_sort_key
@@ -112,7 +112,7 @@ def _frame_pass_workers(frames, img_resize, algorithm, thread_count, *, activity
         policy.Workload(algorithm=algorithm, frames=len(frames), height=h, width=w,
                         fixed_bytes=fixed, per_worker_bytes=per_worker,
                         outer_tasks=min(len(frames), OPENFOCUS_MAX_IN_FLIGHT_FRAMES)),
-        preference='maximum' if thread_count is not None else 'balanced',
+        preference=RESOURCE_PREFERENCE_DEFAULT,
         user_threads=thread_count, ram_budget_override=budget)
     return plan.workers
 

@@ -1,5 +1,6 @@
 """Image stack loader and format-dispatching image/metadata decoders."""
 
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import nullcontext
@@ -10,7 +11,6 @@ import mmap
 import os
 from threading import Event
 from typing import Any, Dict, List, Optional, Tuple
-
 import cv2
 import numpy as np
 
@@ -1274,7 +1274,7 @@ def _iter_ordered_futures(pool, items, submit_fn, workers, should_cancel):
             future.cancel()
 
 
-def iter_decoded_sources(sources, scale_factor: float = 1.0, *, thread_count: int = 0, resource_preference: str = "balanced",
+def iter_decoded_sources(sources, scale_factor: float = 1.0, *, thread_count: int = 0, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT,
                          should_cancel=None, allow_transparent_png=False, disk_backed=False):
     if not (sources := list(sources)):
         return
@@ -1406,7 +1406,7 @@ class ImageStackLoader:
         self.px_size_um, self.failed_count, self.last_load_outcome = _consistent_px_size_um(px_sizes), failed, outcome
 
     def load_linear_raw_stack(self, filepaths, scale_factor=1.0, *, thread_count=0,
-                              resource_preference="balanced", expected_metadata=None):
+                              resource_preference=RESOURCE_PREFERENCE_DEFAULT, expected_metadata=None):
         import inspect as py_inspect
         from core.resource_policy import Workload, plan_execution
         from core.source_frames import scan_source
@@ -1503,7 +1503,7 @@ class ImageStackLoader:
         return drop_companion_jpegs(self._drop_derived_aligned_copies(files))
 
     def load_from_folder(self, folder_path: str, scale_factor: float = 1.0, *,
-                         thread_count: int = 0, resource_preference: str = "balanced",
+                         thread_count: int = 0, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT,
                          exclude_paths=(), filter_paths=None) -> Tuple[bool, str, List[np.ndarray], List[str]]:
         self.failed_count = self.skipped_derived_count = 0
         self.last_load_outcome = None
@@ -1572,7 +1572,7 @@ class ImageStackLoader:
         return os.path.splitext(filepath)[1].lower() in self.SUPPORTED_VIDEO_FORMATS
 
     def load_from_filepaths(self, filepaths: list[str], scale_factor: float = 1.0, *,
-                            thread_count: int = 0, resource_preference: str = "balanced"):
+                            thread_count: int = 0, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT):
         from core.resource_policy import cpu_capacity, probe_resources, ram_budget
         from core.source_frames import _PREVIEW_WORKING_BYTES, ensure_display_preview, scan_source
         from utils.logging_setup import log_operation
@@ -1709,7 +1709,7 @@ class ImageStackLoader:
         return None
 
     def load_images_with_timestamps(self, folder_path: str, sort_by: str = 'filename', scale_factor: float = 1.0, *,
-                                    thread_count: int = 0, resource_preference: str = "balanced", exclude_paths=()):
+                                    thread_count: int = 0, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT, exclude_paths=()):
         ok, message, images, filenames = self.load_from_folder(
             folder_path, scale_factor, thread_count=thread_count, resource_preference=resource_preference, exclude_paths=exclude_paths)
         if not ok:

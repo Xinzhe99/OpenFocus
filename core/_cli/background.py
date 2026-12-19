@@ -1,4 +1,5 @@
 """Auto-background replacement and scale/watermark configuration."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import time
 
 from core._cli.runtime import facade
@@ -46,7 +47,7 @@ def _auto_background(args, fused):
         keep_soft_parts=bool(getattr(args, "keep_soft_parts", False)),
         near_end=near_end,
         aligned=args.align != "none", cancelled=cancelled, thread_count=getattr(args, "threads", 1),
-        resource_preference=getattr(args, "resource_preference", "balanced"),
+        resource_preference=getattr(args, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
         use_gpu=not getattr(args, 'cpu', False), progress=progress)
     if result.changed:
         facade()._say(f"Auto background ({args.auto_background} -> {result.preset_used}, "

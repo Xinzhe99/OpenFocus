@@ -1,4 +1,5 @@
 """Bounded, disk-backed hierarchical fusion of an ordered image stack."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from contextlib import contextmanager
 from dataclasses import dataclass
 import math
@@ -133,7 +134,7 @@ def _windows(count, group_size, overlap):
         start += group_size - overlap
 
 def grouped_fuse(paths, group_size, overlap, fuse_group, *, scale_factor=1.0,
-                 thread_count=0, resource_preference='balanced', should_cancel=None,
+                 thread_count=0, resource_preference=RESOURCE_PREFERENCE_DEFAULT, should_cancel=None,
                  progress=None, preprocess=None, color_preparation=None):
     """Fuse ordered files in bounded groups, returning a quantized BGR image."""
     paths = [os.fspath(path) for path in paths]

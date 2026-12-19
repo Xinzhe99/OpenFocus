@@ -57,7 +57,7 @@ def _plan_alignment_workers(sources, est_h, est_w, decode_peak, needed, host_bud
     var = getattr(reg, '_deferred_warp_threads', None) if reg is not None else None
     explicit_threads = var.get() if var is not None else None
     align_workers = min(_alignment_workers(est_h * est_w, min_items=1),
-                        resource_policy.cpu_capacity(snapshot, resource_policy.PREFERENCE_BALANCED))
+                        resource_policy.cpu_capacity(snapshot, resource_policy.PREFERENCE_DEFAULT))
     if align_workers <= 1:
         return 0, nullcontext()
     scratch_bytes = (max(2 * _HASH_CHUNK_BYTES, est_w * 512)

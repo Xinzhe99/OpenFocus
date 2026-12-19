@@ -1,4 +1,5 @@
 """Shared staging, cancellation and resource planning for neural fusion."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
@@ -476,7 +477,7 @@ def attention_inference_bytes(frames, height, width, channels, device, result_co
 
 
 def plan_attention_inference(algorithm, frames, model_path, device, thread_count=None,
-                             resource_preference='balanced', execution_plan=None,
+                             resource_preference=RESOURCE_PREFERENCE_DEFAULT, execution_plan=None,
                              result_count=1, fixed_bytes=0, height=None, width=None):
     """Admit the compact runtime's working set before creating a session."""
     from core.resource_policy import ResourceLimitError, Workload, plan_execution, probe_resources

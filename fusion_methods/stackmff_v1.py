@@ -4,6 +4,7 @@ The network fuses stack luma; colour is reconstructed from the closest source.
 The model has no user-tunable parameters.
 """
 
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import numpy as np
 
 from fusion_methods import neural_common as common
@@ -14,7 +15,7 @@ INFER_SCALES = (1.0, 0.75)
 _ALGORITHM = 'stackmff'
 
 
-def _prepare_inference(frames, model_path, use_gpu, thread_count=None, resource_preference='balanced',
+def _prepare_inference(frames, model_path, use_gpu, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                        execution_plan=None, result_count=1, fixed_bytes=0):
     """Admit the retrained model and its attention workspace."""
     from fusion_methods import neural_runtime
@@ -26,7 +27,7 @@ def _prepare_inference(frames, model_path, use_gpu, thread_count=None, resource_
 
 
 def _fuse_tile(frames, model_path, use_gpu, should_cancel=None, execution_plan=None,
-               thread_count=None, resource_preference='balanced', *, tile_plan=None):
+               thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT, *, tile_plan=None):
     """Fuse one tile; returns 0-255 pixels in the caller's dtype."""
     common.cancel(should_cancel)
     if tile_plan is None:
@@ -68,7 +69,7 @@ def _fuse_tile(frames, model_path, use_gpu, should_cancel=None, execution_plan=N
 
 
 def stackmff_impl(input_source, img_resize, model_path, use_gpu, should_cancel=None,
-                  progress_callback=None, thread_count=None, resource_preference='balanced',
+                  progress_callback=None, thread_count=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                   execution_plan=None, *, tile_plan=None):
     """Whole-stack fusion used by both the direct and tiled paths."""
     return common.run_whole_stack_fusion(

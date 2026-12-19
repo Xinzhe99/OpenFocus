@@ -8,7 +8,7 @@ import threading
 from typing import Any, Optional
 import numpy as np
 
-from constants import FRAME_RAM_BUDGET_BYTES
+from constants import FRAME_RAM_BUDGET_BYTES, RESOURCE_PREFERENCE_DEFAULT
 from core import torch_backend
 from core.algorithms import get_fusion
 from utils import memory
@@ -26,8 +26,8 @@ VRAM_RESERVE_BYTES = 512 * 1024 ** 2
 OPENCL_WORKSPACE_RESERVE_BYTES = 16 * 1024 * 1024
 # OpenCL VRAM reads reuse the GPU-base device probe when a context can be made cheaply.
 VRAM_BUDGET_RATIO = 0.70
-PREFERENCE_BALANCED, PREFERENCE_RESPONSIVE, PREFERENCE_MAXIMUM = "balanced", "responsive", "maximum"
-PREFERENCES = (PREFERENCE_BALANCED, PREFERENCE_RESPONSIVE, PREFERENCE_MAXIMUM)
+PREFERENCE_BALANCED, PREFERENCE_RESPONSIVE, PREFERENCE_MAXIMUM, PREFERENCE_DEFAULT = "balanced", "responsive", "maximum", RESOURCE_PREFERENCE_DEFAULT
+PREFERENCES = (PREFERENCE_MAXIMUM, PREFERENCE_BALANCED, PREFERENCE_RESPONSIVE)
 
 def raw_sensor_shape(sizes):
     """Return the validated, aspect-expanded sensor height and width."""
@@ -364,12 +364,12 @@ def cpu_capacity(snapshot: ResourceSnapshot, preference: str) -> int:
         return cores
     return max(1, math.floor(cores * 0.5)) if preference == PREFERENCE_RESPONSIVE else max(1, min(cores - 1, math.floor(cores * 0.8)))
 
-def native_thread_ceiling(preference=PREFERENCE_BALANCED, user_threads=0):
+def native_thread_ceiling(preference=PREFERENCE_DEFAULT, user_threads=0):
     """CPU allowance for a serial owner independent of outer task count."""
     capacity = cpu_capacity(probe_resources(), preference)
     return min(capacity, int(user_threads)) if user_threads and int(user_threads) > 0 else capacity
 
-def cpu_facts(preference: str = PREFERENCE_BALANCED) -> dict:
+def cpu_facts(preference: str = PREFERENCE_DEFAULT) -> dict:
     """CPU topology and what automatic threads resolve to, for diagnostics."""
     snapshot = probe_resources()
     return {'physical_cores': snapshot.physical_cores, 'logical_cpus': snapshot.logical_cpus,
@@ -377,7 +377,7 @@ def cpu_facts(preference: str = PREFERENCE_BALANCED) -> dict:
             'automatic_threads': {name: cpu_capacity(snapshot, name) for name in PREFERENCES},
             'resource_preference': preference}
 
-def log_render_resources(phase: str, preference: str = PREFERENCE_BALANCED) -> None:
+def log_render_resources(phase: str, preference: str = PREFERENCE_DEFAULT) -> None:
     """Record process memory around a render, and the CPU facts at its start."""
     if not debug_enabled():
         return
@@ -677,7 +677,7 @@ def estimate_working_set(workload: Workload) -> tuple:
     return fixed, per_worker
 
 def plan_execution(workload: Workload, snapshot: Optional[ResourceSnapshot] = None,
-                   preference: str = PREFERENCE_BALANCED, user_threads: Optional[int] = None,
+                   preference: str = PREFERENCE_DEFAULT, user_threads: Optional[int] = None,
                    user_batch: Optional[int] = None, ram_budget_override: Optional[int] = None) -> ExecutionPlan:
     """Admit fixed buffers plus concurrent workers without changing geometry."""
     if workload.parallel_layer not in ("outer", "native"):
@@ -744,7 +744,7 @@ def plan_neural_tiles(
     estimate_inference, *, directory: bool = False, itemsize: int = 1,
     source_resolution_bytes: int = 0, source_cache_bytes: int = 0, output_bytes: Optional[int] = None,
     resident_output_bytes: int = 0, streamed_crops: bool = False, estimate_device=None,
-    snapshot: Optional[ResourceSnapshot] = None, preference: str = PREFERENCE_BALANCED,
+    snapshot: Optional[ResourceSnapshot] = None, preference: str = PREFERENCE_DEFAULT,
     user_threads: Optional[int] = None,
 ):
     """Choose the largest viable accelerator tile, breaking ties by device order."""

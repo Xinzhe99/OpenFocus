@@ -19,6 +19,7 @@ from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, get_fusion,
 from locales import trans
 from utils import app_paths
 from constants import (RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
+    RESOURCE_PREFERENCE_DEFAULT,
                        TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD)
 from utils.design_tokens import PALETTES, UI_FONT_PRESETS, UI_FONT_RANGE
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
@@ -124,7 +125,7 @@ _CASTERS: dict[Any, Any] = {
 
 _PERSISTED_FIELDS = {
     "thread_count": ("rendering/thread_count", 0, int),
-    "resource_preference": ("rendering/resource_preference", "balanced", str),
+    "resource_preference": ("rendering/resource_preference", RESOURCE_PREFERENCE_DEFAULT, str),
     "storage_directory": ("rendering/storage_directory", "", str),
     "tile_enabled": ("rendering/tile_enabled", True, bool),
     "tile_block_size": ("rendering/tile_block_size", TILE_BLOCK_SIZE, int),

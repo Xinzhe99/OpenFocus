@@ -1,4 +1,5 @@
 """Reproducible fusion stage probe; run large cases serially on an idle machine."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import argparse
 import gc
 import hashlib
@@ -47,7 +48,7 @@ def _parse_args():
     parser.add_argument("--base-frame", choices=("none", "first", "last"), default="none")
     parser.add_argument("--sort-mode", choices=("asc", "desc", "off"), default="asc")
     parser.add_argument("--tile-enabled", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--resource-preference", choices=("balanced", "responsive", "maximum"), default="balanced")
+    parser.add_argument("--resource-preference", choices=("balanced", "responsive", "maximum"), default=RESOURCE_PREFERENCE_DEFAULT)
     parser.add_argument("--channels", type=int, choices=(1, 3), default=1)
     parser.add_argument("--dtype", choices=("uint8", "uint16"), default="uint16")
     parser.add_argument("--fixture", choices=("focus-halves", "reported-4000"), default="focus-halves")

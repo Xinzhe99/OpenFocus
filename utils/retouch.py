@@ -21,7 +21,7 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
-from constants import RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES
+from constants import RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES, RESOURCE_PREFERENCE_DEFAULT
 from core.render_context import RenderContext, SourceFrame
 from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
 from utils.image_utils import _as_bgr
@@ -1068,7 +1068,7 @@ class RetouchDocument:
 
     def auto_background(self, preset: str = "auto", clean: bool = True, cancelled=None, progress=None,
                         keep_soft_parts: bool = False, *, use_gpu: bool = True, near_end=_FROM_SOURCES,
-                        thread_count: int = 1, resource_preference: str = "balanced", resource_notice=None) -> str:
+                        thread_count: int = 1, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT, resource_notice=None) -> str:
         """Replace the background of the current result with one source frame as one history transaction."""
         import os
         from core.background_fill import BackgroundFillCancelled, replace_background

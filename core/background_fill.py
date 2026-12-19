@@ -794,7 +794,7 @@ def _range_area(image, mask, size, gains=None, threads=1):
     return cv2.resize(image, size, interpolation=cv2.INTER_AREA), coverage
 
 
-def _background_threads(thread_count, resource_preference="balanced") -> int:
+def _background_threads(thread_count, resource_preference=_rp.PREFERENCE_DEFAULT) -> int:
     """Resolve the thread allowance for work on one frame at a time."""
     if thread_count is None or (requested := max(0, int(thread_count))) == 1:
         return 1
@@ -1243,7 +1243,7 @@ def _replace_background(frames: Sequence[np.ndarray], fused: np.ndarray, *, pres
                         keep_soft_parts: bool = False, near_end: Optional[int] = None,
                         valid_masks: Optional[Sequence[Optional[np.ndarray]]] = None,
                         aligned: bool | Sequence[bool] = False, composite_onto: Optional[np.ndarray] = None,
-                        use_gpu: bool = True, thread_count: int = 1, resource_preference: str = "balanced",
+                        use_gpu: bool = True, thread_count: int = 1, resource_preference: str = _rp.PREFERENCE_DEFAULT,
                         progress: Optional[Callable[[float, str], None]] = None,
                         resource_notice: Optional[Callable[[str], None]] = None,
                         cancelled: Optional[Callable[[], bool]] = None) -> BackgroundFillResult:

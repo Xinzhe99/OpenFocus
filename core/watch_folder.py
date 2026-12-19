@@ -15,7 +15,7 @@ from typing import AbstractSet, Callable, Mapping, Optional, Sequence
 
 from PyQt6.QtCore import QFileSystemWatcher, QObject, QThread, QTimer, pyqtSignal, pyqtSlot
 
-from constants import AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from constants import AI_BATCH_SIZE, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, RESOURCE_PREFERENCE_DEFAULT
 from core.algorithms import FUSION_DEFAULT, alignment_steps, get_fusion, get_registration
 from core.capture_review import CaptureFile, CaptureGroup, CaptureMonitor, compile_step_pattern
 from core.filename_template import apply_output_naming, build_template_context
@@ -46,7 +46,7 @@ class WatchFolderConfig:
     play_sound: bool = False
     ledger_path: Optional[str] = None
     thread_count: int = 0
-    resource_preference: str = "balanced"
+    resource_preference: str = RESOURCE_PREFERENCE_DEFAULT
     use_gpu: bool = True
     capture_step_pattern: str = ""
     fusion_parameters: Mapping[str, object] = field(default_factory=dict)

@@ -8,7 +8,7 @@ import weakref
 from collections import OrderedDict
 from contextlib import contextmanager
 
-from constants import CLI_SUBCOMMANDS, app_display_version
+from constants import CLI_SUBCOMMANDS, app_display_version, RESOURCE_PREFERENCE_DEFAULT
 
 # Must precede numpy/torch imports so MKL and torch OpenMP runtimes coexist.
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
@@ -703,7 +703,7 @@ class OpenFocus(QMainWindow):
             setattr(self, attr, None)
         self.tile_enabled = self.use_gpu = self.exposure_match = self.enable_ui_icc_preview = True
         self.tile_block_size, self.tile_overlap, self.tile_threshold = TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
-        self.reg_downscale_width, self.resource_preference, self.ai_batch_size = REG_DOWNSCALE_WIDTH, "balanced", AI_BATCH_SIZE
+        self.reg_downscale_width, self.resource_preference, self.ai_batch_size = REG_DOWNSCALE_WIDTH, RESOURCE_PREFERENCE_DEFAULT, AI_BATCH_SIZE
         for attr in ("_gpu_pending_enable", "base_frame_correct", "exposure_match_rgb", "auto_defect_repair",
                      "_alignment_choice_explicit", "_applying_alignment_default", "profile_performance",
                      "strip_exif_on_export", "legacy_features", "_undo_guard",

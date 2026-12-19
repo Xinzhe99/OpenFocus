@@ -13,9 +13,9 @@ from PyQt6.QtWidgets import (
 )
 
 from constants import (
-    RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES, RETOUCH_UNDO_MAX_MIB,
-    RETOUCH_UNDO_MAX_STROKES, TILE_BLOCK_MAX, TILE_BLOCK_MIN, TILE_BLOCK_SIZE,
-    TILE_OVERLAP, TILE_OVERLAP_MAX, TILE_THRESHOLD_MAX, TILE_THRESHOLD_MIN,
+    RESOURCE_PREFERENCE_DEFAULT, RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES, RETOUCH_UNDO_MAX_MIB,
+    RETOUCH_UNDO_MAX_STROKES, TILE_BLOCK_MAX, TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP,
+    TILE_OVERLAP_MAX, TILE_THRESHOLD_MAX, TILE_THRESHOLD_MIN,
 )
 from core.algorithms import (
     FUSION_DEFAULT, desktop_registration_parameters, get_fusion,
@@ -619,8 +619,8 @@ class AdvancedSettingsDialog(QDialog):
         w = self.window_main
         perf = _section(page_lay, trans.t("advanced_tab_performance"))
         self.combo_resources = self._combo(
-            ((m, f"advanced_resource_{m}") for m in ("balanced", "responsive", "maximum")),
-            getattr(w, "resource_preference", "balanced"), tooltip_key="advanced_resource_hint",
+            ((m, f"advanced_resource_{m}") for m in ("maximum", "balanced", "responsive")),
+            getattr(w, "resource_preference", RESOURCE_PREFERENCE_DEFAULT), tooltip_key="advanced_resource_hint",
             help_topic="adv_resources", form=perf, label_key="advanced_resource_mode",
         )
         self.spin_threads = self._spin(

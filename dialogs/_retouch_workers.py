@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
 )
 
 from constants import (RETOUCH_UNDO_DEFAULT_MIB, RETOUCH_UNDO_DEFAULT_STROKES,
+    RESOURCE_PREFERENCE_DEFAULT,
                        RETOUCH_UNDO_MAX_MIB, RETOUCH_UNDO_MAX_STROKES)
 from core.source_frames import PREVIEW_EDGE, display_image
 from dialogs.render_settings import _OptionLabel
@@ -729,7 +730,7 @@ class _AutoBackgroundWorker(QThread):
     resource_notice = pyqtSignal(str)
 
     def __init__(self, doc, preset, clean, keep_soft_parts, use_gpu, thread_count=1,
-                 *, resource_preference="balanced"):
+                 *, resource_preference=RESOURCE_PREFERENCE_DEFAULT):
         super().__init__()
         configure_native_worker_stack(self)
         self.doc, self.preset, self.clean = doc, preset, clean
@@ -911,7 +912,7 @@ class _AutoBackgroundDialog(_WorkerDialogMixin, QDialog):
         raw_threads = (window.thread_count if hasattr(window, "thread_count")
                        else settings.value("rendering/thread_count", 0, type=int))
         resource_preference = (window.resource_preference if hasattr(window, "resource_preference")
-                               else settings.value("rendering/resource_preference", "balanced", type=str))
+                               else settings.value("rendering/resource_preference", RESOURCE_PREFERENCE_DEFAULT, type=str))
         self.worker = _AutoBackgroundWorker(
             self.doc, preset, clean, soft_parts, use_gpu, max(0, int(raw_threads or 0)),
             resource_preference=resource_preference)

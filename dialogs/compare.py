@@ -1,4 +1,5 @@
 """Interactive comparison using one aligned stack and one inspection region."""
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import os
 from collections import OrderedDict
 from collections.abc import Mapping
@@ -6,9 +7,8 @@ from collections.abc import Mapping
 from PyQt6.QtCore import QByteArray, QEvent, QSignalBlocker, Qt, QTimer
 from PyQt6.QtGui import QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
-    QApplication, QCheckBox, QDialog, QFrame, QGridLayout,
-    QLabel, QProgressBar, QScrollArea, QSizePolicy, QSlider, QSplitter,
-    QStackedWidget, QTabWidget, QWidget,
+    QApplication, QCheckBox, QDialog, QFrame, QGridLayout, QLabel, QProgressBar, QScrollArea,
+    QSizePolicy, QSlider, QSplitter, QStackedWidget, QTabWidget, QWidget,
 )
 
 from controllers.output_manager import workspace_fusions
@@ -229,7 +229,7 @@ class CompareDialog(QDialog):
             "tile_enabled": bool(getattr(window, "tile_enabled", True)),
             "ai_batch_size": max(1, int(getattr(window, "ai_batch_size", 2))),
             "thread_count": max(0, int(getattr(window, "thread_count", 0))),
-            "resource_preference": getattr(window, "resource_preference", "balanced"),
+            "resource_preference": getattr(window, "resource_preference", RESOURCE_PREFERENCE_DEFAULT),
             "reg_downscale_width": int(reg_width) if reg_width is not None else None,
             "exposure_match": bool(getattr(window, "exposure_match", False)),
             "exposure_reference_index": (

@@ -6,7 +6,7 @@
 2. ECC (ECC对齐)
 3. Both (组合配准: Homography + ECC)
 """
-
+from constants import RESOURCE_PREFERENCE_DEFAULT
 import concurrent.futures
 from collections import OrderedDict, deque
 from contextlib import contextmanager, nullcontext
@@ -2522,7 +2522,7 @@ class ImageRegistration:
 
     def process(self, input_source: Union[str, List[np.ndarray]],
                 output_path: Optional[str] = None, thread_count: int = 4,
-                should_cancel=None, resource_preference="balanced",
+                should_cancel=None, resource_preference=RESOURCE_PREFERENCE_DEFAULT,
                 progress_callback=None) -> List[np.ndarray]:
         """执行图像配准"""
         from core.algorithms import get_registration, resolve_runner
