@@ -576,11 +576,14 @@ class ContextHelpManager(QObject):
         return False
 
 
-class ContextHelpBeacon(QPushButton):
-    """Draggable & clickable '?' beacon placed in the top-right utility bar."""
+from ui.utility_pills import IconPillButton
+
+
+class ContextHelpBeacon(IconPillButton):
+    """Draggable & clickable '(?) Help' beacon placed in the top-right utility bar."""
 
     def __init__(self, parent: Optional[QWidget] = None):
-        super().__init__(parent)
+        super().__init__(glyph_kind="help_circle", parent=parent)
         self.setObjectName("contextHelpBeacon")
         self.setProperty("controlId", "btn_context_help")
         self.setCheckable(True)
@@ -592,10 +595,11 @@ class ContextHelpBeacon(QPushButton):
         self.retranslate()
 
     def retranslate(self) -> None:
-        label = trans.t("ctx_help_beacon_label")
+        label = trans.t("menu_help")
         self.setText(label)
         self.setAccessibleName(label)
         self.setToolTip(trans.t("ctx_help_beacon_tooltip"))
+        self.updateGeometry()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

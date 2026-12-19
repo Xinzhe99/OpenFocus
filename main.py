@@ -316,7 +316,7 @@ _RESULT_PANEL_ATTRS = (
 _RIGHT_PANEL_ATTRS = (
     ("right_splitter", "splitter"), "btn_reset", "btn_render", "btn_live_preview", "btn_enqueue",
     "btn_render_queue", "btn_render_more", ("btn_compare_all", "btn_compare"),
-    "btn_context_help", "combo_fusion", "combo_align", "chk_base_correct",
+    "btn_find_command", "btn_context_help", "combo_fusion", "combo_align", "chk_base_correct",
     "chk_exposure_match", "chk_exposure_match_rgb", "chk_auto_defect_repair", "chk_sharpen_output",
     "chk_reverse_order", "fusion_parameter_panel", "registration_parameter_panel",
     "lbl_reg_align_area", "btn_reg_align_area", "btn_reg_clear_align_area", "source_images_label",
@@ -807,17 +807,21 @@ class OpenFocus(QMainWindow):
             self._right_splitter_restored = None
 
     def _mount_context_help_beacon(self):
-        """Dock the help beacon in the menu bar top-right corner when non-native."""
+        """Dock the command-finder and help pills in the menu bar top-right corner when non-native."""
         beacon = getattr(self, "btn_context_help", None)
+        finder = getattr(self, "btn_find_command", None)
         menubar = self.menuBar() if hasattr(self, "menuBar") else None
         if beacon is None or menubar is None or menubar.isNativeMenuBar():
             return
         corner_host = QWidget(menubar)
         corner_host.setObjectName("menuBarHelpCorner")
-        make_hbox(corner_host, margins=(4, 0, 8, 0), spacing=0).addWidget(beacon, 0, Qt.AlignmentFlag.AlignVCenter)
+        corner_layout = make_hbox(corner_host, margins=(4, 0, 8, 0), spacing=6)
+        for pill in (finder, beacon):
+            if pill is not None:
+                corner_layout.addWidget(pill, 0, Qt.AlignmentFlag.AlignVCenter)
+                pill.show()
         menubar.setCornerWidget(corner_host, Qt.Corner.TopRightCorner)
         corner_host.show()
-        beacon.show()
         self._menubar_help_corner = corner_host
         host = getattr(getattr(self, "right_panel_components", None), "context_help_host", None)
         if host is not None and not sip.isdeleted(host):
@@ -5399,10 +5403,14 @@ class OpenFocus(QMainWindow):
                 btn.setText(trans.t(key))
                 btn.setToolTip(f"{trans.t(key)}\n{trans.t(hint_key)}")
 
+        if getattr(c, 'btn_find_command', None) is not None:
+            c.btn_find_command.retranslate()
         if getattr(c, 'btn_context_help', None) is not None:
             c.btn_context_help.retranslate()
             corner = getattr(self, "_menubar_help_corner", None)
             if corner is not None and not sip.isdeleted(corner):
+                if getattr(c, 'btn_find_command', None) is not None:
+                    c.btn_find_command.adjustSize()
                 c.btn_context_help.adjustSize()
                 corner.adjustSize()
                 if hasattr(self, "menuBar") and (menubar := self.menuBar()) is not None:
