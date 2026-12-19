@@ -132,12 +132,18 @@ def test_button_caption_recovers_after_temporary_width_constraint(qapp):
 
 def test_main_selector_explains_missing_dtcwt(qapp, monkeypatch):
     from types import SimpleNamespace
+    from dataclasses import replace
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QComboBox
+    import core.algorithms as algorithms
     import main
     import ui.algorithm_combo as algorithm_combo
     from locales import trans
 
+    monkeypatch.setitem(
+        algorithms._FUSION, 'dtcwt',
+        replace(algorithms.get_fusion('dtcwt'), optional_packages=('dtcwt',)),
+    )
     combo = QComboBox()
     algorithm_combo.fill_fusion_combo(combo)
     host = SimpleNamespace(combo_fusion=combo, combo_align=QComboBox(),

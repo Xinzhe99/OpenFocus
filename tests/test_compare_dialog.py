@@ -712,8 +712,14 @@ def test_method_checkboxes_follow_the_shared_family_groups(dialog):
 
 def test_unavailable_methods_stay_visible_with_a_reason(qapp, monkeypatch):
     import core.multi_focus_fusion as mff
+    from dataclasses import replace
+    import core.algorithms as algorithms
     import ui.algorithm_combo as algorithm_combo
 
+    monkeypatch.setitem(
+        algorithms._FUSION, "dtcwt",
+        replace(algorithms.get_fusion("dtcwt"), optional_packages=("dtcwt",)),
+    )
     monkeypatch.setattr(mff, "is_ai_fusion_available", lambda: False)
     monkeypatch.setattr(algorithm_combo, "_package_available", lambda _name: False)
     window = _make_workspace_host(fusion_method="stackmffv3", with_output_manager=False)

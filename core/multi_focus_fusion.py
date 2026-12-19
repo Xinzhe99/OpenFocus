@@ -433,12 +433,7 @@ class MultiFocusFusion:
         self._validate_spatial_environment()
 
     def _validate_transform_environment(self) -> None:
-        if importlib.util.find_spec("dtcwt"):
-            importlib.import_module("dtcwt")
-            return
-        raise RuntimeError(
-            "DTCWT fusion requires dtcwt, scipy and six. On Python 3.13+ "
-            "install six, then install dtcwt==0.14.0 with --no-deps; see the user manual for the upstream NumPy constraint.")
+        from fusion_methods import _dtcwt_transform  # noqa: F401
 
     def _validate_spatial_environment(self) -> None:
         if self.use_gpu and not self.descriptor.opencl:

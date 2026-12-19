@@ -638,11 +638,17 @@ def test_batch_grouping_conflicts_are_visible_before_start(batch_dialog):
 
 def test_batch_disables_unavailable_methods_without_dropping_selection(
         qapp, monkeypatch, host_window):
+    from dataclasses import replace
+    import core.algorithms as algorithms
     import core.multi_focus_fusion as mff
     import ui.algorithm_combo as algorithm_combo
     from dialogs.batch import BatchProcessingDialog
     from locales import trans
 
+    monkeypatch.setitem(
+        algorithms._FUSION, 'dtcwt',
+        replace(algorithms.get_fusion('dtcwt'), optional_packages=('dtcwt',)),
+    )
     monkeypatch.setattr(mff, 'is_ai_fusion_available', lambda: False)
     monkeypatch.setattr(algorithm_combo, '_package_available', lambda _name: False)
     host_window.experimental_features = True

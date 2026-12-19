@@ -5,7 +5,13 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
-from scipy.ndimage import median_filter
+from utils.ndimage import median_filter_nearest
+
+
+def median_filter(arr, size=3, mode='nearest'):
+    if mode != 'nearest':
+        raise ValueError(f'unsupported mode: {mode}')
+    return median_filter_nearest(arr, size)
 
 from core.depth_map import compute_focus_index
 from core.multi_focus_fusion import MultiFocusFusion
@@ -503,7 +509,6 @@ def test_dct_drains_queue_on_error_and_cancel(monkeypatch):
 
 
 def test_dct_kernels_fused_bgr_and_median_match_reference():
-    from scipy.ndimage import median_filter as scipy_median
     from fusion_methods import _dct_kernels
 
     rng = np.random.default_rng(2026)
@@ -524,7 +529,7 @@ def test_dct_kernels_fused_bgr_and_median_match_reference():
         for ksize in (1, 3, 5, 7, 11):
             actual = np.empty_like(src)
             _dct_kernels.median_filter_i32(src, actual, ksize)
-            expected = scipy_median(src, size=ksize, mode='nearest').astype(np.int32)
+            expected = median_filter_nearest(src, ksize).astype(np.int32)
             np.testing.assert_array_equal(actual, expected)
 
 

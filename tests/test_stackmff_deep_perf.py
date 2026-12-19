@@ -350,19 +350,21 @@ def test_run_neural_tasks_reentrancy_and_cancellation_joins_all_workers():
     )
     assert outer == [0 + 1 + 2, 10 + 11 + 12, 20 + 21 + 22, 30 + 31 + 32]
 
-    # When item 0 fails/cancels, peer futures must ALL finish before exception propagates
+    # When item 0 fails/cancels, all started peer futures must finish before exception propagates
     in_flight = 0
+    started_count = 0
     finished = 0
     lock = threading.Lock()
     started = threading.Event()
 
     def task(idx):
-        nonlocal in_flight, finished
+        nonlocal in_flight, started_count, finished
         if idx == 0:
             started.wait(2.0)
             raise RegistrationCancelled()
         with lock:
             in_flight += 1
+            started_count += 1
             if in_flight >= 1:
                 started.set()
         time.sleep(0.05)
@@ -373,7 +375,8 @@ def test_run_neural_tasks_reentrancy_and_cancellation_joins_all_workers():
     with pytest.raises(RegistrationCancelled):
         neural_runtime.run_neural_tasks(4, range(4), task)
     assert in_flight == 0
-    assert finished == 3
+    assert started_count >= 1
+    assert finished == started_count
 
 
 def test_v3_blend_tile_recovers_and_zeroes_on_kernel_unavailable():

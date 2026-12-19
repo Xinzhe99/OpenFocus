@@ -865,7 +865,7 @@ def get_engine() -> _NativeDtcwtEngine | None:
         # run as plain Python, far slower than the legacy float64 transform;
         # fusion falls back to dtcwt.Transform2d instead.
         return None
-    import dtcwt.coeffs as _coeffs
+    from fusion_methods import _dtcwt_transform as _coeffs
     h0o, g0o, h1o, g1o = (np.ascontiguousarray(np.asarray(c, dtype=np.float32).ravel()) for c in _coeffs.biort("near_sym_a"))
     h0a, h0b, g0a, g0b, h1a, h1b, g1a, g1b = (np.ascontiguousarray(np.asarray(c, dtype=np.float32).ravel()) for c in _coeffs.qshift("qshift_a"))
     return _NativeDtcwtEngine(h0o, g0o, h1o, g1o, h0a, h0b, g0a, g0b, h1a, h1b, g1a, g1b)

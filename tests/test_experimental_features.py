@@ -342,9 +342,15 @@ def test_batch_accepts_fusion_with_experiments_off(window):
 def test_comparison_shows_missing_dependency_with_experiments_off(window, qapp, monkeypatch):
     from core import multi_focus_fusion
     from dialogs.compare import CompareDialog
+    from dataclasses import replace
+    import core.algorithms as algorithms
     from locales import trans
     from ui import algorithm_combo
 
+    monkeypatch.setitem(
+        algorithms._FUSION, 'dtcwt',
+        replace(algorithms.get_fusion('dtcwt'), optional_packages=('dtcwt',)),
+    )
     monkeypatch.setattr(algorithm_combo, '_package_available', lambda name: name != 'dtcwt')
     monkeypatch.setattr(multi_focus_fusion, 'is_ai_fusion_available', lambda: False)
 
