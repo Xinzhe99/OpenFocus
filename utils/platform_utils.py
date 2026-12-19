@@ -4,12 +4,14 @@
 
 import os
 from functools import lru_cache
-import logging
 import platform
 import struct
 import sys
 
 from constants import NATIVE_WORKER_STACK_BYTES
+from utils.logging_setup import get_logger
+
+_logger = get_logger(__name__)
 
 
 def get_os_type() -> str:
@@ -100,7 +102,7 @@ def cached_compute_gpu():
         kind = neural_device_kind()
         return None if kind is None else neural_runtime.is_accelerator(kind)
     except Exception:
-        logging.getLogger(__name__).debug("accelerator probe failed", exc_info=True)
+        _logger.debug("accelerator probe failed", exc_info=True)
         return None
 
 

@@ -153,7 +153,7 @@ def _process_peak_rss():
         from utils.memory import peak_rss_bytes
         return int(peak_rss_bytes())
     except Exception:
-        logging.getLogger(__name__).debug("peak RSS probe failed", exc_info=True)
+        logging.getLogger(f"openfocus.{__name__}").debug("peak RSS probe failed", exc_info=True)
         return 0
 
 

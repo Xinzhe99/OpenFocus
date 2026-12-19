@@ -7,6 +7,7 @@ import sys
 from typing import Any
 
 _ACTIVE_EXECUTION: ContextVar[Any] = ContextVar("openfocus_execution", default=None)
+_logger = logging.getLogger(f"openfocus.{__name__}")
 
 
 class InsufficientMemoryError(MemoryError):
@@ -171,7 +172,7 @@ def system_memory_bytes():
             return int(stat.ullAvailPhys), int(stat.ullTotalPhys)
         return _posix_memory()
     except Exception:
-        logging.getLogger(__name__).debug("system memory reading failed", exc_info=True)
+        _logger.debug("system memory reading failed", exc_info=True)
         return 0, 0
 
 
@@ -188,7 +189,7 @@ def admission_memory_bytes():
             return int(stat.ullAvailPhys), int(stat.ullTotalPhys), int(stat.ullAvailPageFile), job_headroom
         return *system_memory_bytes(), None, None
     except Exception:
-        logging.getLogger(__name__).debug("admission memory reading failed", exc_info=True)
+        _logger.debug("admission memory reading failed", exc_info=True)
         return 0, 0, None, None
 
 
@@ -235,13 +236,13 @@ def failure_memory_snapshot():
                 available_ram_bytes=int(info.PhysicalAvailable * info.PageSize),
             )
     except Exception:
-        logging.getLogger(__name__).debug("Windows performance counters probe failed", exc_info=True)
+        _logger.debug("Windows performance counters probe failed", exc_info=True)
     try:
         if (counters := _process_counters(extended=True)) is not None:
             result.update(private_commit_bytes=int(counters.PrivateUsage),
                           working_set_bytes=int(counters.WorkingSetSize))
     except Exception:
-        logging.getLogger(__name__).debug("process memory counters probe failed", exc_info=True)
+        _logger.debug("process memory counters probe failed", exc_info=True)
     return {key: value for key, value in result.items() if 0 <= value <= sys.maxsize}
 
 
@@ -263,7 +264,7 @@ def process_rss_bytes() -> int:
         except (OSError, ValueError, IndexError, AttributeError):
             return _unix_max_rss_bytes()
     except Exception:
-        logging.getLogger(__name__).debug("process RSS reading failed", exc_info=True)
+        _logger.debug("process RSS reading failed", exc_info=True)
         return 0
 
 
@@ -275,7 +276,7 @@ def peak_rss_bytes() -> int:
             return int(counters.PeakWorkingSetSize) if counters is not None else 0
         return _unix_max_rss_bytes()
     except Exception:
-        logging.getLogger(__name__).debug("peak RSS reading failed", exc_info=True)
+        _logger.debug("peak RSS reading failed", exc_info=True)
         return 0
 
 
@@ -288,16 +289,16 @@ def configure_opencv_memory() -> None:
     try:
         import cv2
     except Exception:
-        logging.getLogger(__name__).debug("OpenCV import for memory setup failed", exc_info=True)
+        _logger.debug("OpenCV import for memory setup failed", exc_info=True)
         return
     try:
         cv2.ocl.setUseOpenCL(False)
     except Exception:
-        logging.getLogger(__name__).debug("OpenCV OpenCL disable failed", exc_info=True)
+        _logger.debug("OpenCV OpenCL disable failed", exc_info=True)
     try:
         cv2.setNumThreads(0)
     except Exception:
-        logging.getLogger(__name__).debug("OpenCV thread limit failed", exc_info=True)
+        _logger.debug("OpenCV thread limit failed", exc_info=True)
 
 
 @contextmanager

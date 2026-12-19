@@ -43,7 +43,7 @@ from PyQt6.QtWidgets import (
 from locales import trans
 from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
 from ui.styles import get_add_label_dialog_style
-from utils import LabelAdder, build_label_text, cv2_to_pixmap, pixmap_to_cv2, show_warning_box
+from utils import LabelAdder, build_label_text, cv2_to_pixmap, pixmap_to_cv2, show_success_box as show_success_box, show_warning_box
 from utils.design_tokens import FONT, SPACE
 from utils.fonts import default_annotation_font_size
 from utils.label_model import Label, LabelSet, normalize_target

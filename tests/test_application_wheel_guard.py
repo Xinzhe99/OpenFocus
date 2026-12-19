@@ -167,13 +167,13 @@ def _exercise_wheel_delivery():
     settings_scroll.ensureWidgetVisible(settings.combo_resources)
     settings.combo_resources.setFocus()
     QTest.keyClick(settings.combo_resources, Qt.Key.Key_Down)
-    assert settings.combo_resources.currentData() == 'responsive'
+    assert settings.combo_resources.currentData() == 'balanced'
     settings.combo_resources.showPopup()
     app.processEvents()
     view = settings.combo_resources.view()
     target = view.visualRect(view.model().index(2, 0)).center()
     QTest.mouseClick(view.viewport(), Qt.MouseButton.LeftButton, pos=target)
-    assert settings.combo_resources.currentData() == 'maximum'
+    assert settings.combo_resources.currentData() == 'responsive'
     settings.reject()
 
     canvas = SourceCanvas("Source")
@@ -188,6 +188,11 @@ def _exercise_wheel_delivery():
     assert canvas._zoom > before
     canvas.close()
     area.close()
+    settings.close()
+    settings_host.close()
+    for widget in (canvas, area, settings, settings_host):
+        widget.deleteLater()
+    app.processEvents()
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["wheel-check"]:

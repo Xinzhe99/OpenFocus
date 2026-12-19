@@ -5588,14 +5588,14 @@ if __name__ == "__main__":
     recovered = restore_after_update(window, restore_hint) if restore_hint is not None else False
 
     from utils import self_update as _self_update
+    from utils.frame_pixels import window_unavailable as _window_unavailable
     for tag_res, ok_res, detail_res in _self_update.consume_results():
         if ok_res:
             _log.info("in-place update to %s succeeded", tag_res)
             if detail_res:
                 _log.info("previous installation and local files saved at %s", detail_res)
-            QTimer.singleShot(900, window, lambda t=tag_res, path=detail_res: (
-                not getattr(window, "_shutting_down", False) and window._show_status_message(
-                    trans.t('update_applied').format(version=t) + (f"  {path}" if path else ""), 10000)))
+            QTimer.singleShot(900, lambda t=tag_res, path=detail_res: not _window_unavailable(window) and window._show_status_message(
+                trans.t('update_applied').format(version=t) + (f"  {path}" if path else ""), 10000))
         else:
             _log.warning("in-place update to %s failed: %s", tag_res, detail_res)
             show_warning_box(window, trans.t('update_check_failed_title'), trans.t('update_failed_after_restart'))
@@ -5626,12 +5626,12 @@ if __name__ == "__main__":
         _log.exception('Could not offer the previous crash report')
     _log.info("entering event loop")
 
-    QTimer.singleShot(4000, window, window.startup_update_check)
+    QTimer.singleShot(4000, lambda: None if _window_unavailable(window) else window.startup_update_check())
 
     if not _ai_runtime_flag and str(get_settings().value("ui/first_run_done", "") or "") != "1":
         def _show_welcome():
             source = getattr(window, "source_manager", None)
-            if (getattr(window, "_shutting_down", False) or getattr(window, "_close_confirmation_active", False)
+            if (_window_unavailable(window) or getattr(window, "_close_confirmation_active", False)
                     or not window.isVisible() or QApplication.activeModalWidget() is not None
                     or QApplication.activePopupWidget() is not None or getattr(window, "raw_images", None)
                     or getattr(source, "_load_worker", None) is not None or getattr(window, "project_path", None)
@@ -5639,7 +5639,7 @@ if __name__ == "__main__":
                 return
             window.show_quick_start()
             get_settings().setValue("ui/first_run_done", "1")
-        QTimer.singleShot(1500, window, _show_welcome)
+        QTimer.singleShot(1500, _show_welcome)
 
     exit_code = app.exec()
     if getattr(window, '_shutting_down', False):

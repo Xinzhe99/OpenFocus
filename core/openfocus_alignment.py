@@ -17,22 +17,20 @@ import threading
 
 import numpy as np
 
+from constants import OPENFOCUS_WIDE_ALIGNMENT_BACKEND as OPENFOCUS_WIDE_ALIGNMENT_BACKEND
 from core import resource_policy
 from core import _alignment_kernels as _native_kernels
 from core.source_frames import resolve_frame, without_source_cache_growth
 from core.registration_errors import AlignmentEstimationError, RejectedAlignmentFrame
 from utils.logging_setup import get_logger
 from core._alignment_refine import (
-    _REFINE_CORR_GATE,
-    _REFINE_LEVEL_CAP, _REFINE_MIN_LEVEL, _REFINE_TOP_MIN_SIDE, _blur5, _refine_gated,
+    _REFINE_CORR_GATE, _REFINE_LEVEL_CAP, _REFINE_MIN_LEVEL, _REFINE_TOP_MIN_SIDE, _blur5, _refine_gated, _sample5 as _sample5,
 )
-
 from core._alignment_fingerprint import (
     SourceFingerprint, _alignment_memory, _alignment_pyramid_bytes as _alignment_pyramid_bytes,
-    _alignment_spill_bytes as _alignment_spill_bytes,
-    _build_descriptor_source_fingerprint, _build_file_source_fingerprint,
+    _alignment_spill_bytes as _alignment_spill_bytes, _build_descriptor_source_fingerprint, _build_file_source_fingerprint,
     _build_source_fingerprint, _direct_tiff_alignment_den, _plan_alignment_workers,
-    _prepare_direct_tiff_proxy_source, _try_prepare_direct_tiff_gray,
+    _prepare_direct_tiff_proxy_source, _try_prepare_direct_tiff_gray, estimate_alignment_bytes as estimate_alignment_bytes,
 )
 from core._alignment_grid import (
     _decide, _grid_4d_tables, _score_chunk, enumerate_candidates, gpu_params, map_coords,
