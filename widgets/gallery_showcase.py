@@ -15,7 +15,7 @@ from uuid import uuid4
 import numpy as np
 from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter, QPaintEvent, QPixmap, QResizeEvent
-from PyQt6.QtWidgets import QFrame, QLabel, QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QWidget
+from PyQt6.QtWidgets import QFrame, QMenu, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QWidget
 
 from core.gallery_media import format_exif_summary
 from core.gallery_state import GalleryComment

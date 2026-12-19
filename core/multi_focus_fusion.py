@@ -6,13 +6,12 @@ import threading
 import time
 from contextlib import nullcontext
 from dataclasses import replace
-from typing import Any, List, Optional, Tuple, Union
+from typing import List, Optional, Tuple, Union
 
 import numpy as np
 
 from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, RESOURCE_PREFERENCE_DEFAULT
 from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
-from core.algorithm_adapters import _stack_footprint_exceeds
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.execution_backends import plan_classical_device_route
 from core.precision import is_fast
@@ -25,7 +24,6 @@ from utils import memory
 from utils.image_utils import _exposure_lut, apply_exposure_gain, normalize_fuse_input
 from utils.logging_setup import get_logger, log_action, log_debug
 from utils.performance_profile import current as _profile
-from utils.sorting import natural_sort_key
 
 logger = get_logger(__name__)
 
@@ -139,12 +137,12 @@ def memory_budget_bytes() -> int:
 memory.configure_opencv_memory()
 
 
-from core._fusion_helpers import (_IMAGE_EXTS, _PLANNED_TILE_OVERLAP_FLOOR, _SlidingRawPrefetcher,
+from core._fusion_helpers import (_SlidingRawPrefetcher as _SlidingRawPrefetcher,
                                   _ai_effective_tiling, _crop_dir_frames, _effective_tile_overlap,
-                                  _has_lazy_raw_source, _list_dir_images, _materialize_streaming_stack,
+                                  _list_dir_images, _materialize_streaming_stack,
                                   _normalize_float_frame, _planned_tile_overlap, _prepare_raw_prefetch_sources,
                                   _resolve_model_weights, _reuse_only_ctx, _root_source_frame,
-                                  _tile_axis_starts, _uncached_raw_targets, _wait_next_tiles)
+                                  _tile_axis_starts, _wait_next_tiles)
 
 
 class MultiFocusFusion:

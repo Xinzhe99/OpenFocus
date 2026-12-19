@@ -9,7 +9,7 @@ from PyQt6.QtCore import QLocale, QObject, QRectF, QSignalBlocker, QTimer, Qt, p
 from PyQt6.QtGui import QColor, QPainter
 from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout,
-    QLabel, QPushButton, QSlider, QSpinBox, QWidget,
+    QLabel, QSlider, QSpinBox, QWidget,
 )
 
 from locales import trans

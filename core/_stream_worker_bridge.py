@@ -4,7 +4,6 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 
-from core import source_frames
 from core.algorithms import get_fusion
 from core.frame_storage import is_mapped_frame, store_frame
 from core.fusion_diagnostics import log_effective_fusion

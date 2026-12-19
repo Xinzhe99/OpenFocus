@@ -4,8 +4,6 @@ from constants import RESOURCE_PREFERENCE_DEFAULT
 from fusion_methods import neural_common as common
 from fusion_methods.stackmffv3 import (
     _blend_tile,
-    _cancel,
-    _read_stack,
     _stage_gray,
     _validate_tiles,
     normalize_mode,

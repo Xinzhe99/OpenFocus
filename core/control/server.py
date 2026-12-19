@@ -4,7 +4,6 @@ Every command runs on the GUI thread, so it uses the same controllers and
 dialogs the UI uses. Long operations return immediately; clients poll state.
 """
 import faulthandler
-import json
 import os
 import secrets
 import socket

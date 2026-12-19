@@ -603,7 +603,6 @@ def stage1_pyramid(pixels, *, out_w=None, out_h=None, coeffs=None,
     mean of the normalized gray image.  Raises :class:`GpuError` when the device
     cannot run the kernels.
     """
-    import pyopencl as cl
 
     img = np.asarray(pixels)
     if img.ndim == 2:

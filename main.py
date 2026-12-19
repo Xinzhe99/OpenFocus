@@ -247,7 +247,6 @@ from utils.ui_utils import ask_confirmation
 
 if TYPE_CHECKING:
     from controllers.batch_manager import BatchManager
-    from controllers.render_manager import RenderManager
     from controllers.update_manager import UpdateManager
 
 _LAZY_IMPORTS = {

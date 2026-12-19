@@ -4,7 +4,6 @@ from typing import Optional
 
 from PyQt6.QtCore import QEvent, QObject
 from PyQt6.QtWidgets import QApplication, QDialogButtonBox, QMessageBox, QStyle
-from PyQt6.QtGui import QPixmap, QImage
 
 from utils.logging_setup import get_logger
 
