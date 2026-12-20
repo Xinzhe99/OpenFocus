@@ -140,10 +140,12 @@ def test_beacon_real_mouse_drag_and_stray_release_open_illustrated_help(qapp, mo
     owner.show()
     qapp.processEvents()
     shown = []
+    seen = set()
 
     def capture():
         dlg = owner.findChild(HelpDialog)
-        if dlg is not None:
+        if dlg is not None and id(dlg) not in seen:
+            seen.add(id(dlg))
             shown.append(dlg.windowTitle())
             dlg.accept()
 
