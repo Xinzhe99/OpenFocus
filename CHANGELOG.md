@@ -5,6 +5,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- With automatic threads, the default, methods A and C decode upcoming camera
+  RAW frames ahead again instead of one frame at a time.
+
 ## [2.2.1] - 2026-12-20
 
 ### Added

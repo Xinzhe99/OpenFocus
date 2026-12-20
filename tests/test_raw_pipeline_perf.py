@@ -1611,3 +1611,30 @@ def test_prepare_raw_prefetch_sources_converges_under_decode_pressure(tmp_path: 
         mp.setattr(policy, "available_decode_budget", lambda snapshot: 1)
         _, pressured = mff._prepare_raw_prefetch_sources(frames, None, **kwargs)
     assert pressured is None
+
+
+def test_raw_prefetch_depth_is_capped_only_by_a_positive_thread_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core import multi_focus_fusion, resource_policy as policy
+    from core.multi_focus_fusion import _prepare_raw_prefetch_sources
+
+    paths, _ = _write_bayer_dng_stack(tmp_path, count=4, height=128, width=160)
+    frames = [source_frames.scan_source(str(p), linear=True)[0] for p in paths]
+    monkeypatch.setattr(multi_focus_fusion, "memory_budget_bytes", lambda: 8 << 30)
+    monkeypatch.setattr(policy, "require_memory", lambda *a, **k: 8 << 30)
+    monkeypatch.setattr(policy, "available_decode_budget", lambda snapshot: 8 << 30)
+
+    def depth(thread_count):
+        _, prefetcher = _prepare_raw_prefetch_sources(
+            frames, None, image_shape=(128, 160), use_gpu=False, allow_pool=True,
+            requested_thread_count=thread_count,
+        )
+        if prefetcher is None:
+            return 1
+        prefetcher.close()
+        return prefetcher._depth
+
+    # Zero is the app's automatic thread setting, not a one-thread cap.
+    assert depth(None) == depth(0) == 3
+    assert depth(2) == 2
