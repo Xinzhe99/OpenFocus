@@ -26,6 +26,8 @@ CORE_SOURCES = (
     "cpp/raw_kernels.cpp",
     "cpp/sensor_cleanup.cpp",
     "cpp/misc_kernels.cpp",
+    "cpp/io_kernels.cpp",
+    "cpp/openfocus_a_weber.cpp",
     "cpp/simd_avx2.cpp",
     "cpp/simd_avx512.cpp",
     "cpp/simd_neon.cpp",
@@ -39,6 +41,17 @@ def test_core_sources_have_no_python_or_nanobind_includes(source):
         f"{source} must stay pure C++17 without nanobind/Python includes"
     )
     assert "NB_MODULE" not in text
+
+
+@pytest.mark.parametrize("header", (
+    "cpp/io_kernels.hpp",
+    "cpp/openfocus_a_weber.hpp",
+))
+def test_pure_headers_have_no_python_or_nanobind_includes(header):
+    text = (ROOT / header).read_text(encoding="utf-8", errors="replace")
+    assert not re.search(r'#\s*include\s*[<"](?:nanobind|Python\.h)', text), (
+        f"{header} must stay pure C++17 without nanobind/Python includes"
+    )
 
 
 def test_cmake_defines_openfocus_core_static_pic_library():

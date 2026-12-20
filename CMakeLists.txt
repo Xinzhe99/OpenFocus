@@ -23,6 +23,8 @@ add_library(
   cpp/raw_kernels.cpp
   cpp/sensor_cleanup.cpp
   cpp/misc_kernels.cpp
+  cpp/io_kernels.cpp
+  cpp/openfocus_a_weber.cpp
   cpp/simd_avx2.cpp
   cpp/simd_avx512.cpp
   cpp/simd_neon.cpp
@@ -57,9 +59,9 @@ if(OPENFOCUS_BUILD_PYTHON)
     cpp/dtcwt_kernels.cpp
     cpp/gfg_kernels.cpp
     cpp/gff_kernels.cpp
-    cpp/io_kernels.cpp
+    cpp/io_kernels_py.cpp
     cpp/live_preview_kernels.cpp
-    cpp/openfocus_a_weber.cpp
+    cpp/openfocus_a_weber_py.cpp
     cpp/fused_saliency_simd.cpp
   )
 
