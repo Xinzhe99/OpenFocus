@@ -27,7 +27,7 @@ Nie musisz czytać całej instrukcji. Zacznij od tej sekcji, a resztę sprawdzaj
 
 **Co robi OpenFocus?** Fotografujesz ten sam obiekt wiele razy, a na każdym zdjęciu ostra jest tylko niewielka część kadru. OpenFocus znajduje ostrą część każdego zdjęcia i łączy je w jeden obraz ostry w całości.
 
-Umieść w jednym folderze co najmniej dwa zdjęcia tego samego obiektu, każde z ostrością ustawioną na inną odległość. Uruchom OpenFocus i, jeśli pojawi się odpowiedni ekran, wybierz **Rozpocznij 3-dniowy okres próbny** lub zaloguj się. Na ekranie powitalnym wybierz **Otwórz obszar roboczy**.
+Umieść w jednym folderze co najmniej dwa zdjęcia tego samego obiektu, każde z ostrością ustawioną na inną odległość. Uruchom OpenFocus. Na ekranie powitalnym wybierz **Otwórz obszar roboczy**.
 
 **Pierwszy rezultat w 5 krokach:**
 

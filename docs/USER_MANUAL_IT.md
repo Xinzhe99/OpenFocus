@@ -27,7 +27,7 @@ Non serve leggere tutto il manuale. Inizia da questa sezione e consulta il resto
 
 **Cosa fa OpenFocus?** Fotografi lo stesso soggetto molte volte e in ogni foto è nitida solo una piccola parte. OpenFocus trova la parte nitida di ogni foto e le combina in un'unica immagine nitida ovunque.
 
-Metti in una cartella almeno due foto dello stesso soggetto, ognuna messa a fuoco a una distanza diversa. Apri OpenFocus e, se richiesto, scegli **Inizia la prova di 3 giorni** oppure accedi. Nella schermata di benvenuto, scegli **Apri l’area di lavoro**.
+Metti in una cartella almeno due foto dello stesso soggetto, ognuna messa a fuoco a una distanza diversa. Apri OpenFocus. Nella schermata di benvenuto, scegli **Apri l’area di lavoro**.
 
 **Il primo risultato in 5 passaggi:**
 
