@@ -1,16 +1,25 @@
 #include "async_pipeline.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
 #include <malloc.h>
+#include <sys/stat.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include "lanczos_warp.hpp"
@@ -41,6 +50,53 @@ void aligned_free_64(void* ptr) {
 #else
     std::free(ptr);
 #endif
+}
+
+inline uint16_t bswap16_value(uint16_t v) {
+    return static_cast<uint16_t>((v >> 8) | (v << 8));
+}
+
+bool host_is_big_endian() noexcept {
+    const uint16_t probe = 1;
+    return *reinterpret_cast<const uint8_t*>(&probe) == 0;
+}
+
+void swap_tiff_channels_inplace(uint8_t* dst, size_t expected_bytes, int itemsize,
+                                bool swap_bytes, bool swap_rb) {
+    if (itemsize == 1) {
+        if (!swap_rb) {
+            return;
+        }
+        const size_t pixels = expected_bytes / 3u;
+        for (size_t i = 0; i < pixels; ++i) {
+            uint8_t* p = dst + i * 3u;
+            std::swap(p[0], p[2]);
+        }
+        return;
+    }
+    uint16_t* p16 = reinterpret_cast<uint16_t*>(dst);
+    const size_t pixels = expected_bytes / 6u;
+    if (swap_bytes && swap_rb) {
+        for (size_t i = 0; i < pixels; ++i) {
+            uint16_t* p = p16 + i * 3u;
+            const uint16_t r = bswap16_value(p[0]);
+            const uint16_t g = bswap16_value(p[1]);
+            const uint16_t b = bswap16_value(p[2]);
+            p[0] = b;
+            p[1] = g;
+            p[2] = r;
+        }
+    } else if (swap_bytes) {
+        const size_t samples = pixels * 3u;
+        for (size_t i = 0; i < samples; ++i) {
+            p16[i] = bswap16_value(p16[i]);
+        }
+    } else if (swap_rb) {
+        for (size_t i = 0; i < pixels; ++i) {
+            uint16_t* p = p16 + i * 3u;
+            std::swap(p[0], p[2]);
+        }
+    }
 }
 
 uint8_t ring_selftest_pattern(size_t frame, size_t index) {
@@ -78,6 +134,39 @@ FrameRingBuffer::~FrameRingBuffer() {
     for (uint8_t* buffer : buffers_) {
         aligned_free_64(buffer);
     }
+}
+
+WorkerScratchBuffers::WorkerScratchBuffers(size_t num_buffers, size_t bytes_per_buffer)
+    : num_buffers_(num_buffers), bytes_per_buffer_(bytes_per_buffer) {
+    if (num_buffers_ > 0 && bytes_per_buffer_ > std::numeric_limits<size_t>::max() / num_buffers_) {
+        throw std::bad_alloc();
+    }
+    buffers_.reserve(num_buffers_);
+    try {
+        for (size_t i = 0; i < num_buffers_; ++i) {
+            buffers_.push_back(aligned_alloc_64(bytes_per_buffer_));
+        }
+    } catch (...) {
+        for (uint8_t* buffer : buffers_) {
+            aligned_free_64(buffer);
+        }
+        buffers_.clear();
+        throw;
+    }
+}
+
+WorkerScratchBuffers::~WorkerScratchBuffers() {
+    for (uint8_t* buffer : buffers_) {
+        aligned_free_64(buffer);
+    }
+}
+
+uint8_t* WorkerScratchBuffers::data(size_t worker) {
+    return worker < buffers_.size() ? buffers_[worker] : nullptr;
+}
+
+const uint8_t* WorkerScratchBuffers::data(size_t worker) const {
+    return worker < buffers_.size() ? buffers_[worker] : nullptr;
 }
 
 uint8_t* FrameRingBuffer::slot_data(size_t slot) {
@@ -377,6 +466,188 @@ RingWarpGainSummary of_ring_warp_gain_reduce_cpp(
         checksum_ok,
         ring.is_cancelled(),
     };
+}
+
+void read_uncompressed_rgb_tiff_into(
+    const TiffFrameSpec& spec,
+    uint8_t* dst,
+    size_t expected_bytes,
+    int itemsize
+) {
+    if (itemsize != 1 && itemsize != 2) {
+        throw std::invalid_argument("tiff ring: uint8 or uint16 RGB frames required");
+    }
+    if (dst == nullptr) {
+        throw std::invalid_argument("tiff ring: destination buffer is null");
+    }
+    if (spec.data_bytes != static_cast<uint64_t>(expected_bytes)) {
+        throw std::runtime_error("tiff ring: byte count mismatch for '" + spec.path + "'");
+    }
+    if (expected_bytes % (3u * static_cast<size_t>(itemsize)) != 0u) {
+        throw std::runtime_error("tiff ring: non-RGB byte count for '" + spec.path + "'");
+    }
+
+    const std::filesystem::path fs_path = std::filesystem::u8path(spec.path);
+#if defined(_WIN32)
+    if (spec.data_offset > static_cast<uint64_t>(std::numeric_limits<__int64>::max())) {
+        throw std::runtime_error("tiff ring: data offset out of range for '" + spec.path + "'");
+    }
+    const int fd = _wopen(fs_path.c_str(), _O_RDONLY | _O_BINARY);
+    if (fd < 0) {
+        throw std::runtime_error("tiff ring: cannot open '" + spec.path + "'");
+    }
+    const __int64 position = _lseeki64(fd, static_cast<__int64>(spec.data_offset), SEEK_SET);
+    if (position < 0 || static_cast<uint64_t>(position) != spec.data_offset) {
+        _close(fd);
+        throw std::runtime_error("tiff ring: seek failed for '" + spec.path + "'");
+    }
+#else
+    if (spec.data_offset > static_cast<uint64_t>(std::numeric_limits<off_t>::max())) {
+        throw std::runtime_error("tiff ring: data offset out of range for '" + spec.path + "'");
+    }
+    const int fd = ::open(fs_path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        throw std::runtime_error("tiff ring: cannot open '" + spec.path + "'");
+    }
+    const off_t position = ::lseek(fd, static_cast<off_t>(spec.data_offset), SEEK_SET);
+    if (position < 0 || static_cast<uint64_t>(position) != spec.data_offset) {
+        ::close(fd);
+        throw std::runtime_error("tiff ring: seek failed for '" + spec.path + "'");
+    }
+#endif
+
+    uint8_t* cursor = dst;
+    size_t remaining = expected_bytes;
+    bool read_ok = true;
+    while (remaining > 0) {
+        const size_t chunk = remaining > (static_cast<size_t>(1) << 30)
+            ? (static_cast<size_t>(1) << 30) : remaining;
+#if defined(_WIN32)
+        const int got = _read(fd, cursor, static_cast<unsigned int>(chunk));
+        if (got <= 0) {
+            read_ok = false;
+            break;
+        }
+#else
+        const ssize_t got = ::read(fd, cursor, chunk);
+        if (got < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            read_ok = false;
+            break;
+        }
+        if (got == 0) {
+            read_ok = false;
+            break;
+        }
+#endif
+        cursor += got;
+        remaining -= static_cast<size_t>(got);
+    }
+#if defined(_WIN32)
+    _close(fd);
+#else
+    ::close(fd);
+#endif
+    if (!read_ok || remaining != 0) {
+        throw std::runtime_error("tiff ring: short read for '" + spec.path + "'");
+    }
+
+    const bool swap_bytes = (itemsize == 2) && (spec.big_endian != host_is_big_endian());
+    swap_tiff_channels_inplace(dst, expected_bytes, itemsize, swap_bytes, spec.swap_rb);
+}
+
+bool is_identity_warp_and_unit_gain(
+    const double* minv,
+    const float* gains,
+    int64_t in_h,
+    int64_t in_w,
+    int64_t out_h,
+    int64_t out_w
+) {
+    if (minv == nullptr || gains == nullptr) {
+        return false;
+    }
+    if (in_h != out_h || in_w != out_w) {
+        return false;
+    }
+    constexpr double kIdentity[9] = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
+    for (int i = 0; i < 9; ++i) {
+        if (minv[i] != kIdentity[i]) {
+            return false;
+        }
+    }
+    return gains[0] == 1.0f && gains[1] == 1.0f && gains[2] == 1.0f;
+}
+
+void produce_tiff_frame_into_slot(
+    const TiffFrameSpec* specs,
+    size_t frame,
+    uint8_t* slot,
+    uint8_t* scratch,
+    int itemsize,
+    int64_t in_h,
+    int64_t in_w,
+    int64_t out_h,
+    int64_t out_w,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
+    bool allow_simd
+) {
+    if (specs == nullptr || slot == nullptr || minv == nullptr || gains == nullptr || wtab == nullptr) {
+        throw std::invalid_argument("tiff ring: missing spec, slot, matrix, gain or weight data");
+    }
+    if (itemsize != 1 && itemsize != 2) {
+        throw std::invalid_argument("tiff ring: uint8 or uint16 RGB frames required");
+    }
+    if (in_h <= 0 || in_w <= 0 || out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("tiff ring: invalid image geometry");
+    }
+    const size_t frame_bytes = static_cast<size_t>(in_h) * static_cast<size_t>(in_w)
+        * 3u * static_cast<size_t>(itemsize);
+    const size_t slot_bytes = static_cast<size_t>(out_h) * static_cast<size_t>(out_w)
+        * 3u * static_cast<size_t>(itemsize);
+    const TiffFrameSpec& spec = specs[frame];
+
+    if (is_identity_warp_and_unit_gain(minv, gains, in_h, in_w, out_h, out_w)) {
+        read_uncompressed_rgb_tiff_into(spec, slot, slot_bytes, itemsize);
+        return;
+    }
+    if (scratch == nullptr) {
+        throw std::invalid_argument("tiff ring: missing producer scratch buffer");
+    }
+    read_uncompressed_rgb_tiff_into(spec, scratch, frame_bytes, itemsize);
+
+    ArrayView src{};
+    src.data = scratch;
+    src.shape[0] = in_h;
+    src.shape[1] = in_w;
+    src.shape[2] = 3;
+    src.stride[0] = in_w * 3;
+    src.stride[1] = 3;
+    src.stride[2] = 1;
+    src.ndim = 3;
+    src.itemsize = itemsize;
+    src.is_signed = false;
+    src.is_float = false;
+
+    ArrayView dst{};
+    dst.data = slot;
+    dst.shape[0] = out_h;
+    dst.shape[1] = out_w;
+    dst.shape[2] = 3;
+    dst.stride[0] = out_w * 3;
+    dst.stride[1] = 3;
+    dst.stride[2] = 1;
+    dst.ndim = 3;
+    dst.itemsize = itemsize;
+    dst.is_signed = false;
+    dst.is_float = false;
+
+    of_lanczos4_warp_rows_cpp(
+        src, dst, minv, wtab, 0, out_h, allow_simd, nullptr, 0, gains);
 }
 
 }  // namespace openfocus

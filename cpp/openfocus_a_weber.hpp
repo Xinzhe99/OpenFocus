@@ -2,6 +2,8 @@
 
 #include <nanobind/nanobind.h>
 
+#include "async_pipeline.hpp"
+
 #include <cstddef>
 #include <cstdint>
 
@@ -17,6 +19,27 @@ struct OpenFocusARingSummary {
 
 OpenFocusARingSummary of_fuse_openfocus_a_ring_cpp(
     const uint8_t* frames,
+    int itemsize,
+    size_t num_frames,
+    int64_t height,
+    int64_t width,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
+    uint8_t* output,
+    int64_t out_h,
+    int64_t out_w,
+    int radius,
+    double blend_smoothing,
+    size_t num_slots,
+    int producer_workers,
+    int fuse_threads,
+    bool allow_simd,
+    int64_t cancel_at
+);
+
+OpenFocusARingSummary of_fuse_openfocus_a_tiff_ring_cpp(
+    const TiffFrameSpec* specs,
     int itemsize,
     size_t num_frames,
     int64_t height,

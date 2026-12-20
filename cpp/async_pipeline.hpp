@@ -8,6 +8,7 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -28,6 +29,18 @@ struct RingWarpGainSummary {
     bool order_ok = false;
     bool checksum_ok = false;
     bool cancelled = false;
+};
+
+// Descriptor for one uncompressed RGB frame stored in a TIFF file. The path is
+// UTF-8 so producers can open it portably on Windows, Linux and macOS. The
+// ``big_endian`` flag describes the byte order of uint16 samples in the file;
+// ``swap_rb`` swaps the red and blue channels in place after reading.
+struct TiffFrameSpec {
+    std::string path;
+    uint64_t data_offset = 0;
+    uint64_t data_bytes = 0;
+    bool big_endian = false;
+    bool swap_rb = false;
 };
 
 // Fixed-capacity, 64-byte-aligned byte ring for ordered multi-producer,
@@ -81,6 +94,33 @@ private:
     std::exception_ptr error_{};
 };
 
+// Fixed-size 64-byte-aligned scratch buffers, one per producer worker. The
+// buffers are allocated once before the ring pipeline starts and reused for
+// every frame that needs a raw decode buffer before warping.
+class WorkerScratchBuffers {
+public:
+    WorkerScratchBuffers(size_t num_buffers, size_t bytes_per_buffer);
+    ~WorkerScratchBuffers();
+
+    WorkerScratchBuffers(const WorkerScratchBuffers&) = delete;
+    WorkerScratchBuffers& operator=(const WorkerScratchBuffers&) = delete;
+    WorkerScratchBuffers(WorkerScratchBuffers&&) = delete;
+    WorkerScratchBuffers& operator=(WorkerScratchBuffers&&) = delete;
+
+    size_t num_buffers() const noexcept { return num_buffers_; }
+    size_t bytes_per_buffer() const noexcept { return bytes_per_buffer_; }
+    size_t total_allocated_bytes() const noexcept {
+        return num_buffers_ * bytes_per_buffer_;
+    }
+    uint8_t* data(size_t worker);
+    const uint8_t* data(size_t worker) const;
+
+private:
+    size_t num_buffers_;
+    size_t bytes_per_buffer_;
+    std::vector<uint8_t*> buffers_;
+};
+
 // Ordered multi-producer -> single-consumer pipeline over an existing ring.
 // Producers pull frame indices from an atomic counter and write into the
 // pre-allocated slot for that frame; the calling thread consumes frames in
@@ -88,7 +128,7 @@ private:
 // Returns true when every frame was consumed, false when cancelled. The first
 // exception from any callback is rethrown after all workers are joined.
 template <typename ProduceFn, typename ConsumeFn, typename CancelFn>
-inline bool run_ordered_ring_pipeline(
+inline bool run_ordered_ring_pipeline_with_worker(
     FrameRingBuffer& ring,
     size_t total_frames,
     int num_workers,
@@ -123,7 +163,7 @@ inline bool run_ordered_ring_pipeline(
 
         try {
             for (int worker = 0; worker < workers; ++worker) {
-                threads.emplace_back([&]() {
+                threads.emplace_back([&, worker]() {
                     try {
                         for (;;) {
                             if (ring.is_cancelled() || ring.has_error()) {
@@ -141,7 +181,9 @@ inline bool run_ordered_ring_pipeline(
                             if (slot < 0) {
                                 break;
                             }
-                            produce_fn(frame, ring.slot_data(static_cast<size_t>(slot)), ring.slot_bytes());
+                            produce_fn(frame,
+                                       ring.slot_data(static_cast<size_t>(slot)),
+                                       ring.slot_bytes(), worker);
                             if (ring.is_cancelled() || ring.has_error()) {
                                 break;
                             }
@@ -196,6 +238,22 @@ inline bool run_ordered_ring_pipeline(
 
 template <typename ProduceFn, typename ConsumeFn, typename CancelFn>
 inline bool run_ordered_ring_pipeline(
+    FrameRingBuffer& ring,
+    size_t total_frames,
+    int num_workers,
+    ProduceFn&& produce_fn,
+    ConsumeFn&& consume_fn,
+    CancelFn&& cancel_fn
+) {
+    auto wrapped = [&](size_t frame, uint8_t* data, size_t bytes, int) {
+        produce_fn(frame, data, bytes);
+    };
+    return run_ordered_ring_pipeline_with_worker(
+        ring, total_frames, num_workers, wrapped, consume_fn, cancel_fn);
+}
+
+template <typename ProduceFn, typename ConsumeFn, typename CancelFn>
+inline bool run_ordered_ring_pipeline(
     size_t total_frames,
     size_t num_slots,
     size_t slot_bytes,
@@ -237,6 +295,48 @@ RingWarpGainSummary of_ring_warp_gain_reduce_cpp(
     int num_workers,
     bool allow_simd,
     int64_t cancel_at
+);
+
+// Reads one uncompressed RGB TIFF frame directly from ``spec.data_offset`` into
+// ``dst`` and applies the requested uint16 byte swap and RGB<->BGR swap in
+// place with zero temporary allocation. Throws std::runtime_error on any I/O,
+// offset, byte-count or short-read failure.
+void read_uncompressed_rgb_tiff_into(
+    const TiffFrameSpec& spec,
+    uint8_t* dst,
+    size_t expected_bytes,
+    int itemsize
+);
+
+// Exact identity 3x3 inverse warp, unit BGR gains and matching input/output
+// dimensions allow a frame to bypass the Lanczos warp completely.
+bool is_identity_warp_and_unit_gain(
+    const double* minv,
+    const float* gains,
+    int64_t in_h,
+    int64_t in_w,
+    int64_t out_h,
+    int64_t out_w
+);
+
+// Shared disk-streaming TIFF producer used by both the OpenFocus C and A ring
+// fusers. Identity-warp/unit-gain frames are read straight into the ring slot;
+// all other frames use the worker's reusable raw buffer and Lanczos warp into
+// the ring slot.
+void produce_tiff_frame_into_slot(
+    const TiffFrameSpec* specs,
+    size_t frame,
+    uint8_t* slot,
+    uint8_t* scratch,
+    int itemsize,
+    int64_t in_h,
+    int64_t in_w,
+    int64_t out_h,
+    int64_t out_w,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
+    bool allow_simd
 );
 
 }  // namespace openfocus
