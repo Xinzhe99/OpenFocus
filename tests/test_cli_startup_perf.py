@@ -49,3 +49,29 @@ def test_version_command_exits_zero_without_heavy_imports():
     heavy = result.stderr.strip()
     assert not heavy, f"openfocus --version loaded heavy modules: {heavy}"
     assert result.stdout.strip() == app_display_version(), result.stdout
+
+
+def test_help_command_and_cli_spec_load_no_heavy_modules():
+    script = (
+        "import sys\n"
+        "from core._cli.spec import build_parser\n"
+        "build_parser()\n"
+        f"print(','.join(sorted(n for n in ({_HEAVY},) if n in sys.modules)))\n"
+    )
+    result = _run_subprocess(script)
+    assert result.returncode == 0, f"build_parser() failed:\n{result.stderr}"
+    heavy = result.stdout.strip()
+    assert not heavy, f"core._cli.spec loaded heavy modules: {heavy}"
+
+    help_script = (
+        "import sys\n"
+        "from core.cli import run_cli\n"
+        "code = run_cli(['--help'])\n"
+        f"print(','.join(sorted(n for n in ({_HEAVY},) if n in sys.modules)), file=sys.stderr)\n"
+        "sys.exit(code)\n"
+    )
+    help_result = _run_subprocess(help_script)
+    assert help_result.returncode == 0, f"openfocus --help failed:\n{help_result.stderr}"
+    help_heavy = help_result.stderr.strip()
+    assert not help_heavy, f"openfocus --help loaded heavy modules: {help_heavy}"
+    assert "usage:" in help_result.stdout.lower()

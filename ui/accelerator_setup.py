@@ -15,6 +15,7 @@ from utils.settings_store import get_settings
 from utils.ui_utils import size_dialog_to_content
 
 _PRIORITY_OPTIONS = (('ai_pack_source_auto', None), ('ai_pack_source_mirrors', True), ('ai_pack_source_official', False))
+_ORPHAN_THREADS: list = []
 
 
 class _PackJob(QThread):
@@ -263,8 +264,31 @@ class AcceleratorBanner(InlineBanner):
     def shutdown_running(self):
         if self.job is None:
             return False
-        self.job.requestInterruption()
-        return True
+        if self.job.install:
+            self.job.requestInterruption()
+            return True
+        job, self.job = self.job, None
+        for sig, slot in ((job.progress, self._update_progress), (job.finished, self._finished)):
+            try:
+                sig.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
+        job.requestInterruption()
+        job.setParent(None)
+        if job.isRunning():
+            _ORPHAN_THREADS.append(job)
+
+            def _release(thread=job):
+                try:
+                    _ORPHAN_THREADS.remove(thread)
+                except ValueError:
+                    pass
+                thread.deleteLater()
+
+            job.finished.connect(_release)
+        else:
+            job.deleteLater()
+        return False
 
     def retranslate(self):
         self.action_button.setText(trans.t('ai_pack_title'))

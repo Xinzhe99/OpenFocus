@@ -4,10 +4,8 @@ from contextlib import contextmanager
 import datetime
 import faulthandler
 import hashlib
-from importlib import metadata
 import os
 from pathlib import Path
-import platform
 import re
 import stat
 import sys
@@ -118,6 +116,8 @@ def _prune_fallback_crashes(directory):
 
 def system_facts() -> dict:
     """Collect versions without importing optional GUI/ML packages."""
+    from importlib import metadata
+    import platform
     from utils import memory
     from utils.platform_utils import cached_compute_gpu
     gpu = cached_compute_gpu()

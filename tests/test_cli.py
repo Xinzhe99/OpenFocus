@@ -40,7 +40,7 @@ def test_cli_ignores_inherited_data_and_log_overrides(tmp_path, monkeypatch):
     env = sandbox_env(tmp_path / "child", {
         "OPENFOCUS_DATA_DIR": str(outside), "OPENFOCUS_LOG_DIR": str(outside),
     })
-    result = subprocess.run([sys.executable, MAIN, "--help"], cwd=PROJECT_ROOT,
+    result = subprocess.run([sys.executable, MAIN, "fuse", "--help"], cwd=PROJECT_ROOT,
                             env=env, capture_output=True, text=True, timeout=300)
     assert result.returncode == 0, result.stderr
     assert sentinel.read_bytes() == b"unchanged user data\n"

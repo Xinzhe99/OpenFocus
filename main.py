@@ -71,6 +71,10 @@ if __name__ == "__main__":
     if sys.argv[1:] in (['--version'], ['-V']):
         sys.stdout.write(app_display_version() + "\n")
         sys.exit(0)
+    if sys.argv[1:] in (['--help'], ['-h']):
+        from core._cli.spec import build_parser
+        build_parser().print_help()
+        sys.exit(0)
     import multiprocessing
     multiprocessing.freeze_support()
     if sys.platform == "win32" and "--shell-server" in sys.argv[1:]:
@@ -608,8 +612,12 @@ def _apply_application_appearance(theme, points):
     set_current_theme(theme, font_size=points)
     if (app := QApplication.instance()) is not None:
         app.setPalette(app.style().standardPalette())
-        font = QFont()
-        font.setFamilies(list(get_ui_font_families()))
+        if sys.platform == 'win32' and get_ui_font_families() == ('Segoe UI', 'Microsoft YaHei', 'Arial'):
+            # QSS sets the fallback stack; setFamilies() triggers a DirectWrite DB stall on Windows Qt6.
+            font = QFont(app.font())
+        else:
+            font = QFont()
+            font.setFamilies(list(get_ui_font_families()))
         font.setPointSize(points)
         app.setFont(font)
         app.setStyleSheet(_apply_font_family(
@@ -745,8 +753,9 @@ class OpenFocus(QMainWindow):
         self.transform_manager = _resolve_lazy('TransformManager')(self)
         from utils.usage_analytics import UsageAnalytics
         self.usage_analytics = UsageAnalytics(self)
-        QTimer.singleShot(0, self.usage_analytics.start)
-        QTimer.singleShot(0, self.usage_analytics.start_heartbeat)
+        analytics_ref = weakref.ref(self.usage_analytics)
+        QTimer.singleShot(1500, lambda: (a := analytics_ref()) is not None and not sip.isdeleted(a) and a.start())
+        QTimer.singleShot(2000, lambda: (a := analytics_ref()) is not None and not sip.isdeleted(a) and a.start_heartbeat())
         self._feature_telemetry_timer = QTimer(self)
         self._feature_telemetry_timer.setInterval(60_000)
         self._feature_telemetry_timer.timeout.connect(self._flush_pending_feature_telemetry)
@@ -1329,6 +1338,7 @@ class OpenFocus(QMainWindow):
 
     def reset_to_default(self):
         with self._restore_scope():
+            self.exposure_reference_index = None
             self.set_fusion_method(FUSION_DEFAULT)
             self.set_alignment_method(ALIGN_DEFAULT)
             self._preferred_fusion_method, self._preferred_alignment_method = FUSION_DEFAULT, ALIGN_DEFAULT
@@ -1339,6 +1349,7 @@ class OpenFocus(QMainWindow):
             self.sharpen_strength, self.defect_mask_path, self.sensor_denoise = DEFAULT_SHARPEN_STRENGTH, "", False
             self.reset_parameter_memories()
             self.base_frame_correct = False
+            self.source_manager.refresh_exposure_reference_badge()
             self.refresh_algorithm_parameters()
             self.refresh_registration_parameters()
         self._mark_project_dirty()
@@ -1348,9 +1359,6 @@ class OpenFocus(QMainWindow):
         if hasattr(self, 'stack_images') and not self.stack_images:
             self.lbl_source_img.setText(trans.t('drag_hint'))
             self.lbl_source_img.setFont(QFont(get_default_font(), 16))
-
-    
-
 
     def _configure_fusion_method_availability(self) -> None:
         self._stackmff_available = bool(_resolve_lazy('is_ai_fusion_available')())
@@ -3630,7 +3638,6 @@ class OpenFocus(QMainWindow):
         self.lbl_wipe_left_index.setText(left_title)
         self.lbl_wipe_right_index.setText(right_title)
 
-    
     def open_folder_dialog(self):
         self.source_manager.prompt_and_load_stack()
 
@@ -4492,15 +4499,16 @@ class OpenFocus(QMainWindow):
         from ui.image_panels import apply_panel_theme
         from ui.styles import help_button_style
         from widgets.stepper import StepperSpinBox
-        from dialogs._community_layout import apply_community_theme
         for panel in getattr(self, "_panel_widgets", []):
             try:
                 apply_panel_theme(panel, theme)
             except RuntimeError:
                 pass
         self._refresh_status_sponsor()
-        for dialog in self.findChildren(QDialog, 'communityDialog'):
-            apply_community_theme(dialog)
+        if community_dialogs := self.findChildren(QDialog, 'communityDialog'):
+            from dialogs._community_layout import apply_community_theme
+            for dialog in community_dialogs:
+                apply_community_theme(dialog)
         for dialog in self.findChildren(QDialog, 'renderSubstacksDialog'):
             if hasattr(dialog, 'apply_theme'):
                 dialog.apply_theme(theme)
@@ -5091,8 +5099,8 @@ class OpenFocus(QMainWindow):
         self.usage_analytics.shutdown(telemetry_timeout=0.0)
 
         try:
-            self.persist_settings()
             save_window_layout(self)
+            self.persist_settings()
         except Exception:
             get_logger(__name__).exception("Unable to persist settings during shutdown")
 
@@ -5125,11 +5133,13 @@ class OpenFocus(QMainWindow):
         app = QApplication.instance()
         had_tray = isinstance(app, OpenFocusApplication) and app.close_tray_icon()
         log_action("shutdown.completed", elapsed_ms=round((perf_counter() - shutdown_started) * 1000, 3))
-        try:
-            from ui.shutdown_reports import start_shutdown_reports
-            start_shutdown_reports(self)
-        except Exception:
-            get_logger(__name__).exception('Could not start error reporting')
+        from utils.app_paths import user_data_dir
+        if (user_data_dir() / 'reports' / 'reports.json').exists():
+            try:
+                from ui.shutdown_reports import start_shutdown_reports
+                start_shutdown_reports(self)
+            except Exception:
+                get_logger(__name__).exception('Could not start error reporting')
         for dialog in opened_dialogs('account', 'AccountDialog'):
             dialog.reject()
         if getattr(self, '_context_help_manager', None) is not None:
@@ -5560,8 +5570,11 @@ if __name__ == "__main__":
         app.queue_import(_shell_paths, explorer=True, request_path=_shell_request)
 
     window.show()
-    QTimer.singleShot(0, window._client_governance.start)
-    QTimer.singleShot(0, window.accelerator_banner.open_settings if _ai_runtime_flag else window.accelerator_banner.check_at_startup)
+    QTimer.singleShot(2200, lambda: not _window_unavailable(window) and window._client_governance.start())
+    if _ai_runtime_flag:
+        QTimer.singleShot(0, window.accelerator_banner.open_settings)
+    else:
+        QTimer.singleShot(2000, lambda: not _window_unavailable(window) and window.accelerator_banner.check_at_startup())
     try:
         from ui.crash_report import offer_previous_crash
         offer_previous_crash(window)

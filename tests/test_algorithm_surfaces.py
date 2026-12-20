@@ -322,7 +322,12 @@ def test_exposure_defaults_on_preserves_choice_and_reset(algorithm_host):
     host.chk_sharpen_output.setChecked(True)
     host.lbl_source_img = SimpleNamespace(reset_view=lambda: None)
     host.lbl_result_img = SimpleNamespace(reset_view=lambda: None)
+    badge_refreshes = []
+    host.exposure_reference_index = 2
+    host.source_manager = SimpleNamespace(refresh_exposure_reference_badge=lambda: badge_refreshes.append(host.exposure_reference_index))
     OpenFocus.reset_to_default(host)
+    assert host.exposure_reference_index is None
+    assert badge_refreshes and all(v is None for v in badge_refreshes)
     assert host.current_fusion_method() == "openfocus_b"
     assert host.current_alignment_method() == "openfocus"
     assert host.chk_exposure_match.isChecked()

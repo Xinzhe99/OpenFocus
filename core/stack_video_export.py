@@ -40,10 +40,10 @@ VIDEO_LOOPS_MAX = 99
 VIDEO_STRIDE_MAX = 100000
 VIDEO_BITRATE_MAX = 1000000
 
-QUALITY_PRESETS: tuple[str, ...] = ("high", "balanced", "compact")
-PLAYBACK_MODES: tuple[str, ...] = ("forward", "ping_pong", "reverse")
+from core._video_constants import (
+    PLAYBACK_MODES, QUALITY_PRESETS, RESOLUTION_ORDER as RESOLUTION_ORDER, VIDEO_FORMAT_ORDER,
+)
 RESOLUTION_PRESETS: dict[str, int] = {"original": 0, "4k": 3840, "1080p": 1920, "720p": 1280}
-RESOLUTION_ORDER: tuple[str, ...] = ("original", "4k", "1080p", "720p")
 
 from constants import JPEG_EXTS as _JPEG_EXTS
 
@@ -99,7 +99,6 @@ VIDEO_FORMAT_SPECS: dict[str, VideoFormatSpec] = {
     "webm": _fmt_spec("webm", "WebM Video", ("VP90", "VP80"),
                       quality_values={"high": 24, "balanced": 31, "compact": 38}),
 }
-VIDEO_FORMAT_ORDER: tuple[str, ...] = ("mp4", "mov", "mkv", "avi", "webm")
 _CONTAINER_CODECS = {
     "mp4": ("h264", "hevc", "h264_lossless"),
     "mov": ("h264", "hevc", "h264_lossless", "prores"),

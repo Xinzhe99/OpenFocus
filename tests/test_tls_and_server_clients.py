@@ -519,3 +519,47 @@ def test_account_tls_error_preserves_reason_and_maps_friendly_message(monkeypatc
     assert exc_info.value.reason == "tls"
     assert not account_client._retryable_login_request(exc_info.value)
     assert AccountDialog._error_text(exc_info.value) == trans.t("account_tls_error")
+
+
+def test_create_ssl_context_builds_once_under_concurrent_calls(monkeypatch):
+    import threading
+    import time
+
+    tls.clear_ssl_context_cache()
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
+
+    builds = 0
+    sentinel = object()
+    barrier = threading.Barrier(4)
+
+    def slow_build():
+        nonlocal builds
+        builds += 1
+        time.sleep(0.05)
+        return sentinel
+
+    monkeypatch.setattr(tls, "_build_ssl_context", slow_build)
+    results = []
+    errors = []
+
+    def worker():
+        try:
+            barrier.wait(timeout=2.0)
+            results.append(tls.create_ssl_context())
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker) for _ in range(4)]
+    try:
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+    finally:
+        tls.clear_ssl_context_cache()
+    assert not errors
+    assert builds == 1
+    assert len(results) == 4 and all(item is sentinel for item in results)

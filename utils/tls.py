@@ -49,6 +49,17 @@ def clear_ssl_context_cache() -> None:
         _SSL_CONTEXT_CACHE.clear()
 
 
+def _build_ssl_context() -> ssl.SSLContext:
+    ctx = ssl.create_default_context()
+    if not _has_explicit_env_ca() and (bundle := ca_bundle_path()):
+        try:
+            ctx.load_verify_locations(cafile=bundle)
+        except (OSError, ssl.SSLError):
+            if ctx.cert_store_stats().get("x509_ca", 0) == 0:
+                raise
+    return ctx
+
+
 def create_ssl_context() -> ssl.SSLContext:
     """Build (or reuse cached) default TLS context backed by bundled CA roots."""
     use_cache = ssl.create_default_context is _ORIG_CREATE_DEFAULT_CONTEXT
@@ -58,19 +69,12 @@ def create_ssl_context() -> ssl.SSLContext:
         with _SSL_CONTEXT_LOCK:
             if (cached := _SSL_CONTEXT_CACHE.get(env_key)) is not None:
                 return cached
-    ctx = ssl.create_default_context()
-    if not _has_explicit_env_ca() and (bundle := ca_bundle_path()):
-        try:
-            ctx.load_verify_locations(cafile=bundle)
-        except (OSError, ssl.SSLError):
-            if ctx.cert_store_stats().get("x509_ca", 0) == 0:
-                raise
-    if use_cache:
-        with _SSL_CONTEXT_LOCK:
+            ctx = _build_ssl_context()
             if len(_SSL_CONTEXT_CACHE) >= 16:
                 _SSL_CONTEXT_CACHE.clear()
             _SSL_CONTEXT_CACHE[env_key] = ctx
-    return ctx
+            return ctx
+    return _build_ssl_context()
 
 
 def _is_supported_http_proxy(value: str) -> bool:
