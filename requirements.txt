@@ -1,7 +1,7 @@
 # OpenFocus runtime dependencies (Python 3.10+)
 # PyQt6 provides the Linux GUI. The regular Linux OpenCV wheel bundles Qt 5.
 opencv-python-headless; sys_platform == 'linux'
-opencv-python<5.1; sys_platform == 'darwin' and platform_machine == 'x86_64'
+opencv-python<5; sys_platform == 'darwin' and platform_machine == 'x86_64'
 opencv-python; sys_platform != 'linux' and (sys_platform != 'darwin' or platform_machine != 'x86_64')
 pyqt6
 numpy
