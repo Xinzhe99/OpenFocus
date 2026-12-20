@@ -406,7 +406,11 @@ def ram_ceiling(snapshot: ResourceSnapshot) -> int:
     return _apply_budget_cap(_detected_ram_ceiling(snapshot), 'maximum_ram')
 
 def _desktop_reserve(snapshot: ResourceSnapshot) -> int:
-    return max(RESERVE_BYTES, min(int(RESERVE_RATIO * snapshot.total_ram), RESERVE_CAP_BYTES)) if snapshot.ram_known else 0
+    """Desktop reserve, never more than half the free RAM (issue 808)."""
+    if not snapshot.ram_known:
+        return 0
+    reserve = max(RESERVE_BYTES, min(int(RESERVE_RATIO * snapshot.total_ram), RESERVE_CAP_BYTES))
+    return min(reserve, max(0, int(snapshot.available_ram // 2)))
 
 def _detected_ram_ceiling(snapshot: ResourceSnapshot) -> int:
     if not snapshot.ram_known:

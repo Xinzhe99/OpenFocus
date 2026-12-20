@@ -42,6 +42,48 @@ def test_cached_status_probes_survives_partial_module(monkeypatch):
     assert callable(short_name)
 
 
+def test_cached_device_probes_survive_partial_module(monkeypatch):
+    import sys
+    import types
+    from core._startup_probes import cached_device_probes
+
+    monkeypatch.setitem(sys.modules, 'core.multi_focus_fusion', types.ModuleType('core.multi_focus_fusion'))
+    neural_kind, gpu_avail = cached_device_probes()
+    assert neural_kind() is None and gpu_avail() is None
+
+
+def test_startup_probes_survive_partially_initialized_modules(monkeypatch):
+    """Issue 807: probe threads run while core.multi_focus_fusion and
+    fusion_methods.neural_runtime are still mid-import; no probe may raise AttributeError."""
+    import sys
+    import types
+    from core import _startup_probes as probes
+
+    mff = types.ModuleType('core.multi_focus_fusion')
+    neural = types.ModuleType('fusion_methods.neural_runtime')
+    neural.prefer_v4_device = staticmethod(lambda kind: kind)  # one of six status helpers
+    monkeypatch.setitem(sys.modules, 'core.multi_focus_fusion', mff)
+    monkeypatch.setitem(sys.modules, 'fusion_methods.neural_runtime', neural)
+    specs = []
+    monkeypatch.setattr(probes.importlib.util, 'find_spec', lambda name: specs.append(name) or object())
+
+    # Partially initialized multi_focus_fusion: the availability probe falls through to find_spec.
+    assert probes.fast_ai_fusion_available() is True and specs == ['onnxruntime']
+    mff.is_ai_fusion_available = lambda: 1
+    assert probes.fast_ai_fusion_available() is True and specs == ['onnxruntime']
+    mff.is_ai_fusion_available = 5  # attribute bound but not callable yet
+    assert probes.fast_ai_fusion_available() is True and specs == ['onnxruntime', 'onnxruntime']
+    mff.is_ai_fusion_available = lambda: False
+    assert probes.fast_ai_fusion_available() is False
+
+    # Partially initialized neural_runtime: the status timer keeps the idle stub.
+    assert probes.cached_status_probes()[4] is probes._IdleNeuralRuntime
+    for name in ('unadmitted_accelerator', 'admitted_kind', 'is_accelerator', 'display_name',
+                 'device_diagnostics'):
+        setattr(neural, name, staticmethod(lambda *a, **k: None))
+    assert probes.cached_status_probes()[4] is neural
+
+
 def test_fusion_progress_rounding_and_nonzero_floor():
     from core.workers import RenderWorker
 

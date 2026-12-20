@@ -122,9 +122,14 @@ def test_cpu_affinity_ram_probe_and_no_topology_query(monkeypatch):
             policy.cpu_capacity(limited, policy.PREFERENCE_BALANCED),
             policy.cpu_capacity(limited, policy.PREFERENCE_RESPONSIVE)) == (2, 1, 1)
 
-    available = iter((8 * GiB, 0, policy.RESERVE_BYTES // 2))
+    admissions = iter(((8 * GiB, None), (0, None), (512 * MiB, 0)))
+
+    def _admission():
+        available_ram, commit = next(admissions)
+        return (available_ram, 16 * GiB, commit, None)
+
     with monkeypatch.context() as probe:
-        probe.setattr(memory, "admission_memory_bytes", lambda: (next(available), 16 * GiB, None, None))
+        probe.setattr(memory, "admission_memory_bytes", _admission)
         probe.setattr(memory, "process_rss_bytes", lambda: GiB)
         probe.setattr(policy, "cpu_limits", lambda: pytest.fail("CPU topology queried for RAM admission"))
         assert policy.require_memory(64 * MiB) >= 64 * MiB
@@ -197,7 +202,7 @@ def test_plan_execution_reserves_overrides_and_working_sets():
     native = policy.plan_execution(_workload(parallel_layer="native"), _snapshot(), user_threads=3, user_batch=8)
     assert (native.workers, native.native_threads) == (1, 3)
 
-    for snap in (policy.ResourceSnapshot(), _snapshot(available_ram=GiB, total_ram=4 * GiB)):
+    for snap in (policy.ResourceSnapshot(), _snapshot(available_ram=GiB, total_ram=4 * GiB, commit_headroom=0)):
         with pytest.raises(policy.ResourceLimitError):
             policy.plan_execution(_workload(), snap, ram_budget_override=100 * GiB)
         with pytest.raises(policy.ResourceLimitError):
@@ -209,8 +214,8 @@ def test_plan_execution_reserves_overrides_and_working_sets():
         policy.plan_execution(_workload(fixed_bytes=GiB), small_snap, ram_budget_override=100 * GiB)
 
     res_snap = _snapshot(available_ram=GiB + GiB // 4, total_ram=2 * GiB)
-    assert policy.ram_budget(res_snap) == GiB // 4
-    assert policy.ram_budget(replace(res_snap, process_rss=GiB)) == GiB // 4
+    assert policy.ram_budget(res_snap) == int(0.45 * (GiB + GiB // 4))
+    assert policy.ram_budget(replace(res_snap, process_rss=GiB)) == int(0.45 * (GiB + GiB // 4))
     big_snap = _snapshot(available_ram=11 * GiB, total_ram=64 * GiB)
     assert policy.ram_budget(big_snap) == int(0.45 * 11 * GiB)
     assert policy.ram_budget(replace(big_snap, available_ram=5 * GiB)) == int(0.45 * 5 * GiB)
@@ -285,8 +290,9 @@ def test_process_budget_envelopes_and_nesting(monkeypatch):
     assert (consumed.comfortable_ram, consumed.maximum_ram) == (policy.ram_budget(smaller), policy.ram_ceiling(smaller))
     assert consumed.comfortable_ram < looser.comfortable_ram
     assert consumed.frame_ram == min(policy.FRAME_RAM_BUDGET_BYTES, consumed.comfortable_ram // 2)
-    _probe(monkeypatch, GiB)
-    assert policy.make_process_budget(snapshot=snapshot) == policy.ProcessBudget(0, 0, 0)
+    _probe(monkeypatch, 512 * MiB)
+    assert policy.make_process_budget(snapshot=snapshot) == policy.ProcessBudget(
+        int(0.45 * 512 * MiB), 256 * MiB, int(0.45 * 512 * MiB) // 2)
     monkeypatch.setattr(policy, "probe_memory", policy.ResourceSnapshot)
     assert policy.make_process_budget(snapshot=snapshot) == looser
 
@@ -337,7 +343,7 @@ def test_process_budget_envelopes_and_nesting(monkeypatch):
 
     with policy.process_budget(policy.ProcessBudget(comfortable_ram=GiB, maximum_ram=2 * GiB, frame_ram=192 * MiB)):
         assert policy.frame_ram_budget(snapshot) == 192 * MiB
-        assert policy.frame_ram_budget(replace(snapshot, available_ram=GiB + GiB // 4, total_ram=2 * GiB)) == GiB // 8
+        assert policy.frame_ram_budget(replace(snapshot, available_ram=512 * MiB, total_ram=2 * GiB)) == int(0.45 * 512 * MiB) // 2
 
     for bad in ({"comfortable_ram": -1}, {"maximum_ram": -1}, {"frame_ram": -1}, {"comfortable_ram": 2, "maximum_ram": 1}):
         with pytest.raises(ValueError):
@@ -554,7 +560,7 @@ def test_gpu_vram_probes_and_neural_tile_admission(monkeypatch):
     tile_snap = _snapshot(total_ram=4 * GiB, available_ram=GiB + 2 * MiB)
     args = (2, 64, 64, 3, 64, "CPU", lambda *_a: 0)
     assert policy.plan_neural_tiles(*args, snapshot=tile_snap)[0] == 64
-    for decode, cache in ((2 * MiB, 0), (0, 2 * MiB), (MiB, MiB)):
+    for decode, cache in ((600 * MiB, 0), (0, 600 * MiB), (MiB, 600 * MiB)):
         with pytest.raises(policy.ResourceLimitError):
             policy.plan_neural_tiles(*args, source_resolution_bytes=decode, source_cache_bytes=cache, snapshot=tile_snap)
 
@@ -567,7 +573,7 @@ def test_gpu_vram_probes_and_neural_tile_admission(monkeypatch):
                                    source_resolution_bytes=MiB, source_cache_bytes=224 * 1024)[0] == 64
     with pytest.raises(policy.ResourceLimitError):
         policy.plan_neural_tiles(*args, snapshot=tile_snap, directory=True,
-                                 source_resolution_bytes=MiB + 64 * 1024, source_cache_bytes=224 * 1024)
+                                 source_resolution_bytes=600 * MiB, source_cache_bytes=224 * 1024)
 
 
 def test_unknown_device_memory_never_becomes_a_zero_budget_approval(monkeypatch):
@@ -638,21 +644,23 @@ def test_memory_limit_messages_explanations_and_localization(monkeypatch):
     monkeypatch.setattr(trans, "current_lang", "en")
     total_ram, avail_ram, commit = int(15.67 * GiB), int(1.2 * GiB), int(5.8 * GiB)
     zero_snap = _snapshot(available_ram=avail_ram, total_ram=total_ram, commit_headroom=commit)
-    assert policy.ram_ceiling(zero_snap) == 0
+    # The 1.17 GiB ratio reserve is clamped to half the free RAM (issue 808), so a 1.2 GB
+    # machine keeps ~614 MB of ceiling instead of zero.
+    assert policy.ram_ceiling(zero_snap) == avail_ram - avail_ram // 2
     with pytest.raises(policy.ResourceLimitError) as caught:
-        policy.require_memory(8 * MiB, zero_snap)
+        policy.require_memory(800 * MiB, zero_snap)
     txt = str(caught.value)
-    assert all(tok in txt for tok in ("8 MB", "0 MB", "1.20 GB", "1.50 GB"))
+    assert all(tok in txt for tok in ("800 MB", "614 MB", "1.20 GB"))
     assert all(w in txt.lower() for w in ("reserve", "close other applications", "retry")) and "page file" not in txt.lower()
-    assert caught.value.admission == {"resource_status": "insufficient", "required_bytes": 8 * MiB,
+    assert caught.value.admission == {"resource_status": "insufficient", "required_bytes": 800 * MiB,
                                       "available_ram_bytes": avail_ram, "total_ram_bytes": total_ram,
-                                      "available_commit_bytes": commit, "ram_ceiling": 0}
+                                      "available_commit_bytes": commit, "ram_ceiling": avail_ram - avail_ram // 2}
 
     tight = _snapshot(available_ram=int(1.65 * GiB), total_ram=total_ram, commit_headroom=commit)
-    assert 0 < policy.ram_ceiling(tight) < 200 * MiB
+    assert 0 < policy.ram_ceiling(tight) < 900 * MiB
     with pytest.raises(policy.ResourceLimitError) as tight_c:
-        policy.require_memory(200 * MiB, tight)
-    assert all(tok in str(tight_c.value) for tok in ("200 MB", "154 MB", "1.65 GB", "1.50 GB"))
+        policy.require_memory(900 * MiB, tight)
+    assert all(tok in str(tight_c.value) for tok in ("900 MB", "845 MB", "1.65 GB"))
     assert "allocate 0 MB" not in str(tight_c.value) and "close other applications" in str(tight_c.value).lower()
 
     for snap, req, limit, req_words, forbidden_words in (
@@ -678,8 +686,8 @@ def test_memory_limit_messages_explanations_and_localization(monkeypatch):
         assert c.value.admission["resource_status"] == "unknown"
 
     scenarios = [
-        (8 * MiB, zero_snap, None, ("8 MB", "0 MB", "1.20 GB", "1.50 GB")),
-        (200 * MiB, tight, None, ("200 MB", "1.65 GB", "1.50 GB")),
+        (800 * MiB, zero_snap, None, ("800 MB", "614 MB", "1.20 GB")),
+        (900 * MiB, tight, None, ("900 MB", "845 MB", "1.65 GB")),
         (8 * MiB, _snapshot(available_ram=8 * GiB, total_ram=16 * GiB, commit_headroom=0), None, ("8 MB", "0 MB", "8.00 GB")),
         (8 * MiB, _snapshot(available_ram=8 * GiB, total_ram=16 * GiB, commit_headroom=8 * GiB, process_commit_headroom=0),
          None, ("8 MB", "0 MB", "8.00 GB")),
@@ -714,16 +722,18 @@ def test_memory_limit_messages_explanations_and_localization(monkeypatch):
     assert str(c.value) == english[0]
 
 
-@pytest.mark.parametrize("lang,expected_snippet", [("en", "reserves"), ("zh", "桌面预留")])
-def test_stack_import_surfaces_localized_zero_ceiling_explanation(qapp, tmp_path, monkeypatch, lang, expected_snippet):
+@pytest.mark.parametrize("lang,expected_snippet", [("en", "reserves"), ("zh", "为系统保留")])
+def test_stack_import_surfaces_localized_clamped_reserve_explanation(qapp, tmp_path, monkeypatch, lang, expected_snippet):
     from PIL import Image
     from core.image_loader import ImageStackLoader
     from core.workers import StackLoadWorker
 
     monkeypatch.setattr(trans, "current_lang", lang)
     img_path = tmp_path / "frame_001.png"
-    Image.new("RGB", (128, 128), color=(40, 80, 120)).save(img_path)
-    monkeypatch.setattr(memory, "admission_memory_bytes", lambda: (int(1.2 * GiB), int(15.67 * GiB), int(5.8 * GiB), None))
+    Image.new("RGB", (512, 512), color=(40, 80, 120)).save(img_path)
+    # 1 MiB free: the clamped reserve leaves a 512 KiB ceiling below the frame's preview
+    # decode working set, so the localized physical-limit message surfaces through the load.
+    monkeypatch.setattr(memory, "admission_memory_bytes", lambda: (1024 * 1024, int(15.67 * GiB), int(5.8 * GiB), None))
     monkeypatch.setattr(memory, "process_rss_bytes", lambda: 0)
 
     results = []
@@ -733,22 +743,22 @@ def test_stack_import_surfaces_localized_zero_ceiling_explanation(qapp, tmp_path
     assert len(results) == 1
     ok, msg, imgs, names = results[0]
     assert ok is False and imgs == [] and names == []
-    assert all(tok in msg for tok in ("0 MB", "1.20 GB", "1.50 GB"))
+    assert all(tok in msg for tok in ("1 MB", "< 1 MB"))
     assert expected_snippet in (msg.lower() if lang == "en" else msg)
 
 
 def test_issue679_case_replays_and_reserve_cap():
     # Production case 1 (report 08071f44): 17 GB machine, 3.18 GB free, 11.8 GB commit headroom.
     case1 = _snapshot(available_ram=3183878144, total_ram=16995635200, commit_headroom=11765768192)
-    assert policy.ram_ceiling(case1) == 3183878144 - 1536 * 1024 * 1024
+    assert policy.ram_ceiling(case1) == 3183878144 - 3183878144 // 2  # reserve clamped to half the free RAM
     assert policy.require_memory(1061344264, case1) == int(0.45 * 3183878144)
     # Production case 2 (report 8fe4a96e): 15.7 GB machine, 3.77 GB free.
     case2 = _snapshot(available_ram=3774939136, total_ram=16844877820)
     assert policy.ram_ceiling(case2) == 3774939136 - 1536 * 1024 * 1024
     assert policy.require_memory(1298143890, case2) == int(0.45 * 3774939136)
-    # A <=10 GiB machine keeps the old reserve: 0.15 * 8 GiB = 1.2 GiB stays under the cap.
+    # A <=10 GiB machine keeps the old 1.2 GiB ratio reserve, clamped to half the free RAM.
     low = _snapshot(available_ram=2 * GiB, total_ram=8 * GiB)
-    assert policy.ram_ceiling(low) == 2 * GiB - int(0.15 * 8 * GiB)
+    assert policy.ram_ceiling(low) == 2 * GiB - GiB
     # The 128 MiB cold-memory envelope still binds through the active process budget.
     big = _snapshot(available_ram=8 * GiB)
     with policy.process_budget(policy.ProcessBudget(comfortable_ram=128 * MiB, maximum_ram=128 * MiB,
@@ -757,6 +767,16 @@ def test_issue679_case_replays_and_reserve_cap():
         assert policy.require_memory(128 * MiB, big) == 128 * MiB
         with pytest.raises(policy.ResourceLimitError):
             policy.require_memory(128 * MiB + 1, big)
+
+
+def test_issue808_eight_gb_machine_with_1_2_gb_free_keeps_half_of_free_ram():
+    # Production case (issue 808): 8 GB machine, 1.27 GB free, 6.5 GB commit headroom.
+    # The old 1.17 GiB ratio reserve left a ~21 MB ceiling that rejected a 63 MiB stage;
+    # the desktop reserve now never exceeds half the free RAM.
+    snap = _snapshot(available_ram=1_273_741_312, total_ram=8_345_964_544, commit_headroom=6_491_709_440)
+    assert max(policy.RESERVE_BYTES, int(policy.RESERVE_RATIO * snap.total_ram)) > snap.available_ram // 2
+    assert policy.ram_ceiling(snap) == 1_273_741_312 - 1_273_741_312 // 2  # 636,870,656 ~ 636 MB
+    assert policy.require_memory(66_107_776, snap) == int(0.45 * 1_273_741_312)
 
 
 def test_issue679_admission_context_is_safe_and_additive():

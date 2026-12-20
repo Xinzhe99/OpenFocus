@@ -189,7 +189,8 @@ def test_reported_v3_memory_snapshots_keep_directml_at_a_smaller_tile():
     child = replace(before, available_ram=1_589_867_111 + policy.RESERVE_CAP_BYTES)
     args = (29, 3043, 4056, 3, 512, 'DIRECTML', estimate_inference_bytes)
     assert policy.plan_neural_tiles(*args, snapshot=before)[0] == 512
-    assert policy.ram_ceiling(child) == 1_589_867_111
+    # The reserve is clamped to half the free RAM (issue 808), which binds just under the cap here.
+    assert policy.ram_ceiling(child) == 1_600_239_924
     assert attention_inference_bytes(29, 512, 512, 3, 'CPU')[0] == 1_997_209_600
 
     pixels = 3043 * 4056
@@ -241,8 +242,10 @@ def _check_late_cpu_fallback(monkeypatch):
         ceiling = 7_000_000 if progress else (12 if len(maps) >= 3 else 128) * mib
         if kind == 'DIRECTML':
             phases.append(ceiling)
+        # available_ram is twice the ceiling so the issue-808 half-of-free-RAM clamp
+        # leaves exactly `ceiling` of detected headroom.
         return policy.ResourceSnapshot(
-            available_ram=1024 * mib + ceiling, total_ram=4 * 1024 * mib,
+            available_ram=2 * ceiling, total_ram=4 * 1024 * mib,
             device_kind=kind, free_vram=6 * 1024 * mib, total_vram=8 * 1024 * mib)
 
     ort = runtime._run_ort
@@ -327,7 +330,9 @@ def test_v3_refuses_an_unaffordable_minimum_before_cropping(monkeypatch):
     from core import source_frames
 
     mib = 1024**2
-    snapshot = policy.ResourceSnapshot(available_ram=1026 * mib, total_ram=4096 * mib)
+    # 12 MiB free: the clamped reserve leaves a 6 MiB ceiling, below the 64 px
+    # minimum tile's 7.4 MB working set.
+    snapshot = policy.ResourceSnapshot(available_ram=12 * mib, total_ram=4096 * mib)
     monkeypatch.setattr(policy, 'probe_resources', lambda *_: snapshot)
     monkeypatch.setattr(MultiFocusFusion, '_validate_ai_environment', lambda _: None)
     monkeypatch.setattr(source_frames, 'resolve_region', lambda *a, **k: pytest.fail('resolved a tile'))

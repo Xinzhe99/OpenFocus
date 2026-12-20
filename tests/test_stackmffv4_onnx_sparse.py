@@ -92,6 +92,45 @@ def test_sparse_gate_and_cancel():
                                   preview_probs=np.full((32, 64, 64), 0.5, np.float32))
 
 
+def test_sparse_preview_gate_resource_limit_falls_back_to_dense(monkeypatch):
+    """Issue 809: 29 frames at 1525x2033 on an 8 GB machine with 1.27 GB free plan the
+    minimum 64 px tile (retry_block=None); the 768 px preview gate then admits its own
+    full-stack forward, which does not fit, and the sparse path must fall back to dense
+    tiling instead of propagating ResourceLimitError."""
+    from core import resource_policy as policy
+    from core.multi_focus_fusion import MultiFocusFusion
+
+    height, width = 2033, 1525
+    frames = [np.zeros((height, width, 3), np.uint8) for _ in range(29)]
+    snap = policy.ResourceSnapshot(available_ram=1_273_741_312, total_ram=8_345_964_544,
+                                   physical_cores=8, logical_cpus=8, device_kind='CPU',
+                                   commit_headroom=100 * 1024 * 1024)
+    monkeypatch.setattr(policy, 'probe_memory', lambda: snap)
+    monkeypatch.setattr(policy, 'probe_resources', lambda *a, **k: snap)
+
+    planned = {}
+    original_plan = policy.plan_neural_tiles
+
+    def spy_plan(frame_count, *args, **kwargs):
+        block, plan = original_plan(frame_count, *args, **kwargs)
+        planned['block'] = block
+        return block, plan
+
+    monkeypatch.setattr(policy, 'plan_neural_tiles', spy_plan)
+    fusion = MultiFocusFusion(algorithm='stackmffv4', use_gpu=False, exposure_match=False,
+                              fusion_parameters={'mode': 'soft'})
+    dense_calls = []
+    monkeypatch.setattr(MultiFocusFusion, '_fuse_tiled_neural',
+                        lambda self, *a, **kw: dense_calls.append(kw) or np.zeros((height, width, 3), np.uint8))
+
+    fused = fusion._fuse_tiled_stackmffv4(frames, None, height, width, 3, 512, 0, mode='soft',
+                                          model_path='stackmff_v4_flash.onnx')
+
+    assert planned['block'] == 64  # minimum block -> retry_block=None
+    assert len(dense_calls) == 1
+    assert fused.shape[:2] == (height, width)
+
+
 @pytest.mark.skipif(not is_ai_fusion_available(), reason="ONNX Runtime not installed")
 def test_sparse_e2e_runs_k_frames_per_tile_and_remapping_focus(monkeypatch):
     from core import resource_policy as policy

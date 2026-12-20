@@ -9,7 +9,11 @@ def fast_ai_fusion_available() -> bool:
     """Return True if ONNX Runtime is importable without loading numpy/MFF."""
     module = sys.modules.get("core.multi_focus_fusion")
     if module is not None:
-        return bool(module.is_ai_fusion_available())
+        # The module may be mid-import (partially initialized); fall through to the
+        # find_spec probe instead of raising AttributeError.
+        fn = getattr(module, "is_ai_fusion_available", None)
+        if callable(fn):
+            return bool(fn())
     try:
         return importlib.util.find_spec("onnxruntime") is not None
     except (ImportError, ValueError):
@@ -19,9 +23,8 @@ def fast_ai_fusion_available() -> bool:
 def cached_device_probes():
     """Return ``(neural_device_kind, openfocus_gpu_available)`` without eager import."""
     module = sys.modules.get("core.multi_focus_fusion")
-    if module is not None:
-        return module.neural_device_kind, module.openfocus_gpu_available
-    return (lambda: None), (lambda: None)
+    _none = lambda: None
+    return getattr(module, "neural_device_kind", _none), getattr(module, "openfocus_gpu_available", _none)
 
 
 class _IdleNeuralRuntime:
@@ -66,10 +69,17 @@ def _short_render_device_name(report: str) -> str:
     return ' + '.join(names)
 
 
+_NEURAL_STATUS_METHODS = ('prefer_v4_device', 'unadmitted_accelerator', 'admitted_kind',
+                          'is_accelerator', 'display_name', 'device_diagnostics')
+
+
 def cached_status_probes():
     """Return status-bar device helpers without eagerly importing cv2/numpy/rawpy."""
     mff = sys.modules.get("core.multi_focus_fusion")
+    # A partially initialized neural_runtime lacks the status helpers; use the idle stub.
     nr = sys.modules.get("fusion_methods.neural_runtime")
+    if nr is not None and not all(hasattr(nr, name) for name in _NEURAL_STATUS_METHODS):
+        nr = None
     _none = lambda: None
     return (
         getattr(mff, "neural_device_kind", _none),
