@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -2924,7 +2925,7 @@ nb::dict of_fuse_openfocus_c_tiff_ring_impl_py(
     int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
     const nb::object& winner_obj, int64_t q0, int64_t t0, int64_t fc0,
-    int warp_threads
+    int warp_threads, nb::object on_frame_obj = nb::none()
 ) {
     const size_t num_frames = specs.size();
     if (itemsize != 1 && itemsize != 2) {
@@ -2948,6 +2949,14 @@ nb::dict of_fuse_openfocus_c_tiff_ring_impl_py(
         gains, num_frames, "openfocus_c tiff ring");
     ring_validate_weight_table(wtab, u8, "openfocus_c tiff ring");
 
+    std::function<bool(size_t)> on_frame_cb;
+    if (!on_frame_obj.is_none()) {
+        on_frame_cb = [&on_frame_obj](size_t done) -> bool {
+            nb::gil_scoped_acquire gil;
+            return nb::cast<bool>(on_frame_obj(done));
+        };
+    }
+
     openfocus::OpenFocusCRingSummary summary;
     {
         nb::gil_scoped_release release;
@@ -2956,7 +2965,8 @@ nb::dict of_fuse_openfocus_c_tiff_ring_impl_py(
             minv.data(), gains3.data(), wtab.data(),
             static_cast<uint8_t*>(output.data()), winner, out_h, out_w,
             smoothing, static_cast<size_t>(num_slots), producer_workers,
-            fuse_threads, allow_simd, cancel_at, q0, t0, fc0, warp_threads);
+            fuse_threads, allow_simd, cancel_at, q0, t0, fc0, warp_threads,
+            on_frame_cb);
     }
     return ring_summary_dict(summary.consumed, summary.allocated_bytes,
                              summary.order_ok, summary.checksum_ok, summary.cancelled);
@@ -2973,7 +2983,8 @@ nb::dict of_fuse_openfocus_c_tiff_ring_py(
     int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
     nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0,
-    nb::object gain_normalize_obj, int warp_threads
+    nb::object gain_normalize_obj, int warp_threads,
+    nb::object on_frame_obj = nb::none()
 ) {
     const auto specs = ring_parse_tiff_specs(
         paths_obj, offsets_obj, byte_counts_obj, big_endian_obj, swap_rb_obj,
@@ -2981,7 +2992,7 @@ nb::dict of_fuse_openfocus_c_tiff_ring_py(
     return of_fuse_openfocus_c_tiff_ring_impl_py(
         specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
         out_h, out_w, smoothing, num_slots, producer_workers, fuse_threads,
-        allow_simd, cancel_at, winner_obj, q0, t0, fc0, warp_threads);
+        allow_simd, cancel_at, winner_obj, q0, t0, fc0, warp_threads, on_frame_obj);
 }
 
 nb::dict of_fuse_openfocus_c_tiff_ring_grouped_py(
@@ -2991,7 +3002,8 @@ nb::dict of_fuse_openfocus_c_tiff_ring_grouped_py(
     double smoothing, int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
     nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0,
-    nb::object gain_normalize_obj, int warp_threads
+    nb::object gain_normalize_obj, int warp_threads,
+    nb::object on_frame_obj = nb::none()
 ) {
     const char* label = "openfocus_c tiff ring";
     const std::string prefix = std::string(label) + ": ";
@@ -3019,7 +3031,7 @@ nb::dict of_fuse_openfocus_c_tiff_ring_grouped_py(
     return of_fuse_openfocus_c_tiff_ring_impl_py(
         specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
         out_h, out_w, smoothing, num_slots, producer_workers, fuse_threads,
-        allow_simd, cancel_at, winner_obj, q0, t0, fc0, warp_threads);
+        allow_simd, cancel_at, winner_obj, q0, t0, fc0, warp_threads, on_frame_obj);
 }
 
 nb::dict of_fuse_openfocus_a_tiff_ring_impl_py(
@@ -3029,7 +3041,8 @@ nb::dict of_fuse_openfocus_a_tiff_ring_impl_py(
     const ConstAnyCpuArray& wtab, const AnyCpuArray& output,
     int64_t out_h, int64_t out_w, int radius, double blend_smoothing,
     int num_slots, int producer_workers, int fuse_threads,
-    bool allow_simd, int64_t cancel_at, int warp_threads
+    bool allow_simd, int64_t cancel_at, int warp_threads,
+    nb::object on_frame_obj = nb::none()
 ) {
     const size_t num_frames = specs.size();
     if (itemsize != 1 && itemsize != 2) {
@@ -3055,6 +3068,14 @@ nb::dict of_fuse_openfocus_a_tiff_ring_impl_py(
         gains, num_frames, "openfocus_a tiff ring");
     ring_validate_weight_table(wtab, u8, "openfocus_a tiff ring");
 
+    std::function<bool(size_t)> on_frame_cb;
+    if (!on_frame_obj.is_none()) {
+        on_frame_cb = [&on_frame_obj](size_t done) -> bool {
+            nb::gil_scoped_acquire gil;
+            return nb::cast<bool>(on_frame_obj(done));
+        };
+    }
+
     openfocus::OpenFocusARingSummary summary;
     {
         nb::gil_scoped_release release;
@@ -3063,7 +3084,8 @@ nb::dict of_fuse_openfocus_a_tiff_ring_impl_py(
             minv.data(), gains3.data(), wtab.data(),
             static_cast<uint8_t*>(output.data()), out_h, out_w,
             radius, blend_smoothing, static_cast<size_t>(num_slots),
-            producer_workers, fuse_threads, allow_simd, cancel_at, warp_threads);
+            producer_workers, fuse_threads, allow_simd, cancel_at, warp_threads,
+            on_frame_cb);
     }
     return ring_summary_dict(summary.consumed, summary.allocated_bytes,
                              summary.order_ok, summary.checksum_ok, summary.cancelled);
@@ -3079,7 +3101,8 @@ nb::dict of_fuse_openfocus_a_tiff_ring_py(
     int64_t out_h, int64_t out_w, int radius, double blend_smoothing,
     int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
-    nb::object gain_normalize_obj, int warp_threads
+    nb::object gain_normalize_obj, int warp_threads,
+    nb::object on_frame_obj = nb::none()
 ) {
     const auto specs = ring_parse_tiff_specs(
         paths_obj, offsets_obj, byte_counts_obj, big_endian_obj, swap_rb_obj,
@@ -3087,7 +3110,7 @@ nb::dict of_fuse_openfocus_a_tiff_ring_py(
     return of_fuse_openfocus_a_tiff_ring_impl_py(
         specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
         out_h, out_w, radius, blend_smoothing, num_slots, producer_workers,
-        fuse_threads, allow_simd, cancel_at, warp_threads);
+        fuse_threads, allow_simd, cancel_at, warp_threads, on_frame_obj);
 }
 
 nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
@@ -3097,7 +3120,8 @@ nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
     int64_t radius, double blend_smoothing,
     int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
-    nb::object gain_normalize_obj, int warp_threads
+    nb::object gain_normalize_obj, int warp_threads,
+    nb::object on_frame_obj = nb::none()
 ) {
     const char* label = "openfocus_a tiff ring";
     const std::string prefix = std::string(label) + ": ";
@@ -3125,7 +3149,7 @@ nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
     return of_fuse_openfocus_a_tiff_ring_impl_py(
         specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
         out_h, out_w, radius, blend_smoothing, num_slots, producer_workers,
-        fuse_threads, allow_simd, cancel_at, warp_threads);
+        fuse_threads, allow_simd, cancel_at, warp_threads, on_frame_obj);
 }
 
 }  // namespace
@@ -3511,7 +3535,7 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
           nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1,
           nb::arg("gain_normalize_flags").none().noconvert() = nb::none(),
-          nb::arg("warp_threads") = 1);
+          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none());
     m.def("of_fuse_openfocus_c_tiff_ring", &of_fuse_openfocus_c_tiff_ring_grouped_py,
           nb::arg("tiff_specs"), nb::arg("geometry"),
           nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
@@ -3522,7 +3546,7 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
           nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1,
           nb::arg("gain_normalize_flags").none().noconvert() = nb::none(),
-          nb::arg("warp_threads") = 1);
+          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none());
     m.def("of_fuse_openfocus_a_tiff_ring", &of_fuse_openfocus_a_tiff_ring_py,
           nb::arg("paths"), nb::arg("offsets"), nb::arg("byte_counts"),
           nb::arg("big_endian_flags"), nb::arg("swap_rb_flags"),
@@ -3535,7 +3559,7 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
           nb::arg("cancel_at") = -1,
           nb::arg("gain_normalize_flags").none().noconvert() = nb::none(),
-          nb::arg("warp_threads") = 1);
+          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none());
     m.def("of_fuse_openfocus_a_tiff_ring", &of_fuse_openfocus_a_tiff_ring_grouped_py,
           nb::arg("tiff_specs"), nb::arg("geometry"),
           nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
@@ -3545,7 +3569,7 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
           nb::arg("cancel_at") = -1,
           nb::arg("gain_normalize_flags").none().noconvert() = nb::none(),
-          nb::arg("warp_threads") = 1);
+          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none());
     m.def("of_align_warp_alignment_float_rows", &of_align_warp_alignment_float_rows_py);
     m.def("of_align_valid_mask_rows", &of_align_valid_mask_rows_py);
     m.def("of_align_refine_level", &of_align_refine_level_py);

@@ -453,38 +453,28 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
     if (hard and not feather and not soft and native is not None
             and hasattr(native, 'of_fuse_openfocus_a_tiff_ring')
             and live_preview is None and img_resize is None):
-        from core import _lanczos_warp as _lw
+        from core.source_frames import SOURCE_CACHE
         from fusion_methods._openfocus_execution import _current
-        from fusion_methods._cpp_tiff_ring import choose_ring_concurrency, extract_tiff_ring_plan
+        from fusion_methods._cpp_tiff_ring import extract_tiff_ring_plan, run_tiff_ring
         ring_plan = extract_tiff_ring_plan(frames, frames[0].shape)
         if ring_plan is not None:
             output = create_frame((ring_plan.out_h, ring_plan.out_w, 3),
                                   np.uint8 if ring_plan.dtype == np.uint8 else np.float32)
             job = _current.get()
             n_threads = job.workers if (job is not None and job.row_mode) else 1
-            itemsize = np.dtype(ring_plan.dtype).itemsize
-            frame_bytes = max(ring_plan.in_h * ring_plan.in_w * 3 * itemsize,
-                              ring_plan.out_h * ring_plan.out_w * 3 * itemsize)
-            conf = choose_ring_concurrency(n_threads, len(frames), frame_bytes)
-            n_frames = len(frames)
             _check_cancel(should_cancel)
-            native.of_fuse_openfocus_a_tiff_ring(
-                ring_plan.paths, ring_plan.offsets, ring_plan.byte_counts,
-                [ring_plan.big_endian] * n_frames, [ring_plan.swap_rb] * n_frames,
-                ring_plan.in_h, ring_plan.in_w, itemsize,
-                ring_plan.matrices, ring_plan.gains, _lw.weight_table(ring_plan.dtype),
-                _as_nd(output), ring_plan.out_h, ring_plan.out_w,
+            if run_tiff_ring(
+                native, 'of_fuse_openfocus_a_tiff_ring', ring_plan, output, n_threads,
                 int(radius), float(blend_smoothing),
-                num_slots=conf.num_slots, producer_workers=conf.producer_workers,
-                fuse_threads=conf.fuse_threads, allow_simd=True, cancel_at=-1,
-                gain_normalize_flags=list(ring_plan.normalize_gains),
-                warp_threads=conf.warp_threads)
-            _check_cancel(should_cancel)
-            if progress_callback is not None:
-                progress_callback(n_frames, n_frames)
-            if device_callback is not None:
-                device_callback('CPU')
-            return output
+                progress_callback=progress_callback, should_cancel=should_cancel,
+            ):
+                _check_cancel(should_cancel)
+                _writeback_selection(output)
+                SOURCE_CACHE.clear()
+                if device_callback is not None:
+                    device_callback('CPU')
+                return output
+            del output
 
     def produce_response(index, cancelled):
         source = frames[index]

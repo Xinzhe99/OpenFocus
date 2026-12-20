@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -546,7 +547,8 @@ OpenFocusARingSummary fuse_openfocus_a_ring_impl(
     int fuse_threads,
     bool allow_simd,
     int64_t cancel_at,
-    ProduceFn&& produce_fn
+    ProduceFn&& produce_fn,
+    const std::function<bool(size_t)>& on_frame = {}
 ) {
     if (minv == nullptr || gains == nullptr || wtab == nullptr || output == nullptr) {
         throw std::invalid_argument("openfocus_a ring: missing matrix, gain, weight or output data");
@@ -602,6 +604,7 @@ OpenFocusARingSummary fuse_openfocus_a_ring_impl(
     openfocus::weber::WeberWorkspace ws;
     FrameRingBuffer ring(num_slots, slot_bytes, num_frames);
     std::atomic<size_t> consumed_atomic{0};
+    std::atomic<bool> user_cancelled{false};
     bool order_ok = true;
     bool checksum_ok = true;
 
@@ -628,13 +631,17 @@ OpenFocusARingSummary fuse_openfocus_a_ring_impl(
             frame_view, max_score_view, weight_sum_view, accum_view,
             radius, blend_smoothing, frame == 0, fuse_workers, &ws);
         consumed_atomic.store(frame + 1, std::memory_order_relaxed);
+        if (on_frame && on_frame(frame + 1)) {
+            user_cancelled.store(true, std::memory_order_relaxed);
+        }
     };
 
     const auto cancel_fn = [&](size_t) {
-        return cancel_at >= 0
-            && static_cast<size_t>(cancel_at) < num_frames
-            && consumed_atomic.load(std::memory_order_relaxed)
-                >= static_cast<size_t>(cancel_at);
+        return user_cancelled.load(std::memory_order_relaxed)
+            || (cancel_at >= 0
+                && static_cast<size_t>(cancel_at) < num_frames
+                && consumed_atomic.load(std::memory_order_relaxed)
+                    >= static_cast<size_t>(cancel_at));
     };
 
     const bool completed = run_ordered_ring_pipeline_with_worker(
@@ -747,7 +754,8 @@ OpenFocusARingSummary of_fuse_openfocus_a_tiff_ring_cpp(
     int fuse_threads,
     bool allow_simd,
     int64_t cancel_at,
-    int warp_threads
+    int warp_threads,
+    const std::function<bool(size_t)>& on_frame
 ) {
     if (specs == nullptr || minv == nullptr || gains == nullptr
             || wtab == nullptr || output == nullptr) {
@@ -784,7 +792,7 @@ OpenFocusARingSummary of_fuse_openfocus_a_tiff_ring_cpp(
     OpenFocusARingSummary summary = fuse_openfocus_a_ring_impl(
         itemsize, num_frames, height, width, minv, gains, wtab, output,
         out_h, out_w, radius, blend_smoothing, num_slots, producer_workers,
-        fuse_threads, allow_simd, cancel_at, produce_fn);
+        fuse_threads, allow_simd, cancel_at, produce_fn, on_frame);
     summary.allocated_bytes += scratch.total_allocated_bytes();
     return summary;
 }

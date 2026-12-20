@@ -180,12 +180,20 @@ inline void shutdown_thread_pool() {
     detail::producer_thread_pool().shutdown();
 }
 
-template <typename Fn>
-inline void parallel_bands(
+namespace detail {
+
+// Single band-parallelization engine: splits [0, total) into bands of at most
+// `band` rows, runs them on `pool` (or serially when only one worker is
+// available), captures the first worker exception, and honours the optional
+// cancellation flag. `indexed_fn` always receives (slot, start, stop); the
+// public wrappers decide what to do with the slot.
+template <typename IndexedFn>
+inline void parallel_bands_on(
+    PersistentThreadPool& pool,
     int64_t total,
     int64_t band,
     int num_threads,
-    Fn&& fn,
+    IndexedFn&& indexed_fn,
     const std::atomic<bool>* cancel_flag = nullptr
 ) {
     if (total <= 0) {
@@ -193,7 +201,7 @@ inline void parallel_bands(
     }
     const int64_t step = std::max<int64_t>(1, band);
     const int64_t num_tasks = (total + step - 1) / step;
-    const int workers = detail::g_in_pool_worker ? 1 : clamp_threads(num_threads, num_tasks);
+    const int workers = g_in_pool_worker ? 1 : clamp_threads(num_threads, num_tasks);
 
     auto check_cancel = [cancel_flag]() {
         if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_relaxed)) {
@@ -205,131 +213,7 @@ inline void parallel_bands(
         for (int64_t start = 0; start < total; start += step) {
             check_cancel();
             const int64_t stop = std::min<int64_t>(total, start + step);
-            fn(start, stop);
-        }
-        check_cancel();
-        return;
-    }
-
-    std::atomic<int64_t> next_task{0};
-    std::atomic<bool> failed{false};
-    std::exception_ptr first_error = nullptr;
-    std::mutex err_mutex;
-
-    auto worker_loop = [&]() noexcept {
-        try {
-            while (!failed.load(std::memory_order_relaxed)) {
-                if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_relaxed)) {
-                    throw CancelRequested();
-                }
-                const int64_t task_idx = next_task.fetch_add(1, std::memory_order_relaxed);
-                if (task_idx >= num_tasks) {
-                    break;
-                }
-                const int64_t start = task_idx * step;
-                const int64_t stop = std::min<int64_t>(total, start + step);
-                fn(start, stop);
-            }
-        } catch (...) {
-            failed.store(true, std::memory_order_relaxed);
-            std::lock_guard<std::mutex> lock(err_mutex);
-            if (!first_error) {
-                first_error = std::current_exception();
-            }
-        }
-    };
-
-    detail::global_thread_pool().run(workers, worker_loop);
-
-    if (first_error) {
-        std::rethrow_exception(first_error);
-    }
-    check_cancel();
-}
-
-// Re-entrant row/chunk parallelizer for producer-side work (TIFF channel
-// swaps and Lanczos row bands). It runs on the dedicated producer pool so it
-// never contends with a consumer parallel_bands job on the global pool. Calls
-// made from inside a pool worker fall back to serial execution.
-template <typename Fn>
-inline void parallel_for(
-    int64_t total,
-    int64_t band,
-    int num_threads,
-    Fn&& fn
-) {
-    if (total <= 0) {
-        return;
-    }
-    const int64_t step = std::max<int64_t>(1, band);
-    const int64_t num_tasks = (total + step - 1) / step;
-    const int workers = detail::g_in_pool_worker ? 1 : clamp_threads(num_threads, num_tasks);
-
-    if (workers <= 1) {
-        for (int64_t start = 0; start < total; start += step) {
-            fn(start, std::min<int64_t>(total, start + step));
-        }
-        return;
-    }
-
-    std::atomic<int64_t> next_task{0};
-    std::atomic<bool> failed{false};
-    std::exception_ptr first_error = nullptr;
-    std::mutex err_mutex;
-
-    auto worker_loop = [&]() noexcept {
-        try {
-            while (!failed.load(std::memory_order_relaxed)) {
-                const int64_t task_idx = next_task.fetch_add(1, std::memory_order_relaxed);
-                if (task_idx >= num_tasks) {
-                    break;
-                }
-                const int64_t start = task_idx * step;
-                const int64_t stop = std::min<int64_t>(total, start + step);
-                fn(start, stop);
-            }
-        } catch (...) {
-            failed.store(true, std::memory_order_relaxed);
-            std::lock_guard<std::mutex> lock(err_mutex);
-            if (!first_error) {
-                first_error = std::current_exception();
-            }
-        }
-    };
-
-    detail::producer_thread_pool().run(workers, worker_loop);
-
-    if (first_error) {
-        std::rethrow_exception(first_error);
-    }
-}
-
-template <typename Fn>
-inline void parallel_bands_indexed(
-    int64_t total,
-    int64_t band,
-    int num_threads,
-    Fn&& fn,
-    const std::atomic<bool>* cancel_flag = nullptr
-) {
-    if (total <= 0) {
-        return;
-    }
-    const int64_t step = std::max<int64_t>(1, band);
-    const int64_t num_tasks = (total + step - 1) / step;
-    const int workers = detail::g_in_pool_worker ? 1 : clamp_threads(num_threads, num_tasks);
-
-    auto check_cancel = [cancel_flag]() {
-        if (cancel_flag != nullptr && cancel_flag->load(std::memory_order_relaxed)) {
-            throw CancelRequested();
-        }
-    };
-
-    if (workers <= 1) {
-        for (int64_t start = 0; start < total; start += step) {
-            check_cancel();
-            const int64_t stop = std::min<int64_t>(total, start + step);
-            fn(0, start, stop);
+            indexed_fn(0, start, stop);
         }
         check_cancel();
         return;
@@ -352,7 +236,7 @@ inline void parallel_bands_indexed(
                 }
                 const int64_t start = task_idx * step;
                 const int64_t stop = std::min<int64_t>(total, start + step);
-                fn(slot, start, stop);
+                indexed_fn(slot, start, stop);
             }
         } catch (...) {
             failed.store(true, std::memory_order_relaxed);
@@ -363,12 +247,72 @@ inline void parallel_bands_indexed(
         }
     };
 
-    detail::global_thread_pool().run_indexed(workers, worker_loop);
+    pool.run_indexed(workers, worker_loop);
 
     if (first_error) {
         std::rethrow_exception(first_error);
     }
     check_cancel();
+}
+
+}  // namespace detail
+
+template <typename Fn>
+inline void parallel_bands(
+    int64_t total,
+    int64_t band,
+    int num_threads,
+    Fn&& fn,
+    const std::atomic<bool>* cancel_flag = nullptr
+) {
+    detail::parallel_bands_on(
+        detail::global_thread_pool(),
+        total,
+        band,
+        num_threads,
+        [&](int, int64_t start, int64_t stop) { fn(start, stop); },
+        cancel_flag
+    );
+}
+
+// Re-entrant row/chunk parallelizer for producer-side work (TIFF channel
+// swaps and Lanczos row bands). It runs on the dedicated producer pool so it
+// never contends with a consumer parallel_bands job on the global pool. Calls
+// made from inside a pool worker fall back to serial execution.
+template <typename Fn>
+inline void parallel_for(
+    int64_t total,
+    int64_t band,
+    int num_threads,
+    Fn&& fn,
+    const std::atomic<bool>* cancel_flag = nullptr
+) {
+    detail::parallel_bands_on(
+        detail::producer_thread_pool(),
+        total,
+        band,
+        num_threads,
+        [&](int, int64_t start, int64_t stop) { fn(start, stop); },
+        cancel_flag
+    );
+}
+
+template <typename Fn>
+inline void parallel_bands_indexed(
+    int64_t total,
+    int64_t band,
+    int num_threads,
+    Fn&& fn,
+    const std::atomic<bool>* cancel_flag = nullptr
+) {
+    detail::parallel_bands_on(
+        detail::global_thread_pool(),
+        total,
+        band,
+        num_threads,
+        [&](int slot, int64_t start, int64_t stop) { fn(slot, start, stop); },
+        cancel_flag
+    );
 }
 
 }
