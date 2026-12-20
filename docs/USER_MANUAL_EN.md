@@ -908,6 +908,7 @@ The compare view shares one transform for both images:
 - **Zoom** with the mouse wheel or `Ctrl` + touchpad scroll, around the cursor.
 - **Pan** with a two-finger scroll or by dragging anywhere outside the divider.
 - **Reset**: double-click
+- **Flip**: hold **Space** with the pointer over the view. The side the pointer is not over fills the whole view at the same zoom and pan; release to return to the split. Flipping the same pixels in place makes small shifts, halos and noise changes easy to see.
 
 Wipe mode and ROI mode share the result panel, so entering one exits the other. Clearing the stack also exits wipe mode.
 

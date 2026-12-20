@@ -24,7 +24,7 @@ from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
 from utils.design_tokens import RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
 from widgets.magnifier_label import MagnifierLabel
 from widgets.sharpness_curve import SharpnessCurveWidget
-from widgets.wipe_compare import WipeCompareWidget
+from widgets.wipe_compare import WipeCompareWidget, wipe_tooltip
 
 
 def _panel_qss(theme: str) -> str:
@@ -461,15 +461,16 @@ class _WipeFollowCheckBox(QCheckBox):
 class _WipeBar(QWidget):
     """Two-row A/B wipe controls whose signal lifetime follows the widget."""
 
-    def __init__(self, label_a, label_b, container):
+    def __init__(self, label_a, label_b, container, toggle):
         super().__init__()
-        self._label_a, self._label_b, self._container = label_a, label_b, container
+        self._label_a, self._label_b, self._container, self._toggle = label_a, label_b, container, toggle
         self.setObjectName("panelControlBar")
         trans.languageChanged.connect(self.retranslate)
 
     def retranslate(self):
         self._label_a.setText(trans.t("wipe_side_a"))
         self._label_b.setText(trans.t("wipe_side_b"))
+        self._toggle.setToolTip(wipe_tooltip())
         win = self._container.window()
         if getattr(win, "wipe_active", False) and hasattr(win, "_update_wipe_images"):
             from PyQt6 import sip
@@ -640,7 +641,7 @@ def create_result_panel() -> ResultPanel:
     image_label.right_drag_pan_enabled = False
     image_label.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
-    wipe_btn = make_button(trans.t("btn_wipe"), checkable=True, tooltip=trans.t("wipe_hint"), object_name="panelToggle")
+    wipe_btn = make_button(trans.t("btn_wipe"), checkable=True, tooltip=wipe_tooltip(), object_name="panelToggle")
     title_layout.addWidget(wipe_btn)
     wipe_widget = WipeCompareWidget()
 
@@ -662,7 +663,7 @@ def create_result_panel() -> ResultPanel:
     chk_follow_left, slider_wipe_left, lbl_left_idx, label_a = _make_wipe_group("wipe_side_a", "wipe_follow_source")
     chk_follow_right, slider_wipe_right, lbl_right_idx, label_b = _make_wipe_group("wipe_side_b", "wipe_follow_latest")
 
-    wipe_bar = _WipeBar(label_a, label_b, container)
+    wipe_bar = _WipeBar(label_a, label_b, container, wipe_btn)
     wipe_bar_layout = make_vbox(wipe_bar, margins=(8, 4, 8, 4), spacing=2)
     for side_label, follow_chk, frame_slider, index_label in (
         (label_a, chk_follow_left, slider_wipe_left, lbl_left_idx),

@@ -303,7 +303,7 @@ def test_wipe_bar_retranslate_guards_a_deleted_window(qapp):
             calls.append(True)
 
     window = WipeWindow()
-    bar = _WipeBar(QLabel(window), QLabel(window), window)
+    bar = _WipeBar(QLabel(window), QLabel(window), window, QLabel(window))
     bar.retranslate()  # schedules the deferred wipe refresh
     errors = []
     previous_hook = sys.excepthook

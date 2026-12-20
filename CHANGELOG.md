@@ -5,6 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Holding Space over the Wipe view, Retouch Global Tones wipe, and Live Preview
+  split compare shows the side the pointer is not over across the whole view,
+  so A and B flip in place at the same zoom and pan; releasing returns to the
+  split.
+
 ### Fixed
 - With automatic threads, the default, methods A and C decode upcoming camera
   RAW frames ahead again instead of one frame at a time.
