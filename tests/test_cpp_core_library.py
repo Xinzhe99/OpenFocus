@@ -28,6 +28,7 @@ CORE_SOURCES = (
     "cpp/misc_kernels.cpp",
     "cpp/io_kernels.cpp",
     "cpp/openfocus_a_weber.cpp",
+    "cpp/weber_avx2.cpp",
     "cpp/simd_avx2.cpp",
     "cpp/simd_avx512.cpp",
     "cpp/simd_neon.cpp",
@@ -46,6 +47,7 @@ def test_core_sources_have_no_python_or_nanobind_includes(source):
 @pytest.mark.parametrize("header", (
     "cpp/io_kernels.hpp",
     "cpp/openfocus_a_weber.hpp",
+    "cpp/weber_avx2.hpp",
 ))
 def test_pure_headers_have_no_python_or_nanobind_includes(header):
     text = (ROOT / header).read_text(encoding="utf-8", errors="replace")

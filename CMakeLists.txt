@@ -25,6 +25,7 @@ add_library(
   cpp/misc_kernels.cpp
   cpp/io_kernels.cpp
   cpp/openfocus_a_weber.cpp
+  cpp/weber_avx2.cpp
   cpp/simd_avx2.cpp
   cpp/simd_avx512.cpp
   cpp/simd_neon.cpp
@@ -80,18 +81,18 @@ if(MSVC)
   endif()
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     # SIMD and scalar kernels use separate rounding for multiply and add.
-    set_property(SOURCE cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
+    set_property(SOURCE cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp cpp/weber_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /arch:AVX2)
     if(MSVC_VERSION GREATER_EQUAL 1937)
       set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /arch:AVX512)
     endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-      set_property(SOURCE cpp/openfocus_ab.cpp cpp/lanczos_warp.cpp cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+      set_property(SOURCE cpp/openfocus_ab.cpp cpp/lanczos_warp.cpp cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp cpp/weber_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
       if(NOT MSVC_VERSION GREATER_EQUAL 1937)
         set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-mavx512f /clang:-mavx512bw /clang:-mavx512vl)
       endif()
       set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
     else()
-      set_property(SOURCE cpp/openfocus_ab.cpp cpp/lanczos_warp.cpp cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+      set_property(SOURCE cpp/openfocus_ab.cpp cpp/lanczos_warp.cpp cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp cpp/weber_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
       set_property(SOURCE cpp/simd_avx512.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
     endif()
   endif()
@@ -108,7 +109,7 @@ else()
   # Select A background blending and resampling round multiplication and addition separately.
   set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/pipeline_ring.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/simd_neon.cpp cpp/openfocus_a_weber.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    set_property(SOURCE cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS -mavx2 -ffp-contract=off)
+    set_property(SOURCE cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp cpp/weber_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS -mavx2 -ffp-contract=off)
     # Only the AVX-512 file is built for the wide target; runtime CPUID decides
     # whether its entry points are used. Contraction stays off so every lane
     # rounds exactly like the AVX2 and scalar kernels.

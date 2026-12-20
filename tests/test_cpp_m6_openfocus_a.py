@@ -130,3 +130,136 @@ def test_ring_fuser_cancellation_and_bounded_allocation(dtype):
     )
     assert summary["consumed"] == len(many) and summary["cancelled"] is False
     assert summary["allocated_bytes"] == 2 * slot_bytes
+
+
+def _bit_equal(actual: np.ndarray, expected: np.ndarray) -> None:
+    np.testing.assert_array_equal(
+        np.ascontiguousarray(actual).view(np.uint8),
+        np.ascontiguousarray(expected).view(np.uint8),
+    )
+
+
+def _make_weber_frames(dtype, shape, seed):
+    rng = np.random.default_rng(seed)
+    if dtype == np.uint8:
+        frames = [rng.integers(0, 256, shape, dtype=np.uint8) for _ in range(4)]
+        frames[1][..., 0] = 0
+        frames[2][..., -1] = 255
+    elif dtype == np.uint16:
+        frames = [rng.integers(0, 65536, shape, dtype=np.uint16) for _ in range(4)]
+        frames[1][..., 0] = 0
+        frames[2][..., -1] = 65535
+    else:
+        frames = [rng.uniform(0.0, 255.0, shape).astype(np.float32) for _ in range(4)]
+        frames[1][..., 0] = 0.0
+        frames[2][..., -1] = 255.0
+    # Frame 3 duplicates Frame 0 so exact score ties (sc == cur) are exercised.
+    frames.append(frames[0].copy())
+    # Frame 4 is flat so Weber scores hit the 1e-6 score floor.
+    frames.append(np.full(shape, 42, dtype=dtype))
+    return frames
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+@pytest.mark.parametrize("channels", [None, 1, 3], ids=["gray2d", "gray3d", "rgb"])
+@pytest.mark.parametrize("width", [7, 9, 17, 63, 129])
+def test_weber_avx2_matches_scalar_bit_exact(dtype, channels, width):
+    mod = _require_native()
+    height = 19
+    shape = (height, width) if channels is None else (height, width, channels)
+    frames = _make_weber_frames(dtype, shape, seed=20261220 + width + (channels or 0))
+
+    def _run(force_scalar: bool):
+        mod.set_force_scalar(force_scalar)
+        ws = mod.of_a_weber_workspace()
+        max_score = np.empty((height, width), dtype=np.float32)
+        weight_sum = np.empty((height, width), dtype=np.float32)
+        accum = np.empty(shape, dtype=np.float32)
+        for idx, frame in enumerate(frames):
+            mod.of_a_weber_process_frame(
+                frame, max_score, weight_sum, accum,
+                radius=3, blend_smoothing=1.5, first=(idx == 0),
+                num_threads=2, workspace=ws,
+            )
+        out_u8 = np.empty(shape, dtype=np.uint8)
+        out_f32 = np.empty(shape, dtype=np.float32)
+        mod.of_a_weber_finalize(accum, weight_sum, out_u8, 2)
+        mod.of_a_weber_finalize(accum, weight_sum, out_f32, 2)
+        ws.release()
+        return max_score, weight_sum, accum, out_u8, out_f32
+
+    try:
+        avx_res = _run(False)
+        sca_res = _run(True)
+    finally:
+        mod.set_force_scalar(False)
+
+    for avx_arr, sca_arr in zip(avx_res, sca_res, strict=True):
+        _bit_equal(avx_arr, sca_arr)
+
+
+@pytest.mark.parametrize("channels", [None, 1, 3], ids=["gray2d", "gray3d", "rgb"])
+@pytest.mark.parametrize("width", [1, 3, 7, 8, 9, 17, 63])
+def test_weber_finalize_avx2_edge_values_bit_exact(channels, width):
+    mod = _require_native()
+    height = 7
+    shape = (height, width) if channels is None else (height, width, channels)
+    edge_vals = np.array(
+        [-10.5, -0.5, -0.0, 0.0, 0.5, 1.5, 2.5, 127.5, 128.5, 254.5, 255.0, 255.6, 1000.0],
+        dtype=np.float32,
+    )
+    accum = np.resize(edge_vals, shape).astype(np.float32, copy=True)
+    weight_edges = np.array(
+        [0.0, -1.0, 1e-15, 1e-12, 0.5, 1.0, 2.0, 3.3333333],
+        dtype=np.float32,
+    )
+    weight_sum = np.resize(weight_edges, (height, width)).astype(np.float32, copy=True)
+
+    def _run(force_scalar: bool):
+        mod.set_force_scalar(force_scalar)
+        out_u8 = np.empty(shape, dtype=np.uint8)
+        out_f32 = np.empty(shape, dtype=np.float32)
+        mod.of_a_weber_finalize(accum, weight_sum, out_u8, 2)
+        mod.of_a_weber_finalize(accum, weight_sum, out_f32, 2)
+        return out_u8, out_f32
+
+    try:
+        avx_u8, avx_f32 = _run(False)
+        sca_u8, sca_f32 = _run(True)
+    finally:
+        mod.set_force_scalar(False)
+
+    _bit_equal(avx_u8, sca_u8)
+    _bit_equal(avx_f32, sca_f32)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_ring_fuser_avx2_matches_scalar_bit_exact(dtype):
+    mod = _require_native()
+    frames, minvs, gains, _warped, (out_h, out_w) = _reference_warps(
+        dtype, cv2.INTER_LANCZOS4,
+    )
+    out_dtype = np.uint8 if dtype == np.uint8 else np.float32
+    out_avx = np.empty((out_h, out_w, 3), dtype=out_dtype)
+    out_sca = np.empty((out_h, out_w, 3), dtype=out_dtype)
+
+    try:
+        mod.set_force_scalar(False)
+        s_avx = mod.of_fuse_openfocus_a_ring(
+            frames, minvs, gains, lw.weight_table(dtype), out_avx,
+            out_h, out_w, 5, 2.4,
+            num_slots=3, producer_workers=4, fuse_threads=2,
+            allow_simd=True, cancel_at=-1,
+        )
+        mod.set_force_scalar(True)
+        s_sca = mod.of_fuse_openfocus_a_ring(
+            frames, minvs, gains, lw.weight_table(dtype), out_sca,
+            out_h, out_w, 5, 2.4,
+            num_slots=3, producer_workers=4, fuse_threads=2,
+            allow_simd=False, cancel_at=-1,
+        )
+    finally:
+        mod.set_force_scalar(False)
+
+    assert s_avx["consumed"] == s_sca["consumed"] == len(frames)
+    _bit_equal(out_avx, out_sca)
