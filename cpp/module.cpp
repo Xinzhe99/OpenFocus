@@ -2640,6 +2640,155 @@ void ring_validate_weight_table(
     }
 }
 
+nb::object ring_as_sequence_fast(const nb::object& obj, const char* what) {
+    PyObject* raw = PySequence_Fast(obj.ptr(), what);
+    if (raw == nullptr) {
+        throw nb::python_error();
+    }
+    return nb::steal(raw);
+}
+
+Py_ssize_t ring_seq_size(const nb::object& seq) {
+    return PySequence_Fast_GET_SIZE(seq.ptr());
+}
+
+nb::object ring_seq_item(const nb::object& seq, Py_ssize_t index) {
+    return nb::borrow<nb::object>(PySequence_Fast_GET_ITEM(seq.ptr(), index));
+}
+
+int64_t ring_py_i64(PyObject* item, const char* what, const char* label) {
+    PyObject* index = PyNumber_Index(item);
+    if (index == nullptr) {
+        PyErr_Clear();
+        throw std::invalid_argument(std::string(label) + ": " + what + " must be an integer");
+    }
+    const long long value = PyLong_AsLongLong(index);
+    Py_DECREF(index);
+    if (value == -1 && PyErr_Occurred()) {
+        PyErr_Clear();
+        throw std::invalid_argument(std::string(label) + ": " + what + " is out of range");
+    }
+    return static_cast<int64_t>(value);
+}
+
+uint64_t ring_py_u64(PyObject* item, const char* what, const char* label) {
+    PyObject* index = PyNumber_Index(item);
+    if (index == nullptr) {
+        PyErr_Clear();
+        throw std::invalid_argument(std::string(label) + ": " + what + " must be an integer");
+    }
+    const unsigned long long value = PyLong_AsUnsignedLongLong(index);
+    Py_DECREF(index);
+    if (value == static_cast<unsigned long long>(-1) && PyErr_Occurred()) {
+        PyErr_Clear();
+        throw std::invalid_argument(std::string(label) + ": " + what + " must be a non-negative 64-bit integer");
+    }
+    return static_cast<uint64_t>(value);
+}
+
+std::string ring_py_path(PyObject* item, const char* label) {
+    PyObject* raw = PyOS_FSPath(item);
+    if (raw == nullptr) {
+        throw nb::python_error();
+    }
+    nb::object path_obj = nb::steal(raw);
+    if (PyUnicode_Check(path_obj.ptr())) {
+        Py_ssize_t length = 0;
+        const char* data = PyUnicode_AsUTF8AndSize(path_obj.ptr(), &length);
+        if (data == nullptr) {
+            throw nb::python_error();
+        }
+        return std::string(data, static_cast<size_t>(length));
+    }
+    if (PyBytes_Check(path_obj.ptr())) {
+        char* data = nullptr;
+        Py_ssize_t length = 0;
+        if (PyBytes_AsStringAndSize(path_obj.ptr(), &data, &length) < 0) {
+            throw nb::python_error();
+        }
+        return std::string(data, static_cast<size_t>(length));
+    }
+    throw std::invalid_argument(std::string(label) + ": paths must be str, bytes or path-like");
+}
+
+std::vector<openfocus::TiffFrameSpec> ring_parse_tiff_specs(
+    const nb::object& paths_obj, const nb::object& offsets_obj,
+    const nb::object& byte_counts_obj, const nb::object& big_endian_obj,
+    const nb::object& swap_rb_obj, const char* label
+) {
+    const std::string prefix = std::string(label) + ": ";
+    nb::object paths = ring_as_sequence_fast(paths_obj, "paths must be a sequence");
+    nb::object offsets = ring_as_sequence_fast(offsets_obj, "offsets must be a sequence");
+    nb::object byte_counts = ring_as_sequence_fast(byte_counts_obj, "byte_counts must be a sequence");
+    nb::object big_endian = ring_as_sequence_fast(big_endian_obj, "big_endian flags must be a sequence");
+    nb::object swap_rb = ring_as_sequence_fast(swap_rb_obj, "swap_rb flags must be a sequence");
+    const Py_ssize_t count = ring_seq_size(paths);
+    if (count < 1 || count > 65536) {
+        throw std::invalid_argument(prefix + "between 1 and 65536 TIFF frames required");
+    }
+    if (ring_seq_size(offsets) != count || ring_seq_size(byte_counts) != count
+            || ring_seq_size(big_endian) != count || ring_seq_size(swap_rb) != count) {
+        throw std::invalid_argument(prefix + "paths, offsets, byte_counts and flag lists must have equal length");
+    }
+    std::vector<openfocus::TiffFrameSpec> specs(static_cast<size_t>(count));
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        openfocus::TiffFrameSpec& spec = specs[static_cast<size_t>(i)];
+        spec.path = ring_py_path(ring_seq_item(paths, i).ptr(), label);
+        spec.data_offset = ring_py_u64(ring_seq_item(offsets, i).ptr(), "data offset", label);
+        spec.data_bytes = ring_py_u64(ring_seq_item(byte_counts, i).ptr(), "byte count", label);
+        const int big = PyObject_IsTrue(ring_seq_item(big_endian, i).ptr());
+        if (big < 0) {
+            throw nb::python_error();
+        }
+        const int swap = PyObject_IsTrue(ring_seq_item(swap_rb, i).ptr());
+        if (swap < 0) {
+            throw nb::python_error();
+        }
+        spec.big_endian = big != 0;
+        spec.swap_rb = swap != 0;
+    }
+    return specs;
+}
+
+template <typename NDArray>
+void ring_validate_output(
+    const NDArray& output, int64_t out_h, int64_t out_w,
+    bool u8, const char* label
+) {
+    const std::string prefix = std::string(label) + ": ";
+    const auto out_dtype = u8 ? nb::dtype<uint8_t>() : nb::dtype<float>();
+    if (output.dtype() != out_dtype || output.ndim() != 3
+            || output.shape(0) != static_cast<size_t>(out_h)
+            || output.shape(1) != static_cast<size_t>(out_w)
+            || output.shape(2) != 3) {
+        throw std::invalid_argument(prefix + "output must be (out_h, out_w, 3) with uint8/uint16 frame dtype");
+    }
+    if (output.stride(2) != 1 || output.stride(1) != 3
+            || output.stride(0) != out_w * 3) {
+        throw std::invalid_argument(prefix + "output must be contiguous RGB");
+    }
+    if (!u8 && !naturally_aligned<float>(output.data())) {
+        throw std::invalid_argument(prefix + "uint16 inputs and float output must be naturally aligned");
+    }
+}
+
+uint16_t* ring_validate_winner(
+    const nb::object& winner_obj, int64_t out_h, int64_t out_w, const char* label
+) {
+    if (winner_obj.is_none()) {
+        return nullptr;
+    }
+    const std::string prefix = std::string(label) + ": ";
+    auto win_arr = nb::cast<U16_2D>(winner_obj);
+    if (win_arr.ndim() != 2
+            || static_cast<int64_t>(win_arr.shape(0)) != out_h
+            || static_cast<int64_t>(win_arr.shape(1)) != out_w
+            || win_arr.stride(1) != 1 || win_arr.stride(0) != out_w) {
+        throw std::invalid_argument(prefix + "winner must be contiguous (out_h, out_w) uint16");
+    }
+    return win_arr.data();
+}
+
 nb::dict of_fuse_openfocus_c_ring_py(
     ConstAnyCpuArray frames, ConstAnyCpuArray matrices, ConstAnyCpuArray gains,
     ConstAnyCpuArray wtab, AnyCpuArray output,
@@ -2669,32 +2818,11 @@ nb::dict of_fuse_openfocus_c_ring_py(
     if (num_slots <= 0) {
         throw std::invalid_argument("openfocus_c ring: num_slots must be positive");
     }
-    const auto out_dtype = u8 ? nb::dtype<uint8_t>() : nb::dtype<float>();
-    if (output.dtype() != out_dtype || output.ndim() != 3
-            || output.shape(0) != static_cast<size_t>(out_h)
-            || output.shape(1) != static_cast<size_t>(out_w)
-            || output.shape(2) != 3) {
-        throw std::invalid_argument("openfocus_c ring: output must be (out_h, out_w, 3) with uint8/uint16 frame dtype");
-    }
-    if (output.stride(2) != 1 || output.stride(1) != 3
-            || output.stride(0) != out_w * 3) {
-        throw std::invalid_argument("openfocus_c ring: output must be contiguous RGB");
-    }
-    if (!u8 && (!naturally_aligned<uint16_t>(frames.data())
-                || !naturally_aligned<float>(output.data()))) {
+    ring_validate_output(output, out_h, out_w, u8, "openfocus_c ring");
+    if (!u8 && !naturally_aligned<uint16_t>(frames.data())) {
         throw std::invalid_argument("openfocus_c ring: uint16 inputs and float output must be naturally aligned");
     }
-    uint16_t* winner = nullptr;
-    if (!winner_obj.is_none()) {
-        auto win_arr = nb::cast<U16_2D>(winner_obj);
-        if (win_arr.ndim() != 2
-                || static_cast<int64_t>(win_arr.shape(0)) != out_h
-                || static_cast<int64_t>(win_arr.shape(1)) != out_w
-                || win_arr.stride(1) != 1 || win_arr.stride(0) != out_w) {
-            throw std::invalid_argument("openfocus_c ring: winner must be contiguous (out_h, out_w) uint16");
-        }
-        winner = win_arr.data();
-    }
+    uint16_t* winner = ring_validate_winner(winner_obj, out_h, out_w, "openfocus_c ring");
 
     const std::vector<double> minv = ring_build_inverse_matrices(matrices, num_frames, "openfocus_c ring");
     const std::vector<float> gains3 = ring_build_gains_rgb(gains, num_frames, "openfocus_c ring");
@@ -2746,19 +2874,8 @@ nb::dict of_fuse_openfocus_a_ring_py(
     if (num_slots <= 0) {
         throw std::invalid_argument("openfocus_a ring: num_slots must be positive");
     }
-    const auto out_dtype = u8 ? nb::dtype<uint8_t>() : nb::dtype<float>();
-    if (output.dtype() != out_dtype || output.ndim() != 3
-            || output.shape(0) != static_cast<size_t>(out_h)
-            || output.shape(1) != static_cast<size_t>(out_w)
-            || output.shape(2) != 3) {
-        throw std::invalid_argument("openfocus_a ring: output must be (out_h, out_w, 3) with uint8 input/float uint16 input dtype");
-    }
-    if (output.stride(2) != 1 || output.stride(1) != 3
-            || output.stride(0) != out_w * 3) {
-        throw std::invalid_argument("openfocus_a ring: output must be contiguous RGB");
-    }
-    if (!u8 && (!naturally_aligned<uint16_t>(frames.data())
-                || !naturally_aligned<float>(output.data()))) {
+    ring_validate_output(output, out_h, out_w, u8, "openfocus_a ring");
+    if (!u8 && !naturally_aligned<uint16_t>(frames.data())) {
         throw std::invalid_argument("openfocus_a ring: uint16 inputs and float output must be naturally aligned");
     }
 
@@ -2780,6 +2897,218 @@ nb::dict of_fuse_openfocus_a_ring_py(
     return ring_summary_dict(summary.consumed, summary.allocated_bytes,
                              summary.order_ok, summary.checksum_ok, summary.cancelled);
 }
+
+namespace {
+
+nb::dict of_fuse_openfocus_c_tiff_ring_impl_py(
+    const std::vector<openfocus::TiffFrameSpec>& specs,
+    int64_t in_h, int64_t in_w, int itemsize,
+    const ConstAnyCpuArray& matrices, const ConstAnyCpuArray& gains,
+    const ConstAnyCpuArray& wtab, const AnyCpuArray& output,
+    int64_t out_h, int64_t out_w, double smoothing,
+    int num_slots, int producer_workers, int fuse_threads,
+    bool allow_simd, int64_t cancel_at,
+    const nb::object& winner_obj, int64_t q0, int64_t t0, int64_t fc0
+) {
+    const size_t num_frames = specs.size();
+    if (itemsize != 1 && itemsize != 2) {
+        throw std::invalid_argument("openfocus_c tiff ring: uint8 or uint16 RGB frames required");
+    }
+    if (num_frames == 0 || num_frames > 65536u) {
+        throw std::invalid_argument("openfocus_c tiff ring: between 1 and 65536 frames required");
+    }
+    if (in_h <= 0 || in_w <= 0 || out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("openfocus_c tiff ring: invalid image geometry");
+    }
+    if (num_slots <= 0) {
+        throw std::invalid_argument("openfocus_c tiff ring: num_slots must be positive");
+    }
+    const bool u8 = itemsize == 1;
+    ring_validate_output(output, out_h, out_w, u8, "openfocus_c tiff ring");
+    uint16_t* winner = ring_validate_winner(winner_obj, out_h, out_w, "openfocus_c tiff ring");
+    const std::vector<double> minv = ring_build_inverse_matrices(
+        matrices, num_frames, "openfocus_c tiff ring");
+    const std::vector<float> gains3 = ring_build_gains_rgb(
+        gains, num_frames, "openfocus_c tiff ring");
+    ring_validate_weight_table(wtab, u8, "openfocus_c tiff ring");
+
+    openfocus::OpenFocusCRingSummary summary;
+    {
+        nb::gil_scoped_release release;
+        summary = openfocus::of_fuse_openfocus_c_tiff_ring_cpp(
+            specs.data(), itemsize, num_frames, in_h, in_w,
+            minv.data(), gains3.data(), wtab.data(),
+            static_cast<uint8_t*>(output.data()), winner, out_h, out_w,
+            smoothing, static_cast<size_t>(num_slots), producer_workers,
+            fuse_threads, allow_simd, cancel_at, q0, t0, fc0);
+    }
+    return ring_summary_dict(summary.consumed, summary.allocated_bytes,
+                             summary.order_ok, summary.checksum_ok, summary.cancelled);
+}
+
+nb::dict of_fuse_openfocus_c_tiff_ring_py(
+    const nb::object& paths_obj, const nb::object& offsets_obj,
+    const nb::object& byte_counts_obj, const nb::object& big_endian_obj,
+    const nb::object& swap_rb_obj,
+    int64_t in_h, int64_t in_w, int itemsize,
+    ConstAnyCpuArray matrices, ConstAnyCpuArray gains,
+    ConstAnyCpuArray wtab, AnyCpuArray output,
+    int64_t out_h, int64_t out_w, double smoothing,
+    int num_slots, int producer_workers, int fuse_threads,
+    bool allow_simd, int64_t cancel_at,
+    nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0
+) {
+    const auto specs = ring_parse_tiff_specs(
+        paths_obj, offsets_obj, byte_counts_obj, big_endian_obj, swap_rb_obj,
+        "openfocus_c tiff ring");
+    return of_fuse_openfocus_c_tiff_ring_impl_py(
+        specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
+        out_h, out_w, smoothing, num_slots, producer_workers, fuse_threads,
+        allow_simd, cancel_at, winner_obj, q0, t0, fc0);
+}
+
+nb::dict of_fuse_openfocus_c_tiff_ring_grouped_py(
+    const nb::object& tiff_specs_obj, const nb::object& geometry_obj,
+    ConstAnyCpuArray matrices, ConstAnyCpuArray gains,
+    ConstAnyCpuArray wtab, AnyCpuArray output, const nb::object& out_shape_obj,
+    double smoothing, int num_slots, int producer_workers, int fuse_threads,
+    bool allow_simd, int64_t cancel_at,
+    nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0
+) {
+    const char* label = "openfocus_c tiff ring";
+    const std::string prefix = std::string(label) + ": ";
+    nb::object spec_group = ring_as_sequence_fast(tiff_specs_obj, "tiff_specs must be a sequence");
+    if (ring_seq_size(spec_group) != 5) {
+        throw std::invalid_argument(prefix + "tiff_specs must be (paths, offsets, byte_counts, big_endian_flags, swap_rb_flags)");
+    }
+    const auto specs = ring_parse_tiff_specs(
+        ring_seq_item(spec_group, 0), ring_seq_item(spec_group, 1),
+        ring_seq_item(spec_group, 2), ring_seq_item(spec_group, 3),
+        ring_seq_item(spec_group, 4), label);
+    nb::object geometry = ring_as_sequence_fast(geometry_obj, "geometry must be a sequence");
+    if (ring_seq_size(geometry) != 3) {
+        throw std::invalid_argument(prefix + "geometry must be (in_h, in_w, itemsize)");
+    }
+    const int64_t in_h = ring_py_i64(ring_seq_item(geometry, 0).ptr(), "in_h", label);
+    const int64_t in_w = ring_py_i64(ring_seq_item(geometry, 1).ptr(), "in_w", label);
+    const int itemsize = static_cast<int>(ring_py_i64(ring_seq_item(geometry, 2).ptr(), "itemsize", label));
+    nb::object out_shape = ring_as_sequence_fast(out_shape_obj, "out_shape must be a sequence");
+    if (ring_seq_size(out_shape) != 2) {
+        throw std::invalid_argument(prefix + "output shape must be (out_h, out_w)");
+    }
+    const int64_t out_h = ring_py_i64(ring_seq_item(out_shape, 0).ptr(), "out_h", label);
+    const int64_t out_w = ring_py_i64(ring_seq_item(out_shape, 1).ptr(), "out_w", label);
+    return of_fuse_openfocus_c_tiff_ring_impl_py(
+        specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
+        out_h, out_w, smoothing, num_slots, producer_workers, fuse_threads,
+        allow_simd, cancel_at, winner_obj, q0, t0, fc0);
+}
+
+nb::dict of_fuse_openfocus_a_tiff_ring_impl_py(
+    const std::vector<openfocus::TiffFrameSpec>& specs,
+    int64_t in_h, int64_t in_w, int itemsize,
+    const ConstAnyCpuArray& matrices, const ConstAnyCpuArray& gains,
+    const ConstAnyCpuArray& wtab, const AnyCpuArray& output,
+    int64_t out_h, int64_t out_w, int radius, double blend_smoothing,
+    int num_slots, int producer_workers, int fuse_threads,
+    bool allow_simd, int64_t cancel_at
+) {
+    const size_t num_frames = specs.size();
+    if (itemsize != 1 && itemsize != 2) {
+        throw std::invalid_argument("openfocus_a tiff ring: uint8 or uint16 RGB frames required");
+    }
+    if (num_frames == 0 || num_frames > 65536u) {
+        throw std::invalid_argument("openfocus_a tiff ring: between 1 and 65536 frames required");
+    }
+    if (in_h <= 0 || in_w <= 0 || out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("openfocus_a tiff ring: invalid image geometry");
+    }
+    if (radius <= 0) {
+        throw std::invalid_argument("openfocus_a tiff ring: radius must be positive");
+    }
+    if (num_slots <= 0) {
+        throw std::invalid_argument("openfocus_a tiff ring: num_slots must be positive");
+    }
+    const bool u8 = itemsize == 1;
+    ring_validate_output(output, out_h, out_w, u8, "openfocus_a tiff ring");
+    const std::vector<double> minv = ring_build_inverse_matrices(
+        matrices, num_frames, "openfocus_a tiff ring");
+    const std::vector<float> gains3 = ring_build_gains_rgb(
+        gains, num_frames, "openfocus_a tiff ring");
+    ring_validate_weight_table(wtab, u8, "openfocus_a tiff ring");
+
+    openfocus::OpenFocusARingSummary summary;
+    {
+        nb::gil_scoped_release release;
+        summary = openfocus::of_fuse_openfocus_a_tiff_ring_cpp(
+            specs.data(), itemsize, num_frames, in_h, in_w,
+            minv.data(), gains3.data(), wtab.data(),
+            static_cast<uint8_t*>(output.data()), out_h, out_w,
+            radius, blend_smoothing, static_cast<size_t>(num_slots),
+            producer_workers, fuse_threads, allow_simd, cancel_at);
+    }
+    return ring_summary_dict(summary.consumed, summary.allocated_bytes,
+                             summary.order_ok, summary.checksum_ok, summary.cancelled);
+}
+
+nb::dict of_fuse_openfocus_a_tiff_ring_py(
+    const nb::object& paths_obj, const nb::object& offsets_obj,
+    const nb::object& byte_counts_obj, const nb::object& big_endian_obj,
+    const nb::object& swap_rb_obj,
+    int64_t in_h, int64_t in_w, int itemsize,
+    ConstAnyCpuArray matrices, ConstAnyCpuArray gains,
+    ConstAnyCpuArray wtab, AnyCpuArray output,
+    int64_t out_h, int64_t out_w, int radius, double blend_smoothing,
+    int num_slots, int producer_workers, int fuse_threads,
+    bool allow_simd, int64_t cancel_at
+) {
+    const auto specs = ring_parse_tiff_specs(
+        paths_obj, offsets_obj, byte_counts_obj, big_endian_obj, swap_rb_obj,
+        "openfocus_a tiff ring");
+    return of_fuse_openfocus_a_tiff_ring_impl_py(
+        specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
+        out_h, out_w, radius, blend_smoothing, num_slots, producer_workers,
+        fuse_threads, allow_simd, cancel_at);
+}
+
+nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
+    const nb::object& tiff_specs_obj, const nb::object& geometry_obj,
+    ConstAnyCpuArray matrices, ConstAnyCpuArray gains,
+    ConstAnyCpuArray wtab, AnyCpuArray output, const nb::object& out_shape_obj,
+    int64_t radius, double blend_smoothing,
+    int num_slots, int producer_workers, int fuse_threads,
+    bool allow_simd, int64_t cancel_at
+) {
+    const char* label = "openfocus_a tiff ring";
+    const std::string prefix = std::string(label) + ": ";
+    nb::object spec_group = ring_as_sequence_fast(tiff_specs_obj, "tiff_specs must be a sequence");
+    if (ring_seq_size(spec_group) != 5) {
+        throw std::invalid_argument(prefix + "tiff_specs must be (paths, offsets, byte_counts, big_endian_flags, swap_rb_flags)");
+    }
+    const auto specs = ring_parse_tiff_specs(
+        ring_seq_item(spec_group, 0), ring_seq_item(spec_group, 1),
+        ring_seq_item(spec_group, 2), ring_seq_item(spec_group, 3),
+        ring_seq_item(spec_group, 4), label);
+    nb::object geometry = ring_as_sequence_fast(geometry_obj, "geometry must be a sequence");
+    if (ring_seq_size(geometry) != 3) {
+        throw std::invalid_argument(prefix + "geometry must be (in_h, in_w, itemsize)");
+    }
+    const int64_t in_h = ring_py_i64(ring_seq_item(geometry, 0).ptr(), "in_h", label);
+    const int64_t in_w = ring_py_i64(ring_seq_item(geometry, 1).ptr(), "in_w", label);
+    const int itemsize = static_cast<int>(ring_py_i64(ring_seq_item(geometry, 2).ptr(), "itemsize", label));
+    nb::object out_shape = ring_as_sequence_fast(out_shape_obj, "out_shape must be a sequence");
+    if (ring_seq_size(out_shape) != 2) {
+        throw std::invalid_argument(prefix + "output shape must be (out_h, out_w)");
+    }
+    const int64_t out_h = ring_py_i64(ring_seq_item(out_shape, 0).ptr(), "out_h", label);
+    const int64_t out_w = ring_py_i64(ring_seq_item(out_shape, 1).ptr(), "out_w", label);
+    return of_fuse_openfocus_a_tiff_ring_impl_py(
+        specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
+        out_h, out_w, radius, blend_smoothing, num_slots, producer_workers,
+        fuse_threads, allow_simd, cancel_at);
+}
+
+}  // namespace
 
 NB_MODULE(_openfocus_native, m) {
     m.doc() = "OpenFocus C++17 native compute kernels";
@@ -3147,6 +3476,45 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("gains").noconvert(), nb::arg("wtab").noconvert(),
           nb::arg("output").noconvert(), nb::arg("out_h"), nb::arg("out_w"),
           nb::arg("radius"), nb::arg("blend_smoothing") = 4.0,
+          nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
+          nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
+          nb::arg("cancel_at") = -1);
+    m.def("of_fuse_openfocus_c_tiff_ring", &of_fuse_openfocus_c_tiff_ring_py,
+          nb::arg("paths"), nb::arg("offsets"), nb::arg("byte_counts"),
+          nb::arg("big_endian_flags"), nb::arg("swap_rb_flags"),
+          nb::arg("in_h"), nb::arg("in_w"), nb::arg("itemsize"),
+          nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
+          nb::arg("wtab").noconvert(), nb::arg("output").noconvert(),
+          nb::arg("out_h"), nb::arg("out_w"), nb::arg("smoothing") = 2.4,
+          nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
+          nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
+          nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
+          nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1);
+    m.def("of_fuse_openfocus_c_tiff_ring", &of_fuse_openfocus_c_tiff_ring_grouped_py,
+          nb::arg("tiff_specs"), nb::arg("geometry"),
+          nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
+          nb::arg("wtab").noconvert(), nb::arg("output").noconvert(),
+          nb::arg("out_shape"), nb::arg("smoothing") = 2.4,
+          nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
+          nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
+          nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
+          nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1);
+    m.def("of_fuse_openfocus_a_tiff_ring", &of_fuse_openfocus_a_tiff_ring_py,
+          nb::arg("paths"), nb::arg("offsets"), nb::arg("byte_counts"),
+          nb::arg("big_endian_flags"), nb::arg("swap_rb_flags"),
+          nb::arg("in_h"), nb::arg("in_w"), nb::arg("itemsize"),
+          nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
+          nb::arg("wtab").noconvert(), nb::arg("output").noconvert(),
+          nb::arg("out_h"), nb::arg("out_w"),
+          nb::arg("radius"), nb::arg("blend_smoothing") = 4.0,
+          nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
+          nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
+          nb::arg("cancel_at") = -1);
+    m.def("of_fuse_openfocus_a_tiff_ring", &of_fuse_openfocus_a_tiff_ring_grouped_py,
+          nb::arg("tiff_specs"), nb::arg("geometry"),
+          nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
+          nb::arg("wtab").noconvert(), nb::arg("output").noconvert(),
+          nb::arg("out_shape"), nb::arg("radius"), nb::arg("blend_smoothing") = 4.0,
           nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
           nb::arg("cancel_at") = -1);
