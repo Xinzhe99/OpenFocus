@@ -24,8 +24,7 @@ def _axis_plan(source_length, target_length, linear=False):
     if fill is None:
         from fusion_methods import _openfocus_resample as fallback
         fill = fallback._fill_linear_axis if linear else fallback._fill_half_axis
-        if not fill.signatures:
-            startup = DEPTH_KERNEL_STARTUP_BYTES
+        startup = DEPTH_KERNEL_STARTUP_BYTES
     require_memory(target_length * (taps * 12 + 8) + startup)
     indices = np.zeros((target_length, taps), dtype=np.int64)
     weights = np.zeros((target_length, taps), dtype=np.float32)

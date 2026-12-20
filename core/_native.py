@@ -42,7 +42,7 @@ def native_info() -> dict[str, Any]:
 # Small per-band kernels shared by the DCT, StackMFF, and image-utility kernel
 # modules (cpp/misc_kernels.*). ``misc_kernel`` is the clean wrapper surface:
 # it resolves one export by name and hands back None whenever the native
-# extension is unavailable, so callers keep their Numba and pure-NumPy tiers.
+# extension is unavailable, so callers keep their pure-NumPy fallbacks.
 _MISC_KERNEL_NAMES = frozenset((
     "of_block_variance_u8_band",
     "of_block_variance_f32",

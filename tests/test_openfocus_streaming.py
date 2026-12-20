@@ -909,8 +909,6 @@ def test_native_workers_join_before_cancel_or_error_escapes(resources, monkeypat
                 active -= 1
                 finished += 1
 
-    if phase == "iir":
-        native.signatures, native.compile = orig.signatures, orig.compile
     monkeypatch.setattr(mod, name, native)
     cancelled = stop.is_set if failure == "cancel" else lambda: False
     with pytest.raises(RegistrationCancelled if failure == "cancel" else RuntimeError):

@@ -8,32 +8,14 @@ of fusion_methods/_gfg_kernels.py.
 import numpy as np
 
 from core import _native
-from core.resource_policy import ResourceLimitError
-
-try:
-    from fusion_methods._depth_kernel import NUMBA_AVAILABLE as _NUMBA_OK
-    from fusion_methods._depth_kernel import njit
-except (ImportError, ResourceLimitError):
-    # No compiler runtime, or its startup memory admission was refused: the
-    # kernels stay plain functions and the native or Python tier carries
-    # every call.
-    _NUMBA_OK = False
-
-    def njit(*args, **kwargs):
-        """Identity decorator keeping kernel bodies defined without numba."""
-        if len(args) == 1 and not kwargs and callable(args[0]):
-            return args[0]
-        return lambda function: function
-
 from fusion_methods._gfg_kernels import _norm_px, _reflect, _reflect101, active_bboxes_i32_rows
 
 active_bboxes_rows = active_bboxes_i32_rows
 
 
-# Reference tier: exact kernels, unchanged from the original Guided Filter
-# port. Numba compiles them when available; plain Python runs them otherwise.
+# Reference tier: exact plain Python kernels, unchanged from the original
+# Guided Filter port.
 
-@njit(nogil=True)
 def _njit_sum_to_f32_rows(raw, lut, mode, out, y0, y1):
     """Sum normalized BGR channels of 2D/3-ch/4-ch rows [y0:y1] into out."""
     w = out.shape[1]
@@ -52,7 +34,6 @@ def _njit_sum_to_f32_rows(raw, lut, mode, out, y0, y1):
                 out[y, x] = (b + g) + r
 
 
-@njit(nogil=True)
 def _njit_prep_bgr_roi_rows(raw, lut, mode, out, roi_y0, roi_x0, ry0, ry1):
     """Convert ROI rows [ry0:ry1] to float32 [0, 1] BGR."""
     rw = out.shape[1]
@@ -72,7 +53,6 @@ def _njit_prep_bgr_roi_rows(raw, lut, mode, out, roi_y0, roi_x0, ry0, ry1):
                     out[ry, rx, c] = _norm_px(raw[sy, sx, c], lut, mode, u16_scale, inv255)
 
 
-@njit(nogil=True)
 def _njit_argmax_update_rows(sal, best, max_indices, k, start, stop):
     """Update winner index using strict `>` to preserve first-frame ties."""
     width = sal.shape[1]
@@ -84,7 +64,6 @@ def _njit_argmax_update_rows(sal, best, max_indices, k, start, stop):
                 max_indices[y, x] = k
 
 
-@njit(nogil=True)
 def _box3_step_row_roi(img_roi, sy_local, xidx_local, k, rw,
                        p0, p1, p2, ring, slot, csum, replace):
     a0 = a1 = a2 = 0.0
@@ -103,7 +82,6 @@ def _box3_step_row_roi(img_roi, sy_local, xidx_local, k, rw,
         ring[slot, ix, 0], ring[slot, ix, 1], ring[slot, ix, 2] = s0, s1, s2
 
 
-@njit(nogil=True)
 def _njit_box3_exact_region_roi_rows(img_roi, full_h, full_w, roi_y0, roi_x0,
                                      rad, y0, x0, rw, out, ry_start, ry_stop):
     """Exact cv2.blur(..., BORDER_REFLECT) for rows [ry_start:ry_stop] of [y0:y1, x0:x1]."""
@@ -140,7 +118,6 @@ def _njit_box3_exact_region_roi_rows(img_roi, full_h, full_w, roi_y0, roi_x0,
                 out[ry, ix, c] = np.float32(csum[ix, c] * inv)
 
 
-@njit(nogil=True)
 def _gf_stage1_row_roi(gray_roi, max_indices, frame_k, sy_global, roi_y0, roi_x0,
                        xidx_global, k, aw, pI, pp, pIp, pII, ring4, slot, csum4, replace):
     aI = ap = aIp = aII = 0.0
@@ -166,7 +143,6 @@ def _gf_stage1_row_roi(gray_roi, max_indices, frame_k, sy_global, roi_y0, roi_x0
         ring4[slot, ix, 2], ring4[slot, ix, 3] = s2, s3
 
 
-@njit(nogil=True)
 def _gf_stage1_emit_ab(csum4, inv, eps32, aw, a_buf, b_buf, row_out):
     zero = np.float32(0.0)
     for ix in range(aw):
@@ -181,7 +157,6 @@ def _gf_stage1_emit_ab(csum4, inv, eps32, aw, a_buf, b_buf, row_out):
             b_buf[row_out, ix] = mp - a * mI
 
 
-@njit(nogil=True)
 def _njit_gf_stage1_roi_rows(gray_roi, max_indices, frame_k, rad, eps, full_h, full_w,
                              roi_y0, roi_x0, ay0, ax0, aw, a_buf, b_buf, ry_start, ry_stop):
     """Exact Stage-1 guided-filter (a, b) for rows [ry_start:ry_stop] of [ay0:ay1, ax0:ax1]."""
@@ -211,7 +186,6 @@ def _njit_gf_stage1_roi_rows(gray_roi, max_indices, frame_k, rad, eps, full_h, f
         _gf_stage1_emit_ab(csum4, inv, eps32, aw, a_buf, b_buf, ry)
 
 
-@njit(nogil=True)
 def _gf_stage2_row(a_buf, b_buf, active_row, ry, xloc, k, qw, pa, pb, ring2, slot, csum2, replace):
     if active_row:
         aa = ab = 0.0
@@ -235,7 +209,6 @@ def _gf_stage2_row(a_buf, b_buf, active_row, ry, xloc, k, qw, pa, pb, ring2, slo
             ring2[slot, ix, 0] = ring2[slot, ix, 1] = 0.0
 
 
-@njit(nogil=True)
 def _njit_gf_stage2_roi_rows(gray_roi, a_buf, b_buf, rad, full_h, full_w, roi_y0, roi_x0,
                              ay0, ay1, ax0, ax1, qy0, qx0, qw, q_out, ry_start, ry_stop):
     """Exact Stage-2 guided-filter weight q for rows [ry_start:ry_stop] of [qy0:qy1, qx0:qx1]."""
@@ -269,7 +242,6 @@ def _njit_gf_stage2_roi_rows(gray_roi, a_buf, b_buf, rad, full_h, full_w, roi_y0
                                + np.float32(csum2[ix, 1] * inv))
 
 
-@njit(nogil=True)
 def _njit_accumulate_frame_region_roi_rows(bgr_roi, roi_y0, roi_x0, base_patch, base_y0, base_x0,
                                            wb, by0, by1, bx0, bx1, wd, dy0, dy1, dx0, dx1,
                                            bn, bd, dn, dd, y_start, y_stop):
@@ -295,7 +267,6 @@ def _njit_accumulate_frame_region_roi_rows(bgr_roi, roi_y0, roi_x0, base_patch, 
                     dn[y, x, c] += (bgr_roi[ry, rx, c] - base_patch[py, px, c]) * w
 
 
-@njit(nogil=True)
 def _njit_reconstruct_rows(bn, bd, dn, dd, out, start, stop):
     """Normalize and clamp [start:stop] rows into uint8 or float32 output."""
     width = out.shape[1]
