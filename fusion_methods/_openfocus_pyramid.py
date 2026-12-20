@@ -747,6 +747,10 @@ def _select_coarsest(coarse, last_weight, coarsest, coarsest_w, first):
         coarsest[mask] = coarse[mask]
 
 
+_DEFAULT_SELECT_COARSEST = _select_coarsest
+_DEFAULT_POOL_WEIGHT_2X2 = _pool_weight_2x2
+
+
 def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_callback=None,
                  focus_callback=None, *, live_preview=None):
     """Fuse ordered sources in mapped, cancellable pyramid passes."""
@@ -854,6 +858,23 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     fine = None
     win_nd = _as_ndarray(winner)
     raw_native = native if use_native_pyr else None
+    frame_raw_native = None
+    frame_raw_rolling0 = frame_raw_rolling1 = None
+    frame_raw_accumulators = frame_raw_best = frame_raw_guided = None
+    frame_raw_weight0 = frame_raw_coarsest = frame_raw_coarsest_w = None
+    if (use_fused_native and stream_raw_l0 and detail_levels
+            and hasattr(native, 'of_pyr_process_frame_raw')
+            and _select_coarsest is _DEFAULT_SELECT_COARSEST
+            and _pool_weight_2x2 is _DEFAULT_POOL_WEIGHT_2X2):
+        frame_raw_native = native
+        frame_raw_rolling0 = None if rolling[0] is None else _as_ndarray(rolling[0])
+        frame_raw_rolling1 = _as_ndarray(rolling[1])
+        frame_raw_accumulators = [_as_ndarray(a) for a in accumulators]
+        frame_raw_best = [_as_ndarray(a) for a in maxima]
+        frame_raw_guided = [_as_ndarray(g) for g in guided_w]
+        frame_raw_weight0 = None if weights0_plane is None else _as_ndarray(weights0_plane)
+        frame_raw_coarsest = _as_ndarray(coarsest)
+        frame_raw_coarsest_w = _as_ndarray(coarsest_w)
     try:
         for index, (pixels, scale) in prepared_iter:
             cancel()
@@ -877,32 +898,47 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                     fine, start_level = (None, 0) if not detail_levels else (target_buf, 0)
                     del target_buf
                 else:
-                    (height0, width0), (ch0, cw0) = detail_levels[0]
-                    coarse0 = rolling[1][:ch0 * cw0 * channels].reshape(ch0, cw0, channels)
-                    if use_fused_native:
+                    use_frame_raw = (frame_raw_native is not None
+                                     and source.dtype in (np.uint8, np.uint16))
+                    if use_frame_raw:
                         q0, t0, fc0 = level_iir[0]
-                        w0_nd = _as_ndarray(weights0_plane) if not is_first else None
-                        native.of_pyr_process_level0_raw(
-                            _as_ndarray(source), _as_ndarray(coarse0), _as_ndarray(accumulators[0]),
-                            _as_ndarray(maxima[0]), w0_nd, win_nd, scratch_pool, factor_f,
-                            is_first, index, q0, t0, fc0, n_threads, _L0_NOISE_FLOOR)
-                        w_prev = maxima[0] if is_first else weights0_plane
+                        frame_raw_native.of_pyr_process_frame_raw(
+                            _as_ndarray(source), frame_raw_rolling0, frame_raw_rolling1,
+                            frame_raw_accumulators, frame_raw_best, frame_raw_guided,
+                            frame_raw_weight0 if not is_first else None,
+                            frame_raw_coarsest, frame_raw_coarsest_w, win_nd,
+                            scratch_pool, factor_f, is_first, index, q0, t0, fc0,
+                            n_threads, _L0_NOISE_FLOOR)
+                        cancel()
+                        del source, pixels
+                        fine, start_level = None, len(detail_levels)
                     else:
-                        _down_from_raw(raw_native, source, coarse0, factor, cancel)
-                        weights0 = weights0_plane
-                        _level0_weights_from_raw(raw_native, coarse0, source, weights0, factor, cancel)
-                        if parameter > 0:
-                            _filter(weights0, np.float32(np.float32(max(height0, width0)) * parameter / np.float32(100)),
-                                    cancel, overwrite=True)
-                        _level0_merge_from_raw(raw_native, coarse0, source, weights0, accumulators[0],
-                                               maxima[0], winner, factor, is_first, index, cancel,
-                                               noise_floor=_L0_NOISE_FLOOR)
-                        w_prev = weights0
-                    if len(detail_levels) == 1:
-                        _select_coarsest(coarse0, w_prev, coarsest, coarsest_w, is_first)
-                    del source, pixels
-                    fine, start_level = coarse0, 1
-                    del coarse0
+                        (height0, width0), (ch0, cw0) = detail_levels[0]
+                        coarse0 = rolling[1][:ch0 * cw0 * channels].reshape(ch0, cw0, channels)
+                        if use_fused_native:
+                            q0, t0, fc0 = level_iir[0]
+                            w0_nd = _as_ndarray(weights0_plane) if not is_first else None
+                            native.of_pyr_process_level0_raw(
+                                _as_ndarray(source), _as_ndarray(coarse0), _as_ndarray(accumulators[0]),
+                                _as_ndarray(maxima[0]), w0_nd, win_nd, scratch_pool, factor_f,
+                                is_first, index, q0, t0, fc0, n_threads, _L0_NOISE_FLOOR)
+                            w_prev = maxima[0] if is_first else weights0_plane
+                        else:
+                            _down_from_raw(raw_native, source, coarse0, factor, cancel)
+                            weights0 = weights0_plane
+                            _level0_weights_from_raw(raw_native, coarse0, source, weights0, factor, cancel)
+                            if parameter > 0:
+                                _filter(weights0, np.float32(np.float32(max(height0, width0)) * parameter / np.float32(100)),
+                                        cancel, overwrite=True)
+                            _level0_merge_from_raw(raw_native, coarse0, source, weights0, accumulators[0],
+                                                   maxima[0], winner, factor, is_first, index, cancel,
+                                                   noise_floor=_L0_NOISE_FLOOR)
+                            w_prev = weights0
+                        if len(detail_levels) == 1:
+                            _select_coarsest(coarse0, w_prev, coarsest, coarsest_w, is_first)
+                        del source, pixels
+                        fine, start_level = coarse0, 1
+                        del coarse0
             else:
                 del pixels
                 start_level = len(detail_levels)

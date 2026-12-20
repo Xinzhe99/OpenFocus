@@ -166,13 +166,22 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
                                             && exposure_gain[2] == 1.0f))
                         ? exposure_gain : nullptr;
     const bool simd = allow_simd && cn == 3 && simd::use_avx2() && gain == nullptr;
-    std::vector<float> wtab_t;
-    if (simd && std::is_same_v<Pixel, uint16_t>) {
-        wtab_t.resize(static_cast<size_t>(kTabSize) * kTabSize * 64);
-        for (int p = 0; p < kTabSize * kTabSize; ++p) {
-            for (int r = 0; r < 8; ++r) {
-                for (int c = 0; c < 8; ++c) wtab_t[p * 64 + c * 8 + r] = wtab[p * 64 + r * 8 + c];
+    const float* wtab_t_data = nullptr;
+    if constexpr (std::is_same_v<Pixel, uint16_t>) {
+        if (simd) {
+            // Reuse the per-thread transposed table so warp calls in a ring
+            // producer never allocate on the frame hot path.
+            static thread_local std::vector<float> wtab_t;
+            const size_t table_size = static_cast<size_t>(kTabSize) * kTabSize * 64;
+            if (wtab_t.size() != table_size) {
+                wtab_t.resize(table_size);
             }
+            for (int p = 0; p < kTabSize * kTabSize; ++p) {
+                for (int r = 0; r < 8; ++r) {
+                    for (int c = 0; c < 8; ++c) wtab_t[p * 64 + c * 8 + r] = wtab[p * 64 + r * 8 + c];
+                }
+            }
+            wtab_t_data = wtab_t.data();
         }
     }
     int16_t xy[2 * 1024];
@@ -206,7 +215,7 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
             if (!n) continue;
             if constexpr (std::is_same_v<Pixel, uint8_t>) {
                 simd::lanczos4_interior_c3_u8_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3);
-            } else if (!simd::lanczos4_strips_c3_u16_avx2(s, sstep, xy, phase, wtab_t.data(), interior, n,
+            } else if (!simd::lanczos4_strips_c3_u16_avx2(s, sstep, xy, phase, wtab_t_data, interior, n,
                                                          out_row + x * 3)) {
                 simd::lanczos4_interior_c3_u16_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3);
             }
