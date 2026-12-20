@@ -233,6 +233,46 @@ void gray_rows(const T* src, int64_t channels, float scale, std::vector<float>& 
     });
 }
 
+// Fused grayscale + Level-0 down2: computes full-resolution rows and the 1/2
+// plane in one pass over the coarse row bands.
+template <typename T>
+void gray_and_down2_rows(const T* src, int64_t channels, float scale,
+                         std::vector<float>& current, std::vector<float>& level1,
+                         int64_t height, int64_t width, int64_t rh0, int64_t rw0,
+                         int num_threads) {
+    const int64_t row_len = width * channels;
+    parallel_bands(rh0, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
+        for (int64_t ry = y0; ry < y1; ++ry) {
+            const int64_t y = 2 * ry;
+            const int64_t y1_row = y + 1;
+            for (int64_t yy = y; yy <= (y1_row < height ? y1_row : y); ++yy) {
+                float* out = current.data() + yy * width;
+                if (channels == 3) {
+                    const T* row = src + yy * row_len;
+                    for (int64_t x = 0; x < width; ++x) {
+                        out[static_cast<size_t>(x)] = ((static_cast<float>(row[3 * x]) * scale
+                                                        + static_cast<float>(row[3 * x + 1]) * scale)
+                                                        + static_cast<float>(row[3 * x + 2]) * scale) * kThird;
+                    }
+                } else {
+                    const T* row = src + yy * width;
+                    for (int64_t x = 0; x < width; ++x) {
+                        out[static_cast<size_t>(x)] = static_cast<float>(row[x]) * scale;
+                    }
+                }
+            }
+            const float* top = current.data() + std::min(y, height - 1) * width;
+            const float* bottom = current.data() + std::min(y1_row, height - 1) * width;
+            float* out = level1.data() + ry * rw0;
+            for (int64_t rx = 0; rx < rw0; ++rx) {
+                const int64_t x0 = std::min(2 * rx, width - 1);
+                const int64_t x1 = std::min(2 * rx + 1, width - 1);
+                out[rx] = (top[x0] + top[x1] + bottom[x0] + bottom[x1]) * 0.25f;
+            }
+        }
+    });
+}
+
 // Power-16 running-max selection fused with the clamped-score floor, reading
 // the raw frame directly (the first frame seeds, later frames decay and add).
 template <typename T>
@@ -264,6 +304,11 @@ void fuse_rows(const T* src, int64_t channels, float scale, const std::vector<fl
                     }
                     cur = sc;
                     max_score[p] = cur;
+                    weight_sum[p] += 1.0f;
+                    for (int64_t c = 0; c < channels; ++c) {
+                        acc[c] += static_cast<float>(src[p * channels + c]) * scale;
+                    }
+                    continue;
                 }
                 const float r = sc / cur;
                 const float r2 = r * r, r4 = r2 * r2, r8 = r4 * r4;
@@ -305,15 +350,22 @@ void finalize_rows(const float* accum, const float* weight_sum, T* out, int64_t 
 // workspace across calls instead of re-allocating the full-resolution planes
 // (and re-faulting their pages) per frame; release() drops the capacity.
 struct WeberWorkspace {
-    std::vector<float> current, score, reduced, expanded, laplacian;
+    std::vector<float> current, score, reduced, expanded, level1, coarse_cur;
     std::vector<BilinearAxis> axis_x;
+    std::vector<std::vector<float>> coarse_laps;
+    std::vector<std::vector<BilinearAxis>> coarse_axis_x;
     void release() {
         current.clear(); current.shrink_to_fit();
         score.clear(); score.shrink_to_fit();
         reduced.clear(); reduced.shrink_to_fit();
         expanded.clear(); expanded.shrink_to_fit();
-        laplacian.clear(); laplacian.shrink_to_fit();
+        level1.clear(); level1.shrink_to_fit();
+        coarse_cur.clear(); coarse_cur.shrink_to_fit();
         axis_x.clear(); axis_x.shrink_to_fit();
+        for (auto& v : coarse_laps) { v.clear(); v.shrink_to_fit(); }
+        coarse_laps.clear(); coarse_laps.shrink_to_fit();
+        for (auto& v : coarse_axis_x) { v.clear(); v.shrink_to_fit(); }
+        coarse_axis_x.clear(); coarse_axis_x.shrink_to_fit();
     }
 };
 
@@ -350,15 +402,27 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
     std::vector<float>& score = ws->score;
     std::vector<float>& reduced = ws->reduced;
     std::vector<float>& expanded = ws->expanded;
-    std::vector<float>& laplacian = ws->laplacian;
     std::vector<BilinearAxis>& axis_x = ws->axis_x;
-    // Keep the full-resolution buffer in `current` across odd-level pyramids
-    // so `reduced` never grows to full resolution on the next frame.
-    if (reduced.capacity() > current.capacity()) {
-        current.swap(reduced);
-    }
+    std::vector<float>& level1 = ws->level1;
+    std::vector<float>& coarse_cur = ws->coarse_cur;
+    const PyramidPlan plan = pyramid_plan(height, width, radius);
+    const int levels = static_cast<int>(plan.shapes.size()) - 1;
+    const float fraction = static_cast<float>(plan.last_weight) / 2048.0f;
     current.resize(static_cast<size_t>(height) * width);
-    if (frame.itemsize == 1) {
+    if (levels >= 1) {
+        const auto [rh0, rw0] = plan.shapes[1];
+        level1.resize(static_cast<size_t>(rh0) * rw0);
+        if (frame.itemsize == 1) {
+            gray_and_down2_rows(static_cast<const uint8_t*>(frame.data), channels, scale,
+                                current, level1, height, width, rh0, rw0, num_threads);
+        } else if (frame.itemsize == 2) {
+            gray_and_down2_rows(static_cast<const uint16_t*>(frame.data), channels, scale,
+                                current, level1, height, width, rh0, rw0, num_threads);
+        } else {
+            gray_and_down2_rows(static_cast<const float*>(frame.data), channels, scale,
+                                current, level1, height, width, rh0, rw0, num_threads);
+        }
+    } else if (frame.itemsize == 1) {
         gray_rows(static_cast<const uint8_t*>(frame.data), channels, scale, current,
                   height, width, num_threads);
     } else if (frame.itemsize == 2) {
@@ -369,53 +433,26 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
                   height, width, num_threads);
     }
 
-    const PyramidPlan plan = pyramid_plan(height, width, radius);
-    const int levels = static_cast<int>(plan.shapes.size()) - 1;
-    const float fraction = static_cast<float>(plan.last_weight) / 2048.0f;
     score.resize(static_cast<size_t>(height) * width);
     if (levels == 0) {
         std::fill(score.begin(), score.end(), 0.0f);
-    }
-    axis_x.resize(static_cast<size_t>(width));
-    for (int level = 0; level < levels; ++level) {
-        const auto [ch, cw] = plan.shapes[static_cast<size_t>(level)];
-        const auto [rh, rw] = plan.shapes[static_cast<size_t>(level) + 1];
-        reduced.resize(static_cast<size_t>(rh) * rw);
-        down2(current, ch, cw, reduced, rh, rw, num_threads);
-        const bool weight_last = level == levels - 1 && plan.last_weight != kQ11Weight;
-        if (level == 0) {
-            // The current plane is already full size: expand on the fly to save
-            // a full-resolution temporary plane (160 MB on 8K). Level 0 seeds
-            // the score plane with a direct write, so it needs no zero-fill.
-            for (int64_t x = 0; x < cw; ++x) {
-                axis_x[static_cast<size_t>(x)] = bilinear_axis(x, cw, rw);
-            }
-            const float* cur_base = current.data();
-            const float* red_base = reduced.data();
-            float* score_base = score.data();
-            parallel_bands(ch, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
-                for (int64_t y = y0; y < y1; ++y) {
-                    const BilinearAxis ay = bilinear_axis(y, ch, rh);
-                    for (int64_t x = 0; x < cw; ++x) {
-                        const int64_t i = y * cw + x;
-                        const float cur_v = cur_base[static_cast<size_t>(i)];
-                        const float exp_v = bilinear_value(red_base, rw, ay, axis_x[static_cast<size_t>(x)]);
-                        float v = fabsf(cur_v - exp_v) / (fmaxf(cur_v, exp_v) + kWeberDenom);
-                        if (weight_last) {
-                            v *= fraction;
-                        }
-                        score_base[static_cast<size_t>(i)] = v;
-                    }
-                }
-            });
-        } else {
-            // Reduced-scale Laplacian, upsampled straight into the score.
+    } else {
+        // Build coarse Laplacians on the small 1/2, 1/4, ... planes first.
+        ws->coarse_laps.resize(static_cast<size_t>(std::max(0, levels - 1)));
+        ws->coarse_axis_x.resize(static_cast<size_t>(std::max(0, levels - 1)));
+        for (int level = 1; level < levels; ++level) {
+            const auto [ch, cw] = plan.shapes[static_cast<size_t>(level)];
+            const auto [rh, rw] = plan.shapes[static_cast<size_t>(level) + 1];
+            const bool weight_last = level == levels - 1 && plan.last_weight != kQ11Weight;
+            reduced.resize(static_cast<size_t>(rh) * rw);
             expanded.resize(static_cast<size_t>(ch) * cw);
-            laplacian.resize(static_cast<size_t>(ch) * cw);
+            ws->coarse_laps[static_cast<size_t>(level - 1)].resize(static_cast<size_t>(ch) * cw);
+            const std::vector<float>& src_cur = (level == 1) ? level1 : coarse_cur;
+            down2(src_cur, ch, cw, reduced, rh, rw, num_threads);
             expand_rows(reduced, rh, rw, expanded, ch, cw, num_threads);
-            const float* cur_base = current.data();
+            const float* cur_base = src_cur.data();
             const float* exp_base = expanded.data();
-            float* lap_base = laplacian.data();
+            float* lap_base = ws->coarse_laps[static_cast<size_t>(level - 1)].data();
             parallel_bands(ch, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
                 for (int64_t y = y0; y < y1; ++y) {
                     for (int64_t x = 0; x < cw; ++x) {
@@ -430,63 +467,91 @@ void process_frame(const ArrayView& frame, const ArrayView& max_score,
                     }
                 }
             });
+            coarse_cur.swap(reduced);
+        }
+        const auto [rh0, rw0] = plan.shapes[1];
+        axis_x.resize(static_cast<size_t>(width));
+        for (int64_t x = 0; x < width; ++x) {
+            axis_x[static_cast<size_t>(x)] = bilinear_axis(x, width, rw0);
+        }
+        for (int level = 1; level < levels; ++level) {
+            const int64_t cw = plan.shapes[static_cast<size_t>(level)].second;
+            auto& caxis = ws->coarse_axis_x[static_cast<size_t>(level - 1)];
+            caxis.resize(static_cast<size_t>(width));
             for (int64_t x = 0; x < width; ++x) {
-                axis_x[static_cast<size_t>(x)] = bilinear_axis(x, width, cw);
+                caxis[static_cast<size_t>(x)] = bilinear_axis(x, width, cw);
             }
-            const float* lap_up = laplacian.data();
-            float* score_base = score.data();
-            parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
-                for (int64_t y = y0; y < y1; ++y) {
+        }
+        const bool do_smooth = blend_smoothing > 0.0 && std::min(height, width) >= 4;
+        float a = 0.0f, b = 0.0f;
+        if (do_smooth) {
+            const double smooth_scale =
+                    std::max(1.0, static_cast<double>(std::max(height, width)) / 2000.0);
+            const int requested = static_cast<int>(std::lrint((1.5 + 1.5 * blend_smoothing) * smooth_scale));
+            const int sm_rad = std::max(
+                    1, std::min(requested, static_cast<int>(std::max<int64_t>(1, std::min(height, width) / 4))));
+            a = static_cast<float>(std::exp(-1.0 / static_cast<double>(std::max(1, sm_rad))));
+            b = static_cast<float>(1.0 - static_cast<double>(a));
+        }
+        const float* cur_base = current.data();
+        const float* l1_base = level1.data();
+        const bool weight_last0 = levels == 1 && plan.last_weight != kQ11Weight;
+        parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
+            for (int64_t y = y0; y < y1; ++y) {
+                float* row = score.data() + y * width;
+                const BilinearAxis ay0 = bilinear_axis(y, height, rh0);
+                const int64_t yoff = y * width;
+                for (int64_t x = 0; x < width; ++x) {
+                    const float cur_v = cur_base[static_cast<size_t>(yoff + x)];
+                    const float exp_v = bilinear_value(l1_base, rw0, ay0, axis_x[static_cast<size_t>(x)]);
+                    float v = fabsf(cur_v - exp_v) / (fmaxf(cur_v, exp_v) + kWeberDenom);
+                    if (weight_last0) {
+                        v *= fraction;
+                    }
+                    row[static_cast<size_t>(x)] = v;
+                }
+                for (int level = 1; level < levels; ++level) {
+                    const int64_t ch = plan.shapes[static_cast<size_t>(level)].first;
+                    const int64_t cw = plan.shapes[static_cast<size_t>(level)].second;
                     const BilinearAxis ay = bilinear_axis(y, height, ch);
+                    const float* lap = ws->coarse_laps[static_cast<size_t>(level - 1)].data();
+                    const auto& caxis = ws->coarse_axis_x[static_cast<size_t>(level - 1)];
                     for (int64_t x = 0; x < width; ++x) {
-                        score_base[static_cast<size_t>(y * width + x)]
-                                += bilinear_value(lap_up, cw, ay, axis_x[static_cast<size_t>(x)]);
+                        row[static_cast<size_t>(x)]
+                                += bilinear_value(lap, cw, ay, caxis[static_cast<size_t>(x)]);
+                    }
+                }
+                if (do_smooth) {
+                    for (int64_t x = 1; x < width; ++x) {
+                        row[static_cast<size_t>(x)] = b * row[static_cast<size_t>(x)] + a * row[static_cast<size_t>(x) - 1];
+                    }
+                    for (int64_t x = width - 2; x >= 0; --x) {
+                        row[static_cast<size_t>(x)] = b * row[static_cast<size_t>(x)] + a * row[static_cast<size_t>(x) + 1];
+                    }
+                }
+            }
+        });
+        if (do_smooth) {
+            // Vertical pass, in place per 64-column tile with row-major inner loop
+            // so adjacent columns stream contiguously through L1/SIMD (no transpose).
+            parallel_bands(width, kColumnBand, num_threads, [&](int64_t x0, int64_t x1) {
+                float* base = score.data();
+                for (int64_t y = 1; y < height; ++y) {
+                    float* cur = base + y * width;
+                    const float* prev = cur - width;
+                    for (int64_t x = x0; x < x1; ++x) {
+                        cur[x] = b * cur[x] + a * prev[x];
+                    }
+                }
+                for (int64_t y = height - 2; y >= 0; --y) {
+                    float* cur = base + y * width;
+                    const float* next = cur + width;
+                    for (int64_t x = x0; x < x1; ++x) {
+                        cur[x] = b * cur[x] + a * next[x];
                     }
                 }
             });
         }
-        current.swap(reduced);
-    }
-
-    if (blend_smoothing > 0.0 && std::min(height, width) >= 4) {
-        const double smooth_scale =
-                std::max(1.0, static_cast<double>(std::max(height, width)) / 2000.0);
-        const int requested = static_cast<int>(std::lrint((1.5 + 1.5 * blend_smoothing) * smooth_scale));
-        const int sm_rad = std::max(
-                1, std::min(requested, static_cast<int>(std::max<int64_t>(1, std::min(height, width) / 4))));
-        const float a = static_cast<float>(std::exp(-1.0 / static_cast<double>(std::max(1, sm_rad))));
-        const float b = static_cast<float>(1.0 - static_cast<double>(a));
-        // Horizontal pass, in place per row (parallel across rows).
-        parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
-            for (int64_t y = y0; y < y1; ++y) {
-                float* row = score.data() + y * width;
-                for (int64_t x = 1; x < width; ++x) {
-                    row[static_cast<size_t>(x)] = b * row[static_cast<size_t>(x)] + a * row[static_cast<size_t>(x) - 1];
-                }
-                for (int64_t x = width - 2; x >= 0; --x) {
-                    row[static_cast<size_t>(x)] = b * row[static_cast<size_t>(x)] + a * row[static_cast<size_t>(x) + 1];
-                }
-            }
-        });
-        // Vertical pass, in place per 64-column tile with row-major inner loop
-        // so adjacent columns stream contiguously through L1/SIMD (no transpose).
-        parallel_bands(width, kColumnBand, num_threads, [&](int64_t x0, int64_t x1) {
-            float* base = score.data();
-            for (int64_t y = 1; y < height; ++y) {
-                float* cur = base + y * width;
-                const float* prev = cur - width;
-                for (int64_t x = x0; x < x1; ++x) {
-                    cur[x] = b * cur[x] + a * prev[x];
-                }
-            }
-            for (int64_t y = height - 2; y >= 0; --y) {
-                float* cur = base + y * width;
-                const float* next = cur + width;
-                for (int64_t x = x0; x < x1; ++x) {
-                    cur[x] = b * cur[x] + a * next[x];
-                }
-            }
-        });
     }
 
     float* max_base = static_cast<float*>(max_score.data);
