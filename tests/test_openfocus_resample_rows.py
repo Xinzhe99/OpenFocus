@@ -8,10 +8,8 @@ from core import resource_policy, source_frames
 from fusion_methods import _openfocus_resample as resample
 from fusion_methods._openfocus_axes import _axis_plan, half_gray_axes
 from fusion_methods._openfocus_resample import _fma_f32_vec, _repeated_columns
-from fusion_methods._depth_kernel import njit
 
 
-@njit(nogil=True, fastmath=False)
 def _per_pixel_resample_rows(source, output, vertical_indices, vertical_weights,
                              vertical_counts, horizontal_indices, horizontal_weights,
                              horizontal_counts, start, stop, scratch):

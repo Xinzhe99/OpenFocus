@@ -9,7 +9,6 @@ import cv2
 import numpy as np
 import pytest
 import tifffile
-from fusion_methods._depth_kernel import njit
 
 from core import openfocus_alignment as alignment
 from core import resource_policy, source_frames
@@ -264,7 +263,6 @@ def test_half_gray_matches_expected_strips(call, edge, result_rows):
     np.testing.assert_array_equal(result[result_rows, :], expected)
 
 
-@njit(nogil=True, fastmath=False)
 def _per_pixel_resample_rows(source, output, v_idx, v_w, v_cnt, h_idx, h_w, h_cnt, start, stop, scratch):
     fma = resample._fma_f32_vec
     for y in range(start, stop):
