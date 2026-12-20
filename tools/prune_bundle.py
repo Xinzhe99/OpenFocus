@@ -23,7 +23,7 @@ before being added, so pruning never breaks
   categories are dead weight. ``PyQt6.QtTest`` IS used by
   ``ui/control_surface.py`` and ``PyQt6.QtDBus`` by the Linux
   xdg-desktop-portal folder picker (``utils/file_dialogs.py``), so QtTest
-  is always kept and QtDBus is only removed on Windows.
+  is always kept and QtDBus is only kept on Linux.
 * Qt translation catalogs are kept only for the core/widget catalog prefixes
   ``qt_*.qm`` and ``qtbase_*.qm`` in the languages OpenFocus ships (its 12
   locales plus the regional Qt variants ``zh_CN``/``zh_TW``/``pt_BR`` and any
@@ -76,6 +76,7 @@ WINDOWS_ONLY_REMOVALS = frozenset({
     "qtdbus.pyd",            # PyQt6.QtDBus binding, same reason
     "qicns.dll",             # Apple icon image format plugin
     "qtuiotouchplugin.dll",  # the qwindows platform plugin handles pointer input
+    "onnxruntime.dll",       # unused standalone DLL; pybind11_state embeds/loads DirectML directly
 })
 
 # Lowercased locale codes of the languages OpenFocus ships. A translation
@@ -108,6 +109,7 @@ QT_UNUSED_MODULE_PREFIXES = (
     "qt6xml", "qtxml", "qt6help", "qthelp",
     "qt6remoteobjects", "qtremoteobjects", "qt6statemachine", "qtstatemachine",
     "qt6nfc", "qtnfc", "qt6serialport", "qtserialport",
+    "qt6dbus", "qtdbus",
 )
 
 # Lowercased basename prefixes of the FFmpeg shared libraries that ride along
@@ -119,7 +121,15 @@ QT_UNUSED_FFMPEG_PREFIXES = ("avcodec", "avformat", "avutil", "swresample", "sws
 QT_UNUSED_PLUGIN_CATEGORIES = frozenset({
     "multimedia", "position", "sensors", "sqldrivers",
     "qmllint", "qmlls", "qmltooling",
+    "sceneparsers", "assetimporters", "renderers", "texttospeech",
+    "geometryloaders", "webview", "scxmldatamodel", "help",
+    "canbus", "designer",
 })
+
+# Unused Qt imageformat plugin stems removed everywhere (plus qicns off macOS).
+# GIF/PDF export does not go through Qt imageformats, and OpenFocus never loads
+# TGA/WBMP or foreign icon formats through QImage.
+QT_UNUSED_IMAGEFORMAT_PREFIXES = ("qpdf", "qtga", "qwbmp", "qgif")
 
 # Lowercased basename prefixes that are never pruned: the platform plugins
 # CI smoke tests need (offscreen/xcb/wayland/cocoa/windows), the image
@@ -155,10 +165,14 @@ NUMBA_RUNTIME_DIST_INFO_PREFIXES = ("numba-", "llvmlite-")
 IMAGECODECS_PRUNE_STEMS = frozenset({
     "_avif", "_jpegxl", "_openzl", "_sz3", "_blosc", "_blosc2", "_exr",
     "_ultrahdr", "_pcodec", "_brotli", "_zfp", "_snappy", "_meshopt",
-    "_jetraw", "_lzfse", "_brunsli", "_qoi", "_sperr", "_bcnd", "_apng",
+    "_jetraw", "_lzfse", "_brunsli", "_qoi", "_sperr", "_bcn", "_apng",
     "_gif", "_heif", "_jxr", "_jpegxr", "_lerc", "_lz4", "_lz4h5", "_lzo",
     "_rcomp", "_rgbe", "_zopfli", "_aec", "_dicoms", "_mozjpeg", "_nvjpeg",
     "_nvjpeg2k", "_pixarlog", "_quantize", "_czi",
+    "_tiff", "_htj2k", "_jpegli", "_isal", "_jpegls", "_wavpack", "_lzham",
+    "_zlibng", "_cfitsio", "_bz2", "_szip", "_wic", "_ljpeg", "_pglz",
+    "_bmp", "_tga", "_jpegxs", "_pcx", "_jpegsof3", "_bitshuffle", "_lzf",
+    "_h5checksum",
 })
 
 # Optional Pillow codec extensions guarded by try/except ImportError upstream
@@ -166,7 +180,7 @@ IMAGECODECS_PRUNE_STEMS = frozenset({
 PIL_PRUNE_STEMS = frozenset({"_avif"})
 
 # Source/debug leftovers no runtime code path can load.
-STRAY_DEV_SUFFIXES = (".pdb", ".a", ".lib", ".h", ".hpp", ".pxd", ".pyx", ".c", ".cpp")
+STRAY_DEV_SUFFIXES = (".pdb", ".a", ".lib", ".h", ".hpp", ".pxd", ".pyx", ".c", ".cpp", ".pyi")
 
 # Path components whose trees hold runtime resources, never stray sources.
 PROTECTED_PATH_COMPONENTS = frozenset({"pyopencl"})
@@ -233,9 +247,8 @@ def _library_stem(name: str) -> str:
 
 def _stem_protected(stem: str, platform: str) -> bool:
     prefixes = PROTECTED_NAME_PREFIXES
-    if platform != "windows":
-        # QtDBus powers the Linux xdg-desktop-portal folder picker; on macOS
-        # the binding is dropped at build time and the library stays untouched.
+    if platform == "linux":
+        # QtDBus powers the Linux xdg-desktop-portal folder picker only.
         prefixes += ("qt6dbus", "qtdbus")
     return stem.startswith(prefixes)
 
@@ -338,8 +351,12 @@ def collect_removals(root: Path, platform: str):
                         and name.split(".", 1)[0].lower() in IMAGECODECS_PRUNE_STEMS) or (current.name == "PIL"
                         and name.split(".", 1)[0].lower() in PIL_PRUNE_STEMS):
                     category = "imagecodecs-unused"
-                elif stem.startswith(QT_UNUSED_MODULE_PREFIXES) and not _stem_protected(stem, platform) or (stem.startswith(QT_UNUSED_FFMPEG_PREFIXES)
-                        and any(p in ("PyQt6", "Qt6") for p in relative.parts[:-1])):
+                elif (stem.startswith(QT_UNUSED_MODULE_PREFIXES) and not _stem_protected(stem, platform)
+                        or (stem.startswith(QT_UNUSED_FFMPEG_PREFIXES)
+                            and any(p in ("PyQt6", "Qt6") for p in relative.parts[:-1]))
+                        or (current.name == "imageformats"
+                            and (stem.startswith(QT_UNUSED_IMAGEFORMAT_PREFIXES)
+                                 or (platform != "macos" and stem.startswith("qicns"))))):
                     category = "qt-unused-modules"
                 elif _is_stray_dev_file(name, relative, patterns):
                     category = "stray-dev-files"

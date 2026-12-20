@@ -242,7 +242,6 @@ def pyinstaller_args(name: str) -> list:
         "--hidden-import", "PyQt6.QtWidgets",
         "--hidden-import", "PyQt6.QtNetwork",
         "--hidden-import", "PyQt6.QtSvg",
-        "--copy-metadata", "imageio",
         "--collect-all", "torch",
         "--exclude-module", "torchvision",
         "--exclude-module", "torch.test",

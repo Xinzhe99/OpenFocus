@@ -17,7 +17,11 @@ for _pattern in _manifest['include']:
 
 # Native extensions and provider libraries are needed even when their Python
 # imports are discovered through a lazy algorithm entry point.
-binaries = collect_dynamic_libs('rawpy') + collect_dynamic_libs('onnxruntime')
+_onnxruntime_binaries = [
+    entry for entry in collect_dynamic_libs('onnxruntime')
+    if Path(entry[0]).name.lower() != 'onnxruntime.dll'
+]
+binaries = collect_dynamic_libs('rawpy') + _onnxruntime_binaries
 for _package in ('rawpy', 'onnxruntime', 'certifi'):
     for _source, _destination in collect_data_files(_package):
         _parts = {part.lower() for part in Path(_destination).parts}

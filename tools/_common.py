@@ -30,7 +30,7 @@ def write_json(path: Path, data: Any, *, indent: int = 2, sort_keys: bool = Fals
     p.write_text(json.dumps(data, indent=indent, sort_keys=sort_keys, ensure_ascii=ensure_ascii) + "\n", encoding="utf-8")
 
 
-def zip_dir(source: Path, output: Path, *, prefix: str = "OpenFocus/", compresslevel: int = 6) -> Path:
+def zip_dir(source: Path, output: Path, *, prefix: str = "OpenFocus/", compresslevel: int = 9) -> Path:
     src, out = Path(source), Path(output)
     with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=compresslevel, allowZip64=True) as zf:
         for path in sorted(src.rglob("*")):

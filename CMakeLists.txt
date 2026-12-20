@@ -128,17 +128,18 @@ elseif(APPLE)
   target_compile_options(openfocus_core PRIVATE -fvisibility=hidden)
   if(OPENFOCUS_BUILD_PYTHON)
     target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden)
-    target_link_options(_openfocus_native PRIVATE -Wl,-dead_strip)
+    target_link_options(_openfocus_native PRIVATE -Wl,-dead_strip -Wl,-x)
   endif()
 elseif(UNIX AND NOT MINGW)
   target_compile_options(openfocus_core PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
   if(OPENFOCUS_BUILD_PYTHON)
     target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
-    target_link_options(_openfocus_native PRIVATE -Wl,--gc-sections)
+    target_link_options(_openfocus_native PRIVATE -Wl,--gc-sections -Wl,-s)
   endif()
 endif()
 
 if(MINGW)
+  target_compile_options(openfocus_core PRIVATE -ffunction-sections -fdata-sections)
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     # Older CPython headers select the 32-bit object layout under MinGW.
     if(OPENFOCUS_BUILD_PYTHON)
@@ -146,12 +147,15 @@ if(MINGW)
     endif()
   endif()
   if(OPENFOCUS_BUILD_PYTHON)
+    target_compile_options(_openfocus_native PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(
       _openfocus_native
       PRIVATE
       -static
       -static-libgcc
       -static-libstdc++
+      -Wl,--gc-sections
+      -Wl,-s
     )
   endif()
 endif()
