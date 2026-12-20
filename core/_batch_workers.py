@@ -677,8 +677,8 @@ class BatchWorker(_BaseWorker):
                 if written != len(saved):
                     raise PartialWriteError(f'{written}/{len(saved)} files were written for {stack_name}')
             except RejectedAlignmentFrame as error:
-                name = export_names[error.frame_index]
-                error.source_name = os.path.basename(name) if name else None
+                if name := export_names[error.frame_index]:
+                    error.source_name = os.path.basename(name)
                 raise
             except RegistrationCancelled:
                 operation.cancel()

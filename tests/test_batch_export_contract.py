@@ -1433,6 +1433,24 @@ def test_grouped_batch_rejects_split_and_aligned_export(qapp, tmp_path):
     assert 'aligned' in result['failed'][0]
 
 
+def test_batch_alignment_rejection_names_the_mismatched_frame(qapp, tmp_path):
+    source = tmp_path / 'stack'
+    source.mkdir()
+    for name, size in (('frame_a.png', 48), ('frame_b.png', 48), ('frame_c.png', 44)):
+        pixels = np.random.default_rng(size).integers(0, 256, (size, size, 3), dtype=np.uint8)
+        assert imwrite_auto(str(source / name), pixels, exif=b'')
+    settings = {'format': 'png', 'fusion_method': 'openfocus_a', 'alignment': 'openfocus'}
+    worker = BatchWorker([str(source)], 'custom', str(tmp_path / 'out'), settings,
+                         use_gpu=False, thread_count=1)
+    result, errors = _exec_worker(worker)
+    assert not errors
+    task, = result['tasks']
+    assert task['status'] == 'failed'
+    assert task['error'] == ('OpenFocus alignment failed at frame 3: frame dimensions 44x44'
+                             ' do not match expected 48x48 (equal shapes required)\nframe_c.png')
+    assert result['failed'] == [f"{source.name}: {task['error']}"]
+
+
 def test_batch_thumbnail_decodes_only_first_readable_image(qapp, tmp_path, monkeypatch):
     import core.image_loader as loader
     import core.source_frames as source_frames

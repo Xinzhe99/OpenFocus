@@ -331,16 +331,16 @@ def test_stack_loader_nested_operation_exception_submits_one_report(
     _assert_report(auto_report_harness, secret="private_frame.png")
 
 
-def test_batch_import_unsuccessful_outcome_submits_one_report(tmp_path, auto_report_harness):
+def test_batch_import_empty_folder_selection_suppresses_automatic_report(tmp_path, auto_report_harness):
     empty_folder = tmp_path / "private_batch_empty"
     empty_folder.mkdir()
-    BatchImportWorker("stack", folder_path=str(empty_folder), thread_count=1).run()
+    worker = BatchImportWorker("stack", folder_path=str(empty_folder), thread_count=1)
+    loaded = []
+    worker.stack_loaded.connect(lambda folder, entries, message: loaded.append((folder, entries, message)))
+    worker.run()
 
-    _, _, params = _assert_report(
-        auto_report_harness, kind="StackLoadError", outcome="no_supported_files",
-        failed_event="batch_import.failed", secret="private_batch_empty",
-    )
-    assert params["load_outcome"] == "no_supported_files"
+    assert loaded == [(str(empty_folder), [], "No supported image files found in the folder")]
+    assert auto_report_harness.pending() == []
 
 
 def test_missing_batch_thumbnail_folder_reports_once_with_original_exception(tmp_path, auto_report_harness):
@@ -384,7 +384,7 @@ def test_unreadable_batch_thumbnail_reports_only_when_folder_fails(
         assert "message" not in bundle["error.json"]
 
 
-def test_empty_folder_thumbnail_import_reports_no_supported_files_with_counts(tmp_path, auto_report_harness):
+def test_empty_folder_thumbnail_import_suppresses_automatic_report(tmp_path, auto_report_harness):
     folder = tmp_path / "private_batch_empty_thumbs"
     folder.mkdir()
     worker = BatchImportWorker("thumbnails", folder_paths=[str(folder)], thread_count=1)
@@ -393,12 +393,29 @@ def test_empty_folder_thumbnail_import_reports_no_supported_files_with_counts(tm
     worker.run()
 
     assert results == [(str(folder), None)]
-    _, _, params = _assert_report(
-        auto_report_harness, kind="StackLoadError", outcome="no_supported_files",
-        failed_event="batch_import.failed", secret=folder.name)
-    assert params["load_outcome"] == "no_supported_files"
-    assert params["file_count"] == 0
-    assert params["failed_count"] == 1
+    assert auto_report_harness.pending() == []
+
+
+def test_empty_folder_batch_selection_fails_the_task_without_automatic_reports(tmp_path, auto_report_harness):
+    folder = tmp_path / "private_batch_empty_run"
+    folder.mkdir()
+    worker = BatchWorker([str(folder)], "custom", str(tmp_path / "out"),
+                         {"format": "png", "fusion_method": "none", "reg_methods": []},
+                         use_gpu=False, thread_count=1)
+    results = []
+    worker.finished.connect(results.append)
+    worker.run()
+
+    task, = results[0]["tasks"]
+    assert task["status"] == "failed"
+    assert task["error"] == "No supported image files found in the folder"
+    assert results[0]["failed"] == [f"{folder.name}: {task['error']}"]
+    failed = [record for record in auto_report_harness.records
+              if getattr(record, "event", None) == "batch_folder.failed"]
+    assert len(failed) == 1
+    assert failed[0].exc_info[0] is ValueError
+    assert failed[0].report_event_details["load_outcome"] == "no_supported_files"
+    assert auto_report_harness.pending() == []
 
 
 def test_batch_folder_load_failure_report_retains_message_and_outcome(tmp_path, auto_report_harness):

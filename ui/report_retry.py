@@ -190,6 +190,8 @@ class _FailureReports(logging.Handler):
             if self.facts is None:
                 self.facts = diagnostics.system_facts()
             bundle = snapshot_failure(record, self.facts)
+            if bundle is None:
+                return
         metadata = report_metadata(bundle, source='auto', locale=trans.current_lang)
         result = self.reports.enqueue(metadata, bundle.data, owner_id=owner, sign_in=sign_in,
                                       permission=permission, deadline=time.monotonic() + .25)
