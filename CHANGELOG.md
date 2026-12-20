@@ -8,6 +8,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - With automatic threads, the default, methods A and C decode upcoming camera
   RAW frames ahead again instead of one frame at a time.
+### Changed
+- Camera RAW renders aligned with ECC develop each frame from the sensor data
+  that alignment already decoded instead of decoding the file again, while
+  memory allows. Fusion first gives back whatever memory its own plan needs.
+  On a 110-frame 20-megapixel ORF stack, method C took 182 s instead of 286 s
+  and method B 247 s instead of 278 s, with identical output.
 
 ## [2.2.1] - 2026-12-20
 

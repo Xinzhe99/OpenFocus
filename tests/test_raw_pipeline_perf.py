@@ -1,6 +1,8 @@
 """Regression, parity, and pipeline optimization tests for RAW alignment, sensor cleanup, and fusion."""
 from __future__ import annotations
 
+import contextlib
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -10,7 +12,7 @@ import numpy as np
 import pytest
 import rawpy
 
-from core import frame_resolution_cache, raw_proxy, source_frames
+from core import frame_resolution_cache, raw_native_demosaic, raw_proxy, raw_sessions, source_frames
 from core.multi_focus_fusion import MultiFocusFusion
 from core.openfocus_alignment import AlignmentTransform, estimate_alignment_plan, gpu_params, map_coords
 from core.registration import ImageRegistration, PerspectiveWarp, RegistrationCancelled
@@ -1638,3 +1640,266 @@ def test_raw_prefetch_depth_is_capped_only_by_a_positive_thread_count(
     # Zero is the app's automatic thread setting, not a one-thread cap.
     assert depth(None) == depth(0) == 3
     assert depth(2) == 2
+
+
+def _counting_rawpy(calls: list[str]):
+    """RawPy that records explicit unpack and postprocess calls."""
+    base = rawpy.RawPy
+
+    class _Counting(base):
+        def unpack(self):
+            calls.append("unpack")
+            return base.unpack(self)
+
+        def postprocess(self, *args, **kwargs):
+            calls.append("postprocess")
+            return base.postprocess(self, *args, **kwargs)
+
+        def __exit__(self, *exc):
+            calls.append("exit")
+            return base.__exit__(self, *exc)
+
+    return _Counting
+
+
+def _deferred_matrix(frame) -> np.ndarray:
+    for _ in range(6):
+        if isinstance(frame, PerspectiveWarp):
+            return np.asarray(frame.matrix, dtype=np.float64).reshape(3, 3)
+        frame = getattr(frame, "processor", None) or getattr(frame, "source", None)
+    raise AssertionError("aligned frame has no deferred warp")
+
+
+@pytest.mark.parametrize("linear", [True, False])
+def test_render_develops_alignment_proxy_sessions_without_unpacking_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linear: bool,
+) -> None:
+    shifts = [(0.0, 0.0, 0.0), (2.5, -1.5, 0.0), (-1.8, 2.2, 0.2)]
+    paths, _ = _write_bayer_dng_stack(tmp_path, count=3, height=320, width=416, shifts=shifts)
+    frames = [source_frames.scan_source(str(p), linear=linear)[0] for p in paths]
+    monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", str(1 << 30))
+    original = rawpy.RawPy
+
+    def render(in_scope: bool):
+        calls: list[str] = []
+        monkeypatch.setattr(rawpy, "RawPy", _counting_rawpy(calls))
+        # The native AHD kernel checks its first develop per camera against LibRaw; repeat that check each time.
+        monkeypatch.setattr(raw_native_demosaic, "_verdicts", {})
+        source_frames.SOURCE_CACHE.clear()
+        scope = frame_resolution_cache.render_scope(frames) if in_scope else contextlib.nullcontext()
+        with scope:
+            aligned = ImageRegistration(method="ecc", downscale_width=200, defer_warps=True).process(
+                frames, thread_count=2)
+            proxy_calls = list(calls)
+            pixels = [np.array(source_frames.resolve_frame(frame)) for frame in frames]
+        monkeypatch.setattr(rawpy, "RawPy", original)
+        return proxy_calls, calls, [_deferred_matrix(frame) for frame in aligned], pixels
+
+    proxy_alone, alone, matrices_alone, pixels_alone = render(False)
+    proxy_reused, reused, matrices_reused, pixels_reused = render(True)
+
+    # Alignment reads proxies without developing either way.
+    assert "postprocess" not in proxy_alone and "postprocess" not in proxy_reused
+    assert alone.count("unpack") == 2 * len(frames)
+    assert reused.count("unpack") == len(frames)
+    assert alone.count("postprocess") == reused.count("postprocess")
+    # Camera-linear frames develop natively after that check; the others all develop in LibRaw.
+    assert linear or reused.count("postprocess") == len(frames)
+    assert reused.count("exit") == len(frames)
+    for before, after in zip(matrices_alone, matrices_reused):
+        np.testing.assert_array_equal(before, after)
+    for before, after in zip(pixels_alone, pixels_reused):
+        assert before.dtype == after.dtype
+        np.testing.assert_array_equal(before, after)
+
+
+def test_kept_raw_session_is_not_reused_after_the_file_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, _ = _write_bayer_dng_stack(tmp_path, count=1, height=128, width=160)
+    frame = source_frames.scan_source(str(paths[0]), linear=True)[0]
+    monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", str(1 << 30))
+    expected, _ = linear_dng.load_linear_raw(str(paths[0]))
+    with frame_resolution_cache.render_scope([frame]):
+        sessions = raw_sessions.active_sessions()
+        assert raw_proxy.decode_raw_luma_proxy(frame, 64, dtype=np.uint16) is not None
+        assert sessions.retained == 1
+        stat = os.stat(paths[0])
+        os.utime(paths[0], ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000))
+        calls: list[str] = []
+        monkeypatch.setattr(rawpy, "RawPy", _counting_rawpy(calls))
+        image, _ = linear_dng.load_linear_raw(str(paths[0]))
+    assert sessions.reused == 0
+    assert calls.count("unpack") == 1
+    np.testing.assert_array_equal(image, expected)
+
+
+def test_raw_sessions_follow_the_memory_limit_and_close_with_the_render(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, _ = _write_bayer_dng_stack(tmp_path, count=3, height=128, width=160)
+    frames = [source_frames.scan_source(str(p), linear=True)[0] for p in paths]
+
+    monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", "0")
+    with frame_resolution_cache.render_scope(frames):
+        sessions = raw_sessions.active_sessions()
+        assert raw_proxy.decode_raw_luma_proxy(frames[0], 64, dtype=np.uint16) is not None
+        assert (sessions.retained, sessions.declined) == (0, 1)
+
+    calls: list[str] = []
+    monkeypatch.setattr(rawpy, "RawPy", _counting_rawpy(calls))
+    monkeypatch.delenv("OPENFOCUS_RAW_SESSION_BYTES")
+    session_bytes = 128 * 160 * 2
+    readings = iter([2 * session_bytes] + [100 * session_bytes] * 3)
+    monkeypatch.setattr(raw_sessions, "_comfortable_ram", lambda: next(readings))
+    with frame_resolution_cache.render_scope(frames):
+        sessions = raw_sessions.active_sessions()
+        for frame in frames:
+            assert raw_proxy.decode_raw_luma_proxy(frame, 64, dtype=np.uint16) is not None
+        # The cap is the comfortable share when the first session was kept.
+        assert (sessions.retained, sessions.declined) == (2, 1)
+        assert raw_proxy.decode_raw_luma_proxy(frames[0], 64, dtype=np.uint16) is not None
+        assert sessions.reused == 1 and sessions.retained == 3
+        assert calls.count("exit") == 1
+    # Closing the render closes every session it still kept.
+    assert calls.count("exit") == 3
+    assert raw_sessions.active_sessions() is None
+
+    # Below half of the first reading, something else is taking memory.
+    readings = iter([4 * session_bytes, session_bytes])
+    with frame_resolution_cache.render_scope(frames):
+        sessions = raw_sessions.active_sessions()
+        for frame in frames[:2]:
+            assert raw_proxy.decode_raw_luma_proxy(frame, 64, dtype=np.uint16) is not None
+        assert (sessions.retained, sessions.declined) == (1, 1)
+
+    # Each kept session holds its file open, so their number is bounded too.
+    monkeypatch.setattr(raw_sessions, "_session_limit", lambda: 1)
+    monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", str(1 << 30))
+    with frame_resolution_cache.render_scope(frames):
+        sessions = raw_sessions.active_sessions()
+        for frame in frames:
+            assert raw_proxy.decode_raw_luma_proxy(frame, 64, dtype=np.uint16) is not None
+        assert (sessions.retained, sessions.declined) == (1, 2)
+
+
+def _keep_proxy_sessions(frames) -> raw_sessions.UnpackedRawSessions:
+    sessions = raw_sessions.active_sessions()
+    for frame in frames:
+        assert raw_proxy.decode_raw_luma_proxy(frame, 64, dtype=np.uint16) is not None
+    assert sessions.retained == len(frames)
+    return sessions
+
+
+def test_fusion_plan_releases_kept_sessions_until_it_matches_the_plan_without_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths, _ = _write_bayer_dng_stack(tmp_path, count=3, height=128, width=160)
+    frames = [source_frames.scan_source(str(p), linear=True)[0] for p in paths]
+    monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", str(1 << 30))
+    session_bytes = 128 * 160 * 2
+    with frame_resolution_cache.render_scope(frames):
+        sessions = _keep_proxy_sessions(frames)
+        free_without_sessions = 5 * session_bytes
+
+        def plan_for(extra):
+            free = free_without_sessions - sessions.kept_bytes + extra
+            return min(4, free // session_bytes)
+
+        # Releasing the two sessions fusion needs last gives the plan it
+        # would make if none had been kept.
+        assert raw_sessions.match_plan(plan_for) == 4
+        assert (sessions.released, sessions.kept_bytes) == (2, session_bytes)
+        assert sessions.take(str(paths[0])) is not None
+        assert sessions.take(str(paths[2])) is None
+
+        # Once fusion has planned, only sessions it took out may come back.
+        assert raw_proxy.decode_raw_luma_proxy(frames[0], 64, dtype=np.uint16) is not None
+        assert raw_proxy.decode_raw_luma_proxy(frames[1], 64, dtype=np.uint16) is not None
+        assert sessions.kept_bytes == session_bytes
+        assert sessions.take(str(paths[1])) is None
+
+
+def test_memory_admission_releases_kept_sessions_before_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core import resource_policy
+
+    paths, _ = _write_bayer_dng_stack(tmp_path, count=3, height=128, width=160)
+    frames = [source_frames.scan_source(str(p), linear=True)[0] for p in paths]
+    monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", str(1 << 30))
+    session_bytes = 128 * 160 * 2
+    state = {"sessions": None}
+
+    def admit(required, snapshot, user_limit, context=None):
+        if state["sessions"] is not None and state["sessions"].kept_bytes > session_bytes:
+            raise resource_policy.ResourceLimitError("full")
+        return required
+
+    monkeypatch.setattr(resource_policy, "_require_memory", admit)
+    with frame_resolution_cache.render_scope(frames):
+        state["sessions"] = sessions = _keep_proxy_sessions(frames)
+        assert resource_policy.require_memory(1) == 1
+        assert (sessions.released, sessions.kept_bytes) == (2, session_bytes)
+        # An admission with the caller's own snapshot is left alone.
+        state["sessions"] = None
+    monkeypatch.setattr(resource_policy, "_require_memory",
+                        mock.Mock(side_effect=resource_policy.ResourceLimitError("full")))
+    with pytest.raises(resource_policy.ResourceLimitError):
+        resource_policy.require_memory(1)
+
+
+def test_fusion_methods_other_than_openfocus_release_kept_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from core import multi_focus_fusion
+
+    paths, _ = _write_bayer_dng_stack(tmp_path, count=2, height=128, width=160)
+    frames = [source_frames.scan_source(str(p), linear=True)[0] for p in paths]
+    monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", str(1 << 30))
+    with frame_resolution_cache.render_scope(frames):
+        sessions = _keep_proxy_sessions(frames)
+        raw_sessions.yield_for_fusion(False)
+        assert (sessions.kept_bytes, sessions.released) == (0, 2)
+        assert raw_proxy.decode_raw_luma_proxy(frames[0], 64, dtype=np.uint16) is not None
+        assert sessions.kept_bytes == 0
+    with frame_resolution_cache.render_scope(frames):
+        sessions = _keep_proxy_sessions(frames)
+        # Plenty of memory: OpenFocus fusion keeps them for its full develop.
+        raw_sessions.yield_for_fusion(True)
+        assert sessions.released == 0 and sessions.kept_bytes == 2 * 128 * 160 * 2
+
+
+def test_ecc_then_openfocus_c_develops_kept_sessions_with_identical_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    shifts = [(0.0, 0.0, 0.0), (2.5, -1.5, 0.0), (-1.8, 2.2, 0.2), (1.2, 0.8, -0.1)]
+    paths, _ = _write_bayer_dng_stack(tmp_path, count=4, height=320, width=416, shifts=shifts)
+    frames = [source_frames.scan_source(str(p), linear=True)[0] for p in paths]
+    monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", str(1 << 30))
+    original = rawpy.RawPy
+
+    def render(in_scope: bool):
+        calls: list[str] = []
+        monkeypatch.setattr(rawpy, "RawPy", _counting_rawpy(calls))
+        # The native AHD kernel checks its first develop per camera against LibRaw; repeat that check each time.
+        monkeypatch.setattr(raw_native_demosaic, "_verdicts", {})
+        source_frames.SOURCE_CACHE.clear()
+        scope = frame_resolution_cache.render_scope(frames) if in_scope else contextlib.nullcontext()
+        with scope:
+            aligned = ImageRegistration(method="ecc", downscale_width=200, defer_warps=True).process(
+                frames, thread_count=2)
+            fused = MultiFocusFusion(algorithm="openfocus_c", use_gpu=False, exposure_match=True,
+                                     base_frame="first").fuse(aligned, thread_count=2)
+            sessions = raw_sessions.active_sessions(create=False)
+            reused = sessions.reused if sessions is not None else 0
+        monkeypatch.setattr(rawpy, "RawPy", original)
+        return calls, fused, reused
+
+    alone, fused_alone, _ = render(False)
+    kept, fused_kept, reused = render(True)
+    assert reused == len(frames)
+    assert kept.count("unpack") == alone.count("unpack") - len(frames)
+    assert kept.count("postprocess") == alone.count("postprocess")
+    assert fused_kept.dtype == fused_alone.dtype
+    np.testing.assert_array_equal(fused_kept, fused_alone)

@@ -134,6 +134,7 @@ def estimate_peak_bytes(algorithm: str, frames, block_size: int = None, workers:
 def memory_budget_bytes() -> int:
     return policy.ram_ceiling(policy.probe_memory())
 
+
 memory.configure_opencv_memory()
 
 
@@ -566,9 +567,10 @@ class MultiFocusFusion:
             workload_kw = dict(algorithm=self.algorithm, frames=count, height=height, width=width, channels=3,
                                itemsize=np.dtype(first.dtype).itemsize)
             try:
-                plan = policy.plan_execution(
+                from core.raw_sessions import matched_execution_plan
+                plan = matched_execution_plan(   # kept RAW sessions must not change the plan
                     policy.Workload(**workload_kw, outer_tasks=count if spec.parallel_frames else 1, **estimates),
-                    preference=self.resource_preference, user_threads=req_threads, ram_budget_override=memory_budget_bytes())
+                    preference=self.resource_preference, user_threads=req_threads, default_budget=memory_budget_bytes)
             except policy.ResourceLimitError:
                 if img_resize is not None or not native_fam or not policy.probe_memory().ram_known:
                     raise
@@ -786,6 +788,8 @@ class MultiFocusFusion:
             if 'block_size' in kwargs:
                 kwargs['block_size'] = max(2, int(kwargs['block_size']))
         native_codes, spec = self.algorithm in _OPENFOCUS_FAMILY, self.descriptor
+        from core.raw_sessions import yield_for_fusion
+        yield_for_fusion(native_codes)
         streaming_sources = spec.streaming_sources
         input_source, frame_specs, native_neural_tiles = self._resolve_lease_input(
             input_source, img_resize, streaming_sources, should_cancel, kwargs.get('thread_count', 0))
