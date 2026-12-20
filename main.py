@@ -737,7 +737,7 @@ class OpenFocus(QMainWindow):
         from utils.app_paths import user_data_dir
         self.render_queue = RenderQueueManager(
             runner=self.render_manager.start_queued_render, cancel_runner=self.render_manager.cancel_queued_render,
-            is_pipeline_busy=lambda: (not self._desktop_access.workspace_available() or self.render_manager.is_pipeline_busy()),
+            is_pipeline_busy=self.render_manager.is_pipeline_busy,
             parent=self)
         self.render_queue.queue_changed.connect(self._refresh_render_queue_badge)
         self.render_queue.all_jobs_finished.connect(self._on_render_queue_all_finished)
@@ -749,6 +749,7 @@ class OpenFocus(QMainWindow):
         from utils.usage_analytics import UsageAnalytics
         self.usage_analytics = UsageAnalytics(self)
         QTimer.singleShot(0, self.usage_analytics.start)
+        QTimer.singleShot(0, self.usage_analytics.start_heartbeat)
         self._feature_telemetry_timer = QTimer(self)
         self._feature_telemetry_timer.setInterval(60_000)
         self._feature_telemetry_timer.timeout.connect(self._flush_pending_feature_telemetry)
@@ -3702,7 +3703,6 @@ class OpenFocus(QMainWindow):
         if error is None and getattr(self, '_account_client', None) is None:
             self._account_client = client
             if client.is_signed_in() and not getattr(self, '_shutting_down', False):
-                self._desktop_access.remember_account()
                 should_verify = True
                 from dialogs.account import enable_disclosed_reports
                 from utils.report_client import ReportError
@@ -3774,7 +3774,6 @@ class OpenFocus(QMainWindow):
             return
         self._refresh_account_action()
         self.account_session_changed.emit(client)
-        self._desktop_access.check_soon()
 
     def _refresh_account_action(self) -> None:
         client = getattr(self, '_account_client', None)
@@ -3785,7 +3784,6 @@ class OpenFocus(QMainWindow):
         if client is not None and getattr(client, 'logout_cleanup_pending', False):
             text = trans.t('account_cleanup_pending')
         elif client is not None and client.is_signed_in():
-            self._desktop_access.remember_account()
             user = client.current_user() or {}
             text = trans.t('account_signed_in').format(email=user.get('email') or user.get('name') or trans.t('account_title'))
         elif getattr(self, '_account_load_job', None) is not None:
@@ -3796,6 +3794,7 @@ class OpenFocus(QMainWindow):
         action.setText(QFontMetrics(action.font()).elidedText(text, Qt.TextElideMode.ElideRight, 360).replace('&', '&&'))
 
     def _require_account(self) -> bool:
+        """Resolve a restored session briefly, then admit the anonymous workspace."""
         from PyQt6.QtCore import QEventLoop
         if getattr(self, '_account_load_job', None) is not None:
             loop = QEventLoop()
@@ -5564,11 +5563,6 @@ if __name__ == "__main__":
             return False
         if paths:
             app.queue_import(paths, explorer=explorer, request_path=request_path)
-        if not window._desktop_access.workspace_available():
-            if (modal := app.activeModalWidget()) is not None:
-                modal.raise_()
-                modal.activateWindow()
-            return True
         _raise_and_focus(window)
         if isinstance(request, dict) and request.get('ai_runtime') is True:
             window.accelerator_banner.open_settings()
@@ -5584,7 +5578,7 @@ if __name__ == "__main__":
     restore_hint = recovery.pending_restore()
     if restore_hint is None and _restore_flag:
         restore_hint = ""
-    from ui.session_recovery import restore_after_update
+    from ui.session_recovery import restore_after_update, restore_crash_session
     recovered = restore_after_update(window, restore_hint) if restore_hint is not None else False
 
     from utils import self_update as _self_update
@@ -5601,7 +5595,6 @@ if __name__ == "__main__":
             show_warning_box(window, trans.t('update_check_failed_title'), trans.t('update_failed_after_restart'))
 
     if not recovered:
-        from ui.session_recovery import restore_crash_session
         recovered = restore_crash_session(window)
     if getattr(window, '_shutting_down', False):
         app.aboutToQuit.emit()
@@ -5641,6 +5634,8 @@ if __name__ == "__main__":
             get_settings().setValue("ui/first_run_done", "1")
         QTimer.singleShot(1500, _show_welcome)
 
+    from ui.shutdown_reports import quit_if_closed_before_loop
+    quit_if_closed_before_loop(app, window)
     exit_code = app.exec()
     if getattr(window, '_shutting_down', False):
         window.deleteLater()

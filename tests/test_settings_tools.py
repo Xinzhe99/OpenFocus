@@ -1177,7 +1177,7 @@ def test_usage_settings_are_drafts_until_ok(settings_window, tmp_path, initial, 
     from PyQt6.QtCore import QSettings, Qt
     from PyQt6.QtTest import QTest
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, ID_KEY
+    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, SEED_KEY
 
     store = QSettings(str(tmp_path / 'usage.ini'), QSettings.Format.IniFormat)
     if not initial:
@@ -1195,7 +1195,7 @@ def test_usage_settings_are_drafts_until_ok(settings_window, tmp_path, initial, 
         else:
             getattr(dialog, dismiss)()
         assert reporter.enabled() is initial
-        assert not store.contains(ID_KEY)
+        assert not store.contains(SEED_KEY)
         assert not calls
     finally:
         reporter.shutdown()
@@ -1207,7 +1207,7 @@ def test_usage_ok_persists_without_consent_popup(settings_window, tmp_path, monk
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QMessageBox
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, ID_KEY
+    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, SEED_KEY
 
     store = QSettings(str(tmp_path / 'usage.ini'), QSettings.Format.IniFormat)
     store.setValue(ENABLED_KEY, initial)
@@ -1224,7 +1224,7 @@ def test_usage_ok_persists_without_consent_popup(settings_window, tmp_path, monk
         assert reporter.enabled() is (not initial)
         reopened = QSettings(str(tmp_path / 'usage.ini'), QSettings.Format.IniFormat)
         assert reopened.value(ENABLED_KEY, type=bool) is (not initial)
-        assert reopened.contains(ID_KEY) is (not initial)
+        assert reopened.contains(SEED_KEY) is (not initial)
         next_dialog = AdvancedSettingsDialog(settings_window)
         assert next_dialog.chk_usage.isChecked() is (not initial)
         next_dialog.reject()
@@ -1237,7 +1237,7 @@ def test_usage_ok_persists_without_consent_popup(settings_window, tmp_path, monk
 def test_failed_settings_apply_does_not_enable_reporting(settings_window, tmp_path):
     from PyQt6.QtCore import QSettings
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, ID_KEY
+    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, SEED_KEY
 
     store = QSettings(str(tmp_path / 'usage.ini'), QSettings.Format.IniFormat)
     store.setValue(ENABLED_KEY, False)
@@ -1253,7 +1253,7 @@ def test_failed_settings_apply_does_not_enable_reporting(settings_window, tmp_pa
         dialog._apply()
         assert dialog.result() != QDialog.DialogCode.Accepted
         assert not reporter.enabled()
-        assert not store.contains(ID_KEY) and not calls
+        assert not store.contains(SEED_KEY) and not calls
     finally:
         reporter.shutdown()
         dialog.deleteLater()

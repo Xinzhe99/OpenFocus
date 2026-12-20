@@ -48,6 +48,22 @@ class _ShutdownReport(QObject):
             _ACTIVE_JOBS.discard(self)
 
 
+def shutdown_reports_active() -> bool:
+    """True while queued reports are being delivered; that job quits the app when done."""
+    return bool(_ACTIVE_JOBS)
+
+
+def quit_if_closed_before_loop(app, window) -> None:
+    """Quit once the event loop starts if the window already shut down before it.
+
+    Sign-in cancelled from a dialog shown during startup closes the window
+    before app.exec(), so the quit it requested was lost. A report delivery
+    started by that shutdown quits when it ends.
+    """
+    if getattr(window, '_shutdown_complete', False) and not shutdown_reports_active():
+        QTimer.singleShot(0, app.quit)
+
+
 def start_shutdown_reports(window):
     """Keep only the event loop alive for up to 1.5 seconds after UI closure."""
     settings = get_settings()

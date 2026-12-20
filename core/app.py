@@ -206,8 +206,7 @@ class OpenFocusApplication(QApplication):
 
         def refresh():
             live, native_modal = self._tray_window() is window, native_picker_active()
-            ready = live and not native_modal and self.activeModalWidget() is None
-            workspace = ready and self._tray_workspace_available(window)
+            workspace = live and not native_modal and self.activeModalWidget() is None
             hide = workspace and window.isVisible() and not window.isMinimized()
             visibility.setText(trans.t('tray_hide_window' if hide else 'tray_show_window'))
             visibility.setEnabled(live and not native_modal)
@@ -215,7 +214,7 @@ class OpenFocusApplication(QApplication):
                 action.setText(source.text())
                 action.setEnabled(workspace and source.isEnabled())
             exit_action.setText(exit_source.text())
-            exit_action.setEnabled(ready and exit_source.isEnabled())
+            exit_action.setEnabled(workspace and exit_source.isEnabled())
 
         menu.aboutToShow.connect(refresh)
         refresh()
@@ -225,17 +224,12 @@ class OpenFocusApplication(QApplication):
         w = self.main_window
         return w if w is not None and not sip.isdeleted(w) and not getattr(w, '_shutting_down', False) else None
 
-    @staticmethod
-    def _tray_workspace_available(window) -> bool:
-        access = getattr(window, '_desktop_access', None)
-        return access is None or access.workspace_available()
-
     def _toggle_tray_window(self) -> None:
         if native_picker_active():
             return
         window = self._tray_window()
         if (window is not None and window.isVisible() and not window.isMinimized()
-                and self.activeModalWidget() is None and self._tray_workspace_available(window)):
+                and self.activeModalWidget() is None):
             window.hide()
         else:
             self._restore_from_tray()
@@ -252,8 +246,6 @@ class OpenFocusApplication(QApplication):
         if native_picker_active() or (window := self._tray_window()) is None:
             return False
         modal = self.activeModalWidget()
-        if modal is None and not self._tray_workspace_available(window):
-            return False
         target = modal or window
         if target.isMinimized():
             target.setWindowState(target.windowState() & ~Qt.WindowState.WindowMinimized)
@@ -287,9 +279,6 @@ class OpenFocusApplication(QApplication):
     def _drain_import_queue(self):
         window = self.main_window
         if not self._import_queue or not window or getattr(window, '_shutting_down', False):
-            return
-        if (access := getattr(window, '_desktop_access', None)) is not None and not access.workspace_available():
-            self._import_timer.start(1000)
             return
         src = getattr(window, 'source_manager', None)
         if (not src or self._import_processing or QApplication.activeModalWidget()

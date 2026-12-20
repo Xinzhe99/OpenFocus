@@ -62,8 +62,7 @@ class WatchFolderDialog(QDialog):
         self.resize(860, 740)
         self.setMinimumSize(680, 540)
 
-        access = getattr(parent, "_desktop_access", None)
-        self.engine = engine if engine is not None else FolderMonitorEngine(self, can_start_job=access.workspace_available if access is not None else None)
+        self.engine = engine if engine is not None else FolderMonitorEngine(self)
         self._theme = theme or ui_styles.widget_theme(parent) or ui_styles.CURRENT_THEME
         self._status_code, self._log_rows_meta, self._capture_findings, self._methods_pair = "idle", [], (), ""
 
