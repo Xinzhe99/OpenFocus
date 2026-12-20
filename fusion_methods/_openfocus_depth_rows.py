@@ -1,10 +1,7 @@
 """Exact depth elementwise rows; callers allocate and bound cancellation work."""
 import numpy as np
 
-from fusion_methods._depth_kernel import njit
-from fusion_methods._openfocus_kernels import get_nb_merge_rows, merge_rows
-
-_nb_merge_rows = get_nb_merge_rows()
+from fusion_methods._openfocus_kernels import _nb_merge_rows, merge_rows
 
 
 def reciprocal32(divisor):
@@ -15,14 +12,12 @@ def reciprocal32(divisor):
 _ACTIVITY_RECIPROCALS = np.array([reciprocal32(d) for d in range(10, 111)], dtype=np.int64)
 
 
-@njit(nogil=True, inline='always')
 def _normalized_difference(value, mean):
     maximum = max(value, mean)
     denominator = (maximum * 100 * np.int64(0x80008001)) >> 47
     return min(65535, ((110 * abs(value - mean)) * _ACTIVITY_RECIPROCALS[denominator]) >> 32)
 
 
-@njit(nogil=True)
 def _nb_activity_rows(gray, fine, output, start, stop):
     if start >= stop or gray.size == 0:
         return
@@ -33,7 +28,6 @@ def _nb_activity_rows(gray, fine, output, start, stop):
             o_row[x] = _normalized_difference(np.int64(g_row[x]), np.int64(f_row[x]))
 
 
-@njit(nogil=True)
 def _reflect(position, length):
     if length == 1:
         return 0
@@ -42,7 +36,6 @@ def _reflect(position, length):
     return period - position if position >= length else position
 
 
-@njit(nogil=True)
 def _nb_detail_rows(gray, output, row_offset):
     if output.size == 0 or gray.size == 0:
         return
@@ -61,7 +54,6 @@ def _nb_detail_rows(gray, output, row_offset):
                       + _normalized_difference(c, mean) + _normalized_difference(d, mean)) >> 2
 
 
-@njit(nogil=True)
 def _nb_smooth_detail_rows(detail, output, start, stop, columns=None):
     if start >= stop or detail.size == 0:
         return
@@ -106,7 +98,6 @@ def _nb_smooth_detail_rows(detail, output, start, stop, columns=None):
                 columns[x] += np.int32(re[x]) - np.int32(rl[x])
 
 
-@njit(nogil=True)
 def _nb_initialize_detail_rows(second, winner, start, stop):
     width = second.shape[1]
     for y in range(start, stop):
@@ -115,7 +106,6 @@ def _nb_initialize_detail_rows(second, winner, start, stop):
             s_row[x] = w_row[x] = 0
 
 
-@njit(nogil=True)
 def _nb_select_detail_rows(activity, best, second, winner, code, start, stop):
     width = activity.shape[1]
     for y in range(start, stop):
@@ -128,7 +118,6 @@ def _nb_select_detail_rows(activity, best, second, winner, code, start, stop):
                 s_row[x] = value
 
 
-@njit(nogil=True)
 def _nb_detail_confidence_rows(coarse, best, second, start, stop):
     width = coarse.shape[1]
     for y in range(start, stop):
@@ -139,7 +128,6 @@ def _nb_detail_confidence_rows(coarse, best, second, start, stop):
             s_row[x] = top >= 128 and top > 4 * (np.int64(c_row[x]) + 1) and 2 * gap > top
 
 
-@njit(nogil=True)
 def _nb_apply_detail_rows(depth, mask, winner, start, stop):
     width = depth.shape[1]
     for y in range(start, stop):
@@ -149,7 +137,6 @@ def _nb_apply_detail_rows(depth, mask, winner, start, stop):
                 d_row[x] = w_row[x]
 
 
-@njit(nogil=True)
 def _nb_initialize_activity_rows(activity, depth, votes, reciprocal, start, stop):
     width = activity.shape[1]
     if votes is not None:
@@ -166,7 +153,6 @@ def _nb_initialize_activity_rows(activity, depth, votes, reciprocal, start, stop
                 d_row[x] = 0
 
 
-@njit(nogil=True)
 def _nb_select_activity_rows(activity, best, depth, votes, code, reciprocal, start, stop):
     width = activity.shape[1]
     if votes is not None:
@@ -187,7 +173,6 @@ def _nb_select_activity_rows(activity, best, depth, votes, code, reciprocal, sta
                     b_row[x], d_row[x] = value, code
 
 
-@njit(nogil=True)
 def _nb_confidence_hist_rows(best, votes, histogram, start, stop):
     width = best.shape[1]
     for y in range(start, stop):
@@ -198,7 +183,6 @@ def _nb_confidence_hist_rows(best, votes, histogram, start, stop):
             histogram[confidence] += 1
 
 
-@njit(nogil=True)
 def _nb_guide_rows(best, lut, start, stop):
     ratio, one, width = np.float32(4095.0 / 65535.0), np.float32(1), best.shape[1]
     for y in range(start, stop):
@@ -212,7 +196,6 @@ def _nb_guide_rows(best, lut, start, stop):
             b_row[x] = min(65535, max(0, np.int64(value)))
 
 
-@njit(nogil=True)
 def _nb_snap_rows(depth, lut, step, start, stop):
     if start >= stop or depth.size == 0:
         return
@@ -245,7 +228,6 @@ def _nb_snap_rows(depth, lut, step, start, stop):
             d_row[x] = (snapped + correction) & 65535
 
 
-@njit(nogil=True)
 def _nb_merge_active_rows(accumulator, image, depth, index, step, scale, active, tile_width):
     col = 0
     while col < active.size:

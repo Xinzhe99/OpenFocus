@@ -203,7 +203,7 @@ _IMAGE_KERNEL_STARTUP_BYTES = 64 * 1024 * 1024
 
 
 def _load_image_kernels():
-    """Lazily admit and import Numba image kernels, keeping pure fallback intact."""
+    """Lazily admit and import native image kernels, keeping pure fallback intact."""
     global _IMAGE_KERNELS
     if _IMAGE_KERNELS is not None:
         return _IMAGE_KERNELS or None

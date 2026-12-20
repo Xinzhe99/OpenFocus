@@ -12,7 +12,6 @@ import numpy as np
 from core import _native
 from utils.memory import _ACTIVE_EXECUTION
 
-_HAS_NUMBA = False
 _BAND_ROWS = 128
 _MIN_PARALLEL_ELEMENTS = 500_000
 _JIT_ENABLED = _native.native_available()

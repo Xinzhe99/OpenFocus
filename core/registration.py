@@ -1995,7 +1995,7 @@ def _align_ecc_impl(
 
     def _gpu_stage1(pixels, target_h, target_w, *, is_rgb=False):
         """Device-resident ECC pyramid for ``pixels``, or None when it cannot run."""
-        if not (use_gpu and fast_mode and use_pyr_reuse):
+        if not (use_gpu and use_pyr_reuse):
             return None
         if pixels.dtype not in (np.uint8, np.uint16):
             return None
@@ -2099,8 +2099,6 @@ def _align_ecc_impl(
             key = (gray.shape, hashlib.blake2b(memoryview(gray), digest_size=16).digest())
         return (pyr_builder(gray) if use_pyr_reuse else gray), scale, key, identity
 
-    from core.precision import is_fast as _is_fast
-    fast_mode = _is_fast()
     warm_warp = [None]
     logger.info("Aligning %d images using ECC (Parallel Optimized)...", len(images))
     max_workers = _worker_count(thread_count)
@@ -2124,7 +2122,7 @@ def _align_ecc_impl(
                 if isinstance(prev_gray, DevicePyramid) and isinstance(curr_gray, DevicePyramid):
                     from core._ecc_native import _scale_homography
                     from core._ecc_gpu import find_transform_ecc_homography_device_gpu
-                    warm = warm_warp[0] if (max_workers == 1 and fast_mode) else None
+                    warm = warm_warp[0] if max_workers == 1 else None
                     device_init = None
                     if warm is not None and np.all(np.isfinite(warm)) and abs(warm[2, 2]) > 1e-9:
                         ch, cw = prev_gray.level_shape(len(prev_gray) - 1)
@@ -2142,14 +2140,15 @@ def _align_ecc_impl(
                             curr_gray.host_levels(),
                             max_iter=iterations, eps=epsilon,
                             num_threads=max_workers if len(images) == 2 else 1,
-                            fast=fast_mode, use_gpu=use_gpu, w_init=warm)
+                            fast=True, use_gpu=use_gpu, w_init=warm)
                 else:
                     cc, warp_matrix = pyr_solver(
                         prev_gray.host_levels() if isinstance(prev_gray, DevicePyramid) else prev_gray,
                         curr_gray.host_levels() if isinstance(curr_gray, DevicePyramid) else curr_gray,
-                        max_iter=iterations, eps=epsilon, num_threads=max_workers if len(images) == 2 else 1,
-                        fast=fast_mode, use_gpu=use_gpu,
-                        w_init=warm_warp[0] if (max_workers == 1 and use_gpu and fast_mode) else None)
+                        max_iter=iterations, eps=epsilon,
+                        num_threads=max_workers if len(images) == 2 else 1,
+                        fast=True, use_gpu=use_gpu,
+                        w_init=warm_warp[0] if (max_workers == 1 and use_gpu) else None)
             elif ecc_native is not None:
                 cc, warp_matrix = ecc_native(prev_gray, curr_gray, max_iter=iterations, eps=epsilon)
             if cc is None or warp_matrix is None:
@@ -2164,7 +2163,7 @@ def _align_ecc_impl(
                 if failure_policy == 'fail':
                     raise RejectedAlignmentFrame('ECC', idx, 'ECC failed to converge')
                 return None, None
-            if max_workers == 1 and use_gpu and fast_mode and warp_matrix is not None:
+            if max_workers == 1 and use_gpu and warp_matrix is not None:
                 warm_warp[0] = np.array(warp_matrix, dtype=np.float64, copy=True)
             warp_matrix[0, 2] /= scale_factor
             warp_matrix[1, 2] /= scale_factor
@@ -2716,10 +2715,9 @@ class ImageRegistration:
                      auto_crop=True, interpolation='lanczos', iterations=50,
                      epsilon=1e-4) -> List[np.ndarray]:
         roi = self.alignment_roi if self._active_stage_roi is self._UNSET_STAGE_ROI else self._active_stage_roi
-        from core.precision import FAST, precision_mode
-        # fast mode narrows only the DEFAULT working width; an explicit request
-        # from the caller is always honored, and bit-exact keeps legacy widths.
-        ecc_width = (800 if (precision_mode() == FAST and not self._downscale_width_explicit
+        # Narrow only the DEFAULT working width; an explicit request from the
+        # caller is always honored.
+        ecc_width = (800 if (not self._downscale_width_explicit
                              and self.downscale_width > 800) else self.downscale_width)
         try:
             with _serial_ecc_native_threads() if stage_budget is not None else nullcontext():

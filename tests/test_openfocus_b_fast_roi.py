@@ -5,7 +5,6 @@ import cv2
 import numpy as np
 import pytest
 
-from core.precision import BIT_EXACT, FAST, precision_scope
 from fusion_methods import openfocus_bc as bc
 from fusion_methods import openfocus_depth as od
 
@@ -244,40 +243,36 @@ def test_try_resolve_half_jpeg_gray_contract(tmp_path):
     source = source_frames.scan_source(path, header_only=True)[0]
     source_frames.SOURCE_CACHE.clear()
 
-    with precision_scope(FAST):
-        gray = od._try_resolve_half_jpeg_gray(source, (1200, 1600), None)
-        assert gray is not None and gray.dtype == np.uint16 and gray.shape == (1200, 1600)
-        assert int(gray.max()) <= 65535
-        gain_frame = source_frames.process_frame(
-            source, _ExposureGain(1.2, None, None), shape=source.shape, dtype=source.dtype)
-        assert od._try_resolve_half_jpeg_gray(gain_frame, (1200, 1600), None) is not None
-        passthrough = source_frames.process_frame(
-            source, _ExposureGain(1.0, None, None), shape=source.shape, dtype=source.dtype)
-        assert od._try_resolve_half_jpeg_gray(passthrough, (1200, 1600), None) is not None
+    gray = od._try_resolve_half_jpeg_gray(source, (1200, 1600), None)
+    assert gray is not None and gray.dtype == np.uint16 and gray.shape == (1200, 1600)
+    assert int(gray.max()) <= 65535
+    gain_frame = source_frames.process_frame(
+        source, _ExposureGain(1.2, None, None), shape=source.shape, dtype=source.dtype)
+    assert od._try_resolve_half_jpeg_gray(gain_frame, (1200, 1600), None) is not None
+    passthrough = source_frames.process_frame(
+        source, _ExposureGain(1.0, None, None), shape=source.shape, dtype=source.dtype)
+    assert od._try_resolve_half_jpeg_gray(passthrough, (1200, 1600), None) is not None
 
-        def identity(pixels):
-            return pixels
+    def identity(pixels):
+        return pixels
 
-        altered = source_frames.process_frame(
-            source, identity, shape=source.shape, dtype=source.dtype)
-        assert od._try_resolve_half_jpeg_gray(altered, (1200, 1600), None) is None
+    altered = source_frames.process_frame(
+        source, identity, shape=source.shape, dtype=source.dtype)
+    assert od._try_resolve_half_jpeg_gray(altered, (1200, 1600), None) is None
 
-        source_frames.SOURCE_CACHE.put(source._source_cache_key(), np.zeros(source.shape, np.uint8))
-        try:
-            assert od._try_resolve_half_jpeg_gray(source, (1200, 1600), None) is None
-        finally:
-            source_frames.SOURCE_CACHE.clear()
-
-        small = _write_jpeg(tmp_path / 'small.jpg', rng.integers(0, 256, (768, 1024, 3), np.uint8))
-        small_source = source_frames.scan_source(small, header_only=True)[0]
-        assert od._try_resolve_half_jpeg_gray(small_source, (384, 512), None) is None
-        png = tmp_path / 'plain.png'
-        cv2.imwrite(str(png), image)
-        png_source = source_frames.scan_source(str(png), header_only=True)[0]
-        assert od._try_resolve_half_jpeg_gray(png_source, (1200, 1600), None) is None
-
-    with precision_scope(BIT_EXACT):
+    source_frames.SOURCE_CACHE.put(source._source_cache_key(), np.zeros(source.shape, np.uint8))
+    try:
         assert od._try_resolve_half_jpeg_gray(source, (1200, 1600), None) is None
+    finally:
+        source_frames.SOURCE_CACHE.clear()
+
+    small = _write_jpeg(tmp_path / 'small.jpg', rng.integers(0, 256, (768, 1024, 3), np.uint8))
+    small_source = source_frames.scan_source(small, header_only=True)[0]
+    assert od._try_resolve_half_jpeg_gray(small_source, (384, 512), None) is None
+    png = tmp_path / 'plain.png'
+    cv2.imwrite(str(png), image)
+    png_source = source_frames.scan_source(str(png), header_only=True)[0]
+    assert od._try_resolve_half_jpeg_gray(png_source, (1200, 1600), None) is None
 
 
 def test_half_jpeg_depth_parity_without_full_decode(tmp_path, monkeypatch):
@@ -299,13 +294,14 @@ def test_half_jpeg_depth_parity_without_full_decode(tmp_path, monkeypatch):
 
     monkeypatch.setattr(image_loader, 'decode_image', counting)
     options = dict(thread_count=1, use_gpu=False, half_resolution=True, preserve_detail=False)
-    with precision_scope(BIT_EXACT):
+    with monkeypatch.context() as reference_patch:
+        reference_patch.setattr(od, '_half_jpeg_pass_eligible', lambda frame: False)
+        reference_patch.setattr(od, '_try_resolve_half_jpeg_gray', lambda *a, **k: None)
         exact = od.depth_map(sources, None, 17, 1.44, None, **options)
     assert len(calls) == count
     calls.clear()
-    with precision_scope(FAST):
-        fast = od.depth_map(sources, None, 17, 1.44, None, **options)
-    assert not calls, 'Pass 1 must not run a full-resolution decode in fast mode'
+    fast = od.depth_map(sources, None, 17, 1.44, None, **options)
+    assert not calls, 'Pass 1 must not run a full-resolution decode'
     mae = float(np.mean(np.abs(fast.astype(np.float64) - exact.astype(np.float64)))) / 257.0
     assert mae < 1.5
 
@@ -321,7 +317,9 @@ def test_openfocus_b_impl_half_jpeg_stack_parity(tmp_path, monkeypatch):
     source_frames.SOURCE_CACHE.clear()
     options = dict(thread_count=1, use_gpu=False)
 
-    with precision_scope(BIT_EXACT):
+    with monkeypatch.context() as reference_patch:
+        reference_patch.setattr(od, '_half_jpeg_pass_eligible', lambda frame: False)
+        reference_patch.setattr(od, '_try_resolve_half_jpeg_gray', lambda *a, **k: None)
         exact = bc.openfocus_b_impl(sources, **options)
 
     helper_calls = []
@@ -333,8 +331,7 @@ def test_openfocus_b_impl_half_jpeg_stack_parity(tmp_path, monkeypatch):
         return result
 
     monkeypatch.setattr(od, '_try_resolve_half_jpeg_gray', counted)
-    with precision_scope(FAST):
-        fast = bc.openfocus_b_impl(sources, **options)
+    fast = bc.openfocus_b_impl(sources, **options)
     assert sum(helper_calls) == count, 'Pass 1 must decode every frame at 1/2 DCT scale'
     mae = float(np.mean(np.abs(fast.astype(np.float64) - exact.astype(np.float64))))
     assert mae < 1.5
@@ -361,8 +358,7 @@ def test_half_jpeg_gray_respects_exif_orientation(tmp_path):
     assert source.orientation == 6
     assert source.shape == (width, height, 3)
 
-    with precision_scope(FAST):
-        gray = od._try_resolve_half_jpeg_gray(source, (width // 2, height // 2), None)
+    gray = od._try_resolve_half_jpeg_gray(source, (width // 2, height // 2), None)
     assert gray is not None and gray.shape == (width // 2, height // 2)
 
     full = decode_image(str(path))

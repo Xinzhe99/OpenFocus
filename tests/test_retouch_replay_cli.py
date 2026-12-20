@@ -98,7 +98,7 @@ def test_replay_reports_low_memory_without_overwriting_output(replay_case, tmp_p
     output = tmp_path / 'existing.tif'
     output.write_bytes(b'existing')
     snapshot = resource_policy.ResourceSnapshot(
-        total_ram=2 * 1024 ** 3, available_ram=1024 ** 3)
+        total_ram=2 * 1024 ** 3, available_ram=1024 ** 3, commit_headroom=0)
     monkeypatch.setattr(resource_policy, 'probe_memory', lambda: snapshot)
     assert _replay(checkpoint, paths, output) == 1
     assert output.read_bytes() == b'existing'

@@ -1,12 +1,12 @@
 """Bit-exact parity and wiring tests for the GFG-FGF C++ kernels.
 
-Every kernel exported by ``cpp/gfg_kernels.*`` is compared against the Numba
-reference and the pure-NumPy fallback tier across shapes, dtypes (uint8,
+Every kernel exported by ``cpp/gfg_kernels.*`` is compared between the native
+C++17 tier and the pure-NumPy fallback tier across shapes, dtypes (uint8,
 uint16, float32; 2-D gray, 3-channel BGR, 4-channel BGRA), and ROI/band edge
-cases. The Python kernel module is also verified to import and run cleanly
-with numba blocked - including the ``gfgfgf_impl`` end-to-end path - and the
-native bindings are checked structurally against the ``of_gfg_*`` symbols the
-Python dispatcher references.
+cases. The Python kernel module is also verified to import and run cleanly -
+including the ``gfgfgf_impl`` end-to-end path - and the native bindings are
+checked structurally against the ``of_gfg_*`` symbols the Python dispatcher
+references.
 """
 import hashlib
 import re
@@ -22,21 +22,6 @@ from core import _native
 from fusion_methods import _gfg_kernels as K
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-
-_NUMBA_AVAILABLE = bool(K._HAS_NUMBA)
-
-_BLOCK_NUMBA_CODE = textwrap.dedent('''
-    import sys
-
-    class _BlockNumba:
-        def find_spec(self, fullname, path=None, target=None):
-            root = fullname.split('.')[0]
-            if root in ('numba', 'llvmlite'):
-                raise ImportError(root + ' is blocked in this test')
-            return None
-
-    sys.meta_path.insert(0, _BlockNumba())
-''')
 
 
 def _require_native():
@@ -239,10 +224,6 @@ _SCENARIO_SIZES = [(16, 20), (8, 4), (5, 7), (2, 3), (1, 1)]
 def _capture_tier(tier, inputs_by_size, monkeypatch):
     if tier == 'numpy':
         monkeypatch.setattr(K, '_gfg_kernel', lambda name: None)
-        monkeypatch.setattr(K, '_HAS_NUMBA', False)
-    elif tier == 'numba':
-        monkeypatch.setattr(K, '_gfg_kernel', lambda name: None)
-        monkeypatch.setattr(K, '_HAS_NUMBA', True)
     results = []
     for (h, w), inputs in inputs_by_size.items():
         _run_scenario(results, inputs, h, w)
@@ -265,42 +246,27 @@ def _results_same(actual, expected, what):
 
 
 def test_exported_kernel_tiers_agree(monkeypatch):
+    _require_native()
     inputs_by_size = {(h, w): _build_inputs(h, w, 1000 + h * 31 + w)
                       for h, w in _SCENARIO_SIZES}
-    auto_results = _capture_tier('auto', inputs_by_size, monkeypatch)
+    native_results = _capture_tier('native', inputs_by_size, monkeypatch)
     numpy_results = _capture_tier('numpy', inputs_by_size, monkeypatch)
-    for index, (auto, numpy) in enumerate(zip(auto_results, numpy_results)):
-        _results_same(numpy, auto, f'tier mismatch at result #{index}')
-    if not _NUMBA_AVAILABLE:
-        pytest.skip('numba unavailable in this process; NumPy tier already compared')
-    numba_results = _capture_tier('numba', inputs_by_size, monkeypatch)
-    for index, (numba_value, numpy_value) in enumerate(zip(numba_results, numpy_results)):
-        _results_same(numba_value, numpy_value, f'numba/NumPy mismatch at result #{index}')
-    for index, (numba_value, auto_value) in enumerate(zip(numba_results, auto_results)):
-        _results_same(numba_value, auto_value, f'active-tier mismatch at result #{index}')
+    for index, (native, numpy) in enumerate(zip(native_results, numpy_results)):
+        _results_same(numpy, native, f'native/NumPy mismatch at result #{index}')
 
 
 # --------------------------------------------------------------------------
-# numba-free import and operation.
+# clean import and operation without Numba.
 # --------------------------------------------------------------------------
 
-_BLOCK_NUMBA_MODULES_CODE = textwrap.dedent('''
-    import sys
-
-    sys.modules['numba'] = None
-    sys.modules['llvmlite'] = None
-''')
-
-
-def test_gfg_module_imports_with_numba_blocked():
-    code = _BLOCK_NUMBA_MODULES_CODE + textwrap.dedent('''
+def test_gfg_module_imports_cleanly():
+    code = textwrap.dedent('''
         import sys
 
         import numpy as np
         import fusion_methods._gfg_kernels as K
         import fusion_methods._gff_kernels as GFF
-        assert 'numba' not in sys.modules or sys.modules['numba'] is None
-        assert not K._HAS_NUMBA
+        assert 'numba' not in sys.modules
         assert GFF.active_bboxes_rows is K.active_bboxes_i32_rows
 
         rng = np.random.default_rng(11)
@@ -356,7 +322,7 @@ def test_gfg_module_imports_with_numba_blocked():
 
 
 # --------------------------------------------------------------------------
-# End-to-end gfgfgf_impl parity with numba blocked.
+# End-to-end gfgfgf_impl parity between native and pure-NumPy tiers.
 # --------------------------------------------------------------------------
 
 _E2E_STACK_CODE = textwrap.dedent('''
@@ -381,8 +347,11 @@ _E2E_STACK_CODE = textwrap.dedent('''
 
 
 def _e2e_hash_script():
-    return _BLOCK_NUMBA_CODE + _E2E_STACK_CODE + textwrap.dedent('''
+    return _E2E_STACK_CODE + textwrap.dedent('''
         import hashlib
+
+        import fusion_methods._gfg_kernels as kernels
+        kernels._gfg_kernel = lambda name: None
 
         from fusion_methods.gfg_fgf import gfgfgf_impl
 
@@ -393,7 +362,7 @@ def _e2e_hash_script():
     ''')
 
 
-def test_gfgfgf_impl_end_to_end_matches_numba_free_run():
+def test_gfgfgf_impl_end_to_end_matches_numpy_fallback():
     namespace = {}
     exec(_E2E_STACK_CODE, namespace)
     stack = namespace['build_stack']()
@@ -403,26 +372,26 @@ def test_gfgfgf_impl_end_to_end_matches_numba_free_run():
     out = np.ascontiguousarray(np.asarray(gfgfgf_impl(stack, thread_count=1)))
     assert out.dtype == np.uint8 and out.shape == (48, 64, 3)
     parent_digest = hashlib.sha256(out.tobytes()).hexdigest()
-    parent_tier = ('native' if _native.load_native() is not None
-                   else 'numba' if _NUMBA_AVAILABLE else 'numpy')
+    parent_tier = 'native' if _native.load_native() is not None else 'numpy'
 
     res = _run_py_subprocess(_e2e_hash_script(), timeout=900)
     assert res.returncode == 0, res.stdout + res.stderr
-    blocked_line = [line for line in res.stdout.splitlines() if line.startswith('E2E')]
-    assert len(blocked_line) == 1, res.stdout
-    _, blocked_digest, blocked_dtype, height, width, channels = blocked_line[0].split()
-    assert blocked_dtype == 'uint8', blocked_line[0]
-    assert (int(height), int(width), int(channels)) == (48, 64, 3), blocked_line[0]
+    fallback_line = [line for line in res.stdout.splitlines() if line.startswith('E2E')]
+    assert len(fallback_line) == 1, res.stdout
+    _, fallback_digest, fallback_dtype, height, width, channels = fallback_line[0].split()
+    assert fallback_dtype == 'uint8', fallback_line[0]
+    assert (int(height), int(width), int(channels)) == (48, 64, 3), fallback_line[0]
 
-    # The numba-free run must also be deterministic on its own.
+    # The pure-NumPy run must also be deterministic on its own.
     res2 = _run_py_subprocess(_e2e_hash_script(), timeout=900)
     assert res2.returncode == 0, res2.stdout + res2.stderr
-    blocked_line2 = [line for line in res2.stdout.splitlines() if line.startswith('E2E')]
-    assert blocked_line2[0].split()[1] == blocked_digest, 'numba-free gfgfgf_impl is not deterministic'
+    fallback_line2 = [line for line in res2.stdout.splitlines() if line.startswith('E2E')]
+    assert fallback_line2[0].split()[1] == fallback_digest, (
+        'pure-NumPy gfgfgf_impl is not deterministic')
 
-    assert parent_digest == blocked_digest, (
+    assert parent_digest == fallback_digest, (
         f'gfgfgf_impl output differs between the {parent_tier} tier and the '
-        'numba-free NumPy tier')
+        'pure-NumPy fallback tier')
 
 
 # --------------------------------------------------------------------------

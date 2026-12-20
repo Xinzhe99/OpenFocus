@@ -6,8 +6,6 @@ import threading
 import cv2
 import numpy as np
 
-from fusion_methods._depth_kernel import njit
-
 _HANN_CACHE: dict[tuple[int, int], np.ndarray] = {}
 _HANN_LOCK = threading.Lock()
 
@@ -44,7 +42,6 @@ def _phase_correlate_np(tpl: np.ndarray, src: np.ndarray) -> tuple[float, float,
             float((py + dy_s) if py <= h // 2 else (py - h + dy_s)), float(corr[py, px]))
 
 
-@njit(nogil=True, fastmath=False, inline='always')
 def _bilinear(src, sx, sy, w, h):
     ix, iy = min(max(int(sx), 0), w - 2), min(max(int(sy), 0), h - 2)
     fx, fy = sx - np.float64(ix), sy - np.float64(iy)
@@ -53,7 +50,6 @@ def _bilinear(src, sx, sy, w, h):
     return (v00 + fx * (v01 - v00)) * (1.0 - fy) + (v10 + fx * (v11 - v10)) * fy
 
 
-@njit(nogil=True, fastmath=False, inline='always')
 def _jacobian(jv, gx, gy, u, v, is_affine):
     if is_affine:
         jv[0], jv[1], jv[2], jv[3], jv[4], jv[5] = gx * u, gy * u, gx * v, gy * v, gx, gy
@@ -63,7 +59,6 @@ def _jacobian(jv, gx, gy, u, v, is_affine):
         jv[4], jv[5], jv[6], jv[7] = gy * v, -v * guv, gx, gy
 
 
-@njit(nogil=True, fastmath=False)
 def _check_identical_and_stats(tpl, src):
     h, w = tpl.shape
     t_min = t_max = np.float64(tpl[0, 0])
@@ -95,7 +90,6 @@ def _check_identical_and_stats(tpl, src):
     return True, True, False, (stw - st * sw * inv_n) / math.sqrt(var_t * var_w)
 
 
-@njit(nogil=True, fastmath=False)
 def _eval_rho_warped(tpl, src, W, y0, y1, x0, x1, all_in):
     h, w = src.shape
     w00, w01, w02 = np.float64(W[0, 0]), np.float64(W[0, 1]), np.float64(W[0, 2])
@@ -138,7 +132,6 @@ def _eval_rho_warped(tpl, src, W, y0, y1, x0, x1, all_in):
     return (stw - st * sw * inv_n) / math.sqrt(var_t * var_w), cnt
 
 
-@njit(nogil=True, fastmath=False)
 def _prepare_level(tpl, y0, y1, x0, x1, cx, cy, s, inv_s, is_affine):
     rh, rw = y1 - y0, x1 - x0
     inv_n = 1.0 / np.float64(rh * rw)
@@ -183,7 +176,6 @@ def _prepare_level(tpl, y0, y1, x0, x1, cx, cy, s, inv_s, is_affine):
     return T0, gx_arr, gy_arr, norm_T2, j_sum, t_vec, H
 
 
-@njit(nogil=True, fastmath=False)
 def _ic_pass(T0, gx_arr, gy_arr, src, M, y0, y1, x0, x1, cx, cy, s, inv_s, all_in, is_affine):
     h, w = src.shape
     rh, rw = T0.shape

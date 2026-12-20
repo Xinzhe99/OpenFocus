@@ -66,26 +66,26 @@ def _resolve_fast_live_preview_engine(method: str) -> str | None:
     return next((b for b in LIVE_PREVIEW_METHODS if spec.runner == get_fusion(b).runner), None)
 
 
-_NUMBA_KERNEL_NAMES = ('_nb_update_max', '_nb_merge_max', '_nb_argmax_u8_chunk',
-                       '_nb_gather_indexed_band', '_nb_gather_continuous_band',
-                       '_nb_gather_normalized_detail_band')
-_NATIVE_KERNEL_NAMES = tuple(n.replace('_nb_', 'of_lp_', 1) for n in _NUMBA_KERNEL_NAMES)
-_NUMBA_LOCK = threading.Lock()
-_NUMBA_STATE = 0  # 0 untried, 1 compiled, 2 unavailable
-_HAS_NUMBA = False
+_LP_KERNEL_NAMES = ('_nb_update_max', '_nb_merge_max', '_nb_argmax_u8_chunk',
+                    '_nb_gather_indexed_band', '_nb_gather_continuous_band',
+                    '_nb_gather_normalized_detail_band')
+_NATIVE_KERNEL_NAMES = tuple(n.replace('_nb_', 'of_lp_', 1) for n in _LP_KERNEL_NAMES)
+_NATIVE_LOCK = threading.Lock()
+_NATIVE_STATE = 0  # 0 untried, 1 available, 2 unavailable
+_HAS_NATIVE = False
 
 
-def _ensure_numba() -> bool:
+def _ensure_native() -> bool:
     """Bind the native C++17 preview kernels on first use."""
-    global _HAS_NUMBA, _NUMBA_STATE
-    if _NUMBA_STATE:
-        return _HAS_NUMBA
-    with _NUMBA_LOCK:
-        if not _NUMBA_STATE:
+    global _HAS_NATIVE, _NATIVE_STATE
+    if _NATIVE_STATE:
+        return _HAS_NATIVE
+    with _NATIVE_LOCK:
+        if not _NATIVE_STATE:
             from core import _native
             ok = _bind_native_kernels(_native.load_native())
-            _NUMBA_STATE, _HAS_NUMBA = (1, True) if ok else (2, False)
-    return _HAS_NUMBA
+            _NATIVE_STATE, _HAS_NATIVE = (1, True) if ok else (2, False)
+    return _HAS_NATIVE
 
 
 def _bind_native_kernels(mod) -> bool:
@@ -100,7 +100,7 @@ def _bind_native_kernels(mod) -> bool:
         fns[2](w_sub, c_s, c_e, best, win)
         return best, win
 
-    for name, fn in zip(_NUMBA_KERNEL_NAMES, (fns[0], fns[1], argmax_chunk, *fns[3:])):
+    for name, fn in zip(_LP_KERNEL_NAMES, (fns[0], fns[1], argmax_chunk, *fns[3:])):
         globals()[name] = fn
     return True
 
@@ -587,7 +587,7 @@ def _run_row_bands(fn: Callable[[tuple[int, int]], None], h: int, w: int,
 
 
 def _update_max_plane(cur: np.ndarray, best: np.ndarray, win: np.ndarray, idx: int, mask_u8: np.ndarray, mask_bool: np.ndarray) -> None:
-    if _ensure_numba():
+    if _ensure_native():
         _nb_update_max(cur, best, win, idx)
     else:
         cv2.compare(cur, best, cv2.CMP_GT, dst=mask_u8)
@@ -600,12 +600,12 @@ def _merge_max_chunks(chunks: Sequence[tuple[np.ndarray, ...]]) -> tuple[np.ndar
     sum_acc = chunks[0][2] if len(chunks[0]) > 2 else None
     if len(chunks) == 1:
         return best_v, best_i, sum_acc
-    merge_mask = None if _ensure_numba() else np.empty(best_v.shape, dtype=np.uint8)
+    merge_mask = None if _ensure_native() else np.empty(best_v.shape, dtype=np.uint8)
     merge_bool = None if merge_mask is None else merge_mask.view(bool)
     for part in chunks[1:]:
         if sum_acc is not None:
             sum_acc += part[2]
-        if _ensure_numba():
+        if _ensure_native():
             _nb_merge_max(part[0], part[1], best_v, best_i)
         else:
             assert merge_mask is not None and merge_bool is not None
@@ -618,7 +618,7 @@ def _merge_max_chunks(chunks: Sequence[tuple[np.ndarray, ...]]) -> tuple[np.ndar
 def _gather_color_indexed(stack_bgr: np.ndarray, indices: np.ndarray, pix_indices: np.ndarray | None = None,
                           *, pool: ThreadPoolExecutor | None = None, workers: int = 1) -> np.ndarray:
     m, h, w, c = stack_bgr.shape
-    if _ensure_numba() and c == 3:
+    if _ensure_native() and c == 3:
         out = np.empty((h, w, 3), dtype=np.uint8)
         _run_row_bands(lambda r: _nb_gather_indexed_band(stack_bgr, indices, out, r[0], r[1]), h, w, pool, workers, 16384)
         return out
@@ -632,7 +632,7 @@ def _gather_color_continuous(stack_bgr: np.ndarray, depth: np.ndarray, pix_indic
     m, h, w, c = stack_bgr.shape
     if m == 1:
         return np.ascontiguousarray(stack_bgr[0])
-    if _ensure_numba() and c == 3:
+    if _ensure_native() and c == 3:
         out = np.empty((h, w, 3), dtype=np.uint8)
         _run_row_bands(lambda r: _nb_gather_continuous_band(stack_bgr, depth if depth.dtype == np.float32 else depth.astype(np.float32), out, r[0], r[1]),
                        h, w, pool, workers, 16384)
@@ -657,7 +657,7 @@ def _gather_normalized_detail_parallel(fine_stack: np.ndarray, coarse_stack: np.
     fx, fy = np.clip(sx - x0_r, 0.0, 1.0).astype(np.float32), np.clip(sy - y0_r, 0.0, 1.0).astype(np.float32)
     x1, y1, x0, y0 = np.clip(x0_r + 1, 0, cw - 1), np.clip(y0_r + 1, 0, ch - 1), np.clip(x0_r, 0, cw - 1), np.clip(y0_r, 0, ch - 1)
     detail_out = np.empty((th, tw, channels), dtype=np.float32)
-    if _ensure_numba() and channels == 3:
+    if _ensure_native() and channels == 3:
         _run_row_bands(lambda r: _nb_gather_normalized_detail_band(
             fine_stack, coarse_stack, winner, x0, x1, fx, y0, y1, fy, detail_out, r[0], r[1]), th, tw, pool, workers, 16384)
         return detail_out
@@ -1497,7 +1497,7 @@ class LivePreviewSession:
                                cancel_check: Callable[[], bool] | None) -> np.ndarray:
         m = w_sub.shape[0]
         if ksize == 1:
-            if _ensure_numba():
+            if _ensure_native():
                 return _merge_max_chunks(list(self._pool_map(
                     lambda r: _nb_argmax_u8_chunk(w_sub, r[0], r[1]), chunk_ranges(m, lvl_workers))))[1] if lvl_workers > 1 else _nb_argmax_u8_chunk(w_sub, 0, m)[1]
             if lvl_workers > 1 and lh >= lvl_workers:

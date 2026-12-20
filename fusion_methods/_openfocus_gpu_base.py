@@ -39,8 +39,6 @@ _WORKSPACE_RESERVE_BYTES = OPENCL_WORKSPACE_RESERVE_BYTES
 _POOL_MAX_BYTES = 1024 * 1024 * 1024
 _POOL_VRAM_FRACTION = 0.25
 _POOL_BUCKET_BYTES = 1024 * 1024
-_FAST_PRECISION = 'fast'
-_FAST_BUILD_OPTIONS = ('-cl-mad-enable', '-cl-no-signed-zeros', '-cl-fast-relaxed-math')
 
 from fusion_methods._openfocus_gpu_preview import _PREVIEW_KERNEL, _PreviewPlaneReader  # noqa: F401
 
@@ -629,8 +627,8 @@ class ModuleProgramCache:
         self._g, self._kernel_names, self._source_fn = mod_globals, kernel_names, source_fn
         self._filter_program, self._fp32_options, self._lock = filter_program, fp32_options, Lock()
 
-    def get_or_build(self, cl, device, variant=None):
-        key = (_device_cache_key(device), variant)
+    def get_or_build(self, cl, device):
+        key = _device_cache_key(device)
         with self._lock:
             ctx = _get_shared_context(cl, device)
             cached = self._g.get('_PROGRAM_CACHE')
@@ -638,8 +636,6 @@ class ModuleProgramCache:
                 return cached[1:]
             queue = cl.CommandQueue(ctx, device=device)
             options = _hook('_fp32_build_options', _fp32_build_options_impl)(cl, device) if self._fp32_options else None
-            if variant is not None and _normalize_precision(variant) == _FAST_PRECISION:
-                options = [*(options or []), *_FAST_BUILD_OPTIONS]
             source = self._source_fn(options) if callable(self._source_fn) else self._source_fn
             if self._filter_program:
                 program, tiled = _build_filter_program(cl, device, ctx, source, options=options)
@@ -1042,11 +1038,6 @@ def _cdiv(value, divisor): return (value + divisor - 1) // divisor
 
 def _round_up(value, multiple):
     return ((value + multiple - 1) // multiple) * multiple
-
-
-def _normalize_precision(value):
-    from core.precision import normalize_precision
-    return normalize_precision(value)
 
 
 class _OpenClBufferPool:
@@ -1452,7 +1443,7 @@ def _readback_chunks(cl, q, dst_buf, flat_out, total_items, chunk_items,
 class GpuBase:
     _invalidate_cache = staticmethod(_invalidate_shared_context)
 
-    def _init_device(self, cache, label, *, min_wg=0, min_local=0, discover_only=False, variant=None):
+    def _init_device(self, cache, label, *, min_wg=0, min_local=0, discover_only=False):
         try:
             import pyopencl as cl
         except (ImportError, OSError) as exc:
@@ -1467,7 +1458,7 @@ class GpuBase:
                 raise GpuError('OpenCL GPU lacks required workgroup local memory')
             self.cl, self.device, self.device_name, self.mf = cl, device, opencl_device_name(device), cl.mem_flags
             if not discover_only:
-                built = cache.get_or_build(cl, device, variant)
+                built = cache.get_or_build(cl, device)
                 self.ctx, self.q, self.k = built[:3]
                 if len(built) > 3:
                     self._tiled_transpose = built[3]

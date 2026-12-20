@@ -42,14 +42,10 @@ def _decode_jpeg_dct_scaled(raw_bytes, jpeg_mode, jpeg_size, jpeg_scale, preserv
 
     Loads at 50% and below would otherwise decode the full raster only to
     downscale it; the reduced IDCT cuts decode time and peak RAM several fold.
-    The bit-exact precision contract keeps the legacy full-decode path instead.
-    Returns ``None`` whenever that path must be used or the reduced decode fails.
+    Returns ``None`` whenever the gate does not apply or the reduced decode fails.
     """
     from core.image_loader import _normalize_bgr
     if not (0 < jpeg_scale <= 0.5) or jpeg_mode not in ('L', 'RGB') or max(jpeg_size) < 1024:
-        return None
-    from core.precision import BIT_EXACT, precision_mode
-    if precision_mode() == BIT_EXACT:
         return None
     # The gate guarantees 1/2 >= jpeg_scale, so the largest fitting factor exists.
     den = next(d for d in (8, 4, 2) if 1.0 / d >= jpeg_scale)

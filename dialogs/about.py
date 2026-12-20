@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import QDialog, QFrame, QGridLayout, QLabel, QSizePolicy, Q
 from dialogs._community_download import CommunityDownloads
 from locales import trans
 from ui._qt_builders import make_button, make_hbox, make_vbox
+from ui.styles import environment_report_qss
 from utils.account_client import BASE_URL
 from utils.license_info import format_oss_license_document, get_license_summary
 
@@ -60,13 +61,13 @@ class EnvironmentInfoDialog(QDialog):
             self.resize(600, 500)
 
         layout = make_vbox(self)
-        self.text_edit = QTextEdit(readOnly=True)
+        self.text_edit = QTextEdit(readOnly=True, objectName="environmentReport")
         self.text_edit.setToolTip(trans.t("env_subtitle"))
         fixed_font = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         family = fixed_font.family()
         if not QFontInfo(fixed_font).fixedPitch():
             family = next((n for n in QFontDatabase.families() if QFontDatabase.isFixedPitch(n)), family)
-        self.text_edit.setStyleSheet(f'font-family: "{family}";')
+        self.text_edit.setStyleSheet(environment_report_qss(family))
         self.text_edit.setPlainText(trans.t("msg_gif_processing_title"))
         layout.addWidget(self.text_edit)
 

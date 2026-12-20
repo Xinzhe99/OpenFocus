@@ -8,15 +8,6 @@ from core.resource_policy import require_memory
 from fusion_methods._openfocus_axes import _axis_plan, half_gray_axes
 from fusion_methods._openfocus_execution import cancellation_check, run_bands
 
-def njit(*args, **kwargs):
-    """Identity decorator keeping reference kernels plain without Numba."""
-    def decorate(function):
-        function.signatures = frozenset()
-        return function
-    if len(args) == 1 and not kwargs and callable(args[0]):
-        return decorate(args[0])
-    return decorate
-
 _SUPPORT, _BAND_ROWS = np.float32(1.9989999532699585), 128
 _LUT = np.frombuffer(np.array([
     1.000000000, 0.997640193, 0.990738153, 0.979559839, 0.964371324, 0.945438623, 0.923027754, 0.897404790,
@@ -66,7 +57,6 @@ def _fma_f32(left, right, accumulator):
         value = np.ldexp(quotient, -149)
     return np.float32(-value if negative else value)
 
-@njit(nogil=True, fastmath=False)
 def _lut_weight(argument):
     position = np.float32(np.float32(abs(argument) / _SUPPORT) * np.float32(63.0))
     if position >= np.float32(63.0):
@@ -75,7 +65,6 @@ def _lut_weight(argument):
     fraction = np.float32(position - np.float32(lower))
     return np.float32(np.float32(np.float32(np.float32(1.0) - fraction) * _LUT[lower]) + np.float32(fraction * _LUT[lower + 1]))
 
-@njit(nogil=True, fastmath=False)
 def _fill_half_axis(source_length, indices, weights, counts):
     radius = np.float32(_SUPPORT / np.float32(0.5))
     for position in range(indices.shape[0]):
@@ -91,7 +80,6 @@ def _fill_half_axis(source_length, indices, weights, counts):
         for tap in range(count):
             weights[position, tap] = np.float32(weights[position, tap] * reciprocal)
 
-@njit(nogil=True, fastmath=False)
 def _fill_linear_axis(source_length, indices, weights, counts):
     target_length = indices.shape[0]
     scale = np.float32(np.float32(target_length) / np.float32(source_length))
@@ -103,12 +91,10 @@ def _fill_linear_axis(source_length, indices, weights, counts):
         indices[position, 0], indices[position, 1] = min(source_length - 1, max(0, lower)), min(source_length - 1, max(0, lower + 1))
         weights[position, 0], weights[position, 1], counts[position] = np.float32(np.float32(1.0) - fraction), fraction, 2
 
-@njit(nogil=True, fastmath=False)
 def _store_code(out, x, accumulator):
     rounded = np.float32(accumulator + np.float32(0.5))
     out[x] = 0 if rounded <= np.float32(0.0) else (65535 if rounded >= np.float32(65535.0) else int(rounded))
 
-@njit(nogil=True, fastmath=False)
 def _repeats(indices, weights, counts, column, reference):
     taps, base = indices.shape[1], indices[reference, 0] + 2 * (column - reference)
     if counts[column] != taps or base < 0:
@@ -118,7 +104,6 @@ def _repeats(indices, weights, counts, column, reference):
             return False
     return True
 
-@njit(nogil=True, fastmath=False)
 def _repeated_columns(indices, weights, counts):
     width, taps = indices.shape
     if taps < 2 or taps % 2:
@@ -164,7 +149,6 @@ def _store_code_vec(out, accumulator):
     ).astype(np.uint16)
 
 
-@njit(nogil=True, fastmath=False)
 def _resample_columns(row, out, indices, weights, counts, first, last):
     n = last - first
     if n <= 0:
@@ -181,7 +165,6 @@ def _resample_columns(row, out, indices, weights, counts, first, last):
             acc[mask] = _fma_f32_vec(wt[mask, tap], row[idx[mask, tap]], acc[mask])
     _store_code_vec(out[first:last], acc)
 
-@njit(nogil=True, fastmath=False)
 def _resample_rows(source, output, vertical_indices, vertical_weights, vertical_counts,
                    horizontal_indices, horizontal_weights, horizontal_counts, start, stop, scratch, sums):
     for y in range(start, stop):
@@ -228,8 +211,7 @@ def _resample(source, axes, should_cancel):
             check()), scratch_bytes=source.shape[1] * 4 + width * 4)
         check()
         return output
-    if not _resample_rows.signatures:
-        require_memory(DEPTH_KERNEL_STARTUP_BYTES)
+    require_memory(DEPTH_KERNEL_STARTUP_BYTES)
     output = create_transient_frame((height, width), np.uint16)
     scratch_shape = (min(_BAND_ROWS, height) + 1, source.shape[1])
     run_bands(height, _BAND_ROWS, lambda start, stop, scratch: (

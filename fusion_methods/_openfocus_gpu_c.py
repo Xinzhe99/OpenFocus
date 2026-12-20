@@ -473,11 +473,9 @@ __kernel void c_out_f32(__global const float* src, __global float* dst, const in
 '''
 
 def _c_program_source(opts):
-    from core.precision import FAST, precision_mode
-    # fast mode always uses hardware division; the software emulation exists
-    # only to reproduce correctly rounded results on devices without the
-    # correctly-rounded divide/sqrt capability.
-    divide = '' if (opts or precision_mode() == FAST) else '#define C_SOFTWARE_FP32_DIVIDE\n'
+    # Use hardware correctly-rounded division when the device advertises it;
+    # otherwise fall back to the software emulation.
+    divide = '' if opts else '#define C_SOFTWARE_FP32_DIVIDE\n'
     return divide + _C_K + _PREVIEW_KERNEL.format(type='ushort')
 
 
@@ -496,8 +494,7 @@ class GpuC(GpuBase):
     _invalidate_cache = staticmethod(_invalidate_program_cache)
 
     def __init__(self):
-        from core.precision import precision_mode
-        self._init_device(_CACHE, 'OpenCL GPU C', variant=precision_mode())
+        self._init_device(_CACHE, 'OpenCL GPU C')
 
     def _f32(self, pixels, channels):
         return self.cl.Buffer(self.ctx, self.mf.READ_WRITE, pixels * channels * 4)
@@ -567,9 +564,8 @@ class GpuC(GpuBase):
         out_dtype = np.uint8 if is_u8 else np.float32
         out_bytes = 1 if is_u8 else 4
 
-        from core.precision import is_fast
         device_path = (
-            device_ingest is not None and device_ingest.chain is not None and is_fast()
+            device_ingest is not None and device_ingest.chain is not None
             and img_resize is None
             and bool(detail_levels) and channels <= 4
             and device_ingest.dst_shape(height, width) == (height, width)
