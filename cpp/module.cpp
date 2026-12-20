@@ -2714,7 +2714,8 @@ std::string ring_py_path(PyObject* item, const char* label) {
 std::vector<openfocus::TiffFrameSpec> ring_parse_tiff_specs(
     const nb::object& paths_obj, const nb::object& offsets_obj,
     const nb::object& byte_counts_obj, const nb::object& big_endian_obj,
-    const nb::object& swap_rb_obj, const char* label
+    const nb::object& swap_rb_obj, const char* label,
+    nb::object gain_normalize_obj
 ) {
     const std::string prefix = std::string(label) + ": ";
     nb::object paths = ring_as_sequence_fast(paths_obj, "paths must be a sequence");
@@ -2729,6 +2730,13 @@ std::vector<openfocus::TiffFrameSpec> ring_parse_tiff_specs(
     if (ring_seq_size(offsets) != count || ring_seq_size(byte_counts) != count
             || ring_seq_size(big_endian) != count || ring_seq_size(swap_rb) != count) {
         throw std::invalid_argument(prefix + "paths, offsets, byte_counts and flag lists must have equal length");
+    }
+    nb::object normalize_gain = nb::none();
+    if (!gain_normalize_obj.is_none()) {
+        normalize_gain = ring_as_sequence_fast(gain_normalize_obj, "gain normalize flags must be a sequence");
+        if (ring_seq_size(normalize_gain) != count) {
+            throw std::invalid_argument(prefix + "gain normalize flags must match frame count");
+        }
     }
     std::vector<openfocus::TiffFrameSpec> specs(static_cast<size_t>(count));
     for (Py_ssize_t i = 0; i < count; ++i) {
@@ -2746,6 +2754,13 @@ std::vector<openfocus::TiffFrameSpec> ring_parse_tiff_specs(
         }
         spec.big_endian = big != 0;
         spec.swap_rb = swap != 0;
+        if (!normalize_gain.is_none()) {
+            const int norm = PyObject_IsTrue(ring_seq_item(normalize_gain, i).ptr());
+            if (norm < 0) {
+                throw nb::python_error();
+            }
+            spec.normalize_gain = norm != 0;
+        }
     }
     return specs;
 }
@@ -2956,11 +2971,12 @@ nb::dict of_fuse_openfocus_c_tiff_ring_py(
     int64_t out_h, int64_t out_w, double smoothing,
     int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
-    nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0
+    nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0,
+    nb::object gain_normalize_obj
 ) {
     const auto specs = ring_parse_tiff_specs(
         paths_obj, offsets_obj, byte_counts_obj, big_endian_obj, swap_rb_obj,
-        "openfocus_c tiff ring");
+        "openfocus_c tiff ring", gain_normalize_obj);
     return of_fuse_openfocus_c_tiff_ring_impl_py(
         specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
         out_h, out_w, smoothing, num_slots, producer_workers, fuse_threads,
@@ -2973,7 +2989,8 @@ nb::dict of_fuse_openfocus_c_tiff_ring_grouped_py(
     ConstAnyCpuArray wtab, AnyCpuArray output, const nb::object& out_shape_obj,
     double smoothing, int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
-    nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0
+    nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0,
+    nb::object gain_normalize_obj
 ) {
     const char* label = "openfocus_c tiff ring";
     const std::string prefix = std::string(label) + ": ";
@@ -2984,7 +3001,7 @@ nb::dict of_fuse_openfocus_c_tiff_ring_grouped_py(
     const auto specs = ring_parse_tiff_specs(
         ring_seq_item(spec_group, 0), ring_seq_item(spec_group, 1),
         ring_seq_item(spec_group, 2), ring_seq_item(spec_group, 3),
-        ring_seq_item(spec_group, 4), label);
+        ring_seq_item(spec_group, 4), label, gain_normalize_obj);
     nb::object geometry = ring_as_sequence_fast(geometry_obj, "geometry must be a sequence");
     if (ring_seq_size(geometry) != 3) {
         throw std::invalid_argument(prefix + "geometry must be (in_h, in_w, itemsize)");
@@ -3060,11 +3077,12 @@ nb::dict of_fuse_openfocus_a_tiff_ring_py(
     ConstAnyCpuArray wtab, AnyCpuArray output,
     int64_t out_h, int64_t out_w, int radius, double blend_smoothing,
     int num_slots, int producer_workers, int fuse_threads,
-    bool allow_simd, int64_t cancel_at
+    bool allow_simd, int64_t cancel_at,
+    nb::object gain_normalize_obj
 ) {
     const auto specs = ring_parse_tiff_specs(
         paths_obj, offsets_obj, byte_counts_obj, big_endian_obj, swap_rb_obj,
-        "openfocus_a tiff ring");
+        "openfocus_a tiff ring", gain_normalize_obj);
     return of_fuse_openfocus_a_tiff_ring_impl_py(
         specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
         out_h, out_w, radius, blend_smoothing, num_slots, producer_workers,
@@ -3077,7 +3095,8 @@ nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
     ConstAnyCpuArray wtab, AnyCpuArray output, const nb::object& out_shape_obj,
     int64_t radius, double blend_smoothing,
     int num_slots, int producer_workers, int fuse_threads,
-    bool allow_simd, int64_t cancel_at
+    bool allow_simd, int64_t cancel_at,
+    nb::object gain_normalize_obj
 ) {
     const char* label = "openfocus_a tiff ring";
     const std::string prefix = std::string(label) + ": ";
@@ -3088,7 +3107,7 @@ nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
     const auto specs = ring_parse_tiff_specs(
         ring_seq_item(spec_group, 0), ring_seq_item(spec_group, 1),
         ring_seq_item(spec_group, 2), ring_seq_item(spec_group, 3),
-        ring_seq_item(spec_group, 4), label);
+        ring_seq_item(spec_group, 4), label, gain_normalize_obj);
     nb::object geometry = ring_as_sequence_fast(geometry_obj, "geometry must be a sequence");
     if (ring_seq_size(geometry) != 3) {
         throw std::invalid_argument(prefix + "geometry must be (in_h, in_w, itemsize)");
@@ -3489,7 +3508,8 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
           nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
-          nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1);
+          nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1,
+          nb::arg("gain_normalize_flags").none().noconvert() = nb::none());
     m.def("of_fuse_openfocus_c_tiff_ring", &of_fuse_openfocus_c_tiff_ring_grouped_py,
           nb::arg("tiff_specs"), nb::arg("geometry"),
           nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
@@ -3498,7 +3518,8 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
           nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
-          nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1);
+          nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1,
+          nb::arg("gain_normalize_flags").none().noconvert() = nb::none());
     m.def("of_fuse_openfocus_a_tiff_ring", &of_fuse_openfocus_a_tiff_ring_py,
           nb::arg("paths"), nb::arg("offsets"), nb::arg("byte_counts"),
           nb::arg("big_endian_flags"), nb::arg("swap_rb_flags"),
@@ -3509,7 +3530,8 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("radius"), nb::arg("blend_smoothing") = 4.0,
           nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
-          nb::arg("cancel_at") = -1);
+          nb::arg("cancel_at") = -1,
+          nb::arg("gain_normalize_flags").none().noconvert() = nb::none());
     m.def("of_fuse_openfocus_a_tiff_ring", &of_fuse_openfocus_a_tiff_ring_grouped_py,
           nb::arg("tiff_specs"), nb::arg("geometry"),
           nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
@@ -3517,7 +3539,8 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("out_shape"), nb::arg("radius"), nb::arg("blend_smoothing") = 4.0,
           nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
-          nb::arg("cancel_at") = -1);
+          nb::arg("cancel_at") = -1,
+          nb::arg("gain_normalize_flags").none().noconvert() = nb::none());
     m.def("of_align_warp_alignment_float_rows", &of_align_warp_alignment_float_rows_py);
     m.def("of_align_valid_mask_rows", &of_align_valid_mask_rows_py);
     m.def("of_align_refine_level", &of_align_refine_level_py);

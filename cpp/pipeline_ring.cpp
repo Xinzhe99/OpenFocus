@@ -647,7 +647,7 @@ void produce_tiff_frame_into_slot(
     dst.is_float = false;
 
     of_lanczos4_warp_rows_cpp(
-        src, dst, minv, wtab, 0, out_h, allow_simd, nullptr, 0, gains);
+        src, dst, minv, wtab, 0, out_h, allow_simd, nullptr, 0, gains, spec.normalize_gain);
 }
 
 }  // namespace openfocus

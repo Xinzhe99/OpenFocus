@@ -403,3 +403,165 @@ def test_tiff_ring_grouped_argument_form_matches_primary(tmp_path):
         np.ascontiguousarray(output).view(np.uint8),
         np.ascontiguousarray(expected).view(np.uint8),
     )
+
+
+def _integration_stack(tmp_path, dtype, *, count=3, height=72, width=80):
+    rng = np.random.default_rng(20261241 if dtype == np.uint8 else 20261242)
+    hi = 256 if dtype == np.uint8 else 65536
+    base = rng.integers(0, hi, (height, width, 3), dtype=dtype)
+    paths = []
+    for index in range(count):
+        image = base.copy()
+        y0, x0 = (index * 11) % (height - 16), (index * 13) % (width - 16)
+        delta = (hi // 5) * (index + 1)
+        image[y0:y0 + 16, x0:x0 + 16] = np.clip(
+            image[y0:y0 + 16, x0:x0 + 16].astype(np.uint32) + delta, 0, hi - 1).astype(dtype)
+        shift = np.float32([[1, 0, index * 0.55], [0, 1, -index * 0.35]])
+        image = cv2.warpAffine(image, shift, (width, height), flags=cv2.INTER_LINEAR,
+                               borderMode=cv2.BORDER_REFLECT)
+        path = tmp_path / f"stack_{dtype.__name__}_{index}.tif"
+        tifffile.imwrite(str(path), image, photometric="rgb", compression=None, metadata=None)
+        paths.append(str(path))
+    return paths
+
+
+def _registered_sources(paths, aligned):
+    sources = [source_frames.scan_source(path)[0] for path in paths]
+    if not aligned:
+        return sources
+    from core.registration import ImageRegistration
+    engine = ImageRegistration(method="ecc", defer_warps=True)
+    return engine.process(sources, thread_count=1)
+
+
+@pytest.mark.parametrize("algorithm,fn_name", [
+    ("openfocus_c", "of_fuse_openfocus_c_tiff_ring"),
+    ("openfocus_a", "of_fuse_openfocus_a_tiff_ring"),
+])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("aligned", [False, True])
+def test_production_ring_wiring_is_bit_exact_and_actually_executes(
+    monkeypatch, tmp_path, algorithm, fn_name, dtype, aligned,
+):
+    native = _require_native()
+    from core.multi_focus_fusion import MultiFocusFusion
+    from fusion_methods import _cpp_tiff_ring as ring_mod
+
+    paths = _integration_stack(tmp_path, dtype)
+    sources = _registered_sources(paths, aligned)
+    calls = []
+    real = getattr(native, fn_name)
+
+    def spy(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(native, fn_name, spy)
+    opts = dict(algorithm=algorithm, use_gpu=False, exposure_match=True, tile_enabled=False)
+    actual = MultiFocusFusion(**opts).fuse(sources, thread_count=1)
+    assert len(calls) == 1
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ring_mod, "extract_tiff_ring_plan", lambda *args, **kwargs: None)
+        expected = MultiFocusFusion(**opts).fuse(_registered_sources(paths, aligned), thread_count=1)
+    assert len(calls) == 1
+    assert actual.dtype == expected.dtype and actual.shape == expected.shape
+    np.testing.assert_array_equal(
+        np.ascontiguousarray(actual).view(np.uint8),
+        np.ascontiguousarray(expected).view(np.uint8),
+    )
+
+
+@pytest.mark.parametrize("algorithm,fn_name", [
+    ("openfocus_c", "of_fuse_openfocus_c_tiff_ring"),
+    ("openfocus_a", "of_fuse_openfocus_a_tiff_ring"),
+])
+def test_ring_fast_path_falls_back_for_ndarray_non_tiff_hook_and_preview(
+    monkeypatch, tmp_path, algorithm, fn_name,
+):
+    native = _require_native()
+    from core.multi_focus_fusion import MultiFocusFusion
+    from fusion_methods import _openfocus_pyramid as pyr_mod
+    from fusion_methods import openfocus_a as a_mod
+
+    calls = []
+    real = getattr(native, fn_name)
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(native, fn_name, spy)
+    opts = dict(algorithm=algorithm, use_gpu=False, exposure_match=False, tile_enabled=False)
+
+    rng = np.random.default_rng(77)
+    ndarray_frames = [rng.integers(0, 256, (24, 28, 3), dtype=np.uint8) for _ in range(2)]
+    MultiFocusFusion(**opts).fuse(ndarray_frames, thread_count=1)
+    assert calls == []
+
+    png_sources = []
+    for index, image in enumerate(ndarray_frames):
+        ok, encoded = cv2.imencode(".png", image)
+        assert ok
+        path = tmp_path / f"non_tiff_{algorithm}_{index}.png"
+        encoded.tofile(str(path))
+        png_sources.append(source_frames.scan_source(str(path))[0])
+    MultiFocusFusion(**opts).fuse(png_sources, thread_count=1)
+    assert calls == []
+
+    paths = _integration_stack(tmp_path, np.uint8)
+    mapped = source_frames.map_native_rgb_tiffs([source_frames.scan_source(path)[0] for path in paths])
+    ring_mod = __import__("fusion_methods._cpp_tiff_ring", fromlist=["TiffRingPlan"])
+    plan = ring_mod.extract_tiff_ring_plan(mapped, mapped[0].shape)
+    assert isinstance(plan, ring_mod.TiffRingPlan)
+    assert plan.big_endian is False and plan.swap_rb is True
+    assert plan.matrices.shape == (len(paths), 3, 3) and plan.gains.shape == (len(paths), 3)
+
+    class Preview:
+        publishes_rgb = True
+
+        def ready(self):
+            return True
+
+        def update_best(self, *args):
+            return None
+
+        def show_positions(self, *args):
+            return None
+
+        def show_rgb(self, *args):
+            return True
+
+    MultiFocusFusion(**opts).fuse(mapped, thread_count=1, live_preview=Preview())
+    assert calls == []
+
+    if algorithm == "openfocus_c":
+        real_select = pyr_mod._select_coarsest
+
+        def counted_select(*args):
+            return real_select(*args)
+
+        monkeypatch.setattr(pyr_mod, "_select_coarsest", counted_select)
+    else:
+        real_response = a_mod._weber_burt_response
+
+        def counted_response(*args):
+            return real_response(*args)
+
+        monkeypatch.setattr(a_mod, "_weber_burt_response", counted_response)
+    MultiFocusFusion(**opts).fuse(
+        source_frames.map_native_rgb_tiffs([source_frames.scan_source(path)[0] for path in paths]),
+        thread_count=1,
+    )
+    assert calls == []
+
+    unsupported = source_frames.process_frame(mapped[0], lambda pixels: pixels.copy())
+    assert ring_mod.extract_tiff_ring_plan([unsupported], unsupported.shape) is None
+    missing = tmp_path / "missing_after_scan.tif"
+    tifffile.imwrite(str(missing), np.zeros((24, 28, 3), np.uint8), photometric="rgb",
+                     compression=None, metadata=None)
+    missing_source = source_frames.map_native_rgb_tiffs([source_frames.scan_source(str(missing))[0]])
+    the_plan = ring_mod.extract_tiff_ring_plan(missing_source, missing_source[0].shape)
+    assert the_plan is not None
+    missing.unlink()
+    assert ring_mod.extract_tiff_ring_plan(missing_source, missing_source[0].shape) is None
