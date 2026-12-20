@@ -167,12 +167,12 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
 
     const int bh0 = static_cast<int>(std::min<int64_t>(16, dh));
     const int bw0 = static_cast<int>(std::min<int64_t>(1024 / bh0, dw));
-    // All-unit gains keep the untouched fast path; the SIMD interior kernels
-    // cannot fold a gain in, so an active gain runs the scalar path only.
+    // All-unit gains keep the untouched fast path; an active gain is folded
+    // into both the scalar and AVX2 store steps.
     const float* gain = (exposure_gain && !(exposure_gain[0] == 1.0f && exposure_gain[1] == 1.0f
                                             && exposure_gain[2] == 1.0f))
                         ? exposure_gain : nullptr;
-    const bool simd = allow_simd && cn == 3 && simd::use_avx2() && gain == nullptr;
+    const bool simd = allow_simd && cn == 3 && simd::use_avx2();
     const float* wtab_t_data = nullptr;
     if constexpr (std::is_same_v<Pixel, uint16_t>) {
         if (simd) {
@@ -221,10 +221,12 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
             }
             if (!n) continue;
             if constexpr (std::is_same_v<Pixel, uint8_t>) {
-                simd::lanczos4_interior_c3_u8_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3);
+                simd::lanczos4_interior_c3_u8_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3,
+                                                   gain);
             } else if (!simd::lanczos4_strips_c3_u16_avx2(s, sstep, xy, phase, wtab_t_data, interior, n,
-                                                         out_row + x * 3)) {
-                simd::lanczos4_interior_c3_u16_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3);
+                                                         out_row + x * 3, gain)) {
+                simd::lanczos4_interior_c3_u16_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3,
+                                                   gain);
             }
         }
     }
