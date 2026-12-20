@@ -51,10 +51,7 @@ def _reference_warps(dtype, flags):
         result = lw.warp(frame, matrices[index], (out_w, out_h), flags, exposure_gain=gain)
         if result is None:
             result = apply_exposure_gain(
-                cv2.warpPerspective(
-                    frame, matrices[index], (out_w, out_h), flags=flags,
-                    borderMode=cv2.BORDER_CONSTANT,
-                ),
+                lw.native_warp(frame, matrices[index], (out_w, out_h), flags),
                 gain,
             )
         warped.append(result)

@@ -188,9 +188,11 @@ def run_bounded_window(indices, max_workers: int, scratch, worker_fn, on_result,
                 fut.cancel()
             window.clear()
 
-def try_gpu_fuse(fuse_cls, *args, device_callback=None, **kwargs):
+def try_gpu_fuse(fuse_cls, *args, device_callback=None, fallback_logger=None,
+                 fallback_label=None, fallback_shape=None, **kwargs):
     from core.source_frames import SOURCE_CACHE
     from fusion_methods._openfocus_gpu import GpuError, log_fallback
+    gpu = None
     try:
         gpu = fuse_cls()
         result = gpu.fuse(*args, **kwargs)
@@ -200,7 +202,15 @@ def try_gpu_fuse(fuse_cls, *args, device_callback=None, **kwargs):
     except GpuError as exc:
         if getattr(kwargs.get('device_ingest'), 'is_streaming', False):
             raise
-        log_fallback(exc)
+        if fallback_logger is not None:
+            from utils.logging_setup import get_logger
+            cause = f': {exc.__cause__}' if exc.__cause__ is not None else ''
+            get_logger(fallback_logger).warning(
+                '%s GPU fallback to CPU for shape=%s device=%s: %s%s',
+                fallback_label or fuse_cls.__name__, fallback_shape,
+                getattr(gpu, 'device_name', 'OpenCL'), exc, cause)
+        else:
+            log_fallback(exc)
         return None
     finally:
         SOURCE_CACHE.clear()

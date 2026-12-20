@@ -72,8 +72,11 @@ if __name__ == "__main__":
         sys.stdout.write(app_display_version() + "\n")
         sys.exit(0)
     if sys.argv[1:] in (['--help'], ['-h']):
+        from core.cli import _ensure_utf8_stdio
+        from core.cli_i18n import selected_language
         from core._cli.spec import build_parser
-        build_parser().print_help()
+        _ensure_utf8_stdio()
+        build_parser(selected_language(sys.argv[1:])).print_help()
         sys.exit(0)
     import multiprocessing
     multiprocessing.freeze_support()

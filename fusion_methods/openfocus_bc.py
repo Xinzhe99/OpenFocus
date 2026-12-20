@@ -911,7 +911,8 @@ def openfocus_c_impl(input_source, img_resize=None, thread_count: int = None, bl
             if (result := try_gpu_fuse(
                     GpuC, frames, shape, img_resize, smoothing * (5.0 / 3.0),
                     should_cancel, progress_callback, focus_callback,
-                    device_callback=device_callback, **extra)) is not None:
+                    device_callback=device_callback, fallback_logger=__name__,
+                    fallback_label='OpenFocus C', fallback_shape=shape, **extra)) is not None:
                 return result
         from fusion_methods._gpu_ingest_helper import require_streaming_device_path
         require_streaming_device_path(device_ingest, False, 'OpenFocus C')
