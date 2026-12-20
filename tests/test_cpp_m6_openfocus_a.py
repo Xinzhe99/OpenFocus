@@ -48,12 +48,10 @@ def _reference_warps(dtype, flags):
     warped = []
     for index, frame in enumerate(frames):
         gain = tuple(float(v) for v in gains[index])
-        result = lw.warp(frame, matrices[index], (out_w, out_h), flags, exposure_gain=gain)
-        if result is None:
-            result = apply_exposure_gain(
-                lw.native_warp(frame, matrices[index], (out_w, out_h), flags),
-                gain,
-            )
+        result = apply_exposure_gain(
+            lw.native_warp(frame, matrices[index], (out_w, out_h), flags),
+            gain,
+        )
         warped.append(result)
     return frames, np.stack(minvs), gains, warped, (out_h, out_w)
 
