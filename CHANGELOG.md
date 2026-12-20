@@ -5,6 +5,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- Cancelling sign-in from a prompt shown while OpenFocus is still starting
+  now quits. The window closed, but the process kept running with no window
+  until it was killed.
+
 ## [2.2.1] - 2026-12-20
 
 ### Added

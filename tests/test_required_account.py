@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from threading import Event
 import time
+from types import SimpleNamespace
+from unittest import mock
 
 from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
@@ -277,3 +279,68 @@ def test_account_storage_initialization_failure_can_be_retried(qapp, tmp_path, m
             assert window._require_account() is False and not errors
         finally:
             release.set()
+
+
+def test_app_exits_when_its_window_closes_before_the_event_loop_starts(tmp_path):
+    """Cancelling sign-in from a dialog shown during startup must not leave the process running."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    code = r"""
+import runpy, sys
+import time
+from PyQt6.QtWidgets import QApplication
+import dialogs.account as account
+import ui.crash_report as crash_report
+import ui.desktop_access as desktop_access
+desktop_access.DesktopAccess.admit = lambda self: True
+def close_during_startup(window):
+    # Stands in for a required sign-in dialog cancelled while startup still runs.
+    # The window defers closing while its account check runs: let that finish.
+    deadline = time.monotonic() + 20
+    while any(job.owner is window for job in account._ACTIVE_JOBS) and time.monotonic() < deadline:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    window._force_quit = True
+    assert window.close() and window._shutdown_complete
+    print('window closed', flush=True)
+crash_report.offer_previous_crash = close_during_startup
+sys.argv = ['main.py']
+runpy.run_path('main.py', run_name='__main__')
+"""
+    environment = dict(os.environ, PYTHONPATH=str(root), PYTHONIOENCODING="utf-8", QT_QPA_PLATFORM="offscreen",
+                       OPENFOCUS_DATA_DIR=str(tmp_path / "data"), OPENFOCUS_LOG_DIR=str(tmp_path / "logs"),
+                       OPENFOCUS_INSTANCE_NAME=f"OpenFocus-test-startup-close-{os.getpid()}",
+                       OPENFOCUS_CONTROL_FILE=str(tmp_path / "control.json"))
+    try:
+        result = subprocess.run([sys.executable, "-c", code], cwd=root, env=environment, capture_output=True,
+                                text=True, encoding="utf-8", timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise AssertionError(f"OpenFocus kept running after its window closed during startup: {exc.stdout}") from None
+    assert "window closed" in result.stdout, result.stderr[-2000:]
+    assert result.returncode == 0, result.stderr[-2000:]
+
+
+def test_report_delivery_keeps_its_own_quit_after_an_early_close():
+    """An early close leaves quitting to the queued-report delivery it started."""
+    from ui import shutdown_reports
+
+    assert not shutdown_reports.shutdown_reports_active()
+    scheduled = []
+    app, closed = SimpleNamespace(quit=object()), SimpleNamespace(_shutdown_complete=True)
+    marker = object()
+    with mock.patch.object(shutdown_reports.QTimer, "singleShot", lambda delay, slot: scheduled.append(slot)):
+        shutdown_reports._ACTIVE_JOBS.add(marker)
+        try:
+            assert shutdown_reports.shutdown_reports_active()
+            shutdown_reports.quit_if_closed_before_loop(app, closed)
+            assert scheduled == []
+        finally:
+            shutdown_reports._ACTIVE_JOBS.discard(marker)
+        shutdown_reports.quit_if_closed_before_loop(app, SimpleNamespace(_shutdown_complete=False))
+        assert scheduled == []
+        shutdown_reports.quit_if_closed_before_loop(app, closed)
+        assert scheduled == [app.quit]

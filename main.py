@@ -5583,7 +5583,7 @@ if __name__ == "__main__":
     restore_hint = recovery.pending_restore()
     if restore_hint is None and _restore_flag:
         restore_hint = ""
-    from ui.session_recovery import restore_after_update
+    from ui.session_recovery import restore_after_update, restore_crash_session
     recovered = restore_after_update(window, restore_hint) if restore_hint is not None else False
 
     from utils import self_update as _self_update
@@ -5600,7 +5600,6 @@ if __name__ == "__main__":
             show_warning_box(window, trans.t('update_check_failed_title'), trans.t('update_failed_after_restart'))
 
     if not recovered:
-        from ui.session_recovery import restore_crash_session
         recovered = restore_crash_session(window)
     if getattr(window, '_shutting_down', False):
         app.aboutToQuit.emit()
@@ -5640,6 +5639,8 @@ if __name__ == "__main__":
             get_settings().setValue("ui/first_run_done", "1")
         QTimer.singleShot(1500, _show_welcome)
 
+    from ui.shutdown_reports import quit_if_closed_before_loop
+    quit_if_closed_before_loop(app, window)
     exit_code = app.exec()
     if getattr(window, '_shutting_down', False):
         window.deleteLater()
