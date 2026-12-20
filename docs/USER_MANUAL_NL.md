@@ -27,7 +27,7 @@ U hoeft niet het hele handboek te lezen. Begin met dit gedeelte en zoek de rest 
 
 **Wat doet OpenFocus?** U fotografeert hetzelfde onderwerp vaak, en op elke foto is maar een klein deel scherp. OpenFocus zoekt het scherpe deel van elke foto op en combineert ze tot één foto die overal scherp is.
 
-Zet minstens twee foto's van hetzelfde onderwerp in één map, elk scherpgesteld op een andere afstand. Open OpenFocus en kies, als daarom wordt gevraagd, **Proefperiode van 3 dagen starten** of meld u aan. Kies op het welkomstscherm **Werkruimte openen**.
+Zet minstens twee foto's van hetzelfde onderwerp in één map, elk scherpgesteld op een andere afstand. Open OpenFocus. Kies op het welkomstscherm **Werkruimte openen**.
 
 **Uw eerste resultaat in 5 stappen:**
 

@@ -1253,6 +1253,132 @@ void of_pyr_output_parallel_f32_py(
     openfocus::of_pyr_output_parallel_f32_cpp(sv, ov, is_u8, num_threads);
 }
 
+openfocus::ArrayView optional_array_view(const nb::object& obj, const char* msg) {
+    if (obj.is_none()) {
+        return openfocus::ArrayView{};
+    }
+    auto arr = nb::cast<AnyCpuArray>(obj);
+    (void)msg;
+    return make_array_view(arr);
+}
+
+void of_pyr_process_frame_raw_py(
+    ConstAnyCpuArray source,
+    nb::object rolling0_obj,
+    nb::object rolling1_obj,
+    const std::vector<AnyCpuArray>& accumulators,
+    const std::vector<AnyCpuArray>& best,
+    const std::vector<AnyCpuArray>& guided_w,
+    nb::object weight0_obj,
+    AnyCpuArray coarsest,
+    AnyCpuArray coarsest_w,
+    nb::object winner_obj,
+    F32_2D scratch_pool,
+    float factor,
+    bool first,
+    uint16_t index,
+    uint32_t q,
+    uint32_t t,
+    int64_t filter_count,
+    int num_threads,
+    int noise_floor = 0
+) {
+    if (!(source.dtype() == nb::dtype<uint8_t>() || source.dtype() == nb::dtype<uint16_t>())) {
+        throw std::invalid_argument("of_pyr_process_frame_raw expects uint8 or uint16 source");
+    }
+    if (source.ndim() != 3) {
+        throw std::invalid_argument("of_pyr_process_frame_raw expects an HxWxC source");
+    }
+    if (accumulators.empty() || accumulators.size() != best.size()) {
+        throw std::invalid_argument("of_pyr_process_frame_raw expects matching level buffer lists");
+    }
+    const auto sv = make_array_view(source);
+    auto read_rolling = [](const nb::object& obj, const char* msg) {
+        if (obj.is_none()) {
+            throw std::invalid_argument(msg);
+        }
+        auto arr = nb::cast<AnyCpuArray>(obj);
+        auto view = make_array_view(arr);
+        if (view.ndim != 1 || !view.is_float || view.itemsize != 4 || view.stride[0] != 1) {
+            throw std::invalid_argument(msg);
+        }
+        return view;
+    };
+    auto rolling0 = rolling0_obj.is_none() ? openfocus::ArrayView{}
+        : read_rolling(rolling0_obj, "rolling0 must be a contiguous float32 1D array");
+    auto rolling1 = read_rolling(rolling1_obj, "rolling1 must be a contiguous float32 1D array");
+    std::vector<openfocus::ArrayView> acc_views;
+    std::vector<openfocus::ArrayView> best_views;
+    std::vector<openfocus::ArrayView> guided_views;
+    acc_views.reserve(accumulators.size());
+    best_views.reserve(best.size());
+    for (size_t i = 0; i < accumulators.size(); ++i) {
+        auto av = make_array_view(accumulators[i]);
+        if (av.ndim != 3 || !av.is_float || av.itemsize != 4) {
+            throw std::invalid_argument("accumulators must be float32 3D arrays");
+        }
+        acc_views.push_back(av);
+        auto bv = make_array_view(best[i]);
+        if (bv.ndim != 2 || bv.stride[1] != 1) {
+            throw std::invalid_argument("best arrays must be 2D with unit x-stride");
+        }
+        if (i == 0) {
+            if (bv.is_float || bv.itemsize != 2) {
+                throw std::invalid_argument("level0 best array must be uint16");
+            }
+        } else if (!bv.is_float || bv.itemsize != 4) {
+            throw std::invalid_argument("guided best arrays must be float32");
+        }
+        best_views.push_back(bv);
+    }
+    for (const auto& item : guided_w) {
+        auto gv = make_array_view(item);
+        if (gv.ndim != 1 || !gv.is_float || gv.itemsize != 4 || gv.stride[0] != 1) {
+            throw std::invalid_argument("guided weights must be contiguous float32 1D arrays");
+        }
+        guided_views.push_back(gv);
+    }
+    auto weight0_view = optional_array_view(weight0_obj, "weight0 must be uint16 2D");
+    const openfocus::ArrayView* weight0_ptr = nullptr;
+    if (!weight0_obj.is_none()) {
+        if (weight0_view.ndim != 2 || weight0_view.is_float || weight0_view.itemsize != 2
+                || weight0_view.stride[1] != 1) {
+            throw std::invalid_argument("weight0 must be uint16 2D with unit x-stride");
+        }
+        weight0_ptr = &weight0_view;
+    }
+    const auto cv = make_array_view(coarsest);
+    const auto cwv = make_array_view(coarsest_w);
+    if (cv.ndim != 3 || !cv.is_float || cv.itemsize != 4) {
+        throw std::invalid_argument("coarsest must be float32 3D");
+    }
+    if (cwv.ndim != 2 || !cwv.is_float || cwv.itemsize != 4) {
+        throw std::invalid_argument("coarsest_w must be float32 2D");
+    }
+    uint16_t* win_ptr = nullptr;
+    int64_t win_sy = 0;
+    if (!winner_obj.is_none()) {
+        auto win_view = optional_array_view(winner_obj, "winner must be uint16 2D");
+        if (win_view.ndim != 2 || win_view.is_float || win_view.itemsize != 2
+                || win_view.stride[1] != 1) {
+            throw std::invalid_argument("winner must be uint16 2D with unit x-stride");
+        }
+        win_ptr = static_cast<uint16_t*>(win_view.data);
+        win_sy = win_view.stride[0];
+    }
+    validate_pyr_scratch_pool(scratch_pool, acc_views[0].shape[0], acc_views[0].shape[1],
+                              acc_views[0].shape[2], num_threads);
+    float* sp_ptr = scratch_pool.data();
+    const int64_t sp_stride = static_cast<int64_t>(scratch_pool.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_process_frame_raw_cpp(
+        sv, rolling0, rolling1, acc_views.data(), best_views.data(),
+        guided_views.empty() ? nullptr : guided_views.data(),
+        static_cast<int64_t>(acc_views.size()), weight0_ptr, cv, cwv,
+        win_ptr, win_sy, sp_ptr, sp_stride, factor, first, index,
+        q, t, filter_count, num_threads, noise_floor);
+}
+
 void of_table_rows_py(ConstAnyCpuArray image, ConstAnyCpuArray table, AnyCpuArray output,
                       int64_t start, int64_t stop) {
     const auto iv = make_array_view(image);
@@ -2394,6 +2520,267 @@ nb::dict of_ring_warp_gain_stack_cpp_py(
                              summary.order_ok, summary.checksum_ok, summary.cancelled);
 }
 
+std::vector<double> ring_build_inverse_matrices(
+    const ConstAnyCpuArray& matrices, size_t num_frames, const char* label
+) {
+    const std::string prefix = std::string(label) + ": ";
+    const bool mat_f64 = matrices.dtype() == nb::dtype<double>();
+    const bool mat_f32 = matrices.dtype() == nb::dtype<float>();
+    if (!mat_f64 && !mat_f32) {
+        throw std::invalid_argument(prefix + "matrices must be float64 or float32");
+    }
+    int64_t mat_frame_stride = 0;
+    bool mat_affine = false;
+    if (matrices.ndim() == 2) {
+        const int64_t cols = static_cast<int64_t>(matrices.shape(1));
+        if (matrices.shape(0) != num_frames || (cols != 6 && cols != 9)
+                || matrices.stride(1) != 1 || matrices.stride(0) < cols) {
+            throw std::invalid_argument(prefix + "matrices must be row-packed (N, 9), (N, 6), (N, 3, 3) or (N, 2, 3)");
+        }
+        mat_frame_stride = matrices.stride(0);
+        mat_affine = cols == 6;
+    } else if (matrices.ndim() == 3) {
+        const int64_t rows = static_cast<int64_t>(matrices.shape(1));
+        const int64_t cols = static_cast<int64_t>(matrices.shape(2));
+        if (matrices.shape(0) != num_frames || cols != 3
+                || (rows != 2 && rows != 3)
+                || matrices.stride(2) != 1 || matrices.stride(1) != 3
+                || matrices.stride(0) < rows * 3) {
+            throw std::invalid_argument(prefix + "matrices must be row-packed (N, 9), (N, 6), (N, 3, 3) or (N, 2, 3)");
+        }
+        mat_frame_stride = matrices.stride(0);
+        mat_affine = rows == 2;
+    } else {
+        throw std::invalid_argument(prefix + "matrices must be (N, 9), (N, 6), (N, 3, 3) or (N, 2, 3)");
+    }
+    if ((mat_f64 && !naturally_aligned<double>(matrices.data()))
+            || (mat_f32 && !naturally_aligned<float>(matrices.data()))) {
+        throw std::invalid_argument(prefix + "matrices must be naturally aligned");
+    }
+    std::vector<double> minv(num_frames * 9u);
+    for (size_t frame = 0; frame < num_frames; ++frame) {
+        const size_t base = frame * static_cast<size_t>(mat_frame_stride);
+        const size_t dest = frame * 9u;
+        const int64_t src_vals = mat_affine ? 6 : 9;
+        for (int64_t i = 0; i < src_vals; ++i) {
+            double value;
+            if (mat_f64) {
+                value = static_cast<const double*>(matrices.data())[base + static_cast<size_t>(i)];
+            } else {
+                value = static_cast<double>(static_cast<const float*>(matrices.data())[base + static_cast<size_t>(i)]);
+            }
+            if (!std::isfinite(value)) {
+                throw std::invalid_argument(prefix + "matrices must be finite");
+            }
+            minv[dest + static_cast<size_t>(i)] = value;
+        }
+        if (mat_affine) {
+            minv[dest + 6] = 0.0;
+            minv[dest + 7] = 0.0;
+            minv[dest + 8] = 1.0;
+        }
+    }
+    return minv;
+}
+
+std::vector<float> ring_build_gains_rgb(
+    const ConstAnyCpuArray& gains, size_t num_frames, const char* label
+) {
+    const std::string prefix = std::string(label) + ": ";
+    const bool gain_f64 = gains.dtype() == nb::dtype<double>();
+    const bool gain_f32 = gains.dtype() == nb::dtype<float>();
+    if (!gain_f64 && !gain_f32) {
+        throw std::invalid_argument(prefix + "gains must be float32 or float64");
+    }
+    int64_t gain_cols = 0;
+    if (gains.ndim() == 1 && gains.shape(0) == num_frames && gains.stride(0) == 1) {
+        gain_cols = 1;
+    } else if (gains.ndim() == 2 && gains.shape(0) == num_frames
+            && (gains.shape(1) == 1 || gains.shape(1) == 3)
+            && gains.stride(1) == 1 && gains.stride(0) == static_cast<int64_t>(gains.shape(1))) {
+        gain_cols = static_cast<int64_t>(gains.shape(1));
+    } else {
+        throw std::invalid_argument(prefix + "gains must be contiguous (N,), (N, 1) or (N, 3)");
+    }
+    if ((gain_f64 && !naturally_aligned<double>(gains.data()))
+            || (gain_f32 && !naturally_aligned<float>(gains.data()))) {
+        throw std::invalid_argument(prefix + "gains must be naturally aligned");
+    }
+    std::vector<float> gains3(num_frames * 3u);
+    for (size_t frame = 0; frame < num_frames; ++frame) {
+        for (int64_t c = 0; c < 3; ++c) {
+            const size_t index = frame * static_cast<size_t>(gain_cols)
+                + static_cast<size_t>(gain_cols == 1 ? 0 : c);
+            double value;
+            if (gain_f64) {
+                value = static_cast<const double*>(gains.data())[index];
+            } else {
+                value = static_cast<double>(static_cast<const float*>(gains.data())[index]);
+            }
+            if (!std::isfinite(value)) {
+                throw std::invalid_argument(prefix + "gains must be finite");
+            }
+            gains3[frame * 3u + static_cast<size_t>(c)] = static_cast<float>(value);
+        }
+    }
+    return gains3;
+}
+
+void ring_validate_weight_table(
+    const ConstAnyCpuArray& wtab, bool u8, const char* label
+) {
+    const std::string prefix = std::string(label) + ": ";
+    if (wtab.dtype() != (u8 ? nb::dtype<int16_t>() : nb::dtype<float>()) || wtab.ndim() != 2
+            || wtab.shape(0) != 1024 || wtab.shape(1) != 64
+            || wtab.stride(1) != 1 || wtab.stride(0) != 64) {
+        throw std::invalid_argument(prefix + "a matching contiguous 1024x64 weight table is required");
+    }
+    if (!(u8 ? naturally_aligned<int16_t>(wtab.data()) : naturally_aligned<float>(wtab.data()))) {
+        throw std::invalid_argument(prefix + "weight table must be naturally aligned");
+    }
+}
+
+nb::dict of_fuse_openfocus_c_ring_py(
+    ConstAnyCpuArray frames, ConstAnyCpuArray matrices, ConstAnyCpuArray gains,
+    ConstAnyCpuArray wtab, AnyCpuArray output,
+    int64_t out_h, int64_t out_w, double smoothing,
+    int num_slots, int producer_workers, int fuse_threads,
+    bool allow_simd, int64_t cancel_at,
+    nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0
+) {
+    const bool u8 = frames.dtype() == nb::dtype<uint8_t>();
+    if ((!u8 && frames.dtype() != nb::dtype<uint16_t>())) {
+        throw std::invalid_argument("openfocus_c ring: uint8 or uint16 RGB frames required");
+    }
+    if (frames.ndim() != 4 || frames.shape(0) < 1 || frames.shape(1) < 1
+            || frames.shape(2) < 1 || frames.shape(3) != 3) {
+        throw std::invalid_argument("openfocus_c ring: frames must be (N, H, W, 3)");
+    }
+    const size_t num_frames = frames.shape(0);
+    const int64_t height = static_cast<int64_t>(frames.shape(1));
+    const int64_t width = static_cast<int64_t>(frames.shape(2));
+    if (frames.stride(3) != 1 || frames.stride(2) != 3
+            || frames.stride(1) != width * 3 || frames.stride(0) != height * width * 3) {
+        throw std::invalid_argument("openfocus_c ring: frames must be contiguous RGB");
+    }
+    if (out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("openfocus_c ring: output dimensions must be positive");
+    }
+    if (num_slots <= 0) {
+        throw std::invalid_argument("openfocus_c ring: num_slots must be positive");
+    }
+    const auto out_dtype = u8 ? nb::dtype<uint8_t>() : nb::dtype<float>();
+    if (output.dtype() != out_dtype || output.ndim() != 3
+            || output.shape(0) != static_cast<size_t>(out_h)
+            || output.shape(1) != static_cast<size_t>(out_w)
+            || output.shape(2) != 3) {
+        throw std::invalid_argument("openfocus_c ring: output must be (out_h, out_w, 3) with uint8/uint16 frame dtype");
+    }
+    if (output.stride(2) != 1 || output.stride(1) != 3
+            || output.stride(0) != out_w * 3) {
+        throw std::invalid_argument("openfocus_c ring: output must be contiguous RGB");
+    }
+    if (!u8 && (!naturally_aligned<uint16_t>(frames.data())
+                || !naturally_aligned<float>(output.data()))) {
+        throw std::invalid_argument("openfocus_c ring: uint16 inputs and float output must be naturally aligned");
+    }
+    uint16_t* winner = nullptr;
+    if (!winner_obj.is_none()) {
+        auto win_arr = nb::cast<U16_2D>(winner_obj);
+        if (win_arr.ndim() != 2
+                || static_cast<int64_t>(win_arr.shape(0)) != out_h
+                || static_cast<int64_t>(win_arr.shape(1)) != out_w
+                || win_arr.stride(1) != 1 || win_arr.stride(0) != out_w) {
+            throw std::invalid_argument("openfocus_c ring: winner must be contiguous (out_h, out_w) uint16");
+        }
+        winner = win_arr.data();
+    }
+
+    const std::vector<double> minv = ring_build_inverse_matrices(matrices, num_frames, "openfocus_c ring");
+    const std::vector<float> gains3 = ring_build_gains_rgb(gains, num_frames, "openfocus_c ring");
+    ring_validate_weight_table(wtab, u8, "openfocus_c ring");
+
+    const int itemsize = u8 ? 1 : 2;
+    openfocus::OpenFocusCRingSummary summary;
+    {
+        nb::gil_scoped_release release;
+        summary = openfocus::of_fuse_openfocus_c_ring_cpp(
+            static_cast<const uint8_t*>(frames.data()), itemsize, num_frames,
+            height, width, minv.data(), gains3.data(), wtab.data(),
+            static_cast<uint8_t*>(output.data()), winner, out_h, out_w,
+            smoothing, static_cast<size_t>(num_slots), producer_workers,
+            fuse_threads, allow_simd, cancel_at, q0, t0, fc0);
+    }
+    return ring_summary_dict(summary.consumed, summary.allocated_bytes,
+                             summary.order_ok, summary.checksum_ok, summary.cancelled);
+}
+
+nb::dict of_fuse_openfocus_a_ring_py(
+    ConstAnyCpuArray frames, ConstAnyCpuArray matrices, ConstAnyCpuArray gains,
+    ConstAnyCpuArray wtab, AnyCpuArray output,
+    int64_t out_h, int64_t out_w, int radius, double blend_smoothing,
+    int num_slots, int producer_workers, int fuse_threads,
+    bool allow_simd, int64_t cancel_at
+) {
+    const bool u8 = frames.dtype() == nb::dtype<uint8_t>();
+    if ((!u8 && frames.dtype() != nb::dtype<uint16_t>())) {
+        throw std::invalid_argument("openfocus_a ring: uint8 or uint16 RGB frames required");
+    }
+    if (frames.ndim() != 4 || frames.shape(0) < 1 || frames.shape(1) < 1
+            || frames.shape(2) < 1 || frames.shape(3) != 3) {
+        throw std::invalid_argument("openfocus_a ring: frames must be (N, H, W, 3)");
+    }
+    const size_t num_frames = frames.shape(0);
+    const int64_t height = static_cast<int64_t>(frames.shape(1));
+    const int64_t width = static_cast<int64_t>(frames.shape(2));
+    if (frames.stride(3) != 1 || frames.stride(2) != 3
+            || frames.stride(1) != width * 3 || frames.stride(0) != height * width * 3) {
+        throw std::invalid_argument("openfocus_a ring: frames must be contiguous RGB");
+    }
+    if (out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("openfocus_a ring: output dimensions must be positive");
+    }
+    if (radius <= 0) {
+        throw std::invalid_argument("openfocus_a ring: radius must be positive");
+    }
+    if (num_slots <= 0) {
+        throw std::invalid_argument("openfocus_a ring: num_slots must be positive");
+    }
+    const auto out_dtype = u8 ? nb::dtype<uint8_t>() : nb::dtype<float>();
+    if (output.dtype() != out_dtype || output.ndim() != 3
+            || output.shape(0) != static_cast<size_t>(out_h)
+            || output.shape(1) != static_cast<size_t>(out_w)
+            || output.shape(2) != 3) {
+        throw std::invalid_argument("openfocus_a ring: output must be (out_h, out_w, 3) with uint8 input/float uint16 input dtype");
+    }
+    if (output.stride(2) != 1 || output.stride(1) != 3
+            || output.stride(0) != out_w * 3) {
+        throw std::invalid_argument("openfocus_a ring: output must be contiguous RGB");
+    }
+    if (!u8 && (!naturally_aligned<uint16_t>(frames.data())
+                || !naturally_aligned<float>(output.data()))) {
+        throw std::invalid_argument("openfocus_a ring: uint16 inputs and float output must be naturally aligned");
+    }
+
+    const std::vector<double> minv = ring_build_inverse_matrices(matrices, num_frames, "openfocus_a ring");
+    const std::vector<float> gains3 = ring_build_gains_rgb(gains, num_frames, "openfocus_a ring");
+    ring_validate_weight_table(wtab, u8, "openfocus_a ring");
+
+    const int itemsize = u8 ? 1 : 2;
+    openfocus::OpenFocusARingSummary summary;
+    {
+        nb::gil_scoped_release release;
+        summary = openfocus::of_fuse_openfocus_a_ring_cpp(
+            static_cast<const uint8_t*>(frames.data()), itemsize, num_frames,
+            height, width, minv.data(), gains3.data(), wtab.data(),
+            static_cast<uint8_t*>(output.data()), out_h, out_w,
+            radius, blend_smoothing, static_cast<size_t>(num_slots),
+            producer_workers, fuse_threads, allow_simd, cancel_at);
+    }
+    return ring_summary_dict(summary.consumed, summary.allocated_bytes,
+                             summary.order_ok, summary.checksum_ok, summary.cancelled);
+}
+
 NB_MODULE(_openfocus_native, m) {
     m.doc() = "OpenFocus C++17 native compute kernels";
     m.def("abi_version", []() { return kAbiVersion; });
@@ -2648,6 +3035,30 @@ NB_MODULE(_openfocus_native, m) {
         nb::arg("is_u8"),
         nb::arg("num_threads") = 1
     );
+    m.def(
+        "of_pyr_process_frame_raw",
+        &of_pyr_process_frame_raw_py,
+        nb::arg("source"),
+        nb::arg("rolling0").none(),
+        nb::arg("rolling1"),
+        nb::arg("accumulators"),
+        nb::arg("best"),
+        nb::arg("guided_w"),
+        nb::arg("weight0").none(),
+        nb::arg("coarsest"),
+        nb::arg("coarsest_w"),
+        nb::arg("winner").none(),
+        nb::arg("scratch_pool"),
+        nb::arg("factor"),
+        nb::arg("first"),
+        nb::arg("index"),
+        nb::arg("q"),
+        nb::arg("t"),
+        nb::arg("filter_count"),
+        nb::arg("num_threads") = 1,
+        nb::arg("noise_floor") = 0
+    );
+    m.attr("OF_PYR_HAS_FRAME_RAW") = true;
     m.def("of_a_process_frame", &of_a_process_frame_py);
     m.def("of_a_blend_background_parallel", &of_a_blend_background_parallel_py);
     m.def("of_output_codes_parallel", &of_output_codes_parallel_py);
@@ -2722,6 +3133,23 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("output").noconvert(), nb::arg("out_h"), nb::arg("out_w"),
           nb::arg("num_slots") = 3, nb::arg("num_workers") = 4,
           nb::arg("allow_simd") = true, nb::arg("cancel_at") = -1);
+    m.def("of_fuse_openfocus_c_ring", &of_fuse_openfocus_c_ring_py,
+          nb::arg("frames").noconvert(), nb::arg("matrices").noconvert(),
+          nb::arg("gains").noconvert(), nb::arg("wtab").noconvert(),
+          nb::arg("output").noconvert(), nb::arg("out_h"), nb::arg("out_w"),
+          nb::arg("smoothing") = 2.4,
+          nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
+          nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
+          nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
+          nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1);
+    m.def("of_fuse_openfocus_a_ring", &of_fuse_openfocus_a_ring_py,
+          nb::arg("frames").noconvert(), nb::arg("matrices").noconvert(),
+          nb::arg("gains").noconvert(), nb::arg("wtab").noconvert(),
+          nb::arg("output").noconvert(), nb::arg("out_h"), nb::arg("out_w"),
+          nb::arg("radius"), nb::arg("blend_smoothing") = 4.0,
+          nb::arg("num_slots") = 3, nb::arg("producer_workers") = 4,
+          nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
+          nb::arg("cancel_at") = -1);
     m.def("of_align_warp_alignment_float_rows", &of_align_warp_alignment_float_rows_py);
     m.def("of_align_valid_mask_rows", &of_align_valid_mask_rows_py);
     m.def("of_align_refine_level", &of_align_refine_level_py);

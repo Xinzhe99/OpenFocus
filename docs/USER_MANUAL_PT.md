@@ -27,7 +27,7 @@ Você não precisa ler o manual inteiro. Comece por esta seção e consulte o re
 
 **O que o OpenFocus faz?** Você fotografa o mesmo assunto muitas vezes, e em cada foto apenas uma pequena parte está nítida. O OpenFocus encontra a parte nítida de cada foto e as combina em uma única imagem nítida em toda parte.
 
-Coloque na mesma pasta pelo menos duas fotos do mesmo assunto, cada uma com o foco ajustado para uma distância diferente. Abra o OpenFocus e, se aparecer a solicitação, escolha **Iniciar teste de 3 dias** ou entre na sua conta. Na tela de boas-vindas, escolha **Abrir área de trabalho**.
+Coloque na mesma pasta pelo menos duas fotos do mesmo assunto, cada uma com o foco ajustado para uma distância diferente. Abra o OpenFocus. Na tela de boas-vindas, escolha **Abrir área de trabalho**.
 
 **Seu primeiro resultado em 5 passos:**
 

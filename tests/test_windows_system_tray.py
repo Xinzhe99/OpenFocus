@@ -141,12 +141,7 @@ def _exercise_tray(close_from):
     assert all(action.isEnabled() for action in actions)
 
     visibility.trigger()
-    with patch.object(window._desktop_access, 'workspace_available', return_value=False):
-        refresh_menu()
-        assert not frames.isEnabled() and not folder.isEnabled()
-        tray.activated.emit(QSystemTrayIcon.ActivationReason.DoubleClick)
-        assert not window.isVisible()
-    refresh_menu()
+    assert not window.isVisible() and tray.isVisible()
     with patch.object(window.output_manager, 'confirm_unexported_on_exit', return_value=False) as confirm_close:
         quit_action.trigger()
         confirm_close.assert_called_once_with()

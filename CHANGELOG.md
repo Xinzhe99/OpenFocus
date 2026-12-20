@@ -12,6 +12,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   split.
 
 ### Fixed
+- Closing the window from a dialog shown while OpenFocus is still starting now
+  quits cleanly instead of leaving a windowless process running.
 - With automatic threads, the default, methods A and C decode upcoming camera
   RAW frames ahead again instead of one frame at a time.
 - OpenFocus B depth from RAW proxies decodes the exposure reference frame the

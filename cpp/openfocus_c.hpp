@@ -2,9 +2,18 @@
 
 #include "openfocus_ab.hpp"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace openfocus {
+
+struct OpenFocusCRingSummary {
+    size_t consumed = 0;
+    size_t allocated_bytes = 0;
+    bool order_ok = false;
+    bool checksum_ok = false;
+    bool cancelled = false;
+};
 
 void of_pyr_down_from_raw_cpp(
     const ArrayView& source,
@@ -189,6 +198,64 @@ void of_pyr_output_parallel_f32_cpp(
     const ArrayView& output,
     bool is_u8,
     int num_threads
+);
+
+void of_pyr_select_coarsest_cpp(
+    const ArrayView& coarse,
+    const ArrayView& w_prev,
+    const ArrayView& coarsest,
+    const ArrayView& coarsest_w,
+    bool is_first,
+    int num_threads = 1
+);
+
+void of_pyr_process_frame_raw_cpp(
+    const ArrayView& source,
+    const ArrayView& rolling0,
+    const ArrayView& rolling1,
+    const ArrayView* accumulators,
+    const ArrayView* best,
+    const ArrayView* guided_w,
+    int64_t level_count,
+    const ArrayView* weight0,
+    const ArrayView& coarsest,
+    const ArrayView& coarsest_w,
+    uint16_t* winner,
+    int64_t winner_sy,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    float factor,
+    bool first,
+    uint16_t index,
+    uint32_t q0,
+    uint32_t t0,
+    int64_t filter_count,
+    int num_threads,
+    int noise_floor = 0
+);
+
+OpenFocusCRingSummary of_fuse_openfocus_c_ring_cpp(
+    const uint8_t* frames,
+    int itemsize,
+    size_t num_frames,
+    int64_t height,
+    int64_t width,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
+    uint8_t* output,
+    uint16_t* winner,
+    int64_t out_h,
+    int64_t out_w,
+    double smoothing,
+    size_t num_slots,
+    int producer_workers,
+    int fuse_threads,
+    bool allow_simd,
+    int64_t cancel_at,
+    int64_t q0_override = -1,
+    int64_t t0_override = -1,
+    int64_t fc0_override = -1
 );
 
 }
