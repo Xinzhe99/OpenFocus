@@ -630,10 +630,8 @@ class Merge:
             if band is not None and self.device_ingest is None:
                 y0, y1 = int(band[0]), int(band[1])
                 if not 0 <= y0 < y1 <= height: raise ValueError(f'openfocus B band {band!r} out of bounds for height {height}')
-                if frame.shape[0] == height:
-                    frame = frame[y0:y1]
-                elif frame.shape[0] != y1 - y0:
-                    raise ValueError(f'openfocus B band {band!r} does not match frame height {frame.shape[0]}')
+                if frame.shape[0] == height: frame = frame[y0:y1]
+                elif frame.shape[0] != y1 - y0: raise ValueError(f'openfocus B band {band!r} does not match frame height {frame.shape[0]}')
                 band = (y0, y1)
             image, bgr_rev = _prepare_gpu_upload(frame, np.uint8 if is_u8 else np.uint16)
             channels = 1 if image.ndim == 2 else image.shape[2]; full_upload_bytes = height * width * channels * image.dtype.itemsize
@@ -665,8 +663,7 @@ class Merge:
                 setattr(self, bytes_attr, image.nbytes)
             if ping_pong and (uploader is None or getattr(self, '_merge_uploader_bytes', 0) < full_upload_bytes):
                 if uploader is not None: uploader.close()
-                uploader = self._merge_uploader = _PinnedUploader(cl, self.context, self.queue, getattr(self, 'transfer_queue', None), 2, full_upload_bytes)
-                self._merge_uploader_bytes = full_upload_bytes
+                uploader = self._merge_uploader = _PinnedUploader(cl, self.context, self.queue, getattr(self, 'transfer_queue', None), 2, full_upload_bytes); self._merge_uploader_bytes = full_upload_bytes
             self._merge_needs_drain = True
             if uploader is not None:
                 upload = uploader.upload(slot, src_buf, image, wait_for=_event_wait_list(prev_ev))
