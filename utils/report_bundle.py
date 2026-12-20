@@ -42,7 +42,7 @@ index column stack_index scale scale_factor reg_downscale_width duration_sec blo
 block_after_image_clamp block_after_memory_plan block block_size overlap_requested overlap tiles
 required_bytes goal_bytes available_bytes budget need_ram free_ram need_disk free_disk in_flight
 ram_budget vram_budget rss_bytes peak_rss_bytes available_ram_bytes total_ram_bytes fixed_bytes
-per_worker_bytes inference_bytes ram_ceiling waited_ms exit_code total_bytes radius sigma threshold
+per_worker_bytes inference_bytes ram_ceiling waited_ms exit_code os_errno total_bytes radius sigma threshold
 levels iterations kernel_size strength quality compression downscale width height smoothing feather N
 max_shift_ratio max_shift_x_ratio max_shift_y_ratio max_rotation_deg max_scale_change rotation
 magnification reference_frame exposure_reference_index tile_block_size tile_overlap tile_threshold

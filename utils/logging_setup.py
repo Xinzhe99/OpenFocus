@@ -379,6 +379,9 @@ def log_operation(name: str, *, cancel_on=(), **details):
             if operation.status == "failed":
                 if operation.details:
                     terminal_details = {**operation.details, **terminal_details}
+                error = operation.exc_info[1] if operation.exc_info is not None else None
+                if type(code := getattr(error, "errno", None)) is int:
+                    terminal_details["os_errno"] = code
                 extra = {}
                 if operation.details:
                     extra["report_event_details"] = dict(operation.details)
