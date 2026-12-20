@@ -5,6 +5,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- OpenFocus B depth from RAW proxies decodes the exposure reference frame the
+  same way as the exposure-matched frames. On a 110-frame ORF stack the
+  reference proxy read 22 % brighter and twice as noisy, so it won a third of
+  the depth map, mostly plain background.
+
 ## [2.2.1] - 2026-12-20
 
 ### Added
