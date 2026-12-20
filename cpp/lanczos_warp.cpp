@@ -172,7 +172,8 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
     const float* gain = (exposure_gain && !(exposure_gain[0] == 1.0f && exposure_gain[1] == 1.0f
                                             && exposure_gain[2] == 1.0f))
                         ? exposure_gain : nullptr;
-    const bool simd = allow_simd && cn == 3 && simd::use_avx2();
+    const bool simd = allow_simd && cn == 3 && simd::use_avx2()
+                      && !(std::is_same_v<Pixel, uint16_t> && gain != nullptr && normalize_u16_gain);
     const float* wtab_t_data = nullptr;
     if constexpr (std::is_same_v<Pixel, uint16_t>) {
         if (simd) {
