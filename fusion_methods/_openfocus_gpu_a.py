@@ -437,6 +437,7 @@ class GpuA(GpuBase):
                     self.cl, self.ctx, self.q, getattr(self, 'tq', None), 2, src_bytes,
                 )
             if device_path:
+                from fusion_methods._openfocus_gpu_post import is_identity_ingest
                 device_work = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, max(1, ws[0]))
                 if base_small_bytes:
                     base_small = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, base_small_bytes)
@@ -499,19 +500,28 @@ class GpuA(GpuBase):
                 ingest_event = None
                 if device_path:
                     chain = device_ingest.chain
-                    ingest_event = chain.ingest_and_capture_base(
-                        self.q, src_buf, device_work,
-                        src_shape=(up_h, up_w, channels), dst_shape=(height, width),
-                        src_dtype=host_src.dtype, matrix=device_ingest.matrix(index),
-                        gain=device_ingest.gain(index),
-                        interpolation=device_ingest.interpolation,
-                        reverse_rgb=bool(bgr_rev), wait_for=wait_upload,
-                        base_small_dev_buf=(base_small if (base_small is not None
+                    base_buf = (base_small if (base_small is not None
                                 and device_base_index is not None and index == device_base_index)
-                                else None),
-                        base_scale=device_epilogue.base_scale if device_epilogue is not None else 8,
-                    )
-                    src_buf, src_tag, wait_upload = device_work, ('n8' if src_tag == 'u8' else 'n16'), None
+                                else None)
+                    matrix = device_ingest.matrix(index)
+                    gain = device_ingest.gain(index)
+                    if base_buf is None and is_identity_ingest(
+                            (up_h, up_w, channels), (height, width), matrix, gain):
+                        chain.note_frame_upload()
+                        if hasattr(chain, 'frames_seen'):
+                            chain.frames_seen += 1
+                    else:
+                        ingest_event = chain.ingest_and_capture_base(
+                            self.q, src_buf, device_work,
+                            src_shape=(up_h, up_w, channels), dst_shape=(height, width),
+                            src_dtype=host_src.dtype, matrix=matrix, gain=gain,
+                            interpolation=device_ingest.interpolation,
+                            reverse_rgb=bool(bgr_rev), wait_for=wait_upload,
+                            base_small_dev_buf=base_buf,
+                            base_scale=device_epilogue.base_scale if device_epilogue is not None else 8,
+                        )
+                        src_buf, src_tag, wait_upload = (
+                            device_work, ('n8' if src_tag == 'u8' else 'n16'), None)
                 self._run(self.k[f'a_gray_{src_tag}'], (width, height), src_buf, gray_bufs[0],
                           np.int32(height), np.int32(width), np.int32(channels), np.int32(bgr_rev),
                           wait_for=wait_upload)
@@ -554,6 +564,8 @@ class GpuA(GpuBase):
                                        max_buf, wsum_buf, accum_buf,
                                        np.int32(height), np.int32(width), np.int32(channels),
                                        np.int32(index == 0))
+                # On the identity fastpath ingest_event is None, so the ring
+                # waits on last_event (a_wavg), which reads the raw upload slot.
                 slot_ev = ingest_event if ingest_event is not None else last_event
                 deferred = ring.end(slot, slot_ev, (host_src, upload), keep_pinned_only=True)
                 if not deferred:

@@ -720,6 +720,7 @@ class GpuC(GpuBase):
             )
             srcs, uploader = _alloc_upload_ring(self, upload_bytes, ping_pong)
             if device_path:
+                from fusion_methods._openfocus_gpu_post import is_identity_ingest
                 device_work = self._f32(full_size, channels)
                 if base_small_bytes:
                     base_small = self.cl.Buffer(self.ctx, self.mf.READ_WRITE, base_small_bytes)
@@ -773,21 +774,29 @@ class GpuC(GpuBase):
                 ingest_event = None
                 if device_path:
                     chain = device_ingest.chain
-                    ingest_event = chain.ingest_and_capture_base(
-                        self.q, src, device_work,
-                        src_shape=(up_h, up_w, channels), dst_shape=(height, width),
-                        src_dtype=codes.dtype, matrix=device_ingest.matrix(index),
-                        gain=device_ingest.gain(index),
-                        interpolation=device_ingest.interpolation,
-                        reverse_rgb=bool(bgr_rev), wait_for=wait_upload,
-                        base_small_dev_buf=(base_small if (base_small is not None
+                    base_buf = (base_small if (base_small is not None
                                 and device_base_index is not None and index == device_base_index)
-                                else None),
-                        base_scale=device_epilogue.base_scale if device_epilogue is not None else 8,
-                    )
-                    src = device_work
-                    packing = (packing[0], np.int32(2 if pix_u8 else 3), np.int32(bgr_rev))
-                    wait_upload = None
+                                else None)
+                    matrix = device_ingest.matrix(index)
+                    gain = device_ingest.gain(index)
+                    if base_buf is None and is_identity_ingest(
+                            (up_h, up_w, channels), (height, width), matrix, gain):
+                        chain.note_frame_upload()
+                        if hasattr(chain, 'frames_seen'):
+                            chain.frames_seen += 1
+                    else:
+                        ingest_event = chain.ingest_and_capture_base(
+                            self.q, src, device_work,
+                            src_shape=(up_h, up_w, channels), dst_shape=(height, width),
+                            src_dtype=codes.dtype, matrix=matrix, gain=gain,
+                            interpolation=device_ingest.interpolation,
+                            reverse_rgb=bool(bgr_rev), wait_for=wait_upload,
+                            base_small_dev_buf=base_buf,
+                            base_scale=device_epilogue.base_scale if device_epilogue is not None else 8,
+                        )
+                        src = device_work
+                        packing = (packing[0], np.int32(2 if pix_u8 else 3), np.int32(bgr_rev))
+                        wait_upload = None
                 last_event = src_done_event = None
                 if not detail_levels:
                     last_event = src_done_event = self._run(
@@ -845,6 +854,9 @@ class GpuC(GpuBase):
                         last_event = self._run(
                             self.k['c_guided_coarsest_u16' if level == 0 else 'c_guided_coarsest_f32'],
                             (cw, ch), coarse, w_prev, coarsest, coarsest_w, *up_dims, np.int32(index == 0), pad=True)
+                # On the identity fastpath ingest_event is None, so the ring
+                # waits on src_done_event: the pyramid kernel reading the raw
+                # upload slot, keeping it live until that read completes.
                 slot_ev = ingest_event if ingest_event is not None else (
                     src_done_event if src_done_event is not None else last_event)
                 deferred = ring.end(slot, slot_ev, (codes, item, upload), keep_pinned_only=True)
