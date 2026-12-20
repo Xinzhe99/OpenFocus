@@ -159,12 +159,6 @@ class EnvironmentInfoDialog(QDialog):
             "",
         ))
 
-        _probe_module(
-            info_lines, available, "DTCWT (Dual-Tree Complex Wavelet Transform)",
-            "dtcwt", avail_key="dtcwt", missing_key="env_dtcwt_unavailable",
-        )
-        _probe_module(info_lines, available, "SciPy / DCT", "scipy", avail_key="scipy")
-
         info_lines.extend((
             "=" * 60, trans.t("env_summary"), "=" * 60,
             trans.t("env_core_dep"), f"  {trans.t('env_core_desc')}", "",
@@ -175,8 +169,8 @@ class EnvironmentInfoDialog(QDialog):
         core = available.get("cv2", False) and available.get("numpy", False)
         methods = (
             ("OpenFocus A/B/C / Guided Filter / GFG-FGF", core, gpu_desc),
-            ("DCT", core and available.get("scipy", False), gpu_desc),
-            ("DTCWT", core and available.get("dtcwt", False), gpu_desc),
+            ("DCT", core, gpu_desc),
+            ("DTCWT", core, gpu_desc),
             ("StackMFF V1/V2/V3", core and available.get("onnxruntime", False), available.get("device", "CPU")),
         )
         summary = [trans.t("env_fusion_alg")]

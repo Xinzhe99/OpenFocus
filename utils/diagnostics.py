@@ -134,9 +134,9 @@ def system_facts() -> dict:
     }
     distributions = (
         ("numpy", "numpy", "__version__"), ("opencv-python", "cv2", "__version__"),
-        ("opencv-python-headless", "cv2", "__version__"), ("scipy", "scipy", "__version__"),
+        ("opencv-python-headless", "cv2", "__version__"),
         ("torch", "torch", "__version__"), ("PyQt6", "PyQt6.QtCore", "PYQT_VERSION_STR"),
-        ("dtcwt", "dtcwt", "__version__"), ("Pillow", "PIL", "__version__"),
+        ("Pillow", "PIL", "__version__"),
     )
     for dist, module, attr in distributions:
         try:
