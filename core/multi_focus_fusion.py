@@ -15,7 +15,6 @@ from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage a
 from core.algorithm_adapters import _stack_footprint_exceeds as _stack_footprint_exceeds
 from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
 from core.execution_backends import plan_classical_device_route
-from core.precision import is_fast
 from core.frame_storage import capture_scratch, create_frame, create_transient_frame, is_mapped_frame, run_with_scratch, store_frame
 from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
 from core.render_context import FusionDetails
@@ -332,7 +331,7 @@ class MultiFocusFusion:
             scratch = capture_scratch()
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix='openfocus-exp') as pool:
                 # Executor threads start from a blank context, so carry the
-                # submitting context (precision mode, retention flags) per frame.
+                # submitting context (retention flags) per frame.
                 futures = [pool.submit(run_with_scratch, scratch, context.run, _measure, f)
                            for context, f in zip([contextvars.copy_context() for _ in frames], frames)]
                 try:
@@ -345,8 +344,7 @@ class MultiFocusFusion:
 
     def _gpu_base_correction(self, fused, base, *, out_dtype, should_cancel):
         """Base-correct on the OpenCL device; ``None`` on fallback."""
-        from core.precision import is_fast
-        if not (is_fast() and self.use_gpu and openfocus_gpu_available()):
+        if not (self.use_gpu and openfocus_gpu_available()):
             return None
         from fusion_methods._openfocus_gpu_base import GpuError, log_fallback
         from fusion_methods._openfocus_gpu_post import base_correction
@@ -380,9 +378,7 @@ class MultiFocusFusion:
         out, sigma = (fused if fused.dtype == np.float32 else fused.astype(np.float32)), float(self.BASE_CORRECTION_SIGMA)
         height, width = out.shape[:2]
         if exact is None:
-            from core.precision import BIT_EXACT, precision_mode
-            exact = (precision_mode() == BIT_EXACT
-                     or height * width < self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS)
+            exact = height * width < self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS
         scale = self.BASE_CORRECTION_DOWNSAMPLE
         gpu_base = base
         if gpu_base.ndim == 2 and out.ndim == 3:
@@ -676,7 +672,7 @@ class MultiFocusFusion:
                         and any(isinstance(input_source[i], source_frames.ProcessedFrame) for i in indices)
                         and _fs.assess_scratch(0, total_disk, 0).get('status') == 'ok')
             proxy_b = can_proxy_b_depth or (method_b and img_resize is None and (
-                (self.use_gpu and is_fast() and ensure_openfocus_gpu_available())
+                (self.use_gpu and ensure_openfocus_gpu_available())
                 or (h >= 256 and w >= 256 and not self.retain_preparation
                     and all(raw_proxy.unwrap_raw_geometry_chain(f) is not None for f in input_source))))
             stage = required if proxy_b else (required or has_disk or (
@@ -815,7 +811,7 @@ class MultiFocusFusion:
             tile_raw_exposure or (not streaming_sources or native_neural_tiles) and tiling and isinstance(input_source, list)
             and not resize_for_tiles and (img_resize is None or self.algorithm not in ('openfocus_b', 'openfocus_c')))
         native_u16_algo = self.algorithm in _NATIVE_U16_ALGOS and img_resize is None and all(f.dtype in (np.uint8, np.uint16, np.float32) for f in input_source)
-        gpu_fast_u16 = (native_u16_algo and self.use_gpu and not tiling and not mask_regions and streaming_sources and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in input_source) and __import__('core.precision', fromlist=['is_fast']).is_fast() and ensure_openfocus_gpu_available())
+        gpu_fast_u16 = (native_u16_algo and self.use_gpu and not tiling and not mask_regions and streaming_sources and height * width >= self.BASE_CORRECTION_DOWNSAMPLE_MIN_PIXELS and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in input_source) and ensure_openfocus_gpu_available())
         native_u16_backend = native_codes or (native_u16_algo and (not self.exposure_match or gpu_fast_u16))
         normalize_sources = not deferred_exposure and not native_u16_backend and has_uint16
         normalize_with_gain = normalize_sources and streaming_sources and self.exposure_match
@@ -1368,7 +1364,7 @@ class MultiFocusFusion:
             return x0, y0, fh, fw, fused_tile, self._compute_tile_weights(x0, y0, x1, y1, fw, fh, w, h, overlap), tile_focus, (tile_preview.latest_gray if tile_preview is not None else None)
         from collections import deque
         from core._native import load_native
-        native_tile, fast_unordered = load_native(), is_fast()
+        native_tile, fast_unordered = load_native(), True
         if native_tile is not None and not (hasattr(native_tile, 'of_tile_accumulate') and hasattr(native_tile, 'of_tile_finalize')):
             native_tile = None
         tile_preview_canvas = tile_preview_shape = None

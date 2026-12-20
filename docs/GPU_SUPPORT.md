@@ -21,8 +21,8 @@ single-precision arithmetic, so GPU results can vary slightly by driver.
 Unsupported floating-point ranges and non-finite samples use the CPU path.
 Cancelling a GPU render waits for queued device work and ends the render.
 
-OpenFocus C uses software-rounded division on GPUs that lack the optional
-OpenCL flag for correctly rounded FP32 division and square root.
+OpenFocus C uses hardware division when the device supports correctly rounded
+FP32 division and square root, and software-rounded division otherwise.
 
 Retouch’s **Auto background** and the CLI `--auto-background` can use OpenCL to select the peak, first sharpest frame, and median focus energy for every pixel in a large stack. The GPU processes bands that fit the device memory budget. The log records the device after the reduction completes. Small stacks, unavailable devices, and failed GPU operations use the CPU path. Turning off GPU acceleration in the desktop or passing `--cpu` on the CLI selects CPU processing for the entire replacement.
 
@@ -63,7 +63,7 @@ with their resize or warp buffers.
 | Registration estimate | Features + RANSAC; 4D wide-search tables | Score, grid and gated-refine kernels | — | — |
 | Alignment warp | OpenCV Lanczos4 (float16 cast to float32) | Native Lanczos4; Q8 bilinear alignment warps | Exact Lanczos4, verified on-device | — |
 | ECC | OpenCV solver; INTER_AREA resize | Native pyramid solver | Device stage-1 pyramid and solver; GPU area resize on Windows | — |
-| Base correction, output | Gaussian base correction, sharpen, quantize | Exposure gains and quantize rows | Device epilogue at fast precision | — |
+| Base correction, output | Gaussian base correction, sharpen, quantize | Exposure gains and quantize rows | Device epilogue (IEEE-754 float32) | — |
 | Tiling | Tiled loop, 1024 px blocks | Tile accumulate and finalize | — | Largest-tile planner per engine budget |
 | Raw, sensor, retouch | CPU develop and cleanup | Bayer AHD, sensor repair, PNG export | Sensor seed scan; auto-background reduction | — |
 | StackMFF V1–V4 | ONNX Runtime CPU provider | — | — | Installed engine pack, then ONNX Runtime providers; inference and depth planning |
@@ -86,12 +86,11 @@ tries an installed native engine pack first, then compatible ONNX Runtime
 providers — CUDA, ROCm, DirectML, OpenVINO and CoreML, each proven by a probe
 session — then CPU; StackMFF V4 fuses directly inside the CUDA worker only
 when the checkpoint digest verifies and otherwise uses the chunked logits
-path, while MPS and the V1–V3 CUDA paths stay on that path. By default,
-OpenFocus uses relaxed-math OpenCL builds, the device base-correction
-epilogue, the 800-pixel ECC width and hardware division in the OpenFocus C
-kernels; the internal `OPENFOCUS_PRECISION=bit-exact` diagnostic mode keeps
-full-resolution CPU base correction and software-rounded division on devices
-without correctly rounded FP32 divide.
+path, while MPS and the V1–V3 CUDA paths stay on that path. OpenFocus
+compiles its OpenCL kernels with exact IEEE-754 arithmetic, using correctly
+rounded FP32 division and square root when the device advertises them and a
+software-rounded divide fallback otherwise, together with the device
+base-correction epilogue and the 800-pixel default ECC width.
 StackMFF V1, V2, V3 and V4 ship with dynamic ONNX models. **Settings → AI
 acceleration components** checks the hardware and offers a compatible optional pack once
 per pack version. Windows Setup can also open this screen.

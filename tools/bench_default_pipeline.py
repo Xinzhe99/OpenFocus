@@ -4,9 +4,7 @@ Generates deterministic synthetic focus stacks (the same texture/depth/stack
 model as ``tools/synthetic_benchmark.py``), renders them through the default
 pipeline on the CPU and the OpenCL backend, and records wall time plus peak
 resident memory for every run.  Results are written as one JSON report.
-The benchmark runs the default production pipeline; set
-``OPENFOCUS_PRECISION=bit-exact`` to measure the internal 0-LSB diagnostic
-mode explicitly.
+The benchmark runs the default production pipeline.
 
 Usage::
 

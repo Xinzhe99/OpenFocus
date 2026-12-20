@@ -331,12 +331,10 @@ class RenderAlignmentMask:
 
     def complete(self):
         """Visit only sources a tiled or cached backend never borrowed whole."""
-        from core.precision import is_fast
-        fast = is_fast()
         for key, frame in list(self._pending.items()):
             if self._failed:
                 break
-            if fast and (bounds := self._fill_bounds.pop(key, None)) is not None:
+            if (bounds := self._fill_bounds.pop(key, None)) is not None:
                 self._pending.pop(key, None)
                 self._accumulate_bounds(bounds)
                 continue

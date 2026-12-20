@@ -42,7 +42,7 @@ from PyQt6.QtWidgets import (
 
 from locales import trans
 from ui._qt_builders import button_bar, make_button, make_hbox, make_vbox
-from ui.styles import get_add_label_dialog_style
+from ui.styles import get_add_label_dialog_style, label_color_swatch_qss
 from utils import LabelAdder, build_label_text, cv2_to_pixmap, pixmap_to_cv2, show_success_box as show_success_box, show_warning_box
 from utils.design_tokens import FONT, SPACE
 from utils.fonts import default_annotation_font_size
@@ -1747,8 +1747,8 @@ class LabelManager:
         self._choose_color("font_color_value", "font_color_button")
 
     def _set_color_button_style(self, button: QPushButton, red: int, green: int, blue: int) -> None:
-        text_color = "black" if (red * 299 + green * 587 + blue * 114) / 1000 > 150 else "white"
-        button.setStyleSheet(f"QPushButton:enabled {{ background-color: rgb({red}, {green}, {blue}); color: {text_color}; }}")
+        button.setObjectName("labelColorSwatch")
+        button.setStyleSheet(label_color_swatch_qss(red, green, blue))
         button.setToolTip(f"RGB ({red}, {green}, {blue})")
 
     def _clear_dialog_state(self) -> None:

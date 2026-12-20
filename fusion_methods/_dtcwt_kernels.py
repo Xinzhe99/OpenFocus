@@ -1,6 +1,4 @@
 """Stack-size-independent 3x3 majority voting and native DTCWT helpers."""
-from functools import lru_cache
-
 import numpy as np
 
 
@@ -44,21 +42,9 @@ def _native_vote():
     return getattr(mod, "of_dtcwt_vote_rows", None) if mod is not None else None
 
 
-@lru_cache(maxsize=1)
-def _compiled_vote():
-    from fusion_methods._depth_kernel import njit
-    return njit(nogil=True)(_vote)
-
-
 def consistent_vote():
-    """Return the exact vote: C++17 native first, Numba when available, NumPy last."""
-    from core.resource_policy import ResourceLimitError
-    if (native := _native_vote()) is not None:
-        return native
-    try:
-        return _compiled_vote()
-    except (ImportError, ResourceLimitError):
-        return _vote
+    """Return the exact vote: C++17 native first, plain Python last."""
+    return _native_vote() or _vote
 
 
 def plan_dtcwt_shapes(height: int, width: int, nlevels: int):
