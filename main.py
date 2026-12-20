@@ -1005,8 +1005,8 @@ class OpenFocus(QMainWindow):
 
     def eventFilter(self, obj, event):
         etype = event.type()
-        if etype == QEvent.Type.WindowDeactivate and obj is self:
-            self._release_space_pan()
+        if (etype == QEvent.Type.WindowDeactivate and obj is self) or etype == QEvent.Type.ApplicationDeactivate:
+            self._release_space_pan(); (wipe := getattr(self, "wipe_widget", None)) and wipe.end_peek()
         if etype not in (self._KEY_PRESS, self._KEY_RELEASE):
             return False
         key, wipe = event.key(), getattr(self, "wipe_widget", None)

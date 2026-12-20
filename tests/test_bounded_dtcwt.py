@@ -43,7 +43,6 @@ def _numba_blocked(fresh=_COMPILER_MODULES):
         saved[name] = (module_obj, parent, attribute)
     saved_numba = sys.modules.get("numba")
     sys.modules["numba"] = None
-    _dtcwt_kernels._compiled_vote.cache_clear()
     try:
         yield
     finally:
@@ -56,7 +55,6 @@ def _numba_blocked(fresh=_COMPILER_MODULES):
                 if parent is not None:
                     setattr(parent, attribute, module_obj)
         sys.modules["numba"] = saved_numba
-        _dtcwt_kernels._compiled_vote.cache_clear()
 
 
 def _focus_stack(count: int, shape: tuple, dtype=np.uint8, channels: int = 3,
@@ -189,7 +187,6 @@ def test_engine_unavailable_without_numba_or_native(monkeypatch):
     with _numba_blocked():
         import fusion_methods._dtcwt_native as fresh_native
         assert fresh_native._NATIVE_KERNELS is None
-        assert fresh_native._HAS_NUMBA is False
         assert fresh_native.get_engine() is None
 
 

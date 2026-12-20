@@ -922,3 +922,82 @@ def test_held_space_over_wipe_peeks_and_keeps_canvas_space_pan(qapp):
     assert wipe.peek_side() == ""
     wipe.close()
     source.close()
+
+
+def test_main_event_filter_deactivate_ends_wipe_peek(qapp):
+    from PyQt6.QtCore import QEvent, QPointF
+
+    class Canvas:
+        space = True
+
+        def set_space_pressed(self, pressed):
+            self.space = pressed
+
+    class Wipe(WipeCompareWidget):
+        def underMouse(self):
+            return True
+
+        def isVisible(self):
+            return True
+
+    source = _peek_widget()
+    wipe = Wipe()
+    wipe.resize(220, 220)
+    wipe.set_images(source._left_pixmap, source._right_pixmap)
+    canvas = Canvas()
+    from PyQt6.QtCore import QEvent as _QEvent
+    host = SimpleNamespace(wipe_widget=wipe, _space_pan_canvas=canvas,
+                           lbl_source_img=None, lbl_result_img=None,
+                           _KEY_PRESS=_QEvent.Type.KeyPress, _KEY_RELEASE=_QEvent.Type.KeyRelease)
+    host._release_space_pan = MethodType(OpenFocus._release_space_pan, host)
+    event_filter = MethodType(OpenFocus.eventFilter, host)
+    for deactivate in (QEvent.Type.WindowDeactivate, QEvent.Type.ApplicationDeactivate):
+        wipe.begin_peek(QPointF(180, 110))
+        host._space_pan_canvas = canvas
+        canvas.space = True
+        event_filter(host, QEvent(deactivate))
+        assert wipe.peek_side() == ""
+        assert host._space_pan_canvas is None and canvas.space is False
+    wipe.close()
+    source.close()
+
+
+def test_global_tones_dialog_space_peek_release_and_deactivate(qapp):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QKeyEvent
+    from dialogs.retouch import _ToneDialog
+
+    class Doc:
+        height = width = 32
+        working = np.full((32, 32, 3), 110, np.uint8)
+
+    def key(kind, repeat=False):
+        return QKeyEvent(kind, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, "", repeat)
+
+    dialog = _ToneDialog(Doc(), None)
+    try:
+        dialog.show()
+        dialog.compare_box.setChecked(True)
+        qapp.processEvents()
+        assert dialog.compare_box.toolTip().endswith(__import__("locales").trans.t("wipe_peek_hint"))
+        dialog.preview.underMouse = lambda: True
+
+        assert dialog.preview.peek_side() == ""
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyPress))
+        side = dialog.preview.peek_side()
+        assert side in ("left", "right")
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyPress, repeat=True))
+        assert dialog.preview.peek_side() == side
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyRelease, repeat=True))
+        assert dialog.preview.peek_side() == side
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyRelease))
+        assert dialog.preview.peek_side() == ""
+
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyPress))
+        assert dialog.preview.peek_side() != ""
+        QApplication.sendEvent(dialog, QEvent(QEvent.Type.WindowDeactivate))
+        assert dialog.preview.peek_side() == ""
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyRelease))
+        assert dialog.preview.peek_side() == ""
+    finally:
+        dialog.done(0)

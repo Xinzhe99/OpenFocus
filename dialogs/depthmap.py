@@ -37,6 +37,7 @@ from ui._qt_builders import button_bar, labeled_row, make_button, make_card, mak
 from ui.algorithm_combo import apply_method_availability, desktop_alignment_lock_reason, fill_alignment_combo, selected_item_enabled
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
+from ui.styles import depth_color_swatch_qss
 from utils import colormap as cmap
 from utils.design_tokens import FIXED, palette
 from utils.file_dialogs import FileDialog
@@ -1013,11 +1014,10 @@ class _CustomSchemeDialog(QDialog):
         spin.setSingleStep(0.05)
         spin.setValue(pos)
         holder = {"color": color}
-        color_btn = QPushButton(color)
-
+        color_btn = QPushButton(color, objectName="depthColorSwatch")
         def apply_swatch(hex_color):
             color_btn.setText(hex_color)
-            color_btn.setStyleSheet(f"background: {hex_color}; color: {_contrasting_text_color(QColor(hex_color))};")
+            color_btn.setStyleSheet(depth_color_swatch_qss(hex_color, _contrasting_text_color(QColor(hex_color))))
 
         def pick():
             if (c := QColorDialog.getColor(QColor(holder["color"]), d, trans.t("depth_pick_color"))).isValid():

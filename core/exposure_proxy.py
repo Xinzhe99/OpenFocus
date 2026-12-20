@@ -14,8 +14,7 @@ The proxy applies only when the frame is not already resident (callers resolve
 scope and source-cache hits first), the wrapper chain down to the root
 ``SourceFrame`` is geometry-only (crop, warp, alignment, translation, or a
 pass-through exposure gain), and the root is a plain JPEG: uint8, three channels,
-no scaling or transforms, and at least 1024 pixels on its long edge. A bit-exact
-render opts out entirely so regression-comparison gains stay byte-identical. An
+no scaling or transforms, and at least 1024 pixels on its long edge. An
 explicit crop ROI below 75% of the frame area is mapped onto the thumbnail so
 the measured region still matches the full-resolution crop.
 """
@@ -70,9 +69,6 @@ def unwrap_jpeg_exposure_chain(frame: Any) -> Optional[tuple]:
 
 def is_jpeg_exposure_proxy(frame: Any) -> bool:
     """Whether ``fast_proxy_exposure_mean`` can serve this frame without a full decode."""
-    from core import precision
-    if not precision.is_fast():
-        return False
     chain = unwrap_jpeg_exposure_chain(frame)
     return chain is not None and max(int(chain[0].shape[0]), int(chain[0].shape[1])) >= _PROXY_MIN_EDGE
 
@@ -197,9 +193,6 @@ def unwrap_direct_tiff_exposure_chain(frame: Any) -> Optional[tuple]:
 
 def is_direct_tiff_exposure_proxy(frame: Any) -> bool:
     """Whether ``direct_tiff_proxy_exposure_mean`` should supply upfront gains for direct RGB TIFFs."""
-    from core import precision
-    if not precision.is_fast():
-        return False
     chain = unwrap_direct_tiff_exposure_chain(frame)
     return (chain is not None
             and max(int(chain[0].shape[0]), int(chain[0].shape[1])) >= _PROXY_MIN_EDGE)
@@ -219,10 +212,9 @@ def estimate_direct_tiff_proxy_bytes(frame: Any) -> int:
 def direct_tiff_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: bool = False,
                                     match_rgb: bool = False):
     """Exposure mean of a direct RGB TIFF via a strided 1/8 mmap view (zero full-frame copy)."""
-    from core import precision
     from core._fast_header_scan import open_direct_rgb_tiff_mmap
     from core.registration import _check_cancel
-    if not precision.is_fast() or isinstance(frame, np.ndarray):
+    if isinstance(frame, np.ndarray):
         return None
     chain = unwrap_direct_tiff_exposure_chain(frame)
     if chain is None:
@@ -265,12 +257,10 @@ def fast_proxy_exposure_mean(frame: Any, should_cancel, *, normalize_uint16: boo
     """Exposure mean of ``frame`` from a 1/8 JPEG or direct-TIFF proxy; ``None`` when unavailable.
 
     Callers must have already resolved in-memory, scope-cached, and source-cached
-    pixels; this helper never decodes a frame that is already resident. A
-    bit-exact render returns ``None`` everywhere so gains stay byte-identical.
+    pixels; this helper never decodes a frame that is already resident.
     """
-    from core import precision
     from core.registration import _check_cancel
-    if not precision.is_fast() or isinstance(frame, np.ndarray):
+    if isinstance(frame, np.ndarray):
         return None
     chain = unwrap_jpeg_exposure_chain(frame)
     if chain is None:
@@ -314,8 +304,8 @@ def fast_jpeg_exposure_frames(input_source, gains_fn, should_cancel, *,
                               reference_index, thread_count, retain_aligned_pixels):
     """Apply explicit 1/8-JPEG or direct-TIFF proxy exposure gains so GPU ingest stays enabled."""
     from dataclasses import replace
-    from core import precision, source_frames
-    if not (precision.is_fast() and isinstance(input_source, list) and input_source
+    from core import source_frames
+    if not (isinstance(input_source, list) and input_source
             and all(is_jpeg_exposure_proxy(f) or is_direct_tiff_exposure_proxy(f) for f in input_source)):
         return None
     gains = gains_fn(input_source, should_cancel, reference_index=reference_index,

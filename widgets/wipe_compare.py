@@ -237,6 +237,7 @@ class WipeCompareWidget(QWidget):
         self._peek = "right" if pos.x() < self._divider_x() else "left"
         if self._drag_mode == "divider":
             self._stop_drag()
+        self._update_hover_cursor(QPointF(self.mapFromGlobal(QCursor.pos())))
         self.update()
         return True
 
@@ -248,6 +249,7 @@ class WipeCompareWidget(QWidget):
         if not self._peek:
             return False
         self._peek = ""
+        self._update_hover_cursor(QPointF(self.mapFromGlobal(QCursor.pos())))
         self.update()
         return True
 
