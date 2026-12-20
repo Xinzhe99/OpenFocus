@@ -1006,14 +1006,15 @@ class OpenFocus(QMainWindow):
 
     def eventFilter(self, obj, event):
         etype = event.type()
-        if etype == QEvent.Type.WindowDeactivate and obj is self:
-            self._release_space_pan()
+        if (etype == QEvent.Type.WindowDeactivate and obj is self) or etype == QEvent.Type.ApplicationDeactivate:
+            self._release_space_pan(); (wipe := getattr(self, "wipe_widget", None)) and wipe.end_peek()
         if etype not in (self._KEY_PRESS, self._KEY_RELEASE):
             return False
-        key = event.key()
-        if key == Qt.Key.Key_Space and self._space_pan_canvas is not None:
+        key, wipe = event.key(), getattr(self, "wipe_widget", None)
+        # A held Space belongs to the canvas pan or the Wipe peek it started, wherever the pointer goes.
+        if key == Qt.Key.Key_Space and (self._space_pan_canvas is not None or (wipe is not None and wipe.peek_side())):
             if etype == self._KEY_RELEASE and not event.isAutoRepeat():
-                self._release_space_pan()
+                self._release_space_pan() if self._space_pan_canvas is not None else wipe.end_peek()
             return True
         if etype == self._KEY_RELEASE:
             return False
@@ -1038,7 +1039,7 @@ class OpenFocus(QMainWindow):
                     self._space_pan_canvas = lbl
                     lbl.set_space_pressed(True)
                     return True
-        return False
+        return bool(key == Qt.Key.Key_Space and not event.isAutoRepeat() and wipe is not None and wipe.peek_from_pointer())
 
     def update_loaded_status(self):
         count = len(self.stack_images)
@@ -5442,7 +5443,7 @@ class OpenFocus(QMainWindow):
             (self, 'btn_preview_roi', 'btn_roi', 'btn_roi_hint'),
             (self, 'btn_align_area', 'btn_align_area', 'btn_align_area_hint'),
             (self, 'btn_clear_align_area', None, 'btn_clear_align_area_hint'),
-            (self, 'btn_wipe', 'btn_wipe', 'wipe_hint'),
+            (self, 'btn_wipe', 'btn_wipe', None),
             (self, 'chk_wipe_follow_left', 'wipe_follow_source', None),
             (self, 'chk_wipe_follow_right', 'wipe_follow_latest', None),
             (c, 'lbl_reg_align_area', 'label_align_area', 'btn_align_area_hint'),

@@ -1426,6 +1426,7 @@
   "wipe_follow_source": "Seguir origen",
   "wipe_frame_fmt": "Fotograma {}",
   "wipe_hint": "Comparación A/B. Arrastra el divisor o selecciónalo y ajústalo con las flechas izquierda y derecha. Usa la rueda para ampliar y haz doble clic para restablecer.",
+  "wipe_peek_hint": "Mantén pulsada la barra espaciadora sobre la vista para mostrar el otro lado completo; suéltala para volver",
   "wipe_need_result": "Renderiza primero un resultado de fusión o registro para usar la comparación Wipe.",
   "wipe_source_unavailable": "No hay ninguna imagen de origen disponible para este resultado.",
   "wipe_output_source": "Fotograma de origen del resultado {n}",

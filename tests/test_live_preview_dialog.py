@@ -1247,3 +1247,63 @@ def test_zoom_fit_button_keeps_stable_minimum_width(qapp):
         assert dlg.btn_zoom_fit.minimumWidth() == min_w
         dlg.retranslate()
         assert dlg.btn_zoom_fit.minimumWidth() >= metrics.horizontalAdvance(trans.t("live_preview_zoom_fit")) + 28
+
+
+def test_live_preview_split_curtain_space_hold_to_peek(qapp):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QColor, QPixmap
+
+    frames = _stack(4, h=120, w=160)
+    session = _MockLiveSession(frames)
+    with _open_dialog(qapp, frames, session_factory=lambda _sz: session) as dlg:
+        assert _wait_until(qapp, lambda: dlg._fused_pixmap is not None)
+        dlg.btn_split_compare.click()
+        qapp.processEvents()
+        canvas = dlg.canvas
+        assert canvas.is_split_compare() is True
+
+        fused, source = QPixmap(100, 100), QPixmap(100, 100)
+        fused.fill(QColor("red"))
+        source.fill(QColor("blue"))
+        canvas.set_pixmap(fused, reset_view=True)
+        canvas.set_source_pixmap(source, left_label="Fused", right_label="Source")
+        canvas._zoom, canvas._is_fit, canvas._pan = 1.25, False, QPointF(7.0, -3.0)
+        canvas.set_split_position(0.4)
+        qapp.processEvents()
+        target = canvas._image_rect()
+        split_pos = canvas.split_position()
+        state = (canvas._zoom, QPointF(canvas._pan), split_pos)
+
+        def sample(image, x, y):
+            ratio = image.devicePixelRatio()
+            return image.pixelColor(int(x * ratio), int(y * ratio))
+
+        def check_full(image, color):
+            y = target.center().y()
+            for fx in (0.2, 0.8):
+                c = sample(image, target.left() + target.width() * fx, y)
+                assert getattr(c, color)() > 200, (fx, c.red(), c.green(), c.blue())
+
+        split_image = canvas.grab().toImage()
+        y = target.center().y()
+        assert sample(split_image, target.left() + target.width() * 0.2, y).red() > 200
+        assert sample(split_image, target.left() + target.width() * 0.8, y).blue() > 200
+
+        pointer_left = lambda: canvas.begin_peek(QPointF(target.left() + target.width() * 0.1, y))
+        pointer_right = lambda: canvas.begin_peek(QPointF(target.left() + target.width() * 0.9, y))
+        canvas.peek_from_pointer = pointer_left
+        _send_key(dlg, Qt.Key.Key_Space)
+        assert canvas.peek_side() == "right"
+        check_full(canvas.grab().toImage(), "blue")
+        _send_key(dlg, Qt.Key.Key_Space, QKeyEvent.Type.KeyRelease)
+        assert canvas.peek_side() == ""
+        assert canvas.grab().toImage() == split_image
+
+        canvas.peek_from_pointer = pointer_right
+        _send_key(dlg, Qt.Key.Key_Space)
+        assert canvas.peek_side() == "left"
+        check_full(canvas.grab().toImage(), "red")
+        QApplication.sendEvent(dlg, QEvent(QEvent.Type.WindowDeactivate))
+        assert canvas.peek_side() == ""
+        assert canvas.grab().toImage() == split_image
+        assert (canvas._zoom, QPointF(canvas._pan), canvas.split_position()) == state
