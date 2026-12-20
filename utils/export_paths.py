@@ -23,6 +23,8 @@ def _rename_noreplace(source, destination):
         raise OSError(errno.ENOTSUP, 'Atomic no-replace rename is unavailable')
     if fn(*args) != 0:
         code = ctypes.get_errno()
+        if code == errno.EEXIST:
+            raise FileExistsError(code, os.strerror(code), destination)
         raise OSError(code, os.strerror(code), destination)
 
 
@@ -36,7 +38,18 @@ def publish_noreplace(staging, destination):
     except OSError as exc:
         if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EXDEV):
             raise
-        _rename_noreplace(staging, destination)
+        try:
+            _rename_noreplace(staging, destination)
+        except OSError as exc:
+            # Volumes such as exFAT/SMB may support neither hardlinks nor
+            # renamex_np RENAME_NO_REPLACE; publish plainly instead of
+            # discarding the completed export.
+            if exc.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL, errno.ENOSYS):
+                raise
+            if os.path.lexists(destination):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), destination) from exc
+            os.rename(staging, destination)
+            return True
         return True
     return False
 
