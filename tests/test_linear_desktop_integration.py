@@ -52,6 +52,46 @@ def test_linear_stack_load_is_atomic_and_checks_calibration(monkeypatch):
     assert calls == ['a.cr3', 'b.cr3']
 
 
+def test_linear_raw_mismatch_fields_names_each_differing_category():
+    from core.image_loader import (LINEAR_RAW_METADATA_FIELDS, linear_raw_mismatch_fields,
+                                   linear_raw_metadata_matches)
+    identity = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    assert LINEAR_RAW_METADATA_FIELDS == ('camera_make', 'camera_model', 'profile_tags', 'color_matrix', 'as_shot_neutral')
+    assert linear_raw_mismatch_fields(_metadata(), _metadata()) == ()
+    assert linear_raw_metadata_matches(_metadata(), _metadata(neutral=(0.5 + 1e-9, 1.0, 0.7)))
+    assert linear_raw_mismatch_fields(_metadata(model='Nikon'), _metadata()) == ('camera_model',)
+    assert linear_raw_mismatch_fields(
+        LinearDNGMetadata(identity, (0.5, 1.0, 0.7), 'Nikon', 'Camera'), _metadata()) == ('camera_make',)
+    assert linear_raw_mismatch_fields(
+        LinearDNGMetadata(identity, (0.5, 1.0, 0.7), 'Maker', 'Camera', ('adobe',)), _metadata()) == ('profile_tags',)
+    assert linear_raw_mismatch_fields(
+        LinearDNGMetadata(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.02)), (0.5, 1.0, 0.7), 'Maker', 'Camera'),
+        _metadata()) == ('color_matrix',)
+    assert linear_raw_mismatch_fields(_metadata(neutral=(0.5, 1.0, 0.8)), _metadata()) == ('as_shot_neutral',)
+    assert linear_raw_mismatch_fields(
+        _metadata(model='Sony', neutral=(0.5, 1.0, 0.8)),
+        LinearDNGMetadata(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.02)), (0.5, 1.0, 0.7), 'Nikon', 'Camera')) == (
+            'camera_make', 'camera_model', 'color_matrix', 'as_shot_neutral')
+
+
+def test_linear_stack_mismatch_message_and_diagnostics(monkeypatch):
+    from core import source_frames
+    from locales import trans
+
+    def inspect(path, scale, *, linear, header_only, should_cancel=None):
+        model = 'Camera' if path == 'a.cr3' else 'Different'
+        return [SimpleNamespace(linear_metadata=_metadata(model=model))]
+    monkeypatch.setattr(source_frames, 'scan_source', inspect)
+    loader = ImageStackLoader()
+    ok, message, frames, _ = loader.load_linear_raw_stack(['a.cr3', 'b.cr3'], thread_count=1)
+    assert not ok and frames == []
+    assert loader.last_load_outcome == 'linear_raw_mismatch'
+    assert loader.last_load_details == {'mismatch_fields': 'camera_model', 'matched_frames': 1,
+                                        'total_frames': 2, 'file_index': 1, 'file_ext': '.cr3'}
+    assert trans.t('linear_raw_mismatch') in message and 'b.cr3' in message
+    assert 'camera_model' in message and 'matched 1 of 2 frames' in message
+
+
 def test_linear_stack_cancel_does_not_replace_previous_stack(monkeypatch):
     from core import source_frames
     loader = ImageStackLoader()
