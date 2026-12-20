@@ -27,7 +27,9 @@
 #include "async_pipeline.hpp"
 #include "lanczos_warp.hpp"
 #include "openfocus_ab.hpp"
+#include "simd_dispatch.hpp"
 #include "thread_pool.hpp"
+#include "weber_avx2.hpp"
 
 // Keep multiply and add separately rounded like the reference kernels;
 // harmless where the build already passes -ffp-contract=off / /fp:strict.
@@ -118,17 +120,53 @@ float bilinear_value(const float* plane, int64_t sw, const BilinearAxis& ay, con
     return (bottom - top) * ay.f + top;
 }
 
+template <typename T>
+int64_t gray_row_avx2(const T* row, int64_t width, int64_t channels, float scale, float* out) {
+    if constexpr (std::is_same_v<T, uint8_t>) {
+        return gray_row_u8_avx2(row, width, channels, scale, out);
+    } else if constexpr (std::is_same_v<T, uint16_t>) {
+        return gray_row_u16_avx2(row, width, channels, scale, out);
+    } else {
+        return gray_row_f32_avx2(row, width, channels, scale, out);
+    }
+}
+
+template <typename T>
+int64_t fuse_row_avx2(const T* src, int64_t width, int64_t channels, float scale,
+                      const float* score, float* max_score, float* weight_sum,
+                      float* accum, bool first) {
+    if constexpr (std::is_same_v<T, uint8_t>) {
+        return fuse_row_u8_avx2(src, width, channels, scale, score, max_score, weight_sum, accum, first);
+    } else if constexpr (std::is_same_v<T, uint16_t>) {
+        return fuse_row_u16_avx2(src, width, channels, scale, score, max_score, weight_sum, accum, first);
+    } else {
+        return fuse_row_f32_avx2(src, width, channels, scale, score, max_score, weight_sum, accum, first);
+    }
+}
+
+template <typename T>
+int64_t finalize_row_avx2(const float* accum, const float* weight_sum, T* out,
+                          int64_t width, int64_t channels) {
+    if constexpr (std::is_same_v<T, uint8_t>) {
+        return finalize_row_u8_avx2(accum, weight_sum, out, width, channels);
+    } else {
+        return finalize_row_f32_avx2(accum, weight_sum, out, width, channels);
+    }
+}
+
 // _a_down2_f32: exact 2x2 box downsample with edge clamping.
 void down2(const std::vector<float>& src, int64_t sh, int64_t sw, std::vector<float>& dst,
            int64_t dh, int64_t dw, int num_threads) {
     const float* base = src.data();
     float* out_base = dst.data();
+    const bool use_avx2 = openfocus::simd::use_avx2() && dw >= 8 && sw >= 16;
     parallel_bands(dh, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
         for (int64_t ry = y0; ry < y1; ++ry) {
             const float* top = base + std::min(2 * ry, sh - 1) * sw;
             const float* bottom = base + std::min(2 * ry + 1, sh - 1) * sw;
             float* out = out_base + ry * dw;
-            for (int64_t rx = 0; rx < dw; ++rx) {
+            int64_t rx = use_avx2 ? down2_row_f32_avx2(top, bottom, sw, dw, out) : 0;
+            for (; rx < dw; ++rx) {
                 const int64_t x0 = std::min(2 * rx, sw - 1), x1 = std::min(2 * rx + 1, sw - 1);
                 out[rx] = (top[x0] + top[x1] + bottom[x0] + bottom[x1]) * 0.25f;
             }
@@ -161,19 +199,22 @@ void expand_rows(const std::vector<float>& src, int64_t sh, int64_t sw, std::vec
 template <typename T>
 void gray_rows(const T* src, int64_t channels, float scale, std::vector<float>& gray,
                int64_t height, int64_t width, int num_threads) {
+    const bool use_avx2 = openfocus::simd::use_avx2() && width >= 8 && (channels == 1 || channels == 3);
     parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
         for (int64_t y = y0; y < y1; ++y) {
             float* out = gray.data() + y * width;
             if (channels == 3) {
                 const T* row = src + y * width * 3;
-                for (int64_t x = 0; x < width; ++x) {
+                int64_t x = use_avx2 ? gray_row_avx2(row, width, 3, scale, out) : 0;
+                for (; x < width; ++x) {
                     out[static_cast<size_t>(x)] = ((static_cast<float>(row[3 * x]) * scale
                                                     + static_cast<float>(row[3 * x + 1]) * scale)
                                                     + static_cast<float>(row[3 * x + 2]) * scale) * kThird;
                 }
             } else {
                 const T* row = src + y * width;
-                for (int64_t x = 0; x < width; ++x) {
+                int64_t x = use_avx2 ? gray_row_avx2(row, width, 1, scale, out) : 0;
+                for (; x < width; ++x) {
                     out[static_cast<size_t>(x)] = static_cast<float>(row[x]) * scale;
                 }
             }
@@ -189,6 +230,8 @@ void gray_and_down2_rows(const T* src, int64_t channels, float scale,
                          int64_t height, int64_t width, int64_t rh0, int64_t rw0,
                          int num_threads) {
     const int64_t row_len = width * channels;
+    const bool use_gray_avx2 = openfocus::simd::use_avx2() && width >= 8 && (channels == 1 || channels == 3);
+    const bool use_down_avx2 = openfocus::simd::use_avx2() && rw0 >= 8 && width >= 16;
     parallel_bands(rh0, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
         for (int64_t ry = y0; ry < y1; ++ry) {
             const int64_t y = 2 * ry;
@@ -197,14 +240,16 @@ void gray_and_down2_rows(const T* src, int64_t channels, float scale,
                 float* out = current.data() + yy * width;
                 if (channels == 3) {
                     const T* row = src + yy * row_len;
-                    for (int64_t x = 0; x < width; ++x) {
+                    int64_t x = use_gray_avx2 ? gray_row_avx2(row, width, 3, scale, out) : 0;
+                    for (; x < width; ++x) {
                         out[static_cast<size_t>(x)] = ((static_cast<float>(row[3 * x]) * scale
                                                         + static_cast<float>(row[3 * x + 1]) * scale)
                                                         + static_cast<float>(row[3 * x + 2]) * scale) * kThird;
                     }
                 } else {
                     const T* row = src + yy * width;
-                    for (int64_t x = 0; x < width; ++x) {
+                    int64_t x = use_gray_avx2 ? gray_row_avx2(row, width, 1, scale, out) : 0;
+                    for (; x < width; ++x) {
                         out[static_cast<size_t>(x)] = static_cast<float>(row[x]) * scale;
                     }
                 }
@@ -212,7 +257,8 @@ void gray_and_down2_rows(const T* src, int64_t channels, float scale,
             const float* top = current.data() + std::min(y, height - 1) * width;
             const float* bottom = current.data() + std::min(y1_row, height - 1) * width;
             float* out = level1.data() + ry * rw0;
-            for (int64_t rx = 0; rx < rw0; ++rx) {
+            int64_t rx = use_down_avx2 ? down2_row_f32_avx2(top, bottom, width, rw0, out) : 0;
+            for (; rx < rw0; ++rx) {
                 const int64_t x0 = std::min(2 * rx, width - 1);
                 const int64_t x1 = std::min(2 * rx + 1, width - 1);
                 out[rx] = (top[x0] + top[x1] + bottom[x0] + bottom[x1]) * 0.25f;
@@ -227,10 +273,18 @@ template <typename T>
 void fuse_rows(const T* src, int64_t channels, float scale, const std::vector<float>& score,
                float* max_score, float* weight_sum, float* accum, int64_t height, int64_t width,
                bool first, int num_threads) {
+    const bool use_avx2 = openfocus::simd::use_avx2() && width >= 8 && (channels == 1 || channels == 3);
     parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
         for (int64_t y = y0; y < y1; ++y) {
-            for (int64_t x = 0; x < width; ++x) {
-                const int64_t p = y * width + x;
+            const int64_t row_p = y * width;
+            int64_t x = 0;
+            if (use_avx2) {
+                x = fuse_row_avx2(src + row_p * channels, width, channels, scale,
+                                  score.data() + row_p, max_score + row_p,
+                                  weight_sum + row_p, accum + row_p * channels, first);
+            }
+            for (; x < width; ++x) {
+                const int64_t p = row_p + x;
                 const float sc = fmaxf(score[static_cast<size_t>(p)], kScoreFloor);
                 float* acc = accum + p * channels;
                 if (first) {
@@ -275,10 +329,17 @@ void fuse_rows(const T* src, int64_t channels, float scale, const std::vector<fl
 template <typename T>
 void finalize_rows(const float* accum, const float* weight_sum, T* out, int64_t channels,
                    int64_t height, int64_t width, int num_threads) {
+    const bool use_avx2 = openfocus::simd::use_avx2() && width >= 8 && (channels == 1 || channels == 3);
     parallel_bands(height, kRowBand, num_threads, [&](int64_t y0, int64_t y1) {
         for (int64_t y = y0; y < y1; ++y) {
-            for (int64_t x = 0; x < width; ++x) {
-                const int64_t p = y * width + x;
+            const int64_t row_p = y * width;
+            int64_t x = 0;
+            if (use_avx2) {
+                x = finalize_row_avx2(accum + row_p * channels, weight_sum + row_p,
+                                      out + row_p * channels, width, channels);
+            }
+            for (; x < width; ++x) {
+                const int64_t p = row_p + x;
                 const float denom = fmaxf(weight_sum[p], kWeightFloor);
                 for (int64_t c = 0; c < channels; ++c) {
                     const float val = accum[p * channels + c] / denom;
