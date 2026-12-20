@@ -4,7 +4,8 @@ from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLabel
 from locales import trans
 from ui._qt_builders import make_group, make_hbox, make_vbox, set_confirmation_button_order
 from ui.context_help import register_help_target
-from utils.design_tokens import FONT, SPACE, UI_FONT_RANGE, WEIGHT, ui_font_sizes
+from ui.styles import font_preview_qss
+from utils.design_tokens import FONT, SPACE, UI_FONT_RANGE
 from widgets.stepper import StepperSpinBox
 
 
@@ -55,6 +56,9 @@ class FontSizeDialog(QDialog):
         group, layout = make_group(trans.t(title), spacing=SPACE['sm'])
         heading, body = QLabel(trans.t('group_fusion')), QLabel(trans.t('depth_source_current'))
         caption, size = QLabel(trans.t('depth_tab_map')), QLabel()
+        heading.setProperty('fontPreview', 'title')
+        body.setProperty('fontPreview', 'body')
+        caption.setProperty('fontPreview', 'caption')
         caption.setObjectName('mutedLabel')
         size.setObjectName('mutedLabel')
         for label in (size, heading, body, caption):
@@ -66,8 +70,6 @@ class FontSizeDialog(QDialog):
     @staticmethod
     def _update_samples(samples, points):
         heading, body, caption, size = samples
-        sizes = ui_font_sizes(points)
-        heading.setStyleSheet(f"font-size: {sizes['title']}pt; font-weight: {WEIGHT['semibold']};")
-        body.setStyleSheet(f"font-size: {sizes['body']}pt;")
-        caption.setStyleSheet(f"font-size: {sizes['caption']}pt;")
+        for label, role in ((heading, 'title'), (body, 'body'), (caption, 'caption')):
+            label.setStyleSheet(font_preview_qss(role, points))
         size.setText(f'{points} pt')
