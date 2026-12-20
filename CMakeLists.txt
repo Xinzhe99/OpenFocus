@@ -5,24 +5,11 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
+option(OPENFOCUS_BUILD_PYTHON "Build the _openfocus_native Python extension" ON)
 
-execute_process(
-  COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
-  OUTPUT_STRIP_TRAILING_WHITESPACE
-  OUTPUT_VARIABLE nanobind_ROOT
-  RESULT_VARIABLE _nanobind_cmake_res
-)
-if(NOT _nanobind_cmake_res EQUAL 0)
-  message(FATAL_ERROR "Failed to locate nanobind CMake directory via ${Python_EXECUTABLE}")
-endif()
-
-find_package(nanobind CONFIG REQUIRED)
-
-nanobind_add_module(
-  _openfocus_native
-  NB_STATIC
-  cpp/module.cpp
+add_library(
+  openfocus_core
+  STATIC
   cpp/background_area.cpp
   cpp/bayer_ahd.cpp
   cpp/bayer_ahd_avx2.cpp
@@ -36,26 +23,54 @@ nanobind_add_module(
   cpp/raw_kernels.cpp
   cpp/sensor_cleanup.cpp
   cpp/misc_kernels.cpp
-  cpp/dtcwt_kernels.cpp
-  cpp/gfg_kernels.cpp
-  cpp/gff_kernels.cpp
-  cpp/io_kernels.cpp
-  cpp/live_preview_kernels.cpp
-  cpp/openfocus_a_weber.cpp
-  cpp/fused_saliency_simd.cpp
   cpp/simd_avx2.cpp
   cpp/simd_avx512.cpp
   cpp/simd_neon.cpp
 )
 
-target_include_directories(_openfocus_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/cpp")
+set_target_properties(openfocus_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(openfocus_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/cpp")
 
 # The SIMD implementation files keep their own AVX2/AVX-512 symbol names; every
 # other translation unit dispatches to them through simd_dispatch.hpp.
 set_property(SOURCE cpp/simd_avx2.cpp cpp/simd_avx512.cpp cpp/simd_neon.cpp APPEND PROPERTY COMPILE_DEFINITIONS OPENFOCUS_SIMD_IMPL_TU)
 
+if(OPENFOCUS_BUILD_PYTHON)
+  find_package(Python 3.10 COMPONENTS Interpreter Development.Module REQUIRED)
+
+  execute_process(
+    COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    OUTPUT_VARIABLE nanobind_ROOT
+    RESULT_VARIABLE _nanobind_cmake_res
+  )
+  if(NOT _nanobind_cmake_res EQUAL 0)
+    message(FATAL_ERROR "Failed to locate nanobind CMake directory via ${Python_EXECUTABLE}")
+  endif()
+
+  find_package(nanobind CONFIG REQUIRED)
+
+  nanobind_add_module(
+    _openfocus_native
+    NB_STATIC
+    cpp/module.cpp
+    cpp/dtcwt_kernels.cpp
+    cpp/gfg_kernels.cpp
+    cpp/gff_kernels.cpp
+    cpp/io_kernels.cpp
+    cpp/live_preview_kernels.cpp
+    cpp/openfocus_a_weber.cpp
+    cpp/fused_saliency_simd.cpp
+  )
+
+  target_link_libraries(_openfocus_native PRIVATE openfocus_core)
+endif()
+
 if(MSVC)
-  target_compile_options(_openfocus_native PRIVATE /O2 /fp:precise /EHsc)
+  target_compile_options(openfocus_core PRIVATE /O2 /fp:precise /EHsc)
+  if(OPENFOCUS_BUILD_PYTHON)
+    target_compile_options(_openfocus_native PRIVATE /O2 /fp:precise /EHsc)
+  endif()
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/pipeline_ring.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
   else()
@@ -83,7 +98,10 @@ if(MSVC)
     set_property(SOURCE cpp/simd_neon.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
   endif()
 else()
-  target_compile_options(_openfocus_native PRIVATE -O3 -fno-fast-math)
+  target_compile_options(openfocus_core PRIVATE -O3 -fno-fast-math)
+  if(OPENFOCUS_BUILD_PYTHON)
+    target_compile_options(_openfocus_native PRIVATE -O3 -fno-fast-math)
+  endif()
   set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/fused_saliency_simd.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   # Select A background blending and resampling round multiplication and addition separately.
   set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/pipeline_ring.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/simd_neon.cpp cpp/openfocus_a_weber.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
@@ -100,31 +118,45 @@ endif()
 # sections and fold identical code. nanobind's NB_MODULE exports PyInit with
 # default visibility, so hidden visibility stays safe for the loader.
 if(MSVC)
-  target_link_options(_openfocus_native PRIVATE /OPT:REF /OPT:ICF)
+  if(OPENFOCUS_BUILD_PYTHON)
+    target_link_options(_openfocus_native PRIVATE /OPT:REF /OPT:ICF)
+  endif()
 elseif(APPLE)
-  target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden)
-  target_link_options(_openfocus_native PRIVATE -Wl,-dead_strip)
+  target_compile_options(openfocus_core PRIVATE -fvisibility=hidden)
+  if(OPENFOCUS_BUILD_PYTHON)
+    target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden)
+    target_link_options(_openfocus_native PRIVATE -Wl,-dead_strip)
+  endif()
 elseif(UNIX AND NOT MINGW)
-  target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
-  target_link_options(_openfocus_native PRIVATE -Wl,--gc-sections)
+  target_compile_options(openfocus_core PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
+  if(OPENFOCUS_BUILD_PYTHON)
+    target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
+    target_link_options(_openfocus_native PRIVATE -Wl,--gc-sections)
+  endif()
 endif()
 
 if(MINGW)
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     # Older CPython headers select the 32-bit object layout under MinGW.
-    target_compile_definitions(nanobind-static PUBLIC "MS_WIN64=")
+    if(OPENFOCUS_BUILD_PYTHON)
+      target_compile_definitions(nanobind-static PUBLIC "MS_WIN64=")
+    endif()
   endif()
-  target_link_options(
-    _openfocus_native
-    PRIVATE
-    -static
-    -static-libgcc
-    -static-libstdc++
-  )
+  if(OPENFOCUS_BUILD_PYTHON)
+    target_link_options(
+      _openfocus_native
+      PRIVATE
+      -static
+      -static-libgcc
+      -static-libstdc++
+    )
+  endif()
 endif()
 
-install(TARGETS _openfocus_native LIBRARY DESTINATION core)
+if(OPENFOCUS_BUILD_PYTHON)
+  install(TARGETS _openfocus_native LIBRARY DESTINATION core)
 
-if(SKBUILD)
-  install(FILES constants.py build_identity.py DESTINATION .)
+  if(SKBUILD)
+    install(FILES constants.py build_identity.py DESTINATION .)
+  endif()
 endif()
