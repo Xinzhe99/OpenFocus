@@ -153,7 +153,7 @@ def _prepare_raw_prefetch_sources(frames, should_cancel, *, image_shape: Tuple[i
     if not allow_pool:
         depth, omp_single = 1, (2 if (h * w >= 30_000_000 and use_gpu) else 3 if use_gpu else 4)
     else:
-        max_depth = min(2 if (h * w >= 30_000_000 and use_gpu) else 3, max(1, int(requested_thread_count))) if requested_thread_count is not None else (2 if (h * w >= 30_000_000 and use_gpu) else 3)
+        max_depth = min(2 if (h * w >= 30_000_000 and use_gpu) else 3, max(1, int(requested_thread_count))) if requested_thread_count else (2 if (h * w >= 30_000_000 and use_gpu) else 3)
         budget, snapshot = _memory_budget_bytes(), policy.probe_memory()
         slot_cost = max(per_slot + decode_workspace, 64 * 1024 * 1024)
         depth = min(max_depth, len(targets), max(1, max(0, budget - min(512 * 1024 * 1024, budget // 4)) // slot_cost), max(1, policy.available_decode_budget(snapshot) // slot_cost))
