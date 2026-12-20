@@ -531,9 +531,7 @@ def test_native_fusion_under_compiler_startup_budget():
         )
 
         from core.multi_focus_fusion import MultiFocusFusion
-        from fusion_methods._depth_warmup import depth_cache_revision
         from fusion_methods._openfocus_axes import half_gray_axes
-        assert depth_cache_revision() is None
         rng = np.random.default_rng(99)
         frames = [rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8) for _ in range(3)]
         assert half_gray_axes(65, 67)[1].indices.shape == (33, 8)

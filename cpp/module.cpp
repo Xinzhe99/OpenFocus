@@ -867,6 +867,26 @@ void of_b_active_sources_parallel_py(
         depth.data(), depth.stride(0), h, w, step, active.data(), count, t_ptr, tile_size, num_threads);
 }
 
+void of_b_active_row_spans_py(
+    ConstU16_2D depth,
+    int64_t step,
+    nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> row_min,
+    nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> row_max,
+    int64_t count,
+    int num_threads
+) {
+    if (depth.stride(1) != 1) throw std::invalid_argument("depth must have unit x-stride");
+    if (count < 0 || static_cast<int64_t>(row_min.shape(0)) < count
+        || static_cast<int64_t>(row_max.shape(0)) < count) {
+        throw std::invalid_argument("row_min and row_max must hold at least count entries");
+    }
+    const int64_t h = static_cast<int64_t>(depth.shape(0));
+    const int64_t w = static_cast<int64_t>(depth.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_b_active_row_spans_cpp(
+        depth.data(), depth.stride(0), h, w, step, row_min.data(), row_max.data(), count, num_threads);
+}
+
 void of_b_merge_frame_parallel_py(
     AnyCpuArray accumulator,
     ConstAnyCpuArray image,
@@ -3546,6 +3566,9 @@ NB_MODULE(_openfocus_native, m) {
     m.def("of_b_active_sources_parallel", &of_b_active_sources_parallel_py,
           nb::arg("depth"), nb::arg("step"), nb::arg("active"),
           nb::arg("tiles").none(), nb::arg("tile_size"), nb::arg("num_threads") = 1);
+    m.def("of_b_active_row_spans", &of_b_active_row_spans_py,
+          nb::arg("depth"), nb::arg("step"), nb::arg("row_min"),
+          nb::arg("row_max"), nb::arg("count"), nb::arg("num_threads") = 1);
     m.def("of_b_merge_frame_parallel", &of_b_merge_frame_parallel_py,
           nb::arg("accumulator"), nb::arg("image"), nb::arg("depth"),
           nb::arg("index"), nb::arg("step"), nb::arg("scale"), nb::arg("first"),

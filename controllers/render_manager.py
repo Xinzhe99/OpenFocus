@@ -1118,9 +1118,6 @@ class RenderManager:
             return "busy"
         self._render_pending = True
         try:
-            stop_warmup = getattr(self.window, "_cancel_depth_warmup", None)
-            if stop_warmup is not None:
-                stop_warmup()
             self._start_render_inner(
                 force_algorithm, interactive=interactive, confirmed=confirmed, preview=preview, roi_choice=roi_choice,
                 storage_assessment=_storage_assessment, cpu_confirmed=_cpu_confirmed,

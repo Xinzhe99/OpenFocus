@@ -6867,6 +6867,21 @@ namespace {
 
 constexpr int kStripBands = 4;
 constexpr int kStripColumns = 256;
+constexpr int kStripPlaneFloats = kStripColumns * 8;
+
+struct LanczosStripScratch {
+    std::vector<float> raw;
+
+    float* aligned() {
+        const size_t need = static_cast<size_t>(kStripBands) * 3 * kStripPlaneFloats + 8;
+        if (raw.size() < need) {
+            raw.resize(need);
+        }
+        uintptr_t addr = reinterpret_cast<uintptr_t>(raw.data());
+        addr = (addr + 31u) & ~uintptr_t{31};
+        return reinterpret_cast<float*>(addr);
+    }
+};
 
 inline void lanczos_strip_group(const uint16_t* s, int64_t sstep, float* c0, float* c1, float* c2) {
     __m256 a[8], b[8], c[8];
@@ -6943,7 +6958,7 @@ bool lanczos4_strips_c3_u16_impl(const uint16_t* src, int64_t sstep, const int16
         g2 = swap_rb ? gain[0] : gain[2];
     }
     int band_sy[kStripBands], band_lo[kStripBands], band_hi[kStripBands], bands = 0;
-    alignas(32) static thread_local int8_t pixel_band[1024];
+    alignas(32) int8_t pixel_band[1024];
     for (int i = 0; i < n; ++i) {
         const int x1 = idx[i];
         const int sy = xy[2 * x1 + 1] - 3, sx = xy[2 * x1] - 3;
@@ -6962,14 +6977,18 @@ bool lanczos4_strips_c3_u16_impl(const uint16_t* src, int64_t sstep, const int16
     for (int b = 0; b < bands; ++b) {
         if (band_hi[b] - band_lo[b] > kStripColumns) return false;
     }
-    alignas(32) static thread_local float strip[kStripBands][3][kStripColumns * 8];
+    float* strip = thread_scratch<LanczosStripScratch>().aligned();
+    auto strip_plane = [strip](int b, int ch) -> float* {
+        return strip + static_cast<size_t>(b * 3 + ch) * kStripPlaneFloats;
+    };
     for (int b = 0; b < bands; ++b) {
         const int lo = band_lo[b], width = band_hi[b] - band_lo[b];
         const uint16_t* row0 = src + static_cast<int64_t>(band_sy[b]) * sstep;
         for (int g = 0; g < width; g += 8) {
             const int c = std::min(g, width - 8);
             lanczos_strip_group(row0 + static_cast<int64_t>(lo + c) * 3, sstep,
-                                strip[b][0] + c * 8, strip[b][1] + c * 8, strip[b][2] + c * 8);
+                                strip_plane(b, 0) + c * 8, strip_plane(b, 1) + c * 8,
+                                strip_plane(b, 2) + c * 8);
         }
     }
     for (int i0 = 0; i0 < n; i0 += 8) {
@@ -6983,9 +7002,9 @@ bool lanczos4_strips_c3_u16_impl(const uint16_t* src, int64_t sstep, const int16
             const int i = i0 + j, x1 = idx[i], b = pixel_band[i];
             const int off = (xy[2 * x1] - 3 - band_lo[b]) * 8;
             const float* wt = wtab_t + static_cast<size_t>(phase[x1]) * 64;
-            q0[j] = lanczos_strip_row_sums(strip[b][0] + off, wt);
-            q1[j] = lanczos_strip_row_sums(strip[b][1] + off, wt);
-            q2[j] = lanczos_strip_row_sums(strip[b][2] + off, wt);
+            q0[j] = lanczos_strip_row_sums(strip_plane(b, 0) + off, wt);
+            q1[j] = lanczos_strip_row_sums(strip_plane(b, 1) + off, wt);
+            q2[j] = lanczos_strip_row_sums(strip_plane(b, 2) + off, wt);
         }
         alignas(32) int32_t v0[8], v1[8], v2[8];
         _mm256_store_si256(reinterpret_cast<__m256i*>(v0), lanczos_finish8<HasGain, NormalizeGain>(q0, g0));

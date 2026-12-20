@@ -20,14 +20,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from core.algorithms import get_fusion
+from core.algorithms import classical_opencl_fusion_ids, device_epilogue_fusion_ids, get_fusion
 
 BACKEND_CLASSICAL_CPU = 'classical_cpu'
 BACKEND_CLASSICAL_OPENCL = 'classical_opencl'
 BACKEND_NEURAL = 'neural'
 
-CLASSICAL_OPENCL_ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'gfgfgf', 'dct', 'dtcwt')
-OPENFOCUS_EPILOGUE_ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c')
+CLASSICAL_OPENCL_ALGORITHMS = classical_opencl_fusion_ids()
+OPENFOCUS_EPILOGUE_ALGORITHMS = device_epilogue_fusion_ids()
 
 
 @dataclass(frozen=True, slots=True)

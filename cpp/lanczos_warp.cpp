@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "simd_dispatch.hpp"
+#include "thread_scratch.hpp"
 
 // Every product and sum here must round separately, as in OpenCV's scalar
 // remap: this file is built with floating-point contraction off.
@@ -25,6 +26,10 @@ namespace {
 
 constexpr int kInterBits = 5;
 constexpr int kTabSize = 1 << kInterBits;
+
+struct LanczosWtabScratch {
+    std::vector<float> data;
+};
 
 inline int round_to_int(double v) { return static_cast<int>(std::nearbyint(v)); }
 
@@ -181,9 +186,9 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
     const float* wtab_t_data = nullptr;
     if constexpr (std::is_same_v<Pixel, uint16_t>) {
         if (simd) {
-            // Reuse the per-thread transposed table so warp calls in a ring
-            // producer never allocate on the frame hot path.
-            static thread_local std::vector<float> wtab_t;
+            // Reuse per-thread heap scratch managed via FLS on MinGW so short-lived
+            // ring producer threads never hit MinGW emulated-TLS teardown corruption.
+            auto& wtab_t = thread_scratch<LanczosWtabScratch>().data;
             const size_t table_size = static_cast<size_t>(kTabSize) * kTabSize * 64;
             if (wtab_t.size() != table_size) {
                 wtab_t.resize(table_size);

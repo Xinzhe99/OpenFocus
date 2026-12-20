@@ -10,7 +10,7 @@ import numpy as np
 from core.frame_storage import (
     capture_scratch, create_frame, create_transient_frame, frame_region, run_with_scratch, store_frame,
 )
-from fusion_methods._cpu_common import check_cancel, normalized_pixels, resolve_uncached, try_gpu_fuse
+from fusion_methods._cpu_common import check_cancel, monotonic_progress, normalized_pixels, resolve_uncached, try_gpu_fuse
 from fusion_methods._dtcwt_kernels import _magnitude_scratch
 from fusion_methods.dct import _ensure_color_image
 from utils.image_utils import fuse_output_dtype
@@ -38,23 +38,6 @@ def _focus_activity(highpass):
     absolute = _magnitude_scratch(highpass.size, highpass.real.dtype).reshape(highpass.shape)
     np.abs(highpass, out=absolute)
     return absolute.sum(axis=2).astype(np.float32, copy=False)
-
-
-class _MonotonicProgress:
-    def __init__(self, callback):
-        self._cb, self._best_frac, self._best_done = callback, -1.0, 0
-
-    def __call__(self, done, total):
-        if self._cb is None:
-            return
-        total = max(1, int(total))
-        done = max(0, min(int(done), total))
-        frac = float(done) / float(total)
-        if frac < self._best_frac:
-            return
-        done = max(done, self._best_done)
-        self._best_frac, self._best_done = frac, done
-        self._cb(done, total)
 
 
 def pyramid_shape_envelope(height: int, width: int, nlevels: int) -> tuple:
@@ -145,8 +128,7 @@ def _iter_forward(transform, planes, nlevels, workers=None, should_cancel=None, 
 def _dtcwt_impl(input_source, img_resize, N, use_gpu, thread_count=None,
                 should_cancel=None, execution_plan=None, progress_callback=None, device_callback=None,
                 device_ingest=None, device_epilogue=None):
-    progress = (progress_callback if isinstance(progress_callback, _MonotonicProgress)
-                else (_MonotonicProgress(progress_callback) if progress_callback is not None else None))
+    progress = monotonic_progress(progress_callback)
     if execution_plan is not None:
         check_cancel(should_cancel)
         return _dtcwt_impl_planned(_load_images(input_source, img_resize, should_cancel), N, thread_count,

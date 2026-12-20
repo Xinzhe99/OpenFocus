@@ -73,9 +73,6 @@ if __name__ == "__main__":
         sys.exit(0)
     import multiprocessing
     multiprocessing.freeze_support()
-    if sys.argv[1:] == ['--prepare-depth-cache']:
-        from fusion_methods._depth_warmup import warm_depth_cache
-        sys.exit(0 if warm_depth_cache() else 1)
     if sys.platform == "win32" and "--shell-server" in sys.argv[1:]:
         from core.windows_shell import run_drop_target
         try:
@@ -1358,51 +1355,6 @@ class OpenFocus(QMainWindow):
     def _configure_fusion_method_availability(self) -> None:
         self._stackmff_available = bool(_resolve_lazy('is_ai_fusion_available')())
         self.refresh_method_availability()
-
-    def _schedule_depth_warmup(self) -> None:
-        from PyQt6.QtCore import QProcess
-        from fusion_methods._depth_warmup import depth_cache_revision
-
-        revision, key = depth_cache_revision(), 'runtime/depth_cache_revision'
-        if revision is None or get_settings().value(key) == revision:
-            return
-        process = self._depth_warmup = QProcess(self)
-        process.setStandardOutputFile(QProcess.nullDevice())
-        process.setStandardErrorFile(QProcess.nullDevice())
-        timer = self._depth_warmup_timer = QTimer(self)
-        timer.setInterval(500)
-        idle_ticks = 0
-
-        def tick():
-            nonlocal idle_ticks
-            busy = (getattr(self, '_shutting_down', False) or self._has_work_in_flight()
-                    or self._close_confirmation_active or QApplication.activeModalWidget() is not None)
-            if process.state() != QProcess.ProcessState.NotRunning:
-                if busy:
-                    self._cancel_depth_warmup()
-            elif busy:
-                idle_ticks = 0
-            else:
-                idle_ticks += 1
-                if idle_ticks == 5:
-                    args = [] if getattr(sys, 'frozen', False) else [os.path.abspath(__file__)]
-                    process.start(sys.executable, [*args, '--prepare-depth-cache'])
-
-        def finished(code, status):
-            timer.stop()
-            if status == QProcess.ExitStatus.NormalExit and code == 0:
-                get_settings().setValue(key, revision)
-
-        process.finished.connect(finished)
-        process.errorOccurred.connect(lambda _: timer.stop())
-        timer.timeout.connect(tick)
-        timer.start()
-
-    def _cancel_depth_warmup(self) -> None:
-        if (process := getattr(self, '_depth_warmup', None)) is not None:
-            self._depth_warmup_timer.stop()
-            if process.state() != process.ProcessState.NotRunning:
-                process.kill()
 
     def _probe_device_kind_async(self, *, include_neural=True) -> None:
         if getattr(self, "_shutting_down", False):
@@ -5052,7 +5004,6 @@ class OpenFocus(QMainWindow):
                 render_queue.pause()
             if queue_store is not None:
                 queue_store.retry_save()
-            self._cancel_depth_warmup()
             self.render_manager.cancel_pending_start()
 
         timer = getattr(self, '_shutdown_timer', None)
@@ -5609,7 +5560,6 @@ if __name__ == "__main__":
         app.queue_import(_shell_paths, explorer=True, request_path=_shell_request)
 
     window.show()
-    window._schedule_depth_warmup()
     QTimer.singleShot(0, window._client_governance.start)
     QTimer.singleShot(0, window.accelerator_banner.open_settings if _ai_runtime_flag else window.accelerator_banner.check_at_startup)
     try:
