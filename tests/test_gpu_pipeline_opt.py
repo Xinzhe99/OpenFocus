@@ -607,7 +607,7 @@ def test_openfocus_low_ram_retry_releases_source_cache_before_rejecting(monkeypa
     rng = np.random.default_rng(43)
     frames = [rng.integers(0, 256, (64, 64, 3), dtype=np.uint8) for _ in range(4)]
     roomy = _snap(6 * _GIB, 8 * _GIB, cores=4, threads=8)
-    squeezed = replace(roomy, available_ram=_reserve(roomy.total_ram))
+    squeezed = replace(roomy, commit_headroom=0)
     assert squeezed.ram_known and resource_policy.ram_ceiling(squeezed) == 0
     pressure, released = [], []
     clear = source_frames.SOURCE_CACHE.clear
@@ -659,12 +659,16 @@ def test_ecc_plan_fallbacks(monkeypatch):
     cpu_only = registration._plan_deferred_ecc(frames, 1024, False, "balanced", None, None)
     assert cpu_only.accelerate_ecc is False and gpu.prepare_bytes > cpu_only.prepare_bytes
     min_cpu = 2 * 6 * (576 * 1024) + max(cpu_only.prepare_bytes, cpu_only.solve_bytes)
-    tight_snap = replace(native_snap, available_ram=_reserve(native_snap.total_ram) + min_cpu + 4 * _MIB)
+    # The issue-808 clamp keeps the free-RAM reserve at half of 1.5 GiB + min_cpu, so the
+    # commit headroom pins the ceiling at min_cpu + 4 MiB like the old reserve-minus did.
+    tight_snap = replace(native_snap, available_ram=_reserve(native_snap.total_ram) + min_cpu + 4 * _MIB,
+                         commit_headroom=min_cpu + 4 * _MIB)
     monkeypatch.setattr(resource_policy, "probe_resources", lambda *a, **kw: tight_snap)
     assert registration._plan_deferred_ecc(frames, 1024, True, "balanced", None, None).accelerate_ecc is False
 
     frame = np.zeros((576, 1024, 3), np.uint8)
-    monkeypatch.setattr(resource_policy, "probe_resources", lambda: _snap(_GIB + 48 * _MIB, 4 * _GIB))
+    monkeypatch.setattr(resource_policy, "probe_resources",
+                        lambda: _snap(_GIB + 48 * _MIB, 4 * _GIB, commit_headroom=48 * _MIB))
     monkeypatch.setattr(registration, "_load_ecc_native", lambda: object())
     with pytest.raises(resource_policy.ResourceLimitError):
         registration._plan_deferred_ecc([frame, frame], 1024, False, "balanced", None, None)
@@ -771,9 +775,9 @@ def test_adaptive_frame_ram_budget_and_source_cache_trimming(monkeypatch):
     for idx in range(2):
         cache.put(("frame", idx), np.empty((40, 1024, 1024), dtype=np.uint8))
     assert cache.bytes == 80 * _MIB
-    low_snap = _snap(1500 * _MIB, 8 * _GIB, 4, 8)
+    low_snap = _snap(600 * _MIB, 8 * _GIB, 4, 8)
     assert cache.adapt_to_memory(low_snap) == 64 * _MIB and cache.max_bytes == 64 * _MIB and cache.bytes <= 64 * _MIB
-    assert cache.adapt_to_memory(replace(low_snap, available_ram=_MIB)) == 0 and cache.bytes == 0
+    assert cache.adapt_to_memory(replace(low_snap, commit_headroom=0)) == 0 and cache.bytes == 0
     assert cache.adapt_to_memory(snap_64g) == _GIB and cache.max_bytes == _GIB
     assert FrameCache(0).adapt_to_memory(snap_64g) == 0
     cache.max_bytes = 128 * _MIB
@@ -789,7 +793,7 @@ def test_openfocus_alignment_low_ram_spill_and_cache_release(monkeypatch, tmp_pa
     params = {"max_shift_ratio": 0.01, "magnification": 0.0}
     expected = openfocus_alignment.estimate_alignment_plan(sources, **params)
     monkeypatch.setattr(resource_policy, "FRAME_RAM_BUDGET_BYTES", 1 * _MIB)
-    tight_snap = _snap(_reserve(16 * _GIB) + 40 * _MIB, 16 * _GIB)
+    tight_snap = _snap(_reserve(16 * _GIB) + 40 * _MIB, 16 * _GIB, commit_headroom=40 * _MIB)
     monkeypatch.setattr(resource_policy, "probe_resources", lambda kind="CPU": tight_snap)
     monkeypatch.setattr(resource_policy, "probe_memory", lambda: tight_snap)
 
@@ -820,7 +824,7 @@ def test_openfocus_alignment_low_ram_spill_and_cache_release(monkeypatch, tmp_pa
     assert not estimate_render_memory([frame_12k] * 100, "openfocus_b", {}, register=True, alignment="openfocus").ram_short
 
     # Cache release retry before rejecting low RAM
-    squeezed = replace(snap_ok, available_ram=_reserve(snap_ok.total_ram))
+    squeezed = replace(snap_ok, commit_headroom=0)
     released, events = [], []
     clear = source_frames.SOURCE_CACHE.clear
     monkeypatch.setattr(source_frames.SOURCE_CACHE, "clear", lambda: (released.append(True), clear()))

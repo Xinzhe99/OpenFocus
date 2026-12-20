@@ -177,17 +177,26 @@ def fuse_tiled_stackmffv4_sparse(self, imgs, img_dir, height, width, channels, b
                 output_bytes=remaining_output, resident_output_bytes=resident_output, streamed_crops=False,
                 estimate_device=estimate_linear_device_bytes, preference=self.resource_preference,
                 user_threads=thread_count)
-        apply_inference_budget(tile_plan, retry_block=(
-            max(minimum, (planned_block * 3 // 4 // ATTENTION_PAD_ALIGN) * ATTENTION_PAD_ALIGN)
-            if planned_block > minimum else None))
         overlap = _planned_tile_overlap(overlap, requested_block, planned_block)
         block_size, _, tile_coords = _ai_effective_tiling(sparse_count, planned_block, height, width, overlap,
                                                          self.ai_batch_size, 1)
         overlap = _effective_tile_overlap(overlap, block_size)
-        active_list = select_tile_active_frames(imgs, tile_coords, model_path, self.use_gpu, mode, should_cancel,
-                                                thread_count, resource_preference)
+        try:
+            active_list = select_tile_active_frames(imgs, tile_coords, model_path, self.use_gpu, mode, should_cancel,
+                                                    thread_count, resource_preference)
+        except (NeuralTileMemoryError, policy.ResourceLimitError):
+            # The preview gate plans and admits its own full-stack budget at preview
+            # resolution; on a tight machine that admission can refuse the whole preview
+            # (issue 809), which is the sparse path being unviable, not a failed tile.
+            start_inference_job()
+            return _fallback()
         if active_list is None:
             return _fallback()
+        # Apply the tile budget only after the gate: select_tile_active_frames re-plans and
+        # re-applies its own budget for the preview forward inside the gate.
+        apply_inference_budget(tile_plan, retry_block=(
+            max(minimum, (planned_block * 3 // 4 // ATTENTION_PAD_ALIGN) * ATTENTION_PAD_ALIGN)
+            if planned_block > minimum else None))
 
         normalize_stack = any(f.dtype == np.uint16 for f in imgs)
         runner = resolve_runner(self.descriptor.runner)
