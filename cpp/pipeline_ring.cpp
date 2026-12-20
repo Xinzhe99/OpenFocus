@@ -23,6 +23,7 @@
 #endif
 
 #include "lanczos_warp.hpp"
+#include "thread_pool.hpp"
 
 namespace openfocus {
 namespace {
@@ -62,40 +63,59 @@ bool host_is_big_endian() noexcept {
 }
 
 void swap_tiff_channels_inplace(uint8_t* dst, size_t expected_bytes, int itemsize,
-                                bool swap_bytes, bool swap_rb) {
+                                bool swap_bytes, bool swap_rb, int warp_threads) {
+    const int threads = warp_threads > 0 ? warp_threads : 1;
+    const bool parallel = threads > 1 && expected_bytes >= (static_cast<size_t>(1) << 20);
+    auto run_chunks = [&](int64_t total, auto&& chunk) {
+        if (!parallel) {
+            chunk(0, total);
+            return;
+        }
+        const int64_t slices = static_cast<int64_t>(threads) * 4;
+        const int64_t band = std::max<int64_t>(1, (total + slices - 1) / slices);
+        openfocus::parallel_for(total, band, threads, chunk);
+    };
     if (itemsize == 1) {
         if (!swap_rb) {
             return;
         }
         const size_t pixels = expected_bytes / 3u;
-        for (size_t i = 0; i < pixels; ++i) {
-            uint8_t* p = dst + i * 3u;
-            std::swap(p[0], p[2]);
-        }
+        run_chunks(static_cast<int64_t>(pixels), [&](int64_t begin, int64_t end) {
+            for (size_t i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
+                uint8_t* p = dst + i * 3u;
+                std::swap(p[0], p[2]);
+            }
+        });
         return;
     }
     uint16_t* p16 = reinterpret_cast<uint16_t*>(dst);
     const size_t pixels = expected_bytes / 6u;
     if (swap_bytes && swap_rb) {
-        for (size_t i = 0; i < pixels; ++i) {
-            uint16_t* p = p16 + i * 3u;
-            const uint16_t r = bswap16_value(p[0]);
-            const uint16_t g = bswap16_value(p[1]);
-            const uint16_t b = bswap16_value(p[2]);
-            p[0] = b;
-            p[1] = g;
-            p[2] = r;
-        }
+        run_chunks(static_cast<int64_t>(pixels), [&](int64_t begin, int64_t end) {
+            for (size_t i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
+                uint16_t* p = p16 + i * 3u;
+                const uint16_t r = bswap16_value(p[0]);
+                const uint16_t g = bswap16_value(p[1]);
+                const uint16_t b = bswap16_value(p[2]);
+                p[0] = b;
+                p[1] = g;
+                p[2] = r;
+            }
+        });
     } else if (swap_bytes) {
         const size_t samples = pixels * 3u;
-        for (size_t i = 0; i < samples; ++i) {
-            p16[i] = bswap16_value(p16[i]);
-        }
+        run_chunks(static_cast<int64_t>(samples), [&](int64_t begin, int64_t end) {
+            for (size_t i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
+                p16[i] = bswap16_value(p16[i]);
+            }
+        });
     } else if (swap_rb) {
-        for (size_t i = 0; i < pixels; ++i) {
-            uint16_t* p = p16 + i * 3u;
-            std::swap(p[0], p[2]);
-        }
+        run_chunks(static_cast<int64_t>(pixels), [&](int64_t begin, int64_t end) {
+            for (size_t i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
+                uint16_t* p = p16 + i * 3u;
+                std::swap(p[0], p[2]);
+            }
+        });
     }
 }
 
@@ -472,7 +492,8 @@ void read_uncompressed_rgb_tiff_into(
     const TiffFrameSpec& spec,
     uint8_t* dst,
     size_t expected_bytes,
-    int itemsize
+    int itemsize,
+    int warp_threads
 ) {
     if (itemsize != 1 && itemsize != 2) {
         throw std::invalid_argument("tiff ring: uint8 or uint16 RGB frames required");
@@ -555,7 +576,7 @@ void read_uncompressed_rgb_tiff_into(
     }
 
     const bool swap_bytes = (itemsize == 2) && (spec.big_endian != host_is_big_endian());
-    swap_tiff_channels_inplace(dst, expected_bytes, itemsize, swap_bytes, spec.swap_rb);
+    swap_tiff_channels_inplace(dst, expected_bytes, itemsize, swap_bytes, spec.swap_rb, warp_threads);
 }
 
 bool is_identity_warp_and_unit_gain(
@@ -594,7 +615,8 @@ void produce_tiff_frame_into_slot(
     const double* minv,
     const float* gains,
     const void* wtab,
-    bool allow_simd
+    bool allow_simd,
+    int warp_threads
 ) {
     if (specs == nullptr || slot == nullptr || minv == nullptr || gains == nullptr || wtab == nullptr) {
         throw std::invalid_argument("tiff ring: missing spec, slot, matrix, gain or weight data");
@@ -611,14 +633,15 @@ void produce_tiff_frame_into_slot(
         * 3u * static_cast<size_t>(itemsize);
     const TiffFrameSpec& spec = specs[frame];
 
+    const int threads = warp_threads > 0 ? warp_threads : 1;
     if (is_identity_warp_and_unit_gain(minv, gains, in_h, in_w, out_h, out_w)) {
-        read_uncompressed_rgb_tiff_into(spec, slot, slot_bytes, itemsize);
+        read_uncompressed_rgb_tiff_into(spec, slot, slot_bytes, itemsize, threads);
         return;
     }
     if (scratch == nullptr) {
         throw std::invalid_argument("tiff ring: missing producer scratch buffer");
     }
-    read_uncompressed_rgb_tiff_into(spec, scratch, frame_bytes, itemsize);
+    read_uncompressed_rgb_tiff_into(spec, scratch, frame_bytes, itemsize, threads);
 
     ArrayView src{};
     src.data = scratch;
@@ -646,8 +669,17 @@ void produce_tiff_frame_into_slot(
     dst.is_signed = false;
     dst.is_float = false;
 
-    of_lanczos4_warp_rows_cpp(
-        src, dst, minv, wtab, 0, out_h, allow_simd, nullptr, 0, gains, spec.normalize_gain);
+    if (threads > 1 && out_h >= 64) {
+        const int64_t band = std::max<int64_t>(1, (out_h + threads - 1) / threads);
+        openfocus::parallel_for(out_h, band, threads, [&](int64_t row_start, int64_t row_stop) {
+            of_lanczos4_warp_rows_cpp(
+                src, dst, minv, wtab, row_start, row_stop, allow_simd,
+                nullptr, 0, gains, spec.normalize_gain);
+        });
+    } else {
+        of_lanczos4_warp_rows_cpp(
+            src, dst, minv, wtab, 0, out_h, allow_simd, nullptr, 0, gains, spec.normalize_gain);
+    }
 }
 
 }  // namespace openfocus

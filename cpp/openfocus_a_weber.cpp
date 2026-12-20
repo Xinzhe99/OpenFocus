@@ -757,7 +757,8 @@ OpenFocusARingSummary of_fuse_openfocus_a_tiff_ring_cpp(
     int producer_workers,
     int fuse_threads,
     bool allow_simd,
-    int64_t cancel_at
+    int64_t cancel_at,
+    int warp_threads
 ) {
     if (specs == nullptr || minv == nullptr || gains == nullptr
             || wtab == nullptr || output == nullptr) {
@@ -789,7 +790,7 @@ OpenFocusARingSummary of_fuse_openfocus_a_tiff_ring_cpp(
         produce_tiff_frame_into_slot(
             specs, frame, slot, scratch.data(static_cast<size_t>(worker)),
             itemsize, height, width, out_h, out_w,
-            minv + frame * 9u, gains + frame * 3u, wtab, allow_simd);
+            minv + frame * 9u, gains + frame * 3u, wtab, allow_simd, warp_threads);
     };
     OpenFocusARingSummary summary = fuse_openfocus_a_ring_impl(
         itemsize, num_frames, height, width, minv, gains, wtab, output,

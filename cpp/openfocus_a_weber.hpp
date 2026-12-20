@@ -56,7 +56,8 @@ OpenFocusARingSummary of_fuse_openfocus_a_tiff_ring_cpp(
     int producer_workers,
     int fuse_threads,
     bool allow_simd,
-    int64_t cancel_at
+    int64_t cancel_at,
+    int warp_threads = 1
 );
 
 // Registers the OpenFocus A Weber-normalized Burt-pyramid CPU kernels that

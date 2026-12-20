@@ -306,7 +306,8 @@ void read_uncompressed_rgb_tiff_into(
     const TiffFrameSpec& spec,
     uint8_t* dst,
     size_t expected_bytes,
-    int itemsize
+    int itemsize,
+    int warp_threads = 1
 );
 
 // Exact identity 3x3 inverse warp, unit BGR gains and matching input/output
@@ -337,7 +338,8 @@ void produce_tiff_frame_into_slot(
     const double* minv,
     const float* gains,
     const void* wtab,
-    bool allow_simd
+    bool allow_simd,
+    int warp_threads = 1
 );
 
 }  // namespace openfocus

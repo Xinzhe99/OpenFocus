@@ -477,7 +477,8 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                 int(radius), float(blend_smoothing),
                 num_slots=conf.num_slots, producer_workers=conf.producer_workers,
                 fuse_threads=conf.fuse_threads, allow_simd=True, cancel_at=-1,
-                gain_normalize_flags=list(ring_plan.normalize_gains))
+                gain_normalize_flags=list(ring_plan.normalize_gains),
+                warp_threads=conf.warp_threads)
             _check_cancel(should_cancel)
             if progress_callback is not None:
                 progress_callback(n_frames, n_frames)
