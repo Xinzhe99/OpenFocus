@@ -874,6 +874,7 @@ def test_lent_warp_restores_thread_state_after_error(monkeypatch):
 @pytest.mark.parametrize('shift', [3., 3.375])
 @pytest.mark.parametrize('black_path', [False, True])
 def test_render_alignment_mask_keeps_interpolation_and_black_edges(shift, black_path):
+    from core.precision import BIT_EXACT, precision_scope
     from core.render_context import RenderAlignmentMask, _alignment_valid_mask
 
     image = np.full((24, 32, 3), 96, np.uint8)
@@ -888,7 +889,8 @@ def test_render_alignment_mask_keeps_interpolation_and_black_edges(shift, black_
     cropped = source_frames.crop_frame(aligned, 1, 2, 28, 18)
     roi = (1, 1, 22, 14)
     expected = _alignment_valid_mask(source_frames.resolve_frame(cropped)[1:15, 1:23])
-    actual, failed = RenderAlignmentMask([cropped], roi, None).complete()
+    with precision_scope(BIT_EXACT):
+        actual, failed = RenderAlignmentMask([cropped], roi, None).complete()
     assert not failed
     np.testing.assert_array_equal(actual, expected)
     if shift == 3.:
