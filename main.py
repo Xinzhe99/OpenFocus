@@ -339,6 +339,8 @@ _SHUTDOWN_DIALOG_SPECS = (
 _ORPHAN_POOL_SPECS = (
     ('dialogs.depthmap', '_ORPHAN_WORKERS', 'cancel', True),
     ('dialogs.retouch', '_SHARPNESS_WORKERS', 'requestInterruption', True),
+    ('dialogs.retouch', '_DEPTH_MAP_WORKERS', 'requestInterruption', True),
+    ('dialogs.retouch', '_SOURCE_WORKERS', 'requestInterruption', True),
     ('dialogs.roi', '_ROI_PREVIEW_WORKERS', 'request_cancel', False),
 )
 _WORKER_DICT_ATTRS = ('_source_decode_workers', '_source_preview_workers', '_roi_preview_workers')
@@ -4922,9 +4924,10 @@ class OpenFocus(QMainWindow):
                 if (op := getattr(dialog, name, None)) is not None:
                     op.reject()
                     dialog_busy = True
-            if (sw := getattr(dialog, "_sharpness_worker", None)) is not None and sw.isRunning():
-                sw.requestInterruption()
-                dialog_busy = True
+            for name in ("_sharpness_worker", "_depth_map_worker", "_source_worker"):
+                if (w := getattr(dialog, name, None)) is not None and w.isRunning():
+                    w.requestInterruption()
+                    dialog_busy = True
             busy = busy or dialog_busy
         for mod_name, field, method, only_running in _ORPHAN_POOL_SPECS:
             for worker in tuple(getattr(sys.modules.get(mod_name), field, ())):

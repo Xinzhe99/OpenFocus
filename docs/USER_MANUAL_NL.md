@@ -380,6 +380,7 @@ De vergelijkingsweergave gebruikt één transformatie voor beide afbeeldingen:
 - **Zoom**: muiswiel (zoomt rond de cursor)
 - **Pannen**: klik en sleep overal behalve op de scheiding
 - **Resetten**: dubbelklik
+- **Wisselen**: houd **Spatie** ingedrukt met de aanwijzer boven de weergave. De andere zijde vult de volledige weergave met dezelfde zoom en verschuiving; laat los om terug te keren naar de splitsing.
 
 Veegmodus en ROI-modus delen het resultaatpaneel, dus de een sluit de ander uit. De stapel wissen beëindigt ook de veegmodus.
 
@@ -908,7 +909,7 @@ Wanneer je resultaten uit de uitvoerlijst sleept, worden beeldbestanden geschrev
 
 ## 14. Opdrachtregelinterface
 
-`pip install openfocus` installeert het AI-model, de gewichten en HEIC- en RAW-decodering. Voer voor DTCWT op Python 3.13+ daarna `python -m pip install --no-deps dtcwt==0.14.0` uit. OpenFocus biedt een NumPy 2-adapter; `pip check` blijft de NumPy-eis van het oorspronkelijke pakket melden.
+`pip install openfocus` installeert het AI-model, de gewichten, HEIC- en RAW-decodering en de ingebouwde 2D-DTCWT-transformatie met native ondersteuning voor Python 3.13+, zonder extra `dtcwt`-, SciPy- of `six`-pakketten.
 
 OpenFocus kan zonder GUI draaien — nuttig voor gescripte pijplijnen en CI. Het consolescript `openfocus` (geïnstalleerd door `pip install openfocus`) en `python main.py` uit een checkout bieden dezelfde opdrachten. Fusieopties werken in beide vormen; de subopdrachten zijn:
 

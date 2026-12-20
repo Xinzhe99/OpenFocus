@@ -349,6 +349,7 @@ La vue de comparaison partage une seule transformation pour les deux images :
 - **Zoom** : molette (zoom autour du curseur)
 - **Déplacer** : cliquez-glissez partout sauf sur le séparateur
 - **Réinitialiser** : double-clic
+- **Basculer** : maintenez la touche **Espace** enfoncée avec le pointeur sur la vue. L'autre côté remplit toute la vue au même zoom et cadrage ; relâchez pour revenir au partage.
 
 Le mode Balayage et le mode ROI partagent le panneau de résultat : entrer dans l'un sort de l'autre. Vider la pile quitte aussi le mode Balayage.
 
@@ -870,7 +871,7 @@ Faire glisser des résultats depuis la liste des sorties écrit des fichiers ima
 
 ## 14. Interface en ligne de commande
 
-`pip install openfocus` inclut le modèle IA, ses poids et le décodage HEIC et RAW. Pour DTCWT sous Python 3.13+, exécutez ensuite `python -m pip install --no-deps dtcwt==0.14.0`. OpenFocus fournit un adaptateur NumPy 2 ; `pip check` signalera toujours la contrainte NumPy du paquet d'origine.
+`pip install openfocus` inclut le modèle IA, ses poids, le décodage HEIC et RAW ainsi que la transformée DTCWT 2D intégrée avec prise en charge native de Python 3.13+, sans nécessiter `dtcwt`, SciPy ni `six`.
 
 OpenFocus peut s'exécuter sans interface graphique — utile pour les pipelines scriptés et l'intégration continue. Le script de console `openfocus` (installé par `pip install openfocus`) et `python main.py` depuis une copie du code exposent les mêmes commandes. Les options de fusion fonctionnent avec les deux formes ; les sous-commandes sont :
 

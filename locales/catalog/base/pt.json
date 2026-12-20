@@ -31,7 +31,7 @@
   "ai_pack_source_official": "Origem: site oficial primeiro",
   "account_title": "Conta OpenFocus",
   "account_heading": "Entrar no OpenFocus",
-  "account_subtitle": "Entre online uma vez neste dispositivo. A sessão salva permite usar o OpenFocus offline até você sair ou removê-la.",
+  "account_subtitle": "O OpenFocus funciona completamente sem precisar de conta. Entre online apenas se quiser usar recursos de conta ou comunidade; a sessão salva permite usá-los offline até você sair ou removê-la.",
   "account_manage_subtitle": "Gerencie sua conta com segurança no navegador.",
   "account_or": "ou",
   "account_agreement": "Concordo com os <a href='terms'>Termos de Serviço</a> e a <a href='privacy'>Política de Privacidade</a>",
@@ -1950,5 +1950,10 @@
   "video_fmt_webm_opencv": "WebM (OpenCV)",
   "video_export_opencv_quality_note": "Este formato usa o codificador alternativo OpenCV com qualidade fixa.",
   "video_export_ffmpeg_settings": "FFmpeg…",
-  "video_export_ffmpeg_settings_hint": "Configure o FFmpeg ou escolha o executável usado para exportar vídeos."
+  "video_export_ffmpeg_settings_hint": "Configure o FFmpeg ou escolha o executável usado para exportar vídeos.",
+  "info_registration_stage_time": "Etapa de registro: {:.2f}s",
+  "info_deferred_warp_time": "Distorção diferida (incluída no alinhamento): {:.2f}s",
+  "info_preparation_time": "Tempo de preparação: {:.2f}s",
+  "info_finalization_time": "Tempo de finalização: {:.2f}s",
+  "info_dispatch_display_time": "Tempo de envio e exibição: {:.2f}s"
 }

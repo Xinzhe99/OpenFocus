@@ -31,7 +31,7 @@
   "ai_pack_source_official": "Источник загрузки: сначала официальный сайт",
   "account_title": "Учётная запись OpenFocus",
   "account_heading": "Войти в OpenFocus",
-  "account_subtitle": "Один раз войдите в сеть на этом устройстве. Сохранённая сессия позволяет пользоваться OpenFocus без сети до выхода из учётной записи или удаления сессии.",
+  "account_subtitle": "OpenFocus полностью работает сразу и без учётной записи. Войдите в сеть, только если хотите использовать функции аккаунта и сообщества; сохранённая сессия позволяет пользоваться ими без сети до выхода или удаления.",
   "account_manage_subtitle": "Безопасно управляйте учётной записью в браузере.",
   "account_or": "или",
   "account_agreement": "Я принимаю <a href='terms'>условия обслуживания</a> и <a href='privacy'>политику конфиденциальности</a>",
@@ -1950,5 +1950,10 @@
   "video_fmt_webm_opencv": "WebM (OpenCV)",
   "video_export_opencv_quality_note": "Этот формат использует резервный кодер OpenCV с фиксированным качеством.",
   "video_export_ffmpeg_settings": "FFmpeg…",
-  "video_export_ffmpeg_settings_hint": "Настройте FFmpeg или выберите исполняемый файл для экспорта видео."
+  "video_export_ffmpeg_settings_hint": "Настройте FFmpeg или выберите исполняемый файл для экспорта видео.",
+  "info_registration_stage_time": "Этап совмещения: {:.2f}s",
+  "info_deferred_warp_time": "Отложенная деформация (включена в выравнивание): {:.2f}s",
+  "info_preparation_time": "Время подготовки: {:.2f}s",
+  "info_finalization_time": "Время завершения: {:.2f}s",
+  "info_dispatch_display_time": "Время передачи и отображения: {:.2f}s"
 }

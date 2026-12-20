@@ -31,7 +31,7 @@
   "ai_pack_source_official": "Downloadquelle: Offizielle Quelle zuerst",
   "account_title": "OpenFocus-Konto",
   "account_heading": "Bei OpenFocus anmelden",
-  "account_subtitle": "Melden Sie sich auf diesem Gerät einmal online an. Mit der gespeicherten Sitzung können Sie OpenFocus offline nutzen, bis Sie sich abmelden oder sie entfernen.",
+  "account_subtitle": "OpenFocus funktioniert ohne Konto sofort in vollem Umfang. Melden Sie sich online an, wenn Sie Konto- oder Community-Funktionen nutzen möchten; eine gespeicherte Sitzung ermöglicht die Offline-Nutzung, bis Sie sich abmelden oder sie entfernen.",
   "account_manage_subtitle": "Verwalten Sie Ihr Konto sicher im Browser.",
   "account_or": "oder",
   "account_agreement": "Ich stimme den <a href='terms'>Nutzungsbedingungen</a> und der <a href='privacy'>Datenschutzerklärung</a> zu",
@@ -1950,5 +1950,10 @@
   "video_fmt_webm_opencv": "WebM (OpenCV)",
   "video_export_opencv_quality_note": "Dieses Format verwendet den OpenCV-Ausweichencoder mit fester Codec-Qualität.",
   "video_export_ffmpeg_settings": "FFmpeg…",
-  "video_export_ffmpeg_settings_hint": "Richten Sie FFmpeg ein oder wählen Sie die Programmdatei für den Videoexport aus."
+  "video_export_ffmpeg_settings_hint": "Richten Sie FFmpeg ein oder wählen Sie die Programmdatei für den Videoexport aus.",
+  "info_registration_stage_time": "Ausrichtungsphase: {:.2f}s",
+  "info_deferred_warp_time": "Verzögertes Warping (in Ausrichtung enthalten): {:.2f}s",
+  "info_preparation_time": "Vorbereitungszeit: {:.2f}s",
+  "info_finalization_time": "Abschlusszeit: {:.2f}s",
+  "info_dispatch_display_time": "Übergabe- und Anzeigezeit: {:.2f}s"
 }

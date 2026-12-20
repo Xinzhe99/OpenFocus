@@ -31,7 +31,7 @@
   "ai_pack_source_official": "Origen: sitio oficial primero",
   "account_title": "Cuenta de OpenFocus",
   "account_heading": "Inicia sesión en OpenFocus",
-  "account_subtitle": "Inicia sesión en línea una vez en este dispositivo. La sesión guardada permite usar OpenFocus sin conexión hasta que cierres sesión o la elimines.",
+  "account_subtitle": "OpenFocus funciona de forma completa sin necesidad de una cuenta. Inicia sesión en línea solo si deseas usar funciones de cuenta o comunidad; la sesión guardada permite usarlas sin conexión hasta que cierres sesión o la elimines.",
   "account_manage_subtitle": "Gestiona tu cuenta de forma segura en el navegador.",
   "account_or": "o",
   "account_agreement": "Acepto los <a href='terms'>Términos de servicio</a> y la <a href='privacy'>Política de privacidad</a>",
@@ -1257,11 +1257,6 @@
   "theme_dark": "Oscuro",
   "theme_light": "Claro",
   "theme_gray": "Gris neutro",
-  "theme_glass": "Cristal",
-  "action_glass_opacity": "Transparencia del cristal…",
-  "glass_opacity_value": "Transparencia: {}%",
-  "glass_opacity_more_clear": "Más claro",
-  "glass_opacity_more_solid": "Más sólido",
   "update_available_text": "OpenFocus {version} está disponible. ¿Descargar la nueva versión desde la página de Releases?",
   "update_available_title": "Actualización disponible",
   "update_check_failed_text": "No se pudo conectar con el servicio de actualizaciones. Comprueba tu conexión e inténtalo más tarde.",
@@ -1955,5 +1950,10 @@
   "video_fmt_webm_opencv": "WebM (OpenCV)",
   "video_export_opencv_quality_note": "Este formato usa el codificador alternativo de OpenCV con calidad fija.",
   "video_export_ffmpeg_settings": "FFmpeg…",
-  "video_export_ffmpeg_settings_hint": "Configure FFmpeg o elija el ejecutable para exportar video."
+  "video_export_ffmpeg_settings_hint": "Configure FFmpeg o elija el ejecutable para exportar video.",
+  "info_registration_stage_time": "Etapa de registro: {:.2f}s",
+  "info_deferred_warp_time": "Deformación diferida (incluida en la alineación): {:.2f}s",
+  "info_preparation_time": "Tiempo de preparación: {:.2f}s",
+  "info_finalization_time": "Tiempo de finalización: {:.2f}s",
+  "info_dispatch_display_time": "Tiempo de envío y visualización: {:.2f}s"
 }

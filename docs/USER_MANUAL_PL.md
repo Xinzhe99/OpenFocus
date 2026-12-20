@@ -360,6 +360,7 @@ Widok porównania stosuje jedno przekształcenie do obu obrazów:
 - **Powiększenie**: kółko myszy (powiększa wokół kursora)
 - **Przesuwanie**: kliknij i przeciągnij w dowolnym miejscu poza dzielnikiem
 - **Reset**: dwuklik
+- **Przełączanie**: przytrzymaj klawisz **Spacja**, gdy wskaźnik znajduje się nad widokiem. Druga strona wypełni cały widok przy tym samym powiększeniu i przesunięciu; puszczenie przywraca podział.
 
 Tryb suwakiem i tryb ROI współdzielą panel wyniku, więc wejście w jeden wychodzi z drugiego. Wyczyszczenie stosu również wyłącza tryb suwakiem.
 
@@ -885,7 +886,7 @@ Dla wyniku retuszu wybierz TIFF z warstwami z listy formatów **Zapisz jako**, a
 ## 14. Interfejs wiersza poleceń
 
 `pip install openfocus` obejmuje model AI, jego wagi oraz dekodowanie HEIC i RAW aparatów.
-Aby włączyć DTCWT na Pythonie 3.13+, uruchom następnie `python -m pip install --no-deps dtcwt==0.14.0`. OpenFocus dostarcza adapter NumPy 2; `pip check` nadal zgłosi ograniczenie NumPy w oryginalnym pakiecie.
+Wbudowana transformata 2D DTCWT działa natywnie w Pythonie 3.13+ — bez potrzeby instalowania dodatkowych pakietów `dtcwt`, SciPy ani `six`.
 
 OpenFocus może działać bez interfejsu graficznego — przydatne w potokach skryptowych i CI. Skrypt konsolowy `openfocus` (instalowany przez `pip install openfocus`) i `python main.py` z kopii roboczej udostępniają te same polecenia. Opcje fuzji działają w obu formach; podpolecenia:
 
