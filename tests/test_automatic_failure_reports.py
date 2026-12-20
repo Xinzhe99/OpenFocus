@@ -187,6 +187,33 @@ def test_stack_loader_exception_submits_one_report_retaining_sanitized_exception
     )
 
 
+def test_linear_raw_mismatch_failure_report_carries_sanitized_diagnostics(tmp_path, monkeypatch, auto_report_harness):
+    from core import source_frames
+    from utils.linear_dng import LinearDNGMetadata
+
+    def inspect(path, scale, *, linear, header_only, should_cancel=None):
+        model = 'Camera' if 'frame_a' in path else 'Different'
+        return [SimpleNamespace(linear_metadata=LinearDNGMetadata(
+            ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), (0.5, 1.0, 0.7), 'Maker', model))]
+    monkeypatch.setattr(source_frames, 'scan_source', inspect)
+
+    finished = _run_stack_load(ImageStackLoader(), filepaths=[
+        str(tmp_path / 'private_frame_a.cr3'), str(tmp_path / 'private_frame_b.cr3')],
+        thread_count=1, linear_raw=True)
+    assert len(finished) == 1 and finished[0][0] is False
+
+    _, bundle, params = _assert_report(
+        auto_report_harness, kind='StackLoadError', outcome='linear_raw_mismatch',
+        failed_event='stack_load.failed', secret='private_frame')
+    assert params['mismatch_fields'] == 'camera_model'
+    assert params['matched_frames'] == 1
+    assert params['total_frames'] == 2
+    assert params['file_index'] == 1
+    assert params['file_ext'] == '.cr3'
+    failed = [event for event in bundle['events.json'] if event['event'] == 'stack_load.failed']
+    assert failed and failed[-1]['parameters']['mismatch_fields'] == 'camera_model'
+
+
 def _run_process_failure(manager, monkeypatch, frames, *, algorithm, alignment, evidence, message):
     worker = RenderProcessWorker(frames, algorithm=algorithm, alignment=alignment, use_gpu=False)
     manager.worker = worker

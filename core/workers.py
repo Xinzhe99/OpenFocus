@@ -47,7 +47,7 @@ PREVIEW_MIN_SIDE = 320
 _LOADER_STATE_FIELDS = (
     'images', 'image_paths', 'px_size_um', 'source_exif', 'source_exifs',
     'source_icc_profile', 'source_icc_profiles', 'linear_dng_metadata',
-    'failed_count', 'last_load_outcome', 'skipped_derived_count')
+    'failed_count', 'last_load_outcome', 'last_load_details', 'skipped_derived_count')
 _MISSING_LOADER_FIELD = object()
 _LOAD_FAILURE_BY_MSG = {
     'Selected path is not a valid directory': 'invalid_directory',
@@ -102,11 +102,11 @@ def _stack_load_failure_info(loader, ok, msg, *, image_load, source, warn_label,
         outcome = video_failure_outcome(msg)
     else:
         from utils.report_bundle import LOAD_OUTCOMES
-        raw = getattr(loader, 'last_load_outcome', None)
-        text = str(msg or '')
+        raw, text = getattr(loader, 'last_load_outcome', None), str(msg or '')
         outcome = raw if isinstance(raw, str) and raw in LOAD_OUTCOMES else _LOAD_FAILURE_BY_MSG.get(
             text, 'preview_failed' if text.startswith('Could not load source preview:') else 'load_failed')
-    details = {'load_outcome': outcome, 'source': source}
+    details = {'load_outcome': outcome, 'source': source,
+               **(getattr(loader, 'last_load_details', None) or {})}
     if isinstance(failed_count, int) and failed_count > 0:
         details['failed_count'] = failed_count
     logger.warning("%s (%s): %s", warn_label, outcome, msg)

@@ -178,11 +178,26 @@ def admit_image_decode(path, *, user_limit=None):
     require_memory(w * h * 32 + encoded_bytes, user_limit=user_limit)
 
 
+LINEAR_RAW_METADATA_FIELDS = ('camera_make', 'camera_model', 'profile_tags', 'color_matrix', 'as_shot_neutral')
+_LINEAR_RAW_NUMERIC_FIELDS = ('color_matrix', 'as_shot_neutral')
+
+
+def linear_raw_mismatch_fields(first, second):
+    """Names of the linear RAW calibration categories in which two metadata records differ."""
+    differing = []
+    for name in LINEAR_RAW_METADATA_FIELDS:
+        left, right = getattr(first, name), getattr(second, name)
+        if name in _LINEAR_RAW_NUMERIC_FIELDS:
+            same = bool(np.allclose(left, right, rtol=1e-5, atol=1e-7))
+        else:
+            same = left == right
+        if not same:
+            differing.append(name)
+    return tuple(differing)
+
+
 def linear_raw_metadata_matches(first, second):
-    return (first.camera_make == second.camera_make and first.camera_model == second.camera_model
-            and first.profile_tags == second.profile_tags
-            and np.allclose(first.color_matrix, second.color_matrix, rtol=1e-5, atol=1e-7)
-            and np.allclose(first.as_shot_neutral, second.as_shot_neutral, rtol=1e-5, atol=1e-7))
+    return not linear_raw_mismatch_fields(first, second)
 
 
 def _consistent_px_size_um(values):
@@ -1296,7 +1311,7 @@ class ImageStackLoader:
     def __init__(self):
         self.image_paths, self.images = [], []
         self.thumbnail_size = (600, 400)
-        self.px_size_um = self.progress_callback = self.last_load_outcome = None
+        self.px_size_um = self.progress_callback = self.last_load_outcome = self.last_load_details = None
         self.source_icc_profile = self.source_exif = b""
         self.source_icc_profiles = self.source_exifs = ()
         self.should_cancel = lambda: False
@@ -1348,7 +1363,7 @@ class ImageStackLoader:
         from locales import trans
         from utils.logging_setup import log_operation
         from utils.scalebar import detect_px_size_um
-        self.last_load_outcome = None
+        self.last_load_outcome = self.last_load_details = None
         if not (paths := list(filepaths)):
             return self._fail("linear_raw_invalid", trans.t("linear_raw_invalid"))
         images, px_sizes, exifs, metadata = [], [], [], expected_metadata
@@ -1377,6 +1392,13 @@ class ImageStackLoader:
                 raise InterruptedError('Source manifest cancelled')
             return scanned, (meta_h[0][0] if meta_h else _read_safe_exif(path)), (px_h[0] if px_h else detect_px_size_um(path))
 
+        def failure_details(index, path, mismatch_fields=()):
+            details = {'matched_frames': len(images), 'total_frames': len(paths), 'file_index': index,
+                       'file_ext': os.path.splitext(path)[1].lower()}
+            if mismatch_fields:
+                details['mismatch_fields'] = ','.join(mismatch_fields)
+            return details
+
         def accept(index, path, fetch_fn):
             nonlocal metadata
             try:
@@ -1387,17 +1409,23 @@ class ImageStackLoader:
                 raise
             except Exception as exc:
                 logger.debug('Linear RAW fetch failed', exc_info=True)
-                return self._fail(None, 'CANCELLED') if self.should_cancel() else self._fail(
-                    "linear_raw_invalid", f"{trans.t('linear_raw_invalid')}\n{path}: {exc}")
+                if self.should_cancel():
+                    return self._fail(None, 'CANCELLED')
+                self.last_load_details = failure_details(index, path)
+                return self._fail("linear_raw_invalid", f"{trans.t('linear_raw_invalid')}\n{path}: {exc}")
             if self.should_cancel():
                 return self._fail(None, 'CANCELLED')
             if image is None:
+                self.last_load_details = failure_details(index, path)
                 return self._fail("linear_raw_invalid", trans.t("linear_raw_invalid"))
             profile = image.linear_metadata
             if (expected_metadata is not None or len(paths) > 1) and unknown_camera(profile):
+                self.last_load_details = failure_details(index, path)
                 return self._fail("linear_raw_unknown_camera", f"{trans.t('linear_raw_unknown_camera')}\n{path}")
-            if metadata is not None and not linear_raw_metadata_matches(metadata, profile):
-                return self._fail("linear_raw_mismatch", f"{trans.t('linear_raw_mismatch')}\n{path}")
+            if metadata is not None and (mismatch_fields := linear_raw_mismatch_fields(metadata, profile)):
+                self.last_load_details = failure_details(index, path, mismatch_fields)
+                return self._fail("linear_raw_mismatch", f"{trans.t('linear_raw_mismatch')}\n{path}: "
+                                  f"{', '.join(mismatch_fields)} (matched {len(images)} of {len(paths)} frames)")
             metadata = profile if metadata is None else metadata
             px_sizes.append(px_um)
             exifs.append(exif_bytes)
@@ -1441,7 +1469,7 @@ class ImageStackLoader:
                          thread_count: int = 0, resource_preference: str = RESOURCE_PREFERENCE_DEFAULT,
                          exclude_paths=(), filter_paths=None) -> Tuple[bool, str, List[np.ndarray], List[str]]:
         self.failed_count = self.skipped_derived_count = 0
-        self.last_load_outcome = None
+        self.last_load_outcome = self.last_load_details = None
         if not os.path.isdir(folder_path):
             return self._fail("invalid_directory", "Selected path is not a valid directory")
         image_files = self.folder_image_files(folder_path, exclude_paths)
@@ -1460,7 +1488,7 @@ class ImageStackLoader:
 
     def load_from_video(self, video_path: str, scale_factor: float = 1.0) -> Tuple[bool, str, List[np.ndarray], List[str]]:
         from core.video_import import video_failure_outcome
-        self.last_load_outcome = None
+        self.last_load_outcome = self.last_load_details = None
         loaded_images = []
         ok, message = self._decode_video(video_path, scale_factor, lambda f: loaded_images.append(store_frame(f)))
         if not ok:
@@ -1512,7 +1540,7 @@ class ImageStackLoader:
         from core.source_frames import _PREVIEW_WORKING_BYTES, ensure_display_preview, scan_source
         from utils.logging_setup import log_operation
         from utils.scalebar import detect_px_size_um
-        self.last_load_outcome = None
+        self.last_load_outcome = self.last_load_details = None
         if not (sources := _collapse_repeats(filepaths)):
             return self._fail("no_file_paths", "No file paths provided")
         images, names, paths, px_sizes, exifs, profiles, failed, exif = [], [], [], [], [], [], 0, b""
