@@ -124,19 +124,49 @@ def test_stream_align_and_fuse_falls_back_to_two_pass_on_gpu_error(monkeypatch):
         pass
 
     class _FakeFusion:
+        algorithm = 'openfocus_b'
         exposure_match = False
 
         def fuse(self, imgs, img_resize=None, **kwargs):
-            calls.append(kwargs.get('_streaming_device_ingest') is not None)
+            calls.append((kwargs.get('_streaming_device_ingest') is not None, type(imgs[0]).__name__))
             if kwargs.get('_streaming_device_ingest') is not None:
                 raise GpuError('simulated VRAM pressure')
             return np.asarray(imgs[0]).copy()
 
+    estimate_calls = []
+    from core import openfocus_alignment as _ofa
+    orig_estimate = _ofa.estimate_alignment_plan
+
+    def _counting_estimate(*args, **kwargs):
+        estimate_calls.append(1)
+        return orig_estimate(*args, **kwargs)
+
+    monkeypatch.setattr(_ofa, 'estimate_alignment_plan', _counting_estimate)
     monkeypatch.setattr('fusion_methods._openfocus_gpu_post.GpuPostChain', _FakeChain)
     out, plan = stream_align_and_fuse(
         frames, fusion=_FakeFusion(), reg_params=reg_params,
         exposure_match=False, thread_count=1,
     )
-    assert calls == [True, False]
+    assert [c[0] for c in calls] == [True, False]
+    # Fallback reuses the in-flight solved plan instead of re-estimating from frame 0,
+    # and defers warps for streaming fusion algorithms instead of materializing all frames.
+    assert len(estimate_calls) == 1
+    assert calls[1][1] == 'ProcessedFrame'
     assert plan is not None and len(plan.transforms) == len(frames)
     assert out.ndim == 3 and out.shape[2] == 3
+
+
+def test_fast_depth_map_half_native_pipelined_matches_serial():
+    from core._native import load_native
+    from fusion_methods import openfocus_depth as depth_mod
+    if load_native() is None:
+        pytest.skip('Native extension not loaded')
+
+    rng = np.random.default_rng(7)
+    frames = [rng.integers(0, 255, (192, 256, 3), dtype=np.uint8) for _ in range(6)]
+    with precision_scope(FAST):
+        serial = depth_mod.depth_map(
+            frames, img_resize=None, kernel_size=17, smoothing=0.96, should_cancel=None, thread_count=1)
+        pipelined = depth_mod.depth_map(
+            frames, img_resize=None, kernel_size=17, smoothing=0.96, should_cancel=None, thread_count=4)
+    np.testing.assert_array_equal(pipelined, serial)

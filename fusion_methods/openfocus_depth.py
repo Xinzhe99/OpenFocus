@@ -391,11 +391,9 @@ def _fast_depth_map_half_native(
     step = 65535 // (count - 1)
     reciprocal = ((1 << 32) + count - 1) // count
 
-    half_buf = np.empty((hh, hw), dtype=np.uint16)
     work_buf = np.empty((hh, hw), dtype=np.uint16)
     best, depth = create_frame((hh, hw), np.uint16), create_frame((hh, hw), np.uint16)
     votes = create_frame((hh, hw), np.uint16) if scale != 0 else None
-    detail_buf = np.empty((hh, hw), dtype=np.uint16) if preserve_detail else None
     detail_best = create_frame((hh, hw), np.uint16) if preserve_detail else None
     detail_second = create_frame((hh, hw), np.uint16) if preserve_detail else None
     detail_winner = create_frame((hh, hw), np.uint16) if preserve_detail else None
@@ -406,38 +404,114 @@ def _fast_depth_map_half_native(
     shortcut_target = None
     if not preserve_detail and warp is None:
         shortcut_target = (hh, hw)
-    for index in range(count):
-        cancel()
-        first = index == 0
-        det_target = (db_nd if first else detail_buf) if preserve_detail else None
-        gray = (_try_resolve_half_jpeg_gray(frames[index], shortcut_target, should_cancel)
-                if shortcut_target is not None else None)
-        if gray is not None:
-            half_buf[...] = gray
-        else:
-            pixels = _resolve_with_warp(frames[index], warp, should_cancel)
-            cancel()
+
+    from core import resource_policy, source_frames
+    from core.multi_focus_fusion import memory_budget_bytes
+    from fusion_methods import _frame_prefetch
+
+    half_plane_bytes = hh * hw * 2
+    per_frame_bytes = (
+        max(source_frames.frame_resolution_bytes(f, metadata_only=True) for f in frames)
+        + (2 if preserve_detail else 1) * half_plane_bytes
+    )
+    fixed_host = (
+        work_buf.nbytes + best.nbytes + depth.nbytes
+        + (votes.nbytes if votes is not None else 0)
+        + ((detail_best.nbytes + detail_second.nbytes + detail_winner.nbytes) if preserve_detail else 0)
+    )
+    host_budget = min(memory_budget_bytes(), resource_policy.ram_ceiling(resource_policy.probe_memory()))
+    slots = 0
+    if n_threads >= 2 and count >= 2 and warp is None and not _frame_prefetch._row_parallel_warp(frames):
+        slots = _frame_prefetch.prefetch_window(
+            host_budget, fixed_host, per_frame_bytes, count,
+            max_slots=min(4, max(2, n_threads // 4)), thread_count=thread_count,
+        )
+    prep_threads = max(1, n_threads // max(1, min(slots, 4))) if slots > 0 else n_threads
+
+    if slots > 0:
+        def _prepare_depth_item(_pos, frame, cancelled):
+            gray = (_try_resolve_half_jpeg_gray(frame, shortcut_target, cancelled)
+                    if shortcut_target is not None else None)
+            if gray is not None:
+                return np.ascontiguousarray(gray, dtype=np.uint16), None
+            pixels = _resolve_with_warp(frame, warp, cancelled)
+            if cancelled is not None and cancelled():
+                from core.registration import RegistrationCancelled
+                raise RegistrationCancelled()
             if pixels.shape[:2] != shape:
                 raise ValueError('OpenFocus depth requires frames with matching shapes')
             if pixels.dtype not in (np.uint8, np.uint16) or pixels.ndim not in (2, 3):
                 raise TypeError('Unsupported pixel format for native fast depth')
             src_scale = 256 if pixels.dtype == np.uint8 else 1
+            h_out = np.empty((hh, hw), dtype=np.uint16)
+            d_out = np.empty((hh, hw), dtype=np.uint16) if preserve_detail else None
             with frame_region(pixels) as source:
                 native.of_b_prepare_half_and_detail(
-                    _as_nd(source), half_buf, det_target, *v_half, *h_half, int(src_scale), n_threads)
+                    _as_nd(source), h_out, d_out, *v_half, *h_half, int(src_scale), prep_threads)
             del pixels, source
-        cancel()
-        native.of_b_activity_and_select(
-            half_buf, best_nd if first else work_buf, det_target, best_nd, depth_nd, votes_nd,
-            db_nd, ds_nd, dw_nd, int(q_fine), int(t_fine), int(r_fine),
-            int(q_coarse), int(t_coarse), int(r_coarse), int(index * step), int(reciprocal),
-            first, bool(preserve_detail), n_threads)
-        if live_preview is not None:
-            live_preview.show_positions(depth, index, count, step * (count - 1))
-        if progress_callback is not None:
-            progress_callback(index, count)
+            return h_out, d_out
 
-    del half_buf, work_buf, detail_buf
+        prepared_stream = _frame_prefetch._iter_prefetched_pool(
+            frames, _prepare_depth_item, slots=slots, max_workers=min(slots, 4),
+            should_cancel=should_cancel, item_bytes=per_frame_bytes,
+        )
+        try:
+            for index, (_frame, (half_out, det_out)) in enumerate(prepared_stream):
+                cancel()
+                first = index == 0
+                if first and preserve_detail:
+                    db_nd[...] = det_out
+                    det_target = db_nd
+                else:
+                    det_target = det_out
+                native.of_b_activity_and_select(
+                    half_out, best_nd if first else work_buf, det_target, best_nd, depth_nd, votes_nd,
+                    db_nd, ds_nd, dw_nd, int(q_fine), int(t_fine), int(r_fine),
+                    int(q_coarse), int(t_coarse), int(r_coarse), int(index * step), int(reciprocal),
+                    first, bool(preserve_detail), n_threads)
+                del half_out, det_out
+                if live_preview is not None:
+                    live_preview.show_positions(depth, index, count, step * (count - 1))
+                if progress_callback is not None:
+                    progress_callback(index, count)
+        finally:
+            prepared_stream.close()
+    else:
+        half_buf = np.empty((hh, hw), dtype=np.uint16)
+        detail_buf = np.empty((hh, hw), dtype=np.uint16) if preserve_detail else None
+        for index in range(count):
+            cancel()
+            first = index == 0
+            det_target = (db_nd if first else detail_buf) if preserve_detail else None
+            gray = (_try_resolve_half_jpeg_gray(frames[index], shortcut_target, should_cancel)
+                    if shortcut_target is not None else None)
+            if gray is not None:
+                half_buf[...] = gray
+            else:
+                pixels = _resolve_with_warp(frames[index], warp, should_cancel)
+                cancel()
+                if pixels.shape[:2] != shape:
+                    raise ValueError('OpenFocus depth requires frames with matching shapes')
+                if pixels.dtype not in (np.uint8, np.uint16) or pixels.ndim not in (2, 3):
+                    raise TypeError('Unsupported pixel format for native fast depth')
+                src_scale = 256 if pixels.dtype == np.uint8 else 1
+                with frame_region(pixels) as source:
+                    native.of_b_prepare_half_and_detail(
+                        _as_nd(source), half_buf, det_target, *v_half, *h_half, int(src_scale), n_threads)
+                del pixels, source
+            cancel()
+            native.of_b_activity_and_select(
+                half_buf, best_nd if first else work_buf, det_target, best_nd, depth_nd, votes_nd,
+                db_nd, ds_nd, dw_nd, int(q_fine), int(t_fine), int(r_fine),
+                int(q_coarse), int(t_coarse), int(r_coarse), int(index * step), int(reciprocal),
+                first, bool(preserve_detail), n_threads)
+            if live_preview is not None:
+                live_preview.show_positions(depth, index, count, step * (count - 1))
+            if progress_callback is not None:
+                progress_callback(index, count)
+        del half_buf, detail_buf
+
+    del work_buf
     cancel()
     hist = np.zeros(65536, np.int64) if votes is not None else None
     if preserve_detail or votes is not None:

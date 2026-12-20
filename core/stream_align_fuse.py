@@ -413,18 +413,27 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
     except GpuError:
         chain = None
 
-    def _run_two_pass():
-        # No device post chain: classic two-pass alignment + fusion.
-        from core.registration import _align_openfocus_impl, deferred_warp_threads
+    def _run_two_pass(existing_plan=None):
+        # No device post chain (or streaming GPU fallback): two-pass alignment + fusion
+        # with deferred warps when the fusion algorithm streams, avoiding full-stack RAM staging.
+        from core.registration import _align_openfocus_impl, apply_alignment_plan, deferred_warp_threads
+        from core.storage_preflight import defers_warps
+        defer = defers_warps(('openfocus',), False, True, getattr(fusion, 'algorithm', None))
         captured = {}
 
         def _capture(plan):
             captured['plan'] = plan
 
         with deferred_warp_threads(thread_count if thread_count > 0 else None):
-            aligned = _align_openfocus_impl(
-                frames, should_cancel=should_cancel, alignment_roi=alignment_roi,
-                plan_callback=_capture, progress_callback=progress_callback, **align_kwargs)
+            if existing_plan is not None:
+                aligned = apply_alignment_plan(
+                    frames, existing_plan, defer_warps=defer, should_cancel=should_cancel)
+                captured['plan'] = existing_plan
+            else:
+                aligned = _align_openfocus_impl(
+                    frames, should_cancel=should_cancel, alignment_roi=alignment_roi,
+                    defer_warps=defer, plan_callback=_capture,
+                    progress_callback=progress_callback, **align_kwargs)
         result = fusion.fuse(aligned, None, should_cancel=should_cancel, progress_callback=progress_callback,
                              live_preview=live_preview, thread_count=thread_count, **extra)
         return result, captured.get('plan')
@@ -471,12 +480,12 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
 
     parent_scratch = capture_scratch()
     rgb_worker = None
+    rgb_stop = threading.Event()
     if async_rgb_ref is not None:
         ref_mean, norm_u16 = async_rgb_ref
         import concurrent.futures
         import os
         rgb_ctx = contextvars.copy_context()
-        rgb_stop = threading.Event()
 
         def _rgb_cancelled() -> bool:
             return rgb_stop.is_set() or _cancelled()
@@ -566,11 +575,15 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
                              live_preview=live_preview, thread_count=thread_count,
                              _streaming_device_ingest=ingest, **extra)
     except GpuError:
-        stop.set()
-        worker.join()
+        rgb_stop.set()
         if rgb_worker is not None:
             rgb_worker.join()
-        return _run_two_pass()
+        # Let the in-flight alignment planner finish (respecting user cancel) so
+        # two-pass fallback reuses the solved plan instead of restarting from frame 0.
+        worker.join()
+        if 'error' in outcome:
+            raise outcome['error'] from None
+        return _run_two_pass(existing_plan=outcome.get('plan'))
     except BaseException:
         stop.set()
         worker.join()
@@ -584,7 +597,7 @@ def stream_align_and_fuse(frames, *, fusion, reg_params, exposure_match=True, th
         raise outcome['error']
     if ingest.error is not None:
         if isinstance(ingest.error, GpuError):
-            return _run_two_pass()
+            return _run_two_pass(existing_plan=outcome.get('plan'))
         raise ingest.error
     plan = outcome['plan']
     if reg_params.get('auto_crop', True):
