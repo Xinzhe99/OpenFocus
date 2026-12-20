@@ -840,3 +840,339 @@ def test_tiff_ring_rejects_source_transforms_and_raises_on_disk_modification(tmp
         stream.write(b"\x00")
     with pytest.raises(OSError):
         ring_mod.extract_tiff_ring_plan(mapped, mapped[0].shape)
+
+
+def _write_noncontiguous_multistrip_tiff(path, image, *, rowsperstrip, byteorder="<"):
+    """Write a valid classic RGB TIFF whose uncompressed strips are separated by padding."""
+    import struct
+
+    height, width, channels = image.shape
+    assert channels == 3 and image.dtype in (np.uint8, np.uint16)
+    bps = image.dtype.itemsize * 8
+    raw = np.ascontiguousarray(image.astype(image.dtype.newbyteorder(byteorder))).tobytes()
+    row_bytes = width * 3 * image.dtype.itemsize
+
+    strips = []
+    for y0 in range(0, height, rowsperstrip):
+        y1 = min(height, y0 + rowsperstrip)
+        strips.append(raw[y0 * row_bytes:y1 * row_bytes])
+    n_strips = len(strips)
+    assert n_strips >= 2
+
+    endian = byteorder
+    buf = bytearray()
+    buf.extend(b"II" if endian == "<" else b"MM")
+    buf.extend(struct.pack(f"{endian}HI", 42, 8))
+
+    # Reserve IFD with 10 tags: 2 + 10*12 + 4 = 126 bytes starting at offset 8.
+    num_tags = 10
+    ifd_offset = 8
+    after_ifd = ifd_offset + 2 + num_tags * 12 + 4
+    bps_offset = after_ifd
+    strip_offs_offset = bps_offset + 6
+    strip_cnts_offset = strip_offs_offset + 4 * n_strips
+    data_cursor = strip_cnts_offset + 4 * n_strips
+
+    strip_offsets = []
+    strip_counts = []
+    strip_blobs = bytearray()
+    gap = b"\xA5" * 19
+    for chunk in strips:
+        strip_offsets.append(data_cursor + len(strip_blobs))
+        strip_counts.append(len(chunk))
+        strip_blobs.extend(chunk)
+        strip_blobs.extend(gap)
+
+    def pack_entry(tag, ftype, count, val_or_off):
+        if ftype == 3 and count == 1:
+            packed_val = struct.pack(f"{endian}HH", val_or_off, 0)
+        else:
+            packed_val = struct.pack(f"{endian}I", val_or_off)
+        return struct.pack(f"{endian}HHI", tag, ftype, count) + packed_val
+
+    entries = [
+        (256, 4, 1, width),
+        (257, 4, 1, height),
+        (258, 3, 3, bps_offset),
+        (259, 3, 1, 1),
+        (262, 3, 1, 2),
+        (273, 4, n_strips, strip_offs_offset),
+        (277, 3, 1, 3),
+        (278, 4, 1, rowsperstrip),
+        (279, 4, n_strips, strip_cnts_offset),
+        (284, 3, 1, 1),
+    ]
+    assert len(entries) == num_tags
+    buf.extend(struct.pack(f"{endian}H", num_tags))
+    for tag, ftype, count, val in entries:
+        buf.extend(pack_entry(tag, ftype, count, val))
+    buf.extend(struct.pack(f"{endian}I", 0))
+    assert len(buf) == after_ifd
+    buf.extend(struct.pack(f"{endian}3H", bps, bps, bps))
+    buf.extend(struct.pack(f"{endian}{n_strips}I", *strip_offsets))
+    buf.extend(struct.pack(f"{endian}{n_strips}I", *strip_counts))
+    assert len(buf) == data_cursor
+    buf.extend(strip_blobs)
+    Path(path).write_bytes(buf)
+
+
+def _strip_stack(
+    tmp_path, dtype, *, compression, byteorder, rowsperstrip,
+    count=3, height=72, width=80, noncontiguous=False, tag="strip",
+):
+    rng = np.random.default_rng(20261261 if dtype == np.uint8 else 20261262)
+    hi = 256 if dtype == np.uint8 else 65536
+    base = rng.integers(0, hi, (height, width, 3), dtype=dtype)
+    # Add smooth runs as well as high-frequency regions to exercise both PackBits literal & RLE runs.
+    base[:12, :, :] = (hi // 3)
+    paths = []
+    for index in range(count):
+        image = base.copy()
+        y0, x0 = (index * 11) % (height - 16), (index * 13) % (width - 16)
+        delta = (hi // 5) * (index + 1)
+        image[y0:y0 + 16, x0:x0 + 16] = np.clip(
+            image[y0:y0 + 16, x0:x0 + 16].astype(np.uint32) + delta, 0, hi - 1,
+        ).astype(dtype)
+        shift = np.float32([[1, 0, index * 0.55], [0, 1, -index * 0.35]])
+        image = cv2.warpAffine(
+            image, shift, (width, height), flags=cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT,
+        )
+        # Apply slight per-frame brightness shift so exposure matching computes non-unit gains.
+        scale = 1.0 + 0.08 * (index - 1)
+        image = np.clip(np.rint(image.astype(np.float32) * scale), 0, hi - 1).astype(dtype)
+        path = tmp_path / f"{tag}_{dtype.__name__}_{index}.tif"
+        if noncontiguous:
+            _write_noncontiguous_multistrip_tiff(
+                path, image, rowsperstrip=rowsperstrip, byteorder=byteorder,
+            )
+        else:
+            tifffile.imwrite(
+                str(path), image, photometric="rgb", byteorder=byteorder,
+                compression=compression, rowsperstrip=rowsperstrip, metadata=None,
+            )
+        paths.append(str(path))
+    return paths
+
+
+@pytest.mark.parametrize("algorithm,fn_name", [
+    ("openfocus_c", "of_fuse_openfocus_c_tiff_ring"),
+    ("openfocus_a", "of_fuse_openfocus_a_tiff_ring"),
+])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("byteorder", ["<", ">"], ids=["le", "be"])
+def test_multistrip_uncompressed_tiff_ring_bit_exact(
+    monkeypatch, tmp_path, algorithm, fn_name, dtype, byteorder,
+):
+    native = _require_native()
+    from core.multi_focus_fusion import MultiFocusFusion
+    from fusion_methods import _cpp_tiff_ring as ring_mod
+
+    paths = _strip_stack(
+        tmp_path, dtype, compression=None, byteorder=byteorder, rowsperstrip=11,
+        noncontiguous=True, tag=f"ms_uncomp_{algorithm}_{byteorder == '>'}",
+    )
+    sources = _registered_sources(paths, aligned=True)
+    plan = ring_mod.extract_tiff_ring_plan(sources, sources[0].shape)
+    assert plan is not None
+    assert plan.compressions == (1,) * len(paths)
+    assert plan.big_endians == (byteorder == ">",) * len(paths)
+    assert all(len(offs) > 1 for offs in plan.strip_offsets)
+
+    calls = []
+    real = getattr(native, fn_name)
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(native, fn_name, spy)
+    opts = dict(algorithm=algorithm, use_gpu=False, exposure_match=True, tile_enabled=False)
+    actual = MultiFocusFusion(**opts).fuse(sources, thread_count=2)
+    assert len(calls) == 1
+    assert calls[0]["compressions"] == [1] * len(paths)
+    assert all(len(s) > 1 for s in calls[0]["strip_offsets"])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ring_mod, "extract_tiff_ring_plan", lambda *args, **kwargs: None)
+        expected = MultiFocusFusion(**opts).fuse(_registered_sources(paths, aligned=True), thread_count=2)
+    assert len(calls) == 1
+    assert actual.dtype == expected.dtype and actual.shape == expected.shape
+    np.testing.assert_array_equal(
+        np.ascontiguousarray(actual).view(np.uint8),
+        np.ascontiguousarray(expected).view(np.uint8),
+    )
+
+
+@pytest.mark.parametrize("algorithm,fn_name", [
+    ("openfocus_c", "of_fuse_openfocus_c_tiff_ring"),
+    ("openfocus_a", "of_fuse_openfocus_a_tiff_ring"),
+])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("byteorder", ["<", ">"], ids=["le", "be"])
+@pytest.mark.parametrize("strip_mode,rps,expected_strips", [
+    ("single", 72, 1),
+    ("multi", 9, 8),
+])
+def test_packbits_tiff_ring_aligned_gain_roi_bit_exact(
+    monkeypatch, tmp_path, algorithm, fn_name, dtype, byteorder, strip_mode, rps, expected_strips,
+):
+    native = _require_native()
+    from core.multi_focus_fusion import MultiFocusFusion
+    from fusion_methods import _cpp_tiff_ring as ring_mod
+
+    paths = _strip_stack(
+        tmp_path, dtype, compression="packbits", byteorder=byteorder, rowsperstrip=rps,
+        tag=f"pb_{strip_mode}_{algorithm}_{byteorder == '>'}",
+    )
+
+    def make_cropped_sources():
+        aligned = _registered_sources(paths, aligned=True)
+        return [source_frames.crop_frame(frame, 5, 7, 64, 56) for frame in aligned]
+
+    sources = make_cropped_sources()
+    plan = ring_mod.extract_tiff_ring_plan(sources, sources[0].shape)
+    assert plan is not None
+    assert plan.compressions == (32773,) * len(paths)
+    assert plan.big_endians == (byteorder == ">",) * len(paths)
+    assert plan.rows_per_strip == (rps,) * len(paths)
+    assert all(len(offs) == expected_strips for offs in plan.strip_offsets)
+    assert (plan.out_h, plan.out_w) == (56, 64)
+
+    calls = []
+    real = getattr(native, fn_name)
+
+    def spy(*args, **kwargs):
+        calls.append(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(native, fn_name, spy)
+    opts = dict(algorithm=algorithm, use_gpu=False, exposure_match=True, tile_enabled=False)
+    # thread_count=4 with multi-strip (8 strips >= 4) exercises parallel_for PackBits strip decode.
+    actual = MultiFocusFusion(**opts).fuse(sources, thread_count=4)
+    assert len(calls) == 1
+    assert calls[0]["compressions"] == [32773] * len(paths)
+    assert all(len(s) == expected_strips for s in calls[0]["strip_offsets"])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ring_mod, "extract_tiff_ring_plan", lambda *args, **kwargs: None)
+        expected = MultiFocusFusion(**opts).fuse(make_cropped_sources(), thread_count=4)
+    assert len(calls) == 1
+    assert actual.dtype == expected.dtype and actual.shape == expected.shape
+    np.testing.assert_array_equal(
+        np.ascontiguousarray(actual).view(np.uint8),
+        np.ascontiguousarray(expected).view(np.uint8),
+    )
+
+
+def test_packbits_tiff_ring_rejects_unsupported_compression_and_corrupt_stream(tmp_path):
+    mod = _require_native()
+    frames, matrices, gains, height, width = _identity_job(np.uint8)
+    rps = 8
+    paths, offsets, counts, big_flags, swap_flags = [], [], [], [], []
+    strip_offsets, strip_byte_counts = [], []
+    for index, image in enumerate(frames):
+        path = tmp_path / f"pb_err_{index}.tif"
+        tifffile.imwrite(
+            str(path), image, photometric="rgb", byteorder="<",
+            compression="packbits", rowsperstrip=rps, metadata=None,
+        )
+        with tifffile.TiffFile(str(path)) as tif:
+            page = tif.pages[0]
+            offs = [int(o) for o in page.dataoffsets]
+            cnts = [int(c) for c in page.databytecounts]
+            paths.append(str(path))
+            offsets.append(offs[0])
+            counts.append(sum(cnts))
+            big_flags.append(False)
+            swap_flags.append(True)
+            strip_offsets.append(offs)
+            strip_byte_counts.append(cnts)
+
+    output = np.empty((height, width, 3), dtype=np.uint8)
+    with pytest.raises(ValueError, match="unsupported TIFF compression"):
+        mod.of_fuse_openfocus_c_tiff_ring(
+            paths, offsets, counts, big_flags, swap_flags,
+            height, width, 1, matrices, gains, lw.weight_table(np.uint8),
+            output, height, width, 2.4,
+            num_slots=2, producer_workers=2, fuse_threads=1,
+            allow_simd=False, cancel_at=-1,
+            compressions=[8] * len(frames),
+            rows_per_strip=[rps] * len(frames),
+            strip_offsets=strip_offsets,
+            strip_byte_counts=strip_byte_counts,
+        )
+
+    short_counts = [list(c) for c in strip_byte_counts]
+    short_counts[1][0] = 1
+    with pytest.raises(RuntimeError, match="PackBits"):
+        mod.of_fuse_openfocus_a_tiff_ring(
+            paths, offsets, counts, big_flags, swap_flags,
+            height, width, 1, matrices, gains, lw.weight_table(np.uint8),
+            output, height, width, 4, 2.4,
+            num_slots=2, producer_workers=2, fuse_threads=1,
+            allow_simd=False, cancel_at=-1, warp_threads=2,
+            compressions=[32773] * len(frames),
+            rows_per_strip=[rps] * len(frames),
+            strip_offsets=strip_offsets,
+            strip_byte_counts=short_counts,
+        )
+
+    # Valid run immediately after error completes cleanly without deadlock.
+    summary = mod.of_fuse_openfocus_c_tiff_ring(
+        paths, offsets, counts, big_flags, swap_flags,
+        height, width, 1, matrices, gains, lw.weight_table(np.uint8),
+        output, height, width, 2.4,
+        num_slots=2, producer_workers=2, fuse_threads=1,
+        allow_simd=False, cancel_at=-1, warp_threads=4,
+        compressions=[32773] * len(frames),
+        rows_per_strip=[rps] * len(frames),
+        strip_offsets=strip_offsets,
+        strip_byte_counts=strip_byte_counts,
+    )
+    assert summary["consumed"] == len(frames) and not summary["cancelled"]
+
+
+@pytest.mark.parametrize("algorithm,fn_name", [
+    ("openfocus_c", "of_fuse_openfocus_c_tiff_ring"),
+    ("openfocus_a", "of_fuse_openfocus_a_tiff_ring"),
+])
+@pytest.mark.parametrize("kind", ["deflate", "tiled"])
+def test_unsupported_tiff_compression_and_tiled_fallback_cleanly(
+    monkeypatch, tmp_path, algorithm, fn_name, kind,
+):
+    native = _require_native()
+    from core.multi_focus_fusion import MultiFocusFusion
+    from fusion_methods import _cpp_tiff_ring as ring_mod
+
+    rng = np.random.default_rng(20261271 if kind == "deflate" else 20261272)
+    paths = []
+    for index in range(3):
+        image = rng.integers(0, 256, (48, 48, 3), dtype=np.uint8)
+        path = tmp_path / f"unsupported_{kind}_{algorithm}_{index}.tif"
+        if kind == "deflate":
+            tifffile.imwrite(str(path), image, photometric="rgb", compression="zlib", metadata=None)
+        else:
+            tifffile.imwrite(
+                str(path), image, photometric="rgb", compression=None, tile=(32, 32), metadata=None,
+            )
+        paths.append(str(path))
+
+    sources = [source_frames.scan_source(p)[0] for p in paths]
+    assert ring_mod.extract_tiff_ring_plan(sources, sources[0].shape) is None
+
+    calls = []
+    real = getattr(native, fn_name)
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(native, fn_name, spy)
+    opts = dict(algorithm=algorithm, use_gpu=False, exposure_match=False, tile_enabled=False)
+    fused = MultiFocusFusion(**opts).fuse(sources, thread_count=2)
+    assert calls == []
+    assert fused.shape == (48, 48, 3) and fused.dtype == np.uint8
+    resolved = _resolved_frames(paths)
+    expected = MultiFocusFusion(**opts).fuse(resolved, thread_count=2)
+    np.testing.assert_array_equal(fused, expected)
