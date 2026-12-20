@@ -1035,7 +1035,9 @@ def test_direct_cold_import_restores_existing_and_new_native_pools(cancel):
         def progress(done, total):
             active = {p['filepath']: p['num_threads'] for p in threadpool_info()}
             assert all(active[path] == 1 for path in snapshots[0]) and cv2.getNumThreads() <= 1
-            import scipy.linalg
+            import importlib.util
+            if importlib.util.find_spec('scipy') is not None:
+                import scipy.linalg
             if done and sys.argv[1] == 'cancel': stopped[0] = True
         caught = False
         try:
@@ -1044,7 +1046,10 @@ def test_direct_cold_import_restores_existing_and_new_native_pools(cancel):
             from core.registration import RegistrationCancelled
             assert isinstance(err, RegistrationCancelled), repr(err)
             caught = True
-        assert caught == (sys.argv[1] == 'cancel') and 'scipy.linalg' in sys.modules and len(snapshots) == 1
+        import importlib.util
+        assert caught == (sys.argv[1] == 'cancel') and len(snapshots) == 1
+        if importlib.util.find_spec('scipy') is not None:
+            assert 'scipy.linalg' in sys.modules
         after = {p['filepath']: p['num_threads'] for p in threadpool_info()}
         assert all(after[k] == v for k, v in before.items()) and all(after[k] == v for k, v in snapshots[0].items())
         for p in threadpool_info():

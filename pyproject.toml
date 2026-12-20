@@ -25,7 +25,7 @@ classifiers = [
 ]
 dependencies = [
     "numpy",
-    "opencv-python-headless<5.1; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+    "opencv-python-headless<5; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "opencv-python-headless; sys_platform != 'darwin' or platform_machine != 'x86_64'",
     "imageio",
     "certifi",

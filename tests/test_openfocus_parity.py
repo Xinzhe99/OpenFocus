@@ -266,21 +266,30 @@ def test_half_gray_matches_expected_strips(call, edge, result_rows):
 
 @njit(nogil=True, fastmath=False)
 def _per_pixel_resample_rows(source, output, v_idx, v_w, v_cnt, h_idx, h_w, h_cnt, start, stop, scratch):
+    fma = resample._fma_f32_vec
     for y in range(start, stop):
         ly = y - start
-        for x in range(source.shape[1]):
-            acc = np.float32(0.0)
-            for tap in range(v_cnt[y]):
-                acc = _fma_f32(v_w[y, tap], np.float32(source[v_idx[y, tap], x]), acc)
-            scratch[ly, x] = acc
+        acc = np.zeros(source.shape[1], dtype=np.float32)
+        for tap in range(int(v_cnt[y])):
+            acc = fma(v_w[y, tap], source[v_idx[y, tap]], acc)
+        scratch[ly] = acc
+    width = output.shape[1]
+    max_ht = int(h_cnt[:width].max()) if width else 0
     for y in range(start, stop):
         ly = y - start
-        for x in range(output.shape[1]):
-            acc = np.float32(0.0)
-            for tap in range(h_cnt[x]):
-                acc = _fma_f32(h_w[x, tap], scratch[ly, h_idx[x, tap]], acc)
-            rounded = np.float32(acc + np.float32(0.5))
-            output[y, x] = 0 if rounded <= np.float32(0.0) else (65535 if rounded >= np.float32(65535.0) else int(rounded))
+        row = scratch[ly]
+        acc = np.zeros(width, dtype=np.float32)
+        for tap in range(max_ht):
+            mask = tap < h_cnt[:width]
+            if np.all(mask):
+                acc = fma(h_w[:width, tap], row[h_idx[:width, tap]], acc)
+            else:
+                acc[mask] = fma(h_w[:width, tap][mask], row[h_idx[:width, tap][mask]], acc[mask])
+        rounded = (acc + np.float32(0.5)).astype(np.float32)
+        output[y] = np.where(
+            rounded <= np.float32(0.0), 0,
+            np.where(rounded >= np.float32(65535.0), 65535, rounded),
+        ).astype(np.uint16)
 
 
 def _per_pixel(*args):
