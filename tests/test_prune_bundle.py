@@ -102,7 +102,7 @@ def _build_bundle(tmp_path: Path, platform: str):
     if platform == "linux":
         _write(lib_dir / "libQt6DBus.so.6")  # the portal folder picker needs it
     elif platform == "macos":
-        _write(lib_dir / "Qt6DBus.dylib")  # pruned on macOS (excluded at build time)
+        _write(lib_dir / "QtDBus.framework" / "Versions" / "A" / "QtDBus")  # linked by QtGui.framework
         _write(lib_dir / "libQt6Sensors.1.dylib")  # lib+version naming variant
     else:
         _write(lib_dir / "Qt6DBus.dll")
@@ -309,7 +309,7 @@ def test_qt_unused_modules_pruned_everywhere(tmp_path, platform):
     assert (plugins / "platforms" / offscreen).exists()
 
 
-def test_qtdbus_removal_keeps_linux_only(tmp_path):
+def test_qtdbus_removal_keeps_linux_and_macos_framework(tmp_path):
     root, payload = _build_bundle(tmp_path, "windows")
     prune(root, "windows")
     assert not (payload / "PyQt6" / "Qt6" / "bin" / "Qt6DBus.dll").exists()
@@ -321,8 +321,7 @@ def test_qtdbus_removal_keeps_linux_only(tmp_path):
     root, payload = _build_bundle(tmp_path / "macos", "macos")
     prune(root, "macos")
     lib_dir = payload / "PyQt6" / "Qt6" / "lib"
-    assert not (lib_dir / "Qt6DBus.dylib").exists()
-    assert not (payload / "PyQt6" / "QtDBus.so").exists()
+    assert (lib_dir / "QtDBus.framework" / "Versions" / "A" / "QtDBus").exists()
 
 
 @pytest.mark.parametrize("platform", PLATFORMS)
