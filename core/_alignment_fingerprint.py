@@ -119,11 +119,10 @@ def _try_prepare_direct_tiff_gray(frame, roi, compute_digest, cancelled):
 
 
 def _direct_tiff_alignment_den(sources, w: int, h: int) -> int:
-    """Largest strided decimation factor for FAST-mode direct-RGB TIFF alignment."""
-    from core import precision
+    """Largest strided decimation factor for direct-RGB TIFF alignment."""
     from core.source_frames import SourceFrame
 
-    if not precision.is_fast() or len(sources) < 2:
+    if len(sources) < 2:
         return 1
     for f in sources:
         if not (type(f) is SourceFrame and not f.transforms and f.scale == 1.0

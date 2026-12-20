@@ -2,8 +2,10 @@
 
 These mirror the row-wise definitions in core.openfocus_alignment exactly:
 uint32 accumulation, truncating integer division, edge replication and the
-float32 sampler clamp order. Numba is optional; callers fall back to NumPy.
+float32 sampler clamp order. Native C++17 kernels run first; callers fall back
+to these plain NumPy implementations.
 """
+
 import numpy as np
 
 from core._native import load_native
@@ -12,13 +14,6 @@ prange = range
 _INT_SRC_DTYPES = (np.uint8, np.uint16)
 _INT_DST_DTYPES = (np.uint8, np.uint16, np.uint32)
 _FLT_DTYPES = (np.float32, np.float64)
-
-
-def njit(*args, **kwargs):
-    """Identity decorator retaining plain reference kernels without Numba."""
-    if args and callable(args[0]) and len(args) == 1 and not kwargs:
-        return args[0]
-    return lambda fn: fn
 
 
 _WEIGHTS = (12, 64, 37, 2)
@@ -39,7 +34,6 @@ def available():
     return _native() is not None
 
 
-@njit(cache=True, nogil=True)
 def _nb_swap_rgb_to_bgr_rows(src, dst, y_start, y_stop):
     w = src.shape[1]
     for y in range(y_start, y_stop):
@@ -49,7 +43,6 @@ def _nb_swap_rgb_to_bgr_rows(src, dst, y_start, y_stop):
             dst[y, x, 2] = src[y, x, 0]
 
 
-@njit(cache=True, nogil=True)
 def _nb_swap_bgr_inplace_rows(arr, y_start, y_stop):
     w = arr.shape[1]
     for y in range(y_start, y_stop):
@@ -59,7 +52,6 @@ def _nb_swap_bgr_inplace_rows(arr, y_start, y_stop):
             arr[y, x, 2] = v0
 
 
-@njit(cache=True, nogil=True)
 def _nb_gray16_rows(image, out, y_start, y_stop, shift):
     w = image.shape[1]
     sh = np.uint32(shift)
@@ -87,7 +79,6 @@ def _nb_gray16_rows(image, out, y_start, y_stop, shift):
     return out
 
 
-@njit(cache=True, nogil=True)
 def _nb_down_half_rows(src, out, oy_start, oy_stop):
     h, w = src.shape
     ow = out.shape[1]
@@ -109,7 +100,6 @@ def _nb_down_half_rows(src, out, oy_start, oy_stop):
     return out
 
 
-@njit(cache=True, nogil=True)
 def _axis(coord, length):
     extent = length
     invalid = coord >= np.float32(extent) or coord < np.float32(0)
@@ -124,13 +114,11 @@ def _axis(coord, length):
     return lo, hi, frac, invalid
 
 
-@njit(cache=True, nogil=True)
 def _map_uv_row(y, cy, p1c, p0c):
     dy_ = np.float32(np.float32(y) - cy)
     return np.float32(dy_ * p1c), np.float32(dy_ * p0c)
 
 
-@njit(cache=True, nogil=True)
 def _map_uv_col(x, cx, p08, p18, tx, ty, v_dy, u_dy):
     dx_ = np.float32(np.float32(x) - cx)
     v = np.float32(np.float32(v_dy - np.float32(dx_ * p08)) + ty)
@@ -138,35 +126,30 @@ def _map_uv_col(x, cx, p08, p18, tx, ty, v_dy, u_dy):
     return u, v
 
 
-@njit(cache=True, nogil=True)
 def _bilinear_u32_2d(image, iy, jy, ix, jx, gx, fx, gy, fy):
     top = np.uint32(image[iy, ix]) * gx + np.uint32(image[iy, jx]) * fx
     bottom = np.uint32(image[jy, ix]) * gx + np.uint32(image[jy, jx]) * fx
     return (top * gy + bottom * fy) >> np.uint32(16)
 
 
-@njit(cache=True, nogil=True)
 def _bilinear_u32_ch(image, iy, jy, ix, jx, gx, fx, gy, fy, c):
     top = np.uint32(image[iy, ix, c]) * gx + np.uint32(image[iy, jx, c]) * fx
     bottom = np.uint32(image[jy, ix, c]) * gx + np.uint32(image[jy, jx, c]) * fx
     return (top * gy + bottom * fy) >> np.uint32(16)
 
 
-@njit(cache=True, nogil=True)
 def _bilinear_f64_2d(image, iy, jy, ix, jx, fgx, ffx, fgy, ffy):
     top = np.float64(image[iy, ix]) * fgx + np.float64(image[iy, jx]) * ffx
     bottom = np.float64(image[jy, ix]) * fgx + np.float64(image[jy, jx]) * ffx
     return (top * fgy + bottom * ffy) / np.float64(65536.0)
 
 
-@njit(cache=True, nogil=True)
 def _bilinear_f64_ch(image, iy, jy, ix, jx, fgx, ffx, fgy, ffy, c):
     top = np.float64(image[iy, ix, c]) * fgx + np.float64(image[iy, jx, c]) * ffx
     bottom = np.float64(image[jy, ix, c]) * fgx + np.float64(image[jy, jx, c]) * ffx
     return (top * fgy + bottom * ffy) / np.float64(65536.0)
 
 
-@njit(cache=True, nogil=True)
 def _nb_fast_downsize_u16_rows(img, out, oy_start, oy_stop):
     """2x2 mean (sum+2)>>2 matching fast_downsize with odd edge replication."""
     h, w = img.shape
@@ -187,7 +170,6 @@ def _nb_fast_downsize_u16_rows(img, out, oy_start, oy_stop):
             out[oy, ox] = np.uint16(total)
 
 
-@njit(cache=True, nogil=True)
 def _nb_score_chunk_u16_slice(ref, img_b, xs, ys, p08, p0c, p18, p1c, tx, ty, cx, cy,
                               idx, k_start, k_stop, ssum, ssq, cnt):
     """Score a slice [k_start, k_stop) of alive candidates over a uint16 level."""
@@ -222,7 +204,6 @@ def _nb_score_chunk_u16_slice(ref, img_b, xs, ys, p08, p0c, p18, p1c, tx, ty, cx
         cnt[c_idx] = acc_cnt
 
 
-@njit(cache=True, nogil=True)
 def _nb_valid_mask_rows(mask, h, w, tx, ty, cx, cy, p08, p0c, p18, p1c, y_start, y_stop):
     """Geometric validity mask matching alignment_valid_mask float32 boundaries."""
     h_f, w_f = np.float32(h), np.float32(w)
@@ -236,7 +217,6 @@ def _nb_valid_mask_rows(mask, h, w, tx, ty, cx, cy, p08, p0c, p18, p1c, y_start,
             )
 
 
-@njit(cache=True, nogil=True)
 def _axis_pad(coord, length, pad):
     extent = length + 2 * pad
     invalid = coord >= np.float32(extent) or coord < np.float32(0)
@@ -251,7 +231,6 @@ def _axis_pad(coord, length, pad):
     return lo, hi, frac, invalid
 
 
-@njit(cache=True, nogil=True)
 def _nb_refine_level(a, b, c_dx, c_dy, half, step, crop):
     h, w = a.shape
     pad = np.int32(np.ceil(max(abs(c_dx), abs(c_dy), np.float32(1.0)) + half)) + 1
@@ -288,7 +267,6 @@ def _nb_refine_level(a, b, c_dx, c_dy, half, step, crop):
     return best_dx, best_dy, found
 
 
-@njit(cache=True, nogil=True, fastmath=False)
 def _nb_score_grid_4d_slice(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_tab, p18_tab,
                             n0, n1, n2, n3, k_start, k_stop, out_best_k, out_best_sc, slot):
     """Fused candidate generation, bbox culling, bilinear scoring, and min reduction."""
@@ -401,7 +379,6 @@ def _nb_score_grid_4d_slice(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_ta
     out_best_sc[slot] = best_sc
 
 
-@njit(cache=True, nogil=True)
 def _nb_perspective_has_rounding_edge(inverse, x0, x1, y0, y1, bins, tolerance):
     for y in range(y0, y1):
         nx0 = inverse[0, 1] * y + inverse[0, 2]
@@ -417,7 +394,6 @@ def _nb_perspective_has_rounding_edge(inverse, x0, x1, y0, y1, bins, tolerance):
     return False
 
 
-@njit(cache=True, nogil=True)
 def _nb_zero_pixel(out, oy, ox):
     if out.ndim == 2:
         out[oy, ox] = 0
@@ -426,7 +402,6 @@ def _nb_zero_pixel(out, oy, ox):
             out[oy, ox, c] = 0
 
 
-@njit(cache=True, nogil=True)
 def _nb_sample_write_u32(image, out, oy, ox, iy_b, jy_b, ix, jx, fx, fy, bgr_rev):
     gx, gy = np.uint32(256) - fx, np.uint32(256) - fy
     if out.ndim == 2:
@@ -441,7 +416,6 @@ def _nb_sample_write_u32(image, out, oy, ox, iy_b, jy_b, ix, jx, fx, fy, bgr_rev
             out[oy, ox, c] = _bilinear_u32_ch(image, iy_b, jy_b, ix, jx, gx, fx, gy, fy, c)
 
 
-@njit(cache=True, nogil=True)
 def _nb_sample_write_f64(image, out, oy, ox, iy_b, jy_b, ix, jx, fx, fy):
     fgx, ffx = np.float64(np.uint32(256) - fx), np.float64(fx)
     fgy, ffy = np.float64(np.uint32(256) - fy), np.float64(fy)
@@ -452,7 +426,6 @@ def _nb_sample_write_f64(image, out, oy, ox, iy_b, jy_b, ix, jx, fx, fy):
             out[oy, ox, c] = _bilinear_f64_ch(image, iy_b, jy_b, ix, jx, fgx, ffx, fgy, ffy, c)
 
 
-@njit(cache=True, nogil=True)
 def _nb_warp_alignment_region_int_rows(image, out, src_h, src_w, src_y0, x_off, y_off,
                                        tx, ty, cx, cy, p08, p0c, p18, p1c,
                                        oy_start, oy_stop, bgr_rev):
@@ -472,7 +445,6 @@ def _nb_warp_alignment_region_int_rows(image, out, src_h, src_w, src_y0, x_off, 
                 )
 
 
-@njit(cache=True, nogil=True)
 def _nb_warp_alignment_region_float_rows(image, out, src_h, src_w, src_y0, x_off, y_off,
                                          tx, ty, cx, cy, p08, p0c, p18, p1c, oy_start, oy_stop):
     """Similarity warp for internal float32/float64 2D or 3D images."""
@@ -491,7 +463,6 @@ def _nb_warp_alignment_region_float_rows(image, out, src_h, src_w, src_y0, x_off
                 )
 
 
-@njit(cache=True, nogil=True)
 def _nb_warp_translation_region_int_rows(image, out, src_h, src_w, src_y0, x_off, y_off,
                                          dx, dy, oy_start, oy_stop, bgr_rev):
     """Translation warp for uint8/uint16 2D or 3D image/band buffers."""
@@ -517,10 +488,6 @@ def _nb_warp_translation_region_int_rows(image, out, src_h, src_w, src_y0, x_off
                 _nb_sample_write_u32(
                     image, out, oy, ox, iy_b, jy_b, ix[ox], jx[ox], fx[ox], fy, bgr_rev,
                 )
-
-
-def _check_numba():
-    return None
 
 
 def _int_warp_ok(img, dst, bgr_rev):
@@ -554,7 +521,6 @@ def _swap_rgb_to_bgr_rows(src, dst, y_start, y_stop, dtype):
             and s.ndim == 3 and d.ndim == 3 and s.shape[2] >= 3 and d.shape[2] >= 3):
         mod.of_align_swap_rgb_to_bgr_rows(s, d, int(y_start), int(y_stop))
         return
-    _check_numba()
     _nb_swap_rgb_to_bgr_rows(s, d, int(y_start), int(y_stop))
 
 
@@ -572,7 +538,6 @@ def _swap_bgr_inplace_rows(arr, y_start, y_stop, dtype):
             and a.shape[2] >= 3 and a.flags.writeable):
         mod.of_align_swap_bgr_inplace_rows(a, int(y_start), int(y_stop))
         return
-    _check_numba()
     _nb_swap_bgr_inplace_rows(a, int(y_start), int(y_stop))
 
 
@@ -582,7 +547,6 @@ def _gray16_rows(image, out, y_start, y_stop, dtype, shift):
             and img.ndim in (2, 3) and dst.ndim == 2):
         mod.of_align_gray16_rows(img, dst, int(y_start), int(y_stop))
         return out
-    _check_numba()
     return _nb_gray16_rows(img, dst, int(y_start), int(y_stop), shift)
 
 
@@ -627,7 +591,6 @@ def down_half_rows(src, out, oy_start, oy_stop):
     if mod is not None and s.dtype == np.uint16 and d.dtype == np.uint16 and s.ndim == d.ndim == 2:
         mod.of_align_down_half_rows(s, d, int(oy_start), int(oy_stop))
         return out
-    _check_numba()
     return _nb_down_half_rows(s, d, int(oy_start), int(oy_stop))
 
 
@@ -641,7 +604,6 @@ def fast_downsize_u16_rows(img, out, oy_start, oy_stop):
     if mod is not None and s.dtype == np.uint16 and d.dtype == np.uint16 and s.ndim == d.ndim == 2:
         mod.of_align_fast_downsize_u16_rows(s, d, int(oy_start), int(oy_stop))
         return
-    _check_numba()
     _nb_fast_downsize_u16_rows(s, d, int(oy_start), int(oy_stop))
 
 
@@ -659,7 +621,6 @@ def _dispatch_warp_translation(image, out, dx, dy, y_start, y_stop, bgr_rev, reg
                 *_f32_tuple(dx, dy), int(y_start), int(y_stop), bgr_rev,
             )
         return
-    _check_numba()
     src_h, src_w, src_y0, x_off, y_off = (
         (img.shape[0], img.shape[1], 0, 0, 0) if region is None else region
     )
@@ -721,7 +682,6 @@ def _dispatch_warp_alignment(image, out, tx, ty, cx, cy, p08, p0c, p18, p1c,
                     img, dst, *r_args, *f32p, int(y_start), int(y_stop), bgr_rev,
                 )
         return
-    _check_numba()
     src_h, src_w, src_y0, x_off, y_off = (
         (img.shape[0], img.shape[1], 0, 0, 0) if region is None else region
     )
@@ -786,7 +746,6 @@ def valid_mask_rows(mask, h, w, tx, ty, cx, cy, p08, p0c, p18, p1c, y_start, y_s
             *_f32_tuple(tx, ty, cx, cy, p08, p0c, p18, p1c), int(y_start), int(y_stop),
         )
         return
-    _check_numba()
     _nb_valid_mask_rows(
         m, int(h), int(w), tx, ty, cx, cy, p08, p0c, p18, p1c, int(y_start), int(y_stop),
     )
@@ -800,7 +759,6 @@ def refine_level(a, b, c_dx, c_dy, half, step, crop):
             float(half), float(step), int(crop),
         )
         return np.float32(dx), np.float32(dy), bool(found)
-    _check_numba()
     return _nb_refine_level(aa, bb, c_dx, c_dy, half, step, int(crop))
 
 
@@ -823,7 +781,6 @@ def score_chunk_u16_slice(ref, img_b, xs, ys, p08, p0c, p18, p1c, tx, ty, cx, cy
             int(k_start), int(k_stop), o_sum, o_sq, o_cnt,
         )
         return
-    _check_numba()
     _nb_score_chunk_u16_slice(
         r, b, xs, ys, p08, p0c, p18, p1c, tx, ty, cx, cy,
         idx, int(k_start), int(k_stop), o_sum, o_sq, o_cnt,
@@ -860,7 +817,6 @@ def score_grid_4d_slice(ref, img_b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_tab, p
             int(n0), int(n1), int(n2), int(n3), int(k_start), int(k_stop), ok, osc, int(slot),
         )
         return
-    _check_numba()
     _nb_score_grid_4d_slice(
         r, b, xs, ys, tx0, ty0, cx_tab, cy_tab, p08_tab, p18_tab,
         int(n0), int(n1), int(n2), int(n3), int(k_start), int(k_stop), ok, osc, int(slot),
@@ -913,7 +869,6 @@ def perspective_has_rounding_edge(inverse, x0, x1, y0, y1, bins, tolerance):
         return bool(mod.of_align_perspective_has_rounding_edge(
             inv, int(x0), int(x1), int(y0), int(y1), float(bins), float(tolerance),
         ))
-    _check_numba()
     return _nb_perspective_has_rounding_edge(
         inv, int(x0), int(x1), int(y0), int(y1), bins, tolerance,
     )

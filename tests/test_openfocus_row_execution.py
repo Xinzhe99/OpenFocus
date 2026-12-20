@@ -267,10 +267,6 @@ def test_native_workers_join_before_cancel_or_error_escapes(resources, monkeypat
             with lock:
                 active -= 1
                 finished += 1
-    if phase == 'iir':
-        # Preparation queries these dispatcher attributes before row execution.
-        native.signatures = original.signatures
-        native.compile = original.compile
     monkeypatch.setattr(module, name, native)
     cancelled = stop.is_set if failure == 'cancel' else lambda: False
     expected = RegistrationCancelled if failure == 'cancel' else RuntimeError

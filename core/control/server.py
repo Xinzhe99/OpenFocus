@@ -684,9 +684,6 @@ class ControlServer(QObject):
                                    f"Known commands: {', '.join(_COMMANDS)}")
             if getattr(self.window, '_shutting_down', False) and command not in self._READONLY_ON_QUIT:
                 raise ControlError('busy', trans.t('msg_quit_stopping'))
-            access = getattr(self.window, '_desktop_access', None)
-            if command != 'ping' and access is not None and not access.workspace_available():
-                raise ControlError('account_required', access.sign_in_message())
             from utils.file_dialogs import control_picker_context
             record_telemetry = command in _TELEMETRY_ACTIONS
             with control_picker_context():

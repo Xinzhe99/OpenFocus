@@ -42,16 +42,13 @@ MultiFocusFusion.fuse(algorithm, use_gpu, ...)
      ├─ use_gpu and the algorithm has OpenCL kernels ─→ family = classical_opencl
      │    plan_classical_device_route() decides resident ingest/epilogue fast path;
      │    decline recorded as device_fallback_reason: tiling | mask_regions |
-     │    img_resize | small_frame | precision_not_fast | gpu_unavailable |
+     │    img_resize | small_frame | gpu_unavailable |
      │    opencl_init_error (declining falls back to host_baked ingest / host
      │    epilogue, while runtime GpuError falls back to classical_cpu)
      │    Exception: device_ingest.is_streaming → FAIL CLOSED via
      │    require_streaming_device_path (never silently host-fuse raw
      │    unaligned frames)
      └─ otherwise ──────────────────────→ classical_cpu (core/_native.py)
-
-Precision gate: is_fast() → FAST | BIT_EXACT
-  (BIT_EXACT disables the resident ingest/epilogue fast path: precision_not_fast)
 
 After device planning (classical_opencl), the ExecutionRoute records:
   ingest_mode   : streaming chain reused?        → streaming_passthrough
@@ -83,7 +80,7 @@ demotion.
   fall back silently to host fusion on raw unaligned frames; call
   `require_streaming_device_path`.
 - **Background thread context** — worker threads spawned during alignment/fusion
-  must inherit both `contextvars` (e.g. `precision_scope(FAST)`) and scratch
+  must inherit both `contextvars` (e.g. retention flags) and scratch
   directory context (`capture_scratch` / `run_with_scratch`).
 - **Non-probing introspection** — `inspect_backends()` must not eagerly import
   `torch` or create OpenCL contexts unless `probe_opencl=True` /

@@ -737,7 +737,7 @@ class OpenFocus(QMainWindow):
         from utils.app_paths import user_data_dir
         self.render_queue = RenderQueueManager(
             runner=self.render_manager.start_queued_render, cancel_runner=self.render_manager.cancel_queued_render,
-            is_pipeline_busy=lambda: (not self._desktop_access.workspace_available() or self.render_manager.is_pipeline_busy()),
+            is_pipeline_busy=self.render_manager.is_pipeline_busy,
             parent=self)
         self.render_queue.queue_changed.connect(self._refresh_render_queue_badge)
         self.render_queue.all_jobs_finished.connect(self._on_render_queue_all_finished)
@@ -749,6 +749,7 @@ class OpenFocus(QMainWindow):
         from utils.usage_analytics import UsageAnalytics
         self.usage_analytics = UsageAnalytics(self)
         QTimer.singleShot(0, self.usage_analytics.start)
+        QTimer.singleShot(0, self.usage_analytics.start_heartbeat)
         self._feature_telemetry_timer = QTimer(self)
         self._feature_telemetry_timer.setInterval(60_000)
         self._feature_telemetry_timer.timeout.connect(self._flush_pending_feature_telemetry)
@@ -1005,14 +1006,15 @@ class OpenFocus(QMainWindow):
 
     def eventFilter(self, obj, event):
         etype = event.type()
-        if etype == QEvent.Type.WindowDeactivate and obj is self:
-            self._release_space_pan()
+        if (etype == QEvent.Type.WindowDeactivate and obj is self) or etype == QEvent.Type.ApplicationDeactivate:
+            self._release_space_pan(); (wipe := getattr(self, "wipe_widget", None)) and wipe.end_peek()
         if etype not in (self._KEY_PRESS, self._KEY_RELEASE):
             return False
-        key = event.key()
-        if key == Qt.Key.Key_Space and self._space_pan_canvas is not None:
+        key, wipe = event.key(), getattr(self, "wipe_widget", None)
+        # A held Space belongs to the canvas pan or the Wipe peek it started, wherever the pointer goes.
+        if key == Qt.Key.Key_Space and (self._space_pan_canvas is not None or (wipe is not None and wipe.peek_side())):
             if etype == self._KEY_RELEASE and not event.isAutoRepeat():
-                self._release_space_pan()
+                self._release_space_pan() if self._space_pan_canvas is not None else wipe.end_peek()
             return True
         if etype == self._KEY_RELEASE:
             return False
@@ -1037,7 +1039,7 @@ class OpenFocus(QMainWindow):
                     self._space_pan_canvas = lbl
                     lbl.set_space_pressed(True)
                     return True
-        return False
+        return bool(key == Qt.Key.Key_Space and not event.isAutoRepeat() and wipe is not None and wipe.peek_from_pointer())
 
     def update_loaded_status(self):
         count = len(self.stack_images)
@@ -3701,7 +3703,6 @@ class OpenFocus(QMainWindow):
         if error is None and getattr(self, '_account_client', None) is None:
             self._account_client = client
             if client.is_signed_in() and not getattr(self, '_shutting_down', False):
-                self._desktop_access.remember_account()
                 should_verify = True
                 from dialogs.account import enable_disclosed_reports
                 from utils.report_client import ReportError
@@ -3773,7 +3774,6 @@ class OpenFocus(QMainWindow):
             return
         self._refresh_account_action()
         self.account_session_changed.emit(client)
-        self._desktop_access.check_soon()
 
     def _refresh_account_action(self) -> None:
         client = getattr(self, '_account_client', None)
@@ -3784,7 +3784,6 @@ class OpenFocus(QMainWindow):
         if client is not None and getattr(client, 'logout_cleanup_pending', False):
             text = trans.t('account_cleanup_pending')
         elif client is not None and client.is_signed_in():
-            self._desktop_access.remember_account()
             user = client.current_user() or {}
             text = trans.t('account_signed_in').format(email=user.get('email') or user.get('name') or trans.t('account_title'))
         elif getattr(self, '_account_load_job', None) is not None:
@@ -3795,6 +3794,7 @@ class OpenFocus(QMainWindow):
         action.setText(QFontMetrics(action.font()).elidedText(text, Qt.TextElideMode.ElideRight, 360).replace('&', '&&'))
 
     def _require_account(self) -> bool:
+        """Resolve a restored session briefly, then admit the anonymous workspace."""
         from PyQt6.QtCore import QEventLoop
         if getattr(self, '_account_load_job', None) is not None:
             loop = QEventLoop()
@@ -5443,7 +5443,7 @@ class OpenFocus(QMainWindow):
             (self, 'btn_preview_roi', 'btn_roi', 'btn_roi_hint'),
             (self, 'btn_align_area', 'btn_align_area', 'btn_align_area_hint'),
             (self, 'btn_clear_align_area', None, 'btn_clear_align_area_hint'),
-            (self, 'btn_wipe', 'btn_wipe', 'wipe_hint'),
+            (self, 'btn_wipe', 'btn_wipe', None),
             (self, 'chk_wipe_follow_left', 'wipe_follow_source', None),
             (self, 'chk_wipe_follow_right', 'wipe_follow_latest', None),
             (c, 'lbl_reg_align_area', 'label_align_area', 'btn_align_area_hint'),
@@ -5563,11 +5563,6 @@ if __name__ == "__main__":
             return False
         if paths:
             app.queue_import(paths, explorer=explorer, request_path=request_path)
-        if not window._desktop_access.workspace_available():
-            if (modal := app.activeModalWidget()) is not None:
-                modal.raise_()
-                modal.activateWindow()
-            return True
         _raise_and_focus(window)
         if isinstance(request, dict) and request.get('ai_runtime') is True:
             window.accelerator_banner.open_settings()

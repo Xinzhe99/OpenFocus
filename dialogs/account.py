@@ -1,6 +1,5 @@
-"""Optional desktop account access; all account I/O runs off the GUI thread."""
+"""Optional desktop account dialog; all account I/O runs off the GUI thread."""
 from datetime import date
-import sys
 import threading
 import time
 
@@ -11,7 +10,6 @@ from PyQt6.QtWidgets import QCheckBox, QDialog, QLabel, QLineEdit, QWidget
 from locales import trans
 from ui import styles as ui_styles
 from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
-from ui.desktop_trial import DesktopTrial, TrialStatus
 from utils.account_client import BASE_URL, AccountClient, AccountError, _sign_in_stage, log_sign_in_failure
 from utils.design_tokens import palette
 from utils.settings_store import enable_account_default_reports
@@ -89,16 +87,11 @@ class _AccountJob(QObject):
 
 
 class AccountDialog(QDialog):
-    """Sign in, manage the local session, or exit the application."""
+    """Sign in or manage the local session for an optional account."""
 
-    def __init__(self, window_main, parent=None, *, required=False, trial: DesktopTrial | None = None):
-        startup = sys.platform == "win32" and required and parent is None and not window_main.isVisible()
-        super().__init__(None if startup else parent or window_main)
-        if startup:
-            self.setWindowIcon(window_main.windowIcon())
+    def __init__(self, window_main, parent=None):
+        super().__init__(parent or window_main)
         self.window_main = window_main
-        self.required = required
-        self.trial = trial
         self.client = getattr(window_main, "_account_client", None)
         self._job = None
         self._operation = None
@@ -109,8 +102,6 @@ class AccountDialog(QDialog):
         self._signed_in_view = None
         self._layout_timer = QTimer(self, singleShot=True)
         self._layout_timer.timeout.connect(self.adjustSize)
-        self._accept_timer = QTimer(self, singleShot=True)
-        self._accept_timer.timeout.connect(self.accept)
 
         theme = getattr(window_main, "ui_theme", "dark")
         colors = palette(theme)
@@ -130,11 +121,6 @@ class AccountDialog(QDialog):
 
         self.heading = self._centered_label(root, "account_heading", "accountHeading")
         self.subtitle = self._centered_label(root, "account_subtitle", "accountSubtitle")
-        root.addSpacing(4)
-        self.trial_button = self._hand_button(
-            trans.t("account_trial_start"), self._start_trial, "primaryButton", auto_default=False,
-        )
-        root.addWidget(self.trial_button)
 
         card, card_layout = make_card("accountCard", margins=(24, 16, 24, 16), spacing=10)
         self.form = QWidget()
@@ -212,11 +198,8 @@ class AccountDialog(QDialog):
                 self._operation = "load"
                 self._job = shared_load
                 window_main.account_session_loaded.connect(self._finished)
-                self.refresh_trial_prompt()
         else:
             self._refresh_controls()
-            if self.required and self.client.is_signed_in():
-                self._accept_timer.start(0)
 
     @staticmethod
     def _centered_label(layout, text_key, obj_name):
@@ -251,8 +234,6 @@ class AccountDialog(QDialog):
     def _on_session_changed(self, client):
         if self.client is None or self.client is not client:
             return
-        if not self.client.is_signed_in() and self._accept_timer.isActive():
-            self._accept_timer.stop()
         if self._job is None:
             self._refresh_controls()
 
@@ -297,30 +278,9 @@ class AccountDialog(QDialog):
             raw = "https://openfocus.top/zh/#privacy" if trans.current_lang == "zh" else "https://openfocus.top/?lang=en#privacy"
             QDesktopServices.openUrl(QUrl(raw))
 
-    def refresh_trial_prompt(self):
+    def _refresh_subtitle(self):
         signed_in = self.client is not None and self.client.is_signed_in()
-        pending = getattr(self.client, "logout_cleanup_pending", False)
-        trial_status = self.trial.status() if self.trial is not None else None
-        offer = self.required and not signed_in and not pending and trial_status is TrialStatus.AVAILABLE
-        self.trial_button.setVisible(offer)
-        self.trial_button.setEnabled(offer and self._operation != "load")
-        subtitle = (
-            "account_manage_subtitle" if signed_in
-            else "account_trial_offer" if offer
-            else "account_trial_expired" if trial_status is TrialStatus.EXPIRED
-            else "account_trial_unavailable" if trial_status is TrialStatus.UNAVAILABLE
-            else "account_subtitle"
-        )
-        self.subtitle.setText(trans.t(subtitle))
-
-    def _start_trial(self):
-        if self.trial is not None and self.trial.start():
-            self._cancel.set()
-            self.accept()
-        else:
-            self.refresh_trial_prompt()
-            self._show_status(trans.t("account_trial_unavailable"))
-            self._layout_timer.start(0)
+        self.subtitle.setText(trans.t("account_manage_subtitle" if signed_in else "account_subtitle"))
 
     def _refresh_controls(self, busy=False):
         user = self.client.current_user() if self.client is not None else None
@@ -336,10 +296,9 @@ class AccountDialog(QDialog):
         self.center_button.setVisible(signed_in)
         self.logout_button.setEnabled(not busy)
         self.center_button.setEnabled(not busy)
-        close_key = "account_continue" if signed_in else "action_exit" if self.required else "btn_close"
-        self.close_button.setText(trans.t(close_key))
+        self.close_button.setText(trans.t("account_continue" if signed_in else "btn_close"))
         self.heading.setText(trans.t("account_title" if signed_in else "account_heading"))
-        self.refresh_trial_prompt()
+        self._refresh_subtitle()
 
         if signed_in:
             email = (user.get("email") or user.get("name") or trans.t("account_title")) if isinstance(user, dict) else trans.t("account_title")
@@ -430,8 +389,7 @@ class AccountDialog(QDialog):
         self._job = None
         self._operation = None
         if self._cancel.is_set():
-            if self.isVisible() and self.client is not None and self.client.is_signed_in():
-                self._refresh_controls()
+            self._refresh_controls()
             return
         if error is not None and error.category in ("terms_required", "invalid_terms_version"):
             self.terms.setChecked(False)
@@ -462,12 +420,6 @@ class AccountDialog(QDialog):
             else:
                 self._retry_queued_reports()
         self._refresh_controls()
-        if (
-            self.required and not report_cleanup_failed and self.client is not None
-            and self.client.is_signed_in() and (operation == "load" or operation in _SIGN_IN_OPERATIONS)
-        ):
-            self.accept()
-            return
         if report_cleanup_failed:
             self._show_status(trans.t("report_cleanup_failed"))
         if operation == "web_center" and not result:

@@ -29,7 +29,6 @@ from core.execution_backends import (BACKEND_CLASSICAL_CPU, BACKEND_CLASSICAL_OP
                                      BackendInventory, ExecutionRoute, backend_family_for, inspect_backends,
                                      plan_classical_device_route)
 from core.multi_focus_fusion import MultiFocusFusion
-from core.precision import BIT_EXACT, FAST, precision_scope
 from core.stream_align_fuse import StreamingEligibility, can_stream_align_and_fuse, check_streaming_eligibility
 from core.watch_folder import WatchFolderConfig, _watch_stream_eligible
 from fusion_methods import _neural_state, neural_runtime  # runtime first: it binds the _neural_sessions symbols
@@ -85,8 +84,7 @@ def _stream_kwargs(**overrides):
         'auto_defect_repair', 'defect_mask_path', 'flat_field_path', 'dust_map',
         'exposure_reference_non_zero', 'uint16_disallowed', 'unsupported_alignment', 'unsupported_algorithm'])
 def test_streaming_eligibility_exact_reasons(overrides, reason):
-    with precision_scope(FAST):
-        result = check_streaming_eligibility(**_stream_kwargs(**overrides))
+    result = check_streaming_eligibility(**_stream_kwargs(**overrides))
     assert isinstance(result, StreamingEligibility)
     assert result.eligible is False
     assert not result
@@ -94,8 +92,7 @@ def test_streaming_eligibility_exact_reasons(overrides, reason):
 
 
 def test_streaming_eligibility_tiling_flag():
-    with precision_scope(FAST):
-        result = check_streaming_eligibility(**_stream_kwargs(tiling=True))
+    result = check_streaming_eligibility(**_stream_kwargs(tiling=True))
     assert not result
     assert result.reason == 'tiling'
     assert result.tiling is True
@@ -103,25 +100,18 @@ def test_streaming_eligibility_tiling_flag():
 
 def test_streaming_eligibility_below_min_pixels():
     small = _frames(count=2, shape=(64, 64, 3))
-    with precision_scope(FAST):
-        result = check_streaming_eligibility(**_stream_kwargs(frames=small))
+    result = check_streaming_eligibility(**_stream_kwargs(frames=small))
     assert not result
     assert result.reason == 'below_min_pixels'
 
 
-def test_streaming_eligibility_precision_and_gpu_gates(monkeypatch):
+def test_streaming_eligibility_gpu_gates(monkeypatch):
     monkeypatch.setattr('core.multi_focus_fusion.ensure_openfocus_gpu_available', lambda: True)
-    with precision_scope(BIT_EXACT):
-        result = check_streaming_eligibility(**_stream_kwargs())
-    assert not result
-    assert result.reason == 'precision_not_fast'
+    cpu = check_streaming_eligibility(**_stream_kwargs(use_gpu=False))
+    assert not cpu
+    assert cpu.reason == 'gpu_disabled'
 
-    with precision_scope(FAST):
-        cpu = check_streaming_eligibility(**_stream_kwargs(use_gpu=False))
-        assert not cpu
-        assert cpu.reason == 'gpu_disabled'
-
-        eligible = check_streaming_eligibility(**_stream_kwargs(use_gpu=True))
+    eligible = check_streaming_eligibility(**_stream_kwargs(use_gpu=True))
     assert eligible is not None
     assert eligible.eligible is True
     assert bool(eligible) is True
@@ -159,8 +149,7 @@ def test_can_stream_matches_bool_streaming_eligibility(scenario, monkeypatch):
                       sort_mode=direct.get('sort_mode', 'asc'), base_frame=direct.get('base_frame', 'none'),
                       save_aligned=direct.get('save_aligned', False), alignment_roi=direct.get('alignment_roi'),
                       exposure_match=direct.get('exposure_match', True))
-    with precision_scope(FAST):
-        assert can_stream_align_and_fuse(**can_kwargs) is bool(check_streaming_eligibility(**direct))
+    assert can_stream_align_and_fuse(**can_kwargs) is bool(check_streaming_eligibility(**direct))
 
 
 def _cli_args(**overrides):
@@ -175,8 +164,7 @@ def _cli_args(**overrides):
 
 def test_cli_stream_guard_accepts_clean_stack(monkeypatch):
     monkeypatch.setattr('core.multi_focus_fusion.ensure_openfocus_gpu_available', lambda: True)
-    with precision_scope(FAST):
-        assert _stream_fusion_eligible(_cli_args(), _frames(), _STEPS, 'asc', 0) is True
+    assert _stream_fusion_eligible(_cli_args(), _frames(), _STEPS, 'asc', 0) is True
 
 
 @pytest.mark.parametrize('overrides, reference_index, transparent', [
@@ -188,9 +176,8 @@ def test_cli_stream_guard_accepts_clean_stack(monkeypatch):
     ({}, 2, False),
 ], ids=['auto_defect_repair', 'defect_mask_path', 'dust_map', 'transparent', 'fusion_color', 'reference_index'])
 def test_cli_stream_guard_rejects(overrides, reference_index, transparent):
-    with precision_scope(FAST):
-        result = _stream_fusion_eligible(_cli_args(**overrides), _frames(), _STEPS, 'asc',
-                                         reference_index, transparent=transparent)
+    result = _stream_fusion_eligible(_cli_args(**overrides), _frames(), _STEPS, 'asc',
+                                     reference_index, transparent=transparent)
     assert result is False
 
 
@@ -204,8 +191,7 @@ def _watch_config(**overrides):
 
 def test_watch_stream_guard_accepts_clean_stack(monkeypatch):
     monkeypatch.setattr('core.multi_focus_fusion.ensure_openfocus_gpu_available', lambda: True)
-    with precision_scope(FAST):
-        assert _watch_stream_eligible(_watch_config(), _frames(), _STEPS) is True
+    assert _watch_stream_eligible(_watch_config(), _frames(), _STEPS) is True
 
 
 @pytest.mark.parametrize('overrides', [
@@ -214,8 +200,7 @@ def test_watch_stream_guard_accepts_clean_stack(monkeypatch):
     {'exposure_reference_index': 2},
 ], ids=['auto_defect_repair', 'defect_mask_path', 'exposure_reference_index'])
 def test_watch_stream_guard_rejects(overrides):
-    with precision_scope(FAST):
-        assert _watch_stream_eligible(_watch_config(**overrides), _frames(), _STEPS) is False
+    assert _watch_stream_eligible(_watch_config(**overrides), _frames(), _STEPS) is False
 
 
 class _BatchWorker:
@@ -254,9 +239,8 @@ def test_batch_stream_bridge_streaming_path_when_eligible(monkeypatch):
     sentinel = object()
     monkeypatch.setattr('core._stream_batch_bridge.stream_align_and_fuse',
                         lambda frames, **kwargs: (sentinel, {'plan': 1}))
-    with precision_scope(FAST):
-        result = try_stream_batch_align_fuse(_BatchWorker(), _frames(), 'openfocus_a',
-                                             _batch_settings(), _BATCH_RUNTIME, steps=_STEPS)
+    result = try_stream_batch_align_fuse(_BatchWorker(), _frames(), 'openfocus_a',
+                                         _batch_settings(), _BATCH_RUNTIME, steps=_STEPS)
     assert result == (sentinel, False)
 
 
@@ -271,10 +255,9 @@ def test_batch_stream_bridge_streaming_path_when_eligible(monkeypatch):
 ], ids=['method_none', 'no_steps', 'auto_defect_repair', 'defect_mask_path', 'flat_field_path',
         'exposure_reference_index', 'uint16_frames'])
 def test_batch_stream_bridge_rejects(method, steps, settings, worker, frames):
-    with precision_scope(FAST):
-        result = try_stream_batch_align_fuse(
-            _BatchWorker(**(worker or {})), _frames(dtype=np.uint16 if frames == 'u16' else np.uint8),
-            method, _batch_settings(**(settings or {})), _BATCH_RUNTIME, steps=steps)
+    result = try_stream_batch_align_fuse(
+        _BatchWorker(**(worker or {})), _frames(dtype=np.uint16 if frames == 'u16' else np.uint8),
+        method, _batch_settings(**(settings or {})), _BATCH_RUNTIME, steps=steps)
     assert result is None
 
 
@@ -306,17 +289,15 @@ def _render_worker(**overrides):
         'exposure_match_rgb', 'exposure_reference_index'])
 def test_render_stream_bridge_rejects(overrides):
     worker = _render_worker(**overrides)
-    with precision_scope(FAST):
-        assert try_stream_render_align_fuse(worker, manual_cleanup=False) is None
+    assert try_stream_render_align_fuse(worker, manual_cleanup=False) is None
     assert worker.cache_calls == []  # the eligibility gate rejected before the classic-path handoff
 
 
 def test_render_stream_bridge_admits_clean_stack(monkeypatch):
     monkeypatch.setattr('core.multi_focus_fusion.ensure_openfocus_gpu_available', lambda: True)
     worker = _render_worker()
-    with precision_scope(FAST):
-        # Eligible: the bridge proceeds past the gate and stops at the cached-alignment hit.
-        assert try_stream_render_align_fuse(worker, manual_cleanup=False) is None
+    # Eligible: the bridge proceeds past the gate and stops at the cached-alignment hit.
+    assert try_stream_render_align_fuse(worker, manual_cleanup=False) is None
     assert worker.cache_calls == [1]
 
 
@@ -364,8 +345,7 @@ def _plan_route(**overrides):
     ({'height': 64, 'width': 64}, 'small_frame'),
 ], ids=['gpu_disabled', 'tiling', 'mask_regions', 'img_resize', 'small_frame'])
 def test_plan_classical_device_route_fallback_reasons(overrides, reason):
-    with precision_scope(FAST):
-        device_ingest, epilogue, route = _plan_route(**overrides)
+    device_ingest, epilogue, route = _plan_route(**overrides)
     assert isinstance(route, ExecutionRoute)
     assert route.device_fallback_reason == reason
     assert device_ingest is None and epilogue is None
@@ -375,19 +355,8 @@ def test_plan_classical_device_route_fallback_reasons(overrides, reason):
 
 
 def test_plan_classical_device_route_gpu_unavailable():
-    with precision_scope(FAST):
-        device_ingest, epilogue, route = _plan_route(ensure_gpu_available=lambda: False)
+    device_ingest, epilogue, route = _plan_route(ensure_gpu_available=lambda: False)
     assert route.device_fallback_reason == 'gpu_unavailable'
-    assert device_ingest is None and epilogue is None
-    assert route.ingest_mode == 'host_baked'
-    assert route.epilogue_mode == 'host'
-
-
-def test_plan_classical_device_route_precision_not_fast():
-    with precision_scope(BIT_EXACT):
-        device_ingest, epilogue, route = _plan_route()
-    assert route.device_fallback_reason == 'precision_not_fast'
-    assert route.precision == BIT_EXACT
     assert device_ingest is None and epilogue is None
     assert route.ingest_mode == 'host_baked'
     assert route.epilogue_mode == 'host'
@@ -396,14 +365,12 @@ def test_plan_classical_device_route_precision_not_fast():
 def test_plan_classical_device_route_streaming_passthrough():
     ingest_stub = SimpleNamespace(chain=object(), passthrough=True, interpolation='lanczos',
                                   handles_exposure=False, is_streaming=True)
-    with precision_scope(FAST):
-        device_ingest, epilogue, route = _plan_route(streaming_ingest=ingest_stub)
+    device_ingest, epilogue, route = _plan_route(streaming_ingest=ingest_stub)
     assert device_ingest is ingest_stub
     assert route.device_fallback_reason == ''
     assert route.streaming_align is True
     assert route.ingest_mode == 'streaming_passthrough'
     assert route.epilogue_mode == 'device'
-    assert route.precision == FAST
     assert isinstance(epilogue, DeviceEpiloguePlan)
     assert epilogue.chain is ingest_stub.chain
     assert epilogue.base_frame_index is None  # base_frame='none'
@@ -596,8 +563,7 @@ def test_small_image_gpu_pixel_invariant_matrix(algorithm, base_frame, exposure_
     frames = _write_and_scan_frames(tmp_path, source_format)
     fusion = MultiFocusFusion(algorithm=algorithm, use_gpu=True, tile_enabled=False, base_frame=base_frame,
                               exposure_match=exposure_mode != 'none', exposure_match_rgb=exposure_mode == 'rgb')
-    with precision_scope(FAST):
-        result = fusion.fuse(frames)
+    result = fusion.fuse(frames)
     route = fusion.last_route
     assert route is not None
     assert route.backend_family == BACKEND_CLASSICAL_OPENCL

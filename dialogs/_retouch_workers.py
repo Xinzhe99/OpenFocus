@@ -8,11 +8,12 @@ from functools import lru_cache, partial
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import (Qt, QThread, QTimer, pyqtSignal)
+from PyQt6.QtCore import (QEvent, Qt, QThread, QTimer, pyqtSignal)
 from PyQt6.QtGui import (QPixmap)
 from PyQt6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QDialog,
-    QFrame, QLabel, QMessageBox, QProgressBar, QRadioButton, QScrollArea, QSplitter, QStyle, QWidget,
+    QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QDialog,
+    QFrame, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QProgressBar, QRadioButton,
+    QScrollArea, QSplitter, QStyle, QTextEdit, QWidget,
 )
 
 from constants import (RESOURCE_PREFERENCE_DEFAULT)
@@ -26,7 +27,7 @@ from utils.image_utils import to_display_uint8
 from utils.platform_utils import configure_native_worker_stack
 from utils.retouch import (RetouchDocument, adjust_tones,
                            retouch_filmstrip_preview)
-from widgets.wipe_compare import WipeCompareWidget
+from widgets.wipe_compare import WipeCompareWidget, wipe_tooltip
 
 def _bind_dialog_symbols():
     """Function-nested back-edges; the arch cycle graph counts only top-level imports."""
@@ -592,12 +593,11 @@ class _ToneDialog(_WorkerDialogMixin, QDialog):
         header = make_hbox()
         header.addWidget(_make_bold_label(trans.t("retouch_tones_preview")), 1)
         self.compare_box = QCheckBox(trans.t("retouch_tones_wipe"))
-        self.compare_box.setToolTip(trans.t("wipe_hint"))
+        self.compare_box.setToolTip(wipe_tooltip())
         header.addWidget(self.compare_box)
         preview_layout.addLayout(header)
         self.preview = WipeCompareWidget()
         self.preview.setMinimumSize(260, 220)
-        self.preview.setToolTip(trans.t("wipe_hint"))
         self.preview.set_comparison_enabled(False)
         self.compare_box.toggled.connect(self.preview.set_comparison_enabled)
         preview_layout.addWidget(self.preview, 1)
@@ -622,6 +622,33 @@ class _ToneDialog(_WorkerDialogMixin, QDialog):
             self.resize(self.width(), min(max_height, max(self.height(), 680)))
         self._before_pixmap = self._make_preview(self.sample)
         self._refresh_preview()
+        self._filter_target = QApplication.instance() or self
+        self._filter_target.installEventFilter(self)
+
+    def _detach_event_filter(self) -> None:
+        target = getattr(self, "_filter_target", None)
+        if target is not None:
+            target.removeEventFilter(self)
+            self._filter_target = None
+
+    def eventFilter(self, obj, event):  # noqa: N802
+        etype = event.type()
+        if (etype == QEvent.Type.WindowDeactivate and obj is self) or etype == QEvent.Type.ApplicationDeactivate:
+            self.preview.end_peek()
+            return False
+        if etype not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) or event.key() != Qt.Key.Key_Space:
+            return super().eventFilter(obj, event)
+        if obj is not self and not (isinstance(obj, QWidget) and obj.window() is self):
+            return False
+        if self.preview.peek_side():
+            if etype == QEvent.Type.KeyRelease and not event.isAutoRepeat():
+                self.preview.end_peek()
+            return True
+        if etype == QEvent.Type.KeyRelease or event.isAutoRepeat():
+            return False
+        if isinstance(self.focusWidget(), (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
+            return False
+        return self.preview.peek_from_pointer()
 
     def _make_preview(self, image):
         metadata = getattr(getattr(self.parent(), "record", None), "context", None)
@@ -699,10 +726,16 @@ class _ToneDialog(_WorkerDialogMixin, QDialog):
             self._preview_timer.stop()
             super().reject()
 
+    def done(self, result):
+        self._detach_event_filter()
+        super().done(result)
+
     def closeEvent(self, event):
         if self.worker is None:
             self._preview_timer.stop()
         self._handle_worker_close(event, self.worker is not None)
+        if event.isAccepted():
+            self._detach_event_filter()
 
 
 class _AutoBackgroundWorker(QThread):

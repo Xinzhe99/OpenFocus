@@ -7,8 +7,6 @@ import numpy as np
 
 from core import _native
 
-_HAS_NUMBA = False
-
 
 def _np_block_variance_u8_band(src, orig_h, orig_w, block_size, out_var, by_start, by_stop, is_bgr):
     map_w, full_by, full_bx = out_var.shape[1], orig_h // block_size, orig_w // block_size

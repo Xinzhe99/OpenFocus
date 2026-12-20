@@ -21,7 +21,6 @@ from dataclasses import dataclass
 import numpy as np
 
 from core.algorithms import get_fusion
-from core.precision import is_fast, precision_mode
 
 BACKEND_CLASSICAL_CPU = 'classical_cpu'
 BACKEND_CLASSICAL_OPENCL = 'classical_opencl'
@@ -54,7 +53,6 @@ class ExecutionRoute:
 
     algorithm: str
     backend_family: str
-    precision: str
     streaming_align: bool
     tiling: bool
     ingest_mode: str  # 'streaming_passthrough' | 'deferred_passthrough' | 'host_baked'
@@ -64,7 +62,7 @@ class ExecutionRoute:
     device_fallback_reason: str = ''
 
     def to_dict(self) -> dict[str, object]:
-        return {'algorithm': self.algorithm, 'backend_family': self.backend_family, 'precision': self.precision,
+        return {'algorithm': self.algorithm, 'backend_family': self.backend_family,
                 'streaming_align': self.streaming_align, 'tiling': self.tiling, 'ingest_mode': self.ingest_mode,
                 'exposure_mode': self.exposure_mode, 'epilogue_mode': self.epilogue_mode,
                 'reuse_only_cache': self.reuse_only_cache, 'device_fallback_reason': self.device_fallback_reason}
@@ -142,8 +140,6 @@ def plan_classical_device_route(
         fallback_reason = 'img_resize'
     elif height * width < min_pixels:
         fallback_reason = 'small_frame'
-    elif not is_fast():
-        fallback_reason = 'precision_not_fast'
     elif not (ensure_gpu_available() if ensure_gpu_available is not None else _ensure_openfocus_gpu_available()):
         fallback_reason = 'gpu_unavailable'
 
@@ -187,7 +183,7 @@ def plan_classical_device_route(
 
     route = ExecutionRoute(
         algorithm=algorithm, backend_family=backend_family_for(algorithm, use_gpu=use_gpu),
-        precision=precision_mode(), streaming_align=streaming_ingest is not None, tiling=tiling,
+        streaming_align=streaming_ingest is not None, tiling=tiling,
         ingest_mode=ingest_mode, exposure_mode=exposure_mode,
         epilogue_mode='device' if device_epilogue_plan is not None else 'host',
         reuse_only_cache=reuse_only, device_fallback_reason=fallback_reason)

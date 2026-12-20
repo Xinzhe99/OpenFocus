@@ -1,10 +1,14 @@
-"""A/B wipe comparison widget: two images in one frame with a draggable divider."""
+"""A/B wipe comparison widget: two images in one frame with a draggable divider.
+
+A peek (``begin_peek``/``end_peek``, held Space in the main window) shows the side
+the pointer is not over across the whole view, so the same pixels flip in place.
+"""
 from itertools import chain
 import math
 from typing import Optional
 
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from locales import trans
@@ -13,6 +17,10 @@ from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 DIVIDER_HIT_RADIUS, ZOOM_STEP, ZOOM_MIN, ZOOM_MAX = 10, 1.15, 0.05, 20.0
 _LIVE_REGION_WORKERS = set()
+
+
+def wipe_tooltip() -> str:
+    return f"{trans.t('wipe_hint')}\n{trans.t('wipe_peek_hint')}"
 
 
 class _WipeRegions(QObject):
@@ -120,7 +128,7 @@ class WipeCompareWidget(QWidget):
         self._left_pixmap = self._right_pixmap = self._left_size = self._right_size = None
         self._left_offset = (0, 0)
         self._independent, self._interactive_detail, self._comparison_enabled = False, False, True
-        self._notice = self._left_title = self._right_title = self._drag_mode = ""
+        self._notice = self._left_title = self._right_title = self._drag_mode = self._peek = ""
         self._divider_ratio, self._divider_at_press, self._zoom = 0.5, 0.5, 1.0
         self._pan = self._last_pos = QPointF(0, 0)
         self._left_regions, self._right_regions = _WipeRegions(self), _WipeRegions(self)
@@ -132,7 +140,7 @@ class WipeCompareWidget(QWidget):
 
     def _update_divider_hint(self) -> None:
         self.setAccessibleName(trans.t("btn_wipe"))
-        self.setToolTip(trans.t("wipe_hint"))
+        self.setToolTip(wipe_tooltip())
 
     def _update_divider_focus(self) -> None:
         available = self._comparison_enabled and self.has_images()
@@ -188,12 +196,14 @@ class WipeCompareWidget(QWidget):
         self._left_title, self._right_title = left_title, right_title
         self._left_offset, self._left_size, self._right_size = left_offset, left_size, right_size
         self._independent, self._notice = independent, notice
+        if self._peek and not self._can_peek():
+            self._peek = ""
         self._update_divider_focus()
         self._clamp_pan()
         self.update()
 
     def set_comparison_enabled(self, enabled: bool) -> None:
-        self._comparison_enabled = bool(enabled)
+        self._comparison_enabled, self._peek = bool(enabled), ""
         if not enabled:
             self._left_regions.release()
         self._stop_drag()
@@ -209,8 +219,43 @@ class WipeCompareWidget(QWidget):
     def has_images(self) -> bool:
         return self._left_pixmap is not None and self._right_pixmap is not None
 
+    def _can_peek(self) -> bool:
+        # Independently fitted sides would move if either filled the whole view.
+        return self._comparison_enabled and not self._independent and self.has_images()
+
+    def peek_side(self) -> str:
+        return self._peek
+
+    def begin_peek(self, pos: Optional[QPointF] = None) -> bool:
+        """Show the side the pointer is not over across the whole view; zoom, pan and divider are kept."""
+        if self._peek:
+            return True
+        if not self._can_peek():
+            return False
+        if pos is None:
+            pos = QPointF(self.mapFromGlobal(QCursor.pos()))
+        self._peek = "right" if pos.x() < self._divider_x() else "left"
+        if self._drag_mode == "divider":
+            self._stop_drag()
+        self._update_hover_cursor(QPointF(self.mapFromGlobal(QCursor.pos())))
+        self.update()
+        return True
+
+    def peek_from_pointer(self) -> bool:
+        """Start the Space peek when the pointer is over the visible view."""
+        return self.isVisible() and self.underMouse() and self.begin_peek()
+
+    def end_peek(self) -> bool:
+        if not self._peek:
+            return False
+        self._peek = ""
+        self._update_hover_cursor(QPointF(self.mapFromGlobal(QCursor.pos())))
+        self.update()
+        return True
+
     def clear(self) -> None:
         self._stop_drag()
+        self._peek = ""
         self.cancel_regions()
         self._left_pixmap = self._right_pixmap = None
         self._left_title = self._right_title = self._notice = ""
@@ -230,11 +275,14 @@ class WipeCompareWidget(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         elif event.type() in (QEvent.Type.FocusIn, QEvent.Type.FocusOut):
             self.update()
+        elif event.type() == QEvent.Type.WindowDeactivate:
+            self.end_peek()
         return handled
 
     def hideEvent(self, event):
         self._stop_detail()
         self._stop_drag()
+        self._peek = ""
         for side in (self._left_regions, self._right_regions):
             side.release()
         super().hideEvent(event)
@@ -299,6 +347,10 @@ class WipeCompareWidget(QWidget):
     def _regions(self):
         if not self._comparison_enabled:
             return ((self._right_pixmap, (0, 0), self._right_size, self.rect()),)
+        if self._peek == "left":
+            return ((self._left_pixmap, self._left_offset, self._left_size, self.rect()),)
+        if self._peek == "right":
+            return ((self._right_pixmap, (0, 0), self._right_size, self.rect()),)
         divider = int(self._divider_x())
         return (
             (self._left_pixmap, self._left_offset, self._left_size, QRect(0, 0, divider, self.height())),
@@ -309,7 +361,7 @@ class WipeCompareWidget(QWidget):
         return self._divider_ratio * self.width()
 
     def _near_divider(self, pos: QPointF) -> bool:
-        return self._comparison_enabled and abs(pos.x() - self._divider_x()) <= DIVIDER_HIT_RADIUS
+        return self._comparison_enabled and not self._peek and abs(pos.x() - self._divider_x()) <= DIVIDER_HIT_RADIUS
 
     def _update_hover_cursor(self, pos: QPointF) -> None:
         self.setCursor(Qt.CursorShape.SizeHorCursor if self._near_divider(pos) else Qt.CursorShape.OpenHandCursor)
@@ -347,7 +399,10 @@ class WipeCompareWidget(QWidget):
             painter.setPen(QColor(theme["canvasText"]))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._notice or self._left_title)
             return
-        sides = (self._left_regions, self._right_regions) if self._comparison_enabled else (self._right_regions,)
+        if self._peek:  # the hidden side keeps its detail tiles, so the split returns sharp
+            sides = (self._left_regions if self._peek == "left" else self._right_regions,)
+        else:
+            sides = (self._left_regions, self._right_regions) if self._comparison_enabled else (self._right_regions,)
         statuses = []
         for side, (pixmap, offset, size, clip_rect) in zip(sides, self._regions()):
             image_rect = self._image_rect(pixmap, offset, size, clip_rect)
@@ -365,7 +420,10 @@ class WipeCompareWidget(QWidget):
             painter.restore()
 
         white = FIXED["contrastLight"]
-        if self._comparison_enabled and self.has_images():
+        if self._peek:
+            self._draw_title_chip(painter, self._left_title if self._peek == "left" else self._right_title,
+                                  left=self._peek == "left")
+        elif self._comparison_enabled and self.has_images():
             dx, hy = self._divider_x(), self.height() / 2.0
             for color, width in ((QColor(0, 0, 0, 170), 4), (QColor(white), 2)):
                 painter.setPen(QPen(color, width))
@@ -379,7 +437,9 @@ class WipeCompareWidget(QWidget):
                 painter.drawLine(tip, QPointF(dx + d * 3, hy - 3))
                 painter.drawLine(tip, QPointF(dx + d * 3, hy + 3))
             self._draw_title_chip(painter, self._left_title, left=True)
-        self._draw_title_chip(painter, self._right_title, left=False)
+            self._draw_title_chip(painter, self._right_title, left=False)
+        else:
+            self._draw_title_chip(painter, self._right_title, left=False)
         if notice := "\n".join(filter(None, [self._notice, *statuses])):
             flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap
             measured = painter.fontMetrics().boundingRect(QRect(0, 0, max(1, self.width() - 32), 10000), int(flags), notice)
@@ -435,7 +495,7 @@ class WipeCompareWidget(QWidget):
     def keyPressEvent(self, event) -> None:  # noqa: N802
         key = event.key()
         if (
-            self.hasFocus() and self._comparison_enabled and self.has_images() and not self._drag_mode
+            self.hasFocus() and self._comparison_enabled and self.has_images() and not self._drag_mode and not self._peek
             and key in (Qt.Key.Key_Left, Qt.Key.Key_Right)
             and event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
         ):

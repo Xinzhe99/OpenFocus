@@ -200,7 +200,6 @@ def test_resample_leaf_imports_and_stays_plain_without_numba():
         leaked = [name for name in sys.modules if name.split('.', 1)[0] in ('numba', 'llvmlite')]
         assert not leaked, leaked
         assert resample._resample_rows is resample._DEFAULT_RESAMPLE_ROWS
-        assert not resample._resample_rows.signatures
         assert resample._fma_f32(1.0, 1.0, 1.0) == 2.0
         print('plain')
     '''))

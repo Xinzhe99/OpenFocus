@@ -6,6 +6,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "alignment_kernels.hpp"
+#include "async_pipeline.hpp"
 #include "lanczos_warp.hpp"
 #include "raw_kernels.hpp"
 #include "ecc_solver.hpp"
@@ -2211,6 +2213,187 @@ void of_u16_bgr_rev_to_display_u8_py(ConstAnyCpuArray src, AnyCpuArray dst,
     openfocus::misc::u16_bgr_rev_to_display_u8(sv, dv, start, stop);
 }
 
+nb::dict ring_summary_dict(size_t consumed, size_t allocated_bytes,
+                           bool order_ok, bool checksum_ok, bool cancelled) {
+    nb::dict result;
+    result["consumed"] = consumed;
+    result["allocated_bytes"] = allocated_bytes;
+    result["order_ok"] = order_ok;
+    result["checksum_ok"] = checksum_ok;
+    result["cancelled"] = cancelled;
+    return result;
+}
+
+nb::dict of_ring_self_test_cpp_py(size_t num_frames, size_t num_slots,
+                                  int num_workers, size_t slot_bytes,
+                                  int64_t cancel_at, int64_t fail_at) {
+    openfocus::RingSelfTestResult result;
+    {
+        nb::gil_scoped_release release;
+        result = openfocus::of_ring_self_test_cpp(
+            num_frames, num_slots, num_workers, slot_bytes, cancel_at, fail_at);
+    }
+    return ring_summary_dict(result.consumed, result.allocated_bytes,
+                             result.order_ok, result.checksum_ok, result.cancelled);
+}
+
+nb::dict of_ring_warp_gain_stack_cpp_py(
+    ConstAnyCpuArray frames, ConstAnyCpuArray matrices, ConstAnyCpuArray gains,
+    ConstAnyCpuArray wtab, AnyCpuArray output,
+    int64_t out_h, int64_t out_w, int num_slots, int num_workers,
+    bool allow_simd, int64_t cancel_at
+) {
+    const bool u8 = frames.dtype() == nb::dtype<uint8_t>();
+    if ((!u8 && frames.dtype() != nb::dtype<uint16_t>())) {
+        throw std::invalid_argument("ring warp: uint8 or uint16 RGB frames required");
+    }
+    if (frames.ndim() != 4 || frames.shape(0) < 1 || frames.shape(1) < 1
+            || frames.shape(2) < 1 || frames.shape(3) != 3) {
+        throw std::invalid_argument("ring warp: frames must be (N, H, W, 3)");
+    }
+    const size_t num_frames = frames.shape(0);
+    const int64_t height = static_cast<int64_t>(frames.shape(1));
+    const int64_t width = static_cast<int64_t>(frames.shape(2));
+    if (frames.stride(3) != 1 || frames.stride(2) != 3
+            || frames.stride(1) != width * 3 || frames.stride(0) != height * width * 3) {
+        throw std::invalid_argument("ring warp: frames must be contiguous RGB");
+    }
+    if (out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("ring warp: output dimensions must be positive");
+    }
+    if (output.dtype() != frames.dtype() || output.ndim() != 4
+            || output.shape(0) != num_frames
+            || output.shape(1) != static_cast<size_t>(out_h)
+            || output.shape(2) != static_cast<size_t>(out_w)
+            || output.shape(3) != 3) {
+        throw std::invalid_argument("ring warp: output must match (N, out_h, out_w, 3) and frame dtype");
+    }
+    if (output.stride(3) != 1 || output.stride(2) != 3
+            || output.stride(1) != out_w * 3 || output.stride(0) != out_h * out_w * 3) {
+        throw std::invalid_argument("ring warp: output must be contiguous RGB");
+    }
+    if (!u8 && (!naturally_aligned<uint16_t>(frames.data())
+                || !naturally_aligned<uint16_t>(output.data()))) {
+        throw std::invalid_argument("ring warp: uint16 arrays must be naturally aligned");
+    }
+
+    const bool mat_f64 = matrices.dtype() == nb::dtype<double>();
+    const bool mat_f32 = matrices.dtype() == nb::dtype<float>();
+    if (!mat_f64 && !mat_f32) {
+        throw std::invalid_argument("ring warp: matrices must be float64 or float32");
+    }
+    int64_t mat_frame_stride = 0;
+    bool mat_affine = false;
+    if (matrices.ndim() == 2) {
+        const int64_t cols = static_cast<int64_t>(matrices.shape(1));
+        if (matrices.shape(0) != num_frames || (cols != 6 && cols != 9)
+                || matrices.stride(1) != 1 || matrices.stride(0) < cols) {
+            throw std::invalid_argument("ring warp: matrices must be row-packed (N, 9), (N, 6), (N, 3, 3) or (N, 2, 3)");
+        }
+        mat_frame_stride = matrices.stride(0);
+        mat_affine = cols == 6;
+    } else if (matrices.ndim() == 3) {
+        const int64_t rows = static_cast<int64_t>(matrices.shape(1));
+        const int64_t cols = static_cast<int64_t>(matrices.shape(2));
+        if (matrices.shape(0) != num_frames || cols != 3
+                || (rows != 2 && rows != 3)
+                || matrices.stride(2) != 1 || matrices.stride(1) != 3
+                || matrices.stride(0) < rows * 3) {
+            throw std::invalid_argument("ring warp: matrices must be row-packed (N, 9), (N, 6), (N, 3, 3) or (N, 2, 3)");
+        }
+        mat_frame_stride = matrices.stride(0);
+        mat_affine = rows == 2;
+    } else {
+        throw std::invalid_argument("ring warp: matrices must be (N, 9), (N, 6), (N, 3, 3) or (N, 2, 3)");
+    }
+    if ((mat_f64 && !naturally_aligned<double>(matrices.data()))
+            || (mat_f32 && !naturally_aligned<float>(matrices.data()))) {
+        throw std::invalid_argument("ring warp: matrices must be naturally aligned");
+    }
+    std::vector<double> minv(num_frames * 9u);
+    for (size_t frame = 0; frame < num_frames; ++frame) {
+        const size_t base = frame * static_cast<size_t>(mat_frame_stride);
+        const size_t dest = frame * 9u;
+        const int64_t src_vals = mat_affine ? 6 : 9;
+        for (int64_t i = 0; i < src_vals; ++i) {
+            double value;
+            if (mat_f64) {
+                value = static_cast<const double*>(matrices.data())[base + static_cast<size_t>(i)];
+            } else {
+                value = static_cast<double>(static_cast<const float*>(matrices.data())[base + static_cast<size_t>(i)]);
+            }
+            if (!std::isfinite(value)) {
+                throw std::invalid_argument("ring warp: matrices must be finite");
+            }
+            minv[dest + static_cast<size_t>(i)] = value;
+        }
+        if (mat_affine) {
+            minv[dest + 6] = 0.0;
+            minv[dest + 7] = 0.0;
+            minv[dest + 8] = 1.0;
+        }
+    }
+
+    const bool gain_f64 = gains.dtype() == nb::dtype<double>();
+    const bool gain_f32 = gains.dtype() == nb::dtype<float>();
+    if (!gain_f64 && !gain_f32) {
+        throw std::invalid_argument("ring warp: gains must be float32 or float64");
+    }
+    int64_t gain_cols = 0;
+    if (gains.ndim() == 1 && gains.shape(0) == num_frames && gains.stride(0) == 1) {
+        gain_cols = 1;
+    } else if (gains.ndim() == 2 && gains.shape(0) == num_frames
+            && (gains.shape(1) == 1 || gains.shape(1) == 3)
+            && gains.stride(1) == 1 && gains.stride(0) == static_cast<int64_t>(gains.shape(1))) {
+        gain_cols = static_cast<int64_t>(gains.shape(1));
+    } else {
+        throw std::invalid_argument("ring warp: gains must be contiguous (N,), (N, 1) or (N, 3)");
+    }
+    if ((gain_f64 && !naturally_aligned<double>(gains.data()))
+            || (gain_f32 && !naturally_aligned<float>(gains.data()))) {
+        throw std::invalid_argument("ring warp: gains must be naturally aligned");
+    }
+    std::vector<float> gains3(num_frames * 3u);
+    for (size_t frame = 0; frame < num_frames; ++frame) {
+        for (int64_t c = 0; c < 3; ++c) {
+            const size_t index = frame * static_cast<size_t>(gain_cols)
+                + static_cast<size_t>(gain_cols == 1 ? 0 : c);
+            double value;
+            if (gain_f64) {
+                value = static_cast<const double*>(gains.data())[index];
+            } else {
+                value = static_cast<double>(static_cast<const float*>(gains.data())[index]);
+            }
+            if (!std::isfinite(value)) {
+                throw std::invalid_argument("ring warp: gains must be finite");
+            }
+            gains3[frame * 3u + static_cast<size_t>(c)] = static_cast<float>(value);
+        }
+    }
+
+    if (wtab.dtype() != (u8 ? nb::dtype<int16_t>() : nb::dtype<float>()) || wtab.ndim() != 2
+            || wtab.shape(0) != 1024 || wtab.shape(1) != 64
+            || wtab.stride(1) != 1 || wtab.stride(0) != 64) {
+        throw std::invalid_argument("ring warp: a matching contiguous 1024x64 weight table is required");
+    }
+    if (!(u8 ? naturally_aligned<int16_t>(wtab.data()) : naturally_aligned<float>(wtab.data()))) {
+        throw std::invalid_argument("ring warp: weight table must be naturally aligned");
+    }
+
+    const int itemsize = u8 ? 1 : 2;
+    openfocus::RingWarpGainSummary summary;
+    {
+        nb::gil_scoped_release release;
+        summary = openfocus::of_ring_warp_gain_reduce_cpp(
+            static_cast<const uint8_t*>(frames.data()), itemsize, num_frames,
+            height, width, minv.data(), gains3.data(), wtab.data(),
+            static_cast<uint8_t*>(output.data()), out_h, out_w,
+            static_cast<size_t>(num_slots), num_workers, allow_simd, cancel_at);
+    }
+    return ring_summary_dict(summary.consumed, summary.allocated_bytes,
+                             summary.order_ok, summary.checksum_ok, summary.cancelled);
+}
+
 NB_MODULE(_openfocus_native, m) {
     m.doc() = "OpenFocus C++17 native compute kernels";
     m.def("abi_version", []() { return kAbiVersion; });
@@ -2530,6 +2713,15 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("src").noconvert(), nb::arg("dst").noconvert(), nb::arg("minv").noconvert(),
           nb::arg("wtab").noconvert(), nb::arg("row_start"), nb::arg("row_stop"), nb::arg("allow_simd"),
           nb::arg("tiles").none().noconvert() = nb::none(), nb::arg("tile_size") = 0);
+    m.def("of_ring_self_test_cpp", &of_ring_self_test_cpp_py,
+          nb::arg("num_frames"), nb::arg("num_slots"), nb::arg("num_workers"),
+          nb::arg("slot_bytes"), nb::arg("cancel_at") = -1, nb::arg("fail_at") = -1);
+    m.def("of_ring_warp_gain_stack_cpp", &of_ring_warp_gain_stack_cpp_py,
+          nb::arg("frames").noconvert(), nb::arg("matrices").noconvert(),
+          nb::arg("gains").noconvert(), nb::arg("wtab").noconvert(),
+          nb::arg("output").noconvert(), nb::arg("out_h"), nb::arg("out_w"),
+          nb::arg("num_slots") = 3, nb::arg("num_workers") = 4,
+          nb::arg("allow_simd") = true, nb::arg("cancel_at") = -1);
     m.def("of_align_warp_alignment_float_rows", &of_align_warp_alignment_float_rows_py);
     m.def("of_align_valid_mask_rows", &of_align_valid_mask_rows_py);
     m.def("of_align_refine_level", &of_align_refine_level_py);

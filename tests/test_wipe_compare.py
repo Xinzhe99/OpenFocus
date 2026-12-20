@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("PyQt6")
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QCheckBox, QLabel, QListWidget, QSlider
+from PyQt6.QtWidgets import QApplication, QCheckBox, QLabel, QListWidget, QSlider
 
 from controllers.output_manager import OutputRecord
 from core.render_context import build_render_context
@@ -784,3 +784,220 @@ def test_wipe_current_source_and_output_detail_keep_decorations(qapp, monkeypatc
     assert left[0] is pixels and all(left[1][k] is None for k in ('labels', 'scale_cfg', 'watermark_cfg'))
     assert right[1]['labels'] is None and right[1]['scale_cfg'] is None
     assert right[1]['watermark_cfg'] == mark
+
+
+def _peek_widget(**options):
+    from PyQt6.QtGui import QColor, QPixmap
+    left, right = QPixmap(100, 100), QPixmap(100, 100)
+    left.fill(QColor("red"))
+    right.fill(QColor("blue"))
+    widget = WipeCompareWidget()
+    widget.resize(220, 220)
+    widget.set_images(left, right, "A: left", "B: right", **options)
+    return widget
+
+
+def test_wipe_peek_flips_the_whole_view_in_place(qapp):
+    from PyQt6.QtCore import QPointF
+    widget = _peek_widget()
+    widget._zoom, widget._pan, widget._divider_ratio = 1.5, QPointF(6, -4), 0.3
+    split = widget.grab()
+    assert _canvas_color(split, 40, 110).red() > 200
+    assert _canvas_color(split, 180, 110).blue() > 200
+    assert widget.begin_peek(QPointF(180, 110)) and widget.peek_side() == "left"
+    peek = widget.grab()
+    assert _canvas_color(peek, 40, 110).red() > 200 and _canvas_color(peek, 180, 110).red() > 200
+    assert not widget._near_divider(QPointF(widget._divider_x(), 110))
+    assert widget.end_peek() and widget.peek_side() == "" and not widget.end_peek()
+    assert widget.begin_peek(QPointF(10, 110)) and widget.peek_side() == "right"
+    peek = widget.grab()
+    assert _canvas_color(peek, 40, 110).blue() > 200 and _canvas_color(peek, 180, 110).blue() > 200
+    widget.end_peek()
+    assert (widget._zoom, widget._pan, widget._divider_ratio) == (1.5, QPointF(6, -4), 0.3)
+    assert widget.grab().toImage() == split.toImage()
+    widget.close()
+
+
+def test_wipe_peek_keeps_the_hidden_sides_detail_and_divider_keys(qapp, monkeypatch):
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtGui import QKeyEvent
+    widget = _peek_widget()
+    released = []
+    widget._right_regions.viewport = object()
+    monkeypatch.setattr(widget._right_regions, "release", lambda: released.append("right"))
+    widget.begin_peek(QPointF(180, 110))
+    widget.grab()
+    assert released == []
+    monkeypatch.setattr(widget, "hasFocus", lambda: True)
+    ratio = widget._divider_ratio
+    widget.keyPressEvent(QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier))
+    assert widget._divider_ratio == ratio
+    widget.close()
+
+
+@pytest.mark.parametrize("case", ["independent", "comparison off", "one image"])
+def test_wipe_peek_needs_two_images_in_one_geometry(qapp, case):
+    from PyQt6.QtCore import QPointF
+    widget = _peek_widget(independent=case == "independent")
+    if case == "comparison off":
+        widget.set_comparison_enabled(False)
+    elif case == "one image":
+        widget.set_images(None, widget._right_pixmap)
+    assert not widget.begin_peek(QPointF(180, 110)) and widget.peek_side() == ""
+    widget.close()
+
+
+def test_wipe_peek_ends_when_it_no_longer_applies(qapp):
+    from PyQt6.QtCore import QEvent, QPointF
+    from PyQt6.QtWidgets import QApplication
+    widget, source = _peek_widget(), _peek_widget()
+    for end in (widget.hide, widget.clear, lambda: widget.set_comparison_enabled(True),
+                lambda: widget.set_images(widget._left_pixmap, widget._right_pixmap, independent=True),
+                lambda: QApplication.sendEvent(widget, QEvent(QEvent.Type.WindowDeactivate))):
+        widget.set_images(source._left_pixmap, source._right_pixmap)
+        widget.show()
+        assert widget.begin_peek(QPointF(180, 110))
+        end()
+        assert widget.peek_side() == "", end
+    widget.close()
+    source.close()
+
+
+def test_held_space_over_wipe_peeks_and_keeps_canvas_space_pan(qapp):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QKeyEvent
+
+    class Wipe(WipeCompareWidget):
+        hovered = True
+
+        def underMouse(self):
+            return self.hovered
+
+        def isVisible(self):
+            return True
+
+    class Canvas:
+        space = False
+
+        def set_space_pressed(self, pressed):
+            self.space = pressed
+
+        def isVisible(self):
+            return True
+
+        def underMouse(self):
+            return not wipe.hovered
+
+        def view_zoom_state(self):
+            return 2.0, 0, 0, True
+
+    wipe, source, canvas = Wipe(), _peek_widget(), Canvas()
+    wipe.resize(220, 220)
+    wipe.set_images(source._left_pixmap, source._right_pixmap)
+    host = SimpleNamespace(wipe_widget=wipe, lbl_source_img=canvas, lbl_result_img=None, _space_pan_canvas=None,
+                           _KEY_PRESS=QEvent.Type.KeyPress, _KEY_RELEASE=QEvent.Type.KeyRelease,
+                           isActiveWindow=lambda: True, focusWidget=lambda: None)
+    host._release_space_pan = MethodType(OpenFocus._release_space_pan, host)
+    event_filter = MethodType(OpenFocus.eventFilter, host)
+
+    def key(kind, repeat=False):
+        return QKeyEvent(kind, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, "", repeat)
+
+    assert event_filter(None, key(QEvent.Type.KeyPress))
+    side = wipe.peek_side()
+    assert side and event_filter(None, key(QEvent.Type.KeyPress, repeat=True)) and wipe.peek_side() == side
+    assert event_filter(None, key(QEvent.Type.KeyRelease, repeat=True)) and wipe.peek_side() == side
+    assert event_filter(None, key(QEvent.Type.KeyRelease)) and wipe.peek_side() == ""
+    assert event_filter(None, key(QEvent.Type.KeyPress))
+    wipe.hovered = False
+    assert event_filter(None, key(QEvent.Type.KeyPress, repeat=True))
+    assert not canvas.space and wipe.peek_side()
+    assert event_filter(None, key(QEvent.Type.KeyRelease)) and wipe.peek_side() == "" and not canvas.space
+    assert event_filter(None, key(QEvent.Type.KeyPress)) and canvas.space and host._space_pan_canvas is canvas
+    assert wipe.peek_side() == ""
+    assert event_filter(None, key(QEvent.Type.KeyRelease)) and not canvas.space
+    wipe.hovered = True
+    assert event_filter(None, key(QEvent.Type.KeyPress)) and wipe.peek_side()
+    QApplication.sendEvent(wipe, QEvent(QEvent.Type.WindowDeactivate))
+    assert wipe.peek_side() == ""
+    wipe.close()
+    source.close()
+
+
+def test_main_event_filter_deactivate_ends_wipe_peek(qapp):
+    from PyQt6.QtCore import QEvent, QPointF
+
+    class Canvas:
+        space = True
+
+        def set_space_pressed(self, pressed):
+            self.space = pressed
+
+    class Wipe(WipeCompareWidget):
+        def underMouse(self):
+            return True
+
+        def isVisible(self):
+            return True
+
+    source = _peek_widget()
+    wipe = Wipe()
+    wipe.resize(220, 220)
+    wipe.set_images(source._left_pixmap, source._right_pixmap)
+    canvas = Canvas()
+    from PyQt6.QtCore import QEvent as _QEvent
+    host = SimpleNamespace(wipe_widget=wipe, _space_pan_canvas=canvas,
+                           lbl_source_img=None, lbl_result_img=None,
+                           _KEY_PRESS=_QEvent.Type.KeyPress, _KEY_RELEASE=_QEvent.Type.KeyRelease)
+    host._release_space_pan = MethodType(OpenFocus._release_space_pan, host)
+    event_filter = MethodType(OpenFocus.eventFilter, host)
+    for deactivate in (QEvent.Type.WindowDeactivate, QEvent.Type.ApplicationDeactivate):
+        wipe.begin_peek(QPointF(180, 110))
+        host._space_pan_canvas = canvas
+        canvas.space = True
+        event_filter(host, QEvent(deactivate))
+        assert wipe.peek_side() == ""
+        assert host._space_pan_canvas is None and canvas.space is False
+    wipe.close()
+    source.close()
+
+
+def test_global_tones_dialog_space_peek_release_and_deactivate(qapp):
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtGui import QKeyEvent
+    from dialogs.retouch import _ToneDialog
+
+    class Doc:
+        height = width = 32
+        working = np.full((32, 32, 3), 110, np.uint8)
+
+    def key(kind, repeat=False):
+        return QKeyEvent(kind, Qt.Key.Key_Space, Qt.KeyboardModifier.NoModifier, "", repeat)
+
+    dialog = _ToneDialog(Doc(), None)
+    try:
+        dialog.show()
+        dialog.compare_box.setChecked(True)
+        qapp.processEvents()
+        assert dialog.compare_box.toolTip().endswith(__import__("locales").trans.t("wipe_peek_hint"))
+        dialog.preview.underMouse = lambda: True
+
+        assert dialog.preview.peek_side() == ""
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyPress))
+        side = dialog.preview.peek_side()
+        assert side in ("left", "right")
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyPress, repeat=True))
+        assert dialog.preview.peek_side() == side
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyRelease, repeat=True))
+        assert dialog.preview.peek_side() == side
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyRelease))
+        assert dialog.preview.peek_side() == ""
+
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyPress))
+        assert dialog.preview.peek_side() != ""
+        QApplication.sendEvent(dialog, QEvent(QEvent.Type.WindowDeactivate))
+        assert dialog.preview.peek_side() == ""
+        QApplication.sendEvent(dialog, key(QEvent.Type.KeyRelease))
+        assert dialog.preview.peek_side() == ""
+    finally:
+        dialog.done(0)

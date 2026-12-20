@@ -2,14 +2,13 @@
 
 Packing, luma, and StackMFF-V2 reconstruction kernels dispatch to the C++17
 ``core._openfocus_native`` misc kernels when built, with pure-NumPy fallbacks
-for every operation and zero Numba/JIT dependency.
+for every operation.
 """
 import numpy as np
 
 from core import _native
 from fusion_methods.neural_common import StackMFFKernelUnavailable
 
-_HAS_NUMBA = False
 _SCALE_U16 = np.float32(255.0 / 65535.0)
 
 
@@ -126,7 +125,7 @@ def precompute_antialias_taps(old, scale):
 @_optional_kernel
 def resize_antialias_range(planes, b, n_start, n_stop, vy_first, vy_cnt, vy_w,
                            hx_first, hx_cnt, hx_w, out, row_start, row_stop, row):
-    """Unavailable without JIT; callers fall back to OpenCV/NumPy resize."""
+    """Unavailable in the reference tier; callers fall back to OpenCV/NumPy resize."""
     raise StackMFFKernelUnavailable()
 
 

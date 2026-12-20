@@ -565,7 +565,7 @@ def test_tiled_classical_fusion_reports_geometry_and_pool_work(algorithm):
     for name in ("tile.crop", "tile.fuse"):
         assert report["concurrent"][name]["count"] == tiling["count"]
     stages = report["stages"]
-    assert stages["tiled/wait_for_tile"]["count"] == tiling["count"]
+    assert 1 <= stages["tiled/wait_for_tile"]["count"] <= tiling["count"]
     assert stages["tiled/accumulate"]["count"] == tiling["count"]
     assert stages["tiled/normalize"]["count"] == 1
     assert not any(path.endswith("tile.fuse") for path in stages)

@@ -1,64 +1,9 @@
 """Exact integer rows for OpenFocus source preparation and weighted merges.
 
 The caller owns allocation and checks cancellation between bounded row calls.
-Use the existing admitted compiler import; frozen installs need no disk cache.
 """
 
-import threading
-
 import numpy as np
-
-_NUMBA_LOCK = threading.Lock()
-_NUMBA_READY = False
-_LAZY_NUMBA_TARGETS = []
-
-
-class _LazyNjit:
-    """Defer _depth_kernel/numba import until a fallback kernel executes."""
-
-    __slots__ = ("_fn", "_kwargs")
-
-    def __init__(self, fn, kwargs):
-        self._fn = fn
-        self._kwargs = kwargs
-
-    @property
-    def signatures(self):
-        compiled = globals().get(self._fn.__name__)
-        return () if compiled is self else compiled.signatures
-
-    def __call__(self, *args, **kwargs):
-        _ensure_numba()
-        return globals()[self._fn.__name__](*args, **kwargs)
-
-
-def _ensure_numba():
-    global _NUMBA_READY
-    if _NUMBA_READY:
-        return
-    with _NUMBA_LOCK:
-        if _NUMBA_READY:
-            return
-        from fusion_methods._depth_kernel import njit as _depth_njit
-        mod_globals = globals()
-        for name, kw, fn in _LAZY_NUMBA_TARGETS:
-            mod_globals[name] = _depth_njit(**kw)(fn)
-        _NUMBA_READY = True
-
-
-def njit(*args, **kwargs):
-    """Register a Numba kernel without importing numba at module load time."""
-    if args and callable(args[0]) and len(args) == 1 and not kwargs:
-        fn = args[0]
-        _LAZY_NUMBA_TARGETS.append((fn.__name__, {}, fn))
-        return _LazyNjit(fn, {})
-
-    def _decorator(fn):
-        _LAZY_NUMBA_TARGETS.append((fn.__name__, kwargs, fn))
-        return _LazyNjit(fn, kwargs)
-
-    return _decorator
-
 
 A_MAX_RESPONSE = 65535 * 16
 A_BLEND_LIMIT = 65536
@@ -67,7 +12,6 @@ _BURT_MAX_HALF_WIDTH = 65536
 _BURT_CACHE_MIN_PIXELS = 512 * 512
 
 
-@njit(nogil=True)
 def _nb_gray_rows(image, output, start, stop, scale, depth_color=False):
     if start >= stop or image.size == 0:
         return
@@ -107,7 +51,6 @@ def _nb_gray_rows(image, output, start, stop, scale, depth_color=False):
                 out[x] = ((np.int64(row[x, 0]) + np.int64(row[x, 1])) // 3) * scale
 
 
-@njit(nogil=True)
 def _nb_table_rows(image, table, output, start, stop):
     """Map every sample through its channel's column of an integer table."""
     if start >= stop or image.size == 0:
@@ -128,7 +71,6 @@ def _nb_table_rows(image, table, output, start, stop):
                     out[x, ch] = table[row[x, ch], ch]
 
 
-@njit(nogil=True)
 def _nb_down2_rows(image, output, start, stop, scale=1):
     if start >= stop or image.size == 0 or output.size == 0:
         return
@@ -160,7 +102,6 @@ def _nb_down2_rows(image, output, start, stop, scale=1):
                     out[x, ch] = (tot * scale) >> 2
 
 
-@njit(nogil=True)
 def _burt_laplacian_row(gray, reduced, output, y):
     """Absolute Burt difference in Q4; quarter-phase weights are exact."""
     height, width = reduced.shape
@@ -184,13 +125,11 @@ def _burt_laplacian_row(gray, reduced, output, y):
         output[fine_width - 1] = abs(np.int64(g_row[fine_width - 1]) * 16 - left * 4)
 
 
-@njit(nogil=True)
 def _nb_burt_laplacian_rows(gray, reduced, output, start, stop):
     for y in range(start, stop):
         _burt_laplacian_row(gray, reduced, output[y], y)
 
 
-@njit(nogil=True)
 def _burt_accumulate_row(laplacians, offset, height, width, response, level, y):
     """Add one rounded, half-pixel bilinear expansion in Q4."""
     fine_width = response.size
@@ -234,7 +173,6 @@ def _burt_accumulate_row(laplacians, offset, height, width, response, level, y):
         response[x] += value
 
 
-@njit(nogil=True)
 def _double_single_row_u32(raw_row, w, level, out, tmp0, tmp1, n_out):
     """Exact midpoint doubling of one coarse row into a half-grid padded buffer."""
     src, dst = tmp0, tmp1
@@ -265,7 +203,6 @@ def _double_single_row_u32(raw_row, w, level, out, tmp0, tmp1, n_out):
         out[j] = v_last
 
 
-@njit(nogil=True)
 def _update_level_pair_u32(laps, off, width, level, ya, yb, cur_ya, cur_yb,
                            da, db, tmp0, tmp1, n_out):
     if ya == cur_ya and yb == cur_yb:
@@ -285,7 +222,6 @@ def _update_level_pair_u32(laps, off, width, level, ya, yb, cur_ya, cur_yb,
     return ya, yb
 
 
-@njit(nogil=True)
 def _update_lv_u32(laps, off, h, w, lv, y, cya, cyb, da, db, tmp0, tmp1, n_out):
     shift = lv + 1
     py = 2 * y - ((1 << lv) - 1)
@@ -298,7 +234,6 @@ def _update_lv_u32(laps, off, h, w, lv, y, cya, cyb, da, db, tmp0, tmp1, n_out):
     return cya, cyb, wy, fy
 
 
-@njit(nogil=True)
 def _burt_response_row_generic(gray, half_gray, laplacians, levels, response, y):
     _burt_laplacian_row(gray, half_gray, response, y)
     height, width = half_gray.shape
@@ -309,7 +244,6 @@ def _burt_response_row_generic(gray, half_gray, laplacians, levels, response, y)
         height, width = (height + 1) // 2, (width + 1) // 2
 
 
-@njit(nogil=True)
 def _combine_sample_s(g_val, a0_3x, a0_1x, a1_3x, a1_1x,
                       p2_3x, p2_1x, p3_3x, p3_1x, p4_3x, p4_1x, p5_3x, p5_1x):
     d = np.int32(np.int32(np.uint32(g_val) << np.uint32(4)) - np.int32(a0_1x + np.uint32(a0_3x * np.uint32(3))))
@@ -321,7 +255,6 @@ def _combine_sample_s(g_val, a0_3x, a0_1x, a1_3x, a1_1x,
     return np.int32(s + np.int32(np.uint32(np.uint32(p5_3x * np.uint32(3)) + p5_1x + np.uint32(2048)) >> np.uint32(12)))
 
 
-@njit(nogil=True)
 def _burt_combine_l0_l5_u32(gray, half_gray, laps, response, y,
                             m0, m1, m2, m3, m4, m5,
                             da2, db2, da3, db3, da4, db4, da5, db5,
@@ -377,7 +310,6 @@ def _burt_combine_l0_l5_u32(gray, half_gray, laps, response, y,
     return cya2, cyb2, cya3, cyb3, cya4, cyb4, cya5, cyb5
 
 
-@njit(nogil=True)
 def _select_row_generic(image, response, best, output, background, statistics,
                         y, local_y, width, channels, scale, first, has_bg, state):
     weight_column, stat_column = channels, channels + 1
@@ -442,7 +374,6 @@ def _select_row_generic(image, response, best, output, background, statistics,
     return state
 
 
-@njit(nogil=True)
 def _select_band_u32(image, gray, half_gray, laps, levels, response,
                      best, output, start, stop, scale, first, background):
     state = A_SATURATED
@@ -492,7 +423,6 @@ def _select_band_u32(image, gray, half_gray, laps, levels, response,
     return state
 
 
-@njit(nogil=True)
 def _select_rows_scalar(image, gray, half_gray, laplacians, levels, response, best, output,
                         start, stop, scale, first, background):
     """Finish one response row at a time without caching expanded rows."""
@@ -590,7 +520,6 @@ def select_rows(image, gray, half_gray, laplacians, levels, response, best, outp
                                best, output, start, stop, scale, first, background)
 
 
-@njit(nogil=True)
 def _nb_blend_low_response_rows(output, best, background, start, stop):
     width, channels = best.shape[1], output.shape[2]
     statistics = background.view(np.uint32)
@@ -622,7 +551,6 @@ def _nb_blend_low_response_rows(output, best, background, start, stop):
                 o_row[x, ch] = min(65535, max(0, int(value + np.float32(0.5))))
 
 
-@njit(nogil=True)
 def _merge_weight(d_val, base, step, reverse):
     delta = np.int64(d_val) - base
     if reverse:
@@ -635,7 +563,6 @@ def _merge_weight(d_val, base, step, reverse):
     return weight if weight > 0 else -1
 
 
-@njit(nogil=True)
 def _nb_merge_rows(accumulator, image, depth, index, step, start, stop, scale, first, reverse):
     width = depth.shape[1]
     if first:
@@ -699,7 +626,6 @@ def _nb_merge_rows(accumulator, image, depth, index, step, start, stop, scale, f
                 a_row[x, ch] = value if weight == 1024 else ((np.int64(a_row[x, ch]) * inv_w + value * weight) >> 10)
 
 
-@njit(nogil=True)
 def _nb_active_source_rows(depth, step, active, start, stop):
     """Mark every source that a depth code in these rows gives merge weight."""
     if start >= stop or depth.size == 0:
@@ -726,7 +652,6 @@ def _nb_active_source_rows(depth, step, active, start, stop):
                     active[min(lower + 1, last)] = True
 
 
-@njit(nogil=True)
 def _nb_output_u16_to_f32_rows(code, output, start, stop, factor):
     """Convert uint16 code bands into float32 output without extra band copies."""
     width, f32 = code.shape[1], np.float32(factor)
@@ -744,7 +669,6 @@ def _nb_output_u16_to_f32_rows(code, output, start, stop, factor):
                     o_row[x, ch] = np.float32(c_row[x, ch]) * f32
 
 
-@njit(nogil=True)
 def _nb_output_u16_to_u8_rows(code, output, start, stop, e37=False):
     """Quantize uint16 code bands into uint8 output with optional E-37 offset."""
     width, channels = code.shape[1], code.shape[2]
@@ -772,7 +696,6 @@ def merge_rows(accumulator, image, depth, index, step, start, stop, scale, first
         fn(_as_ndarray(accumulator), _as_ndarray(image), _as_ndarray(depth),
            int(index), int(step), int(start), int(stop), int(scale), bool(first), bool(reverse))
         return
-    _ensure_numba()
     _nb_merge_rows(accumulator, image, depth, index, step, start, stop, scale, first, reverse)
 
 
@@ -814,9 +737,3 @@ _DEFAULT_MERGE_ROWS = merge_rows
 _DEFAULT_ACTIVE_SOURCE_ROWS = active_source_rows
 _DEFAULT_OUTPUT_U16_TO_F32_ROWS = output_u16_to_f32_rows
 _DEFAULT_OUTPUT_U16_TO_U8_ROWS = output_u16_to_u8_rows
-
-
-def get_nb_merge_rows():
-    """Return the compiled Numba dispatcher for _nb_merge_rows."""
-    _ensure_numba()
-    return _nb_merge_rows

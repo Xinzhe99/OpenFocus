@@ -27,7 +27,7 @@ Pas besoin de lire tout le manuel. Commencez par cette section et consultez le r
 
 **Que fait OpenFocus ?** Vous photographiez le même sujet de nombreuses fois, et sur chaque photo seule une petite partie est nette. OpenFocus retrouve la partie nette de chaque photo et les assemble en une seule image nette partout.
 
-Placez dans un même dossier au moins deux photos du même sujet, chacune mise au point à une distance différente. Ouvrez OpenFocus et, si l’application vous le demande, choisissez **Commencer l’essai de 3 jours** ou connectez-vous. Sur l’écran d’accueil, choisissez **Ouvrir l’espace de travail**.
+Placez dans un même dossier au moins deux photos du même sujet, chacune mise au point à une distance différente. Ouvrez OpenFocus. Sur l’écran d’accueil, choisissez **Ouvrir l’espace de travail**.
 
 **Votre premier résultat en 5 étapes :**
 

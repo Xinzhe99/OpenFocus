@@ -27,7 +27,7 @@ Sie müssen nicht das ganze Handbuch lesen. Beginnen Sie mit diesem Abschnitt un
 
 **Was macht OpenFocus?** Sie fotografieren dasselbe Motiv viele Male, und auf jedem Foto ist nur ein kleiner Teil scharf. OpenFocus findet den scharfen Teil jedes Fotos und setzt alle Teile zu einem Bild zusammen, das überall scharf ist.
 
-Legen Sie mindestens zwei Fotos desselben Motivs in einen Ordner. Stellen Sie bei jeder Aufnahme auf eine andere Entfernung scharf. Starten Sie OpenFocus und wählen Sie bei Bedarf **3-tägige Testphase starten** oder melden Sie sich an. Wählen Sie auf der Willkommensseite **Arbeitsbereich öffnen**.
+Legen Sie mindestens zwei Fotos desselben Motivs in einen Ordner. Stellen Sie bei jeder Aufnahme auf eine andere Entfernung scharf. Starten Sie OpenFocus. Wählen Sie auf der Willkommensseite **Arbeitsbereich öffnen**.
 
 **Ihr erstes Ergebnis in 5 Schritten:**
 
