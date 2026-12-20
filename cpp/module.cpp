@@ -2716,7 +2716,11 @@ std::vector<openfocus::TiffFrameSpec> ring_parse_tiff_specs(
     const nb::object& paths_obj, const nb::object& offsets_obj,
     const nb::object& byte_counts_obj, const nb::object& big_endian_obj,
     const nb::object& swap_rb_obj, const char* label,
-    nb::object gain_normalize_obj
+    nb::object gain_normalize_obj,
+    nb::object compressions_obj = nb::none(),
+    nb::object rows_per_strip_obj = nb::none(),
+    nb::object strip_offsets_obj = nb::none(),
+    nb::object strip_byte_counts_obj = nb::none()
 ) {
     const std::string prefix = std::string(label) + ": ";
     nb::object paths = ring_as_sequence_fast(paths_obj, "paths must be a sequence");
@@ -2737,6 +2741,32 @@ std::vector<openfocus::TiffFrameSpec> ring_parse_tiff_specs(
         normalize_gain = ring_as_sequence_fast(gain_normalize_obj, "gain normalize flags must be a sequence");
         if (ring_seq_size(normalize_gain) != count) {
             throw std::invalid_argument(prefix + "gain normalize flags must match frame count");
+        }
+    }
+    nb::object compressions = nb::none();
+    if (!compressions_obj.is_none()) {
+        compressions = ring_as_sequence_fast(compressions_obj, "compressions must be a sequence");
+        if (ring_seq_size(compressions) != count) {
+            throw std::invalid_argument(prefix + "compressions must match frame count");
+        }
+    }
+    nb::object rows_per_strip = nb::none();
+    if (!rows_per_strip_obj.is_none()) {
+        rows_per_strip = ring_as_sequence_fast(rows_per_strip_obj, "rows_per_strip must be a sequence");
+        if (ring_seq_size(rows_per_strip) != count) {
+            throw std::invalid_argument(prefix + "rows_per_strip must match frame count");
+        }
+    }
+    if (strip_offsets_obj.is_none() != strip_byte_counts_obj.is_none()) {
+        throw std::invalid_argument(prefix + "strip_offsets and strip_byte_counts must both be provided or both None");
+    }
+    nb::object strip_offsets = nb::none();
+    nb::object strip_byte_counts = nb::none();
+    if (!strip_offsets_obj.is_none()) {
+        strip_offsets = ring_as_sequence_fast(strip_offsets_obj, "strip_offsets must be a sequence");
+        strip_byte_counts = ring_as_sequence_fast(strip_byte_counts_obj, "strip_byte_counts must be a sequence");
+        if (ring_seq_size(strip_offsets) != count || ring_seq_size(strip_byte_counts) != count) {
+            throw std::invalid_argument(prefix + "strip_offsets and strip_byte_counts must match frame count");
         }
     }
     std::vector<openfocus::TiffFrameSpec> specs(static_cast<size_t>(count));
@@ -2761,6 +2791,41 @@ std::vector<openfocus::TiffFrameSpec> ring_parse_tiff_specs(
                 throw nb::python_error();
             }
             spec.normalize_gain = norm != 0;
+        }
+        if (!compressions.is_none()) {
+            const uint64_t comp = ring_py_u64(ring_seq_item(compressions, i).ptr(), "compression", label);
+            if (comp > std::numeric_limits<uint16_t>::max()) {
+                throw std::invalid_argument(prefix + "compression out of range");
+            }
+            spec.compression = static_cast<uint16_t>(comp);
+        }
+        if (!rows_per_strip.is_none()) {
+            const uint64_t rps = ring_py_u64(ring_seq_item(rows_per_strip, i).ptr(), "rows_per_strip", label);
+            spec.rows_per_strip = rps > std::numeric_limits<uint32_t>::max()
+                ? std::numeric_limits<uint32_t>::max() : static_cast<uint32_t>(rps);
+        }
+        if (!strip_offsets.is_none()) {
+            nb::object off_item = ring_seq_item(strip_offsets, i);
+            nb::object cnt_item = ring_seq_item(strip_byte_counts, i);
+            if (off_item.is_none() != cnt_item.is_none()) {
+                throw std::invalid_argument(prefix + "per-frame strip_offsets and strip_byte_counts must both be set or None");
+            }
+            if (!off_item.is_none()) {
+                nb::object frame_offs = ring_as_sequence_fast(off_item, "frame strip_offsets must be a sequence");
+                nb::object frame_cnts = ring_as_sequence_fast(cnt_item, "frame strip_byte_counts must be a sequence");
+                const Py_ssize_t n_strips = ring_seq_size(frame_offs);
+                if (ring_seq_size(frame_cnts) != n_strips) {
+                    throw std::invalid_argument(prefix + "per-frame strip_offsets and strip_byte_counts must have equal length");
+                }
+                spec.strip_offsets.reserve(static_cast<size_t>(n_strips));
+                spec.strip_byte_counts.reserve(static_cast<size_t>(n_strips));
+                for (Py_ssize_t s = 0; s < n_strips; ++s) {
+                    spec.strip_offsets.push_back(
+                        ring_py_u64(ring_seq_item(frame_offs, s).ptr(), "strip offset", label));
+                    spec.strip_byte_counts.push_back(
+                        ring_py_u64(ring_seq_item(frame_cnts, s).ptr(), "strip byte count", label));
+                }
+            }
         }
     }
     return specs;
@@ -2984,11 +3049,16 @@ nb::dict of_fuse_openfocus_c_tiff_ring_py(
     bool allow_simd, int64_t cancel_at,
     nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0,
     nb::object gain_normalize_obj, int warp_threads,
-    nb::object on_frame_obj = nb::none()
+    nb::object on_frame_obj = nb::none(),
+    nb::object compressions_obj = nb::none(),
+    nb::object rows_per_strip_obj = nb::none(),
+    nb::object strip_offsets_obj = nb::none(),
+    nb::object strip_byte_counts_obj = nb::none()
 ) {
     const auto specs = ring_parse_tiff_specs(
         paths_obj, offsets_obj, byte_counts_obj, big_endian_obj, swap_rb_obj,
-        "openfocus_c tiff ring", gain_normalize_obj);
+        "openfocus_c tiff ring", gain_normalize_obj,
+        compressions_obj, rows_per_strip_obj, strip_offsets_obj, strip_byte_counts_obj);
     return of_fuse_openfocus_c_tiff_ring_impl_py(
         specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
         out_h, out_w, smoothing, num_slots, producer_workers, fuse_threads,
@@ -3003,7 +3073,11 @@ nb::dict of_fuse_openfocus_c_tiff_ring_grouped_py(
     bool allow_simd, int64_t cancel_at,
     nb::object winner_obj, int64_t q0, int64_t t0, int64_t fc0,
     nb::object gain_normalize_obj, int warp_threads,
-    nb::object on_frame_obj = nb::none()
+    nb::object on_frame_obj = nb::none(),
+    nb::object compressions_obj = nb::none(),
+    nb::object rows_per_strip_obj = nb::none(),
+    nb::object strip_offsets_obj = nb::none(),
+    nb::object strip_byte_counts_obj = nb::none()
 ) {
     const char* label = "openfocus_c tiff ring";
     const std::string prefix = std::string(label) + ": ";
@@ -3014,7 +3088,8 @@ nb::dict of_fuse_openfocus_c_tiff_ring_grouped_py(
     const auto specs = ring_parse_tiff_specs(
         ring_seq_item(spec_group, 0), ring_seq_item(spec_group, 1),
         ring_seq_item(spec_group, 2), ring_seq_item(spec_group, 3),
-        ring_seq_item(spec_group, 4), label, gain_normalize_obj);
+        ring_seq_item(spec_group, 4), label, gain_normalize_obj,
+        compressions_obj, rows_per_strip_obj, strip_offsets_obj, strip_byte_counts_obj);
     nb::object geometry = ring_as_sequence_fast(geometry_obj, "geometry must be a sequence");
     if (ring_seq_size(geometry) != 3) {
         throw std::invalid_argument(prefix + "geometry must be (in_h, in_w, itemsize)");
@@ -3102,11 +3177,16 @@ nb::dict of_fuse_openfocus_a_tiff_ring_py(
     int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
     nb::object gain_normalize_obj, int warp_threads,
-    nb::object on_frame_obj = nb::none()
+    nb::object on_frame_obj = nb::none(),
+    nb::object compressions_obj = nb::none(),
+    nb::object rows_per_strip_obj = nb::none(),
+    nb::object strip_offsets_obj = nb::none(),
+    nb::object strip_byte_counts_obj = nb::none()
 ) {
     const auto specs = ring_parse_tiff_specs(
         paths_obj, offsets_obj, byte_counts_obj, big_endian_obj, swap_rb_obj,
-        "openfocus_a tiff ring", gain_normalize_obj);
+        "openfocus_a tiff ring", gain_normalize_obj,
+        compressions_obj, rows_per_strip_obj, strip_offsets_obj, strip_byte_counts_obj);
     return of_fuse_openfocus_a_tiff_ring_impl_py(
         specs, in_h, in_w, itemsize, matrices, gains, wtab, output,
         out_h, out_w, radius, blend_smoothing, num_slots, producer_workers,
@@ -3121,7 +3201,11 @@ nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
     int num_slots, int producer_workers, int fuse_threads,
     bool allow_simd, int64_t cancel_at,
     nb::object gain_normalize_obj, int warp_threads,
-    nb::object on_frame_obj = nb::none()
+    nb::object on_frame_obj = nb::none(),
+    nb::object compressions_obj = nb::none(),
+    nb::object rows_per_strip_obj = nb::none(),
+    nb::object strip_offsets_obj = nb::none(),
+    nb::object strip_byte_counts_obj = nb::none()
 ) {
     const char* label = "openfocus_a tiff ring";
     const std::string prefix = std::string(label) + ": ";
@@ -3132,7 +3216,8 @@ nb::dict of_fuse_openfocus_a_tiff_ring_grouped_py(
     const auto specs = ring_parse_tiff_specs(
         ring_seq_item(spec_group, 0), ring_seq_item(spec_group, 1),
         ring_seq_item(spec_group, 2), ring_seq_item(spec_group, 3),
-        ring_seq_item(spec_group, 4), label, gain_normalize_obj);
+        ring_seq_item(spec_group, 4), label, gain_normalize_obj,
+        compressions_obj, rows_per_strip_obj, strip_offsets_obj, strip_byte_counts_obj);
     nb::object geometry = ring_as_sequence_fast(geometry_obj, "geometry must be a sequence");
     if (ring_seq_size(geometry) != 3) {
         throw std::invalid_argument(prefix + "geometry must be (in_h, in_w, itemsize)");
@@ -3535,7 +3620,9 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
           nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1,
           nb::arg("gain_normalize_flags").none().noconvert() = nb::none(),
-          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none());
+          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none(),
+          nb::arg("compressions") = nb::none(), nb::arg("rows_per_strip") = nb::none(),
+          nb::arg("strip_offsets") = nb::none(), nb::arg("strip_byte_counts") = nb::none());
     m.def("of_fuse_openfocus_c_tiff_ring", &of_fuse_openfocus_c_tiff_ring_grouped_py,
           nb::arg("tiff_specs"), nb::arg("geometry"),
           nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
@@ -3546,7 +3633,9 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("cancel_at") = -1, nb::arg("winner").none().noconvert() = nb::none(),
           nb::arg("q0") = -1, nb::arg("t0") = -1, nb::arg("fc0") = -1,
           nb::arg("gain_normalize_flags").none().noconvert() = nb::none(),
-          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none());
+          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none(),
+          nb::arg("compressions") = nb::none(), nb::arg("rows_per_strip") = nb::none(),
+          nb::arg("strip_offsets") = nb::none(), nb::arg("strip_byte_counts") = nb::none());
     m.def("of_fuse_openfocus_a_tiff_ring", &of_fuse_openfocus_a_tiff_ring_py,
           nb::arg("paths"), nb::arg("offsets"), nb::arg("byte_counts"),
           nb::arg("big_endian_flags"), nb::arg("swap_rb_flags"),
@@ -3559,7 +3648,9 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
           nb::arg("cancel_at") = -1,
           nb::arg("gain_normalize_flags").none().noconvert() = nb::none(),
-          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none());
+          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none(),
+          nb::arg("compressions") = nb::none(), nb::arg("rows_per_strip") = nb::none(),
+          nb::arg("strip_offsets") = nb::none(), nb::arg("strip_byte_counts") = nb::none());
     m.def("of_fuse_openfocus_a_tiff_ring", &of_fuse_openfocus_a_tiff_ring_grouped_py,
           nb::arg("tiff_specs"), nb::arg("geometry"),
           nb::arg("matrices").noconvert(), nb::arg("gains").noconvert(),
@@ -3569,7 +3660,9 @@ NB_MODULE(_openfocus_native, m) {
           nb::arg("fuse_threads") = 1, nb::arg("allow_simd") = true,
           nb::arg("cancel_at") = -1,
           nb::arg("gain_normalize_flags").none().noconvert() = nb::none(),
-          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none());
+          nb::arg("warp_threads") = 1, nb::arg("on_frame") = nb::none(),
+          nb::arg("compressions") = nb::none(), nb::arg("rows_per_strip") = nb::none(),
+          nb::arg("strip_offsets") = nb::none(), nb::arg("strip_byte_counts") = nb::none());
     m.def("of_align_warp_alignment_float_rows", &of_align_warp_alignment_float_rows_py);
     m.def("of_align_valid_mask_rows", &of_align_valid_mask_rows_py);
     m.def("of_align_refine_level", &of_align_refine_level_py);

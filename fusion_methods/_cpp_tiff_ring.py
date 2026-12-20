@@ -1,4 +1,4 @@
-"""Compile direct uncompressed RGB TIFF stacks into a zero-GIL ring-fuser plan."""
+"""Compile direct uncompressed and PackBits RGB TIFF stacks into a zero-GIL ring-fuser plan."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -26,6 +26,11 @@ class TiffRingPlan:
     matrices: np.ndarray
     gains: np.ndarray
     normalize_gains: tuple = ()
+    big_endians: tuple[bool, ...] | None = None
+    compressions: tuple[int, ...] | None = None
+    rows_per_strip: tuple[int, ...] | None = None
+    strip_offsets: tuple[tuple[int, ...], ...] | None = None
+    strip_byte_counts: tuple[tuple[int, ...], ...] | None = None
 
 
 class RingConcurrency(NamedTuple):
@@ -37,6 +42,18 @@ class RingConcurrency(NamedTuple):
 
 def _is_lanczos(interpolation):
     return interpolation is None or str(interpolation).lower() == 'lanczos'
+
+
+def _is_classic_tiff_source(node) -> bool:
+    return (
+        not node.raw_sensor_shape
+        and node.linear_metadata is None
+        and node.orientation == 1
+        and node.scale == 1.0
+        and not node.transforms
+        and bool(node.path)
+        and os.path.splitext(str(node.path))[1].lower() in ('.tif', '.tiff')
+    )
 
 
 def _parse_frame_chain(frame):
@@ -112,7 +129,9 @@ def _parse_frame_chain(frame):
             node = node.source
             continue
         return None
-    if not isinstance(node, SourceFrame) or node._rgb_tiff_offset is None:
+    if not isinstance(node, SourceFrame):
+        return None
+    if node._rgb_tiff_offset is None and not _is_classic_tiff_source(node):
         return None
     if crop_offset != (0, 0):
         left, top = crop_offset
@@ -155,6 +174,60 @@ def _resolve_gain(gain_processor, gain_source, dtype):
     return np.asarray(values, dtype=np.float32), normalize
 
 
+def _probe_strip_rgb_tiff(source, shape, current_dtype):
+    """Probe IFD0 of an uncompressed or PackBits strip RGB TIFF, or return None."""
+    import tifffile
+
+    if source.page != 0:
+        return None
+    source.validate_source()
+    try:
+        file_size = os.path.getsize(source.path)
+        with tifffile.TiffFile(source.path) as tif:
+            if len(tif.pages) != 1:
+                return None
+            page = tif.pages[0]
+            if (page.is_tiled
+                    or int(page.photometric) != 2
+                    or int(getattr(page, 'planarconfig', 1) or 1) != 1
+                    or page.samplesperpixel != 3
+                    or page.axes != 'YXS'):
+                return None
+            compression = int(page.compression)
+            if compression not in (1, 32773):
+                return None
+            if int(getattr(page, 'predictor', 1) or 1) != 1:
+                return None
+            if (page.bitspersample != current_dtype.itemsize * 8
+                    or page.dtype is None
+                    or page.dtype.kind != 'u'
+                    or page.dtype.itemsize != current_dtype.itemsize
+                    or tuple(page.shape) != shape):
+                return None
+            raw_offsets = page.dataoffsets
+            raw_counts = page.databytecounts
+            if not raw_offsets or not raw_counts or len(raw_offsets) != len(raw_counts):
+                return None
+            offsets = tuple(int(o) for o in raw_offsets)
+            counts = tuple(int(c) for c in raw_counts)
+            if any(o < 0 or c < 0 or o + c > file_size for o, c in zip(offsets, counts)):
+                return None
+            in_h = int(shape[0])
+            raw_rps = int(getattr(page, 'rowsperstrip', 0) or 0)
+            rps = min(raw_rps, in_h) if raw_rps > 0 else in_h
+            if compression == 1:
+                if sum(counts) != int(source.nbytes):
+                    return None
+            else:
+                expected_strips = (in_h + rps - 1) // rps
+                if len(offsets) != expected_strips or any(c == 0 for c in counts):
+                    return None
+            big_endian = bool(tif.byteorder == '>')
+    except (OSError, tifffile.TiffFileError, ValueError, TypeError, KeyError, IndexError):
+        return None
+    return compression, rps, offsets, counts, big_endian
+
+
 def extract_tiff_ring_plan(frames, out_shape):
     """Build a disk-streaming TIFF ring plan for qualifying source frames, else None."""
     from core.source_frames import ProcessedFrame, SourceFrame
@@ -166,7 +239,11 @@ def extract_tiff_ring_plan(frames, out_shape):
     if out_h <= 0 or out_w <= 0 or (len(out_shape) >= 3 and int(out_shape[2]) != 3):
         return None
     paths, offsets, counts, matrices, parsed_gains = [], [], [], [], []
-    in_shape = dtype = big_endian = None
+    big_endians = []
+    compressions, rows_per_strip_list = [], []
+    strip_offsets_list, strip_byte_counts_list = [], []
+    has_strip_or_compressed = False
+    in_shape = dtype = None
     for frame in frames:
         if not isinstance(frame, (SourceFrame, ProcessedFrame)):
             return None
@@ -179,22 +256,48 @@ def extract_tiff_ring_plan(frames, out_shape):
         shape = tuple(source.shape)
         if (len(shape) != 3 or shape[2] != 3 or source.dtype not in (np.uint8, np.uint16)
                 or source.orientation != 1 or source.scale != 1.0 or source.linear_metadata is not None
-                or source.transforms or not source.path or not os.path.isfile(source.path)):
+                or source.raw_sensor_shape or source.transforms
+                or not source.path or not os.path.isfile(source.path)):
             return None
         current_dtype = np.dtype(source.dtype)
         if in_shape is None:
             in_shape, dtype = shape, current_dtype
-            big_endian = bool(current_dtype.byteorder == '>'
-                              or (current_dtype.byteorder == '=' and sys.byteorder == 'big'))
         elif shape != in_shape or current_dtype != dtype:
             return None
-        offset = int(source._rgb_tiff_offset)
-        if offset < 0:
-            return None
-        source.validate_source()
+        if source._rgb_tiff_offset is not None:
+            offset = int(source._rgb_tiff_offset)
+            if offset < 0:
+                return None
+            source.validate_source()
+            frame_big_endian = bool(
+                current_dtype.byteorder == '>'
+                or (current_dtype.byteorder == '=' and sys.byteorder == 'big')
+            )
+            compression = 1
+            rps = int(shape[0])
+            s_offsets = ()
+            s_counts = ()
+            byte_count = int(source.nbytes)
+        else:
+            probed = _probe_strip_rgb_tiff(source, shape, current_dtype)
+            if probed is None:
+                return None
+            compression, rps, s_offsets, s_counts, frame_big_endian = probed
+            offset = s_offsets[0]
+            byte_count = sum(s_counts)
+            if compression == 1 and len(s_offsets) == 1:
+                s_offsets = ()
+                s_counts = ()
+            else:
+                has_strip_or_compressed = True
         paths.append(str(source.path))
         offsets.append(offset)
-        counts.append(int(source.nbytes))
+        counts.append(byte_count)
+        big_endians.append(frame_big_endian)
+        compressions.append(compression)
+        rows_per_strip_list.append(rps)
+        strip_offsets_list.append(s_offsets)
+        strip_byte_counts_list.append(s_counts)
         matrices.append(np.asarray(inverse, dtype=np.float64).reshape(3, 3))
         parsed_gains.append((gain_processor, gain_source))
     gains, normalize_gains = [], []
@@ -208,7 +311,7 @@ def extract_tiff_ring_plan(frames, out_shape):
         paths=paths,
         offsets=offsets,
         byte_counts=counts,
-        big_endian=bool(big_endian),
+        big_endian=bool(big_endians[0]),
         swap_rb=True,
         in_h=int(in_shape[0]),
         in_w=int(in_shape[1]),
@@ -218,6 +321,11 @@ def extract_tiff_ring_plan(frames, out_shape):
         matrices=np.ascontiguousarray(np.stack(matrices), dtype=np.float64),
         gains=np.ascontiguousarray(np.stack(gains), dtype=np.float32),
         normalize_gains=tuple(normalize_gains),
+        big_endians=tuple(big_endians),
+        compressions=tuple(compressions) if has_strip_or_compressed else None,
+        rows_per_strip=tuple(rows_per_strip_list) if has_strip_or_compressed else None,
+        strip_offsets=tuple(strip_offsets_list) if has_strip_or_compressed else None,
+        strip_byte_counts=tuple(strip_byte_counts_list) if has_strip_or_compressed else None,
     )
 
 
@@ -263,7 +371,14 @@ def run_tiff_ring(native, fn_name, plan, output, n_threads, *method_args,
     n_frames = len(plan.paths)
     frame_bytes = max(plan.in_h * plan.in_w * 3 * itemsize, plan.out_h * plan.out_w * 3 * itemsize)
     conf = choose_ring_concurrency(n_threads, n_frames, frame_bytes)
-    ring_bytes = (conf.num_slots + conf.producer_workers) * frame_bytes + int(output.nbytes)
+    comp_bytes = 0
+    if plan.compressions is not None and any(c == 32773 for c in plan.compressions):
+        max_comp = max(
+            (sum(cnts) if cnts else cnt)
+            for cnt, cnts in zip(plan.byte_counts, plan.strip_byte_counts)
+        )
+        comp_bytes = conf.producer_workers * int(max_comp)
+    ring_bytes = (conf.num_slots + conf.producer_workers) * frame_bytes + comp_bytes + int(output.nbytes)
     try:
         admit_releasing_kept(lambda: require_memory(ring_bytes))
     except ResourceLimitError:
@@ -280,9 +395,21 @@ def run_tiff_ring(native, fn_name, plan, output, n_threads, *method_args,
 
         on_frame_cb = _on_frame
 
+    big_endian_flags = (
+        list(plan.big_endians)
+        if plan.big_endians is not None
+        else [plan.big_endian] * n_frames
+    )
+    kwargs = dict(extra_kwargs or {})
+    if plan.compressions is not None:
+        kwargs['compressions'] = list(plan.compressions)
+        kwargs['rows_per_strip'] = list(plan.rows_per_strip)
+        kwargs['strip_offsets'] = [list(s) for s in plan.strip_offsets]
+        kwargs['strip_byte_counts'] = [list(s) for s in plan.strip_byte_counts]
+
     summary = getattr(native, fn_name)(
         plan.paths, plan.offsets, plan.byte_counts,
-        [plan.big_endian] * n_frames, [plan.swap_rb] * n_frames,
+        big_endian_flags, [plan.swap_rb] * n_frames,
         plan.in_h, plan.in_w, itemsize,
         plan.matrices, plan.gains, _lw.weight_table(plan.dtype),
         _as_nd(output), plan.out_h, plan.out_w, *method_args,
@@ -290,7 +417,7 @@ def run_tiff_ring(native, fn_name, plan, output, n_threads, *method_args,
         fuse_threads=conf.fuse_threads, allow_simd=True, cancel_at=-1,
         gain_normalize_flags=list(plan.normalize_gains),
         warp_threads=conf.warp_threads, on_frame=on_frame_cb,
-        **(extra_kwargs or {}))
+        **kwargs)
     if isinstance(summary, dict) and summary.get("cancelled"):
         from core.registration import RegistrationCancelled
         raise RegistrationCancelled()

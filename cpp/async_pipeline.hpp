@@ -31,10 +31,11 @@ struct RingWarpGainSummary {
     bool cancelled = false;
 };
 
-// Descriptor for one uncompressed RGB frame stored in a TIFF file. The path is
-// UTF-8 so producers can open it portably on Windows, Linux and macOS. The
-// ``big_endian`` flag describes the byte order of uint16 samples in the file;
-// ``swap_rb`` swaps the red and blue channels in place after reading.
+// Descriptor for one RGB frame stored in a TIFF file (single-strip or
+// multi-strip, uncompressed or PackBits). The path is UTF-8 so producers can
+// open it portably on Windows, Linux and macOS. The ``big_endian`` flag
+// describes the byte order of uint16 samples in the file; ``swap_rb`` swaps
+// the red and blue channels in place after reading.
 struct TiffFrameSpec {
     std::string path;
     uint64_t data_offset = 0;
@@ -42,6 +43,10 @@ struct TiffFrameSpec {
     bool big_endian = false;
     bool swap_rb = false;
     bool normalize_gain = false;
+    uint16_t compression = 1;  // 1 = uncompressed, 32773 = PackBits
+    uint32_t rows_per_strip = 0;  // 0 = single strip covering full height
+    std::vector<uint64_t> strip_offsets;
+    std::vector<uint64_t> strip_byte_counts;
 };
 
 // Fixed-capacity, 64-byte-aligned byte ring for ordered multi-producer,
@@ -298,10 +303,23 @@ RingWarpGainSummary of_ring_warp_gain_reduce_cpp(
     int64_t cancel_at
 );
 
-// Reads one uncompressed RGB TIFF frame directly from ``spec.data_offset`` into
-// ``dst`` and applies the requested uint16 byte swap and RGB<->BGR swap in
-// place with zero temporary allocation. Throws std::runtime_error on any I/O,
-// offset, byte-count or short-read failure.
+// Reads one RGB TIFF frame (single-strip or multi-strip, uncompressed or
+// PackBits) into ``dst`` and applies the requested uint16 byte swap and
+// RGB<->BGR swap in place. Throws std::invalid_argument on unsupported
+// compression/arguments and std::runtime_error on any I/O, offset,
+// byte-count, short-read or corrupt PackBits stream failure.
+void read_rgb_tiff_into(
+    const TiffFrameSpec& spec,
+    uint8_t* dst,
+    size_t expected_bytes,
+    int itemsize,
+    int64_t in_h,
+    int64_t in_w,
+    int warp_threads = 1,
+    bool apply_swap_rb = true
+);
+
+// Backward-compatible entry point for single-strip uncompressed RGB TIFFs.
 void read_uncompressed_rgb_tiff_into(
     const TiffFrameSpec& spec,
     uint8_t* dst,
