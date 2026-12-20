@@ -13,7 +13,7 @@ import numpy as np
 from constants import FRAME_RAM_BUDGET_BYTES, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, RESOURCE_PREFERENCE_DEFAULT
 from core import exposure_proxy, frame_resolution_cache as _frc, frame_storage as _fs, image_loader, raw_proxy, resource_policy as policy, source_frames
 from core.algorithm_adapters import _stack_footprint_exceeds as _stack_footprint_exceeds
-from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, get_fusion, resolve_fusion_parameters, resolve_runner
+from core.algorithms import FUSION_DEFAULT, _NEURAL_TILE_RUNNERS, fusion_family_ids, get_fusion, native_u16_fusion_ids, resolve_fusion_parameters, resolve_runner
 from core.execution_backends import plan_classical_device_route
 from core.frame_storage import capture_scratch, create_frame, create_transient_frame, is_mapped_frame, run_with_scratch, store_frame
 from core.registration import RegistrationCancelled, _check_cancel, carry_warp_accelerator
@@ -28,8 +28,8 @@ logger = get_logger(__name__)
 
 _DEFAULT_TILE_ENABLED, _DEFAULT_TILE_BLOCK_SIZE, _DEFAULT_TILE_OVERLAP, _DEFAULT_TILE_THRESHOLD = True, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 _DEFAULT_AI_BATCH_SIZE, _PREPARED_CACHE_BYTES, _MAX_NEURAL_CHUNK_BYTES = 2, 2 * 1024 ** 3, 256 * 1024 ** 2
-_OPENFOCUS_FAMILY = frozenset(('openfocus_a', 'openfocus_b', 'openfocus_c'))
-_NATIVE_U16_ALGOS = frozenset(('dct', 'guided_filter', 'gfgfgf', 'dtcwt'))
+_OPENFOCUS_FAMILY = fusion_family_ids('openfocus')
+_NATIVE_U16_ALGOS = native_u16_fusion_ids()
 
 _STACKMFF_AVAILABLE_CACHE = _NEURAL_DEVICE_KIND = _OPENFOCUS_GPU_NAME = None
 
@@ -789,11 +789,6 @@ class MultiFocusFusion:
         input_source, frame_specs, native_neural_tiles = self._resolve_lease_input(
             input_source, img_resize, streaming_sources, should_cancel, kwargs.get('thread_count', 0))
         first, count = input_source[0], len(input_source)
-        if not self.use_gpu and self.algorithm in ('openfocus_b', 'openfocus_c'):
-            from core._native import load_native
-            if not hasattr(load_native(), 'of_depth_axis_iir'):
-                from fusion_methods._depth_kernel import prepare_depth_kernel
-                prepare_depth_kernel(guided=kwargs['smoothing'] is None or kwargs['smoothing'] > 0, should_cancel=should_cancel)
         h, w = first.shape[:2]
         exposure_reference = self.exposure_reference_for(count)
         processed_reference = (count - 1 - exposure_reference) if exposure_reference is not None and spec.sort_frames and self.sort_mode == 'desc' else exposure_reference

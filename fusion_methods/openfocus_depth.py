@@ -853,10 +853,6 @@ def depth_map(frames, img_resize, kernel_size, smoothing, should_cancel,
             native, frames, kernel_size, smoothing, feather, should_cancel, progress_callback,
             thread_count, return_codes, preserve_detail, gpu, device_callback, _live_preview, cancel)
 
-    if not (native is not None and hasattr(native, 'of_depth_axis_iir')):
-        from fusion_methods._depth_kernel import prepare_depth_kernel
-        prepare_depth_kernel(guided=smooth != 0, should_cancel=should_cancel)
-
     from fusion_methods._openfocus_depth_rows import (
         apply_detail_rows, confidence_hist_rows, detail_confidence_rows, guide_rows,
         initialize_activity_rows, initialize_detail_rows, reciprocal32,

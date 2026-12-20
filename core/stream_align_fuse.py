@@ -27,10 +27,11 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from core.algorithms import classical_opencl_fusion_ids
 from core.registration import RegistrationCancelled
 
 _MIN_STREAM_PIXELS = 1_000_000  # below this the streaming overhead is not worth it
-_STREAM_ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'gfgfgf', 'dct', 'dtcwt')  # streaming GPU pipelines
+_STREAM_ALGORITHMS = classical_opencl_fusion_ids()  # streaming GPU pipelines
 _STREAM_INTERPOLATION = (None, 'lanczos', 'cubic', 'linear')  # GPU-ingest supported
 _CANCEL_POLL_SECONDS = 0.05
 

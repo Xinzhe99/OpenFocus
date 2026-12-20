@@ -367,3 +367,87 @@ def test_half_jpeg_gray_respects_exif_orientation(tmp_path):
     correlation = np.corrcoef(gray.ravel().astype(np.float64),
                               np.asarray(reference).ravel().astype(np.float64))[0, 1]
     assert correlation > 0.99
+
+
+def _native_spans_reference(depth, step, count):
+    height = int(depth.shape[0])
+    if count < 2 or height <= 0 or depth.shape[1] <= 0 or step < 1:
+        return [(0, height)] * max(0, count)
+    codes = depth.astype(np.int64)
+    quotient, remainder = np.divmod(codes, step)
+    lower = np.minimum(quotient, count - 1)
+    spans = [(0, height)] * count
+    for k in range(1, count):
+        hit = (lower == k) | ((remainder != 0) & (lower + 1 == k))
+        rows = np.flatnonzero(hit.any(axis=1))
+        if rows.size:
+            spans[k] = (int(rows[0]), int(rows[-1]) + 1)
+    return spans
+
+
+@pytest.mark.parametrize('count', [2, 3, 7, 64, 256, 257])
+def test_native_of_b_active_row_spans_exact_parity(count):
+    from core._native import load_native
+
+    native = load_native()
+    if native is None or not hasattr(native, 'of_b_active_row_spans'):
+        pytest.skip('native extension without of_b_active_row_spans')
+    step = 65535 // (count - 1)
+    height, width = 321, 53
+    rng = np.random.default_rng(1000 + count)
+    depth = rng.integers(0, 65536, (height, width), dtype=np.uint16)
+    # Force boundary codes: 0, exact step multiples, step-1, count*step if representable, 65535
+    depth[0, :] = 0
+    depth[5, 0] = min(step, 65535)
+    depth[6, 1] = max(step - 1, 0)
+    depth[7, 2] = 65535
+    if count * step <= 65535:
+        depth[11, 3] = count * step
+    for threads in (1, 4):
+        low = np.zeros(count, dtype=np.int64)
+        high = np.full(count, height, dtype=np.int64)
+        native.of_b_active_row_spans(depth, step, low, high, count, threads)
+        got = list(zip(low.tolist(), high.tolist()))
+        expected = _native_spans_reference(depth, step, count)
+        assert got == expected, f'mismatch for count={count}, threads={threads}'
+
+
+def test_native_of_b_active_row_spans_edge_cases():
+    from core._native import load_native
+
+    native = load_native()
+    if native is None or not hasattr(native, 'of_b_active_row_spans'):
+        pytest.skip('native extension without of_b_active_row_spans')
+    # Single-row hit, multi-row hit, unhit frames, step=1 and step=65535
+    for step, count in ((1, 16), (65535, 2), (255, 257), (500, 128)):
+        height, width = 200, 32
+        depth = np.zeros((height, width), dtype=np.uint16)
+        depth[42, 7] = min(3 * step, 65535)
+        depth[150, 19] = min(3 * step + 1, 65535)
+        depth[199, 31] = 65535
+        low = np.zeros(count, dtype=np.int64)
+        high = np.full(count, height, dtype=np.int64)
+        native.of_b_active_row_spans(depth, step, low, high, count, 4)
+        assert list(zip(low.tolist(), high.tolist())) == _native_spans_reference(depth, step, count)
+
+    # All zeros: frame 0 and unhit frames stay [0, height)
+    depth_zero = np.zeros((100, 20), dtype=np.uint16)
+    low = np.zeros(10, dtype=np.int64)
+    high = np.full(10, 100, dtype=np.int64)
+    native.of_b_active_row_spans(depth_zero, 65535 // 9, low, high, 10, 2)
+    assert list(zip(low.tolist(), high.tolist())) == [(0, 100)] * 10
+
+    # count == 1 stays [0, height)
+    low1 = np.zeros(1, dtype=np.int64)
+    high1 = np.full(1, 100, dtype=np.int64)
+    native.of_b_active_row_spans(depth_zero, 1, low1, high1, 1, 1)
+    assert list(zip(low1.tolist(), high1.tolist())) == [(0, 100)]
+
+    # Multi-thread parity with Python _active_row_spans on large >65536-pixel depth map
+    rng = np.random.default_rng(2026)
+    big_depth = rng.integers(0, 65536, (512, 256), dtype=np.uint16)
+    low_b = np.zeros(32, dtype=np.int64)
+    high_b = np.full(32, 512, dtype=np.int64)
+    native.of_b_active_row_spans(big_depth, 65535 // 31, low_b, high_b, 32, 4)
+    assert list(zip(low_b.tolist(), high_b.tolist())) == _native_spans_reference(big_depth, 65535 // 31, 32)
+    assert bc._active_row_spans(big_depth, 32, None) == list(zip(low_b.tolist(), high_b.tolist()))

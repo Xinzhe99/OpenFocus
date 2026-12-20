@@ -8,7 +8,7 @@ import threading
 import numpy as np
 
 from core.frame_storage import create_transient_frame as create_frame, frame_region
-from fusion_methods._cpu_common import monotonic_progress, resolve_uncached
+from fusion_methods._cpu_common import monotonic_progress, resolve_uncached, try_gpu_fuse
 from fusion_methods._openfocus_execution import _current, configure_rows, execution_job, run_bands
 from fusion_methods.openfocus_depth import _as_nd, _validate_feather, depth_map
 
@@ -900,29 +900,18 @@ def openfocus_c_impl(input_source, img_resize=None, thread_count: int = None, bl
     progress_callback = monotonic_progress(progress_callback)
     try:
         if use_gpu:
-            from fusion_methods._openfocus_gpu import GpuError
             from fusion_methods._openfocus_gpu_c import GpuC
-            from utils.logging_setup import get_logger
-            gpu = None
-            try:
-                gpu = GpuC()
-                args = (frames, shape, img_resize, smoothing * (5.0 / 3.0), should_cancel, progress_callback, focus_callback)
-                extra = {}
-                if device_ingest is not None:
-                    extra['device_ingest'] = device_ingest
-                if device_epilogue is not None:
-                    extra['device_epilogue'] = device_epilogue
-                result = (gpu.fuse(*args, **extra) if live_preview is None
-                          else gpu.fuse(*args, live_preview=live_preview, **extra))
-            except GpuError as exc:
-                if getattr(device_ingest, 'is_streaming', False):
-                    raise
-                cause = f': {exc.__cause__}' if exc.__cause__ is not None else ''
-                get_logger(__name__).warning('OpenFocus C GPU fallback to CPU for shape=%s device=%s: %s%s',
-                                             shape, getattr(gpu, 'device_name', 'OpenCL'), exc, cause)
-            else:
-                if device_callback is not None:
-                    device_callback(gpu.device_name)
+            extra = {}
+            if device_ingest is not None:
+                extra['device_ingest'] = device_ingest
+            if device_epilogue is not None:
+                extra['device_epilogue'] = device_epilogue
+            if live_preview is not None:
+                extra['live_preview'] = live_preview
+            if (result := try_gpu_fuse(
+                    GpuC, frames, shape, img_resize, smoothing * (5.0 / 3.0),
+                    should_cancel, progress_callback, focus_callback,
+                    device_callback=device_callback, **extra)) is not None:
                 return result
         from fusion_methods._gpu_ingest_helper import require_streaming_device_path
         require_streaming_device_path(device_ingest, False, 'OpenFocus C')

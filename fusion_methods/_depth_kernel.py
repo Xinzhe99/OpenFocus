@@ -2,13 +2,6 @@
 import numpy as np
 
 
-def njit(*args, **kwargs):
-    """Identity decorator for plain Python reference kernels."""
-    if len(args) == 1 and not kwargs and callable(args[0]):
-        return args[0]
-    return lambda function: function
-
-
 def axis_block(src, guide, first, output, acc, q, t, tm, tl, start, stop, left, right, backward):
     """Advance one column strip, wrapping state in uint32 across row slices."""
     height, cols = src.shape[0], right - left
@@ -87,9 +80,3 @@ def _unpack_rows_T(src_buf, orig_out, left, right):
 _DEFAULT_AXIS_BLOCK = axis_block
 _DEFAULT_PACK_ROWS = _pack_rows_T
 _DEFAULT_UNPACK_ROWS = _unpack_rows_T
-
-
-def prepare_depth_kernel(guided=True, should_cancel=None):
-    """No-op hook retained for callers; depth kernels are precompiled in C++17."""
-    from fusion_methods.openfocus_ab import _check_cancel
-    _check_cancel(should_cancel)

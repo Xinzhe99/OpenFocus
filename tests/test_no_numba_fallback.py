@@ -49,13 +49,10 @@ def test_blocker_hides_the_optional_compiler_runtime():
 def test_depth_preview_and_kernel_modules_import_without_numba():
     result = _run_blocked(textwrap.dedent('''
         import sys
-        for name in ('fusion_methods._depth_kernel', 'fusion_methods._depth_warmup',
+        for name in ('fusion_methods._depth_kernel',
                      'core.live_preview', 'core._alignment_kernels', 'core._ecc_native',
                      'fusion_methods._openfocus_kernels'):
             __import__(name)
-        from fusion_methods import _depth_kernel
-        assert _depth_kernel.njit(lambda value: value)(3) == 3
-        assert _depth_kernel.njit(nogil=True)(lambda value: value)(4) == 4
         leaked = [name for name in sys.modules if name.split('.', 1)[0] in ('numba', 'llvmlite')]
         assert not leaked, leaked
         print('clean')
@@ -76,16 +73,6 @@ def test_openfocus_resample_leaf_depends_only_on_the_optional_runtime():
     '''))
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'leaf' in result.stdout
-
-
-def test_warm_depth_cache_is_a_clean_noop_without_numba():
-    result = _run_blocked(textwrap.dedent('''
-        from fusion_methods._depth_warmup import warm_depth_cache
-        assert warm_depth_cache() is True
-        print('warmed')
-    '''))
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert 'warmed' in result.stdout
 
 
 def test_openfocus_a_alignment_and_bc_run_without_numba():
