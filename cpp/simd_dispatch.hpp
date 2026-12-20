@@ -17,15 +17,15 @@ std::string simd_info();
 
 void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                    const uint16_t* phase, const float* wtab, const int* idx, int n,
-                                   uint16_t* out);
+                                   uint16_t* out, const float* gain = nullptr);
 void lanczos4_interior_c3_u8_avx2(const uint8_t* src, int64_t sstep, const int16_t* xy,
                                    const uint16_t* phase, const int16_t* wtab, const int* idx, int n,
-                                   uint8_t* out);
+                                   uint8_t* out, const float* gain = nullptr);
 void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw, int16_t* xy,
                                    uint16_t* phase);
 bool lanczos4_strips_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                  const uint16_t* phase, const float* wtab_t, const int* idx, int n,
-                                 uint16_t* out);
+                                 uint16_t* out, const float* gain = nullptr);
 
 void pyr_down_vertical_row_f32_avx2(
     const float* p0, const float* p1, const float* p2, const float* p3,

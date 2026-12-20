@@ -100,6 +100,55 @@ def test_source_row_bands_and_column_spans_around_the_kernel_limits(slope, scale
         np.testing.assert_array_equal(lw.native_warp(src, M, dsize, flags), _reference(src, M, dsize, flags))
 
 
+FUSED_GAINS = (
+    0.35,
+    0.83,
+    1.27,
+    2.5,
+    (0.83, 1.0, 1.27),
+    (1.8, 0.65, 2.3),
+    (0.4, 0.7, 1.9),
+)
+FUSED_MATRICES = {
+    'affine': np.array(((0.97, -0.08, 3.4), (0.06, 1.02, -2.1), (0.0, 0.0, 1.0))),
+    'perspective-near': MATRICES['near'],
+    'perspective-strong': MATRICES['rotation'],
+}
+
+
+@native
+@pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+@pytest.mark.parametrize('name', sorted(FUSED_MATRICES))
+@pytest.mark.parametrize('flags', WARP_FLAGS)
+@pytest.mark.parametrize('gain', FUSED_GAINS, ids=lambda value: repr(value))
+def test_fused_simd_exposure_gain_matches_scalar_bit_exact(dtype, name, flags, gain):
+    mod = lw._native()
+    rng = np.random.default_rng(zlib.crc32(repr((dtype.__name__, name, flags, gain)).encode()))
+    src = rng.integers(0, np.iinfo(dtype).max + 1, (97, 83, 3), dtype=dtype)
+    minv = lw._inverse(FUSED_MATRICES[name], flags)
+    assert minv is not None
+    out_h, out_w = 101, 96
+    frames = np.ascontiguousarray(src[None, ...]).copy()
+    matrices = minv.reshape(1, 3, 3)
+    gains = np.asarray(gain if isinstance(gain, tuple) else (gain,) * 3, dtype=np.float32).reshape(1, 3)
+    outputs = {}
+    for allow_simd in (True, False):
+        out = np.empty((1, out_h, out_w, 3), dtype)
+        summary = mod.of_ring_warp_gain_stack_cpp(
+            frames=frames, matrices=matrices, gains=gains,
+            wtab=lw.weight_table(dtype), output=out,
+            out_h=out_h, out_w=out_w, num_slots=2, num_workers=1,
+            allow_simd=allow_simd, cancel_at=-1,
+        )
+        assert summary['consumed'] == 1 and not summary['cancelled']
+        assert summary['order_ok'] and summary['checksum_ok']
+        outputs[allow_simd] = out[0]
+    diff = np.abs(outputs[True].astype(np.int64) - outputs[False].astype(np.int64)).max()
+    assert diff == 0
+    np.testing.assert_array_equal(outputs[True], outputs[False])
+
+
 @native
 @pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
 def test_gate_passes_and_the_native_path_runs(monkeypatch):
