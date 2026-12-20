@@ -971,11 +971,8 @@ class ExportManager:
         wm_cfg = watermark.export_cfg(window, target="output", record=record)
         default_filename = default_filename or self.generate_default_filename()
         tiff32_filter, psd_filter = trans.t("export_filter_tiff32"), trans.t("layered_psd_filter")
-        filters = ";;".join((
-            "PNG 8/16-bit (*.png)", "TIFF 8/16-bit (*.tif *.tiff)", tiff32_filter,
-            "JPG 8-bit (*.jpg)", trans.t("export_filter_jp2"),
-            "BMP 8-bit (*.bmp)", "WebP 8-bit (*.webp)", trans.t("linear_dng_filter"), psd_filter,
-        ))
+        from core.registration import RegistrationCancelled
+        filters = ";;".join(("PNG 8/16-bit (*.png)", "TIFF 8/16-bit (*.tif *.tiff)", tiff32_filter, "JPG 8-bit (*.jpg)", trans.t("export_filter_jp2"), "BMP 8-bit (*.bmp)", "WebP 8-bit (*.webp)", trans.t("linear_dng_filter"), psd_filter))
         from utils.settings_store import image_save_default, image_save_filter, remember_image_save
         file_path, selected_filter = FileDialog.getSaveFileName(
             window, trans.t("action_save"),
@@ -985,6 +982,7 @@ class ExportManager:
             return
         remember_image_save(file_path, selected_filter)
 
+        progress = None
         try:
             if selected_filter == psd_filter or os.path.splitext(file_path)[1].lower() in (".psd", ".psb"):
                 self._export_psd_result(result_to_save, record, default_filename, file_path)
@@ -999,10 +997,7 @@ class ExportManager:
             if render_context is None and result_to_save is window.fusion_result:
                 render_context = getattr(window, "last_render_context", None)
             strip_exif = bool(getattr(window, "strip_exif_on_export", False))
-            source_exif = b"" if strip_exif else (
-                getattr(render_context, "source_exif", b"") if render_context is not None
-                else getattr(record, "source_exif", b"") if record is not None else b""
-            )
+            source_exif = b"" if strip_exif else (getattr(render_context, "source_exif", b"") if render_context is not None else getattr(record, "source_exif", b"") if record is not None else b"")
             profile = getattr(render_context, "icc_profile", b"") if render_context is not None else b""
             float32_tiff = selected_filter == tiff32_filter
             wm_exif_meta = watermark.context_exif_meta(window, target="output", record=record) if wm_cfg else None
@@ -1019,12 +1014,9 @@ class ExportManager:
                 if image.ndim == 3 and image.shape[2] == 4 and ext != ".png":
                     raise ValueError(trans.t("transparent_desktop_unsupported").format(path=file_path))
                 if not baked:
-                    image = _resolve_lazy("scalebar").burn(
-                        labels.prepare_bgr_image("output", image, 0, output_id=record.output_id if record else None),
-                        cfg, strict=True,
-                    )
+                    image = _resolve_lazy("scalebar").burn(labels.prepare_bgr_image("output", image, 0, output_id=record.output_id if record else None), cfg, strict=True)
                 if wm_cfg:
-                    image = watermark.burn(image, wm_cfg, exif_meta=wm_exif_meta, value=1)
+                    image = watermark.burn(image, wm_cfg, exif_meta=wm_exif_meta, value=1, should_cancel=lambda: progress.cancelled)
                 with log_operation("export_image_write", path=file_path, extension=ext, shape=image.shape, dtype=str(image.dtype)) as op:
                     written = imwrite_auto(file_path, image, get_imwrite_params(ext), exif=source_exif, icc_profile=icc, strip_exif=strip_exif, should_cancel=lambda: progress.cancelled, float32_output=float32_tiff and ext in (".tif", ".tiff"))
                     if not written:
@@ -1035,26 +1027,28 @@ class ExportManager:
             started = monotonic()
             if run_pixel_worker(window, trans.t("action_save"), write_result, progress=progress, cancellable=True):
                 _record_telemetry("export_image", "success", frames=[result_to_save])
-                from utils.output_share import notify_saved_path
-                notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))
+                if not _window_unavailable(window):
+                    from utils.output_share import notify_saved_path
+                    notify_saved_path(window, file_path, elapsed_ms=_elapsed_ms(started))
+            elif progress.cancelled:
+                raise RegistrationCancelled()
             else:
                 _record_telemetry("export_image", "failed", error_code="io_error")
-                show_message_box(
-                    window, trans.t("msg_save_failed_title"), trans.t("msg_save_failed_text"),
-                    trans.t("msg_save_failed_info_write"), QMessageBox.Icon.Critical,
-                )
+                if not _window_unavailable(window):
+                    show_message_box(window, trans.t("msg_save_failed_title"), trans.t("msg_save_failed_text"), trans.t("msg_save_failed_info_write"), QMessageBox.Icon.Critical)
         except Exception as exc:
+            if (progress is not None and progress.cancelled) or isinstance(exc, RegistrationCancelled):
+                _record_telemetry("export_image", "cancelled", frames=[result_to_save])
+                if not _window_unavailable(window):
+                    window.statusBar().showMessage(trans.t("compare_cancelled"), 8000)
+                return
             _record_telemetry("export_image", "failed", error_code=exc)
             import cv2
             from utils.logging_setup import get_logger
-            get_logger(__name__).exception(
-                "Image export metadata error: %s" if isinstance(exc, ImageWriteError) else "Image export failed: %s", file_path,
-            )
-            detail = (
-                image_write_error_text(exc) if isinstance(exc, ImageWriteError)
-                else trans.t("msg_save_failed_info_opencv").format(error=str(exc)) if isinstance(exc, cv2.error)
-                else trans.t("msg_save_failed_info_unexpected").format(error=image_write_error_text(exc))
-            )
+            get_logger(__name__).exception("Image export metadata error: %s" if isinstance(exc, ImageWriteError) else "Image export failed: %s", file_path)
+            if _window_unavailable(window):
+                return
+            detail = image_write_error_text(exc) if isinstance(exc, ImageWriteError) else trans.t("msg_save_failed_info_opencv").format(error=str(exc)) if isinstance(exc, cv2.error) else trans.t("msg_save_failed_info_unexpected").format(error=image_write_error_text(exc))
             show_message_box(window, trans.t("msg_save_failed_title"), trans.t("msg_save_failed_text"), detail, QMessageBox.Icon.Critical)
 
     def _export_psd_result(self, result_to_save, record, default_filename: str, file_path: str) -> None:

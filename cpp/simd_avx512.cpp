@@ -87,19 +87,23 @@ bool cpu_supports_avx512() {
 }  // namespace
 
 bool use_avx512() {
+    if (is_force_scalar()) {
+        return false;
+    }
     static const bool kCpuSupports = cpu_supports_avx512();
     if (!kCpuSupports) {
         return false;
     }
     // Diagnostic override next to set_force_scalar(): pinning the backend to
     // avx2 (or scalar) makes the AVX2 entry points run again. The scalar code is
-    // still selected by set_force_scalar(true).
-    const char* backend = std::getenv("OPENFOCUS_SIMD_BACKEND");
-    if (backend != nullptr
-        && (std::strcmp(backend, "avx2") == 0 || std::strcmp(backend, "scalar") == 0)) {
-        return false;
-    }
-    return true;
+    // still selected by set_force_scalar(true). Cached once at first probe so
+    // hot row loops never call std::getenv across worker threads.
+    static const bool kEnvAllowsAvx512 = []() {
+        const char* backend = std::getenv("OPENFOCUS_SIMD_BACKEND");
+        return backend == nullptr
+            || (std::strcmp(backend, "avx2") != 0 && std::strcmp(backend, "scalar") != 0);
+    }();
+    return kEnvAllowsAvx512;
 }
 
 #if OPENFOCUS_AVX512_COMPILED

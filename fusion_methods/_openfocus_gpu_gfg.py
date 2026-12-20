@@ -606,17 +606,19 @@ def _macro_strip_limit(gpu, snapshot, host_budget, staging, label):
     return _admit_workspace(gpu.device, snapshot, host_budget, staging, 1, 1, label)[0]
 
 
-def _plan_macro_strip_h(height, width, halo, limit, max_alloc):
+def _plan_macro_strip_h(height, width, halo, limit, max_alloc, src_row_bytes=None):
     """Largest 16-aligned strip height (<= height) whose padded strip fits ``limit``.
 
-    The Pass 2 working set is bounded by 32 bytes per padded-strip pixel-row
-    (source and index strips, the sub-resolution sub4/ab/mab windows and the
-    float4 accumulator), so the planner sizes the strip from that per-row budget.
-    Returns ``None`` when no usable strip (at least ``_STRIP_MIN_H`` rows) fits.
+    The Pass 2 working set is bounded by 28 bytes plus ``src_row_bytes`` per
+    padded-strip pixel-row (source and index strips, the sub-resolution
+    sub4/ab/mab windows and the float4 accumulator), so the planner sizes the
+    strip from that per-row budget. Returns ``None`` when no usable strip
+    (at least ``_STRIP_MIN_H`` rows) fits.
     """
-    per_row = 32 * width
+    src_rb = 4 * width if src_row_bytes is None else max(4 * width, int(src_row_bytes))
+    per_row = 28 * width + src_rb
     rows = (limit - _WORKSPACE_RESERVE_BYTES) // per_row
-    rows = min(rows, max_alloc // (16 * width))
+    rows = min(rows, max_alloc // max(16 * width, src_rb))
     if rows < _STRIP_ALIGN:
         return None
     if height < _STRIP_MIN_H:
@@ -698,9 +700,11 @@ class GpuGfg(GpuBase):
             raise GpuError('GFG-FGF GPU macro-strip requires 4-divisible dimensions')
         (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
          readback_bytes, src_bytes, snapshot, host_budget, staging, source_peak) = seed
+        src_row_bytes = max(4 * width, (src_bytes + height - 1) // height)
         halo = ((max(24, rad_mean + 16) + 3) // 4) * 4
         limit = _macro_strip_limit(self, snapshot, host_budget, staging, 'GFG-FGF GPU')
-        strip_h = _plan_macro_strip_h(height, width, halo, limit, int(self.device.max_mem_alloc_size))
+        strip_h = _plan_macro_strip_h(height, width, halo, limit, int(self.device.max_mem_alloc_size),
+                                      src_row_bytes=src_row_bytes)
         if strip_h is None:
             raise GpuError('GFG-FGF GPU workspace exceeds the device budget')
         ph = min(height, strip_h + 2 * halo)
@@ -719,9 +723,9 @@ class GpuGfg(GpuBase):
                 for step in range(base, upto):
                     progress_callback(step + 1, total_steps)
 
-        strip_need = 32 * ph * width + _WORKSPACE_RESERVE_BYTES
+        strip_need = (28 * width + src_row_bytes) * ph + _WORKSPACE_RESERVE_BYTES
         _, prefetch_slots, _ = _compute_ping_pong(
-            self.device, count, strip_need, 4 * ph * width, limit, host_budget, staging, source_peak,
+            self.device, count, strip_need, src_row_bytes * ph, limit, host_budget, staging, source_peak,
         )
         in_flight = False
         src_bufs = ()
@@ -730,7 +734,7 @@ class GpuGfg(GpuBase):
         val_host = sob_host = idx_host = acc_host = None
         iters = []
         try:
-            src_bufs, _ = _alloc_upload_ring(self, 4 * ph * width, False)
+            src_bufs, _ = _alloc_upload_ring(self, src_row_bytes * ph, False)
             src_buf = src_bufs[0]
             gray_buf = _rw_buf(self, 4 * ph * width)
             ia_buf = _rw_buf(self, 4 * ph * width)
@@ -770,7 +774,7 @@ class GpuGfg(GpuBase):
             focus_vals, max_focus = None, 1.0
             if scale > 0.0:
                 sc_groups = max(1, min(256, _cdiv(max(1, (height - 2) * (width - 2)), 256)))
-                sc_host = np.empty(sc_groups, dtype=np.float64)
+                sc_host = np.empty(sc_groups, dtype=np.float32)
                 focus_vals = np.zeros(count, dtype=np.float32)
                 focus_iter = _frame_prefetch._iter_prefetched(
                     frames, prepare_upload, enabled=False, should_cancel=should_cancel, max_in_flight=1)
@@ -960,7 +964,7 @@ class GpuGfg(GpuBase):
                 if zm.any():
                     zero_bands.append((row, end, np.unique(np.asarray(idx_host[row:end][zm]))))
             if zero_bands:
-                src_z = self.cl.Buffer(self.ctx, self.mf.READ_ONLY, 4 * _READBACK_ROWS * width)
+                src_z = self.cl.Buffer(self.ctx, self.mf.READ_ONLY, src_row_bytes * _READBACK_ROWS)
                 idx_z = _rw_buf(self, 4 * _READBACK_ROWS * width)
                 acc_z = _rw_buf(self, 16 * _READBACK_ROWS * width)
                 try:
@@ -974,6 +978,7 @@ class GpuGfg(GpuBase):
                                                  is_blocking=True)
                             self.cl.enqueue_copy(self.q, idx_z, async_upload_view(idx_host[row:end]),
                                                  is_blocking=True)
+                            acc_band[:end - row] = acc_host[row:end]
                             self.cl.enqueue_copy(self.q, acc_z, acc_band[:end - row], is_blocking=True)
                             self._run(self.k[f'gfg_fill_zero_{cur_kind}'], (end - row) * width, src_z, idx_z,
                                       acc_z, np.int32((end - row) * width), np.int32(cur_ch),

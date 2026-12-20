@@ -13,6 +13,9 @@ with each backend pinned and once in scalar code and compared byte for byte.
 """
 
 import ctypes
+import os
+import pickle
+import subprocess
 import sys
 
 import numpy as np
@@ -58,14 +61,35 @@ def _require_avx512():
     return mod
 
 
-def _run_backends(mod, monkeypatch, run):
+def _run_in_subprocess(backend: str, code: str, payload: dict):
+    """Run ``code`` in a fresh process so the cached backend env var applies."""
+    env = os.environ.copy()
+    if backend is None:
+        env.pop(_BACKEND_ENV, None)
+    else:
+        env[_BACKEND_ENV] = backend
+    data = pickle.dumps(payload)
+    proc = subprocess.run(
+        [sys.executable, "-c", code],
+        input=data,
+        capture_output=True,
+        env=env,
+        check=True,
+    )
+    return pickle.loads(proc.stdout)
+
+
+def _run_backends(mod, monkeypatch, run, *, avx2_code=None, payload=None):
     """Run the same call under the AVX-512, AVX2 and scalar backends."""
     results = {}
     try:
-        for name in ("avx512", "avx2"):
-            monkeypatch.setenv(_BACKEND_ENV, name)
-            results[name] = run()
-        monkeypatch.setenv(_BACKEND_ENV, "scalar")
+        mod.set_force_scalar(False)
+        results["avx512"] = run()
+        if avx2_code is not None:
+            results["avx2"] = _run_in_subprocess("avx2", avx2_code, payload)
+        else:
+            monkeypatch.setenv(_BACKEND_ENV, "avx2")
+            results["avx2"] = run()
         mod.set_force_scalar(True)
         results["scalar"] = run()
     finally:
@@ -113,7 +137,27 @@ def test_pyramid_kernels_avx512_vs_avx2_vs_scalar(monkeypatch, w):
         mod.of_pyr_reconstruct_f32(coarse, recon, scratch_up, 0, h)
         return coarse, w0, target_det, w1, recon
 
-    _assert_three_way_equal(_run_backends(mod, monkeypatch, run), f"pyr {w}")
+    avx2_code = (
+        "import pickle, sys, numpy as np\n"
+        "from core import _native\n"
+        "mod = _native.load_native(); mod.set_force_scalar(False)\n"
+        "p = pickle.loads(sys.stdin.buffer.read())\n"
+        "raw, target, ch, cw, h, w = p['raw'], p['target'], p['ch'], p['cw'], p['h'], p['w']\n"
+        "coarse = np.empty((ch, cw, 3), dtype=np.float32)\n"
+        "scratch_down = np.empty((h, cw, 3), dtype=np.float32)\n"
+        "mod.of_pyr_down_from_raw(raw, coarse, scratch_down, 1.0 / 65535.0, 0, ch)\n"
+        "w0 = np.empty((h, w), dtype=np.uint16)\n"
+        "scratch_up = np.empty((ch, w, 3), dtype=np.float32)\n"
+        "mod.of_pyr_level0_weights_from_raw(coarse, raw, w0, scratch_up, 1.0 / 65535.0, 0, h)\n"
+        "w1 = np.empty((h, w), dtype=np.uint16)\n"
+        "target_det = target.copy()\n"
+        "mod.of_pyr_detail_weight_f32(coarse, target_det, w1, scratch_up, 0, h)\n"
+        "recon = target.copy()\n"
+        "mod.of_pyr_reconstruct_f32(coarse, recon, scratch_up, 0, h)\n"
+        "sys.stdout.buffer.write(pickle.dumps((coarse, w0, target_det, w1, recon)))\n"
+    )
+    payload = {"raw": raw, "target": target, "ch": ch, "cw": cw, "h": h, "w": w}
+    _assert_three_way_equal(_run_backends(mod, monkeypatch, run, avx2_code=avx2_code, payload=payload), f"pyr {w}")
 
 
 @pytest.mark.parametrize("w", [17, 129, 2049])
@@ -135,7 +179,22 @@ def test_pyramid_down_f32_backends_match_scalar(monkeypatch, w):
         mod.of_pyr_down_f32(src1, d1, sc1, 0, ch)
         return d3, d1
 
-    _assert_three_way_equal(_run_backends(mod, monkeypatch, run), f"pyr down {w}")
+    avx2_code = (
+        "import pickle, sys, numpy as np\n"
+        "from core import _native\n"
+        "mod = _native.load_native(); mod.set_force_scalar(False)\n"
+        "p = pickle.loads(sys.stdin.buffer.read())\n"
+        "src3, src1, ch, cw, h = p['src3'], p['src1'], p['ch'], p['cw'], p['h']\n"
+        "d3 = np.empty((ch, cw, 3), dtype=np.float32)\n"
+        "d1 = np.empty((ch, cw), dtype=np.float32)\n"
+        "sc3 = np.empty((h, cw, 3), dtype=np.float32)\n"
+        "sc1 = np.empty((h, cw), dtype=np.float32)\n"
+        "mod.of_pyr_down_f32(src3, d3, sc3, 0, ch)\n"
+        "mod.of_pyr_down_f32(src1, d1, sc1, 0, ch)\n"
+        "sys.stdout.buffer.write(pickle.dumps((d3, d1)))\n"
+    )
+    payload = {"src3": src3, "src1": src1, "ch": ch, "cw": cw, "h": h}
+    _assert_three_way_equal(_run_backends(mod, monkeypatch, run, avx2_code=avx2_code, payload=payload), f"pyr down {w}")
 
 
 @pytest.mark.parametrize("w", [9, 129, 2049])
@@ -166,7 +225,26 @@ def test_pyramid_reconstruct_and_output_backends_match_scalar(monkeypatch, w):
         mod.of_pyr_output_f32(out_src, f32, False, 0, h)
         return rec3, rec1, u8, f32
 
-    _assert_three_way_equal(_run_backends(mod, monkeypatch, run), f"pyr up/out {w}")
+    avx2_code = (
+        "import pickle, sys, numpy as np\n"
+        "from core import _native\n"
+        "mod = _native.load_native(); mod.set_force_scalar(False)\n"
+        "p = pickle.loads(sys.stdin.buffer.read())\n"
+        "coarse3, coarse1, target3, target1, out_src = p['coarse3'], p['coarse1'], p['target3'], p['target1'], p['out_src']\n"
+        "ch, h, w = p['ch'], p['h'], p['w']\n"
+        "rec3, rec1 = target3.copy(), target1.copy()\n"
+        "sc3 = np.empty((ch, w, 3), dtype=np.float32)\n"
+        "sc1 = np.empty((ch, w), dtype=np.float32)\n"
+        "mod.of_pyr_reconstruct_f32(coarse3, rec3, sc3, 0, h)\n"
+        "mod.of_pyr_reconstruct_f32(coarse1, rec1, sc1, 0, h)\n"
+        "u8 = np.empty((h, w, 3), dtype=np.uint8)\n"
+        "f32 = np.empty((h, w, 3), dtype=np.float32)\n"
+        "mod.of_pyr_output_f32(out_src, u8, True, 0, h)\n"
+        "mod.of_pyr_output_f32(out_src, f32, False, 0, h)\n"
+        "sys.stdout.buffer.write(pickle.dumps((rec3, rec1, u8, f32)))\n"
+    )
+    payload = {"coarse3": coarse3, "coarse1": coarse1, "target3": target3, "target1": target1, "out_src": out_src, "ch": ch, "h": h, "w": w}
+    _assert_three_way_equal(_run_backends(mod, monkeypatch, run, avx2_code=avx2_code, payload=payload), f"pyr up/out {w}")
 
 
 def test_avx2_backend_pin_matches_default(monkeypatch):
@@ -179,8 +257,15 @@ def test_avx2_backend_pin_matches_default(monkeypatch):
     default_u8 = np.empty(src.shape, dtype=np.uint8)
     mod.of_pyr_output_f32(src, default_u8, True, 0, src.shape[0])
 
-    monkeypatch.setenv(_BACKEND_ENV, "avx2")
-    avx2_u8 = np.empty(src.shape, dtype=np.uint8)
-    mod.of_pyr_output_f32(src, avx2_u8, True, 0, src.shape[0])
-
+    avx2_u8 = _run_in_subprocess(
+        "avx2",
+        "import pickle, sys, numpy as np\n"
+        "from core import _native\n"
+        "src = pickle.loads(sys.stdin.buffer.read())['src']\n"
+        "mod = _native.load_native(); mod.set_force_scalar(False)\n"
+        "out = np.empty(src.shape, dtype=np.uint8)\n"
+        "mod.of_pyr_output_f32(src, out, True, 0, src.shape[0])\n"
+        "sys.stdout.buffer.write(pickle.dumps(out))\n",
+        {"src": src},
+    )
     np.testing.assert_array_equal(default_u8, avx2_u8)

@@ -533,17 +533,19 @@ def _macro_strip_limit(gpu, snapshot, host_budget, staging, label):
     return _admit_workspace(gpu.device, snapshot, host_budget, staging, 1, 1, label)[0]
 
 
-def _plan_macro_strip_h(height, width, halo_p2, limit, max_alloc):
+def _plan_macro_strip_h(height, width, halo_p2, limit, max_alloc, src_row_bytes=None):
     """Largest 16-aligned strip height (<= height) whose padded strip fits ``limit``.
 
-    The Pass 2 working set is bounded by 96 bytes per padded-strip pixel-row
-    (source, index and gray strips, two float4 accumulators, the h4/ab/h2 scans
-    and the base band), so the planner sizes the strip from that per-row budget.
-    Returns ``None`` when no usable strip (at least ``_STRIP_MIN_H`` rows) fits.
+    The Pass 2 working set is bounded by 92 bytes plus ``src_row_bytes`` per
+    padded-strip pixel-row (source, index and gray strips, two float4
+    accumulators, the h4/ab/h2 scans and the base band), so the planner sizes
+    the strip from that per-row budget. Returns ``None`` when no usable strip
+    (at least ``_STRIP_MIN_H`` rows) fits.
     """
-    per_row = 96 * width
+    src_rb = 4 * width if src_row_bytes is None else max(4 * width, int(src_row_bytes))
+    per_row = 92 * width + src_rb
     rows = (limit - _WORKSPACE_RESERVE_BYTES) // per_row
-    rows = min(rows, max_alloc // (16 * width))
+    rows = min(rows, max_alloc // max(16 * width, src_rb))
     if rows < _STRIP_ALIGN:
         return None
     if height < _STRIP_MIN_H:
@@ -586,10 +588,12 @@ class GpuGff(GpuBase):
         """
         (shape, n, count, total_steps, out_dtype, is_u8_out, out_itemsize,
          readback_bytes, src_bytes, snapshot, host_budget, staging, source_peak) = seed
+        src_row_bytes = max(4 * width, (src_bytes + height - 1) // height)
         halo_p1 = _GAUSS_STRIP_HALO
         halo_p2 = max(2 * _DEFAULT_R1, rad_avg)
         limit = _macro_strip_limit(self, snapshot, host_budget, staging, 'Guided Filter GPU')
-        strip_h = _plan_macro_strip_h(height, width, halo_p2, limit, int(self.device.max_mem_alloc_size))
+        strip_h = _plan_macro_strip_h(height, width, halo_p2, limit, int(self.device.max_mem_alloc_size),
+                                      src_row_bytes=src_row_bytes)
         if strip_h is None or 8 * height * width > limit:
             raise GpuError('Guided Filter GPU workspace exceeds the device budget')
         ph1 = min(height, strip_h + 2 * halo_p1)
@@ -600,9 +604,9 @@ class GpuGff(GpuBase):
             src, height, width, img_resize, img_resize is not None, 'Guided Filter', c,
         )
         gkern = cv2.getGaussianKernel(_GAUSS_KSIZE, _DEFAULT_SIGMA_R, cv2.CV_32F).ravel().astype(np.float32)
-        strip_need = 96 * ph2 * width + _WORKSPACE_RESERVE_BYTES
+        strip_need = (92 * width + src_row_bytes) * ph2 + _WORKSPACE_RESERVE_BYTES
         _, prefetch_slots, _ = _compute_ping_pong(
-            self.device, count, strip_need, 4 * ph2 * width, limit, host_budget, staging, source_peak,
+            self.device, count, strip_need, src_row_bytes * ph2, limit, host_budget, staging, source_peak,
         )
         in_flight = False
         src_bufs = ()
@@ -612,7 +616,7 @@ class GpuGff(GpuBase):
         best_buf = bb_bufs = acc_b_host = acc_d_host = None
         iters = []
         try:
-            src_bufs, _uploader = _alloc_upload_ring(self, 4 * ph2 * width, False)
+            src_bufs, _uploader = _alloc_upload_ring(self, src_row_bytes * ph2, False)
             src_buf = src_bufs[0]
             # Pass 1: streamed saliency argmax; best/idx stay resident on the GPU.
             best_buf = _rw_buf(self, 4 * n)

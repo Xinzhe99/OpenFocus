@@ -263,7 +263,7 @@ void gather_continuous_band(const LpView& stack, const LpView& depth, const LpVi
             const float d = drow[x * depth.stride[1]];
             int64_t i0 = 0, i1 = 0;
             int w1 = 0;
-            if (d <= 0.0f) {
+            if (!(d > 0.0f)) {
                 i0 = i1 = 0;
                 w1 = 0;
             } else if (d >= max_f) {
