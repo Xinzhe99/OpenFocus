@@ -21,7 +21,7 @@ import numpy as np
 import pytest
 
 from core.multi_focus_fusion import MultiFocusFusion
-from core.precision import BIT_EXACT, ENV_VAR, precision_mode, precision_scope
+from core.precision import BIT_EXACT, ENV_VAR, FAST, precision_mode, precision_scope
 from tools.synthetic_benchmark import make_depth, make_stack, make_texture
 
 ALGORITHMS = ("openfocus_a", "openfocus_b", "openfocus_c")
@@ -43,9 +43,9 @@ _GATES = {
 _DEPTH_AGREEMENT_FLOOR = 0.995
 
 
-def test_precision_defaults_to_bit_exact(monkeypatch):
+def test_precision_defaults_to_fast(monkeypatch):
     monkeypatch.delenv(ENV_VAR, raising=False)
-    assert precision_mode() == BIT_EXACT
+    assert precision_mode() == FAST
 
 
 def _gpu_available() -> bool:

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 from contextlib import contextmanager
@@ -226,10 +225,8 @@ def _run_with_logging(argv: List[str], *, parsed_args=None) -> int:
             except Exception as exc:
                 _log.warning("could not start scratch sweep: %s", exc)
             from core import frame_storage, resource_policy
-            from core.precision import ENV_VAR, FAST, precision_environment
-            # CLI default mirrors the GUI: explicit flag, inherited env, else 'fast'.
-            precision = getattr(args, "precision", None) or os.environ.get(ENV_VAR) or FAST
-            with (precision_environment(precision),
+            from core.precision import precision_environment, precision_mode
+            with (precision_environment(precision_mode()),
                   resource_policy.heavy_job(),
                   frame_storage.scratch_directory(separate=True, explicit_directory=directory)):
                 result = facade()._run_cli_admitted(args)

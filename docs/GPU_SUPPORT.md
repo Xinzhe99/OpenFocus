@@ -86,11 +86,12 @@ tries an installed native engine pack first, then compatible ONNX Runtime
 providers — CUDA, ROCm, DirectML, OpenVINO and CoreML, each proven by a probe
 session — then CPU; StackMFF V4 fuses directly inside the CUDA worker only
 when the checkpoint digest verifies and otherwise uses the chunked logits
-path, while MPS and the V1–V3 CUDA paths stay on that path. Fast precision
-additionally enables relaxed-math OpenCL builds, the device base-correction
+path, while MPS and the V1–V3 CUDA paths stay on that path. By default,
+OpenFocus uses relaxed-math OpenCL builds, the device base-correction
 epilogue, the 800-pixel ECC width and hardware division in the OpenFocus C
-kernels; bit-exact mode keeps full-resolution CPU base correction and
-software-rounded division on devices without correctly rounded FP32 divide.
+kernels; the internal `OPENFOCUS_PRECISION=bit-exact` diagnostic mode keeps
+full-resolution CPU base correction and software-rounded division on devices
+without correctly rounded FP32 divide.
 StackMFF V1, V2, V3 and V4 ship with dynamic ONNX models. **Settings → AI
 acceleration components** checks the hardware and offers a compatible optional pack once
 per pack version. Windows Setup can also open this screen.
