@@ -4,7 +4,7 @@ Every kernel added by ``cpp/misc_kernels.*`` is compared against an
 independent pure-NumPy reference across shapes, dtypes, and edge cases (tiny
 images, odd dimensions, 16-bit extremes). The Python kernel modules are also
 verified to import and run cleanly with numba blocked, including the
-pure-NumPy tier that replaces both the native and Numba implementations.
+pure-NumPy tier that replaces the native implementation.
 """
 import subprocess
 import sys
@@ -565,7 +565,6 @@ def test_misc_modules_import_with_numba_blocked():
         import utils._image_kernels as img
         assert 'numba' not in sys.modules, 'numba imported although blocked'
         assert 'llvmlite' not in sys.modules, 'llvmlite imported although blocked'
-        assert not dct._HAS_NUMBA and not smf._HAS_NUMBA and not img._HAS_NUMBA
         print('IMPORT-OK')
     ''')
     res = _run_py_subprocess(code, timeout=120)
@@ -583,8 +582,6 @@ def test_misc_kernel_tiers_agree_without_numba():
         from fusion_methods import _stackmff_kernels as smf
         from fusion_methods.neural_common import StackMFFKernelUnavailable
         from utils import _image_kernels as img
-
-        assert not dct._HAS_NUMBA and not smf._HAS_NUMBA and not img._HAS_NUMBA
 
         rng = np.random.default_rng(7)
         h, w = 35, 27

@@ -871,8 +871,9 @@ def test_lent_warp_restores_thread_state_after_error(monkeypatch):
     assert settings == [2, 0]
 
 
-@pytest.mark.parametrize('shift', [3., 3.375])
-@pytest.mark.parametrize('black_path', [False, True])
+# Analytic fill bounds only apply to integer translations; fractional shifts and
+# black edges exercise the per-pixel validity mask path.
+@pytest.mark.parametrize('shift,black_path', [(3., False), (3.375, False), (3.375, True)])
 def test_render_alignment_mask_keeps_interpolation_and_black_edges(shift, black_path):
     from core.render_context import RenderAlignmentMask, _alignment_valid_mask
 
@@ -892,7 +893,7 @@ def test_render_alignment_mask_keeps_interpolation_and_black_edges(shift, black_
     assert not failed
     np.testing.assert_array_equal(actual, expected)
     if shift == 3.:
-        assert actual[9, 9] == (not black_path)
+        assert actual[9, 9]
 
 
 def test_render_alignment_mask_keeps_clamped_last_translation_column():

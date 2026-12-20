@@ -1,45 +1,8 @@
 """Streaming weighted-pyramid fusion used by OpenFocus C."""
-import threading
 import numpy as np
 
 from core.frame_storage import create_transient_frame as create_frame
 from fusion_methods._openfocus_execution import run_bands
-
-_njit_lock = threading.Lock()
-_HELPER_KERNELS: list[tuple[str, tuple, dict, object]] = []
-_HELPERS_COMPILED = False
-_HELPER_NAMES = frozenset({
-    "_down_h_clamped", "_up_h_border", "_row_tap_params", "_lo_weighted_col", "_lo5_3d",
-})
-
-
-def njit(*njit_args, **njit_kwargs):
-    """Defer importing Numba/LLVM until a fallback kernel is actually called."""
-    def decorate(fn):
-        if fn.__name__ in _HELPER_NAMES:
-            _HELPER_KERNELS.append((fn.__name__, njit_args, njit_kwargs, fn))
-        compiled = None
-
-        def wrapper(*args, **kwargs):
-            nonlocal compiled
-            global _HELPERS_COMPILED
-            if compiled is None:
-                with _njit_lock:
-                    if compiled is None:
-                        from fusion_methods._depth_kernel import njit as _real_njit
-                        if not _HELPERS_COMPILED:
-                            for hname, hargs, hkwargs, hfn in _HELPER_KERNELS:
-                                globals()[hname] = _real_njit(*hargs, **hkwargs)(hfn)
-                            _HELPERS_COMPILED = True
-                        compiled = (globals()[fn.__name__] if fn.__name__ in _HELPER_NAMES
-                                    else _real_njit(*njit_args, **njit_kwargs)(fn))
-            return compiled(*args, **kwargs)
-
-        wrapper.__name__, wrapper.__qualname__, wrapper.__doc__ = fn.__name__, fn.__qualname__, fn.__doc__
-        return wrapper
-
-    return decorate
-
 
 _EVEN = np.array([0.019027505, 0.318410337, 0.559359729, 0.103202470, 0], dtype=np.float32)
 _ODD = _EVEN[::-1].copy()
@@ -56,7 +19,6 @@ _INV65535, _SOFT_EPS = np.float32(1.0 / 65535.0), np.float32(1e-4)
 _QUARTER = np.float32(0.25)
 
 
-@njit(nogil=True)
 def _normalize_rows(source, output, factor, start, stop):
     _, width, channels = output.shape
     for y in range(start, stop):
@@ -65,13 +27,11 @@ def _normalize_rows(source, output, factor, start, stop):
                 output[y, x, c] = np.float32(source[y, x, c]) * factor
 
 
-@njit(nogil=True)
 def _normalize_flat_rows(source, output, factor, row_size, start, stop):
     for i in range(start * row_size, stop * row_size):
         output[i] = np.float32(source[i]) * factor
 
 
-@njit(nogil=True)
 def _down_h_clamped(source, output, row, y, x, width, channels, factor):
     b = 2 * x - 1
     sx0, sx1 = min(width - 1, max(0, b)), min(width - 1, max(0, b + 1))
@@ -87,7 +47,6 @@ def _down_h_clamped(source, output, row, y, x, width, channels, factor):
         output[row, x, c] = np.float32(v + np.float32(s3 * _D0))
 
 
-@njit(nogil=True)
 def _down_horizontal_impl(source, output, factor, origin):
     _, width, channels = source.shape
     out_w = output.shape[1]
@@ -129,7 +88,6 @@ def _down_horizontal(source, output, origin):
     _down_horizontal_impl(source, output, _ONE, origin)
 
 
-@njit(nogil=True)
 def _down_vertical(source, output, height, origin, start, stop):
     _, width, channels = source.shape
     for y in range(start, stop):
@@ -145,7 +103,6 @@ def _down_vertical(source, output, height, origin, start, stop):
                 output[y, x, c] = np.float32(v + np.float32(source[r3, x, c] * _D0))
 
 
-@njit(nogil=True)
 def _down_vertical_flat(source, output, height, origin, start, stop):
     elems = source.shape[1]
     for y in range(start, stop):
@@ -160,7 +117,6 @@ def _down_vertical_flat(source, output, height, origin, start, stop):
             output[y, i] = np.float32(v + np.float32(source[r3, i] * _D0))
 
 
-@njit(nogil=True)
 def _up_h_border(source, output, row, y, x0, x1, width, channels):
     for x in range(x0, x1):
         weights = _ODD if x % 2 else _EVEN
@@ -176,7 +132,6 @@ def _up_h_border(source, output, row, y, x0, x1, width, channels):
             output[row, x, c] = np.float32(value / total)
 
 
-@njit(nogil=True)
 def _up_horizontal(source, output, origin):
     _, width, channels = source.shape
     out_w = output.shape[1]
@@ -213,7 +168,6 @@ def _up_horizontal(source, output, origin):
         _up_h_border(source, output, row, y, pair_stop, out_w, width, channels)
 
 
-@njit(nogil=True)
 def _lo5_3d(horizontal, r0, r1, r2, r3, r4, x, c, w0, w1, w2, w3, w4):
     lo = np.float32(np.float32(_ZERO + np.float32(horizontal[r0, x, c] * w0))
                     + np.float32(horizontal[r1, x, c] * w1))
@@ -222,7 +176,6 @@ def _lo5_3d(horizontal, r0, r1, r2, r3, r4, x, c, w0, w1, w2, w3, w4):
                       + np.float32(horizontal[r4, x, c] * w4))
 
 
-@njit(nogil=True)
 def _row_tap_params(y, coarse_height, origin):
     top, odd = y // 2 - 2, y & 1
     return (top, odd, max(0, -top), min(5, coarse_height - top), top - origin,
@@ -230,7 +183,6 @@ def _row_tap_params(y, coarse_height, origin):
             _E1 if odd else _E3, _E0 if odd else _ZERO)
 
 
-@njit(nogil=True)
 def _lo_weighted_col(horizontal, top, origin, x, c, first, last, weights, total):
     lower = np.float32(0)
     for k in range(first, last):
@@ -238,7 +190,6 @@ def _lo_weighted_col(horizontal, top, origin, x, c, first, last, weights, total)
     return np.float32(lower / total)
 
 
-@njit(nogil=True)
 def _synthesis_rows(horizontal, target, weight, coarse_height, origin, start, stop):
     height, width, channels = target.shape
     for y in range(start, stop):
@@ -269,7 +220,6 @@ def _synthesis_rows(horizontal, target, weight, coarse_height, origin, start, st
                     weight[y, x] = min(65535, int(np.float32(strength * _W_SCALE)))
 
 
-@njit(nogil=True)
 def _reconstruct_rows_flat(horizontal, target, coarse_height, origin, start, stop):
     elems = target.shape[1]
     for y in range(start, stop):
@@ -296,7 +246,6 @@ def _reconstruct_rows_flat(horizontal, target, coarse_height, origin, start, sto
                 target[y, i] = np.float32(target[y, i] + lo)
 
 
-@njit(nogil=True)
 def _detail_weight_impl(horizontal, src, target, weight, coarse_height, factor, origin, start, stop):
     height, width, channels = src.shape
     is_raw = target is None
@@ -375,7 +324,6 @@ def _detail_weight_rows(horizontal, target, weight, coarse_height, origin, start
     _detail_weight_impl(horizontal, target, target, weight, coarse_height, _ONE, origin, start, stop)
 
 
-@njit(nogil=True)
 def _merge_rows(detail, weight, accumulator, best, first, start, stop, winner=None, index=0, noise_floor=0):
     width, channels, has_win = weight.shape[1], detail.shape[2], winner is not None
     use_soft = noise_floor > 0 and not first and index > 0
@@ -401,7 +349,6 @@ def _merge_rows(detail, weight, accumulator, best, first, start, stop, winner=No
                     accumulator[y, x, c] = detail[y, x, c]
 
 
-@njit(nogil=True)
 def _merge_soft_rows(detail, weight, accumulator, wsum, first, start, stop):
     width, channels = weight.shape[1], detail.shape[2]
     for y in range(start, stop):
@@ -422,7 +369,6 @@ def _merge_soft_rows(detail, weight, accumulator, wsum, first, start, stop):
                     accumulator[y, x, c] = np.float32(cur + np.float32(np.float32(detail[y, x, c] - cur) * alpha))
 
 
-@njit(nogil=True)
 def _output_rows(source, output, is_u8, start, stop):
     for y in range(start, stop):
         for x in range(source.shape[1]):
@@ -431,7 +377,6 @@ def _output_rows(source, output, is_u8, start, stop):
                 output[y, x, c] = (int(code) >> 8) if is_u8 else (np.float32(np.rint(code)) * _INV257)
 
 
-@njit(nogil=True)
 def _output_rows_flat(source, output, is_u8, row_size, start, stop):
     for i in range(start * row_size, stop * row_size):
         code = np.float32(min(_ONE, max(_ZERO, source[i])) * _F65535)
@@ -561,7 +506,6 @@ def _detail_weight_rows_raw(horizontal, source, weight, coarse_height, factor, o
     _detail_weight_impl(horizontal, source, None, weight, coarse_height, factor, origin, start, stop)
 
 
-@njit(nogil=True)
 def _merge_rows_raw(horizontal, source, weight, accumulator, best, winner,
                     coarse_height, factor, first, index, origin, start, stop, noise_floor=0):
     _, width, channels = source.shape

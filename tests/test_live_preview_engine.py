@@ -216,7 +216,7 @@ class TestLazyPixIndices:
         assert np.array_equal(lp._gather_color_indexed(stack, idx, None), lp._gather_color_indexed(stack, idx, cached))
         depth = (np.random.default_rng(5).random((12, 16)) * np.float32(3.0)).astype(np.float32)
         assert np.array_equal(lp._gather_color_continuous(stack, depth, None), lp._gather_color_continuous(stack, depth, cached))
-        monkeypatch.setattr(lp, "_ensure_numba", lambda: False)
+        monkeypatch.setattr(lp, "_ensure_native", lambda: False)
         assert np.array_equal(lp._gather_color_indexed(stack, idx), lp._gather_color_indexed(stack, idx, cached))
         assert np.array_equal(lp._gather_color_continuous(stack, depth), lp._gather_color_continuous(stack, depth, cached))
 
@@ -229,7 +229,7 @@ class TestLazyPixIndices:
             native = session.render(LivePreviewRequest(method="openfocus_a", radius=4, smoothing=2.0))
         finally:
             session.close()
-        monkeypatch.setattr(lp, "_ensure_numba", lambda: False)
+        monkeypatch.setattr(lp, "_ensure_native", lambda: False)
         session = LivePreviewSession(stack, size="small", align_method="none")
         try:
             assert session._pix_indices is None  # fallback materializes inside the gather helpers, not the session

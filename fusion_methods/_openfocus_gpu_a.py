@@ -336,9 +336,8 @@ class GpuA(GpuBase):
         pyr_shapes, last_weight = _pyramid_plan((height, width), radius)
         levels_count = len(pyr_shapes) - 1
         is_u8 = all(getattr(source, 'dtype', None) == np.uint8 for source in frames)
-        from core.precision import is_fast
         device_path = (
-            device_ingest is not None and device_ingest.chain is not None and is_fast()
+            device_ingest is not None and device_ingest.chain is not None
             and img_resize is None and channels <= 4
             and device_ingest.dst_shape(height, width) == (height, width)
         )

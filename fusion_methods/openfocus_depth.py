@@ -200,9 +200,6 @@ def _half_jpeg_source(frame):
 
 def _half_jpeg_pass_eligible(frame):
     """Cheap header-only check: may this frame decode at 1/2 DCT scale for depth?"""
-    from core.precision import BIT_EXACT, precision_mode
-    if precision_mode() == BIT_EXACT:
-        return False
     chain = _half_jpeg_source(frame)
     return (chain is not None
             and max(int(chain[0].shape[0]), int(chain[0].shape[1])) >= _HALF_JPEG_MIN_DIMENSION)
@@ -248,14 +245,10 @@ def _try_resolve_half_jpeg_gray(frame, target_hw, should_cancel):
     uint16 luma plane whenever every op is luma-compatible (tuple exposure gains
     and normalize still replay on the three uint8 channels), and returns luma
     of shape ``target_hw`` in the 0..65535 depth domain. Any frame that does not
-    meet the fast-path contract (bit-exact precision, non-JPEG or pixel-altered
-    sources, cached pixels, pending GPU alignment) yields ``None`` so the caller
-    falls through to the exact full-resolution path.
+    meet the fast-path contract (non-JPEG or pixel-altered sources, cached
+    pixels, pending GPU alignment) yields ``None`` so the caller falls through
+    to the exact full-resolution path.
     """
-    from core.precision import BIT_EXACT, precision_mode
-
-    if precision_mode() == BIT_EXACT:
-        return None
     chain = _half_jpeg_source(frame)
     if chain is None:
         return None

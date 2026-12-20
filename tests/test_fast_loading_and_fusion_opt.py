@@ -18,7 +18,6 @@ from core._fast_header_scan import (
 )
 from core.image_loader import is_raw_source
 from core.multi_focus_fusion import MultiFocusFusion
-from core.precision import FAST, precision_scope
 from core.stream_align_fuse import stream_align_and_fuse
 from fusion_methods import _openfocus_gpu as ogpu
 from fusion_methods._openfocus_pixels import frame_gray_codes
@@ -173,18 +172,16 @@ def test_gpu_active_row_band_merge_is_bit_exact(tmp_path):
     np.testing.assert_array_equal(gpu_out, cpu_out)
 
     # Also verify streaming aligned GPU path (fused Lanczos4-gray + active-row-band Lanczos4 merge).
-    with precision_scope(FAST):
-        fusion = MultiFocusFusion(algorithm='openfocus_b', use_gpu=True, exposure_match=True)
-        res_cached, _ = stream_align_and_fuse(frames, fusion=fusion, reg_params={'auto_crop': True},
-                                              exposure_match=True, cache_plan=True)
-        res_fast, _ = stream_align_and_fuse(frames, fusion=fusion, reg_params={'auto_crop': True},
-                                            exposure_match=True, cache_plan=False)
+    fusion = MultiFocusFusion(algorithm='openfocus_b', use_gpu=True, exposure_match=True)
+    res_cached, _ = stream_align_and_fuse(frames, fusion=fusion, reg_params={'auto_crop': True},
+                                          exposure_match=True, cache_plan=True)
+    res_fast, _ = stream_align_and_fuse(frames, fusion=fusion, reg_params={'auto_crop': True},
+                                        exposure_match=True, cache_plan=False)
     np.testing.assert_array_equal(res_fast, res_cached)
 
 
 def test_direct_tiff_exposure_proxy_matches_full_mean(tmp_path):
     from core import exposure_proxy
-    from core.precision import BIT_EXACT
     from utils.image_utils import _exposure_mean
 
     rng = np.random.default_rng(53)
@@ -196,9 +193,8 @@ def test_direct_tiff_exposure_proxy_matches_full_mean(tmp_path):
     tifffile.imwrite(p, rgb16, photometric='rgb')
     frame = sf.scan_source(p, header_only=True)[0]
 
-    with precision_scope(FAST):
-        got_rgb = exposure_proxy.fast_proxy_exposure_mean(frame, None, normalize_uint16=True, match_rgb=True)
-        got_scalar = exposure_proxy.fast_proxy_exposure_mean(frame, None, normalize_uint16=True, match_rgb=False)
+    got_rgb = exposure_proxy.fast_proxy_exposure_mean(frame, None, normalize_uint16=True, match_rgb=True)
+    got_scalar = exposure_proxy.fast_proxy_exposure_mean(frame, None, normalize_uint16=True, match_rgb=False)
     full_bgr = sf.resolve_frame(frame)
     exp_rgb = _exposure_mean(full_bgr, None, normalize_uint16=True, match_rgb=True)
     exp_scalar = _exposure_mean(full_bgr, None, normalize_uint16=True, match_rgb=False)
@@ -208,9 +204,6 @@ def test_direct_tiff_exposure_proxy_matches_full_mean(tmp_path):
     for g, e in zip(got_rgb, exp_rgb):
         assert abs(g - e) < 0.5
     assert abs(got_scalar - exp_scalar) < 0.5
-
-    with precision_scope(BIT_EXACT):
-        assert exposure_proxy.fast_proxy_exposure_mean(frame, None, normalize_uint16=True, match_rgb=True) is None
 
 
 def test_cli_stream_fusion_eligible_guards():
@@ -252,7 +245,7 @@ def test_streaming_exposure_match_rgb_and_zero_cache_writes(tmp_path, algorithm)
         paths.append(p)
 
     frames = [sf.scan_source(p, header_only=True)[0] for p in paths]
-    with precision_scope(FAST), frc.render_scope(frames) as scope:
+    with frc.render_scope(frames) as scope:
         fusion = MultiFocusFusion(
             algorithm=algorithm, use_gpu=True, exposure_match=True, exposure_match_rgb=True,
         )
@@ -280,21 +273,20 @@ def test_ecc_accelerate_ecc_uses_opencl_and_respects_compute_digest(tmp_path):
         paths.append(p)
     frames = [sf.scan_source(p, header_only=True)[0] for p in paths]
 
-    with precision_scope(FAST):
-        reg_fast = ImageRegistration(
-            method='ecc', accelerate_ecc=True, use_gpu=False, defer_warps=True, compute_digest=False,
-        )
-        aligned_fast = reg_fast.process(frames, thread_count=2)
-        assert len(aligned_fast) == 4
-        assert reg_fast.alignment_plan is not None
-        assert all(src.digest_kind == 'descriptor' for src in reg_fast.alignment_plan.stages[0].sources)
+    reg_fast = ImageRegistration(
+        method='ecc', accelerate_ecc=True, use_gpu=False, defer_warps=True, compute_digest=False,
+    )
+    aligned_fast = reg_fast.process(frames, thread_count=2)
+    assert len(aligned_fast) == 4
+    assert reg_fast.alignment_plan is not None
+    assert all(src.digest_kind == 'descriptor' for src in reg_fast.alignment_plan.stages[0].sources)
 
-        reg_full = ImageRegistration(
-            method='ecc', accelerate_ecc=True, use_gpu=False, defer_warps=True, compute_digest=True,
-        )
-        aligned_full = reg_full.process(frames, thread_count=2)
-        assert len(aligned_full) == 4
-        assert all(src.digest_kind == 'file' for src in reg_full.alignment_plan.stages[0].sources)
+    reg_full = ImageRegistration(
+        method='ecc', accelerate_ecc=True, use_gpu=False, defer_warps=True, compute_digest=True,
+    )
+    aligned_full = reg_full.process(frames, thread_count=2)
+    assert len(aligned_full) == 4
+    assert all(src.digest_kind == 'file' for src in reg_full.alignment_plan.stages[0].sources)
 
 
 def test_ecc_gpu_device_pyramid_solve_and_close():
@@ -461,15 +453,13 @@ def test_exposure_proxy_rejects_rgb_wrapper_for_scalar_mean_and_allows_unaligned
     tifffile.imwrite(p, rgb16, photometric='rgb')
     frame = sf.scan_source(p, header_only=True)[0]
 
-    with precision_scope(FAST):
-        assert exposure_proxy.is_direct_tiff_exposure_proxy(frame) is True
-        assert exposure_proxy.is_fast_exposure_proxy(frame) is True
-        assert exposure_proxy.estimate_fast_proxy_bytes(frame) > 0
+    assert exposure_proxy.is_direct_tiff_exposure_proxy(frame) is True
+    assert exposure_proxy.is_fast_exposure_proxy(frame) is True
+    assert exposure_proxy.estimate_fast_proxy_bytes(frame) > 0
 
     wrapped_rgb = sf.exposure_frames([frame], [(1.2, 1.0, 0.8)], normalize=False)[0]
-    with precision_scope(FAST):
-        assert exposure_proxy.fast_proxy_exposure_mean(wrapped_rgb, None, normalize_uint16=True, match_rgb=False) is None
-        assert exposure_proxy.fast_proxy_exposure_mean(wrapped_rgb, None, normalize_uint16=True, match_rgb=True) is not None
+    assert exposure_proxy.fast_proxy_exposure_mean(wrapped_rgb, None, normalize_uint16=True, match_rgb=False) is None
+    assert exposure_proxy.fast_proxy_exposure_mean(wrapped_rgb, None, normalize_uint16=True, match_rgb=True) is not None
 
 
 def test_gpu_dct_u16_b8_and_bgr_rev_match_cpu(tmp_path):
@@ -485,9 +475,8 @@ def test_gpu_dct_u16_b8_and_bgr_rev_match_cpu(tmp_path):
         tifffile.imwrite(p, img, photometric='rgb')
         paths.append(p)
     frames = [sf.scan_source(p, header_only=True)[0] for p in paths]
-    with precision_scope(FAST):
-        cpu_out = MultiFocusFusion(algorithm='dct', use_gpu=False, exposure_match=False).fuse(frames)
-        gpu_out = MultiFocusFusion(algorithm='dct', use_gpu=True, exposure_match=False).fuse(frames)
+    cpu_out = MultiFocusFusion(algorithm='dct', use_gpu=False, exposure_match=False).fuse(frames)
+    gpu_out = MultiFocusFusion(algorithm='dct', use_gpu=True, exposure_match=False).fuse(frames)
     assert cpu_out.shape == gpu_out.shape
     assert float(np.mean(np.abs(cpu_out.astype(np.float32) - gpu_out.astype(np.float32)))) < 0.05
 
@@ -509,17 +498,16 @@ def test_direct_rgb_tiff_base_frame_preserves_rb_channels_on_gpu(tmp_path, algor
         tifffile.imwrite(p, np.roll(rgb, shift=(i, i), axis=(0, 1)), photometric='rgb')
         paths.append(p)
     frames = [sf.scan_source(p, header_only=True)[0] for p in paths]
-    with precision_scope(FAST):
-        cpu_out = MultiFocusFusion(
-            algorithm=algorithm, use_gpu=False, exposure_match=False, base_frame='first',
-        ).fuse(frames)
-        fusion_gpu = MultiFocusFusion(
-            algorithm=algorithm, use_gpu=True, exposure_match=False, base_frame='first',
-        )
-        gpu_out, _ = stream_align_and_fuse(
-            frames, fusion=fusion_gpu, reg_params={'auto_crop': False},
-            exposure_match=False, cache_plan=False,
-        )
+    cpu_out = MultiFocusFusion(
+        algorithm=algorithm, use_gpu=False, exposure_match=False, base_frame='first',
+    ).fuse(frames)
+    fusion_gpu = MultiFocusFusion(
+        algorithm=algorithm, use_gpu=True, exposure_match=False, base_frame='first',
+    )
+    gpu_out, _ = stream_align_and_fuse(
+        frames, fusion=fusion_gpu, reg_params={'auto_crop': False},
+        exposure_match=False, cache_plan=False,
+    )
     for ch in range(3):
         assert abs(float(cpu_out[..., ch].mean()) - float(gpu_out[..., ch].mean())) < 1.5
 
@@ -565,7 +553,7 @@ def test_fast_scan_tiff_exif_dpi_miniswhite_and_jpeg_dup_exif(tmp_path):
 
 
 def test_streaming_guards_and_context_propagation(tmp_path, monkeypatch):
-    from core import exposure_proxy, precision as prec_mod
+    from core import exposure_proxy
     from fusion_methods._openfocus_gpu_base import GpuError
     from fusion_methods.dct import dct_focus_stack_fusion
     from fusion_methods.openfocus_a import openfocus_a_impl
@@ -586,24 +574,23 @@ def test_streaming_guards_and_context_propagation(tmp_path, monkeypatch):
         tifffile.imwrite(p, rng.integers(8000, 50000, (1024, 1024, 3), dtype=np.uint16), photometric='rgb')
         paths.append(p)
     frames = [sf.scan_source(p, header_only=True)[0] for p in paths]
-    seen_fast = []
+    seen_frames = []
     orig_mean = exposure_proxy.fast_proxy_exposure_mean
 
     def spy_mean(frame, cancel, **kw):
-        seen_fast.append(prec_mod.is_fast())
+        seen_frames.append(frame)
         return orig_mean(frame, cancel, **kw)
 
     monkeypatch.setattr(exposure_proxy, 'fast_proxy_exposure_mean', spy_mean)
-    with precision_scope(FAST):
-        fusion = MultiFocusFusion(
-            algorithm='openfocus_a', use_gpu=True, exposure_match=True, exposure_match_rgb=True,
-        )
-        out, _ = stream_align_and_fuse(
-            frames, fusion=fusion, reg_params={'auto_crop': False},
-            exposure_match=True, thread_count=1, cache_plan=False,
-        )
+    fusion = MultiFocusFusion(
+        algorithm='openfocus_a', use_gpu=True, exposure_match=True, exposure_match_rgb=True,
+    )
+    out, _ = stream_align_and_fuse(
+        frames, fusion=fusion, reg_params={'auto_crop': False},
+        exposure_match=True, thread_count=1, cache_plan=False,
+    )
     assert out.shape == (1024, 1024, 3)
-    assert len(seen_fast) == 3 and all(seen_fast)
+    assert len(seen_frames) == 3
 
 
 def test_stacked_exposure_alpha_gain_ecc_small_roi_and_surface_guards(tmp_path):
@@ -649,10 +636,9 @@ def test_stacked_exposure_alpha_gain_ecc_small_roi_and_surface_guards(tmp_path):
             p2.close()
 
 
-def test_jpeg_alignment_dct_scale_8k_fast_vs_bit_exact(tmp_path):
+def test_jpeg_alignment_dct_scale_8k(tmp_path):
     from dataclasses import replace
     from core import openfocus_alignment as oa
-    from core.precision import BIT_EXACT
 
     p = str(tmp_path / 'meta.jpg')
     Image.fromarray(np.zeros((32, 32, 3), dtype=np.uint8)).save(p, format='JPEG', quality=90)
@@ -660,12 +646,8 @@ def test_jpeg_alignment_dct_scale_8k_fast_vs_bit_exact(tmp_path):
     f8k = [replace(base, shape=(4320, 7680, 3), native_shape=(4320, 7680, 3), _jpeg_single_scan=True) for _ in range(2)]
     f4k = [replace(base, shape=(2160, 3840, 3), native_shape=(2160, 3840, 3), _jpeg_single_scan=True) for _ in range(2)]
 
-    with precision_scope(FAST):
-        assert oa._jpeg_alignment_dct_scale(f8k, 7680, 4320) == 0.25
-        assert oa._jpeg_alignment_dct_scale(f4k, 3840, 2160) == 0.5
-    with precision_scope(BIT_EXACT):
-        assert oa._jpeg_alignment_dct_scale(f8k, 7680, 4320) == 0.5
-        assert oa._jpeg_alignment_dct_scale(f4k, 3840, 2160) == 0.5
+    assert oa._jpeg_alignment_dct_scale(f8k, 7680, 4320) == 0.25
+    assert oa._jpeg_alignment_dct_scale(f4k, 3840, 2160) == 0.5
 
 
 def test_ecc_prepare_direct_tiff_downscales_before_gpu_stage1(tmp_path):

@@ -722,7 +722,7 @@ def test_combined_alignment_admits_disk_backed_stack_by_active_working_set(monke
     from core import source_frames
 
     frames = [np.broadcast_to(np.zeros((1, 1, 3), np.uint8), (2048, 2048, 3))] * frame_count
-    snap = resource_policy.ResourceSnapshot(available_ram=1024**3 + headroom_mib * 1024**2, total_ram=4 * 1024**3, physical_cores=8, logical_cpus=8)
+    snap = resource_policy.ResourceSnapshot(available_ram=headroom_mib * 2 * 1024**2, total_ram=4 * 1024**3, physical_cores=8, logical_cpus=8)
     monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a, **k: snap)
     monkeypatch.setattr(source_frames, 'materialize_frames', lambda imgs, sc, **k: imgs)
     plans, orig_plan = [], resource_policy.plan_execution
@@ -756,7 +756,7 @@ def test_deferred_ecc_keeps_solvers_parallel_with_one_decode_slot(tmp_path, monk
     frames = [source_frames.process_frame(source, lambda px, off=i: px + off, scratch_bytes=prepare_peak - source.nbytes) for i in range(7)]
     if outcome == 'native':
         import_module('core._ecc_native')
-    snap = resource_policy.ResourceSnapshot(available_ram=1024**3 + (64 if outcome == 'reject' else 72) * mib, total_ram=4 * 1024**3, physical_cores=3, logical_cpus=3)
+    snap = resource_policy.ResourceSnapshot(available_ram=(128 if outcome == 'reject' else 160) * mib, total_ram=4 * 1024**3, physical_cores=3, logical_cpus=3)
     monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a, **k: snap)
 
     cancelled, together, lock = Event(), Barrier(3), Lock()
@@ -807,7 +807,7 @@ def test_deferred_ecc_keeps_solvers_parallel_with_one_decode_slot(tmp_path, monk
         assert [r['status'] for r in rep] == ['reference'] + [st] * 6 and estimated == 6 and prepared == len(output) == len(frames)
         assert engine.alignment_plan.stages[0].bounds == (2, 319, 2, 3071)
         monkeypatch.setattr(source_frames.ProcessedFrame, 'full_resolution', orig_res)
-        monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a, **k: replace(snap, available_ram=1024**3 + 128 * mib))
+        monkeypatch.setattr(resource_policy, 'probe_resources', lambda *a, **k: replace(snap, available_ram=128 * 2 * mib))
         pixels = source_frames.resolve_frame(output[-1])
         assert pixels.dtype == np.uint16
         np.testing.assert_array_equal(pixels, image[2:-2, 2:-2] + len(frames) - 1)

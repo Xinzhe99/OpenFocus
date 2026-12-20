@@ -1,4 +1,4 @@
-"""Module-level CPU DTCWT kernels: C++17 native tier first, Numba tier second."""
+"""Module-level CPU DTCWT kernels: C++17 native tier first, plain Python fallback second."""
 from functools import lru_cache
 from threading import Lock
 
@@ -7,28 +7,11 @@ import numpy as np
 from core._native import load_native
 from fusion_methods._dtcwt_kernels import _magnitude_scratch, make_reflect_table
 
-try:
-    from fusion_methods import _depth_kernel
-    _HAS_NUMBA = bool(getattr(_depth_kernel, "NUMBA_AVAILABLE", False))
-    njit = _depth_kernel.njit
-except ImportError:
-    # Frozen builds may exclude the optional compiler runtime; the C++17
-    # kernels then carry every band, and get_engine() keeps the legacy
-    # float64 path when neither compiled tier is available.
-    _depth_kernel, _HAS_NUMBA = None, False
-
-    def njit(*args, **kwargs):
-        if len(args) == 1 and not kwargs and callable(args[0]):
-            return args[0]
-        return lambda function: function
-
-
 _NATIVE = load_native()
 
 # The complete C++17 kernel set cpp/dtcwt_kernels.cpp binds. Either the whole
-# set loads and every entry point below aliases to native, or the Numba tier
-# stays untouched: Numba resolves a kernel's globals at first call, so a
-# mixed tier inside one call chain would fail to compile.
+# set loads and every entry point below aliases to native, or the plain
+# Python reference kernels stay in place.
 _DTCWT_NATIVE_KERNELS = (
     "of_dtcwt_extract_u8_rows",
     "of_dtcwt_extract_num_rows",
@@ -77,7 +60,6 @@ _LUT_U8 = (np.arange(256, dtype=np.float32) / _INV_255).astype(np.float32)
 _LUT_R, _LUT_G, _LUT_B = (_W_R * _LUT_U8).astype(np.float32), (_W_G * _LUT_U8).astype(np.float32), (_W_B * _LUT_U8).astype(np.float32)
 _LUT_GRAY = ((_LUT_R + _LUT_G) + _LUT_B).astype(np.float32)
 
-@njit(nogil=True, fastmath=False)
 def _ref_idx(i, n):
     if n <= 1:
         return 0
@@ -88,7 +70,6 @@ def _ref_idx(i, n):
             i = 2 * n - 1 - i
     return i
 
-@njit(nogil=True, fastmath=False)
 def _extract_u8_rows(src, dst, h, w, is_luma, ch, lut_u8, lut_r, lut_g, lut_b, lut_gray, y_start, y_stop):
     c0, width, is_1c = dst.shape[1], min(w, dst.shape[1]), src.shape[2] == 1
     for y in range(y_start, y_stop):
@@ -106,12 +87,10 @@ def _extract_u8_rows(src, dst, h, w, is_luma, ch, lut_u8, lut_r, lut_g, lut_b, l
         for x in range(width, c0):
             d_row[x] = d_row[width - 1]
 
-@njit(nogil=True, fastmath=False)
 def _read_num_px(val, is_u16):
     raw = np.float32(val)
     return (np.float32(raw * _U16_SCALE) if is_u16 else raw) / _INV_255, (not is_u16) and (raw - raw != np.float32(0.0))
 
-@njit(nogil=True, fastmath=False)
 def _extract_num_rows(src, dst, h, w, is_u16, is_luma, ch):
     r0, c0 = dst.shape
     is_1c, nonfinite = src.shape[2] == 1, False
@@ -135,24 +114,20 @@ def _extract_num_rows(src, dst, h, w, is_u16, is_luma, ch):
                 dst[y, x] = v
     return nonfinite
 
-@njit(nogil=True, fastmath=False)
 def _dot5_vals(v0, v1, v2, v3, v4, w0, w1, w2, w3, w4):
     z = np.float32(0.0)
     return ((((z + v0 * w0) + v1 * w1) + v2 * w2) + v3 * w3) + v4 * w4
 
-@njit(nogil=True, fastmath=False)
 def _dot7_vals(v0, v1, v2, v3, v4, v5, v6, w0, w1, w2, w3, w4, w5, w6):
     z = np.float32(0.0)
     return ((((((z + v0 * w0) + v1 * w1) + v2 * w2) + v3 * w3) + v4 * w4) + v5 * w5) + v6 * w6
 
-@njit(nogil=True, fastmath=False)
 def _ref7_rows(src, y, r):
     if 3 <= y < r - 3:
         return src[y + 3], src[y + 2], src[y + 1], src[y], src[y - 1], src[y - 2], src[y - 3]
     return (src[_ref_idx(y + 3, r)], src[_ref_idx(y + 2, r)], src[_ref_idx(y + 1, r)], src[y],
             src[_ref_idx(y - 1, r)], src[_ref_idx(y - 2, r)], src[_ref_idx(y - 3, r)])
 
-@njit(nogil=True, fastmath=False)
 def _colfilter_v5_rows_span(src, dst, h5, r, y_start, y_stop, x_lo, x_hi, dst_y0):
     w0, w1, w2, w3, w4 = h5[0], h5[1], h5[2], h5[3], h5[4]
     for y in range(y_start, y_stop):
@@ -162,7 +137,6 @@ def _colfilter_v5_rows_span(src, dst, h5, r, y_start, y_stop, x_lo, x_hi, dst_y0
         for x in range(x_lo, x_hi):
             out[x] = _dot5_vals(rp2[x], rp1[x], r0[x], rm1[x], rm2[x], w0, w1, w2, w3, w4)
 
-@njit(nogil=True, fastmath=False)
 def _colfilter_v5_v7_strip(src, lo_dst, hi_dst, h5, h7, r, c, y_start, y_stop):
     a0, a1, a2, a3, a4 = h5[0], h5[1], h5[2], h5[3], h5[4]
     w0, w1, w2, w3, w4, w5, w6 = h7[0], h7[1], h7[2], h7[3], h7[4], h7[5], h7[6]
@@ -174,7 +148,6 @@ def _colfilter_v5_v7_strip(src, lo_dst, hi_dst, h5, h7, r, c, y_start, y_stop):
             lo_row[x] = _dot5_vals(s5, s4, s3, s2, s1, a0, a1, a2, a3, a4)
             hi_row[x] = _dot7_vals(s6, s5, s4, s3, s2, s1, s0, w0, w1, w2, w3, w4, w5, w6)
 
-@njit(nogil=True, fastmath=False)
 def _colfilter_v7_rows_span(src, dst, h7, r, y_start, y_stop, x_lo, x_hi):
     w0, w1, w2, w3, w4, w5, w6 = h7[0], h7[1], h7[2], h7[3], h7[4], h7[5], h7[6]
     for y in range(y_start, y_stop):
@@ -183,14 +156,12 @@ def _colfilter_v7_rows_span(src, dst, h7, r, y_start, y_stop, x_lo, x_hi):
         for x in range(x_lo, x_hi):
             out[x] = _dot7_vals(rp3[x], rp2[x], rp1[x], r0[x], rm1[x], rm2[x], rm3[x], w0, w1, w2, w3, w4, w5, w6)
 
-@njit(nogil=True, fastmath=False)
 def _conv5_x(row, x, c, h5):
     if 2 <= x < c - 2:
         return _dot5_vals(row[x + 2], row[x + 1], row[x], row[x - 1], row[x - 2], h5[0], h5[1], h5[2], h5[3], h5[4])
     return _dot5_vals(row[_ref_idx(x + 2, c)], row[_ref_idx(x + 1, c)], row[x],
                       row[_ref_idx(x - 1, c)], row[_ref_idx(x - 2, c)], h5[0], h5[1], h5[2], h5[3], h5[4])
 
-@njit(nogil=True, fastmath=False)
 def _conv7_x(row, x, c, h7):
     if 3 <= x < c - 3:
         return _dot7_vals(row[x + 3], row[x + 2], row[x + 1], row[x], row[x - 1], row[x - 2], row[x - 3],
@@ -199,21 +170,18 @@ def _conv7_x(row, x, c, h7):
                       row[_ref_idx(x - 1, c)], row[_ref_idx(x - 2, c)], row[_ref_idx(x - 3, c)],
                       h7[0], h7[1], h7[2], h7[3], h7[4], h7[5], h7[6])
 
-@njit(nogil=True, fastmath=False)
 def _colfilter_h5_rows(src, dst, h5, c, src_y0, dst_y0, n_rows):
     for ry in range(n_rows):
         row, out = src[src_y0 + ry], dst[dst_y0 + ry]
         for x in range(c):
             out[x] = _conv5_x(row, x, c, h5)
 
-@njit(nogil=True, fastmath=False)
 def _store_q2c(dst_hp, y, qx, a, b, cc, d, c0, c1):
     s = _SQRT_HALF_32
     a_s, b_s, c_s, d_s = np.float32(a * s), np.float32(b * s), np.float32(cc * s), np.float32(d * s)
     dst_hp[y, qx, c0] = np.complex64(np.float32(a_s - d_s) + 1j * np.float32(b_s + c_s))
     dst_hp[y, qx, c1] = np.complex64(np.float32(a_s + d_s) + 1j * np.float32(b_s - c_s))
 
-@njit(nogil=True, fastmath=False)
 def _store_q2c_pair0(hi_top, hi_bot, lo_top, lo_bot, out_hp, out_y, out_x, cx, c, h0, h1):
     _store_q2c(out_hp, out_y, out_x, _conv5_x(hi_top, cx, c, h0), _conv5_x(hi_top, cx + 1, c, h0),
                _conv5_x(hi_bot, cx, c, h0), _conv5_x(hi_bot, cx + 1, c, h0), 0, 5)
@@ -222,7 +190,6 @@ def _store_q2c_pair0(hi_top, hi_bot, lo_top, lo_bot, out_hp, out_y, out_x, cx, c
     _store_q2c(out_hp, out_y, out_x, _conv7_x(hi_top, cx, c, h1), _conv7_x(hi_top, cx + 1, c, h1),
                _conv7_x(hi_bot, cx, c, h1), _conv7_x(hi_bot, cx + 1, c, h1), 1, 4)
 
-@njit(nogil=True, fastmath=False)
 def _colfilter_h_q2c_strip_local(lo_strip, hi_strip, hp_strip, h0, h1, n_pairs, c):
     hp_w = c >> 1
     for yp in range(n_pairs):
@@ -230,7 +197,6 @@ def _colfilter_h_q2c_strip_local(lo_strip, hi_strip, hp_strip, h0, h1, n_pairs, 
         for qx in range(hp_w):
             _store_q2c_pair0(hi_top, hi_bot, lo_top, lo_bot, hp_strip, yp, qx, 2 * qx, c, h0, h1)
 
-@njit(nogil=True, fastmath=False)
 def _find_active_span(dec_row, hp_w, frame_idx):
     first_qx = last_qx = -1
     for qx in range(hp_w):
@@ -240,7 +206,6 @@ def _find_active_span(dec_row, hp_w, frame_idx):
             last_qx = qx
     return first_qx, last_qx
 
-@njit(nogil=True, fastmath=False)
 def _level0_select_sparse_rows(src_x, lo_full, has_lo_full, decisions, frame_idx, out_hp, is_packed,
                                h0, h1, r, c, lo_2row, hi_2row, qy_start, qy_stop):
     hp_w, pos = decisions.shape[1], 0
@@ -273,11 +238,9 @@ def _level0_select_sparse_rows(src_x, lo_full, has_lo_full, decisions, frame_idx
                 if is_packed:
                     pos += 1
 
-@njit(nogil=True, fastmath=False)
 def _dot5_idx(row, i0, i1, i2, i3, i4, w0, w1, w2, w3, w4):
     return _dot5_vals(row[i0], row[i1], row[i2], row[i3], row[i4], w0, w1, w2, w3, w4)
 
-@njit(nogil=True, fastmath=False)
 def _dot10_row(row, xe_c, p, h, odd_off):
     e = _dot5_idx(row, xe_c[p + 10 + odd_off], xe_c[p + 6 + odd_off], xe_c[p + 2 + odd_off],
                   xe_c[p - 2 + odd_off], xe_c[p - 6 + odd_off], h[0], h[2], h[4], h[6], h[8])
@@ -285,7 +248,6 @@ def _dot10_row(row, xe_c, p, h, odd_off):
                   xe_c[p - 4 + odd_off], xe_c[p - 8 + odd_off], h[1], h[3], h[5], h[7], h[9])
     return e + o
 
-@njit(nogil=True, fastmath=False)
 def _coldfilt_v_rows_span(src, dst, ha, hb, pos_sign, xe_r, j_start, j_stop, x_lo, x_hi):
     ha0, ha2, ha4, ha6, ha8, ha1, ha3, ha5, ha7, ha9 = ha[0], ha[2], ha[4], ha[6], ha[8], ha[1], ha[3], ha[5], ha[7], ha[9]
     hb0, hb2, hb4, hb6, hb8, hb1, hb3, hb5, hb7, hb9 = hb[0], hb[2], hb[4], hb[6], hb[8], hb[1], hb[3], hb[5], hb[7], hb[9]
@@ -303,17 +265,14 @@ def _coldfilt_v_rows_span(src, dst, ha, hb, pos_sign, xe_r, j_start, j_stop, x_l
             out2[x] = (_dot5_vals(so0[x], so2[x], so4[x], so6[x], so8[x], hb0, hb2, hb4, hb6, hb8)
                        + _dot5_vals(so1[x], so3[x], so5[x], so7[x], so9[x], hb1, hb3, hb5, hb7, hb9))
 
-@njit(nogil=True, fastmath=False)
 def _coldfilt_v_rows(src, dst, ha, hb, pos_sign, xe_r, j_start, j_stop, c):
     _coldfilt_v_rows_span(src, dst, ha, hb, pos_sign, xe_r, j_start, j_stop, 0, c)
 
-@njit(nogil=True, fastmath=False)
 def _coldfilt_h_eval(row, ha, hb, pos_sign, xe_c, j):
     p = 10 + 4 * j
     v1, v2 = _dot10_row(row, xe_c, p, ha, 0), _dot10_row(row, xe_c, p, hb, 1)
     return (v1, v2) if pos_sign else (v2, v1)
 
-@njit(nogil=True, fastmath=False)
 def _coldfilt_h_rows(src, dst, ha, hb, pos_sign, xe_c, y_start, y_stop, groups_c):
     off1, off2 = (0, 1) if pos_sign else (1, 0)
     for y in range(y_start, y_stop):
@@ -322,7 +281,6 @@ def _coldfilt_h_rows(src, dst, ha, hb, pos_sign, xe_c, y_start, y_stop, groups_c
             p = 10 + 4 * j
             out[2 * j + off1], out[2 * j + off2] = _dot10_row(row, xe_c, p, ha, 0), _dot10_row(row, xe_c, p, hb, 1)
 
-@njit(nogil=True, fastmath=False)
 def _store_q2c_lvk(out_hp, out_y, out_x, hi_top, hi_bot, lo_top, lo_bot, fa0b, fa0a, fa1b, fa1a, xe_c, qx):
     for p_top, p_bot, f0, f1, pos_s, c0, c1 in (
         (hi_top, hi_bot, fa0b, fa0a, True, 0, 5), (lo_top, lo_bot, fa1b, fa1a, False, 2, 3), (hi_top, hi_bot, fa1b, fa1a, False, 1, 4),
@@ -331,7 +289,6 @@ def _store_q2c_lvk(out_hp, out_y, out_x, hi_top, hi_bot, lo_top, lo_bot, fa0b, f
         cc, d = _coldfilt_h_eval(p_bot, f0, f1, pos_s, xe_c, qx)
         _store_q2c(out_hp, out_y, out_x, a, b, cc, d, c0, c1)
 
-@njit(nogil=True, fastmath=False)
 def _coldfilt_h_q2c_strip(lo, hi_strip, hp_strip, fa0b, fa0a, fa1b, fa1a, xe_c, y_pair_start, n_pairs, hp_w):
     for yp in range(n_pairs):
         lo_top, lo_bot = lo[2 * (y_pair_start + yp)], lo[2 * (y_pair_start + yp) + 1]
@@ -339,7 +296,6 @@ def _coldfilt_h_q2c_strip(lo, hi_strip, hp_strip, fa0b, fa0a, fa1b, fa1a, xe_c, 
         for qx in range(hp_w):
             _store_q2c_lvk(hp_strip, yp, qx, hi_top, hi_bot, lo_top, lo_bot, fa0b, fa0a, fa1b, fa1a, xe_c, qx)
 
-@njit(nogil=True, fastmath=False)
 def _levelk_select_sparse_rows(lolo, lo_full, has_lo_full, decisions, frame_idx, out_hp, is_packed,
                                fa0b, fa0a, fa1b, fa1a, xe_r, xe_c, c_raw, lo_2row, hi_2row, qy_start, qy_stop):
     hp_w, pos = decisions.shape[1], 0
@@ -369,7 +325,6 @@ def _levelk_select_sparse_rows(lolo, lo_full, has_lo_full, decisions, frame_idx,
                 if is_packed:
                     pos += 1
 
-@njit(nogil=True, fastmath=False)
 def _sum6_strip(abs_strip, mag, y_start):
     n_rows, w, _ = abs_strip.shape
     for ry in range(n_rows):
@@ -386,7 +341,6 @@ def _write_activity_strip(hp_strip, scratch, mag, y_start):
     np.abs(hp_strip, out=absolute)
     _sum6_strip(absolute, mag, y_start)
 
-@njit(nogil=True, fastmath=False)
 def _max3x3_update_rows(mag, best_act, best_idx, frame_idx, is_first, y_start, y_stop):
     h, w = mag.shape
     for y in range(y_start, y_stop):
@@ -401,11 +355,9 @@ def _max3x3_update_rows(mag, best_act, best_idx, frame_idx, is_first, y_start, y
             elif m > b_row[x]:
                 b_row[x], i_row[x] = m, frame_idx
 
-@njit(nogil=True, fastmath=False)
 def _max3x3_update(mag, best_act, best_idx, frame_idx, is_first):
     _max3x3_update_rows(mag, best_act, best_idx, frame_idx, is_first, 0, mag.shape[0])
 
-@njit(nogil=True, fastmath=False)
 def _scan_count_decisions(decisions, counts_row):
     h, w = decisions.shape
     n = counts_row.shape[0]
@@ -416,7 +368,6 @@ def _scan_count_decisions(decisions, counts_row):
             if 0 <= idx < n:
                 counts_row[idx] += 1
 
-@njit(nogil=True, fastmath=False)
 def _scatter_hp(decisions, frame_idx, packed, fused_hp):
     hp_h, hp_w = decisions.shape
     pos = 0
@@ -428,7 +379,6 @@ def _scatter_hp(decisions, frame_idx, packed, fused_hp):
                     fused_hp[qy, qx, o] = packed[pos, 0, o]
                 pos += 1
 
-@njit(nogil=True, fastmath=False)
 def _acc_weighted_lp(lp, weight, src):
     h, w = lp.shape
     for y in range(h):
@@ -436,7 +386,6 @@ def _acc_weighted_lp(lp, weight, src):
         for x in range(w):
             l_row[x] = l_row[x] + w_row[x] * s_row[x]
 
-@njit(nogil=True, fastmath=False)
 def _c2q_pair_rows(hp, quad, c0, c1, scale, y_start, y_stop):
     w2 = hp.shape[1]
     for y in range(y_start, y_stop):
@@ -448,7 +397,6 @@ def _c2q_pair_rows(hp, quad, c0, c1, scale, y_start, y_stop):
             q0[qx0], q0[qx0 + 1] = np.float32(w0r + w1r), np.float32(w0i + w1i)
             q1[qx0], q1[qx0 + 1] = np.float32(w0i - w1i), np.float32(-(w0r - w1r))
 
-@njit(nogil=True, fastmath=False)
 def _any_nonzero_2d(arr, r, c):
     z = np.float32(0.0)
     for y in range(r):
@@ -458,19 +406,16 @@ def _any_nonzero_2d(arr, r, c):
                 return True
     return False
 
-@njit(nogil=True, fastmath=False)
 def _colifilt_taps(xe, j):
     return (xe[2 * j + 9], xe[2 * j + 7], xe[2 * j + 5], xe[2 * j + 3], xe[2 * j + 1],
             xe[2 * j + 10], xe[2 * j + 8], xe[2 * j + 6], xe[2 * j + 4], xe[2 * j + 2])
 
-@njit(nogil=True, fastmath=False)
 def _colifilt_tap4_1d(row, a0, a1, a2, a3, a4, b0, b1, b2, b3, b4, fb, fa):
     return (_dot5_idx(row, a0, a1, a2, a3, a4, fb[0], fb[2], fb[4], fb[6], fb[8]),
             _dot5_idx(row, b0, b1, b2, b3, b4, fa[0], fa[2], fa[4], fa[6], fa[8]),
             _dot5_idx(row, a0, a1, a2, a3, a4, fb[1], fb[3], fb[5], fb[7], fb[9]),
             _dot5_idx(row, b0, b1, b2, b3, b4, fa[1], fa[3], fa[5], fa[7], fa[9]))
 
-@njit(nogil=True, fastmath=False)
 def _colifilt_tap4_v(src, a0, a1, a2, a3, a4, b0, b1, b2, b3, b4, x, fb, fa):
     s0, s1, s2, s3, s4 = src[a0, x], src[a1, x], src[a2, x], src[a3, x], src[a4, x]
     t0, t1, t2, t3, t4 = src[b0, x], src[b1, x], src[b2, x], src[b3, x], src[b4, x]
@@ -479,7 +424,6 @@ def _colifilt_tap4_v(src, a0, a1, a2, a3, a4, b0, b1, b2, b3, b4, x, fb, fa):
             _dot5_vals(s0, s1, s2, s3, s4, fb[1], fb[3], fb[5], fb[7], fb[9]),
             _dot5_vals(t0, t1, t2, t3, t4, fa[1], fa[3], fa[5], fa[7], fa[9]))
 
-@njit(nogil=True, fastmath=False)
 def _colifilt_v_add(src0, src1, dst, f0b, f0a, f1b, f1a, xe_r, r, c):
     z0, z1 = not _any_nonzero_2d(src0, r, c), not _any_nonzero_2d(src1, r, c)
     if z0 and z1:
@@ -494,7 +438,6 @@ def _colifilt_v_add(src0, src1, dst, f0b, f0a, f1b, f1a, xe_r, r, c):
             hy0, hy1, hy2, hy3 = (zero32, zero32, zero32, zero32) if z1 else _colifilt_tap4_v(src1, b0, b1, b2, b3, b4, a0, a1, a2, a3, a4, x, f1b, f1a)
             dst[y0, x], dst[y0 + 1, x], dst[y0 + 2, x], dst[y0 + 3, x] = vy0 + hy0, vy1 + hy1, vy2 + hy2, vy3 + hy3
 
-@njit(nogil=True, fastmath=False)
 def _colifilt_h_add_trim(src0, src1, dst, f0b, f0a, f1b, f1a, xe_c, r, c, off_y, off_x, exp_r, exp_c):
     z0, z1 = not _any_nonzero_2d(src0, r, c), not _any_nonzero_2d(src1, r, c)
     if z0 and z1:
@@ -513,7 +456,6 @@ def _colifilt_h_add_trim(src0, src1, dst, f0b, f0a, f1b, f1a, xe_c, r, c, off_y,
                 if off_x <= xk < off_x + exp_c:
                     out[xk - off_x] = (vx0 + hx0) if k == 0 else ((vx1 + hx1) if k == 1 else ((vx2 + hx2) if k == 2 else (vx3 + hx3)))
 
-@njit(nogil=True, fastmath=False)
 def _colfilter_v_add0_rows(src7, src5, dst, g0, g1, r, c, y_start, y_stop):
     k0, k1, k2, k3, k4, k5, k6 = g0[0], g0[1], g0[2], g0[3], g0[4], g0[5], g0[6]
     m0, m1, m2, m3, m4 = g1[0], g1[1], g1[2], g1[3], g1[4]
@@ -528,7 +470,6 @@ def _colfilter_v_add0_rows(src7, src5, dst, g0, g1, r, c, y_start, y_stop):
             out[x] = (_dot7_vals(s7p3[x], s7p2[x], s7p1[x], s70[x], s7m1[x], s7m2[x], s7m3[x], k0, k1, k2, k3, k4, k5, k6)
                       + _dot5_vals(s5p2[x], s5p1[x], s50[x], s5m1[x], s5m2[x], m0, m1, m2, m3, m4))
 
-@njit(nogil=True, fastmath=False)
 def _colfilter_h_add0_rows(src7, src5, dst, g0, g1, c, y_start, y_stop):
     for y in range(y_start, y_stop):
         r7, r5, out = src7[y], src5[y], dst[y]
@@ -860,10 +801,10 @@ class _NativeDtcwtEngine:
 
 @lru_cache(maxsize=1)
 def get_engine() -> _NativeDtcwtEngine | None:
-    if _NATIVE_KERNELS is None and not _HAS_NUMBA:
-        # Without the C++ kernels or the compiler runtime every kernel would
-        # run as plain Python, far slower than the legacy float64 transform;
-        # fusion falls back to dtcwt.Transform2d instead.
+    if _NATIVE_KERNELS is None:
+        # Without the C++ kernels every kernel would run as plain Python, far
+        # slower than the legacy float64 transform; fusion falls back to
+        # dtcwt.Transform2d instead.
         return None
     from fusion_methods import _dtcwt_transform as _coeffs
     h0o, g0o, h1o, g1o = (np.ascontiguousarray(np.asarray(c, dtype=np.float32).ravel()) for c in _coeffs.biort("near_sym_a"))

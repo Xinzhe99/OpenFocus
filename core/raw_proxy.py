@@ -831,6 +831,9 @@ def _decode_raw_proxy(
                     if orientation != 1:
                         mono = _apply_orientation_value(mono, orientation)
                     _check_cancel(should_cancel)
+                    # Only the sensor was read, so a later full develop of this
+                    # file may start from this session instead of unpacking again.
+                    retain()
                     return mono
                 if (layout is not None and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0
                         and math.isclose(float(sizes.pixel_aspect), 1.0, abs_tol=1e-6) and is_cfa):
@@ -887,6 +890,9 @@ def _decode_raw_proxy(
                         if orientation != 1:
                             luma = _apply_orientation_value(luma, orientation)
                         _check_cancel(should_cancel)
+                        # Only the sensor was read, so a later full develop of this
+                        # file may start from this session instead of unpacking again.
+                        retain()
                         return luma
             else:
                 if (layout is not None and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0

@@ -44,10 +44,11 @@ KEPT_BINDINGS = ("QtCore", "QtGui", "QtWidgets", "QtNetwork", "QtSvg", "QtTest")
 KEPT_QM = ("qtbase_en.qm", "qtbase_de.qm", "qtbase_fr.qm", "qtbase_es.qm",
            "qtbase_it.qm", "qtbase_ja.qm", "qtbase_ko.qm", "qtbase_nl.qm",
            "qtbase_pl.qm", "qtbase_ru.qm", "qtbase_zh_CN.qm", "qtbase_zh_TW.qm",
-           "qtbase_pt_BR.qm", "qt_de.qm", "qt_zh.qm", "qt_pt_PT.qm",
-           "qt_help_zh_TW.qm", "qtwebsockets_zh_CN.qm")
+           "qtbase_pt_BR.qm", "qt_de.qm", "qt_zh.qm", "qt_pt_PT.qm")
 PRUNED_QM = ("qtbase_sv.qm", "qtbase_tr.qm", "qtbase_ar.qm", "qtbase_ca.qm",
-             "qtbase_fi.qm", "qt_help_sv.qm", "qtwebsockets_sv.qm")
+             "qtbase_fi.qm", "qt_help_sv.qm", "qtwebsockets_sv.qm",
+             "qt_help_zh_TW.qm", "qtwebsockets_zh_CN.qm",
+             "qtdeclarative_en.qm", "qtmultimedia_zh_CN.qm")
 STRAY_FILES = ("libfoo.a", "foo.pdb", "bar.lib", "api.hpp", "mod.pyx",
                "mod.pxd", "src/impl.c", "src/impl.cpp")
 SHIPPED_RESOURCES = ("LICENSE", "NOTICE", "COPYING", "weights/stackmff_final.onnx",

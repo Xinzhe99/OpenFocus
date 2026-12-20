@@ -1615,6 +1615,36 @@ def test_prepare_raw_prefetch_sources_converges_under_decode_pressure(tmp_path: 
     assert pressured is None
 
 
+def test_openfocus_b_proxy_depth_decodes_the_exposure_reference_like_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fusion_methods import openfocus_bc
+
+    # Frame 0 is the exposure reference: all proxies must come from one decoder, or it wins every flat area.
+    _, frames = _write_bayer_dng_stack(tmp_path, count=3, height=512, width=640, exposure_gains=[1.0, 0.8, 1.25])
+    luma_decodes: list[int] = []
+    original_luma, original_depth = raw_proxy.decode_raw_luma_proxy, openfocus_bc._depth
+    proxies: list[list[np.ndarray]] = []
+
+    def counting_luma(*args, **kwargs):
+        luma_decodes.append(1)
+        return original_luma(*args, **kwargs)
+
+    def recording_depth(frames_arg, *args, **kwargs):
+        if not kwargs.get("half_resolution", True):
+            proxies.append([np.asarray(source_frames.resolve_frame(frame)) for frame in frames_arg])
+        return original_depth(frames_arg, *args, **kwargs)
+
+    monkeypatch.setattr(raw_proxy, "decode_raw_luma_proxy", counting_luma)
+    monkeypatch.setattr(openfocus_bc, "_depth", recording_depth)
+    with frame_resolution_cache.render_scope(frames):
+        MultiFocusFusion(algorithm="openfocus_b", use_gpu=False, exposure_match=True,
+                         tile_enabled=False, base_frame="none").fuse(frames, smoothing=3, thread_count=2)
+    assert len(proxies) == 1 and luma_decodes == []
+    means = [float(proxy.mean()) for proxy in proxies[0]]
+    assert max(means) / min(means) < 1.03, means
+
+
 def test_raw_prefetch_depth_is_capped_only_by_a_positive_thread_count(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1640,6 +1670,7 @@ def test_raw_prefetch_depth_is_capped_only_by_a_positive_thread_count(
     # Zero is the app's automatic thread setting, not a one-thread cap.
     assert depth(None) == depth(0) == 3
     assert depth(2) == 2
+
 
 
 def _counting_rawpy(calls: list[str]):
@@ -1751,7 +1782,7 @@ def test_raw_sessions_follow_the_memory_limit_and_close_with_the_render(
     monkeypatch.delenv("OPENFOCUS_RAW_SESSION_BYTES")
     session_bytes = 128 * 160 * 2
     readings = iter([2 * session_bytes] + [100 * session_bytes] * 3)
-    monkeypatch.setattr(raw_sessions, "_comfortable_ram", lambda: next(readings))
+    monkeypatch.setattr(raw_sessions, "_comfortable_ram", lambda snapshot: next(readings))
     with frame_resolution_cache.render_scope(frames):
         sessions = raw_sessions.active_sessions()
         for frame in frames:

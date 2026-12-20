@@ -416,6 +416,9 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
 
     half_h, half_w = max(1, shape[0] // 2), max(1, shape[1] // 2)
     dummy, inner_frames = np.empty((0,), dtype=np.uint16), []
+    # Depth compares activity across frames, so all RAW proxies must share a decoder: with exposure matching, the
+    # reference frame (no exposure step) takes the RGB branch too instead of the brighter, noisier luma branch.
+    rgb_branch = not jpeg_proxy and any(kind == 'exposure' for _root, ops in chains for kind, _p, _s in ops)
 
     for frame, (root_source, ops) in zip(frames, chains):
         def _resolve_proxy(_unused, *, _root=root_source, _ops=ops, _is_jpeg=jpeg_proxy):
@@ -446,6 +449,12 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
                     cur = apply_proxy_geometry_ops(rgb, _root.shape, _ops, should_cancel=should_cancel)
                     if cur is None:
                         return None
+                gray = frame_gray_codes(cur, None, should_cancel, depth_color=True)
+            elif exp_idx is None and rgb_branch:
+                rgb = decode_raw_rgb_proxy(_root, half_w, dtype=_root.dtype, should_cancel=should_cancel)
+                cur = None if rgb is None else apply_proxy_geometry_ops(rgb, _root.shape, _ops, should_cancel=should_cancel)
+                if cur is None:
+                    return None
                 gray = frame_gray_codes(cur, None, should_cancel, depth_color=True)
             elif exp_idx is not None:
                 _kind, proc, _out_shape = _ops[exp_idx]
@@ -496,8 +505,8 @@ def _depth_proxy_frames(frames, shape, should_cancel, thread_count=None):
     budget, per_proxy_bytes = memory_budget_bytes(), max(1, half_h * half_w * 8)
     decode_workspace = max([
         (root_source.shape[0] * root_source.shape[1] * 3 // 2 + half_h * half_w * 8) if is_jpeg
-         else estimate_raw_proxy_decode_bytes(root_source, half_w, is_luma=not any(k == 'exposure' for k, _, _ in ops))
-         for (root_source, ops), is_jpeg in zip(chains, [jpeg_proxy] * len(chains))],
+         else estimate_raw_proxy_decode_bytes(root_source, half_w, is_luma=not rgb_branch)
+         for (root_source, _ops), is_jpeg in zip(chains, [jpeg_proxy] * len(chains))],
         default=per_proxy_bytes)
     per_slot_bytes = per_proxy_bytes + max(per_proxy_bytes, decode_workspace)
     depth = min(4, len(inner_frames), max(1, int(thread_count or 4)), max(1, budget // per_slot_bytes))
@@ -619,8 +628,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             depth_proxies.close()
             del depth_proxies
     else:
-        # When every frame can decode at 1/2 DCT scale (fast precision only), run
-        # the depth pass on those half-resolution planes with the same quality
+        # When every frame can decode at 1/2 DCT scale, run the depth pass on
+        # those half-resolution planes with the same quality
         # contract as the depth-proxy path above instead of full-resolution decodes.
         from fusion_methods.openfocus_depth import _half_jpeg_pass_eligible
         half_jpeg_shortcut = (depth_override is None and img_resize is None

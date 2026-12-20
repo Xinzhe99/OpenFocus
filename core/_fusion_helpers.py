@@ -279,7 +279,7 @@ def _crop_dir_frames(img_dir, files, coords, ram_budget, should_cancel, exposure
 
 
 def _wait_next_tiles(window, fast_unordered: bool):
-    """Pop completed tile futures: unordered in FAST mode, strict FIFO in BIT_EXACT."""
+    """Pop completed tile futures in completion order, or strict FIFO when requested."""
     if not fast_unordered:
         return [window.popleft().result()]
     done, rest = concurrent.futures.wait(window, return_when=concurrent.futures.FIRST_COMPLETED)

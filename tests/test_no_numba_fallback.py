@@ -54,7 +54,6 @@ def test_depth_preview_and_kernel_modules_import_without_numba():
                      'fusion_methods._openfocus_kernels'):
             __import__(name)
         from fusion_methods import _depth_kernel
-        assert _depth_kernel.NUMBA_AVAILABLE is False
         assert _depth_kernel.njit(lambda value: value)(3) == 3
         assert _depth_kernel.njit(nogil=True)(lambda value: value)(4) == 4
         leaked = [name for name in sys.modules if name.split('.', 1)[0] in ('numba', 'llvmlite')]
