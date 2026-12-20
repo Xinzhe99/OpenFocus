@@ -1407,9 +1407,8 @@ static RhoBandAccum eval_band_avx2(
                 if (rem >= 8) {
                     tv_hi = _mm256_cvtps_pd(_mm_loadu_ps(trow + x + 4));
                 } else {
-                    const __m256i hm = _mm256_cmpgt_epi32(
-                        _mm256_set1_epi32(rem - 4), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
-                    const __m128i hm_hi = _mm256_extracti128_si256(hm, 1);
+                    const __m128i hm_hi = _mm_cmpgt_epi32(
+                        _mm_set1_epi32(rem - 4), _mm_setr_epi32(0, 1, 2, 3));
                     tv_hi = _mm256_cvtps_pd(_mm_maskload_ps(trow + x + 4, hm_hi));
                 }
 
@@ -1505,9 +1504,8 @@ static RhoBandAccum eval_band_avx2(
                 if (rem >= 8) {
                     tv_hi = _mm256_cvtps_pd(_mm_loadu_ps(trow + x + 4));
                 } else {
-                    const __m256i hm = _mm256_cmpgt_epi32(
-                        _mm256_set1_epi32(rem - 4), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
-                    const __m128i hm_hi = _mm256_extracti128_si256(hm, 1);
+                    const __m128i hm_hi = _mm_cmpgt_epi32(
+                        _mm_set1_epi32(rem - 4), _mm_setr_epi32(0, 1, 2, 3));
                     tv_hi = _mm256_cvtps_pd(_mm_maskload_ps(trow + x + 4, hm_hi));
                 }
 

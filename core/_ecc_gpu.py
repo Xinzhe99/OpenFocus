@@ -453,6 +453,10 @@ def _opencl_device():
     device = _device(cl)
     if device is None:
         raise GpuError('No available OpenCL GPU')
+    if (not device.endian_little
+            or 'cl_khr_fp64' not in device.extensions.split()
+            or not (device.double_fp_config & cl.device_fp_config.ROUND_TO_NEAREST)):
+        raise GpuError('OpenCL GPU lacks required little-endian fp64 support')
     return cl, device
 
 
@@ -635,8 +639,8 @@ def stage1_pyramid(pixels, *, out_w=None, out_h=None, coeffs=None,
             raw_buf = cl_mod.Buffer(
                 context, cl_mod.mem_flags.READ_ONLY | cl_mod.mem_flags.COPY_HOST_PTR, hostbuf=img)
             gray_buf = cl_mod.Buffer(context, cl_mod.mem_flags.READ_WRITE, out_w * out_h * 4)
-            wg_x = min(16, out_w)
-            wg_y = min(16, max(1, 256 // wg_x))
+            wg_x = 1 << (min(16, max(1, out_w)).bit_length() - 1)
+            wg_y = 1 << (min(16, max(1, 256 // wg_x)).bit_length() - 1)
             gx = ((out_w + wg_x - 1) // wg_x) * wg_x
             gy = ((out_h + wg_y - 1) // wg_y) * wg_y
             groups = (gx // wg_x) * (gy // wg_y)
@@ -720,7 +724,7 @@ class _Workspace:
         q = self._queue
         rh, rw = y1 - y0, x1 - x0
         n = rh * rw
-        wg = min(_MAX_WG_PRECOMPUTE, max(1, n))
+        wg = 1 << (min(_MAX_WG_PRECOMPUTE, max(1, n)).bit_length() - 1)
         groups = max(1, min((n + wg - 1) // wg, _MAX_PRE_THREADS // wg))
         K = 1 + 2 * 8 + 8 * 9 // 2
         t0_buf = self._buf('t0', n * 4)
@@ -763,7 +767,7 @@ class _Workspace:
         cl, q = self._cl, self._queue
         rh, rw = y1 - y0, x1 - x0
         n = rh * rw
-        wg = min(256, max(1, n))
+        wg = 1 << (min(256, max(1, n)).bit_length() - 1)
         groups = max(1, min((n + wg - 1) // wg, 1024))
         part_buf = self._buf('sum_part', groups * 8)
         self._kernels['sum_roi'](
@@ -791,7 +795,7 @@ class _Workspace:
         q = self._queue
         rh, rw = prep['rh'], prep['rw']
         n = rh * rw
-        wg = min(_MAX_WG_IC, max(1, n))
+        wg = 1 << (min(_MAX_WG_IC, max(1, n)).bit_length() - 1)
         groups = max(1, min((n + wg - 1) // wg, _MAX_IC_THREADS // wg))
         K = 6 + 3 * 8
         part_buf = self._buf('ic_part', groups * K * 8)

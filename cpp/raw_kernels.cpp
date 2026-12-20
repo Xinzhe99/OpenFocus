@@ -54,7 +54,7 @@ const std::vector<SrgbLutEntry>& srgb_lut() {
 }
 
 inline uint16_t srgb_encode_u16(float x, const SrgbLutEntry* lut) {
-    if (x <= 0.0f) {
+    if (!(x > 0.0f)) {
         return 0;
     }
     if (x >= 1.0f) {
