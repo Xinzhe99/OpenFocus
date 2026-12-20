@@ -1683,11 +1683,11 @@ void of_pyr_process_level0_raw_cpp(
                         y, height, width, channels, factor, true, false, true, index);
                 }
             }
+            of_depth_axis_iir_cpp(
+                best_base + start * best_sy, best_sy, nullptr, 0,
+                best_base + start * best_sy, best_sy, stop - start,
+                width, q, t, 0, 0, filter_count, 1, 1);
         });
-        of_depth_axis_iir_cpp(
-            best_base, best_sy, nullptr, 0, best_base, best_sy,
-            height, width, q, t, 0, 0, filter_count, 1,
-            iir_axis_threads(height * width, 1, num_threads));
         of_depth_axis_iir_cpp(
             best_base, best_sy, nullptr, 0, best_base, best_sy,
             height, width, q, t, 0, 0, filter_count, 0,
@@ -1762,13 +1762,15 @@ void of_pyr_process_level0_raw_cpp(
                     y, height, width, channels, factor, false, false, false, index);
             }
         }
+        if (q > 0) {
+            of_depth_axis_iir_cpp(
+                w_base + start * w_sy, w_sy, nullptr, 0,
+                w_base + start * w_sy, w_sy, stop - start,
+                width, q, t, 0, 0, filter_count, 1, 1);
+        }
     });
 
     if (q > 0) {
-        of_depth_axis_iir_cpp(
-            w_base, w_sy, nullptr, 0, w_base, w_sy,
-            height, width, q, t, 0, 0, filter_count, 1,
-            iir_axis_threads(height * width, 1, num_threads));
         of_depth_axis_iir_cpp(
             w_base, w_sy, nullptr, 0, w_base, w_sy,
             height, width, q, t, 0, 0, filter_count, 0,
@@ -2133,11 +2135,11 @@ void of_pyr_process_level_f32_cpp(
                         y, height, width, channels, 1.0f, true, false, true, index);
                 }
             }
+            of_depth_axis_iir_cpp(
+                best_base + start * best_sy, best_sy, nullptr, 0,
+                best_base + start * best_sy, best_sy, stop - start,
+                width, q, t, 0, 0, filter_count, 1, 1);
         });
-        of_depth_axis_iir_cpp(
-            best_base, best_sy, nullptr, 0, best_base, best_sy,
-            height, width, q, t, 0, 0, filter_count, 1,
-            iir_axis_threads(height * width, 1, num_threads));
         of_depth_axis_iir_cpp(
             best_base, best_sy, nullptr, 0, best_base, best_sy,
             height, width, q, t, 0, 0, filter_count, 0,
@@ -2203,13 +2205,15 @@ void of_pyr_process_level_f32_cpp(
                     y, height, width, channels, 1.0f, true, false, false, index);
             }
         }
+        if (q > 0) {
+            of_depth_axis_iir_cpp(
+                w_base + start * w_sy, w_sy, nullptr, 0,
+                w_base + start * w_sy, w_sy, stop - start,
+                width, q, t, 0, 0, filter_count, 1, 1);
+        }
     });
 
     if (q > 0) {
-        of_depth_axis_iir_cpp(
-            w_base, w_sy, nullptr, 0, w_base, w_sy,
-            height, width, q, t, 0, 0, filter_count, 1,
-            iir_axis_threads(height * width, 1, num_threads));
         of_depth_axis_iir_cpp(
             w_base, w_sy, nullptr, 0, w_base, w_sy,
             height, width, q, t, 0, 0, filter_count, 0,
