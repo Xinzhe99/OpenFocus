@@ -307,19 +307,21 @@ void read_uncompressed_rgb_tiff_into(
     uint8_t* dst,
     size_t expected_bytes,
     int itemsize,
-    int warp_threads = 1
+    int warp_threads = 1,
+    bool apply_swap_rb = true
 );
 
-// Exact identity 3x3 inverse warp, unit BGR gains and matching input/output
-// dimensions allow a frame to bypass the Lanczos warp completely.
-bool is_identity_warp_and_unit_gain(
+// Exact identity 3x3 inverse warp and matching input/output dimensions allow a
+// frame to bypass the Lanczos warp completely; a unit BGR gain additionally
+// allows reading straight into the ring slot with no post-pass.
+bool is_identity_warp(
     const double* minv,
-    const float* gains,
     int64_t in_h,
     int64_t in_w,
     int64_t out_h,
     int64_t out_w
 );
+bool is_unit_gain(const float* gains);
 
 // Shared disk-streaming TIFF producer used by both the OpenFocus C and A ring
 // fusers. Identity-warp/unit-gain frames are read straight into the ring slot;

@@ -16,6 +16,7 @@ void of_lanczos4_warp_rows_cpp(const ArrayView& src, const ArrayView& dst,
                                int64_t row_start, int64_t row_stop, bool allow_simd,
                                const uint8_t* tiles, int64_t tile_size,
                                const float* exposure_gain = nullptr,
-                               bool normalize_u16_gain = false);
+                               bool normalize_u16_gain = false,
+                               bool swap_rb = false);
 
 }

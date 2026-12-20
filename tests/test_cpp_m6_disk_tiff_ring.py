@@ -635,3 +635,111 @@ def test_tiff_ring_multithreaded_warp_and_fuse_stress_bit_exact(tmp_path, algori
             np.ascontiguousarray(output).view(np.uint8),
             np.ascontiguousarray(baseline).view(np.uint8),
         )
+
+
+def _reference_gain(frame, gain, normalize_gain):
+    """Bit-exact scalar reference for the fused exposure-gain store step."""
+    g = np.asarray(gain, dtype=np.float32)
+    if frame.dtype == np.uint8:
+        work = frame.astype(np.float32) * g
+        return np.clip(np.rint(work), np.float32(0.0), np.float32(255.0)).astype(np.uint8)
+    values = frame.astype(np.float32)
+    if normalize_gain:
+        normalized = values * np.float32(255.0 / 65535.0)
+        adjusted = np.clip(
+            normalized * g, np.float32(0.0), np.float32(255.0),
+        )
+        out = adjusted * np.float32(65535.0 / 255.0)
+        return np.clip(np.rint(out), np.float32(0.0), np.float32(65535.0)).astype(np.uint16)
+    out = values * g
+    return np.clip(np.rint(out), np.float32(0.0), np.float32(65535.0)).astype(np.uint16)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("normalize_gain", [False, True], ids=["raw", "normalized"])
+def test_tiff_ring_identity_warp_rgb_gain_fast_path_bit_exact(tmp_path, dtype, normalize_gain):
+    mod = _require_native()
+    frames, matrices, gains, height, width = _identity_job(dtype)
+    gain = (1.7, 0.6, 2.3)
+    gains = np.asarray([gain] * len(frames), dtype=np.float32)
+    paths, offsets, counts, big_flags, swap_flags = _write_tiff_specs(
+        tmp_path, frames, byteorder="<", swap_rb=True, prefix="c_identity_gain",
+    )
+    resolved = _resolved_frames(paths)
+    gained = [
+        _reference_gain(frame, gain, normalize_gain and dtype == np.uint16)
+        for frame in resolved
+    ]
+    expected = openfocus_c_impl(
+        [frame.copy() for frame in gained], use_gpu=False, thread_count=2,
+        blend_smoothing=2.4,
+    )
+    out_h, out_w = height, width
+    output = np.empty((out_h, out_w, 3), dtype=_out_dtype(dtype))
+    winner = np.empty((out_h, out_w), dtype=np.uint16)
+    summary = mod.of_fuse_openfocus_c_tiff_ring(
+        paths, offsets, counts, big_flags, swap_flags,
+        height, width, np.dtype(dtype).itemsize,
+        matrices, gains, lw.weight_table(dtype), output,
+        out_h, out_w, 2.4,
+        num_slots=3, producer_workers=3, fuse_threads=2,
+        allow_simd=True, cancel_at=-1, winner=winner,
+        gain_normalize_flags=[normalize_gain] * len(frames),
+        warp_threads=2,
+    )
+    assert summary["consumed"] == len(frames)
+    assert summary["order_ok"] is True and summary["checksum_ok"] is True
+    assert summary["cancelled"] is False
+    np.testing.assert_array_equal(
+        np.ascontiguousarray(output).view(np.uint8),
+        np.ascontiguousarray(expected).view(np.uint8),
+    )
+
+
+def _run_warp_gain_ring_case(tmp_path, dtype, byteorder, scalar, flags):
+    mod = _require_native()
+    frames, matrices, minvs, gains, (src_h, src_w), (out_h, out_w), flags = _warp_job(dtype, flags)
+    paths, offsets, counts, big_flags, swap_flags = _write_tiff_specs(
+        tmp_path, frames, byteorder=byteorder, swap_rb=True, prefix="c_warp_fused",
+    )
+    resolved = _resolved_frames(paths)
+    warped = _expected_warps(resolved, matrices, gains, (out_h, out_w), flags)
+    expected = openfocus_c_impl(
+        [frame.copy() for frame in warped], use_gpu=False, thread_count=2,
+        blend_smoothing=2.4,
+    )
+    output = np.empty((out_h, out_w, 3), dtype=_out_dtype(dtype))
+    winner = np.empty((out_h, out_w), dtype=np.uint16)
+    if scalar:
+        mod.set_force_scalar(True)
+    try:
+        summary = mod.of_fuse_openfocus_c_tiff_ring(
+            paths, offsets, counts, big_flags, swap_flags,
+            src_h, src_w, np.dtype(dtype).itemsize,
+            minvs, gains, lw.weight_table(dtype), output,
+            out_h, out_w, 2.4,
+            num_slots=2, producer_workers=4, fuse_threads=2,
+            allow_simd=True, cancel_at=-1, winner=winner,
+            warp_threads=2,
+        )
+    finally:
+        if scalar:
+            mod.set_force_scalar(False)
+    assert summary["consumed"] == len(frames)
+    assert summary["order_ok"] is True and summary["checksum_ok"] is True
+    assert summary["cancelled"] is False
+    np.testing.assert_array_equal(
+        np.ascontiguousarray(output).view(np.uint8),
+        np.ascontiguousarray(expected).view(np.uint8),
+    )
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+@pytest.mark.parametrize("scalar", [False, True], ids=["avx2", "scalar"])
+def test_tiff_ring_fused_swap_rb_warp_gain_bit_exact(tmp_path, dtype, scalar):
+    _run_warp_gain_ring_case(tmp_path, dtype, "<", scalar, cv2.INTER_LANCZOS4)
+
+
+@pytest.mark.parametrize("scalar", [False, True], ids=["avx2", "scalar"])
+def test_tiff_ring_fused_swap_rb_big_endian_tiff_bit_exact(tmp_path, scalar):
+    _run_warp_gain_ring_case(tmp_path, np.uint16, ">", scalar, cv2.INTER_LANCZOS4)
