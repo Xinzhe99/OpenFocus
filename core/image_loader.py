@@ -619,18 +619,21 @@ def _raw_half_size(raw, scale_factor: float) -> bool:
 def _read_raw(path: str, scale_factor: float = 1.0, *, settings=None, should_cancel=None, select_pixels=None) -> Optional[np.ndarray]:
     if not RAWPY_AVAILABLE:
         return None
-    from core.raw_develop import RawDevelopSettings, _check_develop_cancel, build_rawpy_postprocess_kwargs, load_raw_develop_settings, open_raw_with_dng_fallback
+    from core.raw_develop import RawDevelopSettings, _check_develop_cancel, build_rawpy_postprocess_kwargs, load_raw_develop_settings
+    from core.raw_sessions import open_unpacked_raw
     from core.resource_policy import ResourceLimitError, raw_decode_bytes, raw_sensor_shape, require_memory
     from utils.performance_profile import current as current_profile
     profile, cfg = current_profile(), (settings.normalized() if isinstance(settings, RawDevelopSettings) else load_raw_develop_settings())
     try:
-        with open_raw_with_dng_fallback(path, cfg, rawpy_module=rawpy, should_cancel=should_cancel) as (raw, opened_path):
+        # Inside a render, alignment may already have unpacked this file.
+        with open_unpacked_raw(path, cfg, rawpy_module=rawpy, should_cancel=should_cancel) as (raw, opened_path, unpacked, _retain):
             (sh, sw), (w, h) = raw_sensor_shape(raw.sizes), _raw_oriented_size(raw.sizes)
             out_scale = scale_factor if 0 < scale_factor < 1 else 1
             require_memory(raw_decode_bytes(sw, sh, max(1, int(w * out_scale)) * max(1, int(h * out_scale)) * 6, os.path.getsize(opened_path)))
             _check_develop_cancel(should_cancel)
-            with profile.stage('raw.unpack'):
-                raw.unpack()
+            if not unpacked:
+                with profile.stage('raw.unpack'):
+                    raw.unpack()
             _check_develop_cancel(should_cancel)
             half_size = _raw_half_size(raw, scale_factor)
             cam_wb = getattr(raw, "camera_whitebalance", None) if cfg.wb_mode == "custom" else None

@@ -414,6 +414,7 @@ class ScopedCache:
         self._cache = None
         self._attempted = self.read_only = self._closed = False
         self._source_digests, self._file_digests, self._lock = {}, {}, threading.RLock()
+        self._raw_sessions = None
 
     @property
     def enabled(self): return self._cache is not None
@@ -521,12 +522,25 @@ class ScopedCache:
                 self._file_digests[key] = (generation, digest)
         return digest
 
+    def unpacked_raw_sessions(self, create: bool = True):
+        """Unpacked RAW sessions this render may reuse, or ``None`` once closed."""
+        with self._lock:
+            if self._closed:
+                return None
+            if self._raw_sessions is None and create:
+                from core.raw_sessions import UnpackedRawSessions
+                self._raw_sessions = UnpackedRawSessions()
+            return self._raw_sessions
+
     def close(self):
         with self._lock:
             self._closed = True
             self._source_digests.clear()
             self._file_digests.clear()
             cache = self._cache
+            sessions, self._raw_sessions = self._raw_sessions, None
+        if sessions is not None:
+            sessions.close()
         if cache is not None:
             cache.close()
 
