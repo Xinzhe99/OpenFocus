@@ -24,9 +24,12 @@ before being added, so pruning never breaks
   ``ui/control_surface.py`` and ``PyQt6.QtDBus`` by the Linux
   xdg-desktop-portal folder picker (``utils/file_dialogs.py``), so QtTest
   is always kept and QtDBus is only removed on Windows.
-* Qt translation catalogs are kept only for the languages OpenFocus ships
-  (its 12 locales plus the regional Qt variants ``zh_CN``/``zh_TW``/
-  ``pt_BR`` and any other ``pt``/``zh`` variant).
+* Qt translation catalogs are kept only for the core/widget catalog prefixes
+  ``qt_*.qm`` and ``qtbase_*.qm`` in the languages OpenFocus ships (its 12
+  locales plus the regional Qt variants ``zh_CN``/``zh_TW``/``pt_BR`` and any
+  other ``pt``/``zh`` variant); catalogs for unused Qt modules
+  (``qt_help_*``, ``qtwebsockets_*``, ``qtdeclarative_*``, ``qtmultimedia_*``,
+  and similar) are always pruned.
 * ``scipy``, ``dtcwt``, ``six``, ``numba``, and ``llvmlite`` are excluded
   from every PyInstaller build: the runtime surface is pure C++17/NumPy.
   Any stray package tree or ``.dist-info`` metadata directory that an
@@ -82,6 +85,11 @@ SUPPORTED_QM_LOCALES = frozenset({
     "en", "zh", "zh_cn", "zh_tw", "de", "fr", "es", "ja", "ko",
     "ru", "pt", "pt_br", "it", "nl", "pl",
 })
+
+# Lowercased catalog prefixes whose Qt translations OpenFocus loads. The app
+# is pure QWidget/QPainter, so only the qt/qtbase core and widget catalogs are
+# used; catalogs such as qt_help_* or qtwebsockets_* are dead weight.
+SUPPORTED_QM_PREFIXES = frozenset({"qt", "qtbase"})
 
 # Lowercased basename prefixes of Qt libraries and PyQt6 bindings for modules
 # OpenFocus never imports. A leading "lib" and any version/extension suffix
@@ -251,13 +259,24 @@ def _is_numba_runtime_dir(name: str) -> bool:
 
 
 def _qm_locale_supported(name: str) -> bool:
-    """True when a ``*.qm`` catalog belongs to a language OpenFocus ships."""
+    """True when a ``*.qm`` catalog is a shipped qt/qtbase translation."""
     segments = name[:-3].split("_")
     if len(segments) < 2:
         # No locale token at all: cannot classify, keep conservatively.
         return True
-    candidates = {segments[-1].lower(), f"{segments[-2]}_{segments[-1]}".lower()}
-    return bool(candidates & SUPPORTED_QM_LOCALES)
+    for locale_len in (2, 1):
+        if len(segments) <= locale_len:
+            continue
+        prefix = "_".join(segments[:-locale_len]).lower()
+        if prefix not in SUPPORTED_QM_PREFIXES:
+            continue
+        locale_segments = segments[-locale_len:]
+        locale = "_".join(locale_segments).lower()
+        if locale in SUPPORTED_QM_LOCALES:
+            return True
+        if locale_len == 2 and locale_segments[0].lower() in SUPPORTED_QM_LOCALES:
+            return True
+    return False
 
 
 def _is_stray_dev_file(name: str, relative: Path, patterns) -> bool:
