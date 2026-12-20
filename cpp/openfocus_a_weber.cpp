@@ -16,6 +16,7 @@
 #include <nanobind/ndarray.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,8 @@
 #include <utility>
 #include <vector>
 
+#include "async_pipeline.hpp"
+#include "lanczos_warp.hpp"
 #include "openfocus_ab.hpp"
 #include "thread_pool.hpp"
 
@@ -532,6 +535,176 @@ void finalize(const ArrayView& accum, const ArrayView& weight_sum, const ArrayVi
 }  // namespace openfocus::weber
 
 namespace openfocus {
+
+OpenFocusARingSummary of_fuse_openfocus_a_ring_cpp(
+    const uint8_t* frames,
+    int itemsize,
+    size_t num_frames,
+    int64_t height,
+    int64_t width,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
+    uint8_t* output,
+    int64_t out_h,
+    int64_t out_w,
+    int radius,
+    double blend_smoothing,
+    size_t num_slots,
+    int producer_workers,
+    int fuse_threads,
+    bool allow_simd,
+    int64_t cancel_at
+) {
+    if (frames == nullptr || minv == nullptr || gains == nullptr
+            || wtab == nullptr || output == nullptr) {
+        throw std::invalid_argument("openfocus_a ring: missing frame, matrix, gain, weight or output data");
+    }
+    if (itemsize != 1 && itemsize != 2) {
+        throw std::invalid_argument("openfocus_a ring: uint8 or uint16 RGB frames required");
+    }
+    if (num_frames == 0 || num_frames > 65536u) {
+        throw std::invalid_argument("openfocus_a ring: between 1 and 65536 frames required");
+    }
+    if (height <= 0 || width <= 0 || out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("openfocus_a ring: invalid image geometry");
+    }
+    if (num_slots == 0) {
+        throw std::invalid_argument("openfocus_a ring: num_slots must be positive");
+    }
+    if (radius <= 0) {
+        throw std::invalid_argument("openfocus_a ring: radius must be positive");
+    }
+    const bool is_u8 = (itemsize == 1);
+    const int fuse_workers = fuse_threads > 0 ? fuse_threads : 1;
+    const size_t frame_bytes = static_cast<size_t>(height) * static_cast<size_t>(width)
+        * 3u * static_cast<size_t>(itemsize);
+    const size_t slot_bytes = static_cast<size_t>(out_h) * static_cast<size_t>(out_w)
+        * 3u * static_cast<size_t>(itemsize);
+
+    const size_t plane_elems = static_cast<size_t>(out_h) * static_cast<size_t>(out_w);
+    std::vector<float> max_score(plane_elems);
+    std::vector<float> weight_sum(plane_elems);
+    std::vector<float> accum(plane_elems * 3u);
+
+    auto make_plane_view = [](void* data, int64_t rows, int64_t cols, int ndim, int itemsize,
+                              bool is_signed, bool is_float) {
+        ArrayView view{};
+        view.data = data;
+        view.shape[0] = rows;
+        view.shape[1] = cols;
+        view.shape[2] = ndim == 3 ? 3 : 1;
+        view.stride[0] = cols * (ndim == 3 ? 3 : 1);
+        view.stride[1] = ndim == 3 ? 3 : 1;
+        view.stride[2] = 1;
+        view.ndim = ndim;
+        view.itemsize = itemsize;
+        view.is_signed = is_signed;
+        view.is_float = is_float;
+        return view;
+    };
+
+    const ArrayView max_score_view = make_plane_view(max_score.data(), out_h, out_w, 2, 4, true, true);
+    const ArrayView weight_sum_view = make_plane_view(weight_sum.data(), out_h, out_w, 2, 4, true, true);
+    const ArrayView accum_view = make_plane_view(accum.data(), out_h, out_w, 3, 4, true, true);
+
+    openfocus::weber::WeberWorkspace ws;
+    FrameRingBuffer ring(num_slots, slot_bytes, num_frames);
+    std::atomic<size_t> consumed_atomic{0};
+    bool order_ok = true;
+    bool checksum_ok = true;
+
+    const auto produce_fn = [&](size_t frame, uint8_t* slot, size_t bytes) {
+        (void)bytes;
+        ArrayView src{};
+        src.data = const_cast<uint8_t*>(frames + frame * frame_bytes);
+        src.shape[0] = height;
+        src.shape[1] = width;
+        src.shape[2] = 3;
+        src.stride[0] = width * 3;
+        src.stride[1] = 3;
+        src.stride[2] = 1;
+        src.ndim = 3;
+        src.itemsize = itemsize;
+        src.is_signed = false;
+        src.is_float = false;
+        ArrayView dst{};
+        dst.data = slot;
+        dst.shape[0] = out_h;
+        dst.shape[1] = out_w;
+        dst.shape[2] = 3;
+        dst.stride[0] = out_w * 3;
+        dst.stride[1] = 3;
+        dst.stride[2] = 1;
+        dst.ndim = 3;
+        dst.itemsize = itemsize;
+        dst.is_signed = false;
+        dst.is_float = false;
+        of_lanczos4_warp_rows_cpp(
+            src, dst, minv + frame * 9u, wtab, 0, out_h, allow_simd,
+            nullptr, 0, gains + frame * 3u);
+    };
+
+    const auto consume_fn = [&](size_t frame, const uint8_t* slot, size_t bytes) {
+        if (frame != consumed_atomic.load(std::memory_order_relaxed)) {
+            order_ok = false;
+        }
+        if (slot == nullptr || bytes != slot_bytes) {
+            checksum_ok = false;
+        }
+        ArrayView frame_view{};
+        frame_view.data = const_cast<uint8_t*>(slot);
+        frame_view.shape[0] = out_h;
+        frame_view.shape[1] = out_w;
+        frame_view.shape[2] = 3;
+        frame_view.stride[0] = out_w * 3;
+        frame_view.stride[1] = 3;
+        frame_view.stride[2] = 1;
+        frame_view.ndim = 3;
+        frame_view.itemsize = itemsize;
+        frame_view.is_signed = false;
+        frame_view.is_float = false;
+        openfocus::weber::process_frame(
+            frame_view, max_score_view, weight_sum_view, accum_view,
+            radius, blend_smoothing, frame == 0, fuse_workers, &ws);
+        consumed_atomic.store(frame + 1, std::memory_order_relaxed);
+    };
+
+    const auto cancel_fn = [&](size_t) {
+        return cancel_at >= 0
+            && static_cast<size_t>(cancel_at) < num_frames
+            && consumed_atomic.load(std::memory_order_relaxed)
+                >= static_cast<size_t>(cancel_at);
+    };
+
+    const bool completed = run_ordered_ring_pipeline(
+        ring, num_frames, producer_workers, produce_fn, consume_fn, cancel_fn);
+
+    if (completed && !ring.is_cancelled()) {
+        ArrayView output_view{};
+        output_view.data = output;
+        output_view.shape[0] = out_h;
+        output_view.shape[1] = out_w;
+        output_view.shape[2] = 3;
+        output_view.stride[0] = out_w * 3;
+        output_view.stride[1] = 3;
+        output_view.stride[2] = 1;
+        output_view.ndim = 3;
+        output_view.itemsize = is_u8 ? 1 : 4;
+        output_view.is_signed = !is_u8;
+        output_view.is_float = !is_u8;
+        openfocus::weber::finalize(accum_view, weight_sum_view, output_view, fuse_workers);
+    }
+
+    return OpenFocusARingSummary{
+        consumed_atomic.load(std::memory_order_relaxed),
+        ring.total_allocated_bytes(),
+        order_ok,
+        checksum_ok,
+        ring.is_cancelled(),
+    };
+}
+
 namespace {
 
 namespace nb = nanobind;
