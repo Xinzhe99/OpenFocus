@@ -2875,8 +2875,10 @@ void of_pyr_process_frame_raw_cpp(
     }
 }
 
-OpenFocusCRingSummary of_fuse_openfocus_c_ring_cpp(
-    const uint8_t* frames,
+namespace {
+
+template <typename ProduceFn>
+OpenFocusCRingSummary fuse_openfocus_c_ring_impl(
     int itemsize,
     size_t num_frames,
     int64_t height,
@@ -2896,11 +2898,11 @@ OpenFocusCRingSummary of_fuse_openfocus_c_ring_cpp(
     int64_t cancel_at,
     int64_t q0_override,
     int64_t t0_override,
-    int64_t fc0_override
+    int64_t fc0_override,
+    ProduceFn&& produce_fn
 ) {
-    if (frames == nullptr || minv == nullptr || gains == nullptr
-            || wtab == nullptr || output == nullptr) {
-        throw std::invalid_argument("openfocus_c ring: missing frame, matrix, gain, weight or output data");
+    if (minv == nullptr || gains == nullptr || wtab == nullptr || output == nullptr) {
+        throw std::invalid_argument("openfocus_c ring: missing matrix, gain, weight or output data");
     }
     if (itemsize != 1 && itemsize != 2) {
         throw std::invalid_argument("openfocus_c ring: uint8 or uint16 RGB frames required");
@@ -3037,37 +3039,6 @@ OpenFocusCRingSummary of_fuse_openfocus_c_ring_cpp(
     bool order_ok = true;
     bool checksum_ok = true;
 
-    const auto produce_fn = [&](size_t frame, uint8_t* slot, size_t bytes) {
-        (void)bytes;
-        ArrayView src{};
-        src.data = const_cast<uint8_t*>(frames + frame * frame_bytes);
-        src.shape[0] = height;
-        src.shape[1] = width;
-        src.shape[2] = 3;
-        src.stride[0] = width * 3;
-        src.stride[1] = 3;
-        src.stride[2] = 1;
-        src.ndim = 3;
-        src.itemsize = itemsize;
-        src.is_signed = false;
-        src.is_float = false;
-        ArrayView dst{};
-        dst.data = slot;
-        dst.shape[0] = out_h;
-        dst.shape[1] = out_w;
-        dst.shape[2] = 3;
-        dst.stride[0] = out_w * 3;
-        dst.stride[1] = 3;
-        dst.stride[2] = 1;
-        dst.ndim = 3;
-        dst.itemsize = itemsize;
-        dst.is_signed = false;
-        dst.is_float = false;
-        of_lanczos4_warp_rows_cpp(
-            src, dst, minv + frame * 9u, wtab, 0, out_h, allow_simd,
-            nullptr, 0, gains + frame * 3u);
-    };
-
     const auto consume_fn = [&](size_t frame, const uint8_t* slot, size_t bytes) {
         if (frame != consumed_atomic.load(std::memory_order_relaxed)) {
             order_ok = false;
@@ -3112,7 +3083,7 @@ OpenFocusCRingSummary of_fuse_openfocus_c_ring_cpp(
                 >= static_cast<size_t>(cancel_at);
     };
 
-    const bool completed = run_ordered_ring_pipeline(
+    const bool completed = run_ordered_ring_pipeline_with_worker(
         ring, num_frames, producer_workers, produce_fn, consume_fn, cancel_fn);
 
     if (completed && !ring.is_cancelled()) {
@@ -3156,6 +3127,132 @@ OpenFocusCRingSummary of_fuse_openfocus_c_ring_cpp(
         checksum_ok,
         ring.is_cancelled(),
     };
+}
+
+}  // namespace
+
+OpenFocusCRingSummary of_fuse_openfocus_c_ring_cpp(
+    const uint8_t* frames,
+    int itemsize,
+    size_t num_frames,
+    int64_t height,
+    int64_t width,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
+    uint8_t* output,
+    uint16_t* winner,
+    int64_t out_h,
+    int64_t out_w,
+    double smoothing,
+    size_t num_slots,
+    int producer_workers,
+    int fuse_threads,
+    bool allow_simd,
+    int64_t cancel_at,
+    int64_t q0_override,
+    int64_t t0_override,
+    int64_t fc0_override
+) {
+    if (frames == nullptr || minv == nullptr || gains == nullptr
+            || wtab == nullptr || output == nullptr) {
+        throw std::invalid_argument("openfocus_c ring: missing frame, matrix, gain, weight or output data");
+    }
+    const size_t frame_bytes = static_cast<size_t>(height) * static_cast<size_t>(width)
+        * 3u * static_cast<size_t>(itemsize);
+    const auto produce_fn = [&](size_t frame, uint8_t* slot, size_t bytes, int) {
+        (void)bytes;
+        ArrayView src{};
+        src.data = const_cast<uint8_t*>(frames + frame * frame_bytes);
+        src.shape[0] = height;
+        src.shape[1] = width;
+        src.shape[2] = 3;
+        src.stride[0] = width * 3;
+        src.stride[1] = 3;
+        src.stride[2] = 1;
+        src.ndim = 3;
+        src.itemsize = itemsize;
+        src.is_signed = false;
+        src.is_float = false;
+        ArrayView dst{};
+        dst.data = slot;
+        dst.shape[0] = out_h;
+        dst.shape[1] = out_w;
+        dst.shape[2] = 3;
+        dst.stride[0] = out_w * 3;
+        dst.stride[1] = 3;
+        dst.stride[2] = 1;
+        dst.ndim = 3;
+        dst.itemsize = itemsize;
+        dst.is_signed = false;
+        dst.is_float = false;
+        of_lanczos4_warp_rows_cpp(
+            src, dst, minv + frame * 9u, wtab, 0, out_h, allow_simd,
+            nullptr, 0, gains + frame * 3u);
+    };
+    return fuse_openfocus_c_ring_impl(
+        itemsize, num_frames, height, width, minv, gains, wtab, output,
+        winner, out_h, out_w, smoothing, num_slots, producer_workers,
+        fuse_threads, allow_simd, cancel_at, q0_override, t0_override,
+        fc0_override, produce_fn);
+}
+
+OpenFocusCRingSummary of_fuse_openfocus_c_tiff_ring_cpp(
+    const TiffFrameSpec* specs,
+    int itemsize,
+    size_t num_frames,
+    int64_t height,
+    int64_t width,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
+    uint8_t* output,
+    uint16_t* winner,
+    int64_t out_h,
+    int64_t out_w,
+    double smoothing,
+    size_t num_slots,
+    int producer_workers,
+    int fuse_threads,
+    bool allow_simd,
+    int64_t cancel_at,
+    int64_t q0_override,
+    int64_t t0_override,
+    int64_t fc0_override
+) {
+    if (specs == nullptr || minv == nullptr || gains == nullptr
+            || wtab == nullptr || output == nullptr) {
+        throw std::invalid_argument("openfocus_c tiff ring: missing frame spec, matrix, gain, weight or output data");
+    }
+    if (itemsize != 1 && itemsize != 2) {
+        throw std::invalid_argument("openfocus_c tiff ring: uint8 or uint16 RGB frames required");
+    }
+    if (num_frames == 0 || num_frames > 65536u) {
+        throw std::invalid_argument("openfocus_c tiff ring: between 1 and 65536 frames required");
+    }
+    if (height <= 0 || width <= 0 || out_h <= 0 || out_w <= 0) {
+        throw std::invalid_argument("openfocus_c tiff ring: invalid image geometry");
+    }
+    const size_t frame_bytes = static_cast<size_t>(height) * static_cast<size_t>(width)
+        * 3u * static_cast<size_t>(itemsize);
+    const int requested = producer_workers <= 0 ? 1 : producer_workers;
+    const size_t worker_count = std::min<size_t>(
+        static_cast<size_t>(requested), num_frames);
+    WorkerScratchBuffers scratch(worker_count, frame_bytes);
+    const auto produce_fn = [&](size_t frame, uint8_t* slot, size_t bytes, int worker) {
+        (void)bytes;
+        produce_tiff_frame_into_slot(
+            specs, frame, slot, scratch.data(static_cast<size_t>(worker)),
+            itemsize, height, width, out_h, out_w,
+            minv + frame * 9u, gains + frame * 3u, wtab, allow_simd);
+    };
+    OpenFocusCRingSummary summary = fuse_openfocus_c_ring_impl(
+        itemsize, num_frames, height, width, minv, gains, wtab, output,
+        winner, out_h, out_w, smoothing, num_slots, producer_workers,
+        fuse_threads, allow_simd, cancel_at, q0_override, t0_override,
+        fc0_override, produce_fn);
+    summary.allocated_bytes += scratch.total_allocated_bytes();
+    return summary;
 }
 
 }

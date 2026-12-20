@@ -1,6 +1,7 @@
 #pragma once
 
 #include "openfocus_ab.hpp"
+#include "async_pipeline.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -236,6 +237,30 @@ void of_pyr_process_frame_raw_cpp(
 
 OpenFocusCRingSummary of_fuse_openfocus_c_ring_cpp(
     const uint8_t* frames,
+    int itemsize,
+    size_t num_frames,
+    int64_t height,
+    int64_t width,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
+    uint8_t* output,
+    uint16_t* winner,
+    int64_t out_h,
+    int64_t out_w,
+    double smoothing,
+    size_t num_slots,
+    int producer_workers,
+    int fuse_threads,
+    bool allow_simd,
+    int64_t cancel_at,
+    int64_t q0_override = -1,
+    int64_t t0_override = -1,
+    int64_t fc0_override = -1
+);
+
+OpenFocusCRingSummary of_fuse_openfocus_c_tiff_ring_cpp(
+    const TiffFrameSpec* specs,
     int itemsize,
     size_t num_frames,
     int64_t height,
