@@ -353,7 +353,7 @@ class Merge:
     def _reset_merge_state(self):
         self._merge_acc = self._merge_depth = self._merge_src = self._merge_src_alt = None
         self._merge_src_bytes = self._merge_src_alt_bytes = self._merge_slot = self._merge_unified_bytes = 0
-        self._merge_uploader = None
+        self._merge_uploader, self._merge_uploader_bytes = None, 0
         self._merge_slot_events, self._merge_slot_hosts = [None, None], [None, None]
         self._merge_ping_pong = self._merge_u16_depth = self._merge_needs_drain = False
 
@@ -625,14 +625,21 @@ class Merge:
     def _resident_frame_impl(self, frame, index, count, scale, *, band):
         try:
             cl = self.cl
+            height, width = self._merge_shape[:2]
             is_u8 = getattr(frame, 'dtype', None) == np.uint8
+            if band is not None and self.device_ingest is None:
+                y0, y1 = int(band[0]), int(band[1])
+                if not 0 <= y0 < y1 <= height: raise ValueError(f'openfocus B band {band!r} out of bounds for height {height}')
+                if frame.shape[0] == height:
+                    frame = frame[y0:y1]
+                elif frame.shape[0] != y1 - y0:
+                    raise ValueError(f'openfocus B band {band!r} does not match frame height {frame.shape[0]}')
+                band = (y0, y1)
             image, bgr_rev = _prepare_gpu_upload(frame, np.uint8 if is_u8 else np.uint16)
-            kern_table = (
-                ('merge_u8_u16_kernel', 'merge_u16_u16_kernel',
-                 'merge_u8_u16_bgr_rev_kernel', 'merge_u16_u16_bgr_rev_kernel')
-                if self._merge_u16_depth else
-                ('merge_u8_i64_kernel', 'kernel', 'merge_u8_i64_bgr_rev_kernel', 'kernel_bgr_rev')
-            )
+            channels = 1 if image.ndim == 2 else image.shape[2]; full_upload_bytes = height * width * channels * image.dtype.itemsize
+            kern_table = (('merge_u8_u16_kernel', 'merge_u16_u16_kernel', 'merge_u8_u16_bgr_rev_kernel', 'merge_u16_u16_bgr_rev_kernel')
+                          if self._merge_u16_depth else
+                          ('merge_u8_i64_kernel', 'kernel', 'merge_u8_i64_bgr_rev_kernel', 'kernel_bgr_rev'))
             kern = getattr(self, kern_table[(2 if bgr_rev else 0) + (0 if is_u8 else 1)])
             ping_pong = bool(getattr(self, '_merge_ping_pong', False))
             slot = self._merge_slot if ping_pong else 0
@@ -656,10 +663,10 @@ class Merge:
                 src_buf = cl.Buffer(self.context, cl.mem_flags.READ_ONLY, max(1, image.nbytes))
                 setattr(self, src_attr, src_buf)
                 setattr(self, bytes_attr, image.nbytes)
-            if ping_pong and uploader is None:
-                uploader = self._merge_uploader = _PinnedUploader(
-                    cl, self.context, self.queue, getattr(self, 'transfer_queue', None), 2, image.nbytes,
-                )
+            if ping_pong and (uploader is None or getattr(self, '_merge_uploader_bytes', 0) < full_upload_bytes):
+                if uploader is not None: uploader.close()
+                uploader = self._merge_uploader = _PinnedUploader(cl, self.context, self.queue, getattr(self, 'transfer_queue', None), 2, full_upload_bytes)
+                self._merge_uploader_bytes = full_upload_bytes
             self._merge_needs_drain = True
             if uploader is not None:
                 upload = uploader.upload(slot, src_buf, image, wait_for=_event_wait_list(prev_ev))
@@ -667,8 +674,6 @@ class Merge:
             else:
                 upload = cl.enqueue_copy(self.queue, src_buf, async_upload_view(image), is_blocking=False)
                 wait_upload = None
-            height, width = self._merge_shape[:2]
-            channels = 1 if image.ndim == 2 else image.shape[2]
             step = 65535 // max(1, count - 1)
             img_buf, event = src_buf, None
             if self.device_ingest is not None:
@@ -679,11 +684,9 @@ class Merge:
                     img_buf, kern = self._device_codes, getattr(self, kern_table[0 if is_u8 else 1])
             if event is None:
                 if band is not None and self.device_ingest is None:
-                    band_table = (
-                        ('merge_u8_u16_band_kernel', 'merge_u16_u16_band_kernel',
-                         'merge_u8_u16_bgr_rev_band_kernel', 'merge_u16_u16_bgr_rev_band_kernel')
-                        if self._merge_u16_depth else
-                        ('merge_u8_i64_band_kernel', 'kernel_band', 'merge_u8_i64_bgr_rev_band_kernel', 'kernel_bgr_rev_band'))
+                    band_table = (('merge_u8_u16_band_kernel', 'merge_u16_u16_band_kernel', 'merge_u8_u16_bgr_rev_band_kernel', 'merge_u16_u16_bgr_rev_band_kernel')
+                                  if self._merge_u16_depth else
+                                  ('merge_u8_i64_band_kernel', 'kernel_band', 'merge_u8_i64_bgr_rev_band_kernel', 'kernel_bgr_rev_band'))
                     bkern = getattr(self, band_table[(2 if bgr_rev else 0) + (0 if is_u8 else 1)])
                     n_px, px_off = (band[1] - band[0]) * width, band[0] * width
                     event = _enqueue_kernel(
