@@ -116,17 +116,22 @@ def _expected_warps(frames, matrices, gains, out_size, flags):
     warped = []
     for index, frame in enumerate(frames):
         gain = tuple(float(v) for v in gains[index])
-        result = lw.warp(frame, matrices[index], (out_w, out_h), flags, exposure_gain=gain)
-        if result is None:
-            result = apply_exposure_gain(
-                cv2.warpPerspective(
-                    frame, matrices[index], (out_w, out_h), flags=flags,
-                    borderMode=cv2.BORDER_CONSTANT,
-                ),
-                gain,
-            )
+        result = apply_exposure_gain(
+            lw.native_warp(frame, matrices[index], (out_w, out_h), flags),
+            gain,
+        )
         warped.append(result)
     return warped
+
+
+def _patch_non_ring_reference(patch, native, ring_mod, dtype):
+    """Disable the TIFF ring and keep the same native warp kernel on non-AVX2 hosts."""
+    patch.setattr(ring_mod, "extract_tiff_ring_plan", lambda *args, **kwargs: None)
+    if "AVX2" not in native.simd_info() or not lw.self_check(dtype):
+        patch.setattr(lw, "_eligible", lambda src, dsize, flags, destination: (
+            flags in lw._FLAGS and isinstance(src, np.ndarray)
+            and src.dtype in (np.uint8, np.uint16) and src.ndim == 3 and src.shape[2] == 3
+        ))
 
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
@@ -462,7 +467,7 @@ def test_production_ring_wiring_is_bit_exact_and_actually_executes(
     assert len(calls) == 1
 
     with monkeypatch.context() as patch:
-        patch.setattr(ring_mod, "extract_tiff_ring_plan", lambda *args, **kwargs: None)
+        _patch_non_ring_reference(patch, native, ring_mod, dtype)
         expected = MultiFocusFusion(**opts).fuse(_registered_sources(paths, aligned), thread_count=1)
     assert len(calls) == 1
     assert actual.dtype == expected.dtype and actual.shape == expected.shape
@@ -994,7 +999,7 @@ def test_multistrip_uncompressed_tiff_ring_bit_exact(
     assert all(len(s) > 1 for s in calls[0]["strip_offsets"])
 
     with monkeypatch.context() as patch:
-        patch.setattr(ring_mod, "extract_tiff_ring_plan", lambda *args, **kwargs: None)
+        _patch_non_ring_reference(patch, native, ring_mod, dtype)
         expected = MultiFocusFusion(**opts).fuse(_registered_sources(paths, aligned=True), thread_count=2)
     assert len(calls) == 1
     assert actual.dtype == expected.dtype and actual.shape == expected.shape
@@ -1055,7 +1060,7 @@ def test_packbits_tiff_ring_aligned_gain_roi_bit_exact(
     assert all(len(s) == expected_strips for s in calls[0]["strip_offsets"])
 
     with monkeypatch.context() as patch:
-        patch.setattr(ring_mod, "extract_tiff_ring_plan", lambda *args, **kwargs: None)
+        _patch_non_ring_reference(patch, native, ring_mod, dtype)
         expected = MultiFocusFusion(**opts).fuse(make_cropped_sources(), thread_count=4)
     assert len(calls) == 1
     assert actual.dtype == expected.dtype and actual.shape == expected.shape

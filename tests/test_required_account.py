@@ -27,7 +27,7 @@ def _wait(predicate):
 
 def _drive_modal(action):
     """Run an assertion/action once a modal dialog appears, with a deadline."""
-    errors, deadline = [], time.monotonic() + 5
+    done, errors, deadline = Event(), [], time.monotonic() + 5
 
     def drive():
         dialog = QApplication.activeModalWidget()
@@ -36,15 +36,18 @@ def _drive_modal(action):
                 QTimer.singleShot(5, drive)
             else:
                 errors.append(AssertionError("account dialog did not appear"))
+                done.set()
             return
         try:
             action(dialog)
         except BaseException as exc:
             errors.append(exc)
             dialog.reject()
+        finally:
+            done.set()
 
     QTimer.singleShot(0, drive)
-    return errors
+    return done, errors
 
 
 @contextmanager
@@ -90,10 +93,9 @@ def test_optional_account_dialog_opens_from_the_menu_and_closes(qapp, tmp_path, 
             assert dialog.form.isVisible() and dialog.close_button.text() == trans.t("btn_close")
             dialog.close_button.click()
 
-        errors = _drive_modal(close_dialog)
-        QTimer.singleShot(0, window.show_account_dialog)
-        _wait(lambda: bool(errors) or QApplication.activeModalWidget() is None)
-        _wait(lambda: QApplication.activeModalWidget() is None)
+        done, errors = _drive_modal(close_dialog)
+        window.show_account_dialog()
+        _wait(lambda: done.is_set() and QApplication.activeModalWidget() is None)
         assert not errors
         assert window._account_client is not None and not window._account_client.is_signed_in()
 
@@ -164,10 +166,9 @@ def test_account_storage_initialization_failure_can_be_retried(qapp, tmp_path, m
                 assert len(attempts) == 2 and dialog.form.isEnabled()
                 dialog.close_button.click()
 
-            errors = _drive_modal(retry_then_close)
-            QTimer.singleShot(0, window.show_account_dialog)
-            _wait(lambda: bool(errors) or QApplication.activeModalWidget() is None)
-            _wait(lambda: QApplication.activeModalWidget() is None)
+            done, errors = _drive_modal(retry_then_close)
+            window.show_account_dialog()
+            _wait(lambda: done.is_set() and QApplication.activeModalWidget() is None)
             assert not errors
         finally:
             release.set()

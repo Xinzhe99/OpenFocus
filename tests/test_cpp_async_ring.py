@@ -110,6 +110,12 @@ def _build_warp_job(dtype, *, all_affine, matrix_form, flags):
     return frames, matrix_list, matrix_arg, gains, (out_w, out_h), flags
 
 
+def _native_warp_with_gain(frame, matrix, dsize, flags, gain, *, allow_simd=True):
+    warped = lw.native_warp(frame, matrix, dsize, flags, allow_simd=allow_simd)
+    norm = lw.normalize_exposure_gain(gain)
+    return warped if norm is None else apply_exposure_gain(warped, norm)
+
+
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
 @pytest.mark.parametrize("allow_simd", [True, False], ids=["simd", "scalar"])
 @pytest.mark.parametrize("flags", [cv2.INTER_LANCZOS4, cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP],
@@ -141,16 +147,10 @@ def test_ring_warp_gain_stack_bit_exact_matches_sequential_warp(
     assert summary["allocated_bytes"] == 3 * slot_bytes
 
     for index in range(n_frames):
-        gain = FRAME_GAINS[index]
-        expected = lw.warp(
+        expected = _native_warp_with_gain(
             frames[index], matrix_list[index], dsize, flags,
-            exposure_gain=gain,
+            FRAME_GAINS[index], allow_simd=allow_simd,
         )
-        if expected is None:
-            expected = apply_exposure_gain(
-                lw.native_warp(frames[index], matrix_list[index], dsize, flags, allow_simd=allow_simd),
-                gain,
-            )
         np.testing.assert_array_equal(output[index], expected)
 
 
@@ -171,8 +171,7 @@ def test_ring_warp_gain_stack_fractional_rgb_gain_matches_fused_rounding(dtype):
     assert summary["consumed"] == n_frames and not summary["cancelled"]
     limit = 255.0 if dtype == np.uint8 else 65535.0
     for index in range(n_frames):
-        plain = lw.warp(frames[index], matrix_list[index], dsize, flags)
-        assert plain is not None
+        plain = lw.native_warp(frames[index], matrix_list[index], dsize, flags)
         scaled = plain.astype(np.float32) * rgb_gain[index]
         expected = np.clip(np.rint(scaled), 0.0, limit).astype(dtype)
         np.testing.assert_array_equal(output[index], expected)
@@ -195,8 +194,8 @@ def test_ring_warp_gain_stack_cancellation_is_bounded_and_ordered():
         assert summary["consumed"] == 2
         assert summary["order_ok"] is True and summary["checksum_ok"] is True
         for index in range(2):
-            expected = lw.warp(
+            expected = _native_warp_with_gain(
                 frames[index], matrix_list[index], dsize, flags,
-                exposure_gain=FRAME_GAINS[index],
+                FRAME_GAINS[index], allow_simd=False,
             )
             np.testing.assert_array_equal(output[index], expected)
