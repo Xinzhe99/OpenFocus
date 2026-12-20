@@ -236,9 +236,8 @@ def test_alignment_gray16_fused_float_validation():
         _alignment_gray16(oob, None)
 
 
-def test_bit_exact_tiled_fusion_uses_deterministic_order(monkeypatch):
+def test_tiled_fusion_uses_unordered_tile_draining(monkeypatch):
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.precision import BIT_EXACT, FAST, precision_scope
     from core import _fusion_helpers
 
     calls = []
@@ -254,15 +253,9 @@ def test_bit_exact_tiled_fusion_uses_deterministic_order(monkeypatch):
     fusion = MultiFocusFusion(algorithm='openfocus_a', use_gpu=False, tile_enabled=True,
                               tile_block_size=48, tile_overlap=16, tile_threshold=32)
 
-    with precision_scope(BIT_EXACT):
-        out_exact = fusion.fuse(frames, thread_count=2)
-    assert calls and all(v is False for v in calls)
-
-    calls.clear()
-    with precision_scope(FAST):
-        out_fast = fusion.fuse(frames, thread_count=2)
+    out = fusion.fuse(frames, thread_count=2)
     assert calls and all(v is True for v in calls)
-    np.testing.assert_allclose(out_exact.astype(np.float32), out_fast.astype(np.float32), atol=1.0)
+    assert out.shape == frames[0].shape
 
 
 def test_update_ready_state_does_not_duplicate_status_bar_message():

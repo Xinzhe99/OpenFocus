@@ -154,16 +154,15 @@ def test_one_upload_per_frame_and_one_readback_of_fused_output():
     assert chain.readbacks == 1, "the fused output must be read back exactly once"
 
 
-def test_bit_exact_and_unsupported_paths_keep_the_cpu_path():
-    from core.precision import BIT_EXACT, precision_scope
+def test_unsupported_paths_keep_the_cpu_path():
     from core.multi_focus_fusion import MultiFocusFusion
     rng = np.random.default_rng(11)
     frame = (rng.random((_HEIGHT, _WIDTH, 3)) * 255).astype(np.uint8)
-    fusion = MultiFocusFusion(algorithm='openfocus_a', sort_mode='off', tile_enabled=False, base_frame='first')
-    with precision_scope(BIT_EXACT):
-        assert fusion._gpu_base_correction(frame.astype(np.float32), frame.astype(np.float32),
-                                          out_dtype=np.float32,
-                                          should_cancel=None) is None
+    fusion = MultiFocusFusion(algorithm='openfocus_a', sort_mode='off', tile_enabled=False,
+                              base_frame='first', use_gpu=False)
+    assert fusion._gpu_base_correction(frame.astype(np.float32), frame.astype(np.float32),
+                                       out_dtype=np.float32,
+                                       should_cancel=None) is None
 
 
 @pytest.mark.parametrize("algorithm", ["openfocus_a", "openfocus_b", "openfocus_c"])
@@ -178,10 +177,8 @@ def test_fast_render_ingests_each_frame_once_and_reads_back_once(algorithm):
               for i in range(3)]
     fusion = MultiFocusFusion(algorithm=algorithm, base_frame="first", exposure_match=True,
                               sort_mode="off", tile_enabled=False, use_gpu=True)
-    from core.precision import FAST, precision_scope
     try:
-        with precision_scope(FAST):
-            output = fusion.fuse(frames, thread_count=1, sharpen_output=True)
+        output = fusion.fuse(frames, thread_count=1, sharpen_output=True)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the zero-roundtrip render: {exc}")
     assert output.shape == (height, width, 3)
@@ -197,7 +194,6 @@ def test_base_frame_none_device_epilogue_matches_cpu(algorithm):
     """L3: base_frame='none' keeps the chain on, so the device epilogue (sharpen
     + quantize, no base delta) must reproduce the CPU quantize+sharpen path."""
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.precision import FAST, precision_scope
     from core.resource_policy import ResourceLimitError
 
     rng = np.random.default_rng(31)
@@ -208,9 +204,8 @@ def test_base_frame_none_device_epilogue_matches_cpu(algorithm):
     cpu = MultiFocusFusion(use_gpu=False, **options)
     gpu = MultiFocusFusion(use_gpu=True, **options)
     try:
-        with precision_scope(FAST):
-            expected = cpu.fuse([frame.copy() for frame in frames], thread_count=1, sharpen_output=True)
-            actual = gpu.fuse([frame.copy() for frame in frames], thread_count=1, sharpen_output=True)
+        expected = cpu.fuse([frame.copy() for frame in frames], thread_count=1, sharpen_output=True)
+        actual = gpu.fuse([frame.copy() for frame in frames], thread_count=1, sharpen_output=True)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the zero-roundtrip render: {exc}")
     counts = gpu.device_transfer_counts
@@ -378,7 +373,6 @@ def _count_lanczos_ingest(monkeypatch):
 def test_gpu_lanczos_zero_copy_passthrough_classical(algorithm, monkeypatch):
     """Classical GPU methods run zero-copy Lanczos4 device ingest and match baked output."""
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.precision import FAST, precision_scope
     from core.resource_policy import ResourceLimitError
 
     _roomy_probe(monkeypatch)
@@ -390,9 +384,8 @@ def test_gpu_lanczos_zero_copy_passthrough_classical(algorithm, monkeypatch):
     baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
                              tile_enabled=False, exposure_match=False, use_gpu=False)
     try:
-        with precision_scope(FAST):
-            actual = gpu.fuse(frames, thread_count=1)
-            expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
+        actual = gpu.fuse(frames, thread_count=1)
+        expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the zero-copy render: {exc}")
     _assert_device_lanczos(lanczos, len(frames), at_least=True, label=f"{algorithm}: ")
@@ -405,7 +398,6 @@ def test_gpu_lanczos_zero_copy_passthrough_a_and_c(algorithm, monkeypatch):
     """L5a: the raw aligned frame is uploaded once and warped on the device;
     the output matches the classic baked path within 1 code."""
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.precision import FAST, precision_scope
     from core.resource_policy import ResourceLimitError
 
     _roomy_probe(monkeypatch)
@@ -417,9 +409,8 @@ def test_gpu_lanczos_zero_copy_passthrough_a_and_c(algorithm, monkeypatch):
     baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
                              tile_enabled=False, exposure_match=False, use_gpu=False)
     try:
-        with precision_scope(FAST):
-            actual = gpu.fuse(frames, thread_count=1)
-            expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
+        actual = gpu.fuse(frames, thread_count=1)
+        expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the zero-copy render: {exc}")
     counts = gpu.device_transfer_counts
@@ -436,7 +427,6 @@ def test_gpu_lanczos_zero_copy_passthrough_a_and_c(algorithm, monkeypatch):
 def test_gpu_lanczos_zero_copy_passthrough_b(algorithm, monkeypatch):
     """L5a: OpenFocus B uploads each raw frame once with one whole-stack readback."""
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.precision import FAST, precision_scope
     from core.resource_policy import ResourceLimitError
 
     _roomy_probe(monkeypatch)
@@ -446,8 +436,7 @@ def test_gpu_lanczos_zero_copy_passthrough_b(algorithm, monkeypatch):
                    exposure_match=False, use_gpu=True)
     gpu = MultiFocusFusion(**options)
     try:
-        with precision_scope(FAST):
-            actual = gpu.fuse(frames, thread_count=1)
+        actual = gpu.fuse(frames, thread_count=1)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the zero-copy render: {exc}")
     counts = gpu.device_transfer_counts
@@ -464,7 +453,6 @@ def test_gpu_lanczos_zero_copy_auto_crop_a_and_c(algorithm, monkeypatch):
     frame uploads once, is warped on the device into the crop, and the output
     matches the classic baked path within 1 code."""
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.precision import FAST, precision_scope
     from core.resource_policy import ResourceLimitError
 
     _roomy_probe(monkeypatch)
@@ -476,9 +464,8 @@ def test_gpu_lanczos_zero_copy_auto_crop_a_and_c(algorithm, monkeypatch):
     baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
                              tile_enabled=False, exposure_match=False, use_gpu=False)
     try:
-        with precision_scope(FAST):
-            actual = gpu.fuse(frames, thread_count=1)
-            expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
+        actual = gpu.fuse(frames, thread_count=1)
+        expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the auto-crop zero-copy render: {exc}")
     counts = gpu.device_transfer_counts
@@ -498,7 +485,6 @@ def test_gpu_lanczos_zero_copy_auto_crop_b(algorithm, monkeypatch):
     """L5b: OpenFocus B uploads each raw frame once and reads the cropped
     output back once, matching the baked path within 1 code."""
     from core.multi_focus_fusion import MultiFocusFusion
-    from core.precision import FAST, precision_scope
     from core.resource_policy import ResourceLimitError
 
     _roomy_probe(monkeypatch)
@@ -510,9 +496,8 @@ def test_gpu_lanczos_zero_copy_auto_crop_b(algorithm, monkeypatch):
     baked = MultiFocusFusion(algorithm=algorithm, base_frame="none", sort_mode="off",
                              tile_enabled=False, exposure_match=False, use_gpu=False)
     try:
-        with precision_scope(FAST):
-            actual = gpu.fuse(frames, thread_count=1)
-            expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
+        actual = gpu.fuse(frames, thread_count=1)
+        expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the auto-crop zero-copy render: {exc}")
     counts = gpu.device_transfer_counts
@@ -576,7 +561,6 @@ def _patch_workspace_env(monkeypatch, free_mib):
 
     monkeypatch.setattr(resource_policy, 'probe_memory', snapshot)
     monkeypatch.setattr(resource_policy, 'probe_resources', snapshot)
-    monkeypatch.setattr('core.precision.is_fast', lambda: True)
     monkeypatch.setattr(_openfocus_gpu, '_free_vram',
                         lambda _: (free_mib * 1024 ** 2, 8188 * 1024 ** 2))
 

@@ -138,9 +138,6 @@ def check_streaming_eligibility(steps, algorithm, use_gpu, frames, *,
     if int(first.shape[0]) * int(first.shape[1]) < _MIN_STREAM_PIXELS:
         return StreamingEligibility(False, 'below_min_pixels')
     from core.multi_focus_fusion import ensure_openfocus_gpu_available
-    from core.precision import is_fast
-    if not is_fast():
-        return StreamingEligibility(False, 'precision_not_fast')
     if not use_gpu:
         return StreamingEligibility(False, 'gpu_disabled')
     if not ensure_openfocus_gpu_available():

@@ -47,8 +47,7 @@ def ingest_passthrough_active(device_ingest, frames, img_resize, height: int, wi
     if (device_ingest is not None and device_ingest.chain is not None
             and getattr(device_ingest, 'passthrough', False)
             and img_resize is None and frames):
-        from core.precision import is_fast
-        if (is_fast() and device_ingest.dst_shape(height, width) == (height, width)
+        if (device_ingest.dst_shape(height, width) == (height, width)
                 and all(getattr(f, 'dtype', None) in (np.uint8, np.uint16) for f in frames)):
             active = True
     require_streaming_device_path(device_ingest, active, 'GPU')

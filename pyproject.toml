@@ -103,7 +103,6 @@ files = [
     "core/frame_transport.py",
     "core/fusion_diagnostics.py",
     "core/fusion_masks.py",
-    "core/precision.py",
     "core/recipes.py",
     "core/registration_errors.py",
     "core/render_device.py",

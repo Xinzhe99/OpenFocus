@@ -5,7 +5,6 @@ import pytest
 
 from core import _lanczos_warp as lw
 from core import image_loader as loader
-from core.precision import precision_scope
 from utils.image_utils import apply_exposure_gain
 
 # Odd edges exercise the int() truncation both decode paths share for their
@@ -56,43 +55,30 @@ def scene_jpegs(tmp_path_factory):
 def test_decode_image_dct_scaled_parity(scene_jpegs, scale):
     color, _gray = scene_jpegs
     full = loader.decode_image(color)
-    with precision_scope('fast'):
-        scaled = loader.decode_image(color, scale_factor=scale)
+    scaled = loader.decode_image(color, scale_factor=scale)
     target = (max(1, int(_W * scale)), max(1, int(_H * scale)))
     assert scaled.shape == (target[1], target[0], 3) and scaled.dtype == np.uint8
     assert _mae(scaled, cv2.resize(full, target, interpolation=cv2.INTER_AREA)) < 2.0
-
-
-def test_decode_image_bit_exact_keeps_full_decode_path(scene_jpegs):
-    color, _gray = scene_jpegs
-    full = loader.decode_image(color)
-    with precision_scope('bit-exact'):
-        scaled = loader.decode_image(color, scale_factor=0.25)
-    target = (int(_W * 0.25), int(_H * 0.25))
-    assert scaled.shape == (target[1], target[0], 3)
-    np.testing.assert_array_equal(scaled, cv2.resize(full, target, interpolation=cv2.INTER_AREA))
 
 
 def test_decode_image_gate_cases_keep_the_legacy_path(tmp_path, scene_jpegs):
     color, _gray = scene_jpegs
     small = _write_jpeg(tmp_path / 'small.jpg', _scene()[:512, :512])
     full_small, full = loader.decode_image(small), loader.decode_image(color)
-    with precision_scope('fast'):
-        # Below the 1024 long-edge floor and above the half-scale ceiling the
-        # full decode plus area resize stays byte-identical.
-        assert np.array_equal(loader.decode_image(small, scale_factor=0.5),
-                              cv2.resize(full_small, (256, 256), interpolation=cv2.INTER_AREA))
-        assert np.array_equal(loader.decode_image(color, scale_factor=0.6),
-                              cv2.resize(full, (int(_W * 0.6), int(_H * 0.6)), interpolation=cv2.INTER_AREA))
+    # Below the 1024 long-edge floor and above the half-scale ceiling the
+    # full decode plus area resize stays byte-identical.
+    assert np.array_equal(loader.decode_image(small, scale_factor=0.5),
+                          cv2.resize(full_small, (256, 256), interpolation=cv2.INTER_AREA))
+    assert np.array_equal(loader.decode_image(color, scale_factor=0.6),
+                          cv2.resize(full, (int(_W * 0.6), int(_H * 0.6)), interpolation=cv2.INTER_AREA))
 
 
 def test_decode_image_grayscale_jpeg(scene_jpegs):
     _color, gray_path = scene_jpegs
     full = loader.decode_image(gray_path, preserve_grayscale=True)
     assert full.ndim == 2
-    with precision_scope('fast'):
-        keep = loader.decode_image(gray_path, scale_factor=0.5, preserve_grayscale=True)
-        color = loader.decode_image(gray_path, scale_factor=0.5)
+    keep = loader.decode_image(gray_path, scale_factor=0.5, preserve_grayscale=True)
+    color = loader.decode_image(gray_path, scale_factor=0.5)
     target = (int(_W * 0.5), int(_H * 0.5))
     assert keep.shape == (target[1], target[0]) and color.shape == (target[1], target[0], 3)
     reference = cv2.resize(full, target, interpolation=cv2.INTER_AREA)
@@ -111,14 +97,9 @@ def test_decode_image_oriented_jpeg_applies_orientation_once(tmp_path):
                           cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
     assert stored.shape == (_H, _W, 3)
     assert loader.decode_image(path).shape == (_W, _H, 3)
-    with precision_scope('fast'):
-        scaled = loader.decode_image(path, scale_factor=0.5)
-    with precision_scope('bit-exact'):
-        legacy = loader.decode_image(path, scale_factor=0.5)
-    # The reduced decode resizes the stored axes, then the turn happens once;
-    # both precision modes truncate to the same target dimensions.
+    scaled = loader.decode_image(path, scale_factor=0.5)
+    # The reduced decode resizes the stored axes, then the turn happens once.
     assert scaled.shape == (int(_W * 0.5), int(_H * 0.5), 3)
-    assert legacy.shape == (int(_W * 0.5), int(_H * 0.5), 3)
     target = (int(_W * 0.5), int(_H * 0.5))
     reference = loader._apply_orientation_value(
         cv2.resize(stored, (target[0], target[1]), interpolation=cv2.INTER_AREA), 6)
