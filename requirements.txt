@@ -1,12 +1,9 @@
 # OpenFocus runtime dependencies (Python 3.10+)
-# PyQt6 provides the Linux GUI. The regular Linux OpenCV wheel bundles Qt 5.
-opencv-python-headless; sys_platform == 'linux'
 # 4.13–5.0 Intel macOS wheels omit FFmpeg videoio; 4.12.x supports macOS 13+ with full codecs.
-opencv-python<4.13; sys_platform == 'darwin' and platform_machine == 'x86_64'
-opencv-python; sys_platform != 'linux' and (sys_platform != 'darwin' or platform_machine != 'x86_64')
+opencv-python-headless<4.13; sys_platform == 'darwin' and platform_machine == 'x86_64'
+opencv-python-headless; sys_platform != 'darwin' or platform_machine != 'x86_64'
 pyqt6
 numpy
-imageio
 certifi
 pillow-heif
 psdtags==2024.5.24

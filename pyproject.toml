@@ -28,7 +28,6 @@ dependencies = [
     # 4.13–5.0 Intel macOS wheels omit FFmpeg videoio; 4.12.x supports macOS 13+ with full codecs.
     "opencv-python-headless<4.13; sys_platform == 'darwin' and platform_machine == 'x86_64'",
     "opencv-python-headless; sys_platform != 'darwin' or platform_machine != 'x86_64'",
-    "imageio",
     "certifi",
     "Pillow",
     "psdtags==2024.5.24",

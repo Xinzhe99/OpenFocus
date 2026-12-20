@@ -115,7 +115,7 @@ jobs:
             --hidden-import PyQt6.QtWidgets `
             --hidden-import PyQt6.QtNetwork `
             --hidden-import PyQt6.QtSvg `
-            --copy-metadata imageio `
+            --exclude-module imageio `
             --exclude-module imageio_ffmpeg `
             --exclude-module torch `
             --exclude-module matplotlib `
@@ -169,6 +169,18 @@ jobs:
             --exclude-module yaml `
             --exclude-module PIL.ImageTk `
             --exclude-module onnxruntime.transformers `
+            --exclude-module onnxruntime.quantization `
+            --exclude-module onnxruntime.tools `
+            --exclude-module onnxruntime.backend `
+            --exclude-module onnxruntime.datasets `
+            --exclude-module numpy._core.tests `
+            --exclude-module numpy.lib.tests `
+            --exclude-module numpy.ma.tests `
+            --exclude-module numpy.linalg.tests `
+            --exclude-module numpy.fft.tests `
+            --exclude-module numpy.random.tests `
+            --exclude-module numpy.typing.tests `
+            --exclude-module pytools.test `
             --exclude-module code `
             --exclude-module codeop `
             --exclude-module fileinput `
@@ -426,7 +438,7 @@ jobs:
             --hidden-import PyQt6.QtWidgets \
             --hidden-import PyQt6.QtNetwork \
             --hidden-import PyQt6.QtSvg \
-            --copy-metadata imageio \
+            --exclude-module imageio \
             --exclude-module imageio_ffmpeg \
             --exclude-module torch \
             --exclude-module matplotlib \
@@ -480,6 +492,18 @@ jobs:
             --exclude-module yaml \
             --exclude-module PIL.ImageTk \
             --exclude-module onnxruntime.transformers \
+            --exclude-module onnxruntime.quantization \
+            --exclude-module onnxruntime.tools \
+            --exclude-module onnxruntime.backend \
+            --exclude-module onnxruntime.datasets \
+            --exclude-module numpy._core.tests \
+            --exclude-module numpy.lib.tests \
+            --exclude-module numpy.ma.tests \
+            --exclude-module numpy.linalg.tests \
+            --exclude-module numpy.fft.tests \
+            --exclude-module numpy.random.tests \
+            --exclude-module numpy.typing.tests \
+            --exclude-module pytools.test \
             --exclude-module code \
             --exclude-module codeop \
             --exclude-module fileinput \
@@ -623,7 +647,8 @@ jobs:
             --hidden-import core.registration --hidden-import core.torch_backend \
             --hidden-import PyQt6.QtCore --hidden-import PyQt6.QtGui \
             --hidden-import PyQt6.QtWidgets --hidden-import PyQt6.QtNetwork \
-            --hidden-import PyQt6.QtSvg --copy-metadata imageio \
+            --hidden-import PyQt6.QtSvg \
+            --exclude-module imageio \
             --exclude-module imageio_ffmpeg \
             --exclude-module torch --exclude-module matplotlib --exclude-module tkinter \
             --exclude-module IPython --exclude-module pytest \
@@ -647,6 +672,12 @@ jobs:
             --exclude-module numpy.polynomial --exclude-module numpy.matlib \
             --exclude-module pyreadline3 --exclude-module readline --exclude-module yaml \
             --exclude-module PIL.ImageTk --exclude-module onnxruntime.transformers \
+            --exclude-module onnxruntime.quantization --exclude-module onnxruntime.tools \
+            --exclude-module onnxruntime.backend --exclude-module onnxruntime.datasets \
+            --exclude-module numpy._core.tests --exclude-module numpy.lib.tests \
+            --exclude-module numpy.ma.tests --exclude-module numpy.linalg.tests \
+            --exclude-module numpy.fft.tests --exclude-module numpy.random.tests \
+            --exclude-module numpy.typing.tests --exclude-module pytools.test \
             --exclude-module code --exclude-module codeop --exclude-module fileinput \
             --exclude-module difflib --exclude-module ftplib --exclude-module smtplib \
             --exclude-module netrc main.py
@@ -665,7 +696,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: xcb
         run: |
-          tar -C dist -czf "OpenFocus-${{ needs.prepare.outputs.label }}-linux-x86_64.tar.gz" OpenFocus
+          GZIP=-9 tar -C dist -czf "OpenFocus-${{ needs.prepare.outputs.label }}-linux-x86_64.tar.gz" OpenFocus
           mkdir -p "$RUNNER_TEMP/linux-extracted"
           tar -xzf "OpenFocus-${{ needs.prepare.outputs.label }}-linux-x86_64.tar.gz" -C "$RUNNER_TEMP/linux-extracted"
           xvfb-run -a python tools/frozen_cli_smoke.py --executable "$RUNNER_TEMP/linux-extracted/OpenFocus/OpenFocus" --resources "$RUNNER_TEMP/linux-extracted/OpenFocus/_internal"

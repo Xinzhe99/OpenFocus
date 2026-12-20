@@ -772,7 +772,7 @@ def zip_tree(source: Path, output: Path) -> None:
         raise ReleaseArchiveError(f"missing bundle directory: {source}")
     output = Path(output)
     with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED,
-                         compresslevel=6, allowZip64=True) as archive:
+                         compresslevel=9, allowZip64=True) as archive:
         for path in sorted(source.rglob("*")):
             if path.is_file():
                 archive.write(
