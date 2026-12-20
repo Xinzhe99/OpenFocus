@@ -179,7 +179,7 @@ def extract_tiff_ring_plan(frames, out_shape):
         shape = tuple(source.shape)
         if (len(shape) != 3 or shape[2] != 3 or source.dtype not in (np.uint8, np.uint16)
                 or source.orientation != 1 or source.scale != 1.0 or source.linear_metadata is not None
-                or not source.path or not os.path.isfile(source.path)):
+                or source.transforms or not source.path or not os.path.isfile(source.path)):
             return None
         current_dtype = np.dtype(source.dtype)
         if in_shape is None:
@@ -191,6 +191,7 @@ def extract_tiff_ring_plan(frames, out_shape):
         offset = int(source._rgb_tiff_offset)
         if offset < 0:
             return None
+        source.validate_source()
         paths.append(str(source.path))
         offsets.append(offset)
         counts.append(int(source.nbytes))
@@ -220,15 +221,6 @@ def extract_tiff_ring_plan(frames, out_shape):
     )
 
 
-def _ram_budget_bytes():
-    from core.multi_focus_fusion import memory_budget_bytes
-    try:
-        budget = int(memory_budget_bytes())
-    except (TypeError, ValueError):
-        return 0
-    return budget if budget > 0 else 0
-
-
 def choose_ring_concurrency(n_threads, num_frames, frame_bytes):
     """Bounded ring slots and split producer/consumer threads for full overlap."""
     n_threads = max(1, int(n_threads or 1))
@@ -252,3 +244,54 @@ def choose_ring_concurrency(n_threads, num_frames, frame_bytes):
         warp_threads=warp_threads,
         fuse_threads=fuse_threads,
     )
+
+
+def run_tiff_ring(native, fn_name, plan, output, n_threads, *method_args,
+                  progress_callback=None, progress_total=None, should_cancel=None,
+                  extra_kwargs=None):
+    """Admit memory, run one native TIFF ring fuser, and report progress.
+
+    Returns False when the ring buffers cannot be admitted so the caller can
+    fall back to its frame-at-a-time path; True once the native ring returned.
+    """
+    from core import _lanczos_warp as _lw
+    from core.raw_sessions import admit_releasing_kept
+    from core.resource_policy import ResourceLimitError, require_memory
+    from fusion_methods.openfocus_depth import _as_nd
+
+    itemsize = np.dtype(plan.dtype).itemsize
+    n_frames = len(plan.paths)
+    frame_bytes = max(plan.in_h * plan.in_w * 3 * itemsize, plan.out_h * plan.out_w * 3 * itemsize)
+    conf = choose_ring_concurrency(n_threads, n_frames, frame_bytes)
+    ring_bytes = (conf.num_slots + conf.producer_workers) * frame_bytes + int(output.nbytes)
+    try:
+        admit_releasing_kept(lambda: require_memory(ring_bytes))
+    except ResourceLimitError:
+        return False
+
+    on_frame_cb = None
+    if progress_callback is not None or should_cancel is not None:
+        total = n_frames if progress_total is None else progress_total
+
+        def _on_frame(done):
+            if progress_callback is not None:
+                progress_callback(int(done), total)
+            return bool(should_cancel is not None and should_cancel())
+
+        on_frame_cb = _on_frame
+
+    summary = getattr(native, fn_name)(
+        plan.paths, plan.offsets, plan.byte_counts,
+        [plan.big_endian] * n_frames, [plan.swap_rb] * n_frames,
+        plan.in_h, plan.in_w, itemsize,
+        plan.matrices, plan.gains, _lw.weight_table(plan.dtype),
+        _as_nd(output), plan.out_h, plan.out_w, *method_args,
+        num_slots=conf.num_slots, producer_workers=conf.producer_workers,
+        fuse_threads=conf.fuse_threads, allow_simd=True, cancel_at=-1,
+        gain_normalize_flags=list(plan.normalize_gains),
+        warp_threads=conf.warp_threads, on_frame=on_frame_cb,
+        **(extra_kwargs or {}))
+    if isinstance(summary, dict) and summary.get("cancelled"):
+        from core.registration import RegistrationCancelled
+        raise RegistrationCancelled()
+    return True

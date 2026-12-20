@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace openfocus {
@@ -57,7 +58,8 @@ OpenFocusARingSummary of_fuse_openfocus_a_tiff_ring_cpp(
     int fuse_threads,
     bool allow_simd,
     int64_t cancel_at,
-    int warp_threads = 1
+    int warp_threads = 1,
+    const std::function<bool(size_t)>& on_frame = {}
 );
 
 namespace weber {

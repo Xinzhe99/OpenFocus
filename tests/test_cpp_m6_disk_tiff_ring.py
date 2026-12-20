@@ -743,3 +743,100 @@ def test_tiff_ring_fused_swap_rb_warp_gain_bit_exact(tmp_path, dtype, scalar):
 @pytest.mark.parametrize("scalar", [False, True], ids=["avx2", "scalar"])
 def test_tiff_ring_fused_swap_rb_big_endian_tiff_bit_exact(tmp_path, scalar):
     _run_warp_gain_ring_case(tmp_path, np.uint16, ">", scalar, cv2.INTER_LANCZOS4)
+
+
+@pytest.mark.parametrize("algorithm,fn_name", [
+    ("openfocus_c", "of_fuse_openfocus_c_tiff_ring"),
+    ("openfocus_a", "of_fuse_openfocus_a_tiff_ring"),
+])
+def test_tiff_ring_mid_stack_cancel_stops_early_and_raises(monkeypatch, tmp_path, algorithm, fn_name):
+    native = _require_native()
+    from core.multi_focus_fusion import MultiFocusFusion
+    from core.registration import RegistrationCancelled
+
+    paths = _integration_stack(tmp_path, np.uint8, count=4)
+    sources = _registered_sources(paths, aligned=False)
+    summaries = []
+    real = getattr(native, fn_name)
+
+    def spy(*args, **kwargs):
+        result = real(*args, **kwargs)
+        summaries.append(result)
+        return result
+
+    monkeypatch.setattr(native, fn_name, spy)
+    progress = []
+    cancel_after_first = False
+
+    def on_progress(done, total):
+        nonlocal cancel_after_first
+        progress.append((done, total))
+        if done >= 1:
+            cancel_after_first = True
+
+    opts = dict(algorithm=algorithm, use_gpu=False, exposure_match=False, tile_enabled=False)
+    with pytest.raises(RegistrationCancelled):
+        MultiFocusFusion(**opts).fuse(
+            sources, thread_count=1,
+            progress_callback=on_progress,
+            should_cancel=lambda: cancel_after_first,
+        )
+
+    assert len(summaries) == 1
+    assert summaries[0]["cancelled"] is True
+    assert summaries[0]["consumed"] == 1
+    expected_total = len(paths) + 1 if algorithm == "openfocus_c" else len(paths)
+    assert progress == [(0, expected_total), (1, expected_total)]
+
+
+@pytest.mark.parametrize("algorithm,fn_name", [
+    ("openfocus_c", "of_fuse_openfocus_c_tiff_ring"),
+    ("openfocus_a", "of_fuse_openfocus_a_tiff_ring"),
+])
+def test_tiff_ring_reports_incremental_per_frame_progress(monkeypatch, tmp_path, algorithm, fn_name):
+    native = _require_native()
+    from core.multi_focus_fusion import MultiFocusFusion
+
+    paths = _integration_stack(tmp_path, np.uint8, count=4)
+    sources = _registered_sources(paths, aligned=False)
+    calls = []
+    real = getattr(native, fn_name)
+
+    def spy(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(native, fn_name, spy)
+    progress = []
+    opts = dict(algorithm=algorithm, use_gpu=False, exposure_match=False, tile_enabled=False)
+    MultiFocusFusion(**opts).fuse(
+        sources, thread_count=1,
+        progress_callback=lambda done, total: progress.append((done, total)),
+    )
+
+    assert len(calls) == 1
+    n_frames = len(paths)
+    if algorithm == "openfocus_c":
+        expected = [(i, n_frames + 1) for i in range(n_frames + 2)]
+    else:
+        expected = [(i, n_frames) for i in range(n_frames + 1)]
+    assert progress == expected
+
+
+def test_tiff_ring_rejects_source_transforms_and_raises_on_disk_modification(tmp_path):
+    from dataclasses import replace
+    from fusion_methods import _cpp_tiff_ring as ring_mod
+
+    path = tmp_path / "validated.tif"
+    image = np.zeros((24, 28, 3), dtype=np.uint8)
+    tifffile.imwrite(str(path), image, photometric="rgb", compression=None, metadata=None)
+    mapped = source_frames.map_native_rgb_tiffs([source_frames.scan_source(str(path))[0]])
+
+    transformed = replace(mapped[0], transforms=({"kind": "flip", "code": 1},))
+    assert ring_mod.extract_tiff_ring_plan([transformed], transformed.shape) is None
+
+    assert ring_mod.extract_tiff_ring_plan(mapped, mapped[0].shape) is not None
+    with open(path, "ab") as stream:
+        stream.write(b"\x00")
+    with pytest.raises(OSError):
+        ring_mod.extract_tiff_ring_plan(mapped, mapped[0].shape)
