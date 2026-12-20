@@ -939,6 +939,200 @@ def test_openfocus_b_resident_frame_reuses_upload_buffer():
     assert gpu._merge_src_bytes == 0
 
 
+def test_openfocus_b_band_only_upload_copies_active_rows():
+    from types import SimpleNamespace
+    from fusion_methods import _openfocus_gpu
+
+    allocs, copies, kernels = [], [], []
+
+    class FakeEvent:
+        def wait(self):
+            return None
+
+    def fake_buffer(ctx, flags, size=0, hostbuf=None):
+        allocs.append((flags, size))
+        return object()
+
+    def fake_copy(q, dst, src, is_blocking=True):
+        copies.append((dst, src.nbytes, src.shape, is_blocking))
+        return FakeEvent()
+
+    gpu = _openfocus_gpu.Merge.__new__(_openfocus_gpu.Merge)
+    gpu.cl = SimpleNamespace(
+        Error=RuntimeError,
+        mem_flags=SimpleNamespace(READ_ONLY=1),
+        Buffer=fake_buffer,
+        enqueue_copy=fake_copy,
+    )
+    gpu.context = object()
+    gpu.queue = SimpleNamespace(finish=lambda: None, flush=lambda: None)
+    gpu._merge_acc = object()
+    gpu._merge_depth = object()
+    gpu._merge_src = gpu._merge_src_alt = None
+    gpu._merge_src_bytes = gpu._merge_src_alt_bytes = 0
+    gpu._merge_shape = (12, 8, 3)
+    gpu._merge_u16_depth = False
+    gpu._merge_needs_drain = False
+    gpu._merge_slot = 0
+    gpu._merge_ping_pong = False
+    gpu._merge_slot_events = [None, None]
+    gpu._merge_slot_hosts = [None, None]
+    gpu._merge_uploader = None
+    gpu._merge_uploader_bytes = 0
+    gpu.used = False
+    gpu.device_ingest = gpu.device_epilogue = None
+    gpu._device_work = gpu._device_codes = gpu._device_base = None
+    gpu._device_out = None
+    gpu.merge_u8_i64_kernel = lambda *args, **kwargs: FakeEvent()
+    gpu.merge_u8_i64_band_kernel = lambda *args, **kwargs: (kernels.append(args), FakeEvent())[1]
+
+    f_u8 = np.arange(12 * 8 * 3, dtype=np.uint8).reshape(12, 8, 3)
+    gpu.resident_frame_band(f_u8, 1, 4, 256, (3, 7))
+    assert copies[-1][1] == 4 * 8 * 3
+    assert copies[-1][2] == (4, 8, 3)
+    assert copies[-1][1] < f_u8.nbytes
+    assert allocs[-1][1] == 4 * 8 * 3
+    assert int(kernels[-1][6]) == 4 * 8  # n_px
+    assert int(kernels[-1][12]) == 3 * 8  # px_off
+
+    gpu._merge_shape = (12, 8)
+    gpu._merge_u16_depth = True
+    gpu._merge_src = gpu._merge_src_alt = None
+    gpu._merge_src_bytes = gpu._merge_src_alt_bytes = 0
+    gpu.merge_u16_u16_kernel = lambda *args, **kwargs: FakeEvent()
+    gpu.merge_u16_u16_band_kernel = lambda *args, **kwargs: (kernels.append(args), FakeEvent())[1]
+    f_u16 = np.arange(12 * 8, dtype=np.uint16).reshape(12, 8)
+    gpu.resident_frame_band(f_u16, 2, 4, 1, (5, 12))
+    assert copies[-1][1] == 7 * 8 * 2
+    assert copies[-1][2] == (7, 8)
+    assert copies[-1][1] < f_u16.nbytes
+    assert allocs[-1][1] == 7 * 8 * 2
+
+
+def test_openfocus_b_band_uploader_uses_full_frame_capacity(monkeypatch):
+    from types import SimpleNamespace
+    from fusion_methods import _openfocus_gpu
+
+    capacities, uploads = [], []
+
+    class FakeEvent:
+        def wait(self):
+            return None
+
+    class RecordingUploader:
+        def __init__(self, cl, ctx, compute_q, transfer_q, slots, max_bytes):
+            capacities.append(max_bytes)
+            self.separate_queue = False
+            self.pinned = False
+
+        def upload(self, slot, dev_buf, host_array, *, wait_for=None, cancel=None):
+            uploads.append((host_array.nbytes, host_array.shape))
+            return FakeEvent()
+
+        def close(self):
+            return None
+
+        def finish(self):
+            return None
+
+    monkeypatch.setattr(_openfocus_gpu, '_PinnedUploader', RecordingUploader)
+
+    def fake_buffer(ctx, flags, size=0, hostbuf=None):
+        return object()
+
+    def fake_copy(q, dst, src, is_blocking=True):
+        return FakeEvent()
+
+    gpu = _openfocus_gpu.Merge.__new__(_openfocus_gpu.Merge)
+    gpu.cl = SimpleNamespace(
+        Error=RuntimeError,
+        mem_flags=SimpleNamespace(READ_ONLY=1),
+        Buffer=fake_buffer,
+        enqueue_copy=fake_copy,
+    )
+    gpu.context = object()
+    gpu.queue = SimpleNamespace(finish=lambda: None, flush=lambda: None)
+    gpu._merge_acc = object()
+    gpu._merge_depth = object()
+    gpu._merge_src = gpu._merge_src_alt = None
+    gpu._merge_src_bytes = gpu._merge_src_alt_bytes = 0
+    gpu._merge_shape = (12, 8, 3)
+    gpu._merge_u16_depth = False
+    gpu._merge_needs_drain = False
+    gpu._merge_slot = 0
+    gpu._merge_ping_pong = True
+    gpu._merge_slot_events = [None, None]
+    gpu._merge_slot_hosts = [None, None]
+    gpu._merge_uploader = None
+    gpu._merge_uploader_bytes = 0
+    gpu.used = False
+    gpu.device_ingest = gpu.device_epilogue = None
+    gpu._device_work = gpu._device_codes = gpu._device_base = None
+    gpu._device_out = None
+    gpu.merge_u8_i64_kernel = lambda *args, **kwargs: FakeEvent()
+    gpu.merge_u8_i64_band_kernel = lambda *args, **kwargs: FakeEvent()
+
+    frame = np.zeros((12, 8, 3), np.uint8)
+    gpu.resident_frame_band(frame, 1, 4, 256, (3, 7))
+    assert capacities == [12 * 8 * 3]
+    assert uploads == [(4 * 8 * 3, (4, 8, 3))]
+    assert gpu._merge_slot_hosts[0][0].shape == (4, 8, 3)
+
+
+def _band_depth(height, width, count):
+    depth = np.zeros((height, width), np.float32)
+    edges = [(height * k) // count for k in range(count + 1)]
+    for k in range(count):
+        depth[edges[k]:edges[k + 1]] = k
+    return depth
+
+
+@pytest.mark.parametrize('dtype,channels', [
+    (np.uint8, 1), (np.uint8, 3), (np.uint16, 1), (np.uint16, 3),
+])
+def test_openfocus_b_gpu_band_merge_matches_cpu(dtype, channels, monkeypatch):
+    from fusion_methods import _openfocus_gpu
+    from fusion_methods.openfocus_bc import openfocus_b_impl
+
+    if not _openfocus_gpu.gpu_available():
+        pytest.skip('No OpenCL GPU is available')
+    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
+                        lambda device: (int(device.global_mem_size),) * 2)
+    rng = np.random.default_rng(451)
+    height, width, count = 301, 67, 5
+    shape = (height, width) if channels == 1 else (height, width, channels)
+    limit = np.iinfo(dtype).max + 1
+    frames = [rng.integers(0, limit, shape, dtype=dtype) for _ in range(count)]
+    depth = _band_depth(height, width, count)
+    options = dict(depth_override=depth, thread_count=1)
+    cpu = openfocus_b_impl(frames, use_gpu=False, **options)
+    gpu = openfocus_b_impl(frames, use_gpu=True, **options)
+    np.testing.assert_array_equal(gpu, cpu)
+
+
+@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
+def test_openfocus_b_gpu_band_merge_bgr_rev_matches_cpu(dtype, monkeypatch):
+    from fusion_methods import _openfocus_gpu
+    from fusion_methods.openfocus_bc import openfocus_b_impl
+
+    if not _openfocus_gpu.gpu_available():
+        pytest.skip('No OpenCL GPU is available')
+    monkeypatch.setattr(_openfocus_gpu, '_free_vram',
+                        lambda device: (int(device.global_mem_size),) * 2)
+    rng = np.random.default_rng(452)
+    height, width, count = 301, 67, 5
+    limit = np.iinfo(dtype).max + 1
+    bases = [rng.integers(0, limit, (height, width, 3), dtype=dtype) for _ in range(count)]
+    gpu_frames = [base[..., ::-1] for base in bases]
+    cpu_frames = [np.ascontiguousarray(frame) for frame in gpu_frames]
+    assert not gpu_frames[0].flags.c_contiguous
+    depth = _band_depth(height, width, count)
+    options = dict(depth_override=depth, thread_count=1)
+    cpu = openfocus_b_impl(cpu_frames, use_gpu=False, **options)
+    gpu = openfocus_b_impl(gpu_frames, use_gpu=True, **options)
+    np.testing.assert_array_equal(gpu, cpu)
+
+
 def test_nvml_free_vram_reuses_session_and_recovers_on_error(monkeypatch):
     import ctypes
     from types import SimpleNamespace
