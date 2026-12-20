@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Dict, Iterable
 
-from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette, rgba, ui_font_sizes
+from utils.design_tokens import FIXED, FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette, rgba, ui_font_sizes
 
 
 def _asset_url(name: str) -> str:
@@ -364,6 +364,31 @@ def get_add_label_dialog_style(theme: str) -> str:
     if CURRENT_FONT_SIZE != FONT["body"] or theme == "gray":
         return _add_label_dialog_qss(theme, CURRENT_FONT_SIZE)
     return ADD_LABEL_DIALOG_STYLE_LIGHT if theme == "light" else ADD_LABEL_DIALOG_STYLE
+
+
+def environment_report_qss(family: str) -> str:
+    """Monospace font for the environment report text view."""
+    safe = family.replace("\\", "\\\\").replace('"', '\\"')
+    return _rules([("QTextEdit#environmentReport", f'font-family: "{safe}";')])
+
+
+def label_color_swatch_qss(red: int, green: int, blue: int) -> str:
+    """QSS for the add-label dialog's background and font color swatches."""
+    dark_text = (red * 299 + green * 587 + blue * 114) / 1000 > 150
+    text_color = FIXED["contrastDark"] if dark_text else FIXED["contrastLight"]
+    return _rules([("QPushButton#labelColorSwatch:enabled", f"background-color: rgb({red}, {green}, {blue}); color: {text_color};")])
+
+
+def depth_color_swatch_qss(hex_color: str, text_color: str) -> str:
+    """QSS for a custom depth-map color stop swatch."""
+    return _rules([("QPushButton#depthColorSwatch", f"background: {hex_color}; color: {text_color};")])
+
+
+def font_preview_qss(role: str, points: int) -> str:
+    """QSS for a font-size preview line, keyed by dynamic property fontPreview."""
+    size = ui_font_sizes(points)[role]
+    weight = f" font-weight: {WEIGHT['semibold']};" if role == "title" else ""
+    return _rules([(f'QLabel[fontPreview="{role}"]', f"font-size: {size}pt;{weight}")])
 
 
 MESSAGE_BOX_STYLE_DARK = _message_box_qss("dark")

@@ -74,12 +74,7 @@
     "utils/ui_utils.py": 8,
     "utils/usage_analytics.py": 1
   },
-  "inline_stylesheets": {
-    "controllers/label_manager.py": 1,
-    "dialogs/about.py": 1,
-    "dialogs/depthmap.py": 1,
-    "dialogs/font_size.py": 3
-  },
+  "inline_stylesheets": {},
   "lock_serialized_decode": {},
   "prod_prints": {},
   "silent_excepts": {},
