@@ -432,6 +432,53 @@ def _gain_vector(gain, *, reverse: bool = False) -> np.ndarray:
     return np.asarray(values[:4], np.float32)
 
 
+def is_identity_ingest(src_shape, dst_shape, matrix, gain) -> bool:
+    """True when ingest is a pixel-identical copy onto the same grid.
+
+    Requires matching height/width, an identity homography (2x3 or 3x3,
+    homogeneous scale allowed) and unit per-channel exposure gain.
+    """
+    try:
+        src_hw = tuple(src_shape[:2])
+        dst_hw = tuple(dst_shape[:2])
+    except TypeError:
+        return False
+    if len(src_hw) != 2 or len(dst_hw) != 2 or src_hw != dst_hw:
+        return False
+    if matrix is not None:
+        try:
+            arr = np.asarray(matrix, dtype=np.float64)
+        except (TypeError, ValueError):
+            return False
+        if arr.size == 6:
+            expected = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], np.float64)
+            if not np.allclose(arr.reshape(2, 3), expected, atol=1e-7, rtol=0.0):
+                return False
+        elif arr.size == 9:
+            m = arr.reshape(3, 3)
+            if not np.all(np.isfinite(m)):
+                return False
+            w = float(m[2, 2])
+            if abs(w) <= 1e-12:
+                return False
+            if not np.allclose(m / w, _EYE3_F64, atol=1e-7, rtol=0.0):
+                return False
+        else:
+            return False
+    if gain is None:
+        return True
+    try:
+        values = np.asarray(gain, dtype=np.float64).reshape(-1)
+    except (TypeError, ValueError):
+        return False
+    if values.size > 4:
+        return False
+    if values.size == 0:
+        return True
+    return bool(np.all(np.isfinite(values))
+                and np.allclose(values, 1.0, atol=1e-7, rtol=0.0))
+
+
 def _gaussian_radius(sigma: float, eight_bit: bool = False) -> int:
     # GaussianBlur(ksize=(0,0)): ksize = cvRound(sigma*(3|4)*2+1)|1.
     taps = int(round((6.0 if eight_bit else 8.0) * float(sigma) + 1.0)) | 1
