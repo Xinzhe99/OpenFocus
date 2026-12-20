@@ -11,39 +11,33 @@ bundle on macOS -- the walk is recursive, so the exact location of a package
 inside the bundle does not matter.
 
 Every rule below was verified empirically against the OpenFocus runtime
-surface (``scipy.ndimage``, ``scipy.sparse.linalg`` lsmr/lsqr,
-``scipy.spatial.cKDTree``, ``scipy.optimize.least_squares``, ``dtcwt``,
-OpenCV, imageio, onnxruntime and the PyQt6 widget code paths) before being
-added, so pruning never breaks ``tools/verify_frozen_resources.py`` or
-``tools/frozen_cli_smoke.py``:
+surface (native C++17 kernels, NumPy, OpenCV, imageio, onnxruntime,
+pyopencl, tifffile, rawpy, pillow-heif, and the PyQt6 widget code paths)
+before being added, so pruning never breaks
+``tools/verify_frozen_resources.py`` or ``tools/frozen_cli_smoke.py``:
 
 * OpenFocus is a pure QWidget/QPainter application. No QML, Quick, Sql,
-  OpenGL, Pdf, PrintSupport, Multimedia, Sensors or Positioning module is
-  ever imported, so their Qt libraries, PyQt6 bindings and plugin categories
-  are dead weight. ``PyQt6.QtTest`` IS used by ``ui/control_surface.py`` and
-  ``PyQt6.QtDBus`` by the Linux xdg-desktop-portal folder picker
-  (``utils/file_dialogs.py``), so QtTest is always kept and QtDBus is only
-  removed on Windows.
+  OpenGL, Pdf, PrintSupport, Multimedia, Sensors, Positioning, Bluetooth,
+  WebSockets, Xml, Help, RemoteObjects, StateMachine, Nfc or SerialPort
+  module is ever imported, so their Qt libraries, PyQt6 bindings and plugin
+  categories are dead weight. ``PyQt6.QtTest`` IS used by
+  ``ui/control_surface.py`` and ``PyQt6.QtDBus`` by the Linux
+  xdg-desktop-portal folder picker (``utils/file_dialogs.py``), so QtTest
+  is always kept and QtDBus is only removed on Windows.
 * Qt translation catalogs are kept only for the languages OpenFocus ships
   (its 12 locales plus the regional Qt variants ``zh_CN``/``zh_TW``/
   ``pt_BR`` and any other ``pt``/``zh`` variant).
-* ``scipy.optimize._highspy`` is deliberately NOT pruned: scipy's
-  ``optimize/__init__.py`` imports it unconditionally for ``linprog``, and
-  OpenFocus calls ``scipy.optimize.least_squares`` in
-  ``core/mosaic_projection.py``.
-* ``pdb``, ``pydoc`` and ``unittest`` are never excluded from the builds
-  either, although they look like dev-only stdlib:
-  ``dtcwt.numpy.transform3d`` imports ``pdb`` at module level,
-  ``scipy._lib._docscrape`` imports ``pydoc``, and ``scipy.ndimage``'s
-  array-API compatibility path pulls in ``numpy.testing`` -> ``unittest``.
+* ``scipy``, ``dtcwt``, ``six``, ``numba``, and ``llvmlite`` are excluded
+  from every PyInstaller build: the runtime surface is pure C++17/NumPy.
+  Any stray package tree or ``.dist-info`` metadata directory that an
+  analysis hook drags back in is pruned as ``scipy-subpackages`` or
+  ``numba-runtime``. With ``scipy`` and ``dtcwt`` removed, ``pdb``,
+  ``pydoc``, ``unittest``, ``numpy.f2py``, ``numpy.testing``, ``yaml``,
+  and ``pyreadline3`` are also excluded at build time.
 * pyopencl's ``.cl`` kernels ``#include`` their ``.h`` headers when the
   OpenCL driver compiles them, stray-source pruning never enters a pyopencl
   directory, and ``packaging/runtime_resources.json`` includes plus
   LICENSE/NOTICE/COPYING files always survive.
-* ``numba`` and ``llvmlite`` are excluded from every PyInstaller build:
-  the runtime surface is pure C++/NumPy. Any stray ``numba``/``llvmlite``
-  package tree or ``numba-*.dist-info``/``llvmlite-*.dist-info`` metadata
-  directory the analysis drags back in is pruned as ``numba-runtime``.
 """
 from __future__ import annotations
 
@@ -102,6 +96,10 @@ QT_UNUSED_MODULE_PREFIXES = (
     "qt6quick3d", "qtquick3d", "qt6virtualkeyboard", "qtvirtualkeyboard",
     "qt6spatialaudio", "qtspatialaudio", "qt6texttospeech", "qttexttospeech",
     "qt6labs", "qtlabs",
+    "qt6bluetooth", "qtbluetooth", "qt6websockets", "qtwebsockets",
+    "qt6xml", "qtxml", "qt6help", "qthelp",
+    "qt6remoteobjects", "qtremoteobjects", "qt6statemachine", "qtstatemachine",
+    "qt6nfc", "qtnfc", "qt6serialport", "qtserialport",
 )
 
 # Lowercased basename prefixes of the FFmpeg shared libraries that ride along

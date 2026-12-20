@@ -106,7 +106,10 @@ def _build_bundle(tmp_path: Path, platform: str):
     else:
         _write(lib_dir / "Qt6DBus.dll")
         _write(lib_dir / "opengl32sw.dll")
-        _write(lib_dir / "Qt6WebSockets.dll")  # not one of the nine pruned families
+        _write(lib_dir / "Qt6Concurrent.dll")  # not one of the pruned families
+        _write(lib_dir / "Qt6WebSockets.dll")
+        _write(lib_dir / "Qt6Bluetooth.dll")
+        _write(lib_dir / "Qt6Xml.dll")
 
     platforms_dir = plugins / "platforms"
     if platform == "windows":
@@ -226,8 +229,10 @@ def test_windows_only_removals(tmp_path):
     # The core stack, the offscreen CI platform and qminimal (not on the
     # removal list) all survive.
     for name in ("Qt6Core.dll", "Qt6Gui.dll", "Qt6Widgets.dll", "Qt6Network.dll",
-                 "Qt6Svg.dll", "Qt6Test.dll", "Qt6WebSockets.dll"):
+                 "Qt6Svg.dll", "Qt6Test.dll", "Qt6Concurrent.dll"):
         assert (qt_bin / name).exists(), name
+    for name in ("Qt6WebSockets.dll", "Qt6Bluetooth.dll", "Qt6Xml.dll"):
+        assert not (qt_bin / name).exists(), name
     platforms = payload / "PyQt6" / "Qt6" / "plugins" / "platforms"
     assert (platforms / "qoffscreen.dll").exists()
     assert (platforms / "qwindows.dll").exists()
@@ -503,12 +508,24 @@ def test_dead_scipy_subpackages_are_excluded_and_the_highs_chain_is_not():
 
 def test_runtime_imported_modules_are_never_excluded():
     excluded = _excluded_modules()
-    # dtcwt.numpy.transform3d imports pdb; scipy._lib._docscrape imports
-    # pydoc; scipy.ndimage's array-API path pulls numpy.testing -> unittest.
-    assert not {"pdb", "pydoc", "unittest"} & excluded
     # The widget stack plus QTest (ui/control_surface.py) must stay bundled.
     assert not {"PyQt6.QtCore", "PyQt6.QtGui", "PyQt6.QtWidgets", "PyQt6.QtNetwork",
                 "PyQt6.QtSvg", "PyQt6.QtTest"} & excluded
+    # pytools.persistent_dict (used by pyopencl) references attrs; never exclude it.
+    assert not {"attr", "attrs"} & excluded
+
+
+def test_newly_unlocked_dev_and_unused_modules_are_excluded_everywhere():
+    newly_excluded = {
+        "unittest", "pydoc", "pydoc_data", "pdb",
+        "numpy.f2py", "numpy.testing", "numpy.polynomial", "numpy.matlib",
+        "pyreadline3", "readline", "yaml", "PIL.ImageTk",
+        "onnxruntime.transformers",
+        "code", "codeop", "fileinput", "difflib", "ftplib", "smtplib", "netrc",
+    }
+    for command in _pyinstaller_commands():
+        for mod in newly_excluded:
+            assert f"--exclude-module {mod}" in command, (mod, command[:120])
 
 
 def test_qtdbus_is_excluded_on_windows_and_macos_only():
