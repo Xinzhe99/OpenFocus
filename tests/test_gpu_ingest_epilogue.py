@@ -13,11 +13,13 @@ Every test skips cleanly when OpenCL is unavailable.
 """
 from functools import partial
 
+import cv2
 import numpy as np
 import pytest
 
 from core.openfocus_alignment import apply_alignment
 from fusion_methods import _openfocus_gpu_post
+from tests._support import opencl_gpu_has_exact_fp64
 
 _HEIGHT, _WIDTH, _FRAMES = 64, 80, 3
 
@@ -28,6 +30,24 @@ def _gpu_available() -> bool:
 
 
 pytestmark = pytest.mark.skipif(not _gpu_available(), reason="OpenCL GPU is unavailable")
+
+# OpenCV before 5 rounds warp sample positions to 1/32 pixel, so its output sits
+# about 45 dB from the exact positions the device kernels use.
+_OPENCV_EXACT_WARP = pytest.mark.skipif(
+    int(cv2.__version__.split(".")[0]) < 5,
+    reason="OpenCV before 5 rounds warp positions to 1/32 pixel")
+
+# Device Lanczos4 needs fp64 with round-to-nearest; other GPUs warp on the host.
+_EXACT_LANCZOS = _gpu_available() and opencl_gpu_has_exact_fp64()
+
+
+def _assert_device_lanczos(calls, frames, *, at_least=False, label=""):
+    """Device Lanczos4 ingested every frame, or none on a GPU without exact fp64."""
+    if not _EXACT_LANCZOS:
+        assert calls['n'] == 0, f"{label}device lanczos ran {calls['n']} times without exact fp64"
+        return
+    ran = calls['n'] >= frames if at_least else calls['n'] == frames
+    assert ran, f"{label}device lanczos ran {calls['n']} times for {frames} frames"
 
 
 def _stack(dtype, count=_FRAMES, height=_HEIGHT, width=_WIDTH):
@@ -57,6 +77,7 @@ def _cpu_warp_expose(frame, matrix, gain):
 
 @pytest.mark.parametrize("dtype", [np.uint8, np.uint16], ids=["8bit", "16bit"])
 @pytest.mark.parametrize("interpolation", ["linear", "cubic"])
+@_OPENCV_EXACT_WARP
 def test_ingest_warps_and_exposes_like_opencv(dtype, interpolation):
     frame = _stack(dtype, count=1)[0]
     matrix = _warp_matrix()
@@ -74,6 +95,7 @@ def test_ingest_warps_and_exposes_like_opencv(dtype, interpolation):
     assert psnr >= floor, f"ingest PSNR {psnr:.2f} dB below {floor} dB"
 
 
+@_OPENCV_EXACT_WARP
 def test_exposure_mean_matches_cpu():
     frames, matrix = _stack(np.uint8), _warp_matrix()
     gains = [1.0, 1.2, 0.8]
@@ -278,12 +300,14 @@ def test_device_ingest_handoff_geometry_and_fallback():
     assert s_rect == (0, 0, 200, 180)
     assert raw_source_shape(cropped) == (256, 256)  # the un-cropped raw, not the 200x180 crop
 
-    # An aligned stack (no exposure) enables passthrough on a lanczos-capable device.
+    # An aligned stack (no exposure) enables passthrough on a lanczos-capable device
+    # and keeps the host warp on any other.
     import pyopencl as _cl
+    from fusion_methods._openfocus_gpu_lanczos import supports_exact_lanczos
     _device = _cl.get_platforms()[0].get_devices(_cl.device_type.GPU)[0]
     plan = build_device_ingest_plan(SimpleNamespace(device=_device), [aligned, aligned])
-    assert plan.passthrough is True, plan
-    assert plan.crop_rect is None and plan.matrices
+    assert plan.passthrough is supports_exact_lanczos(_device), plan
+    assert not plan.passthrough or (plan.crop_rect is None and plan.matrices)
 
     # A bare source (no alignment processor) is still full-frame but not aligned,
     # so the stack keeps passthrough off.
@@ -371,7 +395,7 @@ def test_gpu_lanczos_zero_copy_passthrough_classical(algorithm, monkeypatch):
             expected = baked.fuse([resolve_frame(f) for f in frames], thread_count=1)
     except (ResourceLimitError, MemoryError) as exc:
         pytest.skip(f"not enough memory for the zero-copy render: {exc}")
-    assert lanczos['n'] >= len(frames), f"{algorithm}: device lanczos ran {lanczos['n']} times for {len(frames)} frames"
+    _assert_device_lanczos(lanczos, len(frames), at_least=True, label=f"{algorithm}: ")
     delta = int(np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16))))
     assert delta <= 4, f"{algorithm} passthrough differs by {delta}"
 
@@ -401,7 +425,7 @@ def test_gpu_lanczos_zero_copy_passthrough_a_and_c(algorithm, monkeypatch):
     counts = gpu.device_transfer_counts
     assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
     assert counts["gpu_readback_count"] == 1, counts
-    assert lanczos['n'] == len(frames), f"device lanczos ran {lanczos['n']} times for {len(frames)} frames"
+    _assert_device_lanczos(lanczos, len(frames))
     delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
     print(f"\nL5a {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
           f"readback={counts['gpu_readback_count']} lanczos_calls={lanczos['n']} max|diff|={delta}")
@@ -429,7 +453,7 @@ def test_gpu_lanczos_zero_copy_passthrough_b(algorithm, monkeypatch):
     counts = gpu.device_transfer_counts
     assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
     assert counts["gpu_readback_count"] == 1, counts
-    assert lanczos['n'] == len(frames), f"device lanczos ran {lanczos['n']} times for {len(frames)} frames"
+    _assert_device_lanczos(lanczos, len(frames))
     print(f"\nL5a {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
           f"readback={counts['gpu_readback_count']} lanczos_calls={lanczos['n']} shape={actual.shape}")
 
@@ -461,7 +485,7 @@ def test_gpu_lanczos_zero_copy_auto_crop_a_and_c(algorithm, monkeypatch):
     assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
     assert counts["gpu_readback_count"] == 1, counts
     assert actual.shape[:2] == (256, 256), actual.shape
-    assert lanczos['n'] == len(frames), f"device lanczos ran {lanczos['n']} times for {len(frames)} frames"
+    _assert_device_lanczos(lanczos, len(frames))
     delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
     print(f"\nL5b {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
           f"readback={counts['gpu_readback_count']} shape={actual.shape} "
@@ -495,7 +519,7 @@ def test_gpu_lanczos_zero_copy_auto_crop_b(algorithm, monkeypatch):
     assert counts is not None and counts["gpu_upload_count_per_frame"] == 1.0, counts
     assert counts["gpu_readback_count"] == 1, counts
     assert actual.shape[:2] == (256, 256), actual.shape
-    assert lanczos['n'] == len(frames), f"device lanczos ran {lanczos['n']} times for {len(frames)} frames"
+    _assert_device_lanczos(lanczos, len(frames))
     delta = np.max(np.abs(actual.astype(np.int16) - expected.astype(np.int16)))
     print(f"\nL5b {algorithm}: upload/frame={counts['gpu_upload_count_per_frame']} "
           f"readback={counts['gpu_readback_count']} shape={actual.shape} "

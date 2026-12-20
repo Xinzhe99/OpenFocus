@@ -68,6 +68,22 @@ class DummyStatusBar:
         self.messages.clear()
 
 
+def opencl_gpu_has_exact_fp64() -> bool:
+    """True when the OpenCL GPU OpenFocus picks has fp64 with round-to-nearest.
+
+    The device Lanczos4 warp and the device ECC solve need it. GPUs without it,
+    such as many integrated GPUs, run those steps on the CPU instead.
+    """
+    try:
+        import pyopencl as cl
+
+        from fusion_methods._openfocus_gpu import _device
+        from fusion_methods._openfocus_gpu_lanczos import supports_exact_lanczos
+        return supports_exact_lanczos(_device(cl))
+    except Exception:
+        return False
+
+
 def write_tiff_stack(path: Path, frames: list[np.ndarray] | tuple[np.ndarray, ...]) -> Path:
     """Write a multi-page TIFF file cleanly."""
     import tifffile
