@@ -797,9 +797,49 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     scratch_pool = None
     level_iir = []
     if use_fused_native:
+        level_iir = _compute_level_iir(detail_levels[:1], parameter, _depth_mod._weight)
+        if (use_fused_native and stream_raw_l0 and detail_levels and output_hooks_default
+                and live_preview is None
+                and _select_coarsest is _DEFAULT_SELECT_COARSEST
+                and _pool_weight_2x2 is _DEFAULT_POOL_WEIGHT_2X2
+                and hasattr(native, 'of_fuse_openfocus_c_tiff_ring')):
+            from fusion_methods._cpp_tiff_ring import choose_ring_concurrency, extract_tiff_ring_plan
+            ring_plan = extract_tiff_ring_plan(frames, shape)
+            if ring_plan is not None:
+                from core import _lanczos_warp as _lw
+                cancel()
+                total = len(frames) + 1
+                if progress_callback is not None:
+                    progress_callback(0, total)
+                output = create_frame((ring_plan.out_h, ring_plan.out_w, 3),
+                                      np.uint8 if is_u8 else np.float32)
+                winner_ring = (create_frame((ring_plan.out_h, ring_plan.out_w), np.uint16)
+                               if focus_callback is not None else None)
+                itemsize = np.dtype(ring_plan.dtype).itemsize
+                frame_bytes = max(ring_plan.in_h * ring_plan.in_w * 3 * itemsize,
+                                  ring_plan.out_h * ring_plan.out_w * 3 * itemsize)
+                conf = choose_ring_concurrency(n_threads, len(frames), frame_bytes)
+                n_frames = len(frames)
+                q0, t0, fc0 = level_iir[0]
+                native.of_fuse_openfocus_c_tiff_ring(
+                    ring_plan.paths, ring_plan.offsets, ring_plan.byte_counts,
+                    [ring_plan.big_endian] * n_frames, [ring_plan.swap_rb] * n_frames,
+                    ring_plan.in_h, ring_plan.in_w, itemsize,
+                    ring_plan.matrices, ring_plan.gains, _lw.weight_table(ring_plan.dtype),
+                    _as_ndarray(output), ring_plan.out_h, ring_plan.out_w,
+                    float(smoothing * 0.6),
+                    num_slots=conf.num_slots, producer_workers=conf.producer_workers,
+                    fuse_threads=conf.fuse_threads, allow_simd=True, cancel_at=-1,
+                    winner=_as_ndarray(winner_ring), q0=q0, t0=t0, fc0=fc0,
+                    gain_normalize_flags=list(ring_plan.normalize_gains))
+                cancel()
+                if progress_callback is not None:
+                    progress_callback(total, total)
+                if focus_callback is not None:
+                    focus_callback(winner_ring, n_frames - 1)
+                return output[:, :, 0] if is_gray else output
         scratch_floats = max(16, int(native.of_pyr_worker_scratch_floats(shape[0], shape[1], channels)))
         scratch_pool = np.empty((max(1, n_threads), scratch_floats), dtype=np.float32)
-        level_iir = _compute_level_iir(detail_levels[:1], parameter, _depth_mod._weight)
 
     coarsest = create_frame((*levels[-1], channels), np.float32)
     coarsest_w = create_frame(levels[-1], np.float32) if detail_levels else None

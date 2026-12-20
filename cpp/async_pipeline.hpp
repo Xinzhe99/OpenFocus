@@ -41,6 +41,7 @@ struct TiffFrameSpec {
     uint64_t data_bytes = 0;
     bool big_endian = false;
     bool swap_rb = false;
+    bool normalize_gain = false;
 };
 
 // Fixed-capacity, 64-byte-aligned byte ring for ordered multi-producer,

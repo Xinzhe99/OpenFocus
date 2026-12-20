@@ -49,7 +49,13 @@ inline uint8_t scaled_u8(int value, float g) {
     return static_cast<uint8_t>(std::min(std::max(std::nearbyintf(static_cast<float>(value) * g), 0.0f), 255.0f));
 }
 
-inline uint16_t scaled_u16(uint16_t value, float g) {
+inline uint16_t scaled_u16(uint16_t value, float g, bool normalize_gain = false) {
+    if (normalize_gain) {
+        const float normalized = static_cast<float>(value) * static_cast<float>(255.0 / 65535.0);
+        const float adjusted = std::min(std::max(normalized * g, 0.0f), 255.0f);
+        return static_cast<uint16_t>(std::min(
+            std::max(std::nearbyintf(adjusted * static_cast<float>(65535.0 / 255.0)), 0.0f), 65535.0f));
+    }
     return static_cast<uint16_t>(std::min(std::max(std::nearbyintf(static_cast<float>(value) * g), 0.0f), 65535.0f));
 }
 
@@ -70,7 +76,7 @@ void block_row_positions(const double* m, int64_t x, int64_t y, int bw, int16_t*
 }
 
 void scalar_pixel(const uint16_t* src, int64_t sstep, int64_t sw, int64_t sh, int cn,
-                  int64_t sx, int64_t sy, const float* weights, const float* gain, uint16_t* out) {
+                  int64_t sx, int64_t sy, const float* weights, const float* gain, bool normalize_gain, uint16_t* out) {
     if (sx >= 0 && sx < sw - 7 && sy >= 0 && sy < sh - 7) {
         const uint16_t* s0 = src + sy * sstep + sx * cn;
         for (int k = 0; k < cn; ++k) {
@@ -82,7 +88,7 @@ void scalar_pixel(const uint16_t* src, int64_t sstep, int64_t sw, int64_t sh, in
                        s[cn * 4] * w[4] + s[cn * 5] * w[5] + s[cn * 6] * w[6] + s[cn * 7] * w[7];
             }
             const uint16_t value = saturate_u16(sum);
-            out[k] = gain ? scaled_u16(value, channel_gain(gain, cn, k)) : value;
+            out[k] = gain ? scaled_u16(value, channel_gain(gain, cn, k), normalize_gain) : value;
         }
         return;
     }
@@ -108,12 +114,12 @@ void scalar_pixel(const uint16_t* src, int64_t sstep, int64_t sw, int64_t sh, in
             }
         }
         const uint16_t value = saturate_u16(sum);
-        out[k] = gain ? scaled_u16(value, channel_gain(gain, cn, k)) : value;
+        out[k] = gain ? scaled_u16(value, channel_gain(gain, cn, k), normalize_gain) : value;
     }
 }
 
 void scalar_pixel(const uint8_t* src, int64_t sstep, int64_t sw, int64_t sh, int cn,
-                  int64_t sx, int64_t sy, const int16_t* weights, const float* gain, uint8_t* out) {
+                  int64_t sx, int64_t sy, const int16_t* weights, const float* gain, bool, uint8_t* out) {
     int sums[4] = {};
     const int left = static_cast<int>(std::max<int64_t>(0, -sx));
     const int right = static_cast<int>(std::min<int64_t>(8, sw - sx));
@@ -139,7 +145,8 @@ bool packed_pixels(const ArrayView& v, int cn) {
 template <typename Pixel, typename Weight>
 void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, const Weight* wtab,
                int64_t row_start, int64_t row_stop, bool allow_simd,
-               const uint8_t* tiles, int64_t tile_size, const float* exposure_gain) {
+               const uint8_t* tiles, int64_t tile_size, const float* exposure_gain,
+               bool normalize_u16_gain) {
     const int cn = src.ndim == 3 ? static_cast<int>(src.shape[2]) : 1;
     if (cn < 1 || cn > 4 || src.itemsize != dst.itemsize || !packed_pixels(src, cn) || !packed_pixels(dst, cn)) {
         throw std::invalid_argument("lanczos4 warp: matching packed 1-4 channel pixels required");
@@ -165,7 +172,8 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
     const float* gain = (exposure_gain && !(exposure_gain[0] == 1.0f && exposure_gain[1] == 1.0f
                                             && exposure_gain[2] == 1.0f))
                         ? exposure_gain : nullptr;
-    const bool simd = allow_simd && cn == 3 && simd::use_avx2();
+    const bool simd = allow_simd && cn == 3 && simd::use_avx2()
+                      && !(std::is_same_v<Pixel, uint16_t> && gain != nullptr && normalize_u16_gain);
     const float* wtab_t_data = nullptr;
     if constexpr (std::is_same_v<Pixel, uint16_t>) {
         if (simd) {
@@ -209,7 +217,7 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
                     interior[n++] = x1;
                 } else {
                     scalar_pixel(s, sstep, sw, sh, cn, sx, sy, wtab + static_cast<size_t>(phase[x1]) * 64, gain,
-                                 out_row + (x + x1) * cn);
+                                 normalize_u16_gain, out_row + (x + x1) * cn);
                 }
             }
             if (!n) continue;
@@ -231,17 +239,17 @@ void of_lanczos4_warp_rows_cpp(const ArrayView& src, const ArrayView& dst,
                                const double* minv, const void* wtab,
                                int64_t row_start, int64_t row_stop, bool allow_simd,
                                const uint8_t* tiles, int64_t tile_size,
-                               const float* exposure_gain) {
+                               const float* exposure_gain, bool normalize_u16_gain) {
     if (exposure_gain && !(std::isfinite(exposure_gain[0]) && std::isfinite(exposure_gain[1])
                            && std::isfinite(exposure_gain[2]))) {
         throw std::invalid_argument("lanczos4 warp: exposure gain must be finite");
     }
     if (src.itemsize == 1) {
         warp_rows<uint8_t>(src, dst, minv, static_cast<const int16_t*>(wtab), row_start, row_stop,
-                           allow_simd, tiles, tile_size, exposure_gain);
+                           allow_simd, tiles, tile_size, exposure_gain, false);
     } else {
         warp_rows<uint16_t>(src, dst, minv, static_cast<const float*>(wtab), row_start, row_stop,
-                            allow_simd, tiles, tile_size, exposure_gain);
+                            allow_simd, tiles, tile_size, exposure_gain, normalize_u16_gain);
     }
 }
 

@@ -448,6 +448,43 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
         progress_callback(0, len(frames))
     _check_cancel(should_cancel)
 
+    soft, feather, _soft_gamma = blend_mode == 'soft', blend_mode == 'feather', float(soft_gamma)
+    native = _weber_native(frames) if hard else None
+    if (hard and not feather and not soft and native is not None
+            and hasattr(native, 'of_fuse_openfocus_a_tiff_ring')
+            and live_preview is None and img_resize is None):
+        from core import _lanczos_warp as _lw
+        from fusion_methods._openfocus_execution import _current
+        from fusion_methods._cpp_tiff_ring import choose_ring_concurrency, extract_tiff_ring_plan
+        ring_plan = extract_tiff_ring_plan(frames, frames[0].shape)
+        if ring_plan is not None:
+            output = create_frame((ring_plan.out_h, ring_plan.out_w, 3),
+                                  np.uint8 if ring_plan.dtype == np.uint8 else np.float32)
+            job = _current.get()
+            n_threads = job.workers if (job is not None and job.row_mode) else 1
+            itemsize = np.dtype(ring_plan.dtype).itemsize
+            frame_bytes = max(ring_plan.in_h * ring_plan.in_w * 3 * itemsize,
+                              ring_plan.out_h * ring_plan.out_w * 3 * itemsize)
+            conf = choose_ring_concurrency(n_threads, len(frames), frame_bytes)
+            n_frames = len(frames)
+            _check_cancel(should_cancel)
+            native.of_fuse_openfocus_a_tiff_ring(
+                ring_plan.paths, ring_plan.offsets, ring_plan.byte_counts,
+                [ring_plan.big_endian] * n_frames, [ring_plan.swap_rb] * n_frames,
+                ring_plan.in_h, ring_plan.in_w, itemsize,
+                ring_plan.matrices, ring_plan.gains, _lw.weight_table(ring_plan.dtype),
+                _as_nd(output), ring_plan.out_h, ring_plan.out_w,
+                int(radius), float(blend_smoothing),
+                num_slots=conf.num_slots, producer_workers=conf.producer_workers,
+                fuse_threads=conf.fuse_threads, allow_simd=True, cancel_at=-1,
+                gain_normalize_flags=list(ring_plan.normalize_gains))
+            _check_cancel(should_cancel)
+            if progress_callback is not None:
+                progress_callback(n_frames, n_frames)
+            if device_callback is not None:
+                device_callback('CPU')
+            return output
+
     def produce_response(index, cancelled):
         source = frames[index]
         with without_source_cache_growth(), without_storing_resolved_frames():
@@ -482,9 +519,7 @@ def openfocus_a_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             frame = cv2.resize(frame, (int(w), int(h)), interpolation=cv2.INTER_AREA)
         return frame, None
 
-    soft, feather, _soft_gamma = blend_mode == 'soft', blend_mode == 'feather', float(soft_gamma)
     total_steps, step, output = len(frames) * (2 if feather else 1), 0, None
-    native = _weber_native(frames) if hard else None
     producer = produce_raw if native is not None else produce_hard if hard else produce if soft else produce_response
     produced = _ordered_frame_results(len(frames), producer, workers, should_cancel)
     weber_ws = native.of_a_weber_workspace() if native is not None and hasattr(native, 'of_a_weber_workspace') else None
