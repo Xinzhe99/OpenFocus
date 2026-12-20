@@ -642,9 +642,10 @@ def _lazy_fn(module_name: str, attr: str):
 
 cv2_to_pixmap = _lazy_fn('utils.image_utils', 'cv2_to_pixmap')
 record_feature_event = _lazy_fn('utils.feature_telemetry', 'record_feature_event')
+configure_storage_directory = _lazy_fn('core.frame_storage', 'configure_storage_directory')
 
 def _restore_storage_directory(window):
-    from core.frame_storage import configure_storage_directory, restore_storage_directory
+    from core.frame_storage import restore_storage_directory
     try:
         configure_storage_directory(window.storage_directory)
     except OSError as exc:
@@ -2690,7 +2691,6 @@ class OpenFocus(QMainWindow):
                 self.lbl_source_img.reset_magnifier_settings()
                 self.lbl_result_img.reset_magnifier_settings()
                 self.wipe_widget.set_divider_ratio()
-                from core.frame_storage import configure_storage_directory
                 configure_storage_directory(self.storage_directory)
                 self.drag_export_format = '.jpg'
                 self.reset_to_default()

@@ -654,8 +654,8 @@ def test_misc_kernel_tiers_agree_without_numba():
         for native_value, numpy_value in zip(native_results, numpy_results):
             np.testing.assert_array_equal(native_value, numpy_value)
 
-        # StackMFF signals unavailability so every call site keeps its
-        # pure-NumPy reference instead of failing.
+        # StackMFF native packing/luma kernels signal unavailability so callers
+        # keep their pure-NumPy paths, while vectorized V1/V3 helpers run directly.
         for call in (
             lambda: smf.pack_rgb_u8_to_bgr_f32(rgb, 0, 0, 12, 15, packed, 1.0),
             lambda: smf.pack_rgb_u8_to_bgr_u8(rgb, 0, 0, 12, 15,
@@ -664,11 +664,6 @@ def test_misc_kernel_tiers_agree_without_numba():
             lambda: smf.bgr_u8_to_luma_rows(rgb, np.empty((12, 15), np.float32), 0, 12),
             lambda: smf.pack_rgb_u16_to_bgr_f32_rows(
                 rgb.astype(np.uint16), 0, 12, np.empty((12, 15, 3), np.float32)),
-            lambda: smf.v1_weighted_luma_rows(
-                np.zeros((1, 2, 12, 15), np.float32), np.zeros((1, 2, 12, 15), np.float32),
-                np.empty((12, 15), np.float32), 0, 12),
-            lambda: smf.v3_argmax_rows(np.zeros((2, 12, 15), np.float32),
-                                       np.empty((12, 15), np.int32), np.zeros(2, np.int32), 0, 12),
         ):
             try:
                 call()
@@ -676,6 +671,16 @@ def test_misc_kernel_tiers_agree_without_numba():
                 pass
             else:
                 raise AssertionError('expected StackMFFKernelUnavailable')
+
+        v1_out = np.full((12, 15), -1.0, np.float32)
+        smf.v1_weighted_luma_rows(
+            np.zeros((1, 2, 12, 15), np.float32), np.zeros((1, 2, 12, 15), np.float32),
+            v1_out, 0, 12)
+        assert np.all(v1_out == 0.0)
+        v3_best = np.full((12, 15), -1, np.int32)
+        v3_counts = np.zeros(2, np.int32)
+        smf.v3_argmax_rows(np.zeros((2, 12, 15), np.float32), v3_best, v3_counts, 0, 12)
+        assert int(v3_counts.sum()) == 12 * 15
         print('TIERS-OK')
     ''')
     res = _run_py_subprocess(code, timeout=300)
