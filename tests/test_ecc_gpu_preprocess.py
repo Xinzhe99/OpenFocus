@@ -14,6 +14,7 @@ import numpy as np
 import pytest
 
 from core import _ecc_native as ecc_native
+from tests._support import opencl_gpu_has_exact_fp64
 
 
 def _textured(h: int, w: int, seed: int = 7, channels: int = 3) -> np.ndarray:
@@ -149,6 +150,7 @@ def test_registration_preprocess_uses_the_device_pyramid(pair):
 
 
 @pytest.mark.skipif(not _gpu_available(), reason="OpenCL GPU is unavailable")
+@pytest.mark.skipif(not opencl_gpu_has_exact_fp64(), reason="the device ECC solve needs an OpenCL GPU with fp64")
 def test_24mp_ecc_prep_and_solve_cost():
     from core._ecc_gpu import find_transform_ecc_homography_device_gpu, stage1_pyramid
 

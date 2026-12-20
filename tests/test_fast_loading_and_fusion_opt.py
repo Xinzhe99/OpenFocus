@@ -22,6 +22,7 @@ from core.precision import FAST, precision_scope
 from core.stream_align_fuse import stream_align_and_fuse
 from fusion_methods import _openfocus_gpu as ogpu
 from fusion_methods._openfocus_pixels import frame_gray_codes
+from tests._support import opencl_gpu_has_exact_fp64
 
 
 def test_fast_scan_jpeg_header_matches_fallback(tmp_path):
@@ -259,7 +260,9 @@ def test_streaming_exposure_match_rgb_and_zero_cache_writes(tmp_path, algorithm)
             frames, fusion=fusion, reg_params={'auto_crop': False}, exposure_match=True, cache_plan=False,
         )
         # Streaming GPU fusion must not populate ResolutionCache with full-res frames.
-        assert all(scope.get(f) is None for f in frames)
+        # OpenFocus B streams from the device only with the exact fp64 Lanczos4 warp.
+        if algorithm != 'openfocus_b' or opencl_gpu_has_exact_fp64():
+            assert all(scope.get(f) is None for f in frames)
     # Output is BGR; matched to frame 0 (blue-heavy), so B channel mean must clearly exceed R channel mean.
     b_mean, r_mean = float(out[..., 0].mean()), float(out[..., 2].mean())
     assert b_mean > r_mean * 1.4, f'{algorithm} RGB exposure match failed: B={b_mean:.2f}, R={r_mean:.2f}'
@@ -376,11 +379,14 @@ def test_extract_frame_geometry_guards_and_cubic_and_unaligned_exposure():
     # Unaligned stack with explicit exposure gains enables passthrough on Lanczos-capable GPU.
     if ogpu.gpu_available():
         import pyopencl as cl
+
+        from fusion_methods._openfocus_gpu_lanczos import supports_exact_lanczos
         dev = cl.get_platforms()[0].get_devices(cl.device_type.GPU)[0]
         exp_frames = exposure_frames([src, src], [1.0, 1.15], normalize=False)
         plan = build_device_ingest_plan(SimpleNamespace(device=dev), exp_frames)
-        assert plan.passthrough is True
-        assert plan.exposure_gains == [None, 1.15]
+        assert plan.passthrough is supports_exact_lanczos(dev)
+        if plan.passthrough:
+            assert plan.exposure_gains == [None, 1.15]
 
 
 def test_gpu_identity_ingest_and_pack_match_cpu(tmp_path):
@@ -779,6 +785,8 @@ def test_alignment_compute_digest_false_preserves_pixel_digest_for_in_memory_arr
 def test_lanczos_4ch_alpha_channel_preserved_on_gpu(dtype, alpha_val):
     if not ogpu.gpu_available():
         pytest.skip('No OpenCL GPU is available')
+    if not opencl_gpu_has_exact_fp64():
+        pytest.skip('Device Lanczos4 needs an OpenCL GPU with fp64 and round-to-nearest')
     from fusion_methods._openfocus_gpu_lanczos import run_lanczos_ingest, try_lanczos_merge
     from fusion_methods._openfocus_gpu_post import DeviceIngestPlan, GpuPostChain
 
