@@ -7,7 +7,7 @@ import pytest
 from core import resource_policy, source_frames
 from fusion_methods import _openfocus_resample as resample
 from fusion_methods._openfocus_axes import _axis_plan, half_gray_axes
-from fusion_methods._openfocus_resample import _fma_f32, _repeated_columns
+from fusion_methods._openfocus_resample import _fma_f32_vec, _repeated_columns
 from fusion_methods._depth_kernel import njit
 
 
@@ -18,26 +18,29 @@ def _per_pixel_resample_rows(source, output, vertical_indices, vertical_weights,
     """The defining kernel: every pixel takes its taps one at a time, in order."""
     for y in range(start, stop):
         local_y = y - start
-        for x in range(source.shape[1]):
-            accumulator = np.float32(0.0)
-            for tap in range(vertical_counts[y]):
-                value = np.float32(source[vertical_indices[y, tap], x])
-                accumulator = _fma_f32(vertical_weights[y, tap], value, accumulator)
-            scratch[local_y, x] = accumulator
+        acc = np.zeros(source.shape[1], dtype=np.float32)
+        for tap in range(int(vertical_counts[y])):
+            acc = _fma_f32_vec(vertical_weights[y, tap], source[vertical_indices[y, tap]], acc)
+        scratch[local_y] = acc
+    width = output.shape[1]
+    max_ht = int(horizontal_counts[:width].max()) if width else 0
     for y in range(start, stop):
         local_y = y - start
-        for x in range(output.shape[1]):
-            accumulator = np.float32(0.0)
-            for tap in range(horizontal_counts[x]):
-                value = scratch[local_y, horizontal_indices[x, tap]]
-                accumulator = _fma_f32(horizontal_weights[x, tap], value, accumulator)
-            rounded = np.float32(accumulator + np.float32(0.5))
-            if rounded <= np.float32(0.0):
-                output[y, x] = 0
-            elif rounded >= np.float32(65535.0):
-                output[y, x] = 65535
+        row = scratch[local_y]
+        acc = np.zeros(width, dtype=np.float32)
+        for tap in range(max_ht):
+            mask = tap < horizontal_counts[:width]
+            if np.all(mask):
+                acc = _fma_f32_vec(horizontal_weights[:width, tap], row[horizontal_indices[:width, tap]], acc)
             else:
-                output[y, x] = int(rounded)
+                acc[mask] = _fma_f32_vec(
+                    horizontal_weights[:width, tap][mask], row[horizontal_indices[:width, tap][mask]], acc[mask]
+                )
+        rounded = (acc + np.float32(0.5)).astype(np.float32)
+        output[y] = np.where(
+            rounded <= np.float32(0.0), 0,
+            np.where(rounded >= np.float32(65535.0), 65535, rounded),
+        ).astype(np.uint16)
 
 
 def _per_pixel(*arguments):

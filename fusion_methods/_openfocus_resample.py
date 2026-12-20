@@ -131,43 +131,81 @@ def _repeated_columns(indices, weights, counts):
         last += 1
     return first, last
 
+def _fma_f32_vec(left, right, accumulator):
+    """Vectorized exact IEEE-754 float32 FMA via Boldo-Melquiond round-to-odd."""
+    af = np.asarray(left, dtype=np.float32).astype(np.float64)
+    bf = np.asarray(right, dtype=np.float32).astype(np.float64)
+    cf = np.asarray(accumulator, dtype=np.float32).astype(np.float64)
+    p = af * bf
+    s = p + cf
+    v = s - p
+    e = (p - (s - v)) + (cf - v)
+    sb = s.view(np.uint64)
+    adjust = (e != 0.0) & np.isfinite(s) & (s != 0.0) & ((sb & np.uint64(1)) == np.uint64(0))
+    if np.any(adjust):
+        same_sign = (s > 0.0) == (e > 0.0)
+        sb = sb.copy()
+        sb[adjust & same_sign] += np.uint64(1)
+        sb[adjust & ~same_sign] -= np.uint64(1)
+        s = sb.view(np.float64)
+    out = s.astype(np.float32)
+    exact_zero = (s == 0.0) & (e == 0.0)
+    if np.any(exact_zero):
+        neg_zero = exact_zero & (np.copysign(1.0, p) < 0.0) & (np.copysign(1.0, cf) < 0.0)
+        out = np.where(exact_zero, np.where(neg_zero, np.float32(-0.0), np.float32(0.0)), out)
+    return out
+
+
+def _store_code_vec(out, accumulator):
+    rounded = (accumulator + np.float32(0.5)).astype(np.float32)
+    out[:] = np.where(
+        rounded <= np.float32(0.0), 0,
+        np.where(rounded >= np.float32(65535.0), 65535, rounded),
+    ).astype(np.uint16)
+
+
 @njit(nogil=True, fastmath=False)
 def _resample_columns(row, out, indices, weights, counts, first, last):
-    out, indices, weights, counts = out[first:last], indices[first:last], weights[first:last], counts[first:last]
-    for x in range(out.shape[0]):
-        accumulator = np.float32(0.0)
-        for tap in range(counts[x]):
-            accumulator = _fma_f32(weights[x, tap], row[indices[x, tap]], accumulator)
-        _store_code(out, x, accumulator)
+    n = last - first
+    if n <= 0:
+        return
+    c = counts[first:last]
+    idx = indices[first:last]
+    wt = weights[first:last]
+    acc = np.zeros(n, dtype=np.float32)
+    for tap in range(int(c.max())):
+        mask = tap < c
+        if np.all(mask):
+            acc = _fma_f32_vec(wt[:, tap], row[idx[:, tap]], acc)
+        else:
+            acc[mask] = _fma_f32_vec(wt[mask, tap], row[idx[mask, tap]], acc[mask])
+    _store_code_vec(out[first:last], acc)
 
 @njit(nogil=True, fastmath=False)
 def _resample_rows(source, output, vertical_indices, vertical_weights, vertical_counts,
                    horizontal_indices, horizontal_weights, horizontal_counts, start, stop, scratch, sums):
     for y in range(start, stop):
         row = scratch[y - start]
-        for x in range(source.shape[1]):
-            row[x] = np.float32(0.0)
-        for tap in range(vertical_counts[y]):
-            weight, line = vertical_weights[y, tap], source[vertical_indices[y, tap]]
-            for x in range(source.shape[1]):
-                row[x] = _fma_f32(weight, np.float32(line[x]), row[x])
+        row.fill(np.float32(0.0))
+        for tap in range(int(vertical_counts[y])):
+            row[:] = _fma_f32_vec(vertical_weights[y, tap], source[vertical_indices[y, tap]], row)
     width = output.shape[1]
     first, last = _repeated_columns(horizontal_indices, horizontal_weights, horizontal_counts)
     last = min(last, first + sums.shape[0])
+    n_rep = last - first
     for y in range(start, stop):
         row, out = scratch[y - start], output[y]
         _resample_columns(row, out, horizontal_indices, horizontal_weights, horizontal_counts, 0, first)
         _resample_columns(row, out, horizontal_indices, horizontal_weights, horizontal_counts, last, width)
-        if last > first:
-            repeated = out[first:last]
-            for x in range(last - first):
-                sums[x] = np.float32(0.0)
+        if n_rep > 0:
+            acc = np.zeros(n_rep, dtype=np.float32)
             for tap in range(0, horizontal_indices.shape[1], 2):
-                even, odd, line = horizontal_weights[first, tap], horizontal_weights[first, tap + 1], row[horizontal_indices[first, tap]:]
-                for x in range(last - first):
-                    sums[x] = _fma_f32(odd, line[2 * x + 1], _fma_f32(even, line[2 * x], sums[x]))
-            for x in range(last - first):
-                _store_code(repeated, x, sums[x])
+                even, odd = horizontal_weights[first, tap], horizontal_weights[first, tap + 1]
+                base = int(horizontal_indices[first, tap])
+                line = row[base:base + 2 * n_rep]
+                acc = _fma_f32_vec(odd, line[1::2], _fma_f32_vec(even, line[0::2], acc))
+            sums[:n_rep] = acc
+            _store_code_vec(out[first:last], acc)
 
 _DEFAULT_RESAMPLE_ROWS = _resample_rows
 

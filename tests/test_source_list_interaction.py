@@ -885,6 +885,7 @@ def test_real_window_1000_frames_swipe_select_and_batch_check_performance(contro
     import controllers.transform_manager  # noqa: F401
     import core.image_loader  # noqa: F401
     import core.source_frames  # noqa: F401
+    import utils.image_utils  # noqa: F401
     import utils.scalebar  # noqa: F401
     QApplication.processEvents()
 
