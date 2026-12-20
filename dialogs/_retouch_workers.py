@@ -600,6 +600,8 @@ class _ToneDialog(_WorkerDialogMixin, QDialog):
         self.preview.setMinimumSize(260, 220)
         self.preview.set_comparison_enabled(False)
         self.compare_box.toggled.connect(self.preview.set_comparison_enabled)
+        register_help_target(self.compare_box, "wipe_compare")
+        register_help_target(self.preview, "wipe_compare")
         preview_layout.addWidget(self.preview, 1)
         columns.addWidget(preview_panel)
         columns.setStretchFactor(0, 0)

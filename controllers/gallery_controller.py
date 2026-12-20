@@ -151,10 +151,6 @@ def load_auto_show_during_fusion(settings: Any = None) -> bool:
     return True
 
 
-def persist_auto_show_during_fusion(enabled: bool, settings: Any = None) -> bool:
-    return True
-
-
 def persist_gallery_storage_settings(
     *,
     download_dir: Optional[str] = None,

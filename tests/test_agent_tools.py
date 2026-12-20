@@ -5,7 +5,6 @@ from types import SimpleNamespace
 import pytest
 from PyQt6.QtCore import QSettings
 
-from constants import app_display_version
 from core.control import client
 from tools import agent_action_sweep
 from utils import account_client
@@ -45,7 +44,7 @@ def test_tool_launch_reads_saved_session_and_removes_private_copy(tmp_path, monk
     assert not (private / "account-session").exists()
     assert source.load() == saved
     assert settings.value("ui/experimental_features", type=bool)
-    assert settings.value("account/intro_version") == app_display_version()
+    assert not settings.contains("account/intro_version")
     socket = result["discovery"]["socket"]
     if client.os.name == 'posix':
         assert socket == f"/tmp/ofc-{private.name}"
@@ -58,6 +57,24 @@ def test_tool_launch_reads_saved_session_and_removes_private_copy(tmp_path, monk
 def test_tool_launch_requests_sign_in_when_session_missing(tmp_path):
     with pytest.raises(client.ControlError, match="Sign in to OpenFocus"):
         client.tool_session(launch=True, account_profile=tmp_path / "signed-out")
+
+
+def test_tool_launch_allows_anonymous_when_no_profile_supplied(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(account_client, "TokenStore", lambda *, profile=None: SimpleNamespace(load=lambda: None))
+    captured = {}
+
+    def launch(socket_name, timeout, env):
+        captured.update(env)
+        return {"socket": socket_name}
+
+    monkeypatch.setattr(client, "launch_gui", launch)
+    monkeypatch.setattr(client, "Session", lambda **kwargs: kwargs)
+    result = client.tool_session(launch=True)
+    private = Path(captured["OPENFOCUS_DATA_DIR"])
+    settings = QSettings(str(private / "settings.ini"), QSettings.Format.IniFormat)
+    assert not settings.contains("account/intro_version")
+    assert result["discovery"]["socket"].startswith(("OpenFocus-tool-control-", "/tmp/ofc-"))
 
 
 @pytest.fixture

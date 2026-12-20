@@ -77,15 +77,6 @@ def test_tensorrt_workspace_limit_reports_the_safe_type_in_the_worker_layout(tmp
     assert result.stdout.split() == ['core.inference_tensorrt', 'TensorRTWorkspaceError', 'True']
 
 
-def test_flat_field_preview_failure_reports_the_safe_type(qapp, monkeypatch):
-    from PyQt6.QtGui import QPixmap
-    from dialogs import dustmap
-
-    monkeypatch.setattr(dustmap.QPixmap, 'fromImage', staticmethod(lambda image: QPixmap()))
-    raised = _raised_type(lambda: dustmap._to_pixmap(np.zeros((4, 4, 3), np.uint8)))
-    assert raised is InsufficientMemoryError
-
-
 def test_mosaic_preview_failure_reports_the_safe_type(qapp, monkeypatch):
     from PyQt6.QtGui import QPixmap
     from PyQt6.QtWidgets import QWidget

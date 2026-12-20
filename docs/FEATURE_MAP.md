@@ -26,7 +26,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 4. Interactive Tools (Retouch, Compare, Live Preview, Depth/3D, Mosaic, Dust Map)
 
-- **Source Modules**: `dialogs/retouch.py`, `dialogs/retouch_export.py`, `utils/retouch.py`, `dialogs/compare.py`, `core/compare_worker.py`, `dialogs/live_preview.py`, `core/fusion_live_preview.py`, `dialogs/depthmap.py`, `dialogs/depth_measurement.py`, `core/depth_map.py`, `core/depth_measurement.py`, `core/html_3d_export.py`, `core/stereo_3d_export.py`, `dialogs/mosaic.py`, `dialogs/mosaic_control_points.py`, `core/mosaic_stitcher.py`, `dialogs/dustmap.py`, `utils/dust_map.py`
+- **Source Modules**: `dialogs/retouch.py`, `dialogs/retouch_export.py`, `utils/retouch.py`, `dialogs/compare.py`, `core/compare_worker.py`, `dialogs/live_preview.py`, `core/fusion_live_preview.py`, `dialogs/depthmap.py`, `dialogs/depth_measurement.py`, `core/depth_map.py`, `core/depth_measurement.py`, `core/html_3d_export.py`, `core/stereo_3d_export.py`, `dialogs/mosaic.py`, `dialogs/mosaic_control_points.py`, `utils/dust_map.py`
 - **Agent Control (`ctl`)**: `dialog.open`, `dialog.list`, `dialog.close`
 - **Primary Tests**: `tests/test_compare_dialog.py`, `tests/test_depth_dialog.py`, `tests/test_depth_map.py`, `tests/test_flat_field_workflow.py`, `tests/test_3d_stereo_and_html_export.py`
 

@@ -101,10 +101,3 @@ def load_checkpoint(path, device='cpu', K=None, scales=None):
     if scales is not None:
         m.ms_scales = tuple(float(s) for s in scales)
     return m.to(device).eval()
-
-
-def export_checkpoint(state_dict, args, path):
-    """Write a self-contained inference checkpoint: fp32 weights and the architecture arguments only."""
-    arch = {k: args[k] for k in ARCH_KEYS if k in args and not (k == 'rounds' and args.get('arch') == 'loop')}
-    sd = {k: v.detach().float().cpu() if v.is_floating_point() else v.cpu() for k, v in state_dict.items()}
-    torch.save({'model': sd, 'args': arch}, path)

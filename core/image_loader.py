@@ -422,11 +422,6 @@ def _contiguous_strip_runs(handle, offsets, counts, limit):
     return contiguous_strip_runs(handle, offsets, counts, limit)
 
 
-def _decode_strip_runs(page, maxworkers, *, swap_rb=False):
-    from core._tiff_io_native import decode_strip_runs
-    return decode_strip_runs(page, maxworkers, swap_rb=swap_rb, fallback_swap=_exchange_red_blue)
-
-
 def _parallel_strip_page(page, size):
     photometric, rows, width = int(page.photometric), page.imagelength, page.imagewidth
     offsets, counts = page.dataoffsets, page.databytecounts

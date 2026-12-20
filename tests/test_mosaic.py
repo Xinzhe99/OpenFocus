@@ -37,7 +37,6 @@ from core.mosaic_projection import (
     seed_cameras, source_coordinates, undistort_points, unproject,
 )
 from core.mosaic_seam import LowSample, SeamSpec, build_labels, label_weight
-from core.mosaic_stitcher import GridDirection, GridSpec, MosaicStitcher, ShootingOrder
 from core.registration import RegistrationCancelled
 from tests._support import wait_until
 from utils.image_utils import cv2_to_pixmap, imwrite_auto, srgb_icc_profile
@@ -2040,63 +2039,3 @@ def test_label_clear_bounded_and_graphcut(monkeypatch):
     c3, a3 = np.zeros((3, 4, 3), np.float32), np.ones((3, 4), np.float32)
     result = build_labels([LowSample(0, c3, a3, (0, 0)), LowSample(1, c3, a3, (2, 0))], (3, 6), SeamSpec(mode='graphcut'))
     assert len(calls) == 2 and np.all(calls[1] != 0) and np.all(result[:, :2] == 1) and np.all(result[:, 2:] == 2)
-
-
-# ==================== Grid Stitcher ====================
-
-def _build_stitcher_grid(tmp_path, bitdepth=8, bright_second=False):
-    H = W = 400
-    spacing = 300
-    rng = np.random.default_rng(3 if bitdepth == 8 else 5)
-    cw, ch = spacing + W, spacing + H
-    small = rng.random((ch // 20 + 1, cw // 20 + 1)).astype(np.float32)
-    base = cv2.resize(small, (cw, ch), interpolation=cv2.INTER_CUBIC)
-    scale_max, noise_amp = (200, 4) if bitdepth == 8 else (40000, 300)
-    base = (base - base.min()) / (np.ptp(base) + 1e-9) * scale_max + (30 if bitdepth == 8 else 5000)
-    frames, truth = [], []
-    for k, (r, c) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1))):
-        f = cv2.GaussianBlur(base[r * spacing:r * spacing + H, c * spacing:c * spacing + W].copy(), (0, 0), 1.0 + r * 0.5)
-        dt = np.uint8 if bitdepth == 8 else np.uint16
-        f = np.clip(f + rng.random((H, W)).astype(np.float32) * noise_amp, 0, np.iinfo(dt).max).astype(dt)
-        f3 = np.stack([f] * 3, axis=-1)
-        if bright_second and k == 1:
-            f3 = np.clip(f3.astype(np.float32) * 1.3, 0, 255).astype(np.uint8)
-        p = os.path.join(str(tmp_path), f"f{k}.tif")
-        assert cv2.imwrite(p, f3)
-        frames.append(p)
-        truth.append((c * spacing, r * spacing))
-    return GridSpec(rows=2, cols=2, overlap_pct=25.0), frames, truth
-
-
-@pytest.mark.parametrize('settings, expected', [
-    ({}, [0, 1, 2, 3]),
-    ({'direction': GridDirection.ZIGZAG}, [0, 1, 3, 2]),
-    ({'order': ShootingOrder.BY_COLUMN}, [0, 2, 1, 3]),
-])
-def test_stitcher_shoot_order(settings, expected):
-    grid = GridSpec(rows=2, cols=2, **settings)
-    assert MosaicStitcher(grid, [f'f{i}.tif' for i in range(4)]).shoot_order() == expected
-
-
-@pytest.mark.parametrize('bitdepth, dtype', [(8, np.uint8), (16, np.uint16)])
-def test_stitcher_matches_sources_in_the_four_tile_overlap(tmp_path, bitdepth, dtype):
-    grid, frames, truth = _build_stitcher_grid(tmp_path, bitdepth)
-    output, placements = MosaicStitcher(grid, frames, blend_half_width=48, bitdepth=bitdepth).run()
-    assert output.dtype == dtype and min(output.shape[:2]) >= 690
-    np.testing.assert_allclose(placements, truth, atol=30, rtol=0)
-    overlap = output[300:400, 300:400, 1].ravel()
-    last = cv2.imread(frames[3], cv2.IMREAD_UNCHANGED)
-    assert np.corrcoef(overlap, last[:100, :100, 1].ravel())[0, 1] > 0.9
-    if bitdepth == 8:
-        first = cv2.imread(frames[0])
-        assert np.corrcoef(overlap, first[300:400, 300:400, 1].ravel())[0, 1] > 0.9
-    else:
-        assert output.max() > 255
-
-
-def test_stitcher_photometric_gain_correction(tmp_path):
-    grid, frames, _ = _build_stitcher_grid(tmp_path, bright_second=True)
-    output, _ = MosaicStitcher(grid, frames, blend_half_width=48).run()
-    gray = cv2.cvtColor(output, cv2.COLOR_RGB2GRAY).astype(np.float32)
-    row_mean = gray[300:400, 320:380].mean(axis=1)
-    assert np.abs(np.diff(row_mean)).max() < 15

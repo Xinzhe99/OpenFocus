@@ -785,3 +785,17 @@ def test_dirty_project_confirmation(qapp, tmp_path, monkeypatch, action, choice)
             assert 0 in window.excluded_frames and window.image_filenames == ["original.png"] and window._project_dirty == (choice != "save_ok")
     finally:
         _destroy_main_window(qapp, window)
+
+
+def test_project_file_defaults_omitted_thread_count_to_auto(tmp_path):
+    from constants import DEFAULT_THREAD_COUNT
+    from utils import project_file
+
+    state = {
+        "openfocus_project": project_file.FORMAT_VERSION,
+        "sources": ["frame_0.tif"],
+        "settings": {},
+    }
+    project_file._validate_project_body(str(tmp_path / "demo.ofproj"), state, None, False, None)
+    assert state["settings"]["thread_count"] == DEFAULT_THREAD_COUNT == 0
+    assert dict((k, d) for k, d, _ in project_file._SIMPLE_SETTINGS)["thread_count"] == 0

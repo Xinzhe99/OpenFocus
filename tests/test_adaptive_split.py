@@ -332,7 +332,6 @@ def test_batch_dialog_adaptive_default_order_async_preview_and_simplified_ui(qap
         qapp.processEvents()
         assert dialog.get_split_settings() == ("adaptive", None)
         assert dialog.param_row_widget.isHidden()
-        assert dialog.adaptive_hint_label.isHidden()
         assert trans.t("batch_adaptive_hint") in dialog.split_method_combo.toolTip()
 
         # 2. Simplified UI verification (#209): legacy controls never shown to users.
@@ -376,7 +375,6 @@ def test_batch_dialog_adaptive_default_order_async_preview_and_simplified_ui(qap
         dialog.split_method_combo.setCurrentIndex(dialog.split_method_combo.findData("count"))
         qapp.processEvents()
         assert not dialog.param_row_widget.isHidden()
-        assert dialog.adaptive_hint_label.isHidden()
         assert dialog.get_split_settings() == ("count", 5)
 
         dialog.split_method_combo.setCurrentIndex(dialog.split_method_combo.findData("adaptive"))

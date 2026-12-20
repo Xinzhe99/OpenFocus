@@ -1,9 +1,8 @@
 // C++17 CPU kernels for the dual-tree complex wavelet transform fusion path
-// (fusion_methods._dtcwt_native, fusion_methods._dtcwt_kernels). Every kernel
-// mirrors its Numba predecessor bit for bit: float32 operation order, the
-// reflect-edge index tables, complex64 pairing, complex-to-real quantization,
-// and the integer vote tie-breaks are reproduced exactly so fusion output
-// parity holds across the native, Numba, and pure-NumPy dispatch tiers.
+// (fusion_methods._dtcwt_native, fusion_methods._dtcwt_kernels). Float32
+// operation order, reflect-edge index tables, complex64 pairing,
+// complex-to-real quantization, and integer vote tie-breaks are reproduced
+// exactly so fusion output parity holds across native and pure-NumPy tiers.
 //
 // The dot products keep an explicit zero start and strictly left-associative
 // accumulation, so this file must be compiled without floating-point
@@ -138,7 +137,7 @@ int32_t* i32_base_w(const ArrayView& v) {
 }
 
 // ---------------------------------------------------------------------------
-// Scalar math helpers (exact Numba float32 order)
+// Scalar math helpers (exact float32 order)
 // ---------------------------------------------------------------------------
 
 // np.float32(np.sqrt(0.5)), the DTCWT quadrature pair scaling.

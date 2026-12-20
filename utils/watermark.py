@@ -372,10 +372,6 @@ def _stamp(text: str, font_px: int, family: str, angle: float,
     return fill_arr, ring, actual, substituted
 
 
-def clear_stamp_cache() -> None:
-    _stamp.cache_clear()
-
-
 def _render_stamp_checked(text: str, font_px: int, family: str, angle: float, stroke: int):
     try:
         return _stamp(text, font_px, family, angle, stroke)

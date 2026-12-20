@@ -889,7 +889,7 @@ def test_contrast_dialog_uses_translated_filter_identity(tmp_path, monkeypatch, 
     from types import SimpleNamespace
     from controllers import export_manager
     from locales import trans
-    from locales.pro_exports_i18n import PRO_EXPORTS_TRANSLATIONS
+    from locales._catalog import load_feature
 
     window = SimpleNamespace(raw_images=[np.indices((32, 48))[1].astype(np.uint8)],
                              image_filenames=['source.tif'])
@@ -897,7 +897,7 @@ def test_contrast_dialog_uses_translated_filter_identity(tmp_path, monkeypatch, 
     monkeypatch.setattr(trans, 'current_lang', locale)
     monkeypatch.setattr(export_manager, 'run_pixel_worker', lambda _window, _title, write: write())
     monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *a, **kw: None)
-    selected = PRO_EXPORTS_TRANSLATIONS[locale]
+    selected = load_feature('pro_exports')[locale]
     for filter_key, suffix, dtype, dimensions in (
         ('contrast_map_filter_png16', '.png', np.uint16, 2),
         ('contrast_map_filter_tiff16', '.tif', np.uint16, 2),

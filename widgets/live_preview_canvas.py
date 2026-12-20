@@ -81,6 +81,7 @@ class LivePreviewCanvas(QWidget):
         self._peek = "right" if pos.x() < self._split_line_x(self._image_rect()) else "left"
         if self._dragging_split:
             self._dragging_split = False
+        self._refresh_cursor(pos)
         self.update()
         return True
 
@@ -91,6 +92,7 @@ class LivePreviewCanvas(QWidget):
         if not self._peek:
             return False
         self._peek = ""
+        self._refresh_cursor()
         self.update()
         return True
 
@@ -107,6 +109,8 @@ class LivePreviewCanvas(QWidget):
     def set_source_pixmap(self, pixmap: Optional[QPixmap], *, left_label: str = "", right_label: str = "") -> None:
         self._source_pixmap = pixmap
         self._split_left_label, self._split_right_label = left_label or "", right_label or ""
+        if not self._can_peek():
+            self._peek = ""
         if self._split_compare:
             self.update()
 
@@ -128,6 +132,8 @@ class LivePreviewCanvas(QWidget):
                     self._zoom = max(0.1, min(12.0, self._zoom * (prev_size[0] / max(1, self._image_size[0]))))
         else:
             self._image_size = (0, 0)
+        if not self._can_peek():
+            self._peek = ""
         self.update()
 
     def has_image(self) -> bool:
@@ -176,8 +182,20 @@ class LivePreviewCanvas(QWidget):
     def _split_line_x(self, target: QRectF) -> float:
         return target.left() + self._split_pos * target.width()
 
+    def _refresh_cursor(self, pos: Optional[QPointF] = None) -> None:
+        if not self.has_image():
+            return
+        if self._dragging_split:
+            self.setCursor(Qt.CursorShape.SplitHCursor)
+        elif self._drag_origin is not None:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            if pos is None:
+                pos = QPointF(self.mapFromGlobal(QCursor.pos()))
+            self.setCursor(Qt.CursorShape.SplitHCursor if self._hits_split_divider(pos) else Qt.CursorShape.OpenHandCursor)
+
     def _hits_split_divider(self, pos: QPointF) -> bool:
-        if not (self._split_compare and self.has_image() and self._source_pixmap is not None):
+        if not (self._split_compare and not self._peek and self.has_image() and self._source_pixmap is not None):
             return False
         target = self._image_rect()
         return target.width() > 0 and target.height() > 0 and abs(pos.x() - self._split_line_x(target)) <= self._SPLIT_HIT_PX and (target.top() - 8.0) <= pos.y() <= (target.bottom() + 8.0)

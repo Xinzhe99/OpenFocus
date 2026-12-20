@@ -54,14 +54,6 @@ def _open_frame_3d(frame, should_cancel):
     with frame_region(resolve_frame(frame, should_cancel=should_cancel)) as image:
         yield image[..., None] if image.ndim == 2 else image
 
-@contextmanager
-def _open_frames_3d(frames, should_cancel):
-    """Borrow every frame of a stack at once (mapped regions stay file-backed)."""
-    with ExitStack() as stack:
-        images = [stack.enter_context(_open_frame_3d(frame, should_cancel)) for frame in frames]
-        yield images
-
-
 _NATIVE_VERIFY_UNAVAILABLE = object()
 
 

@@ -329,13 +329,12 @@ def tool_session(timeout=60.0, launch=False, allow_existing=False,
         import tempfile
 
         from PyQt6.QtCore import QSettings
-        from constants import app_display_version
         from utils.account_client import TokenStore
         from utils.settings_store import REPORTS_AUTO_SEND_KEY
         from utils.usage_analytics import ENABLED_KEY
 
         account = TokenStore(profile=account_profile).load()
-        if account is None:
+        if account is None and account_profile is not None:
             raise ControlError(
                 "confirm_required",
                 "Sign in to OpenFocus before using --launch. For a separate "
@@ -350,7 +349,6 @@ def tool_session(timeout=60.0, launch=False, allow_existing=False,
             ("rendering/use_gpu", False),
             ("rendering/ai_cpu_warning_dismissed", True),
             ("ui/experimental_features", True),
-            ("account/intro_version", app_display_version()),
             (REPORTS_AUTO_SEND_KEY, False),
             (ENABLED_KEY, False),
         ):
@@ -366,15 +364,17 @@ def tool_session(timeout=60.0, launch=False, allow_existing=False,
         env.pop("OPENFOCUS_LOG_DIR", None)
         socket_name = (f"/tmp/ofc-{root.name}" if os.name == "posix"
                        else f"OpenFocus-tool-control-{root.name}")
-        private_account = TokenStore(profile=root)
+        private_account = TokenStore(profile=root) if account is not None else None
         launched = False
         try:
             try:
-                private_account.save(account)
+                if private_account is not None:
+                    private_account.save(account)
                 discovery = launch_gui(socket_name, timeout=launch_timeout, env=env)
                 launched = True
             finally:
-                private_account.clear()
+                if private_account is not None:
+                    private_account.clear()
         except BaseException:
             if not launched:
                 shutil.rmtree(root)

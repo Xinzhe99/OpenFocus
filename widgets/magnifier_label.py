@@ -5,6 +5,7 @@ from PyQt6.QtGui import QColor, QContextMenuEvent, QFont, QImage, QPainter, QPen
 from PyQt6.QtWidgets import QApplication, QLabel
 
 from locales import trans
+from ui.styles import tokens
 from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 MAGNIFIER_MIN_SIZE = 64.0
@@ -1087,7 +1088,7 @@ class MagnifierLabel(QLabel):
                 painter.drawRect(rect)
         del_rect = handles["del"]
         if not del_rect.isEmpty():
-            painter.setBrush(QColor(232, 17, 35) if hovering == "del" else QColor(200, 50, 50))
+            painter.setBrush(QColor(tokens()["danger"]) if hovering == "del" else QColor(tokens()["danger"]).darker(115))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRect(del_rect)
             painter.setPen(QPen(Qt.GlobalColor.white, 2))
@@ -1183,7 +1184,7 @@ class MagnifierLabel(QLabel):
         if self._roi_mode:
             screen_roi = self._paint_roi_box(
                 painter, self._roi_rect, active=True, dim_alpha=150, hint_key="drag_roi_hint",
-                hint_size=12, hint_bold=False, border_pen=QPen(QColor(0, 120, 215), 2),
+                hint_size=12, hint_bold=False, border_pen=QPen(QColor(tokens()["accent"]), 2),
                 handle_pen=QPen(Qt.GlobalColor.black), hovering=self._hovering_handle,
             )
             if screen_roi is not None:
@@ -1198,22 +1199,21 @@ class MagnifierLabel(QLabel):
                 _paint_badge(painter, QRectF(screen_roi.center().x() - rw / 2, screen_roi.bottom() - ch - 2 if ry + ch > self.height() else ry, rw, ch), res_str, QColor(0, 0, 0, 180))
 
         if self._align_roi_mode or self._align_roi_rect is not None:
-            accent = QColor(0, 120, 215)
+            accent = QColor(tokens()["accent"])
             pen = QPen(accent, 2, Qt.PenStyle.DashLine)
             pen.setDashPattern([6, 4])
             screen_roi = self._paint_roi_box(
                 painter, self._align_roi_rect, active=self._align_roi_mode,
                 dim_alpha=100 if self._align_roi_rect is None else 80, hint_key="drag_align_area_hint",
                 hint_size=11, hint_bold=True, border_pen=pen, handle_pen=QPen(accent, 1.5),
-                hovering=self._align_hovering_handle, fill=QColor(0, 120, 215, 20),
+                hovering=self._align_hovering_handle, fill=QColor(accent.red(), accent.green(), accent.blue(), 20),
             )
             if screen_roi is not None:
                 painter.setFont(_make_font(9, bold=True))
                 fm = painter.fontMetrics()
                 badge_text = f"{trans.t('align_area_badge')} · {int(self._align_roi_rect.width())}×{int(self._align_roi_rect.height())}"
                 bw, bh = fm.horizontalAdvance(badge_text) + 14, fm.height() + 6
-                bx = max(2.0, min(screen_roi.left(), self.width() - bw - 2.0))
-                by = screen_roi.top() - bh - 3
+                bx, by = max(2.0, min(screen_roi.left(), self.width() - bw - 2.0)), screen_roi.top() - bh - 3
                 _paint_badge(
                     painter, QRectF(bx, screen_roi.top() + 3 if by < 2.0 else by, bw, bh),
                     badge_text, QColor(24, 24, 28, 215), border=QPen(accent, 1.5), radius=4.0,

@@ -10,7 +10,7 @@ import stat
 import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
-from constants import TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
+from constants import DEFAULT_THREAD_COUNT, TILE_BLOCK_MIN, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD
 from core.algorithms import (CROP_ONLY_ALIGNMENT, desktop_registration_parameters, fusion_algorithms,
                              get_fusion, get_registration, migrate_openfocus_parameters,
                              registration_algorithms, resolve_fusion_parameters)
@@ -45,7 +45,7 @@ _SIMPLE_SETTINGS = (
     ("stack_reverse_order", False, bool), ("sharpen_output", False, bool),
     ("sharpen_strength", DEFAULT_SHARPEN_STRENGTH, None), ("sensor_denoise", False, bool),
     ("exposure_match_rgb", False, bool), ("exposure_reference_index", None, None),
-    ("auto_defect_repair", False, bool), ("thread_count", 4, None),
+    ("auto_defect_repair", False, bool), ("thread_count", DEFAULT_THREAD_COUNT, None),
     ("tile_enabled", True, None), ("tile_block_size", TILE_BLOCK_SIZE, None),
     ("tile_overlap", TILE_OVERLAP, None), ("tile_threshold", TILE_THRESHOLD, None),
     ("reg_downscale_width", None, None), ("ai_batch_size", 2, None),
@@ -744,7 +744,7 @@ def _validate_project_body(path: str, state: Any, source_root: Optional[str],
         except (TypeError, ValueError, OverflowError):
             settings[key] = default
 
-    for key, default in (("thread_count", 4), ("tile_block_size", TILE_BLOCK_SIZE),
+    for key, default in (("thread_count", DEFAULT_THREAD_COUNT), ("tile_block_size", TILE_BLOCK_SIZE),
                          ("tile_overlap", TILE_OVERLAP), ("tile_threshold", TILE_THRESHOLD),
                          ("reg_downscale_width", 1024), ("ai_batch_size", 2), ("current_index", -1)):
         _num(key, int, default)

@@ -66,17 +66,6 @@ dependency revisions and build inputs from the publisher.
   builds retain the distribution metadata, including the original license and
   any bundled OpenCL loader notices.
 
-## Numba and llvmlite — optional CPU depth-filter compilation
-
-- **Upstream**: https://github.com/numba/numba and
-  https://github.com/numba/llvmlite
-- **Versions**: Numba 0.61.2 or later with its compatible llvmlite runtime.
-- **Copyright**: Numba (c) 2012, Anaconda, Inc.; llvmlite (c) 2014, Anaconda Inc.
-- **License**: BSD 2-Clause; used without modification to compile the Q12
-  integer recurrence on the CPU in source checkouts where Numba is
-  importable. Frozen builds exclude `numba` and `llvmlite` entirely and ship
-  the native C++ kernels instead.
-
 ## threadpoolctl — native thread limits
 
 - **Upstream**: https://github.com/joblib/threadpoolctl

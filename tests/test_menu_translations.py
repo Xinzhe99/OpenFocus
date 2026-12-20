@@ -115,6 +115,39 @@ def test_find_command_respects_menu_path_shortcuts_and_availability(qapp):
         assert calls == ['batch']
 
 
+def test_command_finder_prefers_first_enabled_match(qapp):
+    from PyQt6.QtGui import QAction
+    from PyQt6.QtWidgets import QMainWindow
+    from dialogs.command_finder import CommandFinder
+
+    window = QMainWindow()
+    menu = window.menuBar().addMenu("Test")
+    disabled_first = QAction("Alpha Disabled", window)
+    disabled_first.setEnabled(False)
+    enabled_second = QAction("Alpha Enabled", window)
+    enabled_second.setEnabled(True)
+    menu.addAction(disabled_first)
+    menu.addAction(enabled_second)
+    window.ui_objs = {
+        "action_find_command": QAction("Find", window),
+        "a1": disabled_first,
+        "a2": enabled_second,
+    }
+    finder = CommandFinder(window)
+    try:
+        finder.search.setText("alpha")
+        assert finder.results.currentItem().text(0) == "Alpha Enabled"
+        assert finder.run.isEnabled() is True
+        finder.search.setText("disabled")
+        assert finder.results.currentItem().text(0) == "Alpha Disabled"
+        assert finder.run.isEnabled() is False
+    finally:
+        finder.close()
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
 def test_required_translations_exist_in_every_language():
     required = (
         "menu_export_all", "usage_enabled", "usage_disclosure",

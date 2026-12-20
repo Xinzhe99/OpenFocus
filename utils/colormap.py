@@ -1,5 +1,4 @@
 """Pseudo-color LUTs for depth/index maps (256x3 uint8 BGR)."""
-import colorsys
 from typing import Dict, List, Sequence, Tuple
 
 import cv2
@@ -91,13 +90,3 @@ def lut_preview_bgr(lut: np.ndarray, width: int = 64, height: int = 12) -> np.nd
 def default_stops() -> List[Tuple[float, str]]:
     """Sensible default for a user's first custom scheme (blue->green->red)."""
     return [(0.0, "#0000D0"), (0.5, "#20C020"), (1.0, "#D00000")]
-
-
-def hsv_variant_stops(n: int = 5) -> List[Tuple[float, str]]:
-    """n evenly spaced HSV hues as stops — 'rainbow' style custom scheme."""
-    denom = max(1, n - 1)
-    stops = []
-    for i in range(n):
-        r, g, b = colorsys.hsv_to_rgb(i / denom, 0.85, 0.95)
-        stops.append((i / denom, f"#{round(r * 255):02X}{round(g * 255):02X}{round(b * 255):02X}"))
-    return stops

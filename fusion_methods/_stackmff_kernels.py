@@ -30,14 +30,6 @@ def _src_to_bgr_f32(band, *, is_rgb=False, is_u16=False, is_f32=False):
     return band.astype(np.float32)
 
 
-def _apply_gain_clamp(arr, gain, clamp_max):
-    if gain == 1.0:
-        return arr
-    scaled = arr * np.float32(gain)
-    zero, top = np.float32(0.0), np.float32(clamp_max)
-    return np.where(np.isnan(scaled), scaled, np.clip(scaled, zero, top))
-
-
 def _make_pack_rgb_to_bgr(name, *, is_u16=False, to_f32=True, indexed=False):
     native_name = 'of_smf_pack_rgb_indexed' if indexed else 'of_smf_pack_rgb_window'
     if indexed:
@@ -154,18 +146,6 @@ v1_update_nearest_u16_rows = _make_v1_nearest_rows('v1_update_nearest_u16_rows',
 v1_update_nearest_u8_rows = _make_v1_nearest_rows('v1_update_nearest_u8_rows')
 v1_update_nearest_rgb_u16_rows = _make_v1_nearest_rows('v1_update_nearest_rgb_u16_rows', is_rgb=True, is_u16=True)
 v1_update_nearest_rgb_u8_rows = _make_v1_nearest_rows('v1_update_nearest_rgb_u8_rows', is_rgb=True)
-
-
-def v1_update_nearest_f32(src_bgr, target, best, cb, cr, is_first):
-    v1_update_nearest_f32_rows(src_bgr, target, best, cb, cr, is_first, 0, target.shape[0])
-
-
-def v1_update_nearest_u16(src_bgr, target, best, cb, cr, is_first):
-    v1_update_nearest_u16_rows(src_bgr, target, best, cb, cr, is_first, 0, target.shape[0])
-
-
-def v1_update_nearest_u8(src_bgr, target, best, cb, cr, is_first):
-    v1_update_nearest_u8_rows(src_bgr, target, best, cb, cr, is_first, 0, target.shape[0])
 
 
 def v1_weighted_luma_rows(probs, planes, out_luma, y_start, y_stop):

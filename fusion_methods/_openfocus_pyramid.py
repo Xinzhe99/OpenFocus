@@ -646,20 +646,6 @@ def _merge_level(native, detail, weights, accumulator, best, winner, first, inde
             detail, weights, accumulator, best, first, a, b, winner, index, nf), cancel, width)
 
 
-def _merge_soft_level(native, detail, weights, accumulator, wsum, first, cancel):
-    height, width = weights.shape[:2]
-    if (native is not None and hasattr(native, 'of_pyr_merge_soft_f32')
-            and weights.strides[1] == 2 and wsum.strides[1] == 4):
-        d_nd, w_nd = _as_ndarray(detail), _as_ndarray(weights)
-        a_nd, ws_nd = _as_ndarray(accumulator), _as_ndarray(wsum)
-        first_b = bool(first)
-        _rows(height, lambda a, b: native.of_pyr_merge_soft_f32(
-            d_nd, w_nd, a_nd, ws_nd, first_b, int(a), int(b)), cancel, width)
-    else:
-        _rows(height, lambda a, b: _merge_soft_rows(
-            detail, weights, accumulator, wsum, first, a, b), cancel, width)
-
-
 def _compute_level_iir(detail_levels, parameter, weight_fn):
     out = []
     for (hl, wl), _ in detail_levels:

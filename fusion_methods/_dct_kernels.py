@@ -141,14 +141,6 @@ def block_variance_u8(gray, orig_h, orig_w, block_size, out_var):
     _np_block_variance_u8_band(gray, orig_h, orig_w, block_size, out_var, 0, out_var.shape[0], False)
 
 
-def block_variance_bgr_u8_band(src, orig_h, orig_w, block_size, out_var, by_start, by_stop):
-    native = _native.misc_kernel("of_block_variance_u8_band")
-    if native is not None:
-        native(src, orig_h, orig_w, block_size, out_var, by_start, by_stop, True)
-        return
-    _np_block_variance_u8_band(src, orig_h, orig_w, block_size, out_var, by_start, by_stop, True)
-
-
 def block_variance_bgr_u8(src, orig_h, orig_w, block_size, out_var):
     native = _native.misc_kernel("of_block_variance_u8_band")
     if native is not None:

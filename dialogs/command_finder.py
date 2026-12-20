@@ -1,5 +1,5 @@
 """Find desktop actions by their localized name or menu path."""
-from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtCore import QEvent, QItemSelectionModel, Qt
 from PyQt6.QtGui import QAction, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication, QDialog, QHeaderView, QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem,
@@ -84,13 +84,25 @@ class CommandFinder(QDialog):
 
     def _filter(self, text):
         terms = text.casefold().split()
-        first = None
+        first = first_enabled = None
         for item, action, keywords in self._rows:
             matches = action.isVisible() and all(term in keywords for term in terms)
             item.setHidden(not matches)
-            if matches and first is None:
-                first = item
-        self.results.setCurrentItem(first)
+            if matches:
+                if first is None:
+                    first = item
+                if first_enabled is None and action.isEnabled():
+                    first_enabled = item
+        target = first_enabled if first_enabled is not None else first
+        if target is None:
+            self.results.setCurrentItem(None)
+        elif target.isDisabled():
+            self.results.selectionModel().setCurrentIndex(
+                self.results.indexFromItem(target),
+                QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows,
+            )
+        else:
+            self.results.setCurrentItem(target)
         self.results.scrollToTop()
         self._selection_changed()
 

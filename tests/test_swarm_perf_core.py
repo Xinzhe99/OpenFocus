@@ -270,29 +270,6 @@ def test_openfocus_alignment_grid_4d_slice_parity():
     assert out_k[0] >= 0
 
 
-def test_mosaic_stitcher_grayscale_and_unicode_paths(tmp_path):
-    from core.mosaic_stitcher import GridSpec, MosaicStitcher
-
-    uni_dir = tmp_path / '测试_日本語_α'
-    uni_dir.mkdir()
-    rng = np.random.default_rng(7)
-    base = cv2.GaussianBlur(rng.integers(0, 255, (120, 160), dtype=np.uint8), (5, 5), 1.0)
-    paths = []
-    for idx, tile in enumerate([base[:, :100], base[:, 60:]]):
-        p = str(uni_dir / f'灰度_{idx}.png')
-        ok, buf = cv2.imencode('.png', tile)
-        assert ok
-        buf.tofile(p)
-        paths.append(p)
-
-    out_path = str(uni_dir / '拼接结果_α.png')
-    stitcher = MosaicStitcher(GridSpec(rows=1, cols=2, overlap_pct=25.0), paths)
-    canvas, placements = stitcher.run(output_path=out_path)
-    assert canvas.ndim == 3 and canvas.shape[2] == 3
-    assert len(placements) == 2
-    assert os.path.isfile(out_path)
-
-
 def test_stabilisation_unicode_paths_and_grayscale(tmp_path):
     from core.registration import _stabilisation_impl
 

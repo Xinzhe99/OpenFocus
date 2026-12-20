@@ -768,7 +768,11 @@ class _RetouchCanvas(QWidget):
         ox, oy = (frame.offset_x, frame.offset_y) if self.role == "source" else (0, 0)
         center = self.image_to_widget(draw_x - ox, draw_y - oy, ox, oy)
         diameter = max(2.0, self.dlg.doc.diameter * self.dlg.view.scale)
-        color = QColor(255, 255, 255, 235) if self.dlg.cursor_source_valid() else QColor(255, 88, 88, 240)
+        if self.dlg.cursor_source_valid():
+            color = QColor(255, 255, 255, 235)
+        else:
+            color = QColor(tokens()["danger"])
+            color.setAlpha(240)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         for pen in (_cosmetic_pen(QColor(0, 0, 0, 220), 3.4), _cosmetic_pen(color, 1.4)):

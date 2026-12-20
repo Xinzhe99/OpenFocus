@@ -130,10 +130,8 @@ before running `pytest`; the test workflow supplies it on Ubuntu runners. If
 the default Ubuntu mirror hostnames cannot be resolved, CI uses the kernel.org
 Ubuntu mirror with the Ubuntu archive signing key for the required packages.
 
-Frozen builds exclude the optional Numba/llvmlite JIT runtime: the CPU depth
-kernel runs the native C++ extension or plain NumPy instead. Keep
-`--additional-hooks-dir hooks` for the remaining collection hooks; the
-depth-kernel hook intentionally ships no compiler metadata. The packaged
+The CPU depth kernel runs the native C++ extension or plain NumPy. Keep
+`--additional-hooks-dir hooks` for the remaining collection hooks. The packaged
 smoke command executes OpenFocus B as well as the three neural checkpoints.
 
 TIFF LZW decoding requires `imagecodecs>=2024.9.22` alongside `tifffile`.

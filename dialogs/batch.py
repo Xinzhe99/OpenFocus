@@ -253,7 +253,6 @@ class BatchProcessingDialog(QDialog):
         self.split_method_combo.currentIndexChanged.connect(self.on_split_method_changed)
         split_row, _ = labeled_row(trans.t('batch_split_method'), self.split_method_combo)
         single_lay.addLayout(split_row)
-        self.adaptive_hint_label = batch_controls.label(trans.t('batch_adaptive_hint'), wrap=True, visible=False)
         self.param_row_widget = QWidget()
         param_lay = make_hbox(self.param_row_widget, margins=0)
         self.param_label = QLabel(trans.t('batch_images_per_stack'))
@@ -267,7 +266,7 @@ class BatchProcessingDialog(QDialog):
         self.preview_label = batch_controls.label(trans.t('batch_preview_default'), wrap=True)
         self._stack_import_status_label = batch_controls.label(visible=False)
         self.btn_add_single_folder = make_button(trans.t('batch_btn_select_split'), self.add_single_folder)
-        _add_all(single_lay, self.adaptive_hint_label, self.param_row_widget, self.preview_label, self._stack_import_status_label, self.btn_add_single_folder)
+        _add_all(single_lay, self.param_row_widget, self.preview_label, self._stack_import_status_label, self.btn_add_single_folder)
 
         self.ome_group, ome_lay = make_group(trans.t('batch_ome_sources'))
         self.ome_group.hide()
@@ -902,7 +901,6 @@ class BatchProcessingDialog(QDialog):
     def _sync_split_method_controls(self) -> None:
         method = self._current_split_method()
         self.param_row_widget.setVisible(method != 'adaptive')
-        self.adaptive_hint_label.hide()
         if method != self._last_split_method:
             if (spec := _SPLIT_PARAM_SPECS.get(method)) is not None:
                 lbl_key, dec, step, lo, hi, val, unit_key = spec

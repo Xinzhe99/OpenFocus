@@ -741,41 +741,6 @@ def test_secondary_dialog_text_tracks_global_font_during_theme_changes(qapp, the
         qapp.processEvents()
 
 
-def test_dustmap_preview_follows_the_theme(qapp, theme_environment):
-    from PyQt6.QtGui import QColor, QPalette
-    from PyQt6.QtWidgets import QWidget
-    from dialogs.dustmap import DustMapDialog
-    from ui.styles import get_theme_style, set_current_theme
-    from utils.design_tokens import palette
-
-    parent = QWidget()
-    try:
-        for theme in ("light", "dark"):
-            set_current_theme(theme)
-            qapp.setStyleSheet(get_theme_style(theme))
-            dialog = DustMapDialog(parent)
-            try:
-                dialog.show()
-                qapp.processEvents()
-                dialog.ensurePolished()
-                expected = QColor(palette(theme)["surfaceSunken"])
-                for label in (dialog.lbl_gain, dialog.lbl_before, dialog.lbl_after):
-                    assert label.text().strip()
-                    image = label.grab().toImage()
-                    actual = image.pixelColor(5, 5)
-                    assert all(abs(a - b) <= 1 for a, b in zip(actual.getRgb()[:3], expected.getRgb()[:3]))
-                    foreground = label.palette().color(QPalette.ColorRole.WindowText)
-                    assert foreground != actual
-            finally:
-                dialog.close()
-                dialog.deleteLater()
-                qapp.processEvents()
-    finally:
-        parent.close()
-        parent.deleteLater()
-        qapp.processEvents()
-
-
 def test_depth_surface_uses_the_new_theme_without_moving_camera(qapp, theme_environment):
     import numpy as np
     from PyQt6.QtGui import QColor

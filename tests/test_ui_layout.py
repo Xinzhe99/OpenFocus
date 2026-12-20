@@ -261,12 +261,10 @@ def test_no_input_widget_is_narrower_than_its_content(qapp):
     from ui.styles import build_stylesheet
 
     from dialogs.settings import DownsampleDialog
-    from dialogs.dustmap import DustMapDialog
 
     parent = QWidget()
     parent.setStyleSheet(build_stylesheet("dark"))
-    dialogs = [DownsampleDialog(parent, initial_scale=0.05, max_scale=1.0),
-               DustMapDialog(parent)]
+    dialogs = [DownsampleDialog(parent, initial_scale=0.05, max_scale=1.0)]
     try:
         for dlg in dialogs:
             dlg.show()

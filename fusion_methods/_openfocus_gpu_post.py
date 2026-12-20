@@ -1028,14 +1028,6 @@ class GpuPostChain(GpuBase):
                 self._release_buffer(buf)
 
 
-def ingest_means(frames, *, matrices=None, gains=None, interpolation='linear',
-                 should_cancel=None, chain=None):
-    """Warp/expose frames on the device and return their means."""
-    chain = chain if chain is not None else GpuPostChain()
-    return chain.run(frames, matrices=matrices, gains=gains, interpolation=interpolation,
-                     should_cancel=should_cancel)[0]
-
-
 def base_correction(fused, base=None, *, sigma=32.0, scale=8, sharpen_strength=None,
                     out_dtype=np.float32, should_cancel=None, chain=None):
     """GPU ``base_correct`` (+ optional sharpen/quantize) with one readback."""
