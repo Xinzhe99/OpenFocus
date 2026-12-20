@@ -183,6 +183,7 @@ class UnpackedRawSessions:
                 return False
             _key, (_raw, closer, _stamp, nbytes) = self._entries.popitem(last=True)
             self._bytes -= nbytes
+            self._out.discard(_key)
             self.released += 1
         closer.close()
         return True
@@ -192,6 +193,7 @@ class UnpackedRawSessions:
             self._closed = True
             entries = list(self._entries.values())
             self._entries.clear()
+            self._out.clear()
             self._bytes = 0
         for _raw, closer, _stamp, _nbytes in entries:
             closer.close()
@@ -345,9 +347,14 @@ def open_unpacked_raw(path: str, cfg, *, rawpy_module, keep_stamp=None,
             raw, taken_closer = taken
             closer.push(taken_closer)
         else:
+            from core.raw_develop import _check_develop_cancel
+            _check_develop_cancel(should_cancel)
             raw = closer.enter_context(rawpy_module.RawPy())
             try:
                 raw.open_file(path)
+                _check_develop_cancel(should_cancel)
+            except InterruptedError:
+                raise
             except Exception:  # noqa: BLE001 - the shared opener reports or converts it
                 raw = None
         if raw is not None:

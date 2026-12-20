@@ -1009,7 +1009,7 @@ def test_openfocus_b_band_only_upload_copies_active_rows():
     assert allocs[-1][1] == 7 * 8 * 2
 
 
-def test_openfocus_b_band_uploader_uses_full_frame_capacity(monkeypatch):
+def test_openfocus_b_band_uploader_uses_band_capacity(monkeypatch):
     from types import SimpleNamespace
     from fusion_methods import _openfocus_gpu
 
@@ -1074,7 +1074,7 @@ def test_openfocus_b_band_uploader_uses_full_frame_capacity(monkeypatch):
 
     frame = np.zeros((12, 8, 3), np.uint8)
     gpu.resident_frame_band(frame, 1, 4, 256, (3, 7))
-    assert capacities == [12 * 8 * 3]
+    assert capacities == [4 * 8 * 3]
     assert uploads == [(4 * 8 * 3, (4, 8, 3))]
     assert gpu._merge_slot_hosts[0][0].shape == (4, 8, 3)
 

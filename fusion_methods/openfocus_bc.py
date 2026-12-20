@@ -687,6 +687,11 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
                     and img_resize is None and source.dtype in (np.uint8, np.uint16)):
                 y0, y1 = spans[index]
                 if 0 < y1 - y0 < shape[0] * 0.85:
+                    if _band_frame_resolvable(source):
+                        pixels = source_frames.resolve_region(source, 0, y0, shape[1], y1 - y0,
+                                                              should_cancel=cancelled)
+                        if pixels is not None and pixels.shape[:2] == (y1 - y0, shape[1]):
+                            return pixels, 256 if pixels.dtype == np.uint8 else 1, (y0, y1)
                     pixels = source_frames.resolve_frame(source, should_cancel=cancelled)
                     if pixels.shape == shape:
                         sub = pixels[y0:y1]

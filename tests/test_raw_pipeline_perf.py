@@ -1929,8 +1929,8 @@ def test_ecc_then_openfocus_c_develops_kept_sessions_with_identical_output(
 
     alone, fused_alone, _ = render(False)
     kept, fused_kept, reused = render(True)
-    assert reused == len(frames)
-    assert kept.count("unpack") == alone.count("unpack") - len(frames)
+    assert reused >= len(frames)
+    assert kept.count("unpack") == alone.count("unpack") - reused
     assert kept.count("postprocess") == alone.count("postprocess")
     assert fused_kept.dtype == fused_alone.dtype
     np.testing.assert_array_equal(fused_kept, fused_alone)

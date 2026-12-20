@@ -632,15 +632,15 @@ class Merge:
                 if not 0 <= y0 < y1 <= height: raise ValueError(f'openfocus B band {band!r} out of bounds for height {height}')
                 if frame.shape[0] == height: frame = frame[y0:y1]
                 elif frame.shape[0] != y1 - y0: raise ValueError(f'openfocus B band {band!r} does not match frame height {frame.shape[0]}')
+                if frame.shape[1] != width or (1 if frame.ndim == 2 else frame.shape[2]) != (1 if len(self._merge_shape) == 2 else self._merge_shape[2]): raise ValueError(f'openfocus B frame {tuple(frame.shape)} does not match merge shape {tuple(self._merge_shape)}')
                 band = (y0, y1)
             image, bgr_rev = _prepare_gpu_upload(frame, np.uint8 if is_u8 else np.uint16)
-            channels = 1 if image.ndim == 2 else image.shape[2]; full_upload_bytes = height * width * channels * image.dtype.itemsize
+            channels = 1 if image.ndim == 2 else image.shape[2]; upload_bytes = image.nbytes
             kern_table = (('merge_u8_u16_kernel', 'merge_u16_u16_kernel', 'merge_u8_u16_bgr_rev_kernel', 'merge_u16_u16_bgr_rev_kernel')
                           if self._merge_u16_depth else
                           ('merge_u8_i64_kernel', 'kernel', 'merge_u8_i64_bgr_rev_kernel', 'kernel_bgr_rev'))
             kern = getattr(self, kern_table[(2 if bgr_rev else 0) + (0 if is_u8 else 1)])
-            ping_pong = bool(getattr(self, '_merge_ping_pong', False))
-            slot = self._merge_slot if ping_pong else 0
+            ping_pong = bool(getattr(self, '_merge_ping_pong', False)); slot = self._merge_slot if ping_pong else 0
             prev_ev, uploader = None, getattr(self, '_merge_uploader', None)
             if ping_pong:
                 self._merge_slot ^= 1
@@ -661,9 +661,9 @@ class Merge:
                 src_buf = cl.Buffer(self.context, cl.mem_flags.READ_ONLY, max(1, image.nbytes))
                 setattr(self, src_attr, src_buf)
                 setattr(self, bytes_attr, image.nbytes)
-            if ping_pong and (uploader is None or getattr(self, '_merge_uploader_bytes', 0) < full_upload_bytes):
-                if uploader is not None: uploader.close()
-                uploader = self._merge_uploader = _PinnedUploader(cl, self.context, self.queue, getattr(self, 'transfer_queue', None), 2, full_upload_bytes); self._merge_uploader_bytes = full_upload_bytes
+            if ping_pong and (uploader is None or getattr(self, '_merge_uploader_bytes', 0) < upload_bytes):
+                if uploader is not None: self._flush_merge_slots(); uploader.close(); self._merge_uploader = None; self._merge_uploader_bytes = 0
+                uploader = self._merge_uploader = _PinnedUploader(cl, self.context, self.queue, getattr(self, 'transfer_queue', None), 2, upload_bytes); self._merge_uploader_bytes = upload_bytes
             self._merge_needs_drain = True
             if uploader is not None:
                 upload = uploader.upload(slot, src_buf, image, wait_for=_event_wait_list(prev_ev))
