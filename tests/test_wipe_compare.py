@@ -346,6 +346,7 @@ def test_wipe_remembers_the_divider_and_steps_only_while_focused(qapp, tmp_path,
         QTest.keyClick(reopened, Qt.Key.Key_Right)
         assert reopened._divider_x() == pytest.approx(588.0)
         QTest.mouseDClick(reopened, Qt.MouseButton.LeftButton, pos=QPoint(300, 120))
+        QTest.mouseRelease(reopened, Qt.MouseButton.LeftButton, pos=QPoint(300, 120))
         assert reopened._divider_x() == 300
         settings.sync()
         assert float(settings.value('ui/wipe_divider_ratio')) == 0.5

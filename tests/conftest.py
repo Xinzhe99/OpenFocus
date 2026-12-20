@@ -112,6 +112,26 @@ def laplacian_sharpness(bgr_img):
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
 
 
+@pytest.fixture(autouse=True)
+def _flush_deferred_qt_deletes(request):
+    """Delete widgets a GUI test closed or scheduled for deletion before the next test runs.
+
+    A dialog left pending deletion survives the test's own stylesheet changes and
+    is destroyed inside a later test's event processing; Qt then crashes in the
+    next QApplication.setStyleSheet/setPalette (seen in main.py
+    _apply_application_appearance).
+    """
+    yield
+    if "qapp" not in request.fixturenames:
+        return
+    import gc as _gc
+    from PyQt6.QtCore import QEvent
+    from PyQt6.QtWidgets import QApplication
+    if QApplication.instance() is not None:
+        _gc.collect()
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+
 @pytest.fixture(scope="session")
 def qapp(request):
     """Session-lifetime QApplication.
