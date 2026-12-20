@@ -919,6 +919,9 @@ def _decode_raw_proxy(
                         if orientation != 1:
                             rgb = _apply_orientation_value(rgb, orientation)
                         _check_cancel(should_cancel)
+                        # Only the sensor was read, so a later full develop of this
+                        # file may start from this session instead of unpacking again.
+                        retain()
                         return rgb
             even_2x2 = (is_cfa and int(sizes.width) % 2 == 0 and int(sizes.height) % 2 == 0
                         and int(raw.num_colors) == 3)
