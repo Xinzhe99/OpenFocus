@@ -31,6 +31,7 @@ class TiffRingPlan:
 class RingConcurrency(NamedTuple):
     num_slots: int
     producer_workers: int
+    warp_threads: int
     fuse_threads: int
 
 
@@ -229,18 +230,25 @@ def _ram_budget_bytes():
 
 
 def choose_ring_concurrency(n_threads, num_frames, frame_bytes):
-    """Bounded ring slots, producer workers and fuse threads under RAM pressure."""
+    """Bounded ring slots and split producer/consumer threads for full overlap."""
     n_threads = max(1, int(n_threads or 1))
     num_frames = max(1, int(num_frames or 1))
     frame_bytes = max(1, int(frame_bytes or 1))
-    producer = min(4, max(1, n_threads // 2), num_frames)
-    slots = 3 if (n_threads >= 4 and num_frames >= 3) else 2
-    budget = _ram_budget_bytes()
-    if budget:
-        allowance = max(3 * frame_bytes, budget // 4)
-        while producer > 1 and (slots + producer) * frame_bytes > allowance:
-            producer -= 1
-        while slots > 2 and (slots + producer) * frame_bytes > allowance:
-            slots -= 1
-    fuse_threads = max(1, n_threads - producer) if n_threads > 1 else 1
-    return RingConcurrency(num_slots=slots, producer_workers=producer, fuse_threads=fuse_threads)
+    if frame_bytes >= 32 * 1024 * 1024 or n_threads >= 4:
+        # One producer and two ring slots keep buffer RAM at 3 x frame_bytes while
+        # the producer's row-parallel warp overlaps the consumer's fusion threads.
+        producer = 1
+        slots = 2
+        warp_threads = max(1, n_threads // 2)
+        fuse_threads = max(1, n_threads - warp_threads)
+    else:
+        producer = min(4, max(1, n_threads // 2), num_frames)
+        slots = 2
+        warp_threads = 1
+        fuse_threads = max(1, n_threads - producer) if n_threads > 1 else 1
+    return RingConcurrency(
+        num_slots=slots,
+        producer_workers=producer,
+        warp_threads=warp_threads,
+        fuse_threads=fuse_threads,
+    )

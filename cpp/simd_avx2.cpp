@@ -6697,7 +6697,7 @@ inline __m256 lanczos_row_sums(__m256* p) {
     return a;
 }
 
-template <bool HasGain>
+template <bool HasGain, bool NormalizeGain>
 inline __m256i lanczos_finish8(__m256* q, float gain) {
     lanczos_transpose8(q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
     __m256 sum = _mm256_add_ps(_mm256_setzero_ps(), q[0]);
@@ -6705,17 +6705,36 @@ inline __m256i lanczos_finish8(__m256* q, float gain) {
     __m256i v = _mm256_cvtps_epi32(sum);
     v = _mm256_min_epi32(_mm256_max_epi32(v, _mm256_setzero_si256()), _mm256_set1_epi32(65535));
     if constexpr (HasGain) {
-        __m256 f = _mm256_mul_ps(_mm256_cvtepi32_ps(v), _mm256_set1_ps(gain));
-        f = _mm256_min_ps(_mm256_max_ps(f, _mm256_setzero_ps()), _mm256_set1_ps(65535.0f));
-        v = _mm256_cvtps_epi32(f);
-        v = _mm256_min_epi32(_mm256_max_epi32(v, _mm256_setzero_si256()), _mm256_set1_epi32(65535));
+        if constexpr (NormalizeGain) {
+            const __m256 zero = _mm256_setzero_ps();
+            const __m256 v255 = _mm256_set1_ps(255.0f);
+            const __m256 kTo255 = _mm256_set1_ps(static_cast<float>(255.0 / 65535.0));
+            const __m256 kTo65535 = _mm256_set1_ps(static_cast<float>(65535.0 / 255.0));
+            const __m256 norm = _mm256_mul_ps(_mm256_cvtepi32_ps(v), kTo255);
+            const __m256 adj = _mm256_min_ps(
+                _mm256_max_ps(_mm256_mul_ps(norm, _mm256_set1_ps(gain)), zero), v255);
+            const __m256 out = _mm256_min_ps(
+                _mm256_max_ps(
+                    _mm256_round_ps(_mm256_mul_ps(adj, kTo65535),
+                                    _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC),
+                    zero),
+                _mm256_set1_ps(65535.0f));
+            v = _mm256_min_epi32(_mm256_max_epi32(_mm256_cvtps_epi32(out),
+                                                  _mm256_setzero_si256()),
+                                 _mm256_set1_epi32(65535));
+        } else {
+            __m256 f = _mm256_mul_ps(_mm256_cvtepi32_ps(v), _mm256_set1_ps(gain));
+            f = _mm256_min_ps(_mm256_max_ps(f, _mm256_setzero_ps()), _mm256_set1_ps(65535.0f));
+            v = _mm256_cvtps_epi32(f);
+            v = _mm256_min_epi32(_mm256_max_epi32(v, _mm256_setzero_si256()), _mm256_set1_epi32(65535));
+        }
     }
     return v;
 }
 
 }
 
-template <bool HasGain>
+template <bool HasGain, bool NormalizeGain>
 void lanczos4_interior_c3_u16_impl(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                    const uint16_t* phase, const float* wtab, const int* idx, int n,
                                    uint16_t* out, const float* gain) {
@@ -6750,9 +6769,9 @@ void lanczos4_interior_c3_u16_impl(const uint16_t* src, int64_t sstep, const int
             q2[j] = lanczos_row_sums(p2);
         }
         alignas(32) int32_t v0[8], v1[8], v2[8];
-        _mm256_store_si256(reinterpret_cast<__m256i*>(v0), lanczos_finish8<HasGain>(q0, g0));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(v1), lanczos_finish8<HasGain>(q1, g1));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(v2), lanczos_finish8<HasGain>(q2, g2));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v0), lanczos_finish8<HasGain, NormalizeGain>(q0, g0));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v1), lanczos_finish8<HasGain, NormalizeGain>(q1, g1));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v2), lanczos_finish8<HasGain, NormalizeGain>(q2, g2));
         for (int j = 0; j < m; ++j) {
             uint16_t* d = out + static_cast<int64_t>(idx[i0 + j]) * 3;
             d[0] = static_cast<uint16_t>(v0[j]);
@@ -6764,11 +6783,15 @@ void lanczos4_interior_c3_u16_impl(const uint16_t* src, int64_t sstep, const int
 
 void lanczos4_interior_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                    const uint16_t* phase, const float* wtab, const int* idx, int n,
-                                   uint16_t* out, const float* gain) {
+                                   uint16_t* out, const float* gain, bool normalize_gain) {
     if (gain) {
-        lanczos4_interior_c3_u16_impl<true>(src, sstep, xy, phase, wtab, idx, n, out, gain);
+        if (normalize_gain) {
+            lanczos4_interior_c3_u16_impl<true, true>(src, sstep, xy, phase, wtab, idx, n, out, gain);
+        } else {
+            lanczos4_interior_c3_u16_impl<true, false>(src, sstep, xy, phase, wtab, idx, n, out, gain);
+        }
     } else {
-        lanczos4_interior_c3_u16_impl<false>(src, sstep, xy, phase, wtab, idx, n, out, nullptr);
+        lanczos4_interior_c3_u16_impl<false, false>(src, sstep, xy, phase, wtab, idx, n, out, nullptr);
     }
 }
 
@@ -6908,7 +6931,7 @@ void lanczos4_block_positions_avx2(const double* m, int64_t x, int64_t y, int bw
     }
 }
 
-template <bool HasGain>
+template <bool HasGain, bool NormalizeGain>
 bool lanczos4_strips_c3_u16_impl(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                  const uint16_t* phase, const float* wtab_t, const int* idx, int n,
                                  uint16_t* out, const float* gain) {
@@ -6964,9 +6987,9 @@ bool lanczos4_strips_c3_u16_impl(const uint16_t* src, int64_t sstep, const int16
             q2[j] = lanczos_strip_row_sums(strip[b][2] + off, wt);
         }
         alignas(32) int32_t v0[8], v1[8], v2[8];
-        _mm256_store_si256(reinterpret_cast<__m256i*>(v0), lanczos_finish8<HasGain>(q0, g0));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(v1), lanczos_finish8<HasGain>(q1, g1));
-        _mm256_store_si256(reinterpret_cast<__m256i*>(v2), lanczos_finish8<HasGain>(q2, g2));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v0), lanczos_finish8<HasGain, NormalizeGain>(q0, g0));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v1), lanczos_finish8<HasGain, NormalizeGain>(q1, g1));
+        _mm256_store_si256(reinterpret_cast<__m256i*>(v2), lanczos_finish8<HasGain, NormalizeGain>(q2, g2));
         for (int j = 0; j < m; ++j) {
             uint16_t* d = out + static_cast<int64_t>(idx[i0 + j]) * 3;
             d[0] = static_cast<uint16_t>(v0[j]);
@@ -6979,11 +7002,14 @@ bool lanczos4_strips_c3_u16_impl(const uint16_t* src, int64_t sstep, const int16
 
 bool lanczos4_strips_c3_u16_avx2(const uint16_t* src, int64_t sstep, const int16_t* xy,
                                  const uint16_t* phase, const float* wtab_t, const int* idx, int n,
-                                 uint16_t* out, const float* gain) {
+                                 uint16_t* out, const float* gain, bool normalize_gain) {
     if (gain) {
-        return lanczos4_strips_c3_u16_impl<true>(src, sstep, xy, phase, wtab_t, idx, n, out, gain);
+        if (normalize_gain) {
+            return lanczos4_strips_c3_u16_impl<true, true>(src, sstep, xy, phase, wtab_t, idx, n, out, gain);
+        }
+        return lanczos4_strips_c3_u16_impl<true, false>(src, sstep, xy, phase, wtab_t, idx, n, out, gain);
     }
-    return lanczos4_strips_c3_u16_impl<false>(src, sstep, xy, phase, wtab_t, idx, n, out, nullptr);
+    return lanczos4_strips_c3_u16_impl<false, false>(src, sstep, xy, phase, wtab_t, idx, n, out, nullptr);
 }
 
 #else
@@ -7064,10 +7090,10 @@ void tile_accumulate_3c_row_avx2(const void*, int, const float*, float*, float*,
 void ecc_prepare_level_row_avx2(const float*, const float*, const float*, int, int, double, double, double, double, double, int, bool, bool, float*, float*, float*, double&, double*, double*, double*) {}
 void ecc_ic_pass_all_in_row_p6_avx2(const float*, int, int, const float*, const float*, const float*, int, double, double, double, double, double, double, double, double&, double&, double&, double*) {}
 void ecc_ic_pass_all_in_row_p8_avx2(const float*, int, int, const float*, const float*, const float*, int, double, double, double, double, double, double, double, double, double, double&, double&, double&, double*) {}
-void lanczos4_interior_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*, const float*) {}
+void lanczos4_interior_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*, const float*, bool) {}
 void lanczos4_interior_c3_u8_avx2(const uint8_t*, int64_t, const int16_t*, const uint16_t*, const int16_t*, const int*, int, uint8_t*, const float*) {}
 void lanczos4_block_positions_avx2(const double*, int64_t, int64_t, int, int16_t*, uint16_t*) {}
-bool lanczos4_strips_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*, const float*) { return false; }
+bool lanczos4_strips_c3_u16_avx2(const uint16_t*, int64_t, const int16_t*, const uint16_t*, const float*, const int*, int, uint16_t*, const float*, bool) { return false; }
 
 #endif
 

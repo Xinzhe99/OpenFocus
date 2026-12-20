@@ -831,7 +831,8 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                     num_slots=conf.num_slots, producer_workers=conf.producer_workers,
                     fuse_threads=conf.fuse_threads, allow_simd=True, cancel_at=-1,
                     winner=_as_ndarray(winner_ring), q0=q0, t0=t0, fc0=fc0,
-                    gain_normalize_flags=list(ring_plan.normalize_gains))
+                    gain_normalize_flags=list(ring_plan.normalize_gains),
+                    warp_threads=conf.warp_threads)
                 cancel()
                 if progress_callback is not None:
                     progress_callback(total, total)

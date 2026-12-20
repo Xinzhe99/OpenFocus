@@ -164,10 +164,20 @@ inline PersistentThreadPool& global_thread_pool() {
     return *pool;
 }
 
+// Producers warp frames while the consumer fuses the previous frame. A
+// separate persistent pool keeps those two jobs truly concurrent: the main
+// pool serializes one dispatched job at a time, whereas producer-side
+// parallel_for must overlap with parallel_bands jobs on the consumer thread.
+inline PersistentThreadPool& producer_thread_pool() {
+    static PersistentThreadPool* pool = new PersistentThreadPool();
+    return *pool;
+}
+
 }
 
 inline void shutdown_thread_pool() {
     detail::global_thread_pool().shutdown();
+    detail::producer_thread_pool().shutdown();
 }
 
 template <typename Fn>
@@ -235,6 +245,63 @@ inline void parallel_bands(
         std::rethrow_exception(first_error);
     }
     check_cancel();
+}
+
+// Re-entrant row/chunk parallelizer for producer-side work (TIFF channel
+// swaps and Lanczos row bands). It runs on the dedicated producer pool so it
+// never contends with a consumer parallel_bands job on the global pool. Calls
+// made from inside a pool worker fall back to serial execution.
+template <typename Fn>
+inline void parallel_for(
+    int64_t total,
+    int64_t band,
+    int num_threads,
+    Fn&& fn
+) {
+    if (total <= 0) {
+        return;
+    }
+    const int64_t step = std::max<int64_t>(1, band);
+    const int64_t num_tasks = (total + step - 1) / step;
+    const int workers = detail::g_in_pool_worker ? 1 : clamp_threads(num_threads, num_tasks);
+
+    if (workers <= 1) {
+        for (int64_t start = 0; start < total; start += step) {
+            fn(start, std::min<int64_t>(total, start + step));
+        }
+        return;
+    }
+
+    std::atomic<int64_t> next_task{0};
+    std::atomic<bool> failed{false};
+    std::exception_ptr first_error = nullptr;
+    std::mutex err_mutex;
+
+    auto worker_loop = [&]() noexcept {
+        try {
+            while (!failed.load(std::memory_order_relaxed)) {
+                const int64_t task_idx = next_task.fetch_add(1, std::memory_order_relaxed);
+                if (task_idx >= num_tasks) {
+                    break;
+                }
+                const int64_t start = task_idx * step;
+                const int64_t stop = std::min<int64_t>(total, start + step);
+                fn(start, stop);
+            }
+        } catch (...) {
+            failed.store(true, std::memory_order_relaxed);
+            std::lock_guard<std::mutex> lock(err_mutex);
+            if (!first_error) {
+                first_error = std::current_exception();
+            }
+        }
+    };
+
+    detail::producer_thread_pool().run(workers, worker_loop);
+
+    if (first_error) {
+        std::rethrow_exception(first_error);
+    }
 }
 
 template <typename Fn>

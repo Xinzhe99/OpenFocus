@@ -172,8 +172,7 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
     const float* gain = (exposure_gain && !(exposure_gain[0] == 1.0f && exposure_gain[1] == 1.0f
                                             && exposure_gain[2] == 1.0f))
                         ? exposure_gain : nullptr;
-    const bool simd = allow_simd && cn == 3 && simd::use_avx2()
-                      && !(std::is_same_v<Pixel, uint16_t> && gain != nullptr && normalize_u16_gain);
+    const bool simd = allow_simd && cn == 3 && simd::use_avx2();
     const float* wtab_t_data = nullptr;
     if constexpr (std::is_same_v<Pixel, uint16_t>) {
         if (simd) {
@@ -225,9 +224,9 @@ void warp_rows(const ArrayView& src, const ArrayView& dst, const double* minv, c
                 simd::lanczos4_interior_c3_u8_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3,
                                                    gain);
             } else if (!simd::lanczos4_strips_c3_u16_avx2(s, sstep, xy, phase, wtab_t_data, interior, n,
-                                                         out_row + x * 3, gain)) {
+                                                         out_row + x * 3, gain, normalize_u16_gain)) {
                 simd::lanczos4_interior_c3_u16_avx2(s, sstep, xy, phase, wtab, interior, n, out_row + x * 3,
-                                                   gain);
+                                                   gain, normalize_u16_gain);
             }
         }
     }

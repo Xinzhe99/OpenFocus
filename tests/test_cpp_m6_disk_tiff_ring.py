@@ -565,3 +565,73 @@ def test_ring_fast_path_falls_back_for_ndarray_non_tiff_hook_and_preview(
     assert the_plan is not None
     missing.unlink()
     assert ring_mod.extract_tiff_ring_plan(missing_source, missing_source[0].shape) is None
+
+
+@pytest.mark.parametrize("algorithm", ["c", "a"])
+def test_tiff_ring_multithreaded_warp_and_fuse_stress_bit_exact(tmp_path, algorithm):
+    mod = _require_native()
+    src_h, src_w = 520, 512
+    out_h, out_w = 500, 490
+    rng = np.random.default_rng(20261251 if algorithm == "c" else 20261252)
+    frames = rng.integers(0, 65536, (2, src_h, src_w, 3), dtype=np.uint16)
+    paths, offsets, counts, big_flags, swap_flags = [], [], [], [], []
+    for index, image in enumerate(frames):
+        path = tmp_path / f"mt_{algorithm}_{index}.tif"
+        tifffile.imwrite(
+            str(path), image, photometric="rgb", byteorder=">",
+            compression=None, metadata=None,
+        )
+        with tifffile.TiffFile(str(path)) as tif:
+            page = tif.pages[0]
+            paths.append(str(path))
+            offsets.append(int(page.dataoffsets[0]))
+            counts.append(int(page.databytecounts[0]))
+            big_flags.append(tif.byteorder == ">")
+            swap_flags.append(True)
+    matrices = np.stack([AFFINE_M, PERSPECTIVE_M])
+    minvs = []
+    for matrix in matrices:
+        minv = lw._inverse(matrix, cv2.INTER_LANCZOS4)
+        assert minv is not None
+        minvs.append(minv.reshape(3, 3))
+    matrix_array = np.stack(minvs, dtype=np.float64)
+    gains = np.asarray(RGB_GAINS[:2], dtype=np.float32)
+    itemsize = np.dtype(np.uint16).itemsize
+    frame_bytes = src_h * src_w * 3 * itemsize
+    slot_bytes = out_h * out_w * 3 * itemsize
+    assert frame_bytes >= 1 << 20 and out_h >= 64
+
+    def run(output, warp_threads, fuse_threads):
+        if algorithm == "c":
+            return mod.of_fuse_openfocus_c_tiff_ring(
+                paths, offsets, counts, big_flags, swap_flags,
+                src_h, src_w, itemsize, matrix_array, gains,
+                lw.weight_table(np.uint16), output, out_h, out_w, 2.4,
+                num_slots=2, producer_workers=1, warp_threads=warp_threads,
+                fuse_threads=fuse_threads, allow_simd=True, cancel_at=-1,
+            )
+        return mod.of_fuse_openfocus_a_tiff_ring(
+            paths, offsets, counts, big_flags, swap_flags,
+            src_h, src_w, itemsize, matrix_array, gains,
+            lw.weight_table(np.uint16), output, out_h, out_w, 4, 2.4,
+            num_slots=2, producer_workers=1, warp_threads=warp_threads,
+            fuse_threads=fuse_threads, allow_simd=True, cancel_at=-1,
+        )
+
+    baseline = np.empty((out_h, out_w, 3), dtype=np.float32)
+    summary = run(baseline, 1, 1)
+    assert summary["consumed"] == len(frames)
+    assert summary["order_ok"] is True and summary["checksum_ok"] is True
+    assert summary["cancelled"] is False
+    assert summary["allocated_bytes"] == 2 * slot_bytes + frame_bytes
+    for _ in range(5):
+        output = np.empty((out_h, out_w, 3), dtype=np.float32)
+        summary = run(output, 4, 4)
+        assert summary["consumed"] == len(frames)
+        assert summary["order_ok"] is True and summary["checksum_ok"] is True
+        assert summary["cancelled"] is False
+        assert summary["allocated_bytes"] == 2 * slot_bytes + frame_bytes
+        np.testing.assert_array_equal(
+            np.ascontiguousarray(output).view(np.uint8),
+            np.ascontiguousarray(baseline).view(np.uint8),
+        )

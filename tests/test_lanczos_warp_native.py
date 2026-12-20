@@ -370,3 +370,49 @@ def test_binding_rejects_misaligned_arrays(which):
 def test_declines_rows_shorter_than_one_row():
     src = np.zeros((120, 1, 3), np.uint16).transpose(1, 0, 2)  # shape (1, 120, 3), strides (6, 6, 2)
     assert lw.warp(src, MATRICES['near'], (120, 1), cv2.INTER_LANCZOS4) is None
+
+
+NORMALIZED_GAINS = (
+    pytest.param((0.35, 0.35, 0.35), id='darken'),
+    pytest.param((2.5, 2.5, 2.5), id='brighten'),
+    pytest.param((12.0, 1.0, 12.0), id='saturate'),
+    pytest.param((0.4, 0.7, 1.9), id='mixed-rgb'),
+)
+
+
+@native
+@pytest.mark.skipif(not _avx2(), reason='the native path is enabled only with AVX2')
+@pytest.mark.parametrize('gain', NORMALIZED_GAINS)
+def test_normalized_u16_exposure_gain_simd_matches_scalar_bit_exact(tmp_path, gain):
+    import tifffile
+    from core import _native
+
+    mod = _native.load_native()
+    rng = np.random.default_rng(zlib.crc32(repr(gain).encode()))
+    src = rng.integers(0, 65536, (97, 83, 3), dtype=np.uint16)
+    path = tmp_path / 'normalized_gain.tif'
+    tifffile.imwrite(str(path), src, photometric='rgb', compression=None, metadata=None)
+    with tifffile.TiffFile(str(path)) as tif:
+        page = tif.pages[0]
+        offset = int(page.dataoffsets[0])
+        count = int(page.databytecounts[0])
+        big = tif.byteorder == '>'
+    minv = lw._inverse(FUSED_MATRICES['affine'], cv2.INTER_LANCZOS4)
+    assert minv is not None
+    out_h, out_w = 101, 96
+    gains = np.asarray(gain, dtype=np.float32).reshape(1, 3)
+    outputs = {}
+    for allow_simd in (True, False):
+        output = np.empty((out_h, out_w, 3), dtype=np.float32)
+        summary = mod.of_fuse_openfocus_c_tiff_ring(
+            [str(path)], [offset], [count], [big], [False],
+            97, 83, 2, minv.reshape(1, 3, 3), gains,
+            lw.weight_table(np.uint16), output, out_h, out_w, 2.4,
+            num_slots=2, producer_workers=1, fuse_threads=1,
+            allow_simd=allow_simd, cancel_at=-1,
+            gain_normalize_flags=[True], warp_threads=1,
+        )
+        assert summary['consumed'] == 1 and not summary['cancelled']
+        assert summary['order_ok'] and summary['checksum_ok']
+        outputs[allow_simd] = output
+    np.testing.assert_array_equal(outputs[True], outputs[False])

@@ -280,7 +280,8 @@ OpenFocusCRingSummary of_fuse_openfocus_c_tiff_ring_cpp(
     int64_t cancel_at,
     int64_t q0_override = -1,
     int64_t t0_override = -1,
-    int64_t fc0_override = -1
+    int64_t fc0_override = -1,
+    int warp_threads = 1
 );
 
 }
