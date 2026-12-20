@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -488,12 +489,65 @@ RingWarpGainSummary of_ring_warp_gain_reduce_cpp(
     };
 }
 
+void apply_exposure_gain_inplace(
+    uint8_t* dst,
+    size_t pixels,
+    int itemsize,
+    const float* gains,
+    bool normalize_gain,
+    int warp_threads
+) {
+    const int threads = warp_threads > 0 ? warp_threads : 1;
+    const size_t expected_bytes = pixels * 3u * static_cast<size_t>(itemsize);
+    const bool parallel = threads > 1 && expected_bytes >= (static_cast<size_t>(1) << 20);
+    auto run_chunks = [&](int64_t total, auto&& chunk) {
+        if (!parallel) {
+            chunk(0, total);
+            return;
+        }
+        const int64_t slices = static_cast<int64_t>(threads) * 4;
+        const int64_t band = std::max<int64_t>(1, (total + slices - 1) / slices);
+        openfocus::parallel_for(total, band, threads, chunk);
+    };
+    if (itemsize == 1) {
+        run_chunks(static_cast<int64_t>(pixels), [&](int64_t begin, int64_t end) {
+            for (size_t i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
+                uint8_t* p = dst + i * 3u;
+                for (int k = 0; k < 3; ++k) {
+                    const float scaled = std::nearbyintf(static_cast<float>(p[k]) * gains[k]);
+                    p[k] = static_cast<uint8_t>(std::min(std::max(scaled, 0.0f), 255.0f));
+                }
+            }
+        });
+        return;
+    }
+    uint16_t* p16 = reinterpret_cast<uint16_t*>(dst);
+    run_chunks(static_cast<int64_t>(pixels), [&](int64_t begin, int64_t end) {
+        for (size_t i = static_cast<size_t>(begin); i < static_cast<size_t>(end); ++i) {
+            uint16_t* p = p16 + i * 3u;
+            for (int k = 0; k < 3; ++k) {
+                if (normalize_gain) {
+                    const float normalized = static_cast<float>(p[k]) * static_cast<float>(255.0 / 65535.0);
+                    const float adjusted = std::min(std::max(normalized * gains[k], 0.0f), 255.0f);
+                    p[k] = static_cast<uint16_t>(std::min(
+                        std::max(std::nearbyintf(adjusted * static_cast<float>(65535.0 / 255.0)), 0.0f),
+                        65535.0f));
+                } else {
+                    p[k] = static_cast<uint16_t>(std::min(
+                        std::max(std::nearbyintf(static_cast<float>(p[k]) * gains[k]), 0.0f), 65535.0f));
+                }
+            }
+        }
+    });
+}
+
 void read_uncompressed_rgb_tiff_into(
     const TiffFrameSpec& spec,
     uint8_t* dst,
     size_t expected_bytes,
     int itemsize,
-    int warp_threads
+    int warp_threads,
+    bool apply_swap_rb
 ) {
     if (itemsize != 1 && itemsize != 2) {
         throw std::invalid_argument("tiff ring: uint8 or uint16 RGB frames required");
@@ -576,18 +630,17 @@ void read_uncompressed_rgb_tiff_into(
     }
 
     const bool swap_bytes = (itemsize == 2) && (spec.big_endian != host_is_big_endian());
-    swap_tiff_channels_inplace(dst, expected_bytes, itemsize, swap_bytes, spec.swap_rb, warp_threads);
+    swap_tiff_channels_inplace(dst, expected_bytes, itemsize, swap_bytes, spec.swap_rb && apply_swap_rb, warp_threads);
 }
 
-bool is_identity_warp_and_unit_gain(
+bool is_identity_warp(
     const double* minv,
-    const float* gains,
     int64_t in_h,
     int64_t in_w,
     int64_t out_h,
     int64_t out_w
 ) {
-    if (minv == nullptr || gains == nullptr) {
+    if (minv == nullptr) {
         return false;
     }
     if (in_h != out_h || in_w != out_w) {
@@ -598,6 +651,13 @@ bool is_identity_warp_and_unit_gain(
         if (minv[i] != kIdentity[i]) {
             return false;
         }
+    }
+    return true;
+}
+
+bool is_unit_gain(const float* gains) {
+    if (gains == nullptr) {
+        return false;
     }
     return gains[0] == 1.0f && gains[1] == 1.0f && gains[2] == 1.0f;
 }
@@ -634,14 +694,23 @@ void produce_tiff_frame_into_slot(
     const TiffFrameSpec& spec = specs[frame];
 
     const int threads = warp_threads > 0 ? warp_threads : 1;
-    if (is_identity_warp_and_unit_gain(minv, gains, in_h, in_w, out_h, out_w)) {
+    if (is_identity_warp(minv, in_h, in_w, out_h, out_w)) {
         read_uncompressed_rgb_tiff_into(spec, slot, slot_bytes, itemsize, threads);
+        if (is_unit_gain(gains)) {
+            return;
+        }
+        apply_exposure_gain_inplace(
+            slot, static_cast<size_t>(out_h) * static_cast<size_t>(out_w),
+            itemsize, gains, spec.normalize_gain, threads);
         return;
     }
     if (scratch == nullptr) {
         throw std::invalid_argument("tiff ring: missing producer scratch buffer");
     }
-    read_uncompressed_rgb_tiff_into(spec, scratch, frame_bytes, itemsize, threads);
+    const bool swap_bytes = (itemsize == 2) && (spec.big_endian != host_is_big_endian());
+    const bool fused_swap_rb = spec.swap_rb && !swap_bytes;
+    read_uncompressed_rgb_tiff_into(
+        spec, scratch, frame_bytes, itemsize, threads, !fused_swap_rb);
 
     ArrayView src{};
     src.data = scratch;
@@ -674,11 +743,12 @@ void produce_tiff_frame_into_slot(
         openfocus::parallel_for(out_h, band, threads, [&](int64_t row_start, int64_t row_stop) {
             of_lanczos4_warp_rows_cpp(
                 src, dst, minv, wtab, row_start, row_stop, allow_simd,
-                nullptr, 0, gains, spec.normalize_gain);
+                nullptr, 0, gains, spec.normalize_gain, fused_swap_rb);
         });
     } else {
         of_lanczos4_warp_rows_cpp(
-            src, dst, minv, wtab, 0, out_h, allow_simd, nullptr, 0, gains, spec.normalize_gain);
+            src, dst, minv, wtab, 0, out_h, allow_simd, nullptr, 0, gains,
+            spec.normalize_gain, fused_swap_rb);
     }
 }
 
