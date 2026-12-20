@@ -45,7 +45,7 @@ _EVEN = np.array([0.019027505, 0.318410337, 0.559359729, 0.103202470, 0], dtype=
 _ODD = _EVEN[::-1].copy()
 _DOWN = np.array([0.125, 0.375, 0.375, 0.125], dtype=np.float32)
 _PYRAMID_BAND = 64
-_L0_NOISE_FLOOR = 640
+_L0_NOISE_FLOOR = 0
 
 _ZERO, _ONE = np.float32(0), np.float32(1)
 _D0, _D1 = np.float32(0.125), np.float32(0.375)
@@ -53,7 +53,7 @@ _E0, _E1, _E2, _E3 = np.float32(0.019027505), np.float32(0.318410337), np.float3
 _THREE, _ONE_HALF = np.float32(3), np.float32(1.5)
 _W_SCALE, _F65535, _INV257 = np.float32(21845), np.float32(65535), np.float32(1.0 / 257.0)
 _INV65535, _SOFT_EPS = np.float32(1.0 / 65535.0), np.float32(1e-4)
-_SOFT_MERGE_LEVEL = 2
+_QUARTER = np.float32(0.25)
 
 
 @njit(nogil=True)
@@ -757,29 +757,50 @@ def _compute_prefetch_slots(frames, shape, img_resize, source_codes_fn,
     return _frame_prefetch.prefetch_window(host_budget, fixed_host, per_slot, len(frames), max_slots=2)
 
 
-def _accum_coarsest(coarse, last_weight, coarsest, coarsest_w, first):
-    """Streaming detail-weighted mean of the coarsest pyramid plane.
-
-    Uses a Welford update so identical frames preserve bit-exact coarsest
-    values while multi-frame stacks weight each coarsest cell by the local
-    2x2 average detail weight of the adjacent pyramid level.
-    """
-    ch, cw = coarsest.shape[:2]
-    h, w = last_weight.shape
-    w_f = last_weight.astype(np.float32, copy=False)
-    py, px = max(0, 2 * ch - h), max(0, 2 * cw - w)
+def _pool_weight_2x2(prev_weight, dst_weight):
+    """Exact 2x2 box average pooling of focus weights (uint16 or float32 -> float32)."""
+    ph, pw = prev_weight.shape[:2]
+    ch, cw = dst_weight.shape[:2]
+    w_f = np.asarray(prev_weight, dtype=np.float32)
+    py, px = max(0, 2 * ch - ph), max(0, 2 * cw - pw)
     if py or px:
         w_f = np.pad(w_f, ((0, py), (0, px)), mode='edge')
-    w_c = (np.float32(0.25) * (w_f[0:2 * ch:2, 0:2 * cw:2] + w_f[0:2 * ch:2, 1:2 * cw:2]
-                               + w_f[1:2 * ch:2, 0:2 * cw:2] + w_f[1:2 * ch:2, 1:2 * cw:2])
-           + np.float32(1.0))
+    top = w_f[0:2 * ch:2, 0:2 * cw:2] + w_f[0:2 * ch:2, 1:2 * cw:2]
+    bot = w_f[1:2 * ch:2, 0:2 * cw:2] + w_f[1:2 * ch:2, 1:2 * cw:2]
+    dst_weight[...] = _QUARTER * (top + bot)
+    return dst_weight
+
+
+def _merge_guided_level(detail, weights, accumulator, best, first, cancel):
+    cancel()
+    if first:
+        best[...] = weights
+        accumulator[...] = detail
+        return
+    mask = weights > best
+    if np.any(mask):
+        best[mask] = weights[mask]
+        accumulator[mask] = detail[mask]
+
+
+def _select_coarsest(coarse, last_weight, coarsest, coarsest_w, first):
+    """Fine-focus-guided winner-take-all selection for the coarsest pyramid plane.
+
+    Pools the adjacent level's fine-guided focus weights 2x2 and selects the
+    frame with the highest fine-scale sharpness in each coarsest cell, keeping
+    the coarsest base consistent with fine detail levels without bokeh lift or
+    edge halos.
+    """
+    ch, cw = coarsest.shape[:2]
+    w_c = _pool_weight_2x2(last_weight, np.empty((ch, cw), dtype=np.float32))
     if first:
         coarsest_w[...] = w_c
         coarsest[...] = coarse
         return
-    coarsest_w += w_c
-    alpha = (w_c / coarsest_w)[:, :, None]
-    coarsest += (coarse - coarsest) * alpha
+    mask = w_c > coarsest_w
+    if np.any(mask):
+        coarsest_w[mask] = w_c[mask]
+        coarsest[mask] = coarse[mask]
 
 
 def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_callback=None,
@@ -817,7 +838,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     use_native_pyr = native is not None and hasattr(native, 'of_pyr_down_from_raw') and hooks_default
     use_fused_native = (
         use_native_pyr and hasattr(native, 'of_pyr_process_level0_raw')
-        and bool(getattr(native, 'OF_PYR_HAS_NOISE_FLOOR', False)) and depth_hooks_default
+        and bool(getattr(native, 'OF_PYR_HAS_GUIDED', False)) and depth_hooks_default
         and channels <= 4 and (channels != 3 or native.simd_info() != 'Scalar'))
     use_raw_pyr = use_native_pyr or (native is None and hooks_default)
     stream_raw_l0 = bool(detail_levels and use_raw_pyr and img_resize is None
@@ -830,22 +851,19 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     if use_fused_native:
         scratch_floats = max(16, int(native.of_pyr_worker_scratch_floats(shape[0], shape[1], channels)))
         scratch_pool = np.empty((max(1, n_threads), scratch_floats), dtype=np.float32)
-        level_iir = _compute_level_iir(detail_levels, parameter, _depth_mod._weight)
+        level_iir = _compute_level_iir(detail_levels[:1], parameter, _depth_mod._weight)
 
     coarsest = create_frame((*levels[-1], channels), np.float32)
     coarsest_w = create_frame(levels[-1], np.float32) if detail_levels else None
-    has_soft = len(detail_levels) > _SOFT_MERGE_LEVEL
-    last_w_scratch = (create_frame(levels[-2], np.uint16)
-                      if (detail_levels and not has_soft and use_fused_native and level_iir[-1][0] == 0) else None)
     workspace = weights0_plane = weights1_plane = None
+    guided_w = ()
     if detail_levels:
         multi_frame = len(frames) > 1
         if stream_raw_l0:
             rolling1 = create_frame((levels[1][0] * levels[1][1] * channels,), np.float32)
             r0_floats = levels[2][0] * levels[2][1] * channels if len(levels) >= 3 else 0
-            need_w0 = (not use_fused_native) or (level_iir[0][0] > 0 and multi_frame)
-            need_w1 = len(detail_levels) >= 2 and (
-                (not use_fused_native) or has_soft or (any(q > 0 for q, _, _ in level_iir[1:]) and multi_frame))
+            need_w0 = (not use_fused_native) or multi_frame
+            need_w1 = len(detail_levels) >= 2 and (not use_fused_native)
             ws_floats = max((shape[0] * shape[1] + 1) // 2 if need_w0 else 0,
                             r0_floats + ((levels[1][0] * levels[1][1] + 1) // 2 if need_w1 else 0))
             if ws_floats > 0:
@@ -859,18 +877,18 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
         else:
             rolling = [create_frame((h * w * channels,), np.float32) for h, w in levels[:2]]
             full = rolling[0].reshape((*shape[:2], channels))
-            if (not use_fused_native) or has_soft or (any(q > 0 for q, _, _ in level_iir) and multi_frame):
+            if (not use_fused_native) or multi_frame:
                 workspace = create_frame((shape[0] * shape[1],), np.uint16)
                 weights0_plane = workspace.reshape(shape[0], shape[1])
                 weights1_plane = workspace
-        maxima = [create_frame((h, w), np.uint16) if lv < _SOFT_MERGE_LEVEL else None
+        if len(detail_levels) >= 2:
+            guided_w = tuple(create_frame((h * w,), np.float32) for h, w in levels[1:min(3, len(detail_levels))])
+        maxima = [create_frame((h, w), np.uint16 if lv == 0 else np.float32)
                   for lv, (h, w) in enumerate(levels[:-1])]
-        soft_wsums = [create_frame((h, w), np.float32) if lv >= _SOFT_MERGE_LEVEL else None
-                      for lv, (h, w) in enumerate(levels[:-1])]
         winner = create_frame(shape[:2], np.uint16) if focus_callback is not None else None
         accumulators = [create_frame((hl, wl, channels), np.float32) for hl, wl in levels[:-1]]
     else:
-        rolling, full, maxima, soft_wsums, accumulators = None, coarsest, [], [], []
+        rolling, full, maxima, accumulators = None, coarsest, [], []
         winner = create_frame(shape[:2], np.uint16) if focus_callback is not None else None
 
     total = len(frames) + 1
@@ -879,7 +897,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
 
     from fusion_methods import _frame_prefetch
     slots = _compute_prefetch_slots(frames, shape, img_resize, _source_codes, accumulators,
-                                    [*maxima, *soft_wsums],
+                                    [*maxima, *guided_w],
                                     coarsest, rolling, workspace, winner, stream_raw_l0)
 
     def prepare_pyramid_source(_index, frame, cancelled):
@@ -898,6 +916,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
             if pixels.shape != shape:
                 raise ValueError('OpenFocus C requires frames with matching shapes')
             is_first = index == 0
+            w_prev = None
             if detail_levels or is_first:
                 source = pixels[:, :, None] if is_gray else pixels
                 factor = np.float32(scale / (65280.0 if is_u8 else 65535.0))
@@ -918,18 +937,12 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                     coarse0 = rolling[1][:ch0 * cw0 * channels].reshape(ch0, cw0, channels)
                     if use_fused_native:
                         q0, t0, fc0 = level_iir[0]
-                        w0_nd = _as_ndarray(weights0_plane) if (q0 > 0 and not is_first) else None
+                        w0_nd = _as_ndarray(weights0_plane) if not is_first else None
                         native.of_pyr_process_level0_raw(
                             _as_ndarray(source), _as_ndarray(coarse0), _as_ndarray(accumulators[0]),
                             _as_ndarray(maxima[0]), w0_nd, win_nd, scratch_pool, factor_f,
                             is_first, index, q0, t0, fc0, n_threads, _L0_NOISE_FLOOR)
-                        if len(detail_levels) == 1:
-                            if q0 > 0:
-                                last_w = maxima[0] if is_first else weights0_plane
-                            else:
-                                _level0_weights_from_raw(raw_native, coarse0, source, last_w_scratch, factor, cancel)
-                                last_w = last_w_scratch
-                            _accum_coarsest(coarse0, last_w, coarsest, coarsest_w, is_first)
+                        w_prev = maxima[0] if is_first else weights0_plane
                     else:
                         _down_from_raw(raw_native, source, coarse0, factor, cancel)
                         weights0 = weights0_plane
@@ -940,9 +953,9 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                         _level0_merge_from_raw(raw_native, coarse0, source, weights0, accumulators[0],
                                                maxima[0], winner, factor, is_first, index, cancel,
                                                noise_floor=_L0_NOISE_FLOOR)
-                        if len(detail_levels) == 1:
-                            _accum_coarsest(coarse0, weights0, coarsest, coarsest_w, is_first)
-                        del weights0
+                        w_prev = weights0
+                    if len(detail_levels) == 1:
+                        _select_coarsest(coarse0, w_prev, coarsest, coarsest_w, is_first)
                     del source, pixels
                     fine, start_level = coarse0, 1
                     del coarse0
@@ -955,48 +968,44 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
                 cancel()
                 (height, width), (ch, cw) = detail_levels[level]
                 coarse = rolling[(level + 1) % 2][:ch * cw * channels].reshape(ch, cw, channels)
-                if use_fused_native and level < _SOFT_MERGE_LEVEL:
-                    ql, tl, fcl = level_iir[level]
-                    w_view = None
-                    if ql > 0 and not is_first:
-                        w_view = (weights0_plane if level == 0
-                                  else weights1_plane[:height * width].reshape(height, width))
-                        wl_nd = _as_ndarray(w_view)
+                if level == 0:
+                    if use_fused_native:
+                        q0, t0, fc0 = level_iir[0]
+                        w0_nd = _as_ndarray(weights0_plane) if not is_first else None
+                        native.of_pyr_process_level_f32(
+                            _as_ndarray(fine), _as_ndarray(coarse), _as_ndarray(accumulators[0]),
+                            _as_ndarray(maxima[0]), w0_nd, win_nd,
+                            scratch_pool, is_first, index, q0, t0, fc0, n_threads, _L0_NOISE_FLOOR)
+                        w_prev = maxima[0] if is_first else weights0_plane
                     else:
-                        wl_nd = None
-                    native.of_pyr_process_level_f32(
-                        _as_ndarray(fine), _as_ndarray(coarse), _as_ndarray(accumulators[level]),
-                        _as_ndarray(maxima[level]), wl_nd, win_nd if level == 0 else None,
-                        scratch_pool, is_first, index, ql, tl, fcl, n_threads,
-                        _L0_NOISE_FLOOR if level == 0 else 0)
-                    if level == last_detail_level:
-                        if ql > 0:
-                            last_w = maxima[level] if is_first else w_view
-                        else:
-                            _level0_weights_from_raw(None, coarse, fine, last_w_scratch, _ONE, cancel)
-                            last_w = last_w_scratch
-                        _accum_coarsest(coarse, last_w, coarsest, coarsest_w, is_first)
-                    del w_view
+                        _down(fine, coarse, cancel)
+                        weights0 = weights0_plane
+                        _synthesize(coarse, fine, weights0, cancel)
+                        if parameter > 0:
+                            _filter(weights0, np.float32(np.float32(max(height, width)) * parameter / np.float32(100)),
+                                    cancel, overwrite=True)
+                        _merge_level(raw_native, fine, weights0, accumulators[0], maxima[0],
+                                     winner, is_first, index, cancel, noise_floor=_L0_NOISE_FLOOR)
+                        w_prev = weights0
                 else:
-                    _down(fine, coarse, cancel)
-                    weights = weights0_plane if level == 0 else weights1_plane[:height * width].reshape(height, width)
-                    _synthesize(coarse, fine, weights, cancel)
-                    if parameter > 0:
-                        _filter(weights, np.float32(np.float32(max(height, width)) * parameter / np.float32(100)),
-                                cancel, overwrite=True)
-                    if level >= _SOFT_MERGE_LEVEL:
-                        _merge_soft_level(raw_native, fine, weights, accumulators[level],
-                                          soft_wsums[level], is_first, cancel)
+                    cur_w = guided_w[(level - 1) % len(guided_w)][:height * width].reshape(height, width)
+                    if use_fused_native:
+                        native.of_pyr_process_guided_level_f32(
+                            _as_ndarray(fine), _as_ndarray(coarse), _as_ndarray(w_prev), _as_ndarray(cur_w),
+                            _as_ndarray(accumulators[level]), _as_ndarray(maxima[level]),
+                            scratch_pool, is_first, n_threads)
                     else:
-                        _merge_level(raw_native, fine, weights, accumulators[level], maxima[level],
-                                     winner if level == 0 else None, is_first, index, cancel,
-                                     noise_floor=_L0_NOISE_FLOOR if level == 0 else 0)
-                    if level == last_detail_level:
-                        _accum_coarsest(coarse, weights, coarsest, coarsest_w, is_first)
-                    del weights
+                        _pool_weight_2x2(w_prev, cur_w)
+                        _down(fine, coarse, cancel)
+                        dummy_w = weights1_plane[:height * width].reshape(height, width)
+                        _synthesize(coarse, fine, dummy_w, cancel)
+                        _merge_guided_level(fine, cur_w, accumulators[level], maxima[level], is_first, cancel)
+                    w_prev = cur_w
+                if level == last_detail_level:
+                    _select_coarsest(coarse, w_prev, coarsest, coarsest_w, is_first)
                 fine = coarse
                 del coarse
-            fine = None
+            fine = w_prev = None
             if live_preview is not None:
                 (live_preview.update_best(maxima[0], index, len(frames)) if detail_levels
                  else live_preview.show_positions(np.zeros((1, 1), np.uint8), index, len(frames), 1))
@@ -1005,7 +1014,7 @@ def fuse_pyramid(frames, shape, img_resize, smoothing, should_cancel, progress_c
     finally:
         prepared_iter.close()
 
-    del maxima, soft_wsums, full, fine, weights0_plane, weights1_plane, workspace, rolling, coarsest_w, last_w_scratch
+    del maxima, guided_w, full, fine, weights0_plane, weights1_plane, workspace, rolling, coarsest_w
     if not detail_levels and winner is not None:
         winner.fill(0)
     output_shape = (shape[0], shape[1], channels)

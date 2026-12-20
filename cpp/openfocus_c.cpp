@@ -1556,7 +1556,7 @@ void of_pyr_process_level0_raw_cpp(
     uint16_t* best_base = static_cast<uint16_t*>(best0.data);
     const int64_t best_sy = best0.stride[0];
 
-    if (q == 0) {
+    if (q == 0 && (first || weight0 == nullptr)) {
         parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
             RowRingCache ring;
             ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
@@ -1758,14 +1758,16 @@ void of_pyr_process_level0_raw_cpp(
         }
     });
 
-    of_depth_axis_iir_cpp(
-        w_base, w_sy, nullptr, 0, w_base, w_sy,
-        height, width, q, t, 0, 0, filter_count, 1,
-        iir_axis_threads(height * width, 1, num_threads));
-    of_depth_axis_iir_cpp(
-        w_base, w_sy, nullptr, 0, w_base, w_sy,
-        height, width, q, t, 0, 0, filter_count, 0,
-        iir_axis_threads(height * width, 0, num_threads));
+    if (q > 0) {
+        of_depth_axis_iir_cpp(
+            w_base, w_sy, nullptr, 0, w_base, w_sy,
+            height, width, q, t, 0, 0, filter_count, 1,
+            iir_axis_threads(height * width, 1, num_threads));
+        of_depth_axis_iir_cpp(
+            w_base, w_sy, nullptr, 0, w_base, w_sy,
+            height, width, q, t, 0, 0, filter_count, 0,
+            iir_axis_threads(height * width, 0, num_threads));
+    }
 
     const bool use_soft = (noise_floor > 0 && index > 0);
     const float inv = use_soft ? (1.0f / static_cast<float>(static_cast<uint32_t>(index) + 1u)) : 0.0f;
@@ -2012,7 +2014,7 @@ void of_pyr_process_level_f32_cpp(
     uint16_t* best_base = static_cast<uint16_t*>(best.data);
     const int64_t best_sy = best.stride[0];
 
-    if (q == 0) {
+    if (q == 0 && (first || weight == nullptr)) {
         parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
             RowRingCache ring;
             ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
@@ -2197,17 +2199,184 @@ void of_pyr_process_level_f32_cpp(
         }
     });
 
-    of_depth_axis_iir_cpp(
-        w_base, w_sy, nullptr, 0, w_base, w_sy,
-        height, width, q, t, 0, 0, filter_count, 1,
-        iir_axis_threads(height * width, 1, num_threads));
-    of_depth_axis_iir_cpp(
-        w_base, w_sy, nullptr, 0, w_base, w_sy,
-        height, width, q, t, 0, 0, filter_count, 0,
-        iir_axis_threads(height * width, 0, num_threads));
+    if (q > 0) {
+        of_depth_axis_iir_cpp(
+            w_base, w_sy, nullptr, 0, w_base, w_sy,
+            height, width, q, t, 0, 0, filter_count, 1,
+            iir_axis_threads(height * width, 1, num_threads));
+        of_depth_axis_iir_cpp(
+            w_base, w_sy, nullptr, 0, w_base, w_sy,
+            height, width, q, t, 0, 0, filter_count, 0,
+            iir_axis_threads(height * width, 0, num_threads));
+    }
 
     parallel_bands(height, 64, threads, [&](int64_t start, int64_t stop) {
         of_pyr_merge_f32_cpp(fine, *weight, accumulator, best, winner, winner_sy, false, index, start, stop, noise_floor);
+    });
+}
+
+void of_pyr_pool_weight_2x2_cpp(
+    const ArrayView& src_w,
+    const ArrayView& dst_w,
+    int num_threads
+) {
+    const int64_t ph = src_w.shape[0];
+    const int64_t pw = src_w.shape[1];
+    const int64_t ch = dst_w.shape[0];
+    const int64_t cw = dst_w.shape[1];
+    if (ph <= 0 || pw <= 0 || ch <= 0 || cw <= 0) {
+        return;
+    }
+    const bool src_is_u16 = (!src_w.is_float && src_w.itemsize == 2);
+    const int64_t s_sy = src_w.stride[0];
+    const int64_t d_sy = dst_w.stride[0];
+    float* dst_base = static_cast<float*>(dst_w.data);
+    const int threads = pyr_threads(ch * cw, num_threads);
+
+    parallel_bands(ch, 64, threads, [&](int64_t start, int64_t stop) {
+        for (int64_t oy = start; oy < stop; ++oy) {
+            const int64_t y0 = std::min(2 * oy, ph - 1);
+            const int64_t y1 = std::min(2 * oy + 1, ph - 1);
+            float* dr = dst_base + oy * d_sy;
+            if (src_is_u16) {
+                const uint16_t* r0 = static_cast<const uint16_t*>(src_w.data) + y0 * s_sy;
+                const uint16_t* r1 = static_cast<const uint16_t*>(src_w.data) + y1 * s_sy;
+                for (int64_t ox = 0; ox < cw; ++ox) {
+                    const int64_t x0 = std::min(2 * ox, pw - 1);
+                    const int64_t x1 = std::min(2 * ox + 1, pw - 1);
+                    const float a = static_cast<float>(r0[x0]);
+                    const float b = static_cast<float>(r0[x1]);
+                    const float c = static_cast<float>(r1[x0]);
+                    const float d = static_cast<float>(r1[x1]);
+                    dr[ox] = 0.25f * ((a + b) + (c + d));
+                }
+            } else {
+                const float* r0 = static_cast<const float*>(src_w.data) + y0 * s_sy;
+                const float* r1 = static_cast<const float*>(src_w.data) + y1 * s_sy;
+                for (int64_t ox = 0; ox < cw; ++ox) {
+                    const int64_t x0 = std::min(2 * ox, pw - 1);
+                    const int64_t x1 = std::min(2 * ox + 1, pw - 1);
+                    dr[ox] = 0.25f * ((r0[x0] + r0[x1]) + (r1[x0] + r1[x1]));
+                }
+            }
+        }
+    });
+}
+
+void of_pyr_process_guided_level_f32_cpp(
+    const ArrayView& fine,
+    const ArrayView& coarse,
+    const ArrayView& prev_w,
+    const ArrayView& cur_w,
+    const ArrayView& accumulator,
+    const ArrayView& best,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    bool first,
+    int num_threads
+) {
+    const int64_t height = fine.shape[0];
+    const int64_t width = fine.shape[1];
+    const int64_t channels = fine.shape[2];
+    const int64_t coarse_h = coarse.shape[0];
+    if (height <= 0 || width <= 0) {
+        return;
+    }
+
+    of_pyr_pool_weight_2x2_cpp(prev_w, cur_w, num_threads);
+    parallel_down_ring<false>(fine, coarse, scratch_pool, scratch_stride_floats, 1.0f, num_threads);
+
+    const int64_t elems = width * channels;
+    const int threads = pyr_threads(height * width, num_threads);
+    const int64_t up_band = up_ring_band(height, threads);
+    const float* w_base = static_cast<const float*>(cur_w.data);
+    const int64_t w_sy = cur_w.stride[0];
+    float* b_base = static_cast<float*>(best.data);
+    const int64_t b_sy = best.stride[0];
+    const bool packed = (fine.stride[2] == 1 && fine.stride[1] == channels
+                         && accumulator.stride[2] == 1 && accumulator.stride[1] == channels);
+
+    parallel_bands_indexed(height, up_band, threads, [&](int slot, int64_t start, int64_t stop) {
+        RowRingCache ring;
+        ring.init(scratch_pool + static_cast<int64_t>(slot) * scratch_stride_floats, elems, 5);
+        auto compute_u = [&](int64_t cy, float* dst_row) {
+            const ArrayView one = make_one_row_f32_view(dst_row, width, channels);
+            up_horizontal_impl(coarse, one, cy, 1);
+        };
+        for (int64_t y = start; y < stop; ++y) {
+            const float* wr = w_base + y * w_sy;
+            float* br = b_base + y * b_sy;
+            if (!first) {
+                bool any_win = false;
+                for (int64_t x = 0; x < width; ++x) {
+                    if (wr[x] > br[x]) {
+                        any_win = true;
+                        break;
+                    }
+                }
+                if (!any_win) {
+                    continue;
+                }
+            }
+            const int64_t top = y / 2 - 2;
+            const int odd = static_cast<int>(y & 1);
+            const float* wt = odd ? kOddWeights : kEvenWeights;
+            const int64_t first_k = std::max(int64_t{0}, -top);
+            const int64_t last_k = std::min(int64_t{5}, coarse_h - top);
+            const bool interior = (first_k == 0 && last_k == 5);
+            const float* hr_ptrs[5] = {};
+            if (interior) {
+                hr_ptrs[0] = odd ? ring.base : ring.get(top, compute_u);
+                hr_ptrs[1] = ring.get(top + 1, compute_u);
+                hr_ptrs[2] = ring.get(top + 2, compute_u);
+                hr_ptrs[3] = ring.get(top + 3, compute_u);
+                hr_ptrs[4] = odd ? ring.get(top + 4, compute_u) : ring.base;
+            } else {
+                for (int64_t k = first_k; k < last_k; ++k) {
+                    hr_ptrs[k] = ring.get(top + k, compute_u);
+                }
+            }
+            float total = 1.0f;
+            if (!interior) {
+                total = 0.0f;
+                for (int64_t k = first_k; k < last_k; ++k) total += wt[k];
+            }
+            const float w0 = odd ? 0.0f : kE0;
+            const float w1 = odd ? kE3 : kE1;
+            const float w2 = kE2;
+            const float w3 = odd ? kE1 : kE3;
+            const float w4 = odd ? kE0 : 0.0f;
+            const float* fr = packed ? (static_cast<const float*>(fine.data) + y * fine.stride[0]) : nullptr;
+            float* ar = packed ? (static_cast<float*>(accumulator.data) + y * accumulator.stride[0]) : nullptr;
+
+            for (int64_t x = 0; x < width; ++x) {
+                const float wval = wr[x];
+                if (!first && wval <= br[x]) {
+                    continue;
+                }
+                br[x] = wval;
+                const int64_t base_i = x * channels;
+                for (int64_t c = 0; c < channels; ++c) {
+                    const int64_t i = base_i + c;
+                    float lo = 0.0f;
+                    if (interior) {
+                        lo = (w4 == 0.0f)
+                            ? (((hr_ptrs[0][i] * w0 + hr_ptrs[1][i] * w1) + hr_ptrs[2][i] * w2) + hr_ptrs[3][i] * w3)
+                            : ((((hr_ptrs[1][i] * w1) + hr_ptrs[2][i] * w2) + hr_ptrs[3][i] * w3) + hr_ptrs[4][i] * w4);
+                    } else {
+                        for (int64_t k = first_k; k < last_k; ++k) {
+                            lo += hr_ptrs[k][i] * wt[k];
+                        }
+                        lo /= total;
+                    }
+                    if (packed) {
+                        ar[i] = fr[i] - lo;
+                    } else {
+                        write_f32(accumulator, y, x, c, read_f32(fine, y, x, c) - lo);
+                    }
+                }
+            }
+        }
     });
 }
 

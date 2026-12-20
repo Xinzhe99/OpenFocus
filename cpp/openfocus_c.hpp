@@ -147,6 +147,25 @@ void of_pyr_process_level_f32_cpp(
     int noise_floor = 0
 );
 
+void of_pyr_pool_weight_2x2_cpp(
+    const ArrayView& src_w,
+    const ArrayView& dst_w,
+    int num_threads
+);
+
+void of_pyr_process_guided_level_f32_cpp(
+    const ArrayView& fine,
+    const ArrayView& coarse,
+    const ArrayView& prev_w,
+    const ArrayView& cur_w,
+    const ArrayView& accumulator,
+    const ArrayView& best,
+    float* scratch_pool,
+    int64_t scratch_stride_floats,
+    bool first,
+    int num_threads
+);
+
 void of_pyr_reconstruct_level_f32_cpp(
     const ArrayView& coarse,
     const ArrayView& target,

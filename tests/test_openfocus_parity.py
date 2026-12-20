@@ -1052,3 +1052,33 @@ def test_c_preserves_neutral_dark_band_next_to_chromatic_bokeh():
     if _openfocus_gpu.gpu_available():
         gpu_out = openfocus_c_impl(frames, blend_smoothing=4.0, use_gpu=True, thread_count=2)
         assert float(np.abs(gpu_out.astype(np.float32) - cpu_out.astype(np.float32)).max()) <= 1.0
+
+
+@pytest.mark.parametrize("smoothing", [1.0, 4.0])
+def test_c_dark_edge_no_bright_halo_and_frame_order_invariant(smoothing):
+    """Fine-focus-guided pyramid must avoid bright edge halos on dark foreground edges regardless of stack order."""
+    from fusion_methods import _openfocus_gpu
+    from fusion_methods.openfocus_bc import openfocus_c_impl
+
+    h, w = 256, 256
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    dist = np.abs((xx - w * 0.5) * np.cos(0.18) + (yy - h * 0.5) * np.sin(0.18))
+    ring = (dist >= 24) & (dist <= 72)
+    bg = np.array([177.0, 180.0, 182.0], np.float32)
+    bar = np.array([10.0, 12.0, 38.0], np.float32)
+
+    frames = []
+    for i in range(20):
+        rad = max(4.0, 28.0 - i * 0.7)
+        bm = cv2.GaussianBlur((dist < rad).astype(np.float32), (0, 0), 0.7)
+        sigma = i * 1.4
+        mask = cv2.GaussianBlur(bm, (0, 0), sigma) if sigma > 0.5 else bm
+        img = bg * (1.0 - mask[..., None]) + bar * mask[..., None]
+        frames.append(np.clip(np.round(img * 257.0), 0, 65535).astype(np.uint16))
+
+    for ordered in (frames, list(reversed(frames))):
+        cpu_out = openfocus_c_impl(ordered, blend_smoothing=smoothing * 0.6, use_gpu=False, thread_count=2)
+        assert float(cpu_out[ring].max()) <= 186.0, f"Bright edge halo detected: {cpu_out[ring].max():.2f}"
+        if _openfocus_gpu.gpu_available():
+            gpu_out = openfocus_c_impl(ordered, blend_smoothing=smoothing * 0.6, use_gpu=True, thread_count=2)
+            assert float(np.abs(gpu_out - cpu_out).max()) == 0.0

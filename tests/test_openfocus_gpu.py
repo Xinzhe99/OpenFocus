@@ -402,7 +402,7 @@ def test_openfocus_c_admits_one_scaled_source_under_job_cap(
 
 @pytest.mark.parametrize('smoothing,expected_u16_full_planes', [
     (4.0, 3),  # maxima[0] + weight + single ping-pong filter_scratch (no winner)
-    (0.0, 1),  # maxima[0] only when smoothing disables filtering
+    (0.0, 2),  # maxima[0] + weight (L0 focus weight pooled to coarse levels)
 ])
 def test_openfocus_c_gpu_workspace_omits_horizontal_and_extra_filter_planes(
         monkeypatch, smoothing, expected_u16_full_planes):
@@ -412,7 +412,7 @@ def test_openfocus_c_gpu_workspace_omits_horizontal_and_extra_filter_planes(
     from fusion_methods._openfocus_gpu_c import GpuC, _KERNEL_NAMES
 
     assert {'c_down_packed', 'c_down_2d', 'c_first_packed',
-            'c_detail_first', 'c_detail_unfiltered'}.issubset(_KERNEL_NAMES)
+            'c_guided_first', 'c_guided_merge'}.issubset(_KERNEL_NAMES)
     assert {'c_down_h', 'c_down_v', 'c_up_h'}.isdisjoint(_KERNEL_NAMES)
 
     mib = 1024 ** 2

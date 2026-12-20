@@ -1163,6 +1163,49 @@ void of_pyr_process_level_f32_py(
         first, index, q, t, filter_count, num_threads, noise_floor);
 }
 
+void of_pyr_pool_weight_2x2_py(ConstAnyCpuArray src_w, AnyCpuArray dst_w, int num_threads) {
+    const auto sv = make_array_view(src_w);
+    const auto dv = make_array_view(dst_w);
+    if (sv.ndim != 2 || dv.ndim != 2 || sv.stride[1] != 1 || dv.stride[1] != 1
+            || !dv.is_float || dv.itemsize != 4
+            || !((sv.is_float && sv.itemsize == 4) || (!sv.is_float && sv.itemsize == 2))) {
+        throw std::invalid_argument("of_pyr_pool_weight_2x2 expects 2D u16/f32 src and 2D f32 dst with unit x-stride");
+    }
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_pool_weight_2x2_cpp(sv, dv, num_threads);
+}
+
+void of_pyr_process_guided_level_f32_py(
+    ConstAnyCpuArray fine,
+    AnyCpuArray coarse,
+    ConstAnyCpuArray prev_w,
+    AnyCpuArray cur_w,
+    AnyCpuArray accumulator,
+    AnyCpuArray best,
+    F32_2D scratch_pool,
+    bool first,
+    int num_threads
+) {
+    const auto fv = make_array_view(fine);
+    const auto cv = make_array_view(coarse);
+    const auto pv = make_array_view(prev_w);
+    const auto wv = make_array_view(cur_w);
+    const auto av = make_array_view(accumulator);
+    const auto bv = make_array_view(best);
+    if (pv.ndim != 2 || wv.ndim != 2 || bv.ndim != 2
+            || pv.stride[1] != 1 || wv.stride[1] != 1 || bv.stride[1] != 1
+            || !wv.is_float || wv.itemsize != 4 || !bv.is_float || bv.itemsize != 4
+            || !((pv.is_float && pv.itemsize == 4) || (!pv.is_float && pv.itemsize == 2))) {
+        throw std::invalid_argument("of_pyr_process_guided_level_f32 expects 2D u16/f32 prev_w and f32 cur_w/best");
+    }
+    validate_pyr_scratch_pool(scratch_pool, fv.shape[0], fv.shape[1], fv.shape[2], num_threads);
+    float* sp_ptr = scratch_pool.data();
+    const int64_t sp_stride = static_cast<int64_t>(scratch_pool.shape(1));
+    nb::gil_scoped_release release;
+    openfocus::of_pyr_process_guided_level_f32_cpp(
+        fv, cv, pv, wv, av, bv, sp_ptr, sp_stride, first, num_threads);
+}
+
 void of_pyr_reconstruct_level_f32_py(
     ConstAnyCpuArray coarse,
     AnyCpuArray target,
@@ -2375,6 +2418,27 @@ NB_MODULE(_openfocus_native, m) {
         nb::arg("num_threads") = 1,
         nb::arg("noise_floor") = 0
     );
+    m.def(
+        "of_pyr_pool_weight_2x2",
+        &of_pyr_pool_weight_2x2_py,
+        nb::arg("src_w"),
+        nb::arg("dst_w"),
+        nb::arg("num_threads") = 1
+    );
+    m.def(
+        "of_pyr_process_guided_level_f32",
+        &of_pyr_process_guided_level_f32_py,
+        nb::arg("fine"),
+        nb::arg("coarse"),
+        nb::arg("prev_w"),
+        nb::arg("cur_w"),
+        nb::arg("accumulator"),
+        nb::arg("best"),
+        nb::arg("scratch_pool"),
+        nb::arg("first"),
+        nb::arg("num_threads") = 1
+    );
+    m.attr("OF_PYR_HAS_GUIDED") = true;
     m.def(
         "of_pyr_reconstruct_level_f32",
         &of_pyr_reconstruct_level_f32_py,
