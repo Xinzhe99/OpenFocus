@@ -30,9 +30,9 @@
 #include "dtcwt_kernels.hpp"
 #include "gfg_kernels.hpp"
 #include "gff_kernels.hpp"
-#include "io_kernels.hpp"
+#include "io_kernels_py.hpp"
 #include "live_preview_kernels.hpp"
-#include "openfocus_a_weber.hpp"
+#include "openfocus_a_weber_py.hpp"
 #include "fused_saliency_simd.hpp"
 
 namespace nb = nanobind;

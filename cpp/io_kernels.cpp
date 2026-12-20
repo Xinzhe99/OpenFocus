@@ -6,9 +6,6 @@
 #include "io_kernels.hpp"
 #include "thread_pool.hpp"
 
-#include <nanobind/nanobind.h>
-#include <nanobind/ndarray.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -18,7 +15,6 @@
 
 #pragma STDC FP_CONTRACT OFF
 
-namespace nb = nanobind;
 
 namespace openfocus::io {
 namespace {
@@ -198,86 +194,6 @@ void tiff_postprocess_u16_band(std::uint16_t* data, int64_t width, int64_t chann
     }
 }
 
-void of_io_tiff_postprocess_inplace_py(nb::ndarray<nb::device::cpu, nb::c_contig> arr,
-                                       bool byteswap, bool unpredict_hdiff, bool swap_rb,
-                                       int num_threads) {
-    const size_t ndim = arr.ndim();
-    if (ndim != 2 && ndim != 3) {
-        throw std::invalid_argument("of_io_tiff_postprocess_inplace expects 2D or 3D array");
-    }
-    const int64_t h = static_cast<int64_t>(arr.shape(0));
-    const int64_t w = static_cast<int64_t>(arr.shape(1));
-    const int64_t ch = ndim == 3 ? static_cast<int64_t>(arr.shape(2)) : 1;
-    if (ch < 1 || ch > 4) {
-        throw std::invalid_argument("of_io_tiff_postprocess_inplace supports 1..4 channels");
-    }
-    if (h == 0 || w == 0 || (!byteswap && !unpredict_hdiff && !swap_rb)) {
-        return;
-    }
-    const nb::dlpack::dtype dt = arr.dtype();
-    if (dt.code != static_cast<std::uint8_t>(nb::dlpack::dtype_code::UInt)
-            || (dt.bits != 8 && dt.bits != 16)) {
-        throw std::invalid_argument("of_io_tiff_postprocess_inplace supports uint8 or uint16");
-    }
-    void* ptr = arr.data();
-    const int64_t band = std::max<int64_t>(16, (262144 / std::max<int64_t>(1, w * ch)));
-    nb::gil_scoped_release release;
-    if (dt.bits == 8) {
-        auto* p8 = static_cast<std::uint8_t*>(ptr);
-        parallel_bands(h, band, num_threads, [&](int64_t y0, int64_t y1) {
-            tiff_postprocess_u8_band(p8, w, ch, y0, y1, unpredict_hdiff, swap_rb);
-        });
-    } else {
-        auto* p16 = static_cast<std::uint16_t*>(ptr);
-        parallel_bands(h, band, num_threads, [&](int64_t y0, int64_t y1) {
-            tiff_postprocess_u16_band(p16, w, ch, y0, y1, byteswap, unpredict_hdiff, swap_rb);
-        });
-    }
-}
-
-int64_t of_io_packbits_decode_py(
-        nb::ndarray<const std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> src,
-        nb::ndarray<std::uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> dst) {
-    const std::uint8_t* sp = src.data();
-    const int64_t n = static_cast<int64_t>(src.shape(0));
-    std::uint8_t* dp = dst.data();
-    const int64_t cap = static_cast<int64_t>(dst.shape(0));
-    nb::gil_scoped_release release;
-    int64_t i = 0;
-    int64_t out = 0;
-    while (i < n && out < cap) {
-        const std::uint8_t header = sp[i++];
-        if (header <= 127) {
-            int64_t count = static_cast<int64_t>(header) + 1;
-            const int64_t avail_in = n - i;
-            if (count > avail_in) {
-                count = avail_in;
-            }
-            const int64_t avail_out = cap - out;
-            if (count > avail_out) {
-                count = avail_out;
-            }
-            if (count > 0) {
-                std::memcpy(dp + out, sp + i, static_cast<size_t>(count));
-                out += count;
-            }
-            i += count;
-        } else if (header >= 129 && i < n) {
-            int64_t count = 257 - static_cast<int64_t>(header);
-            const std::uint8_t val = sp[i++];
-            const int64_t avail_out = cap - out;
-            if (count > avail_out) {
-                count = avail_out;
-            }
-            if (count > 0) {
-                std::memset(dp + out, val, static_cast<size_t>(count));
-                out += count;
-            }
-        }
-    }
-    return out;
-}
-
 template <typename OutT>
 void bayer_luma_half_typed(const std::uint16_t* vis, int64_t stride_y, int64_t stride_x,
                            int64_t gh, int64_t gw,
@@ -309,58 +225,6 @@ void bayer_luma_half_typed(const std::uint16_t* vis, int64_t stride_y, int64_t s
     });
 }
 
-void of_io_bayer_luma_half_py(
-        nb::ndarray<const std::uint16_t, nb::ndim<2>, nb::device::cpu> vis,
-        int rr, int rc, int g0r, int g0c, int g1r, int g1c, int br, int bc,
-        double blk_r, double blk_g0, double blk_g1, double blk_b,
-        double white_val, double wb_r, double wb_b, double exp_shift,
-        nb::ndarray<nb::device::cpu, nb::c_contig> srgb_lut,
-        nb::ndarray<nb::device::cpu, nb::c_contig> out,
-        int num_threads) {
-    if (srgb_lut.ndim() != 1 || srgb_lut.shape(0) < 65536 || out.ndim() != 2) {
-        throw std::invalid_argument("invalid lut or output shape for of_io_bayer_luma_half");
-    }
-    const int64_t gh = static_cast<int64_t>(out.shape(0));
-    const int64_t gw = static_cast<int64_t>(out.shape(1));
-    if (gh == 0 || gw == 0) {
-        return;
-    }
-    if ((2 * (gh - 1) + std::max({rr, g0r, g1r, br})) >= static_cast<int64_t>(vis.shape(0))
-            || (2 * (gw - 1) + std::max({rc, g0c, g1c, bc})) >= static_cast<int64_t>(vis.shape(1))) {
-        throw std::invalid_argument("output shape exceeds Bayer mosaic bounds");
-    }
-    const float sc_r = static_cast<float>(wb_r * exp_shift / std::max(1.0, white_val - blk_r));
-    const float sc_g0 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g0));
-    const float sc_g1 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g1));
-    const float sc_b = static_cast<float>(wb_b * exp_shift / std::max(1.0, white_val - blk_b));
-    const std::uint16_t* vptr = vis.data();
-    const int64_t sy = vis.stride(0);
-    const int64_t sx = vis.stride(1);
-    const nb::dlpack::dtype dt = out.dtype();
-    if (dt != srgb_lut.dtype() || dt.code != static_cast<std::uint8_t>(nb::dlpack::dtype_code::UInt)
-            || (dt.bits != 8 && dt.bits != 16)) {
-        throw std::invalid_argument("of_io_bayer_luma_half supports matching uint8 or uint16 lut/out");
-    }
-    const void* lptr = srgb_lut.data();
-    void* optr = out.data();
-    nb::gil_scoped_release release;
-    if (dt.bits == 8) {
-        bayer_luma_half_typed<std::uint8_t>(
-            vptr, sy, sx, gh, gw, rr, rc, g0r, g0c, g1r, g1c, br, bc,
-            static_cast<float>(blk_r), static_cast<float>(blk_g0),
-            static_cast<float>(blk_g1), static_cast<float>(blk_b),
-            sc_r, sc_g0, sc_g1, sc_b,
-            static_cast<const std::uint8_t*>(lptr), static_cast<std::uint8_t*>(optr), num_threads);
-    } else {
-        bayer_luma_half_typed<std::uint16_t>(
-            vptr, sy, sx, gh, gw, rr, rc, g0r, g0c, g1r, g1c, br, bc,
-            static_cast<float>(blk_r), static_cast<float>(blk_g0),
-            static_cast<float>(blk_g1), static_cast<float>(blk_b),
-            sc_r, sc_g0, sc_g1, sc_b,
-            static_cast<const std::uint16_t*>(lptr), static_cast<std::uint16_t*>(optr), num_threads);
-    }
-}
-
 template <typename OutT>
 void bayer_rgb_half_typed(const std::uint16_t* vis, int64_t stride_y, int64_t stride_x,
                           int64_t gh, int64_t gw,
@@ -390,58 +254,6 @@ void bayer_rgb_half_typed(const std::uint16_t* vis, int64_t stride_y, int64_t st
             }
         }
     });
-}
-
-void of_io_bayer_bgr_half_py(
-        nb::ndarray<const std::uint16_t, nb::ndim<2>, nb::device::cpu> vis,
-        int rr, int rc, int g0r, int g0c, int g1r, int g1c, int br, int bc,
-        double blk_r, double blk_g0, double blk_g1, double blk_b,
-        double white_val, double wb_r, double wb_b, double exp_shift,
-        nb::ndarray<nb::device::cpu, nb::c_contig> srgb_lut,
-        nb::ndarray<nb::device::cpu, nb::c_contig> out,
-        int num_threads) {
-    if (srgb_lut.ndim() != 1 || srgb_lut.shape(0) < 65536 || out.ndim() != 3 || out.shape(2) != 3) {
-        throw std::invalid_argument("invalid lut or output shape for of_io_bayer_bgr_half");
-    }
-    const int64_t gh = static_cast<int64_t>(out.shape(0));
-    const int64_t gw = static_cast<int64_t>(out.shape(1));
-    if (gh == 0 || gw == 0) {
-        return;
-    }
-    if ((2 * (gh - 1) + std::max({rr, g0r, g1r, br})) >= static_cast<int64_t>(vis.shape(0))
-            || (2 * (gw - 1) + std::max({rc, g0c, g1c, bc})) >= static_cast<int64_t>(vis.shape(1))) {
-        throw std::invalid_argument("output shape exceeds Bayer mosaic bounds");
-    }
-    const float sc_r = static_cast<float>(wb_r * exp_shift / std::max(1.0, white_val - blk_r));
-    const float sc_g0 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g0));
-    const float sc_g1 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g1));
-    const float sc_b = static_cast<float>(wb_b * exp_shift / std::max(1.0, white_val - blk_b));
-    const std::uint16_t* vptr = vis.data();
-    const int64_t sy = vis.stride(0);
-    const int64_t sx = vis.stride(1);
-    const nb::dlpack::dtype dt = out.dtype();
-    if (dt != srgb_lut.dtype() || dt.code != static_cast<std::uint8_t>(nb::dlpack::dtype_code::UInt)
-            || (dt.bits != 8 && dt.bits != 16)) {
-        throw std::invalid_argument("of_io_bayer_bgr_half supports matching uint8 or uint16 lut/out");
-    }
-    const void* lptr = srgb_lut.data();
-    void* optr = out.data();
-    nb::gil_scoped_release release;
-    if (dt.bits == 8) {
-        bayer_rgb_half_typed<std::uint8_t>(
-            vptr, sy, sx, gh, gw, rr, rc, g0r, g0c, g1r, g1c, br, bc,
-            static_cast<float>(blk_r), static_cast<float>(blk_g0),
-            static_cast<float>(blk_g1), static_cast<float>(blk_b),
-            sc_r, sc_g0, sc_g1, sc_b,
-            static_cast<const std::uint8_t*>(lptr), static_cast<std::uint8_t*>(optr), num_threads);
-    } else {
-        bayer_rgb_half_typed<std::uint16_t>(
-            vptr, sy, sx, gh, gw, rr, rc, g0r, g0c, g1r, g1c, br, bc,
-            static_cast<float>(blk_r), static_cast<float>(blk_g0),
-            static_cast<float>(blk_g1), static_cast<float>(blk_b),
-            sc_r, sc_g0, sc_g1, sc_b,
-            static_cast<const std::uint16_t*>(lptr), static_cast<std::uint16_t*>(optr), num_threads);
-    }
 }
 
 template <typename OutT>
@@ -494,28 +306,207 @@ void xtrans_luma_half_typed(const std::uint16_t* vis, int64_t stride_y, int64_t 
     });
 }
 
-void of_io_xtrans_luma_half_py(
-        nb::ndarray<const std::uint16_t, nb::ndim<2>, nb::device::cpu> vis,
-        nb::ndarray<const std::uint8_t, nb::ndim<2>, nb::c_contig, nb::device::cpu> colors_6x6,
-        double blk_r, double blk_g, double blk_b,
-        double white_val, double wb_r, double wb_g, double wb_b, double exp_shift,
-        nb::ndarray<nb::device::cpu, nb::c_contig> srgb_lut,
-        nb::ndarray<nb::device::cpu, nb::c_contig> out,
-        int num_threads) {
-    if (colors_6x6.shape(0) != 6 || colors_6x6.shape(1) != 6
-            || srgb_lut.ndim() != 1 || srgb_lut.shape(0) < 65536 || out.ndim() != 2) {
-        throw std::invalid_argument("invalid inputs for of_io_xtrans_luma_half");
+
+}  // namespace
+
+void tiff_postprocess_inplace(const ArrayView& arr,
+                              bool byteswap, bool unpredict_hdiff, bool swap_rb,
+                              int num_threads) {
+    const int ndim = arr.ndim;
+    if (ndim != 2 && ndim != 3) {
+        throw std::invalid_argument("of_io_tiff_postprocess_inplace expects 2D or 3D array");
     }
-    const int64_t gh = static_cast<int64_t>(out.shape(0));
-    const int64_t gw = static_cast<int64_t>(out.shape(1));
+    const int64_t h = arr.shape[0];
+    const int64_t w = arr.shape[1];
+    const int64_t ch = ndim == 3 ? arr.shape[2] : 1;
+    if (ch < 1 || ch > 4) {
+        throw std::invalid_argument("of_io_tiff_postprocess_inplace supports 1..4 channels");
+    }
+    if (h == 0 || w == 0 || (!byteswap && !unpredict_hdiff && !swap_rb)) {
+        return;
+    }
+    if (arr.is_float || arr.is_signed || (arr.itemsize != 1 && arr.itemsize != 2)) {
+        throw std::invalid_argument("of_io_tiff_postprocess_inplace supports uint8 or uint16");
+    }
+    void* ptr = arr.data;
+    const int64_t band = std::max<int64_t>(16, (262144 / std::max<int64_t>(1, w * ch)));
+    if (arr.itemsize == 1) {
+        auto* p8 = static_cast<std::uint8_t*>(ptr);
+        parallel_bands(h, band, num_threads, [&](int64_t y0, int64_t y1) {
+            tiff_postprocess_u8_band(p8, w, ch, y0, y1, unpredict_hdiff, swap_rb);
+        });
+    } else {
+        auto* p16 = static_cast<std::uint16_t*>(ptr);
+        parallel_bands(h, band, num_threads, [&](int64_t y0, int64_t y1) {
+            tiff_postprocess_u16_band(p16, w, ch, y0, y1, byteswap, unpredict_hdiff, swap_rb);
+        });
+    }
+}
+
+int64_t packbits_decode(const ArrayView& src, const ArrayView& dst) {
+    const std::uint8_t* sp = static_cast<const std::uint8_t*>(src.data);
+    const int64_t n = src.shape[0];
+    std::uint8_t* dp = static_cast<std::uint8_t*>(dst.data);
+    const int64_t cap = dst.shape[0];
+    int64_t i = 0;
+    int64_t out = 0;
+    while (i < n && out < cap) {
+        const std::uint8_t header = sp[i++];
+        if (header <= 127) {
+            int64_t count = static_cast<int64_t>(header) + 1;
+            const int64_t avail_in = n - i;
+            if (count > avail_in) {
+                count = avail_in;
+            }
+            const int64_t avail_out = cap - out;
+            if (count > avail_out) {
+                count = avail_out;
+            }
+            if (count > 0) {
+                std::memcpy(dp + out, sp + i, static_cast<size_t>(count));
+                out += count;
+            }
+            i += count;
+        } else if (header >= 129 && i < n) {
+            int64_t count = 257 - static_cast<int64_t>(header);
+            const std::uint8_t val = sp[i++];
+            const int64_t avail_out = cap - out;
+            if (count > avail_out) {
+                count = avail_out;
+            }
+            if (count > 0) {
+                std::memset(dp + out, val, static_cast<size_t>(count));
+                out += count;
+            }
+        }
+    }
+    return out;
+}
+
+void bayer_luma_half(
+        const ArrayView& vis,
+        int rr, int rc, int g0r, int g0c, int g1r, int g1c, int br, int bc,
+        double blk_r, double blk_g0, double blk_g1, double blk_b,
+        double white_val, double wb_r, double wb_b, double exp_shift,
+        const ArrayView& srgb_lut, const ArrayView& out,
+        int num_threads) {
+    if (srgb_lut.ndim != 1 || srgb_lut.shape[0] < 65536 || out.ndim != 2) {
+        throw std::invalid_argument("invalid lut or output shape for of_io_bayer_luma_half");
+    }
+    const int64_t gh = out.shape[0];
+    const int64_t gw = out.shape[1];
     if (gh == 0 || gw == 0) {
         return;
     }
-    if (2 * gh > static_cast<int64_t>(vis.shape(0)) || 2 * gw > static_cast<int64_t>(vis.shape(1))) {
+    if ((2 * (gh - 1) + std::max({rr, g0r, g1r, br})) >= vis.shape[0]
+            || (2 * (gw - 1) + std::max({rc, g0c, g1c, bc})) >= vis.shape[1]) {
+        throw std::invalid_argument("output shape exceeds Bayer mosaic bounds");
+    }
+    const float sc_r = static_cast<float>(wb_r * exp_shift / std::max(1.0, white_val - blk_r));
+    const float sc_g0 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g0));
+    const float sc_g1 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g1));
+    const float sc_b = static_cast<float>(wb_b * exp_shift / std::max(1.0, white_val - blk_b));
+    const std::uint16_t* vptr = static_cast<const std::uint16_t*>(vis.data);
+    const int64_t sy = vis.stride[0];
+    const int64_t sx = vis.stride[1];
+    const bool lut_u8 = srgb_lut.itemsize == 1 && !srgb_lut.is_float && !srgb_lut.is_signed;
+    const bool lut_u16 = srgb_lut.itemsize == 2 && !srgb_lut.is_float && !srgb_lut.is_signed;
+    const bool out_u8 = out.itemsize == 1 && !out.is_float && !out.is_signed;
+    const bool out_u16 = out.itemsize == 2 && !out.is_float && !out.is_signed;
+    if (!((lut_u8 && out_u8) || (lut_u16 && out_u16))) {
+        throw std::invalid_argument("of_io_bayer_luma_half supports matching uint8 or uint16 lut/out");
+    }
+    const void* lptr = srgb_lut.data;
+    void* optr = out.data;
+    if (out_u8) {
+        bayer_luma_half_typed<std::uint8_t>(
+            vptr, sy, sx, gh, gw, rr, rc, g0r, g0c, g1r, g1c, br, bc,
+            static_cast<float>(blk_r), static_cast<float>(blk_g0),
+            static_cast<float>(blk_g1), static_cast<float>(blk_b),
+            sc_r, sc_g0, sc_g1, sc_b,
+            static_cast<const std::uint8_t*>(lptr), static_cast<std::uint8_t*>(optr), num_threads);
+    } else {
+        bayer_luma_half_typed<std::uint16_t>(
+            vptr, sy, sx, gh, gw, rr, rc, g0r, g0c, g1r, g1c, br, bc,
+            static_cast<float>(blk_r), static_cast<float>(blk_g0),
+            static_cast<float>(blk_g1), static_cast<float>(blk_b),
+            sc_r, sc_g0, sc_g1, sc_b,
+            static_cast<const std::uint16_t*>(lptr), static_cast<std::uint16_t*>(optr), num_threads);
+    }
+}
+
+void bayer_bgr_half(
+        const ArrayView& vis,
+        int rr, int rc, int g0r, int g0c, int g1r, int g1c, int br, int bc,
+        double blk_r, double blk_g0, double blk_g1, double blk_b,
+        double white_val, double wb_r, double wb_b, double exp_shift,
+        const ArrayView& srgb_lut, const ArrayView& out,
+        int num_threads) {
+    if (srgb_lut.ndim != 1 || srgb_lut.shape[0] < 65536 || out.ndim != 3 || out.shape[2] != 3) {
+        throw std::invalid_argument("invalid lut or output shape for of_io_bayer_bgr_half");
+    }
+    const int64_t gh = out.shape[0];
+    const int64_t gw = out.shape[1];
+    if (gh == 0 || gw == 0) {
+        return;
+    }
+    if ((2 * (gh - 1) + std::max({rr, g0r, g1r, br})) >= vis.shape[0]
+            || (2 * (gw - 1) + std::max({rc, g0c, g1c, bc})) >= vis.shape[1]) {
+        throw std::invalid_argument("output shape exceeds Bayer mosaic bounds");
+    }
+    const float sc_r = static_cast<float>(wb_r * exp_shift / std::max(1.0, white_val - blk_r));
+    const float sc_g0 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g0));
+    const float sc_g1 = static_cast<float>(exp_shift / std::max(1.0, white_val - blk_g1));
+    const float sc_b = static_cast<float>(wb_b * exp_shift / std::max(1.0, white_val - blk_b));
+    const std::uint16_t* vptr = static_cast<const std::uint16_t*>(vis.data);
+    const int64_t sy = vis.stride[0];
+    const int64_t sx = vis.stride[1];
+    const bool lut_u8 = srgb_lut.itemsize == 1 && !srgb_lut.is_float && !srgb_lut.is_signed;
+    const bool lut_u16 = srgb_lut.itemsize == 2 && !srgb_lut.is_float && !srgb_lut.is_signed;
+    const bool out_u8 = out.itemsize == 1 && !out.is_float && !out.is_signed;
+    const bool out_u16 = out.itemsize == 2 && !out.is_float && !out.is_signed;
+    if (!((lut_u8 && out_u8) || (lut_u16 && out_u16))) {
+        throw std::invalid_argument("of_io_bayer_bgr_half supports matching uint8 or uint16 lut/out");
+    }
+    const void* lptr = srgb_lut.data;
+    void* optr = out.data;
+    if (out_u8) {
+        bayer_rgb_half_typed<std::uint8_t>(
+            vptr, sy, sx, gh, gw, rr, rc, g0r, g0c, g1r, g1c, br, bc,
+            static_cast<float>(blk_r), static_cast<float>(blk_g0),
+            static_cast<float>(blk_g1), static_cast<float>(blk_b),
+            sc_r, sc_g0, sc_g1, sc_b,
+            static_cast<const std::uint8_t*>(lptr), static_cast<std::uint8_t*>(optr), num_threads);
+    } else {
+        bayer_rgb_half_typed<std::uint16_t>(
+            vptr, sy, sx, gh, gw, rr, rc, g0r, g0c, g1r, g1c, br, bc,
+            static_cast<float>(blk_r), static_cast<float>(blk_g0),
+            static_cast<float>(blk_g1), static_cast<float>(blk_b),
+            sc_r, sc_g0, sc_g1, sc_b,
+            static_cast<const std::uint16_t*>(lptr), static_cast<std::uint16_t*>(optr), num_threads);
+    }
+}
+
+void xtrans_luma_half(
+        const ArrayView& vis, const ArrayView& colors_6x6,
+        double blk_r, double blk_g, double blk_b,
+        double white_val, double wb_r, double wb_g, double wb_b, double exp_shift,
+        const ArrayView& srgb_lut, const ArrayView& out,
+        int num_threads) {
+    if (colors_6x6.shape[0] != 6 || colors_6x6.shape[1] != 6
+            || srgb_lut.ndim != 1 || srgb_lut.shape[0] < 65536 || out.ndim != 2) {
+        throw std::invalid_argument("invalid inputs for of_io_xtrans_luma_half");
+    }
+    const int64_t gh = out.shape[0];
+    const int64_t gw = out.shape[1];
+    if (gh == 0 || gw == 0) {
+        return;
+    }
+    if (2 * gh > vis.shape[0] || 2 * gw > vis.shape[1]) {
         throw std::invalid_argument("output shape exceeds X-Trans mosaic bounds");
     }
     std::uint8_t cmap[36];
-    const std::uint8_t* cp = colors_6x6.data();
+    const std::uint8_t* cp = static_cast<const std::uint8_t*>(colors_6x6.data);
     for (int i = 0; i < 36; ++i) {
         if (cp[i] > 2) {
             throw std::invalid_argument("X-Trans color index must be 0, 1, or 2");
@@ -528,18 +519,19 @@ void of_io_xtrans_luma_half_py(
         static_cast<float>(wb_g * exp_shift / std::max(1.0, white_val - blk_g)),
         static_cast<float>(wb_b * exp_shift / std::max(1.0, white_val - blk_b)),
     };
-    const std::uint16_t* vptr = vis.data();
-    const int64_t sy = vis.stride(0);
-    const int64_t sx = vis.stride(1);
-    const nb::dlpack::dtype dt = out.dtype();
-    if (dt != srgb_lut.dtype() || dt.code != static_cast<std::uint8_t>(nb::dlpack::dtype_code::UInt)
-            || (dt.bits != 8 && dt.bits != 16)) {
+    const std::uint16_t* vptr = static_cast<const std::uint16_t*>(vis.data);
+    const int64_t sy = vis.stride[0];
+    const int64_t sx = vis.stride[1];
+    const bool lut_u8 = srgb_lut.itemsize == 1 && !srgb_lut.is_float && !srgb_lut.is_signed;
+    const bool lut_u16 = srgb_lut.itemsize == 2 && !srgb_lut.is_float && !srgb_lut.is_signed;
+    const bool out_u8 = out.itemsize == 1 && !out.is_float && !out.is_signed;
+    const bool out_u16 = out.itemsize == 2 && !out.is_float && !out.is_signed;
+    if (!((lut_u8 && out_u8) || (lut_u16 && out_u16))) {
         throw std::invalid_argument("of_io_xtrans_luma_half supports matching uint8 or uint16 lut/out");
     }
-    const void* lptr = srgb_lut.data();
-    void* optr = out.data();
-    nb::gil_scoped_release release;
-    if (dt.bits == 8) {
+    const void* lptr = srgb_lut.data;
+    void* optr = out.data;
+    if (out_u8) {
         xtrans_luma_half_typed<std::uint8_t>(
             vptr, sy, sx, gh, gw, cmap, blk, sc,
             static_cast<const std::uint8_t*>(lptr), static_cast<std::uint8_t*>(optr), num_threads);
@@ -550,38 +542,4 @@ void of_io_xtrans_luma_half_py(
     }
 }
 
-}  // namespace
 }  // namespace openfocus::io
-
-namespace openfocus {
-
-void register_io_kernels(nb::module_& m) {
-    m.def("of_io_tiff_postprocess_inplace", &io::of_io_tiff_postprocess_inplace_py,
-          nb::arg("arr"), nb::arg("byteswap") = false,
-          nb::arg("unpredict_hdiff") = false, nb::arg("swap_rb") = false,
-          nb::arg("num_threads") = 0);
-    m.def("of_io_packbits_decode", &io::of_io_packbits_decode_py,
-          nb::arg("src"), nb::arg("dst"));
-    m.def("of_io_bayer_luma_half", &io::of_io_bayer_luma_half_py,
-          nb::arg("vis"), nb::arg("rr"), nb::arg("rc"),
-          nb::arg("g0r"), nb::arg("g0c"), nb::arg("g1r"), nb::arg("g1c"),
-          nb::arg("br"), nb::arg("bc"),
-          nb::arg("blk_r"), nb::arg("blk_g0"), nb::arg("blk_g1"), nb::arg("blk_b"),
-          nb::arg("white_val"), nb::arg("wb_r"), nb::arg("wb_b"), nb::arg("exp_shift"),
-          nb::arg("srgb_lut"), nb::arg("out"), nb::arg("num_threads") = 0);
-    m.def("of_io_bayer_bgr_half", &io::of_io_bayer_bgr_half_py,
-          nb::arg("vis"), nb::arg("rr"), nb::arg("rc"),
-          nb::arg("g0r"), nb::arg("g0c"), nb::arg("g1r"), nb::arg("g1c"),
-          nb::arg("br"), nb::arg("bc"),
-          nb::arg("blk_r"), nb::arg("blk_g0"), nb::arg("blk_g1"), nb::arg("blk_b"),
-          nb::arg("white_val"), nb::arg("wb_r"), nb::arg("wb_b"), nb::arg("exp_shift"),
-          nb::arg("srgb_lut"), nb::arg("out"), nb::arg("num_threads") = 0);
-    m.def("of_io_xtrans_luma_half", &io::of_io_xtrans_luma_half_py,
-          nb::arg("vis"), nb::arg("colors_6x6"),
-          nb::arg("blk_r"), nb::arg("blk_g"), nb::arg("blk_b"),
-          nb::arg("white_val"), nb::arg("wb_r"), nb::arg("wb_g"), nb::arg("wb_b"),
-          nb::arg("exp_shift"), nb::arg("srgb_lut"), nb::arg("out"),
-          nb::arg("num_threads") = 0);
-}
-
-}  // namespace openfocus

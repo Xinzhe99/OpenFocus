@@ -12,9 +12,6 @@
 
 #include "openfocus_a_weber.hpp"
 
-#include <nanobind/nanobind.h>
-#include <nanobind/ndarray.h>
-
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -38,11 +35,6 @@
 namespace openfocus::weber {
 namespace {
 
-namespace nb = nanobind;
-
-using ConstAnyCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
-using AnyCpuArray = nb::ndarray<nb::device::cpu>;
-
 // Row bands for the row-parallel phases, matching the Python run_bands calls;
 // the vertical IIR pass tiles 64 columns per task.
 constexpr int64_t kRowBand = 128;
@@ -56,44 +48,6 @@ constexpr float kWeberDenom = 12.0f;
 constexpr float kScoreFloor = static_cast<float>(1e-6);
 constexpr float kWeightFloor = static_cast<float>(1e-12);
 constexpr int kQ11Weight = 2048;
-
-// Same dtype/shape view builder as the module-level GFF kernels.
-template <typename NDArray>
-ArrayView make_view(const NDArray& arr) {
-    ArrayView view{};
-    view.data = const_cast<void*>(static_cast<const void*>(arr.data()));
-    view.ndim = static_cast<int>(arr.ndim());
-    if (view.ndim < 1 || view.ndim > 3) {
-        throw std::invalid_argument("Unsupported array ndim");
-    }
-    for (int i = 0; i < view.ndim; ++i) {
-        view.shape[i] = static_cast<int64_t>(arr.shape(i));
-        view.stride[i] = static_cast<int64_t>(arr.stride(i));
-    }
-    const auto dt = arr.dtype();
-    if (dt == nb::dtype<uint8_t>()) {
-        view.itemsize = 1;
-    } else if (dt == nb::dtype<uint16_t>()) {
-        view.itemsize = 2;
-    } else if (dt == nb::dtype<int32_t>()) {
-        view.itemsize = 4;
-        view.is_signed = true;
-    } else if (dt == nb::dtype<int64_t>()) {
-        view.itemsize = 8;
-        view.is_signed = true;
-    } else if (dt == nb::dtype<float>()) {
-        view.itemsize = 4;
-        view.is_signed = true;
-        view.is_float = true;
-    } else if (dt == nb::dtype<double>()) {
-        view.itemsize = 8;
-        view.is_signed = true;
-        view.is_float = true;
-    } else {
-        throw std::invalid_argument("Unsupported ndarray dtype");
-    }
-    return view;
-}
 
 bool c_contiguous(const ArrayView& v) {
     if (v.ndim == 2) {
@@ -142,14 +96,7 @@ PyramidPlan pyramid_plan(int64_t height, int64_t width, int radius) {
     return plan;
 }
 
-// Center-aligned bilinear source coordinate for one output axis. Maps with a
-// double-precision ratio, clamps the coordinate to the source extent, and
-// keeps the float32 weight from the double remainder.
-struct BilinearAxis {
-    int64_t c0, c1;
-    float f;
-};
-
+// Center-aligned bilinear source coordinate for one output axis.
 BilinearAxis bilinear_axis(int64_t pos, int64_t out_n, int64_t in_n) {
     const double ratio = static_cast<double>(in_n) / static_cast<double>(out_n);
     double s = (static_cast<double>(pos) + 0.5) * ratio - 0.5;
@@ -346,33 +293,12 @@ void finalize_rows(const float* accum, const float* weight_sum, T* out, int64_t 
     });
 }
 
-// Cross-frame scratch for the pyramid planes: a streaming loop reuses one
-// workspace across calls instead of re-allocating the full-resolution planes
-// (and re-faulting their pages) per frame; release() drops the capacity.
-struct WeberWorkspace {
-    std::vector<float> current, score, reduced, expanded, level1, coarse_cur;
-    std::vector<BilinearAxis> axis_x;
-    std::vector<std::vector<float>> coarse_laps;
-    std::vector<std::vector<BilinearAxis>> coarse_axis_x;
-    void release() {
-        current.clear(); current.shrink_to_fit();
-        score.clear(); score.shrink_to_fit();
-        reduced.clear(); reduced.shrink_to_fit();
-        expanded.clear(); expanded.shrink_to_fit();
-        level1.clear(); level1.shrink_to_fit();
-        coarse_cur.clear(); coarse_cur.shrink_to_fit();
-        axis_x.clear(); axis_x.shrink_to_fit();
-        for (auto& v : coarse_laps) { v.clear(); v.shrink_to_fit(); }
-        coarse_laps.clear(); coarse_laps.shrink_to_fit();
-        for (auto& v : coarse_axis_x) { v.clear(); v.shrink_to_fit(); }
-        coarse_axis_x.clear(); coarse_axis_x.shrink_to_fit();
-    }
-};
+}  // namespace
 
 void process_frame(const ArrayView& frame, const ArrayView& max_score,
                    const ArrayView& weight_sum, const ArrayView& accum, int radius,
                    double blend_smoothing, bool first, int num_threads,
-                   WeberWorkspace* ws = nullptr) {
+                   WeberWorkspace* ws) {
     if (frame.ndim != 2 && (frame.ndim != 3 || (frame.shape[2] != 1 && frame.shape[2] != 3))) {
         throw std::invalid_argument("frame must be 2-D or 3-D with 1 or 3 channels");
     }
@@ -594,8 +520,6 @@ void finalize(const ArrayView& accum, const ArrayView& weight_sum, const ArrayVi
         throw std::invalid_argument("out must be uint8 or float32");
     }
 }
-
-}  // namespace
 
 }  // namespace openfocus::weber
 
@@ -865,44 +789,5 @@ OpenFocusARingSummary of_fuse_openfocus_a_tiff_ring_cpp(
     return summary;
 }
 
-namespace {
-
-namespace nb = nanobind;
-
-using ConstAnyCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
-using AnyCpuArray = nb::ndarray<nb::device::cpu>;
-
-void of_a_weber_process_frame_py(ConstAnyCpuArray frame, AnyCpuArray max_score,
-                                 AnyCpuArray weight_sum, AnyCpuArray accum, int radius,
-                                 double blend_smoothing, bool first, int num_threads,
-                                 weber::WeberWorkspace* workspace) {
-    const auto fv = weber::make_view(frame), mv = weber::make_view(max_score),
-                wv = weber::make_view(weight_sum), av = weber::make_view(accum);
-    nb::gil_scoped_release release;
-    openfocus::weber::process_frame(fv, mv, wv, av, radius, blend_smoothing, first, num_threads,
-                                    workspace);
-}
-
-void of_a_weber_finalize_py(ConstAnyCpuArray accum, ConstAnyCpuArray weight_sum, AnyCpuArray out,
-                            int num_threads) {
-    const auto av = weber::make_view(accum), wv = weber::make_view(weight_sum),
-              ov = weber::make_view(out);
-    nb::gil_scoped_release release;
-    openfocus::weber::finalize(av, wv, ov, num_threads);
-}
-
-}  // namespace
-
-void register_openfocus_a_weber(nb::module_& m) {
-    nb::class_<weber::WeberWorkspace>(m, "of_a_weber_workspace")
-            .def(nb::init<>())
-            .def("release", &weber::WeberWorkspace::release);
-    m.def("of_a_weber_process_frame", &of_a_weber_process_frame_py,
-          nb::arg("frame"), nb::arg("max_score"), nb::arg("weight_sum"), nb::arg("accum"),
-          nb::arg("radius"), nb::arg("blend_smoothing"), nb::arg("first"),
-          nb::arg("num_threads"), nb::arg("workspace").none() = nb::none());
-    m.def("of_a_weber_finalize", &of_a_weber_finalize_py,
-          nb::arg("accum"), nb::arg("weight_sum"), nb::arg("out"), nb::arg("num_threads"));
-}
 
 }  // namespace openfocus
