@@ -31,7 +31,7 @@
   "ai_pack_source_official": "下载来源：优先使用官方来源",
   "account_title": "OpenFocus 账号",
   "account_heading": "登录 OpenFocus 账号",
-  "account_subtitle": "请先在此设备联网登录一次。保存的会话可让你离线使用 OpenFocus，直到退出登录或移除会话。",
+  "account_subtitle": "无需登录即可直接完整使用 OpenFocus。联网登录仅用于解锁账户与社区功能；保存的会话可让你离线使用，直到退出登录或移除会话。",
   "account_manage_subtitle": "在浏览器中安全管理你的账号。",
   "account_or": "或",
   "account_agreement": "我同意<a href='terms'>服务协议</a>和<a href='privacy'>隐私政策</a>",

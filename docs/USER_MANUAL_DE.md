@@ -380,6 +380,7 @@ Die Vergleichsansicht verwendet eine gemeinsame Transformation für beide Bilder
 - **Zoom**: Mausrad (zoomt um den Cursor)
 - **Verschieben**: überall außer auf dem Trenner klicken und ziehen
 - **Zurücksetzen**: Doppelklick
+- **Umschalten**: Halten Sie die **Leertaste** gedrückt, während der Zeiger über der Ansicht liegt. Die gegenüberliegende Seite füllt die gesamte Ansicht bei gleichem Zoom und Ausschnitt aus; beim Loslassen kehrt die geteilte Ansicht zurück.
 
 Wischmodus und ROI-Modus teilen sich den Ergebnisbereich, der eine schließt den anderen daher aus. Das Leeren des Stapels beendet ebenfalls den Wischmodus.
 
@@ -907,7 +908,7 @@ Werden Ergebnisse aus der Ausgabeliste herausgezogen, entstehen Bilddateien im F
 
 ## 14. Kommandozeilenschnittstelle
 
-`pip install openfocus` installiert KI-Modell, Gewichte sowie HEIC- und Kamera-RAW-Dekodierung. Für DTCWT unter Python 3.13+ anschließend `python -m pip install --no-deps dtcwt==0.14.0` ausführen. Die NumPy-Versionsvorgabe des Pakets bleibt dabei laut `pip check` unerfüllt; OpenFocus stellt einen Kompatibilitätsadapter bereit.
+`pip install openfocus` installiert KI-Modell, Gewichte, HEIC- und Kamera-RAW-Dekodierung sowie die integrierte 2D-DTCWT-Transformation mit nativer Unterstützung für Python 3.13+ – ohne zusätzliche `dtcwt`-, SciPy- oder `six`-Pakete.
 
 OpenFocus kann ohne GUI laufen – nützlich für skriptgesteuerte Pipelines und CI. Das Konsolenskript `openfocus` (installiert durch `pip install openfocus`) und `python main.py` aus einem Checkout stellen dieselben Befehle bereit. Fusionsoptionen funktionieren in beiden Formen; die Unterbefehle sind:
 

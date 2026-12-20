@@ -1536,7 +1536,7 @@ OpenCV 编码器。PNG 保留透明度，普通非 PNG 输出要求像素不透�
 
 > **本章做什么：** 不用点鼠标，用命令让电脑自动处理。**什么时候看：** 你会写脚本、想无人值守地批量处理时。普通用户第一次可以跳过本章。
 
-`pip install openfocus` 包含 AI 模型、权重、HEIC 与相机 RAW 解码。Python 3.13+ 如需 DTCWT，请随后执行 `python -m pip install --no-deps dtcwt==0.14.0`。OpenFocus 提供 NumPy 2 兼容适配，但 `pip check` 仍会报告上游包的 NumPy 版本限制。
+`pip install openfocus` 包含 AI 模型、权重、HEIC 与相机 RAW 解码，以及内置的 2D DTCWT 变换，原生支持 Python 3.13+，无需额外安装 `dtcwt`、SciPy 或 `six`。
 
 OpenFocus 支持无界面运行——适合脚本流水线和 CI 集成。安装 pip 包后可直接使用
 `openfocus` 命令；从源码运行时把 `openfocus` 换成 `python main.py` 即可。常用

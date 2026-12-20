@@ -158,7 +158,7 @@
     "live_preview_split": [
       "Live Split Curtain",
       "Splits the live preview canvas vertically between the live fused result (left) and the selected aligned/unaligned source slice (right).",
-      "• Drag the center knob left or right, or double-click the divider to recenter."
+      "• Drag the center knob left or right, or double-click the divider to recenter.|• Hold Space over the view to show the other side in full and flip between A and B in place; release to return to the split."
     ],
     "live_preview_size": [
       "Live Preview Proxy Resolution",
@@ -630,7 +630,7 @@
     "live_preview_split": [
       "实时预览分屏对比",
       "在左侧“实时融合预览”与右侧“选定源切片”之间切出可拖动的竖直分屏界线，无需等待全图渲染即可核对毛刺与细节保留。",
-      "• 拖动中间蓝色圆钮对比，双击分割线恢复 50% 对齐位置。"
+      "• 拖动中间蓝色圆钮对比，双击分割线恢复 50% 对齐位置。|• 在画面上按住空格键可全幅显示另一侧，在原位切换 A 与 B，松开即返回分屏。"
     ],
     "live_preview_size": [
       "代理预览尺寸",

@@ -31,7 +31,7 @@
   "ai_pack_source_official": "ダウンロード元：公式サイトを優先",
   "account_title": "OpenFocus アカウント",
   "account_heading": "OpenFocus にサインイン",
-  "account_subtitle": "このデバイスで一度オンラインでサインインしてください。保存されたセッションにより、サインアウトまたはセッションを削除するまでオフラインで OpenFocus を使えます。",
+  "account_subtitle": "OpenFocus はアカウントなしですぐにフル機能を使えます。アカウント機能やコミュニティ機能を使う場合のみオンラインでサインインしてください。保存されたセッションにより、サインアウトまたは削除するまでオフラインでも利用できます。",
   "account_manage_subtitle": "ブラウザーでアカウントを安全に管理します。",
   "account_or": "または",
   "account_agreement": "<a href='terms'>利用規約</a>と<a href='privacy'>プライバシーポリシー</a>に同意します",
@@ -1257,11 +1257,6 @@
   "theme_dark": "ダーク",
   "theme_light": "ライト",
   "theme_gray": "ニュートラルグレー",
-  "theme_glass": "グラス",
-  "action_glass_opacity": "ガラスの透明度…",
-  "glass_opacity_value": "透明度：{}%",
-  "glass_opacity_more_clear": "透明寄り",
-  "glass_opacity_more_solid": "不透明寄り",
   "update_available_text": "OpenFocus {version} が利用可能です。Releases ページから新バージョンをダウンロードしますか？",
   "update_available_title": "アップデートあり",
   "update_check_failed_text": "更新サービスに接続できませんでした。ネットワークを確認して後でお試しください。",
@@ -1955,5 +1950,10 @@
   "video_fmt_webm_opencv": "WebM (OpenCV)",
   "video_export_opencv_quality_note": "この形式では、固定画質の OpenCV 代替エンコーダーを使用します。",
   "video_export_ffmpeg_settings": "FFmpeg…",
-  "video_export_ffmpeg_settings_hint": "FFmpeg を設定するか、動画の書き出しに使う実行ファイルを選択します。"
+  "video_export_ffmpeg_settings_hint": "FFmpeg を設定するか、動画の書き出しに使う実行ファイルを選択します。",
+  "info_registration_stage_time": "位置合わせ段階: {:.2f}s",
+  "info_deferred_warp_time": "遅延ワープ適用（位置合わせ時間に含む）: {:.2f}s",
+  "info_preparation_time": "準備時間: {:.2f}s",
+  "info_finalization_time": "終了処理時間: {:.2f}s",
+  "info_dispatch_display_time": "転送・表示時間: {:.2f}s"
 }

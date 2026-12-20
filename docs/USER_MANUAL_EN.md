@@ -2088,7 +2088,7 @@ Cancellation or a failed write leaves an existing destination file intact.
 
 > **What this chapter does:** lets the computer process photos from typed commands instead of clicks. **Read it when:** you write scripts or want unattended batches. First-time users can skip this chapter.
 
-Installing with `pip install openfocus` includes the AI model and weights, HEIC and camera-RAW decoding. On Python 3.13+, upstream `dtcwt` is omitted because its metadata requires NumPy < 2. To enable DTCWT after installing OpenFocus, run `python -m pip install --no-deps dtcwt==0.14.0`. OpenFocus installs its prerequisites (NumPy, SciPy and six) and supplies the NumPy 2 compatibility adapter. Upstream's declared constraint remains unsatisfied, so `pip check` reports it; future upstream releases may resolve this conflict.
+Installing with `pip install openfocus` includes the AI model and weights, HEIC and camera-RAW decoding, and the built-in 2D DTCWT transform with native Python 3.13+ support — no extra `dtcwt`, SciPy, or `six` packages are required.
 
 OpenFocus can run without the GUI — useful for scripted pipelines and CI. The
 `openfocus` console script (installed by `pip install openfocus`) and

@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "thread_pool.hpp"
+#include "thread_scratch.hpp"
 
 namespace nb = nanobind;
 
@@ -514,7 +515,7 @@ void run_argmax(const SaliencyCtx& ctx, float* best, TIdx* idx, int frame_k,
                 int num_threads) {
   parallel_bands(
       ctx.out_h, kBandH, num_threads, [&](int64_t y0, int64_t y1) {
-        thread_local BandScratch sc;
+        auto& sc = openfocus::thread_scratch<BandScratch>();
         resize_scratch(sc, ctx, true);
         argmax_band(ctx, y0, y1, best, idx, frame_k, sc);
       });
@@ -523,7 +524,7 @@ void run_argmax(const SaliencyCtx& ctx, float* best, TIdx* idx, int frame_k,
 void run_map(const SaliencyCtx& ctx, float* out_sal, int num_threads) {
   parallel_bands(ctx.out_h, kBandH, num_threads,
                  [&](int64_t y0, int64_t y1) {
-                   thread_local BandScratch sc;
+                   auto& sc = openfocus::thread_scratch<BandScratch>();
                    resize_scratch(sc, ctx, false);
                    map_band(ctx, y0, y1, out_sal, sc);
                  });

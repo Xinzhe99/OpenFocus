@@ -31,7 +31,7 @@
   "ai_pack_source_official": "Downloadbron: officiële bron eerst",
   "account_title": "OpenFocus-account",
   "account_heading": "Aanmelden bij OpenFocus",
-  "account_subtitle": "Meld je eenmaal online aan op dit apparaat. Met de opgeslagen sessie kun je OpenFocus offline gebruiken totdat je je afmeldt of de sessie verwijdert.",
+  "account_subtitle": "OpenFocus werkt direct volledig zonder account. Meld je alleen online aan als je account- of communityfuncties wilt gebruiken; met een opgeslagen sessie kun je ze offline gebruiken totdat je je afmeldt of de sessie verwijdert.",
   "account_manage_subtitle": "Beheer je account veilig in de browser.",
   "account_or": "of",
   "account_agreement": "Ik ga akkoord met de <a href='terms'>servicevoorwaarden</a> en het <a href='privacy'>privacybeleid</a>",
@@ -1950,5 +1950,10 @@
   "video_fmt_webm_opencv": "WebM (OpenCV)",
   "video_export_opencv_quality_note": "Dit formaat gebruikt de OpenCV-reserve-encoder met vaste codeckwaliteit.",
   "video_export_ffmpeg_settings": "FFmpeg…",
-  "video_export_ffmpeg_settings_hint": "Stel FFmpeg in of kies het uitvoerbare bestand voor video-export."
+  "video_export_ffmpeg_settings_hint": "Stel FFmpeg in of kies het uitvoerbare bestand voor video-export.",
+  "info_registration_stage_time": "Registratiefase: {:.2f}s",
+  "info_deferred_warp_time": "Uitgestelde vervorming (inbegrepen bij uitlijning): {:.2f}s",
+  "info_preparation_time": "Voorbereidingstijd: {:.2f}s",
+  "info_finalization_time": "Afrondingstijd: {:.2f}s",
+  "info_dispatch_display_time": "Verzend- en weergavetijd: {:.2f}s"
 }

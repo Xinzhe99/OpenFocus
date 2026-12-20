@@ -349,6 +349,7 @@ A visualização de comparação compartilha uma única transformação para as 
 - **Zoom**: roda do mouse (zoom ao redor do cursor)
 - **Deslocar**: clique e arraste em qualquer lugar, exceto no divisor
 - **Redefinir**: clique duas vezes
+- **Alternar**: segure **Espaço** com o ponteiro sobre a visualização. O lado oposto preenche toda a visualização no mesmo zoom e deslocamento; solte para voltar à divisão.
 
 O modo Cortina e o modo ROI compartilham o painel de resultado, então entrar em um sai do outro. Limpar a pilha também sai do modo Cortina.
 
@@ -865,7 +866,7 @@ Arrastar resultados da lista de saídas grava arquivos de imagem no formato esco
 
 ## 14. Interface de linha de comando
 
-`pip install openfocus` inclui o modelo de IA, seus pesos e a decodificação HEIC e RAW. Para DTCWT no Python 3.13+, execute em seguida `python -m pip install --no-deps dtcwt==0.14.0`. O OpenFocus fornece o adaptador para NumPy 2; `pip check` continuará indicando a restrição NumPy do pacote original.
+`pip install openfocus` inclui o modelo de IA, seus pesos, a decodificação HEIC e RAW e a transformada 2D DTCWT integrada com suporte nativo ao Python 3.13+, sem precisar instalar `dtcwt`, SciPy ou `six`.
 
 O OpenFocus pode rodar sem a interface gráfica — útil para pipelines com script e integração contínua. O script de console `openfocus` (instalado por `pip install openfocus`) e `python main.py` de uma cópia do código expõem os mesmos comandos. As opções de fusão funcionam com ambas as formas; os subcomandos são:
 
