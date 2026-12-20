@@ -156,6 +156,26 @@ jobs:
             --exclude-module scipy `
             --exclude-module dtcwt `
             --exclude-module six `
+            --exclude-module unittest `
+            --exclude-module pydoc `
+            --exclude-module pydoc_data `
+            --exclude-module pdb `
+            --exclude-module numpy.f2py `
+            --exclude-module numpy.testing `
+            --exclude-module numpy.polynomial `
+            --exclude-module numpy.matlib `
+            --exclude-module pyreadline3 `
+            --exclude-module readline `
+            --exclude-module yaml `
+            --exclude-module PIL.ImageTk `
+            --exclude-module onnxruntime.transformers `
+            --exclude-module code `
+            --exclude-module codeop `
+            --exclude-module fileinput `
+            --exclude-module difflib `
+            --exclude-module ftplib `
+            --exclude-module smtplib `
+            --exclude-module netrc `
             main.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Excludes are verified by a runtime import audit.
@@ -447,6 +467,26 @@ jobs:
             --exclude-module scipy \
             --exclude-module dtcwt \
             --exclude-module six \
+            --exclude-module unittest \
+            --exclude-module pydoc \
+            --exclude-module pydoc_data \
+            --exclude-module pdb \
+            --exclude-module numpy.f2py \
+            --exclude-module numpy.testing \
+            --exclude-module numpy.polynomial \
+            --exclude-module numpy.matlib \
+            --exclude-module pyreadline3 \
+            --exclude-module readline \
+            --exclude-module yaml \
+            --exclude-module PIL.ImageTk \
+            --exclude-module onnxruntime.transformers \
+            --exclude-module code \
+            --exclude-module codeop \
+            --exclude-module fileinput \
+            --exclude-module difflib \
+            --exclude-module ftplib \
+            --exclude-module smtplib \
+            --exclude-module netrc \
             main.py
           # Excludes are verified by a runtime import audit.
 
@@ -601,7 +641,15 @@ jobs:
             --exclude-module turtledemo --exclude-module ensurepip --exclude-module pip \
             --exclude-module setuptools --exclude-module xmlrpc --exclude-module curses \
             --exclude-module venv \
-            --exclude-module scipy --exclude-module dtcwt --exclude-module six main.py
+            --exclude-module scipy --exclude-module dtcwt --exclude-module six \
+            --exclude-module unittest --exclude-module pydoc --exclude-module pydoc_data \
+            --exclude-module pdb --exclude-module numpy.f2py --exclude-module numpy.testing \
+            --exclude-module numpy.polynomial --exclude-module numpy.matlib \
+            --exclude-module pyreadline3 --exclude-module readline --exclude-module yaml \
+            --exclude-module PIL.ImageTk --exclude-module onnxruntime.transformers \
+            --exclude-module code --exclude-module codeop --exclude-module fileinput \
+            --exclude-module difflib --exclude-module ftplib --exclude-module smtplib \
+            --exclude-module netrc main.py
           # Excludes are verified by a runtime import audit.
       - name: Prune unused runtime files
         run: python tools/prune_bundle.py dist/OpenFocus/_internal --platform linux
