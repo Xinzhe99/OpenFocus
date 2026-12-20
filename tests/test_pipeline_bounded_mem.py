@@ -82,7 +82,8 @@ def test_exposure_gains_use_the_jpeg_proxy_without_full_decodes(tmp_path, monkey
     fusion = MultiFocusFusion('dct', use_gpu=False)
     with _decode_counter(monkeypatch) as calls:
         SOURCE_CACHE.clear()
-        reference = fusion._exposure_gains_for_source(frames)
+        with precision.precision_scope(precision.BIT_EXACT):
+            reference = fusion._exposure_gains_for_source(frames)
         assert len(calls) == 3  # bit-exact: every frame decoded in full once
         del calls[:]
         SOURCE_CACHE.clear()
@@ -219,10 +220,11 @@ def test_exposure_proxy_gates_and_bit_exact_bypass(tmp_path):
         assert exposure_proxy.fast_proxy_exposure_mean(unknown, None) is None
         assert not exposure_proxy.is_jpeg_exposure_proxy(png_frame)
         assert not exposure_proxy.is_jpeg_exposure_proxy(small_frames[0])
-    # The default bit-exact mode opts the proxy out entirely.
-    assert precision.precision_mode() == precision.BIT_EXACT
-    assert exposure_proxy.fast_proxy_exposure_mean(frame, None) is None
-    assert not exposure_proxy.is_jpeg_exposure_proxy(frame)
+    # The internal bit-exact diagnostic mode opts the proxy out entirely.
+    with precision.precision_scope(precision.BIT_EXACT):
+        assert precision.precision_mode() == precision.BIT_EXACT
+        assert exposure_proxy.fast_proxy_exposure_mean(frame, None) is None
+        assert not exposure_proxy.is_jpeg_exposure_proxy(frame)
     assert exposure_proxy.estimate_proxy_decode_bytes(png_frame) == 0
     assert exposure_proxy.unwrap_jpeg_exposure_chain(unknown) is None
     assert exposure_proxy.unwrap_jpeg_exposure_chain(array) is None
@@ -559,7 +561,8 @@ def test_passthrough_source_bytes_and_half_jpeg_depth_eligibility(tmp_path):
     tr = oa.AlignmentTransform(1, f8, f8, fp, 0, 1, '')
     aligned = [process_frame(f, partial(oa.apply_alignment, transform=tr)) for f in frames]
     assert passthrough_source_bytes(aligned[0]) == frames[0].nbytes
-    assert not half_jpeg_depth_eligible(aligned, None, preserve_detail=False)
+    with precision.precision_scope(precision.BIT_EXACT):
+        assert not half_jpeg_depth_eligible(aligned, None, preserve_detail=False)
     with precision.precision_scope('fast'):
         assert half_jpeg_depth_eligible(aligned, None, preserve_detail=False)
         assert not half_jpeg_depth_eligible(aligned, None, preserve_detail=True)

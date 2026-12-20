@@ -5514,7 +5514,6 @@ class OpenFocus(QMainWindow):
 
 
 if __name__ == "__main__":
-    os.environ.setdefault("OPENFOCUS_PRECISION", "fast")
     window = OpenFocus()
     _log.info("main window ready")
     from ui.report_retry import schedule_report_retries, start_failure_capture

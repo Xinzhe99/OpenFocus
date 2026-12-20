@@ -140,10 +140,8 @@ _RAW_OPTIONS = (
 _PERF_OPTIONS = (
     (("--threads", "-t"), {"type": int, "default": 0, "help": "Worker thread cap (0 = automatic)"}),
     (("--cpu",), {"action": "store_true", "help": "Disable GPU acceleration for registration and fusion"}),
-    (("--precision",), {"default": None, "choices": ["fast", "bit-exact"],
-                        "help": "'fast' (default) enables approximate shortcuts; 'bit-exact' keeps 0-LSB paths"}),
     (("--resource-preference",), {"default": RESOURCE_PREFERENCE_DEFAULT, "choices": ["balanced", "responsive", "maximum"],
-                                  "help": "Resource scheduling preference (default: balanced)"}),
+                                  "help": f"Resource scheduling preference (default: {RESOURCE_PREFERENCE_DEFAULT})"}),
     (("--batch-size",), {"type": int, "default": 2, "help": "AI tile batch size (default: 2)"}),
     (("--downscale",), {"type": int, "default": None, "help": "Registration feature-detection downscale width"}),
     (("--tile-size",), {"type": int, "default": None, "help": f"Tile block size (default: {TILE_BLOCK_SIZE})"}),
