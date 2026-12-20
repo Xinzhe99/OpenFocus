@@ -1449,3 +1449,32 @@ def test_nvml_pci_lookup_failure_retries_and_recovers(monkeypatch):
         restore2()
     finally:
         restore()
+
+
+def test_openfocus_b_nonresident_falls_back_to_cpu_merge(monkeypatch):
+    """When VRAM declines resident merge, OpenFocus B must use CPU row-span merge, not blocking per-band GPU."""
+    from fusion_methods import _openfocus_gpu, openfocus_bc
+
+    rng = np.random.default_rng(77)
+    frames = [rng.integers(0, 65535, size=(64, 80, 3), dtype=np.uint16) for _ in range(3)]
+    depth = np.zeros((64, 80), dtype=np.float32)
+    depth[20:44, :] = 1.0
+    depth[44:, :] = 2.0
+
+    gpu_args = []
+    real_merge_codes = openfocus_bc._merge_codes
+
+    def spy_merge_codes(*args, **kwargs):
+        gpu_args.append(kwargs.get("gpu"))
+        return real_merge_codes(*args, **kwargs)
+
+    monkeypatch.setattr(openfocus_bc, "_merge_codes", spy_merge_codes)
+    monkeypatch.setattr(_openfocus_gpu.Merge, "begin_merge", lambda self, *a, **k: False)
+    out_gpu_declined = openfocus_bc.openfocus_b_impl(
+        frames, depth_override=depth, use_gpu=True,
+    )
+    out_cpu = openfocus_bc.openfocus_b_impl(
+        frames, depth_override=depth, use_gpu=False,
+    )
+    assert gpu_args and all(g is None for g in gpu_args)
+    assert np.array_equal(out_gpu_declined, out_cpu)

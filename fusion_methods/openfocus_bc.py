@@ -843,7 +843,7 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             log_fallback(failure)
             gpu = None
     if not resident or failure is not None:
-        can_gpu_band = False
+        can_gpu_band, gpu = False, None  # Resident merge did not fit VRAM; avoid blocking per-band GPU round-trips.
         if getattr(device_ingest, 'is_streaming', False):
             raise GpuError('OpenFocus B streaming device ingest requires GPU-resident merge')
         bands, columns = ((side + _MERGE_TILE - 1) // _MERGE_TILE for side in depth.shape)
