@@ -1859,12 +1859,11 @@ def _jpeg_alignment_dct_scale(sources, w, h):
     50% still reaches 1/4 DCT alignment; a stack whose frames disagree falls
     back to full resolution.
     """
-    from core import precision
     from core.image_loader import is_scaled_jpeg
     from core.source_frames import SourceFrame
     ref = sources[0]
     ref_native = tuple(ref.native_shape[:2]) if getattr(ref, 'native_shape', None) else tuple(ref.shape[:2])
-    fast_mode, scale = precision.is_fast(), 1.0
+    scale = 1.0
     for den in (2, 4, 8):
         dct = 1.0 / den
         qualifies = True
@@ -1881,7 +1880,7 @@ def _jpeg_alignment_dct_scale(sources, w, h):
                 qualifies = False
                 break
             ph, pw = _jpeg_dct_proxy_dims(f, den)
-            min_long = _REFINE_LEVEL_CAP if (den == 2 or f.scale < 0.5) else (1920 if fast_mode else 2560)
+            min_long = _REFINE_LEVEL_CAP if (den == 2 or f.scale < 0.5) else 1920
             if not (max(ph, pw) >= min_long and min(ph, pw) >= 512):
                 qualifies = False
                 break

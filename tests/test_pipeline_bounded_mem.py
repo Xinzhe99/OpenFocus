@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from core import (algorithm_adapters, exposure_proxy, frame_resolution_cache as cache_module, frame_storage,
-                  image_loader, multi_focus_fusion as mff, precision, resource_policy as policy, source_frames)
+                  image_loader, multi_focus_fusion as mff, resource_policy as policy, source_frames)
 from core.algorithms import get_fusion
 from core.multi_focus_fusion import MultiFocusFusion
 from core.registration import RegistrationCancelled
@@ -82,14 +82,14 @@ def test_exposure_gains_use_the_jpeg_proxy_without_full_decodes(tmp_path, monkey
     fusion = MultiFocusFusion('dct', use_gpu=False)
     with _decode_counter(monkeypatch) as calls:
         SOURCE_CACHE.clear()
-        with precision.precision_scope(precision.BIT_EXACT):
+        with monkeypatch.context() as reference_patch:
+            reference_patch.setattr(exposure_proxy, 'fast_proxy_exposure_mean', lambda *a, **k: None)
             reference = fusion._exposure_gains_for_source(frames)
-        assert len(calls) == 3  # bit-exact: every frame decoded in full once
+        assert len(calls) == 3  # the reference decodes every frame in full once
         del calls[:]
         SOURCE_CACHE.clear()
-        with precision.precision_scope('fast'):
-            assert exposure_proxy.estimate_proxy_decode_bytes(frames[0]) < 16 * MiB
-            proxy_gains = fusion._exposure_gains_for_source(frames)
+        assert exposure_proxy.estimate_proxy_decode_bytes(frames[0]) < 16 * MiB
+        proxy_gains = fusion._exposure_gains_for_source(frames)
         assert calls == []  # the proxy replaced every full-resolution decode
     assert len(reference) == len(proxy_gains) == 3
     for got, expected in zip(proxy_gains, reference):
@@ -105,15 +105,14 @@ def test_exposure_proxy_maps_small_crop_rois_onto_the_thumbnail(tmp_path):
     frames = _jpeg_frames(tmp_path / 'roi stack', 2, height=1536, width=2048, builder=two_tone)
     crops = [crop_frame(frame, 0, 0, 2048 * 2 // 5, 1536 // 2) for frame in frames]
     fusion = MultiFocusFusion('dct', use_gpu=False)
-    with precision.precision_scope('fast'):
-        for frame, crop in zip(frames, crops):
-            proxy_mean = exposure_proxy.fast_proxy_exposure_mean(crop, None)
-            full_crop = _exposure_mean_of(crop)
-            full_frame = _exposure_mean_of(frame)
-            assert abs(proxy_mean - full_crop) < 2.0
-            assert abs(proxy_mean - full_frame) > 20.0  # the ROI really was mapped
-        SOURCE_CACHE.clear()
-        proxy_gains = fusion._exposure_gains_for_source(crops)
+    for frame, crop in zip(frames, crops):
+        proxy_mean = exposure_proxy.fast_proxy_exposure_mean(crop, None)
+        full_crop = _exposure_mean_of(crop)
+        full_frame = _exposure_mean_of(frame)
+        assert abs(proxy_mean - full_crop) < 2.0
+        assert abs(proxy_mean - full_frame) > 20.0  # the ROI really was mapped
+    SOURCE_CACHE.clear()
+    proxy_gains = fusion._exposure_gains_for_source(crops)
     SOURCE_CACHE.clear()
     reference = fusion._exposure_gains_for_source(crops)
     for got, expected in zip(proxy_gains, reference):
@@ -140,9 +139,8 @@ def test_exposure_proxy_matches_per_channel_rgb_means(tmp_path):
 
     frames = _jpeg_frames(tmp_path / 'rgb stack', 2, height=1536, width=2048, builder=striped)
     frame = frames[0]
-    with precision.precision_scope('fast'):
-        proxy_rgb = exposure_proxy.fast_proxy_exposure_mean(frame, None, match_rgb=True)
-        proxy_scalar = exposure_proxy.fast_proxy_exposure_mean(frame, None)
+    proxy_rgb = exposure_proxy.fast_proxy_exposure_mean(frame, None, match_rgb=True)
+    proxy_scalar = exposure_proxy.fast_proxy_exposure_mean(frame, None)
     full = frame.full_resolution()
     SOURCE_CACHE.clear()
     from utils.image_utils import _exposure_mean
@@ -155,9 +153,8 @@ def test_exposure_proxy_matches_per_channel_rgb_means(tmp_path):
     assert proxy_rgb[0] != proxy_rgb[1]  # the channels really differ
 
     fusion = MultiFocusFusion('dct', use_gpu=False, exposure_match=True, exposure_match_rgb=True)
-    with precision.precision_scope('fast'):
-        SOURCE_CACHE.clear()
-        proxy_gains = fusion._exposure_gains_for_source(frames)
+    SOURCE_CACHE.clear()
+    proxy_gains = fusion._exposure_gains_for_source(frames)
     SOURCE_CACHE.clear()
     reference = fusion._exposure_gains_for_source(frames)
     assert any(isinstance(g, tuple) for g in proxy_gains)  # the channels really diverge
@@ -179,11 +176,10 @@ def test_exposure_proxy_scalar_path_decodes_the_grayscale_y_plane(tmp_path, monk
         return real_imdecode(data, flag)
 
     monkeypatch.setattr(cv2, 'imdecode', spy)
-    with precision.precision_scope('fast'):
-        exposure_proxy.fast_proxy_exposure_mean(frame, None)  # default scalar luminance
-        assert flags[-1] == cv2.IMREAD_REDUCED_GRAYSCALE_8
-        exposure_proxy.fast_proxy_exposure_mean(frame, None, match_rgb=True)
-        assert flags[-1] == cv2.IMREAD_REDUCED_COLOR_8
+    exposure_proxy.fast_proxy_exposure_mean(frame, None)  # default scalar luminance
+    assert flags[-1] == cv2.IMREAD_REDUCED_GRAYSCALE_8
+    exposure_proxy.fast_proxy_exposure_mean(frame, None, match_rgb=True)
+    assert flags[-1] == cv2.IMREAD_REDUCED_COLOR_8
 
     # The grayscale decode is the JPEG's BT.601 Y plane itself: same 1/8
     # geometry as the color reduction, and its mean matches the luma of that
@@ -197,7 +193,7 @@ def test_exposure_proxy_scalar_path_decodes_the_grayscale_y_plane(tmp_path, monk
     assert abs(_exposure_mean(gray) - _exposure_mean(luma_of_color)) < 1.0
 
 
-def test_exposure_proxy_gates_and_bit_exact_bypass(tmp_path):
+def test_exposure_proxy_gates(tmp_path):
     frames = _jpeg_frames(tmp_path / 'gates', 1, height=1536, width=2048)
     frame = frames[0]
     small_dir = tmp_path / 'small'
@@ -211,20 +207,14 @@ def test_exposure_proxy_gates_and_bit_exact_bypass(tmp_path):
     array = frame.full_resolution()
     SOURCE_CACHE.clear()
 
-    with precision.precision_scope('fast'):
-        assert exposure_proxy.is_jpeg_exposure_proxy(frame)
-        assert exposure_proxy.fast_proxy_exposure_mean(frame, None) is not None
-        assert exposure_proxy.fast_proxy_exposure_mean(small_frames[0], None) is None
-        assert exposure_proxy.fast_proxy_exposure_mean(png_frame, None) is None
-        assert exposure_proxy.fast_proxy_exposure_mean(array, None) is None
-        assert exposure_proxy.fast_proxy_exposure_mean(unknown, None) is None
-        assert not exposure_proxy.is_jpeg_exposure_proxy(png_frame)
-        assert not exposure_proxy.is_jpeg_exposure_proxy(small_frames[0])
-    # The internal bit-exact diagnostic mode opts the proxy out entirely.
-    with precision.precision_scope(precision.BIT_EXACT):
-        assert precision.precision_mode() == precision.BIT_EXACT
-        assert exposure_proxy.fast_proxy_exposure_mean(frame, None) is None
-        assert not exposure_proxy.is_jpeg_exposure_proxy(frame)
+    assert exposure_proxy.is_jpeg_exposure_proxy(frame)
+    assert exposure_proxy.fast_proxy_exposure_mean(frame, None) is not None
+    assert exposure_proxy.fast_proxy_exposure_mean(small_frames[0], None) is None
+    assert exposure_proxy.fast_proxy_exposure_mean(png_frame, None) is None
+    assert exposure_proxy.fast_proxy_exposure_mean(array, None) is None
+    assert exposure_proxy.fast_proxy_exposure_mean(unknown, None) is None
+    assert not exposure_proxy.is_jpeg_exposure_proxy(png_frame)
+    assert not exposure_proxy.is_jpeg_exposure_proxy(small_frames[0])
     assert exposure_proxy.estimate_proxy_decode_bytes(png_frame) == 0
     assert exposure_proxy.unwrap_jpeg_exposure_chain(unknown) is None
     assert exposure_proxy.unwrap_jpeg_exposure_chain(array) is None
@@ -232,9 +222,8 @@ def test_exposure_proxy_gates_and_bit_exact_bypass(tmp_path):
 
 def test_exposure_proxy_honours_cancellation(tmp_path):
     frames = _jpeg_frames(tmp_path / 'cancelled', 1, height=1536, width=2048)
-    with precision.precision_scope('fast'):
-        with pytest.raises(RegistrationCancelled):
-            exposure_proxy.fast_proxy_exposure_mean(frames[0], lambda: True)
+    with pytest.raises(RegistrationCancelled):
+        exposure_proxy.fast_proxy_exposure_mean(frames[0], lambda: True)
 
 
 def test_exposure_measurement_runs_eight_proxy_workers(tmp_path, monkeypatch):
@@ -258,8 +247,7 @@ def test_exposure_measurement_runs_eight_proxy_workers(tmp_path, monkeypatch):
     monkeypatch.setattr(concurrent.futures, 'ThreadPoolExecutor', Recorder)
     fusion = MultiFocusFusion('dct', use_gpu=False)
     SOURCE_CACHE.clear()
-    with precision.precision_scope('fast'):
-        fusion._exposure_gains_for_source(frames)
+    fusion._exposure_gains_for_source(frames)
     assert recorded[-1] == min(8, 16 // 2)
     fusion._exposure_gains_for_source(png_frames)
     assert recorded[-1] == 4  # non-proxy stacks keep the classic cap
@@ -524,9 +512,8 @@ def test_fast_exposure_proxy_handles_aligned_jpeg_frames(tmp_path):
     tr = oa.TranslationTransform(1, 2.0, -1.0, 2.0, -1.0, fp)
     aligned = process_frame(frames[1], partial(oa.apply_translation, transform=tr))
     SOURCE_CACHE.clear()
-    with precision.precision_scope('fast'):
-        mean = exposure_proxy.fast_proxy_exposure_mean(aligned, None)
-        assert mean is not None and mean > 0.0
+    mean = exposure_proxy.fast_proxy_exposure_mean(aligned, None)
+    assert mean is not None and mean > 0.0
 
 
 def test_render_alignment_mask_fast_skips_decode_for_analytic_bounds(monkeypatch):
@@ -544,8 +531,7 @@ def test_render_alignment_mask_fast_skips_decode_for_analytic_bounds(monkeypatch
         raise AssertionError('fast analytic mask must not resolve pixels')
 
     monkeypatch.setattr('core.render_context.resolve_frame', _boom)
-    with precision.precision_scope('fast'):
-        mask, failed = RenderAlignmentMask([cropped], None, None).complete()
+    mask, failed = RenderAlignmentMask([cropped], None, None).complete()
     assert not failed and mask is None
 
 
@@ -561,8 +547,5 @@ def test_passthrough_source_bytes_and_half_jpeg_depth_eligibility(tmp_path):
     tr = oa.AlignmentTransform(1, f8, f8, fp, 0, 1, '')
     aligned = [process_frame(f, partial(oa.apply_alignment, transform=tr)) for f in frames]
     assert passthrough_source_bytes(aligned[0]) == frames[0].nbytes
-    with precision.precision_scope(precision.BIT_EXACT):
-        assert not half_jpeg_depth_eligible(aligned, None, preserve_detail=False)
-    with precision.precision_scope('fast'):
-        assert half_jpeg_depth_eligible(aligned, None, preserve_detail=False)
-        assert not half_jpeg_depth_eligible(aligned, None, preserve_detail=True)
+    assert half_jpeg_depth_eligible(aligned, None, preserve_detail=False)
+    assert not half_jpeg_depth_eligible(aligned, None, preserve_detail=True)

@@ -619,8 +619,8 @@ def openfocus_b_impl(input_source, img_resize=None, kernel_size: int = 17, threa
             depth_proxies.close()
             del depth_proxies
     else:
-        # When every frame can decode at 1/2 DCT scale (fast precision only), run
-        # the depth pass on those half-resolution planes with the same quality
+        # When every frame can decode at 1/2 DCT scale, run the depth pass on
+        # those half-resolution planes with the same quality
         # contract as the depth-proxy path above instead of full-resolution decodes.
         from fusion_methods.openfocus_depth import _half_jpeg_pass_eligible
         half_jpeg_shortcut = (depth_override is None and img_resize is None
