@@ -20,15 +20,16 @@ from fusion_methods._openfocus_gpu_base import (
     _readback_chunks,
     _release_buffers,
 )
-from fusion_methods._openfocus_pyramid import _SOFT_MERGE_LEVEL
 from fusion_methods.openfocus_ab import _check_cancel
 from fusion_methods.openfocus_bc import _pyramid_levels, _source_codes
 
 _KERNEL_NAMES = (
     'c_norm', 'c_down_packed', 'c_down_2d',
     'c_first_packed', 'c_weight_packed', 'c_merge_packed',
-    'c_detail_first', 'c_detail_unfiltered', 'c_detail_w', 'c_detail_weight_only',
-    'c_accum_coarsest', 'c_collapse', 'c_merge', 'c_merge_soft', 'c_out_u8', 'c_out_f32',
+    'c_pool_w_u16', 'c_pool_w_f32',
+    'c_guided_first', 'c_guided_merge',
+    'c_guided_coarsest_u16', 'c_guided_coarsest_f32',
+    'c_collapse', 'c_out_u8', 'c_out_f32',
     'transpose_u16', 'filt', 'sample_focus_plane',
 )
 
@@ -271,38 +272,25 @@ __kernel void c_weight_packed(__global const uchar* src, __global const float* c
 }
 
 __kernel void c_merge_packed(__global const uchar* src, __global const float* coarse,
-                             __global const ushort* weight, __global float* acc, __global ushort* best,
+                             __global const ushort* weight, __global ushort* out_w,
+                             __global float* acc, __global ushort* best,
                              __global ushort* winner, const int index, const float factor, const int u8,
-                             const int reverse, const int W, const int H, const int SW, const int SH, const int C,
-                             const int noise_floor) {
+                             const int reverse, const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
     if (weight) {
         // Filtered score rejects most pixels, so keep the direct per-pixel form
         // with its early exit instead of paying a tile fill for everyone.
         if (x >= W || y >= H) return;
         size_t k = (size_t)y * (size_t)W + (size_t)x;
-        ushort score = weight[k], prev = best[k];
-        int soft = (noise_floor > 0 && index != 0 && prev <= (ushort)noise_floor && score <= (ushort)noise_floor
-                    && (uint)score * 3u >= (uint)prev * 2u && (uint)prev * 3u >= (uint)score * 2u);
-        if (index != 0 && !soft && score <= prev) return;
+        ushort score = weight[k];
+        if (index != 0 && score <= best[k]) return;
+        best[k] = score;
+        if (winner) winner[k] = (ushort)index;
         C_SETUP_TAPS(x, y, SW, SH)
         float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH);
-        if (soft) {
-            float inv = 1.0f / (float)(index + 1);
-            if (score > prev) { best[k] = score; if (winner) winner[k] = (ushort)index; }
-            for (int c = 0; c < C; c++) {
-                float lo = c_up_2d_direct(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-                float d = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
-                size_t ai = k * (size_t)C + (size_t)c;
-                acc[ai] += (d - acc[ai]) * inv;
-            }
-        } else {
-            best[k] = score;
-            if (winner) winner[k] = (ushort)index;
-            for (int c = 0; c < C; c++) {
-                float lo = c_up_2d_direct(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
-                acc[k * (size_t)C + (size_t)c] = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
-            }
+        for (int c = 0; c < C; c++) {
+            float lo = c_up_2d_direct(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
+            acc[k * (size_t)C + (size_t)c] = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
         }
         return;
     }
@@ -324,45 +312,56 @@ __kernel void c_merge_packed(__global const uchar* src, __global const float* co
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    ushort score = 0, prev = 0;
-    int soft = 0;
+    ushort score = 0;
     if (active) {
         score = c_weight(st, x, y, W, H, C);
-        prev = best[k];
-        soft = noise_floor > 0 && index != 0 && prev <= (ushort)noise_floor && score <= (ushort)noise_floor
-               && (uint)score * 3u >= (uint)prev * 2u && (uint)prev * 3u >= (uint)score * 2u;
-        skip = index != 0 && !soft && score <= prev;
+        if (out_w) out_w[k] = score;
+        skip = index != 0 && score <= best[k];
     }
-    float inv = 1.0f / (float)(index + 1);
     if (active && !skip) {
-        if (soft) {
-            if (score > prev) { best[k] = score; if (winner) winner[k] = (ushort)index; }
-            for (int c = 0; c < colors; c++) {
-                size_t ai = k * (size_t)C + (size_t)c;
-                acc[ai] += (detail[c] - acc[ai]) * inv;
-            }
-        } else {
-            best[k] = score;
-            if (winner) winner[k] = (ushort)index;
-            for (int c = 0; c < colors; c++) acc[k * (size_t)C + (size_t)c] = detail[c];
-        }
+        best[k] = score;
+        if (winner) winner[k] = (ushort)index;
+        for (int c = 0; c < colors; c++) acc[k * (size_t)C + (size_t)c] = detail[c];
     }
     for (int c = colors; c < C; c++) {
         c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
         barrier(CLK_LOCAL_MEM_FENCE);
         if (active && !skip) {
             float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
-            float d = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
-            size_t ai = k * (size_t)C + (size_t)c;
-            if (soft) acc[ai] += (d - acc[ai]) * inv;
-            else acc[ai] = d;
+            acc[k * (size_t)C + (size_t)c] = c_source_value(src, k, c, C, u8, reverse, factor) - lo;
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
 }
 
-__kernel void c_detail_first(__global const float* fine, __global const float* coarse,
-                             __global float* acc, __global ushort* best,
+__kernel void c_pool_w_u16(__global const ushort* src, __global float* dst,
+                           const int W, const int H, const int CW, const int CH) {
+    int ox = get_global_id(0), oy = get_global_id(1);
+    if (ox >= CW || oy >= CH) return;
+    int y0 = min(2 * oy, H - 1), y1 = min(2 * oy + 1, H - 1);
+    int x0 = min(2 * ox, W - 1), x1 = min(2 * ox + 1, W - 1);
+    float a = (float)src[(size_t)y0 * (size_t)W + (size_t)x0];
+    float b = (float)src[(size_t)y0 * (size_t)W + (size_t)x1];
+    float c = (float)src[(size_t)y1 * (size_t)W + (size_t)x0];
+    float d = (float)src[(size_t)y1 * (size_t)W + (size_t)x1];
+    dst[(size_t)oy * (size_t)CW + (size_t)ox] = 0.25f * ((a + b) + (c + d));
+}
+
+__kernel void c_pool_w_f32(__global const float* src, __global float* dst,
+                           const int W, const int H, const int CW, const int CH) {
+    int ox = get_global_id(0), oy = get_global_id(1);
+    if (ox >= CW || oy >= CH) return;
+    int y0 = min(2 * oy, H - 1), y1 = min(2 * oy + 1, H - 1);
+    int x0 = min(2 * ox, W - 1), x1 = min(2 * ox + 1, W - 1);
+    float a = src[(size_t)y0 * (size_t)W + (size_t)x0];
+    float b = src[(size_t)y0 * (size_t)W + (size_t)x1];
+    float c = src[(size_t)y1 * (size_t)W + (size_t)x0];
+    float d = src[(size_t)y1 * (size_t)W + (size_t)x1];
+    dst[(size_t)oy * (size_t)CW + (size_t)ox] = 0.25f * ((a + b) + (c + d));
+}
+
+__kernel void c_guided_first(__global const float* fine, __global const float* coarse,
+                             __global const float* weight, __global float* acc, __global float* best,
                              const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
     int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
@@ -371,169 +370,74 @@ __kernel void c_detail_first(__global const float* fine, __global const float* c
     int active = x < W && y < H;
     size_t k = (size_t)y * (size_t)W + (size_t)x;
     __local float hbuf[C_UP_TOTAL];
-    float st = 0.0f;
     for (int c = 0; c < C; c++) {
         c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
         barrier(CLK_LOCAL_MEM_FENCE);
         if (active) {
             size_t i = k * (size_t)C + (size_t)c;
             float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
-            float v = fine[i] - lo;
-            acc[i] = v;
-            if (c < 3) st = st + fabs(v);
+            acc[i] = fine[i] - lo;
         }
         barrier(CLK_LOCAL_MEM_FENCE);
     }
-    if (active) best[k] = c_weight(st, x, y, W, H, C);
+    if (active) best[k] = weight[k];
 }
 
-__kernel void c_detail_unfiltered(__global const float* fine, __global const float* coarse,
-                                  __global float* acc, __global ushort* best, const int first,
-                                  const int W, const int H, const int SW, const int SH, const int C) {
+__kernel void c_guided_merge(__global const float* fine, __global const float* coarse,
+                             __global const float* weight, __global float* acc, __global float* best,
+                             const int W, const int H, const int SW, const int SH, const int C) {
     int x = get_global_id(0), y = get_global_id(1);
-    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
-    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
-    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
-    int active = x < W && y < H, colors = min(C, 3);
+    if (x >= W || y >= H) return;
     size_t k = (size_t)y * (size_t)W + (size_t)x;
-    __local float hbuf[C_UP_TOTAL];
-    float detail[3], st = 0.0f;
-    for (int c = 0; c < colors; c++) {
-        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
-        barrier(CLK_LOCAL_MEM_FENCE);
-        if (active) {
-            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
-            detail[c] = fine[k * (size_t)C + (size_t)c] - lo;
-            st = st + fabs(detail[c]);
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
-    ushort score = 0;
-    if (active) score = c_weight(st, x, y, W, H, C);
-    int skip = active && !first && score <= best[k];
-    if (active && !skip) {
-        best[k] = score;
-        for (int c = 0; c < colors; c++) acc[k * (size_t)C + (size_t)c] = detail[c];
-    }
-    for (int c = colors; c < C; c++) {
-        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
-        barrier(CLK_LOCAL_MEM_FENCE);
-        if (active && !skip) {
-            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
-            size_t ai = k * (size_t)C + (size_t)c;
-            acc[ai] = fine[ai] - lo;
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
-}
-
-__kernel void c_detail_w(__global float* fine, __global const float* coarse, __global ushort* weight,
-                         const int W, const int H, const int SW, const int SH, const int C) {
-    int x = get_global_id(0), y = get_global_id(1);
-    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
-    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
-    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
-    int active = x < W && y < H;
-    size_t k = (size_t)y * (size_t)W + (size_t)x;
-    __local float hbuf[C_UP_TOTAL];
-    float st = 0.0f;
+    float score = weight[k];
+    if (score <= best[k]) return;
+    best[k] = score;
+    C_SETUP_TAPS(x, y, SW, SH)
+    float tx = c_up_total(wx, sx, SW), ty = c_up_total(wy, sy, SH);
     for (int c = 0; c < C; c++) {
-        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
-        barrier(CLK_LOCAL_MEM_FENCE);
-        if (active) {
-            size_t i = k * (size_t)C + (size_t)c;
-            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
-            float v = fine[i] - lo;
-            fine[i] = v;
-            if (c < 3) st = st + fabs(v);
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
+        size_t i = k * (size_t)C + (size_t)c;
+        float lo = c_up_2d_direct(coarse, wx, wy, tx, ty, sx, sy, SW, SH, c, C);
+        acc[i] = fine[i] - lo;
     }
-    if (active) weight[k] = c_weight(st, x, y, W, H, C);
 }
 
-__kernel void c_detail_weight_only(__global const float* fine, __global const float* coarse,
-                                   __global ushort* weight,
-                                   const int W, const int H, const int SW, const int SH, const int C) {
-    int x = get_global_id(0), y = get_global_id(1);
-    int tid = get_local_id(1) * C_TILE_X + get_local_id(0);
-    int cx0 = ((get_group_id(0) * C_TILE_X) >> 1) - 2;
-    int cy0 = ((get_group_id(1) * C_TILE_Y) >> 1) - 2;
-    int active = x < W && y < H;
-    size_t k = (size_t)y * (size_t)W + (size_t)x;
-    __local float hbuf[C_UP_TOTAL];
-    float st = 0.0f;
-    for (int c = 0; c < min(C, 3); c++) {
-        c_up_fill(hbuf, coarse, cx0, cy0, SW, SH, C, c, tid, C_TILE_X * C_TILE_Y);
-        barrier(CLK_LOCAL_MEM_FENCE);
-        if (active) {
-            float lo = c_up_sample(hbuf, x, y, SW, SH, cx0, cy0);
-            st = st + fabs(fine[k * (size_t)C + (size_t)c] - lo);
-        }
-        barrier(CLK_LOCAL_MEM_FENCE);
-    }
-    if (active) weight[k] = c_weight(st, x, y, W, H, C);
-}
-
-__kernel void c_accum_coarsest(__global const float* coarse, __global const ushort* last_w,
-                               __global float* coarsest, __global float* coarsest_w,
-                               const int W, const int H, const int CW, const int CH,
-                               const int C, const int first) {
+__kernel void c_guided_coarsest_u16(__global const float* coarse, __global const ushort* last_w,
+                                    __global float* coarsest, __global float* coarsest_w,
+                                    const int W, const int H, const int CW, const int CH,
+                                    const int C, const int first) {
     int ox = get_global_id(0), oy = get_global_id(1);
     if (ox >= CW || oy >= CH) return;
     int y0 = min(2 * oy, H - 1), y1 = min(2 * oy + 1, H - 1);
     int x0 = min(2 * ox, W - 1), x1 = min(2 * ox + 1, W - 1);
-    float w = 0.25f * ((float)last_w[(size_t)y0 * (size_t)W + (size_t)x0]
-                       + (float)last_w[(size_t)y0 * (size_t)W + (size_t)x1]
-                       + (float)last_w[(size_t)y1 * (size_t)W + (size_t)x0]
-                       + (float)last_w[(size_t)y1 * (size_t)W + (size_t)x1]) + 1.0f;
+    float a = (float)last_w[(size_t)y0 * (size_t)W + (size_t)x0];
+    float b = (float)last_w[(size_t)y0 * (size_t)W + (size_t)x1];
+    float c = (float)last_w[(size_t)y1 * (size_t)W + (size_t)x0];
+    float d = (float)last_w[(size_t)y1 * (size_t)W + (size_t)x1];
+    float w = 0.25f * ((a + b) + (c + d));
     size_t k = (size_t)oy * (size_t)CW + (size_t)ox;
-    if (first) {
+    if (first || w > coarsest_w[k]) {
         coarsest_w[k] = w;
-        for (int c = 0; c < C; c++) coarsest[k * (size_t)C + (size_t)c] = coarse[k * (size_t)C + (size_t)c];
-        return;
-    }
-    float total = coarsest_w[k] + w;
-    coarsest_w[k] = total;
-    float alpha = c_divide(w, total);
-    for (int c = 0; c < C; c++) {
-        size_t ai = k * (size_t)C + (size_t)c;
-        float cur = coarsest[ai];
-        coarsest[ai] = cur + (coarse[ai] - cur) * alpha;
+        for (int ch = 0; ch < C; ch++) coarsest[k * (size_t)C + (size_t)ch] = coarse[k * (size_t)C + (size_t)ch];
     }
 }
 
-__kernel void c_merge(__global const float* detail, __global const ushort* weight,
-                      __global float* acc, __global ushort* best,
-                      const int first, const int W, const int H, const int C) {
-    int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    size_t k = (size_t)y * (size_t)W + (size_t)x;
-    ushort w = weight[k];
-    if (first || w > best[k]) { best[k] = w; for (int c = 0; c < C; c++) acc[k * (size_t)C + (size_t)c] = detail[k * (size_t)C + (size_t)c]; }
-}
-
-__kernel void c_merge_soft(__global const float* detail, __global const ushort* weight,
-                           __global float* acc, __global float* wsum,
-                           const int first, const int W, const int H, const int C) {
-    int x = get_global_id(0), y = get_global_id(1);
-    if (x >= W || y >= H) return;
-    size_t k = (size_t)y * (size_t)W + (size_t)x;
-    float wn = (float)weight[k] * (1.0f / 65535.0f) + 1e-4f;
-    float wn2 = wn * wn;
-    float w = wn2 * wn2;
-    if (first) {
-        wsum[k] = w;
-        for (int c = 0; c < C; c++) acc[k * (size_t)C + (size_t)c] = detail[k * (size_t)C + (size_t)c];
-        return;
-    }
-    float total = wsum[k] + w;
-    wsum[k] = total;
-    float alpha = c_divide(w, total);
-    for (int c = 0; c < C; c++) {
-        size_t ai = k * (size_t)C + (size_t)c;
-        float cur = acc[ai];
-        acc[ai] = cur + (detail[ai] - cur) * alpha;
+__kernel void c_guided_coarsest_f32(__global const float* coarse, __global const float* last_w,
+                                    __global float* coarsest, __global float* coarsest_w,
+                                    const int W, const int H, const int CW, const int CH,
+                                    const int C, const int first) {
+    int ox = get_global_id(0), oy = get_global_id(1);
+    if (ox >= CW || oy >= CH) return;
+    int y0 = min(2 * oy, H - 1), y1 = min(2 * oy + 1, H - 1);
+    int x0 = min(2 * ox, W - 1), x1 = min(2 * ox + 1, W - 1);
+    float a = last_w[(size_t)y0 * (size_t)W + (size_t)x0];
+    float b = last_w[(size_t)y0 * (size_t)W + (size_t)x1];
+    float c = last_w[(size_t)y1 * (size_t)W + (size_t)x0];
+    float d = last_w[(size_t)y1 * (size_t)W + (size_t)x1];
+    float w = 0.25f * ((a + b) + (c + d));
+    size_t k = (size_t)oy * (size_t)CW + (size_t)ox;
+    if (first || w > coarsest_w[k]) {
+        coarsest_w[k] = w;
+        for (int ch = 0; ch < C; ch++) coarsest[k * (size_t)C + (size_t)ch] = coarse[k * (size_t)C + (size_t)ch];
     }
 }
 
@@ -584,7 +488,6 @@ _CACHE = ModuleProgramCache(
 _get_or_build_program = _CACHE.get_or_build
 _invalidate_program_cache = _CACHE.invalidate
 _UP_TILE = (32, 8)
-_L0_NOISE_FLOOR = 640
 
 
 class GpuC(GpuBase):
@@ -727,16 +630,15 @@ class GpuC(GpuBase):
                            f'(need {staging:,} bytes, limit {host_budget:,} bytes)')
 
         detail_sizes = [h * w for (h, w), _ in detail_levels]
-        has_soft = len(detail_levels) > _SOFT_MERGE_LEVEL
-        maxima_sizes = [size for lv, size in enumerate(detail_sizes) if lv < _SOFT_MERGE_LEVEL]
-        soft_sizes = [size for lv, size in enumerate(detail_sizes) if lv >= _SOFT_MERGE_LEVEL]
+        maxima_u16_size = detail_sizes[0] if detail_levels else 0
+        maxima_f32_sizes = detail_sizes[1:]
+        guided_w_sizes = tuple(h * w for h, w in levels[1:min(3, len(detail_levels))])
         coarsest_size = levels[-1][0] * levels[-1][1]
         rolling_sizes = tuple(h * w for h, w in levels[1:3])
         use_filter = bool(detail_levels and parameter > 0)
         filter_planes = 1 if use_filter else 0
         keep_winner = focus_callback is not None and bool(detail_levels)
-        weight_size = full_size if (use_filter and count > 1) else (detail_sizes[_SOFT_MERGE_LEVEL] if has_soft else 0)
-        last_w_size = detail_sizes[-1] if (detail_levels and not use_filter and not has_soft) else 0
+        weight_size = full_size if (detail_levels and count > 1) else 0
         coarsest_w_size = coarsest_size if detail_levels else 0
         upload_bytes = n * in_bytes
         raw_shape = None
@@ -754,10 +656,9 @@ class GpuC(GpuBase):
         buffers = (
             *(4 * channels * size for size in (*detail_sizes, *rolling_sizes, coarsest_size)),
             *((4 * coarsest_w_size,) if coarsest_w_size else ()),
-            *(2 * size for size in maxima_sizes),
-            *(4 * size for size in soft_sizes),
+            *((2 * maxima_u16_size,) if maxima_u16_size else ()),
+            *(4 * size for size in (*maxima_f32_sizes, *guided_w_sizes)),
             *((2 * weight_size,) if weight_size else ()),
-            *((2 * last_w_size,) if last_w_size else ()),
             *((2 * full_size,) * (filter_planes + keep_winner)),
             max(upload_bytes, readback_bytes),
             *ws,
@@ -794,31 +695,28 @@ class GpuC(GpuBase):
                   largest_buffer_bytes=largest, max_allocation_bytes=single, free_vram_bytes=free_vram,
                   total_vram_bytes=total_vram, staging_bytes=staging, host_budget_bytes=host_budget)
 
-        accumulators = maxima = soft_wsums = coarsest = coarsest_w = rolling = weight = last_w_buf = winner = filter_scratch = dst = None
+        accumulators = maxima = guided_w = coarsest = coarsest_w = rolling = weight = winner = filter_scratch = dst = None
         device_work = device_codes = base_small = out_dev = None
         srcs, reader, prepared_iter, uploader, in_flight = (), None, None, None, False
         try:
             accumulators = [self._f32(size, channels) for size in detail_sizes]
-            maxima = [self._u16(size) if lv < _SOFT_MERGE_LEVEL else None for lv, size in enumerate(detail_sizes)]
-            soft_wsums = [self._f32(size, 1) if lv >= _SOFT_MERGE_LEVEL else None for lv, size in enumerate(detail_sizes)]
+            maxima = [self._u16(size) if lv == 0 else self._f32(size, 1) for lv, size in enumerate(detail_sizes)]
+            guided_w = tuple(self._f32(size, 1) for size in guided_w_sizes)
             coarsest = self._f32(coarsest_size, channels)
             coarsest_w = self._f32(coarsest_w_size, 1) if coarsest_w_size else None
             rolling = tuple(self._f32(size, channels) for size in rolling_sizes)
             weight = self._u16(weight_size) if weight_size else None
-            last_w_buf = self._u16(last_w_size) if last_w_size else None
             winner = self._u16(full_size) if keep_winner else None
             filter_scratch = self._u16(full_size) if filter_planes else None
-            filter_configs = []
+            filter_cfg0 = None
             if use_filter:
                 from fusion_methods.openfocus_depth import _weight
-                for (h, w), _ in detail_levels:
-                    r = np.float32(np.float32(max(h, w)) * parameter / np.float32(100))
-                    if r != 0:
-                        q = int(_weight(r))
-                        filter_configs.append((max(1, min(int(r), w)), max(1, min(int(r), h)),
-                                               q, (4096 - q) >> 1))
-                    else:
-                        filter_configs.append(None)
+                (h0, w0), _ = detail_levels[0]
+                r = np.float32(np.float32(max(h0, w0)) * parameter / np.float32(100))
+                if r != 0:
+                    q = int(_weight(r))
+                    filter_cfg0 = (max(1, min(int(r), w0)), max(1, min(int(r), h0)),
+                                   q, (4096 - q) >> 1)
 
             _, prefetch_slots, ping_pong = _compute_ping_pong(
                 self.device, total, need, upload_bytes, limit, host_budget, staging,
@@ -902,75 +800,55 @@ class GpuC(GpuBase):
                     )
 
                 last_detail_level = len(detail_levels) - 1
+                w_prev = None
+                prev_h = prev_w_dim = 0
                 for level, ((h, w), (ch, cw)) in enumerate(detail_levels):
                     _check_cancel(should_cancel)
                     coarse = rolling[level % 2]
                     up_dims = tuple(map(np.int32, (w, h, cw, ch, channels)))
-                    w_arg, h_arg, _, _, c_arg = up_dims
-                    f_cfg = filter_configs[level] if use_filter else None
+                    w_arg, h_arg, _, _, _ = up_dims
                     if level == 0:
                         self._run(self.k['c_down_packed'], (cw, ch), src, coarse, *packing,
                                   *up_dims, wait_for=wait_upload, pad=True)
-                        if f_cfg is not None and index == 0:
+                        if index == 0:
                             src_done_event = self._run_tiled(self.k['c_first_packed'], w, h, _UP_TILE, src, coarse,
                                                              accumulators[0], maxima[0], winner, *packing, *up_dims)
-                            self._filter_w(maxima[0], filter_scratch, h, w, f_cfg)
+                            if filter_cfg0 is not None:
+                                self._filter_w(maxima[0], filter_scratch, h, w, filter_cfg0)
                             last_event = None
-                            coarsest_w_src = maxima[0]
-                        elif f_cfg is not None:
+                            w_prev = maxima[0]
+                        elif filter_cfg0 is not None:
                             self._run_tiled(self.k['c_weight_packed'], w, h, _UP_TILE, src, coarse, weight, *packing, *up_dims)
-                            self._filter_w(weight, filter_scratch, h, w, f_cfg)
+                            self._filter_w(weight, filter_scratch, h, w, filter_cfg0)
                             src_done_event = last_event = self._run_tiled(
-                                self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, weight, accumulators[0],
+                                self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, weight, None, accumulators[0],
                                 maxima[0], winner, np.int32(index), *packing, *up_dims,
-                                np.int32(_L0_NOISE_FLOOR),
                             )
-                            coarsest_w_src = weight
+                            w_prev = weight
                         else:
-                            if level == last_detail_level:
-                                self._run_tiled(self.k['c_weight_packed'], w, h, _UP_TILE, src, coarse, last_w_buf, *packing, *up_dims)
                             src_done_event = last_event = self._run_tiled(
-                                self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, None, accumulators[0],
+                                self.k['c_merge_packed'], w, h, _UP_TILE, src, coarse, None, weight, accumulators[0],
                                 maxima[0], winner, np.int32(index), *packing, *up_dims,
-                                np.int32(_L0_NOISE_FLOOR),
                             )
-                            coarsest_w_src = last_w_buf
-                    elif level >= _SOFT_MERGE_LEVEL:
-                        fine = rolling[(level - 1) % 2]
-                        self._run(self.k['c_down_2d'], (cw, ch), fine, coarse, *up_dims, pad=True)
-                        self._run_tiled(self.k['c_detail_w'], w, h, _UP_TILE, fine, coarse, weight, *up_dims)
-                        if f_cfg is not None:
-                            self._filter_w(weight, filter_scratch, h, w, f_cfg)
-                        last_event = self._run(self.k['c_merge_soft'], (w, h), fine, weight,
-                                               accumulators[level], soft_wsums[level], np.int32(index == 0),
-                                               w_arg, h_arg, c_arg, pad=True)
-                        coarsest_w_src = weight
+                            w_prev = weight
                     else:
                         fine = rolling[(level - 1) % 2]
+                        cur_w = guided_w[(level - 1) % len(guided_w)]
+                        self._run(self.k['c_pool_w_u16' if level == 1 else 'c_pool_w_f32'], (w, h),
+                                  w_prev, cur_w, np.int32(prev_w_dim), np.int32(prev_h), w_arg, h_arg, pad=True)
                         self._run(self.k['c_down_2d'], (cw, ch), fine, coarse, *up_dims, pad=True)
-                        if f_cfg is not None and index == 0:
-                            self._run_tiled(self.k['c_detail_first'], w, h, _UP_TILE, fine, coarse,
-                                            accumulators[level], maxima[level], *up_dims)
-                            self._filter_w(maxima[level], filter_scratch, h, w, f_cfg)
-                            last_event = None
-                            coarsest_w_src = maxima[level]
-                        elif f_cfg is not None:
-                            self._run_tiled(self.k['c_detail_w'], w, h, _UP_TILE, fine, coarse, weight, *up_dims)
-                            self._filter_w(weight, filter_scratch, h, w, f_cfg)
-                            last_event = self._run(self.k['c_merge'], (w, h), fine, weight,
-                                                   accumulators[level], maxima[level], np.int32(0),
-                                                   w_arg, h_arg, c_arg, pad=True)
-                            coarsest_w_src = weight
+                        if index == 0:
+                            last_event = self._run_tiled(self.k['c_guided_first'], w, h, _UP_TILE, fine, coarse,
+                                                         cur_w, accumulators[level], maxima[level], *up_dims)
                         else:
-                            if level == last_detail_level:
-                                self._run_tiled(self.k['c_detail_weight_only'], w, h, _UP_TILE, fine, coarse,
-                                                last_w_buf, *up_dims)
-                            last_event = self._run_tiled(self.k['c_detail_unfiltered'], w, h, _UP_TILE, fine, coarse,
-                                                         accumulators[level], maxima[level], np.int32(index == 0), *up_dims)
-                            coarsest_w_src = last_w_buf
+                            last_event = self._run(self.k['c_guided_merge'], (w, h), fine, coarse,
+                                                   cur_w, accumulators[level], maxima[level], *up_dims, pad=True)
+                        w_prev = cur_w
+                    prev_h, prev_w_dim = h, w
                     if level == last_detail_level:
-                        last_event = self._run(self.k['c_accum_coarsest'], (cw, ch), coarse, coarsest_w_src,
-                                               coarsest, coarsest_w, *up_dims, np.int32(index == 0), pad=True)
+                        last_event = self._run(
+                            self.k['c_guided_coarsest_u16' if level == 0 else 'c_guided_coarsest_f32'],
+                            (cw, ch), coarse, w_prev, coarsest, coarsest_w, *up_dims, np.int32(index == 0), pad=True)
                 slot_ev = ingest_event if ingest_event is not None else (
                     src_done_event if src_done_event is not None else last_event)
                 deferred = ring.end(slot, slot_ev, (codes, item, upload), keep_pinned_only=True)
@@ -1046,5 +924,5 @@ class GpuC(GpuBase):
             for obj in (uploader, prepared_iter, reader):
                 if obj is not None:
                     obj.close()
-            _release_buffers(accumulators, maxima, soft_wsums, coarsest, coarsest_w, rolling, weight, last_w_buf,
+            _release_buffers(accumulators, maxima, guided_w, coarsest, coarsest_w, rolling, weight,
                              winner, filter_scratch, srcs, dst, device_work, device_codes, base_small, out_dev)

@@ -31,8 +31,8 @@ from core.multi_focus_fusion import MultiFocusFusion  # noqa: E402
 
 ALGORITHMS = ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter',
               'gfgfgf', 'dct', 'dtcwt')
-HARD_SELECTION = ('gfgfgf', 'dct')
-BLENDING = ('openfocus_a', 'openfocus_b', 'openfocus_c', 'guided_filter', 'dtcwt')
+HARD_SELECTION = ('openfocus_c', 'gfgfgf', 'dct')
+BLENDING = ('openfocus_a', 'openfocus_b', 'guided_filter', 'dtcwt')
 
 DARK = np.array([28.0, 32.0, 38.0])
 BRIGHT = np.array([215.0, 170.0, 45.0])
@@ -192,18 +192,15 @@ def test_hard_selection_keeps_dark_shadows(algorithm):
 def test_blending_dark_lift_stays_bounded(algorithm):
     # Blending pipelines replace low-detail pixels with a weighted average of
     # collected frames, so dark regions next to bright bokeh rise toward the
-    # bokeh brightness. Multi-scale pyramid coarsest accumulation responds to
-    # low-frequency bokeh blobs on this 96x96 stack (~+42 lift); these bounds
-    # catch unbounded regressions toward the bokeh level (+112).
+    # bokeh brightness. The audit measured at most ~+33 levels (DTCWT, 160x160,
+    # N=30, bright bokeh); these bounds catch unbounded regressions.
     width = 96
     frames = _stress_stack(count=25, height=96, width=width)
     out = _fuse(algorithm, frames)
     dark, bright = _region_means(out, width, np.uint8)
     lift = dark - DARK
-    lift_cap = 45.0 if algorithm == 'openfocus_c' else 40.0
-    cast_cap = 35.0 if algorithm == 'openfocus_c' else 25.0
-    assert np.all(lift <= lift_cap), f'{algorithm} unbounded dark lift: {dark}'
-    assert float(dark[0] - dark[2]) <= float(DARK[0] - DARK[2]) + cast_cap, \
+    assert np.all(lift <= 40.0), f'{algorithm} unbounded dark lift: {dark}'
+    assert float(dark[0] - dark[2]) <= float(DARK[0] - DARK[2]) + 25.0, \
         f'{algorithm} cyan cast in dark shadows: {dark}'
     assert np.all(np.abs(bright - BRIGHT) <= 6.0), f'{algorithm} shifted the bright subject: {bright}'
 
