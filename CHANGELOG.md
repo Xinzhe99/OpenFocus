@@ -26,9 +26,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - Removed `scipy` (~108 MiB unpacked in desktop bundles), `dtcwt==0.14.0`, and
-  `six` from runtime dependencies and installers, and retired all residual
-  Numba / `llvmlite` runtime imports and dead JIT paths (-1,100+ lines) so the
+  `six` from runtime dependencies and installers, retired all residual Numba /
+  `llvmlite` runtime imports and dead JIT paths (-1,100+ lines), and excluded
+  additional unused dev/stdlib/NumPy/Qt6 modules from desktop bundles so the
   entire runtime uses precompiled C++17 kernels plus clean NumPy fallbacks.
+- Unified default execution precision (`fast`) across GUI, CLI, batch,
+  watch-folder, and Python API workflows and removed the user-facing
+  `--precision` split so full-speed streaming alignment and GPU acceleration
+  run automatically without extra flags.
+- Preserved deferred warps and reused solved alignment plans when single-pass
+  streaming falls back on GPU exhaustion, and pipelined half-resolution
+  OpenFocus B depth estimation (`3.4×–24×` faster with `12×–16×` lower peak
+  RAM on 8K × 100-frame stacks).
 - Deferred eager CLI, GUI panel, and locale catalog imports (`core/cli.py`,
   `main.py`, `locales/__init__.py`) for ~14% faster `main` cold-start.
 - Centralized `RESOURCE_PREFERENCE_DEFAULT = "maximum"` so desktop, CLI, batch,
@@ -53,6 +62,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   update to 2.2.1 with a smaller download.
 
 ### Fixed
+- Fixed OpenFocus C (`openfocus_c`) bright halos along high-contrast dark edges
+  and shadow/bokeh color shifts by guiding coarse pyramid levels (`1..L-1`) and
+  the coarsest level from Level 0's IIR-smoothed focus weights via 2×2 max
+  pooling, restoring frame-order invariance, bit-exact CPU/GPU parity, and
+  faster CPU/OpenCL pyramid fusion.
+- Fixed seven reliability and diagnostic issues across startup, low-memory
+  systems, macOS exports, batch/alignment, and linear RAW stacks: startup probe
+  initialization races, desktop RAM reserve capping on 8 GB machines, sparse AI
+  preview `ResourceLimitError` fallback, macOS exFAT/SMB `rename_noreplace`
+  export fallback, mismatched-size alignment frame identity reporting, empty
+  batch folder auto-report suppression, and actionable non-PII mismatch
+  diagnostics for linear RAW stacks.
 - Fixed duplicate "update ready" status bar messages after background update
   downloads completed.
 - Fixed Onboarding Tour step 4 failing to spotlight the Compare toggle button
