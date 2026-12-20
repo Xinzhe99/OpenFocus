@@ -28,12 +28,18 @@ Usage statistics are independent of account sign-in and diagnostic reporting.
   from `account.openfocus.top` without account credentials or an installation
   ID. Only display names approved for public acknowledgment are published.
   The payment QR codes are bundled and available offline.
-- **Usage reporting** — while enabled, the desktop app sends a randomly
-  generated installation ID, app version and operating system to
-  `openfocus.top`, normally no more than once every 24 hours after a successful
-  report, to estimate active installations. The installation ID is pseudonymous,
-  not derived from hardware. When usage statistics are enabled, both desktop
-  and CLI runs also send anonymous, non-PII feature and algorithm outcomes to
+- **Usage reporting** — while enabled, the desktop app sends a domain-separated
+  SHA-256 hash of a random 256-bit installation seed, the app version and the
+  operating system to `openfocus.top`, normally no more than once every 24 hours
+  after a successful report, to estimate active installations. Each startup also
+  posts one anonymous `account.openfocus.top/v1/telemetry/heartbeat` request with
+  a second, heartbeat-specific hash of the same seed plus the app version,
+  platform, release channel, interface language and a new-run flag. The seed is
+  random and never derived from hardware, and the raw seed stays on the PC:
+  usage reporting and `GET /v1/client-config` rollout scoping receive one hash,
+  heartbeats receive the other, so the two services cannot correlate an install.
+  When usage statistics are enabled, both desktop and CLI runs also send
+  anonymous, non-PII feature and algorithm outcomes to
   `account.openfocus.top/v1/telemetry/events` — including feature name,
   outcome, source surface, fusion and alignment algorithm IDs, image
   dimensions, layer count, format category and bit depth, compute backend, GPU
@@ -43,14 +49,20 @@ Usage statistics are independent of account sign-in and diagnostic reporting.
   Filenames, folder paths, image pixels, EXIF/camera serials, project data,
   free-text error messages and diagnostic logs are never part of usage
   reporting. Turning the setting off immediately clears any buffered telemetry
-  events, deletes the local installation ID and send timestamp, and stops
-  future reports; enabling it again creates a new ID. Closing the application
-  performs at most one bounded flush of buffered non-PII events (up to 2
-  seconds) and cancels future reports. A request already in flight may still
-  complete.
-- **Account** — the desktop offers an offline three-day trial. OpenFocus stores
-  the trial start locally. When the trial ends, sign in online once in each
-  profile. Its saved session permits offline use until sign-out or removal.
+  events, deletes the local installation seed, the legacy installation ID and
+  the send timestamp, and stops future reports; enabling it again creates a new
+  seed. Closing the application performs at most one bounded flush of buffered
+  non-PII events and cancels future reports; a request already in flight may
+  still complete.
+- **Client configuration** — while usage reporting is enabled, the desktop
+  requests `account.openfocus.top/v1/client-config` for notices, release policy,
+  feature flags and the telemetry gate, sending the app version, platform,
+  channel, interface language and the client-config installation hash described
+  above. No account credentials are sent.
+- **Account** — sign-in is optional: the desktop workspace opens for every
+  anonymous user and no trial limits it. **Help → Sign in to OpenFocus** opens
+  the account dialog whenever you want account or community features. A saved
+  session permits offline use until sign-out or removal.
   Email, GitHub or Google sign-in uses your browser and `account.openfocus.top`.
   The account service receives the verified email and identity needed for sign-in.
   You can sign out or delete your account. Authentication credentials are stored
@@ -73,8 +85,9 @@ Usage statistics are independent of account sign-in and diagnostic reporting.
   and start time for the current app run.
 - **Error reports** — you can review and send a sanitized report while signed in or
   anonymously. **Automatically send error reports** is checked by default in
-  **Settings → Advanced Settings → General**. The default takes effect after
-  signing in with the reporting terms. Your saved choice also applies after
+  **Settings → Advanced Settings → General**, and automatic delivery needs no
+  account: in release builds an enabled automatic report is uploaded
+  anonymously even while signed out. Your saved choice also applies after
   restarting or resetting other settings. When enabled, the app stores a
   sanitized report when it logs an error and attempts delivery in the background.
   At startup the app can offer a previous native crash or an uncaught Python
@@ -84,16 +97,14 @@ Usage statistics are independent of account sign-in and diagnostic reporting.
   the sign-in method, stage, error category, elapsed time, optional HTTP
   status, and available service correlation IDs. The IDs identify an app
   run or request. The queue persists across restarts and these reports are
-  delivered anonymously after automatic reporting is authorized. The default
-  authorization takes effect after sign-in under the reporting terms. An
-  explicit opt-out keeps sign-in diagnostics in the ordinary local log.
+  delivered anonymously. An explicit opt-out keeps sign-in diagnostics in the
+  ordinary local log.
   Other diagnostic reports exclude sign-in events from their log history.
-  Reports can include a separate random
-  report installation ID,
-  software and system versions, selected hardware details, image counts and
-  dimensions, the order of supported interface actions, control IDs and canvas
-  gesture coordinates, effective processing options and numeric settings, error
-  types and selected application stack locations. Native crash reports can include
+  Reports can include a separate random report installation ID, software and
+  system versions, selected hardware details, image counts and dimensions, the
+  order of supported interface actions, control IDs and canvas gesture
+  coordinates, effective processing options and numeric settings, error types
+  and selected application stack locations. Native crash reports can include
   allowlisted OpenFocus file and function names and line numbers, but not raw
   crash text, memory addresses, user file names or paths. Reports exclude image
   pixels, image and project files, credentials and arbitrary user-entered text.
@@ -170,8 +181,10 @@ ID and follow the same retention schedule.
 
 Settings, recent-file lists, recovery data and image caches are stored on the
 local machine (in portable mode, beside the executable). Image and project data
-are not uploaded. When usage reporting is enabled, its random installation ID is
-also stored locally and sent as described above.
+are not uploaded. When usage reporting is enabled, its random 256-bit
+installation seed (`usage/install_seed`) is also stored locally; only its
+domain-separated SHA-256 hashes leave the machine, and turning usage reporting
+off deletes the seed along with any legacy installation ID and send timestamp.
 
 Detailed session logs are written locally. Open **Help → Report a Problem → Open Logs Folder** to
 find them. They rotate at approximately 1 MB per file with three backups per process, and

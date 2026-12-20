@@ -12,7 +12,7 @@ from tests.test_control_channel import _destroy_main_window, _new_main_window, w
 from ui.accelerator_setup import InlineBanner
 from utils.account_client import AccountError
 from utils.client_config import ClientConfig, ClientNotice, ConfigRefresh, ReleasePolicy, TermsPolicy
-from utils.usage_analytics import ID_KEY
+from utils.usage_analytics import SEED_KEY, client_config_install_id
 
 
 class Origin:
@@ -132,14 +132,15 @@ def test_notices_cycle_dismiss_and_expire_with_localized_scope(desktop, monkeypa
     opened = []
     monkeypatch.setattr(governance, '_open_url', opened.append)
     monkeypatch.setattr(window.usage_analytics, 'enabled', lambda: True)
-    settings.setValue(ID_KEY, 'local-usage-id')
+    settings.setValue(SEED_KEY, 'local-usage-seed')
     first = config(notice('first', 'banner'), notice('second', 'banner', dismissible=False))
     refresh(controller, origin, first)
     bar = controller.announcements
     query = origin.requests[-1][0]
     assert query['language'] == 'en' and query['channel'] == 'stable'
     assert query['platform'] in {'windows', 'macos', 'linux'}
-    assert query['install_id'] and query['install_id'] != 'local-usage-id'
+    assert query['install_id'] == client_config_install_id('local-usage-seed')
+    assert query['install_id'] != 'local-usage-seed'
     assert controller.config.feature_flags['example_flag'] is True
     assert bar.next_button.isVisible() and '<first>' in bar.label.text()
     bar.next_button.click()

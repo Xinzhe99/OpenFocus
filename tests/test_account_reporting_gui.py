@@ -553,15 +553,16 @@ class _ReportingAccount(_Account):
 
 
 def _submit_startup_email(qapp, window):
+    """Sign in through the optional dialog; return whether the session was accepted."""
     from dialogs.account import AccountDialog
-    dialog = AccountDialog(window, required=True)
+    dialog = AccountDialog(window)
     try:
         dialog.show()
         dialog.email.setText(_REPORT_EMAIL)
         dialog.terms.setChecked(True)
         dialog.email_button.click()
         _wait(qapp, lambda: dialog._job is None)
-        return dialog.result()
+        return dialog.client is not None and dialog.client.is_signed_in()
     finally:
         dialog.reject()
         dialog.deleteLater()
@@ -636,7 +637,7 @@ def test_startup_sign_in_diagnostics_retry_anonymously_after_accepting_terms(
     assert not server.requests
 
     account = window._account_client = _ReportingAccount(offline=False)
-    assert _submit_startup_email(qapp, window) == QDialog.DialogCode.Accepted
+    assert _submit_startup_email(qapp, window) is True
     assert account.is_signed_in()
     assert account.calls[1][:2] == ('email', '2026-11-11')
     assert automatic_reports_allowed(settings)
@@ -1274,12 +1275,11 @@ def test_open_account_dialog_offers_sign_in_after_revocation(qapp, tmp_path, mon
         _destroy_main_window(qapp, window)
 
 
-def test_late_restore_revoked_before_startup_gate_returns(qapp, tmp_path, monkeypatch):
+def test_late_restore_revoked_before_the_optional_dialog_opens(qapp, tmp_path, monkeypatch):
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QApplication
     from main import OpenFocus
     from tests.test_control_channel import _destroy_main_window, _new_main_window
-    from tests.test_required_account import _drive_modal
     import utils.account_client as account_module
 
     release_restore = Event()
@@ -1299,30 +1299,31 @@ def test_late_restore_revoked_before_startup_gate_returns(qapp, tmp_path, monkey
     monkeypatch.setattr(OpenFocus, '_start_account_session_verify', _finish_worker_before_resuming_gui)
     store = _install_restored_account(tmp_path, monkeypatch, _request, before_restore=release_restore)
     window = _new_main_window(qapp, tmp_path, monkeypatch)
-    sign_in_offered = []
-    observer = QTimer(window, interval=5)
-
-    def _watch_for_sign_in():
-        dialog = QApplication.activeModalWidget()
-        if (dialog is not None and dialog.client is not None
-                and dialog.form.isVisible() and dialog.form.isEnabled()):
-            sign_in_offered.append(True)
-            dialog.reject()
-
-    observer.timeout.connect(_watch_for_sign_in)
-
-    def _finish_restore_in_required_dialog(dialog):
-        assert dialog.required and dialog.client is None
-        release_restore.set()
-        observer.start()
-
     try:
-        errors = _drive_modal(_finish_restore_in_required_dialog)
-        assert not window._require_account()
-        assert not errors
-        assert me_called.is_set() and store.load() is None
-        assert sign_in_offered
-    finally:
+        release_restore.set()
+        _wait(qapp, lambda: getattr(window, '_account_load_job', None) is None)
+        assert me_called.wait(5)
+        assert window._require_account() is True
+        assert not window._account_client.is_signed_in()
+        assert store.load() is None
+        assert QApplication.activeModalWidget() is None
+
+        dialog_seen = []
+        observer = QTimer(window, interval=5)
+
+        def _watch_for_sign_in():
+            dialog = QApplication.activeModalWidget()
+            if dialog is not None and dialog.client is not None and dialog.form.isEnabled():
+                dialog_seen.append(dialog)
+                dialog.reject()
+
+        observer.timeout.connect(_watch_for_sign_in)
+        observer.start()
+        window.show_account_dialog()
+        _wait(qapp, lambda: bool(dialog_seen) and QApplication.activeModalWidget() is None)
         observer.stop()
+        assert dialog_seen and not dialog_seen[0].logout_button.isVisible()
+        assert dialog_seen[0].close_button.text() == trans.t('btn_close')
+    finally:
         release_restore.set()
         _destroy_main_window(qapp, window)

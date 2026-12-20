@@ -1,5 +1,4 @@
 """Present the account service's desktop policy without blocking the workspace."""
-import hashlib
 import math
 import sys
 from threading import Thread
@@ -17,7 +16,7 @@ from utils.client_config import ClientConfigClient
 from utils.feature_telemetry import set_remote_telemetry_enabled
 from utils.settings_store import get_settings
 from utils.updater import is_beta, is_newer
-from utils.usage_analytics import ID_KEY
+from utils.usage_analytics import SEED_KEY, client_config_install_id
 
 _PLATFORMS = {'win32': 'windows', 'darwin': 'macos', 'linux': 'linux'}
 _DISMISSED_NOTICES = 'client_config/dismissed_notices'
@@ -115,8 +114,8 @@ class ClientGovernance(QObject):
     def _request_scope(self):
         install_id = None
         if self._window.usage_analytics.enabled():
-            if usage_id := get_settings().value(ID_KEY, '', type=str):
-                install_id = hashlib.sha256(f'OpenFocus/client-config/v1/{usage_id}'.encode()).hexdigest()
+            if seed := get_settings().value(SEED_KEY, '', type=str):
+                install_id = client_config_install_id(seed)
         return self._language, install_id
 
     def start(self):

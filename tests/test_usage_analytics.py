@@ -1,5 +1,9 @@
-"""Isolated tests for default-on reporting; no external requests are made."""
-import uuid
+"""Isolated tests for the anonymous-first installation identity and reporting.
+
+No external requests are made: the sender and heartbeat seams are injected.
+"""
+import hashlib
+import re
 import time
 
 import pytest
@@ -7,6 +11,8 @@ from PyQt6.QtCore import QSettings
 
 from constants import APP_VERSION
 from utils import usage_analytics as usage
+
+_SEED_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 class DeferredThread:
@@ -29,12 +35,31 @@ def setup(qapp, tmp_path, monkeypatch):
     DeferredThread.instances = []
     monkeypatch.setattr(usage.threading, "Thread", DeferredThread)
     monkeypatch.setattr(usage, "_platform", lambda: "linux")
+    monkeypatch.setattr(usage, "is_feature_telemetry_enabled", lambda: True)
+    monkeypatch.delenv("OPENFOCUS_DISABLE_TELEMETRY", raising=False)
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-    calls = []
+    calls, heartbeats = [], []
     now = [1_000_000.0]
-    reporter = usage.UsageAnalytics(settings=settings, sender=lambda payload: calls.append(payload) or True,
-                                    clock=lambda: now[0])
-    return reporter, settings, calls, now
+    reporter = usage.UsageAnalytics(
+        settings=settings,
+        sender=lambda payload: calls.append(payload) or True,
+        heartbeat_sender=lambda payload: heartbeats.append(payload) or True,
+        clock=lambda: now[0])
+    return reporter, settings, calls, now, heartbeats
+
+
+def test_seed_is_random_256_bit_hex_and_hashes_are_domain_separated(setup):
+    reporter, settings, _calls, _now, _heartbeats = setup
+    seed = reporter.install_seed()
+    assert _SEED_RE.fullmatch(seed)
+    assert settings.value(usage.SEED_KEY) == seed
+    assert not settings.contains(usage.LEGACY_ID_KEY)
+    assert usage.heartbeat_install_hash(seed) == hashlib.sha256(
+        f"OpenFocus/heartbeat/v1/{seed}".encode()).hexdigest()
+    assert usage.client_config_install_id(seed) == hashlib.sha256(
+        f"OpenFocus/client-config/v1/{seed}".encode()).hexdigest()
+    assert usage.heartbeat_install_hash(seed) != usage.client_config_install_id(seed)
+    assert reporter.install_seed() == seed
 
 
 @pytest.mark.parametrize('previous', [None, True, False])
@@ -42,15 +67,18 @@ def test_window_startup_respects_saved_reporting_preference(qapp, tmp_path, monk
     from PyQt6.QtWidgets import QPushButton
 
     from main import OpenFocus
-    from utils import settings_store
+    from utils import settings_store, usage_analytics
 
     settings = QSettings(str(tmp_path / "window-settings.ini"), QSettings.Format.IniFormat)
     monkeypatch.setattr(settings_store, "_settings_singleton", settings)
     monkeypatch.setattr(usage, "_platform", lambda: "linux")
+    monkeypatch.setattr(usage, "is_feature_telemetry_enabled", lambda: True)
+    monkeypatch.delenv("OPENFOCUS_DISABLE_TELEMETRY", raising=False)
     if previous is not None:
         settings.setValue(usage.ENABLED_KEY, previous)
-    calls = []
+    calls, heartbeats = [], []
     monkeypatch.setattr(usage, "_send", lambda payload: calls.append(payload) or True)
+    monkeypatch.setattr(usage_analytics, "_send_heartbeat", lambda payload: heartbeats.append(payload) or True)
     window = OpenFocus()
     try:
         qapp.processEvents()
@@ -62,11 +90,11 @@ def test_window_startup_respects_saved_reporting_preference(qapp, tmp_path, monk
             btn.property('controlId') == 'usage_disclosure'
             for btn in window.statusBar().findChildren(QPushButton)
         )
-        assert settings.contains(usage.ID_KEY) is expected_enabled
+        assert settings.contains(usage.SEED_KEY) is expected_enabled
         if expected_enabled:
-            _wait_for(qapp, lambda: len(calls) == 1)
+            _wait_for(qapp, lambda: len(calls) == 1 and len(heartbeats) == 1)
         else:
-            assert not calls
+            assert not calls and not heartbeats
     finally:
         window._force_quit = True
         window.close()
@@ -97,7 +125,7 @@ def test_upgraded_profile_without_welcome_reports_default_on_without_status_butt
         )
         assert window.usage_analytics.enabled() is True
         _wait_for(qapp, lambda: len(calls) == 1)
-        assert settings.contains(usage.ID_KEY)
+        assert settings.contains(usage.SEED_KEY)
     finally:
         window._force_quit = True
         window.close()
@@ -110,7 +138,7 @@ def test_welcome_dialog_does_not_gate_usage_reporting(setup):
 
     from dialogs.welcome import WelcomeDialog
 
-    reporter, _settings, _calls, _now = setup
+    reporter, _settings, _calls, _now, _heartbeats = setup
     host = QWidget()
     host.usage_analytics = reporter
     welcome = WelcomeDialog(host, main_window=host)
@@ -124,42 +152,97 @@ def test_welcome_dialog_does_not_gate_usage_reporting(setup):
 
 
 def test_default_on_persists_identity_and_payload_is_minimal(setup):
-    reporter, settings, calls, now = setup
-    assert reporter.enabled()
+    reporter, settings, calls, now, _heartbeats = setup
     reporter.start()
-    identifier = settings.value(usage.ID_KEY)
-    assert str(uuid.UUID(identifier, version=4)) == identifier
+    seed = settings.value(usage.SEED_KEY)
+    assert _SEED_RE.fullmatch(str(seed))
     assert len(DeferredThread.instances) == 1
     reporter.start()
     assert len(DeferredThread.instances) == 1
     DeferredThread.instances[-1].run()
-    assert calls == [{"installation_id": identifier, "version": APP_VERSION, "platform": "linux"}]
+    assert calls == [{"installation_id": usage.client_config_install_id(str(seed)),
+                      "version": APP_VERSION, "platform": "linux"}]
+    assert str(seed) not in repr(calls)
     assert float(settings.value(usage.LAST_SENT_KEY)) == now[0]
     reporter.start()
     assert len(DeferredThread.instances) == 1
     now[0] += usage.INTERVAL_SECONDS
     reporter.start()
     assert len(DeferredThread.instances) == 2
-    assert settings.value(usage.ID_KEY) == identifier
+    assert settings.value(usage.SEED_KEY) == seed
+
+
+def test_heartbeat_posts_domain_separated_hash_off_the_gui_thread(setup, monkeypatch):
+    reporter, settings, _calls, _now, heartbeats = setup
+    reporter.start_heartbeat(new_run=False)
+    assert len(DeferredThread.instances) == 1
+    DeferredThread.instances[-1].run()
+    assert heartbeats == [{
+        "install_hash": usage.heartbeat_install_hash(str(settings.value(usage.SEED_KEY))),
+        "app_version": APP_VERSION,
+        "platform": usage._detect_platform(),
+        "channel": "stable",
+        "locale": usage._service_language(),
+        "new_run": False,
+    }]
+    assert str(settings.value(usage.SEED_KEY)) not in repr(heartbeats)
+    assert not settings.contains(usage.LAST_SENT_KEY)
+
+
+def test_heartbeat_respects_consent_environment_and_remote_gate(setup, monkeypatch):
+    reporter, settings, _calls, _now, heartbeats = setup
+    reporter.start_heartbeat()
+    assert len(DeferredThread.instances) == 1
+    DeferredThread.instances[-1].run()
+    assert len(heartbeats) == 1
+
+    monkeypatch.setattr(usage, "is_feature_telemetry_enabled", lambda: False)
+    reporter.start_heartbeat()
+    assert len(DeferredThread.instances) == 1
+    monkeypatch.setattr(usage, "is_feature_telemetry_enabled", lambda: True)
+    with monkeypatch.context() as env:
+        env.setenv("OPENFOCUS_DISABLE_TELEMETRY", "1")
+        reporter.start_heartbeat()
+    assert len(DeferredThread.instances) == 1
+
+    reporter.set_enabled(False)
+    monkeypatch.setattr(usage, "is_feature_telemetry_enabled", lambda: True)
+    reporter.start_heartbeat()
+    assert len(DeferredThread.instances) == 1
+    assert not settings.contains(usage.SEED_KEY)
 
 
 def test_opt_out_cancels_queued_request_and_removes_identity(setup):
-    reporter, settings, calls, _ = setup
+    reporter, settings, calls, _now, heartbeats = setup
     reporter.set_enabled(True)
-    old_id = settings.value(usage.ID_KEY)
+    old_seed = settings.value(usage.SEED_KEY)
     reporter.set_enabled(False)
     DeferredThread.instances[-1].run()
     assert not calls
-    assert not settings.contains(usage.ID_KEY)
+    assert not settings.contains(usage.SEED_KEY)
+    assert not settings.contains(usage.LEGACY_ID_KEY)
     assert not settings.contains(usage.LAST_SENT_KEY)
     reporter.set_enabled(True)
-    assert settings.value(usage.ID_KEY) != old_id
+    assert settings.value(usage.SEED_KEY) != old_seed
     DeferredThread.instances[-1].run()
     assert len(calls) == 1
 
 
+def test_legacy_installation_id_migrates_into_the_seed(setup):
+    reporter, settings, calls, _now, _heartbeats = setup
+    legacy = "legacy-installation-id"
+    settings.setValue(usage.LEGACY_ID_KEY, legacy)
+    settings.setValue(usage.LAST_SENT_KEY, 1.0)
+    reporter.start()
+    assert settings.value(usage.SEED_KEY) == legacy
+    assert not settings.contains(usage.LEGACY_ID_KEY)
+    DeferredThread.instances[-1].run()
+    assert calls == [{"installation_id": usage.client_config_install_id(legacy),
+                      "version": APP_VERSION, "platform": "linux"}]
+
+
 def test_failed_send_retries_and_never_marks_success(setup):
-    reporter, settings, calls, _ = setup
+    reporter, settings, calls, _now, _heartbeats = setup
     def offline(payload):
         calls.append(payload)
         raise OSError("offline")
@@ -174,49 +257,50 @@ def test_failed_send_retries_and_never_marks_success(setup):
 
 
 def test_opt_out_ignores_inflight_success(setup):
-    reporter, settings, calls, _ = setup
+    reporter, settings, calls, _now, _heartbeats = setup
     reporter.set_enabled(True)
-    old_id = settings.value(usage.ID_KEY)
+    old_seed = settings.value(usage.SEED_KEY)
     reporter.set_enabled(False)
-    reporter._on_finished(old_id, True)
-    assert not settings.contains(usage.ID_KEY)
+    reporter._on_finished(usage.client_config_install_id(str(old_seed)), True)
+    assert not settings.contains(usage.SEED_KEY)
     assert not settings.contains(usage.LAST_SENT_KEY)
     assert not calls
 
 
 @pytest.mark.parametrize("stored", [False, "false", "0"])
 def test_existing_explicit_opt_out_remains_disabled(setup, stored):
-    reporter, settings, calls, _ = setup
+    reporter, settings, calls, _now, _heartbeats = setup
     settings.setValue(usage.ENABLED_KEY, stored)
     reporter.start()
     assert not reporter.enabled()
     assert not DeferredThread.instances and not calls
-    assert not settings.contains(usage.ID_KEY)
+    assert not settings.contains(usage.SEED_KEY)
 
 
 def test_shutdown_cancels_queued_and_future_reports(setup):
-    reporter, settings, calls, _ = setup
+    reporter, settings, calls, _now, _heartbeats = setup
     reporter.start()
-    identifier = settings.value(usage.ID_KEY)
+    seed = settings.value(usage.SEED_KEY)
     reporter.shutdown()
     DeferredThread.instances[-1].run()
     reporter.start()
     assert not calls
     assert not reporter._timer.isActive()
     assert not settings.contains(usage.LAST_SENT_KEY)
-    assert settings.value(usage.ID_KEY) == identifier
+    assert settings.value(usage.SEED_KEY) == seed
 
 
 def test_startup_preserves_existing_identity_and_daily_schedule(setup):
-    reporter, settings, calls, now = setup
-    identifier = str(uuid.uuid4())
-    settings.setValue(usage.ID_KEY, identifier)
+    reporter, settings, calls, now, _heartbeats = setup
+    seed = usage.secrets.token_hex(32)
+    settings.setValue(usage.SEED_KEY, seed)
     settings.setValue(usage.LAST_SENT_KEY, now[0])
     reporter.start()
     assert not DeferredThread.instances and not calls
     assert reporter._timer.isActive()
-    assert settings.value(usage.ID_KEY) == identifier
+    assert settings.value(usage.SEED_KEY) == seed
     reporter.shutdown()
+
 
 def _wait_for(qapp, predicate, timeout=2.0):
     from PyQt6.QtTest import QTest
@@ -231,7 +315,7 @@ def test_running_application_reports_again_and_opt_out_stops_it(qapp, tmp_path, 
     monkeypatch.setattr(usage, 'INTERVAL_SECONDS', 0.08)
     settings = QSettings(str(tmp_path / 'running.ini'), QSettings.Format.IniFormat)
     settings.setValue(usage.ENABLED_KEY, True)
-    settings.setValue(usage.ID_KEY, str(uuid.uuid4()))
+    settings.setValue(usage.SEED_KEY, usage.secrets.token_hex(32))
     settings.setValue(usage.LAST_SENT_KEY, time.time())
     calls = []
     reporter = usage.UsageAnalytics(settings=settings, sender=lambda payload: calls.append(payload) or True)
@@ -243,7 +327,7 @@ def test_running_application_reports_again_and_opt_out_stops_it(qapp, tmp_path, 
         count = len(calls)
         QTest.qWait(200)
         assert len(calls) == count
-        assert not settings.contains(usage.ID_KEY)
+        assert not settings.contains(usage.SEED_KEY)
     finally:
         reporter.shutdown()
 
@@ -316,8 +400,38 @@ def test_http_reporting_survives_default_python_agent_block(monkeypatch):
     thread.start()
     try:
         monkeypatch.setattr(usage, 'ENDPOINT', f'http://127.0.0.1:{server.server_port}/api/usage')
-        assert usage._send({'installation_id': str(uuid.uuid4()),
+        assert usage._send({'installation_id': usage.secrets.token_hex(32),
                             'version': APP_VERSION, 'platform': 'linux'})
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+
+
+def test_heartbeat_http_posts_the_documented_payload(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    import json
+
+    received = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.append((self.path, json.loads(self.rfile.read(int(self.headers['Content-Length'])))))
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv('OPENFOCUS_ACCOUNT_BASE_URL', f'http://127.0.0.1:{server.server_port}')
+        assert usage._send_heartbeat({'install_hash': 'f' * 64})
+        path, payload = received[-1]
+        assert path == usage.HEARTBEAT_PATH and payload == {'install_hash': 'f' * 64}
     finally:
         server.shutdown()
         thread.join(timeout=5)
