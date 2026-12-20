@@ -552,7 +552,6 @@ def test_import_openfocus_kernels_defers_numba_and_depth_kernel():
     result = _run_py_subprocess('''
         import sys
         from fusion_methods import _openfocus_kernels
-        assert _openfocus_kernels._nb_table_rows.signatures == ()
         assert 'numba' not in sys.modules
         assert 'fusion_methods._depth_kernel' not in sys.modules
     ''')

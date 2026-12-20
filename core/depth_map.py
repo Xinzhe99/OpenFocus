@@ -226,7 +226,7 @@ def _measure_dtcwt(images, progress, should_cancel, nlevels=4, thread_count=None
     """DTCWT high-pass energy per frame matching fusion's decomposition depth."""
     from fusion_methods.dtcwt import dtcwt as dtcwt_lib
     if dtcwt_lib is None:  # pragma: no cover - env dependent
-        raise RuntimeError("DTCWT depth maps need dtcwt, scipy and six")
+        raise RuntimeError("DTCWT depth maps require fusion_methods._dtcwt_transform")
     n = len(images)
     h, w = images[0].shape[:2]
     max_workers = _worker_count(thread_count, n)

@@ -642,11 +642,7 @@ def _resolve_native_row_workers(h: int, w: int, cap: int, execution_plan, thread
 def _dtcwt_impl_planned(images, N, thread_count, should_cancel, execution_plan,
                         use_gpu=False, progress_callback=None, device_callback=None, device_ingest=None):
     if dtcwt is None or maximum_filter is None or convolve is None:
-        raise RuntimeError(
-            "DTCWT fusion requires dtcwt, scipy and six. On Python 3.13+ "
-            "install six, then install dtcwt==0.14.0 with --no-deps; "
-            "see the user manual for the upstream NumPy constraint."
-        )
+        raise RuntimeError("DTCWT fusion requires the built-in fusion_methods._dtcwt_transform transform")
     progress = progress_callback
     check_cancel(should_cancel)
     if use_gpu and (res := _try_gpu(images, N, should_cancel, progress, device_callback, device_ingest=device_ingest)) is not None:
