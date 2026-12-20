@@ -23,7 +23,9 @@ before being added, so pruning never breaks
   categories are dead weight. ``PyQt6.QtTest`` IS used by
   ``ui/control_surface.py`` and ``PyQt6.QtDBus`` by the Linux
   xdg-desktop-portal folder picker (``utils/file_dialogs.py``), so QtTest
-  is always kept and QtDBus is only kept on Linux.
+  is always kept, QtDBus is kept on Linux (xdg-desktop-portal) and macOS
+  (linked at load time by ``QtGui.framework`` via ``@rpath/QtDBus``), and
+  pruned on Windows.
 * Qt translation catalogs are kept only for the core/widget catalog prefixes
   ``qt_*.qm`` and ``qtbase_*.qm`` in the languages OpenFocus ships (its 12
   locales plus the regional Qt variants ``zh_CN``/``zh_TW``/``pt_BR`` and any
@@ -247,8 +249,8 @@ def _library_stem(name: str) -> str:
 
 def _stem_protected(stem: str, platform: str) -> bool:
     prefixes = PROTECTED_NAME_PREFIXES
-    if platform == "linux":
-        # QtDBus powers the Linux xdg-desktop-portal folder picker only.
+    if platform in ("linux", "macos"):
+        # Linux needs QtDBus for xdg-desktop-portal; macOS QtGui.framework links @rpath/QtDBus.
         prefixes += ("qt6dbus", "qtdbus")
     return stem.startswith(prefixes)
 
