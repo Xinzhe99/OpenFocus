@@ -28,7 +28,8 @@ from core._alignment_refine import (
 )
 from core._alignment_fingerprint import (
     SourceFingerprint, _alignment_memory, _alignment_pyramid_bytes as _alignment_pyramid_bytes,
-    _alignment_spill_bytes as _alignment_spill_bytes, _build_descriptor_source_fingerprint, _build_file_source_fingerprint,
+    _alignment_spill_bytes as _alignment_spill_bytes, _alignment_stack_geometry as _alignment_stack_geometry,
+    _build_descriptor_source_fingerprint, _build_file_source_fingerprint,
     _build_source_fingerprint, _direct_tiff_alignment_den, _plan_alignment_workers,
     _prepare_direct_tiff_proxy_source, _try_prepare_direct_tiff_gray, estimate_alignment_bytes as estimate_alignment_bytes,
 )
@@ -295,6 +296,12 @@ def _source_file_identity(frame):
         frame = frame.source
     return (os.fspath(getattr(frame, 'path', '')), int(getattr(frame, 'page', 0)),
             tuple(getattr(frame, 'fingerprint', ())))
+
+
+def _source_file_name(frame):
+    """File name of the file behind a source, following processing wrappers."""
+    path = _source_file_identity(frame)[0]
+    return os.path.basename(path) if path else None
 
 
 def _file_digest(path, should_cancel):
@@ -1459,16 +1466,6 @@ class AlignmentPlan:
 def alignment_resolution_bytes(frame):
     """Warp-only output and row/hash scratch; source decode is charged separately."""
     return _resolution_bytes(frame, _alignment_geometry)
-
-
-def _alignment_stack_geometry(sources):
-    if not sources:
-        raise ValueError('Alignment requires at least one source')
-    h, w = _alignment_geometry(sources[0])[0][:2]
-    for source in sources:
-        if _alignment_geometry(source)[0][:2] != (h, w):
-            raise ValueError('Alignment sources must have equal shapes in both spatial axes')
-    return h, w
 
 
 def _warp_alignment(image, f8, should_cancel, *, spillable: bool = False, out=None):

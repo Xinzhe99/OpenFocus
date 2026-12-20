@@ -192,6 +192,31 @@ def test_shape_depth_and_ratio_rejections():
         alignment.estimate_translation_plan([image, _shift(image, 6, 4)], max_shift_ratio=0.01)
 
 
+def test_stack_geometry_rejection_names_the_mismatched_frame(tmp_path):
+    with pytest.raises(alignment.RejectedAlignmentFrame) as raised:
+        alignment._alignment_stack_geometry([_texture(32), _texture(32), _texture(28)])
+    failure = raised.value
+    assert isinstance(failure, ValueError)
+    assert failure.method == 'OpenFocus' and failure.frame_index == 2
+    assert failure.reason == 'frame dimensions 28x28 do not match expected 32x32 (equal shapes required)'
+    assert str(failure) == ('OpenFocus alignment failed at frame 3: frame dimensions 28x28'
+                            ' do not match expected 32x32 (equal shapes required)')
+    assert failure.source_name is None and failure.completed_transforms == ()
+
+    class FileFrame:
+        def __init__(self, path, image):
+            self.path, self.shape, self.dtype = path, image.shape, image.dtype
+
+    from core.source_frames import ProcessedFrame
+
+    offender = FileFrame(str(tmp_path / 'stray_preview.png'), _texture(28))
+    wrapped = ProcessedFrame(source=offender, processor=None, shape=offender.shape, dtype=offender.dtype)
+    with pytest.raises(alignment.RejectedAlignmentFrame) as raised:
+        alignment._alignment_stack_geometry([_texture(32), wrapped])
+    assert raised.value.frame_index == 1
+    assert raised.value.source_name == 'stray_preview.png'
+
+
 def test_memory_admission_precedes_decode_and_is_independent_of_stack_length(monkeypatch):
     image = _texture(32)
     assert alignment.estimate_translation_bytes([image] * 100) == alignment.estimate_translation_bytes([image])

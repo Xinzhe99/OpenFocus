@@ -66,6 +66,10 @@ LOAD_OUTCOMES = frozenset('''partial_decode invalid_directory no_supported_files
 unsupported_transparency no_images_loaded preview_failed linear_raw_invalid linear_raw_unknown_camera
 linear_raw_mismatch video_not_found unsupported_video_format video_open_failed no_video_frames
 video_decoder_exited video_decode_failed load_failed'''.split())
+# Batch folder picks that found no supported files: a user selection mistake the batch
+# dialog already shows, so it must not auto-report (Issue #812).
+_SELECTION_MISTAKE_EVENTS = frozenset(('batch_import.failed', 'batch_folder.failed'))
+_SELECTION_MISTAKE_OUTCOMES = frozenset(('no_supported_files', 'no_file_paths'))
 _ENUMS = {
     'origin': frozenset(('render', 'batch', 'batch_group', 'cli', 'comparison')),
     'source': frozenset(('folder', 'video', 'files')),
@@ -491,6 +495,8 @@ def snapshot_failure(record, facts):
     operation = getattr(record, 'event', None)
     failed_event = (operation if isinstance(operation, str) and operation.endswith('.failed')
                     and _known_event(operation) else None)
+    if failed_event in _SELECTION_MISTAKE_EVENTS and outcome in _SELECTION_MISTAKE_OUTCOMES:
+        return None
     if not frames and not (not has_exc and not child and outcome):
         frames = [(record.pathname, record.lineno, record.funcName)]
     if child:
