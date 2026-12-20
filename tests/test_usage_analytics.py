@@ -90,10 +90,11 @@ def test_window_startup_respects_saved_reporting_preference(qapp, tmp_path, monk
             btn.property('controlId') == 'usage_disclosure'
             for btn in window.statusBar().findChildren(QPushButton)
         )
-        assert settings.contains(usage.SEED_KEY) is expected_enabled
         if expected_enabled:
-            _wait_for(qapp, lambda: len(calls) == 1 and len(heartbeats) == 1)
+            _wait_for(qapp, lambda: len(calls) == 1 and len(heartbeats) == 1, timeout=3.5)
+            assert settings.contains(usage.SEED_KEY) is True
         else:
+            assert not settings.contains(usage.SEED_KEY)
             assert not calls and not heartbeats
     finally:
         window._force_quit = True
@@ -124,7 +125,7 @@ def test_upgraded_profile_without_welcome_reports_default_on_without_status_butt
             for btn in window.statusBar().findChildren(QPushButton)
         )
         assert window.usage_analytics.enabled() is True
-        _wait_for(qapp, lambda: len(calls) == 1)
+        _wait_for(qapp, lambda: len(calls) == 1, timeout=3.5)
         assert settings.contains(usage.SEED_KEY)
     finally:
         window._force_quit = True

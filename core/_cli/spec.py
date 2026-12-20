@@ -197,7 +197,7 @@ OVERRIDE_KEYS = frozenset({
 
 
 def _video_option_specs():
-    from core.stack_video_export import PLAYBACK_MODES, QUALITY_PRESETS, RESOLUTION_ORDER, VIDEO_FORMAT_ORDER
+    from core._video_constants import PLAYBACK_MODES, QUALITY_PRESETS, RESOLUTION_ORDER, VIDEO_FORMAT_ORDER
     return (
         (("--video-out",), {"metavar": "PATH", "help": ("_i18n", "video_help", {"formats": ", ".join(VIDEO_FORMAT_ORDER)})}),
         (("--video-source",), {"choices": ("original", "rendered"), "help": _help_spec("video_source_help")}),
