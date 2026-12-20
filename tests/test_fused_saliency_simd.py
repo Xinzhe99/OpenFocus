@@ -149,7 +149,7 @@ def test_cpp_uses_banded_thread_pool_with_thread_local_scratch():
     assert '#include "thread_pool.hpp"' in text
     assert "parallel_bands(" in text
     assert re.search(r"kBandH\s*=\s*64\b", text), "band height must be 64"
-    assert "thread_local BandScratch" in text
+    assert "thread_scratch<BandScratch>" in text
     # The ring scratch follows the (band_h + 2 * radius + 2) * out_w formula.
     assert "(kBandH + 2 * rad + 2) * n" in text
     # GIL released around the parallel passes.

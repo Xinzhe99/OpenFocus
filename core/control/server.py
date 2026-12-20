@@ -322,7 +322,7 @@ class ControlServer(QObject):
                 if not stat.S_ISSOCK(info.st_mode):
                     raise RuntimeError(f"Socket path changed during bind: {path}")
                 self._unix_endpoint = (path, info.st_dev, info.st_ino)
-                os.chmod(path, 0o700, **({"follow_symlinks": False} if os.chmod in os.supports_follow_symlinks else {}))
+                os.chmod(path, 0o700, **({"follow_symlinks": False} if os.chmod in getattr(os, "supports_follow_symlinks", (os.chmod,)) else {}))
                 listener.listen(50)
             if not self._server.listen(listener.fileno()):
                 raise RuntimeError(self._server.errorString())

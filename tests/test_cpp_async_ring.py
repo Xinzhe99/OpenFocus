@@ -148,10 +148,7 @@ def test_ring_warp_gain_stack_bit_exact_matches_sequential_warp(
         )
         if expected is None:
             expected = apply_exposure_gain(
-                cv2.warpPerspective(
-                    frames[index], matrix_list[index], dsize, flags=flags,
-                    borderMode=cv2.BORDER_CONSTANT,
-                ),
+                lw.native_warp(frames[index], matrix_list[index], dsize, flags, allow_simd=allow_simd),
                 gain,
             )
         np.testing.assert_array_equal(output[index], expected)
