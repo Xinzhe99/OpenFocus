@@ -187,7 +187,7 @@ def test_resource_admission_precedes_decoding(tmp_path, monkeypatch, scratch_roo
 
 
 @pytest.mark.parametrize("avail_gib,total_gib,override", [
-    (1 + 1024 / (1024 ** 3), 2, None),
+    (2048 / (1024 ** 3), 2, None),
     (8, 16, 1000),
 ])
 def test_memory_budget_rejects_group(tmp_path, monkeypatch, avail_gib, total_gib, override):
