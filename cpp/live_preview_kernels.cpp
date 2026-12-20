@@ -272,12 +272,10 @@ void gather_continuous_band(const LpView& stack, const LpView& depth, const LpVi
             } else {
                 i0 = static_cast<int64_t>(d);
                 i1 = i0 + 1;
-                // Exactly the reference ``int((d - i0) * 256.0 + 0.5)``:
-                // numba promotes the float32 depth minus the integer index to
-                // float64, and every intermediate (the exact difference, the
-                // power-of-two product, and the +0.5 for any value whose
-                // truncation is >= 1) stays exact in float64, so the double
-                // evaluation is the faithful one.
+                // Promote the float32 depth minus the integer index to float64:
+                // every intermediate (the exact difference, the power-of-two
+                // product, and the +0.5 for any value whose truncation is >= 1)
+                // stays exact in float64, so double evaluation is faithful.
                 w1 = static_cast<int>((static_cast<double>(d) - static_cast<double>(i0)) * 256.0 + 0.5);
             }
             const int w0 = 256 - w1;

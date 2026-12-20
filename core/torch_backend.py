@@ -162,18 +162,6 @@ def device_type(kind) -> str:
 def display_name(kind) -> str:
     return _DISPLAY_NAMES.get(str(kind).upper(), str(kind))
 
-def device_label(torch_module=None, kind=None):
-    """Human-readable adapter name, falling back to the backend name."""
-    module = loaded_torch() if torch_module is None else torch_module
-    kind = detect_kind(module) if kind is None else str(kind).upper()
-    try:
-        if kind in (KIND_CUDA, KIND_ROCM):
-            return str(module.cuda.get_device_name(0))
-        if kind == KIND_XPU:
-            return str(module.xpu.get_device_name(0))
-    except Exception:
-        logging.getLogger("openfocus.core.torch_backend").debug('Device name lookup failed', exc_info=True)
-    return display_name(kind)
 
 def resolve_device(use_gpu, torch_module=None):
     """Pick the device for one job; CPU unless an accelerator is usable."""

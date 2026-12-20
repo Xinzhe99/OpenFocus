@@ -1,8 +1,7 @@
 // GFG-FGF (Gradient-domain Guided Filter Fusion) CPU kernels ported from
-// fusion_methods/_gfg_kernels.py. Every kernel mirrors its Numba predecessor
-// bit for bit: float32 operation order, float64 running sums, edge
-// replication via the same reflect loops, and the same skip/clamp decisions,
-// so fusion output parity holds across the native, Numba, and pure-NumPy
+// fusion_methods/_gfg_kernels.py. Float32 operation order, float64 running
+// sums, edge replication via reflect loops, and skip/clamp decisions are
+// preserved so fusion output parity holds across native and pure-NumPy
 // dispatch tiers. The Python module keeps allocation at its edge; this
 // translation unit only reads inputs and writes caller-provided buffers.
 
@@ -22,7 +21,7 @@
 
 #include "openfocus_ab.hpp"
 
-// Keep multiply and add separately rounded like the Numba kernels; harmless
+// Keep multiply and add separately rounded for deterministic parity; harmless
 // where the build already passes -ffp-contract=off / /fp:precise.
 #pragma STDC FP_CONTRACT OFF
 

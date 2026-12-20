@@ -47,21 +47,6 @@ def consistent_vote():
     return _native_vote() or _vote
 
 
-def plan_dtcwt_shapes(height: int, width: int, nlevels: int):
-    """Return ``((r0, c0), hp_shapes, lp_shape)`` matching ``Transform2d.forward``."""
-    height, width, nlevels = max(1, int(height)), max(1, int(width)), int(nlevels)
-    r, c = height + (height & 1), width + (width & 1)
-    r0, c0 = r, c
-    if nlevels <= 0:
-        return (r0, c0), (), (r0, c0)
-    hp_shapes = [(r >> 1, c >> 1)]
-    for _ in range(1, nlevels):
-        r = (r + (2 if r % 4 else 0)) >> 1
-        c = (c + (2 if c % 4 else 0)) >> 1
-        hp_shapes.append((r >> 1, c >> 1))
-    return (r0, c0), tuple(hp_shapes), (r, c)
-
-
 def _reflect_idx_scalar(idx: int, length: int) -> int:
     if length <= 1:
         return 0

@@ -842,7 +842,7 @@ def test_watch_dialog_applies_a_frozen_desktop_render_snapshot(qapp, tmp_path, m
         assert seen['fusion'] == {
             'algorithm': 'dct', 'use_gpu': False, 'resource_preference': RESOURCE_PREFERENCE_DEFAULT,
             'fusion_parameters': {'kernel_size': 25}, 'base_frame': 'last', 'sort_mode': 'desc',
-            'exposure_match': True, 'exposure_reference_index': 1, 'exposure_match_rgb': True,
+            'exposure_match': True, 'exposure_reference_index': None, 'exposure_match_rgb': True,
             'tile_enabled': True,
             'tile_block_size': 256, 'tile_overlap': 16, 'tile_threshold': 320, 'ai_batch_size': 3,
         }
@@ -985,7 +985,9 @@ def test_watch_expected_frames_reloads_without_starting(qapp, tmp_path, monkeypa
     from PyQt6.QtCore import QSettings
 
     from dialogs import watch_folder
-    from locales.watch_templates_i18n import WATCH_TEMPLATES_TRANSLATIONS
+    from locales._catalog import load_feature
+
+    watch_templates_translations = load_feature('watch_templates')
 
     path = str(tmp_path / 'watch.ini')
     monkeypatch.setattr(watch_folder, 'get_settings', lambda: QSettings(path, QSettings.Format.IniFormat))
@@ -1011,7 +1013,7 @@ def test_watch_expected_frames_reloads_without_starting(qapp, tmp_path, monkeypa
         assert not reopened.engine.is_running
         assert reopened.start_monitoring()
         reopened.engine.scan_once(now=reopened.engine._clock() + 10)
-        for language, strings in WATCH_TEMPLATES_TRANSLATIONS.items():
+        for language, strings in watch_templates_translations.items():
             trans.set_language(language)
             reopened.retranslate_ui()
             assert reopened.expected_frames_spin.specialValueText() == strings['watch_folder_expected_frames_off']
@@ -1838,3 +1840,22 @@ def test_watch_partial_retry_rerenders_after_partial_frame_repair(tmp_path):
     assert repaired_partial.skipped == 1
     assert repaired_partial.path != first.path
     assert repaired_partial.readable_signature != first.readable_signature
+
+
+def test_watch_folder_dialog_drops_workspace_exposure_reference_index(qapp, tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QWidget
+    from dialogs import watch_folder
+
+    path = str(tmp_path / "watch_exp.ini")
+    monkeypatch.setattr(watch_folder, "get_settings", lambda: QSettings(path, QSettings.Format.IniFormat))
+    parent = QWidget()
+    parent.exposure_reference_index = 2
+    parent.exposure_match = True
+    dialog = watch_folder.WatchFolderDialog(parent)
+    try:
+        assert dialog.build_config().exposure_reference_index is None
+    finally:
+        dialog.close()
+        dialog.engine.shutdown()
+        parent.deleteLater()

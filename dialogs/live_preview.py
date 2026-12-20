@@ -54,13 +54,14 @@ _RETRANSLATE_TEXTS: tuple[tuple[str, str], ...] = (
     ("btn_zoom_100", "live_preview_zoom_100"), ("btn_split_compare", "live_preview_split_compare"),
     ("lbl_method_title", "live_preview_section_method"), ("lbl_params_title", "live_preview_section_params"),
     ("lbl_stack_title", "live_preview_section_stack"), ("btn_view_fused", "live_preview_view_fused"),
-    ("chk_show_aligned", "live_preview_show_aligned"), ("lbl_peek_hint", "live_preview_shortcuts_hint"),
+    ("chk_show_aligned", "live_preview_show_aligned"),
     ("lbl_hist_title", "live_preview_section_histogram"), ("lbl_substack_caption", "live_preview_substack_label"),
     ("btn_reset_substack", "live_preview_substack_reset"), ("btn_apply", "live_preview_btn_apply"),
     ("btn_enqueue", "live_preview_btn_enqueue"), ("btn_close", "btn_close"),
 )
 _RETRANSLATE_TIPS: tuple[tuple[str, str], ...] = (
     ("btn_zoom_fit", "live_preview_fit_hint"), ("canvas", "live_preview_fit_hint"),
+    ("btn_view_fused", "live_preview_shortcuts_hint"),
     ("chk_show_aligned", "live_preview_show_aligned_hint"),
 )
 
@@ -683,7 +684,11 @@ class LivePreviewDialog(QDialog):
         self._worker.failed.connect(self._on_worker_failed)
         self._worker.start()
 
-        self.installEventFilter(self)
+        self._app_filter_target = QApplication.instance()
+        if self._app_filter_target is not None:
+            self._app_filter_target.installEventFilter(self)
+        else:
+            self.installEventFilter(self)
         self.canvas_host.installEventFilter(self)
         if (changed := getattr(window_main, "source_revision_changed", None)) is not None:
             changed.connect(self._refresh_source_selection)
@@ -855,6 +860,7 @@ class LivePreviewDialog(QDialog):
 
         stack_card, stack_lay, self.lbl_stack_title = self._make_card(trans.t("live_preview_section_stack"))
         self.btn_view_fused = self._btn("live_preview_view_fused", self._switch_to_fused_view, obj="livePreviewModeBtn", cid="live_preview_view_fused", checkable=True, checked=True, parent=stack_card)
+        self.btn_view_fused.setToolTip(trans.t("live_preview_shortcuts_hint"))
         nav_row = make_hbox(margins=0, spacing=6)
         self.btn_prev_slice = make_button("◀", lambda: self._step_source_slice(-1), object_name="stepButton", parent=stack_card)
         self.btn_next_slice = make_button("▶", lambda: self._step_source_slice(1), object_name="stepButton", parent=stack_card)
@@ -882,11 +888,9 @@ class LivePreviewDialog(QDialog):
         self.chk_show_aligned.toggled.connect(self._on_show_aligned_toggled)
         opt_row.addWidget(self.chk_show_aligned)
         opt_row.addStretch(1)
-        self.lbl_peek_hint = _lbl(stack_card, trans.t("live_preview_shortcuts_hint"), object_name="mutedLabel", wrap=True)
         stack_lay.addWidget(self.btn_view_fused)
         stack_lay.addLayout(nav_row)
         stack_lay.addLayout(opt_row)
-        stack_lay.addWidget(self.lbl_peek_hint)
 
         hist_card, hist_lay, self.lbl_hist_title = self._make_card(trans.t("live_preview_section_histogram"))
         self.histogram_widget = DepthHistogramWidget(hist_card, theme=self._theme)
@@ -1340,31 +1344,45 @@ class LivePreviewDialog(QDialog):
         self._stop_timers()
         self._submit_render(draft=False)
 
+    def _remove_event_filters(self) -> None:
+        if (target := getattr(self, "_app_filter_target", None)) is not None:
+            target.removeEventFilter(self)
+            self._app_filter_target = None
+        else:
+            self.removeEventFilter(self)
+        if hasattr(self, "canvas_host") and not sip.isdeleted(self.canvas_host):
+            self.canvas_host.removeEventFilter(self)
+
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
-        if obj is self.canvas_host and event.type() == QEvent.Type.Resize:
+        if sip.isdeleted(self) or getattr(self, "_closing", False):
+            return False
+        etype = event.type()
+        if obj is self.canvas_host and etype == QEvent.Type.Resize:
             self._position_loading_overlay()
             return False
-        if obj is self and event.type() in (QEvent.Type.WindowDeactivate, QEvent.Type.ApplicationDeactivate):
+        if etype == QEvent.Type.ApplicationDeactivate or (obj is self and etype == QEvent.Type.WindowDeactivate):
             self.canvas.end_peek()
-            return super().eventFilter(obj, event)
-        if obj is self and event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            return False
+        if etype in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) and (
+            obj is self or (isinstance(obj, QWidget) and obj.window() is self)
+        ):
             key = event.key()
-            if key == Qt.Key.Key_Escape and event.type() == QEvent.Type.KeyPress:
+            if key == Qt.Key.Key_Escape and etype == QEvent.Type.KeyPress:
                 self.close()
                 return True
             if isinstance(self.focusWidget(), (QLineEdit, QAbstractSpinBox)):
-                return super().eventFilter(obj, event)
+                return False
             if key == Qt.Key.Key_Space and self._split_compare:
                 if self.canvas.peek_side():
-                    if event.type() == QEvent.Type.KeyRelease and not event.isAutoRepeat():
+                    if etype == QEvent.Type.KeyRelease and not event.isAutoRepeat():
                         self.canvas.end_peek()
                     return True
-                if event.type() == QEvent.Type.KeyPress and not event.isAutoRepeat():
+                if etype == QEvent.Type.KeyPress and not event.isAutoRepeat():
                     if self.canvas.peek_from_pointer():
                         return True
                 return False
             if key == Qt.Key.Key_Space and not event.isAutoRepeat():
-                if event.type() == QEvent.Type.KeyPress:
+                if etype == QEvent.Type.KeyPress:
                     if not self._peeking_source and self._session_ready:
                         self._peeking_source = True
                         self._show_source_slice(self._browse_index, temporary_peek=True)
@@ -1374,9 +1392,11 @@ class LivePreviewDialog(QDialog):
                     if self._view_mode == "fused":
                         self._switch_to_fused_view()
                 return True
-            if event.type() == QEvent.Type.KeyPress and not (
+            if etype == QEvent.Type.KeyPress and not (
                 event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)
             ):
+                if key in (Qt.Key.Key_Left, Qt.Key.Key_Right) and isinstance(self.focusWidget(), QSlider):
+                    return False
                 actions = {
                     Qt.Key.Key_A: lambda: self._select_method("openfocus_a"),
                     Qt.Key.Key_B: lambda: self._select_method("openfocus_b"),
@@ -1389,7 +1409,7 @@ class LivePreviewDialog(QDialog):
                 if (handler := actions.get(key)) is not None:
                     handler()
                     return True
-        return super().eventFilter(obj, event)
+        return False
 
     def _sync_to_main_window(self) -> None:
         window, method, params = self.window_main, self._method, dict(self._method_params[self._method])
@@ -1459,8 +1479,13 @@ class LivePreviewDialog(QDialog):
         return False
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        self._remove_event_filters()
         self.shutdown_running()
         super().closeEvent(event)
+
+    def done(self, result: int) -> None:  # noqa: N802
+        self._remove_event_filters()
+        super().done(result)
 
     def reject(self) -> None:
         self.shutdown_running()

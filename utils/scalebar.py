@@ -125,16 +125,6 @@ def format_length(um: float) -> str:
     return f"{um * 1000.0:g} nm" if um < 1.0 else f"{um:g} µm"
 
 
-def font_substitution(size: int, family: str = None, bold: bool = False) -> str:
-    """Requested family vs the one actually used ("" when they agree)."""
-    from utils.fonts import load_font
-    _font, actual = load_font(size, family, bold)
-    wanted = (family or "").strip()
-    if not wanted:
-        return ""
-    return wanted if (not actual or actual == "default" or actual.lower() != wanted.lower()) else ""
-
-
 def _region_mean(img, x1: int, y1: int, x2: int, y2: int) -> float:
     x1, y1, x2, y2 = max(0, x1), max(0, y1), min(img.shape[1], x2), min(img.shape[0], y2)
     return float(img[y1:y2, x1:x2].mean()) if x2 > x1 and y2 > y1 else 128.0

@@ -295,10 +295,11 @@ def test_render_settings_workflow_and_standalone_live_preview(qapp, tmp_path, mo
 
 
 def test_live_preview_i18n_complete_across_all_12_languages():
-    from locales.live_preview_i18n import LIVE_PREVIEW_TRANSLATIONS
+    from locales._catalog import load_feature
 
-    assert set(trans.PACK_ORDER) == set(LIVE_PREVIEW_TRANSLATIONS)
-    en_keys = set(LIVE_PREVIEW_TRANSLATIONS["en"])
+    live_preview_translations = load_feature("live_preview")
+    assert set(trans.PACK_ORDER) == set(live_preview_translations)
+    en_keys = set(live_preview_translations["en"])
     assert "btn_live_preview" in en_keys
     assert "action_live_preview" in en_keys
     assert "live_preview_section_histogram" in en_keys
@@ -1307,3 +1308,28 @@ def test_live_preview_split_curtain_space_hold_to_peek(qapp):
         assert canvas.peek_side() == ""
         assert canvas.grab().toImage() == split_image
         assert (canvas._zoom, QPointF(canvas._pan), canvas.split_position()) == state
+
+        # Space-hold peek must work even when btn_split_compare has focus, without toggling it off.
+        dlg.btn_split_compare.setFocus()
+        qapp.processEvents()
+        canvas.peek_from_pointer = pointer_left
+        _send_key(dlg.btn_split_compare, Qt.Key.Key_Space)
+        assert canvas.peek_side() == "right"
+        assert dlg.btn_split_compare.isChecked() is True
+        divider_pos = QPointF(canvas._split_line_x(target), y)
+        assert canvas._hits_split_divider(divider_pos) is False
+        _send_key(dlg.btn_split_compare, Qt.Key.Key_Space, QKeyEvent.Type.KeyRelease)
+        assert canvas.peek_side() == ""
+        assert dlg.btn_split_compare.isChecked() is True
+        assert canvas._hits_split_divider(divider_pos) is True
+
+        # Clearing pixmap or source pixmap must clear active peek.
+        canvas.begin_peek(QPointF(target.left() + target.width() * 0.1, y))
+        assert canvas.peek_side() == "right"
+        canvas.set_source_pixmap(None)
+        assert canvas.peek_side() == ""
+        canvas.set_source_pixmap(source, left_label="Fused", right_label="Source")
+        canvas.begin_peek(QPointF(target.left() + target.width() * 0.1, y))
+        assert canvas.peek_side() == "right"
+        canvas.set_pixmap(None)
+        assert canvas.peek_side() == ""

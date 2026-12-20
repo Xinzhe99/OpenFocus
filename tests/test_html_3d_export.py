@@ -315,9 +315,9 @@ def test_html_3d_dialog_and_depthmap_integration(qapp, tmp_path, monkeypatch):
 
 def test_html_3d_translations_present_in_all_12_languages():
     from locales import trans
-    from locales.export_3d_i18n import EXPORT_3D_TRANSLATIONS
+    from locales._catalog import load_feature
 
-    keys = [k for k in EXPORT_3D_TRANSLATIONS["en"] if k.startswith(("html_3d_", "depth_3d_export_html"))]
+    keys = [k for k in load_feature("export_3d")["en"] if k.startswith(("html_3d_", "depth_3d_export_html"))]
     assert len(keys) >= 15
     assert len(trans.PACK_ORDER) == 12
     for code in trans.PACK_ORDER:

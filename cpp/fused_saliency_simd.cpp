@@ -9,13 +9,13 @@
 // never allocates a full-frame temporary.
 //
 // Semantics mirror fusion_methods/gff.py exactly:
-//   * channel sums normalize through the same uint8 LUT / uint16 scale /
-//     float32 divide as the Numba `_norm_px` kernel, with the same addition
-//     order (`(v + v) + v` for gray, `(b + g) + r` for color, alpha ignored);
+//   * channel sums normalize through the uint8 LUT / uint16 scale / float32
+//     divide, with addition order `(v + v) + v` for gray and `(b + g) + r`
+//     for color, alpha ignored;
 //   * the optional 2x reduction reproduces cv2.resize INTER_AREA area weights;
 //   * |Laplacian(ksize=1)| accumulates in OpenCV's row-major float32 order
 //     (bit-exact) with BORDER_REFLECT donor folding (loop, `-1 -> 0`,
-//     `n -> n - 1`, matching cv2.borderInterpolate and the Numba `_reflect`);
+//     `n -> n - 1`, matching cv2.borderInterpolate);
 //   * the separable Gaussian uses OpenCV's GaussianBlur kernel for ksize=0:
 //     radius = floor(4 * sigma + 0.5) and getGaussianKernel weights (verified
 //     bit-exact after the float32 cast); the downsampled path halves sigma;
@@ -53,7 +53,7 @@ constexpr double kMaxSigmaTimes4 = 1.0e5;
 
 // OpenCV BORDER_REFLECT donor index: fold with `-p - 1` below zero and
 // `n - 1 - (p - n)` above the last row, repeating until in range (n == 1
-// collapses to 0). Matches cv2.borderInterpolate and the Numba `_reflect`.
+// collapses to 0). Matches cv2.borderInterpolate.
 inline int64_t reflect_idx(int64_t p, int64_t n) {
   if (n <= 1) {
     return 0;
@@ -92,9 +92,8 @@ struct RawSource {
   const void* data = nullptr;
 };
 
-// One full-resolution source row of normalized channel sums into `dst`.
-// Addition order and normalization arithmetic reproduce the Numba
-// `sum_to_f32_rows` / `_norm_px` kernels bit for bit.
+// One full-resolution source row of normalized channel sums into `dst`,
+// preserving exact addition order and normalization arithmetic.
 void load_sum_row_u8(const RawSource& src, int64_t y, float* dst) {
   const float* lut = u8_norm_lut();
   const uint8_t* base =

@@ -80,31 +80,3 @@ def test_soft_blend_single_pass_preserves_resized_uint16_under_tight_budget(monk
     unconstrained = openfocus_a.openfocus_a_impl(frames, **options)
     assert response_calls == len(frames)
     np.testing.assert_array_equal(result, unconstrained)
-
-
-@pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
-def test_prototype_responses_use_code_domain_and_current_radius(dtype):
-    from tools import _proto_soft_blend
-
-    data = np.arange(7 * 5 * 3, dtype=np.uint16).reshape(7, 5, 3)
-    frames = [(data * factor).astype(dtype) for factor in (2, 3)]
-    actual = _proto_soft_blend.responses(frames, kernel_size=11)
-    expected = []
-    for frame in frames:
-        code = frame.astype(np.int32)
-        if dtype == np.uint8:
-            code <<= 8
-        expected.append(openfocus_a._response(code, 5, None, _check_cancel,
-                                             u8=dtype == np.uint8))
-    assert np.any(actual > 0)
-    np.testing.assert_array_equal(actual, np.stack(expected))
-
-
-def test_prototype_soft_blend_uses_power_weights():
-    from tools import _proto_soft_blend
-
-    frames = [np.full((1, 2, 3), value, np.uint8) for value in (20, 100)]
-    responses = np.array([[[1.0, 0.0]], [[3.0, 0.0]]])
-    result = _proto_soft_blend.fuse_soft(frames, responses, gamma=2.0)
-    np.testing.assert_allclose(result[0, 0], [92.0, 92.0, 92.0])
-    np.testing.assert_allclose(result[0, 1], [60.0, 60.0, 60.0])

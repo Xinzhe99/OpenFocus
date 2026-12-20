@@ -1,8 +1,7 @@
 // Small per-band image kernels shared by the DCT, StackMFF, and image-utility
-// Python modules. Every kernel mirrors its Numba predecessor bit for bit:
-// float32/float64 operation order, integer wraparound, edge replication, and
-// NaN handling are reproduced exactly so fusion output parity holds across the
-// native, Numba, and pure-NumPy dispatch tiers.
+// Python modules. Float32/float64 operation order, integer wraparound, edge
+// replication, and NaN handling are preserved so fusion output parity holds
+// across the native and pure-NumPy dispatch tiers.
 
 #include "misc_kernels.hpp"
 #include "thread_pool.hpp"
@@ -47,7 +46,7 @@ inline float bt601_u8_luma(uint8_t r, uint8_t g, uint8_t b) {
 }
 
 // Gain clamp matching _write_bgr_f32: NaN passes through; otherwise the value
-// is multiplied by the gain and clamped with Numba's ordered min/max builtins.
+// is multiplied by the gain and clamped with ordered min/max comparisons.
 inline float write_channel(float v, float g32, float top, bool has_gain) {
     if (!has_gain || v != v) {
         return v;
@@ -458,8 +457,8 @@ void pack_rows_typed(const ArrayView& src, int64_t y_start, int64_t y_stop,
 template <typename T>
 void pack_window_typed(const ArrayView& src, int64_t y0, int64_t x0, int64_t h, int64_t w,
                        const ArrayView& dst, double gain, bool is_u16, bool to_f32) {
-    // The gain flag and the float32 gain match the Numba kernels, which test
-    // the original float64 gain against 1.0.
+    // The gain flag compares the original float64 gain against 1.0 before
+    // casting the multiplier to float32.
     const float g32 = static_cast<float>(gain);
     const bool has_gain = gain != 1.0;
     const float top = 255.0f;
@@ -889,8 +888,8 @@ void v2_weighted_sum_layers(const ArrayView& probs, int64_t p_start, int64_t p_s
     const int64_t ps0 = probs.stride[0], ps1 = probs.stride[1];
     float* obase = static_cast<float*>(out.data);
     const int64_t os = out.stride[0];
-    // The Numba kernel accumulates in 1024-element blocks with layer n
-    // weighted by float32(n + 1); layer 0 carries the exact weight 1.0.
+    // Accumulate in 1024-element blocks with layer n weighted by float32(n + 1);
+    // layer 0 carries the exact weight 1.0.
     // /fp:strict and -ffp-contract=off keep the float32 order bit-exact.
     for (int64_t b0 = p_start; b0 < p_stop; b0 += 1024) {
         const int64_t b1 = std::min(p_stop, b0 + 1024);

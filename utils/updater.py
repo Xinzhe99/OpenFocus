@@ -518,17 +518,6 @@ def download_verified_installer(url: str, dest_path: str, *, digest: str, size: 
     download_to_file(url, dest_path, on_progress, should_cancel, expected_size=size, expected_digest=digest)
 
 
-def download_async(url: str, dest_path: str, on_progress: Callable[[int, int], None],
-                   on_done: Callable[[bool, str], None]) -> None:
-    def worker():
-        try:
-            download_to_file(url, dest_path, on_progress)
-            on_done(True, dest_path)
-        except Exception as exc:
-            on_done(False, str(exc))
-    threading.Thread(target=worker, daemon=True, name="update-download").start()
-
-
 def check_async(current_version: str, on_result: Callable[..., None], quiet: bool = False,
                 include_beta: bool = False, *, with_offer: bool = False) -> None:
     def worker():

@@ -666,17 +666,10 @@ For color sources, both methods form depth gray codes before resizing using an
 equal-channel sum scaled by 85/256. Eight-bit samples enter that calculation
 at 256 codes per value; 16-bit samples retain their input code precision.
 
-B/C's Q12 recurrence runs in the native C++ kernel; frozen builds exclude the
-optional Numba/llvmlite runtime entirely. Source checkouts with Numba
-importable instead lazily compile a GIL-free CPU kernel, with plain NumPy as
-the last fallback. A separate 256-MiB startup check covers that compilation
-before workspace planning; later plans see the compiler's resident memory in
-the physical-RAM snapshot. Required layouts compile serially before the
-producer pool starts. Parallel producers use private RAM scratch only after
-their full resident envelopes fit; serial low-RAM work and global maps retain
-temporary mappings. Compilation stays in memory, so read-only installed
-modules need no writable JIT cache. The first fusion in a fresh process
-includes compilation time.
+B/C's Q12 recurrence runs in the native C++ kernel, with plain NumPy as the
+last fallback. Parallel producers use private RAM scratch only after their full
+resident envelopes fit; serial low-RAM work and global maps retain temporary
+mappings.
 
 Native pool limits belong to the owner thread. Workers and late initializers
 join before BLAS/OpenMP limits and the caller's OpenCV thread count are restored,
@@ -837,10 +830,6 @@ Cancellation first sets the shared event. After three seconds without exit,
 only the isolated process is terminated; the GUI thread is never terminated.
 
 Fresh processes still re-import libraries and create new inference sessions.
-Numba kernels may reuse compiled code from a writable cache across render
-processes; an unavailable, busy or damaged cache falls back to compilation.
-First use can compile kernels absent from the cache. The desktop can precompile
-the shared B/C depth recurrence during idle time.
 
 Within a render, decoded and deferred processed frames may be reused from the
 job's selected temporary volume. The cache checks source fingerprints, leaves

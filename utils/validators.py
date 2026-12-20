@@ -39,18 +39,6 @@ def crop_roi(images: List[Any], roi_rect: Tuple[float, float, float, float]) -> 
             for img in images], None
 
 
-def paste_roi(result: Any, base: Any, roi_rect: Tuple[int, int, int, int]) -> Any:
-    rx, ry, rw, rh = roi_rect
-    if base.ndim == 3 and result.ndim == 3:
-        base[ry:ry + rh, rx:rx + rw, :] = result[:rh, :rw, :]
-    elif base.ndim == 2 and result.ndim == 2:
-        base[ry:ry + rh, rx:rx + rw] = result[:rh, :rw]
-    elif base.ndim == 3 and result.ndim == 2:
-        for c in range(3):
-            base[ry:ry + rh, rx:rx + rw, c] = result[:rh, :rw]
-    return base
-
-
 @dataclass(frozen=True)
 class LabelRange:
     """A parsed 1-based frame range; ``valid`` is False on mistyped specs."""

@@ -871,99 +871,6 @@ def test_output_prefix_is_translated_in_every_locale():
             assert table.get(key)
 
 
-@pytest.fixture
-def dust_window(qapp):
-    window = QWidget()
-    window.raw_images = [np.full((8, 12, 3), 100, np.uint16),
-                         np.full((8, 12, 3), 200, np.uint16)]
-    window.base_images = list(window.raw_images)
-    window.image_filenames = ["白场.tif", "sample.tif"]
-    window.commits = []
-    window.apply_flat_field_to_stack = lambda *a, **k: window.commits.append((a, k)) or True
-    yield window
-    window.deleteLater()
-    qapp.processEvents()
-
-
-def _publish_preview(dialog):
-    from dialogs.dustmap import _FlatFieldWorker
-    raw, base = dialog._sources()
-    worker = _FlatFieldWorker("preview", dialog._revision, raw, base,
-                             white=dialog._current_white(), target=0)
-    worker.run()
-    assert worker.result is not None
-    dialog._worker = worker
-    dialog._worker_finished()
-
-
-def test_white_source_and_sigma_changes_invalidate_gain(dust_window):
-    from dialogs.dustmap import DustMapDialog
-    dialog = DustMapDialog(dust_window)
-    dialog.rb_stack.setChecked(True)
-    _publish_preview(dialog)
-    assert dialog.btn_apply.isEnabled()
-    dialog.combo_stack.setCurrentIndex(1)
-    assert dialog._gain is None
-    assert not dialog.btn_apply.isEnabled()
-    _publish_preview(dialog)
-    dialog.spin_sigma.setValue(7)
-    assert dialog._gain is None
-    assert not dialog.btn_apply.isEnabled()
-    assert not dust_window.commits
-    dialog.deleteLater()
-
-
-def test_white_worker_rejects_base_domain_without_mutation(dust_window):
-    from dialogs.dustmap import _FlatFieldWorker
-    raw = dust_window.raw_images
-    base = [np.full((16, 24, 3), 100, np.uint16)]
-    worker = _FlatFieldWorker("apply", 1, raw, base,
-                             gain=np.ones((8, 12, 3), np.float32))
-    worker.run()
-    assert worker.result is None
-    assert worker.error
-    assert all(np.all(frame == value) for frame, value in zip(raw, (100, 200)))
-    assert np.all(base[0] == 100)
-    worker.deleteLater()
-
-
-def test_old_white_worker_result_cannot_enable_apply(dust_window):
-    from dialogs.dustmap import DustMapDialog, _FlatFieldWorker
-    dialog = DustMapDialog(dust_window)
-    dialog.rb_stack.setChecked(True)
-    raw, base = dialog._sources()
-    worker = _FlatFieldWorker("preview", dialog._revision, raw, base, white=raw[0])
-    worker.run()
-    dialog.combo_stack.setCurrentIndex(1)
-    dialog._worker = worker
-    dialog._worker_finished()
-    assert dialog._gain is None
-    assert not dialog.btn_apply.isEnabled()
-    dialog.deleteLater()
-
-
-def test_failed_flatfield_commit_keeps_dialog_and_selected_frame(dust_window):
-    from dialogs.dustmap import DustMapDialog, _FlatFieldWorker
-    dialog = DustMapDialog(dust_window)
-    dialog.rb_stack.setChecked(True)
-    dialog.combo_stack.setCurrentIndex(1)
-    dialog.chk_remove.setChecked(True)
-    _publish_preview(dialog)
-    raw, base = dialog._sources()
-    worker = _FlatFieldWorker("apply", dialog._revision, raw, base, gain=dialog._gain)
-    worker.remove_index = 1
-    worker.run()
-    calls = []
-    dust_window.apply_flat_field_to_stack = lambda *a, **kw: calls.append(kw) or False
-    dialog._worker = worker
-    dialog._worker_finished()
-    assert calls[0]["remove_index"] == 1
-    assert len(calls[0]["prepared"][0]) == 2
-    assert len(dust_window.raw_images) == 2
-    assert dialog.result() != QDialog.DialogCode.Accepted
-    dialog.deleteLater()
-
-
 def test_feedback_copy_matches_visible_log_and_export_failure_is_inline(qapp, monkeypatch, tmp_path):
     from dialogs import feedback
     monkeypatch.setattr(feedback.logging_setup, "session_log_excerpt", lambda *_a: "session only")
@@ -1760,6 +1667,7 @@ def test_restore_default_settings_clears_overnight_keys_and_has_last_stack_valid
         "retouch/depth_opacity_percent": 75,
         "compare/geometry": b"geom",
         "compare/splitter": b"split",
+        "compare/settings_splitter": b"settings_split",
         "depthmap/mesh_export_format": "stl",
         "depthmap/calibrations": "[[\"abc\",{\"z_step\":2.0}]]",
         "depthmap/calibration/legacydeadbeef": {"z_step": 1.0},

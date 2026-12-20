@@ -10,8 +10,8 @@ namespace openfocus {
 // (ring of horizontally filtered Laplacian rows plus a rolling three-row
 // window of channel sums), so an 8K stack never materializes full-frame
 // float32 temporaries. The Laplacian, separable Gaussian kernel, BORDER_REFLECT
-// folding, channel normalization, and argmax update reproduce the OpenCV and
-// Numba reference semantics used by fusion_methods/gff.py.
+// folding, channel normalization, and argmax update reproduce the OpenCV
+// reference semantics used by fusion_methods/gff.py.
 void register_fused_saliency_kernels(nanobind::module_& m);
 
 }  // namespace openfocus

@@ -88,7 +88,7 @@ _RESET_EXTRA_KEYS = frozenset(
     "fusion/ai_mode fusion/dtcwt_levels fusion/ofb_depth_smoothing fusion/of_blend_smoothing "
     "retouch/auto_bg_mode retouch/auto_bg_clean retouch/auto_bg_soft_parts "
     "retouch/depth_colormap retouch/depth_opacity_percent compare/preview_size compare/geometry "
-    "compare/splitter depthmap/colormap depthmap/gamma depthmap/smooth depthmap/invert "
+    "compare/splitter compare/settings_splitter depthmap/colormap depthmap/gamma depthmap/smooth depthmap/invert "
     "depthmap/relief depthmap/surface_view depthmap/mesh_export_format depthmap/calibrations "
     "depthmap/stereo/anaglyph depthmap/stereo/stereo_pair html_animation/max_width "
     "html_animation/quality html_animation/fps export/turntable/format export/turntable/mp4 "

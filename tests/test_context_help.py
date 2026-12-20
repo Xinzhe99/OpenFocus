@@ -485,7 +485,6 @@ def test_subdialogs_resolve_specific_help_topics(qapp, tmp_path, monkeypatch):
     from core.render_queue import RenderQueueManager
     from dialogs.batch import BatchProcessingDialog
     from dialogs.batch_converter import BatchConverterDialog
-    from dialogs.dustmap import DustMapDialog
     from dialogs.font_size import FontSizeDialog
     from dialogs.html_animation import HtmlAnimationDialog
     from dialogs.raw_develop import RawDevelopDialog
@@ -497,12 +496,10 @@ def test_subdialogs_resolve_specific_help_topics(qapp, tmp_path, monkeypatch):
     from dialogs.watch_folder import WatchFolderDialog
 
     monkeypatch.setattr(trans, "current_lang", "zh")
-    dust_host = QWidget()
     raw_dlg = RawDevelopDialog(sample_paths=())
     substack_dlg = RenderSubstacksDialog(frame_count=12, fusion_method="openfocus_b", alignment_method="ecc")
     batch_dlg = BatchProcessingDialog()
     watch_dlg = WatchFolderDialog()
-    dust_dlg = DustMapDialog(dust_host)
     scale_dlg = ScaleBarDialog()
     ana_dlg = AnaglyphExportDialog()
     pair_dlg = StereoPairExportDialog()
@@ -513,7 +510,7 @@ def test_subdialogs_resolve_specific_help_topics(qapp, tmp_path, monkeypatch):
     queue_dlg = RenderQueueDialog(RenderQueueManager())
     conv_dlg = BatchConverterDialog()
     dialogs = (
-        raw_dlg, substack_dlg, batch_dlg, watch_dlg, dust_dlg, scale_dlg,
+        raw_dlg, substack_dlg, batch_dlg, watch_dlg, scale_dlg,
         ana_dlg, pair_dlg, turn_dlg, anim_dlg, roi_dlg, font_dlg, queue_dlg, conv_dlg,
     )
     try:
@@ -528,7 +525,6 @@ def test_subdialogs_resolve_specific_help_topics(qapp, tmp_path, monkeypatch):
         assert resolve_help_target(batch_dlg.fusion_combo)[1] == "batch_methods"
         assert resolve_help_target(batch_dlg.folder_list)[1] == "batch_folders"
         assert resolve_help_target(watch_dlg.settle_spin)[1] == "watch_settle"
-        assert resolve_help_target(dust_dlg.spin_sigma)[1] == "dust_map"
         assert resolve_help_target(scale_dlg.px_spin)[1] == "scalebar"
         assert resolve_help_target(ana_dlg.sep_slider)[1] == "stereo_3d"
         assert resolve_help_target(pair_dlg.divider_chk)[1] == "stereo_3d"
@@ -542,7 +538,6 @@ def test_subdialogs_resolve_specific_help_topics(qapp, tmp_path, monkeypatch):
         for d in dialogs:
             d.close()
             d.deleteLater()
-        dust_host.deleteLater()
 
 
 def test_help_overlay_paints_without_name_error(qapp):

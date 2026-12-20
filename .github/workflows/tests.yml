@@ -92,7 +92,6 @@ jobs:
         run: >-
           python -m pytest -o addopts='' -x -q --timeout=90 --timeout-method=thread
           tests/test_gui_lifecycle.py
-          tests/test_stack_tools.py::TestDustMapDialog::test_native_raw_preview_uses_developed_colors
           tests/test_control_channel.py::test_default_gui_launch_and_cross_process_client
           tests/test_control_channel.py::test_default_control_socket_survives_long_temp_directory
           tests/test_control_channel.py::test_control_socket_conflict_does_not_remove_live_endpoint

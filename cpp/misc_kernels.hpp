@@ -8,7 +8,7 @@ namespace openfocus::misc {
 
 // DCT block-variance kernels. `src` is uint8 (2-D gray or 3-D BGR when `bgr`);
 // `out_var` is float32. Rows and columns past orig_h/orig_w replicate the last
-// in-bounds sample, matching the Numba kernels bit for bit.
+// in-bounds sample for bit-exact parity.
 void block_variance_u8_band(const ArrayView& src, int64_t orig_h, int64_t orig_w,
                             int64_t block_size, const ArrayView& out_var,
                             int64_t by_start, int64_t by_stop, bool bgr);

@@ -91,9 +91,6 @@ def _fill_linear_axis(source_length, indices, weights, counts):
         indices[position, 0], indices[position, 1] = min(source_length - 1, max(0, lower)), min(source_length - 1, max(0, lower + 1))
         weights[position, 0], weights[position, 1], counts[position] = np.float32(np.float32(1.0) - fraction), fraction, 2
 
-def _store_code(out, x, accumulator):
-    rounded = np.float32(accumulator + np.float32(0.5))
-    out[x] = 0 if rounded <= np.float32(0.0) else (65535 if rounded >= np.float32(65535.0) else int(rounded))
 
 def _repeats(indices, weights, counts, column, reference):
     taps, base = indices.shape[1], indices[reference, 0] + 2 * (column - reference)

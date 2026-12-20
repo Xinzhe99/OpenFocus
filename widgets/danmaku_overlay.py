@@ -157,6 +157,26 @@ def _make_timer(parent: QWidget, slot: Callable[..., Any], interval_ms: int = 0,
     return timer
 
 
+def _qcolor(hex_or_css: str, alpha: int) -> QColor:
+    c = QColor(hex_or_css)
+    c.setAlpha(max(0, min(255, int(alpha))))
+    return c
+
+
+def _pill_colors_for(theme: str, opacity: float, accent: QColor, is_own: bool, focused: bool) -> tuple[QColor, QColor | None, QColor, int | None]:
+    is_light, p = theme == "light", palette(theme)
+    if focused:
+        pill_alpha, text_alpha = (min(1.0, max(0.75, opacity * 0.92)) if is_light else min(1.0, opacity * 0.84)), min(1.0, opacity)
+        border: QColor | None = _qcolor(accent.name(), int(text_alpha * 220))
+    elif is_light:
+        pill_alpha, text_alpha = min(1.0, max(0.55, opacity * (0.90 if is_own else 0.80))), min(1.0, opacity * 0.98)
+        border = _qcolor(accent.name() if is_own else p["borderStrong"], int(min(1.0, opacity) * (220 if is_own else 190)))
+    else:
+        pill_alpha, text_alpha = min(1.0, opacity * (0.62 if is_own else 0.45)), min(1.0, opacity * 0.96)
+        border = _qcolor(accent.name() if is_own else p["border"], int(min(1.0, opacity) * (210 if is_own else 160))) if (is_own or theme == "gray") else None
+    return _qcolor(p["surface"], int(pill_alpha * 255)), border, _qcolor(p["text"], int(text_alpha * 255)), (None if is_light else int(text_alpha * 180))
+
+
 def _rounded_path(rect: QRectF, radius: float) -> QPainterPath:
     path = QPainterPath()
     path.addRoundedRect(rect, radius, radius)
@@ -1366,26 +1386,7 @@ class DanmakuOverlay(QWidget):
         super().mousePressEvent(event)
 
     def _pill_colors(self, is_own: bool, *, focused: bool = False) -> tuple[QColor, QColor | None, QColor, int | None]:
-        op, is_light = self._settings.opacity, self._theme == "light"
-        if focused:
-            pill_alpha = min(1.0, max(0.75, op * 0.92)) if is_light else min(1.0, op * 0.84)
-            text_alpha = min(1.0, op)
-            border = QColor(self._accent_color)
-            border.setAlpha(int(text_alpha * 220))
-        else:
-            if is_light:
-                pill_alpha = min(1.0, max(0.55, op * (0.90 if is_own else 0.80)))
-                border = QColor(self._accent_color if is_own else palette("light")["borderStrong"])
-                border.setAlpha(int(min(1.0, op) * (220 if is_own else 190)))
-            else:
-                pill_alpha = min(1.0, op * (0.62 if is_own else 0.45))
-                border = QColor(self._accent_color) if is_own else None
-                if border is not None:
-                    border.setAlpha(int(min(1.0, op) * 210))
-            text_alpha = min(1.0, op * (0.98 if is_light else 0.96))
-        fill = QColor(255, 255, 255, int(pill_alpha * 255)) if is_light else QColor(15, 17, 21, int(pill_alpha * 255))
-        text_fg = QColor(17, 24, 39, int(text_alpha * 255)) if is_light else QColor(255, 255, 255, int(text_alpha * 255))
-        return fill, border, text_fg, (None if is_light else int(text_alpha * 180))
+        return _pill_colors_for(self._theme, self._settings.opacity, self._accent_color, is_own, focused)
 
     def _bullet_pixmap(self, item: DanmakuItem, display_text: str, dpr: float) -> QPixmap:
         """Rasterize an unfocused danmaku pill into a DPR-scaled QPixmap for crisp sub-pixel motion."""
@@ -1417,15 +1418,13 @@ class DanmakuOverlay(QWidget):
         self, painter: QPainter, item: DanmakuItem, div_x: float, action_rects: dict[str, QRectF],
         base_alpha: float, accent_color: QColor, danger_color: QColor,
     ) -> None:
-        actionable, is_light = is_actionable_comment_id(item.comment_id), self._theme == "light"
-        painter.setPen(QPen(QColor(17, 24, 39, 55) if is_light else QColor(255, 255, 255, 65), 1.0))
+        actionable, is_light, p = is_actionable_comment_id(item.comment_id), self._theme == "light", palette(self._theme)
+        painter.setPen(QPen(_qcolor(p["border"], 180 if is_light else 120), 1.0))
         painter.drawLine(QPointF(div_x, item.y + 5.0), QPointF(div_x, item.y + item.height - 5.0))
-
         icon_font = self._sized_font(max(11, int(self._settings.font_size * 0.72)), QFont.Weight.DemiBold)
         painter.setFont(icon_font)
-        muted = QColor(55, 65, 81, 225 if actionable else 115) if is_light else QColor(225, 230, 238, 220 if actionable else 110)
-        hover_fg = QColor(17, 24, 39, 250) if is_light else QColor(255, 255, 255, 245)
-        hover_bg = QColor(17, 24, 39) if is_light else QColor(255, 255, 255)
+        muted, hover_fg = _qcolor(p["textMuted"], 225 if actionable else 115), _qcolor(p["text"], 250 if is_light else 245)
+        hover_bg, active_fg = QColor(p["text"]), QColor(p["textOnAccent"])
 
         for key, r in action_rects.items():
             is_hovered = item.hovered and self._hovered_action == key
@@ -1434,12 +1433,11 @@ class DanmakuOverlay(QWidget):
                 pill_bg = QColor(accent_color if (key == "upvote" and is_active) else danger_color if (key == "downvote" and is_active) else hover_bg)
                 pill_bg.setAlpha(185 if is_active else (28 if is_light else 38))
                 painter.fillPath(_rounded_path(r, r.height() / 2.0), pill_bg)
-
             fg = (
-                QColor(255, 255, 255) if is_active
+                QColor(active_fg) if is_active
                 else QColor(accent_color) if (key == "upvote" and is_hovered)
                 else QColor(danger_color) if (key in ("downvote", "report") and is_hovered)
-                else hover_fg if is_hovered else muted
+                else QColor(hover_fg) if is_hovered else QColor(muted)
             )
             fg.setAlpha(int(min(1.0, base_alpha + 0.15) * fg.alpha()))
             painter.setPen(fg)
@@ -1466,20 +1464,17 @@ class DanmakuOverlay(QWidget):
     def _paint_toast(self, painter: QPainter, accent_color: QColor) -> None:
         if self._toast_remaining <= 0.0 or not self._toast_text:
             return
-        is_light = self._theme == "light"
+        is_light, p = self._theme == "light", palette(self._theme)
         alpha = min(1.0, self._toast_remaining / 0.45) if self._toast_remaining < 0.45 else 1.0
         painter.setFont(self._sized_font(13, QFont.Weight.Medium))
         toast_rect = self._toast_rect()
         toast_path = _rounded_path(toast_rect, toast_rect.height() / 2.0)
-        painter.fillPath(toast_path, QColor(255, 255, 255, int(alpha * 242)) if is_light else QColor(15, 17, 21, int(alpha * 225)))
-        border = QColor(accent_color)
-        border.setAlpha(int(alpha * 210))
-        painter.setPen(QPen(border, 1.0))
+        painter.fillPath(toast_path, _qcolor(p["surface"], int(alpha * (242 if is_light else 225))))
+        painter.setPen(QPen(_qcolor(accent_color.name(), int(alpha * 210)), 1.0))
         painter.drawPath(toast_path)
-
         check_rect = QRectF(toast_rect.left() + 12.0, toast_rect.center().y() - 6.5, 13.0, 13.0)
-        draw_community_icon(painter, "check", check_rect, QColor(accent_color.red(), accent_color.green(), accent_color.blue(), int(alpha * 250)), stroke_width=1.7)
-        painter.setPen(QColor(17, 24, 39, int(alpha * 250)) if is_light else QColor(255, 255, 255, int(alpha * 250)))
+        draw_community_icon(painter, "check", check_rect, _qcolor(accent_color.name(), int(alpha * 250)), stroke_width=1.7)
+        painter.setPen(_qcolor(p["text"], int(alpha * 250)))
         painter.drawText(QRectF(check_rect.right() + 6.0, toast_rect.top(), max(20.0, toast_rect.width() - 36.0), toast_rect.height()), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, self._toast_text)
 
     def paintEvent(self, _event: QPaintEvent | None) -> None:
