@@ -457,6 +457,21 @@ def _png_queue_sources(directory, count):
     return paths, refs
 
 
+def test_queue_store_drops_background_results_once_the_queue_is_deleted(tmp_path, wait_until):
+    """A storage or source-check result that lands after the window destroyed the queue
+    is dropped; raising in the queued slot would abort the application."""
+    from PyQt6 import sip
+    from controllers.render_queue_store import RenderQueueStore
+
+    queue = RenderQueueManager(runner=lambda _item: "started")
+    store = RenderQueueStore(queue, tmp_path / "render-queue.json")
+    assert wait_until(lambda: not queue.restoring)
+    store.restoring = True
+    sip.delete(queue)
+    store._storage_done([], None)
+    store._input_done("gone", False, None, None)
+
+
 def test_pending_queue_restores_order_settings_and_tiff_pages(tmp_path, wait_until):
     import tifffile
     from controllers.render_queue_store import FrameReference, QueueSource, RenderQueueStore
