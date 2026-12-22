@@ -1,6 +1,7 @@
 #include "native_ecc_align.hpp"
 
 #include "ecc_solver.hpp"
+#include "native_exposure.hpp"
 #include "thread_pool.hpp"
 
 #include <algorithm>
@@ -759,13 +760,18 @@ NativeEccAlignResult solve_tiff_stack_ecc(
     int64_t width,
     int n_threads,
     const std::function<bool()>& is_cancelled,
-    const std::function<void(int, int)>& on_progress
+    const std::function<void(int, int)>& on_progress,
+    std::vector<std::array<double, 3>>* out_exposure_means,
+    bool exposure_match_rgb
 ) {
     const size_t count = specs.size();
     NativeEccAlignResult result{};
     result.minv.assign(count * 9u, 0.0);
     for (size_t i = 0u; i < count; ++i) {
         set_identity(result.minv.data() + i * 9u);
+    }
+    if (out_exposure_means != nullptr) {
+        out_exposure_means->assign(count, std::array<double, 3>{0.0, 0.0, 0.0});
     }
     if (count < 2u || height < 16 || width < 16) {
         return result;
@@ -799,6 +805,10 @@ NativeEccAlignResult solve_tiff_stack_ecc(
     auto load_pyramid = [&](size_t frame_idx) -> GrayPyramid {
         openfocus::read_rgb_tiff_into(
             specs[frame_idx], raw_buf.data(), frame_bytes, itemsize, height, width, threads, true);
+        if (out_exposure_means != nullptr) {
+            (*out_exposure_means)[frame_idx] = openfocus::native_exposure::compute_frame_rgb_means(
+                raw_buf.data(), itemsize, height, width, exposure_match_rgb, threads);
+        }
         return build_gray_pyramid(
             raw_buf.data(), itemsize, height, width, work_h, work_w, threads);
     };

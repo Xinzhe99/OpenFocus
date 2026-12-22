@@ -2,6 +2,7 @@
 
 #include "async_pipeline.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -34,7 +35,8 @@ struct NativeEccAlignResult {
 //
 // Frames are anchored to the middle reference frame (ref_frame = num_frames / 2)
 // and chained outward along adjacent pairs so overlapping focus bands stay crisp,
-// keeping working-set memory strictly O(1) in num_frames.
+// keeping working-set memory strictly O(1) in num_frames. When out_exposure_means
+// is non-null, per-frame RGB/scalar exposure means are collected on the same read pass.
 NativeEccAlignResult solve_tiff_stack_ecc(
     const std::vector<TiffFrameSpec>& specs,
     int itemsize,
@@ -42,7 +44,9 @@ NativeEccAlignResult solve_tiff_stack_ecc(
     int64_t width,
     int n_threads,
     const std::function<bool()>& is_cancelled = {},
-    const std::function<void(int, int)>& on_progress = {}
+    const std::function<void(int, int)>& on_progress = {},
+    std::vector<std::array<double, 3>>* out_exposure_means = nullptr,
+    bool exposure_match_rgb = false
 );
 
 }  // namespace native_align
