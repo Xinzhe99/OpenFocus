@@ -1567,8 +1567,10 @@ NativeOpenFocusAlignResult solve_tiff_stack_openfocus(
             std::memcpy(dst_minv, prev_minv, sizeof(double) * 9u);
             result.fallback_pairs += 1u;
         } else if (planes_equal(prev_gray, curr_gray)) {
-            solved_f8 = prev_f8;
-            std::memcpy(dst_minv, prev_minv, sizeof(double) * 9u);
+            // prev_gray is already in anchor coordinate space, so raw curr_gray
+            // matching it pixel-for-pixel requires the identity transform.
+            solved_f8 = kIdentityF8;
+            set_identity_mat3(dst_minv);
             result.converged_pairs += 1u;
             solved_ok = true;
         } else {
