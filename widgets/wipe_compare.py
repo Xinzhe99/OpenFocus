@@ -3,12 +3,15 @@
 A peek (``begin_peek``/``end_peek``, held Space in the main window) shows the side
 the pointer is not over across the whole view, so the same pixels flip in place.
 """
+import atexit
 from itertools import chain
 import math
+import sys
 from typing import Optional
+import weakref
 
 from PyQt6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
+from PyQt6.QtGui import QColor, QCursor, QImage, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from locales import trans
@@ -16,7 +19,39 @@ from utils.design_tokens import FIXED
 from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 DIVIDER_HIT_RADIUS, ZOOM_STEP, ZOOM_MIN, ZOOM_MAX = 10, 1.15, 0.05, 20.0
+_WIPE_PYRAMID_MAX_BYTES = 256 * 1024 * 1024
 _LIVE_REGION_WORKERS = set()
+_LIVE_WIPE_WIDGETS: "weakref.WeakSet[WipeCompareWidget]" = weakref.WeakSet()
+
+
+def _release_all_wipe_pyramids() -> None:
+    for widget in list(_LIVE_WIPE_WIDGETS):
+        widget._release_canvas_buffers(keep_external=False)
+
+
+atexit.register(_release_all_wipe_pyramids)
+
+
+def _pixmap_to_pyramid(pixmap: Optional[QPixmap]):
+    """Build a bounded BGRA32 DisplayPyramid from a QPixmap when native canvas is available."""
+    if pixmap is None or pixmap.isNull() or sys.byteorder != "little":
+        return None
+    w, h = pixmap.width(), pixmap.height()
+    if w <= 0 or h <= 0 or (w * h * 4 * 4) // 3 > _WIPE_PYRAMID_MAX_BYTES:
+        return None
+    import numpy as np
+    from core.canvas_engine import DisplayPyramid
+
+    qimg = pixmap.toImage()
+    if qimg.format() != QImage.Format.Format_ARGB32:
+        qimg = qimg.convertToFormat(QImage.Format.Format_ARGB32)
+    bpl = qimg.bytesPerLine()
+    if bpl < w * 4 or bpl % 4 != 0:
+        return None
+    bits = qimg.constBits()
+    bits.setsize(bpl * h)
+    arr = np.frombuffer(bits, dtype=np.uint8).reshape((h, bpl // 4, 4))[:, :w, :]
+    return DisplayPyramid(arr, pixel_format="bgra", min_dim=256)
 
 
 def wipe_tooltip() -> str:
@@ -127,6 +162,11 @@ class WipeCompareWidget(QWidget):
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._left_pixmap = self._right_pixmap = self._left_size = self._right_size = None
+        self._left_pyramid = self._right_pyramid = None
+        self._left_pyramid_key = self._right_pyramid_key = None
+        self._canvas_buf = self._canvas_qimage = None
+        self._use_canvas_engine: Optional[bool] = None
+        _LIVE_WIPE_WIDGETS.add(self)
         self._left_offset = (0, 0)
         self._independent, self._interactive_detail, self._comparison_enabled = False, False, True
         self._notice = self._left_title = self._right_title = self._drag_mode = self._peek = ""
@@ -138,6 +178,59 @@ class WipeCompareWidget(QWidget):
         self.setMouseTracking(True)
         self._update_divider_hint()
         trans.languageChanged.connect(self._update_divider_hint)
+
+    def _canvas_engine_enabled(self) -> bool:
+        if self._use_canvas_engine is not None:
+            return bool(self._use_canvas_engine)
+        from core.canvas_engine import native_canvas_available
+        return native_canvas_available()
+
+    def _release_canvas_buffers(self, *, keep_external: bool = False) -> None:
+        self._canvas_qimage = None
+        self._canvas_buf = None
+        for attr, key_attr in (("_left_pyramid", "_left_pyramid_key"), ("_right_pyramid", "_right_pyramid_key")):
+            key = getattr(self, key_attr)
+            if not keep_external or key is None or key[0] != "external":
+                setattr(self, attr, None)
+                setattr(self, key_attr, None)
+
+    def _sync_side_pyramid(self, side_name: str, pixmap: Optional[QPixmap], external_pyramid) -> None:
+        attr, key_attr = f"_{side_name}_pyramid", f"_{side_name}_pyramid_key"
+        if external_pyramid is not None:
+            setattr(self, attr, external_pyramid)
+            setattr(self, key_attr, ("external", id(external_pyramid)))
+            return
+        if pixmap is None or pixmap.isNull():
+            setattr(self, attr, None)
+            setattr(self, key_attr, None)
+            return
+        key = ("pixmap", int(pixmap.cacheKey()))
+        if getattr(self, key_attr) != key:
+            setattr(self, attr, None)
+            setattr(self, key_attr, None)
+
+    def _ensure_side_pyramid(self, side_name: str):
+        attr, key_attr = f"_{side_name}_pyramid", f"_{side_name}_pyramid_key"
+        pyr = getattr(self, attr)
+        if pyr is not None:
+            return pyr
+        if not self._canvas_engine_enabled():
+            return None
+        pixmap = self._left_pixmap if side_name == "left" else self._right_pixmap
+        pyr = _pixmap_to_pyramid(pixmap)
+        if pyr is not None:
+            setattr(self, attr, pyr)
+            setattr(self, key_attr, ("pixmap", int(pixmap.cacheKey())))
+        return pyr
+
+    def _ensure_canvas_buffer(self, pw: int, ph: int):
+        if self._canvas_buf is None or self._canvas_buf.shape != (ph, pw, 4):
+            import numpy as np
+            self._canvas_qimage = None
+            buf = np.empty((ph, pw, 4), dtype=np.uint8)
+            self._canvas_buf = buf
+            self._canvas_qimage = QImage(buf.data, pw, ph, pw * 4, QImage.Format.Format_ARGB32)
+        return self._canvas_buf, self._canvas_qimage
 
     def _update_divider_hint(self) -> None:
         self.setAccessibleName(trans.t("btn_wipe"))
@@ -185,6 +278,7 @@ class WipeCompareWidget(QWidget):
         left_title: str = "", right_title: str = "", *, left_offset=(0, 0),
         left_size=None, right_size=None, independent=False, notice="",
         left_native=None, right_native=None,
+        left_pyramid=None, right_pyramid=None,
     ) -> None:
         if ((left is None and right is None)
                 or (self._drag_mode == "divider" and (left is None or right is None))):
@@ -194,6 +288,8 @@ class WipeCompareWidget(QWidget):
         self._left_regions.set_source(left_native)
         self._right_regions.set_source(right_native)
         self._left_pixmap, self._right_pixmap = left, right
+        self._sync_side_pyramid("left", left, left_pyramid)
+        self._sync_side_pyramid("right", right, right_pyramid)
         self._left_title, self._right_title = left_title, right_title
         self._left_offset, self._left_size, self._right_size = left_offset, left_size, right_size
         self._independent, self._notice = independent, notice
@@ -258,6 +354,7 @@ class WipeCompareWidget(QWidget):
         self._stop_drag()
         self._peek = ""
         self.cancel_regions()
+        self._release_canvas_buffers(keep_external=False)
         self._left_pixmap = self._right_pixmap = None
         self._left_title = self._right_title = self._notice = ""
         self._independent = False
@@ -284,9 +381,14 @@ class WipeCompareWidget(QWidget):
         self._stop_detail()
         self._stop_drag()
         self._peek = ""
+        self._release_canvas_buffers(keep_external=True)
         for side in (self._left_regions, self._right_regions):
             side.release()
         super().hideEvent(event)
+
+    def closeEvent(self, event):  # noqa: N802
+        self._release_canvas_buffers(keep_external=False)
+        super().closeEvent(event)
 
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
@@ -391,12 +493,119 @@ class WipeCompareWidget(QWidget):
             painter.drawPixmap(target(sampled), tile, QRectF(tile.rect()))
             painter.restore()
 
+    def _side_has_native_pyramid(self, side, size) -> bool:
+        pyr = self._left_pyramid if side is self._left_regions else self._right_pyramid
+        if pyr is None or size is None:
+            return False
+        return pyr.width >= int(size[0]) and pyr.height >= int(size[1])
+
+    def _render_canvas_viewport(self, painter: QPainter, bg_color: QColor) -> bool:
+        if not self._canvas_engine_enabled() or self._independent or self._left_offset != (0, 0):
+            return False
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return False
+        if self._peek == "left":
+            show_left, show_right = self._left_pixmap is not None, False
+        elif self._peek == "right" or not self._comparison_enabled:
+            show_left, show_right = False, self._right_pixmap is not None
+        else:
+            if self._left_pixmap is None or self._right_pixmap is None:
+                return False
+            show_left = show_right = True
+        if not show_left and not show_right:
+            return False
+
+        full_clip = self.rect()
+        pyr_a = pyr_b = None
+        rect_a = rect_b = None
+        sx_a = sx_b = 0.0
+        if show_left:
+            rect_a = self._image_rect(self._left_pixmap, self._left_offset, self._left_size, full_clip)
+            pyr_a = self._ensure_side_pyramid("left")
+            if pyr_a is None or rect_a.isEmpty():
+                return False
+            sx_a, sy_a = rect_a.width() / pyr_a.width, rect_a.height() / pyr_a.height
+            if sx_a <= 0.0 or sy_a <= 0.0 or abs(sx_a - sy_a) > max(sx_a, sy_a) * 1e-3:
+                return False
+        if show_right:
+            rect_b = self._image_rect(self._right_pixmap, (0, 0), self._right_size, full_clip)
+            pyr_b = self._ensure_side_pyramid("right")
+            if pyr_b is None or rect_b.isEmpty():
+                return False
+            sx_b, sy_b = rect_b.width() / pyr_b.width, rect_b.height() / pyr_b.height
+            if sx_b <= 0.0 or sy_b <= 0.0 or abs(sx_b - sy_b) > max(sx_b, sy_b) * 1e-3:
+                return False
+        if show_left and show_right:
+            if (abs(sx_a - sx_b) > max(sx_a, sx_b) * 1e-3
+                    or abs(rect_a.x() - rect_b.x()) > 0.5
+                    or abs(rect_a.y() - rect_b.y()) > 0.5):
+                return False
+            scale, origin_x, origin_y = 0.5 * (sx_a + sx_b), rect_b.x(), rect_b.y()
+        elif show_right:
+            scale, origin_x, origin_y = sx_b, rect_b.x(), rect_b.y()
+        else:
+            scale, origin_x, origin_y = sx_a, rect_a.x(), rect_a.y()
+
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pw, ph = max(1, math.ceil(w * dpr)), max(1, math.ceil(h * dpr))
+        zoom = scale * dpr
+        src_x, src_y = -origin_x / scale, -origin_y / scale
+        bg_bgra = (bg_color.blue(), bg_color.green(), bg_color.red(), 255)
+        buf, qimg = self._ensure_canvas_buffer(pw, ph)
+
+        from core.canvas_engine import render_viewport_bgra, render_wipe_viewport_bgra
+
+        if show_left and show_right:
+            split_pos = (self._divider_ratio * w * dpr) / float(pw)
+            render_wipe_viewport_bgra(
+                pyr_a, pyr_b, buf,
+                src_x=src_x, src_y=src_y, zoom=zoom,
+                split_pos=split_pos, orientation="vertical", peek="none",
+                divider_thickness=0, interp="auto", bg_bgra=bg_bgra,
+            )
+        elif self._peek in ("left", "right") and self._left_pyramid is not None and self._right_pyramid is not None:
+            render_wipe_viewport_bgra(
+                self._left_pyramid, self._right_pyramid, buf,
+                src_x=src_x, src_y=src_y, zoom=zoom,
+                split_pos=self._divider_ratio, orientation="vertical",
+                peek="a" if self._peek == "left" else "b",
+                divider_thickness=0, interp="auto", bg_bgra=bg_bgra,
+            )
+        else:
+            render_viewport_bgra(
+                pyr_b if show_right else pyr_a, buf,
+                src_x=src_x, src_y=src_y, zoom=zoom,
+                interp="auto", bg_bgra=bg_bgra,
+            )
+        opaque = True
+        if show_left and self._left_pyramid_key is not None and self._left_pyramid_key[0] == "pixmap":
+            if self._left_pixmap is not None and self._left_pixmap.hasAlphaChannel():
+                opaque = False
+        if opaque and show_right and self._right_pyramid_key is not None and self._right_pyramid_key[0] == "pixmap":
+            if self._right_pixmap is not None and self._right_pixmap.hasAlphaChannel():
+                opaque = False
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+        if opaque:
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        else:
+            painter.fillRect(self.rect(), bg_color)
+        if dpr == 1.0:
+            painter.drawImage(0, 0, qimg)
+        else:
+            painter.drawImage(QRectF(0.0, 0.0, pw / dpr, ph / dpr), qimg)
+        painter.restore()
+        return True
+
     def paintEvent(self, event) -> None:  # noqa: N802
         from ui.styles import tokens
 
         painter, theme = QPainter(self), tokens()
-        painter.fillRect(self.rect(), QColor(theme["wipeCanvas"]))
+        bg_color = QColor(theme["wipeCanvas"])
         if self._left_pixmap is None and self._right_pixmap is None:
+            painter.fillRect(self.rect(), bg_color)
             painter.setPen(QColor(theme["canvasText"]))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self._notice or self._left_title)
             return
@@ -404,6 +613,9 @@ class WipeCompareWidget(QWidget):
             sides = (self._left_regions if self._peek == "left" else self._right_regions,)
         else:
             sides = (self._left_regions, self._right_regions) if self._comparison_enabled else (self._right_regions,)
+        rendered = self._render_canvas_viewport(painter, bg_color)
+        if not rendered:
+            painter.fillRect(self.rect(), bg_color)
         statuses = []
         for side, (pixmap, offset, size, clip_rect) in zip(sides, self._regions()):
             image_rect = self._image_rect(pixmap, offset, size, clip_rect)
@@ -413,9 +625,11 @@ class WipeCompareWidget(QWidget):
                 continue
             painter.save()
             painter.setClipRect(clip_rect)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            painter.drawPixmap(image_rect, pixmap, QRectF(pixmap.rect()))
-            self._draw_detail(painter, side, pixmap, image_rect, size, clip_rect)
+            if not rendered:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                painter.drawPixmap(image_rect, pixmap, QRectF(pixmap.rect()))
+            if not (rendered and self._side_has_native_pyramid(side, size)):
+                self._draw_detail(painter, side, pixmap, image_rect, size, clip_rect)
             if side.error:
                 statuses.append(f"{'A' if side is self._left_regions else 'B'}: {side.error}")
             painter.restore()

@@ -1024,7 +1024,7 @@ class RetouchDialog(QDialog):
             display = _ensure_bgr(self._tint_missing(self._display_image(self.doc.working)))
         self._result_display = np.ascontiguousarray(display)
         self._result_qimage = _qimage_from_bgr(self._result_display, copy=False)
-        self.result_canvas.update()
+        self.result_canvas.set_result_display(self._result_display)
         self._update_status()
 
     def _patch_result(self, rect) -> None:
@@ -1039,7 +1039,7 @@ class RetouchDialog(QDialog):
                 display = cv2.cvtColor(display, cv2.COLOR_GRAY2BGR)
             self._result_display[y0:y1, x0:x1] = self._tint_missing(display, (y0, y1, x0, x1))
         self._result_qimage = _qimage_from_bgr(self._result_display, copy=False)
-        self.result_canvas.update(self.result_canvas.widget_rect_for_image_rect(rect))
+        self.result_canvas.patch_result_display(self._result_display, rect)
 
     def canvas_image(self, role: str):
         """(qimage, width, height, offset_x, offset_y) for one canvas."""
