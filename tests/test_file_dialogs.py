@@ -224,6 +224,9 @@ def test_folder_double_click_navigates_then_accepts_child_not_parent(qapp, tmp_p
                         pos=view.visualRect(index).center())
         QTest.mouseDClick(view.viewport(), Qt.MouseButton.LeftButton,
                          pos=view.visualRect(index).center())
+        if dialog.isVisible():
+            QTest.mouseRelease(view.viewport(), Qt.MouseButton.LeftButton,
+                               pos=view.visualRect(index).center())
         qapp.processEvents()
         assert dialog.isVisible()
         assert same_path(dialog.directory().absolutePath(), child)

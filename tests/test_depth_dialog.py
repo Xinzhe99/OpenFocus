@@ -303,6 +303,7 @@ def test_depth_compute_click_publishes_only_one_current_result(depth_dialog, mon
     _wait(qapp, entered.is_set)
     worker = dialog._worker
     QTest.mouseDClick(dialog.compute_btn, Qt.MouseButton.LeftButton)
+    QTest.mouseRelease(dialog.compute_btn, Qt.MouseButton.LeftButton)
     dialog._compute()  # Also protect direct/late activation.
     assert dialog._worker is worker
     _busy_actions(dialog)

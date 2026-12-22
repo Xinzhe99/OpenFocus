@@ -515,7 +515,7 @@ class RenderQueueStore(QObject):
         return self._writing
 
     def _storage_done(self, result, error):
-        if self.closed:
+        if self.closed or sip.isdeleted(self.queue):  # the window destroyed the queue meanwhile
             return
         if self.restoring:
             self.restoring = False
@@ -571,7 +571,7 @@ class RenderQueueStore(QObject):
         self._spawn('render-queue-source', self._input_finished, fn)
 
     def _input_done(self, job_id, reconfirm, result, issue):
-        if self.closed:
+        if self.closed or sip.isdeleted(self.queue):
             return
         self._input_job = None
         item = self.queue.get_job(job_id)
