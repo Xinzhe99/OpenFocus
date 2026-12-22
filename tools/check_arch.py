@@ -942,9 +942,28 @@ def _check_context_help_topics(root: Path, parsed_trees: dict[str, tuple[str, as
 
 
 _FILE_LINE_BUDGET = 1500  # default per-file ceiling; baselined files ratchet down only
+_CPP_FILE_LINE_BUDGET = 2000  # default per-file ceiling for cpp/*.cpp & cpp/*.hpp; baselined files ratchet down only
+_CPP_BUDGET_SUFFIXES = frozenset({".cpp", ".hpp", ".h", ".cc", ".cxx"})
+_LINE_BUDGET_CEILINGS = {
+    "file_line_budgets": _FILE_LINE_BUDGET,
+    "cpp_file_line_budgets": _CPP_FILE_LINE_BUDGET,
+}
 _NEW_MODULE_LINE_CAP = 700  # hard ceiling for brand-new Python modules outside tests/ and locales/
 _NEW_MODULE_EXEMPT_DIRS = frozenset({"tests", "locales"})
 _BASE_REF_CANDIDATES = ("origin/main", "origin/master", "main", "master", "HEAD")
+
+
+def _collect_cpp_line_counts(root: Path) -> dict[str, int]:
+    """Return line counts for C++ source and header files under cpp/."""
+    cpp_dir = root / "cpp"
+    if not cpp_dir.is_dir():
+        return {}
+    counts: dict[str, int] = {}
+    for path in sorted(cpp_dir.rglob("*")):
+        if path.is_file() and path.suffix in _CPP_BUDGET_SUFFIXES:
+            rel = path.relative_to(root).as_posix()
+            counts[rel] = len(path.read_text(encoding="utf-8", errors="replace").splitlines())
+    return counts
 
 
 def _is_lock_context_expr(expr: ast.AST) -> bool:
@@ -1204,6 +1223,9 @@ _BUCKET_GUIDANCE = {
     "file_line_budgets": ("OF-ARCH-004", "grows a file past its line budget",
                           "Oversized single files hide cohesive seams from agents and reviewers; each budget ratchets down as monoliths split.",
                           "Split the file along a cohesive seam, then ratchet the budget down to the new size."),
+    "cpp_file_line_budgets": ("OF-CPP-002", "grows a C++ file past its line budget",
+                              "Oversized C++ translation units slow incremental builds and obscure cohesive kernel seams; each budget ratchets down as monoliths split.",
+                              "Split the C++ file along a cohesive domain boundary (e.g. separate *_py.cpp bindings or domain SIMD/kernel TU), then ratchet the budget down."),
 }
 
 
@@ -1235,6 +1257,12 @@ def run_check(root: Path, baseline_path: Path | None = None, *, new_files: set[s
         if lines > (allowed := int(budget_map.get(rel, _FILE_LINE_BUDGET))):
             violations.append(Violation(budget_rule, rel, 1,
                                         f"{budget_prefix} ({lines} lines > budget {allowed}).", budget_why, budget_fix))
+    cpp_budget_map = working.get("cpp_file_line_budgets", {})
+    cpp_rule, cpp_prefix, cpp_why, cpp_fix = _BUCKET_GUIDANCE["cpp_file_line_budgets"]
+    for rel, lines in _collect_cpp_line_counts(root).items():
+        if lines > (allowed := int(cpp_budget_map.get(rel, _CPP_FILE_LINE_BUDGET))):
+            violations.append(Violation(cpp_rule, rel, 1,
+                                        f"{cpp_prefix} ({lines} lines > budget {allowed}).", cpp_why, cpp_fix))
     violations.extend(_new_module_size_violations(root, new_files))
     violations.sort(key=lambda v: (v.rule_id, v.path, v.line))
     return len(prod_files), violations
@@ -1246,7 +1274,7 @@ def check_baseline_ratchet(old_baseline_path: Path, new_baseline_path: Path) -> 
     A file absent from the old baseline may appear when the bucket total stays
     put, so counts can migrate between files during a split. A bucket absent
     from the old baseline seeds once (first introduction of a rule) and is
-    ratcheted from then on. The line-budget bucket seeds per file instead:
+    ratcheted from then on. The line-budget buckets seed per file instead:
     existing budgets only ratchet down, and a fresh anchor may only sit at or
     below the default ceiling (tightening only).
     """
@@ -1260,11 +1288,12 @@ def check_baseline_ratchet(old_baseline_path: Path, new_baseline_path: Path) -> 
             if (old_count := old_map.get(rel)) is not None and int(new_count) > int(old_count):
                 violations.append(_err("ratchet", rel, 0, f"baseline '{bucket}' inflated from {old_count} to {new_count}."))
         fresh = sorted(rel for rel in new_map if rel not in old_map)
-        if bucket == "file_line_budgets":
-            loose = [rel for rel in fresh if int(new_map[rel]) > _FILE_LINE_BUDGET]
+        if bucket in _LINE_BUDGET_CEILINGS:
+            ceiling = _LINE_BUDGET_CEILINGS[bucket]
+            loose = [rel for rel in fresh if int(new_map[rel]) > ceiling]
             if loose:
                 violations.append(_err("ratchet", loose[0], 0,
-                                       f"baseline 'file_line_budgets' anchored {len(loose)} new files above the {_FILE_LINE_BUDGET}-line default ceiling."))
+                                       f"baseline '{bucket}' anchored {len(loose)} new files above the {ceiling}-line default ceiling."))
         elif fresh and sum(int(c) for c in new_map.values()) > sum(int(c) for c in old_map.values()):
             violations.append(_err("ratchet", fresh[0], 0,
                                    f"baseline '{bucket}' grew through {len(fresh)} new file entries beyond the old total."))
@@ -1296,11 +1325,18 @@ def main(argv: list[str] | None = None) -> int:
     bpath = args.baseline.resolve() if args.baseline else (root / "tools" / "arch_baseline.json")
     if args.write_baseline:
         prod_files, current, _, line_counts, violations = _scan_repo(root)
-        existing = _load_json_dict(bpath).get("file_line_budgets", {})
+        existing_all = _load_json_dict(bpath)
+        existing = existing_all.get("file_line_budgets", {})
         budgets = {rel: lines for rel, lines in sorted(line_counts.items())
                    if lines > _FILE_LINE_BUDGET or rel in existing}
         if budgets:
             current = {**current, "file_line_budgets": budgets}
+        existing_cpp = existing_all.get("cpp_file_line_budgets", {})
+        cpp_counts = _collect_cpp_line_counts(root)
+        cpp_budgets = {rel: lines for rel, lines in sorted(cpp_counts.items())
+                       if lines > _CPP_FILE_LINE_BUDGET or rel in existing_cpp}
+        if cpp_budgets:
+            current = {**current, "cpp_file_line_budgets": cpp_budgets}
         bpath.write_text(json.dumps(current, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(f"Wrote baseline to {bpath} ({len(prod_files)} prod files scanned; {len(violations)} zero-tolerance violations).")
         return 1 if violations else 0

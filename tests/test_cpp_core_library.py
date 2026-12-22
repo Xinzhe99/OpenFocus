@@ -34,7 +34,11 @@ CORE_SOURCES = (
     "cpp/io_kernels.cpp",
     "cpp/openfocus_a_weber.cpp",
     "cpp/weber_avx2.cpp",
-    "cpp/simd_avx2.cpp",
+    "cpp/simd_avx2_align.cpp",
+    "cpp/simd_avx2_filters.cpp",
+    "cpp/simd_avx2_fusion.cpp",
+    "cpp/simd_avx2_pyramid.cpp",
+    "cpp/simd_avx2_warp_ecc.cpp",
     "cpp/simd_avx512.cpp",
     "cpp/simd_neon.cpp",
 )
@@ -57,6 +61,7 @@ def test_core_sources_have_no_python_or_nanobind_includes(source):
     "cpp/io_kernels.hpp",
     "cpp/live_preview_kernels.hpp",
     "cpp/openfocus_a_weber.hpp",
+    "cpp/simd_avx2_common.hpp",
     "cpp/weber_avx2.hpp",
 ))
 def test_pure_headers_have_no_python_or_nanobind_includes(header):
