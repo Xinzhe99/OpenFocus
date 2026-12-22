@@ -337,10 +337,7 @@ class TransformManager:
                         values.append(score)
                         continue
                 img = preview.get() if cacheable else _source_frames.display_image(frame)
-                img_id = id(img)
-                if (cached := seen_arrays.get(img_id)) is not None:
-                    if cacheable:
-                        scores[preview] = cached
+                if img is frame and (cached := seen_arrays.get(id(frame))) is not None:
                     values.append(cached)
                     continue
                 h, w = img.shape[:2]
@@ -350,7 +347,8 @@ class TransformManager:
                 gray = small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
                 deviation = cv2.meanStdDev(cv2.Laplacian(gray, cv2.CV_64F))[1].item()
                 score = deviation * deviation
-                seen_arrays[img_id] = score
+                if img is frame:
+                    seen_arrays[id(frame)] = score
                 if cacheable:
                     scores[preview] = score
                 values.append(score)
