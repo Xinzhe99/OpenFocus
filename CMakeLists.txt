@@ -6,6 +6,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(OPENFOCUS_BUILD_PYTHON "Build the _openfocus_native Python extension" ON)
+option(OPENFOCUS_BUILD_NATIVE_CLI "Build the standalone pure-C++17 openfocus-native CLI" OFF)
+
+set(OPENFOCUS_NATIVE_VERSION "0.0.0")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/constants.py")
+  file(READ "${CMAKE_CURRENT_SOURCE_DIR}/constants.py" _openfocus_constants_py)
+  string(REGEX MATCH "APP_VERSION[ \t]*=[ \t]*\"([^\"]+)\"" _openfocus_ver_match "${_openfocus_constants_py}")
+  if(CMAKE_MATCH_1)
+    set(OPENFOCUS_NATIVE_VERSION "${CMAKE_MATCH_1}")
+  endif()
+endif()
 
 add_library(
   openfocus_core
@@ -74,15 +84,33 @@ if(OPENFOCUS_BUILD_PYTHON)
   target_link_libraries(_openfocus_native PRIVATE openfocus_core)
 endif()
 
+if(OPENFOCUS_BUILD_NATIVE_CLI)
+  find_package(Threads REQUIRED)
+  add_executable(
+    openfocus-native
+    cpp/native_cli_main.cpp
+    cpp/native_tiff_io.cpp
+  )
+  target_link_libraries(openfocus-native PRIVATE openfocus_core Threads::Threads)
+  target_compile_definitions(
+    openfocus-native
+    PRIVATE
+    "OPENFOCUS_NATIVE_VERSION=\"${OPENFOCUS_NATIVE_VERSION}\""
+  )
+endif()
+
 if(MSVC)
   target_compile_options(openfocus_core PRIVATE /O2 /fp:precise /EHsc)
   if(OPENFOCUS_BUILD_PYTHON)
     target_compile_options(_openfocus_native PRIVATE /O2 /fp:precise /EHsc)
   endif()
+  if(OPENFOCUS_BUILD_NATIVE_CLI)
+    target_compile_options(openfocus-native PRIVATE /O2 /fp:precise /EHsc)
+  endif()
   if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/pipeline_ring.cpp cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
+    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/pipeline_ring.cpp cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/native_cli_main.cpp APPEND PROPERTY COMPILE_OPTIONS /clang:-ffp-contract=off)
   else()
-    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/pipeline_ring.cpp cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+    set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/openfocus_a_weber.cpp cpp/fused_saliency_simd.cpp cpp/pipeline_ring.cpp cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/native_cli_main.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
   endif()
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     # SIMD and scalar kernels use separate rounding for multiply and add.
@@ -114,9 +142,12 @@ else()
   if(OPENFOCUS_BUILD_PYTHON)
     target_compile_options(_openfocus_native PRIVATE -O3 -fno-fast-math)
   endif()
+  if(OPENFOCUS_BUILD_NATIVE_CLI)
+    target_compile_options(openfocus-native PRIVATE -O3 -fno-fast-math)
+  endif()
   set_property(SOURCE cpp/background_area.cpp cpp/bayer_ahd.cpp cpp/misc_kernels.cpp cpp/dtcwt_kernels.cpp cpp/gfg_kernels.cpp cpp/gff_kernels.cpp cpp/io_kernels.cpp cpp/live_preview_kernels.cpp cpp/fused_saliency_simd.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   # Select A background blending and resampling round multiplication and addition separately.
-  set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/pipeline_ring.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/simd_neon.cpp cpp/openfocus_a_weber.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+  set_property(SOURCE cpp/openfocus_ab.cpp cpp/openfocus_c.cpp cpp/openfocus_pipeline.cpp cpp/pipeline_ring.cpp cpp/alignment_kernels.cpp cpp/lanczos_warp.cpp cpp/simd_neon.cpp cpp/openfocus_a_weber.cpp cpp/native_cli_main.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
     set_property(SOURCE cpp/simd_avx2.cpp cpp/bayer_ahd_avx2.cpp cpp/weber_avx2.cpp APPEND PROPERTY COMPILE_OPTIONS -mavx2 -ffp-contract=off)
     # Only the AVX-512 file is built for the wide target; runtime CPUID decides
@@ -133,17 +164,28 @@ if(MSVC)
   if(OPENFOCUS_BUILD_PYTHON)
     target_link_options(_openfocus_native PRIVATE /OPT:REF /OPT:ICF)
   endif()
+  if(OPENFOCUS_BUILD_NATIVE_CLI)
+    target_link_options(openfocus-native PRIVATE /OPT:REF /OPT:ICF)
+  endif()
 elseif(APPLE)
   target_compile_options(openfocus_core PRIVATE -fvisibility=hidden)
   if(OPENFOCUS_BUILD_PYTHON)
     target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden)
     target_link_options(_openfocus_native PRIVATE -Wl,-dead_strip -Wl,-x)
   endif()
+  if(OPENFOCUS_BUILD_NATIVE_CLI)
+    target_compile_options(openfocus-native PRIVATE -fvisibility=hidden)
+    target_link_options(openfocus-native PRIVATE -Wl,-dead_strip -Wl,-x)
+  endif()
 elseif(UNIX AND NOT MINGW)
   target_compile_options(openfocus_core PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
   if(OPENFOCUS_BUILD_PYTHON)
     target_compile_options(_openfocus_native PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
     target_link_options(_openfocus_native PRIVATE -Wl,--gc-sections -Wl,-s)
+  endif()
+  if(OPENFOCUS_BUILD_NATIVE_CLI)
+    target_compile_options(openfocus-native PRIVATE -fvisibility=hidden -ffunction-sections -fdata-sections)
+    target_link_options(openfocus-native PRIVATE -Wl,--gc-sections -Wl,-s)
   endif()
 endif()
 
@@ -159,6 +201,18 @@ if(MINGW)
     target_compile_options(_openfocus_native PRIVATE -ffunction-sections -fdata-sections)
     target_link_options(
       _openfocus_native
+      PRIVATE
+      -static
+      -static-libgcc
+      -static-libstdc++
+      -Wl,--gc-sections
+      -Wl,-s
+    )
+  endif()
+  if(OPENFOCUS_BUILD_NATIVE_CLI)
+    target_compile_options(openfocus-native PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(
+      openfocus-native
       PRIVATE
       -static
       -static-libgcc
