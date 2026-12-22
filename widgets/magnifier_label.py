@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import QApplication, QLabel
 
 from locales import trans
 from ui.styles import tokens
+from widgets._canvas_pyramid import CanvasPyramidCache
 from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 MAGNIFIER_MIN_SIZE = 64.0
@@ -116,9 +117,8 @@ class MagnifierLabel(QLabel):
         self._space_pressed = False
         self._last_cursor_state = None
 
-        self._composite_key = None
-        self._backing_pixmaps = [None, None]
-        self._backing_index = 0
+        self._composite_key, self._backing_pixmaps, self._backing_index = None, [None, None], 0
+        self._canvas_cache = CanvasPyramidCache()
         self._interactive_transform = False
         self._refine_timer = _make_oneshot_timer(self, 90, self._refine_transform)
 
@@ -226,6 +226,7 @@ class MagnifierLabel(QLabel):
         self._region_requests.clear()
         self._source_region_failed = False
         self._backing_pixmaps = [None, None]
+        self._canvas_cache.release(keep_external=False)
         self._magnifier_active = False
         self._stop_zoom_indicator()
 
@@ -371,7 +372,9 @@ class MagnifierLabel(QLabel):
         self._loupe_zoom_initialized = False
         self.update()
 
-    def set_display_pixmap(self, pixmap: Optional[QPixmap], *, source_size=None, source_key=None, source_pixmap=None):
+    def set_display_pixmap(
+        self, pixmap: Optional[QPixmap], *, source_size=None, source_key=None, source_pixmap=None, source_pyramid=None,
+    ):
         """Set a frame's preview and its original pixel domain."""
         self._reset_interaction()
         changed_source = source_key != self._source_key
@@ -395,6 +398,7 @@ class MagnifierLabel(QLabel):
         self._source_pixmap = pixmap if source_size is None else source_pixmap
         if self._source_pixmap is not None and self._source_pixmap.isNull():
             self._source_pixmap = None
+        self._canvas_cache.sync(self._source_pixmap, external_pyramid=source_pyramid)
         self.setText("")
         if changed_source and self._magnifier_active:
             self._ensure_native_loupe()
@@ -463,7 +467,8 @@ class MagnifierLabel(QLabel):
         self.sourceRegionRequested.emit(self._source_key, request)
 
     def _request_source_regions(self):
-        if self._source_pixmap is not None or self._base_pixmap is None or self._source_region_failed:
+        if (self._source_pixmap is not None or self._base_pixmap is None or self._source_region_failed
+                or self._canvas_cache.has_external_for_size(self._source_size)):
             return
         dpr = self.devicePixelRatioF()
         if not (self._is_panning and self._interactive_transform):
@@ -1021,6 +1026,8 @@ class MagnifierLabel(QLabel):
     def event(self, event):
         kind = event.type()
         if kind in (QEvent.Type.Hide, QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
+            if kind == QEvent.Type.Hide:
+                self._canvas_cache.release(keep_external=True)
             if self._is_panning or self._magnifier_active:
                 self._magnifier_active = False
                 self._reset_interaction()
@@ -1033,8 +1040,7 @@ class MagnifierLabel(QLabel):
             self._suppress_mouse_context_menu = False
             if suppress:
                 roi_menu = (
-                    self._roi_mode
-                    and self._roi_rect is not None
+                    self._roi_mode and self._roi_rect is not None
                     and self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu
                     and self._roi_context_target(QPointF(event.pos()))
                 )
@@ -1042,6 +1048,10 @@ class MagnifierLabel(QLabel):
                     event.accept()
                     return True
         return super().event(event)
+
+    def closeEvent(self, event):  # noqa: N802
+        self._canvas_cache.release(keep_external=False)
+        super().closeEvent(event)
 
     def enterEvent(self, event):
         self.enterPreview.emit()
@@ -1115,14 +1125,19 @@ class MagnifierLabel(QLabel):
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, preview or device_scale < 1)
             painter.drawPixmap(drawn, pixels, sample)
 
-        complete = self._source_pixmap is not None or required.isEmpty()
-        if self._source_pixmap is not None:
-            draw_region(self._source_pixmap, region)
+        has_ext = self._canvas_cache.has_external_for_size(self._source_size)
+        complete = self._source_pixmap is not None or has_ext or required.isEmpty()
+        if self._source_pixmap is not None or has_ext:
+            has_alpha = bool(self._source_pixmap is not None and self._source_pixmap.hasAlphaChannel())
+            if not self._canvas_cache.render_loupe(
+                painter, self._source_pixmap, source, target, self.devicePixelRatioF(),
+                domain_size=(self._source_size.width(), self._source_size.height()), has_alpha=has_alpha,
+            ):
+                draw_region(self._source_pixmap or self._base_pixmap, region, preview=self._source_pixmap is None)
         else:
             usable, density = [], min(1.0, device_scale)
             for kind in ("view", "loupe"):
-                cached = self._source_regions.get(kind)
-                if cached is None:
+                if (cached := self._source_regions.get(kind)) is None:
                     continue
                 pixels, domain = cached
                 if pixels.width() + 0.5 < domain.width() * density or pixels.height() + 0.5 < domain.height() * density:
@@ -1268,11 +1283,13 @@ class MagnifierLabel(QLabel):
         scaled_w, scaled_h = self._display_size()
         dpr = self.devicePixelRatioF()
         self._request_source_regions()
+        ext_key = (self._canvas_cache.pyramid_key if (self._canvas_cache.pyramid_key and self._canvas_cache.pyramid_key[0] == "external") else None)
         key = (
             x, y, scaled_w, scaled_h, self.width(), self.height(), dpr, self._interactive_transform,
             self._base_pixmap.cacheKey(),
             self._source_regions["view"][0].cacheKey() if "view" in self._source_regions else None,
             self._source_pixmap.cacheKey() if self._source_pixmap is not None else None,
+            ext_key, self._canvas_cache.enabled(),
         )
         if self._composite_key == key:
             return
@@ -1285,39 +1302,14 @@ class MagnifierLabel(QLabel):
             result = QPixmap(pw, ph)
             result.setDevicePixelRatio(dpr)
             self._backing_pixmaps[slot] = result
-        visible = QRectF(x, y, scaled_w, scaled_h).intersected(QRectF(self.rect()))
-        draw_preview = self._source_pixmap is None or (
-            self._source_pixmap.hasAlphaChannel() and self._source_pixmap.cacheKey() != self._base_pixmap.cacheKey()
+        self._canvas_cache.composite_backing_pixmap(
+            result, base_pixmap=self._base_pixmap, source_pixmap=self._source_pixmap,
+            view_region=self._source_regions.get("view"),
+            source_w=self._source_size.width(), source_h=self._source_size.height(),
+            x=x, y=y, scaled_w=scaled_w, scaled_h=scaled_h,
+            widget_rect=QRectF(self.rect()), dpr=dpr, interactive=self._interactive_transform,
         )
-        covering = self._base_pixmap if draw_preview else self._source_pixmap
-        full_opaque = not covering.hasAlphaChannel() and visible == QRectF(self.rect()) and pw <= physical_w and ph <= physical_h
-        if not full_opaque:
-            result.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(result)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not self._interactive_transform)
-        if not visible.isEmpty():
-            if full_opaque:
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-            if draw_preview:
-                sx, sy = self._base_pixmap.width() / scaled_w, self._base_pixmap.height() / scaled_h
-                painter.drawPixmap(visible, self._base_pixmap, QRectF((visible.x() - x) * sx, (visible.y() - y) * sy, visible.width() * sx, visible.height() * sy))
-                if full_opaque:
-                    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-            pixels = self._source_pixmap
-            region = QRectF(0, 0, self._source_size.width(), self._source_size.height())
-            if pixels is None and "view" in self._source_regions:
-                pixels, region = self._source_regions["view"]
-            if pixels is not None:
-                scale = scaled_w / self._source_size.width()
-                tile_target = QRectF(x + region.x() * scale, y + region.y() * scale, region.width() * scale, region.height() * scale)
-                drawn = tile_target.intersected(visible)
-                if not drawn.isEmpty():
-                    sx, sy = pixels.width() / tile_target.width(), pixels.height() / tile_target.height()
-                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, (not self._interactive_transform) and scale * dpr < 1)
-                    painter.drawPixmap(drawn, pixels, QRectF((drawn.x() - tile_target.x()) * sx, (drawn.y() - tile_target.y()) * sy, drawn.width() * sx, drawn.height() * sy))
-        painter.end()
-        self._backing_index = slot
-        self._composite_key = key
+        self._backing_index, self._composite_key = slot, key
         if schedule_update:
             self.update()
 
