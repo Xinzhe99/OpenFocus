@@ -28,7 +28,7 @@ except ImportError:
 
 REQUIRED_DELTA_BASES = {'v2.1.4': 'v2.1.3', 'v2.1.5': 'v2.1.4', 'v2.1.6': 'v2.1.5',
                         'v2.1.7': 'v2.1.6', 'v2.1.8': 'v2.1.7', 'v2.1.9': 'v2.1.8',
-                        'v2.2.0': 'v2.1.9', 'v2.2.1': 'v2.2.0'}
+                        'v2.2.0': 'v2.1.9', 'v2.2.1': 'v2.2.0', 'v2.2.2': 'v2.2.1'}
 
 # Incremental update deltas ship for the most recent published stable releases
 # so upgraders jump through at most a handful of incremental steps.
