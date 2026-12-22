@@ -183,6 +183,7 @@ def build_stylesheet(theme: str = "dark", *, font_size=FONT["body"]) -> str:
         ('QLineEdit[readOnly="true"]', f"background-color: {t['surfaceSunken']};"),
         *_input_rules("QComboBox", t, r["sm"], pad_input, extra=f"padding-right: {s['xl']}px; min-height: 20px;", focus_sel="QComboBox:focus, QComboBox:on", hover=True, disabled_sel="QComboBox:disabled"),
         ("QComboBox QAbstractItemView", f"background-color: {t['surface']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: {r['sm']}px; padding: {s['xs']}px; selection-background-color: {t['accentSoft']}; selection-color: {t['accentSoftText']}; outline: none;"),
+        ("QComboBox#wipeLeftChoice, QComboBox#wipeRightChoice", f"padding: 0px {s['sm']}px; padding-right: {s['xl']}px; min-height: 0px;"),
         *_input_rules("QSpinBox, QDoubleSpinBox", t, r["sm"], f"{s['xs'] + 2}px 4px {s['xs'] + 2}px {s['sm']}px", extra=f"min-height: 20px; selection-background-color: {t['accent']}; selection-color: {t['textOnAccent']};", hover=True, disabled_sel="QSpinBox:disabled, QDoubleSpinBox:disabled"),
         ("QSpinBox QLineEdit, QDoubleSpinBox QLineEdit", "background: transparent; border: none; padding: 0 2px 0 6px; min-height: 0;"),
         (view_sels, f"background-color: {t['surface']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: {r['sm']}px; outline: none; alternate-background-color: {t['surfaceSunken']}; selection-background-color: {t['accentSoft']}; selection-color: {t['accentSoftText']};"),

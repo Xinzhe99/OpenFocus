@@ -327,7 +327,8 @@ class SourcePreviewMixin:
             extra = {"source_pixmap": display_pixmap} if aligned_pixmap is not None else {}
             self.lbl_source_img.set_display_pixmap(
                 display_pixmap, source_size=(frame.shape[1], frame.shape[0]), source_key=key, **extra)
-            if self.wipe_active and self.chk_wipe_follow_left.isChecked():
+            from ui import wipe_outputs as _wipe_outputs
+            if self.wipe_active and self.chk_wipe_follow_left.isChecked() and not _wipe_outputs.left_is_output(self):
                 self.slider_wipe_left.setValue(index)
                 self._update_wipe_images()
         except Exception as e:

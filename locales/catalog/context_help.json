@@ -48,7 +48,7 @@
     "wipe_compare": [
       "Split-Curtain Compare",
       "Divides the output canvas with a draggable vertical curtain so you can inspect the fused result directly against any original source slice or another rendered output.",
-      "• Drag the divider to adjust how much of each image is visible. Drag an image or scroll with two fingers to pan both views.|• Use the A/B controls below the view to pick which frames are compared.|• Hold Space over the view to show the other side in full and flip between A and B in place; release to return to the split."
+      "• Drag the divider to adjust how much of each image is visible. Drag an image or scroll with two fingers to pan both views.|• Use the A/B controls below the view to pick which frames are compared. Pick outputs by name in the A and B lists to compare two renders; B's first entry follows the output selected in the Output list.|• Hold Space over the view to show the other side in full and flip between A and B in place; release to return to the split."
     ],
     "render_action": [
       "Start Render",
@@ -520,7 +520,7 @@
     "wipe_compare": [
       "分屏对比（卷帘对比）",
       "用可拖动的竖直分界线把中间画布一分为二，让你直观对比融合前后、或两个不同输出版本之间的细节差异。",
-      "• 拖动分割线可调整两幅图像的显示范围，拖动图片或用触摸板两指滚动可同时平移两幅图像。|• 使用下方的 A/B 控件更换对比帧。|• 在画面上按住空格键可全幅显示另一侧，在原位切换 A 与 B，松开即返回分屏。"
+      "• 拖动分割线可调整两幅图像的显示范围，拖动图片或用触摸板两指滚动可同时平移两幅图像。|• 使用下方的 A/B 控件更换对比帧。在 A、B 的列表中按名称选择输出即可对比两次渲染（B 的第一项跟随输出列表中选中的输出）。|• 在画面上按住空格键可全幅显示另一侧，在原位切换 A 与 B，松开即返回分屏。"
     ],
     "render_action": [
       "开始渲染",

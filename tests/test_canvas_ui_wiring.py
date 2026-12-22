@@ -163,27 +163,32 @@ def test_wipe_widget_cleanup_and_fallback_without_native(qapp, monkeypatch) -> N
 
 def test_wipe_mixin_caches_highres_pyramids_and_respects_icc_and_exit(qapp, monkeypatch) -> None:
     _require_native()
-    from PyQt6.QtCore import Qt
-    from PyQt6.QtWidgets import QCheckBox, QLabel, QListWidget, QSlider
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtWidgets import QCheckBox, QComboBox, QLabel, QListWidget, QSlider
     from controllers.output_manager import OutputRecord
     from main import OpenFocus
+    from ui import wipe_outputs
     from ui.qt_image_utils import cv2_to_pixmap
     from utils import scalebar, watermark
     from widgets.wipe_compare import WipeCompareWidget
 
     src = np.full((1000, 1200, 3), (15, 25, 210), np.uint8)
-    res = np.full((1000, 1200, 3), (210, 35, 15), np.uint8)
-    ctx = build_render_context([src], res)
-    record = OutputRecord.create(res, "highres", context=ctx)
+    res_b = np.full((1000, 1200, 3), (210, 35, 15), np.uint8)
+    res_a = np.full((1000, 1200, 3), (25, 205, 30), np.uint8)
+    ctx_b = build_render_context([src], res_b)
+    ctx_a = build_render_context([src], res_a)
+    record_b = OutputRecord.create(res_b, "highres_b", context=ctx_b)
+    record_a = OutputRecord.create(res_a, "highres_a", context=ctx_a)
+    all_records = [record_b, record_a]
 
     records = SimpleNamespace(
-        record_for_image=lambda img: record if img is record.image else None,
-        record_for_row=lambda row: record if row == 0 else None,
+        record_for_image=lambda img: next((r for r in all_records if r.image is img), None),
+        record_for_row=lambda row: all_records[row] if 0 <= row < len(all_records) else None,
     )
     host = SimpleNamespace(
         output_manager=records,
-        fusion_results=[record.image],
-        fusion_result=record.image,
+        fusion_results=[r.image for r in all_records],
+        fusion_result=record_b.image,
         registration_results=[],
         current_result_index=0,
         current_display_index=0,
@@ -191,16 +196,17 @@ def test_wipe_mixin_caches_highres_pyramids_and_respects_icc_and_exit(qapp, monk
         wipe_active=True,
         enable_ui_icc_preview=False,
         slider_wipe_left=QSlider(Qt.Orientation.Horizontal),
-        slider_wipe_right=QSlider(Qt.Orientation.Horizontal),
         chk_wipe_follow_left=QCheckBox(),
-        chk_wipe_follow_right=QCheckBox(),
         lbl_wipe_left_index=QLabel(),
-        lbl_wipe_right_index=QLabel(),
+        combo_wipe_left=QComboBox(),
+        combo_wipe_right=QComboBox(),
         wipe_widget=WipeCompareWidget(),
         output_list=QListWidget(),
         label_manager=SimpleNamespace(is_enabled_for_target=lambda _t: False, revision=0),
         _bgr_to_pixmap=cv2_to_pixmap,
     )
+    host.combo_wipe_left.addItem("source")
+    host.combo_wipe_right.addItem("selected")
     for name in (
         "_setup_wipe_sliders", "_setup_wipe_left_slider", "_wipe_record", "_wipe_left_index",
         "_wipe_left_frame", "_wipe_right_index", "_wipe_right_image",
@@ -208,8 +214,8 @@ def test_wipe_mixin_caches_highres_pyramids_and_respects_icc_and_exit(qapp, monk
     ):
         setattr(host, name, MethodType(getattr(OpenFocus, name), host))
     host.chk_wipe_follow_left.setChecked(True)
-    host.chk_wipe_follow_right.setChecked(True)
-    host.output_list.addItem(record.label)
+    for rec in all_records:
+        host.output_list.addItem(rec.label)
     host.output_list.setCurrentRow(0)
     monkeypatch.setattr(scalebar, "export_cfg", lambda *a, **kw: None)
     monkeypatch.setattr(watermark, "export_cfg", lambda *a, **kw: None)
@@ -223,6 +229,21 @@ def test_wipe_mixin_caches_highres_pyramids_and_respects_icc_and_exit(qapp, monk
         assert (host.wipe_widget._right_pyramid.width, host.wipe_widget._right_pyramid.height) == (1200, 1000)
         grab = _qimage_to_bgra(host.wipe_widget.grab().toImage())
         assert grab[150, 80, 2] > 190 and grab[150, 320, 0] > 190
+
+        # Pick second output on Side A: both sides use native DisplayPyramids and Space-hold peek flips cleanly.
+        host.combo_wipe_left.setCurrentIndex(2)
+        wipe_outputs.on_left_changed(host, 2)
+        assert host.wipe_widget._left_pyramid is not None and host.wipe_widget._left_pyramid.is_native
+        assert (host.wipe_widget._left_pyramid.width, host.wipe_widget._left_pyramid.height) == (1200, 1000)
+        assert host.wipe_widget._right_pyramid is not None and host.wipe_widget._right_pyramid.is_native
+        assert (host.wipe_widget._right_pyramid.width, host.wipe_widget._right_pyramid.height) == (1200, 1000)
+        grab_two = _qimage_to_bgra(host.wipe_widget.grab().toImage())
+        assert grab_two[150, 80, 1] > 190 and grab_two[150, 320, 0] > 190
+
+        assert host.wipe_widget.begin_peek(QPointF(320, 150)) and host.wipe_widget.peek_side() == "left"
+        peek_a = _qimage_to_bgra(host.wipe_widget.grab().toImage())
+        assert peek_a[150, 80, 1] > 190 and peek_a[150, 320, 1] > 190
+        assert host.wipe_widget.end_peek()
 
         # Clearing wipe caches drops the pyramids cleanly.
         host.wipe_widget.clear()

@@ -718,14 +718,6 @@ class OutputManager:
         moved = results[first : last + 1]
         del results[first : last + 1]
         results[start:start] = moved
-        slider = getattr(self.window, "slider_wipe_right", None)
-        if slider is None:
-            return
-        row = slider.value()
-        new_row = (start + row - first) if first <= row <= last else ((row - count if row > last else row) + (count if (row - count if row > last else row) >= start else 0))
-        if new_row != row:
-            with QSignalBlocker(slider):
-                slider.setValue(new_row)
 
     def refresh_reordered_output_comparison(self) -> None:
         refresh_wipe(self.window)
