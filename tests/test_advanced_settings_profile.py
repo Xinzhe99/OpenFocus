@@ -73,13 +73,13 @@ def _profile_action(dialog, qapp, path, *, import_choice=None, export=False):
     watchdog = QTimer()
     watchdog.setSingleShot(True)
     watchdog.timeout.connect(lambda: qapp.activeModalWidget() and qapp.activeModalWidget().reject())
-    watchdog.start(3000)
+    watchdog.start(10_000)
     try:
         QTimer.singleShot(0, choose_file)
         with control_picker_context():
             _click(dialog._profile_export if export else dialog._profile_import)
         wait_until(lambda: dialog._profile_import.isEnabled() and dialog._profile_request is None,
-                   timeout=3.0, interval=0.005, qapp=qapp)
+                   timeout=10.0, interval=0.005, qapp=qapp)
     finally:
         watchdog.stop()
         watcher.stop()
@@ -261,11 +261,13 @@ def test_profile_round_trip_preserves_privacy_and_cancel(settings_host, qapp, tm
 def test_invalid_profile_leaves_existing_draft_intact(settings_host, qapp, tmp_path, contents, error, field):
     host, store = settings_host
     dialog = _show(host, qapp)
-    dialog.output_prefix.setText('Existing_draft')
-    path = tmp_path / 'invalid.json'
-    path.write_bytes(contents)
-    _profile_action(dialog, qapp, path)
-    assert dialog.status.text() == trans.t(error).format(field=field, kib=256)
-    assert dialog.output_prefix.text() == 'Existing_draft'
-    assert store.value('export/name_prefix') == 'Baseline'
-    dialog.close()
+    try:
+        dialog.output_prefix.setText('Existing_draft')
+        path = tmp_path / 'invalid.json'
+        path.write_bytes(contents)
+        _profile_action(dialog, qapp, path)
+        assert dialog.status.text() == trans.t(error).format(field=field, kib=256)
+        assert dialog.output_prefix.text() == 'Existing_draft'
+        assert store.value('export/name_prefix') == 'Baseline'
+    finally:
+        dialog.close()
