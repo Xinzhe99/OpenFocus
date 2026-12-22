@@ -28,9 +28,9 @@ plus `main.py`, `constants.py`, `build_identity.py`; tests are exempt):
   CLI and agent-control consumers load them without Qt, NumPy, OpenCV, or
   torch.
 - **FileDialog wrapper (OF-IO-001)** — file pickers go through
-  `utils/file_dialogs.py` (allowlisted: `utils/ui_utils.py`,
-  `core/control/server.py`) so the agent control channel and cross-platform
-  pickers behave consistently.
+  `ui/file_dialogs.py` (allowlisted: `ui/ui_utils.py`,
+  `ui/control/server.py`, `ui/control/_ui_handlers.py`, `ui/control/_helpers.py`)
+  so the agent control channel and cross-platform pickers behave consistently.
 - **Line budgets (OF-ARCH-004 & OF-CPP-002)** — `tools/arch_baseline.json`
   `file_line_budgets` (Python default 1500) and `cpp_file_line_budgets` (`cpp/`
   default 2000) anchor per-file line ceilings. Existing budgets ratchet down
@@ -63,10 +63,10 @@ plus `main.py`, `constants.py`, `build_identity.py`; tests are exempt):
    model with the `dialogs/retouch.py` canvas.
 
 **Side channels** — `core/cli.py` reuses stages 1–5 headless;
-`core/control/protocol.py`, `core/control/server.py`, and
+`core/control/protocol.py`, `ui/control/server.py`, and
 `core/control/client.py` expose the same surfaces over the `ctl` socket;
-`controllers/batch_manager.py` + `core/watch_folder.py` drive batch and watch
-runs; `core/gallery_state.py`, `core/gallery_cache.py`, and
+`controllers/batch_manager.py` + `core/watch_folder.py` + `ui/watch_folder_engine.py` drive batch and watch
+runs; `core/gallery_state.py`, `ui/gallery_state_store.py`, `core/gallery_cache.py`, and
 `utils/gallery_client.py` back the community gallery.
 
 ## Verification

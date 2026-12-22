@@ -8,7 +8,7 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtNetwork import QLocalSocket
 
 from core.control.protocol import ControlError, decode, encode
-from core.control.server import ControlServer
+from ui.control.server import ControlServer
 from tests._support import wait_until
 from tests.test_control_channel import control_window as control_window, server as server
 from utils import feature_telemetry

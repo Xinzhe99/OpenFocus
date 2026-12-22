@@ -566,7 +566,7 @@ def click_widget(widget, asynchronous=False):
 
             def fire():
                 if not sip.isdeleted(widget) and widget.isVisible():
-                    from utils.file_dialogs import control_picker_context
+                    from ui.file_dialogs import control_picker_context
                     with control_picker_context():
                         widget.click()
 

@@ -28,7 +28,7 @@ class Box:
 
 
 def host(monkeypatch):
-    from utils import ui_utils
+    from ui import ui_utils
     monkeypatch.setattr(source, "QMessageBox", Box)
     from PyQt6.QtWidgets import QMessageBox
     Box.Icon = QMessageBox.Icon
@@ -405,7 +405,7 @@ def test_clear_releases_loader_sources_without_dropping_existing_undo(monkeypatc
 
 def test_clear_detaches_late_loader_rollback(qapp, monkeypatch):
     from core.image_loader import ImageStackLoader
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
 
     w, _ = host(monkeypatch)
     loader = w.image_loader = ImageStackLoader()
@@ -479,7 +479,7 @@ def test_project_resize_reopen_reset_preserves_geometry_scale_and_calibration(
     import cv2
     from core.source_frames import resolve_frame, scan_source, transform_frame
     from tests.test_project_file import _window
-    from utils import frame_pixels
+    from ui import frame_pixels
     from utils.scalebar import effective_px_um
 
     monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda parent, title, operation: operation())
@@ -558,7 +558,7 @@ def test_legacy_project_retains_detected_working_calibration(monkeypatch):
 
 def test_loader_rollback_restores_per_frame_exif(qapp, monkeypatch):
     from core.image_loader import ImageStackLoader
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
 
     w, _ = host(monkeypatch)
     loader = w.image_loader = ImageStackLoader()

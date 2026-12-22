@@ -26,7 +26,7 @@ from ui.algorithm_combo import apply_method_availability, fill_alignment_combo, 
 from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from ui.sensor_cleanup import SensorCleanupControls
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH
 from utils.settings_store import get_settings
 from utils.logging_setup import get_logger
@@ -503,7 +503,7 @@ class BatchProcessingDialog(QDialog):
     @staticmethod
     def _warm_import_module() -> None:
         try:
-            from core.workers import BatchImportWorker  # noqa: F401
+            pass
         except Exception as exc:
             _logger.debug("BatchImportWorker warm import skipped: %s", exc)
 
@@ -673,7 +673,7 @@ class BatchProcessingDialog(QDialog):
             pending = [p for p in self._active_thumbnail_paths if p in self._folder_paths and p not in self._invalid_thumbnail_paths and p not in self._applied_thumbnail_paths] + self._pending_thumbnails
             self.cancel_imports()
             self._pending_thumbnails = pending
-        from core.workers import BatchImportWorker
+        from ui.workers import BatchImportWorker
         self._import_generation += 1
         mask_path = self.sensor_cleanup.path.text().strip()
         worker = BatchImportWorker(
@@ -829,8 +829,6 @@ class BatchProcessingDialog(QDialog):
             self._start_import('thumbnails', folder_paths=pending, on_thumbnails=self._apply_thumbnails)
 
     def _apply_thumbnails(self, results) -> None:
-        from core.image_loader import ImageStackLoader
-        loader = ImageStackLoader()
         for folder_path, first in results:
             if folder_path not in self._folder_paths:
                 continue
@@ -840,7 +838,8 @@ class BatchProcessingDialog(QDialog):
                 if item is not None:
                     item.setToolTip(trans.t('converter_no_preview'))
                 continue
-            thumb = loader.create_thumbnails([first], thumb_size=60)[0]
+            from ui.qt_image_utils import create_thumbnails
+            thumb = create_thumbnails([first], thumb_size=60)[0]
             if idx < len(self.folder_thumbnails):
                 self.folder_thumbnails[idx] = thumb
             if item is not None:
@@ -947,7 +946,7 @@ class BatchProcessingDialog(QDialog):
         return worker is not None and worker is self._adaptive_worker and getattr(worker, 'adaptive_generation', None) == self._adaptive_generation
 
     def _start_adaptive_split(self, entries: list) -> None:
-        from core.workers import AdaptiveSplitWorker
+        from ui.workers import AdaptiveSplitWorker
         self._cancel_adaptive_split()
         self._adaptive_generation += 1
         worker = AdaptiveSplitWorker(entries, thread_count=self._runtime_settings.get('thread_count', 0))

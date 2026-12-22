@@ -1,4 +1,5 @@
 """Regression coverage for temporary frame storage, admission, transfer, write, read-ahead, and list state."""
+from ui import workers as _ui_workers
 import builtins
 import concurrent.futures
 import errno
@@ -279,7 +280,7 @@ def test_known_stack_open_does_not_admit_full_stack(qapp, monkeypatch, tmp_path,
         images=loaded, should_cancel=None, progress_callback=None,
         load_from_filepaths=lambda *args, **kwargs: (True, '', loaded, ['source']),
     )
-    results = _run_load_worker(workers.StackLoadWorker(loader, filepaths=paths))
+    results = _run_load_worker(_ui_workers.StackLoadWorker(loader, filepaths=paths))
     assert results[0] == (True, '', loaded, ['source'])
     assert not list(tmp_path.glob('openfocus-frame-*.bin'))
 
@@ -326,7 +327,7 @@ def test_image_open_reaches_loader_without_full_stack_disk_admission(
         load_from_filepaths=load, load_from_folder=load,
         load_linear_raw_stack=load, linear_dng_metadata=None,
     )
-    worker = workers.StackLoadWorker(
+    worker = _ui_workers.StackLoadWorker(
         loader, folder=str(tmp_path) if folder else None,
         filepaths=None if folder else paths, linear_raw=linear,
     )
@@ -341,7 +342,7 @@ def test_cancelled_open_does_not_enter_loader(qapp):
         images=[], should_cancel=None, progress_callback=None,
         load_from_filepaths=lambda *args, **kwargs: pytest.fail('cancelled open entered loader'),
     )
-    worker = workers.StackLoadWorker(loader, filepaths=['source.png'])
+    worker = _ui_workers.StackLoadWorker(loader, filepaths=['source.png'])
     worker.request_cancel()
     assert _run_load_worker(worker) == [(False, 'CANCELLED', [], [])]
 
@@ -397,7 +398,7 @@ def test_rejected_load_restores_loader_and_releases_frames(qapp, monkeypatch, ou
             raise ValueError('prepare failed')
         return options
 
-    class SynchronousWorker(workers.StackLoadWorker):
+    class SynchronousWorker(_ui_workers.StackLoadWorker):
         def start(self):
             self.run()
 
@@ -425,7 +426,7 @@ def test_failed_load_restores_loader_metadata(qapp):
         raise ValueError('decode failed')
 
     loader.load_from_filepaths = fail
-    results = _run_load_worker(workers.StackLoadWorker(loader, filepaths=['new']))
+    results = _run_load_worker(_ui_workers.StackLoadWorker(loader, filepaths=['new']))
     assert not results[0][0]
     assert loader.images is previous and loader.image_paths == ['old']
     assert loader.px_size_um == 4 and loader.failed_count == 3
@@ -447,7 +448,7 @@ def test_failed_load_does_not_restore_over_newer_stack(qapp, cancelled):
         raise ValueError('decode failed')
 
     loader.load_from_filepaths = fail
-    worker = workers.StackLoadWorker(loader, filepaths=['new'])
+    worker = _ui_workers.StackLoadWorker(loader, filepaths=['new'])
     worker.run()
     assert loader.images is replacement
     assert loader.image_paths == ['replacement'] and loader.px_size_um == 9
@@ -553,7 +554,7 @@ def test_render_binds_scratch_for_the_whole_job_before_its_stages(qapp, monkeypa
     _, alternative = _fake_volumes(monkeypatch, tmp_path, 1024 * 1024, 1024 ** 4)
     events = []
     monkeypatch.setattr(workers, 'log_action', lambda event, **details: events.append((event, details)))
-    worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='ecc',
+    worker = _ui_workers.RenderWorker(frames, algorithm='openfocus_b', alignment='ecc',
                                   exposure_match=True, use_gpu=False, thread_count=1)
     monkeypatch.setattr(worker, '_run_admitted_body',
                         lambda: frame_storage.capture_scratch().directory)
@@ -569,7 +570,7 @@ def test_render_without_a_whole_job_volume_leaves_selection_to_its_stages(qapp, 
     assert cv2.imwrite(str(path), np.full((40, 56, 3), 1000, np.uint16))
     frames = [scan_source(str(path))[0]]
     _, alternative = _fake_volumes(monkeypatch, tmp_path, 1024 * 1024, 8 * 1024 * 1024)
-    worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='ecc',
+    worker = _ui_workers.RenderWorker(frames, algorithm='openfocus_b', alignment='ecc',
                                   exposure_match=True, use_gpu=False, thread_count=1)
 
     def stage():

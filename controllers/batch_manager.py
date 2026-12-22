@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QMessageBox
 
 from locales import trans
 from ui import styles as ui_styles
-from utils.frame_pixels import _PixelProgress, is_qobject_alive, window_unavailable
+from ui.frame_pixels import _PixelProgress, is_qobject_alive, window_unavailable
 from utils.logging_setup import get_logger
 from utils.platform_utils import configure_native_worker_stack
 
@@ -21,7 +21,7 @@ _logger = get_logger(__name__)
 def _get_batch_worker():
     worker_cls = globals().get('BatchWorker')
     if worker_cls is None:
-        from core.workers import BatchWorker as worker_cls
+        from ui.workers import BatchWorker as worker_cls
         globals()['BatchWorker'] = worker_cls
     return worker_cls
 
@@ -259,7 +259,7 @@ class BatchManager:
                 if self._window_unavailable():
                     return
                 if shown:
-                    from utils.output_share import show_status_path_message
+                    from ui.output_share import show_status_path_message
                     show_status_path_message(
                         self.window, trans.t("batch_added_to_outputs").format(n=shown), first_output, 8000)
             elif not outputs and stacks and output_mgr is not None:
@@ -385,7 +385,7 @@ class BatchManager:
         msg_box.exec()
         clicked = msg_box.clickedButton()
         if open_btn is not None and not self._window_unavailable() and clicked is open_btn:
-            from utils.file_manager import select_in_file_manager
+            from ui.file_manager import select_in_file_manager
             select_in_file_manager(reveal_path, parent=self.window, on_finished=lambda _ok: None)
         return retry_btn is not None and clicked is retry_btn
 

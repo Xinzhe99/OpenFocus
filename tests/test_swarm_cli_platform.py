@@ -13,7 +13,7 @@ import pytest
 from core import cli
 from core.algorithms import FUSION_DEFAULT
 from core.control import client as control_client
-from core.control import server as control_server
+from ui.control import server as control_server
 from utils import platform_utils
 
 

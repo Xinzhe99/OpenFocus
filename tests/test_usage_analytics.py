@@ -10,6 +10,9 @@ import pytest
 from PyQt6.QtCore import QSettings
 
 from constants import APP_VERSION
+import secrets
+from ui import usage_analytics as ui_usage
+from ui.usage_analytics import UsageAnalytics
 from utils import usage_analytics as usage
 
 _SEED_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -33,14 +36,14 @@ class DeferredThread:
 @pytest.fixture
 def setup(qapp, tmp_path, monkeypatch):
     DeferredThread.instances = []
-    monkeypatch.setattr(usage.threading, "Thread", DeferredThread)
-    monkeypatch.setattr(usage, "_platform", lambda: "linux")
+    monkeypatch.setattr(ui_usage.threading, "Thread", DeferredThread)
+    monkeypatch.setattr(ui_usage, "_platform", lambda: "linux")
     monkeypatch.setattr(usage, "is_feature_telemetry_enabled", lambda: True)
     monkeypatch.delenv("OPENFOCUS_DISABLE_TELEMETRY", raising=False)
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     calls, heartbeats = [], []
     now = [1_000_000.0]
-    reporter = usage.UsageAnalytics(
+    reporter = UsageAnalytics(
         settings=settings,
         sender=lambda payload: calls.append(payload) or True,
         heartbeat_sender=lambda payload: heartbeats.append(payload) or True,
@@ -71,7 +74,7 @@ def test_window_startup_respects_saved_reporting_preference(qapp, tmp_path, monk
 
     settings = QSettings(str(tmp_path / "window-settings.ini"), QSettings.Format.IniFormat)
     monkeypatch.setattr(settings_store, "_settings_singleton", settings)
-    monkeypatch.setattr(usage, "_platform", lambda: "linux")
+    monkeypatch.setattr(ui_usage, "_platform", lambda: "linux")
     monkeypatch.setattr(usage, "is_feature_telemetry_enabled", lambda: True)
     monkeypatch.delenv("OPENFOCUS_DISABLE_TELEMETRY", raising=False)
     if previous is not None:
@@ -112,7 +115,7 @@ def test_upgraded_profile_without_welcome_reports_default_on_without_status_butt
     settings = QSettings(str(tmp_path / 'upgraded-profile.ini'), QSettings.Format.IniFormat)
     settings.setValue('ui/first_run_done', '1')
     monkeypatch.setattr(settings_store, '_settings_singleton', settings)
-    monkeypatch.setattr(usage, '_platform', lambda: 'linux')
+    monkeypatch.setattr(ui_usage, '_platform', lambda: 'linux')
     calls = []
     monkeypatch.setattr(usage, '_send', lambda payload: calls.append(payload) or True)
     window = OpenFocus()
@@ -293,7 +296,7 @@ def test_shutdown_cancels_queued_and_future_reports(setup):
 
 def test_startup_preserves_existing_identity_and_daily_schedule(setup):
     reporter, settings, calls, now, _heartbeats = setup
-    seed = usage.secrets.token_hex(32)
+    seed = secrets.token_hex(32)
     settings.setValue(usage.SEED_KEY, seed)
     settings.setValue(usage.LAST_SENT_KEY, now[0])
     reporter.start()
@@ -316,10 +319,10 @@ def test_running_application_reports_again_and_opt_out_stops_it(qapp, tmp_path, 
     monkeypatch.setattr(usage, 'INTERVAL_SECONDS', 0.08)
     settings = QSettings(str(tmp_path / 'running.ini'), QSettings.Format.IniFormat)
     settings.setValue(usage.ENABLED_KEY, True)
-    settings.setValue(usage.SEED_KEY, usage.secrets.token_hex(32))
+    settings.setValue(usage.SEED_KEY, secrets.token_hex(32))
     settings.setValue(usage.LAST_SENT_KEY, time.time())
     calls = []
-    reporter = usage.UsageAnalytics(settings=settings, sender=lambda payload: calls.append(payload) or True)
+    reporter = UsageAnalytics(settings=settings, sender=lambda payload: calls.append(payload) or True)
     try:
         reporter.start()
         assert not calls
@@ -342,7 +345,7 @@ def test_failed_report_retries_while_application_remains_open(qapp, tmp_path, mo
         if len(attempts) == 1:
             raise OSError('offline')
         return True
-    reporter = usage.UsageAnalytics(settings=settings, sender=send)
+    reporter = UsageAnalytics(settings=settings, sender=send)
     try:
         reporter.set_enabled(True)
         _wait_for(qapp, lambda: len(attempts) >= 2)
@@ -364,7 +367,7 @@ def test_inflight_report_does_not_signal_after_shutdown(qapp, tmp_path):
         assert release.wait(5)
         return True
 
-    reporter = usage.UsageAnalytics(settings=settings, sender=blocked_send)
+    reporter = UsageAnalytics(settings=settings, sender=blocked_send)
     reporter._finished.connect(lambda *args: notifications.append(args))
     reporter.start()
     worker = reporter._thread
@@ -401,7 +404,7 @@ def test_http_reporting_survives_default_python_agent_block(monkeypatch):
     thread.start()
     try:
         monkeypatch.setattr(usage, 'ENDPOINT', f'http://127.0.0.1:{server.server_port}/api/usage')
-        assert usage._send({'installation_id': usage.secrets.token_hex(32),
+        assert usage._send({'installation_id': secrets.token_hex(32),
                             'version': APP_VERSION, 'platform': 'linux'})
     finally:
         server.shutdown()

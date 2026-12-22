@@ -1,5 +1,6 @@
 """Regression tests for client maintainability refactors and lifecycle invariants."""
 from __future__ import annotations
+from ui.workers import render_process as _ui_rp
 
 import os
 from threading import Event
@@ -18,7 +19,7 @@ from controllers.export_manager import ExportManager, _window_unavailable
 from controllers.output_manager import OutputManager, OutputRecord
 from controllers.source_manager import SourceManager
 from utils.export_paths import resolve_output_subfolder
-from utils.frame_pixels import (
+from ui.frame_pixels import (
     block_signals,
     is_qobject_alive,
     safe_disconnect,
@@ -124,7 +125,7 @@ def test_resolve_output_subfolder_enforces_containment(tmp_path):
 
 
 def test_batch_worker_shared_reference_and_tile_helpers(tmp_path):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     source = tmp_path / "stack"
     source.mkdir()
@@ -468,7 +469,7 @@ def test_render_process_shared_helpers_preserve_stack_and_poll_idle(monkeypatch)
     assert any(frame["file"] == "render_process.py" and frame["line"] > 0 for frame in error["stack"])
 
     # _poll_child_exchange stops cleanly on ('idle',) when stop_on_idle=True.
-    worker = render_process.RenderProcessWorker(
+    worker = _ui_rp.RenderProcessWorker(
         [np.zeros((8, 8, 3), dtype=np.uint8)], algorithm=None, need_fusion=False
     )
     exchange = render_process._RenderExchange(worker)
@@ -617,7 +618,8 @@ def test_gallery_single_source_helpers_and_lazy_i18n_packs(qapp):
 
 
 def test_gallery_dialogs_shutdown_on_done_and_disconnect_state_store(qapp):
-    from core.gallery_state import AccountProfile, GalleryConfig, GalleryStateStore
+    from core.gallery_state import AccountProfile, GalleryConfig
+    from ui.gallery_state_store import GalleryStateStore
     from dialogs.account_center import AccountCenterDialog
     from dialogs.gallery_hub import (
         AuthorShowcaseDialog,

@@ -7,6 +7,8 @@ import logging
 from threading import Event
 from types import SimpleNamespace
 
+from ui import source_preview_workers as _ui_sp
+
 import cv2
 import numpy as np
 from PIL import Image
@@ -291,12 +293,12 @@ def test_bulk_previews_never_recover_sensors_but_selected_worker_does(no_preview
         return original(*args, **kwargs)
 
     monkeypatch.setattr(image_loader, "decode_image", decode)
-    bulk = source_previews.SourcePreviewWorker(frames, "bulk")
+    bulk = _ui_sp.SourcePreviewWorker(frames, "bulk")
     bulk.start()
     assert bulk.wait(10000)
     assert decoded == [] and all(not f.preview_is_available for f in frames)
 
-    selected = source_previews.SourcePreviewWorker(frames, "selected", [1], selected_display=True)
+    selected = _ui_sp.SourcePreviewWorker(frames, "selected", [1], selected_display=True)
     ready, failed = QSignalSpy(selected.ready), QSignalSpy(selected.failed)
     selected.start()
     assert selected.wait(10000)
@@ -310,7 +312,7 @@ def test_initial_stack_worker_recovers_only_first_source(no_preview_dng, monkeyp
     from PyQt6.QtCore import QThread
     from PyQt6.QtTest import QSignalSpy
     from core import image_loader
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
 
     second = no_preview_dng.with_name("second.dng")
     second.write_bytes(no_preview_dng.read_bytes())
@@ -356,7 +358,7 @@ def test_selected_cancel_discards_native_result_and_releases_admission(no_previe
         return image
 
     monkeypatch.setattr(image_loader, "decode_image", decode)
-    old = source_previews.SourcePreviewWorker([frame], "cancelled", [0], selected_display=True)
+    old = _ui_sp.SourcePreviewWorker([frame], "cancelled", [0], selected_display=True)
     ready, failed = QSignalSpy(old.ready), QSignalSpy(old.failed)
     old.start()
     try:
@@ -370,7 +372,7 @@ def test_selected_cancel_discards_native_result_and_releases_admission(no_previe
     assert frame.preview is old_preview and not frame.preview_is_available
     assert sources.SOURCE_CACHE.bytes == cache_bytes
 
-    current = source_previews.SourcePreviewWorker([frame], "replacement", [0], selected_display=True)
+    current = _ui_sp.SourcePreviewWorker([frame], "replacement", [0], selected_display=True)
     current_ready = QSignalSpy(current.ready)
     current.start()
     assert current.wait(10000)

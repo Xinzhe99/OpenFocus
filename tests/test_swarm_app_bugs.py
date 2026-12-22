@@ -227,7 +227,7 @@ def test_export_and_batch_callbacks_ignore_shutting_down_or_deleted_window(
     from controllers.batch_manager import BatchManager
     import controllers.batch_manager as batch_mod
     import controllers.export_manager as export_mod
-    import utils.output_share as share_mod
+    import ui.output_share as share_mod
 
     window = _make_export_window(qapp, tmp_path)
     window.slider_smooth = window.combo_fusion = window.combo_align = window.btn_reset = None

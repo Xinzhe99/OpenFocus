@@ -85,7 +85,7 @@ def test_startup_probes_survive_partially_initialized_modules(monkeypatch):
 
 
 def test_fusion_progress_rounding_and_nonzero_floor():
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
 
     worker = RenderWorker.__new__(RenderWorker)
     emitted = []

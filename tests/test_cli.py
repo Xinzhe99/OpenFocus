@@ -326,7 +326,7 @@ def test_grouped_cli_batch_processes_each_folder(tmp_path):
 def test_dropped_file_uri_maps_back_to_the_file(tmp_path):
     """A file:// URI (Dock drop, single-instance forwarding) must name a path
     that exists — that only holds if the scheme *and* the URI quoting go away."""
-    from core.app import PlatformFileHandler
+    from ui.app import PlatformFileHandler
 
     target = tmp_path / "My Stacks" / "f 0.png"
     target.parent.mkdir(parents=True)
@@ -339,7 +339,7 @@ def test_dropped_file_uri_maps_back_to_the_file(tmp_path):
 
 @pytest.mark.skipif(not sys.platform.startswith("win"), reason="drive letters are Windows paths")
 def test_windows_file_uri_has_no_phantom_leading_slash():
-    from core.app import PlatformFileHandler
+    from ui.app import PlatformFileHandler
 
     # Stripping the scheme by hand left '/C:/...', which no file API accepts
     assert PlatformFileHandler.normalize("file:///C:/stacks/demo/f0.png") == "C:/stacks/demo/f0.png"
@@ -355,6 +355,6 @@ def test_windows_file_uri_has_no_phantom_leading_slash():
 ])
 def test_uri_and_plain_path_normalization(raw, expected):
     """URIs strip scheme/quoting while plain paths preserve literal '%'."""
-    from core.app import PlatformFileHandler
+    from ui.app import PlatformFileHandler
 
     assert PlatformFileHandler.normalize(raw) == expected

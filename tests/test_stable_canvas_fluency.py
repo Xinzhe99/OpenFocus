@@ -8,7 +8,7 @@ from PyQt6.QtCore import QEvent, QPoint, QPointF, QRectF, QSignalBlocker, Qt
 from PyQt6.QtGui import QColor, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PyQt6.QtWidgets import QApplication
 
-from utils.image_utils import cv2_to_pixmap
+from ui.qt_image_utils import cv2_to_pixmap
 from utils.retouch import RetouchDocument, brush_mask
 from widgets.compare_canvas import SourceCanvas
 from widgets.magnifier_label import MagnifierLabel
@@ -276,7 +276,8 @@ def test_wipe_divider_drag_reuses_tiles_and_pan_debounces_clamps_and_keeps_tiles
         def isRunning(self):
             return False
 
-    monkeypatch.setattr(source_previews, "SourceRegionWorker", Worker)
+    from ui import source_preview_workers as _ui_sp
+    monkeypatch.setattr(_ui_sp, "SourceRegionWorker", Worker)
     widget = WipeCompareWidget()
     widget.resize(220, 220)
     preview = cv2_to_pixmap(np.zeros((10, 10, 3), np.uint8))

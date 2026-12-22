@@ -606,7 +606,8 @@ def test_reparse_point_allows_cloud_files_and_rejects_redirections(tmp_path, mon
 
 
 def test_project_title_and_dirty_settings_contract(qapp, tmp_path, monkeypatch):
-    from utils import file_dialogs, frame_pixels, image_utils
+    from ui import file_dialogs, frame_pixels
+    from utils import image_utils
 
     host = _dirty_host()
     host._update_project_title()
@@ -698,8 +699,9 @@ def test_project_title_and_dirty_settings_contract(qapp, tmp_path, monkeypatch):
     assert not host4._project_dirty and host4.chk_exposure_match_rgb.isChecked() and host4.chk_auto_defect_repair.isChecked()
     assert host4.persistence == [("dct", True, True)]
 
+    from ui import project_dialogs
     monkeypatch.setattr(file_dialogs.FileDialog, "getOpenFileName", staticmethod(lambda *a, **k: ("broken.ofproj", "")))
-    monkeypatch.setattr(project_file, "validate_project_for_open", lambda *a: (False, "broken project", {}))
+    monkeypatch.setattr(project_dialogs, "validate_project_for_open", lambda *a: (False, "broken project", {}))
     monkeypatch.setattr(project_file, "save_project", lambda *a: (False, "disk full"))
     host4._confirm_discard_project_changes = lambda key: True
     host4._project_dirty = True
@@ -722,7 +724,8 @@ def test_project_title_and_dirty_settings_contract(qapp, tmp_path, monkeypatch):
 
     # Sidecar omits global EXIF
     calls = []
-    monkeypatch.setattr(frame_pixels, "run_pixel_worker", lambda w, t, fn: fn())
+    from utils import frame_pixels as headless_frame_pixels
+    monkeypatch.setattr(headless_frame_pixels, "run_pixel_worker", lambda w, t, fn: fn())
     monkeypatch.setattr(image_utils, "imwrite_auto", lambda p, img, **kw: (calls.append(kw), True)[1])
     side_state = {"frame_order": [{"source": 0}], "sources": [str(tmp_path / "missing.png")], "scale_factor": 1.0}
     created, dirs = set(), set()
@@ -738,7 +741,8 @@ def test_dirty_project_confirmation(qapp, tmp_path, monkeypatch, action, choice)
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QListWidgetItem, QMessageBox
     from tests.test_control_channel import _destroy_main_window, _new_main_window
-    from utils.file_dialogs import FileDialog
+    from ui import project_dialogs
+    from ui.file_dialogs import FileDialog
 
     window = _new_main_window(qapp, tmp_path, monkeypatch)
     try:
@@ -753,7 +757,7 @@ def test_dirty_project_confirmation(qapp, tmp_path, monkeypatch, action, choice)
 
         opened, new_path = [], str(tmp_path / "new.ofproj")
         monkeypatch.setattr(FileDialog, "getOpenFileName", lambda *a, **k: (opened.append(True) or new_path, ""))
-        monkeypatch.setattr(project_file, "validate_project_for_open", lambda *a: (True, None, {}))
+        monkeypatch.setattr(project_dialogs, "validate_project_for_open", lambda *a: (True, None, {}))
         monkeypatch.setattr(project_file, "apply_project", lambda host, s, on_loaded, *, on_finished=None: (setattr(host, "image_filenames", ["new.png"]), on_loaded()))
         monkeypatch.setattr(FileDialog, "getSaveFileName", lambda *a, **k: ("" if choice == "save_cancel" else str(tmp_path / "saved.ofproj"), ""))
         monkeypatch.setattr(project_file, "save_project", lambda *a: (choice == "save_ok", "failed"))

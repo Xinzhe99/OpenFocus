@@ -348,7 +348,7 @@ def test_ecc_gpu_workgroup_sizes_are_powers_of_two(monkeypatch):
 
 def test_control_server_unix_chmod_fallback_and_cleanup(monkeypatch, tmp_path):
     pytest.importorskip("PyQt6.QtCore")
-    from core.control import server as srv_mod
+    from ui.control import server as srv_mod
 
     if not hasattr(srv_mod.socket, "AF_UNIX"):
         monkeypatch.setattr(srv_mod.socket, "AF_UNIX", 1, raising=False)

@@ -1,4 +1,5 @@
 """Low temporary storage: assessment, GUI prompt, control replies, child binding, CLI."""
+from ui.workers import render_process as _ui_rp
 import os
 import shutil
 import time
@@ -363,7 +364,7 @@ def test_deep_render_does_not_retain_decoded_pixels_before_fusion(tmp_path, monk
 
     with frame_storage.scratch_directory():
         if entry == 'desktop':
-            from core.workers import RenderWorker
+            from ui.workers import RenderWorker
             worker = RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus', use_gpu=False)
             monkeypatch.setattr(worker, '_run_admitted_body', consume)
             worker._run_admitted()
@@ -520,7 +521,7 @@ def test_small_render_never_prompts(window, fake_worker, monkeypatch):
 def test_compute_preferences_from_menu_reach_normal_render(window, qapp, monkeypatch, threads):
     from PyQt6.QtCore import QTimer
     from PyQt6.QtWidgets import QDialog
-    from core.render_process import RenderProcessWorker
+    from ui.workers.render_process import RenderProcessWorker
     from dialogs.advanced_settings import AdvancedSettingsDialog
     from locales import trans
     from ui.control_surface import find_action
@@ -708,7 +709,7 @@ def test_cpu_confirmation_is_not_repeated_after_storage_preflight(window, fake_w
 @pytest.mark.parametrize('outcome', ['advisory', 'cancel', 'stale'])
 def test_pending_storage_preserves_previous_result(window, fake_worker, monkeypatch, qapp, outcome):
     from controllers import render_manager
-    from core.control.server import _render_state
+    from ui.control.server import _render_state
 
     probes = []
     monkeypatch.setattr(frame_storage, 'automatic_preflight_may_block', lambda: True)
@@ -743,7 +744,7 @@ def test_pending_storage_preserves_previous_result(window, fake_worker, monkeypa
 def test_rejected_storage_preflight_preserves_previous_control_error(
         window, fake_worker, monkeypatch, tmp_path, qapp, storage_status, expected):
     from controllers import render_manager
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
 
     probes = []
     monkeypatch.setattr(frame_storage, 'automatic_preflight_may_block', lambda: True)
@@ -858,7 +859,7 @@ def _click_modals(qapp, script):
 
 
 def test_dialog_validates_reassesses_and_asks_to_keep(window, monkeypatch, tmp_path, qapp):
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     manager = window.render_manager
     full, roomy = str(tmp_path / 'full'), str(tmp_path / 'roomy')
     os.mkdir(full), os.mkdir(roomy)
@@ -911,7 +912,7 @@ def test_control_render_reply_waits_for_storage_preflight(
         window, fake_worker, monkeypatch, tmp_path, qapp, status, confirmed, expected):
     from controllers import render_manager
     from core.control.protocol import encode
-    from core.control.server import ControlServer, _DeferredResponse
+    from ui.control.server import ControlServer, _DeferredResponse
 
     probes = []
     monkeypatch.setattr(frame_storage, 'automatic_preflight_may_block', lambda: True)
@@ -948,7 +949,7 @@ def test_control_cancels_pending_storage_request(
         window, fake_worker, monkeypatch, tmp_path, qapp, action):
     from controllers import render_manager
     from core.control.protocol import encode
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
 
     probes = []
     monkeypatch.setattr(frame_storage, 'automatic_preflight_may_block', lambda: True)
@@ -974,7 +975,7 @@ def test_control_cancels_pending_storage_request(
 
 def test_control_channel_statuses_and_storage_in_replies(window, fake_worker, monkeypatch, tmp_path):
     from core.control.protocol import encode
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
     server = ControlServer(window, socket_name=f'OpenFocus-storage-{os.getpid()}-{id(tmp_path)}')
     try:
         def call(cmd, **args):
@@ -1029,7 +1030,7 @@ def test_one_render_directory_reaches_the_child(qapp, tmp_path, monkeypatch):
         sources.append(scan_source(str(path))[0])
     seen = []
     for override in (str(chosen), None):
-        worker = render_process.RenderProcessWorker(
+        worker = _ui_rp.RenderProcessWorker(
             sources, algorithm='dct', thread_count=1, use_gpu=False)
         worker.storage_directory = override
         errors = []

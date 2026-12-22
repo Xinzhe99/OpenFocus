@@ -1,56 +1,17 @@
-"""Bounded preview geometry and background pixel work for lazy consumers."""
-from contextlib import contextmanager
+"""Bounded preview geometry and thread-safe progress state for lazy consumers."""
 from copy import copy
 import threading
 
-from PyQt6 import sip
-from PyQt6.QtCore import QEvent, QEventLoop, QObject, QThread, QTimer, Qt, pyqtSlot
-from PyQt6.QtGui import QShortcut
-from PyQt6.QtWidgets import QApplication, QProgressBar, QProgressDialog, QPushButton, QWidget
-
-from utils.platform_utils import configure_native_worker_stack
-
 PREVIEW_MAX_SIDE = 1200
 PIXEL_PROGRESS_DELAY_MS = 250
-_INPUT_EVENTS = frozenset((
-    QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
-    QEvent.Type.Wheel, QEvent.Type.KeyPress, QEvent.Type.KeyRelease, QEvent.Type.Shortcut,
-    QEvent.Type.ShortcutOverride, QEvent.Type.ContextMenu, QEvent.Type.Drop,
-))
+
+_pixel_worker_runner = None
 
 
-def is_qobject_alive(obj) -> bool:
-    """True when ``obj`` is present and not a destroyed Qt wrapper."""
-    return obj is not None and not (isinstance(obj, QObject) and sip.isdeleted(obj))
-
-
-def window_unavailable(window) -> bool:
-    """True when a host window is missing, destroyed, or shutting down."""
-    return not is_qobject_alive(window) or bool(getattr(window, "_shutting_down", False))
-
-
-def safe_disconnect(signal, slot=None) -> None:
-    """Disconnect a Qt signal without failing if already detached or deleted."""
-    if signal is None:
-        return
-    try:
-        signal.disconnect() if slot is None else signal.disconnect(slot)
-    except (TypeError, RuntimeError):
-        pass
-
-
-@contextmanager
-def block_signals(widget):
-    """Temporarily block signals on a Qt widget or test double."""
-    if widget is None or not hasattr(widget, "blockSignals"):
-        yield
-        return
-    previous = bool(widget.blockSignals(True))
-    try:
-        yield
-    finally:
-        if is_qobject_alive(widget):
-            widget.blockSignals(previous)
+def register_pixel_worker_runner(runner) -> None:
+    """Register the desktop UI background pixel runner (called by ui.frame_pixels)."""
+    global _pixel_worker_runner
+    _pixel_worker_runner = runner
 
 
 def preview_label_config(config, source_shape, preview_shape):
@@ -73,113 +34,6 @@ def preview_scale_config(config, source_shape, preview_shape):
     result["px_um"] /= scale
     result["font_size"] = result.get("font_size", 0) * scale
     return result
-
-
-class BoundedPreviewWorker(QThread):
-    """Develop available fit pixels in the bounded preview lane."""
-
-    def __init__(self, frame, metadata, key, *, preserve_alpha=False, edge=PREVIEW_MAX_SIDE):
-        super().__init__()
-        configure_native_worker_stack(self)
-        self.frame, self.metadata, self.key = frame, metadata, key
-        self.preserve_alpha, self.edge = preserve_alpha, edge
-        self.pixels = self.error = None
-
-    @pyqtSlot()
-    def request_cancel(self):
-        self.requestInterruption()
-
-    def _available(self, cancelled):
-        import numpy as np
-        from core.aligned_previews import registered_preview
-        from core.resource_policy import require_memory
-        from core.source_frames import (ProcessedFrame, RetainedFrame, SourceFrame,
-                                        ensure_preview, resolve_frame, validate_frame_source)
-        from core.source_previews import _PREVIEW_WORKING_BYTES
-
-        frame = self.frame
-        if isinstance(frame, np.ndarray):
-            return frame, False
-        if isinstance(frame, SourceFrame) and (frame.preview is None or not frame.preview_is_available):
-            pixels = frame.cached_pixels()
-            return (pixels, False) if pixels is not None else None
-        require_memory(_PREVIEW_WORKING_BYTES)
-        if isinstance(frame, SourceFrame):
-            return ensure_preview(frame, should_cancel=cancelled), frame.preview_is_display
-        if isinstance(frame, ProcessedFrame):
-            validate_frame_source(frame)
-            if (registered := registered_preview(frame, cancelled, captured_only=True, edge=self.edge)) is not None:
-                return registered
-        if isinstance(frame, RetainedFrame):
-            return resolve_frame(frame, should_cancel=cancelled), False
-        return None
-
-    def _render(self, pixels, is_display):
-        import numpy as np
-        from core.source_previews import render_source_region
-        if self.isInterruptionRequested():
-            return
-        height, width = pixels.shape[:2]
-        scale = min(1.0, self.edge / max(width, height))
-        metadata = (self.metadata if not is_display and pixels.dtype == np.uint16
-                    and pixels.ndim == 3 and pixels.shape[2] == 3 else None)
-        self.pixels, _ = render_source_region(
-            pixels, (0, 0, width, height),
-            (max(1, round(width * scale) - 2), max(1, round(height * scale) - 2)),
-            metadata, preserve_alpha=self.preserve_alpha)
-
-    def run(self):
-        from core.aligned_previews import registered_preview
-        from core.resource_policy import ResourceLimitError, heavy_job
-        from core.source_frames import ProcessedFrame, ensure_display_preview
-        from core.source_previews import _acquire_preview_turn, _release_preview_turn
-
-        cancelled = self.isInterruptionRequested
-        try:
-            if not _acquire_preview_turn(cancelled, True):
-                return
-            try:
-                if (available := self._available(cancelled)) is not None:
-                    self._render(*available)
-                    return
-            except ResourceLimitError:
-                available = None
-            finally:
-                _release_preview_turn()
-
-            with heavy_job(cancelled):
-                if not _acquire_preview_turn(cancelled, True):
-                    return
-                try:
-                    registered = (registered_preview(self.frame, cancelled, edge=self.edge)
-                                  if isinstance(self.frame, ProcessedFrame) else None)
-                    if registered is None:
-                        registered = (ensure_display_preview(self.frame, should_cancel=cancelled),
-                                      getattr(self.frame, 'preview_is_display', False))
-                    self._render(*registered)
-                finally:
-                    _release_preview_turn()
-        except Exception as exc:
-            if not self.isInterruptionRequested():
-                self.error = str(exc)
-        finally:
-            self.frame = self.metadata = None
-
-
-class _PixelWorker(QThread):
-    def __init__(self, operation):
-        super().__init__()
-        configure_native_worker_stack(self)
-        self.operation = operation
-        self.result = self.error = None
-
-    def run(self):
-        try:
-            self.result = self.operation()
-        except BaseException as exc:
-            self.error = exc
-        finally:
-            self.operation = None
 
 
 class PixelProgress:
@@ -208,153 +62,27 @@ class PixelProgress:
         return self._cancel.is_set()
 
 
-class _InputBlocker(QObject):
-    """Swallow user input during the short window before the dialog appears."""
-
-    def eventFilter(self, watched, event):
-        return event.type() in _INPUT_EVENTS
-
-
-class _PixelProgress(QProgressDialog):
-    """Styled, indeterminate-by-default progress dialog for pixel workers."""
-
-    def __init__(self, parent, title, *, cancellable=False):
-        super().__init__(parent)
-        from locales import trans
-        from ui import styles as ui_styles
-        from ui.progress import show_waiting
-
-        self._base_title = title
-        self._cancellable, self._cancelling, self._finished = bool(cancellable), False, False
-        self._cancel_btn = None
-        self.setStyleSheet(ui_styles.PROGRESS_DIALOG_STYLE)
-        self.setWindowTitle(title)
-        self.setLabelText(title)
-        self._bar = QProgressBar(self)
-        self.setBar(self._bar)
-        show_waiting(self)
-        self.setMinimumWidth(320)
-        # Cancel Qt's built-in 4s reveal timer so fast operations never flash later.
-        self.setMinimumDuration(2 ** 31 - 1)
-        self.reset()
-        self.setAutoClose(False)
-        self.setAutoReset(False)
-        self.setWindowModality(Qt.WindowModality.ApplicationModal)
-        self.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
-        self.setCancelButton(None)
-        if self._cancellable:
-            self._cancel_btn = QPushButton(trans.t("btn_cancel"))
-            self.setCancelButton(self._cancel_btn)
-            self.canceled.disconnect()
-            self.canceled.connect(self.mark_cancelling)
-        self._cancel_shortcut = self.findChild(QShortcut)
-
-    def mark_cancelling(self):
-        if self._cancelling:
-            return
-        self._cancelling = True
-        from locales import trans
-        self.setLabelText(trans.t("depth_cancelling"))
-        for widget in (self._cancel_btn, self._cancel_shortcut):
-            if widget is not None:
-                widget.setEnabled(False)
-
-    def finish(self):
-        self._finished = True
-        self.hide()
-
-    def reject(self):
-        if self._cancellable and not self._cancelling and not self._finished:
-            self.canceled.emit()
-
-    def closeEvent(self, event):
-        event.ignore() if not self._finished else event.accept()
-
-    def set_progress(self, done, total, message=None):
-        if total > 0:
-            total = max(done, total)
-            if self.maximum() != total:
-                self.setRange(0, total)
-            self._bar.setValue(max(0, done))
-        else:
-            from ui.progress import is_waiting, show_waiting
-            if not is_waiting(self):
-                show_waiting(self)
-        if not self._cancelling:
-            if message is None:
-                message = f"{self._base_title} ({done}/{total})" if total > 0 else self._base_title
-            self.setLabelText(message)
-
-
 def run_pixel_worker(parent, title, operation, *, show_progress=True,
                      progress=None, cancellable=False, delay_ms=PIXEL_PROGRESS_DELAY_MS):
-    """Keep Qt responsive while a synchronous caller awaits pixel I/O."""
-    application = QApplication.instance()
-    if application is None or QThread.currentThread() is not application.thread():
-        return operation()
-    if cancellable and progress is None:
-        progress = PixelProgress()
-    dialog = blocker = reveal_timer = poll = None
-    completed = False
-    waiter, worker = QEventLoop(), _PixelWorker(operation)
-    if show_progress:
-        dialog = _PixelProgress(parent if isinstance(parent, QWidget) else None, title, cancellable=cancellable)
-        if cancellable:
-            dialog.canceled.connect(progress.cancel)
-        blocker = _InputBlocker()
-        application.installEventFilter(blocker)
-
-        def reveal():
-            if not completed:
-                if not worker.isFinished() and not sip.isdeleted(dialog):
-                    dialog.show()
-                application.removeEventFilter(blocker)
-
-        reveal_timer = QTimer()
-        reveal_timer.setSingleShot(True)
-        reveal_timer.setInterval(max(0, int(delay_ms)))
-        reveal_timer.timeout.connect(reveal)
-        reveal_timer.start()
-        if progress is not None:
-            poll = QTimer()
-            poll.setInterval(100)
-            poll.timeout.connect(lambda: None if sip.isdeleted(dialog) else dialog.set_progress(*progress.snapshot()))
-            poll.start()
-    worker.finished.connect(waiter.quit)
-    worker.start()
-    waiter.exec()
-    completed = True
-    worker.wait()
-    for timer in (reveal_timer, poll):
-        if timer is not None:
-            timer.stop()
-            timer.deleteLater()
-    if blocker is not None:
-        application.removeEventFilter(blocker)
-        blocker.deleteLater()
-    if dialog is not None and not sip.isdeleted(dialog):
-        dialog.finish()
-        dialog.deleteLater()
-    result, error = worker.result, worker.error
-    worker.result = worker.error = None
-    worker.deleteLater()
-    waiter.deleteLater()
-    if error is not None:
-        raise error
-    return result
+    """Run ``operation`` via the registered desktop worker, or directly when headless."""
+    runner = _pixel_worker_runner
+    if runner is not None:
+        return runner(parent, title, operation, show_progress=show_progress,
+                      progress=progress, cancellable=cancellable, delay_ms=delay_ms)
+    return operation()
 
 
 def invoke_pixel_worker(worker_fn, parent, title, operation, *, progress=None,
                         cancellable=False, show_progress=True):
     """Call ``worker_fn`` passing progress kwargs only when supported."""
-    if worker_fn is run_pixel_worker:
+    if worker_fn is run_pixel_worker or worker_fn is _pixel_worker_runner:
         return worker_fn(parent, title, operation, show_progress=show_progress,
                          progress=progress, cancellable=cancellable)
     return worker_fn(parent, title, operation)
 
 
 def preview_pixels(frame, parent=None):
-    """Return bounded display pixels, generating missing previews off Qt."""
+    """Return bounded display pixels, generating missing previews off the UI thread when active."""
     from core.source_frames import ProcessedFrame, SourceFrame, display_image
     if isinstance(frame, ProcessedFrame) or (isinstance(frame, SourceFrame) and frame.preview is None):
         return run_pixel_worker(parent, "OpenFocus", lambda: display_image(frame))

@@ -11,7 +11,8 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtCore import QSettings
 
 from core import capture_review
-from core.watch_folder import FolderMonitorEngine, WatchFolderConfig
+from core.watch_folder import WatchFolderConfig
+from ui.watch_folder_engine import FolderMonitorEngine
 from dialogs.watch_folder import WatchFolderDialog
 from locales import trans
 from tests._support import FakeClock, make_textured_frame, wait_until

@@ -13,7 +13,7 @@ from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
 from utils.account_client import BASE_URL, AccountClient, AccountError, _sign_in_stage, log_sign_in_failure
 from utils.design_tokens import palette
 from utils.settings_store import enable_account_default_reports
-from utils.ui_utils import resource_path
+from ui.ui_utils import resource_path
 
 _ACTIVE_JOBS = set()
 _SIGN_IN_OPERATIONS = ("email", "github", "google", "browser")

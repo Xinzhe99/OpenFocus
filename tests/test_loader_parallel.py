@@ -255,13 +255,13 @@ def test_scaled_thin_sources_keep_a_nonempty_short_edge(tmp_path, shape, extensi
 
 @pytest.mark.parametrize('shape', [(1, 1000), (1000, 1)])
 def test_thin_sources_have_valid_thumbnails_and_pixmaps(qapp, shape):
+    from ui.qt_image_utils import create_pixmaps, create_thumbnails
     image = np.full(shape + (3,), 40000, np.uint16)
-    loader = ImageStackLoader()
-    thumbnail = loader.create_thumbnails([image], thumb_size=40)[0]
+    thumbnail = create_thumbnails([image], thumb_size=40)[0]
     assert not thumbnail.isNull()
     assert max(thumbnail.width(), thumbnail.height()) == 40
     assert min(thumbnail.width(), thumbnail.height()) == 1
-    pixmap = loader.create_pixmaps([image], max_size=(100, 100))[0]
+    pixmap = create_pixmaps([image], max_size=(100, 100))[0]
     assert not pixmap.isNull()
     assert max(pixmap.width(), pixmap.height()) == 100
     assert min(pixmap.width(), pixmap.height()) == 1

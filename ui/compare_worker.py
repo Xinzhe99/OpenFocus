@@ -301,7 +301,7 @@ class PreviewWorker(_CancellableWorker):
             'algorithm': method, 'fusion_parameters': resolve_fusion_parameters(method, own),
             'use_gpu': bool(shared.get('use_gpu', True)),
             'resource_preference': shared.get('resource_preference', RESOURCE_PREFERENCE_DEFAULT),
-            'tile_enabled': False if method in ('openfocus_a', 'openfocus_b', 'openfocus_c') else bool(shared.get('tile_enabled', True)),
+            'tile_enabled': bool(shared.get('tile_enabled', True)) and get_fusion(method).manual_tiling_supported,
             'ai_batch_size': int(shared.get('ai_batch_size', 2)), 'base_frame': options.get('base_frame', 'none'),
             'sort_mode': shared.get('sort_mode', 'asc'), 'exposure_match': bool(options.get('exposure_match', False)),
             'exposure_reference_index': shared.get('exposure_reference_index'),

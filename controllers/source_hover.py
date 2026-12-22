@@ -8,7 +8,7 @@ from PyQt6.QtGui import QCursor
 from PyQt6.QtWidgets import QToolTip
 
 from locales import trans
-from utils.frame_pixels import is_qobject_alive, window_unavailable
+from ui.frame_pixels import is_qobject_alive, window_unavailable
 from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)

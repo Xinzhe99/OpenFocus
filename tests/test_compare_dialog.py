@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import QApplication, QComboBox, QLabel, QListWidget, QListW
 from conftest import make_two_focus_stack
 from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputManager, OutputRecord
 from core.algorithms import get_fusion, resolve_fusion_parameters
-from core.compare_worker import AlignmentWorker, PreviewWorker
+from ui.compare_worker import AlignmentWorker, PreviewWorker
 from core.render_context import RenderedDepth, build_render_context
 from core.source_frames import SourceFrame, crop_frame, process_frame, resolve_frame, scan_source
 from dialogs.compare import CompareDialog
@@ -1044,7 +1044,7 @@ def test_registered_parameters_cross_dialogs_and_adoption(qapp, extra_algorithms
             captured.append((method, dict(settings['registration_parameters'])))
             return (images, None) if return_report else images
         with monkeypatch.context() as patch:
-            patch.setattr('core.compare_worker.align_frames', capture_alignment)
+            patch.setattr('ui.compare_worker.align_frames', capture_alignment)
             compare._preview_timer.stop()
             compare._start_request()
             _until(qapp, lambda: _finished(compare) and compare._results)
@@ -1102,7 +1102,7 @@ def test_registered_parameters_cross_dialogs_and_adoption(qapp, extra_algorithms
         compare.align_combo.setCurrentIndex(compare.align_combo.findData('openfocus'))
         compare._preview_timer.stop()
         with monkeypatch.context() as patch:
-            patch.setattr('core.compare_worker.align_frames', capture_alignment)
+            patch.setattr('ui.compare_worker.align_frames', capture_alignment)
             compare._start_request()
             _until(qapp, lambda: _finished(compare) and compare._results)
         assert compare._selected_method == 'dialog_extra'
@@ -1583,7 +1583,7 @@ def test_workspace_reuse_computes_only_edited_or_added_method_and_aligns_lazily(
         frames = list(images)
         return (frames, None) if return_report else frames
 
-    monkeypatch.setattr('core.compare_worker.align_frames', capture_alignment)
+    monkeypatch.setattr('ui.compare_worker.align_frames', capture_alignment)
     monkeypatch.setattr(PreviewWorker, '_fuse',
                         lambda worker, method: (
                             fuse_calls.append(method)

@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QMessageBox, QPro
 from locales import trans
 from locales.video_ffmpeg_i18n import TEXT
 from ui._qt_builders import make_vbox
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.video_ffmpeg import FFmpegInstallCancelled, available_wheel, configure_ffmpeg, install_ffmpeg
 
 

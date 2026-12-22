@@ -75,7 +75,8 @@ def test_cached_preview_without_icon_is_scheduled_again(qapp, monkeypatch):
             self.cancelled = True
 
     created = []
-    monkeypatch.setattr(core.source_previews, 'SourcePreviewWorker', Worker)
+    import ui.source_preview_workers
+    monkeypatch.setattr(ui.source_preview_workers, 'SourcePreviewWorker', Worker)
     window, _, panel = _window()
     window.source_revision = 4
     window.current_display_index = -1
@@ -114,7 +115,8 @@ def test_source_preview_requests_keep_only_latest_selection(qapp, monkeypatch):
         def request_cancel(self):
             self.cancelled = True
 
-    monkeypatch.setattr(core.source_previews, 'SourcePreviewWorker', Worker)
+    import ui.source_preview_workers
+    monkeypatch.setattr(ui.source_preview_workers, 'SourcePreviewWorker', Worker)
     window, _, panel = _window()
     window.source_revision = 1
     window._start_source_previews = lambda selected_index=None: OpenFocus._start_source_previews(window, selected_index)
@@ -155,7 +157,8 @@ def test_thumbnail_completion_does_not_restart_displayed_source(qapp, monkeypatc
         def request_cancel(self):
             self.cancelled = True
 
-    monkeypatch.setattr(core.source_previews, 'SourcePreviewWorker', Worker)
+    import ui.source_preview_workers
+    monkeypatch.setattr(ui.source_preview_workers, 'SourcePreviewWorker', Worker)
     window, _, panel = _window()
     window.source_revision = 1
     window.current_display_index = 1

@@ -25,7 +25,10 @@ ROOT_PROD_FILES = ("main.py", "constants.py", "build_identity.py")
 DESKTOP_DIRS = frozenset({"ui", "dialogs", "widgets", "controllers"})
 HEADLESS_DIRS = frozenset({"core", "utils", "locales"})
 QT_MODULES = frozenset({"PyQt6", "PySide6", "PyQt5"})
-QFILEDIALOG_ALLOWLIST = frozenset({"utils/file_dialogs.py", "core/control/server.py", "utils/ui_utils.py"})
+QFILEDIALOG_ALLOWLIST = frozenset({
+    "ui/file_dialogs.py", "ui/ui_utils.py",
+    "ui/control/server.py", "ui/control/_ui_handlers.py", "ui/control/_helpers.py",
+})
 ALGO_CONSUMER_DIRS = frozenset({"controllers", "dialogs", "ui", "widgets"})
 ALGO_CONSUMER_FILES = frozenset({"main.py", "core/cli.py"})
 STDLIB_ONLY_FILES = frozenset({"core/algorithms.py", "core/control/protocol.py", "utils/app_paths.py"})
@@ -375,32 +378,50 @@ def _check_control_protocol(root: Path, parsed_trees: dict[str, tuple[str, ast.M
                 commands = _extract_string_constants(val)
                 break
 
-    if (server_tree := _parse_ast(root, "core/control/server.py", parsed_trees)) is not None:
-        handlers: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-        class_defs = {s.name: s for s in server_tree.body if isinstance(s, ast.ClassDef)}
+    server_rel = "ui/control/server.py" if (root / "ui/control/server.py").is_file() else "core/control/server.py"
+    if (server_tree := _parse_ast(root, server_rel, parsed_trees)) is not None:
+        handlers: dict[str, tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = {}
 
-        def collect_handlers(cls_name: str, seen: set[str]) -> None:
-            if cls_name in seen or cls_name not in class_defs:
+        def _module_classes(rel: str, tree: ast.Module) -> tuple[dict[str, ast.ClassDef], dict[str, str]]:
+            cdefs = {s.name: s for s in tree.body if isinstance(s, ast.ClassDef)}
+            imported: dict[str, str] = {}
+            for s in tree.body:
+                if isinstance(s, ast.ImportFrom) and s.module and s.level == 0:
+                    mod_rel = s.module.replace(".", "/") + ".py"
+                    for alias in s.names:
+                        imported[alias.asname or alias.name] = f"{mod_rel}:{alias.name}"
+            return cdefs, imported
+
+        def collect_handlers(rel: str, tree: ast.Module, cls_name: str, seen: set[tuple[str, str]]) -> None:
+            key = (rel, cls_name)
+            if key in seen:
                 return
-            seen.add(cls_name)
-            cls_node = class_defs[cls_name]
+            seen.add(key)
+            cdefs, imported = _module_classes(rel, tree)
+            if cls_name not in cdefs:
+                if cls_name in imported:
+                    target_rel, target_cls = imported[cls_name].split(":", 1)
+                    if (target_tree := _parse_ast(root, target_rel, parsed_trees)) is not None:
+                        collect_handlers(target_rel, target_tree, target_cls, seen)
+                return
+            cls_node = cdefs[cls_name]
             for stmt in cls_node.body:
                 if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name.startswith("_cmd_"):
-                    handlers.setdefault(stmt.name, stmt)
+                    handlers.setdefault(stmt.name, (rel, stmt))
             for base in cls_node.bases:
                 if (bname := _call_target_name(base)):
-                    collect_handlers(bname, seen)
+                    collect_handlers(rel, tree, bname, seen)
 
-        collect_handlers("ControlServer", set())
-        for handler_name, node in handlers.items():
+        collect_handlers(server_rel, server_tree, "ControlServer", set())
+        for handler_name, (h_rel, node) in handlers.items():
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute) and sub.func.attr in ("exec", "exec_"):
-                    violations.append(_err("ctrl_exec", "core/control/server.py", sub.lineno,
+                    violations.append(_err("ctrl_exec", h_rel, sub.lineno,
                                            f"control command handler '{handler_name}' calls blocking '.{sub.func.attr}()'."))
         for cmd in commands:
             expected = "_cmd_" + cmd.replace(".", "_")
             if expected not in handlers:
-                violations.append(_err("ctrl_handler", "core/control/server.py", 1,
+                violations.append(_err("ctrl_handler", server_rel, 1,
                                        f"missing handler '{expected}' for protocol command '{cmd}'."))
 
     if commands and (spec_path := root / "docs" / "AGENT_CONTROL_SPEC.md").is_file():

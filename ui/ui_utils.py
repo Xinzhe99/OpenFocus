@@ -57,7 +57,7 @@ def make_folder_path_editable(dialog) -> None:
             super().keyPressEvent(event)
 
         def navigate(self):
-            from utils.file_dialogs import expand_dialog_path
+            from ui.file_dialogs import expand_dialog_path
             target = expand_dialog_path(self.text(), dialog.directory().absolutePath())
             if target and os.path.isdir(target):
                 dialog.setDirectory(target)
@@ -114,33 +114,8 @@ def make_folder_path_editable(dialog) -> None:
         layout.addWidget(path_edit, layout.rowCount(), 0, 1, layout.columnCount())
 
 
-def _is_project_root(base_path: str) -> bool:
-    if os.path.exists(os.path.join(base_path, "OpenFocus.spec")):
-        return True
-    if os.path.exists(os.path.join(base_path, "main.py")) and any(
-        os.path.isdir(os.path.join(base_path, d)) for d in ("utils", "core", "ui", "dialogs")
-    ):
-        return True
-    if os.path.exists(os.path.join(base_path, ".git")) and any(
-        os.path.exists(os.path.join(base_path, f)) for f in ("main.py", "README.md", "AGENTS.md")
-    ):
-        return True
-    return os.path.exists(os.path.join(base_path, "README.md"))
+from utils.app_paths import _is_project_root, resource_path  # noqa: E402, F401
 
-
-def resource_path(*relative_parts: str) -> str:
-    """Get the absolute path for resources, compatible with PyInstaller."""
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        base_path = sys._MEIPASS
-    else:
-        original_base = base_path = os.path.dirname(os.path.abspath(__file__))
-        while not _is_project_root(base_path):
-            parent = os.path.dirname(base_path)
-            if parent == base_path:
-                base_path = original_base
-                break
-            base_path = parent
-    return os.path.normpath(os.path.join(base_path, *relative_parts))
 
 
 def dialog_theme(parent) -> str:

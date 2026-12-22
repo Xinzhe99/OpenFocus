@@ -2,7 +2,7 @@
 from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtGui import QPixmap
 
-from core.display_profiles import display_profile_for
+from ui.display_profiles import display_profile_for
 from locales import trans
 from ui._main_hooks import (
     cv2_to_pixmap,

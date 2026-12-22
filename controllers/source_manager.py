@@ -25,8 +25,8 @@ from PyQt6.QtWidgets import (
 
 from core.algorithms import get_fusion, get_fusion_or_none
 from locales import trans
-from utils import show_message_box, show_warning_box
-from utils.file_dialogs import FileDialog
+from ui.ui_utils import show_message_box, show_warning_box
+from ui.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)
@@ -66,9 +66,9 @@ def open_frames_filters(label: str, formats) -> list:
 
 
 _LAZY_IMPORTS = {
-    'StackLoadWorker': ('core.workers', 'StackLoadWorker'),
+    'StackLoadWorker': ('ui.workers', 'StackLoadWorker'),
     'DownsampleDialog': ('dialogs', 'DownsampleDialog'),
-    'block_signals': ('utils.frame_pixels', 'block_signals'), 'window_unavailable': ('utils.frame_pixels', 'window_unavailable'),
+    'block_signals': ('ui.frame_pixels', 'block_signals'), 'window_unavailable': ('ui.frame_pixels', 'window_unavailable'),
     'MESSAGE_BOX_STYLE': ('ui.styles', 'MESSAGE_BOX_STYLE'),
 }
 
@@ -198,7 +198,7 @@ def _confirm_dialog(
     no_button=QMessageBox.StandardButton.Cancel, yes_text: str | None = None,
     no_text: str | None = None, default_cancel: bool = False, apply_style: bool = False,
 ) -> bool:
-    from utils.ui_utils import style_message_box
+    from ui.ui_utils import style_message_box
 
     box = QMessageBox(window)
     box.setIcon(QMessageBox.Icon.Warning)
@@ -1212,7 +1212,7 @@ class SourceManager(QObject):
         filtered = drop_companion_jpeg_paths(list(paths)) if paths else []
         if not filtered or not all(is_raw_source(path) for path in filtered):
             return False
-        from utils.ui_utils import style_message_box
+        from ui.ui_utils import style_message_box
         box = QMessageBox(self.window)
         box.setWindowTitle(trans.t("raw_import_mode_title"))
         box.setText(trans.t("raw_import_mode_prompt"))
@@ -1336,7 +1336,7 @@ class SourceManager(QObject):
         tiffs = [p for p in paths if os.path.splitext(p)[1].lower() in OME_TIFF_SUFFIXES]
         if not tiffs:
             return False
-        from utils.frame_pixels import run_pixel_worker
+        from ui.frame_pixels import run_pixel_worker
         ome_paths = run_pixel_worker(self.window, trans.t("batch_ome_reading"), lambda: [
             p for p in tiffs if os.path.splitext(p)[0].lower().endswith(".ome") or is_ome_tiff(p)
         ])
@@ -1450,7 +1450,7 @@ class SourceManager(QObject):
         if not (urls := event.mimeData().urls()):
             return
         paths = [u.toLocalFile() for u in urls]
-        from core.app import dispatch_project_open
+        from ui.app import dispatch_project_open
         if dispatch_project_open(self.window, paths):
             event.acceptProposedAction()
             return
@@ -1902,7 +1902,7 @@ class SourceManager(QObject):
     def open_source_in_folder(self, row: int) -> bool:
         if not (reveal_target := self._reveal_target_for_path(self._source_file_path_for_row(row))):
             return False
-        from utils.file_manager import select_in_file_manager
+        from ui.file_manager import select_in_file_manager
         select_in_file_manager(reveal_target, parent=self.window, on_finished=lambda _ok: None)
         return True
 

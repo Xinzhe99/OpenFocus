@@ -134,7 +134,7 @@ if __name__ == "__main__":
         from core.cli import run_cli
         sys.exit(run_cli(_argv))
 
-    from core.app import OpenFocusApplication
+    from ui.app import OpenFocusApplication
     from ui.app_bootstrap import acquire_single_instance
     app = OpenFocusApplication(sys.argv)
     _single_server, _instance_lock = acquire_single_instance(
@@ -192,17 +192,18 @@ from ui.workspace_appearance import (
     apply_application_appearance as _apply_application_appearance,
     apply_font_family as _apply_font_family,  # noqa: F401
 )
-from utils import (
-    get_default_font, resource_path,
-    show_error_box, show_message_box, show_warning_box, style_message_box, recovery,  # noqa: F401
+from ui.qt_runtime import install_qt_bridges
+install_qt_bridges()
+from ui.ui_utils import (  # noqa: E402, F401
+    ask_confirmation, show_error_box, show_message_box, show_warning_box, style_message_box,
 )
+from utils import get_default_font, recovery, resource_path  # noqa: E402, F401
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, validate_sharpen_strength
 from utils.settings_store import (
     bind_magnifier_settings, bind_wipe_divider_settings, get_saved_language,
     get_settings, load_drag_export_format, load_window_settings, restore_window_layout,
     save_window_layout, save_window_settings,  # noqa: F401
 )
-from utils.ui_utils import ask_confirmation  # noqa: F401
 
 if TYPE_CHECKING:
     from controllers.batch_manager import BatchManager
@@ -233,7 +234,7 @@ def _resolve_lazy(name: str):
 
 def _get_roi_alignment_worker():
     if (worker_cls := globals().get('ROIAlignmentWorker')) is None:
-        from core.workers import ROIAlignmentWorker as worker_cls
+        from ui.workers import ROIAlignmentWorker as worker_cls
         globals()['ROIAlignmentWorker'] = worker_cls
     return worker_cls
 
@@ -399,7 +400,7 @@ def _lazy_fn(module_name: str, attr: str):
         return fn(*args, **kwargs)
     return _call
 
-cv2_to_pixmap = _lazy_fn('utils.image_utils', 'cv2_to_pixmap')
+cv2_to_pixmap = _lazy_fn('ui.qt_image_utils', 'cv2_to_pixmap')
 record_feature_event = _lazy_fn('utils.feature_telemetry', 'record_feature_event')
 configure_storage_directory = _lazy_fn('core.frame_storage', 'configure_storage_directory')
 
@@ -505,7 +506,7 @@ class OpenFocus(
         self.render_manager = _resolve_lazy('RenderManager')(self)
         self.render_manager.signals.render_finished.connect(
             lambda produced: self._focus_canvas_for_state(result=True) if produced else None)
-        from core.render_queue import RenderQueueManager
+        from ui.render_queue_manager import RenderQueueManager
         from controllers.render_queue_store import RenderQueueStore
         from utils.app_paths import user_data_dir
         self.render_queue = RenderQueueManager(
@@ -519,7 +520,7 @@ class OpenFocus(
         self.output_manager, self.source_manager = _resolve_lazy('OutputManager')(self), _resolve_lazy('SourceManager')(self)
         self.label_manager, self.export_manager = _resolve_lazy('LabelManager')(self), _resolve_lazy('ExportManager')(self)
         self.transform_manager = _resolve_lazy('TransformManager')(self)
-        from utils.usage_analytics import UsageAnalytics
+        from ui.usage_analytics import UsageAnalytics
         self.usage_analytics = UsageAnalytics(self)
         analytics_ref = weakref.ref(self.usage_analytics)
         QTimer.singleShot(1500, lambda: (a := analytics_ref()) is not None and not sip.isdeleted(a) and a.start())
@@ -567,7 +568,7 @@ class OpenFocus(
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
         self._enable_dark_title_bar(dark=self.ui_theme != "light")
-        from core.display_profiles import watch_display_profile
+        from ui.display_profiles import watch_display_profile
         watch_display_profile(self, self._screen_profile_changed)
         if self._right_splitter_restored is not None:
             self.right_panel_components.fit_configuration(restored=self._right_splitter_restored)

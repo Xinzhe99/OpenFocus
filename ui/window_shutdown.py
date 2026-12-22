@@ -5,7 +5,7 @@ from PyQt6 import sip
 from PyQt6.QtCore import QTimer
 from PyQt6.QtWidgets import QApplication, QMessageBox, QWidget
 
-from core.app import OpenFocusApplication
+from ui.app import OpenFocusApplication
 from locales import trans
 from ui._main_hooks import (
     ask_choice_box,

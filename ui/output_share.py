@@ -105,7 +105,7 @@ def copy_export_paths(paths):
 def report_export_saved(window, paths, *, reveal_path=None, elapsed_ms=None, auto_copy=False,
                         title=None, text='', detail='', icon=QMessageBox.Icon.Information, timeout=8000):
     """Show completion from published paths, with the destination as a reveal target."""
-    from utils.frame_pixels import window_unavailable
+    from ui.frame_pixels import window_unavailable
     if window_unavailable(window) or not (paths := tuple(os.path.abspath(p) for p in paths)):
         return
     target = os.path.abspath(reveal_path) if reveal_path else paths[0]
@@ -134,7 +134,7 @@ def report_export_saved(window, paths, *, reveal_path=None, elapsed_ms=None, aut
         show_export(message, target, paths, timeout) if callable(show_export) else show_status_path_message(window, message, target, timeout)
         return
 
-    from utils.ui_utils import style_message_box
+    from ui.ui_utils import style_message_box
     box = QMessageBox(window)
     box.setWindowTitle(title)
     box.setTextFormat(Qt.TextFormat.PlainText)
@@ -154,7 +154,7 @@ def report_export_saved(window, paths, *, reveal_path=None, elapsed_ms=None, aut
         copied = copy_export_paths(paths)
         window.statusBar().showMessage(trans.t('export_path_copied' if copied else 'msg_share_clipboard_failed'), timeout)
     elif box.clickedButton() is open_btn:
-        from utils.file_manager import select_in_file_manager
+        from ui.file_manager import select_in_file_manager
         select_in_file_manager(target, parent=window, on_finished=lambda _ok: None)
 
 

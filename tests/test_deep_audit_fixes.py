@@ -65,7 +65,7 @@ def test_apply_proxy_geometry_ops_guards_tuple_exposure_on_2d_proxy():
 
 
 def test_control_server_tracked_start_load_chains_caller_on_finished(qapp):
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
 
     called = []
 
@@ -100,7 +100,7 @@ def test_control_server_tracked_start_load_chains_caller_on_finished(qapp):
 def test_control_server_stack_load_rejects_invalid_scale(qapp, bad_scale):
     import uuid
     from core.control.protocol import ControlError
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
 
     window = SimpleNamespace(source_manager=SimpleNamespace(_load_worker=None))
     server = ControlServer(window, socket_name=f"of-test-scale-{uuid.uuid4().hex[:8]}")

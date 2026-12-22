@@ -9,10 +9,10 @@ from PyQt6.QtGui import QImage, QMouseEvent, QPainter, QPixmap, QWheelEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPushButton, QSpinBox
 
-from core.compare_worker import PreviewWorker
+from ui.compare_worker import PreviewWorker
 from core.fusion_masks import mask_regions
 from core.source_frames import resolve_frame
-from core.workers import RenderWorker
+from ui.workers import RenderWorker
 from locales import trans
 from tests._support import wait_until
 from tests.test_control_channel import _destroy_main_window, _new_main_window

@@ -1084,7 +1084,8 @@ def test_usage_settings_are_drafts_until_ok(settings_window, tmp_path, initial, 
     from PyQt6.QtCore import QSettings, Qt
     from PyQt6.QtTest import QTest
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, SEED_KEY
+    from utils.usage_analytics import ENABLED_KEY, SEED_KEY
+    from ui.usage_analytics import UsageAnalytics
 
     store = QSettings(str(tmp_path / 'usage.ini'), QSettings.Format.IniFormat)
     if not initial:
@@ -1114,7 +1115,8 @@ def test_usage_ok_persists_without_consent_popup(settings_window, tmp_path, monk
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QMessageBox
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, SEED_KEY
+    from utils.usage_analytics import ENABLED_KEY, SEED_KEY
+    from ui.usage_analytics import UsageAnalytics
 
     store = QSettings(str(tmp_path / 'usage.ini'), QSettings.Format.IniFormat)
     store.setValue(ENABLED_KEY, initial)
@@ -1144,7 +1146,8 @@ def test_usage_ok_persists_without_consent_popup(settings_window, tmp_path, monk
 def test_failed_settings_apply_does_not_enable_reporting(settings_window, tmp_path):
     from PyQt6.QtCore import QSettings
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from utils.usage_analytics import UsageAnalytics, ENABLED_KEY, SEED_KEY
+    from utils.usage_analytics import ENABLED_KEY, SEED_KEY
+    from ui.usage_analytics import UsageAnalytics
 
     store = QSettings(str(tmp_path / 'usage.ini'), QSettings.Format.IniFormat)
     store.setValue(ENABLED_KEY, False)

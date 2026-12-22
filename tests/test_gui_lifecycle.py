@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import QApplication, QMainWindow, QMessageBox
 from tests.process_isolation import install_test_account, install_usage_sender
 install_test_account()
 sender, reporters, calls = install_usage_sender()
-from utils.usage_analytics import UsageAnalytics
+from ui.usage_analytics import UsageAnalytics
 from dialogs.account import AccountDialog
 from dialogs.welcome import WelcomeDialog
 import webbrowser
@@ -270,7 +270,7 @@ def test_close_does_not_wait_for_another_windows_account_job(qapp, tmp_path, mon
 def test_close_waits_for_control_converter_thumbnail(qapp, tmp_path, monkeypatch):
     from threading import Event
     from PIL import Image
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
     from dialogs import batch_converter
     from tests.test_control_channel import _destroy_main_window, _new_main_window, wait_until
 
@@ -354,7 +354,7 @@ def test_close_cancels_active_render_without_waiting_on_gui_thread(qapp, tmp_pat
 
 @pytest.mark.parametrize('worker_name', ['psd_worker', 'html_anim_worker'])
 def test_control_force_quit_cancels_export_before_marking_clean(qapp, tmp_path, monkeypatch, worker_name):
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
     from tests.test_control_channel import _destroy_main_window, _new_main_window, call, wait_until
     from utils import recovery
 
@@ -389,7 +389,7 @@ def test_zero_telemetry_shutdown_timeout_never_blocks_close(qapp, tmp_path, monk
     """GUI close must not wait out the default 2s telemetry flush join."""
     from PyQt6.QtCore import QSettings
 
-    from utils import usage_analytics
+    from ui import usage_analytics
 
     class BlockingTelemetry:
         def __init__(self):

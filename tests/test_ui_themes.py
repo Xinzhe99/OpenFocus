@@ -682,7 +682,7 @@ def test_secondary_dialog_text_tracks_global_font_during_theme_changes(qapp, the
     from PyQt6.QtGui import QColor, QPalette
     from PyQt6.QtWidgets import QDialog, QLabel
 
-    from core.render_queue import RenderQueueManager
+    from ui.render_queue_manager import RenderQueueManager
     from dialogs._community_layout import apply_community_theme, community_body
     from dialogs.live_preview import LivePreviewDialog
     from dialogs.raw_develop import RawDevelopDialog

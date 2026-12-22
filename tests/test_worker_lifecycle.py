@@ -8,8 +8,8 @@ import pytest
 pytest.importorskip("PyQt6")
 from PyQt6.QtCore import Qt
 
-from core.compare_worker import PreviewWorker
-from core.workers import RenderWorker
+from ui.compare_worker import PreviewWorker
+from ui.workers import RenderWorker
 from utils import align_cache
 
 
@@ -76,7 +76,7 @@ def test_render_reports_waiting_until_lease_and_never_prepares_after_cancel(monk
 def test_stack_load_waits_for_active_render_and_can_cancel(tmp_path, cancel_waiter):
     from core.image_loader import ImageStackLoader
     from core.resource_policy import heavy_job
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
     from utils.image_utils import imwrite_auto
 
     source = tmp_path / "frame.png"
@@ -115,7 +115,7 @@ def test_stack_load_waits_for_active_render_and_can_cancel(tmp_path, cancel_wait
 @pytest.mark.parametrize("cancel_waiter", [False, True])
 def test_batch_import_waits_for_active_render_and_can_cancel(tmp_path, mode, cancel_waiter):
     from core.resource_policy import heavy_job
-    from core.workers import BatchImportWorker
+    from ui.workers import BatchImportWorker
     from utils.image_utils import imwrite_auto
 
     assert imwrite_auto(str(tmp_path / 'frame.png'), _frames()[0])
@@ -397,7 +397,7 @@ def test_split_batch_exports_each_stacks_camera_and_calibration(tmp_path, calibr
     import tifffile
     from PIL import Image
     from core.image_loader import ImageStackLoader
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
     from utils.scalebar import burn
 
     source = tmp_path / 'split'
@@ -439,7 +439,7 @@ def test_split_batch_exports_each_stacks_camera_and_calibration(tmp_path, calibr
 @pytest.mark.parametrize('calibrations', [(0.5, 0.5, 0.5), (0.5, 2.0, 0.5), (0.5, None, 0.5)])
 def test_grouped_batch_only_draws_a_shared_physical_calibration(tmp_path, calibrations):
     import tifffile
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
     from utils.scalebar import burn
 
     source = tmp_path / 'grouped'

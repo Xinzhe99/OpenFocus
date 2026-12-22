@@ -1,4 +1,5 @@
 """Opt-in performance profile: semantics, bounds, fusion, render, and classical CLI profiling."""
+from ui.workers import render_process as _ui_rp
 from collections import OrderedDict
 import json
 import os
@@ -62,7 +63,7 @@ def _tiled_fuse(algorithm: str, profile, *, threads: int = 1, **kwargs):
 
 
 def _render_worker(frames, **options):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     return RenderWorker(
         frames, algorithm="stackmffv3", use_gpu=False, thread_count=1, exposure_match=False,
         tile_enabled=True, tile_block_size=64, tile_overlap=16, tile_threshold=32, **options,
@@ -523,7 +524,7 @@ def test_cancelled_and_failed_render_worker_reports(monkeypatch):
 def test_spawned_render_relays_report_and_crashed_child_drops_it(qapp, scratch, monkeypatch):
     pytest.importorskip("PyQt6")
     from core import render_process
-    worker = render_process.RenderProcessWorker(
+    worker = _ui_rp.RenderProcessWorker(
         _stack(), algorithm="stackmffv3", use_gpu=False, thread_count=1, exposure_match=False,
         tile_enabled=True, tile_block_size=64, tile_overlap=16, tile_threshold=32, profile_performance=True,
     )
@@ -538,7 +539,7 @@ def test_spawned_render_relays_report_and_crashed_child_drops_it(qapp, scratch, 
     assert report["tiling"]["count"] == len(_ai_effective_tiling(3, 64, 150, 110, 16, 1)[2])
 
     monkeypatch.setattr(render_process, "_render_child", _crash_child)
-    crashed = render_process.RenderProcessWorker(
+    crashed = _ui_rp.RenderProcessWorker(
         _stack(), algorithm="stackmffv3", use_gpu=False, thread_count=1, profile_performance=True,
     )
     crash_errors = []

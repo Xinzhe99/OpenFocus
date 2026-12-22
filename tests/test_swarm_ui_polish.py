@@ -236,7 +236,7 @@ def test_styled_confirmation_order_and_safe_default(qapp, positive, negative):
     from PyQt6.QtWidgets import QMessageBox
     from tests._support import wait_until
     from ui.styles import tokens
-    from utils.ui_utils import style_message_box
+    from ui.ui_utils import style_message_box
 
     yes = getattr(QMessageBox.StandardButton, positive)
     cancel = getattr(QMessageBox.StandardButton, negative)

@@ -25,7 +25,7 @@ from PyQt6.QtWidgets import (
 from controllers.output_manager import ALIGNED_DIR_ROLE, OUTPUT_RECORD_ROLE, OutputManager, OutputRecord
 from locales import trans
 from ui import styles as ui_styles
-from utils.frame_pixels import PixelProgress, _PixelProgress, run_pixel_worker
+from ui.frame_pixels import PixelProgress, _PixelProgress, run_pixel_worker
 from widgets.output_list import OutputListWidget
 
 
@@ -86,7 +86,7 @@ def test_pixel_progress_cancel_sets_flag(qapp):
 
 def test_add_batch_outputs_and_export_records_collapse_into_single_worker_run(qapp, tmp_path, monkeypatch):
     import controllers.output_manager as output_mod
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     from utils import scalebar
 
     window = QMainWindow()
@@ -417,7 +417,7 @@ def test_file_list_uniform_item_sizes_and_updates_batching(qapp):
 def test_pixel_progress_cancel_disables_button_and_blocks_repeated_reject(qapp):
     from PyQt6 import sip
     from locales import trans
-    from utils.frame_pixels import _PixelProgress
+    from ui.frame_pixels import _PixelProgress
 
     dialog = _PixelProgress(None, "Exporting", cancellable=True)
     canceled_count = []
@@ -487,7 +487,7 @@ def _drag_event(source, urls):
 
 def test_main_window_ignores_drops_from_its_own_output_list(qapp, tmp_path, monkeypatch):
     from controllers.source_manager import SourceManager
-    import core.app as app_module
+    import ui.app as app_module
 
     result = tmp_path / "result.jpg"
     result.write_bytes(b"")

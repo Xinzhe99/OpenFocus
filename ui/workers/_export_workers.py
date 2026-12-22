@@ -1,3 +1,4 @@
+from ui.workers._base import _BaseWorker, pyqtSignal
 """GIF and video export workers for registered stacks."""
 
 import os
@@ -10,8 +11,8 @@ from utils.image_utils import to_display_uint8
 from utils.logging_setup import frame_details
 
 from core.workers import (
-    _BaseWorker, _burn_frame_annotations, _downscale_max_edge,
-    _raise_if_alpha_disallowed, pyqtSignal
+    _burn_frame_annotations, _downscale_max_edge,
+    _raise_if_alpha_disallowed
 )
 
 

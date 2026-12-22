@@ -24,7 +24,7 @@ from ui.status_bar import WorkspaceStatusBar
 from utils.export_paths import publish_unique
 from utils.image_utils import imwrite_auto
 from utils.label_model import Label
-from utils.output_share import (
+from ui.output_share import (
     clipboard_mime_matches,
     encode_jpeg_preview,
     file_urls_mime_data,
@@ -136,7 +136,7 @@ def test_file_urls_round_trip_on_qt_clipboard(tmp_path):
     paths = [tmp_path / "结果 一.png", tmp_path / "second image.png"]
     code = (
         "import sys\nfrom pathlib import Path\nfrom PyQt6.QtWidgets import QApplication\n"
-        "from utils.output_share import file_urls_mime_data, set_clipboard_payload\n"
+        "from ui.output_share import file_urls_mime_data, set_clipboard_payload\n"
         "app = QApplication([])\npaths = [Path(v) for v in sys.argv[1:]]\n"
         "assert set_clipboard_payload(file_urls_mime_data(paths))\n"
         "mime = app.clipboard().mimeData()\n"
@@ -451,7 +451,7 @@ def test_multipage_export_clipboard_modes(qapp, tmp_path, monkeypatch, mode):
 
 @pytest.mark.parametrize("fail_all", [False, True])
 def test_selected_export_feedback_uses_only_actual_publications(qapp, tmp_path, monkeypatch, fail_all):
-    from utils.ui_utils import show_error_box
+    from ui.ui_utils import show_error_box
 
     monkeypatch.setattr(output_module, "show_error_box", show_error_box)
     window = host(qapp)
@@ -489,7 +489,7 @@ def test_selected_export_feedback_uses_only_actual_publications(qapp, tmp_path, 
 
 def test_cancelled_stack_reports_only_published_frames(qapp, tmp_path, monkeypatch):
     from utils import export_paths
-    from utils.frame_pixels import PixelProgress
+    from ui.frame_pixels import PixelProgress
 
     window = host(qapp)
     bar = WorkspaceStatusBar(window)
@@ -521,7 +521,7 @@ def test_save_as_cancel_or_failure_does_not_change_clipboard(qapp, tmp_path, mon
 
 
 def test_saved_file_reuse_missing_and_aligned_folder_guards(qapp, tmp_path, monkeypatch):
-    from utils import output_share
+    from ui import output_share
     window = host(qapp)
     item, record = add_record(window, np.zeros((8, 8, 3), np.uint8), "result")
     path = tmp_path / "saved.png"
@@ -608,7 +608,7 @@ def test_reveal_persistent_temp_disappearing_and_failures(qapp, tmp_path, monkey
 
 
 def test_linux_selection_falls_back_only_when_selection_fails(qapp, tmp_path):
-    from utils.file_manager import _LinuxReveal
+    from ui.file_manager import _LinuxReveal
     path, parent = str(tmp_path / "结果 一.png"), QWidget()
     fallback, results = [], []
     opener = lambda directory: fallback.append(directory) or True

@@ -4,7 +4,7 @@ from collections import OrderedDict
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QMessageBox
 
-from core.display_profiles import display_profile_for
+from ui.display_profiles import display_profile_for
 from locales import trans
 from ui._main_hooks import cv2_to_pixmap, resolve_lazy, show_message_box, wire_region_worker
 
@@ -84,7 +84,8 @@ class SourcePreviewMixin:
                     profiles = self.image_icc_profiles
                     profile = profiles[index] if self.linear_dng_metadata is None and index < len(profiles) else b""
                     image = convert_bgr_for_display(image, profile, display_profile_for(self))
-                self.stack_images[index] = self.image_loader.create_pixmaps([image], max_size=(1024, 1024))[0]
+                from ui.qt_image_utils import create_pixmaps
+                self.stack_images[index] = create_pixmaps([image], max_size=(1024, 1024))[0]
             if self.stack_images[index] is not None:
                 if index in lru:
                     lru.remove(index)
@@ -97,7 +98,7 @@ class SourcePreviewMixin:
 
     def _start_source_previews(self, selected_index=None):
         from core.source_frames import preview_ready
-        from core.source_previews import SourcePreviewWorker
+        from ui.source_preview_workers import SourcePreviewWorker
         revision = getattr(self, "source_revision", 0)
         workers = self.__dict__.setdefault("_source_preview_workers", {})
         if selected_index is not None and selected_index in self.excluded_frames:
@@ -212,7 +213,7 @@ class SourcePreviewMixin:
         index = key[2]
         if not 0 <= index < len(self.raw_images) or id(self.raw_images[index]) != key[1]:
             return
-        from core.source_previews import SourceRegionWorker
+        from ui.source_preview_workers import SourceRegionWorker
         from utils import scalebar, watermark
         frame = self.raw_images[index]
         lin_meta = getattr(frame, "linear_metadata", None) or self.linear_dng_metadata

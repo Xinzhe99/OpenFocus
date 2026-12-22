@@ -23,20 +23,19 @@ from controllers._manager_common import (
 )
 from controllers.export_manager import _elapsed_ms, _window_unavailable, get_imwrite_params, image_write_error_text
 from core.algorithms import CROP_ONLY_ALIGNMENT, get_fusion, get_registration
-from core.display_profiles import display_profile_for
+from ui.display_profiles import display_profile_for
 from locales import trans
 from ui.progress import show_waiting
-from utils import settings_store, show_error_box, show_message_box, show_success_box, show_warning_box  # noqa: F401
+from utils import settings_store
+from ui.ui_utils import show_error_box, show_message_box, show_warning_box
 from utils.export_paths import unique_path
-from utils.file_dialogs import FileDialog
-from utils.file_manager import select_in_file_manager
-from utils.frame_pixels import PixelProgress, is_qobject_alive, preview_pixels as source_display_image, run_pixel_worker, safe_disconnect
-from utils.image_utils import (
-    _Deferred, ImageWriteError, composite_transparent_for_display, cv2_to_pixmap, imwrite_auto,
-    srgb_icc_profile, thumbnail_bgr, to_display_uint8,
-)
+from ui.file_dialogs import FileDialog
+from ui.file_manager import select_in_file_manager
+from ui.frame_pixels import PixelProgress, is_qobject_alive, preview_pixels as source_display_image, run_pixel_worker, safe_disconnect
+from utils.image_utils import _Deferred, ImageWriteError, composite_transparent_for_display, imwrite_auto, srgb_icc_profile, thumbnail_bgr, to_display_uint8
+from ui.qt_image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
-from utils.output_share import (
+from ui.output_share import (
     encode_jpeg_preview, file_urls_mime_data, jpeg_mime_data, notify_saved_path,
     report_export_cancelled, report_export_saved, set_clipboard_payload,
 )
@@ -45,7 +44,7 @@ from utils.settings_store import (
     get_drag_export_format, get_last_dialog_dir, image_save_default, image_save_filter,
     remember_image_save, set_drag_export_format, set_last_dialog_dir,
 )
-from utils.ui_utils import style_message_box
+from ui.ui_utils import style_message_box
 
 # Heavy stacks (numpy, cv2, PIL, rawpy) resolve on first attribute use so `import main` stays light.
 cv2, np = _Deferred("cv2"), _Deferred("numpy")
@@ -924,7 +923,7 @@ class OutputManager:
                     valid_paths.append(path)
             except OSError: continue
         if not valid_paths: return 0
-        from utils.frame_pixels import PixelProgress, invoke_pixel_worker
+        from ui.frame_pixels import PixelProgress, invoke_pixel_worker
 
         progress = PixelProgress() if len(valid_paths) > 1 else None
 
@@ -1126,7 +1125,7 @@ class OutputManager:
         folder = FileDialog.getExistingDirectory(window, trans.t("action_save"), get_last_dialog_dir(), FileDialog.Option.ShowDirsOnly)
         if not folder or _window_unavailable(window):
             return False
-        from utils.frame_pixels import PixelProgress, invoke_pixel_worker
+        from ui.frame_pixels import PixelProgress, invoke_pixel_worker
 
         set_last_dialog_dir(folder)
         started, written, failed, prepared_images, aligned_entries = monotonic(), [], [], [], []
@@ -2138,7 +2137,7 @@ class OutputManager:
             else:
                 self.__dict__.setdefault("_registration_region_pending", {})[request[0]] = (key, request)
             return
-        from core.source_previews import SourceRegionWorker
+        from ui.source_preview_workers import SourceRegionWorker
 
         if key[0] == "output":
             if (target_info := getattr(self, "_result_region_target", None)) is None:

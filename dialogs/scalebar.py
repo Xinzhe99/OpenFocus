@@ -17,8 +17,8 @@ from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils import scalebar
 from utils.design_tokens import SPACE
-from utils.frame_pixels import BoundedPreviewWorker
-from utils.image_utils import cv2_to_pixmap
+from ui.frame_pixels import BoundedPreviewWorker
+from ui.qt_image_utils import cv2_to_pixmap
 from utils.logging_setup import get_logger
 from widgets.annotation_editor import apply_buttons, editor_form, editor_page, InteractiveAnnotationPreview
 from widgets.preview_frame_slider import PreviewFrameSlider
@@ -552,7 +552,7 @@ class ScaleBarDialog(QDialog):
         image = self._preview_image(self.target_combo.currentData(), record)
         if image is None or id(image) != key[1]:
             return
-        from core.source_previews import SourceRegionWorker
+        from ui.source_preview_workers import SourceRegionWorker
         baked = bool(record is not None and getattr(record, "annotations_baked", False))
         cfg = self._draw_config() if self.enable_chk.isChecked() and not baked else None
         worker = self._region_worker = SourceRegionWorker(image, key, scale_cfg=cfg, metadata=self._preview_metadata(image), develop=not baked)

@@ -614,7 +614,7 @@ class _ToneDialog(_WorkerDialogMixin, QDialog):
             (trans.t("btn_ok"), self._apply, {"object_name": "primaryButton", "auto_default": False}),
         ))
         layout.addLayout(buttons)
-        from utils.ui_utils import size_dialog_to_content
+        from ui.ui_utils import size_dialog_to_content
         size_dialog_to_content(self, self.controls, preferred_width=1080)
         screen = self.screen() or QApplication.primaryScreen()
         if screen is not None:
@@ -896,7 +896,7 @@ class _AutoBackgroundDialog(_WorkerDialogMixin, QDialog):
         group.checkedButton().setFocus()
 
     def _fit_options(self):
-        from utils.ui_utils import size_dialog_to_content
+        from ui.ui_utils import size_dialog_to_content
         size_dialog_to_content(self, self.options_scroll, preferred_width=500)
 
     def _run(self):

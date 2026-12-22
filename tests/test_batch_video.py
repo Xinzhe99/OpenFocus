@@ -105,7 +105,7 @@ def test_batch_dialog_queues_videos_via_drop_and_path_input_and_rejects_images(q
 
 
 def test_batch_worker_processes_videos_and_mixed_folders(tmp_path, qapp):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     v1 = _make_video(tmp_path / 'clip_one.mp4', frames=4, seed=1)
     v2 = _make_video(tmp_path / 'clip_two.mp4', frames=4, seed=2)

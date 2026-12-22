@@ -1,4 +1,5 @@
 """Consumer-visible guarantees of crash-isolated rendering, ROI context ownership, and depth export."""
+from ui.workers import render_process as _ui_rp
 from contextlib import nullcontext
 from functools import partial
 import gc
@@ -27,7 +28,7 @@ from core.depth_products import export_rendered_depth
 from core.registration import RegistrationCancelled
 from core.render_context import RegistrationDetails, RegistrationDispatch, build_render_context
 from core.resource_policy import ProcessBudget, ResourceLimitError, ResourceSnapshot, require_memory
-from core.workers import ROIAlignmentWorker, RenderContextWorker, RenderWorker
+from ui.workers import ROIAlignmentWorker, RenderContextWorker, RenderWorker
 from locales import trans
 from tests._support import DummySignal, wait_until
 from utils import image_utils
@@ -207,7 +208,7 @@ def _setup_openfocus_caplog(caplog, monkeypatch):
 
 
 def test_isolated_render_reports_preparation_after_admission(qapp, monkeypatch):
-    worker = render_process.RenderProcessWorker([], algorithm="openfocus_a")
+    worker = _ui_rp.RenderProcessWorker([], algorithm="openfocus_a")
     stages = []
     worker.stage_signal.connect(stages.append)
 
@@ -259,7 +260,7 @@ def test_spawn_failure_reports_pending_dispatch_and_releases_worker(qapp, scratc
     with monkeypatch.context() as m:
         m.setattr(render_process.multiprocessing, "get_context",
                   lambda _m: SimpleNamespace(Event=real_ctx.Event, Pipe=real_ctx.Pipe, Process=lambda **_kw: BlockedProcess()))
-        w_sp = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False)
+        w_sp = _ui_rp.RenderProcessWorker([], algorithm=None, need_fusion=False)
         res_sp, err_sp = _start(w_sp)
         try:
             assert entered.wait(5)
@@ -285,7 +286,7 @@ def test_changed_render_source_reports_restart_before_spawn(qapp, tmp_path, monk
         m.setattr(render_process.trans, "current_lang", "en")
         m.setattr(render_process.multiprocessing, "get_context", lambda _m: pytest.fail("Spawn attempted with changed source code"))
         source_file.write_text("revision = 2\n", encoding="utf-8")
-        w_src = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False)
+        w_src = _ui_rp.RenderProcessWorker([], algorithm=None, need_fusion=False)
         e_src = []
         w_src.error_signal.connect(e_src.append)
         w_src.run()
@@ -297,7 +298,7 @@ def test_changed_render_source_reports_restart_before_spawn(qapp, tmp_path, monk
     (ResourceLimitError("render limit exceeded"), "resource_limit"),
 ])
 def test_render_process_classifies_parent_memory_failure(qapp, monkeypatch, exception, category):
-    worker = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False)
+    worker = _ui_rp.RenderProcessWorker([], algorithm=None, need_fusion=False)
     errors = []
     worker.error_signal.connect(errors.append)
 
@@ -432,7 +433,7 @@ def test_child_error_event_and_user_message(qapp, scratch, monkeypatch, target, 
     monkeypatch.setattr(render_process, "_render_child", target)
     monkeypatch.setattr(render_process, "log_action", lambda ev, **fields:
                         events.append((ev, fields)) if ev == "render_child_error" else None)
-    worker = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False)
+    worker = _ui_rp.RenderProcessWorker([], algorithm=None, need_fusion=False)
     results, errors = _start(worker)
     _wait(worker, qapp)
     assert not results and errors == [expected_error]
@@ -443,14 +444,14 @@ def test_child_error_event_and_user_message(qapp, scratch, monkeypatch, target, 
 def test_worker_error_reports_original_stack_through_ipc(qapp, scratch, monkeypatch, caplog):
     _setup_openfocus_caplog(caplog, monkeypatch)
     monkeypatch.setattr(render_process, "_render_child", _runtime_error_child)
-    worker = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False)
+    worker = _ui_rp.RenderProcessWorker([], algorithm=None, need_fusion=False)
     results, errors = _start(worker)
     _wait(worker, qapp)
     assert not results and errors == ["fixture private detail synthetic/source.tif"]
     fields = _child_evidence(caplog)
     assert (fields["error_category"], fields["error_origin"], fields["render_stage"], fields["error"]["kind"]) == (
         "runtime", "child_worker", "prepare", "RuntimeError")
-    assert [(f["file"], f["function"]) for f in fields["error"]["stack"]] == [("workers.py", "run"), ("workers.py", "_run_admitted")]
+    assert [(f["file"], f["function"]) for f in fields["error"]["stack"]] == [("_render_runner.py", "run"), ("_render_runner.py", "_run_admitted")]
     assert all(type(line) is int and line > 0 for line in fields["error"]["stack_lines"])
     assert "synthetic/source.tif" not in json.dumps(fields)
 
@@ -458,7 +459,7 @@ def test_worker_error_reports_original_stack_through_ipc(qapp, scratch, monkeypa
 def test_ecc_rejection_reports_qualified_kind_message_cause_and_stack(qapp, scratch, monkeypatch, caplog):
     _setup_openfocus_caplog(caplog, monkeypatch)
     monkeypatch.setattr(render_process, "_render_child", _ecc_rejection_child)
-    worker = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False, alignment="ecc")
+    worker = _ui_rp.RenderProcessWorker([], algorithm=None, need_fusion=False, alignment="ecc")
     results, errors = _start(worker)
     _wait(worker, qapp)
     assert not results and errors == ["ECC alignment failed at frame 12: ECC failed to converge"]
@@ -470,9 +471,9 @@ def test_ecc_rejection_reports_qualified_kind_message_cause_and_stack(qapp, scra
     assert "message" not in error
     assert error["cause"] == {"kind": "cv2.error", "code": cv2.Error.StsNoConv}
     assert [(f["file"], f["function"]) for f in error["stack"]] == [
-        ("workers.py", "run"), ("workers.py", "_run_admitted"), ("workers.py", "_run_admitted_body"),
-        ("workers.py", "_prepare_render_sources"), ("workers.py", "_execute_alignment_with_report"),
-        ("workers.py", "_run_registration")]
+        ("_render_runner.py", "run"), ("_render_runner.py", "_run_admitted"), ("_render_runner.py", "_run_admitted_body"),
+        ("_render_runner.py", "_prepare_render_sources"), ("_render_runner.py", "_execute_alignment_with_report"),
+        ("_render_runner.py", "_run_registration")]
 
 
 def test_safe_exception_bounds_names_messages_and_causes():
@@ -543,7 +544,7 @@ def test_child_diagnostics_distinguish_request_decode_from_result_encode(qapp, s
     fingerprints, lines = [], []
     for operation in ("decode", "encode"):
         monkeypatch.setattr(render_process, "_render_child", partial(_transport_failure_child, operation=operation))
-        w = render_process.RenderProcessWorker([np.zeros((8, 8, 3), dtype=np.uint8)], algorithm=None,
+        w = _ui_rp.RenderProcessWorker([np.zeros((8, 8, 3), dtype=np.uint8)], algorithm=None,
                                                need_fusion=False, thread_count=1, use_gpu=False)
         res, err = _start(w)
         _wait(w, qapp)
@@ -568,7 +569,7 @@ def test_invalidated_mapped_result_is_discarded_before_acceptance(qapp, scratch,
         monkeypatch.setenv("OPENFOCUS_DISABLE_PERSISTENT_RENDER_WORKER", "1")
     image = np.arange(48 * 64 * 3, dtype=np.uint16).reshape(48, 64, 3)
     options = dict(algorithm="openfocus_a", thread_count=1, use_gpu=False, tile_enabled=False, exposure_match=False)
-    stale = render_process.RenderProcessWorker([image, image], **options)
+    stale = _ui_rp.RenderProcessWorker([image, image], **options)
     current = Event()
     current.set()
     stale.disk_cache = {"is_current": current.is_set}
@@ -591,7 +592,7 @@ def test_invalidated_mapped_result_is_discarded_before_acceptance(qapp, scratch,
         _wait(stale, qapp)
         assert not results and len(errors) == 1 and errors[0].startswith("CANCELLED:")
         assert pending_files and all(not p.exists() for p in pending_files) and not adopted
-        fresh = render_process.RenderProcessWorker([image, image], **options)
+        fresh = _ui_rp.RenderProcessWorker([image, image], **options)
         r2, e2 = _start(fresh)
         _wait(fresh, qapp)
         assert len(r2) == 1 and not e2
@@ -608,7 +609,7 @@ def test_spawn_revision_mismatch_relays_restart(qapp, scratch, monkeypatch, targ
     monkeypatch.setattr(render_process, "_LOADED_SOURCE_REVISION", render_process._render_source_revision())
     monkeypatch.setattr(render_process, "_render_child", target)
     monkeypatch.setattr(render_process.trans, "current_lang", "en")
-    worker = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False)
+    worker = _ui_rp.RenderProcessWorker([], algorithm=None, need_fusion=False)
     worker.live_preview_requested = live_preview
     results, errors = _start(worker)
     _wait(worker, qapp)
@@ -635,7 +636,7 @@ def test_failed_render_preserves_parent_cache_and_cleans_child_scratch(
     frames = _sources(tmp_path)
     with monkeypatch.context() as m:
         m.setattr(render_process, "_render_child", target)
-        worker = render_process.RenderProcessWorker(
+        worker = _ui_rp.RenderProcessWorker(
             frames, algorithm="guided_filter", thread_count=1, use_gpu=False, tile_enabled=False,
             exposure_match=False, prepared_cache=parent_cache, retain_preparation=True,
             sharpen_output=(target is _sharpen_failure_child), sharpen_strength=175,
@@ -664,7 +665,7 @@ def test_failed_render_preserves_parent_cache_and_cleans_child_scratch(
     gc.collect()
     assert not parent_path.exists()
 
-    retry = render_process.RenderProcessWorker(frames, algorithm="guided_filter", thread_count=1, use_gpu=False,
+    retry = _ui_rp.RenderProcessWorker(frames, algorithm="guided_filter", thread_count=1, use_gpu=False,
                                                tile_enabled=False, exposure_match=False)
     retried, retry_errors = _start(retry)
     _wait(retry, qapp)
@@ -673,7 +674,7 @@ def test_failed_render_preserves_parent_cache_and_cleans_child_scratch(
 
 def test_successful_render_adopts_prepared_cache(qapp, tmp_path, scratch, monkeypatch):
     monkeypatch.setattr(render_process, "_render_child", _successful_cache_child)
-    worker = render_process.RenderProcessWorker(
+    worker = _ui_rp.RenderProcessWorker(
         _sources(tmp_path), algorithm="guided_filter", thread_count=1, use_gpu=False,
         tile_enabled=False, exposure_match=False, retain_preparation=True,
     )
@@ -781,7 +782,7 @@ def test_tooltips_empty_array_transport_and_defect_coordinates(qapp, tmp_path, s
 
     monkeypatch.setattr(trans, "current_lang", "en")
     parameters = {"kernel_size": 9}
-    worker = render_process.RenderProcessWorker(
+    worker = _ui_rp.RenderProcessWorker(
         _sources(tmp_path), algorithm="guided_filter", fusion_parameters=parameters,
         tile_enabled=True, tile_threshold=32, tile_block_size=100, tile_overlap=64, thread_count=1, use_gpu=False)
     results, errors = _start(worker)
@@ -833,7 +834,7 @@ def test_tooltips_empty_array_transport_and_defect_coordinates(qapp, tmp_path, s
             assert not err and len(al) == 1
             d_frames = al[0][0]
             opts = {"roi_rect": QRectF(8, 8, 48, 40), "roi_preprocessed": True, "roi_defect_repair": prep.defect_repair}
-        dw = render_process.RenderProcessWorker(d_frames, algorithm="openfocus_b", auto_defect_repair=True,
+        dw = _ui_rp.RenderProcessWorker(d_frames, algorithm="openfocus_b", auto_defect_repair=True,
                                                 thread_count=1, use_gpu=False, **opts)
         dres, derr = _start(dw)
         _wait(dw, qapp)
@@ -915,7 +916,7 @@ def test_spawned_render_preserves_uint16_and_lazy_alignment(qapp, tmp_path, scra
     reference.error_signal.connect(baseline_errors.append)
     reference.run()
     assert not baseline_errors
-    worker = render_process.RenderProcessWorker(frames, **options)
+    worker = _ui_rp.RenderProcessWorker(frames, **options)
     results, errors = _start(worker)
     _wait(worker, qapp)
     assert not errors and worker.child_pid is not None and worker.child_pid != os.getpid()
@@ -953,7 +954,7 @@ def test_native_child_failure_keeps_application_alive_and_allows_retry(qapp, tmp
     frames = _sources(tmp_path)
     with monkeypatch.context() as m:
         m.setattr(render_process, "_render_child", target)
-        worker = render_process.RenderProcessWorker(frames, algorithm="openfocus_a", thread_count=1, use_gpu=False)
+        worker = _ui_rp.RenderProcessWorker(frames, algorithm="openfocus_a", thread_count=1, use_gpu=False)
         results, errors = _start(worker)
         _wait(worker, qapp)
     assert not results and len(errors) == 1
@@ -965,7 +966,7 @@ def test_native_child_failure_keeps_application_alive_and_allows_retry(qapp, tmp
     else:
         assert fields["render_stage"] == "prepare" and fields["exit_code"] != 0
     assert qapp is not None and not qapp.closingDown() and not list(scratch.glob("openfocus-frame-*"))
-    retry = render_process.RenderProcessWorker(frames, algorithm="openfocus_a", tile_enabled=False, thread_count=1,
+    retry = _ui_rp.RenderProcessWorker(frames, algorithm="openfocus_a", tile_enabled=False, thread_count=1,
                                                use_gpu=False, exposure_match=False)
     r2, e2 = _start(retry)
     _wait(retry, qapp)
@@ -976,7 +977,7 @@ def test_child_exit_without_terminal_packet_still_reports_failure(qapp, scratch,
     _setup_openfocus_caplog(caplog, monkeypatch)
     with monkeypatch.context() as m:
         m.setattr(render_process, "_render_child", _silent_child)
-        w_sil = render_process.RenderProcessWorker([], algorithm=None, need_fusion=False)
+        w_sil = _ui_rp.RenderProcessWorker([], algorithm=None, need_fusion=False)
         res, err = _start(w_sil)
         _wait(w_sil, qapp)
         assert not res and len(err) == 1
@@ -987,7 +988,7 @@ def test_child_exit_without_terminal_packet_still_reports_failure(qapp, scratch,
 def test_cancel_during_child_startup_publishes_no_result(qapp, tmp_path, scratch, monkeypatch, caplog):
     _setup_openfocus_caplog(caplog, monkeypatch)
     frames = _sources(tmp_path)
-    w_can = render_process.RenderProcessWorker(frames, algorithm="openfocus_a", thread_count=1, use_gpu=False)
+    w_can = _ui_rp.RenderProcessWorker(frames, algorithm="openfocus_a", thread_count=1, use_gpu=False)
     res_c, err_c = _start(w_can)
     timer = QTimer()
     timer.timeout.connect(lambda: (setattr(w_can, "is_cancelled", True), timer.stop()) if w_can.child_pid is not None else None)
@@ -1003,7 +1004,7 @@ def test_changed_source_is_reported_without_publishing_stale_pixels(qapp, tmp_pa
     frames = _sources(tmp_path)
     path = frames[0].path
     assert image_utils.imwrite_auto(path, np.full((48, 64, 3), 1777, dtype=np.uint16))
-    worker = render_process.RenderProcessWorker(
+    worker = _ui_rp.RenderProcessWorker(
         frames, algorithm="openfocus_a", tile_enabled=False, thread_count=1, use_gpu=False)
     results, errors = _start(worker)
     _wait(worker, qapp)
@@ -1026,7 +1027,7 @@ def test_registered_extension_and_composite_alignment_execute_in_child(qapp, scr
         algorithms.register_registration(algorithms.RegistrationAlgorithm(
             "isolated_composite", "test_composite", "Composite", steps=("isolated_shift", "isolated_double")))
         imgs = [np.full((16, 20, 3), v, np.uint8) for v in (20, 100)]
-        w_ext = render_process.RenderProcessWorker(
+        w_ext = _ui_rp.RenderProcessWorker(
             imgs, algorithm="isolated_extension", alignment="isolated_composite", registration_parameters={"delta": 7},
             fusion_parameters={"fraction": .25, "direction": "reverse"}, roi_rect=QRect(4, 3, 5, 6),
             thread_count=1, use_gpu=False, tile_enabled=False, exposure_match=False)
@@ -1063,7 +1064,7 @@ def test_heap_input_snapshot_survives_parent_staging_release(qapp, scratch, monk
 
     monkeypatch.setattr(frame_transport.FrameEncoder, "encode", record_encode)
     monkeypatch.setattr(frame_transport, "_shm_decode", lambda tok: (published.append(tok[0]), decode_shared(tok))[1])
-    worker = render_process.RenderProcessWorker([source, source], algorithm="openfocus_a",
+    worker = _ui_rp.RenderProcessWorker([source, source], algorithm="openfocus_a",
                                                 thread_count=1, use_gpu=False, tile_enabled=False, exposure_match=False)
     results, errors = _start(worker)
     _wait(worker, qapp)
@@ -1088,14 +1089,14 @@ def test_nonstreaming_reuse_preserves_provenance_and_releases_history(qapp, tmp_
         "retention_extension", "test_extension", "Extension", "Extension", "tests.test_algorithms:Extension.blend"))
     frames = _sources(tmp_path)
     options = dict(alignment="openfocus", thread_count=1, tile_enabled=False, use_gpu=False, sort_mode="off", exposure_match=False)
-    first = render_process.RenderProcessWorker(frames, algorithm="openfocus_a", **options)
+    first = _ui_rp.RenderProcessWorker(frames, algorithm="openfocus_a", **options)
     initial, errors = _start(first)
     _wait(first, qapp)
     assert not errors and len(initial) == 1
     aligned = initial[0][0]
     assert all(isinstance(f, source_frames.RetainedFrame) for f in aligned)
     paths = [Path(storage.describe_frame(f.pixels)["path"]) for f in aligned]
-    cls = render_process.RenderProcessWorker if isolated else RenderWorker
+    cls = _ui_rp.RenderProcessWorker if isolated else RenderWorker
     second = cls(frames, aligned_images=aligned, is_images_aligned=True,
                  last_alignment_options=(first.alignment, first.registration_parameters, first._reverse_registration),
                  algorithm="retention_extension", **options)
@@ -1190,7 +1191,7 @@ def test_nonstreaming_mixed_positions_and_readonly_focus_map(qapp, tmp_path, scr
     shape = (32, 39)
     sharp = (np.indices(shape).sum(axis=0) % 2 * 240 + 8).astype(np.uint8)
     flat = np.full(shape, 128, np.uint8)
-    fw = render_process.RenderProcessWorker([sharp, flat], algorithm="openfocus_c", use_gpu=False,
+    fw = _ui_rp.RenderProcessWorker([sharp, flat], algorithm="openfocus_c", use_gpu=False,
                                             sort_mode="desc", fusion_parameters={"smoothing": 1}, thread_count=1, exposure_match=False)
     stages = []
     fw.stage_signal.connect(stages.append)
@@ -1211,14 +1212,14 @@ def test_persistent_render_worker_reuses_pid_recovers_crash_and_tracks_scratch(q
     opts = dict(algorithm="openfocus_b", use_gpu=False, sort_mode="off", thread_count=1, exposure_match=False)
     try:
         render_process.shutdown_persistent_worker()
-        first = render_process.RenderProcessWorker(frames, **opts)
+        first = _ui_rp.RenderProcessWorker(frames, **opts)
         first.live_preview_requested = True
         r1, e1 = _start(first)
         _wait(first, qapp)
         assert len(r1) == 1 and not e1 and first.child_pid is not None
         pid1 = first.child_pid
 
-        second = render_process.RenderProcessWorker(frames, **opts)
+        second = _ui_rp.RenderProcessWorker(frames, **opts)
         second.live_preview_requested = True
         r2, e2 = _start(second)
         _wait(second, qapp)
@@ -1229,7 +1230,7 @@ def test_persistent_render_worker_reuses_pid_recovers_crash_and_tracks_scratch(q
         handle.process.kill()
         handle.process.join()
 
-        third = render_process.RenderProcessWorker(frames, **opts)
+        third = _ui_rp.RenderProcessWorker(frames, **opts)
         r3, e3 = _start(third)
         _wait(third, qapp)
         assert len(r3) == 1 and not e3 and third.child_pid is not None and third.child_pid != pid1
@@ -1238,7 +1239,7 @@ def test_persistent_render_worker_reuses_pid_recovers_crash_and_tracks_scratch(q
         other_scratch = tmp_path / "scratch_other"
         other_scratch.mkdir()
         monkeypatch.setattr(storage, "_storage_directory", str(other_scratch))
-        fourth = render_process.RenderProcessWorker(frames, **opts)
+        fourth = _ui_rp.RenderProcessWorker(frames, **opts)
         r4, e4 = _start(fourth)
         _wait(fourth, qapp)
         assert len(r4) == 1 and not e4 and fourth.child_pid is not None and fourth.child_pid != pid3
@@ -1254,11 +1255,11 @@ def test_render_retry_after_memory_rejection_starts_new_child(qapp, tmp_path, sc
         render_process.shutdown_persistent_worker()
         with monkeypatch.context() as limited:
             limited.setattr(render_process, "make_process_budget", lambda _s: ProcessBudget(1, 1))
-            failed = render_process.RenderProcessWorker(frames, **opts)
+            failed = _ui_rp.RenderProcessWorker(frames, **opts)
             rf, ef = _start(failed)
             _wait(failed, qapp)
         assert not rf and ef and failed.failure_category == "resource_limit"
-        retry = render_process.RenderProcessWorker(frames, **opts)
+        retry = _ui_rp.RenderProcessWorker(frames, **opts)
         rr, er = _start(retry)
         _wait(retry, qapp)
         assert len(rr) == 1 and not er and retry.child_pid != failed.child_pid
@@ -1384,7 +1385,7 @@ def test_persistent_render_v4_cuda_warm_tracks_child_idle_and_expires(tmp_path, 
     monkeypatch.setattr(render_process.FrameEncoder, "encode", lambda _s, _p: b"encoded")
     monkeypatch.setattr(render_process.FrameEncoder, "close", lambda _s, unlink=True: None)
     monkeypatch.setattr(render_process.FrameDecoder, "decode", lambda _s, _r: {"result": np.zeros((2, 2, 3), np.uint8)})
-    worker = render_process.RenderProcessWorker([], algorithm="stackmffv4", use_gpu=True, tile_block_size=None, need_fusion=True)
+    worker = _ui_rp.RenderProcessWorker([], algorithm="stackmffv4", use_gpu=True, tile_block_size=None, need_fusion=True)
     monkeypatch.setattr(worker, "_finalize_exchange_result", lambda _ex, _rev: ("ok", set()))
     render_process.shutdown_persistent_worker()
     handle.generation = render_process._PERSISTENT_GENERATION

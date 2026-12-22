@@ -70,7 +70,7 @@ def _answer_summary(qapp, *, restore, during=None):
 
 
 def test_checkpoint_buttons_round_trip_and_refresh(qapp, monkeypatch, tmp_path):
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     dlg, _ = _dialog(qapp)
     checkpoint = tmp_path / "edits.ofretouch"
@@ -100,7 +100,7 @@ def test_checkpoint_buttons_round_trip_and_refresh(qapp, monkeypatch, tmp_path):
 def test_archive_checkpoint_summary_uses_metadata_without_pixels(qapp, monkeypatch, tmp_path):
     from PyQt6.QtWidgets import QMessageBox
     from utils import retouch_checkpoint
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     original, _ = _dialog(qapp)
     path = tmp_path / "archive.ofretouch"
@@ -137,7 +137,7 @@ def test_archive_checkpoint_summary_uses_metadata_without_pixels(qapp, monkeypat
 @pytest.mark.parametrize("project_dirty", [False, True])
 def test_checkpoint_cancel_preserves_pixels_and_project_history(qapp, monkeypatch, tmp_path,
                                                                project_dirty):
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     dlg, _ = _dialog(qapp)
     path = tmp_path / "edits.ofretouch"
@@ -168,7 +168,7 @@ def test_checkpoint_cancel_preserves_pixels_and_project_history(qapp, monkeypatc
 def test_checkpoint_failure_keeps_current_edits(qapp, monkeypatch, tmp_path, corruption):
     import json
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     dlg, _ = _dialog(qapp)
     path = tmp_path / "edits.ofretouch"
@@ -210,7 +210,7 @@ def test_checkpoint_failure_keeps_current_edits(qapp, monkeypatch, tmp_path, cor
 def test_checkpoint_file_changes_preserve_unsaved_session(qapp, monkeypatch, tmp_path, archive, change):
     from PyQt6.QtWidgets import QMessageBox
     from utils import retouch_checkpoint
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     dlg, _ = _dialog(qapp)
     path = tmp_path / "selected.ofretouch"
@@ -264,7 +264,7 @@ def test_checkpoint_file_changes_preserve_unsaved_session(qapp, monkeypatch, tmp
 
 def test_checkpoint_refuses_input_and_hardlink(qapp, monkeypatch, tmp_path):
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     source = tmp_path / "input.png"
     source.write_bytes(b"original")
@@ -325,7 +325,7 @@ def test_checkpoint_translations_exist_for_each_locale():
 
 def test_checkpoint_replay_runs_off_gui_thread_and_cancels(qapp, monkeypatch, tmp_path):
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     dlg, _ = _dialog(qapp)
     checkpoint = tmp_path / "edit.ofretouch"
@@ -359,7 +359,7 @@ def test_checkpoint_replay_runs_off_gui_thread_and_cancels(qapp, monkeypatch, tm
 def test_checkpoint_shortcuts_respect_focus_stroke_preview_and_modal(qapp, monkeypatch, tmp_path):
     from PyQt6.QtCore import Qt
     from PyQt6.QtTest import QTest
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     dlg, _ = _dialog(qapp)
     path = tmp_path / "edits.ofretouch"
@@ -408,7 +408,7 @@ def test_checkpoint_shortcuts_respect_focus_stroke_preview_and_modal(qapp, monke
 
 def test_open_and_edits_do_not_scan_sources_and_changed_source_fails_save(qapp, monkeypatch, tmp_path):
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     from utils import retouch_checkpoint
 
     original = retouch_checkpoint.provenance
@@ -439,7 +439,7 @@ def test_open_and_edits_do_not_scan_sources_and_changed_source_fails_save(qapp, 
 
 def test_first_save_can_cancel_source_verification(qapp, monkeypatch, tmp_path):
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     from utils import retouch_checkpoint
 
     cancellation = _CheckpointCancellation("Retouch replay cancelled")
@@ -463,7 +463,7 @@ def test_first_save_can_cancel_source_verification(qapp, monkeypatch, tmp_path):
 
 def test_checkpoint_save_runs_off_gui_thread_and_cancels(qapp, monkeypatch, tmp_path):
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     dlg, _ = _dialog(qapp)
     checkpoint = tmp_path / "edit.ofretouch"
@@ -693,7 +693,7 @@ def test_missing_map_export_protects_every_source_before_generating_outputs(
         qapp, monkeypatch, tmp_path, alias_kind):
     from types import SimpleNamespace
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     import core.background_fill as background
 
     dlg, _ = _dialog(qapp)

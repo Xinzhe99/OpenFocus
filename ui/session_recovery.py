@@ -8,7 +8,7 @@ from PyQt6.QtWidgets import QMessageBox, QProgressBar
 from locales import trans
 from utils import recovery
 from utils.logging_setup import get_logger
-from utils.ui_utils import show_warning_box, style_message_box
+from ui.ui_utils import show_warning_box, style_message_box
 
 _log = get_logger(__name__)
 

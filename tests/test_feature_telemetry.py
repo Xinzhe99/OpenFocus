@@ -164,7 +164,8 @@ def test_usage_analytics_toggle_syncs_feature_telemetry(qapp, tmp_path, monkeypa
     monkeypatch.setattr(usage_analytics, "_send", lambda payload: False)
     settings = QSettings(str(tmp_path / "telemetry_toggle.ini"), QSettings.Format.IniFormat)
     settings.setValue(usage_analytics.ENABLED_KEY, True)
-    analytics = usage_analytics.UsageAnalytics(settings=settings, sender=lambda payload: False)
+    from ui.usage_analytics import UsageAnalytics
+    analytics = UsageAnalytics(settings=settings, sender=lambda payload: False)
     try:
         telemetry = ft.get_feature_telemetry()
         assert telemetry.is_enabled() is True
@@ -185,7 +186,7 @@ def test_usage_analytics_toggle_syncs_feature_telemetry(qapp, tmp_path, monkeypa
 
 def test_remote_gate_preserves_local_preferences_and_discards_pending_events(qapp, tmp_path, monkeypatch):
     from PyQt6.QtCore import QSettings
-    from utils.usage_analytics import UsageAnalytics
+    from ui.usage_analytics import UsageAnalytics
 
     sent: list[dict] = []
     monkeypatch.setattr(ft, "_send", lambda payload, **kwargs: sent.append(payload) or True)
@@ -557,7 +558,8 @@ def test_instrumentation_render_manager_fusion_align_roi_exposure_cancel_and_com
 def test_instrumentation_batch_watch_and_export(qapp, monkeypatch):
     from controllers.batch_manager import BatchManager
     from controllers.export_manager import ExportManager
-    from core.watch_folder import FolderMonitorEngine, StackCandidate, WatchFolderConfig, _WatchJob, _WatchRenderWorker
+    from core.watch_folder import StackCandidate, WatchFolderConfig, _WatchJob
+    from ui.watch_folder_engine import FolderMonitorEngine, _WatchRenderWorker
 
     recorded = _capture_events(monkeypatch)
     dummy_win = SimpleNamespace(statusBar=lambda: SimpleNamespace(showMessage=lambda *a, **k: None))
@@ -1313,7 +1315,7 @@ def test_cli_export_telemetry_reports_once_per_write(tmp_path, monkeypatch):
 
 
 def test_control_action_telemetry_skips_polling_and_unauthorized_requests(monkeypatch):
-    from core.control.server import ControlServer
+    from ui.control.server import ControlServer
 
     recorded = _capture_events(monkeypatch)
     host = SimpleNamespace(
@@ -1333,7 +1335,8 @@ def test_control_action_telemetry_skips_polling_and_unauthorized_requests(monkey
 
 @pytest.mark.parametrize(("status", "outcome"), [("error", "failed"), ("cancelled", "cancelled")])
 def test_queued_render_records_terminal_outcome_once(qapp, monkeypatch, status, outcome):
-    from core.render_queue import RenderQueueItem, RenderQueueManager
+    from core.render_queue import RenderQueueItem
+    from ui.render_queue_manager import RenderQueueManager
 
     recorded = _capture_events(monkeypatch)
     queue = RenderQueueManager(runner=lambda _item: status)
@@ -1356,7 +1359,8 @@ def test_project_open_waits_for_installed_state_and_save_omits_path(qapp, monkey
         project_path="private.ofproj", _clear_project_dirty=lambda: None,
         add_recent_project=lambda _path: None, _show_status_message=lambda *args: None,
     )
-    monkeypatch.setattr(project_file, "validate_project_for_open", lambda *_args: (True, None, {}))
+    from ui import project_dialogs
+    monkeypatch.setattr(project_dialogs, "validate_project_for_open", lambda *_args: (True, None, {}))
     monkeypatch.setattr(project_file, "apply_project", lambda *args, **kwargs: callbacks.update(kwargs))
     monkeypatch.setattr(project_file, "save_project", lambda *_args: (True, None))
 

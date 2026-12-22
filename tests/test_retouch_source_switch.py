@@ -1,4 +1,5 @@
 """Switching the Retouch source frame: bounded display first, threaded full load."""
+from ui import source_preview_workers as _ui_sp
 from dataclasses import replace
 from threading import Event
 
@@ -315,7 +316,7 @@ def test_selected_retouch_preview_yields_and_releases_the_bulk_queue(qapp, tmp_p
     monkeypatch.setattr(source_previews, '_acquire_preview_turn', acquire)
     monkeypatch.setattr(sources, 'ensure_preview', ensure)
     monkeypatch.setattr(dialog_module.RetouchDocument, 'resolve_source_frame', staticmethod(resolve))
-    bulk = source_previews.SourcePreviewWorker([first, second], 'bulk')
+    bulk = _ui_sp.SourcePreviewWorker([first, second], 'bulk')
     selected = dialog_module._SourceWorker(context.frames[0], 0, 1, None, None, navigation_edge=20)
     preview_emitted = Event()
     selected.preview_ready.connect(lambda *_: preview_emitted.set(), type=Qt.ConnectionType.DirectConnection)

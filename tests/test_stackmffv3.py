@@ -332,7 +332,7 @@ def test_adapter_matches_probability_weighted_source_pixels(mode, scale):
 
 @pytest.mark.parametrize('tiled', [False, True])
 def test_real_neural_render_worker_preserves_uint16_low_bits(qapp, tiled):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     values = (np.arange(65 * 67, dtype=np.uint16).reshape(65, 67) * 11 + 1001)
     frame = np.repeat(values[..., None], 3, axis=2)
     worker = RenderWorker(

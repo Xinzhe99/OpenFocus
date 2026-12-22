@@ -56,6 +56,7 @@ def install_test_account(*, seed=True):
 
 def install_usage_sender():
     """Install in the child before constructing any real UsageAnalytics."""
+    from ui import usage_analytics as ui_usage_analytics
     from utils import usage_analytics
 
     calls = []
@@ -65,14 +66,14 @@ def install_usage_sender():
         calls.append(payload)
         return False
 
-    original_init = usage_analytics.UsageAnalytics.__init__
+    original_init = ui_usage_analytics.UsageAnalytics.__init__
 
     def record_init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
         reporters.append(self.sender)
 
     usage_analytics._send = sender
-    usage_analytics.UsageAnalytics.__init__ = record_init
+    ui_usage_analytics.UsageAnalytics.__init__ = record_init
     from utils import feature_telemetry
     feature_telemetry._send = lambda payload, **kwargs: False
     return sender, reporters, calls

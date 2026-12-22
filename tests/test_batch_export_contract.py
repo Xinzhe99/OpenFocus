@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import QLabel, QSlider, QWidget
 from controllers.export_manager import ExportManager, _read_image_any
 from controllers.output_manager import OutputManager, OutputRecord, publish_aligned_stack
 from core.image_loader import ImageStackLoader
-from core.workers import BatchWorker, GifSaverWorker
+from ui.workers import BatchWorker, GifSaverWorker
 from utils.image_utils import imwrite_auto, imwrite_multi_tiff
 from widgets.magnifier_label import MagnifierLabel
 from widgets.output_list import OutputListWidget
@@ -882,7 +882,7 @@ def test_gif_cancel_preserves_saved_options_and_image_folder(
         qapp, tmp_path, checked_export_stack, gif_export_settings, cancel_in_picker):
     from PyQt6.QtCore import QTimer, Qt
     from PyQt6.QtWidgets import QDialogButtonBox
-    from utils.file_dialogs import FileDialog, control_picker_context
+    from ui.file_dialogs import FileDialog, control_picker_context
     from utils.settings_store import LAST_IMAGE_SAVE_DIR_KEY
 
     settings = gif_export_settings
@@ -1276,7 +1276,7 @@ def test_batch_scale_scope_and_downsample_calibration(qapp):
 
 
 def test_cancelled_loader_never_publishes_decoded_frames(qapp, tmp_path):
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
     source = make_stack(tmp_path / 'source')
     worker = StackLoadWorker(ImageStackLoader(), folder=str(source))
     results = []
@@ -1454,7 +1454,7 @@ def test_batch_alignment_rejection_names_the_mismatched_frame(qapp, tmp_path):
 def test_batch_thumbnail_decodes_only_first_readable_image(qapp, tmp_path, monkeypatch):
     import core.image_loader as loader
     import core.source_frames as source_frames
-    from core.workers import BatchImportWorker
+    from ui.workers import BatchImportWorker
 
     source = make_stack(tmp_path / 'stack', ('img1.png', 'img2.png', 'img3.png'), np.uint8)
     decoded = []

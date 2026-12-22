@@ -433,7 +433,7 @@ def test_tiled_fusion_lends_its_warp_accelerator_to_the_tile_threads(tmp_path, m
 
 def test_combined_registration_reports_the_device_for_each_actual_step(tmp_path, monkeypatch):
     from core.source_frames import scan_source
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
 
     class OnlyEcc(_Recorder):
         def warp(self, *args, method='', **kwargs):

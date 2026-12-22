@@ -12,7 +12,7 @@ from ui._main_hooks import (
     show_warning_box,
 )
 from ui._qt_builders import add_actions
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.settings_store import get_last_dialog_dir, set_last_dialog_dir
 
 
@@ -33,7 +33,8 @@ class ProjectSessionMixin:
             self._load_project_path(path)
 
     def _load_project_path(self, path: str, *, remember_directory: bool = False) -> None:
-        from utils.project_file import apply_project, validate_project_for_open
+        from ui.project_dialogs import validate_project_for_open
+        from utils.project_file import apply_project
         ok, err, state = validate_project_for_open(self, path)
         if not ok:
             if err:

@@ -1,3 +1,4 @@
+from ui.workers._base import _BaseWorker, pyqtSignal
 """Preview-thread workers: render context, ROI frame preview, ROI alignment and aligned previews."""
 
 import os, time
@@ -14,7 +15,7 @@ from core.resource_policy import heavy_job
 from utils.logging_setup import frame_details
 
 from core.workers import (
-    _BaseWorker, _align_ordered, _scale_roi, pyqtSignal
+    _align_ordered, _scale_roi
 )
 
 

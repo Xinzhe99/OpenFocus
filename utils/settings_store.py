@@ -11,8 +11,6 @@ import re
 import threading
 from typing import Any, Optional
 
-from PyQt6.QtCore import QSettings
-
 from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, get_fusion, get_registration,
                              migrate_openfocus_parameters, resolve_fusion_parameters,
                              resolve_registration_parameters)
@@ -184,34 +182,48 @@ _PERSISTED_FIELDS = {
 }
 
 _settings_singleton = None
+_settings_backend_factory = None
 # Render workers first read settings from several RAW decode threads at once.
 # Two QSettings built concurrently for the same user file can corrupt the heap.
 _settings_singleton_lock = threading.Lock()
 
 
-def get_settings() -> QSettings:
-    """Process-wide QSettings singleton."""
+def register_settings_backend(factory) -> None:
+    """Register the desktop settings backend factory (e.g. Qt QSettings)."""
+    global _settings_backend_factory
+    _settings_backend_factory = factory
+
+
+def _default_settings_factory(mode: str, target: str, organization: str, application: str) -> Any:
+    from utils._ini_settings import IniSettings
+    if mode in ("data_dir", "portable"):
+        return IniSettings(target)
+    return IniSettings(app_paths.user_data_dir() / "settings.ini")
+
+
+def get_settings() -> Any:
+    """Process-wide settings singleton (QSettings on desktop, IniSettings headless)."""
     global _settings_singleton
     settings = _settings_singleton
     if settings is not None:
         return settings
     with _settings_singleton_lock:
         if _settings_singleton is None:
+            factory = _settings_backend_factory or _default_settings_factory
             if os.environ.get("OPENFOCUS_DATA_DIR"):
                 data_dir = app_paths.user_data_dir()
                 data_dir.mkdir(parents=True, exist_ok=True)
-                _settings_singleton = QSettings(str(data_dir / "settings.ini"), QSettings.Format.IniFormat)
+                _settings_singleton = factory("data_dir", str(data_dir / "settings.ini"), ORGANIZATION, APPLICATION)
             elif app_paths.is_portable_mode():
-                _settings_singleton = QSettings(
-                    os.path.join(app_paths.portable_data_dir(), "settings.ini"), QSettings.Format.IniFormat)
+                _settings_singleton = factory(
+                    "portable", os.path.join(app_paths.portable_data_dir(), "settings.ini"), ORGANIZATION, APPLICATION)
             else:
-                _settings_singleton = QSettings(
-                    QSettings.Format.IniFormat, QSettings.Scope.UserScope, ORGANIZATION, APPLICATION)
+                _settings_singleton = factory("user_scope", "", ORGANIZATION, APPLICATION)
         return _settings_singleton
 
 
 def reset_settings_singleton() -> None:
-    """Drop the cached QSettings so the next get_settings() re-reads disk."""
+    """Drop the cached settings instance so the next get_settings() re-reads disk."""
     global _settings_singleton
     with _settings_singleton_lock:
         if _settings_singleton is not None:
@@ -222,9 +234,10 @@ def reset_settings_singleton() -> None:
         _settings_singleton = None
 
 
-def _sync_checked(settings: QSettings) -> None:
+def _sync_checked(settings: Any) -> None:
     settings.sync()
-    if settings.status() != QSettings.Status.NoError:
+    status = settings.status()
+    if getattr(status, "value", status) != 0:
         raise OSError("Could not write OpenFocus settings")
 
 
@@ -259,7 +272,7 @@ def _finite_number(value: Any) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
-def _raw_list(settings: QSettings, key: str) -> list:
+def _raw_list(settings: Any, key: str) -> list:
     raw = settings.value(key, []) or []
     return raw if isinstance(raw, list) else [raw]
 
@@ -631,12 +644,12 @@ def watch_folder_pair(source: str, destination: str) -> str:
     return json.dumps([os.path.normcase(os.path.abspath(p)) for p in (source, destination)]) if source and destination else ""
 
 
-def get_watch_folder_methods(store: QSettings, pair: str) -> dict:
+def get_watch_folder_methods(store: Any, pair: str) -> dict:
     methods = _loads_object(store.value(WATCH_FOLDER_METHODS_KEY)).get(pair)
     return methods if isinstance(methods, dict) else {}
 
 
-def save_watch_folder_methods(store: QSettings, pair: str, fusion: str, registration: str) -> None:
+def save_watch_folder_methods(store: Any, pair: str, fusion: str, registration: str) -> None:
     if not pair:
         return
     recent = {pair: {"fusion": fusion, "registration": registration}}

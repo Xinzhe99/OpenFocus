@@ -446,7 +446,7 @@ def _write_oversized_exif(tmp_path, fmt, ext):
 @pytest.mark.parametrize(("fmt", "ext"), [("PNG", ".png"), ("TIFF", ".tif")])
 def test_real_oversized_exif_loader_and_worker_errors(qapp, tmp_path, fmt, ext):
     from core.image_loader import ImageStackLoader
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
     from locales import trans
     from utils.image_utils import SourceExifTooLarge
 

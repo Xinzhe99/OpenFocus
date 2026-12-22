@@ -1,4 +1,5 @@
 """Consumer pixels and lifetimes for deferred CPU perspective registration."""
+from ui import workers as _ui_workers
 from pathlib import Path
 from threading import Event
 import sys
@@ -106,7 +107,7 @@ def test_render_registration_direction_preserves_source_order(
     from core.multi_focus_fusion import MultiFocusFusion
 
     frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
-    worker = workers.RenderWorker(frames, algorithm=algorithm, alignment=alignment,
+    worker = _ui_workers.RenderWorker(frames, algorithm=algorithm, alignment=alignment,
                                   sort_mode=sort_mode, thread_count=1)
     seen = []
 
@@ -136,7 +137,7 @@ def test_openfocus_alignment_reuse_requires_matching_direction(
     from core import workers
     frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
     cached = [frame + 100 for frame in frames]
-    worker = workers.RenderWorker(
+    worker = _ui_workers.RenderWorker(
         frames, cached, True, algorithm='openfocus_b', alignment='openfocus',
         sort_mode=sort_mode, thread_count=1)
     worker.last_alignment_options = (worker.alignment, worker.registration_parameters, cached_reverse)
@@ -155,7 +156,7 @@ def test_reverse_roi_registration_keeps_source_indices(qapp, monkeypatch):
     seen = []
     _stub_registration(monkeypatch, workers, seen)
     published = _run_worker(
-        workers.ROIAlignmentWorker(frames, alignment='openfocus', reverse_registration=True)
+        _ui_workers.ROIAlignmentWorker(frames, alignment='openfocus', reverse_registration=True)
     )
     assert seen == [2, 1, 0]
     assert [int(image[0, 0]) for image in published[0][0]] == [0, 1, 2]
@@ -165,7 +166,7 @@ def test_reverse_registration_failure_names_original_frame(qapp):
     from core import workers
     from core.registration_errors import RejectedAlignmentFrame
     frames = [np.full((1, 8), value, np.uint16) for value in (1000, 2000, 3000)]
-    worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
+    worker = _ui_workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
                                   sort_mode='desc', thread_count=1, use_gpu=False,
                                   registration_parameters={'reference_frame': 2})
     published = []
@@ -181,7 +182,7 @@ def test_reverse_registration_reports_ecc_recovery_in_source_order(qapp, monkeyp
     from core import workers
 
     frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
-    worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
+    worker = _ui_workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
                                   sort_mode='desc', thread_count=1, collect_alignment_report=collect_report)
 
     def recover(engine, images, **kwargs):
@@ -205,7 +206,7 @@ def test_reverse_registration_reports_ecc_recovery_in_source_order(qapp, monkeyp
 def test_desktop_registration_failure_policy_on_bad_frame(qapp, method):
     from core.registration_errors import RejectedAlignmentFrame
     from core.source_frames import resolve_frame
-    from core.workers import ROIAlignmentWorker
+    from ui.workers import ROIAlignmentWorker
 
     if method == 'openfocus':
         reference, bad_frame = (np.full((1, 8), value, np.uint16) for value in (1000, 2000))
@@ -234,7 +235,7 @@ def test_reverse_registration_roi_paste_uses_original_base_index(qapp, monkeypat
     from PyQt6.QtCore import QRect
     from core import workers
     frames = [np.full((8, 8), i * 50, np.uint8) for i in range(3)]
-    worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
+    worker = _ui_workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
         sort_mode='desc', thread_count=1, roi_rect=QRect(2, 2, 3, 3),
         roi_mode='paste', roi_base_index=0)
     monkeypatch.setattr(worker, '_run_registration', lambda images, **kwargs: (images, 0.0))
@@ -248,7 +249,7 @@ def test_reverse_registration_roi_paste_uses_original_base_index(qapp, monkeypat
 def test_cancelled_reverse_registration_does_not_publish_or_cache(qapp, monkeypatch):
     from core import workers
     frames = [np.full((8, 8), i, np.uint8) for i in range(3)]
-    worker = workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
+    worker = _ui_workers.RenderWorker(frames, algorithm='openfocus_b', alignment='openfocus',
                                   sort_mode='desc', thread_count=1)
     def register(images, should_cancel=None):
         worker.cancel()
@@ -273,7 +274,7 @@ def test_reverse_cache_plan_binds_names_and_sources_in_registration_order(qapp, 
     parameters = {'max_shift_x_ratio': 0.0, 'max_shift_y_ratio': 0.0, 'magnification': 0.0, 'auto_crop': False}
 
     def render(sort_mode):
-        worker = workers.RenderWorker(sources, algorithm='openfocus_b', alignment='openfocus',
+        worker = _ui_workers.RenderWorker(sources, algorithm='openfocus_b', alignment='openfocus',
             sort_mode=sort_mode, registration_parameters=parameters, thread_count=1, use_gpu=False,
             need_fusion=False, disk_cache=request)
         published, = _run_worker(worker)
@@ -303,7 +304,7 @@ def test_batch_reverse_registration_keeps_export_names(qapp, tmp_path, monkeypat
     frames = [np.full((8, 8), i * 50, np.uint8) for i in range(3)]
     output = tmp_path / 'batch'
     output.mkdir()
-    worker = workers.BatchWorker([], 'custom', str(output), {
+    worker = _ui_workers.BatchWorker([], 'custom', str(output), {
         'alignment': 'openfocus', 'fusion_method': 'openfocus_b', 'format': 'png',
         'save_aligned': True,
     }, use_gpu=False, thread_count=1, exposure_match=False, tile_enabled=False,
@@ -502,7 +503,7 @@ def test_gui_native_fusion_retains_deferred_sources(qapp, tmp_path, monkeypatch,
     monkeypatch.setattr(source_frames, 'materialize_frames', forbidden)
     monkeypatch.setattr(workers, 'materialize_frames', forbidden)
     monkeypatch.setattr(registration, 'store_frame', forbidden)
-    result = _run_worker(workers.RenderWorker(
+    result = _run_worker(_ui_workers.RenderWorker(
         sources, algorithm='openfocus_a', alignment=alignment,
         tile_enabled=False, thread_count=1, exposure_match=False, use_gpu=False))
     assert len(result) == 1 and result[0][1].dtype == np.uint8
@@ -593,7 +594,7 @@ def test_gui_deferred_cache_cold_warm_fuses_identical_pixels(qapp, tmp_path, mon
     monkeypatch.setattr(align_cache, 'save_aligned', forbidden)
     monkeypatch.setattr(registration, 'store_frame', forbidden)
     def render():
-        worker = workers.RenderWorker(sources, algorithm='openfocus_a', alignment=alignment,
+        worker = _ui_workers.RenderWorker(sources, algorithm='openfocus_a', alignment=alignment,
             tile_enabled=False, thread_count=1, exposure_match=False, use_gpu=False, disk_cache=request)
         results = _run_worker(worker)
         assert len(results) == 1
@@ -610,7 +611,7 @@ def test_gui_deferred_cache_cold_warm_fuses_identical_pixels(qapp, tmp_path, mon
 
 @pytest.mark.parametrize('alignment', ['homography', 'ecc', 'both'])
 def test_comparison_alignment_and_native_render_keep_source_descriptors(qapp, tmp_path, monkeypatch, alignment):
-    from core import compare_worker
+    from ui import compare_worker
     sources = _sources(tmp_path, _pixels(np.uint16, 3)[:2])
     eager = registration.ImageRegistration(alignment).process(sources, thread_count=1)
     shared = {'thread_count': 1, 'use_gpu': False, 'exposure_match': False, 'tile_enabled': False}
@@ -632,7 +633,7 @@ def test_batch_native_fusion_keeps_registration_sources(qapp, tmp_path, monkeypa
     sources = _sources(tmp_path, _pixels(np.uint16, 3)[:2])
     output = tmp_path / 'output'
     output.mkdir()
-    worker = workers.BatchWorker([], 'custom', str(output), {
+    worker = _ui_workers.BatchWorker([], 'custom', str(output), {
         'alignment': alignment, 'fusion_method': 'openfocus_a', 'format': 'png',
     }, use_gpu=False, thread_count=1, exposure_match=False, tile_enabled=False)
     forbidden = _forbidden('Batch staged sources before registration/fusion')

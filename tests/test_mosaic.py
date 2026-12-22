@@ -39,7 +39,8 @@ from core.mosaic_projection import (
 from core.mosaic_seam import LowSample, SeamSpec, build_labels, label_weight
 from core.registration import RegistrationCancelled
 from tests._support import wait_until
-from utils.image_utils import cv2_to_pixmap, imwrite_auto, srgb_icc_profile
+from utils.image_utils import imwrite_auto, srgb_icc_profile
+from ui.qt_image_utils import cv2_to_pixmap
 
 
 @contextmanager
@@ -249,7 +250,7 @@ def test_workspace_placement_opacity_grid_selection_and_manual_transform(qapp):
 
 def test_workspace_imports_all_tiff_pages(qapp, tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     source = tmp_path / '多页.tif'
     with tifffile.TiffWriter(source) as writer:

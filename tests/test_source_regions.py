@@ -1,11 +1,13 @@
 """Native source sampling and bounded asynchronous display consumers."""
+from ui import source_preview_workers as _ui_sp
 import threading
 
 import numpy as np
 import pytest
 from PyQt6.QtTest import QSignalSpy
 
-from core.source_previews import DISPLAY_REGION_MAX_SIDE, SourceRegionWorker, render_source_region
+from core.source_previews import DISPLAY_REGION_MAX_SIDE, render_source_region
+from ui.source_preview_workers import SourceRegionWorker
 from utils.image_utils import to_display_uint8
 
 
@@ -39,7 +41,7 @@ def test_source_region_requests_wait_for_retiring_decode_and_keep_latest(qapp, m
         def request_cancel(self):
             self.cancelled = True
 
-    monkeypatch.setattr(core.source_previews, 'SourceRegionWorker', Worker)
+    monkeypatch.setattr(_ui_sp, 'SourceRegionWorker', Worker)
     monkeypatch.setattr(scalebar, 'export_cfg', lambda *args, **kwargs: None)
     monkeypatch.setattr(watermark, 'export_cfg', lambda *args, **kwargs: None)
     frames = [np.zeros((10, 10, 3), np.uint8) for _ in range(3)]
@@ -76,7 +78,7 @@ def test_source_region_requests_wait_for_retiring_decode_and_keep_latest(qapp, m
 
 def test_native_region_replaces_thumbnail_on_actual_widget_surface(qapp):
     from widgets.magnifier_label import MagnifierLabel
-    from utils.image_utils import cv2_to_pixmap
+    from ui.qt_image_utils import cv2_to_pixmap
 
     image = np.full((600, 800, 3), (20, 100, 220), np.uint8)
     thumbnail = np.zeros((60, 80, 3), np.uint8)
@@ -418,7 +420,7 @@ def test_previews_publish_each_completed_thumbnail_without_waiting_for_batch(qap
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
     monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 2)
-    worker = source_previews.SourcePreviewWorker(frames, 'stack')
+    worker = _ui_sp.SourcePreviewWorker(frames, 'stack')
     received = QSignalSpy(worker.ready)
     worker.start()
     try:
@@ -465,8 +467,8 @@ def test_preview_switch_cancels_old_work_and_serializes_same_frame(qapp, monkeyp
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
     monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 2)
-    old = source_previews.SourcePreviewWorker([frame], 'old', [0])
-    new = source_previews.SourcePreviewWorker([frame], 'new', [0])
+    old = _ui_sp.SourcePreviewWorker([frame], 'old', [0])
+    new = _ui_sp.SourcePreviewWorker([frame], 'new', [0])
     old_ready, new_ready = QSignalSpy(old.ready), QSignalSpy(new.ready)
     old.start()
     try:
@@ -498,7 +500,7 @@ def test_preview_failure_does_not_block_other_thumbnails(qapp, monkeypatch):
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
     monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 2)
-    worker = source_previews.SourcePreviewWorker(frames, 'stack')
+    worker = _ui_sp.SourcePreviewWorker(frames, 'stack')
     received, failed = QSignalSpy(worker.ready), QSignalSpy(worker.failed)
     worker.start()
     try:
@@ -567,7 +569,7 @@ def test_bulk_preview_worker_admits_single_scan_jpegs_at_reduced_working_bytes(q
                         lambda working_bytes: recorded.append(working_bytes) or 2)
     monkeypatch.setattr(source_previews, '_make_thumbnail_with_preview',
                         lambda frame, cancelled: (np.zeros((40, 40, 3), np.uint8), None, None))
-    worker = source_previews.SourcePreviewWorker(frames, 'bulk')
+    worker = _ui_sp.SourcePreviewWorker(frames, 'bulk')
     worker.start()
     try:
         assert worker.wait(5000)
@@ -594,8 +596,8 @@ def test_selected_preview_takes_turn_before_next_batch(qapp, monkeypatch):
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
     monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 1)
-    bulk = source_previews.SourcePreviewWorker(frames, 'bulk', [0, 1, 2])
-    selected = source_previews.SourcePreviewWorker(frames, 'selected', [3])
+    bulk = _ui_sp.SourcePreviewWorker(frames, 'bulk', [0, 1, 2])
+    selected = _ui_sp.SourcePreviewWorker(frames, 'selected', [3])
     bulk.start()
     try:
         assert first_started.wait(2)
@@ -641,8 +643,8 @@ def test_cancelled_stack_does_not_start_remaining_frames_or_exceed_limit(qapp, m
 
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
     monkeypatch.setattr(source_previews, '_preview_parallelism', lambda _working_bytes: 2)
-    old = source_previews.SourcePreviewWorker(frames, 'deleted')
-    new = source_previews.SourcePreviewWorker(frames, 'replacement', [5])
+    old = _ui_sp.SourcePreviewWorker(frames, 'deleted')
+    new = _ui_sp.SourcePreviewWorker(frames, 'replacement', [5])
     old_ready, new_ready = QSignalSpy(old.ready), QSignalSpy(new.ready)
     old.start()
     try:
@@ -680,7 +682,7 @@ def test_preview_waits_for_active_render_and_can_be_cancelled(qapp, monkeypatch)
     monkeypatch.setattr(source_previews, 'ensure_preview', preview)
     owner = threading.Thread(target=render)
     owner.start()
-    worker = source_previews.SourcePreviewWorker([object()], 'pending')
+    worker = _ui_sp.SourcePreviewWorker([object()], 'pending')
     received = QSignalSpy(worker.ready)
     try:
         assert render_started.wait(2)
@@ -713,7 +715,7 @@ def test_selected_preview_is_available_during_heavy_work(qapp, tmp_path):
 
     owner = threading.Thread(target=active_job)
     owner.start()
-    worker = source_previews.SourcePreviewWorker([frame], 'selected', [0], selected_display=True)
+    worker = _ui_sp.SourcePreviewWorker([frame], 'selected', [0], selected_display=True)
     received = QSignalSpy(worker.ready)
     try:
         assert started.wait(2)
@@ -755,8 +757,8 @@ def test_selected_preview_bypasses_bulk_preview_waiting_for_render(qapp, tmp_pat
             release.wait(5)
 
     owner = threading.Thread(target=active_job)
-    bulk = source_previews.SourcePreviewWorker([frame, frame], 'bulk')
-    selected = source_previews.SourcePreviewWorker([frame], 'selected', [0], selected_display=True)
+    bulk = _ui_sp.SourcePreviewWorker([frame, frame], 'bulk')
+    selected = _ui_sp.SourcePreviewWorker([frame], 'selected', [0], selected_display=True)
     received = QSignalSpy(selected.ready)
     owner.start()
     try:
@@ -782,7 +784,7 @@ def test_preview_thumbnail_preserves_original_pixels(qapp, dtype, channels):
     from core import source_previews
     image = np.arange(12 * 20 * channels, dtype=dtype).reshape(12, 20, channels)
     before = image.copy()
-    worker = source_previews.SourcePreviewWorker([image], 'pixels')
+    worker = _ui_sp.SourcePreviewWorker([image], 'pixels')
     received = QSignalSpy(worker.ready)
     worker.start()
     try:

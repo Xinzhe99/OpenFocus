@@ -11,11 +11,11 @@ from PyQt6.QtCore import QEventLoop, QTimer
 from PyQt6.QtWidgets import QDialog
 
 from core import ome_tiff
-from core.workers import BatchWorker
+from ui.workers import BatchWorker
 from dialogs.batch import BatchProcessingDialog
 from locales import trans
 from tests._support import wait_until
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 
 OME = '{http://www.openmicroscopy.org/Schemas/OME/2016-06}'
 

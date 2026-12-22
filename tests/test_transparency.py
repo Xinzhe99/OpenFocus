@@ -195,7 +195,7 @@ def test_registration_rejects_transparent_arrays():
 
 @pytest.mark.parametrize('dtype', [np.uint8, np.uint16])
 def test_desktop_render_and_folder_batch_preserve_alpha(tmp_path, qapp, dtype):
-    from core.workers import RenderWorker, BatchWorker
+    from ui.workers import RenderWorker, BatchWorker
 
     folder = tmp_path / 'frames'
     _stack(folder, dtype, np.iinfo(dtype).max)
@@ -228,7 +228,7 @@ def test_desktop_render_and_folder_batch_preserve_alpha(tmp_path, qapp, dtype):
 @pytest.mark.parametrize('options', [dict(alignment='ecc'), dict(preview=True),
                                      dict(roi_rect=(0, 0, 8, 8))])
 def test_desktop_render_rejects_unsupported_modes(tmp_path, qapp, options):
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
     folder = tmp_path / 'frames'
     _stack(folder, np.uint8, 0)
     ok, _, frames, _ = ImageStackLoader().load_from_folder(str(folder))
@@ -242,7 +242,7 @@ def test_desktop_render_rejects_unsupported_modes(tmp_path, qapp, options):
 
 
 def test_desktop_rejects_distinct_masks_in_render_and_batch(tmp_path, qapp):
-    from core.workers import RenderWorker, BatchWorker
+    from ui.workers import RenderWorker, BatchWorker
     folder = tmp_path / 'frames'
     _stack(folder, np.uint8, 0)
     path = folder / '1.png'
@@ -269,7 +269,7 @@ def test_desktop_rejects_distinct_masks_in_render_and_batch(tmp_path, qapp):
 
 
 def test_desktop_batch_rejects_non_png_before_writing(tmp_path, qapp):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
     folder = tmp_path / 'frames'
     _stack(folder, np.uint8, 0)
     output = tmp_path / 'out'
@@ -513,7 +513,7 @@ def test_gray_alpha_tiff_ignores_planes_and_tile_padding_outside_alpha(
 @pytest.mark.parametrize('header_only', [True, False])
 def test_opaque_rgba_png_scans_as_rgb_and_supports_ecc_batch(tmp_path, qapp, dtype, header_only):
     from core.source_frames import SOURCE_CACHE, resolve_frame, scan_source
-    from core.workers import BatchWorker, RenderWorker
+    from ui.workers import BatchWorker, RenderWorker
 
     folder = tmp_path / 'mixed_rgba'
     folder.mkdir()
@@ -564,7 +564,7 @@ def test_opaque_rgba_png_scans_as_rgb_and_supports_ecc_batch(tmp_path, qapp, dty
 
 def test_single_transparent_pixel_in_rgba_png_still_rejected_under_ecc(tmp_path, qapp):
     from core.source_frames import scan_source
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     folder = tmp_path / 'one_transparent_px'
     folder.mkdir()

@@ -297,7 +297,7 @@ def test_single_folder_switch_preserves_imported_split_stack(batch_dialog):
 
 
 def test_batch_picker_text_uses_current_language(qapp, monkeypatch):
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     from dialogs.batch import BatchProcessingDialog
     from locales import trans
 
@@ -325,7 +325,7 @@ def test_open_frames_uses_stack_import_and_honors_cancel(tmp_path, monkeypatch, 
     from PyQt6.QtCore import QSettings
     from controllers.source_manager import SourceManager
     from utils import settings_store
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
 
     manager = SourceManager(host_window)
     paths = [str(tmp_path / "frame10.dng"), str(tmp_path / "frame2.dng")]
@@ -368,7 +368,8 @@ def test_open_frames_uses_stack_import_and_honors_cancel(tmp_path, monkeypatch, 
 
 def test_open_frames_picker_navigates_typed_directory(qapp, tmp_path, monkeypatch, host_window):
     from controllers.source_manager import SourceManager
-    from utils import file_dialogs, settings_store
+    from ui import file_dialogs
+    from utils import settings_store
 
     monkeypatch.setattr(file_dialogs, "_use_native_file_dialog", lambda: False)
     target = tmp_path / "image frames"
@@ -386,9 +387,10 @@ def test_open_stack_folder_accepts_a_typed_directory(
     from PIL import Image
     from controllers.source_manager import SourceManager
     from core.image_loader import ImageStackLoader
-    from core.workers import StackLoadWorker
+    from ui.workers import StackLoadWorker
     from locales import trans
-    from utils import file_dialogs, settings_store
+    from ui import file_dialogs
+    from utils import settings_store
 
     monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: False)
 
@@ -455,8 +457,8 @@ def test_open_stack_folder_accepts_a_typed_directory(
 
 
 def test_batch_folder_picker_navigates_typed_path_on_enter(qapp, tmp_path, monkeypatch, batch_dialog):
-    from utils import file_dialogs
-    from utils.file_dialogs import FileDialog
+    from ui import file_dialogs
+    from ui.file_dialogs import FileDialog
 
     monkeypatch.setattr(file_dialogs, "_use_native_folder_dialog", lambda: False)
     target = tmp_path / "stack 文件夹"
@@ -585,7 +587,7 @@ def test_batch_exposure_uses_method_choices_and_keeps_drafts(batch_dialog):
 @pytest.mark.parametrize('reverse', [False, True])
 def test_batch_freezes_method_base_and_processing_order(
         batch_dialog, method, expected, enabled, reverse):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
 
     if method == 'guided_filter':
         batch_dialog.parent_window = SimpleNamespace(experimental_features=True)
@@ -733,7 +735,8 @@ def test_cancelled_import_signals_cannot_replace_new_request(qapp, monkeypatch, 
         def cancel(self):
             pass
 
-    monkeypatch.setattr(workers, 'BatchImportWorker', ImportWorker)
+    from ui import workers as ui_workers
+    monkeypatch.setattr(ui_workers, 'BatchImportWorker', ImportWorker)
     received = []
     assert batch_dialog._start_import('stack', folder_path='old', on_stack=lambda *args: received.append(args))
     old = batch_dialog._import_worker
@@ -776,7 +779,8 @@ def test_folder_thumbnail_queue_survives_active_import(monkeypatch, batch_dialog
         def cancel(self):
             pass
 
-    monkeypatch.setattr(workers, 'BatchImportWorker', ImportWorker)
+    from ui import workers as ui_workers
+    monkeypatch.setattr(ui_workers, 'BatchImportWorker', ImportWorker)
     batch_dialog.add_folders_to_list(['first'])
     first = batch_dialog._import_worker
     batch_dialog.add_folders_to_list(['second', 'third'])
@@ -795,7 +799,8 @@ def test_native_stack_folder_explains_nested_only_selection(qapp, tmp_path, monk
     from PyQt6.QtWidgets import QMessageBox
     from controllers.source_manager import SourceManager
     from locales import trans
-    from utils import file_dialogs, settings_store
+    from ui import file_dialogs
+    from utils import settings_store
 
     child = tmp_path / "child"
     child.mkdir()
@@ -966,7 +971,8 @@ def test_open_video_remembers_filter_across_language_change_and_cancel(
 
     from controllers.source_manager import SourceManager
     from locales import trans
-    from utils import file_dialogs, settings_store
+    from ui import file_dialogs
+    from utils import settings_store
 
     video = tmp_path / "recording.mp4"
     video.touch()

@@ -9,7 +9,7 @@ from PyQt6.QtCore import QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
-from core.control.server import ControlServer
+from ui.control.server import ControlServer
 from locales import trans
 from tests.test_control_channel import _destroy_main_window, _new_main_window, call
 from utils.account_client import AccountClient, AccountError, TokenStore

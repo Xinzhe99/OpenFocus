@@ -171,7 +171,7 @@ def test_v4_single_scale_inference_hard_provenance_and_permutation_equivariance(
 
 def test_v4_uint16_and_depth_map(qapp):
     from core.depth_map import compute_focus_index
-    from core.workers import RenderWorker
+    from ui.workers import RenderWorker
 
     values = (np.arange(65 * 67, dtype=np.uint16).reshape(65, 67) * 11 + 1001)
     frame = np.repeat(values[..., None], 3, axis=2)

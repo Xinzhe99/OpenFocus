@@ -23,7 +23,7 @@ from locales import trans
 from ui._qt_builders import button_bar, make_button, make_card, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.design_tokens import SPACE
-from utils.ui_utils import size_dialog_to_content
+from ui.ui_utils import size_dialog_to_content
 
 SETTINGS_VIDEO_FPS_KEY = "export/video_fps"
 SETTINGS_VIDEO_CONTAINER_KEY = "export/video_container"

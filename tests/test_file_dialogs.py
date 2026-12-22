@@ -7,8 +7,8 @@ from PyQt6.QtCore import QItemSelectionModel, QTimer, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QTreeView
 
-from utils import file_dialogs
-from utils.file_dialogs import FileDialog, expand_dialog_path
+from ui import file_dialogs
+from ui.file_dialogs import FileDialog, expand_dialog_path
 
 
 def same_path(actual, expected):

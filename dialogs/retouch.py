@@ -40,13 +40,13 @@ from ui.styles import tokens
 from utils import memory
 from utils.colormap import get_lut, lut_preview_bgr
 from utils.design_tokens import SPACE
-from utils.file_dialogs import FileDialog
-from utils.frame_pixels import is_qobject_alive, run_pixel_worker, safe_disconnect
+from ui.file_dialogs import FileDialog
+from ui.frame_pixels import is_qobject_alive, run_pixel_worker, safe_disconnect
 from utils.image_utils import thumbnail_bgr, to_display_uint8
 from utils.logging_setup import get_logger
 from utils.path_identity import same_path
 from utils.retouch import (RetouchDocument as RetouchDocument, _STRIP_EDGE, prepare_retouch_document)
-from utils.ui_utils import ask_confirmation, style_message_box
+from ui.ui_utils import ask_confirmation, style_message_box
 _logger = get_logger(__name__)
 
 _EXPOSURE_KEY = Qt.Key.Key_X

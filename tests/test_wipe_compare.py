@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QApplication, QCheckBox, QLabel, QListWidget, QSlide
 from controllers.output_manager import OutputRecord
 from core.render_context import build_render_context
 from main import OpenFocus
-from utils.image_utils import cv2_to_pixmap
+from ui.qt_image_utils import cv2_to_pixmap
 from widgets.wipe_compare import WipeCompareWidget
 
 
@@ -663,7 +663,8 @@ def test_wipe_detail_tracks_geometry_and_discards_stale_replies(qapp, monkeypatc
         def devicePixelRatioF(self):
             return 1.25
 
-    monkeypatch.setattr(source_previews, 'SourceRegionWorker', Worker)
+    from ui import source_preview_workers as _ui_sp
+    monkeypatch.setattr(_ui_sp, 'SourceRegionWorker', Worker)
     widget = Widget()
     widget.resize(220, 220)
     preview = cv2_to_pixmap(np.full((10, 10, 3), 180, np.uint8))

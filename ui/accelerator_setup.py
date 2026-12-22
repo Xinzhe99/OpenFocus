@@ -10,9 +10,9 @@ from locales import trans
 from ui._qt_builders import make_button, make_card, make_hbox, make_vbox
 from ui.right_panel import ElidingButton
 from utils.design_tokens import SPACE
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.settings_store import get_settings
-from utils.ui_utils import size_dialog_to_content
+from ui.ui_utils import size_dialog_to_content
 
 _PRIORITY_OPTIONS = (('ai_pack_source_auto', None), ('ai_pack_source_mirrors', True), ('ai_pack_source_official', False))
 _ORPHAN_THREADS: list = []

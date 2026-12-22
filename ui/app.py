@@ -8,11 +8,11 @@ from PyQt6.QtCore import QEvent, QObject, QPointF, QTimer, Qt, QUrl
 from PyQt6.QtGui import QWheelEvent
 from PyQt6.QtWidgets import QAbstractSpinBox, QApplication, QComboBox, QMenu, QSystemTrayIcon, QWidget
 
-from utils.file_dialogs import native_picker_active
+from ui.file_dialogs import native_picker_active
 
 def _warn(window, title_key: str, text: str) -> None:
     from locales import trans
-    from utils import show_warning_box
+    from ui.ui_utils import show_warning_box
     show_warning_box(window, trans.t(title_key), text)
 
 class PlatformFileHandler:
@@ -146,6 +146,8 @@ class OpenFocusApplication(QApplication):
     """QApplication subclass handling file open events from platform sources."""
 
     def __init__(self, *args, **kwargs):
+        from ui.qt_runtime import install_qt_bridges
+        install_qt_bridges()
         super().__init__(*args, **kwargs)
         self.main_window = self._tray_icon = None
         self._pending: List[str] = []

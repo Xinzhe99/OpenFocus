@@ -479,7 +479,7 @@ def test_layered_psd_keeps_frozen_annotations_and_editable_sources(qapp, monkeyp
         monkeypatch.setattr('controllers.export_manager.FileDialog.getSaveFileName',
                             lambda *a: (str(path), trans.t('layered_psd_filter')))
         monkeypatch.setattr('controllers.export_manager.show_error_box', lambda *a: errors.append(a))
-        monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *a, **kw: None)
+        monkeypatch.setattr('ui.output_share.notify_saved_path', lambda *a, **kw: None)
         start_worker = LayeredPsdWorker.start
         monkeypatch.setattr(LayeredPsdWorker, 'start', lambda _: None)
         if route == 'save_as':
@@ -522,7 +522,7 @@ def test_batch_result_psd_uses_saved_exif_and_honors_strip(qapp, monkeypatch, tm
         monkeypatch.setattr(window.output_manager, 'display_specific_fusion_result', lambda _: None)
         assert window.output_manager.add_batch_outputs([str(batch_path)]) == 1
         record = window.output_manager.record_for_item(window.output_list.item(0))
-        monkeypatch.setattr('utils.output_share.notify_saved_path', lambda *args, **kwargs: None)
+        monkeypatch.setattr('ui.output_share.notify_saved_path', lambda *args, **kwargs: None)
         errors = []
         monkeypatch.setattr('controllers.export_manager.show_error_box', lambda *args: errors.append(args))
         window.export_manager.export_layered_psd(record, record, str(path))
@@ -554,7 +554,7 @@ def test_image_save_and_drag_refuse_unreadable_scale_bar(qapp, monkeypatch, tmp_
         errors = []
         monkeypatch.setattr('controllers.output_manager.FileDialog.getSaveFileName', lambda *a: (str(path), ''))
         monkeypatch.setattr('controllers.output_manager.show_error_box', lambda *a: errors.append(a[-1]))
-        monkeypatch.setattr('utils.show_error_box', lambda *a: errors.append(a[-1]))
+        monkeypatch.setattr('ui.ui_utils.show_error_box', lambda *a: errors.append(a[-1]))
         window.output_manager.save_output_image_as(item)
         assert window.output_list._prepare_drag_urls([item]) == []
         assert errors == [trans.t('scalebar_too_small')] * 2

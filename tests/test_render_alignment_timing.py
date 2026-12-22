@@ -1,5 +1,6 @@
 """Regression tests for alignment vs fusion timing across fresh, cached, and streaming renders."""
 from __future__ import annotations
+from ui import workers as _ui_workers
 
 import threading
 import time
@@ -83,7 +84,7 @@ def _delay_call(call, delay, before=None):
 
 
 def _timed_render(source, *, algorithm, alignment, **options):
-    worker = workers.RenderWorker(source, algorithm=algorithm, alignment=alignment, tile_enabled=False,
+    worker = _ui_workers.RenderWorker(source, algorithm=algorithm, alignment=alignment, tile_enabled=False,
                                   thread_count=1, exposure_match=False, use_gpu=False, **options)
     results, errors = [], []
     worker.finished_signal.connect(lambda *args: results.append(args))

@@ -9,7 +9,7 @@ from ui.sensor_cleanup import SensorCleanupControls
 from utils import resource_path
 from utils.design_tokens import SPACE, palette
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH
-from utils.ui_utils import size_dialog_to_content
+from ui.ui_utils import size_dialog_to_content
 
 
 class _OptionLabel(QLabel):

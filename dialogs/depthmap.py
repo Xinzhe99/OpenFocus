@@ -40,14 +40,14 @@ from ui.context_help import register_help_target
 from ui.styles import depth_color_swatch_qss
 from utils import colormap as cmap
 from utils.design_tokens import FIXED, palette
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.file_modes import apply_destination_mode
 from utils.image_utils import imwrite_auto
 from utils.layered_tiff import protect_sources, source_paths
 from utils.logging_setup import frame_details, log_action, log_operation
 from utils.platform_utils import configure_native_worker_stack
 from utils.settings_store import get_settings, image_save_dir, remember_image_save
-from utils.ui_utils import ask_confirmation
+from ui.ui_utils import ask_confirmation
 from widgets.flow_layout import FlowPanel
 from widgets.stepper import StepperSpinBox
 from widgets.workspace import WorkspaceSplitter, bind_fullscreen_button
@@ -404,7 +404,7 @@ class DepthWorker(QThread):
 
         frames, source_frames = self._images, self.source_frames
         if self.alignment != "none":
-            from core.compare_worker import align_frames
+            from ui.compare_worker import align_frames
             from core.workers import _ordered_openfocus_registration
 
             rev_reg = _ordered_openfocus_registration(

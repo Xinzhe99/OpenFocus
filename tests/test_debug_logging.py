@@ -122,7 +122,7 @@ def _wait(worker, qapp):
 def test_isolated_render_records_the_same_detail_as_its_window(
         qapp, log_folder, tmp_path, monkeypatch, detailed):
     from core import frame_storage
-    from core.render_process import RenderProcessWorker
+    from ui.workers.render_process import RenderProcessWorker
     scratch = tmp_path / 'scratch'
     scratch.mkdir()
     monkeypatch.setattr(frame_storage, '_storage_directory', str(scratch))

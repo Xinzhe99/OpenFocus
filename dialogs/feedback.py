@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
 from locales import trans
 from ui._qt_builders import button_bar, make_button, make_group, make_hbox, make_vbox
 from utils import logging_setup
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 
 ISSUES_URL = "https://github.com/Xinzhe99/OpenFocus/issues"
 MAX_INLINE_LOG = 40_000

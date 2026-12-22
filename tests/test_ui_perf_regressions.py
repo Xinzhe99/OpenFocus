@@ -1,4 +1,5 @@
 """Regression tests for startup, source/output preview, and event-dispatch latency."""
+from ui import source_preview_workers as _ui_sp
 
 import ast
 import os
@@ -20,7 +21,7 @@ from tests.test_control_channel import control_window  # noqa: F401
 def _request_output_tile(window, request, monkeypatch):
     from PyQt6 import sip
     from PyQt6.QtTest import QSignalSpy
-    from core.source_previews import SourceRegionWorker
+    from ui.source_preview_workers import SourceRegionWorker
 
     key = window.lbl_result_img._source_key
     app = QApplication.instance()
@@ -162,7 +163,7 @@ def test_large_non_source_frame_defers_thumbnail_and_sharpness_off_thread(
         return orig_laplacian(src, *args, **kwargs)
 
     captured_workers = []
-    orig_worker_cls = source_previews.SourcePreviewWorker
+    orig_worker_cls = _ui_sp.SourcePreviewWorker
 
     class RecordingWorker(orig_worker_cls):
         def __init__(self, *args, **kwargs):
@@ -170,7 +171,7 @@ def test_large_non_source_frame_defers_thumbnail_and_sharpness_off_thread(
             captured_workers.append(self)
 
     monkeypatch.setattr(cv2, "Laplacian", spy_laplacian)
-    monkeypatch.setattr(source_previews, "SourcePreviewWorker", RecordingWorker)
+    monkeypatch.setattr(_ui_sp, "SourcePreviewWorker", RecordingWorker)
 
     window.raw_images = list(frames)
     window.image_filenames = ["a.tif", "b.tif", "c.tif"]
@@ -226,7 +227,7 @@ def test_source_pixmap_lru_retains_bounded_window(control_window):  # noqa: F811
 
 def test_application_has_no_python_notify_and_activity_caches_identifiers(qapp):
     from PyQt6.QtCore import QCoreApplication, QEvent
-    from core.app import OpenFocusApplication
+    from ui.app import OpenFocusApplication
     from ui.activity import _ActivityLogger
 
     assert "notify" not in OpenFocusApplication.__dict__
@@ -364,14 +365,14 @@ def test_bounded_source_previews_memory_is_strictly_capped(
 
     window = control_window
     captured_workers = []
-    orig_worker_cls = source_previews.SourcePreviewWorker
+    orig_worker_cls = _ui_sp.SourcePreviewWorker
 
     class RecordingWorker(orig_worker_cls):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             captured_workers.append(self)
 
-    monkeypatch.setattr(source_previews, "SourcePreviewWorker", RecordingWorker)
+    monkeypatch.setattr(_ui_sp, "SourcePreviewWorker", RecordingWorker)
 
     frames = [np.full((900, 1200, 3), i % 250, dtype=np.uint8) for i in range(48)]
     window.raw_images = list(frames)
@@ -397,14 +398,14 @@ def test_in_place_mutated_ndarray_reload_invalidates_preview_and_sharpness(
 
     window = control_window
     captured_workers = []
-    orig_worker_cls = source_previews.SourcePreviewWorker
+    orig_worker_cls = _ui_sp.SourcePreviewWorker
 
     class RecordingWorker(orig_worker_cls):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             captured_workers.append(self)
 
-    monkeypatch.setattr(source_previews, "SourcePreviewWorker", RecordingWorker)
+    monkeypatch.setattr(_ui_sp, "SourcePreviewWorker", RecordingWorker)
 
     arr = np.full((960, 1280, 3), 29, dtype=np.uint8)
     window.raw_images = [arr]
@@ -445,14 +446,14 @@ def test_linear_dng_reload_enqueues_sharpness_even_with_existing_icons(
 
     window = control_window
     captured_workers = []
-    orig_worker_cls = source_previews.SourcePreviewWorker
+    orig_worker_cls = _ui_sp.SourcePreviewWorker
 
     class RecordingWorker(orig_worker_cls):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             captured_workers.append(self)
 
-    monkeypatch.setattr(source_previews, "SourcePreviewWorker", RecordingWorker)
+    monkeypatch.setattr(_ui_sp, "SourcePreviewWorker", RecordingWorker)
 
     meta = LinearDNGMetadata(
         ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
@@ -646,7 +647,7 @@ def test_output_icc_preference_and_annotation_order(
     from core import color_management as color
     from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
     from tests.test_fusion_color import _p3
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
     from utils.label_model import Label
     from utils.validators import LabelConfig
 
@@ -654,7 +655,7 @@ def test_output_icc_preference_and_annotation_order(
     manager = window.output_manager
     p3_profile = _p3()
     srgb_profile = codec.cms_profile("srgb")
-    monkeypatch.setattr("core.display_profiles.display_profile_for", lambda _win: srgb_profile)
+    monkeypatch.setattr("ui.display_profiles.display_profile_for", lambda _win: srgb_profile)
 
     image = np.full((1200, 1400, 3), (50, 93, 150), dtype=np.uint8)
     record = OutputRecord.create(image, "p3_labeled")
@@ -809,7 +810,8 @@ def test_output_16bit_native_tile_and_bounded_fit_icc_annotation_parity(
     from core.image_loader import _read_icc_profile
     from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
     from tests.test_fusion_color import _p3
-    from utils.image_utils import cv2_to_pixmap, pixmap_to_cv2, to_display_uint8
+    from utils.image_utils import to_display_uint8
+    from ui.qt_image_utils import cv2_to_pixmap, pixmap_to_cv2
     from utils.label_model import Label
     from utils.validators import LabelConfig
 
@@ -817,7 +819,7 @@ def test_output_16bit_native_tile_and_bounded_fit_icc_annotation_parity(
     manager = window.output_manager
     p3_profile = _p3()
     srgb_profile = codec.cms_profile("srgb")
-    monkeypatch.setattr("core.display_profiles.display_profile_for", lambda _win: srgb_profile)
+    monkeypatch.setattr("ui.display_profiles.display_profile_for", lambda _win: srgb_profile)
 
     h, w = 1200, 1500
     image = np.empty((h, w, 3), dtype=np.uint16)
@@ -927,7 +929,8 @@ def test_output_grayscale_16bit_tile_and_fit_annotation_parity(
     from controllers.output_manager import OUTPUT_RECORD_ROLE, OutputRecord
     from tests.test_fusion_color import _p3
     from utils import scalebar, watermark
-    from utils.image_utils import cv2_to_pixmap, pixmap_to_cv2, to_display_uint8
+    from utils.image_utils import to_display_uint8
+    from ui.qt_image_utils import cv2_to_pixmap, pixmap_to_cv2
     from utils.label_model import Label
     from utils.validators import LabelConfig
 
@@ -935,7 +938,7 @@ def test_output_grayscale_16bit_tile_and_fit_annotation_parity(
     manager = window.output_manager
     p3_profile = _p3()
     srgb_profile = codec.cms_profile("srgb")
-    monkeypatch.setattr("core.display_profiles.display_profile_for", lambda _win: srgb_profile)
+    monkeypatch.setattr("ui.display_profiles.display_profile_for", lambda _win: srgb_profile)
 
     h, w = 1200, 1500
     gray_u16 = np.broadcast_to(

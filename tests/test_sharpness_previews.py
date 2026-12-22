@@ -17,7 +17,7 @@ from core.frame_storage import scratch_directory
 from core.source_frames import SourceFrame, store_preview
 from tests.test_control_channel import control_window as control_window
 from tests.test_stack_review_gui import _window
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from widgets.sharpness_curve import SharpnessCurveWidget
 
 
@@ -49,7 +49,8 @@ def preview_workers(monkeypatch):
         def isRunning(self):
             return False
 
-    monkeypatch.setattr(core.source_previews, "SourcePreviewWorker", Worker)
+    import ui.source_preview_workers
+    monkeypatch.setattr(ui.source_preview_workers, "SourcePreviewWorker", Worker)
     return workers
 
 
@@ -340,7 +341,7 @@ def test_stack_refresh_reuses_scores_until_preview_pixels_change(
 
 
 def test_source_checkbox_navigation_preserves_rows_and_selection(control_window, qapp, monkeypatch):
-    from core.control.server import _view_state
+    from ui.control._helpers import _view_state
 
     window = control_window
     view = window.file_list

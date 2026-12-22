@@ -53,7 +53,7 @@ def _exercise_wheel_delivery():
     from PyQt6.QtWidgets import (QApplication, QComboBox, QDoubleSpinBox,
                                  QScrollArea, QSpinBox, QStyle,
                                  QStyleOptionSpinBox, QVBoxLayout, QWidget)
-    from core.app import OpenFocusApplication
+    from ui.app import OpenFocusApplication
     from dialogs.advanced_settings import AdvancedSettingsDialog
     from widgets.compare_canvas import SourceCanvas
 

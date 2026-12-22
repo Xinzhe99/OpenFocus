@@ -13,16 +13,8 @@ pytest.importorskip("PyQt6")
 from PyQt6.QtCore import QObject, QPoint, QRectF, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication, QLabel, QListWidget, QMessageBox, QPushButton
 
-from core.render_queue import (
-    RenderQueueItem,
-    RenderQueueManager,
-    STATUS_CANCELLED,
-    STATUS_COMPLETED,
-    STATUS_FAILED,
-    STATUS_QUEUED,
-    STATUS_RUNNING,
-    format_queue_job_label,
-)
+from core.render_queue import RenderQueueItem, STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_QUEUED, STATUS_RUNNING, format_queue_job_label
+from ui.render_queue_manager import RenderQueueManager
 from dialogs.render_queue import RenderQueueDialog
 from locales import trans
 from tests._support import DummyStatusBar, wait_until as poll_until

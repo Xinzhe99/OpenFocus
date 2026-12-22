@@ -34,9 +34,9 @@ from ui.algorithm_parameters import AlgorithmParameterPanel
 from ui.context_help import register_help_target
 from ui.parameter_help import add_help_row
 from utils.export_paths import prefix_output_name, valid_output_prefix
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
-from utils.ui_utils import style_message_box
+from ui.ui_utils import style_message_box
 from widgets.stepper import StepperSpinBox
 
 logger = get_logger(__name__)

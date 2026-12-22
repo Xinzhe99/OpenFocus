@@ -99,3 +99,32 @@ def user_cache_dir() -> Path:
     if not base.is_absolute():
         base = Path.home() / fallback
     return base / "OpenFocus"
+
+
+def _is_project_root(base_path: str) -> bool:
+    if os.path.exists(os.path.join(base_path, "OpenFocus.spec")):
+        return True
+    if os.path.exists(os.path.join(base_path, "main.py")) and any(
+        os.path.isdir(os.path.join(base_path, d)) for d in ("utils", "core", "ui", "dialogs")
+    ):
+        return True
+    if os.path.exists(os.path.join(base_path, ".git")) and any(
+        os.path.exists(os.path.join(base_path, f)) for f in ("main.py", "README.md", "AGENTS.md")
+    ):
+        return True
+    return os.path.exists(os.path.join(base_path, "README.md"))
+
+
+def resource_path(*relative_parts: str) -> str:
+    """Get the absolute path for resources, compatible with PyInstaller."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        base_path = str(getattr(sys, "_MEIPASS"))
+    else:
+        original_base = base_path = os.path.dirname(os.path.abspath(__file__))
+        while not _is_project_root(base_path):
+            parent = os.path.dirname(base_path)
+            if parent == base_path:
+                base_path = original_base
+                break
+            base_path = parent
+    return os.path.normpath(os.path.join(base_path, *relative_parts))

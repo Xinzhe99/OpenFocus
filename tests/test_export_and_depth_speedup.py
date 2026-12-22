@@ -39,7 +39,7 @@ def test_reduced_jpeg_threshold_2x_hits_4k_and_guards_empty_bounds(tmp_path, mon
 
 
 def test_gif_worker_uses_reduced_jpeg_and_falls_back_when_guarded(tmp_path, monkeypatch):
-    from core._export_workers import GifSaverWorker
+    from ui.workers._export_workers import GifSaverWorker
 
     frame = _jpeg_source(tmp_path, "gif.jpg", 2560, 2600)
     reduced_calls, full_calls = [], []

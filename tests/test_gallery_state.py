@@ -13,6 +13,7 @@ from PyQt6.QtCore import QEvent
 import pytest
 
 from core import gallery_state as gs
+from ui.gallery_state_store import GalleryStateStore
 from tests._support import FakeClock
 from utils import gallery_client as gc
 
@@ -24,7 +25,7 @@ def _json_response(data: dict[str, Any], status: int = 200) -> gc.HttpResponse:
 def _make_store(transport=None, *, sync=True, **client_kw):
     client = gc.GalleryClient(transport=transport, **({"token": "tok"} if "token_provider" not in client_kw else {}), **client_kw)
     runner = (lambda fn: fn()) if sync else client_kw.pop("background_runner", None)
-    return gs.GalleryStateStore(client=client, background_runner=runner)
+    return GalleryStateStore(client=client, background_runner=runner)
 
 
 def test_dataclasses_parse_contract_fields_and_fallbacks():
@@ -228,7 +229,7 @@ def test_state_store_worker_can_finish_after_qt_destruction(qapp):
         except Exception as exc:
             errors.append(exc)
 
-    store = gs.GalleryStateStore(client=gc.GalleryClient(token="tok", transport=transport), background_runner=pending.append)
+    store = GalleryStateStore(client=gc.GalleryClient(token="tok", transport=transport), background_runner=pending.append)
     store.start_polling()
     assert store.refresh_config(force_refresh=True)
     worker = Thread(target=run)
@@ -253,7 +254,7 @@ def test_scheduled_gallery_poll_respects_backoff_and_stop(qapp):
         clock=clock,
     )
     client.backoff.record_failure("rate_limited", retry_after=15)
-    store = gs.GalleryStateStore(client=client, background_runner=lambda work: work())
+    store = GalleryStateStore(client=client, background_runner=lambda work: work())
     store.start_polling(immediate=True)
     assert paths == []
 
@@ -281,7 +282,7 @@ def test_points_refresh_supersedes_an_earlier_profile_read(qapp):
             assert release.wait(5)
         return _json_response({"user_id": "u", "points_balance": balance})
 
-    store = gs.GalleryStateStore(gc.GalleryClient(token="tok", transport=transport), background_runner=tasks.append)
+    store = GalleryStateStore(gc.GalleryClient(token="tok", transport=transport), background_runner=tasks.append)
     assert store.refresh_account_silently()
     worker = Thread(target=tasks.pop())
     worker.start()
@@ -317,7 +318,7 @@ def test_retired_gallery_responses_cannot_replace_new_session(qapp, retired_requ
             return _json_response({"items": [{"notification_id": f"notice-{user}"}]})
         return _json_response({"items": [{"work_id": f"work-{user}"}]})
 
-    store = gs.GalleryStateStore(gc.GalleryClient(token_provider=lambda: token, transport=transport), background_runner=pending.append)
+    store = GalleryStateStore(gc.GalleryClient(token_provider=lambda: token, transport=transport), background_runner=pending.append)
     errors = []
     store.sync_error.connect(lambda *args: errors.append(args))
     refreshes = (store.refresh_account_silently, store.refresh_notifications, store.refresh_feed)
@@ -366,7 +367,7 @@ def test_gallery_comment_translation_and_builtin_exif():
 def test_state_store_syncs_unread_notifications_and_uses_bounded_executor(qapp):
     from concurrent.futures import ThreadPoolExecutor
 
-    store = gs.GalleryStateStore(client=gc.GalleryClient(token="tok"))
+    store = GalleryStateStore(client=gc.GalleryClient(token="tok"))
     try:
         assert isinstance(store._executor, ThreadPoolExecutor) and store._executor._max_workers == 2
         gs.apply_profile_snapshot(store, {"user_id": "u1", "nickname": "Macro", "unread_notifications_count": 5})
@@ -415,7 +416,7 @@ def test_free_upload_defaults_boost_packages_and_local_boost_update(qapp):
     })
     assert (work.showcase_impressions_remaining, work.showcase_impressions_total) == (150, 500)
 
-    store = gs.GalleryStateStore(client=gc.GalleryClient(token="tok"))
+    store = GalleryStateStore(client=gc.GalleryClient(token="tok"))
     try:
         gs.apply_profile_snapshot(store, {"user_id": "u1", "nickname": "Creator", "points_balance": 400})
         store._apply_feed(store._account_generation, [work])

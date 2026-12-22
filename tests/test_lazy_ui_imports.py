@@ -49,7 +49,7 @@ def test_controllers_facade_resolves_managers_lazily():
 
 def test_source_manager_lazy_frame_pixel_helpers():
     from controllers import source_manager
-    from utils.frame_pixels import block_signals, window_unavailable
+    from ui.frame_pixels import block_signals, window_unavailable
 
     assert source_manager._resolve_lazy("window_unavailable") is window_unavailable
     assert source_manager._resolve_lazy("block_signals") is block_signals
@@ -65,7 +65,7 @@ def test_render_manager_ai_gate_stays_patchable(monkeypatch):
 
 def test_image_utils_cv2_to_pixmap_works(qapp):
     import numpy as np
-    from utils.image_utils import cv2_to_pixmap
+    from ui.qt_image_utils import cv2_to_pixmap
 
     pixmap = cv2_to_pixmap(np.zeros((4, 6, 3), dtype=np.uint8))
     assert pixmap is not None and not pixmap.isNull()

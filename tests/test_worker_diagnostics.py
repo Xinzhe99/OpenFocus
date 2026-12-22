@@ -8,8 +8,8 @@ import pytest
 
 pytest.importorskip("PyQt6")
 
-from core.compare_worker import AlignmentWorker, PreviewWorker
-from core.workers import BatchWorker, PartialWriteError, RenderWorker, StackLoadWorker
+from ui.compare_worker import AlignmentWorker, PreviewWorker
+from ui.workers import BatchWorker, PartialWriteError, RenderWorker, StackLoadWorker
 from utils.image_utils import imwrite_auto
 from utils.logging_setup import get_logger
 
@@ -120,7 +120,7 @@ def test_cancelled_render_has_no_success_or_failure(monkeypatch, diagnostics, ca
 
 
 def test_comparison_alignment_failure_keeps_signal_and_traceback(monkeypatch, diagnostics):
-    import core.compare_worker as comparison
+    import ui.compare_worker as comparison
 
     worker = AlignmentWorker(_frames(), "openfocus", {"thread_count": 1})
     results, errors = [], []

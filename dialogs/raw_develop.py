@@ -28,7 +28,7 @@ from ui import styles
 from ui._qt_builders import make_button, make_hbox, make_vbox
 from ui.context_help import register_help_target
 from utils.design_tokens import FONT, PALETTES, RADIUS, SPACE, WEIGHT, palette, ui_font_sizes
-from utils.file_dialogs import FileDialog
+from ui.file_dialogs import FileDialog
 from utils.logging_setup import get_logger
 
 logger = get_logger(__name__)
@@ -735,7 +735,7 @@ QLabel#rawStatusBadge[state="idle"] {{ background-color: {t['surfaceSunken']}; c
     @staticmethod
     def _clear_compare_roi_cache() -> None:
         try:
-            from core.compare_worker import clear_roi_crop_cache
+            from ui.compare_worker import clear_roi_crop_cache
             clear_roi_crop_cache()
         except Exception:
             logger.debug("Failed to clear Compare ROI crop cache", exc_info=True)

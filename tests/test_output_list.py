@@ -256,7 +256,8 @@ def test_bound_output_selection_ignores_repeated_clicks(qapp):
 
 def test_defect_map_export_follows_clicked_output(qapp, tmp_path, monkeypatch):
     from controllers import export_manager
-    from utils import output_share, settings_store
+    from ui import output_share
+    from utils import settings_store
     from utils.sensor_cleanup import DefectRepairReport
 
     window = QWidget()
@@ -374,8 +375,8 @@ def test_sharpen_cancellation_and_cli_help(capsys, monkeypatch):
 
 def test_cli_render_and_compare_use_same_opt_in_strength(qapp):
     from core.cli import _fuse_stack, build_parser
-    from core.compare_worker import PreviewWorker
-    from core.workers import RenderWorker
+    from ui.compare_worker import PreviewWorker
+    from ui.workers import RenderWorker
 
     parser = build_parser()
     argv = ["-i", "x", "-o", "x.png", "-m", "guided_filter", "--align", "none",
@@ -413,7 +414,7 @@ def test_cli_render_and_compare_use_same_opt_in_strength(qapp):
 
 @pytest.mark.parametrize("group_size", [0, 2])
 def test_batch_sharpening_changes_only_final_fused_output(qapp, tmp_path, monkeypatch, group_size):
-    from core.workers import BatchWorker
+    from ui.workers import BatchWorker
     from utils import output_sharpen
 
     calls = []

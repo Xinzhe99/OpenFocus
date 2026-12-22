@@ -186,7 +186,7 @@ def test_saved_project_uses_default_mode_and_keeps_an_existing_mode(tmp_path, um
 
 def _pathless_window(tmp_path, monkeypatch):
     from tests.test_project_file import _window
-    from utils import frame_pixels
+    from ui import frame_pixels
     monkeypatch.setattr(frame_pixels, "run_pixel_worker",
                         lambda parent, title, operation: operation())
     window = _window([], str(tmp_path))
@@ -337,7 +337,7 @@ def test_feedback_package_stays_private(tmp_path, umask_022):
 
 
 def test_animated_gif_uses_default_mode(tmp_path, umask_022):
-    from core.workers import GifSaverWorker
+    from ui.workers import GifSaverWorker
     path = tmp_path / "stack.gif"
     outcomes = []
     worker = GifSaverWorker([_image(), _image()], str(path), 0.1, None, "raw")

@@ -25,7 +25,7 @@ def _exercise_tray(close_from):
     from PyQt6.QtCore import QPoint, QTimer
     from PyQt6.QtWidgets import QDialog, QSystemTrayIcon
 
-    from core import app as desktop_app
+    from ui import app as desktop_app
     from tests.process_isolation import install_test_account, install_usage_sender
 
     install_test_account()
@@ -97,7 +97,7 @@ def _exercise_tray(close_from):
     dialog.reject()
 
     from PyQt6.QtCore import QEventLoop
-    from utils import file_dialogs
+    from ui import file_dialogs
 
     actions = (visibility, frames, folder, quit_action)
     native_results = []

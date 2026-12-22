@@ -813,7 +813,7 @@ def test_custom_video_long_edge_matches_summary_and_export(qapp, tmp_path, sourc
 
 def test_video_saver_worker_runs_and_emits_signals(qapp, tmp_path):
     from PyQt6.QtCore import QEventLoop
-    from core.workers import VideoSaverWorker
+    from ui.workers import VideoSaverWorker
 
     frames = _solid_stack(4, h=64, w=96)
     out = tmp_path / "worker.mp4"
@@ -1014,7 +1014,8 @@ def test_save_picker_rejects_unsupported_suffix_without_overwriting_existing(qap
     from PyQt6.QtWidgets import QApplication, QMainWindow
     from controllers import export_manager as em
     from dialogs.stack_video_export import StackVideoExportDialog
-    from utils import file_dialogs, settings_store, watermark
+    from ui import file_dialogs
+    from utils import settings_store, watermark
 
     old_path = tmp_path / "clip.mp4"
     chosen_path = tmp_path / "clip.other"

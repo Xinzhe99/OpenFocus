@@ -378,7 +378,7 @@ def test_relocation_preserves_relative_folders_and_requires_confirmation(qapp, t
     import json
     import os
     from PyQt6.QtWidgets import QMessageBox
-    from utils.file_dialogs import FileDialog
+    from ui.file_dialogs import FileDialog
     old = tmp_path / "old"
     new = tmp_path / "new"
     paths = [str(old / "a" / "same.png"), str(old / "b" / "same.png")]
@@ -390,14 +390,15 @@ def test_relocation_preserves_relative_folders_and_requires_confirmation(qapp, t
             "labels": {"version": 2, "labels_v2": [{"target": "input", "frame_ids": [identity]}]}}
     project = tmp_path / "moved.ofproj"
     project.write_text(json.dumps(data), encoding="utf-8")
+    from ui import project_dialogs
     monkeypatch.setattr(FileDialog, "getExistingDirectory", lambda *args: str(new))
     monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
         button for button in self.buttons() if self.buttonRole(button) == QMessageBox.ButtonRole.RejectRole))
-    assert project_file.validate_project_for_open(None, str(project)) == (False, "", {})
+    assert project_dialogs.validate_project_for_open(None, str(project)) == (False, "", {})
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
         button for button in self.buttons() if self.buttonRole(button) == QMessageBox.ButtonRole.AcceptRole))
-    ok, error, state = project_file.validate_project_for_open(None, str(project))
+    ok, error, state = project_dialogs.validate_project_for_open(None, str(project))
     assert ok, error
     assert state["resolved_sources"] == [str(new / "a" / "same.png"), str(new / "b" / "same.png")]
     assert state["labels"]["labels_v2"][0]["frame_ids"] == [

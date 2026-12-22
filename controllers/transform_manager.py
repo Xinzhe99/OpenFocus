@@ -5,8 +5,9 @@ from PyQt6.QtGui import QFont, QPixmap
 
 from controllers._manager_common import refresh_wipe
 from locales import trans
-from utils import get_default_font, show_error_box, show_success_box, show_warning_box
-from utils.frame_pixels import block_signals
+from utils import get_default_font
+from ui.ui_utils import show_error_box, show_success_box, show_warning_box
+from ui.frame_pixels import block_signals
 from utils.logging_setup import get_logger
 
 
@@ -236,12 +237,13 @@ class TransformManager:
                 _call_hook(window, "update_loaded_status")
                 return True
 
+            from ui.qt_image_utils import create_thumbnails
             window.stack_images = [None] * len(window.raw_images)
             metadata = getattr(window, "linear_dng_metadata", None)
             if metadata is None:
                 thumbnails = [
                     QPixmap() if self._is_heavy_non_source(img)
-                    else window.image_loader.create_thumbnails([img], thumb_size=40)[0]
+                    else create_thumbnails([img], thumb_size=40)[0]
                     for img in window.raw_images
                 ]
             else:
@@ -251,14 +253,14 @@ class TransformManager:
                     if not _source_frames.preview_ready(img):
                         thumbnails.append(QPixmap())
                     elif getattr(img, 'preview_is_display', False):
-                        thumbnails.extend(window.image_loader.create_thumbnails([img], thumb_size=40))
+                        thumbnails.extend(create_thumbnails([img], thumb_size=40))
                     else:
                         disp = _source_frames.display_image(img)
                         h, w = disp.shape[:2]
                         scale = 40 / max(h, w)
                         small = cv2.resize(disp, (max(1, int(w * scale)), max(1, int(h * scale))),
                                            interpolation=cv2.INTER_AREA)
-                        thumbnails.extend(window.image_loader.create_thumbnails(
+                        thumbnails.extend(create_thumbnails(
                             [develop_linear(small, metadata)], thumb_size=40))
 
             self._update_sharpness_curve(window)

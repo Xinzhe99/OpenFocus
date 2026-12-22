@@ -641,7 +641,7 @@ def test_turntable_first_frame_matches_the_desktop_past_a_pole(qapp, tmp_path, o
 
 def test_depth_surface_render_modes_and_lighting_in_themes(qapp, restore_theme):
     from ui.styles import get_theme_style, set_current_theme
-    from utils.image_utils import pixmap_to_cv2
+    from ui.qt_image_utils import pixmap_to_cv2
     from widgets.depth_surface import DepthSurface
 
     height, texture = _synthetic_surface(80, 100)

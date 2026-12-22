@@ -7,7 +7,6 @@ from functools import lru_cache
 import hashlib
 import io
 import os
-import sys
 import threading
 from typing import Optional
 
@@ -193,17 +192,21 @@ def convert_bgr_to_srgb_preview(
         return image
     return _transform_preserving_alpha(to_display_uint8(image), transform, "BGR")
 
+from core import _runtime_hooks as _hooks
+
+
+def register_display_color_backend(is_available, make_transform, apply_transform) -> None:
+    """Register an accelerated desktop display color backend (e.g. Qt 6.8+ QColorSpace)."""
+    _hooks.register_display_color_backend(is_available, make_transform, apply_transform)
+
+
 @lru_cache(maxsize=_TRANSFORM_CACHE_MAX)
-def _display_transform(source, target, use_qt):
-    if use_qt:
-        from PyQt6.QtGui import QColorSpace
-        srgb = QColorSpace(QColorSpace.NamedColorSpace.SRgb)
-        src = QColorSpace.fromIccProfile(source) if source else srgb
-        dst = QColorSpace.fromIccProfile(target) if target else srgb
-        rgb = QColorSpace.ColorModel.Rgb
-        if src.isValid() and dst.isValidTarget() and src.colorModel() == dst.colorModel() == rgb:
-            transform = src.transformationToColorSpace(dst)
-            return _DISPLAY_IDENTITY if transform.isIdentity() else transform
+def _display_transform(source, target, use_backend):
+    backend = _hooks.get_display_color_backend()
+    if use_backend and backend is not None:
+        _, make_transform, _ = backend
+        if (transform := make_transform(source, target)) is not None:
+            return transform
     try:
         from imagecodecs import cms_transform
         srgb = srgb_icc_profile()
@@ -213,57 +216,14 @@ def _display_transform(source, target, use_qt):
         return None
     return source or srgb, target or srgb
 
-class _DisplayPixels:
-    """Keep Qt-owned preview memory alive for NumPy and QPixmap."""
 
-    def __init__(self, qimage, channels, dtype=np.uint8):
-        self.qimage = qimage
-        dtype = np.dtype(dtype)
-        self.__array_interface__ = {
-            'version': 3, 'shape': (qimage.height(), qimage.width(), channels),
-            'typestr': dtype.str, 'strides': (qimage.bytesPerLine(), 4 * dtype.itemsize, dtype.itemsize),
-            'data': (int(qimage.bits()), False),
-        }
+_hooks.add_display_color_listener(_display_transform.cache_clear)
+
 
 def _qimage_for_display_pixels(pixels):
-    return pixels.base.qimage if isinstance(pixels.base, _DisplayPixels) else None
+    base = getattr(pixels, 'base', None)
+    return getattr(base, 'qimage', None) if base is not None else None
 
-def _apply_qt_display_transform(image, transform):
-    import cv2
-    from PyQt6.QtGui import QImage
-
-    height, width, channels = image.shape
-    alpha, fmt = channels == 4, QImage.Format
-    output_format = fmt.Format_ARGB32 if alpha else fmt.Format_RGB32
-    destination = QImage(width, height, output_format)
-    if destination.isNull():
-        raise MemoryError('Cannot allocate display pixels')
-    target = np.asarray(_DisplayPixels(destination, 4))
-    if image.dtype == np.uint8:
-        if alpha:
-            target[:] = image
-        else:
-            rows = height if image.strides[1:] == (3, 1) and image.strides[0] > 0 else max(1, _DISPLAY_BAND_BYTES // (width * 3))
-            for top in range(0, height, rows):
-                cv2.cvtColor(image[top:top + rows], cv2.COLOR_BGR2BGRA, dst=target[top:top + rows])
-        destination.applyColorTransform(transform)
-    else:
-        floating = image.dtype.kind == 'f'
-        dtype, input_format = ((np.float32, fmt.Format_RGBA32FPx4 if alpha else fmt.Format_RGBX32FPx4) if floating
-                               else (np.uint16, fmt.Format_RGBA64 if alpha else fmt.Format_RGBX64))
-        rows = max(1, _DISPLAY_BAND_BYTES // (width * np.dtype(dtype).itemsize * 4))
-        for top in range(0, height, rows):
-            band = slice(top, top + rows)
-            pixels = np.clip(image[band], 0.0, 1.0, out=np.empty(image[band].shape, dtype)) if floating else image[band]
-            if (src := QImage(width, len(pixels), input_format)).isNull():
-                raise MemoryError('Cannot allocate display band')
-            cv2.cvtColor(pixels, cv2.COLOR_BGRA2RGBA if alpha else cv2.COLOR_BGR2RGBA,
-                         dst=np.asarray(_DisplayPixels(src, 4, dtype)))
-            src.applyColorTransform(transform)
-            if (rendered := src.convertToFormat(output_format)).isNull():
-                raise MemoryError('Cannot allocate converted display band')
-            target[band] = np.asarray(_DisplayPixels(rendered, 4))
-    return target if alpha else np.asarray(_DisplayPixels(destination, channels))
 
 def _apply_cms_display_transform(image, source, target):
     from imagecodecs import CMS, cms_transform
@@ -283,6 +243,7 @@ def _apply_cms_display_transform(image, source, target):
         return image
     return output
 
+
 def convert_bgr_for_display(image, source_profile=b'', display_profile=b'', *, enabled=True):
     """Render BGR/BGRA directly in the destination ICC space, preserving alpha."""
     if (not enabled or source_profile == display_profile or not isinstance(image, np.ndarray)
@@ -292,35 +253,16 @@ def convert_bgr_for_display(image, source_profile=b'', display_profile=b'', *, e
     source, target = (b'' if source == srgb else source), (b'' if target == srgb else target)
     if source == target:
         return image
-    qt = sys.modules.get('PyQt6.QtCore')
-    use_qt = (sys.byteorder == 'little' and 'PyQt6.QtGui' in sys.modules
-              and qt is not None and qt.QT_VERSION >= 0x060800)
-    transform = _display_transform(source, target, use_qt)
+    backend = _hooks.get_display_color_backend()
+    use_backend = bool(backend is not None and backend[0]())
+    transform = _display_transform(source, target, use_backend)
     if transform is None and target and source:
-        transform = _display_transform(source, b'', use_qt) or _display_transform(b'', target, use_qt)
+        transform = _display_transform(source, b'', use_backend) or _display_transform(b'', target, use_backend)
     if transform is None:
         return convert_bgr_to_srgb_preview(image, source)
     if transform is _DISPLAY_IDENTITY:
         return image
     pixels = image if image.dtype.kind == 'f' or image.dtype == np.uint16 else to_display_uint8(image)
-    return _apply_cms_display_transform(pixels, *transform) if isinstance(transform, tuple) else _apply_qt_display_transform(pixels, transform)
-
-def convert_qimage_to_srgb(
-    qimage, icc_profile: bytes, *, enabled: bool = True, intent: int = INTENT_PERCEPTUAL,
-):
-    """Convert a PyQt6 ``QImage`` from ``icc_profile`` to display sRGB."""
-    if not enabled or not icc_profile or qimage is None or qimage.isNull():
-        return qimage
-    if (transform := get_srgb_transform(icc_profile, intent=intent)) is None:
-        return qimage
-    from PyQt6.QtGui import QImage
-
-    has_alpha = qimage.hasAlphaChannel()
-    fmt = QImage.Format.Format_RGBA8888 if has_alpha else QImage.Format.Format_RGB888
-    src = qimage.convertToFormat(fmt)
-    w, h, bpl, channels = src.width(), src.height(), src.bytesPerLine(), (4 if has_alpha else 3)
-    ptr = src.bits()
-    ptr.setsize(bpl * h)
-    pixels = np.ascontiguousarray(np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))[:, :w * channels].reshape((h, w, channels)))
-    out = _transform_preserving_alpha(pixels, transform, "RGB")
-    return QImage(out.data, w, h, w * channels, fmt).copy()
+    if isinstance(transform, tuple):
+        return _apply_cms_display_transform(pixels, *transform)
+    return backend[2](pixels, transform)

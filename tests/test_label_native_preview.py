@@ -53,7 +53,8 @@ def _dpr_preview(dpr: float):
 @pytest.mark.parametrize('dpr', [1.0, 1.25, 2.0])
 def test_native_uses_source_domain_and_rejects_stale_tiles(qapp, monkeypatch, tmp_path, dpr):
     from core import source_previews
-    monkeypatch.setattr(source_previews, "SourceRegionWorker", RegionWorker)
+    from ui import source_preview_workers as _ui_sp
+    monkeypatch.setattr(_ui_sp, "SourceRegionWorker", RegionWorker)
     monkeypatch.setattr(SourceFrame, "full_resolution", lambda *a, **k: pytest.fail("decoded on GUI"))
     preview_pixels = np.full((96, 144, 3), 12, np.uint8)
     source = SourceFrame(str(tmp_path / "source.png"), 0, (8000, 12000, 3),
@@ -88,7 +89,8 @@ def test_native_uses_source_domain_and_rejects_stale_tiles(qapp, monkeypatch, tm
 @pytest.mark.parametrize('dpr', [1.0, 1.25, 2.0])
 def test_large_viewport_requests_tiles_sequentially(qapp, monkeypatch, dpr):
     from core import source_previews
-    monkeypatch.setattr(source_previews, "SourceRegionWorker", RegionWorker)
+    from ui import source_preview_workers as _ui_sp
+    monkeypatch.setattr(_ui_sp, "SourceRegionWorker", RegionWorker)
     monkeypatch.setattr(source_previews, "DISPLAY_REGION_MAX_SIDE", 64)
     widget = _dpr_preview(dpr)
     widget.resize(280, 190)
@@ -137,6 +139,7 @@ def test_native_drag_uses_device_pixels(qapp, monkeypatch, dpr):
                                              (np.uint8, 4)])
 def test_fit_resizes_once_and_preserves_borrowed_pixels(qapp, monkeypatch, dtype, channels):
     from core import source_previews
+    from ui import source_preview_workers as _ui_sp
 
     calls = []
     original = source_previews.render_source_region
@@ -161,7 +164,8 @@ def test_fit_resizes_once_and_preserves_borrowed_pixels(qapp, monkeypatch, dtype
 
 def test_native_failure_recovers_to_fit(qapp, monkeypatch):
     from core import source_previews
-    monkeypatch.setattr(source_previews, "SourceRegionWorker", RegionWorker)
+    from ui import source_preview_workers as _ui_sp
+    monkeypatch.setattr(_ui_sp, "SourceRegionWorker", RegionWorker)
     widget = LabelPreview()
     widget.set_preview(np.zeros((300, 400, 3), np.uint8), {"enabled": False}, 0)
     widget.set_zoom_mode("actual")
@@ -177,7 +181,8 @@ def test_native_failure_recovers_to_fit(qapp, monkeypatch):
 
 
 def test_native_tile_matches_export_crop(qapp):
-    from core.source_previews import SourceRegionWorker, render_source_region
+    from core.source_previews import render_source_region
+    from ui.source_preview_workers import SourceRegionWorker
     from utils.validators import LabelAdder
     from widgets.label_preview import _DraftLabels
 
@@ -197,6 +202,7 @@ def test_native_tile_matches_export_crop(qapp):
 
 def test_fit_failure_discards_previous_frame(qapp, monkeypatch):
     from core import source_previews
+    from ui import source_preview_workers as _ui_sp
     widget = LabelPreview()
     widget.set_preview(np.zeros((50, 50, 3), np.uint8), {"enabled": False}, 0)
     def fail(*args, **kwargs):
@@ -213,7 +219,8 @@ def test_fit_failure_discards_previous_frame(qapp, monkeypatch):
 
 def test_native_renders_one_source_pixel_per_screen_pixel(qapp, monkeypatch):
     from core import source_previews
-    monkeypatch.setattr(source_previews, 'SourceRegionWorker', RegionWorker)
+    from ui import source_preview_workers as _ui_sp
+    monkeypatch.setattr(_ui_sp, 'SourceRegionWorker', RegionWorker)
     widget = LabelPreview()
     widget.resize(320, 220)
     widget.show()
