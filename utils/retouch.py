@@ -26,6 +26,7 @@ from core.render_context import RenderContext, SourceFrame
 from core.source_frames import ProcessedFrame, SourceFrame as LazySourceFrame, resolve_frame
 from utils.image_utils import _as_bgr
 from utils.logging_setup import get_logger
+from utils._retouch_canvas import NATIVE_FALLBACK, try_native_direct_dab, try_native_masked_blend
 
 _logger = get_logger(__name__)
 
@@ -454,10 +455,8 @@ def apply_dab(
     """Blend one brush dab from `source` into `target` in place; return dirty rect or None."""
     if exposure == 0:
         return None
-    th, tw = target.shape[:2]
-    sh, sw = source.shape[:2]
-    d = max(1, int(diameter))
-    ox, oy = int(offset[0]), int(offset[1])
+    (th, tw), (sh, sw) = target.shape[:2], source.shape[:2]
+    d, (ox, oy) = max(1, int(diameter)), (int(offset[0]), int(offset[1]))
     x0, y0 = int(np.floor(cx - d / 2.0 + 0.5)), int(np.floor(cy - d / 2.0 + 0.5))
     tx0, ty0, tx1, ty1 = max(0, x0), max(0, y0), min(tw, x0 + d), min(th, y0 + d)
     if tx0 >= tx1 or ty0 >= ty1:
@@ -467,18 +466,17 @@ def apply_dab(
         if (rect := _intersect_shifted_rect(tx0, ty0, tx1, ty1, ox, oy, sw, sh)) is None:
             return None
         tx0, ty0, tx1, ty1, nsx0, nsy0, nsx1, nsy1 = rect
+        if (coverage is None and color_tolerance <= 0 and exposure is None and brightness_gain == 1.0 and not source_from_history
+                and (native := try_native_direct_dab(target, source, rect, x0, y0, d, hardness, opacity, source_valid, history)) is not NATIVE_FALLBACK):
+            return native
 
     def crop_sub(arr, rx0, ry0, rx1, ry1):
         nonlocal tx0, ty0, tx1, ty1, nsx0, nsy0, nsx1, nsy1
         if rx0 > 0 or ry0 > 0 or rx1 < (tx1 - tx0) or ry1 < (ty1 - ty0):
             arr = arr[ry0:ry1, rx0:rx1]
-            tx0 += rx0
-            ty0 += ry0
-            tx1, ty1 = tx0 + (rx1 - rx0), ty0 + (ry1 - ry0)
+            tx0, ty0, tx1, ty1 = tx0 + rx0, ty0 + ry0, tx0 + rx1, ty0 + ry1
             if pattern_spec is None:
-                nsx0 += rx0
-                nsy0 += ry0
-                nsx1, nsy1 = nsx0 + (rx1 - rx0), nsy0 + (ry1 - ry0)
+                nsx0, nsy0, nsx1, nsy1 = nsx0 + rx0, nsy0 + ry0, nsx0 + rx1, nsy0 + ry1
         return arr
 
     mask = (_small_brush_mask if d <= 512 else _large_brush_mask)(d, float(np.clip(hardness, 0.0, 1.0)))[ty0 - y0:ty1 - y0, tx0 - x0:tx1 - x0]
@@ -531,6 +529,8 @@ def apply_dab(
         src = _to_dtype(_as_bgr(tile[ry[:, None], rx[None, :]]), target.dtype)
     elif exposure is None:
         raw_src = _stroke_original_patch(source, history, nsx0, nsy0, nsx1, nsy1) if source_from_history else source[nsy0:nsy1, nsx0:nsx1]
+        if brightness_gain == 1.0 and try_native_masked_blend(target, raw_src, tx0, ty0, tx1, ty1, blend):
+            return tx0, ty0, tx1, ty1
         src = _to_dtype(_as_bgr(raw_src), target.dtype)
         if brightness_gain != 1.0:
             src *= np.float32(brightness_gain)
@@ -542,9 +542,8 @@ def apply_dab(
     cur = target[ty0:ty1, tx0:tx1].astype(np.float32)
     if cur.ndim == 2 and src.ndim == 3:
         src = cv2.cvtColor(src, cv2.COLOR_BGR2GRAY)
-    factor = blend[..., None] if cur.ndim == 3 else blend
     src -= cur
-    src *= factor
+    src *= blend[..., None] if cur.ndim == 3 else blend
     cur += src
     if np.issubdtype(target.dtype, np.integer):
         np.rint(cur, out=cur)

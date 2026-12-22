@@ -4,9 +4,12 @@ Extracted from dialogs/retouch.py; every symbol is re-exported there for compati
 """
 from __future__ import annotations
 
+import atexit
 from collections import OrderedDict
 from math import ceil
+import sys
 from typing import Optional
+import weakref
 
 import cv2
 import numpy as np
@@ -526,6 +529,18 @@ class _NumberRow(QWidget):
         self.valueChanged.emit(int(value))
 
 
+_RETOUCH_PYRAMID_MAX_BYTES = 256 * 1024 * 1024
+_LIVE_RETOUCH_CANVASES: "weakref.WeakSet[_RetouchCanvas]" = weakref.WeakSet()
+
+
+def _release_all_retouch_pyramids() -> None:
+    for canvas in list(_LIVE_RETOUCH_CANVASES):
+        canvas.release_pyramid()
+
+
+atexit.register(_release_all_retouch_pyramids)
+
+
 class _RetouchCanvas(QWidget):
     """One synchronized image canvas with a brush cursor."""
 
@@ -542,6 +557,91 @@ class _RetouchCanvas(QWidget):
         self._hud_text, self._hud_opacity, self._hud_hold_ticks = "", 0.0, 0
         self._hud_timer = QTimer(self, interval=30)
         self._hud_timer.timeout.connect(self._tick_hud)
+        self._result_pyramid = None
+        self._result_pyramid_fmt = "bgr"
+        self._canvas_buf = self._canvas_qimage = None
+        self._use_canvas_engine: Optional[bool] = None
+        _LIVE_RETOUCH_CANVASES.add(self)
+
+    def _canvas_engine_enabled(self) -> bool:
+        if self._use_canvas_engine is not None:
+            return bool(self._use_canvas_engine)
+        from core.canvas_engine import native_canvas_available
+        return native_canvas_available()
+
+    def release_pyramid(self) -> None:
+        self._canvas_qimage = None
+        self._canvas_buf = None
+        self._result_pyramid = None
+
+    def set_result_display(self, display: Optional[np.ndarray]) -> None:
+        """Build or refresh the bounded DisplayPyramid for the result canvas and repaint."""
+        if (display is None or sys.byteorder != "little" or not self._canvas_engine_enabled()
+                or display.dtype not in (np.uint8, np.uint16)
+                or display.ndim not in (2, 3)
+                or (display.ndim == 3 and display.shape[2] not in (1, 3))):
+            self.release_pyramid()
+            self.update()
+            return
+        h, w = display.shape[:2]
+        if h <= 0 or w <= 0 or (w * h * 4 * 4) // 3 > _RETOUCH_PYRAMID_MAX_BYTES:
+            self.release_pyramid()
+            self.update()
+            return
+        from core.canvas_engine import DisplayPyramid
+        fmt = "gray" if display.ndim == 2 or display.shape[2] == 1 else "bgr"
+        self._result_pyramid_fmt = fmt
+        self._result_pyramid = DisplayPyramid(display, pixel_format=fmt, min_dim=256)
+        self.update()
+
+    def patch_result_display(self, display: Optional[np.ndarray], rect) -> None:
+        """Incrementally update dirty rect in DisplayPyramid and repaint the affected region."""
+        if self._result_pyramid is not None and display is not None:
+            if (display.shape[1] != self._result_pyramid.width
+                    or display.shape[0] != self._result_pyramid.height):
+                self.set_result_display(display)
+                return
+            self._result_pyramid.update_dirty_rect(display, rect, pixel_format=self._result_pyramid_fmt)
+        self.update(self.widget_rect_for_image_rect(rect))
+
+    def _render_result_pyramid(self, painter: QPainter, clip_rect: QRect, image_rect: QRectF, bg_color: QColor) -> bool:
+        if (self.role != "result" or self.dlg.preview_active
+                or self._result_pyramid is None or not self._canvas_engine_enabled()):
+            return False
+        c = clip_rect.intersected(self.rect())
+        if c.isEmpty() or image_rect.width() <= 0.0 or image_rect.height() <= 0.0:
+            return False
+        s = self.dlg.view.scale
+        if not (s > 0.0):
+            return False
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pw, ph = max(1, ceil(c.width() * dpr)), max(1, ceil(c.height() * dpr))
+        needed = ph * pw * 4
+        if self._canvas_buf is None or self._canvas_buf.size < needed:
+            self._canvas_qimage = None
+            self._canvas_buf = np.empty(needed, dtype=np.uint8)
+        view = self._canvas_buf[:needed].reshape((ph, pw, 4))
+        from core.canvas_engine import render_viewport_bgra
+        render_viewport_bgra(
+            self._result_pyramid,
+            view,
+            src_x=(c.x() - image_rect.x()) / s,
+            src_y=(c.y() - image_rect.y()) / s,
+            zoom=s * dpr,
+            interp="auto",
+            bg_bgra=(bg_color.blue(), bg_color.green(), bg_color.red(), 255),
+        )
+        self._canvas_qimage = QImage(view.data, pw, ph, pw * 4, QImage.Format.Format_ARGB32)
+        painter.save()
+        painter.setClipRect(c)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+        if dpr == 1.0:
+            painter.drawImage(c.topLeft(), self._canvas_qimage)
+        else:
+            painter.drawImage(QRectF(c.x(), c.y(), pw / dpr, ph / dpr), self._canvas_qimage)
+        painter.restore()
+        return True
 
     def _view_origin(self, offset_x: int = 0, offset_y: int = 0) -> tuple[float, float, float]:
         s = self.dlg.view.scale
@@ -644,15 +744,20 @@ class _RetouchCanvas(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         clip_rect = event.rect()
-        painter.fillRect(clip_rect, QColor(tokens()['retouchCanvas']))
+        bg_color = QColor(tokens()['retouchCanvas'])
         qimage, width, height, ox, oy = self.dlg.canvas_image(self.role)
         if qimage is not None and width > 0 and height > 0:
             rect = self.image_rect(width, height, ox, oy)
-            draw_target = QRectF(clip_rect).adjusted(-2.0, -2.0, 2.0, 2.0).intersected(rect)
-            if not draw_target.isEmpty() and rect.width() > 0 and rect.height() > 0:
-                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-                painter.drawImage(draw_target, qimage,
-                                  self._mapped_src_rect(draw_target, rect, qimage.width(), qimage.height()))
+            if not self._render_result_pyramid(painter, clip_rect, rect, bg_color):
+                painter.fillRect(clip_rect, bg_color)
+                draw_target = QRectF(clip_rect).adjusted(-2.0, -2.0, 2.0, 2.0).intersected(rect)
+                if not draw_target.isEmpty() and rect.width() > 0 and rect.height() > 0:
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                    painter.drawImage(draw_target, qimage,
+                                      self._mapped_src_rect(draw_target, rect, qimage.width(), qimage.height()))
+        else:
+            painter.fillRect(clip_rect, bg_color)
+        if qimage is not None and width > 0 and height > 0:
             if (self.role == "result" and not self.dlg.preview_active
                     and self.dlg.chk_depth_map.isChecked()
                     and self.dlg._depth_overlay_pixmap is not None

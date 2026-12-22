@@ -300,6 +300,8 @@ def _release_dialog_buffers(dialog_ref):
                  "_sharpness_maps", "_depth_overlay_levels", "_depth_overlay_valid",
                  "_depth_overlay_pixmap", "_depth_overlay_bounds"):
         setattr(dialog, name, None)
+    if (canvas := getattr(dialog, "result_canvas", None)) is not None and hasattr(canvas, "release_pyramid"):
+        canvas.release_pyramid()
     dialog._display_previews = {}
     dialog._display_preview_bytes = 0
     if hasattr(dialog, "_display_proxy_cache") and isinstance(dialog._display_proxy_cache, dict):

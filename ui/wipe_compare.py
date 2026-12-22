@@ -28,6 +28,30 @@ def wipe_fit_pixels(frame):
     return image[rows[:, None], cols]
 
 
+_WIPE_ARRAY_PYRAMID_MAX_BYTES = 256 * 1024 * 1024
+
+
+def _wipe_array_pyramid(frame, metadata, *, labels=None, scale_cfg=None, watermark_cfg=None,
+                        icc_profile=b"", display_profile=b""):
+    """Build a bounded C++17 DisplayPyramid for a plain in-memory high-res NumPy image."""
+    if metadata is not None or icc_profile or display_profile or labels is not None or scale_cfg or watermark_cfg:
+        return None
+    import numpy as np
+    if not isinstance(frame, np.ndarray) or frame.dtype not in (np.uint8, np.uint16):
+        return None
+    if frame.ndim not in (2, 3) or (frame.ndim == 3 and frame.shape[2] not in (1, 3)):
+        return None
+    from core.canvas_engine import DisplayPyramid, native_canvas_available
+    from core.source_frames import PREVIEW_EDGE
+    if not native_canvas_available():
+        return None
+    h, w = frame.shape[:2]
+    if max(w, h) <= PREVIEW_EDGE or (w * h * 4 * 4) // 3 > _WIPE_ARRAY_PYRAMID_MAX_BYTES:
+        return None
+    fmt = "gray" if frame.ndim == 2 or frame.shape[2] == 1 else "bgr"
+    return DisplayPyramid(frame, pixel_format=fmt, min_dim=256)
+
+
 def wipe_fit_pixmap(host, frame, metadata, *, labels=None, target="input", index=0,
                     scale_cfg=None, watermark_cfg=None, output_id=None, annotations_baked=False,
                     icc_profile=b""):
@@ -137,7 +161,13 @@ class WipeCompareMixin:
             scale_cfg=scale_cfg, watermark_cfg=watermark_cfg, output_id=output_id,
             annotations_baked=baked, icc_profile=profile,
         )
-        cache[kind] = (image, key, pixmap, native)
+        disp_prof = display_profile_for(self) if getattr(self, "enable_ui_icc_preview", True) else b""
+        eff_icc = profile if getattr(self, "enable_ui_icc_preview", True) else b""
+        pyramid = _wipe_array_pyramid(
+            image, metadata, labels=labels, scale_cfg=scale_cfg, watermark_cfg=watermark_cfg,
+            icc_profile=eff_icc, display_profile=disp_prof,
+        )
+        cache[kind] = (image, key, pixmap, native, pyramid)
         return pixmap
 
     def set_wipe_mode(self, enabled: bool) -> None:
@@ -319,7 +349,7 @@ class WipeCompareMixin:
         if not annotate_source:
             getattr(self, "_wipe_pix_cache", {}).pop("left", None)
         cached = getattr(self, "_wipe_source_cache", None)
-        left_native = None
+        left_native = left_pyramid = None
         metadata = (getattr(record, "linear_dng_metadata", None)
                     or (getattr(frame.image, "linear_metadata", None) if frame is not None else None))
         if frame is None:
@@ -330,16 +360,22 @@ class WipeCompareMixin:
             left_pix = self._wipe_pixmap("left", source_index, frame.image)
             entry = getattr(self, "_wipe_pix_cache", {}).get("left")
             left_native = entry[3] if entry is not None else None
+            left_pyramid = entry[4] if entry is not None and len(entry) > 4 else None
         elif cached is not None and cached[0] is frame.image and cached[1] is metadata:
-            left_pix, left_native = cached[2:]
+            left_pix, left_native = cached[2], cached[3]
+            left_pyramid = cached[4] if len(cached) > 4 else None
         else:
             profiles = getattr(context, "frame_icc_profiles", ())
             profile = profiles[left_idx] if metadata is None and left_idx < len(profiles) else b""
             left_pix, left_native = wipe_fit_pixmap(self, frame.image, metadata, icc_profile=profile)
-            self._wipe_source_cache = (frame.image, metadata, left_pix, left_native)
+            disp_prof = display_profile_for(self) if getattr(self, "enable_ui_icc_preview", True) else b""
+            eff_icc = profile if getattr(self, "enable_ui_icc_preview", True) else b""
+            left_pyramid = _wipe_array_pyramid(frame.image, metadata, icc_profile=eff_icc, display_profile=disp_prof)
+            self._wipe_source_cache = (frame.image, metadata, left_pix, left_native, left_pyramid)
         right_pix = self._wipe_pixmap("right", self._wipe_right_index(), right_image)
         entry = getattr(self, "_wipe_pix_cache", {}).get("right")
         right_native = entry[3] if right_pix is not None and entry is not None else None
+        right_pyramid = entry[4] if right_pix is not None and entry is not None and len(entry) > 4 else None
         left_title = trans.t("wipe_output_source").format(n=left_idx + 1) if frame is not None else "-"
         if self.chk_wipe_follow_right.isChecked():
             right_title = trans.t("wipe_opt_registered" if self._wipe_right_shows_registration() else "wipe_opt_result")
@@ -357,6 +393,7 @@ class WipeCompareMixin:
             right_size=(right_image.shape[1], right_image.shape[0]) if right_image is not None else None,
             independent=independent, notice="\n".join(notices),
             left_native=left_native, right_native=right_native,
+            left_pyramid=left_pyramid, right_pyramid=right_pyramid,
         )
         self.lbl_wipe_left_index.setText(left_title)
         self.lbl_wipe_right_index.setText(right_title)
