@@ -16,7 +16,12 @@ CORE_SOURCES = (
     "cpp/background_area.cpp",
     "cpp/bayer_ahd.cpp",
     "cpp/bayer_ahd_avx2.cpp",
+    "cpp/dtcwt_kernels.cpp",
     "cpp/ecc_solver.cpp",
+    "cpp/fused_saliency_simd.cpp",
+    "cpp/gff_kernels.cpp",
+    "cpp/gfg_kernels.cpp",
+    "cpp/live_preview_kernels.cpp",
     "cpp/openfocus_ab.cpp",
     "cpp/openfocus_c.cpp",
     "cpp/openfocus_pipeline.cpp",
@@ -45,7 +50,12 @@ def test_core_sources_have_no_python_or_nanobind_includes(source):
 
 
 @pytest.mark.parametrize("header", (
+    "cpp/dtcwt_kernels.hpp",
+    "cpp/fused_saliency_simd.hpp",
+    "cpp/gff_kernels.hpp",
+    "cpp/gfg_kernels.hpp",
     "cpp/io_kernels.hpp",
+    "cpp/live_preview_kernels.hpp",
     "cpp/openfocus_a_weber.hpp",
     "cpp/weber_avx2.hpp",
 ))
@@ -117,6 +127,11 @@ def test_native_module_exposes_core_backed_entrypoints():
         "of_pyr_process_frame_raw",
         "of_lanczos4_warp_rows",
         "of_fuse_openfocus_c_tiff_ring",
+        "of_dtcwt_vote_rows",
+        "of_gfg_extract_channel_rows",
+        "of_gff_sum_to_f32_rows",
+        "of_lp_update_max",
+        "of_gff_fused_saliency_map",
     ):
         assert hasattr(mod, name), f"_openfocus_native missing {name}"
         assert callable(getattr(mod, name))

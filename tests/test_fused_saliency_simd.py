@@ -19,6 +19,8 @@ from core import _native
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _HPP_PATH = _REPO_ROOT / "cpp" / "fused_saliency_simd.hpp"
 _CPP_PATH = _REPO_ROOT / "cpp" / "fused_saliency_simd.cpp"
+_PY_HPP_PATH = _REPO_ROOT / "cpp" / "fused_saliency_simd_py.hpp"
+_PY_CPP_PATH = _REPO_ROOT / "cpp" / "fused_saliency_simd_py.cpp"
 
 # Mirrors fusion_methods._cpu_common.U8_NORM_LUT bit for bit.
 _U8_NORM_LUT = np.arange(256, dtype=np.float32) / np.float32(255.0)
@@ -35,6 +37,14 @@ def _read_cpp():
 
 def _read_hpp():
     return _HPP_PATH.read_text(encoding="utf-8")
+
+
+def _read_py_cpp():
+    return _PY_CPP_PATH.read_text(encoding="utf-8")
+
+
+def _read_py_hpp():
+    return _PY_HPP_PATH.read_text(encoding="utf-8")
 
 
 def _seed_for(*parts):
@@ -123,14 +133,14 @@ def _make_raw(shape, dtype, seed, channels=None):
 # --------------------------------------------------------------------------
 
 def test_header_declares_registration():
-    text = _read_hpp()
+    text = _read_py_hpp()
     assert "#include <nanobind/nanobind.h>" in text
     assert "namespace openfocus" in text
     assert "void register_fused_saliency_kernels(nanobind::module_& m);" in text
 
 
 def test_cpp_registers_both_kernels_with_openfocus_defaults():
-    text = _read_cpp()
+    text = _read_py_cpp()
     assert "void register_fused_saliency_kernels(nb::module_& m)" in text
     assert 'm.def("of_gff_fused_saliency_argmax"' in text
     assert 'm.def("of_gff_fused_saliency_map"' in text
@@ -153,7 +163,7 @@ def test_cpp_uses_banded_thread_pool_with_thread_local_scratch():
     # The ring scratch follows the (band_h + 2 * radius + 2) * out_w formula.
     assert "(kBandH + 2 * rad + 2) * n" in text
     # GIL released around the parallel passes.
-    assert "nb::gil_scoped_release" in text
+    assert "nb::gil_scoped_release" in _read_py_cpp()
 
 
 def test_cpp_matches_opencv_border_and_kernel_semantics():

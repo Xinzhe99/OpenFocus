@@ -10,9 +10,6 @@
 
 #include "live_preview_kernels.hpp"
 
-#include <nanobind/nanobind.h>
-#include <nanobind/ndarray.h>
-
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -24,19 +21,6 @@
 #pragma STDC FP_CONTRACT OFF
 
 namespace openfocus::lp {
-
-// Element-strided view of up to a 4-D array. openfocus::ArrayView stops at
-// three dimensions, which the (M, H, W, 3) stacks here do not fit.
-struct LpView {
-    void* data = nullptr;
-    int64_t shape[4]{1, 1, 1, 1};
-    int64_t stride[4]{1, 1, 1, 1};
-    int ndim = 2;
-    int itemsize = 1;
-    bool is_signed = false;
-    bool is_float = false;
-};
-
 namespace {
 
 // Accepted dtypes, keyed off the view flags the binding layer fills.
@@ -107,6 +91,8 @@ void update_max_typed(const LpView& cur, const LpView& best, const LpView& win, 
     }
 }
 
+}  // namespace
+
 void update_max(const LpView& cur, const LpView& best, const LpView& win, int64_t idx) {
     require_ndim(cur, 2, "cur");
     require_ndim(best, 2, "best");
@@ -126,6 +112,8 @@ void update_max(const LpView& cur, const LpView& best, const LpView& win, int64_
 // of_lp_merge_max: fold one chunk's (value, index) planes into the running max.
 // --------------------------------------------------------------------------
 
+namespace {
+
 template <typename V, typename I>
 void merge_max_typed(const LpView& src_v, const LpView& src_i, const LpView& dst_v, const LpView& dst_i) {
     const int64_t h = src_v.shape[0], w = src_v.shape[1];
@@ -144,6 +132,8 @@ void merge_max_typed(const LpView& src_v, const LpView& src_i, const LpView& dst
     }
 }
 
+}  // namespace
+
 void merge_max(const LpView& src_v, const LpView& src_i, const LpView& dst_v, const LpView& dst_i) {
     require_ndim(src_v, 2, "src_v");
     require_ndim(src_i, 2, "src_i");
@@ -152,7 +142,7 @@ void merge_max(const LpView& src_v, const LpView& src_i, const LpView& dst_v, co
     require_kind<kU8, kU16, kF32>(src_v, "src_v");
     require_same_kind(dst_v, src_v, "dst_v");
     require_kind<kI16, kI32>(src_i, "src_i");
-    require_same_kind(dst_i, src_i, "src_i");
+    require_same_kind(dst_i, src_i, "dst_i");
     const LpKind kv = kind_of(src_v), ki = kind_of(src_i);
     visit_kind(kv, [&](auto tag_v) {
         visit_kind(ki, [&](auto tag_i) {
@@ -208,6 +198,8 @@ void argmax_u8_chunk(const LpView& w_sub, int64_t c_s, int64_t c_e,
 // of_lp_gather_indexed_band: clamped per-pixel gather from a (M, H, W, 3) stack.
 // --------------------------------------------------------------------------
 
+namespace {
+
 template <typename I>
 void gather_indexed_typed(const LpView& stack, const LpView& indices, const LpView& out,
                           int64_t rs, int64_t re) {
@@ -227,6 +219,8 @@ void gather_indexed_typed(const LpView& stack, const LpView& indices, const LpVi
         }
     }
 }
+
+}  // namespace
 
 void gather_indexed_band(const LpView& stack, const LpView& indices, const LpView& out,
                          int64_t rs, int64_t re) {
@@ -298,6 +292,8 @@ void gather_continuous_band(const LpView& stack, const LpView& depth, const LpVi
 // (fine - up) / (up + 0.1) normalized detail, in reference float32 order.
 // --------------------------------------------------------------------------
 
+namespace {
+
 template <typename F, typename C, typename W>
 void gather_normalized_detail_typed(const LpView& fine, const LpView& coarse, const LpView& winner,
                                     const LpView& x0, const LpView& x1, const LpView& fx,
@@ -342,6 +338,8 @@ void gather_normalized_detail_typed(const LpView& fine, const LpView& coarse, co
     }
 }
 
+}  // namespace
+
 void gather_normalized_detail_band(const LpView& fine, const LpView& coarse, const LpView& winner,
                                    const LpView& x0, const LpView& x1, const LpView& fx,
                                    const LpView& y0, const LpView& y1, const LpView& fy,
@@ -379,116 +377,4 @@ void gather_normalized_detail_band(const LpView& fine, const LpView& coarse, con
     });
 }
 
-}  // namespace
-
 }  // namespace openfocus::lp
-
-namespace openfocus {
-namespace {
-
-namespace nb = nanobind;
-
-using ConstAnyCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
-using AnyCpuArray = nb::ndarray<nb::device::cpu>;
-
-// Same view builder as the module-level GFG kernels, extended to the int16
-// and 4-D shapes the live-preview stacks carry.
-template <typename NDArray>
-lp::LpView make_lp_view(const NDArray& arr) {
-    lp::LpView view{};
-    view.data = const_cast<void*>(static_cast<const void*>(arr.data()));
-    view.ndim = static_cast<int>(arr.ndim());
-    if (view.ndim < 1 || view.ndim > 4) {
-        throw std::invalid_argument("Unsupported array ndim");
-    }
-    for (int i = 0; i < view.ndim; ++i) {
-        view.shape[i] = static_cast<int64_t>(arr.shape(i));
-        view.stride[i] = static_cast<int64_t>(arr.stride(i));
-    }
-    const auto dt = arr.dtype();
-    if (dt == nb::dtype<uint8_t>()) {
-        view.itemsize = 1;
-    } else if (dt == nb::dtype<uint16_t>()) {
-        view.itemsize = 2;
-    } else if (dt == nb::dtype<int16_t>()) {
-        view.itemsize = 2;
-        view.is_signed = true;
-    } else if (dt == nb::dtype<int32_t>()) {
-        view.itemsize = 4;
-        view.is_signed = true;
-    } else if (dt == nb::dtype<float>()) {
-        view.itemsize = 4;
-        view.is_signed = true;
-        view.is_float = true;
-    } else {
-        throw std::invalid_argument("Unsupported ndarray dtype");
-    }
-    return view;
-}
-
-// --------------------------------------------------------------------------
-// nanobind wrappers (views extracted, then the GIL is released)
-// --------------------------------------------------------------------------
-
-void of_lp_update_max_py(ConstAnyCpuArray cur, AnyCpuArray best, AnyCpuArray win, int64_t idx) {
-    const lp::LpView cv = make_lp_view(cur), bv = make_lp_view(best), wv = make_lp_view(win);
-    nb::gil_scoped_release release;
-    lp::update_max(cv, bv, wv, idx);
-}
-
-void of_lp_merge_max_py(ConstAnyCpuArray src_v, ConstAnyCpuArray src_i, AnyCpuArray dst_v,
-                        AnyCpuArray dst_i) {
-    const lp::LpView sv = make_lp_view(src_v), si = make_lp_view(src_i),
-                    dv = make_lp_view(dst_v), di = make_lp_view(dst_i);
-    nb::gil_scoped_release release;
-    lp::merge_max(sv, si, dv, di);
-}
-
-void of_lp_argmax_u8_chunk_py(ConstAnyCpuArray w_sub, int64_t c_s, int64_t c_e,
-                              AnyCpuArray best_out, AnyCpuArray win_out) {
-    const lp::LpView wv = make_lp_view(w_sub), bv = make_lp_view(best_out), gv = make_lp_view(win_out);
-    nb::gil_scoped_release release;
-    lp::argmax_u8_chunk(wv, c_s, c_e, bv, gv);
-}
-
-void of_lp_gather_indexed_band_py(ConstAnyCpuArray stack_bgr, ConstAnyCpuArray indices,
-                                  AnyCpuArray out, int64_t rs, int64_t re) {
-    const lp::LpView sv = make_lp_view(stack_bgr), iv = make_lp_view(indices), ov = make_lp_view(out);
-    nb::gil_scoped_release release;
-    lp::gather_indexed_band(sv, iv, ov, rs, re);
-}
-
-void of_lp_gather_continuous_band_py(ConstAnyCpuArray stack_bgr, ConstAnyCpuArray depth,
-                                     AnyCpuArray out, int64_t rs, int64_t re) {
-    const lp::LpView sv = make_lp_view(stack_bgr), dv = make_lp_view(depth), ov = make_lp_view(out);
-    nb::gil_scoped_release release;
-    lp::gather_continuous_band(sv, dv, ov, rs, re);
-}
-
-void of_lp_gather_normalized_detail_band_py(ConstAnyCpuArray fine_stack, ConstAnyCpuArray coarse_stack,
-                                            ConstAnyCpuArray winner, ConstAnyCpuArray x0_arr,
-                                            ConstAnyCpuArray x1_arr, ConstAnyCpuArray fx_arr,
-                                            ConstAnyCpuArray y0_arr, ConstAnyCpuArray y1_arr,
-                                            ConstAnyCpuArray fy_arr, AnyCpuArray detail_out,
-                                            int64_t rs, int64_t re) {
-    const lp::LpView fv = make_lp_view(fine_stack), cv = make_lp_view(coarse_stack),
-                    wv = make_lp_view(winner), x0v = make_lp_view(x0_arr),
-                    x1v = make_lp_view(x1_arr), fxv = make_lp_view(fx_arr),
-                    y0v = make_lp_view(y0_arr), y1v = make_lp_view(y1_arr),
-                    fyv = make_lp_view(fy_arr), ov = make_lp_view(detail_out);
-    nb::gil_scoped_release release;
-    lp::gather_normalized_detail_band(fv, cv, wv, x0v, x1v, fxv, y0v, y1v, fyv, ov, rs, re);
-}
-
-}  // namespace
-
-void register_live_preview_kernels(nb::module_& m) {
-    m.def("of_lp_update_max", &of_lp_update_max_py);
-    m.def("of_lp_merge_max", &of_lp_merge_max_py);
-    m.def("of_lp_argmax_u8_chunk", &of_lp_argmax_u8_chunk_py);
-    m.def("of_lp_gather_indexed_band", &of_lp_gather_indexed_band_py);
-    m.def("of_lp_gather_continuous_band", &of_lp_gather_continuous_band_py);
-    m.def("of_lp_gather_normalized_detail_band", &of_lp_gather_normalized_detail_band_py);
-}
-
-}  // namespace openfocus

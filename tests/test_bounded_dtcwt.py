@@ -215,8 +215,8 @@ def test_dtcwt_impl_parity_odd_shapes_and_deep_stack():
 
 def test_native_kernel_bindings_cover_python_references():
     root = pathlib.Path(__file__).resolve().parents[1]
-    header = (root / "cpp" / "dtcwt_kernels.hpp").read_text(encoding="utf-8")
-    source = (root / "cpp" / "dtcwt_kernels.cpp").read_text(encoding="utf-8")
+    header = (root / "cpp" / "dtcwt_kernels_py.hpp").read_text(encoding="utf-8")
+    source = (root / "cpp" / "dtcwt_kernels_py.cpp").read_text(encoding="utf-8")
 
     assert "namespace openfocus" in header
     assert re.search(r"void\s+register_dtcwt_kernels\s*\(\s*nanobind::module_\s*&\s*m\s*\)", header)

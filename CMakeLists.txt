@@ -13,7 +13,12 @@ add_library(
   cpp/background_area.cpp
   cpp/bayer_ahd.cpp
   cpp/bayer_ahd_avx2.cpp
+  cpp/dtcwt_kernels.cpp
   cpp/ecc_solver.cpp
+  cpp/fused_saliency_simd.cpp
+  cpp/gff_kernels.cpp
+  cpp/gfg_kernels.cpp
+  cpp/live_preview_kernels.cpp
   cpp/openfocus_ab.cpp
   cpp/openfocus_c.cpp
   cpp/openfocus_pipeline.cpp
@@ -57,13 +62,13 @@ if(OPENFOCUS_BUILD_PYTHON)
     _openfocus_native
     NB_STATIC
     cpp/module.cpp
-    cpp/dtcwt_kernels.cpp
-    cpp/gfg_kernels.cpp
-    cpp/gff_kernels.cpp
+    cpp/dtcwt_kernels_py.cpp
+    cpp/gfg_kernels_py.cpp
+    cpp/gff_kernels_py.cpp
     cpp/io_kernels_py.cpp
-    cpp/live_preview_kernels.cpp
+    cpp/live_preview_kernels_py.cpp
     cpp/openfocus_a_weber_py.cpp
-    cpp/fused_saliency_simd.cpp
+    cpp/fused_saliency_simd_py.cpp
   )
 
   target_link_libraries(_openfocus_native PRIVATE openfocus_core)
