@@ -7,6 +7,7 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QTransform
 from PyQt6.QtWidgets import QWidget
 
 from locales import trans
+from widgets._canvas_pyramid import CanvasPyramidCache
 from widgets.canvas_input import touchpad_pan_delta, wheel_zoom_steps
 
 DEFAULT_DETAIL_SIZE = 340
@@ -64,6 +65,7 @@ class SourceCanvas(_Canvas):
         self._detail_size, self._pan, self._region_enabled = DEFAULT_DETAIL_SIZE, QPointF(), True
         self._viewport_timer = QTimer(self, singleShot=True, interval=90)
         self._viewport_timer.timeout.connect(self.viewportChanged.emit)
+        self._canvas_cache = CanvasPyramidCache()
         self.setMinimumSize(180, 130)
         self.setMouseTracking(True)
         self._reset_cursor()
@@ -100,7 +102,7 @@ class SourceCanvas(_Canvas):
 
     def set_pixmap(
         self, pixmap, reset=False, *, source_size=None, preview_only=False,
-        preserve_tiles=False, pixmap_rect=None,
+        preserve_tiles=False, pixmap_rect=None, pyramid=None,
     ):
         size = tuple(source_size) if source_size is not None else ((pixmap.width(), pixmap.height()) if pixmap is not None else (0, 0))
         if not preserve_tiles or reset or size != self._source_size:
@@ -112,19 +114,25 @@ class SourceCanvas(_Canvas):
             self._retained_tiles.clear()
         self._pixmap, self._pixmap_rect, self._preview_only, self._source_size = pixmap, pixmap_rect, preview_only, size
         if not self.has_image():
+            self._canvas_cache.release(keep_external=False)
             self._native_status = ""
             self._set_region(None)
-        elif reset or self._camera_size != self._source_size or self._region is None:
-            if reset or self._camera_size != self._source_size:
-                self._camera_size, self._fit_pending = self._source_size, True
-            self.set_region_centre(QPointF(self._source_size[0] / 2, self._source_size[1] / 2))
-            if self._fit_pending and self.isVisible():
-                return self.fit()
+        else:
+            full_rect = pixmap_rect is None or (pixmap is not None and not pixmap.isNull() and pixmap_rect == QRectF(pixmap.rect()))
+            self._canvas_cache.sync(pixmap if full_rect else None, external_pyramid=pyramid)
+            if reset or self._camera_size != self._source_size or self._region is None:
+                if reset or self._camera_size != self._source_size:
+                    self._camera_size, self._fit_pending = self._source_size, True
+                self.set_region_centre(QPointF(self._source_size[0] / 2, self._source_size[1] / 2))
+                if self._fit_pending and self.isVisible():
+                    return self.fit()
         self.update()
         self._emit_viewport_changed(immediate=True)
 
     def viewport_tiles(self, max_side):
         if not self.has_image() or not self.isVisible() or self._fit_pending:
+            return ()
+        if self._canvas_cache.has_external_for_size(self._source_size):
             return ()
         width, height = self._source_size
         density = min(1.0, self._zoom * self.devicePixelRatioF())
@@ -317,17 +325,65 @@ class SourceCanvas(_Canvas):
             return event.ignore()
         event.accept()
 
+    def hideEvent(self, event):  # noqa: N802
+        self._canvas_cache.release(keep_external=True)
+        super().hideEvent(event)
+
+    def closeEvent(self, event):  # noqa: N802
+        self._canvas_cache.release(keep_external=False)
+        super().closeEvent(event)
+
+    def _render_pyramid(self, painter: QPainter, bg_color: QColor) -> bool:
+        full_rect = (
+            self._pixmap_rect is None
+            or (self._pixmap is not None and not self._pixmap.isNull() and self._pixmap_rect == QRectF(self._pixmap.rect()))
+        )
+        if not full_rect or self.width() <= 0 or self.height() <= 0 or not (self._zoom > 0.0):
+            return False
+        pyr = self._canvas_cache.ensure_pyramid(self._pixmap)
+        if pyr is None:
+            return False
+        img_w, img_h = self._source_size[0] * self._zoom, self._source_size[1] * self._zoom
+        ox = (self.width() - img_w) / 2.0 + self._pan.x()
+        oy = (self.height() - img_h) / 2.0 + self._pan.y()
+        sx, sy = img_w / pyr.width, img_h / pyr.height
+        if sx <= 0.0 or sy <= 0.0 or abs(sx - sy) > max(sx, sy) * 1e-3:
+            return False
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pw, ph = max(1, math.ceil(self.width() * dpr)), max(1, math.ceil(self.height() * dpr))
+        zoom = 0.5 * (sx + sy) * dpr
+        opaque = not (self._pixmap is not None and self._pixmap.hasAlphaChannel())
+        bg_bgra = (bg_color.blue(), bg_color.green(), bg_color.red(), 255) if opaque else (0, 0, 0, 0)
+        interp = "nearest" if (self._pan_from is not None or self._zoom * dpr >= 1.0) else "bilinear"
+        return self._canvas_cache.render_viewport(
+            painter, pyr, pw=pw, ph=ph, dpr=dpr,
+            src_x=-ox / sx, src_y=-oy / sy, zoom=zoom,
+            interp=interp, bg_bgra=bg_bgra, opaque=opaque,
+            fill_bg=bg_color, fill_rect=QRectF(self.rect()),
+        )
+
     def paintEvent(self, event):  # noqa: N802
+        from ui.styles import tokens
+
         painter = QPainter(self)
-        theme = self._background(painter)
+        theme = tokens()
+        bg_color = QColor(theme["inspectionCanvas"])
+        rendered = self.has_image() and self._render_pyramid(painter, bg_color)
+        if rendered:
+            painter.setPen(QColor(theme["border"]))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        else:
+            theme = self._background(painter)
         if self.has_image():
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._zoom * self.devicePixelRatioF() < 1.0)
             transform = self._image_transform()
-            if self._pixmap is not None:
+            if not rendered and self._pixmap is not None:
                 source = self._pixmap_rect or QRectF(self._pixmap.rect())
                 painter.drawPixmap(transform.mapRect(QRectF(0, 0, *self._source_size)), self._pixmap, source)
-            for bounds, pixmap in chain(self._retained_tiles, self._tiles):
-                painter.drawPixmap(transform.mapRect(bounds), pixmap, QRectF(pixmap.rect()))
+            if not (rendered and self._canvas_cache.has_external_for_size(self._source_size)):
+                for bounds, pixmap in chain(self._retained_tiles, self._tiles):
+                    painter.drawPixmap(transform.mapRect(bounds), pixmap, QRectF(pixmap.rect()))
             if self._region is not None and self._region_enabled:
                 self._draw_outline(painter, transform.mapRect(QRectF(*self._region)), QColor(255, 255, 255), 2)
         else:
@@ -341,9 +397,10 @@ class DetailCanvas(_Canvas):
 
     def __init__(self, title: str, parent=None):
         super().__init__(title, parent)
-        self._pixmap = self._bounds = self._region = None
+        self._pixmap = self._bounds = self._pyramid_bounds = self._region = None
         self._full = self._pending = self._selected = False
         self._status, self._view_mode = "", "detail"
+        self._canvas_cache = CanvasPyramidCache()
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAccessibleName(title)
         self.setAccessibleDescription(trans.t("compare_candidate_hint"))
@@ -366,9 +423,14 @@ class DetailCanvas(_Canvas):
     def can_show_full(self) -> bool:
         return bool(self._full and self._pixmap is not None and not self._pixmap.isNull())
 
-    def set_result(self, pixmap, bounds, *, full=False, pending=False):
+    def set_result(self, pixmap, bounds, *, full=False, pending=False, pyramid=None, pyramid_bounds=None):
         self._pixmap, self._bounds = pixmap, tuple(bounds) if bounds is not None else None
+        self._pyramid_bounds = tuple(pyramid_bounds) if pyramid_bounds is not None else self._bounds
         self._full, self._pending = bool(full), bool(pending)
+        if pixmap is None or pixmap.isNull():
+            self._canvas_cache.release(keep_external=False)
+        else:
+            self._canvas_cache.sync(pixmap, external_pyramid=pyramid)
         self.update()
 
     def set_region(self, region):
@@ -378,6 +440,14 @@ class DetailCanvas(_Canvas):
     def set_status(self, text):
         self._status = text or ""
         self.update()
+
+    def hideEvent(self, event):  # noqa: N802
+        self._canvas_cache.release(keep_external=True)
+        super().hideEvent(event)
+
+    def closeEvent(self, event):  # noqa: N802
+        self._canvas_cache.release(keep_external=False)
+        super().closeEvent(event)
 
     def has_region(self) -> bool:
         if self._pixmap is None or self._pixmap.isNull() or self._bounds is None or self._region is None:
@@ -399,23 +469,82 @@ class DetailCanvas(_Canvas):
         sx, sy = self._pixmap.width() / bw, self._pixmap.height() / bh
         return self._pixmap, QRectF((x - bx) * sx, (y - by) * sy, width * sx, height * sy), bounds, False
 
-    def paintEvent(self, event):  # noqa: N802
-        painter = QPainter(self)
-        theme = self._background(painter)
-        if (pixels := self.displayed_pixels()) is not None:
-            pixmap, source, _, whole = pixels
-            target = QRectF(self.rect())
+    def _render_pyramid(self, painter: QPainter, bg_color: QColor, pixels) -> bool:
+        pixmap, source, disp_bounds, whole = pixels
+        if self.width() <= 0 or self.height() <= 0:
+            return False
+        pyr = self._canvas_cache.ensure_pyramid(pixmap)
+        if pyr is None:
+            return False
+        if (self._canvas_cache.pyramid_key is not None
+                and self._canvas_cache.pyramid_key[0] == "external"
+                and self._pyramid_bounds is not None):
+            bx, by, bw, bh = self._pyramid_bounds
+            if bw <= 0 or bh <= 0:
+                return False
             if whole:
-                scale = min(target.width() / source.width(), target.height() / source.height())
-                w, h = source.width() * scale, source.height() * scale
-                target = QRectF(target.center().x() - w / 2, target.center().y() - h / 2, w, h)
-            painter.setRenderHint(
-                QPainter.RenderHint.SmoothPixmapTransform,
-                whole or source.width() > self.width() * self.devicePixelRatioF(),
-            )
-            painter.drawPixmap(target, pixmap, source)
+                if self._bounds != self._pyramid_bounds:
+                    return False
+                psrc = QRectF(0.0, 0.0, float(pyr.width), float(pyr.height))
+            else:
+                rx, ry, rw, rh = disp_bounds
+                if rx < bx or ry < by or rx + rw > bx + bw or ry + rh > by + bh:
+                    return False
+                rx_s, ry_s = pyr.width / float(bw), pyr.height / float(bh)
+                psrc = QRectF((rx - bx) * rx_s, (ry - by) * ry_s, rw * rx_s, rh * ry_s)
         else:
-            self._empty(painter, theme, self._status)
+            psrc = source
+        if psrc.width() <= 0.0 or psrc.height() <= 0.0:
+            return False
+        target = QRectF(self.rect())
+        if whole:
+            scale = min(target.width() / psrc.width(), target.height() / psrc.height())
+            tw, th = psrc.width() * scale, psrc.height() * scale
+            target = QRectF(target.center().x() - tw / 2.0, target.center().y() - th / 2.0, tw, th)
+        sx, sy = target.width() / psrc.width(), target.height() / psrc.height()
+        if sx <= 0.0 or sy <= 0.0 or abs(sx - sy) > max(sx, sy) * 1e-3:
+            return False
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        pw, ph = max(1, math.ceil(self.width() * dpr)), max(1, math.ceil(self.height() * dpr))
+        zoom = 0.5 * (sx + sy) * dpr
+        opaque = not (pixmap is not None and pixmap.hasAlphaChannel())
+        bg_bgra = (bg_color.blue(), bg_color.green(), bg_color.red(), 255) if opaque else (0, 0, 0, 0)
+        interp = "bilinear" if (whole or psrc.width() > self.width() * dpr) else "nearest"
+        return self._canvas_cache.render_viewport(
+            painter, pyr, pw=pw, ph=ph, dpr=dpr,
+            src_x=psrc.x() - target.x() / sx, src_y=psrc.y() - target.y() / sy,
+            zoom=zoom, interp=interp, bg_bgra=bg_bgra, opaque=opaque,
+            fill_bg=bg_color, fill_rect=QRectF(self.rect()),
+        )
+
+    def paintEvent(self, event):  # noqa: N802
+        from ui.styles import tokens
+
+        painter = QPainter(self)
+        theme = tokens()
+        bg_color = QColor(theme["inspectionCanvas"])
+        pixels = self.displayed_pixels()
+        rendered = pixels is not None and self._render_pyramid(painter, bg_color, pixels)
+        if rendered:
+            painter.setPen(QColor(theme["border"]))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        else:
+            theme = self._background(painter)
+            if pixels is not None:
+                pixmap, source, _, whole = pixels
+                target = QRectF(self.rect())
+                if whole:
+                    scale = min(target.width() / source.width(), target.height() / source.height())
+                    w, h = source.width() * scale, source.height() * scale
+                    target = QRectF(target.center().x() - w / 2, target.center().y() - h / 2, w, h)
+                painter.setRenderHint(
+                    QPainter.RenderHint.SmoothPixmapTransform,
+                    whole or source.width() > self.width() * self.devicePixelRatioF(),
+                )
+                painter.drawPixmap(target, pixmap, source)
+            else:
+                self._empty(painter, theme, self._status)
         if self._selected:
             self._draw_outline(painter, self.rect().adjusted(1, 1, -2, -2), QColor(theme["accent"]), 3)
         if self.hasFocus():
