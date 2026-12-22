@@ -874,9 +874,9 @@ set(OPENFOCUS_BUILD_C_API_SHARED OFF CACHE BOOL "" FORCE)
 add_subdirectory("{root_cmake}" openfocus_build)
 
 if(MSVC)
-  set_property(SOURCE "{root_cmake}/cpp/gpu_opencl_runtime.cpp" APPEND PROPERTY COMPILE_OPTIONS /W4 /WX)
+  set_property(SOURCE "{root_cmake}/cpp/gpu_opencl_runtime.cpp" TARGET_DIRECTORY openfocus_core APPEND PROPERTY COMPILE_OPTIONS /W4 /WX)
 else()
-  set_property(SOURCE "{root_cmake}/cpp/gpu_opencl_runtime.cpp" APPEND PROPERTY COMPILE_OPTIONS -Wall -Wextra -Werror)
+  set_property(SOURCE "{root_cmake}/cpp/gpu_opencl_runtime.cpp" TARGET_DIRECTORY openfocus_core APPEND PROPERTY COMPILE_OPTIONS -Wall -Wextra -Werror)
 endif()
 
 add_library(mock_incomplete_icd SHARED mock_incomplete_icd.cpp)
@@ -894,16 +894,39 @@ endif()
     )
 
     build_dir = tmp_path / "build"
-    cfg_cmd: list[str] = [cmake_exe, "-S", str(harness_dir), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
+    cfg_cmd: list[str] = [
+        cmake_exe,
+        "-S",
+        str(harness_dir),
+        "-B",
+        str(build_dir),
+        "-DCMAKE_BUILD_TYPE=Release",
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+    ]
     if shutil.which("ninja"):
         cfg_cmd.extend(["-G", "Ninja"])
     cfg_res = subprocess.run(cfg_cmd, capture_output=True, text=True, check=False)
     assert cfg_res.returncode == 0, f"CMake configure failed:\n{cfg_res.stdout}\n{cfg_res.stderr}"
 
+    compile_db = build_dir / "compile_commands.json"
+    if compile_db.exists():
+        import json
+
+        entries = json.loads(compile_db.read_text(encoding="utf-8"))
+        rt_entries = [e for e in entries if str(e.get("file", "")).endswith("gpu_opencl_runtime.cpp")]
+        assert rt_entries, "gpu_opencl_runtime.cpp missing from compile_commands.json"
+        if sys.platform != "win32":
+            cmd_str = str(rt_entries[0].get("command", ""))
+            assert "-Wall" in cmd_str and "-Wextra" in cmd_str and "-Werror" in cmd_str, (
+                f"Expected strict warning flags on gpu_opencl_runtime.cpp, got: {cmd_str}"
+            )
+
     bld_cmd: list[str] = [
         cmake_exe,
         "--build",
         str(build_dir),
+        "--config",
+        "Release",
         "--target",
         "gpu_runtime_harness",
         "mock_incomplete_icd",
@@ -916,11 +939,21 @@ endif()
     exe_path = _find_built_artifact(build_dir, ("gpu_runtime_harness.exe", "gpu_runtime_harness"))
     incomplete_lib = _find_built_artifact(
         build_dir,
-        ("mock_incomplete_icd.dll", "libmock_incomplete_icd.so", "libmock_incomplete_icd.dylib"),
+        (
+            "mock_incomplete_icd.dll",
+            "libmock_incomplete_icd.dll",
+            "libmock_incomplete_icd.so",
+            "libmock_incomplete_icd.dylib",
+        ),
     )
     mock_lib = _find_built_artifact(
         build_dir,
-        ("mock_opencl_icd.dll", "libmock_opencl_icd.so", "libmock_opencl_icd.dylib"),
+        (
+            "mock_opencl_icd.dll",
+            "libmock_opencl_icd.dll",
+            "libmock_opencl_icd.so",
+            "libmock_opencl_icd.dylib",
+        ),
     )
 
     run_res = subprocess.run(
