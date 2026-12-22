@@ -1,0 +1,319 @@
+"""Bounded source-frame preview cache, region decode, and source canvas view mixin."""
+from collections import OrderedDict
+
+from PyQt6.QtGui import QIcon
+from PyQt6.QtWidgets import QMessageBox
+
+from core.display_profiles import display_profile_for
+from locales import trans
+from ui._main_hooks import cv2_to_pixmap, resolve_lazy, show_message_box, wire_region_worker
+
+
+class SourcePreviewMixin:
+    """Source canvas preview caching, async thumbnail/sharpness generation, and region streaming."""
+
+    _BOUNDED_SOURCE_PREVIEW_MAX_ENTRIES = 16
+    _BOUNDED_SOURCE_PREVIEW_MAX_BYTES = 24 * 1024 * 1024
+
+    def _has_bounded_source_score(self, frame) -> bool:
+        fid = id(frame)
+        if (scores := self.__dict__.get("_bounded_source_scores")) and (e := scores.get(fid)) and e[0] is frame and e[1] is not None:
+            return True
+        if (cache := self.__dict__.get("_bounded_source_previews")) and (e := cache.get(fid)) and e[0] is frame and e[2] is not None:
+            return True
+        return False
+
+    def _remember_bounded_source_preview(self, frame, preview_img, score=None) -> None:
+        fid = id(frame)
+        if score is not None:
+            self.__dict__.setdefault("_bounded_source_scores", {})[fid] = (frame, score)
+        if preview_img is None:
+            return
+        cache = self.__dict__.get("_bounded_source_previews")
+        if not isinstance(cache, OrderedDict):
+            cache = self._bounded_source_previews = OrderedDict()
+            self._bounded_source_preview_bytes = 0
+        total_bytes = int(self.__dict__.get("_bounded_source_preview_bytes", 0))
+        if (existing := cache.pop(fid, None)) is not None and existing[1] is not None:
+            total_bytes = max(0, total_bytes - existing[1].nbytes)
+        if score is None:
+            score_entry = self.__dict__.get("_bounded_source_scores", {}).get(fid)
+            if score_entry is not None and score_entry[0] is frame:
+                score = score_entry[1]
+            elif existing is not None and existing[0] is frame:
+                score = existing[2]
+        cache[fid] = (frame, preview_img, score)
+        total_bytes += preview_img.nbytes
+        while len(cache) > self._BOUNDED_SOURCE_PREVIEW_MAX_ENTRIES or total_bytes > self._BOUNDED_SOURCE_PREVIEW_MAX_BYTES:
+            _, evicted = cache.popitem(last=False)
+            if evicted[1] is not None:
+                total_bytes = max(0, total_bytes - evicted[1].nbytes)
+        self._bounded_source_preview_bytes = total_bytes
+
+    def get_or_create_source_pixmap(self, index: int):
+        if 0 <= index < len(self.stack_images):
+            lru = self.__dict__.setdefault("_source_pixmap_lru", [])
+            if self.stack_images[index] is None and index < len(self.raw_images):
+                from core.source_frames import PREVIEW_EDGE, SourceFrame, display_image
+                frame = self.raw_images[index]
+                bounded = self.__dict__.get("_bounded_source_previews")
+                entry = bounded.get(id(frame)) if bounded else None
+                if entry is not None and entry[0] is frame and entry[1] is not None:
+                    image = entry[1]
+                    if hasattr(bounded, "move_to_end"):
+                        bounded.move_to_end(id(frame))
+                else:
+                    image = display_image(frame)
+                    h, w = image.shape[:2]
+                    if max(h, w) > 1024:
+                        _cv2 = resolve_lazy("cv2")
+                        factor = 1024 / max(h, w)
+                        image = _cv2.resize(image, (max(1, round(w * factor)), max(1, round(h * factor))),
+                                            interpolation=_cv2.INTER_AREA)
+                        if not isinstance(frame, SourceFrame):
+                            pf = PREVIEW_EDGE / max(image.shape[:2])
+                            p768 = (_cv2.resize(image, (max(1, round(image.shape[1] * pf)),
+                                                        max(1, round(image.shape[0] * pf))),
+                                                interpolation=_cv2.INTER_AREA) if pf < 1.0 else image)
+                            self._remember_bounded_source_preview(frame, p768)
+                if self.linear_dng_metadata is not None and not getattr(frame, "preview_is_display", False):
+                    from utils.linear_dng import develop_linear
+                    image = develop_linear(image, self.linear_dng_metadata)
+                if self.enable_ui_icc_preview:
+                    from core.color_management import convert_bgr_for_display
+                    profiles = self.image_icc_profiles
+                    profile = profiles[index] if self.linear_dng_metadata is None and index < len(profiles) else b""
+                    image = convert_bgr_for_display(image, profile, display_profile_for(self))
+                self.stack_images[index] = self.image_loader.create_pixmaps([image], max_size=(1024, 1024))[0]
+            if self.stack_images[index] is not None:
+                if index in lru:
+                    lru.remove(index)
+                lru.append(index)
+                while len(lru) > 12:
+                    evict = lru.pop(0)
+                    if 0 <= evict < len(self.stack_images) and evict != index:
+                        self.stack_images[evict] = None
+        return self.stack_images[index] if 0 <= index < len(self.stack_images) else None
+
+    def _start_source_previews(self, selected_index=None):
+        from core.source_frames import preview_ready
+        from core.source_previews import SourcePreviewWorker
+        revision = getattr(self, "source_revision", 0)
+        workers = self.__dict__.setdefault("_source_preview_workers", {})
+        if selected_index is not None and selected_index in self.excluded_frames:
+            return
+        display_key = getattr(self, "_source_display_key", None) if selected_index is not None else None
+        request = (revision, id(self.raw_images), selected_index, display_key)
+        if workers:
+            active_request, active_worker = next(iter(workers.items()))
+            if request == active_request and not active_worker.cancelled:
+                self._source_preview_pending = None
+                return
+            pending = getattr(self, "_source_preview_pending", None)
+            if selected_index is None and (
+                    (active_request[:2] == request[:2] and not active_worker.cancelled)
+                    or (pending is not None and pending[:2] == request[:2])):
+                return
+            self._source_preview_pending = request
+            active_worker.request_cancel()
+            return
+        self._source_preview_pending = None
+        indices = ([selected_index] if selected_index is not None else
+                   [i for i in self.included_indices()
+                    if not preview_ready(self.raw_images[i])
+                    or (self.file_list.item(i) is not None and self.file_list.item(i).icon().isNull())
+                    or (resolve_lazy("TransformManager")._is_heavy_non_source(self.raw_images[i])
+                        and not self._has_bounded_source_score(self.raw_images[i]))])
+        if not indices:
+            if not getattr(self, "_skip_redundant_sharpness_sync", False):
+                resolve_lazy("TransformManager")._update_sharpness_curve(self)
+            return
+        worker = (SourcePreviewWorker(self.raw_images, request, indices, selected_display=True)
+                  if selected_index is not None else SourcePreviewWorker(self.raw_images, request, indices))
+        workers[request] = worker
+
+        def accept(key, index, identity, thumb):
+            if (getattr(self, "_shutting_down", False) or key[0] != getattr(self, "source_revision", 0)
+                    or key[1] != id(self.raw_images) or not 0 <= index < len(self.raw_images)
+                    or identity != id(self.raw_images[index])):
+                return
+            if (br := getattr(worker, "bounded_results", None)) and index in br:
+                res_id, preview_img, score = br[index]
+                if res_id == identity:
+                    self._remember_bounded_source_preview(self.raw_images[index], preview_img, score)
+                    br[index] = (res_id, None, score)
+            item = self.file_list.item(index)
+            if item is not None and (getattr(self, "linear_dng_metadata", None) is None or item.icon().isNull()):
+                item.setIcon(QIcon(cv2_to_pixmap(thumb)))
+            if (index == getattr(self, "current_display_index", -1) and index not in self.excluded_frames
+                    and (selected_index is None or key[3] == getattr(self, "_source_display_key", None))
+                    and self.stack_images[index] is None):
+                self.update_source_view(index)
+
+        def failed(key, message):
+            if (key[0] == getattr(self, "source_revision", 0)
+                    and (selected_index is None or key[3] == getattr(self, "_source_display_key", None))):
+                self.statusBar().showMessage(message)
+
+        def finished():
+            workers.pop(request, None)
+            pending, self._source_preview_pending = getattr(self, "_source_preview_pending", None), None
+            shutting_down = getattr(self, "_shutting_down", False)
+            current = (getattr(self, "source_revision", 0), id(self.raw_images))
+            if not shutting_down and self.raw_images and request[:2] == current:
+                if (br := getattr(worker, "bounded_results", None)):
+                    for idx, (identity, preview_img, score) in br.items():
+                        if 0 <= idx < len(self.raw_images) and id(self.raw_images[idx]) == identity:
+                            self._remember_bounded_source_preview(self.raw_images[idx], preview_img, score)
+                resolve_lazy("TransformManager")._update_sharpness_curve(self)
+            if (br := getattr(worker, "bounded_results", None)):
+                br.clear()
+            if hasattr(worker, "frames"):
+                worker.frames = ()
+            worker.deleteLater()
+            if shutting_down:
+                return
+            if pending is not None and pending[:2] == current:
+                selected = pending[2]
+                if selected is not None and (selected != getattr(self, "current_display_index", -1)
+                                             or pending[3] != getattr(self, "_source_display_key", None)):
+                    selected = None
+                self._start_source_previews(selected_index=selected)
+            elif selected_index is not None and request[:2] == current:
+                self._start_source_previews()
+
+        wire_region_worker(worker, accept, failed, finished)
+        worker.start()
+
+    def _release_source_regions(self, key):
+        if (worker := getattr(self, "_source_decode_workers", {}).get(key)) is not None:
+            worker.request_cancel()
+        if (pending := getattr(self, "_source_region_pending", None)) is not None and pending[0] == key:
+            self._source_region_pending = None
+        if key == getattr(self, "_source_display_key", None):
+            self._source_display_key = None
+
+    def _request_source_region(self, key, request):
+        if getattr(self, "_shutting_down", False) or key != getattr(self, "_source_display_key", None):
+            return
+        workers = self.__dict__.setdefault("_source_decode_workers", {})
+        if (existing := workers.get(key)) is not None:
+            existing.submit(request)
+            return
+        slider = getattr(self, "stack_slider", None)
+        if workers or (request[0] == "view" and slider is not None and slider.isSliderDown()):
+            pending = getattr(self, "_source_region_pending", None)
+            if pending is None or pending[0] != key:
+                pending = self._source_region_pending = (key, {})
+            pending[1][request[0]] = request
+            for w in workers.values():
+                w.request_cancel()
+            return
+        index = key[2]
+        if not 0 <= index < len(self.raw_images) or id(self.raw_images[index]) != key[1]:
+            return
+        from core.source_previews import SourceRegionWorker
+        from utils import scalebar, watermark
+        frame = self.raw_images[index]
+        lin_meta = getattr(frame, "linear_metadata", None) or self.linear_dng_metadata
+        managed = bool(getattr(self, "enable_ui_icc_preview", True))
+        iccs = getattr(self, "image_icc_profiles", ()) or ()
+        worker_icc = (iccs[index] if 0 <= index < len(iccs) else b"") if (lin_meta is None and managed) else b""
+        wm_cfg = watermark.export_cfg(self, target="source")
+        wm_meta = watermark.context_exif_meta(self, target="source", frame_index=index) if wm_cfg else None
+        worker = workers[key] = SourceRegionWorker(
+            frame, key, labels=self.label_manager.snapshot(), index=index,
+            scale_cfg=scalebar.export_cfg(self, target="source"), watermark_cfg=wm_cfg,
+            watermark_meta=wm_meta, metadata=lin_meta, icc_profile=worker_icc,
+            display_profile=display_profile_for(self) if managed else b"",
+        )
+
+        def accept(decoded_key, region_request, image, rect):
+            if (decoded_key != getattr(self, "_source_display_key", None)
+                    or getattr(self, "_shutting_down", False) or image is None):
+                return
+            self.lbl_source_img.set_source_region(
+                cv2_to_pixmap(image, apply_icc=False), rect, source_key=decoded_key, request=region_request)
+
+        def failed(decoded_key, message):
+            if decoded_key == getattr(self, "_source_display_key", None) and not getattr(self, "_shutting_down", False):
+                self.lbl_source_img.set_source_region_failed(decoded_key)
+                self.statusBar().showMessage(message)
+
+        def finished():
+            workers.pop(key, None)
+            worker.deleteLater()
+            self._flush_source_region_requests()
+
+        wire_region_worker(worker, accept, failed, finished)
+        worker.submit(request)
+        worker.start()
+
+    def _flush_source_region_requests(self):
+        pending, self._source_region_pending = getattr(self, "_source_region_pending", None), None
+        if pending is not None:
+            key, requests = pending
+            for request in requests.values():
+                self._request_source_region(key, request)
+
+    def _finish_source_slider_drag(self):
+        self._flush_source_region_requests()
+        index = self.current_display_index
+        if 0 <= index < len(self.raw_images) and not self.lbl_source_img._has_pixmap():
+            self._start_source_previews(selected_index=index)
+
+    def update_source_view(self, index):
+        if not self.stack_images:
+            return
+        if index == -1:
+            self.current_display_index = -1
+            self._source_display_key = self._source_region_pending = None
+            self.lbl_source_img.clear()
+            self.lbl_stack_info.setText("-- / --")
+            self._sync_fusion_mask_frame(-1)
+            self.source_manager.refresh_exposure_reference_badge()
+            self.sharpness_curve.set_current(-1)
+            return
+        if not (0 <= index < len(self.stack_images) and index not in self.excluded_frames):
+            return
+        self.current_display_index = index
+        self._sync_fusion_mask_frame(index)
+        self.source_manager.refresh_exposure_reference_badge()
+        frame = self.raw_images[index]
+        generation = self._source_display_generation = getattr(self, "_source_display_generation", 0) + 1
+        key = self._source_display_key = (getattr(self, "source_revision", 0), id(frame), index, generation)
+        self._source_region_pending = None
+        for pending_key, worker in getattr(self, "_source_decode_workers", {}).items():
+            if pending_key != key:
+                worker.request_cancel()
+        self.source_manager.sync_preview_position(index)
+        self.sharpness_curve.set_current(index)
+        from core.source_frames import preview_ready
+        from core.image_loader import is_raw_source
+        if not preview_ready(frame) or (not getattr(frame, "preview_is_available", True) and is_raw_source(frame.path)):
+            self.lbl_source_img.clear()
+            self.lbl_source_img.setText(trans.t("msg_loading_stack"))
+            self._start_source_previews(selected_index=None if self.stack_slider.isSliderDown() else index)
+            return
+        try:
+            aligned_pixmap = (self._get_aligned_source_pixmap(index)
+                              if getattr(self, "_show_aligned_active", False) else None)
+            original_pixmap = aligned_pixmap if aligned_pixmap is not None else self.get_or_create_source_pixmap(index)
+            from utils import scalebar, watermark
+            display_pixmap = self.label_manager.apply_labels_to_source_pixmap(
+                original_pixmap, index,
+                scale_cfg=scalebar.export_cfg(self, target="source"),
+                watermark_cfg=watermark.export_cfg(self, target="source"))
+            if not getattr(self, "_source_regions_connected", False):
+                self.lbl_source_img.sourceRegionRequested.connect(self._request_source_region)
+                self.lbl_source_img.sourceRegionsReleased.connect(self._release_source_regions)
+                self._source_regions_connected = True
+            extra = {"source_pixmap": display_pixmap} if aligned_pixmap is not None else {}
+            self.lbl_source_img.set_display_pixmap(
+                display_pixmap, source_size=(frame.shape[1], frame.shape[0]), source_key=key, **extra)
+            if self.wipe_active and self.chk_wipe_follow_left.isChecked():
+                self.slider_wipe_left.setValue(index)
+                self._update_wipe_images()
+        except Exception as e:
+            show_message_box(self, trans.t("msg_display_error_title"),
+                             trans.t("msg_display_source_failed_text"), f"Error: {e}", QMessageBox.Icon.Critical)

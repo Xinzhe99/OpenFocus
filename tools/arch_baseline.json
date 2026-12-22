@@ -32,7 +32,7 @@
     "fusion_methods/_openfocus_gpu.py": 1414,
     "fusion_methods/_openfocus_gpu_base.py": 1534,
     "fusion_methods/neural_runtime.py": 935,
-    "main.py": 5648,
+    "main.py": 1805,
     "utils/image_utils.py": 1743,
     "utils/retouch.py": 1815,
     "utils/sensor_cleanup.py": 1326,
