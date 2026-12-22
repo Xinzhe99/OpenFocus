@@ -30,6 +30,7 @@ add_library(
   cpp/fused_saliency_simd.cpp
   cpp/gff_kernels.cpp
   cpp/gfg_kernels.cpp
+  cpp/gpu_opencl_runtime.cpp
   cpp/live_preview_kernels.cpp
   cpp/native_ecc_align.cpp
   cpp/native_tiff_io.cpp
@@ -69,6 +70,9 @@ set(
 
 set_target_properties(openfocus_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(openfocus_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/cpp")
+if(UNIX AND CMAKE_DL_LIBS)
+  target_link_libraries(openfocus_core PUBLIC ${CMAKE_DL_LIBS})
+endif()
 target_compile_definitions(
   openfocus_core
   PRIVATE
@@ -106,6 +110,7 @@ if(OPENFOCUS_BUILD_PYTHON)
     cpp/dtcwt_kernels_py.cpp
     cpp/gfg_kernels_py.cpp
     cpp/gff_kernels_py.cpp
+    cpp/gpu_opencl_runtime_py.cpp
     cpp/io_kernels_py.cpp
     cpp/live_preview_kernels_py.cpp
     cpp/openfocus_a_weber_py.cpp

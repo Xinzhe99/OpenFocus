@@ -11,6 +11,7 @@
 #include "fused_saliency_simd_py.hpp"
 #include "gfg_kernels_py.hpp"
 #include "gff_kernels_py.hpp"
+#include "gpu_opencl_runtime_py.hpp"
 #include "io_kernels_py.hpp"
 #include "live_preview_kernels_py.hpp"
 #include "module_bindings.hpp"
@@ -102,6 +103,7 @@ NB_MODULE(_openfocus_native, m) {
     openfocus::register_dtcwt_kernels(m);
     openfocus::register_gfg_kernels(m);
     openfocus::register_gff_kernels(m);
+    openfocus::register_gpu_opencl_runtime(m);
     openfocus::register_io_kernels(m);
     openfocus::register_live_preview_kernels(m);
     openfocus::register_fused_saliency_kernels(m);
