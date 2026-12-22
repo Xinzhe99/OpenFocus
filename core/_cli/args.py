@@ -4,8 +4,8 @@ import json
 import math
 import os
 
-from core.algorithms import (get_fusion, get_registration, resolve_fusion_parameters,
-                             resolve_registration_parameters)
+from core.algorithms import (STACK_CROP_ALIGNMENTS, get_fusion, get_registration,
+                             resolve_fusion_parameters, resolve_registration_parameters)
 from core.cli_i18n import Message
 from core._cli.background import _resolve_watermark_cfg
 from core._cli.runtime import VALID_FORMATS, _normalize_kernel
@@ -79,7 +79,13 @@ def _validate_execution_args(args):
         value = getattr(args, name, None)
         if value is None and name in _EXEC_OPTIONAL_CHOICES:
             continue
-        if not isinstance(value, str) or value not in actions[name].choices:
+        if not isinstance(value, str):
+            raise ValueError(f"invalid {name}: {value!r}")
+        allowed = actions[name].choices
+        if name == 'align' and value in STACK_CROP_ALIGNMENTS:
+            if args.output or args.output_dir or not args.video_out or args.video_source != 'rendered':
+                raise ValueError(f"--align {value} is only supported for rendered video export (--video-out with --video-source rendered)")
+        elif value not in allowed:
             raise ValueError(f"invalid {name}: {value!r}")
     raw_exposure = getattr(args, 'raw_exposure', None)
     if raw_exposure is not None and (
@@ -139,7 +145,9 @@ def _validate_execution_args(args):
 def _resolve_algorithm_arguments(args):
     """Translate old flags once; generic dictionaries/assignments win per field."""
     spec = get_fusion(args.method)
-    get_registration(args.align)
+    stack_crop = args.align in STACK_CROP_ALIGNMENTS
+    if not stack_crop:
+        get_registration(args.align)
     declared = {parameter.key for parameter in spec.parameters}
     values = {}
     if getattr(args, "kernel", None) is not None:
@@ -175,7 +183,12 @@ def _resolve_algorithm_arguments(args):
     alignment.update(_parameter_assignments(getattr(args, "align_param", ())))
     try:
         args._fusion_parameters = resolve_fusion_parameters(args.method, values)
-        args._registration_parameters = resolve_registration_parameters(args.align, alignment)
+        if stack_crop:
+            if alignment:
+                raise ValueError(f"--align {args.align} does not accept registration parameters")
+            args._registration_parameters = {}
+        else:
+            args._registration_parameters = resolve_registration_parameters(args.align, alignment)
     except ValueError as exc:
         raise ValueError(Message("algorithm_parameters", detail=exc)) from exc
     if getattr(args, "depth_map", None) and spec.depth is None:

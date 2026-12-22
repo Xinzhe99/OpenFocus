@@ -11,7 +11,7 @@ import re
 import threading
 from typing import Any, Optional
 
-from core.algorithms import (CROP_ONLY_ALIGNMENT, fusion_algorithms, get_fusion, get_registration,
+from core.algorithms import (STACK_CROP_ALIGNMENTS, fusion_algorithms, get_fusion, get_registration,
                              migrate_openfocus_parameters, resolve_fusion_parameters,
                              resolve_registration_parameters)
 from locales import trans
@@ -433,7 +433,7 @@ def load_window_settings(window) -> None:
         if settings.contains(key):
             value = settings.value(key)
             try:
-                if value != "none" and not (key == ALIGNMENT_METHOD_KEY and value == CROP_ONLY_ALIGNMENT):
+                if value != "none" and not (key == ALIGNMENT_METHOD_KEY and value in STACK_CROP_ALIGNMENTS):
                     lookup(value)
             except (TypeError, ValueError):
                 continue

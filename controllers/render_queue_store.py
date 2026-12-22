@@ -13,7 +13,7 @@ from threading import Thread
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 
-from core.algorithms import CROP_ONLY_ALIGNMENT, desktop_registration_parameters, resolve_fusion_parameters
+from core.algorithms import STACK_CROP_ALIGNMENTS, desktop_registration_parameters, resolve_fusion_parameters
 from core.render_queue import RenderQueueItem, STATUS_QUEUED
 from utils.logging_setup import get_logger
 
@@ -290,7 +290,7 @@ def _read_job(raw, references):
     indices, method, alignment, count = raw['indices'], raw['method'], raw['align_method'], raw['frame_count']
     _require(
         _is_ints(indices) and type(count) is int and count == len(indices)
-        and count >= (1 if alignment == CROP_ONLY_ALIGNMENT else 2) and all(i >= 0 for i in indices)
+        and count >= (1 if alignment in STACK_CROP_ALIGNMENTS else 2) and all(i >= 0 for i in indices)
         and all(isinstance(raw[k], dict) for k in ('method_params', 'align_params', 'options'))
         and all(isinstance(raw[k], str) for k in ('id', 'label', 'method', 'align_method'))
         and bool(raw['id']) and _is_num(raw['created_at']),
@@ -298,12 +298,12 @@ def _read_job(raw, references):
     )
     if method != 'none':
         resolve_fusion_parameters(method, raw['method_params'])
-    if alignment != CROP_ONLY_ALIGNMENT:
+    if alignment not in STACK_CROP_ALIGNMENTS:
         desktop_registration_parameters(alignment, raw['align_params'])
     options = dict(raw['options'])
     if 'substack_plan' in options:
         from core.substack_utils import read_substack_plan
-        _require(method != 'none' and alignment != CROP_ONLY_ALIGNMENT, 'Queued substacks require a fusion method')
+        _require(method != 'none' and alignment not in STACK_CROP_ALIGNMENTS, 'Queued substacks require a fusion method')
         options['substack_plan'] = read_substack_plan(options['substack_plan'], count)
     if 'fusion_masks' in options:
         from core.fusion_masks import validate_mask_strokes

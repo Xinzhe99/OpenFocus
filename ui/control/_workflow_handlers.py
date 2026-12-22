@@ -13,7 +13,9 @@ from constants import (
     app_display_version,
 )
 from core.algorithms import (
+    ALIGN_CROP_ALIGNMENT,
     CROP_ONLY_ALIGNMENT,
+    STACK_CROP_ALIGNMENTS,
     desktop_registration_parameters,
     fusion_algorithms,
     get_fusion,
@@ -79,7 +81,7 @@ class _WorkflowHandlersMixin:
             "version": app_display_version(), "pid": os.getpid(),
             "platform": platform.platform(), "python": sys.version.split()[0],
             "methods": methods,
-            "registrations": [spec.id for spec in registration_algorithms()] + [CROP_ONLY_ALIGNMENT],
+            "registrations": [spec.id for spec in registration_algorithms()] + list(STACK_CROP_ALIGNMENTS),
             "capabilities": capabilities,
             "control": {"schema": SCHEMA, "socket": self.socket_name,
                         "token_required": True, "commands": list(_COMMANDS)},
@@ -90,7 +92,8 @@ class _WorkflowHandlersMixin:
         from utils.logging_setup import debug_enabled
         from ui.algorithm_combo import desktop_fusion_lock_reason, fusion_label
         method = window.current_fusion_method()
-        alignment = (CROP_ONLY_ALIGNMENT if getattr(window, 'is_crop_only_selected', lambda: False)()
+        alignment = (ALIGN_CROP_ALIGNMENT if getattr(window, 'is_align_crop_selected', lambda: False)()
+                     else CROP_ONLY_ALIGNMENT if getattr(window, 'is_crop_only_selected', lambda: False)()
                      else window.current_alignment_method())
         return {
             "stack": _stack_info(window),
@@ -217,7 +220,7 @@ class _WorkflowHandlersMixin:
         else:
             if not getattr(window, '_restore_depth', 0) and (reason := desktop_alignment_lock_reason(window, method)):
                 raise ValueError(reason)
-            if method not in ('none', CROP_ONLY_ALIGNMENT):
+            if method not in ('none', *STACK_CROP_ALIGNMENTS):
                 get_registration(method)
         combo = window.combo_fusion if fusion else window.combo_align
         if combo.findData(method) < 0:
@@ -227,9 +230,10 @@ class _WorkflowHandlersMixin:
         values = args["parameters"]
         if not isinstance(values, dict):
             raise ControlError("invalid_argument", "parameters must be an object")
-        if not fusion and method == CROP_ONLY_ALIGNMENT:
+        if not fusion and method in STACK_CROP_ALIGNMENTS:
             if values:
-                raise ValueError("Crop-only mode has no registration parameters")
+                raise ValueError("Crop-only mode has no registration parameters" if method == CROP_ONLY_ALIGNMENT
+                                 else "Align-and-crop mode has no registration parameters")
             return
         if method == "none":
             if values:
@@ -312,12 +316,16 @@ class _WorkflowHandlersMixin:
         worker = getattr(manager, "worker", None)
         if (worker is not None and worker.isRunning()) or getattr(manager, '_pending_storage', None) is not None:
             raise ControlError("busy", *self._RENDER_ERRORS["busy"][1:])
+        align_crop = getattr(self.window, 'is_align_crop_selected', lambda: False)()
         crop_only = getattr(self.window, 'is_crop_only_selected', lambda: False)()
-        preview = _boolean(args, "preview", default=self._default_render_preview and not crop_only)
-        if crop_only:
+        stack_crop = crop_only or align_crop
+        preview = _boolean(args, "preview", default=self._default_render_preview and not stack_crop)
+        if stack_crop:
             if preview:
-                raise ControlError("invalid_argument", "Crop-only mode requires a full render.")
-            method, alignment = "none", CROP_ONLY_ALIGNMENT
+                raise ControlError("invalid_argument",
+                                   "Align-and-crop mode requires a full render." if align_crop
+                                   else "Crop-only mode requires a full render.")
+            method, alignment = "none", (ALIGN_CROP_ALIGNMENT if align_crop else CROP_ONLY_ALIGNMENT)
         else:
             method, alignment = self.window.current_fusion_method(), self.window.current_alignment_method()
         if method == "none" and alignment == "none":
@@ -358,7 +366,7 @@ class _WorkflowHandlersMixin:
                 reply["storage"] = storage
             return reply
         if status == "no_frames":
-            if alignment == CROP_ONLY_ALIGNMENT:
+            if alignment in STACK_CROP_ALIGNMENTS:
                 raise ControlError("invalid_argument", trans.t('center_crop_stack_empty'))
             raise ControlError("invalid_argument", "At least two usable frames are required",
                                "Load a stack or include more frames first.")

@@ -22,7 +22,7 @@ from controllers._manager_common import (
     record_feature, refresh_wipe, slice_by_indices, track_worker_completion,
 )
 from controllers.export_manager import _elapsed_ms, _window_unavailable, get_imwrite_params, image_write_error_text
-from core.algorithms import CROP_ONLY_ALIGNMENT, get_fusion, get_registration
+from core.algorithms import ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, STACK_CROP_ALIGNMENTS, get_fusion, get_registration
 from ui.display_profiles import display_profile_for
 from locales import trans
 from ui.progress import show_waiting
@@ -755,6 +755,8 @@ class OutputManager:
                 for m in record.aligned_methods:
                     if m == CROP_ONLY_ALIGNMENT:
                         names.append(trans.t("action_center_crop_stack"))
+                    elif m == ALIGN_CROP_ALIGNMENT:
+                        names.append(trans.t("action_align_crop_stack"))
                     else:
                         try:
                             names.append(trans.t(get_registration(m).label_key))
@@ -2008,7 +2010,7 @@ class OutputManager:
         if record is None or record.kind != "aligned":
             return
         frames = window.registration_results
-        indices = range(max(0, window.current_result_index - 1), min(len(frames), window.current_result_index + 2)) if record.aligned_methods == (CROP_ONLY_ALIGNMENT,) else range(len(frames))
+        indices = range(max(0, window.current_result_index - 1), min(len(frames), window.current_result_index + 2)) if len(record.aligned_methods) == 1 and record.aligned_methods[0] in STACK_CROP_ALIGNMENTS else range(len(frames))
         for index in indices:
             frame = frames[index]
             key = self._registration_cache_key(index, frame, record)
@@ -2193,28 +2195,27 @@ class OutputManager:
         worker.submit(request)
         worker.start()
 
-    def center_crop_stack(self, stack=None, *, restored=None) -> Optional[OutputRecord]:
-        window = self.window
+    def center_crop_stack(self, stack=None, *, restored=None, aligned_frames=None, alignment_code=CROP_ONLY_ALIGNMENT) -> Optional[OutputRecord]:
+        window, is_align = self.window, alignment_code == ALIGN_CROP_ALIGNMENT
         frames, names, indices = window.effective_stack() if stack is None else stack
         if not frames:
-            show_warning_box(window, trans.t("action_center_crop_stack"), trans.t("center_crop_stack_empty"))
+            show_warning_box(window, trans.t("action_align_crop_stack" if is_align else "action_center_crop_stack"), trans.t("center_crop_stack_empty"))
             return None
-        height, width = min(f.shape[0] for f in frames), min(f.shape[1] for f in frames)
-        cropped = [f if f.shape[:2] == (height, width) else _source_frames.crop_frame(f, (f.shape[1] - width) // 2, (f.shape[0] - height) // 2, width, height) for f in frames]
-        n_raw = len(window.raw_images)
+        from core.stack_align_crop import center_crop_frames
+        cropped = center_crop_frames(frames) if aligned_frames is None else list(aligned_frames)
+        height, width = cropped[0].shape[:2]
+        n_raw, label_key = len(window.raw_images), ("output_align_crop_stack" if is_align else "output_center_crop_stack")
         exifs = restored.exifs if restored is not None else slice_by_indices(window.image_source_exifs, indices, n_raw)
         profiles = restored.profiles if restored is not None else slice_by_indices(window.image_icc_profiles, indices, n_raw)
         record = publish_aligned_stack(
-            window, cropped, filenames=names,
-            label=trans.t("output_center_crop_stack").format(n=len(cropped), width=width, height=height),
+            window, cropped, filenames=names, label=trans.t(label_key).format(n=len(cropped), width=width, height=height),
             frame_ids=() if restored is not None else slice_by_indices(window.label_manager.frame_ids("input"), indices, n_raw),
             icc_profile=_image_loader.common_profile_values(profiles) if restored is not None else _image_loader.stack_icc_profile(window, indices),
             linear_dng_metadata=restored.linear_metadata if restored is not None else window.linear_dng_metadata,
-            alignment_options=(CROP_ONLY_ALIGNMENT,), source_frames=frames, source_indices=indices,
+            alignment_options=(alignment_code,), source_frames=frames, source_indices=indices,
             source_revision=-1 if restored is not None else window.source_revision,
             source_paths=restored.paths if restored is not None else slice_by_indices(window.image_source_paths, indices, n_raw),
-            source_exif=(exifs[0] or b"") if exifs else b"", frame_exif=exifs, frame_icc_profiles=profiles,
-            detached_source=restored is not None,
+            source_exif=(exifs[0] or b"") if exifs else b"", frame_exif=exifs, frame_icc_profiles=profiles, detached_source=restored is not None,
         )
         refresh_wipe(window)
         return record

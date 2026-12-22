@@ -6,7 +6,8 @@ from PyQt6.QtGui import QBrush, QFont, QPalette
 from PyQt6.QtWidgets import QToolTip
 
 from core.algorithms import (
-    CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, FUSION_FAMILY_ORDER, fusion_algorithms, get_fusion,
+    ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, FUSION_FAMILY_ORDER,
+    fusion_algorithms, get_fusion,
     registration_algorithms,
 )
 from core.experimental import alignment_is_legacy, alignment_lock_hint_key, experimental_enabled, legacy_enabled
@@ -130,6 +131,8 @@ def fill_alignment_combo(combo, window=None, *, include_current=None, crop_only=
         if crop_only:
             combo.addItem(trans.t('action_center_crop_stack'), CROP_ONLY_ALIGNMENT)
             combo.setItemData(combo.count() - 1, trans.t('action_center_crop_stack_hint'), Qt.ItemDataRole.ToolTipRole)
+            combo.addItem(trans.t('action_align_crop_stack'), ALIGN_CROP_ALIGNMENT)
+            combo.setItemData(combo.count() - 1, trans.t('action_align_crop_stack_hint'), Qt.ItemDataRole.ToolTipRole)
         if (index := combo.findData(current)) >= 0:
             combo.setCurrentIndex(index)
 

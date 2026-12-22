@@ -794,13 +794,13 @@ def _validate_direct_rgb_source(fingerprint, source_frame, should_cancel):
     fingerprint.validate_pixels(pixels, should_cancel, source=source_frame)
 
 
-def _prepare_region_request(source_or_image, transform, expected_type, x, y, width, height, should_cancel):
+def _prepare_region_request(source_or_image, transform, expected_type, x, y, width, height, should_cancel, *, canvas_shape=None):
     from core.source_frames import is_direct_rgb_tiff
 
     _check_cancel(should_cancel)
     if not isinstance(transform, expected_type):
         raise TypeError(f'transform must be a {expected_type.__name__}')
-    src_h, src_w = transform.source.shape[:2]
+    src_h, src_w = transform.source.shape[:2] if canvas_shape is None else canvas_shape
     if x < 0 or y < 0 or width < 0 or height < 0 or x + width > src_w or y + height > src_h:
         raise ValueError('Requested region does not fit the frame')
     direct_tiff = is_direct_rgb_tiff(source_or_image)
@@ -915,7 +915,7 @@ def _apply_translation_region_resolved(source_or_image, image, direct_tiff, tran
     )
     if height == 0 or width == 0:
         return np.empty(out_shape, dtype=src_dtype)
-    if transform.is_identity:
+    if transform.is_identity and x + width <= src_w and y + height <= src_h:
         return _identity_region_crop(source_or_image, image, direct_tiff, x, y, width, height, channels, should_cancel)
 
     if _sample_plane is not _ORIGINAL_SAMPLE_PLANE and not direct_tiff:
@@ -1684,10 +1684,10 @@ def _warp_alignment_region_np(band, x, y, width, height, src_h, src_w, src_y0, f
 
 
 def apply_alignment_region(source_or_image, transform, x, y, width, height, *,
-                           channels=None, should_cancel=None, interpolation=None, tile_mask=None):
+                           channels=None, should_cancel=None, interpolation=None, tile_mask=None, canvas_shape=None):
     """Warp a crop. With a tile mask, only marked output tiles are defined."""
     direct_tiff, image = _prepare_region_request(
-        source_or_image, transform, AlignmentTransform, x, y, width, height, should_cancel,
+        source_or_image, transform, AlignmentTransform, x, y, width, height, should_cancel, canvas_shape=canvas_shape,
     )
     with _measure_deferred_alignment():
         return _apply_alignment_region_resolved(
@@ -1706,7 +1706,7 @@ def _apply_alignment_region_resolved(source_or_image, image, direct_tiff, transf
     )
     if height == 0 or width == 0:
         return np.empty(out_shape, dtype=src_dtype)
-    if transform.is_identity:
+    if transform.is_identity and x + width <= src_w and y + height <= src_h:
         return _identity_region_crop(source_or_image, image, direct_tiff, x, y, width, height, channels, should_cancel)
 
     if _bilinear_points is not _ORIGINAL_BILINEAR_POINTS and not direct_tiff:

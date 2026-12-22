@@ -5,7 +5,9 @@ from PyQt6 import sip
 from PyQt6.QtWidgets import QDialog
 
 from core.algorithms import (
+    ALIGN_CROP_ALIGNMENT,
     CROP_ONLY_ALIGNMENT,
+    STACK_CROP_ALIGNMENTS,
     desktop_registration_parameters,
     resolve_fusion_parameters,
 )
@@ -56,10 +58,14 @@ class QueueBatchBridgeMixin:
             return _fail("render_queue_title", trans.t("render_queue_storage_blocked"))
         resolved_align = align_method
         if resolved_align is None:
-            resolved_align = (CROP_ONLY_ALIGNMENT if method is None and self.is_crop_only_selected()
-                              else self.current_alignment_method())
-        crop_only = resolved_align == CROP_ONLY_ALIGNMENT
-        resolved_method = "none" if crop_only else (method if method is not None else self.current_fusion_method())
+            if method is None and getattr(self, "is_align_crop_selected", lambda: False)():
+                resolved_align = ALIGN_CROP_ALIGNMENT
+            elif method is None and self.is_crop_only_selected():
+                resolved_align = CROP_ONLY_ALIGNMENT
+            else:
+                resolved_align = self.current_alignment_method()
+        stack_crop = resolved_align in STACK_CROP_ALIGNMENTS
+        resolved_method = "none" if stack_crop else (method if method is not None else self.current_fusion_method())
         if options and "substack_plan" in options and resolved_method == "none":
             return _fail("substack_dialog_title", trans.t("substack_need_fusion_method"))
         lock_reason = desktop_fusion_lock_reason(self, resolved_method) or desktop_alignment_lock_reason(self, resolved_align)
@@ -68,13 +74,13 @@ class QueueBatchBridgeMixin:
 
         resolved_indices = tuple(int(i) for i in frame_indices) if frame_indices is not None else tuple(self.included_indices())
         raw_count = len(self.raw_images or ())
-        if len(resolved_indices) < (1 if crop_only else 2) or any(i < 0 or i >= raw_count for i in resolved_indices):
+        if len(resolved_indices) < (1 if stack_crop else 2) or any(i < 0 or i >= raw_count for i in resolved_indices):
             if interactive:
                 show_warning_box(self, trans.t("msg_no_images_title"),
-                                 trans.t("center_crop_stack_empty" if crop_only else "msg_render_need_images_text"))
+                                 trans.t("center_crop_stack_empty" if stack_crop else "msg_render_need_images_text"))
             return None
 
-        if crop_only:
+        if stack_crop:
             resolved_method_params, resolved_align_params, resolved_options = {}, {}, {}
         else:
             resolved_method_params = (

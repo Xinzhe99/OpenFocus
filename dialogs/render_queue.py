@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QScrollArea, QSizePolicy, QWidget,
 )
 
-from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
+from core.algorithms import ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, get_registration
 from core.render_queue import FINISHED_STATUSES, RenderQueueItem, STATUS_CANCELLED, STATUS_COMPLETED, STATUS_FAILED, STATUS_QUEUED, STATUS_RUNNING
 from ui.render_queue_manager import RenderQueueManager
 from locales import trans
@@ -61,6 +61,8 @@ def _item_subtitle(item: RenderQueueItem) -> str:
         parts.append(trans.t("render_queue_session_only"))
     if item.align_method == CROP_ONLY_ALIGNMENT:
         align_label = trans.t("action_center_crop_stack")
+    elif item.align_method == ALIGN_CROP_ALIGNMENT:
+        align_label = trans.t("action_align_crop_stack")
     elif item.align_method and item.align_method != "none":
         try:
             align_label = trans.t(get_registration(item.align_method).label_key)

@@ -24,8 +24,13 @@ def reset_show_aligned_label(host) -> None:
         btn.setText(trans.t("btn_show_aligned"))
 
 
+def _is_stack_crop(host) -> bool:
+    fn = getattr(host, "is_stack_crop_selected", None) or getattr(host, "is_crop_only_selected", None)
+    return bool(fn()) if callable(fn) else False
+
+
 def reset_roi_button(host, *, checked: bool | None = None) -> None:
-    available = not host.is_crop_only_selected() and not alignment_is_locked(host, host.current_alignment_method())
+    available = not _is_stack_crop(host) and not alignment_is_locked(host, host.current_alignment_method())
     host.btn_preview_roi.setEnabled(available)
     host.btn_preview_roi.setText(trans.t("btn_roi"))
     if checked is not None:
@@ -45,7 +50,7 @@ class RoiAlignmentMixin:
                 "rect": list(map(int, rect.getRect())) if rect is not None else None}
 
     def restore_roi_selection(self, selection):
-        if self.is_crop_only_selected() or len(self.included_indices()) < 2:
+        if _is_stack_crop(self) or len(self.included_indices()) < 2:
             return
         if self.roi_alignment_worker is not None or alignment_is_locked(self, self.current_alignment_method()):
             self._roi_restore_waiting = selection
@@ -325,7 +330,7 @@ class RoiAlignmentMixin:
         if (editor := getattr(self, "fusion_mask_editor", None)) is None:
             return
         available = len(self.raw_images) > 1 and 0 <= index < len(self.raw_images)
-        self.btn_fusion_mask.setEnabled(available and not self.is_crop_only_selected())
+        self.btn_fusion_mask.setEnabled(available and not _is_stack_crop(self))
         if not self.btn_fusion_mask.isEnabled():
             self.btn_fusion_mask.setChecked(False)
         if available:
@@ -361,7 +366,7 @@ class RoiAlignmentMixin:
     def _sync_alignment_preview_controls(self) -> None:
         has_multi = len(getattr(self, "raw_images", ()) or ()) >= 2
         has_roi = getattr(self, "alignment_roi", None) is not None
-        crop_only = self.is_crop_only_selected()
+        crop_only = _is_stack_crop(self)
         alignment_locked = alignment_is_locked(self, self.current_alignment_method())
         for btn_name in ("btn_align_area", "btn_reg_align_area", "btn_show_aligned"):
             if (btn := getattr(self, btn_name, None)) is not None:
@@ -475,7 +480,7 @@ class RoiAlignmentMixin:
 
     def toggle_show_aligned(self, enabled: bool) -> None:
         enabled = bool(enabled)
-        if enabled and (len(getattr(self, "raw_images", ()) or ()) < 2 or self.is_crop_only_selected()
+        if enabled and (len(getattr(self, "raw_images", ()) or ()) < 2 or _is_stack_crop(self)
                         or alignment_is_locked(self, self.current_alignment_method())):
             set_checked_quiet(getattr(self, "btn_show_aligned", None), False)
             self._show_aligned_active = False

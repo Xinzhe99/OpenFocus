@@ -1,0 +1,245 @@
+"""Regression tests for Match Frame Sizes (Align & Crop) across core, GUI, ctl, and CLI."""
+from __future__ import annotations
+
+from pathlib import Path
+import cv2
+import numpy as np
+import pytest
+
+from core.algorithms import ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT
+from core.openfocus_alignment import estimate_alignment_plan
+from core.registration import RegistrationCancelled
+from core.source_frames import resolve_frame, scan_source
+from core.stack_align_crop import align_and_crop_stack, center_crop_frames
+from core.stack_video_export import VideoExportOptions, export_stack_video
+from tests.test_control_channel import control_window  # noqa: F401
+from utils.image_utils import imwrite_auto
+
+
+def _make_mixed_size_asymmetric_crops(seed: int = 42, dtype=np.uint8):
+    """Build 3 mixed-size frames asymmetrically cropped from one textured canvas."""
+    rng = np.random.default_rng(seed)
+    hi = 65536 if dtype == np.uint16 else 256
+    base = cv2.GaussianBlur(rng.integers(0, hi, (220, 320, 3), dtype=dtype), (5, 5), 1.5)
+    # True common overlap in base coords: x in [60, 270) (width 210), y in [30, 195) (height 165)
+    f0 = base[10:210, 10:310].copy()   # 200x300
+    f1 = base[30:200, 60:290].copy()   # 170x230
+    f2 = base[5:195, 25:270].copy()    # 190x245
+    return [f0, f1, f2]
+
+
+def test_align_and_crop_stack_preserves_full_fov_and_eliminates_offset_jitter(tmp_path):
+    frames = _make_mixed_size_asymmetric_crops()
+    # Compare pure center-crop vs align-and-crop
+    cropped = [resolve_frame(f) for f in center_crop_frames(frames)]
+    crop_mad = float(np.abs(cropped[0].astype(np.float32) - cropped[1].astype(np.float32)).mean())
+    assert crop_mad > 15.0  # pure center-crop is heavily misaligned due to asymmetric offsets
+
+    progress_events: list[tuple[int, int]] = []
+    aligned = align_and_crop_stack(frames, defer_warps=True, progress_callback=lambda d, t: progress_events.append((d, t)))
+    resolved = [resolve_frame(f) for f in aligned]
+    assert len(resolved) == 3
+    assert len({r.shape for r in resolved}) == 1
+    # True max overlap is 165x210; premature center-crop would lose ~30-50px on each axis!
+    h, w = resolved[0].shape[:2]
+    assert h >= 160 and w >= 205
+    mad01 = float(np.abs(resolved[0].astype(np.float32) - resolved[1].astype(np.float32)).mean())
+    mad02 = float(np.abs(resolved[0].astype(np.float32) - resolved[2].astype(np.float32)).mean())
+    assert mad01 < 3.5 and mad02 < 3.5
+    assert progress_events and progress_events[-1] == (3, 3)
+
+    # Also verify lazy SourceFrame inputs on disk
+    paths = []
+    for idx, frame in enumerate(frames):
+        path = tmp_path / f"fused_{idx:02d}.png"
+        assert imwrite_auto(str(path), frame, exif=b"")
+        paths.append(str(path))
+    sources = [f for p in paths for f in scan_source(p, header_only=True)]
+    lazy_out = align_and_crop_stack(sources, defer_warps=True)
+    lazy_resolved = [resolve_frame(f) for f in lazy_out]
+    assert [r.shape for r in lazy_resolved] == [r.shape for r in resolved]
+    assert float(np.abs(lazy_resolved[0].astype(np.float32) - lazy_resolved[1].astype(np.float32)).mean()) < 3.5
+
+
+def test_align_and_crop_stack_edge_cases_and_strict_openfocus_preserved():
+    assert align_and_crop_stack([]) == []
+
+    # 16-bit mixed-size frames
+    frames16 = _make_mixed_size_asymmetric_crops(seed=7, dtype=np.uint16)
+    out16 = [resolve_frame(f) for f in align_and_crop_stack(frames16, defer_warps=False)]
+    assert out16[0].dtype == np.uint16
+    assert len({f.shape for f in out16}) == 1
+    assert float(np.abs(out16[0].astype(np.float32) - out16[1].astype(np.float32)).mean()) < 900.0
+
+    # Single frame is kept unchanged; transparent single RGBA frame is rejected
+    single = frames16[0]
+    assert align_and_crop_stack([single]) == [single]
+    rgba = np.full((32, 32, 4), 128, dtype=np.uint8)
+    rgba[0, 0, 3] = 0
+    with pytest.raises(Exception, match="transparent"):
+        align_and_crop_stack([rgba])
+
+    # Cancellation
+    with pytest.raises(RegistrationCancelled):
+        align_and_crop_stack(_make_mixed_size_asymmetric_crops(), should_cancel=lambda: True)
+
+    # Standard OpenFocus alignment still rejects mismatched dimensions
+    with pytest.raises(ValueError, match="equal shapes required"):
+        estimate_alignment_plan(_make_mixed_size_asymmetric_crops())
+
+
+@pytest.mark.parametrize("entry", ["render", "queue", "tools"])
+def test_align_crop_gui_entries_align_and_export_video(control_window, tmp_path, entry):
+    from tests.test_control_channel import wait_until
+
+    window = control_window
+    f0, f1, f2 = _make_mixed_size_asymmetric_crops(seed=11)
+    window.raw_images = [f0, np.zeros((16, 16, 3), dtype=np.uint8), f1, f2]
+    window.base_images = list(window.raw_images)
+    window.image_filenames = ["s0.png", "skip.png", "s1.png", "s2.png"]
+    assert window.transform_manager.reload_image_stack()
+    window.source_manager.set_rows_checked([1], False)
+
+    if entry == "tools":
+        window.ui_objs["action_align_crop_stack"].trigger()
+        assert wait_until(lambda: window.render_manager.last_state == "done" and not window.render_manager.is_pipeline_busy(), timeout=15.0)
+    else:
+        fusion = window.current_fusion_method()
+        idx = window.combo_align.findData(ALIGN_CROP_ALIGNMENT)
+        assert idx >= 0
+        window.combo_align.setCurrentIndex(idx)
+        assert window.is_align_crop_selected()
+        assert window.is_stack_crop_selected()
+        assert not window.is_crop_only_selected()
+        assert not window.combo_fusion.isEnabled()
+        assert not window.ui_objs["action_method_compare"].isEnabled()
+        assert not window.ui_objs["menu_depth_map"].isEnabled()
+        assert not window.ui_objs["action_render_substacks"].isEnabled()
+
+        if entry == "queue":
+            window.render_queue.pause()
+            job_id = window.enqueue_render_job()
+            window.set_alignment_method("ecc")
+            window.source_manager.set_rows_checked([1], True)
+            window.render_queue.resume()
+            item = next(job for job in window.render_queue.items() if job.job_id == job_id)
+            assert wait_until(lambda: item.status == "completed", timeout=15.0)
+            assert item.result_output_id
+        else:
+            window.btn_render.click()
+            assert wait_until(lambda: window.render_manager.last_state == "done" and not window.render_manager.is_pipeline_busy(), timeout=15.0)
+            window.set_alignment_method("ecc")
+        assert window.combo_fusion.isEnabled()
+        assert window.current_fusion_method() == fusion
+
+    record = window.output_manager.record_for_row(0)
+    assert record.aligned_methods == (ALIGN_CROP_ALIGNMENT,)
+    assert record.aligned_names == ("s0.png", "s1.png", "s2.png")
+    assert record.aligned_source_indices == (0, 2, 3)
+    resolved = [resolve_frame(f) for f in window.registration_results]
+    assert len(resolved) == 3 and len({r.shape for r in resolved}) == 1
+    assert float(np.abs(resolved[0].astype(np.float32) - resolved[1].astype(np.float32)).mean()) < 3.5
+
+    dest = tmp_path / "aligned_crop.avi"
+    result = export_stack_video(window.registration_results, dest,
+                                VideoExportOptions(container="avi"), prefer_ffmpeg=False)
+    assert result.frame_count == 3 and dest.is_file()
+
+
+def test_align_crop_project_restore_and_recipe_rejection(control_window, tmp_path):
+    from core.recipes import capture_project_recipe
+    from utils import project_file
+
+    window = control_window
+    frames = _make_mixed_size_asymmetric_crops(seed=5)
+    paths = []
+    for idx, frame in enumerate(frames):
+        path = tmp_path / f"frame_{idx}.png"
+        assert imwrite_auto(str(path), frame, exif=b"")
+        paths.append(str(path))
+    window.raw_images = [f for p in paths for f in scan_source(p, header_only=True)]
+    window.base_images = list(window.raw_images)
+    window.image_filenames = [Path(p).name for p in paths]
+    window.image_source_paths = list(paths)
+    assert window.transform_manager.reload_image_stack()
+    window.set_alignment_method(ALIGN_CROP_ALIGNMENT)
+
+    proj = tmp_path / "align_crop.ofproj"
+    saved, message = project_file.save_project(window, str(proj))
+    assert saved, message
+    window.set_alignment_method("ecc")
+    project_file.apply_template(window, project_file.load_template(proj))
+    assert window.combo_align.currentData() == ALIGN_CROP_ALIGNMENT
+    assert not window.combo_fusion.isEnabled()
+
+    with pytest.raises(ValueError, match="desktop application"):
+        capture_project_recipe(str(tmp_path / "recipe.json"), str(proj), ["-i", str(tmp_path), "-o", str(tmp_path / "out.png")])
+
+
+def test_align_crop_control_channel(control_window):
+    from tests.test_control_channel import call, wait_until
+    from ui.control.server import ControlServer
+
+    server = ControlServer(control_window)
+    try:
+        assert ALIGN_CROP_ALIGNMENT in call(server, "app.info")["result"]["registrations"]
+        assert CROP_ONLY_ALIGNMENT in call(server, "app.info")["result"]["registrations"]
+        assert call(server, "align.set", id=ALIGN_CROP_ALIGNMENT, parameters={"auto_crop": True})["error"]["code"] == "invalid_argument"
+        assert call(server, "align.set", id=ALIGN_CROP_ALIGNMENT)["result"] == {"id": ALIGN_CROP_ALIGNMENT, "parameters": {}}
+        assert call(server, "app.state")["result"]["alignment"]["id"] == ALIGN_CROP_ALIGNMENT
+        assert call(server, "render.start", preview=True)["error"]["code"] == "invalid_argument"
+        assert call(server, "render.start")["error"]["code"] == "invalid_argument"
+
+        frames = _make_mixed_size_asymmetric_crops(seed=19)
+        control_window.raw_images = frames
+        control_window.base_images = list(frames)
+        control_window.image_filenames = ["a.png", "b.png", "c.png"]
+        assert control_window.transform_manager.reload_image_stack()
+
+        started = call(server, "render.start")["result"]
+        assert started["alignment"] == ALIGN_CROP_ALIGNMENT and not started["preview"]
+        assert wait_until(lambda: call(server, "render.state")["result"]["state"] == "done", timeout=15.0)
+        result = call(server, "render.result")["result"]
+        assert result["output"]["kind"] == "aligned"
+        assert result["registration_performed"] is True
+    finally:
+        server.close()
+
+
+def test_cli_video_and_inspect_support_align_crop_and_center_crop(tmp_path, monkeypatch, capsys):
+    import json
+    from core.cli import run_cli
+
+    stack_dir = tmp_path / "mixed_stack"
+    stack_dir.mkdir()
+    for idx, frame in enumerate(_make_mixed_size_asymmetric_crops(seed=23)):
+        assert imwrite_auto(str(stack_dir / f"f{idx:02d}.png"), frame, exif=b"")
+
+    assert run_cli(["inspect", str(stack_dir), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["uniform_size"] is False
+    assert payload["recommendation"]["align"] == ALIGN_CROP_ALIGNMENT
+
+    # Reject align_crop in fuse subcommand
+    rc = run_cli(["fuse", str(stack_dir), "-o", str(tmp_path / "out.png"), "--align", ALIGN_CROP_ALIGNMENT])
+    assert rc != 0
+    capsys.readouterr()
+
+    # Verify video export with align_crop and center_crop (mock ffmpeg encoder requirement to use OpenCV AVI)
+    import core._cli.video as cli_video
+    monkeypatch.setattr(cli_video, "_require_video_encoder", lambda opts: opts)
+    exported_shapes: dict[str, list[tuple[int, ...]]] = {}
+    orig_export = export_stack_video
+
+    def _capture_export(frames, out_path, options, **kwargs):
+        resolved = [resolve_frame(f) for f in frames]
+        exported_shapes[Path(out_path).stem] = [r.shape for r in resolved]
+        return orig_export(resolved, out_path, VideoExportOptions(container="avi"), prefer_ffmpeg=False)
+
+    monkeypatch.setattr("core.stack_video_export.export_stack_video", _capture_export)
+    for mode in (ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT):
+        out_video = tmp_path / f"out_{mode}.avi"
+        assert run_cli(["video", str(stack_dir), "-o", str(out_video), "--align", mode, "--source", "rendered"]) == 0
+        assert out_video.is_file()
+        shapes = exported_shapes[f"out_{mode}"]
+        assert len(shapes) == 3 and len(set(shapes)) == 1

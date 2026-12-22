@@ -153,7 +153,8 @@ from constants import (
     AI_BATCH_SIZE, ALIGN_DEFAULT, REG_DOWNSCALE_WIDTH, TILE_BLOCK_SIZE, TILE_OVERLAP, TILE_THRESHOLD, WINDOW_HEIGHT, WINDOW_WIDTH,
 )
 from core.algorithms import (
-    CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, desktop_registration_parameters, fusion_algorithms, fusion_defaults,
+    ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, FUSION_DEFAULT, STACK_CROP_ALIGNMENTS,
+    desktop_registration_parameters, fusion_algorithms, fusion_defaults,
     get_fusion, get_fusion_or_none, get_registration, registration_algorithms,
     registration_parameter_specs, resolve_fusion_parameters,
 )
@@ -842,7 +843,7 @@ class OpenFocus(
 
     def _refresh_live_preview_availability(self) -> None:
         reason = desktop_alignment_lock_reason(self, self.current_alignment_method())
-        available = not reason and not self.is_crop_only_selected() and len(self.included_indices()) >= 2
+        available = not reason and not self.is_stack_crop_selected() and len(self.included_indices()) >= 2
         if (btn := getattr(self, "btn_live_preview", None)) is not None:
             btn.setEnabled(available)
             btn.setToolTip(f"{trans.t('btn_live_preview')}\n{reason or trans.t('btn_live_preview_hint')}")
@@ -1499,12 +1500,17 @@ class OpenFocus(
         return "none" if code == "none" else get_fusion(code).id
 
     def is_crop_only_selected(self) -> bool:
-        combo = getattr(self, 'combo_align', None)
-        return combo is not None and combo.currentData() == CROP_ONLY_ALIGNMENT
+        return getattr(self, 'combo_align', None) is not None and self.combo_align.currentData() == CROP_ONLY_ALIGNMENT
+
+    def is_align_crop_selected(self) -> bool:
+        return getattr(self, 'combo_align', None) is not None and self.combo_align.currentData() == ALIGN_CROP_ALIGNMENT
+
+    def is_stack_crop_selected(self) -> bool:
+        return getattr(self, 'combo_align', None) is not None and self.combo_align.currentData() in STACK_CROP_ALIGNMENTS
 
     def current_alignment_method(self) -> str:
         code = self.combo_align.currentData()
-        return "none" if code in ("none", CROP_ONLY_ALIGNMENT) else get_registration(code).id
+        return "none" if code in ("none", *STACK_CROP_ALIGNMENTS) else get_registration(code).id
 
     def set_fusion_method(self, code: str) -> None:
         if not getattr(self, '_restore_depth', 0):
@@ -1532,7 +1538,7 @@ class OpenFocus(
     def set_alignment_method(self, code: str) -> None:
         if not getattr(self, '_restore_depth', 0) and (reason := desktop_alignment_lock_reason(self, code)):
             raise ValueError(reason)
-        if code not in ('none', CROP_ONLY_ALIGNMENT):
+        if code not in ('none', *STACK_CROP_ALIGNMENTS):
             get_registration(code)
         index = self.combo_align.findData(code)
         previous = self.combo_align.currentData()
@@ -1574,15 +1580,16 @@ class OpenFocus(
         self.persist_settings()
 
     def registration_parameters_for(self, method: str) -> dict:
-        if method in ('none', CROP_ONLY_ALIGNMENT):
+        if method in ('none', *STACK_CROP_ALIGNMENTS):
             return {}
         values = getattr(self, "_registration_parameters_by_method", {}).get(method, {})
         return desktop_registration_parameters(method, values)
 
     def set_registration_parameters(self, method: str, values: dict) -> None:
-        if method in ('none', CROP_ONLY_ALIGNMENT):
+        if method in ('none', *STACK_CROP_ALIGNMENTS):
             if values:
                 raise ValueError("Crop-only mode has no registration parameters" if method == CROP_ONLY_ALIGNMENT
+                                 else "Align-and-crop mode has no registration parameters" if method == ALIGN_CROP_ALIGNMENT
                                  else "Disabled registration has no parameters")
             return
         previous = self.registration_parameters_for(method)
@@ -1644,20 +1651,21 @@ class OpenFocus(
         self.registration_parameter_panel.setEnabled(not lock_reason)
         self.registration_parameter_panel.setToolTip(lock_reason)
         if (panel := getattr(self, 'right_panel_components', None)) is not None:
-            crop_only = self.is_crop_only_selected()
-            panel.method_group.setEnabled(not crop_only)
-            panel.method_group.setToolTip(trans.t('action_center_crop_stack_hint') if crop_only else '')
-            if crop_only and self.btn_preview_roi.isChecked():
+            stack_crop = self.is_stack_crop_selected()
+            hint_key = 'action_align_crop_stack_hint' if self.is_align_crop_selected() else 'action_center_crop_stack_hint'
+            panel.method_group.setEnabled(not stack_crop)
+            panel.method_group.setToolTip(trans.t(hint_key) if stack_crop else '')
+            if stack_crop and self.btn_preview_roi.isChecked():
                 self.btn_preview_roi.setChecked(False)
             worker = getattr(self, 'roi_alignment_worker', None)
-            self.btn_preview_roi.setEnabled(not crop_only and not lock_reason and (worker is None or not worker.isRunning()))
-            if (crop_only or lock_reason) and self._live_preview_dialog is not None:
+            self.btn_preview_roi.setEnabled(not stack_crop and not lock_reason and (worker is None or not worker.isRunning()))
+            if (stack_crop or lock_reason) and self._live_preview_dialog is not None:
                 self._live_preview_dialog.close()
             self._sync_fusion_mask_frame(self.current_display_index)
             self._refresh_live_preview_availability()
             self._sync_alignment_preview_controls()
             self._sync_crop_only_actions()
-            if not (crop_only or lock_reason) and worker is None and (selection := getattr(self, '_roi_restore_waiting', None)) is not None:
+            if not (stack_crop or lock_reason) and worker is None and (selection := getattr(self, '_roi_restore_waiting', None)) is not None:
                 self._roi_restore_waiting = None
                 self.restore_roi_selection(selection)
         manager = getattr(self, 'render_manager', None)

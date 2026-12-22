@@ -5,7 +5,7 @@ import argparse
 from typing import Any, Iterable, Sequence
 
 from constants import ALIGN_DEFAULT, LANGUAGE_PACK_ORDER, TILE_BLOCK_SIZE, TILE_OVERLAP, RESOURCE_PREFERENCE_DEFAULT
-from core.algorithms import FUSION_DEFAULT, fusion_algorithms, registration_algorithms
+from core.algorithms import FUSION_DEFAULT, STACK_CROP_ALIGNMENTS, fusion_algorithms, registration_algorithms
 from core.cli_i18n import CliArgumentParser, LANGUAGE_OPTION, text
 from core._cli.runtime import EXIT_USAGE, emit_json_error
 from utils.output_sharpen import DEFAULT_SHARPEN_STRENGTH, MAX_SHARPEN_STRENGTH, validate_sharpen_strength
@@ -226,6 +226,8 @@ def _add_options(target, specs: Iterable, label, language: str, *,
             kwargs["choices"] = [s.id for s in fusion_algorithms()]
         elif kwargs.get("choices") == "_align":
             kwargs["choices"] = [s.id for s in registration_algorithms()]
+        elif kwargs.get("choices") == "_video_align":
+            kwargs["choices"] = [s.id for s in registration_algorithms()] + list(STACK_CROP_ALIGNMENTS)
         if kwargs.get("default") == "_align_default":
             kwargs["default"] = align_default
         target.add_argument(*flags, **kwargs)
@@ -391,8 +393,12 @@ def build_video_parser(language: str = "en", *, json_errors: bool = False) -> ar
         dest = flags[0][2:].replace("-", "_")
         video_grp.add_argument(short_flag, *flags, dest=dest, **dict(spec))
     misc = parser.add_argument_group("alignment, watermark and automation")
+    video_align = (
+        (("--align", "-a"), {"default": "_align_default", "choices": "_video_align",
+                             "help": "Registration or frame-matching mode before rendered video export (supports align_crop and center_crop for mixed sizes)"}),
+    )
     _add_options(misc, (
-        *(o for o in _FUSION_OPTIONS if "--align" in o[0]),
+        *video_align,
         *(o for o in _PIPELINE_OPTIONS if "--frame-order" in o[0]),
         *(o for o in _EXPORT_OPTIONS if o[0][0].startswith("--watermark")),
         *(o for o in _PERF_OPTIONS if any(f in ("--threads", "--cpu", "--temp-dir") for f in o[0])),

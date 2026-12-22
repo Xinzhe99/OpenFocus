@@ -5,7 +5,7 @@ import os
 import time
 from contextlib import nullcontext
 
-from core.algorithms import alignment_steps, get_fusion
+from core.algorithms import CROP_ONLY_ALIGNMENT, STACK_CROP_ALIGNMENTS, alignment_steps, get_fusion
 from core._cli.args import _resolve_algorithm_arguments
 from core._cli.inputs import _exposure_reference_index, _sensor_mask
 from core._cli.runtime import _record_telemetry, _storage_tile_threshold, facade
@@ -41,7 +41,7 @@ def _fuse_stack_admitted(images, args):
     spec = get_fusion(args.method)
     reuse_only = stream_without_snapshots(frames, spec, _storage_tile_threshold(args))
     mandatory = mandatory_staging_bytes(
-        frames, alignment_steps=len(alignment_steps(getattr(args, 'align', 'none'))),
+        frames, alignment_steps=0 if getattr(args, 'align', 'none') in STACK_CROP_ALIGNMENTS else len(alignment_steps(getattr(args, 'align', 'none'))),
         exposure_match=bool(getattr(args, 'exposure_match', True)), deferred=spec.streaming_sources)
     from core.resource_policy import log_render_resources
     log_render_resources('start', getattr(args, "resource_preference", RESOURCE_PREFERENCE_DEFAULT))
@@ -124,6 +124,19 @@ def _fuse_stack_admitted_body(images, args):
             reference_index = len(images) - 1 - reference_index
     args._alignment_reversed = preordered
     fusion_order = 'asc' if preordered else getattr(args, 'sort', 'asc')
+
+    if args.align in STACK_CROP_ALIGNMENTS:
+        from core.stack_align_crop import align_and_crop_stack, center_crop_frames
+
+        t0 = time.time()
+        with performance_profile.current().stage('registration', resources=True):
+            if args.align == CROP_ONLY_ALIGNMENT:
+                images = center_crop_frames(images)
+            else:
+                images = align_and_crop_stack(images, defer_warps=True, should_cancel=should_cancel)
+        facade()._say(f"Registration ({args.align}) done in {time.time() - t0:.1f}s")
+        _save_stack_video(args, images, args._video_frame_paths)
+        return None
 
     steps = alignment_steps(args.align)
     need_fusion = bool(args.method and args.method != "none")

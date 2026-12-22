@@ -5,7 +5,7 @@ import ntpath
 import os
 import warnings
 
-from core.algorithms import CROP_ONLY_ALIGNMENT
+from core.algorithms import STACK_CROP_ALIGNMENTS
 from utils.output_sharpen import validate_sharpen_strength
 
 VERSION = 2
@@ -392,7 +392,7 @@ def capture_project_recipe(path, project_path, argv):
         raise ValueError("project source edits cannot be captured in a recipe; export the corrected source stack first")
     settings = template_from_state(state)
     alignment = settings.get("alignment_method", "none")
-    if alignment == CROP_ONLY_ALIGNMENT:
+    if alignment in STACK_CROP_ALIGNMENTS:
         raise ValueError("Crop-only stacks are exported from the desktop application")
     method = settings.get("fusion_method", "none")
     if method == "none":

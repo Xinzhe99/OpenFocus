@@ -53,7 +53,7 @@ def test_stored_legacy_method_migrates_only_without_explicit_preference(qapp, tm
 
 def test_experimental_default_toggle_and_stable_fallback(window):
     from dialogs.advanced_settings import AdvancedSettingsDialog
-    from core.algorithms import CROP_ONLY_ALIGNMENT, fusion_algorithms
+    from core.algorithms import ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, fusion_algorithms
     from locales import trans
 
     w, settings = window
@@ -80,7 +80,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     def alignments():
         return [w.combo_align.itemData(i) for i in range(w.combo_align.count())]
 
-    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT]
+    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT, ALIGN_CROP_ALIGNMENT]
     assert all(trans.t('menu_dust_map') not in a.text() for a in w.ui_objs['menu_tools'].actions())
 
     w._stackmff_available = True
@@ -88,7 +88,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     dialog.chk_experimental_features.setChecked(True)
     dialog._apply()
     assert w.experimental_features and settings.value('ui/experimental_features', type=bool)
-    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT]
+    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT, ALIGN_CROP_ALIGNMENT]
     for method in ('guided_filter', 'gfgfgf', 'dct', 'stackmffv4'):
         item = w.combo_fusion.model().item(w.combo_fusion.findData(method))
         assert item.isEnabled()
@@ -113,7 +113,7 @@ def test_experimental_default_toggle_and_stable_fallback(window):
     dialog = AdvancedSettingsDialog(w)
     dialog.chk_legacy_features.setChecked(False)
     dialog._apply()
-    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT]
+    assert alignments() == ['none', 'ecc', 'openfocus', CROP_ONLY_ALIGNMENT, ALIGN_CROP_ALIGNMENT]
     assert w.current_alignment_method() == 'openfocus'
     assert w._preferred_alignment_method == 'openfocus'
     assert w.btn_render.isEnabled()
