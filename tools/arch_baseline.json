@@ -15,8 +15,6 @@
     "core/live_preview.py": 1579,
     "core/multi_focus_fusion.py": 1766,
     "core/openfocus_alignment.py": 2286,
-    "core/registration.py": 2763,
-    "core/source_frames.py": 3040,
     "core/stack_video_export.py": 1317,
     "core/workers.py": 402,
     "dialogs/advanced_settings.py": 1381,
