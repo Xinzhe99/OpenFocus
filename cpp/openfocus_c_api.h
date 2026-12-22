@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 2
+#define OF_C_API_VERSION_MINOR 3
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -469,6 +469,183 @@ OF_API of_status_t of_canvas_composite_brush_dab_u16(
     int64_t source_row_stride_elems,
     const of_brush_dab_spec_t* dab,
     of_dirty_rect_t* out_dirty_rect
+);
+
+/* -------------------------------------------------------------------------- */
+/* Stateful Native Session Engine (added in C ABI 1.3.0)                      */
+/* -------------------------------------------------------------------------- */
+
+typedef struct of_session_t of_session_t;
+
+typedef enum of_session_state_t {
+    OF_SESSION_STATE_IDLE = 0,
+    OF_SESSION_STATE_RUNNING = 1,
+    OF_SESSION_STATE_COMPLETED = 2,
+    OF_SESSION_STATE_CANCELLED = 3,
+    OF_SESSION_STATE_FAILED = 4
+} of_session_state_t;
+
+typedef struct of_session_render_state_t {
+    uint32_t struct_size;    /* Populated with sizeof(of_session_render_state_t) */
+    int32_t state;           /* of_session_state_t */
+    int32_t current_frame;   /* 0 when idle; 1..total_frames while active/completed */
+    int32_t total_frames;    /* Total frames in current stage or loaded stack */
+    char stage[32];          /* Null-terminated ASCII stage label */
+    char last_error[256];    /* Null-terminated UTF-8 diagnostic on failure/cancel, or "" */
+    double elapsed_ms;       /* Live elapsed time while RUNNING, final time once terminal */
+} of_session_render_state_t;
+
+/* Allocates a new stateful native session, or NULL on allocation failure. */
+OF_API of_session_t* of_session_create(void);
+
+/*
+ * Destroys a session created by of_session_create(). Deterministically cancels
+ * and joins any in-flight background render thread before freeing resources.
+ * NULL is a no-op.
+ */
+OF_API void of_session_destroy(of_session_t* session);
+
+/*
+ * Replaces the session's loaded TIFF stack with `count` file and/or directory
+ * paths (directories are expanded to naturally sorted .tif/.tiff regular files).
+ * Validates and inspects TIFF headers, caches metadata, cancels/joins any
+ * active render, and resets stale outputs and DisplayPyramid caches.
+ * Passing count == 0 clears the stack cleanly (paths may be NULL when count == 0).
+ */
+OF_API of_status_t of_session_set_stack_paths(
+    of_session_t* session,
+    const char* const* paths,
+    int32_t count
+);
+
+/* Returns the number of loaded frames in session, or 0 if session is NULL. */
+OF_API int32_t of_session_frame_count(const of_session_t* session);
+
+/*
+ * Populates *out_info with cached TIFF header metadata for 0-based `frame_index`.
+ * Returns OF_STATUS_INVALID_ARG if session/out_info is NULL or frame_index is out of range.
+ */
+OF_API of_status_t of_session_frame_info(
+    const of_session_t* session,
+    int32_t frame_index,
+    of_tiff_info_t* out_info
+);
+
+/*
+ * Launches background async alignment + exposure matching + OpenFocus A/B/C fusion
+ * on a worker thread owned by the session.
+ * - opts may be NULL to use default options (v1.0/v1.1/v1.2+ struct_size compatible).
+ * - Returns OF_STATUS_INVALID_ARG if another non-cancelled render is already running
+ *   or fewer than 2 frames are loaded.
+ */
+OF_API of_status_t of_session_start_render(
+    of_session_t* session,
+    const of_fuse_options_t* opts
+);
+
+/*
+ * Populates *out_state with a thread-safe non-blocking snapshot of the session's
+ * render state, frame progress, stage label, error string, and elapsed_ms.
+ */
+OF_API of_status_t of_session_get_render_state(
+    const of_session_t* session,
+    of_session_render_state_t* out_state
+);
+
+/*
+ * Requests cooperative cancellation of the session's active render.
+ * Lock-free and safe to call from any thread at any time. NULL is a no-op.
+ */
+OF_API void of_session_cancel_render(of_session_t* session);
+
+/*
+ * Waits for an active render to reach a terminal state and deterministically joins
+ * the worker thread.
+ * - timeout_ms < 0: wait indefinitely until finished.
+ * - timeout_ms == 0: poll without blocking.
+ * - timeout_ms > 0: wait up to timeout_ms milliseconds.
+ * - out_state (optional, may be NULL) receives the resulting render state snapshot.
+ */
+OF_API of_status_t of_session_wait_render(
+    of_session_t* session,
+    int32_t timeout_ms,
+    of_session_render_state_t* out_state
+);
+
+/*
+ * Renders the session's completed output viewport directly into caller-owned
+ * out_bgra (BGRA32, 4 bytes/pixel) using the session's lazily built, bounded
+ * DisplayPyramid cache (<= 256 MiB, zero heap allocations per frame once cached).
+ * out_stride_bytes == 0 uses tightly packed (vw * 4).
+ */
+OF_API of_status_t of_session_render_output_viewport_bgra(
+    of_session_t* session,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    int32_t num_threads
+);
+
+/*
+ * Single-pass wipe comparison rendering reference source frame `frame_index`
+ * (side A: left/top) against the completed output (side B: right/bottom)
+ * directly into caller-owned out_bgra using the session's bounded DisplayPyramid cache.
+ * out_stride_bytes == 0 uses tightly packed (vw * 4).
+ */
+OF_API of_status_t of_session_render_wipe_viewport_bgra(
+    of_session_t* session,
+    int32_t frame_index,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    const of_wipe_spec_t* wipe,
+    int32_t num_threads
+);
+
+/*
+ * Atomically exports the session's completed output as an uncompressed chunky RGB
+ * TIFF (8-bit or 16-bit, Classic TIFF below 4 GiB, BigTIFF above).
+ */
+OF_API of_status_t of_session_export_output_tiff(
+    const of_session_t* session,
+    const char* output_path
+);
+
+/* -------------------------------------------------------------------------- */
+/* Zero-SDK OpenCL GPU Discovery (added in C ABI 1.3.0)                       */
+/* -------------------------------------------------------------------------- */
+
+typedef struct of_gpu_device_info_t {
+    uint32_t struct_size;       /* Populated with sizeof(of_gpu_device_info_t) */
+    uint32_t compute_units;     /* CL_DEVICE_MAX_COMPUTE_UNITS */
+    uint64_t global_mem_bytes;  /* CL_DEVICE_GLOBAL_MEM_SIZE */
+    uint64_t max_alloc_bytes;   /* CL_DEVICE_MAX_MEM_ALLOC_SIZE */
+    char platform[128];         /* Null-terminated OpenCL platform name */
+    char name[128];             /* Null-terminated OpenCL device name */
+    char vendor[128];           /* Null-terminated OpenCL device vendor */
+    uint8_t has_fp64;           /* 1 if cl_khr_fp64 is supported, else 0 */
+    uint8_t is_gpu;             /* 1 if CL_DEVICE_TYPE_GPU, else 0 */
+    uint8_t unified_memory;     /* 1 if CL_DEVICE_HOST_UNIFIED_MEMORY, else 0 */
+    uint8_t reserved[5];        /* Reserved padding (always 0) */
+} of_gpu_device_info_t;
+
+/* Returns 1 if an OpenCL ICD runtime and at least one device are available, else 0. */
+OF_API int of_gpu_opencl_available(void);
+
+/* Returns the number of discovered available OpenCL devices (0 when unavailable). */
+OF_API uint32_t of_gpu_device_count(void);
+
+/*
+ * Populates *out_info with metadata for discovered OpenCL device `index` (0-based).
+ * Returns OF_STATUS_INVALID_ARG if out_info is NULL or index >= of_gpu_device_count().
+ */
+OF_API of_status_t of_gpu_get_device_info(
+    uint32_t index,
+    of_gpu_device_info_t* out_info
 );
 
 #ifdef __cplusplus

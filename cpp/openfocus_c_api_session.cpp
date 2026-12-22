@@ -1,0 +1,350 @@
+#include "openfocus_c_api.h"
+#include "openfocus_c_api_internal.hpp"
+
+#include "gpu_opencl_runtime.hpp"
+#include "native_session.hpp"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct of_session_t {
+    openfocus::session::NativeSession impl;
+};
+
+namespace {
+
+using openfocus::c_api_detail::clear_last_error;
+using openfocus::c_api_detail::fill_c_tiff_info;
+using openfocus::c_api_detail::parse_c_fuse_options;
+using openfocus::c_api_detail::parse_c_viewport_spec;
+using openfocus::c_api_detail::parse_c_wipe_spec;
+using openfocus::c_api_detail::set_last_error;
+using openfocus::c_api_detail::translate_current_exception;
+
+void copy_cstr_bounded(char* dst, size_t dst_size, const std::string& src) noexcept {
+    if (dst == nullptr || dst_size == 0u) {
+        return;
+    }
+    const size_t copy_len = std::min(src.size(), dst_size - 1u);
+    if (copy_len > 0u) {
+        std::memcpy(dst, src.data(), copy_len);
+    }
+    dst[copy_len] = '\0';
+}
+
+void fill_render_state(
+    const openfocus::session::RenderSnapshot& snap,
+    of_session_render_state_t* out_state
+) noexcept {
+    std::memset(out_state, 0, sizeof(of_session_render_state_t));
+    out_state->struct_size = static_cast<uint32_t>(sizeof(of_session_render_state_t));
+    out_state->state = static_cast<int32_t>(snap.state);
+    out_state->current_frame = snap.current_frame;
+    out_state->total_frames = snap.total_frames;
+    copy_cstr_bounded(out_state->stage, sizeof(out_state->stage), snap.stage);
+    copy_cstr_bounded(out_state->last_error, sizeof(out_state->last_error), snap.last_error);
+    out_state->elapsed_ms = snap.elapsed_ms;
+}
+
+}  // namespace
+
+extern "C" {
+
+OF_API of_session_t* of_session_create(void) {
+    try {
+        return new (std::nothrow) of_session_t();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+OF_API void of_session_destroy(of_session_t* session) {
+    delete session;
+}
+
+OF_API of_status_t of_session_set_stack_paths(
+    of_session_t* session,
+    const char* const* paths,
+    int32_t count
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_set_stack_paths: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (count < 0) {
+        set_last_error("of_session_set_stack_paths: count must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (count > 0 && paths == nullptr) {
+        set_last_error("of_session_set_stack_paths: paths must not be NULL when count > 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        std::vector<std::string> raw;
+        raw.reserve(static_cast<size_t>(count));
+        for (int32_t i = 0; i < count; ++i) {
+            if (paths[i] == nullptr || paths[i][0] == '\0') {
+                throw std::invalid_argument(
+                    "of_session_set_stack_paths: path entries must be non-empty strings");
+            }
+            raw.emplace_back(paths[i]);
+        }
+        session->impl.set_stack_paths(raw);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API int32_t of_session_frame_count(const of_session_t* session) {
+    if (session == nullptr) {
+        return 0;
+    }
+    const size_t n = session->impl.frame_count();
+    if (n > static_cast<size_t>(std::numeric_limits<int32_t>::max())) {
+        return std::numeric_limits<int32_t>::max();
+    }
+    return static_cast<int32_t>(n);
+}
+
+OF_API of_status_t of_session_frame_info(
+    const of_session_t* session,
+    int32_t frame_index,
+    of_tiff_info_t* out_info
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_frame_info: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_info == nullptr) {
+        set_last_error("of_session_frame_info: out_info must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (frame_index < 0) {
+        set_last_error("of_session_frame_info: frame_index must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const auto info = session->impl.frame_info(static_cast<size_t>(frame_index));
+        fill_c_tiff_info(info, out_info);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_start_render(
+    of_session_t* session,
+    const of_fuse_options_t* opts
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_start_render: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const openfocus::session::FuseOptions effective =
+            parse_c_fuse_options(opts, "of_session_start_render");
+        session->impl.start_render_async(effective);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_get_render_state(
+    const of_session_t* session,
+    of_session_render_state_t* out_state
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_get_render_state: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (out_state == nullptr) {
+        set_last_error("of_session_get_render_state: out_state must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const auto snap = session->impl.get_render_state();
+        fill_render_state(snap, out_state);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API void of_session_cancel_render(of_session_t* session) {
+    if (session != nullptr) {
+        session->impl.cancel_render();
+    }
+}
+
+OF_API of_status_t of_session_wait_render(
+    of_session_t* session,
+    int32_t timeout_ms,
+    of_session_render_state_t* out_state
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_wait_render: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const auto snap = session->impl.wait_render(timeout_ms);
+        if (out_state != nullptr) {
+            fill_render_state(snap, out_state);
+        }
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_render_output_viewport_bgra(
+    of_session_t* session,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    int32_t num_threads
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_render_output_viewport_bgra: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (num_threads < 0) {
+        set_last_error("of_session_render_output_viewport_bgra: num_threads must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const openfocus::canvas::ViewportSpec cpp_vp = parse_c_viewport_spec(vp);
+        session->impl.render_output_viewport_bgra(
+            out_bgra, vw, vh, out_stride_bytes, cpp_vp, num_threads);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+OF_API of_status_t of_session_render_wipe_viewport_bgra(
+    of_session_t* session,
+    int32_t frame_index,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    const of_wipe_spec_t* wipe,
+    int32_t num_threads
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_render_wipe_viewport_bgra: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (frame_index < 0) {
+        set_last_error("of_session_render_wipe_viewport_bgra: frame_index must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (num_threads < 0) {
+        set_last_error("of_session_render_wipe_viewport_bgra: num_threads must be >= 0");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        const openfocus::canvas::ViewportSpec cpp_vp = parse_c_viewport_spec(vp);
+        const openfocus::canvas::WipeSpec cpp_wipe = parse_c_wipe_spec(wipe);
+        session->impl.render_wipe_viewport_bgra(
+            static_cast<size_t>(frame_index),
+            out_bgra, vw, vh, out_stride_bytes, cpp_vp, cpp_wipe, num_threads);
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API of_status_t of_session_export_output_tiff(
+    const of_session_t* session,
+    const char* output_path
+) {
+    clear_last_error();
+    if (session == nullptr) {
+        set_last_error("of_session_export_output_tiff: session must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    if (output_path == nullptr || output_path[0] == '\0') {
+        set_last_error("of_session_export_output_tiff: output_path must be a non-empty string");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        session->impl.export_output_tiff(std::string(output_path));
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/true);
+    }
+}
+
+OF_API int of_gpu_opencl_available(void) {
+    try {
+        return openfocus::of_gpu_opencl_available() ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+OF_API uint32_t of_gpu_device_count(void) {
+    try {
+        const std::size_t n = openfocus::of_gpu_device_count();
+        if (n > static_cast<std::size_t>(std::numeric_limits<uint32_t>::max())) {
+            return std::numeric_limits<uint32_t>::max();
+        }
+        return static_cast<uint32_t>(n);
+    } catch (...) {
+        return 0u;
+    }
+}
+
+OF_API of_status_t of_gpu_get_device_info(
+    uint32_t index,
+    of_gpu_device_info_t* out_info
+) {
+    clear_last_error();
+    if (out_info == nullptr) {
+        set_last_error("of_gpu_get_device_info: out_info must not be NULL");
+        return OF_STATUS_INVALID_ARG;
+    }
+    try {
+        openfocus::gpu::OpenClDeviceInfo dev{};
+        if (!openfocus::of_gpu_get_device_info(static_cast<std::size_t>(index), dev)) {
+            set_last_error("of_gpu_get_device_info: device index out of range");
+            return OF_STATUS_INVALID_ARG;
+        }
+        std::memset(out_info, 0, sizeof(of_gpu_device_info_t));
+        out_info->struct_size = static_cast<uint32_t>(sizeof(of_gpu_device_info_t));
+        out_info->compute_units = dev.compute_units;
+        out_info->global_mem_bytes = dev.global_mem_bytes;
+        out_info->max_alloc_bytes = dev.max_alloc_bytes;
+        copy_cstr_bounded(out_info->platform, sizeof(out_info->platform), dev.platform_name);
+        copy_cstr_bounded(out_info->name, sizeof(out_info->name), dev.device_name);
+        copy_cstr_bounded(out_info->vendor, sizeof(out_info->vendor), dev.vendor);
+        out_info->has_fp64 = dev.fp64_supported ? 1u : 0u;
+        out_info->is_gpu = (dev.device_type == openfocus::gpu::DeviceType::GPU) ? 1u : 0u;
+        out_info->unified_memory = dev.host_unified_memory ? 1u : 0u;
+        return OF_STATUS_OK;
+    } catch (...) {
+        return translate_current_exception(/*runtime_is_io=*/false);
+    }
+}
+
+}  // extern "C"

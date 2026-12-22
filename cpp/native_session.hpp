@@ -1,0 +1,256 @@
+#pragma once
+
+#include "async_pipeline.hpp"
+#include "canvas_engine.hpp"
+#include "native_tiff_io.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace openfocus {
+namespace session {
+
+struct CancelledError : std::runtime_error {
+    explicit CancelledError(const char* msg = "operation cancelled")
+        : std::runtime_error(msg) {}
+};
+
+struct UnsupportedError : std::runtime_error {
+    explicit UnsupportedError(const std::string& msg)
+        : std::runtime_error(msg) {}
+};
+
+struct IoError : std::runtime_error {
+    explicit IoError(const std::string& msg)
+        : std::runtime_error(msg) {}
+};
+
+enum class FuseMethod : int32_t {
+    OpenFocusA = 0,
+    OpenFocusB = 1,
+    OpenFocusC = 2,
+};
+
+enum class AlignMode : int32_t {
+    None = 0,
+    Ecc = 1,
+    OpenFocus = 2,
+};
+
+constexpr uint32_t kFuseFlagNone = 0u;
+constexpr uint32_t kFuseFlagMatchExposure = (1u << 0);
+constexpr uint32_t kFuseFlagMatchExposureRgb = (1u << 1);
+constexpr uint32_t kSupportedFuseFlags = kFuseFlagMatchExposure | kFuseFlagMatchExposureRgb;
+
+struct FuseOptions {
+    int32_t method = static_cast<int32_t>(FuseMethod::OpenFocusB);
+    int32_t radius = 8;
+    int32_t feather = 3;
+    double smoothing = 4.0;
+    int32_t num_threads = 0;
+    uint32_t flags = kFuseFlagNone;
+    int32_t align_mode = static_cast<int32_t>(AlignMode::None);
+};
+
+// Validates FuseOptions bounds and enum values. Throws std::invalid_argument
+// or UnsupportedError on invalid/unsupported fields.
+void validate_fuse_options(const FuseOptions& opts);
+
+// Natural-order filename comparator (numeric runs compared numerically, ASCII case-insensitive).
+bool natural_less(const std::string& a, const std::string& b) noexcept;
+
+// Expands any directory paths in `raw_inputs` to naturally sorted .tif/.tiff regular files
+// (skipping hidden dot-files) while preserving explicit file paths in order.
+std::vector<std::string> expand_tiff_paths(const std::vector<std::string>& raw_inputs);
+
+struct OutputBuffer {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint16_t bits_per_sample = 0;
+    size_t row_stride_bytes = 0;
+    std::unique_ptr<uint8_t[]> data;
+    std::vector<double> minv;
+    std::vector<float> gains;
+    bool any_non_identity_warp = false;
+    bool any_non_unit_gain = false;
+};
+
+// Runs pure-C++17 alignment (none/ecc/openfocus) + exposure matching + OpenFocus A/B/C
+// streaming ring fusion over already-inspected TIFF specs.
+OutputBuffer fuse_tiff_stack_specs(
+    const std::vector<openfocus::TiffFrameSpec>& specs,
+    uint32_t width,
+    uint32_t height,
+    uint16_t bits_per_sample,
+    const FuseOptions& opts,
+    const std::function<bool()>& is_cancelled = {},
+    const std::function<void(int, int, const char*)>& on_progress = {}
+);
+
+enum class RenderState : int32_t {
+    Idle = 0,
+    Running = 1,
+    Completed = 2,
+    Cancelled = 3,
+    Failed = 4,
+};
+
+struct RenderSnapshot {
+    RenderState state = RenderState::Idle;
+    int32_t current_frame = 0;
+    int32_t total_frames = 0;
+    std::string stage;
+    std::string last_error;
+    double elapsed_ms = 0.0;
+};
+
+// Thread-safe stateful native session engine managing:
+// - loaded TIFF stack metadata (with natural-sorted directory expansion),
+// - background async alignment/exposure/fusion worker thread with cooperative cancel,
+// - bounded lazy DisplayPyramid cache (<= 256 MiB) for zero-alloc viewport/wipe rendering,
+// - atomic RGB TIFF output export.
+class NativeSession {
+public:
+    static constexpr size_t kDefaultMaxPyramidCacheBytes = 256ULL * 1024ULL * 1024ULL;
+
+    NativeSession() noexcept = default;
+    explicit NativeSession(size_t max_pyramid_cache_bytes) noexcept;
+    ~NativeSession() noexcept;
+
+    NativeSession(const NativeSession&) = delete;
+    NativeSession& operator=(const NativeSession&) = delete;
+    NativeSession(NativeSession&&) = delete;
+    NativeSession& operator=(NativeSession&&) = delete;
+
+    // Validates and loads TIFF stack paths (expanding directories in natural order).
+    // Cancels and joins any in-flight render before replacing stack state and clearing
+    // stale outputs / pyramids. Empty input clears the session cleanly.
+    void set_stack_paths(const std::vector<std::string>& raw_paths);
+
+    size_t frame_count() const noexcept;
+    openfocus::native_cli::TiffImageInfo frame_info(size_t index) const;
+
+    // Launches async render on background worker thread.
+    // Throws std::invalid_argument if a non-cancelled render is already running,
+    // options are invalid, or loaded frame count is outside 2..65536.
+    void start_render_async(const FuseOptions& opts);
+
+    // Non-blocking snapshot of current render state, progress, stage, error, and elapsed_ms.
+    RenderSnapshot get_render_state() const;
+
+    // Cooperative lock-free cancellation request; safe to call from any thread at any time.
+    void cancel_render() noexcept;
+
+    // Waits for any active render to finish and deterministically joins the worker thread.
+    // timeout_ms < 0 waits indefinitely; 0 checks without blocking; > 0 waits up to timeout_ms.
+    RenderSnapshot wait_render(int32_t timeout_ms = -1);
+
+    // Renders completed output viewport into caller-owned BGRA32 buffer (zero allocs once cached).
+    void render_output_viewport_bgra(
+        uint8_t* out_bgra,
+        int32_t vw,
+        int32_t vh,
+        int64_t out_stride_bytes,
+        const openfocus::canvas::ViewportSpec& vp,
+        int32_t num_threads = 0
+    );
+
+    // Renders single-pass wipe comparison of reference source frame `frame_index`
+    // (side A: left/top) against completed output (side B: right/bottom).
+    void render_wipe_viewport_bgra(
+        size_t frame_index,
+        uint8_t* out_bgra,
+        int32_t vw,
+        int32_t vh,
+        int64_t out_stride_bytes,
+        const openfocus::canvas::ViewportSpec& vp,
+        const openfocus::canvas::WipeSpec& wipe,
+        int32_t num_threads = 0
+    );
+
+    // Atomically exports the completed output image as an uncompressed chunky RGB TIFF.
+    void export_output_tiff(const std::string& output_path) const;
+
+    // Diagnostic helper returning current persistent DisplayPyramid cache memory in bytes.
+    size_t pyramid_cache_bytes() const noexcept;
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    struct RefPyramidEntry {
+        size_t frame_index = 0;
+        std::shared_ptr<const openfocus::canvas::DisplayPyramid> pyramid;
+        size_t bytes = 0;
+    };
+
+    void run_render_worker(
+        std::vector<openfocus::TiffFrameSpec> specs,
+        uint32_t width,
+        uint32_t height,
+        uint16_t bps,
+        FuseOptions opts
+    ) noexcept;
+
+    void clear_pyramids_locked(uint64_t new_generation) noexcept;
+    void evict_ref_pyramids_to_budget_locked(size_t reserve_bytes) noexcept;
+
+    std::shared_ptr<const openfocus::canvas::DisplayPyramid> get_or_build_output_pyramid(
+        int32_t num_threads);
+    std::shared_ptr<const openfocus::canvas::DisplayPyramid> get_or_build_ref_pyramid(
+        size_t frame_index, int32_t num_threads);
+
+    RenderSnapshot snapshot_locked() const;
+    void join_finished_worker_locked() noexcept;
+
+    size_t max_pyramid_cache_bytes_ = kDefaultMaxPyramidCacheBytes;
+
+    // Strict lock ordering: thread_mutex_ -> mutex_ -> pyramid_mutex_.
+    mutable std::mutex thread_mutex_;
+    std::thread worker_thread_;
+
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    std::atomic<bool> cancel_requested_{false};
+    bool render_active_ = false;
+
+    std::vector<std::string> stack_paths_;
+    std::vector<openfocus::native_cli::TiffImageInfo> stack_infos_;
+    std::vector<openfocus::TiffFrameSpec> stack_specs_;
+    uint32_t stack_width_ = 0;
+    uint32_t stack_height_ = 0;
+    uint16_t stack_bps_ = 0;
+
+    RenderState state_ = RenderState::Idle;
+    int32_t current_frame_ = 0;
+    int32_t total_frames_ = 0;
+    std::string stage_;
+    std::string last_error_;
+    Clock::time_point render_start_{};
+    double final_elapsed_ms_ = 0.0;
+
+    uint64_t output_generation_ = 0;
+    std::shared_ptr<const OutputBuffer> output_buffer_;
+
+    mutable std::mutex pyramid_mutex_;
+    uint64_t pyramid_generation_ = 0;
+    std::shared_ptr<const openfocus::canvas::DisplayPyramid> output_pyramid_;
+    size_t output_pyramid_bytes_ = 0;
+    std::list<RefPyramidEntry> ref_lru_;
+    std::unordered_map<size_t, std::list<RefPyramidEntry>::iterator> ref_index_;
+    size_t ref_cache_bytes_ = 0;
+};
+
+}  // namespace session
+}  // namespace openfocus

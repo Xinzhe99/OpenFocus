@@ -88,7 +88,12 @@ of_dirty_rect_t to_c_rect(openfocus::canvas::DirtyRect r) noexcept {
     return out;
 }
 
-openfocus::canvas::ViewportSpec parse_viewport_spec(const of_viewport_spec_t* vp) {
+}  // namespace
+
+namespace openfocus {
+namespace c_api_detail {
+
+openfocus::canvas::ViewportSpec parse_c_viewport_spec(const of_viewport_spec_t* vp) {
     if (vp == nullptr) {
         throw std::invalid_argument("vp must not be NULL");
     }
@@ -110,7 +115,7 @@ openfocus::canvas::ViewportSpec parse_viewport_spec(const of_viewport_spec_t* vp
     return spec;
 }
 
-openfocus::canvas::WipeSpec parse_wipe_spec(const of_wipe_spec_t* wipe) {
+openfocus::canvas::WipeSpec parse_c_wipe_spec(const of_wipe_spec_t* wipe) {
     if (wipe == nullptr) {
         throw std::invalid_argument("wipe must not be NULL");
     }
@@ -134,6 +139,14 @@ openfocus::canvas::WipeSpec parse_wipe_spec(const of_wipe_spec_t* wipe) {
     spec.divider_color = to_cpp_color(wipe->divider_color);
     return spec;
 }
+
+}  // namespace c_api_detail
+}  // namespace openfocus
+
+namespace {
+
+using openfocus::c_api_detail::parse_c_viewport_spec;
+using openfocus::c_api_detail::parse_c_wipe_spec;
 
 int64_t resolve_packed_stride(int64_t stride, int32_t width, int32_t channels) {
     if (stride == 0) {
@@ -293,7 +306,7 @@ OF_API of_status_t of_canvas_render_viewport_bgra(
         return OF_STATUS_INVALID_ARG;
     }
     try {
-        const openfocus::canvas::ViewportSpec cpp_vp = parse_viewport_spec(vp);
+        const openfocus::canvas::ViewportSpec cpp_vp = parse_c_viewport_spec(vp);
         openfocus::canvas::render_viewport_bgra(
             pyramid->pyr, out_bgra, vw, vh, out_stride_bytes, cpp_vp, num_threads);
         return OF_STATUS_OK;
@@ -323,8 +336,8 @@ OF_API of_status_t of_canvas_render_wipe_viewport_bgra(
         return OF_STATUS_INVALID_ARG;
     }
     try {
-        const openfocus::canvas::ViewportSpec cpp_vp = parse_viewport_spec(vp);
-        const openfocus::canvas::WipeSpec cpp_wipe = parse_wipe_spec(wipe);
+        const openfocus::canvas::ViewportSpec cpp_vp = parse_c_viewport_spec(vp);
+        const openfocus::canvas::WipeSpec cpp_wipe = parse_c_wipe_spec(wipe);
         openfocus::canvas::render_wipe_viewport_bgra(
             pyr_a->pyr, pyr_b->pyr, out_bgra, vw, vh, out_stride_bytes,
             cpp_vp, cpp_wipe, num_threads);
