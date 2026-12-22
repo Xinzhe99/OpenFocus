@@ -91,7 +91,7 @@ class ToolDialogsMixin:
     def _sync_substack_actions(self) -> None:
         if (action := getattr(self, "ui_objs", {}).get("action_render_substacks")) is None:
             return
-        if self.is_crop_only_selected():
+        if self._stack_crop_active():
             action.setEnabled(False)
             return
         try:
@@ -100,8 +100,12 @@ class ToolDialogsMixin:
             active_count = len(getattr(self, "raw_images", ()) or ())
         action.setEnabled(active_count >= 4)
 
+    def _stack_crop_active(self) -> bool:
+        fn = getattr(self, "is_stack_crop_selected", None) or getattr(self, "is_crop_only_selected", None)
+        return bool(fn()) if callable(fn) else False
+
     def _sync_crop_only_actions(self) -> None:
-        crop_only = self.is_crop_only_selected()
+        crop_only = self._stack_crop_active()
         ui = getattr(self, "ui_objs", {})
         for key in ("action_method_compare", "menu_depth_map"):
             if (action := ui.get(key)) is not None:
@@ -109,7 +113,7 @@ class ToolDialogsMixin:
         self._sync_substack_actions()
 
     def show_render_substacks_dialog(self) -> None:
-        if self.is_crop_only_selected() or self.current_fusion_method() == "none":
+        if self._stack_crop_active() or self.current_fusion_method() == "none":
             show_warning_box(self, trans.t("substack_dialog_title"), trans.t("substack_need_fusion_method"))
             return
         included = self.included_indices()
@@ -185,7 +189,7 @@ class ToolDialogsMixin:
         open_modal_dialog(self, "dialogs.watermark", "WatermarkDialog")
 
     def show_depth_map_dialog(self) -> None:
-        if self.is_crop_only_selected() or reject_if_rgba(self, self.raw_images):
+        if self._stack_crop_active() or reject_if_rgba(self, self.raw_images):
             return
         from dialogs.depthmap import DepthMapDialog
         DepthMapDialog(self).exec()
@@ -340,7 +344,7 @@ class ToolDialogsMixin:
         self.statusBar().showMessage(trans.t("restore_defaults_done"), 5000)
 
     def show_compare_dialog(self) -> None:
-        if self.is_crop_only_selected():
+        if self._stack_crop_active():
             return
         if not self.raw_images or len(self.raw_images) < 2:
             show_warning_box(self, trans.t("msg_no_images_title"), trans.t("msg_render_need_images_text"))
@@ -372,7 +376,7 @@ class ToolDialogsMixin:
         return transforms if found_any else None
 
     def open_live_preview(self):
-        if self.is_crop_only_selected():
+        if self._stack_crop_active():
             return None
         if reason := desktop_alignment_lock_reason(self, self.current_alignment_method()):
             self._show_status_message(reason, 6000)

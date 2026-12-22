@@ -8,7 +8,7 @@ from typing import Any, Optional
 import uuid
 
 
-from core.algorithms import CROP_ONLY_ALIGNMENT, get_fusion, get_registration
+from core.algorithms import ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, STACK_CROP_ALIGNMENTS, get_fusion, get_registration
 from locales import trans
 from utils.logging_setup import get_logger
 
@@ -31,9 +31,11 @@ def format_queue_job_label(
     align_method: str = "none", frame_count: Optional[int] = None, options: Optional[dict] = None,
 ) -> str:
     """Build a concise human-readable label for a queued OpenFocus job."""
-    crop_only = align_method == CROP_ONLY_ALIGNMENT
-    if crop_only:
+    stack_crop = align_method in STACK_CROP_ALIGNMENTS
+    if align_method == CROP_ONLY_ALIGNMENT:
         base = trans.t("action_center_crop_stack")
+    elif align_method == ALIGN_CROP_ALIGNMENT:
+        base = trans.t("action_align_crop_stack")
     elif method == "none":
         base = trans.t("radio_no_fusion")
     else:
@@ -42,7 +44,7 @@ def format_queue_job_label(
         except Exception:
             base = str(method)
     params, parts = method_params or {}, []
-    if method != "none" and not crop_only:
+    if method != "none" and not stack_crop:
         try:
             ordered = [p.key for p in get_fusion(method).parameters]
         except Exception:
@@ -56,7 +58,7 @@ def format_queue_job_label(
         suffixes.append(trans.t("render_queue_frames_count").format(count=int(frame_count)))
     if options and options.get("preview"):
         suffixes.append(trans.t("render_queue_preview_tag"))
-    if method == "none" and align_method and align_method != "none" and not crop_only:
+    if method == "none" and align_method and align_method != "none" and not stack_crop:
         try:
             align_name = trans.t(get_registration(align_method).label_key)
         except Exception:

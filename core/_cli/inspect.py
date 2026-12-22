@@ -126,11 +126,11 @@ def _inspect_payload(args: argparse.Namespace) -> dict[str, Any]:
 
     recommendations: dict[str, Any] = {
         "method": args.method,
-        "align": "none" if has_alpha else (args.align if uniform_size else "center_crop"),
+        "align": "none" if has_alpha else (args.align if uniform_size else "align_crop"),
         "notes": [],
     }
     if not uniform_size:
-        recommendations["notes"].append("Mixed frame dimensions detected; use --align openfocus or center_crop.")
+        recommendations["notes"].append("Mixed frame dimensions detected; use --align align_crop (or center_crop) with rendered video export.")
     if has_alpha:
         recommendations["notes"].append("Alpha channel present; alignment must be none for transparent stacks.")
     if len(frames) >= 50 or max(first_h, first_w) >= 4000:

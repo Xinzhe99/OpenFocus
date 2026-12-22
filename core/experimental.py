@@ -2,8 +2,8 @@
 
 
 def alignment_is_experimental(method):
-    from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
-    if method in (None, CROP_ONLY_ALIGNMENT):
+    from core.algorithms import STACK_CROP_ALIGNMENTS, get_registration
+    if method is None or method in STACK_CROP_ALIGNMENTS:
         return False
     try:
         spec = get_registration(method)
@@ -13,8 +13,8 @@ def alignment_is_experimental(method):
 
 
 def alignment_is_legacy(method):
-    from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
-    if method in (None, CROP_ONLY_ALIGNMENT):
+    from core.algorithms import STACK_CROP_ALIGNMENTS, get_registration
+    if method is None or method in STACK_CROP_ALIGNMENTS:
         return False
     try:
         return get_registration(method).legacy
@@ -31,8 +31,8 @@ def alignment_is_locked(window, method):
 
 
 def alignment_lock_hint_key(window, method):
-    from core.algorithms import CROP_ONLY_ALIGNMENT, get_registration
-    if method in (None, CROP_ONLY_ALIGNMENT):
+    from core.algorithms import STACK_CROP_ALIGNMENTS, get_registration
+    if method is None or method in STACK_CROP_ALIGNMENTS:
         return ''
     try:
         spec = get_registration(method)

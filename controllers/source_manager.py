@@ -1934,7 +1934,7 @@ class SourceManager(QObject):
             active_count = len(window.included_indices())
         except Exception:
             active_count = len(getattr(window, "raw_images", ()) or ())
-        crop_only = bool(getattr(window, "is_crop_only_selected", lambda: False)())
+        crop_only = bool((getattr(window, "is_stack_crop_selected", None) or getattr(window, "is_crop_only_selected", lambda: False))())
         add_item(
             "action_render_substacks",
             lambda: getattr(window, "show_render_substacks_dialog", lambda *_a, **_k: None)(),

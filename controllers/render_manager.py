@@ -27,8 +27,10 @@ from controllers._render_helpers import (
     _lazy as _lazy,
     _set_window_registration_state as _set_window_registration_state,
     _with_queued_develop as _with_queued_develop,
+    run_align_crop_render as _run_align_crop_render_impl,
+    run_crop_only_render as _run_crop_only_render_impl,
 )
-from core.algorithms import CROP_ONLY_ALIGNMENT, alignment_steps, fusion_algorithms, get_fusion, get_registration
+from core.algorithms import ALIGN_CROP_ALIGNMENT, CROP_ONLY_ALIGNMENT, alignment_steps, fusion_algorithms, get_fusion, get_registration
 from ui.display_profiles import display_profile_for
 from core.experimental import alignment_is_locked
 from locales import trans
@@ -173,7 +175,7 @@ class RenderManager:
             id(window.raw_images), getattr(window, "source_revision", 0),
             tuple(id(f) for f in frames), tuple(names), tuple(included),
             tuple(getattr(window, "image_source_paths", ()) or ()), method, window.current_alignment_method(),
-            getattr(window, "is_crop_only_selected", lambda: False)(), deepcopy(self._processing_parameters(method)),
+            (getattr(window, "is_stack_crop_selected", None) or getattr(window, "is_crop_only_selected", lambda: False))(), deepcopy(self._processing_parameters(method)),
             tuple(getattr(window, n, None) for n in (
                 "thread_count", "resource_preference", "current_scale_factor", "align_cache_enabled",
                 "collect_alignment_report", "roi_mode_active", "alignment_roi", "current_folder_path",
@@ -720,11 +722,13 @@ class RenderManager:
             render_enabled, render_text = True, trans.t("btn_cancel_render")
             self._set_compare_button("disabled")
         else:
-            crop_only = getattr(window, "is_crop_only_selected", lambda: False)()
-            reason = "" if crop_only else self._render_lock_reason()
+            align_crop = getattr(window, "is_align_crop_selected", lambda: False)()
+            stack_crop = align_crop or getattr(window, "is_crop_only_selected", lambda: False)()
+            reason = "" if stack_crop else self._render_lock_reason()
             render_enabled, render_text = not reason, trans.t("btn_render")
-            render_tip = trans.t("action_center_crop_stack_hint") if crop_only else reason
-            cmp_reason = trans.t("action_center_crop_stack_hint") if crop_only else self._alignment_lock_reason()
+            hint_key = "action_align_crop_stack_hint" if align_crop else "action_center_crop_stack_hint"
+            render_tip = trans.t(hint_key) if stack_crop else reason
+            cmp_reason = trans.t(hint_key) if stack_crop else self._alignment_lock_reason()
             self._set_compare_button("disabled" if cmp_reason else "idle", cmp_reason)
         if render is not None:
             render.setEnabled(render_enabled)
@@ -851,7 +855,7 @@ class RenderManager:
             if interactive:
                 show_warning_box(window, trans.t("substack_dialog_title"), trans.t("substack_need_frames"))
             return "no_frames"
-        if getattr(window, "is_crop_only_selected", lambda: False)() or window.current_fusion_method() == "none":
+        if (getattr(window, "is_stack_crop_selected", None) or getattr(window, "is_crop_only_selected", lambda: False))() or window.current_fusion_method() == "none":
             if interactive:
                 show_warning_box(window, trans.t("substack_dialog_title"), trans.t("substack_need_fusion_method"))
             return "no_fusion_method"
@@ -1051,7 +1055,7 @@ class RenderManager:
         if getattr(self, "context_worker", None) is not None or self._render_worker_active() or getattr(self, "_substack_mode", False):
             window.statusBar().showMessage(trans.t("btn_render_processing"), 3000)
             return
-        if getattr(window, "is_crop_only_selected", lambda: False)():
+        if (getattr(window, "is_stack_crop_selected", None) or getattr(window, "is_crop_only_selected", lambda: False))():
             return
         if len(window.effective_stack()[0]) < 2:
             show_warning_box(window, trans.t("msg_no_images_title"), trans.t("msg_render_need_images_text"))
@@ -1160,39 +1164,16 @@ class RenderManager:
             return True
         return False
 
-    def _run_crop_only_render(self, stack_images, stack_filenames, included_idx, restored, queue_item, interactive) -> None:
-        window = self.window
-        if not stack_images:
-            self._abort_start("no_frames", warn_title=trans.t("action_center_crop_stack"), warn_text=trans.t("center_crop_stack_empty"), interactive=interactive)
-            return
-        self.dismiss_live_preview()
-        from utils.feature_telemetry import is_feature_telemetry_enabled, profile_stack_inputs
+    def start_align_crop_stack(self) -> str:
+        if self._handle_active_or_queued_start(interactive=True):
+            return "busy"
+        frames, names, included = self.window.effective_stack()
+        self._start_status = "started"
+        _run_align_crop_render_impl(self, frames, names, included, None, None, True)
+        return self._start_status
 
-        crop_started = monotonic() if is_feature_telemetry_enabled() else None
-        stack = (stack_images, stack_filenames, included_idx)
-        try:
-            record = window.output_manager.center_crop_stack(stack, restored=restored) if restored is not None else window.output_manager.center_crop_stack(stack)
-            if record is None:
-                record_feature("crop_only", "failed")
-                self._start_status = "error"
-                return
-        except InterruptedError:
-            record_feature("crop_only", "cancelled")
-            self.last_state = self._start_status = "cancelled"
-            return
-        except Exception as exc:
-            record_feature("crop_only", "failed", error_code=exc)
-            raise
-        if crop_started is not None and is_feature_telemetry_enabled():
-            crop_paths = restored.paths if restored is not None else tuple(
-                window.image_source_paths[i] for i in included_idx if 0 <= i < len(getattr(window, "image_source_paths", ()) or ())
-            )
-            record_feature("crop_only", "success", started_at=crop_started, **profile_stack_inputs(frames=stack_images, paths=crop_paths))
-        self.last_state, self.last_error = "done", None
-        self.last_result = {"method": "none", "device": "CPU", "preview": False, "registration_performed": False, "frame_count": len(stack_images), "shape": list(record.aligned_shape)}
-        self.last_storage_assessment = self.performance_report = self._control_progress = None
-        if queue_item is not None:
-            self._notify_queue("notify_job_completed", queue_item.job_id, result_name=record.label, result_output_id=record.output_id)
+    def _run_crop_only_render(self, stack_images, stack_filenames, included_idx, restored, queue_item, interactive) -> None:
+        _run_crop_only_render_impl(self, stack_images, stack_filenames, included_idx, restored, queue_item, interactive)
 
     def _resolve_render_frames(self, window, source_ref, queue_item, restored, is_substack, is_stack_outputs, stack_outputs, substack_range):
         span = slice(substack_range.start, substack_range.end) if is_substack else slice(None)
@@ -1337,7 +1318,11 @@ class RenderManager:
             queue_item.align_method == CROP_ONLY_ALIGNMENT if queue_item is not None
             else force_algorithm is None and not is_substack and not is_stack_outputs and getattr(window, "is_crop_only_selected", lambda: False)()
         )
-        if crop_only:
+        align_crop = (
+            queue_item.align_method == ALIGN_CROP_ALIGNMENT if queue_item is not None
+            else force_algorithm is None and not is_substack and not is_stack_outputs and getattr(window, "is_align_crop_selected", lambda: False)()
+        )
+        if crop_only or align_crop:
             reason = ""
         elif queue_item is not None:
             reason = (_lazy("ui.algorithm_combo", "desktop_fusion_lock_reason")(window, queue_item.method)
@@ -1387,6 +1372,9 @@ class RenderManager:
             stack_images = [_with_queued_develop(frame, develop) for frame in stack_images]
         if crop_only:
             self._run_crop_only_render(stack_images, stack_filenames, included_idx, restored, queue_item, interactive)
+            return
+        if align_crop:
+            _run_align_crop_render_impl(self, stack_images, stack_filenames, included_idx, restored, queue_item, interactive)
             return
         if len(stack_images) < 2:
             self._abort_start("no_frames", abort_compare=True, abort_substack=True, warn_title=trans.t("msg_no_images_title"), warn_text=trans.t("msg_render_need_images_text"), interactive=interactive)

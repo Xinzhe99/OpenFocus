@@ -305,6 +305,7 @@ def setup_menus(window: QMainWindow) -> None:
         ("menu_depth_map", window.show_depth_map_dialog, {"trans_key": "menu_depth_map"}),
         None,
         ("action_center_crop_stack", lambda: window.output_manager.center_crop_stack(), {"trans_key": "action_center_crop_stack", "tooltip_key": "action_center_crop_stack_hint"}),
+        ("action_align_crop_stack", lambda: window.render_manager.start_align_crop_stack(), {"trans_key": "action_align_crop_stack", "tooltip_key": "action_align_crop_stack_hint"}),
         ("converter_title", _open_converter, {"trans_key": "converter_title"}),
         ("mosaic_title", _open_mosaic, {"text_key": "mosaic_experimental", "trans_key": "mosaic_experimental"}),
         None,
