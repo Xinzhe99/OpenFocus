@@ -1,8 +1,5 @@
 {
-  "cpp_file_line_budgets": {
-    "cpp/openfocus_ab.cpp": 3131,
-    "cpp/openfocus_c.cpp": 3274
-  },
+  "cpp_file_line_budgets": {},
   "file_line_budgets": {
     "controllers/export_manager.py": 1811,
     "controllers/gallery_controller.py": 1643,
