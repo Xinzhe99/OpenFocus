@@ -22,8 +22,6 @@
     "dialogs/advanced_settings.py": 1381,
     "dialogs/batch.py": 1496,
     "dialogs/compare.py": 1943,
-    "dialogs/depthmap.py": 3036,
-    "dialogs/gallery_hub.py": 3488,
     "dialogs/mosaic.py": 1326,
     "dialogs/retouch.py": 2484,
     "fusion_methods/_openfocus_gpu.py": 1414,
