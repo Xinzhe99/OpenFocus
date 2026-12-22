@@ -22,6 +22,7 @@ CORE_SOURCES = (
     "cpp/fused_saliency_simd.cpp",
     "cpp/gff_kernels.cpp",
     "cpp/gfg_kernels.cpp",
+    "cpp/gpu_opencl_runtime.cpp",
     "cpp/live_preview_kernels.cpp",
     "cpp/native_ecc_align.cpp",
     "cpp/native_tiff_io.cpp",
@@ -66,6 +67,7 @@ def test_core_sources_have_no_python_or_nanobind_includes(source):
     "cpp/fused_saliency_simd.hpp",
     "cpp/gff_kernels.hpp",
     "cpp/gfg_kernels.hpp",
+    "cpp/gpu_opencl_runtime.hpp",
     "cpp/io_kernels.hpp",
     "cpp/live_preview_kernels.hpp",
     "cpp/native_ecc_align.hpp",
@@ -155,6 +157,11 @@ def test_native_module_exposes_core_backed_entrypoints():
         "of_canvas_render_viewport_bgra",
         "of_canvas_render_wipe_viewport_bgra",
         "of_canvas_composite_brush_dab",
+        "of_gpu_opencl_available",
+        "of_gpu_device_count",
+        "of_gpu_get_device_info",
+        "of_gpu_discover_devices",
+        "OfGpuBufferPool",
     ):
         assert hasattr(mod, name), f"_openfocus_native missing {name}"
         assert callable(getattr(mod, name))
