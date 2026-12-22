@@ -364,11 +364,71 @@ def test_shared_library_dependencies_and_exported_symbols(openfocus_c_shared_lib
         assert exported_funcs == EXPECTED_EXPORTED_SYMBOLS
 
 
-def test_pure_c11_consumer_compiles_and_runs_cleanly(openfocus_c_shared_lib: Path, tmp_path: Path):
-    compiler = shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
-    if compiler is None:
-        pytest.skip("C compiler (gcc/clang/cc) not available")
+def _find_windows_import_lib(lib_dir: Path) -> Path | None:
+    for name in ("openfocus_c.lib", "libopenfocus_c.dll.a", "libopenfocus_c.a"):
+        cand = lib_dir / name
+        if cand.is_file():
+            return cand
+    return None
 
+
+def _build_pure_c11_consumer_windows(
+    c_source: Path,
+    lib_dir: Path,
+    proj_dir: Path,
+) -> Path:
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("cmake is not available")
+    import_lib = _find_windows_import_lib(lib_dir)
+    if import_lib is None:
+        pytest.skip(f"openfocus_c import library not found alongside DLL in {lib_dir}")
+
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    build_dir = proj_dir / "build"
+    (proj_dir / "CMakeLists.txt").write_text(
+        f"""cmake_minimum_required(VERSION 3.18)
+project(c11_consumer LANGUAGES C)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+add_executable(c11_consumer "{c_source.as_posix()}")
+target_include_directories(c11_consumer PRIVATE "{(ROOT / 'cpp').as_posix()}")
+target_compile_definitions(c11_consumer PRIVATE OPENFOCUS_C_API_USING_SHARED=1)
+target_link_libraries(c11_consumer PRIVATE "{import_lib.as_posix()}")
+if(MSVC)
+  target_compile_options(c11_consumer PRIVATE /W4 /WX)
+else()
+  target_compile_options(c11_consumer PRIVATE -Wall -Wextra -Werror -Wpedantic -Wstrict-prototypes)
+endif()
+""",
+        encoding="utf-8",
+    )
+    configure_cmd = [cmake, "-S", str(proj_dir), "-B", str(build_dir), "-DCMAKE_BUILD_TYPE=Release"]
+    if shutil.which("ninja") is not None:
+        configure_cmd.extend(["-G", "Ninja"])
+    cfg = subprocess.run(configure_cmd, capture_output=True, text=True, check=False)
+    assert cfg.returncode == 0, f"Pure C11 CMake configure failed:\nSTDOUT:\n{cfg.stdout}\nSTDERR:\n{cfg.stderr}"
+
+    bld = subprocess.run(
+        [cmake, "--build", str(build_dir), "--config", "Release"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bld.returncode == 0, f"Pure C11 CMake build failed:\nSTDOUT:\n{bld.stdout}\nSTDERR:\n{bld.stderr}"
+
+    for cand in (
+        build_dir / "c11_consumer.exe",
+        build_dir / "Release" / "c11_consumer.exe",
+        build_dir / "RelWithDebInfo" / "c11_consumer.exe",
+    ):
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError(f"c11_consumer.exe not found under {build_dir}")
+
+
+def test_pure_c11_consumer_compiles_and_runs_cleanly(openfocus_c_shared_lib: Path, tmp_path: Path):
     frames = _make_synthetic_focus_stack(num_frames=3, height=64, width=80, dtype=np.dtype(np.uint8))
     frame_paths = []
     for idx, frame in enumerate(frames):
@@ -378,7 +438,6 @@ def test_pure_c11_consumer_compiles_and_runs_cleanly(openfocus_c_shared_lib: Pat
     out_path = tmp_path / "c11_fused.tif"
 
     c_source = tmp_path / "c11_consumer.c"
-    c_binary = tmp_path / "c11_consumer"
     c_source.write_text(
         r"""
 #include "openfocus_c_api.h"
@@ -421,7 +480,7 @@ int main(int argc, char** argv) {
         fprintf(stderr, "inspect failed: %s\n", of_last_error_message());
         return 5;
     }
-    if (info.struct_size != sizeof(of_tiff_info_t) || info.width != 80u || info.height != 64u || !info.is_streamable) {
+    if ((size_t)info.struct_size != sizeof(of_tiff_info_t) || info.width != 80u || info.height != 64u || !info.is_streamable) {
         fprintf(stderr, "unexpected tiff info\n");
         return 6;
     }
@@ -473,29 +532,39 @@ int main(int argc, char** argv) {
     )
 
     lib_dir = openfocus_c_shared_lib.parent
-    compile_cmd = [
-        compiler,
-        "-std=c11",
-        "-Wall",
-        "-Wextra",
-        "-Werror",
-        "-Wpedantic",
-        "-Wstrict-prototypes",
-        f"-I{ROOT / 'cpp'}",
-        str(c_source),
-        f"-L{lib_dir}",
-        f"-Wl,-rpath,{lib_dir}",
-        "-lopenfocus_c",
-        "-o",
-        str(c_binary),
-    ]
-    comp = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
-    assert comp.returncode == 0, f"Pure C11 compilation failed:\nSTDOUT:\n{comp.stdout}\nSTDERR:\n{comp.stderr}"
+    run_env = os.environ.copy()
+    if sys.platform == "win32":
+        c_binary = _build_pure_c11_consumer_windows(c_source, lib_dir, tmp_path / "c11_proj")
+        run_env["PATH"] = f"{lib_dir}{os.pathsep}{run_env.get('PATH', '')}"
+    else:
+        compiler = shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
+        if compiler is None:
+            pytest.skip("C compiler (gcc/clang/cc) not available")
+        c_binary = tmp_path / "c11_consumer"
+        compile_cmd = [
+            compiler,
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-Wstrict-prototypes",
+            f"-I{ROOT / 'cpp'}",
+            str(c_source),
+            f"-L{lib_dir}",
+            f"-Wl,-rpath,{lib_dir}",
+            "-lopenfocus_c",
+            "-o",
+            str(c_binary),
+        ]
+        comp = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
+        assert comp.returncode == 0, f"Pure C11 compilation failed:\nSTDOUT:\n{comp.stdout}\nSTDERR:\n{comp.stderr}"
 
     run = subprocess.run(
         [str(c_binary), str(out_path), *(str(p) for p in frame_paths)],
         capture_output=True,
         text=True,
+        env=run_env,
         check=False,
     )
     assert run.returncode == 0, f"Pure C11 binary failed:\nSTDOUT:\n{run.stdout}\nSTDERR:\n{run.stderr}"
