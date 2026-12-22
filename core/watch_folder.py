@@ -147,6 +147,54 @@ def _list_stack_files(
             entries.append(item)
     return entries, writing, retained, pending
 
+
+def _list_video_files(
+    directory: str, *, excluded_paths: AbstractSet[str] = frozenset(), ignore_hidden: bool = False,
+) -> tuple[list[CaptureFile], bool]:
+    """List supported video stack files directly inside ``directory``."""
+    from core.video_import import is_video_file
+
+    entries, writing = [], False
+    try:
+        with os.scandir(directory) as scan:
+            found = sorted(scan, key=lambda entry: natural_sort_key(entry.name))
+    except OSError:
+        return entries, True
+    resolve_paths = bool(excluded_paths)
+    for entry in found:
+        name = entry.name
+        if name.startswith((".", "~")):
+            continue
+        ext = os.path.splitext(name)[1].lower()
+        if ext in _TEMP_SUFFIXES:
+            try:
+                writing = entry.is_file() or writing
+            except OSError:
+                pass
+            continue
+        if not is_video_file(name):
+            continue
+        full = os.path.join(directory, name)
+        if resolve_paths and os.path.normcase(os.path.realpath(full)) in excluded_paths:
+            continue
+        try:
+            if not entry.is_file():
+                continue
+        except OSError:
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            writing = True
+            continue
+        if ignore_hidden and getattr(st, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_HIDDEN:
+            continue
+        if st.st_size <= 0:
+            writing = True
+            continue
+        entries.append((name, full, int(st.st_size), int(st.st_mtime_ns)))
+    return entries, writing
+
 def _capture_files(entries: list[CaptureFile], pending: list[CaptureFile]) -> list[CaptureFile]:
     return sorted(entries + pending, key=lambda item: natural_sort_key(item[0])) if pending else entries
 
@@ -242,121 +290,143 @@ def _render_stack_body(
     from utils.sensor_cleanup import (cleanup_sensor_image, denoise_fused_frame, load_sensor_defect_mask,
                                       repair_persistent_defects, require_sensor_cleanup_stack, validate_sensor_source_orientation)
 
+    from core.video_import import is_video_file, load_video
+
     if should_cancel():
         raise RegistrationCancelled()
     os.makedirs(config.output_dir, exist_ok=True)
     loader = ImageStackLoader()
     loader.should_cancel = should_cancel
     ext = (config.output_format or "png").lstrip(".").lower()
+    is_video = (len(candidate.file_paths) == 1
+                and os.path.isfile(candidate.file_paths[0])
+                and is_video_file(candidate.file_paths[0]))
+    images = []
     with scratch_directory(separate=True):
-        load_fn = loader.load_linear_raw_stack if ext == "dng" else loader.load_from_filepaths
-        ok, message, images, filenames = load_fn(
-            list(candidate.file_paths), thread_count=config.thread_count, resource_preference=config.resource_preference)
-        if should_cancel():
-            raise RegistrationCancelled()
-        if not ok or not images:
-            if loader.last_load_outcome == "no_images_loaded":
-                from locales import trans
-                message = trans.t("msg_load_stack_failed_text")
-            raise ValueError(message or f"Failed to load stack: {candidate.name}")
-        need_fusion = bool(config.fusion_method and config.fusion_method != "none")
-        if loader.failed_count:
-            if not need_fusion:
-                raise ValueError(message)
-            if config.exposure_match and config.exposure_reference_index is not None:
-                from locales import trans
-                raise ValueError(trans.t("watch_folder_exposure_reference_incomplete"))
-        if ext == "dng" and getattr(loader, "linear_dng_metadata", None) is None:
-            raise ValueError(message or f"Linear DNG export requires matching camera RAW frames ({candidate.name})")
-        if len(images) < 2 and need_fusion:
-            raise ValueError(f"Fusion requires at least 2 frames ({candidate.name})")
-        readable_sig = _readable_frame_signature(images, filenames, loader) if loader.failed_count else ""
-        if loader.failed_count and partial_path and readable_sig == partial_signature and os.path.isfile(partial_path):
-            return _PartialRender(partial_path, loader.failed_count, readable_sig)
-        frames = images if isinstance(images, (list, tuple)) else ()
-        align_steps = alignment_steps(config.alignment_method)
-        tile_threshold = None if config.tile_enabled is False else (
-            TILE_THRESHOLD if config.tile_threshold is None else config.tile_threshold)
-        reuse_only = stream_without_snapshots(
-            frames, get_fusion(config.fusion_method) if need_fusion else None, tile_threshold)
-        mandatory = frame_resolution_cache.mandatory_staging_bytes(
-            frames, alignment_steps=len(align_steps), exposure_match=config.exposure_match,
-            deferred=defers_warps(align_steps, False, need_fusion, config.fusion_method) or (reuse_only and not align_steps))
-        with frame_resolution_cache.render_scope(frames, mandatory_bytes=mandatory, reuse_only=reuse_only,
-                                                 should_cancel=should_cancel):
-            if config.defect_mask_path:
-                validate_sensor_source_orientation(candidate.file_paths, cancel_callback=should_cancel)
-            if config.auto_defect_repair:
-                images = repair_persistent_defects(images, should_cancel)
-            processed = list(images)
-            if config.defect_mask_path:
-                require_sensor_cleanup_stack(processed, config.defect_mask_path, disk_backed=True)
-                mask = load_sensor_defect_mask(config.defect_mask_path, cancel_callback=should_cancel)
-                processed = [process_frame(frame, lambda img: cleanup_sensor_image(
-                    img, defect_mask_path=mask, cancel_callback=should_cancel),
-                    should_cancel=should_cancel) for frame in processed]
-            steps = alignment_steps(config.alignment_method)
-            stream_fast = bool(steps and need_fusion) and _watch_stream_eligible(config, processed, steps)
-            if steps and not stream_fast:
-                reverse_reg = _ordered_openfocus_registration(steps, config.fusion_method, config.sort_mode)
-                reg = ImageRegistration(
-                    method=config.alignment_method, parameters=config.registration_parameters,
-                    downscale_width=config.reg_downscale_width, accelerate_ecc=config.use_gpu,
-                    brightness_reference="last" if config.exposure_match else "first",
-                    defer_warps=defers_warps(steps, False, need_fusion, config.fusion_method),
-                    recover_ecc=need_fusion and "ecc" in steps)
-                if reverse_reg:
-                    processed.reverse()
-                processed = _registration_process(reg, processed, reverse_reg, thread_count=config.thread_count,
-                                                  resource_preference=config.resource_preference, should_cancel=should_cancel)
-                if reverse_reg:
-                    processed = list(reversed(processed))
-            if should_cancel():
-                raise RegistrationCancelled()
-            if need_fusion:
-                fusion = MultiFocusFusion(
-                    algorithm=config.fusion_method, use_gpu=config.use_gpu, resource_preference=config.resource_preference,
-                    fusion_parameters=config.fusion_parameters, base_frame=config.base_frame, sort_mode=config.sort_mode,
-                    exposure_match=config.exposure_match, exposure_reference_index=config.exposure_reference_index,
-                    exposure_match_rgb=config.exposure_match_rgb, tile_enabled=config.tile_enabled,
-                    tile_block_size=config.tile_block_size, tile_overlap=config.tile_overlap,
-                    tile_threshold=config.tile_threshold, ai_batch_size=config.ai_batch_size)
-                fusion_input, is_16bit = prepare_fusion_input(processed, should_cancel)
-                if stream_fast:
-                    from core.stream_align_fuse import stream_align_and_fuse
-                    fused, _plan = stream_align_and_fuse(
-                        fusion_input, fusion=fusion, reg_params=config.registration_parameters,
-                        exposure_match=config.exposure_match, thread_count=config.thread_count,
-                        should_cancel=should_cancel, progress_callback=None, cache_plan=False)
-                else:
-                    fused = fusion.fuse(fusion_input, thread_count=config.thread_count, should_cancel=should_cancel)
-                if config.sensor_denoise:
-                    fused = denoise_fused_frame(fused, is_16bit=is_16bit, should_cancel=should_cancel)
-                if config.sharpen_output:
-                    from utils.output_sharpen import sharpen_output
-                    fused = sharpen_output(fused, should_cancel, strength=config.sharpen_strength, thread_count=config.thread_count)
-                result_img = resolve_frame(quantize_fuse_output(fused, is_16bit))
-            if should_cancel():
-                raise RegistrationCancelled()
-            h, w = (result_img if need_fusion else processed[0]).shape[:2]
-            method_tag = "None" if not need_fusion else get_fusion(config.fusion_method).file_tag
-            align_tag = "NoAlign" if not config.alignment_method or config.alignment_method == "none" else get_registration(config.alignment_method).file_tag
-            ctx = build_template_context(filenames=filenames or [os.path.basename(p) for p in candidate.file_paths],
-                                         folder_path=candidate.name, method=method_tag, align=align_tag,
-                                         frame_count=len(processed), width=w, height=h,
-                                         fusion_params=getattr(config, "fusion_parameters", None))
-            stem = apply_output_naming(candidate.name, template=config.filename_template, prefix=config.output_name_prefix, context=ctx)
-            if not need_fusion:
-                return _publish_aligned_stack(config.output_dir, stem, ext, processed, filenames, loader, should_cancel)
-            target = os.path.join(config.output_dir, f"{stem}.{ext}")
-            exif = getattr(loader, "source_exif", b"") or b""
-            icc = b"" if ext == "dng" else (getattr(loader, "source_icc_profile", b"") or b"")
-            develop = RawDevelopSettings.from_dict(config.raw_develop) if config.raw_develop else None
-            if ext != "dng" and develop is not None and any(os.path.splitext(p)[1].lower() in RAW_FORMATS for p in candidate.file_paths):
-                icc = icc_profile_for_output_color(develop.output_color)
-            linear_meta = getattr(loader, "linear_dng_metadata", None) if ext == "dng" else None
-            linear_px = getattr(loader, "px_size_um", None) if ext == "dng" else None
-            written_path = publish_unique(target, lambda s: imwrite_auto(
-                s, result_img, get_imwrite_params(f".{ext}"), exif=exif, icc_profile=icc,
-                linear_dng_metadata=linear_meta, linear_dng_px_size_um=linear_px), should_cancel=should_cancel)
+        try:
+            if is_video:
+                if ext == "dng":
+                    raise ValueError(f"Linear DNG export requires matching camera RAW frames ({candidate.name})")
+                if config.defect_mask_path:
+                    raise ValueError("Cannot use a sensor defect mask with video frames")
+                ok, message, images = load_video(candidate.file_paths[0], 1.0, should_cancel)
+                if should_cancel() or message == "CANCELLED":
+                    raise RegistrationCancelled()
+                if not ok or not images:
+                    raise ValueError(message or f"Failed to load video: {candidate.name}")
+                filenames = [f"{candidate.name}_frame_{idx:04d}.png" for idx in range(len(images))]
+            else:
+                load_fn = loader.load_linear_raw_stack if ext == "dng" else loader.load_from_filepaths
+                ok, message, images, filenames = load_fn(
+                    list(candidate.file_paths), thread_count=config.thread_count, resource_preference=config.resource_preference)
+                if should_cancel():
+                    raise RegistrationCancelled()
+                if not ok or not images:
+                    if loader.last_load_outcome == "no_images_loaded":
+                        from locales import trans
+                        message = trans.t("msg_load_stack_failed_text")
+                    raise ValueError(message or f"Failed to load stack: {candidate.name}")
+            need_fusion = bool(config.fusion_method and config.fusion_method != "none")
+            if loader.failed_count:
+                if not need_fusion:
+                    raise ValueError(message)
+                if config.exposure_match and config.exposure_reference_index is not None:
+                    from locales import trans
+                    raise ValueError(trans.t("watch_folder_exposure_reference_incomplete"))
+            if ext == "dng" and getattr(loader, "linear_dng_metadata", None) is None:
+                raise ValueError(message or f"Linear DNG export requires matching camera RAW frames ({candidate.name})")
+            if len(images) < 2 and need_fusion:
+                raise ValueError(f"Fusion requires at least 2 frames ({candidate.name})")
+            readable_sig = _readable_frame_signature(images, filenames, loader) if loader.failed_count else ""
+            if loader.failed_count and partial_path and readable_sig == partial_signature and os.path.isfile(partial_path):
+                return _PartialRender(partial_path, loader.failed_count, readable_sig)
+            frames = images if isinstance(images, (list, tuple)) else ()
+            align_steps = alignment_steps(config.alignment_method)
+            tile_threshold = None if config.tile_enabled is False else (
+                TILE_THRESHOLD if config.tile_threshold is None else config.tile_threshold)
+            reuse_only = stream_without_snapshots(
+                frames, get_fusion(config.fusion_method) if need_fusion else None, tile_threshold)
+            mandatory = frame_resolution_cache.mandatory_staging_bytes(
+                frames, alignment_steps=len(align_steps), exposure_match=config.exposure_match,
+                deferred=defers_warps(align_steps, False, need_fusion, config.fusion_method) or (reuse_only and not align_steps))
+            with frame_resolution_cache.render_scope(frames, mandatory_bytes=mandatory, reuse_only=reuse_only,
+                                                     should_cancel=should_cancel):
+                if config.defect_mask_path:
+                    validate_sensor_source_orientation(candidate.file_paths, cancel_callback=should_cancel)
+                if config.auto_defect_repair:
+                    images = repair_persistent_defects(images, should_cancel)
+                processed = list(images)
+                if config.defect_mask_path:
+                    require_sensor_cleanup_stack(processed, config.defect_mask_path, disk_backed=True)
+                    mask = load_sensor_defect_mask(config.defect_mask_path, cancel_callback=should_cancel)
+                    processed = [process_frame(frame, lambda img: cleanup_sensor_image(
+                        img, defect_mask_path=mask, cancel_callback=should_cancel),
+                        should_cancel=should_cancel) for frame in processed]
+                steps = alignment_steps(config.alignment_method)
+                stream_fast = bool(steps and need_fusion) and _watch_stream_eligible(config, processed, steps)
+                if steps and not stream_fast:
+                    reverse_reg = _ordered_openfocus_registration(steps, config.fusion_method, config.sort_mode)
+                    reg = ImageRegistration(
+                        method=config.alignment_method, parameters=config.registration_parameters,
+                        downscale_width=config.reg_downscale_width, accelerate_ecc=config.use_gpu,
+                        brightness_reference="last" if config.exposure_match else "first",
+                        defer_warps=defers_warps(steps, False, need_fusion, config.fusion_method),
+                        recover_ecc=need_fusion and "ecc" in steps)
+                    if reverse_reg:
+                        processed.reverse()
+                    processed = _registration_process(reg, processed, reverse_reg, thread_count=config.thread_count,
+                                                      resource_preference=config.resource_preference, should_cancel=should_cancel)
+                    if reverse_reg:
+                        processed = list(reversed(processed))
+                if should_cancel():
+                    raise RegistrationCancelled()
+                if need_fusion:
+                    fusion = MultiFocusFusion(
+                        algorithm=config.fusion_method, use_gpu=config.use_gpu, resource_preference=config.resource_preference,
+                        fusion_parameters=config.fusion_parameters, base_frame=config.base_frame, sort_mode=config.sort_mode,
+                        exposure_match=config.exposure_match, exposure_reference_index=config.exposure_reference_index,
+                        exposure_match_rgb=config.exposure_match_rgb, tile_enabled=config.tile_enabled,
+                        tile_block_size=config.tile_block_size, tile_overlap=config.tile_overlap,
+                        tile_threshold=config.tile_threshold, ai_batch_size=config.ai_batch_size)
+                    fusion_input, is_16bit = prepare_fusion_input(processed, should_cancel)
+                    if stream_fast:
+                        from core.stream_align_fuse import stream_align_and_fuse
+                        fused, _plan = stream_align_and_fuse(
+                            fusion_input, fusion=fusion, reg_params=config.registration_parameters,
+                            exposure_match=config.exposure_match, thread_count=config.thread_count,
+                            should_cancel=should_cancel, progress_callback=None, cache_plan=False)
+                    else:
+                        fused = fusion.fuse(fusion_input, thread_count=config.thread_count, should_cancel=should_cancel)
+                    if config.sensor_denoise:
+                        fused = denoise_fused_frame(fused, is_16bit=is_16bit, should_cancel=should_cancel)
+                    if config.sharpen_output:
+                        from utils.output_sharpen import sharpen_output
+                        fused = sharpen_output(fused, should_cancel, strength=config.sharpen_strength, thread_count=config.thread_count)
+                    result_img = resolve_frame(quantize_fuse_output(fused, is_16bit))
+                if should_cancel():
+                    raise RegistrationCancelled()
+                h, w = (result_img if need_fusion else processed[0]).shape[:2]
+                method_tag = "None" if not need_fusion else get_fusion(config.fusion_method).file_tag
+                align_tag = "NoAlign" if not config.alignment_method or config.alignment_method == "none" else get_registration(config.alignment_method).file_tag
+                ctx = build_template_context(filenames=filenames or [os.path.basename(p) for p in candidate.file_paths],
+                                             folder_path=candidate.name, method=method_tag, align=align_tag,
+                                             frame_count=len(processed), width=w, height=h,
+                                             fusion_params=getattr(config, "fusion_parameters", None))
+                stem = apply_output_naming(candidate.name, template=config.filename_template, prefix=config.output_name_prefix, context=ctx)
+                if not need_fusion:
+                    return _publish_aligned_stack(config.output_dir, stem, ext, processed, filenames, loader, should_cancel)
+                target = os.path.join(config.output_dir, f"{stem}.{ext}")
+                exif = getattr(loader, "source_exif", b"") or b""
+                icc = b"" if ext == "dng" else (getattr(loader, "source_icc_profile", b"") or b"")
+                develop = RawDevelopSettings.from_dict(config.raw_develop) if config.raw_develop else None
+                if ext != "dng" and develop is not None and any(os.path.splitext(p)[1].lower() in RAW_FORMATS for p in candidate.file_paths):
+                    icc = icc_profile_for_output_color(develop.output_color)
+                linear_meta = getattr(loader, "linear_dng_metadata", None) if ext == "dng" else None
+                linear_px = getattr(loader, "px_size_um", None) if ext == "dng" else None
+                written_path = publish_unique(target, lambda s: imwrite_auto(
+                    s, result_img, get_imwrite_params(f".{ext}"), exif=exif, icc_profile=icc,
+                    linear_dng_metadata=linear_meta, linear_dng_px_size_um=linear_px), should_cancel=should_cancel)
+        finally:
+            if is_video and isinstance(images, list):
+                images.clear()
     return _PartialRender(written_path, loader.failed_count, readable_sig) if loader.failed_count else written_path

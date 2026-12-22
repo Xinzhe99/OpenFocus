@@ -1,5 +1,6 @@
 """Keep native video reads outside the GUI process so cancellation can stop them."""
 import json
+import math
 import multiprocessing
 import os
 from pathlib import Path
@@ -10,12 +11,16 @@ import time
 import cv2
 import numpy as np
 
+from constants import VIDEO_EXTS
 from utils.logging_setup import get_logger
+from utils.sorting import natural_sort_key
 
 logger = get_logger(__name__)
 
-SUPPORTED_VIDEO_FORMATS = frozenset({'.mp4', '.avi', '.mov', '.mkv', '.wmv', '.flv', '.webm'})
+SUPPORTED_VIDEO_FORMATS = VIDEO_EXTS
 _WRITE_CHUNK_BYTES, _SPACE_CHECK_QUANTUM = 16 * 1024 * 1024, 64 * 1024 * 1024
+_MAX_REPORTED_FRAMES = 10_000_000
+_MAX_STREAM_FRAMES = 100_000
 _SPAWN = multiprocessing.get_context('spawn')
 _FAILURE_EXACT = {
     'Video file does not exist': 'video_not_found',
@@ -23,9 +28,144 @@ _FAILURE_EXACT = {
     'No frames could be extracted from the video': 'no_video_frames',
 }
 
+
 def is_video_file(filepath: str) -> bool:
     """Return True when ``filepath`` carries a supported video extension."""
     return os.path.splitext(os.fspath(filepath))[1].lower() in SUPPORTED_VIDEO_FORMATS
+
+
+def video_extension_globs() -> tuple[str, ...]:
+    """Return sorted wildcard globs for every supported video container."""
+    return tuple(f"*{ext}" for ext in sorted(SUPPORTED_VIDEO_FORMATS))
+
+
+def video_file_dialog_filter(video_label: str = "Video Files", all_label: str | None = None) -> str:
+    """Build a Qt file-dialog filter string synced with ``SUPPORTED_VIDEO_FORMATS``."""
+    video_filter = f"{video_label} ({' '.join(video_extension_globs())})"
+    return f"{video_filter};;{all_label} (*)" if all_label else video_filter
+
+
+def folder_video_files(folder_path: str, exclude_paths=()) -> list[tuple[str, str]]:
+    """Return naturally sorted ``(name, path)`` pairs for supported video files in ``folder_path``."""
+    from utils.path_identity import PathIdentitySet
+    excluded = exclude_paths if isinstance(exclude_paths, PathIdentitySet) else PathIdentitySet(exclude_paths)
+    with os.scandir(folder_path) as entries:
+        videos = [
+            (entry.name, entry.path)
+            for entry in entries
+            if not entry.name.startswith((".", "~"))
+            and is_video_file(entry.name)
+            and entry.is_file()
+            and entry.path not in excluded
+        ]
+    videos.sort(key=lambda item: natural_sort_key(item[0]))
+    return videos
+
+
+def expand_batch_video_folders(paths, *, exclude_paths=()) -> list[str]:
+    """Expand video-only batch directories into their contained video stack files.
+
+    Directories containing direct image files (or subfolders with image files)
+    remain untouched as normal image-stack folders. Empty directories also stay
+    untouched so downstream diagnostics report missing frames normally.
+    """
+    from core.image_loader import ImageStackLoader
+    from utils.path_identity import PathIdentitySet
+
+    loader = ImageStackLoader()
+    excluded = exclude_paths if isinstance(exclude_paths, PathIdentitySet) else PathIdentitySet(exclude_paths)
+    expanded: list[str] = []
+    for raw_path in paths:
+        path = os.fspath(raw_path)
+        if not os.path.isdir(path):
+            expanded.append(path)
+            continue
+        try:
+            if loader.folder_image_files(path, excluded):
+                expanded.append(path)
+                continue
+            if direct_videos := folder_video_files(path, excluded):
+                expanded.extend(os.path.normpath(vp) for _, vp in direct_videos)
+                continue
+            with os.scandir(path) as entries:
+                subdirs = sorted(
+                    ((e.name, e.path) for e in entries if not e.name.startswith((".", "~")) and e.is_dir()),
+                    key=lambda item: natural_sort_key(item[0]),
+                )
+            nested_videos: list[str] = []
+            has_image_subdir = False
+            for _, sub_path in subdirs:
+                if loader.folder_image_files(sub_path, excluded):
+                    has_image_subdir = True
+                    break
+                nested_videos.extend(os.path.normpath(vp) for _, vp in folder_video_files(sub_path, excluded))
+            if not has_image_subdir and nested_videos:
+                expanded.extend(nested_videos)
+            else:
+                expanded.append(path)
+        except OSError:
+            expanded.append(path)
+    return expanded
+
+
+def _safe_positive_int(raw, *, maximum: int = _MAX_REPORTED_FRAMES) -> int:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(value) or value <= 0 or value > maximum:
+        return 0
+    return int(value)
+
+
+def _safe_frame_count(cap) -> int:
+    return _safe_positive_int(cap.get(cv2.CAP_PROP_FRAME_COUNT), maximum=_MAX_REPORTED_FRAMES)
+
+
+def _safe_fps(cap) -> float | None:
+    try:
+        value = float(cap.get(cv2.CAP_PROP_FPS))
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def _open_video_capture(video_path: str, *, prefer_ffmpeg: bool = False):
+    ffmpeg_backend = getattr(cv2, 'CAP_FFMPEG', None)
+    if prefer_ffmpeg and ffmpeg_backend is not None:
+        try:
+            cap = cv2.VideoCapture(video_path, ffmpeg_backend)
+            if cap.isOpened():
+                return cap, True
+            cap.release()
+        except TypeError:
+            pass
+    cap = cv2.VideoCapture(video_path)
+    if cap.isOpened() or prefer_ffmpeg or ffmpeg_backend is None:
+        return cap, False
+    cap.release()
+    try:
+        fallback = cv2.VideoCapture(video_path, ffmpeg_backend)
+        return fallback, True
+    except TypeError:
+        return cv2.VideoCapture(video_path), False
+
+
+def _read_first_frame_with_fallback(video_path: str, cap, used_ffmpeg: bool):
+    ret, frame = cap.read()
+    if ret and frame is not None and frame.size > 0:
+        return cap, True, frame
+    if used_ffmpeg or getattr(cv2, 'CAP_FFMPEG', None) is None:
+        return cap, False, None
+    cap.release()
+    cap, _ = _open_video_capture(video_path, prefer_ffmpeg=True)
+    if not cap.isOpened():
+        return cap, False, None
+    ret, frame = cap.read()
+    if ret and frame is not None and frame.size > 0:
+        return cap, True, frame
+    return cap, False, None
+
 
 def video_failure_outcome(message: str | None) -> str:
     """Map a video import failure message to an allowlisted diagnostic outcome."""
@@ -34,6 +174,7 @@ def video_failure_outcome(message: str | None) -> str:
     if text.startswith('Unsupported video format:'):
         return 'unsupported_video_format'
     return 'video_decoder_exited' if text.startswith('Video decoder exited unexpectedly') else 'video_decode_failed'
+
 
 def _ensure_disk_space(directory: Path, required_bytes: int) -> None:
     try:
@@ -46,6 +187,7 @@ def _ensure_disk_space(directory: Path, required_bytes: int) -> None:
         from core.frame_storage import ScratchSpaceError
         raise ScratchSpaceError(directory, required_bytes, available)
 
+
 def _write_frame_bytes(fd: int, frame: np.ndarray) -> int:
     array = frame if frame.flags.c_contiguous else np.ascontiguousarray(frame)
     if not (nbytes := array.nbytes):
@@ -57,11 +199,13 @@ def _write_frame_bytes(fd: int, frame: np.ndarray) -> int:
         view = view[written:]
     return nbytes
 
+
 def _downscale_video_frame(frame: np.ndarray, scale_factor: float) -> np.ndarray:
     if scale_factor != 1.0 and 0 < scale_factor < 1.0:
         return cv2.resize(frame, (max(1, int(frame.shape[1] * scale_factor)),
                                   max(1, int(frame.shape[0] * scale_factor))), interpolation=cv2.INTER_AREA)
     return frame
+
 
 def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_progress=None):
     video_path = os.fspath(video_path)
@@ -69,25 +213,28 @@ def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_prog
         return False, "Video file does not exist", []
     if not is_video_file(video_path):
         return False, f"Unsupported video format: {os.path.splitext(video_path)[1].lower()}", []
-    cap = cv2.VideoCapture(video_path)
+    cap, used_ffmpeg = _open_video_capture(video_path)
     layouts, frame_index, verified_bytes, written_bytes, directory = [], 0, 0, 0, pixels_path.parent
+    total_frames = 0
     try:
         if not cap.isOpened():
             return False, "Failed to open video file", []
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        cap, ret, frame = _read_first_frame_with_fallback(video_path, cap, used_ffmpeg)
+        if not cap.isOpened():
+            return False, "Failed to open video file", []
+        total_frames = _safe_frame_count(cap)
         if on_progress is not None:
-            on_progress(0, max(0, total_frames))
+            on_progress(0, total_frames)
         with pixels_path.open('wb', buffering=0) as stream:
             fd = stream.fileno()
-            while True:
-                ret, frame = cap.read()
-                if not ret:
-                    break
+            while ret and frame is not None and frame.size > 0 and frame_index < _MAX_STREAM_FRAMES:
                 scaled = _downscale_video_frame(frame, scale)
                 needed = scaled.nbytes
                 if written_bytes + needed > verified_bytes:
-                    reserve_ahead = max(needed, _SPACE_CHECK_QUANTUM,
-                                        needed * total_frames if frame_index == 0 and total_frames > 1 else 0)
+                    reserve_ahead = max(
+                        needed, _SPACE_CHECK_QUANTUM,
+                        needed * total_frames if frame_index == 0 and 1 < total_frames <= _MAX_STREAM_FRAMES else 0,
+                    )
                     try:
                         _ensure_disk_space(directory, reserve_ahead)
                         verified_bytes = written_bytes + reserve_ahead
@@ -98,7 +245,8 @@ def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_prog
                 layouts.append((scaled.shape, scaled.dtype.str))
                 frame_index += 1
                 if on_progress is not None:
-                    on_progress(frame_index, max(0, total_frames))
+                    on_progress(frame_index, max(total_frames, frame_index) if total_frames > 0 else 0)
+                ret, frame = cap.read()
     finally:
         cap.release()
     if not frame_index:
@@ -109,14 +257,15 @@ def _decode_video_file(video_path: str, scale: float, pixels_path: Path, on_prog
         on_progress(frame_index, frame_index)
     return True, message, layouts
 
+
 def _extract_thumbnail_frame(video_path: str, scale_factor: float = 1.0, max_edge: int = 60):
     if not os.path.isfile(video_path) or not is_video_file(video_path):
         return None
-    cap = cv2.VideoCapture(video_path)
+    cap, used_ffmpeg = _open_video_capture(video_path)
     try:
         if not cap.isOpened():
             return None
-        ret, frame = cap.read()
+        cap, ret, frame = _read_first_frame_with_fallback(video_path, cap, used_ffmpeg)
         if not ret or frame is None or frame.size == 0:
             return None
     finally:
@@ -128,6 +277,60 @@ def _extract_thumbnail_frame(video_path: str, scale_factor: float = 1.0, max_edg
         frame = cv2.resize(frame, (max(1, round(width * ratio)), max(1, round(height * ratio))),
                            interpolation=cv2.INTER_AREA)
     return np.ascontiguousarray(frame)
+
+
+def probe_video_metadata(video_path: str, *, min_count_probe: int = 2) -> dict:
+    """Inspect video dimensions, dtype, fps, and reliable frame count.
+
+    Containers such as Matroska (``.mkv``), WebM, MPEG, or MPEG-TS often report
+    ``CAP_PROP_FRAME_COUNT <= 0`` or undercount frames in header metadata.
+    When the reported count is below ``min_count_probe``, stream frames until
+    EOF (bounded by ``_MAX_STREAM_FRAMES``) so validation and inspection get an
+    accurate count.
+    """
+    video_path = os.fspath(video_path)
+    if not os.path.isfile(video_path):
+        raise FileNotFoundError(f"Video file does not exist: {video_path}")
+    if not is_video_file(video_path):
+        raise ValueError(f"Unsupported video format: {os.path.splitext(video_path)[1].lower()}")
+    cap, used_ffmpeg = _open_video_capture(video_path)
+    try:
+        if not cap.isOpened():
+            raise ValueError(f"Failed to open video file: {video_path}")
+        cap, ret, frame = _read_first_frame_with_fallback(video_path, cap, used_ffmpeg)
+        if not cap.isOpened():
+            raise ValueError(f"Failed to open video file: {video_path}")
+        if not ret or frame is None or frame.size == 0:
+            raise ValueError("No frames could be extracted from the video")
+        height, width = int(frame.shape[0]), int(frame.shape[1])
+        channels = int(frame.shape[2]) if frame.ndim >= 3 else 1
+        dtype_str = str(frame.dtype)
+        fps = _safe_fps(cap)
+        reported = _safe_frame_count(cap)
+        ext = os.path.splitext(video_path)[1].lower()
+        estimated_stream = ext in {'.mpg', '.mpeg', '.vob', '.ts', '.m2ts', '.mts'} and reported <= 5000
+        if reported >= min_count_probe and not estimated_stream:
+            frame_count, exact = reported, False
+        else:
+            count = 1
+            grab = getattr(cap, 'grab', None)
+            while count < _MAX_STREAM_FRAMES:
+                ok = grab() if callable(grab) else cap.read()[0]
+                if not ok:
+                    break
+                count += 1
+            frame_count, exact = count, True
+        return {
+            "width": width,
+            "height": height,
+            "channels": channels,
+            "dtype": dtype_str,
+            "frame_count": frame_count,
+            "frame_count_exact": exact,
+            "fps": fps,
+        }
+    finally:
+        cap.release()
 
 def _reap_process(process, grace: float = 0.0) -> None:
     if process is None:
@@ -169,7 +372,8 @@ def _write_decode_result(video_path, scale, pixels_path, result_path, on_progres
 
 def _decode_video_child(video_path, scale, pixels_path, result_path, progress=None):
     def report(done, total):
-        progress[1], progress[0] = max(0, total), done
+        progress[1] = min(max(0, int(total)), _MAX_REPORTED_FRAMES)
+        progress[0] = min(max(0, int(done)), _MAX_REPORTED_FRAMES)
     _write_decode_result(video_path, scale, pixels_path, result_path, report if progress is not None else None)
 
 def _video_session_child(connection):
@@ -401,10 +605,16 @@ def load_video(video_path, scale, should_cancel, progress_callback=None, *, sess
                 logger.warning('Could not remove video import scratch', exc_info=True)
 
 def _probe_video_child(video_path, dimensions):
-    capture = cv2.VideoCapture(video_path)
+    capture, used_ffmpeg = _open_video_capture(video_path)
     try:
         if capture.isOpened():
-            dimensions[0], dimensions[1] = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)), int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            width = _safe_positive_int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = _safe_positive_int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            if width <= 0 or height <= 0:
+                capture, ret, frame = _read_first_frame_with_fallback(video_path, capture, used_ffmpeg)
+                if ret and frame is not None and frame.size > 0:
+                    height, width = int(frame.shape[0]), int(frame.shape[1])
+            dimensions[0], dimensions[1] = width, height
     finally:
         capture.release()
 

@@ -31,8 +31,8 @@ class PlatformFileHandler:
 
     @staticmethod
     def is_video(path: str) -> bool:
-        from core.image_loader import ImageStackLoader
-        return os.path.splitext(path)[1].lower() in ImageStackLoader.SUPPORTED_VIDEO_FORMATS
+        from core.video_import import is_video_file
+        return is_video_file(path)
 
     @staticmethod
     def is_image(path: str) -> bool:

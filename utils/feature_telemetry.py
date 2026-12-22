@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 if TYPE_CHECKING:
     import urllib.request
 
-from constants import APP_VERSION, app_display_version
+from constants import APP_VERSION, VIDEO_EXTS as _VIDEO_EXTS, app_display_version
 from utils.logging_setup import get_logger
 
 _logger = get_logger(__name__)
@@ -125,9 +125,6 @@ _LOSSLESS_EXTS = frozenset({".png", ".bmp", ".tif", ".tiff", ".jp2", ".psd"})
 _TIFF_EXTS = frozenset({".tif", ".tiff"})
 _LOSSY_EXTS = frozenset({".jpg", ".jpeg", ".jpe", ".jfif", ".webp"})
 _HEIF_EXTS = frozenset({".heic", ".heif", ".avif"})
-_VIDEO_EXTS = frozenset({
-    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v", ".mts", ".m2ts", ".wmv", ".flv", ".3gp", ".mpg", ".mpeg",
-})
 _DEFAULT_BASE_URL = "https://account.openfocus.top"
 _ERROR_KEYWORD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("cancelled", ("cancelled", "canceled", "aborted by user", "user cancelled")),

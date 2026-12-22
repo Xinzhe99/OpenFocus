@@ -45,3 +45,8 @@ AI_BATCH_SIZE = 2
 
 JPEG_EXTS = frozenset((".jpg", ".jpeg", ".jpe", ".jfif"))
 FUSION_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".tif", ".tiff", ".bmp")
+VIDEO_EXTS = frozenset((
+    ".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v",
+    ".mts", ".m2ts", ".ts", ".flv", ".wmv", ".mpg", ".mpeg",
+    ".3gp", ".ogv", ".mxf", ".vob", ".asf",
+))

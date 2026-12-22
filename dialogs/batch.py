@@ -18,7 +18,7 @@ from core.algorithms import (
     fusion_algorithms, get_fusion,
     registration_parameter_specs, resolve_fusion_parameters,
 )
-from core.video_import import SUPPORTED_VIDEO_FORMATS, is_video_file
+from core.video_import import expand_batch_video_folders, is_video_file, video_file_dialog_filter
 from dialogs import batch_controls
 from locales import trans
 from ui._qt_builders import button_bar, labeled_row, make_button, make_group, make_hbox, make_vbox
@@ -536,8 +536,8 @@ class BatchProcessingDialog(QDialog):
             _save_last_pick_dir(selected[-1])
 
     def add_videos(self):
-        exts = " ".join(f"*{ext}" for ext in sorted(SUPPORTED_VIDEO_FORMATS))
-        selected, _ = FileDialog.getOpenFileNames(self, trans.t('batch_pick_videos_title'), self._last_pick_dir(), f"Video Files ({exts});;All Files (*)")
+        flt = video_file_dialog_filter(trans.t('open_video_files_filter'), trans.t('open_all_files_filter'))
+        selected, _ = FileDialog.getOpenFileNames(self, trans.t('batch_pick_videos_title'), self._last_pick_dir(), flt)
         if videos := [os.path.normpath(p) for p in selected if os.path.isfile(p) and is_video_file(p)]:
             self.add_folders_to_list(videos)
             _save_last_pick_dir(videos[-1])
@@ -811,7 +811,7 @@ class BatchProcessingDialog(QDialog):
         super().accept()
 
     def add_folders_to_list(self, folder_paths) -> None:
-        for fp in folder_paths:
+        for fp in expand_batch_video_folders(folder_paths):
             if fp not in self._folder_paths:
                 self._folder_paths.append(fp)
                 self.folder_list.addItem(QListWidgetItem(f"{os.path.basename(os.path.normpath(fp))}\n{fp}"))

@@ -35,7 +35,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 - **Source Modules**: `ui/queue_batch_bridge.py`, `controllers/batch_manager.py`, `dialogs/batch.py`, `dialogs/batch_converter.py`, `dialogs/render_queue.py`, `dialogs/render_substacks.py`, `dialogs/watch_folder.py`, `core/batch_converter.py`, `core/render_queue.py`, `ui/render_queue_manager.py`, `core/recipes.py`, `core/watch_folder.py`, `ui/watch_folder_engine.py`, `core/capture_review.py`, `ui/capture_review.py`, `core/filename_template.py`
 - **CLI Subcommands**: `recipe create`, `recipe run`, `retouch replay`
 - **Agent Control (`ctl`)**: `batch.state`, `batch.cancel`
-- **Primary Tests**: `tests/test_batch_export_contract.py`, `tests/test_batch_converter.py`, `tests/test_watch_folder_and_templates.py`, `tests/test_substacks_and_stack_outputs.py`
+- **Primary Tests**: `tests/test_batch_export_contract.py`, `tests/test_batch_video.py`, `tests/test_batch_video_formats.py`, `tests/test_batch_converter.py`, `tests/test_watch_folder_and_templates.py`, `tests/test_substacks_and_stack_outputs.py`
 
 ## 6. Community Gallery, Account, Feedback & Self-Update
 

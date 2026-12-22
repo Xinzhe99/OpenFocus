@@ -22,14 +22,17 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
     """Batch mode: fuse every input folder or video into --output-dir."""
     from contextlib import ExitStack
     from core.image_loader import ImageStackLoader
-    from core.video_import import VideoDecodeSession, is_video_file, load_video
+    from core.video_import import (
+        VideoDecodeSession, expand_batch_video_folders, is_video_file, load_video, probe_video_metadata,
+    )
 
     loader = ImageStackLoader()
 
     def _is_batch_target(p: str) -> bool:
         return os.path.isdir(p) or (os.path.isfile(p) and is_video_file(p))
 
-    folders = [os.path.abspath(p) for p in args.input if _is_batch_target(p)]
+    raw_folders = [os.path.abspath(p) for p in args.input if _is_batch_target(p)]
+    folders = expand_batch_video_folders(raw_folders)
     machine = getattr(args, '_machine_state', None)
     if machine is not None:
         machine['total'] = len(folders)
@@ -76,7 +79,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
         flag, path = overlap
         facade().print_error(args, Message("output_overlap", flag=flag, path=path))
     output_key = path_key(args.output_dir)
-    output_is_source = any(path_key(folder) == output_key for folder in folders)
+    output_is_source = any(os.path.isdir(folder) and path_key(folder) == output_key for folder in folders)
     if output_is_source:
         facade().print_error(args, "--output-dir is also an input folder. Batch results there are discovered "
                     "as source frames. Choose a separate folder.")
@@ -159,14 +162,7 @@ def _run_batch(args, _emit_json=None, _allow_summary=None) -> int:
                 try:
                     paths, frames = prepare_folder()
                     if is_video:
-                        import cv2
-                        cap = cv2.VideoCapture(folder)
-                        try:
-                            if not cap.isOpened():
-                                raise ValueError(f"Failed to open video file: {folder}")
-                            frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                        finally:
-                            cap.release()
+                        frames = probe_video_metadata(folder, min_count_probe=2)["frame_count"]
                         if frames < 2:
                             raise ValueError(f"need at least 2 frames, found {frames}")
                         _exposure_reference_index(folder_args, frames)
