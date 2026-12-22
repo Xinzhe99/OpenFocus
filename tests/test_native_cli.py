@@ -183,7 +183,7 @@ def test_version_and_help(native_cli_binary: Path):
     hlp = subprocess.run([str(native_cli_binary), "--help"], capture_output=True, text=True, check=False)
     assert hlp.returncode == 0
     for token in (
-        "info", "fuse", "--method", "--align", "openfocus",
+        "devices", "info", "fuse", "--method", "--align", "openfocus",
         "--exposure", "--exposure-rgb", "--output", "--radius",
         "--smoothing", "--threads", "--benchmark",
     ):
@@ -194,6 +194,63 @@ def test_version_and_help(native_cli_binary: Path):
         lowered = ldd.stdout.lower()
         for forbidden in ("libpython", "libqt", "libopencv", "libtiff"):
             assert forbidden not in lowered, f"openfocus-native must not link {forbidden}:\n{ldd.stdout}"
+
+
+def test_devices_command_human_and_json(native_cli_binary: Path):
+    res_human = subprocess.run(
+        [str(native_cli_binary), "devices"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_human.returncode == 0, res_human.stderr
+    assert "CPU:" in res_human.stdout
+    assert "simd:" in res_human.stdout
+    assert "OpenCL:" in res_human.stdout
+
+    res_json = subprocess.run(
+        [str(native_cli_binary), "devices", "--json"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_json.returncode == 0, res_json.stderr
+    payload = json.loads(res_json.stdout)
+    assert payload["version"] == APP_VERSION
+    assert payload["cpu"]["simd"] in {"AVX-512", "AVX2", "NEON", "Scalar"}
+    assert isinstance(payload["cpu"]["threads"], int) and payload["cpu"]["threads"] >= 1
+    ocl = payload["opencl"]
+    assert isinstance(ocl["available"], bool)
+    assert isinstance(ocl["library_path"], str)
+    assert isinstance(ocl["devices"], list)
+    assert ocl["device_count"] == len(ocl["devices"])
+    assert ocl["available"] == (ocl["device_count"] > 0)
+    for idx, dev in enumerate(ocl["devices"]):
+        assert dev["index"] == idx
+        assert isinstance(dev["platform"], str)
+        assert isinstance(dev["name"], str)
+        assert isinstance(dev["vendor"], str)
+        assert isinstance(dev["is_gpu"], bool)
+        assert isinstance(dev["compute_units"], int)
+        assert isinstance(dev["global_mem_bytes"], int)
+        assert isinstance(dev["max_alloc_bytes"], int)
+        assert isinstance(dev["has_fp64"], bool)
+        assert isinstance(dev["unified_memory"], bool)
+
+    res_help = subprocess.run(
+        [str(native_cli_binary), "devices", "--help"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_help.returncode == 0
+    assert "devices [--json]" in res_help.stdout
+
+    res_bad_flag = subprocess.run(
+        [str(native_cli_binary), "devices", "--unknown"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_bad_flag.returncode == 2
+
+    res_bad_pos = subprocess.run(
+        [str(native_cli_binary), "devices", "extra_arg"],
+        capture_output=True, text=True, check=False,
+    )
+    assert res_bad_pos.returncode == 2
 
 
 def test_info_command_variants(native_cli_binary: Path, tmp_path: Path):

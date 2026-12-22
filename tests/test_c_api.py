@@ -35,12 +35,15 @@ C_API_SOURCES = (
     "cpp/openfocus_c_api_internal.hpp",
     "cpp/openfocus_c_api.cpp",
     "cpp/openfocus_c_api_canvas.cpp",
+    "cpp/openfocus_c_api_session.cpp",
     "cpp/native_ecc_align.hpp",
     "cpp/native_ecc_align.cpp",
     "cpp/native_exposure.hpp",
     "cpp/native_exposure.cpp",
     "cpp/native_openfocus_align.hpp",
     "cpp/native_openfocus_align.cpp",
+    "cpp/native_session.hpp",
+    "cpp/native_session.cpp",
 )
 
 EXPECTED_EXPORTED_SYMBOLS = frozenset({
@@ -68,6 +71,21 @@ EXPECTED_EXPORTED_SYMBOLS = frozenset({
     "of_canvas_update_dirty_rect_u16",
     "of_canvas_composite_brush_dab_u8",
     "of_canvas_composite_brush_dab_u16",
+    "of_session_create",
+    "of_session_destroy",
+    "of_session_set_stack_paths",
+    "of_session_frame_count",
+    "of_session_frame_info",
+    "of_session_start_render",
+    "of_session_get_render_state",
+    "of_session_cancel_render",
+    "of_session_wait_render",
+    "of_session_render_output_viewport_bgra",
+    "of_session_render_wipe_viewport_bgra",
+    "of_session_export_output_tiff",
+    "of_gpu_opencl_available",
+    "of_gpu_device_count",
+    "of_gpu_get_device_info",
 })
 
 OF_STATUS_OK = 0
@@ -738,7 +756,7 @@ int main(int argc, char** argv) {
     if (api_ver == NULL || eng_ver == NULL || simd == NULL) {
         return 3;
     }
-    if (strcmp(api_ver, "1.2.0") != 0) {
+    if (strcmp(api_ver, "1.3.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", api_ver);
         return 4;
     }
@@ -970,7 +988,7 @@ int main(int argc, char** argv) {
 
 
 def test_version_capabilities_and_cancel_token(c_api: ctypes.CDLL):
-    assert c_api.of_c_api_version().decode("utf-8") == "1.2.0"
+    assert c_api.of_c_api_version().decode("utf-8") == "1.3.0"
     assert c_api.of_engine_version().decode("utf-8") == APP_VERSION
     assert c_api.of_simd_isa_name().decode("utf-8") in {"AVX-512", "AVX2", "NEON", "Scalar"}
 

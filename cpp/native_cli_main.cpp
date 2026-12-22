@@ -1,4 +1,5 @@
 #include "async_pipeline.hpp"
+#include "gpu_opencl_runtime.hpp"
 #include "native_ecc_align.hpp"
 #include "native_exposure.hpp"
 #include "native_openfocus_align.hpp"
@@ -740,6 +741,7 @@ void print_help() {
         << " — standalone pure-C++17 focus-stacking CLI\n\n"
         << "Usage:\n"
         << "  openfocus-native --version | --help\n"
+        << "  openfocus-native devices [--json]\n"
         << "  openfocus-native info [--json] <file.tif|dir> [file2.tif ...]\n"
         << "  openfocus-native fuse [options] --output <out.tif> <frame1.tif ... | dir>\n\n"
         << "Fuse options:\n"
@@ -1213,6 +1215,97 @@ int run_fuse(const std::vector<std::string>& args) {
     return kExitOk;
 }
 
+int run_devices(const std::vector<std::string>& args) {
+    bool json_mode = false;
+    for (const std::string& arg : args) {
+        if (arg == "-h" || arg == "--help") {
+            std::cout << "Usage: openfocus-native devices [--json]\n";
+            return kExitOk;
+        }
+        if (arg == "--json") {
+            json_mode = true;
+            continue;
+        }
+        if (!arg.empty() && arg[0] == '-') {
+            std::cerr << "error: unknown option for devices: " << arg << "\n";
+            return kExitUsage;
+        }
+        std::cerr << "error: unexpected positional argument for devices: " << arg << "\n";
+        return kExitUsage;
+    }
+
+    const char* simd_name = openfocus::simd::use_avx512() ? "AVX-512"
+        : openfocus::simd::use_avx2() ? "AVX2"
+        : openfocus::simd::use_neon() ? "NEON"
+        : "Scalar";
+    const int hw_threads = resolve_threads(0);
+    const auto& lib = openfocus::gpu::OpenClLibrary::shared();
+    const auto devices = openfocus::of_gpu_discover_devices();
+    const bool ocl_available = !devices.empty();
+
+    if (json_mode) {
+        std::cout << "{"
+                  << "\"version\":\"" << json_escape(OPENFOCUS_NATIVE_VERSION) << "\","
+                  << "\"cpu\":{"
+                  << "\"simd\":\"" << simd_name << "\","
+                  << "\"threads\":" << hw_threads
+                  << "},"
+                  << "\"opencl\":{"
+                  << "\"available\":" << (ocl_available ? "true" : "false") << ","
+                  << "\"library_path\":\"" << json_escape(lib.loaded_path()) << "\","
+                  << "\"device_count\":" << devices.size() << ","
+                  << "\"devices\":[";
+        for (size_t i = 0; i < devices.size(); ++i) {
+            const auto& dev = devices[i];
+            if (i > 0u) {
+                std::cout << ",";
+            }
+            std::cout << "{"
+                      << "\"index\":" << i << ","
+                      << "\"platform\":\"" << json_escape(dev.platform_name) << "\","
+                      << "\"name\":\"" << json_escape(dev.device_name) << "\","
+                      << "\"vendor\":\"" << json_escape(dev.vendor) << "\","
+                      << "\"type\":\"" << openfocus::gpu::device_type_name(dev.device_type) << "\","
+                      << "\"is_gpu\":" << (dev.device_type == openfocus::gpu::DeviceType::GPU ? "true" : "false") << ","
+                      << "\"compute_units\":" << dev.compute_units << ","
+                      << "\"global_mem_bytes\":" << dev.global_mem_bytes << ","
+                      << "\"max_alloc_bytes\":" << dev.max_alloc_bytes << ","
+                      << "\"has_fp64\":" << (dev.fp64_supported ? "true" : "false") << ","
+                      << "\"unified_memory\":" << (dev.host_unified_memory ? "true" : "false") << ","
+                      << "\"driver_version\":\"" << json_escape(dev.driver_version) << "\","
+                      << "\"device_version\":\"" << json_escape(dev.device_version) << "\""
+                      << "}";
+        }
+        std::cout << "]}}\n";
+    } else {
+        std::cout << "CPU:\n"
+                  << "  simd:           " << simd_name << "\n"
+                  << "  threads:        " << hw_threads << "\n"
+                  << "OpenCL:\n"
+                  << "  available:      " << (ocl_available ? "yes" : "no")
+                  << " (" << devices.size() << " device" << (devices.size() == 1u ? "" : "s") << ")\n";
+        if (!lib.loaded_path().empty()) {
+            std::cout << "  icd_library:    " << lib.loaded_path() << "\n";
+        }
+        for (size_t i = 0; i < devices.size(); ++i) {
+            const auto& dev = devices[i];
+            const double mem_mib = static_cast<double>(dev.global_mem_bytes) / (1024.0 * 1024.0);
+            const double max_alloc_mib = static_cast<double>(dev.max_alloc_bytes) / (1024.0 * 1024.0);
+            std::cout << "  [" << i << "] " << dev.device_name
+                      << " (" << openfocus::gpu::device_type_name(dev.device_type)
+                      << ", platform=" << dev.platform_name
+                      << ", vendor=" << dev.vendor
+                      << ", CU=" << dev.compute_units
+                      << ", mem=" << std::fixed << std::setprecision(1) << mem_mib << " MiB"
+                      << ", max_alloc=" << max_alloc_mib << " MiB"
+                      << ", fp64=" << (dev.fp64_supported ? "yes" : "no")
+                      << ", unified=" << (dev.host_unified_memory ? "yes" : "no")
+                      << ")\n";
+        }
+    }
+    return kExitOk;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1235,6 +1328,9 @@ int main(int argc, char** argv) {
         for (int i = 2; i < argc; ++i) {
             rest.emplace_back(argv[i]);
         }
+        if (cmd == "devices") {
+            return run_devices(rest);
+        }
         if (cmd == "info") {
             return run_info(rest);
         }
@@ -1242,7 +1338,7 @@ int main(int argc, char** argv) {
             return run_fuse(rest);
         }
         std::cerr << "error: unknown command '" << cmd
-                  << "' (expected info, fuse, --version, or --help)\n";
+                  << "' (expected devices, info, fuse, --version, or --help)\n";
         return kExitUsage;
     } catch (const std::exception& exc) {
         std::cerr << "error: " << exc.what() << "\n";

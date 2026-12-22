@@ -1,0 +1,830 @@
+"""End-to-end tests for C++17 NativeSession, C11 ABI v1.3.0 (of_session_* & of_gpu_*)."""
+from __future__ import annotations
+
+import ctypes
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any
+
+import numpy as np
+import pytest
+import tifffile
+
+from core.canvas_engine import (
+    DisplayPyramid as PyDisplayPyramid,
+    render_viewport_bgra as py_render_viewport_bgra,
+    render_wipe_viewport_bgra as py_render_wipe_viewport_bgra,
+)
+from tests.test_c_api import (
+    EXPECTED_EXPORTED_SYMBOLS,
+    OF_ALIGN_ECC,
+    OF_ALIGN_NONE,
+    OF_ALIGN_OPENFOCUS,
+    OF_FUSE_FLAG_MATCH_EXPOSURE,
+    OF_FUSE_FLAG_MATCH_EXPOSURE_RGB,
+    OF_INTERP_AUTO,
+    OF_INTERP_BILINEAR,
+    OF_INTERP_NEAREST,
+    OF_METHOD_A,
+    OF_METHOD_B,
+    OF_METHOD_C,
+    OF_PROGRESS_CB,
+    OF_STATUS_INVALID_ARG,
+    OF_STATUS_IO_ERROR,
+    OF_STATUS_OK,
+    OF_STATUS_UNSUPPORTED,
+    OF_WIPE_HORIZONTAL,
+    OF_WIPE_PEEK_NONE,
+    OF_WIPE_PEEK_SHOW_A,
+    OF_WIPE_PEEK_SHOW_B,
+    OF_WIPE_VERTICAL,
+    OfBgraColor,
+    OfFuseOptions,
+    OfFuseOptionsV10,
+    OfImageBuffer,
+    OfTiffInfo,
+    OfViewportSpec,
+    OfWipeSpec,
+    _bind_c_api,
+    _build_pure_c11_consumer_windows,
+    _find_shared_lib,
+    _image_buffer_to_numpy,
+    _make_c_paths,
+    _make_synthetic_focus_stack,
+)
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+OF_SESSION_STATE_IDLE = 0
+OF_SESSION_STATE_RUNNING = 1
+OF_SESSION_STATE_COMPLETED = 2
+OF_SESSION_STATE_CANCELLED = 3
+OF_SESSION_STATE_FAILED = 4
+
+
+class OfSessionRenderState(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("state", ctypes.c_int32),
+        ("current_frame", ctypes.c_int32),
+        ("total_frames", ctypes.c_int32),
+        ("stage", ctypes.c_char * 32),
+        ("last_error", ctypes.c_char * 256),
+        ("elapsed_ms", ctypes.c_double),
+    ]
+
+
+class OfGpuDeviceInfo(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("compute_units", ctypes.c_uint32),
+        ("global_mem_bytes", ctypes.c_uint64),
+        ("max_alloc_bytes", ctypes.c_uint64),
+        ("platform", ctypes.c_char * 128),
+        ("name", ctypes.c_char * 128),
+        ("vendor", ctypes.c_char * 128),
+        ("has_fp64", ctypes.c_uint8),
+        ("is_gpu", ctypes.c_uint8),
+        ("unified_memory", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 5),
+    ]
+
+
+def _bind_session_c_api(lib_path: Path) -> ctypes.CDLL:
+    lib = _bind_c_api(lib_path)
+
+    lib.of_session_create.argtypes = []
+    lib.of_session_create.restype = ctypes.c_void_p
+
+    lib.of_session_destroy.argtypes = [ctypes.c_void_p]
+    lib.of_session_destroy.restype = None
+
+    lib.of_session_set_stack_paths.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_char_p),
+        ctypes.c_int32,
+    ]
+    lib.of_session_set_stack_paths.restype = ctypes.c_int
+
+    lib.of_session_frame_count.argtypes = [ctypes.c_void_p]
+    lib.of_session_frame_count.restype = ctypes.c_int32
+
+    lib.of_session_frame_info.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.POINTER(OfTiffInfo),
+    ]
+    lib.of_session_frame_info.restype = ctypes.c_int
+
+    lib.of_session_start_render.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.of_session_start_render.restype = ctypes.c_int
+
+    lib.of_session_get_render_state.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(OfSessionRenderState),
+    ]
+    lib.of_session_get_render_state.restype = ctypes.c_int
+
+    lib.of_session_cancel_render.argtypes = [ctypes.c_void_p]
+    lib.of_session_cancel_render.restype = None
+
+    lib.of_session_wait_render.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.POINTER(OfSessionRenderState),
+    ]
+    lib.of_session_wait_render.restype = ctypes.c_int
+
+    lib.of_session_render_output_viewport_bgra.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.POINTER(OfViewportSpec),
+        ctypes.c_int32,
+    ]
+    lib.of_session_render_output_viewport_bgra.restype = ctypes.c_int
+
+    lib.of_session_render_wipe_viewport_bgra.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.POINTER(OfViewportSpec),
+        ctypes.POINTER(OfWipeSpec),
+        ctypes.c_int32,
+    ]
+    lib.of_session_render_wipe_viewport_bgra.restype = ctypes.c_int
+
+    lib.of_session_export_output_tiff.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    lib.of_session_export_output_tiff.restype = ctypes.c_int
+
+    lib.of_gpu_opencl_available.argtypes = []
+    lib.of_gpu_opencl_available.restype = ctypes.c_int
+
+    lib.of_gpu_device_count.argtypes = []
+    lib.of_gpu_device_count.restype = ctypes.c_uint32
+
+    lib.of_gpu_get_device_info.argtypes = [ctypes.c_uint32, ctypes.POINTER(OfGpuDeviceInfo)]
+    lib.of_gpu_get_device_info.restype = ctypes.c_int
+    return lib
+
+
+@pytest.fixture(scope="module")
+def session_c_shared_lib():
+    cmake = shutil.which("cmake")
+    if cmake is None:
+        pytest.skip("cmake is not available")
+    assert cmake is not None
+
+    tmp_root = ROOT / ".tmp"
+    tmp_root.mkdir(parents=True, exist_ok=True)
+    build_dir = tmp_root / f"pytest-session-c-api-{os.getpid()}"
+    if build_dir.exists():
+        shutil.rmtree(build_dir, ignore_errors=True)
+    build_dir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        configure_cmd = [
+            cmake,
+            "-S", str(ROOT),
+            "-B", str(build_dir),
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DOPENFOCUS_BUILD_PYTHON=OFF",
+            "-DOPENFOCUS_BUILD_C_API_SHARED=ON",
+        ]
+        if shutil.which("ninja") is not None:
+            configure_cmd.extend(["-G", "Ninja"])
+        subprocess.run(configure_cmd, check=True, capture_output=True, text=True)
+
+        build_cmd = [
+            cmake,
+            "--build", str(build_dir),
+            "--target", "openfocus_c",
+            "--config", "Release",
+            "--parallel", str(max(1, os.cpu_count() or 2)),
+        ]
+        subprocess.run(build_cmd, check=True, capture_output=True, text=True)
+        yield _find_shared_lib(build_dir)
+    finally:
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
+@pytest.fixture(scope="module")
+def session_api(session_c_shared_lib: Path) -> ctypes.CDLL:
+    return _bind_session_c_api(session_c_shared_lib)
+
+
+def test_session_c11_consumer_end_to_end(session_c_shared_lib: Path, tmp_path: Path):
+    """Compile and execute a strict C11 consumer driving of_session_* and of_gpu_*."""
+    stack_dir = tmp_path / "stack"
+    stack_dir.mkdir()
+    frames = _make_synthetic_focus_stack(num_frames=4, height=64, width=80, dtype=np.dtype(np.uint8))
+    for idx, frame in enumerate(frames):
+        tifffile.imwrite(stack_dir / f"slice_{idx + 1}.tif", frame, photometric="rgb", compression=None)
+    out_path = tmp_path / "session_c11_out.tif"
+
+    c_source = tmp_path / "c11_session_consumer.c"
+    c_source.write_text(
+        r"""
+#include "openfocus_c_api.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int main(int argc, char** argv) {
+    if (argc != 3) {
+        fprintf(stderr, "usage: c11_session_consumer <stack_dir> <out.tif>\n");
+        return 2;
+    }
+    if (strcmp(of_c_api_version(), "1.3.0") != 0) {
+        fprintf(stderr, "unexpected api version: %s\n", of_c_api_version());
+        return 3;
+    }
+    if (sizeof(of_session_render_state_t) != 312u || sizeof(of_gpu_device_info_t) != 416u) {
+        fprintf(stderr, "unexpected ABI struct sizes: state=%zu gpu=%zu\n",
+                sizeof(of_session_render_state_t), sizeof(of_gpu_device_info_t));
+        return 4;
+    }
+
+    /* Exercise GPU C11 ABI */
+    int ocl_avail = of_gpu_opencl_available();
+    uint32_t gpu_count = of_gpu_device_count();
+    if ((ocl_avail != 0 && ocl_avail != 1) || (ocl_avail == 1 && gpu_count == 0u)) {
+        fprintf(stderr, "inconsistent gpu discovery: avail=%d count=%u\n", ocl_avail, gpu_count);
+        return 5;
+    }
+    for (uint32_t i = 0u; i < gpu_count; ++i) {
+        of_gpu_device_info_t dev;
+        if (of_gpu_get_device_info(i, &dev) != OF_STATUS_OK
+                || dev.struct_size != (uint32_t)sizeof(of_gpu_device_info_t)) {
+            fprintf(stderr, "of_gpu_get_device_info(%u) failed: %s\n", i, of_last_error_message());
+            return 6;
+        }
+    }
+    of_gpu_device_info_t oob;
+    if (of_gpu_get_device_info(gpu_count + 10u, &oob) != OF_STATUS_INVALID_ARG) {
+        fprintf(stderr, "expected INVALID_ARG for out-of-range GPU index\n");
+        return 7;
+    }
+
+    /* Exercise Stateful Session C11 ABI */
+    of_session_t* sess = of_session_create();
+    if (sess == NULL) {
+        return 8;
+    }
+    const char* inputs[1] = { argv[1] };
+    of_status_t st = of_session_set_stack_paths(sess, inputs, 1);
+    if (st != OF_STATUS_OK || of_session_frame_count(sess) != 4) {
+        fprintf(stderr, "set_stack_paths failed (%d): %s\n", (int)st, of_last_error_message());
+        of_session_destroy(sess);
+        return 9;
+    }
+
+    of_tiff_info_t finfo;
+    if (of_session_frame_info(sess, 0, &finfo) != OF_STATUS_OK
+            || finfo.width != 80u || finfo.height != 64u || finfo.bits_per_sample != 8u) {
+        fprintf(stderr, "frame_info failed: %s\n", of_last_error_message());
+        of_session_destroy(sess);
+        return 10;
+    }
+
+    of_fuse_options_t opts;
+    if (of_fuse_options_init_defaults(&opts) != OF_STATUS_OK) {
+        of_session_destroy(sess);
+        return 11;
+    }
+    opts.method = OF_METHOD_B;
+    opts.align_mode = OF_ALIGN_NONE;
+    opts.num_threads = 2;
+
+    if (of_session_start_render(sess, &opts) != OF_STATUS_OK) {
+        fprintf(stderr, "start_render failed: %s\n", of_last_error_message());
+        of_session_destroy(sess);
+        return 12;
+    }
+
+    of_session_render_state_t rstate;
+    if (of_session_get_render_state(sess, &rstate) != OF_STATUS_OK
+            || rstate.struct_size != (uint32_t)sizeof(of_session_render_state_t)) {
+        of_session_destroy(sess);
+        return 13;
+    }
+
+    if (of_session_wait_render(sess, -1, &rstate) != OF_STATUS_OK
+            || rstate.state != OF_SESSION_STATE_COMPLETED) {
+        fprintf(stderr, "wait_render failed: state=%d err=%s\n", rstate.state, rstate.last_error);
+        of_session_destroy(sess);
+        return 14;
+    }
+
+    of_viewport_spec_t vp;
+    memset(&vp, 0, sizeof(vp));
+    vp.struct_size = (uint32_t)sizeof(vp);
+    vp.interp = OF_INTERP_AUTO;
+    vp.src_x = 0.0;
+    vp.src_y = 0.0;
+    vp.zoom = 1.0;
+    vp.bg_color.b = 20;
+    vp.bg_color.g = 20;
+    vp.bg_color.r = 20;
+    vp.bg_color.a = 255;
+
+    uint8_t bgra[40 * 32 * 4];
+    if (of_session_render_output_viewport_bgra(sess, bgra, 40, 32, 0, &vp, 2) != OF_STATUS_OK) {
+        fprintf(stderr, "render_output_viewport failed: %s\n", of_last_error_message());
+        of_session_destroy(sess);
+        return 15;
+    }
+
+    of_wipe_spec_t wipe;
+    memset(&wipe, 0, sizeof(wipe));
+    wipe.struct_size = (uint32_t)sizeof(wipe);
+    wipe.orientation = OF_WIPE_VERTICAL;
+    wipe.peek = OF_WIPE_PEEK_NONE;
+    wipe.divider_thickness = 2;
+    wipe.split_pos = 0.5;
+    wipe.divider_color.b = 255;
+    wipe.divider_color.g = 255;
+    wipe.divider_color.r = 255;
+    wipe.divider_color.a = 255;
+
+    if (of_session_render_wipe_viewport_bgra(sess, 1, bgra, 40, 32, 0, &vp, &wipe, 2) != OF_STATUS_OK) {
+        fprintf(stderr, "render_wipe_viewport failed: %s\n", of_last_error_message());
+        of_session_destroy(sess);
+        return 16;
+    }
+
+    if (of_session_export_output_tiff(sess, argv[2]) != OF_STATUS_OK) {
+        fprintf(stderr, "export_output_tiff failed: %s\n", of_last_error_message());
+        of_session_destroy(sess);
+        return 17;
+    }
+
+    of_session_destroy(sess);
+    return 0;
+}
+""",
+        encoding="utf-8",
+    )
+
+    if sys.platform == "win32":
+        exe = _build_pure_c11_consumer_windows(
+            c_source, session_c_shared_lib.parent, tmp_path / "c11_win_proj"
+        )
+        run_env = os.environ.copy()
+        run_env["PATH"] = str(session_c_shared_lib.parent) + os.pathsep + run_env.get("PATH", "")
+    else:
+        cc = shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
+        if cc is None:
+            pytest.skip("no C compiler available")
+        assert cc is not None
+        exe = tmp_path / "c11_session_consumer"
+        compile_cmd = [
+            cc,
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-Wstrict-prototypes",
+            "-I", str(ROOT / "cpp"),
+            str(c_source),
+            str(session_c_shared_lib),
+            f"-Wl,-rpath,{session_c_shared_lib.parent}",
+            "-o", str(exe),
+        ]
+        comp = subprocess.run(compile_cmd, capture_output=True, text=True, check=False)
+        assert comp.returncode == 0, f"C11 compile failed:\n{comp.stderr}"
+        run_env = os.environ.copy()
+
+    run = subprocess.run([str(exe), str(stack_dir), str(out_path)], capture_output=True, text=True, env=run_env, check=False)
+    assert run.returncode == 0, f"C11 session consumer failed ({run.returncode}):\n{run.stderr}"
+    exported = tifffile.imread(out_path)
+    assert exported.shape == (64, 80, 3)
+    assert exported.dtype == np.uint8
+
+
+def test_session_directory_natural_sort_and_clear(session_api: ctypes.CDLL, tmp_path: Path):
+    """Verify natural-sorted directory expansion, cached TiffInfo, and clean reset."""
+    stack_dir = tmp_path / "nat_dir"
+    stack_dir.mkdir()
+    img = np.full((64, 64, 3), 120, dtype=np.uint8)
+    # Use distinct rowsperstrip so strip_count uniquely identifies frame ordering:
+    # frame_1 -> rowsperstrip=8 (8 strips), frame_2 -> 16 (4 strips), frame_10 -> 32 (2 strips)
+    tifffile.imwrite(stack_dir / "frame_10.tif", img, photometric="rgb", compression=None, rowsperstrip=32)
+    tifffile.imwrite(stack_dir / "frame_2.tif", img, photometric="rgb", compression=None, rowsperstrip=16)
+    tifffile.imwrite(stack_dir / "frame_1.tif", img, photometric="rgb", compression=None, rowsperstrip=8)
+    tifffile.imwrite(stack_dir / ".hidden.tif", img, photometric="rgb", compression=None, rowsperstrip=4)
+    (stack_dir / "notes.txt").write_text("ignore me", encoding="utf-8")
+
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        c_dir, _keep = _make_c_paths([stack_dir])
+        assert session_api.of_session_set_stack_paths(sess, c_dir, 1) == OF_STATUS_OK
+        assert session_api.of_session_frame_count(sess) == 3
+
+        strip_counts = []
+        for idx in range(3):
+            info = OfTiffInfo()
+            assert session_api.of_session_frame_info(sess, idx, ctypes.byref(info)) == OF_STATUS_OK
+            assert info.struct_size == ctypes.sizeof(OfTiffInfo)
+            assert (info.width, info.height, info.bits_per_sample, info.channels) == (64, 64, 8, 3)
+            strip_counts.append(info.strip_count)
+        assert strip_counts == [8, 4, 2]
+
+        # Clear stack cleanly with count == 0
+        assert session_api.of_session_set_stack_paths(sess, None, 0) == OF_STATUS_OK
+        assert session_api.of_session_frame_count(sess) == 0
+        rstate = OfSessionRenderState()
+        assert session_api.of_session_get_render_state(sess, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_IDLE
+    finally:
+        session_api.of_session_destroy(sess)
+
+
+@pytest.mark.parametrize("method", [OF_METHOD_A, OF_METHOD_B, OF_METHOD_C])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_session_async_render_parity_vs_of_fuse_tiff_stack(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+    method: int,
+    dtype: Any,
+):
+    """Async NativeSession output matches of_fuse_tiff_stack bit-for-bit across A/B/C & 8/16-bit."""
+    frames = _make_synthetic_focus_stack(num_frames=5, height=96, width=128, dtype=np.dtype(dtype))
+    frame_paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"s_m{method}_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        frame_paths.append(p)
+
+    c_paths, _keep = _make_c_paths(frame_paths)
+    opts = OfFuseOptions()
+    assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.method = method
+    opts.radius = 8
+    opts.smoothing = 4.0
+    opts.feather = 3
+    opts.num_threads = 2
+
+    # Reference via synchronous of_fuse_tiff_stack
+    ref_ptr = ctypes.POINTER(OfImageBuffer)()
+    st_ref = session_api.of_fuse_tiff_stack(
+        c_paths, len(frame_paths), ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(ref_ptr)
+    )
+    assert st_ref == OF_STATUS_OK
+    try:
+        expected = _image_buffer_to_numpy(ref_ptr)
+    finally:
+        session_api.of_image_buffer_destroy(ref_ptr)
+
+    # Async session render + atomic export
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+
+        rstate = OfSessionRenderState()
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.struct_size == ctypes.sizeof(OfSessionRenderState)
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+        assert rstate.stage.decode("utf-8") == "done"
+        assert rstate.last_error == b""
+        assert rstate.elapsed_ms >= 0.0
+
+        out_tif = tmp_path / f"session_out_m{method}_{dtype.__name__}.tif"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(out_tif))) == OF_STATUS_OK
+        actual = tifffile.imread(out_tif)
+        assert np.array_equal(actual, expected)
+    finally:
+        session_api.of_session_destroy(sess)
+
+
+@pytest.mark.parametrize(
+    ("align_mode", "flags"),
+    [
+        (OF_ALIGN_ECC, OF_FUSE_FLAG_MATCH_EXPOSURE),
+        (OF_ALIGN_OPENFOCUS, OF_FUSE_FLAG_MATCH_EXPOSURE_RGB),
+    ],
+)
+def test_session_align_and_exposure_parity_and_v10_compat(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+    align_mode: int,
+    flags: int,
+):
+    """Verify aligned + exposure-matched session renders match of_fuse_tiff_stack bit-for-bit."""
+    frames = _make_synthetic_focus_stack(num_frames=4, height=96, width=128, dtype=np.dtype(np.uint8))
+    frame_paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        # Apply gentle brightness variation to exercise exposure matching.
+        gain = 0.88 + 0.08 * idx
+        mod = np.clip(np.rint(frame.astype(np.float32) * gain), 0, 255).astype(np.uint8)
+        p = tmp_path / f"ae_{align_mode}_{flags}_{idx}.tif"
+        tifffile.imwrite(p, mod, photometric="rgb", compression=None)
+        frame_paths.append(p)
+
+    c_paths, _keep = _make_c_paths(frame_paths)
+    opts = OfFuseOptions()
+    assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.method = OF_METHOD_B
+    opts.align_mode = align_mode
+    opts.flags = flags
+    opts.num_threads = 2
+
+    ref_ptr = ctypes.POINTER(OfImageBuffer)()
+    assert session_api.of_fuse_tiff_stack(
+        c_paths, len(frame_paths), ctypes.byref(opts), None, OF_PROGRESS_CB(0), None, ctypes.byref(ref_ptr)
+    ) == OF_STATUS_OK
+    try:
+        expected = _image_buffer_to_numpy(ref_ptr)
+    finally:
+        session_api.of_image_buffer_destroy(ref_ptr)
+
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        rstate = OfSessionRenderState()
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+
+        out_tif = tmp_path / f"session_ae_{align_mode}_{flags}.tif"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(out_tif))) == OF_STATUS_OK
+        assert np.array_equal(tifffile.imread(out_tif), expected)
+
+        # Also verify v1.0 OfFuseOptionsV10 binary compatibility on session start_render
+        v10 = OfFuseOptionsV10()
+        v10.struct_size = ctypes.sizeof(OfFuseOptionsV10)
+        v10.method = OF_METHOD_C
+        v10.radius = 8
+        v10.feather = 3
+        v10.smoothing = 4.0
+        v10.num_threads = 2
+        v10.flags = 0
+        assert session_api.of_session_start_render(sess, ctypes.byref(v10)) == OF_STATUS_OK
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+    finally:
+        session_api.of_session_destroy(sess)
+
+
+def test_session_mid_render_cancel_rerender_and_destroy_while_running(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+):
+    """Exercise mid-render cancellation, clean re-render, and destroy-while-running (zero hang/crash)."""
+    frames = _make_synthetic_focus_stack(num_frames=12, height=256, width=320, dtype=np.dtype(np.uint8))
+    frame_paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"heavy_{idx:02d}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        frame_paths.append(p)
+    c_paths, _keep = _make_c_paths(frame_paths)
+
+    heavy_opts = OfFuseOptions()
+    assert session_api.of_fuse_options_init_defaults(ctypes.byref(heavy_opts)) == OF_STATUS_OK
+    heavy_opts.method = OF_METHOD_B
+    heavy_opts.align_mode = OF_ALIGN_OPENFOCUS
+    heavy_opts.num_threads = 1
+
+    # 1. Mid-render cancellation + clean re-render
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        assert session_api.of_session_start_render(sess, ctypes.byref(heavy_opts)) == OF_STATUS_OK
+
+        # Starting a second render while one is actively running must be rejected cleanly.
+        rstate = OfSessionRenderState()
+        assert session_api.of_session_get_render_state(sess, ctypes.byref(rstate)) == OF_STATUS_OK
+        if rstate.state == OF_SESSION_STATE_RUNNING:
+            assert session_api.of_session_start_render(sess, ctypes.byref(heavy_opts)) == OF_STATUS_INVALID_ARG
+
+        session_api.of_session_cancel_render(sess)
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_CANCELLED, (
+            f"expected CANCELLED after immediate cancel on 12x320x256 OpenFocusAlign stack, got {rstate.state}"
+        )
+        assert rstate.stage.decode("utf-8") == "cancelled"
+        assert len(rstate.last_error) > 0
+
+        # Output should not be exportable after cancelled render.
+        assert session_api.of_session_export_output_tiff(
+            sess, os.fsencode(str(tmp_path / "should_not_exist.tif"))
+        ) == OF_STATUS_INVALID_ARG
+
+        # Clean re-render on the same session must succeed completely.
+        fast_opts = OfFuseOptions()
+        assert session_api.of_fuse_options_init_defaults(ctypes.byref(fast_opts)) == OF_STATUS_OK
+        fast_opts.method = OF_METHOD_C
+        fast_opts.align_mode = OF_ALIGN_NONE
+        fast_opts.num_threads = 2
+        assert session_api.of_session_start_render(sess, ctypes.byref(fast_opts)) == OF_STATUS_OK
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+
+        out_tif = tmp_path / "after_cancel_rerender.tif"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(out_tif))) == OF_STATUS_OK
+        assert tifffile.imread(out_tif).shape == (256, 320, 3)
+    finally:
+        session_api.of_session_destroy(sess)
+
+    # 2. Session destruction while actively rendering (must join cleanly with zero crash/hang).
+    for _ in range(3):
+        s_live = session_api.of_session_create()
+        assert s_live is not None
+        assert session_api.of_session_set_stack_paths(s_live, c_paths, len(frame_paths)) == OF_STATUS_OK
+        assert session_api.of_session_start_render(s_live, ctypes.byref(heavy_opts)) == OF_STATUS_OK
+        time.sleep(0.005)
+        session_api.of_session_destroy(s_live)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_session_viewport_and_wipe_parity_with_python_canvas_engine(
+    session_api: ctypes.CDLL,
+    tmp_path: Path,
+    dtype: Any,
+):
+    """Session viewport and wipe BGRA rendering match core/canvas_engine.py bit-for-bit."""
+    frames = _make_synthetic_focus_stack(num_frames=4, height=192, width=256, dtype=np.dtype(dtype))
+    frame_paths: list[Path] = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"vp_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        frame_paths.append(p)
+    c_paths, _keep = _make_c_paths(frame_paths)
+
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        assert session_api.of_session_set_stack_paths(sess, c_paths, len(frame_paths)) == OF_STATUS_OK
+        opts = OfFuseOptions()
+        assert session_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = OF_METHOD_C
+        opts.align_mode = OF_ALIGN_NONE
+        opts.num_threads = 2
+
+        assert session_api.of_session_start_render(sess, ctypes.byref(opts)) == OF_STATUS_OK
+        rstate = OfSessionRenderState()
+        assert session_api.of_session_wait_render(sess, -1, ctypes.byref(rstate)) == OF_STATUS_OK
+        assert rstate.state == OF_SESSION_STATE_COMPLETED
+
+        out_tif = tmp_path / f"vp_out_{dtype.__name__}.tif"
+        assert session_api.of_session_export_output_tiff(sess, os.fsencode(str(out_tif))) == OF_STATUS_OK
+        out_rgb = tifffile.imread(out_tif)
+
+        py_out_pyr = PyDisplayPyramid(out_rgb, pixel_format="rgb", min_dim=256)
+        ref_idx = 2
+        py_ref_pyr = PyDisplayPyramid(frames[ref_idx], pixel_format="rgb", min_dim=256)
+
+        vw, vh = 160, 120
+        c_buf = np.empty((vh, vw, 4), dtype=np.uint8)
+        py_buf = np.empty((vh, vw, 4), dtype=np.uint8)
+
+        for zoom, interp_c, interp_py in (
+            (0.45, OF_INTERP_AUTO, "auto"),
+            (1.0, OF_INTERP_BILINEAR, "bilinear"),
+            (2.5, OF_INTERP_NEAREST, "nearest"),
+        ):
+            vp = OfViewportSpec(
+                struct_size=ctypes.sizeof(OfViewportSpec),
+                interp=interp_c,
+                src_x=17.5,
+                src_y=11.25,
+                zoom=zoom,
+                bg_color=OfBgraColor(24, 28, 32, 255),
+                reserved=0,
+            )
+            st = session_api.of_session_render_output_viewport_bgra(
+                sess, c_buf.ctypes.data, vw, vh, 0, ctypes.byref(vp), 2
+            )
+            assert st == OF_STATUS_OK, session_api.of_last_error_message().decode("utf-8")
+            py_render_viewport_bgra(
+                py_out_pyr, py_buf,
+                src_x=17.5, src_y=11.25, zoom=zoom, interp=interp_py, bg_bgra=(24, 28, 32, 255),
+            )
+            tol = 0 if (py_out_pyr.is_native or interp_py == "nearest") else 1
+            diff = np.abs(c_buf.astype(np.int16) - py_buf.astype(np.int16))
+            assert int(diff.max()) <= tol
+
+            for orient_c, orient_py, peek_c, peek_py, div_t in (
+                (OF_WIPE_VERTICAL, "vertical", OF_WIPE_PEEK_NONE, "none", 2),
+                (OF_WIPE_HORIZONTAL, "horizontal", OF_WIPE_PEEK_NONE, "none", 0),
+                (OF_WIPE_VERTICAL, "vertical", OF_WIPE_PEEK_SHOW_A, "a", 0),
+                (OF_WIPE_VERTICAL, "vertical", OF_WIPE_PEEK_SHOW_B, "b", 0),
+            ):
+                wipe = OfWipeSpec(
+                    struct_size=ctypes.sizeof(OfWipeSpec),
+                    orientation=orient_c,
+                    peek=peek_c,
+                    divider_thickness=div_t,
+                    split_pos=0.42,
+                    divider_color=OfBgraColor(240, 240, 240, 255),
+                    reserved=0,
+                )
+                st_w = session_api.of_session_render_wipe_viewport_bgra(
+                    sess, ref_idx, c_buf.ctypes.data, vw, vh, 0,
+                    ctypes.byref(vp), ctypes.byref(wipe), 2,
+                )
+                assert st_w == OF_STATUS_OK, session_api.of_last_error_message().decode("utf-8")
+                py_render_wipe_viewport_bgra(
+                    py_ref_pyr, py_out_pyr, py_buf,
+                    src_x=17.5, src_y=11.25, zoom=zoom,
+                    split_pos=0.42, orientation=orient_py, peek=peek_py,
+                    divider_thickness=div_t, divider_bgra=(240, 240, 240, 255),
+                    interp=interp_py, bg_bgra=(24, 28, 32, 255),
+                )
+                wdiff = np.abs(c_buf.astype(np.int16) - py_buf.astype(np.int16))
+                assert int(wdiff.max()) <= tol
+    finally:
+        session_api.of_session_destroy(sess)
+
+
+def test_session_error_handling_and_gpu_discovery_abi(
+    session_api: ctypes.CDLL,
+    session_c_shared_lib: Path,
+    tmp_path: Path,
+):
+    """Verify session null-safety, invalid arg errors, GPU discovery C ABI, and nm -D audit."""
+    # Null safety
+    session_api.of_session_destroy(None)
+    session_api.of_session_cancel_render(None)
+    assert session_api.of_session_frame_count(None) == 0
+
+    info = OfTiffInfo()
+    rstate = OfSessionRenderState()
+    assert session_api.of_session_set_stack_paths(None, None, 0) == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_frame_info(None, 0, ctypes.byref(info)) == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_start_render(None, None) == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_get_render_state(None, ctypes.byref(rstate)) == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_wait_render(None, 0, ctypes.byref(rstate)) == OF_STATUS_INVALID_ARG
+    assert session_api.of_session_export_output_tiff(None, b"out.tif") == OF_STATUS_INVALID_ARG
+
+    sess = session_api.of_session_create()
+    assert sess is not None
+    try:
+        # Start render on empty stack -> INVALID_ARG
+        assert session_api.of_session_start_render(sess, None) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_frame_info(sess, 0, ctypes.byref(info)) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_stack_paths(sess, None, 2) == OF_STATUS_INVALID_ARG
+        assert session_api.of_session_set_stack_paths(sess, None, -1) == OF_STATUS_INVALID_ARG
+
+        # Corrupt / unsupported TIFFs rejected cleanly without mutating session
+        corrupt = tmp_path / "bad.tif"
+        corrupt.write_bytes(b"not a tiff")
+        gray = tmp_path / "gray.tif"
+        tifffile.imwrite(gray, np.zeros((32, 32), dtype=np.uint8), photometric="minisblack")
+
+        c_bad, _k1 = _make_c_paths([corrupt])
+        assert session_api.of_session_set_stack_paths(sess, c_bad, 1) == OF_STATUS_IO_ERROR
+        c_gray, _k2 = _make_c_paths([gray])
+        assert session_api.of_session_set_stack_paths(sess, c_gray, 1) == OF_STATUS_UNSUPPORTED
+        assert session_api.of_session_frame_count(sess) == 0
+    finally:
+        session_api.of_session_destroy(sess)
+
+    # GPU C ABI checks
+    avail = session_api.of_gpu_opencl_available()
+    count = session_api.of_gpu_device_count()
+    assert avail in (0, 1)
+    assert (avail == 1) == (count > 0)
+    assert session_api.of_gpu_get_device_info(0, None) == OF_STATUS_INVALID_ARG
+    dev = OfGpuDeviceInfo()
+    assert session_api.of_gpu_get_device_info(count + 1, ctypes.byref(dev)) == OF_STATUS_INVALID_ARG
+    for idx in range(count):
+        assert session_api.of_gpu_get_device_info(idx, ctypes.byref(dev)) == OF_STATUS_OK
+        assert dev.struct_size == ctypes.sizeof(OfGpuDeviceInfo)
+        assert dev.has_fp64 in (0, 1)
+        assert dev.is_gpu in (0, 1)
+        assert dev.unified_memory in (0, 1)
+
+    # Exact exported C symbols + zero mangled C++ (_Z*) symbols on Linux
+    if sys.platform.startswith("linux") and shutil.which("nm"):
+        nm = subprocess.run(
+            ["nm", "-D", "--defined-only", str(session_c_shared_lib)],
+            capture_output=True, text=True, check=True,
+        )
+        exported: set[str] = set()
+        for line in nm.stdout.splitlines():
+            parts = line.split()
+            if len(parts) >= 3:
+                sym_type, sym_name = parts[-2], parts[-1].split("@", 1)[0]
+                if sym_type in ("T", "W"):
+                    exported.add(sym_name)
+                assert not sym_name.startswith("_Z"), f"leaked C++ symbol: {line}"
+        assert exported == EXPECTED_EXPORTED_SYMBOLS
+        assert len(exported) == 39
