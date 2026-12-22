@@ -1,4 +1,5 @@
 #include "async_pipeline.hpp"
+#include "native_ecc_align.hpp"
 #include "native_tiff_io.hpp"
 #include "openfocus_a_weber.hpp"
 #include "openfocus_ab.hpp"
@@ -16,6 +17,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -270,6 +272,9 @@ void fuse_openfocus_b_tiff_ring(
     int itemsize,
     int64_t height,
     int64_t width,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
     int radius,
     double user_smoothing,
     int feather,
@@ -280,6 +285,15 @@ void fuse_openfocus_b_tiff_ring(
     const size_t count = specs.size();
     if (count < 2u || count > 65536u) {
         throw std::invalid_argument("OpenFocus B requires between 2 and 65536 frames");
+    }
+    bool any_non_identity = false;
+    if (minv != nullptr) {
+        for (size_t i = 0u; i < count; ++i) {
+            if (!openfocus::is_identity_warp(minv + i * 9u, height, width, height, width)) {
+                any_non_identity = true;
+                break;
+            }
+        }
     }
     const int64_t hh = std::max<int64_t>(1, height / 2);
     const int64_t hw = std::max<int64_t>(1, width / 2);
@@ -344,10 +358,22 @@ void fuse_openfocus_b_tiff_ring(
         std::vector<uint16_t> half_buf(half_elems, 0u);
         std::vector<uint16_t> detail_buf(half_elems, 0u);
         openfocus::FrameRingBuffer ring(conf.num_slots, frame_bytes, count);
+        std::unique_ptr<openfocus::WorkerScratchBuffers> scratch;
+        if (any_non_identity) {
+            scratch = std::make_unique<openfocus::WorkerScratchBuffers>(
+                static_cast<size_t>(std::max(1, conf.producer_workers)), frame_bytes);
+        }
 
-        const auto produce_depth = [&](size_t frame, uint8_t* slot, size_t bytes, int) {
-            openfocus::read_rgb_tiff_into(
-                specs[frame], slot, bytes, itemsize, height, width, conf.warp_threads, true);
+        const auto produce_depth = [&](size_t frame, uint8_t* slot, size_t bytes, int worker) {
+            if (!any_non_identity) {
+                openfocus::read_rgb_tiff_into(
+                    specs[frame], slot, bytes, itemsize, height, width, conf.warp_threads, true);
+            } else {
+                openfocus::produce_tiff_frame_into_slot(
+                    specs.data(), frame, slot, scratch->data(static_cast<size_t>(worker)),
+                    itemsize, height, width, height, width,
+                    minv + frame * 9u, gains + frame * 3u, wtab, true, conf.warp_threads);
+            }
         };
         const auto consume_depth = [&](size_t frame, const uint8_t* slot, size_t) {
             const bool first = (frame == 0u);
@@ -521,13 +547,27 @@ void fuse_openfocus_b_tiff_ring(
         const RingPlan merge_conf = choose_ring_concurrency(
             n_threads, active_frames.size(), frame_bytes);
         openfocus::FrameRingBuffer ring(merge_conf.num_slots, frame_bytes, active_frames.size());
+        std::unique_ptr<openfocus::WorkerScratchBuffers> scratch;
+        if (any_non_identity) {
+            scratch = std::make_unique<openfocus::WorkerScratchBuffers>(
+                static_cast<size_t>(std::max(1, merge_conf.producer_workers)), frame_bytes);
+        }
         std::vector<uint8_t> frame_tiles(
             use_tiles ? static_cast<size_t>(n_bands * n_cols) : 0u, 0u);
 
-        const auto produce_merge = [&](size_t pos, uint8_t* slot, size_t bytes, int) {
-            openfocus::read_rgb_tiff_into(
-                specs[active_frames[pos]], slot, bytes, itemsize, height, width,
-                merge_conf.warp_threads, true);
+        const auto produce_merge = [&](size_t pos, uint8_t* slot, size_t bytes, int worker) {
+            const size_t frame_idx = active_frames[pos];
+            if (!any_non_identity) {
+                openfocus::read_rgb_tiff_into(
+                    specs[frame_idx], slot, bytes, itemsize, height, width,
+                    merge_conf.warp_threads, true);
+            } else {
+                openfocus::produce_tiff_frame_into_slot(
+                    specs.data(), frame_idx, slot, scratch->data(static_cast<size_t>(worker)),
+                    itemsize, height, width, height, width,
+                    minv + frame_idx * 9u, gains + frame_idx * 3u, wtab, true,
+                    merge_conf.warp_threads);
+            }
         };
         const auto consume_merge = [&](size_t pos, const uint8_t* slot, size_t) {
             const size_t frame_idx = active_frames[pos];
@@ -575,6 +615,7 @@ void print_help() {
         << "Fuse options:\n"
         << "  -m, --method <a|b|c>   Fusion method: a (OpenFocus A), b (OpenFocus B), c (OpenFocus C)\n"
         << "                         (default: b)\n"
+        << "      --align <none|ecc> Pre-fusion alignment mode: none or ecc (default: none)\n"
         << "  -o, --output <path>    Output RGB TIFF file path (required; written atomically)\n"
         << "  -r, --radius <N>       Focus radius for methods a/b (1..50, default: 8)\n"
         << "  -s, --smoothing <N>    Smoothing level for methods a/b/c (default: 4.0)\n"
@@ -695,6 +736,7 @@ int run_info(const std::vector<std::string>& args) {
 
 int run_fuse(const std::vector<std::string>& args) {
     std::string method = "b";
+    std::string align_mode = "none";
     std::string output_path;
     int radius = 8;
     double smoothing = 4.0;
@@ -725,6 +767,10 @@ int run_fuse(const std::vector<std::string>& args) {
             }
             if (!end_of_opts && (arg == "-m" || arg == "--method")) {
                 method = to_lower_ascii(require_value(i, arg));
+                continue;
+            }
+            if (!end_of_opts && arg == "--align") {
+                align_mode = to_lower_ascii(require_value(i, arg));
                 continue;
             }
             if (!end_of_opts && (arg == "-o" || arg == "--output")) {
@@ -784,6 +830,10 @@ int run_fuse(const std::vector<std::string>& args) {
         std::cerr << "error: invalid --method '" << method << "' (expected a, b, or c)\n";
         return kExitUsage;
     }
+    if (align_mode != "none" && align_mode != "ecc") {
+        std::cerr << "error: invalid --align '" << align_mode << "' (expected none or ecc)\n";
+        return kExitUsage;
+    }
     if (output_path.empty()) {
         std::cerr << "error: --output <out.tif> is required\n";
         return kExitUsage;
@@ -841,18 +891,28 @@ int run_fuse(const std::vector<std::string>& args) {
     const size_t rgb_elems = static_cast<size_t>(h) * static_cast<size_t>(w) * 3u;
     const size_t frame_bytes = rgb_elems * static_cast<size_t>(itemsize);
 
+    std::vector<double> minv(specs.size() * 9u, 0.0);
+    for (size_t i = 0; i < specs.size(); ++i) {
+        minv[i * 9u + 0u] = 1.0;
+        minv[i * 9u + 4u] = 1.0;
+        minv[i * 9u + 8u] = 1.0;
+    }
+    std::vector<float> gains(specs.size() * 3u, 1.0f);
+    const float dummy_wtab[1] = {0.0f};
+    const void* wtab = dummy_wtab;
+
+    if (align_mode == "ecc") {
+        auto align_res = openfocus::native_align::solve_tiff_stack_ecc(
+            specs, itemsize, h, w, n_threads);
+        minv = std::move(align_res.minv);
+        wtab = openfocus::native_align::lanczos4_weight_table(itemsize);
+    }
+    const Clock::time_point t_align_end = Clock::now();
+
     std::vector<uint8_t> out_u8;
     std::vector<uint16_t> out_u16;
 
     if (method == "a" || method == "c") {
-        std::vector<double> minv(specs.size() * 9u, 0.0);
-        for (size_t i = 0; i < specs.size(); ++i) {
-            minv[i * 9u + 0u] = 1.0;
-            minv[i * 9u + 4u] = 1.0;
-            minv[i * 9u + 8u] = 1.0;
-        }
-        std::vector<float> gains(specs.size() * 3u, 1.0f);
-        const float dummy_wtab[1] = {0.0f};
         const RingPlan conf = choose_ring_concurrency(n_threads, specs.size(), frame_bytes);
 
         std::vector<float> out_f32;
@@ -868,7 +928,7 @@ int run_fuse(const std::vector<std::string>& args) {
         if (method == "a") {
             const auto summary = openfocus::of_fuse_openfocus_a_tiff_ring_cpp(
                 specs.data(), itemsize, specs.size(), h, w,
-                minv.data(), gains.data(), dummy_wtab, out_ptr, h, w,
+                minv.data(), gains.data(), wtab, out_ptr, h, w,
                 radius, smoothing, conf.num_slots, conf.producer_workers,
                 conf.fuse_threads, true, -1, conf.warp_threads);
             if (summary.cancelled || !summary.order_ok || !summary.checksum_ok
@@ -878,7 +938,7 @@ int run_fuse(const std::vector<std::string>& args) {
         } else {
             const auto summary = openfocus::of_fuse_openfocus_c_tiff_ring_cpp(
                 specs.data(), itemsize, specs.size(), h, w,
-                minv.data(), gains.data(), dummy_wtab, out_ptr, nullptr, h, w,
+                minv.data(), gains.data(), wtab, out_ptr, nullptr, h, w,
                 smoothing * 0.6, conf.num_slots, conf.producer_workers,
                 conf.fuse_threads, true, -1, -1, -1, -1, conf.warp_threads);
             if (summary.cancelled || !summary.order_ok || !summary.checksum_ok
@@ -895,7 +955,8 @@ int run_fuse(const std::vector<std::string>& args) {
         }
     } else {
         fuse_openfocus_b_tiff_ring(
-            specs, itemsize, h, w, radius, smoothing, feather, n_threads, out_u8, out_u16);
+            specs, itemsize, h, w, minv.data(), gains.data(), wtab,
+            radius, smoothing, feather, n_threads, out_u8, out_u16);
     }
     const Clock::time_point t_fuse_end = Clock::now();
 
@@ -907,7 +968,8 @@ int run_fuse(const std::vector<std::string>& args) {
     const Clock::time_point t_write_end = Clock::now();
 
     const double inspect_ms = elapsed_ms(t_total_start, t_inspect_end);
-    const double fuse_ms = elapsed_ms(t_inspect_end, t_fuse_end);
+    const double align_ms = elapsed_ms(t_inspect_end, t_align_end);
+    const double fuse_ms = elapsed_ms(t_align_end, t_fuse_end);
     const double write_ms = elapsed_ms(t_fuse_end, t_write_end);
     const double total_ms = elapsed_ms(t_total_start, t_write_end);
     const double megapixels_total = (static_cast<double>(width) * static_cast<double>(height)
@@ -925,6 +987,7 @@ int run_fuse(const std::vector<std::string>& args) {
                   << "\"status\":\"ok\","
                   << "\"version\":\"" << json_escape(OPENFOCUS_NATIVE_VERSION) << "\","
                   << "\"method\":\"openfocus_" << method << "\","
+                  << "\"align\":\"" << align_mode << "\","
                   << "\"frames\":" << specs.size() << ","
                   << "\"width\":" << width << ","
                   << "\"height\":" << height << ","
@@ -939,6 +1002,7 @@ int run_fuse(const std::vector<std::string>& args) {
         if (benchmark) {
             std::cout << ",\"benchmark\":{"
                       << "\"inspect_ms\":" << inspect_ms << ","
+                      << "\"align_ms\":" << align_ms << ","
                       << "\"fuse_ms\":" << fuse_ms << ","
                       << "\"write_ms\":" << write_ms << ","
                       << "\"total_ms\":" << total_ms << ","
@@ -950,11 +1014,13 @@ int run_fuse(const std::vector<std::string>& args) {
     } else {
         std::cout << "fused " << specs.size() << " frames (" << width << "x" << height
                   << ", " << bps << "-bit RGB) via openfocus_" << method
-                  << " [" << simd_name << ", " << n_threads << " threads] -> "
+                  << " [align=" << align_mode << ", " << simd_name << ", "
+                  << n_threads << " threads] -> "
                   << output_path << "\n";
         if (benchmark) {
             std::cout << std::fixed << std::setprecision(2)
-                      << "benchmark: inspect=" << inspect_ms << " ms, fuse=" << fuse_ms
+                      << "benchmark: inspect=" << inspect_ms << " ms, align=" << align_ms
+                      << " ms, fuse=" << fuse_ms
                       << " ms (" << mp_per_sec << " MP/s), write=" << write_ms
                       << " ms, total=" << total_ms << " ms, peak_rss="
                       << (static_cast<double>(rss_bytes) / (1024.0 * 1024.0)) << " MiB\n";

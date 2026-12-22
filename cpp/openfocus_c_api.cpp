@@ -1,6 +1,8 @@
 #include "openfocus_c_api.h"
+#include "openfocus_c_api_internal.hpp"
 
 #include "async_pipeline.hpp"
+#include "native_ecc_align.hpp"
 #include "native_tiff_io.hpp"
 #include "openfocus_a_weber.hpp"
 #include "openfocus_ab.hpp"
@@ -12,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -35,7 +38,8 @@ struct of_cancel_token_t {
     std::atomic<bool> cancelled{false};
 };
 
-namespace {
+namespace openfocus {
+namespace c_api_detail {
 
 constexpr size_t kErrorBufferSize = 1024u;
 
@@ -71,20 +75,48 @@ void set_last_error(const std::string& text) noexcept {
     set_last_error(text.c_str());
 }
 
-struct CancelledError : std::runtime_error {
-    explicit CancelledError(const char* msg = "operation cancelled")
-        : std::runtime_error(msg) {}
-};
+of_status_t translate_current_exception(bool runtime_is_io) noexcept {
+    try {
+        throw;
+    } catch (const CancelledError& exc) {
+        set_last_error(exc.what());
+        return OF_STATUS_CANCELLED;
+    } catch (const UnsupportedError& exc) {
+        set_last_error(exc.what());
+        return OF_STATUS_UNSUPPORTED;
+    } catch (const IoError& exc) {
+        set_last_error(exc.what());
+        return OF_STATUS_IO_ERROR;
+    } catch (const std::invalid_argument& exc) {
+        set_last_error(exc.what());
+        return OF_STATUS_INVALID_ARG;
+    } catch (const std::bad_alloc&) {
+        set_last_error("out of memory");
+        return OF_STATUS_OUT_OF_MEMORY;
+    } catch (const std::runtime_error& exc) {
+        set_last_error(exc.what());
+        return runtime_is_io ? OF_STATUS_IO_ERROR : OF_STATUS_INTERNAL;
+    } catch (const std::exception& exc) {
+        set_last_error(exc.what());
+        return OF_STATUS_INTERNAL;
+    } catch (...) {
+        set_last_error("unexpected native failure");
+        return OF_STATUS_INTERNAL;
+    }
+}
 
-struct UnsupportedError : std::runtime_error {
-    explicit UnsupportedError(const std::string& msg)
-        : std::runtime_error(msg) {}
-};
+}  // namespace c_api_detail
+}  // namespace openfocus
 
-struct IoError : std::runtime_error {
-    explicit IoError(const std::string& msg)
-        : std::runtime_error(msg) {}
-};
+namespace {
+
+using openfocus::c_api_detail::CancelledError;
+using openfocus::c_api_detail::IoError;
+using openfocus::c_api_detail::ThreadErrorState;
+using openfocus::c_api_detail::UnsupportedError;
+using openfocus::c_api_detail::clear_last_error;
+using openfocus::c_api_detail::set_last_error;
+using openfocus::c_api_detail::translate_current_exception;
 
 bool token_is_cancelled(const of_cancel_token_t* token) noexcept {
     return token != nullptr && token->cancelled.load(std::memory_order_acquire);
@@ -219,6 +251,9 @@ void fuse_openfocus_b_tiff_ring(
     int itemsize,
     int64_t height,
     int64_t width,
+    const double* minv,
+    const float* gains,
+    const void* wtab,
     int radius,
     double user_smoothing,
     int feather,
@@ -234,6 +269,16 @@ void fuse_openfocus_b_tiff_ring(
     }
     if (token_is_cancelled(cancel)) {
         throw CancelledError();
+    }
+
+    bool any_non_identity = false;
+    if (minv != nullptr) {
+        for (size_t i = 0u; i < count; ++i) {
+            if (!openfocus::is_identity_warp(minv + i * 9u, height, width, height, width)) {
+                any_non_identity = true;
+                break;
+            }
+        }
     }
 
     const int64_t hh = std::max<int64_t>(1, height / 2);
@@ -299,10 +344,22 @@ void fuse_openfocus_b_tiff_ring(
         std::vector<uint16_t> half_buf(half_elems, 0u);
         std::vector<uint16_t> detail_buf(half_elems, 0u);
         openfocus::FrameRingBuffer ring(conf.num_slots, frame_bytes, count);
+        std::unique_ptr<openfocus::WorkerScratchBuffers> scratch;
+        if (any_non_identity) {
+            scratch = std::make_unique<openfocus::WorkerScratchBuffers>(
+                static_cast<size_t>(std::max(1, conf.producer_workers)), frame_bytes);
+        }
 
-        const auto produce_depth = [&](size_t frame, uint8_t* slot, size_t bytes, int) {
-            openfocus::read_rgb_tiff_into(
-                specs[frame], slot, bytes, itemsize, height, width, conf.warp_threads, true);
+        const auto produce_depth = [&](size_t frame, uint8_t* slot, size_t bytes, int worker) {
+            if (!any_non_identity) {
+                openfocus::read_rgb_tiff_into(
+                    specs[frame], slot, bytes, itemsize, height, width, conf.warp_threads, true);
+            } else {
+                openfocus::produce_tiff_frame_into_slot(
+                    specs.data(), frame, slot, scratch->data(static_cast<size_t>(worker)),
+                    itemsize, height, width, height, width,
+                    minv + frame * 9u, gains + frame * 3u, wtab, true, conf.warp_threads);
+            }
         };
         const auto consume_depth = [&](size_t frame, const uint8_t* slot, size_t) {
             const bool first = (frame == 0u);
@@ -508,13 +565,27 @@ void fuse_openfocus_b_tiff_ring(
         const RingPlan merge_conf = choose_ring_concurrency(
             n_threads, active_frames.size(), frame_bytes);
         openfocus::FrameRingBuffer ring(merge_conf.num_slots, frame_bytes, active_frames.size());
+        std::unique_ptr<openfocus::WorkerScratchBuffers> scratch;
+        if (any_non_identity) {
+            scratch = std::make_unique<openfocus::WorkerScratchBuffers>(
+                static_cast<size_t>(std::max(1, merge_conf.producer_workers)), frame_bytes);
+        }
         std::vector<uint8_t> frame_tiles(
             use_tiles ? static_cast<size_t>(n_bands * n_cols) : 0u, 0u);
 
-        const auto produce_merge = [&](size_t pos, uint8_t* slot, size_t bytes, int) {
-            openfocus::read_rgb_tiff_into(
-                specs[active_frames[pos]], slot, bytes, itemsize, height, width,
-                merge_conf.warp_threads, true);
+        const auto produce_merge = [&](size_t pos, uint8_t* slot, size_t bytes, int worker) {
+            const size_t frame_idx = active_frames[pos];
+            if (!any_non_identity) {
+                openfocus::read_rgb_tiff_into(
+                    specs[frame_idx], slot, bytes, itemsize, height, width,
+                    merge_conf.warp_threads, true);
+            } else {
+                openfocus::produce_tiff_frame_into_slot(
+                    specs.data(), frame_idx, slot, scratch->data(static_cast<size_t>(worker)),
+                    itemsize, height, width, height, width,
+                    minv + frame_idx * 9u, gains + frame_idx * 3u, wtab, true,
+                    merge_conf.warp_threads);
+            }
         };
         const auto consume_merge = [&](size_t pos, const uint8_t* slot, size_t) {
             const size_t frame_idx = active_frames[pos];
@@ -552,36 +623,6 @@ void fuse_openfocus_b_tiff_ring(
         const openfocus::ArrayView out_view = make_3d_view(out_bytes, height, width, 1, false, false);
         openfocus::of_output_codes_parallel_cpp(
             acc_view, out_view, true, false, static_cast<float>(255.0 / 65535.0), n_threads);
-    }
-}
-
-of_status_t translate_current_exception(bool runtime_is_io) noexcept {
-    try {
-        throw;
-    } catch (const CancelledError& exc) {
-        set_last_error(exc.what());
-        return OF_STATUS_CANCELLED;
-    } catch (const UnsupportedError& exc) {
-        set_last_error(exc.what());
-        return OF_STATUS_UNSUPPORTED;
-    } catch (const IoError& exc) {
-        set_last_error(exc.what());
-        return OF_STATUS_IO_ERROR;
-    } catch (const std::invalid_argument& exc) {
-        set_last_error(exc.what());
-        return OF_STATUS_INVALID_ARG;
-    } catch (const std::bad_alloc&) {
-        set_last_error("out of memory");
-        return OF_STATUS_OUT_OF_MEMORY;
-    } catch (const std::runtime_error& exc) {
-        set_last_error(exc.what());
-        return runtime_is_io ? OF_STATUS_IO_ERROR : OF_STATUS_INTERNAL;
-    } catch (const std::exception& exc) {
-        set_last_error(exc.what());
-        return OF_STATUS_INTERNAL;
-    } catch (...) {
-        set_last_error("unexpected native failure");
-        return OF_STATUS_INTERNAL;
     }
 }
 
@@ -778,6 +819,8 @@ OF_API of_status_t of_fuse_options_init_defaults(of_fuse_options_t* opts) {
     opts->smoothing = 4.0;
     opts->num_threads = 0;
     opts->flags = 0u;
+    opts->align_mode = OF_ALIGN_NONE;
+    opts->reserved_v11 = 0u;
     return OF_STATUS_OK;
 }
 
@@ -806,16 +849,26 @@ OF_API of_status_t of_fuse_tiff_stack(
         return OF_STATUS_INVALID_ARG;
     }
 
+    constexpr uint32_t kFuseOptionsV10Size =
+        static_cast<uint32_t>(offsetof(of_fuse_options_t, align_mode));
+    constexpr uint32_t kFuseOptionsV11Size =
+        static_cast<uint32_t>(sizeof(of_fuse_options_t));
+
     of_fuse_options_t effective{};
-    if (opts == nullptr) {
-        of_fuse_options_init_defaults(&effective);
-    } else {
-        if (opts->struct_size != static_cast<uint32_t>(sizeof(of_fuse_options_t))) {
+    of_fuse_options_init_defaults(&effective);
+    if (opts != nullptr) {
+        if (opts->struct_size == kFuseOptionsV10Size) {
+            std::memcpy(&effective, opts, kFuseOptionsV10Size);
+            effective.struct_size = kFuseOptionsV11Size;
+            effective.align_mode = OF_ALIGN_NONE;
+            effective.reserved_v11 = 0u;
+        } else if (opts->struct_size == kFuseOptionsV11Size) {
+            effective = *opts;
+        } else {
             set_last_error(
                 "of_fuse_tiff_stack: invalid opts->struct_size; call of_fuse_options_init_defaults()");
             return OF_STATUS_INVALID_ARG;
         }
-        effective = *opts;
     }
 
     if (effective.method != OF_METHOD_A
@@ -840,9 +893,13 @@ OF_API of_status_t of_fuse_tiff_stack(
         set_last_error("of_fuse_tiff_stack: num_threads must be >= 0");
         return OF_STATUS_INVALID_ARG;
     }
-    if (effective.flags != 0u) {
+    if (effective.flags != 0u || effective.reserved_v11 != 0u) {
         set_last_error("of_fuse_tiff_stack: unsupported non-zero options flags");
         return OF_STATUS_UNSUPPORTED;
+    }
+    if (effective.align_mode != OF_ALIGN_NONE && effective.align_mode != OF_ALIGN_ECC) {
+        set_last_error("of_fuse_tiff_stack: invalid align_mode (expected OF_ALIGN_NONE or OF_ALIGN_ECC)");
+        return OF_STATUS_INVALID_ARG;
     }
 
     for (int i = 0; i < num_frames; ++i) {
@@ -921,6 +978,30 @@ OF_API of_status_t of_fuse_tiff_stack(
         const size_t frame_bytes = static_cast<size_t>(frame_bytes64);
         const int n_threads = resolve_threads(effective.num_threads);
 
+        std::vector<double> minv(count * 9u, 0.0);
+        for (size_t i = 0; i < count; ++i) {
+            minv[i * 9u + 0u] = 1.0;
+            minv[i * 9u + 4u] = 1.0;
+            minv[i * 9u + 8u] = 1.0;
+        }
+        std::vector<float> gains(count * 3u, 1.0f);
+        const float dummy_wtab[1] = {0.0f};
+        const void* wtab = dummy_wtab;
+
+        if (effective.align_mode == OF_ALIGN_ECC) {
+            const auto align_cancel = [&]() { return token_is_cancelled(cancel); };
+            const auto align_progress = [&](int cur, int tot) {
+                emit_progress(progress, cur, tot, "align", user_data);
+            };
+            auto align_res = openfocus::native_align::solve_tiff_stack_ecc(
+                specs, itemsize, h, w, n_threads, align_cancel, align_progress);
+            if (align_res.cancelled || token_is_cancelled(cancel)) {
+                throw CancelledError();
+            }
+            minv = std::move(align_res.minv);
+            wtab = openfocus::native_align::lanczos4_weight_table(itemsize);
+        }
+
         std::unique_ptr<uint8_t[]> pixel_storage(new uint8_t[frame_bytes]);
         std::unique_ptr<of_image_buffer_t> result(new of_image_buffer_t{});
         result->width = width;
@@ -931,14 +1012,6 @@ OF_API of_status_t of_fuse_tiff_stack(
         result->data = nullptr;
 
         if (effective.method == OF_METHOD_A || effective.method == OF_METHOD_C) {
-            std::vector<double> minv(count * 9u, 0.0);
-            for (size_t i = 0; i < count; ++i) {
-                minv[i * 9u + 0u] = 1.0;
-                minv[i * 9u + 4u] = 1.0;
-                minv[i * 9u + 8u] = 1.0;
-            }
-            std::vector<float> gains(count * 3u, 1.0f);
-            const float dummy_wtab[1] = {0.0f};
             const RingPlan conf = choose_ring_concurrency(n_threads, count, frame_bytes);
 
             std::vector<float> out_f32;
@@ -959,7 +1032,7 @@ OF_API of_status_t of_fuse_tiff_stack(
             if (effective.method == OF_METHOD_A) {
                 const auto summary = openfocus::of_fuse_openfocus_a_tiff_ring_cpp(
                     specs.data(), itemsize, count, h, w,
-                    minv.data(), gains.data(), dummy_wtab, out_ptr, h, w,
+                    minv.data(), gains.data(), wtab, out_ptr, h, w,
                     effective.radius, effective.smoothing,
                     conf.num_slots, conf.producer_workers, conf.fuse_threads,
                     true, -1, conf.warp_threads, on_frame);
@@ -972,7 +1045,7 @@ OF_API of_status_t of_fuse_tiff_stack(
             } else {
                 const auto summary = openfocus::of_fuse_openfocus_c_tiff_ring_cpp(
                     specs.data(), itemsize, count, h, w,
-                    minv.data(), gains.data(), dummy_wtab, out_ptr, nullptr, h, w,
+                    minv.data(), gains.data(), wtab, out_ptr, nullptr, h, w,
                     effective.smoothing * 0.6,
                     conf.num_slots, conf.producer_workers, conf.fuse_threads,
                     true, -1, -1, -1, -1, conf.warp_threads, on_frame);
@@ -995,7 +1068,7 @@ OF_API of_status_t of_fuse_tiff_stack(
             }
         } else {
             fuse_openfocus_b_tiff_ring(
-                specs, itemsize, h, w,
+                specs, itemsize, h, w, minv.data(), gains.data(), wtab,
                 effective.radius, effective.smoothing, effective.feather,
                 n_threads, cancel, progress, user_data, pixel_storage.get());
         }

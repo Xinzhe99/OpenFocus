@@ -13,7 +13,7 @@
 #include <stdint.h>
 
 #define OF_C_API_VERSION_MAJOR 1
-#define OF_C_API_VERSION_MINOR 0
+#define OF_C_API_VERSION_MINOR 1
 #define OF_C_API_VERSION_PATCH 0
 
 #if defined(_WIN32) || defined(__CYGWIN__)
@@ -96,7 +96,7 @@ OF_API void of_cancel_token_destroy(of_cancel_token_t* token);
 /*
  * Invoked synchronously on the calling thread during streaming operations.
  * current_frame is 1-based (1..total_frames). stage is a short ASCII label
- * such as "inspect", "fuse", "depth", "depth_post", or "merge".
+ * such as "inspect", "align", "fuse", "depth", "depth_post", or "merge".
  */
 typedef void (*of_progress_fn)(
     int current_frame,
@@ -180,6 +180,11 @@ typedef enum of_fuse_method_t {
     OF_METHOD_C = 2
 } of_fuse_method_t;
 
+typedef enum of_align_mode_t {
+    OF_ALIGN_NONE = 0,
+    OF_ALIGN_ECC = 1
+} of_align_mode_t;
+
 typedef struct of_fuse_options_t {
     uint32_t struct_size;
     int32_t method;       /* of_fuse_method_t (default: OF_METHOD_B) */
@@ -188,6 +193,9 @@ typedef struct of_fuse_options_t {
     double smoothing;     /* Smoothing level for A/B/C: 0.0..34.0 (default: 4.0) */
     int32_t num_threads;  /* Worker thread cap: 0 = automatic (default: 0) */
     uint32_t flags;       /* Reserved for future ABI extensions (must be 0) */
+    /* Added in C ABI 1.1.0 (guarded by struct_size for 1.0.0 binary compatibility): */
+    int32_t align_mode;   /* of_align_mode_t (default: OF_ALIGN_NONE) */
+    uint32_t reserved_v11;/* Reserved padding for 8-byte alignment (must be 0) */
 } of_fuse_options_t;
 
 /* Initializes *opts with ABI struct_size and default fusion parameters. */
@@ -195,7 +203,8 @@ OF_API of_status_t of_fuse_options_init_defaults(of_fuse_options_t* opts);
 
 /*
  * Fuses a stack of 2..65536 streamable RGB 8-bit or 16-bit TIFF frames using
- * openfocus_core's bounded-memory streaming pipeline.
+ * openfocus_core's bounded-memory streaming pipeline (optionally preceded by
+ * pure-C++17 ECC alignment when opts->align_mode == OF_ALIGN_ECC).
  *
  * - opts may be NULL to use default options.
  * - cancel may be NULL if cooperative cancellation is not needed.
@@ -212,6 +221,243 @@ OF_API of_status_t of_fuse_tiff_stack(
     of_progress_fn progress,
     void* user_data,
     of_image_buffer_t** out_image
+);
+
+/* -------------------------------------------------------------------------- */
+/* Interactive Canvas Engine (DisplayPyramid, Viewport/Wipe, Dirty Rect, Dab) */
+/* -------------------------------------------------------------------------- */
+
+typedef enum of_pixel_format_t {
+    OF_PIXEL_FORMAT_RGB = 0,
+    OF_PIXEL_FORMAT_BGR = 1,
+    OF_PIXEL_FORMAT_RGBA = 2,
+    OF_PIXEL_FORMAT_BGRA = 3,
+    OF_PIXEL_FORMAT_GRAY = 4
+} of_pixel_format_t;
+
+typedef enum of_interp_mode_t {
+    OF_INTERP_AUTO = 0,
+    OF_INTERP_NEAREST = 1,
+    OF_INTERP_BILINEAR = 2
+} of_interp_mode_t;
+
+typedef enum of_wipe_orientation_t {
+    OF_WIPE_VERTICAL = 0,
+    OF_WIPE_HORIZONTAL = 1
+} of_wipe_orientation_t;
+
+typedef enum of_wipe_peek_side_t {
+    OF_WIPE_PEEK_NONE = 0,
+    OF_WIPE_PEEK_SHOW_A = 1,
+    OF_WIPE_PEEK_SHOW_B = 2
+} of_wipe_peek_side_t;
+
+typedef enum of_mask_kind_t {
+    OF_MASK_NONE = 0,
+    OF_MASK_FLOAT32 = 1,
+    OF_MASK_UINT8 = 2,
+    OF_MASK_BOOL8 = 3
+} of_mask_kind_t;
+
+typedef struct of_dirty_rect_t {
+    int32_t x0;
+    int32_t y0;
+    int32_t x1;
+    int32_t y1;
+} of_dirty_rect_t;
+
+typedef struct of_bgra_color_t {
+    uint8_t b;
+    uint8_t g;
+    uint8_t r;
+    uint8_t a;
+} of_bgra_color_t;
+
+typedef struct of_viewport_spec_t {
+    uint32_t struct_size;    /* Must equal sizeof(of_viewport_spec_t) */
+    int32_t interp;          /* of_interp_mode_t (default: OF_INTERP_AUTO) */
+    double src_x;
+    double src_y;
+    double zoom;
+    of_bgra_color_t bg_color;
+    uint32_t reserved;       /* Must be 0 */
+} of_viewport_spec_t;
+
+typedef struct of_wipe_spec_t {
+    uint32_t struct_size;    /* Must equal sizeof(of_wipe_spec_t) */
+    int32_t orientation;     /* of_wipe_orientation_t (default: OF_WIPE_VERTICAL) */
+    int32_t peek;            /* of_wipe_peek_side_t (default: OF_WIPE_PEEK_NONE) */
+    int32_t divider_thickness;
+    double split_pos;
+    of_bgra_color_t divider_color;
+    uint32_t reserved;       /* Must be 0 */
+} of_wipe_spec_t;
+
+typedef struct of_brush_dab_spec_t {
+    uint32_t struct_size;    /* Must equal sizeof(of_brush_dab_spec_t) */
+    int32_t mask_kind;       /* of_mask_kind_t (default: OF_MASK_NONE) */
+    double cx;
+    double cy;
+    double radius;
+    double hardness;         /* 0.0..1.0 */
+    double opacity;          /* 0.0..1.0 */
+    const void* mask_data;   /* Optional mask buffer, or NULL when mask_kind == OF_MASK_NONE */
+    int64_t mask_row_stride_elems; /* 0 uses tightly packed width */
+    int32_t offset_x;
+    int32_t offset_y;
+    int32_t num_threads;     /* 0 = automatic */
+    uint32_t reserved;       /* Must be 0 */
+} of_brush_dab_spec_t;
+
+typedef struct of_display_pyramid_t of_display_pyramid_t;
+
+/*
+ * Builds an in-memory BGRA32 mipmap pyramid from an 8-bit image buffer.
+ * - row_stride_bytes == 0 uses tightly packed (width * channels).
+ * - min_dim == 0 uses the default minimum mip dimension (256 px).
+ * - On success, *out_pyramid receives a handle to free via of_canvas_pyramid_destroy().
+ */
+OF_API of_status_t of_canvas_pyramid_create_u8(
+    const uint8_t* src,
+    int32_t width,
+    int32_t height,
+    int64_t row_stride_bytes,
+    int32_t format,
+    int32_t min_dim,
+    int32_t num_threads,
+    of_display_pyramid_t** out_pyramid
+);
+
+/*
+ * Builds an in-memory BGRA32 mipmap pyramid from a 16-bit image buffer.
+ * - row_stride_elems == 0 uses tightly packed (width * channels) uint16 elements.
+ * - min_dim == 0 uses the default minimum mip dimension (256 px).
+ * - On success, *out_pyramid receives a handle to free via of_canvas_pyramid_destroy().
+ */
+OF_API of_status_t of_canvas_pyramid_create_u16(
+    const uint16_t* src,
+    int32_t width,
+    int32_t height,
+    int64_t row_stride_elems,
+    int32_t format,
+    int32_t min_dim,
+    int32_t num_threads,
+    of_display_pyramid_t** out_pyramid
+);
+
+/* Destroys a display pyramid created by of_canvas_pyramid_create_*. NULL is a no-op. */
+OF_API void of_canvas_pyramid_destroy(of_display_pyramid_t* pyramid);
+
+/* Returns total mipmap buffer bytes owned by pyramid, or 0 if pyramid is NULL. */
+OF_API size_t of_canvas_pyramid_memory_bytes(const of_display_pyramid_t* pyramid);
+
+/*
+ * Queries level-0 width, level-0 height, and mipmap level count of a pyramid.
+ * Any of out_width, out_height, or out_num_levels may be NULL.
+ */
+OF_API of_status_t of_canvas_pyramid_dimensions(
+    const of_display_pyramid_t* pyramid,
+    int32_t* out_width,
+    int32_t* out_height,
+    int32_t* out_num_levels
+);
+
+/*
+ * Renders only visible viewport pixels from pyramid into caller-owned out_bgra
+ * (BGRA32, 4 bytes/pixel). out_stride_bytes == 0 uses tightly packed (vw * 4).
+ */
+OF_API of_status_t of_canvas_render_viewport_bgra(
+    const of_display_pyramid_t* pyramid,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    int32_t num_threads
+);
+
+/*
+ * Single-pass wipe comparison renderer compositing pyr_a and pyr_b directly
+ * into caller-owned out_bgra. out_stride_bytes == 0 uses tightly packed (vw * 4).
+ */
+OF_API of_status_t of_canvas_render_wipe_viewport_bgra(
+    const of_display_pyramid_t* pyr_a,
+    const of_display_pyramid_t* pyr_b,
+    uint8_t* out_bgra,
+    int32_t vw,
+    int32_t vh,
+    int64_t out_stride_bytes,
+    const of_viewport_spec_t* vp,
+    const of_wipe_spec_t* wipe,
+    int32_t num_threads
+);
+
+/*
+ * Incrementally updates a dirty rectangle of pyramid from a full-resolution
+ * uint8 source buffer and propagates changes upward through all mip levels.
+ * out_updated_rect may be NULL.
+ */
+OF_API of_status_t of_canvas_update_dirty_rect_u8(
+    of_display_pyramid_t* pyramid,
+    const uint8_t* src,
+    int32_t width,
+    int32_t height,
+    int64_t row_stride_bytes,
+    int32_t format,
+    of_dirty_rect_t rect,
+    int32_t num_threads,
+    of_dirty_rect_t* out_updated_rect
+);
+
+/*
+ * Incrementally updates a dirty rectangle of pyramid from a full-resolution
+ * uint16 source buffer and propagates changes upward through all mip levels.
+ * out_updated_rect may be NULL.
+ */
+OF_API of_status_t of_canvas_update_dirty_rect_u16(
+    of_display_pyramid_t* pyramid,
+    const uint16_t* src,
+    int32_t width,
+    int32_t height,
+    int64_t row_stride_elems,
+    int32_t format,
+    of_dirty_rect_t rect,
+    int32_t num_threads,
+    of_dirty_rect_t* out_updated_rect
+);
+
+/*
+ * Composites a circular soft/hard brush dab from source onto canvas in place (uint8).
+ * - canvas_row_stride_elems / source_row_stride_elems == 0 use tightly packed (width * channels).
+ * - out_dirty_rect (optional, may be NULL) receives the tight modified rectangle.
+ */
+OF_API of_status_t of_canvas_composite_brush_dab_u8(
+    uint8_t* canvas,
+    const uint8_t* source,
+    int32_t width,
+    int32_t height,
+    int32_t channels,
+    int64_t canvas_row_stride_elems,
+    int64_t source_row_stride_elems,
+    const of_brush_dab_spec_t* dab,
+    of_dirty_rect_t* out_dirty_rect
+);
+
+/*
+ * Composites a circular soft/hard brush dab from source onto canvas in place (uint16).
+ * - canvas_row_stride_elems / source_row_stride_elems == 0 use tightly packed (width * channels).
+ * - out_dirty_rect (optional, may be NULL) receives the tight modified rectangle.
+ */
+OF_API of_status_t of_canvas_composite_brush_dab_u16(
+    uint16_t* canvas,
+    const uint16_t* source,
+    int32_t width,
+    int32_t height,
+    int32_t channels,
+    int64_t canvas_row_stride_elems,
+    int64_t source_row_stride_elems,
+    const of_brush_dab_spec_t* dab,
+    of_dirty_rect_t* out_dirty_rect
 );
 
 #ifdef __cplusplus

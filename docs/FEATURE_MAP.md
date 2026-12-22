@@ -50,7 +50,7 @@ Authoritative index mapping user-facing OpenFocus capabilities to source entrypo
 
 ## 8. Headless CLI, Native C ABI, PyPI Distribution & Agent Control Channel
 
-- **Source Modules**: `core/cli.py`, `core/_render_runner.py`, `core/_runtime_hooks.py`, `ui/control/server.py`, `ui/control/_workflow_handlers.py`, `ui/control/_ui_handlers.py`, `ui/control/_helpers.py`, `ui/control/color_dialogs.py`, `core/control/client.py`, `core/control/protocol.py`, `core/resource_policy.py`, `utils/app_paths.py`, `utils/_ini_settings.py`, `cpp/native_cli_main.cpp`, `cpp/native_tiff_io.hpp`, `cpp/native_tiff_io.cpp`, `cpp/openfocus_c_api.h`, `cpp/openfocus_c_api.cpp`, `pyproject.toml`
+- **Source Modules**: `core/cli.py`, `core/_render_runner.py`, `core/_runtime_hooks.py`, `ui/control/server.py`, `ui/control/_workflow_handlers.py`, `ui/control/_ui_handlers.py`, `ui/control/_helpers.py`, `ui/control/color_dialogs.py`, `core/control/client.py`, `core/control/protocol.py`, `core/resource_policy.py`, `utils/app_paths.py`, `utils/_ini_settings.py`, `cpp/native_cli_main.cpp`, `cpp/native_ecc_align.hpp`, `cpp/native_ecc_align.cpp`, `cpp/native_tiff_io.hpp`, `cpp/native_tiff_io.cpp`, `cpp/openfocus_c_api.h`, `cpp/openfocus_c_api_internal.hpp`, `cpp/openfocus_c_api.cpp`, `cpp/openfocus_c_api_canvas.cpp`, `pyproject.toml`
 - **CLI Subcommands**: default fusion CLI, `version`, `describe`, `gui`, `ctl`, `recipe`, `retouch`, standalone `openfocus-native` (`info`, `fuse`)
 - **Primary Tests**: `tests/test_cli.py`, `tests/test_cli_fusion_color.py`, `tests/test_control_channel.py`, `tests/test_native_cli.py`, `tests/test_c_api.py`, `tests/test_packaging_contract.py`
 

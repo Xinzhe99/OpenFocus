@@ -25,6 +25,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CMAKE_TEXT = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
 NATIVE_CLI_SOURCES = (
     "cpp/native_cli_main.cpp",
+    "cpp/native_ecc_align.hpp",
+    "cpp/native_ecc_align.cpp",
     "cpp/native_tiff_io.hpp",
     "cpp/native_tiff_io.cpp",
 )
@@ -176,7 +178,7 @@ def test_version_and_help(native_cli_binary: Path):
 
     hlp = subprocess.run([str(native_cli_binary), "--help"], capture_output=True, text=True, check=False)
     assert hlp.returncode == 0
-    for token in ("info", "fuse", "--method", "--output", "--radius", "--smoothing", "--threads", "--benchmark"):
+    for token in ("info", "fuse", "--method", "--align", "--output", "--radius", "--smoothing", "--threads", "--benchmark"):
         assert token in hlp.stdout
 
     if sys.platform.startswith("linux") and shutil.which("ldd"):
@@ -253,6 +255,12 @@ def test_error_handling(native_cli_binary: Path, tmp_path: Path):
 
     # Invalid method -> usage error (2)
     r = subprocess.run([str(native_cli_binary), "fuse", "--method", "z", "-o", str(tmp_path / "o.tif"), str(f1), str(f2)],
+                       capture_output=True, text=True, check=False)
+    assert r.returncode == 2
+
+    # Invalid align -> usage error (2)
+    r = subprocess.run([str(native_cli_binary), "fuse", "--method", "b", "--align", "bogus",
+                        "-o", str(tmp_path / "o.tif"), str(f1), str(f2)],
                        capture_output=True, text=True, check=False)
     assert r.returncode == 2
 
@@ -379,3 +387,128 @@ def test_cold_start_latency_vs_python_cli(native_cli_binary: Path):
     assert native_ms < python_ms, (
         f"Expected openfocus-native ({native_ms:.2f} ms) to cold-start faster than Python CLI ({python_ms:.2f} ms)"
     )
+
+
+def _make_shifted_focus_stack(
+    *,
+    shifts: list[tuple[int, int]],
+    height: int = 160,
+    width: int = 200,
+    dtype: np.dtype = np.dtype(np.uint8),
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Build unshifted ground-truth and translated RGB focus stacks with non-periodic features."""
+    pad = max(max(abs(dx), abs(dy)) for dx, dy in shifts) + 4
+    big_h, big_w = height + 2 * pad, width + 2 * pad
+    yy, xx = np.mgrid[0:big_h, 0:big_w].astype(np.float32)
+    scale = 255.0 if dtype == np.uint8 else 65535.0
+
+    # Non-periodic scene: smooth radial/linear gradient + localized multi-scale spots & rings + fine texture.
+    rng = np.random.default_rng(20260401)
+    r_tex = 0.35 + 0.15 * (xx / big_w) + 0.12 * np.sin(xx * 0.23 + 0.002 * yy * yy) * np.cos(yy * 0.19)
+    g_tex = 0.38 + 0.14 * (yy / big_h) + 0.12 * np.cos(xx * 0.17 - 0.0015 * xx * yy) * np.sin(yy * 0.27)
+    b_tex = 0.42 - 0.12 * (xx / big_w) + 0.12 * np.sin((xx + 0.6 * yy) * 0.21)
+    for _ in range(32):
+        cx = float(rng.uniform(pad * 0.5, big_w - pad * 0.5))
+        cy = float(rng.uniform(pad * 0.5, big_h - pad * 0.5))
+        rad = float(rng.uniform(5.0, 18.0))
+        amp = rng.uniform(-0.35, 0.35, size=3).astype(np.float32)
+        blob = np.exp(-0.5 * (((xx - cx) ** 2 + (yy - cy) ** 2) / (rad * rad)))
+        r_tex += amp[0] * blob
+        g_tex += amp[1] * blob
+        b_tex += amp[2] * blob
+    sharp = np.clip(np.stack([r_tex, g_tex, b_tex], axis=-1), 0.04, 0.96)
+
+    # Realistic optical defocus: separable Gaussian blur of sharp scene (pure NumPy).
+    kx = np.arange(-7, 8, dtype=np.float32)
+    kern = np.exp(-0.5 * (kx / 3.5) ** 2)
+    kern /= kern.sum()
+    padded_x = np.pad(sharp, ((0, 0), (7, 7), (0, 0)), mode="reflect")
+    blur_x = sum(kern[k] * padded_x[:, k : k + big_w, :] for k in range(len(kern)))
+    padded_y = np.pad(blur_x, ((7, 7), (0, 0), (0, 0)), mode="reflect")
+    blurred = sum(kern[k] * padded_y[k : k + big_h, :, :] for k in range(len(kern)))
+
+    num_frames = len(shifts)
+    centers = np.linspace(pad + 0.15 * width, pad + 0.85 * width, num_frames, dtype=np.float32)
+    sigma = max(18.0, width / (num_frames * 0.95))
+
+    unshifted: list[np.ndarray] = []
+    shifted: list[np.ndarray] = []
+    for cx, (dx, dy) in zip(centers, shifts):
+        focus_mask = (0.25 + 0.75 * np.exp(-0.5 * ((xx - cx) / sigma) ** 2))[:, :, None]
+        blended = focus_mask * sharp + (1.0 - focus_mask) * blurred
+        full = np.clip(np.rint(blended * scale), 0.0, scale).astype(dtype)
+        unshifted.append(np.ascontiguousarray(full[pad : pad + height, pad : pad + width]))
+        shifted.append(np.ascontiguousarray(full[pad - dy : pad - dy + height, pad - dx : pad - dx + width]))
+    return unshifted, shifted
+
+
+def _interior_psnr_mse(actual: np.ndarray, reference: np.ndarray, margin: int = 12) -> tuple[float, float]:
+    max_val = 255.0 if reference.dtype == np.uint8 else 65535.0
+    a = actual[margin:-margin, margin:-margin].astype(np.float64)
+    r = reference[margin:-margin, margin:-margin].astype(np.float64)
+    mse = float(np.mean((a - r) ** 2))
+    psnr = float("inf") if mse <= 1e-12 else float(10.0 * np.log10((max_val * max_val) / mse))
+    return psnr, mse
+
+
+@pytest.mark.parametrize("method", ("a", "b", "c"))
+@pytest.mark.parametrize("dtype", (np.uint8, np.uint16), ids=("u8", "u16"))
+def test_fuse_align_ecc_recovers_shifted_stack(native_cli_binary: Path, tmp_path: Path, method: str, dtype):
+    shifts = [(-6, -4), (-3, 2), (0, 0), (4, -3), (6, 5)]
+    unshifted, shifted = _make_shifted_focus_stack(shifts=shifts, height=160, width=200, dtype=np.dtype(dtype))
+
+    gt_paths: list[Path] = []
+    sh_paths: list[Path] = []
+    for idx, (u_img, s_img) in enumerate(zip(unshifted, shifted)):
+        pu = tmp_path / f"gt_{idx}.tif"
+        ps = tmp_path / f"sh_{idx}.tif"
+        tifffile.imwrite(pu, u_img, photometric="rgb", compression=None)
+        tifffile.imwrite(ps, s_img, photometric="rgb", compression=None)
+        gt_paths.append(pu)
+        sh_paths.append(ps)
+
+    out_gt = tmp_path / f"gt_{method}_{dtype.__name__}.tif"
+    out_none = tmp_path / f"none_{method}_{dtype.__name__}.tif"
+    out_ecc = tmp_path / f"ecc_{method}_{dtype.__name__}.tif"
+
+    for out_p, align_flag, inputs in (
+        (out_gt, "none", gt_paths),
+        (out_none, "none", sh_paths),
+        (out_ecc, "ecc", sh_paths),
+    ):
+        cmd = [
+            str(native_cli_binary),
+            "fuse",
+            "--method", method,
+            "--align", align_flag,
+            "--threads", "2",
+            "--benchmark",
+            "--json",
+            "--output", str(out_p),
+            *(str(p) for p in inputs),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"align={align_flag} failed: {res.stderr}"
+        payload = json.loads(res.stdout)
+        assert payload["status"] == "ok"
+        assert payload["align"] == align_flag
+        assert payload["benchmark"]["align_ms"] >= 0.0
+        if align_flag == "ecc":
+            align_ms = payload["benchmark"]["align_ms"]
+
+    gt_img = tifffile.imread(out_gt)
+    none_img = tifffile.imread(out_none)
+    ecc_img = tifffile.imread(out_ecc)
+
+    psnr_none, mse_none = _interior_psnr_mse(none_img, gt_img, margin=24)
+    psnr_ecc, mse_ecc = _interior_psnr_mse(ecc_img, gt_img, margin=24)
+    print(
+        f"[cli-ecc] method={method} dtype={dtype.__name__}: "
+        f"none PSNR={psnr_none:.2f} dB (MSE={mse_none:.2f}) -> "
+        f"ecc PSNR={psnr_ecc:.2f} dB (MSE={mse_ecc:.2f}), align_ms={align_ms:.2f}"
+    )
+    assert psnr_ecc >= 40.0, f"Expected sharp ECC recovery >= 40 dB, got {psnr_ecc:.2f} dB"
+    assert psnr_ecc > psnr_none + 15.0, (
+        f"Expected ECC ({psnr_ecc:.2f} dB) to beat unaligned ({psnr_none:.2f} dB) by > 15 dB"
+    )
+    assert mse_ecc < mse_none * 0.03

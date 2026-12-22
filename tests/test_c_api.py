@@ -15,6 +15,12 @@ import pytest
 import tifffile
 
 from constants import APP_VERSION
+from core.canvas_engine import (
+    DisplayPyramid as PyDisplayPyramid,
+    composite_brush_dab as py_composite_brush_dab,
+    render_viewport_bgra as py_render_viewport_bgra,
+    render_wipe_viewport_bgra as py_render_wipe_viewport_bgra,
+)
 from fusion_methods.openfocus_a import openfocus_a_impl
 from fusion_methods.openfocus_bc import openfocus_b_impl, openfocus_c_impl
 from utils.image_utils import quantize_fuse_output
@@ -25,7 +31,11 @@ CMAKE_TEXT = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
 
 C_API_SOURCES = (
     "cpp/openfocus_c_api.h",
+    "cpp/openfocus_c_api_internal.hpp",
     "cpp/openfocus_c_api.cpp",
+    "cpp/openfocus_c_api_canvas.cpp",
+    "cpp/native_ecc_align.hpp",
+    "cpp/native_ecc_align.cpp",
 )
 
 EXPECTED_EXPORTED_SYMBOLS = frozenset({
@@ -42,6 +52,17 @@ EXPECTED_EXPORTED_SYMBOLS = frozenset({
     "of_image_buffer_write_tiff",
     "of_fuse_options_init_defaults",
     "of_fuse_tiff_stack",
+    "of_canvas_pyramid_create_u8",
+    "of_canvas_pyramid_create_u16",
+    "of_canvas_pyramid_destroy",
+    "of_canvas_pyramid_memory_bytes",
+    "of_canvas_pyramid_dimensions",
+    "of_canvas_render_viewport_bgra",
+    "of_canvas_render_wipe_viewport_bgra",
+    "of_canvas_update_dirty_rect_u8",
+    "of_canvas_update_dirty_rect_u16",
+    "of_canvas_composite_brush_dab_u8",
+    "of_canvas_composite_brush_dab_u16",
 })
 
 OF_STATUS_OK = 0
@@ -55,6 +76,31 @@ OF_STATUS_INTERNAL = 6
 OF_METHOD_A = 0
 OF_METHOD_B = 1
 OF_METHOD_C = 2
+
+OF_ALIGN_NONE = 0
+OF_ALIGN_ECC = 1
+
+OF_PIXEL_FORMAT_RGB = 0
+OF_PIXEL_FORMAT_BGR = 1
+OF_PIXEL_FORMAT_RGBA = 2
+OF_PIXEL_FORMAT_BGRA = 3
+OF_PIXEL_FORMAT_GRAY = 4
+
+OF_INTERP_AUTO = 0
+OF_INTERP_NEAREST = 1
+OF_INTERP_BILINEAR = 2
+
+OF_WIPE_VERTICAL = 0
+OF_WIPE_HORIZONTAL = 1
+
+OF_WIPE_PEEK_NONE = 0
+OF_WIPE_PEEK_SHOW_A = 1
+OF_WIPE_PEEK_SHOW_B = 2
+
+OF_MASK_NONE = 0
+OF_MASK_FLOAT32 = 1
+OF_MASK_UINT8 = 2
+OF_MASK_BOOL8 = 3
 
 
 class OfTiffInfo(ctypes.Structure):
@@ -94,6 +140,18 @@ class OfImageBuffer(ctypes.Structure):
     ]
 
 
+class OfFuseOptionsV10(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("method", ctypes.c_int32),
+        ("radius", ctypes.c_int32),
+        ("feather", ctypes.c_int32),
+        ("smoothing", ctypes.c_double),
+        ("num_threads", ctypes.c_int32),
+        ("flags", ctypes.c_uint32),
+    ]
+
+
 class OfFuseOptions(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_uint32),
@@ -103,6 +161,68 @@ class OfFuseOptions(ctypes.Structure):
         ("smoothing", ctypes.c_double),
         ("num_threads", ctypes.c_int32),
         ("flags", ctypes.c_uint32),
+        ("align_mode", ctypes.c_int32),
+        ("reserved_v11", ctypes.c_uint32),
+    ]
+
+
+class OfDirtyRect(ctypes.Structure):
+    _fields_ = [
+        ("x0", ctypes.c_int32),
+        ("y0", ctypes.c_int32),
+        ("x1", ctypes.c_int32),
+        ("y1", ctypes.c_int32),
+    ]
+
+
+class OfBgraColor(ctypes.Structure):
+    _fields_ = [
+        ("b", ctypes.c_uint8),
+        ("g", ctypes.c_uint8),
+        ("r", ctypes.c_uint8),
+        ("a", ctypes.c_uint8),
+    ]
+
+
+class OfViewportSpec(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("interp", ctypes.c_int32),
+        ("src_x", ctypes.c_double),
+        ("src_y", ctypes.c_double),
+        ("zoom", ctypes.c_double),
+        ("bg_color", OfBgraColor),
+        ("reserved", ctypes.c_uint32),
+    ]
+
+
+class OfWipeSpec(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("orientation", ctypes.c_int32),
+        ("peek", ctypes.c_int32),
+        ("divider_thickness", ctypes.c_int32),
+        ("split_pos", ctypes.c_double),
+        ("divider_color", OfBgraColor),
+        ("reserved", ctypes.c_uint32),
+    ]
+
+
+class OfBrushDabSpec(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("mask_kind", ctypes.c_int32),
+        ("cx", ctypes.c_double),
+        ("cy", ctypes.c_double),
+        ("radius", ctypes.c_double),
+        ("hardness", ctypes.c_double),
+        ("opacity", ctypes.c_double),
+        ("mask_data", ctypes.c_void_p),
+        ("mask_row_stride_elems", ctypes.c_int64),
+        ("offset_x", ctypes.c_int32),
+        ("offset_y", ctypes.c_int32),
+        ("num_threads", ctypes.c_int32),
+        ("reserved", ctypes.c_uint32),
     ]
 
 
@@ -175,13 +295,127 @@ def _bind_c_api(lib_path: Path) -> ctypes.CDLL:
     lib.of_fuse_tiff_stack.argtypes = [
         ctypes.POINTER(ctypes.c_char_p),
         ctypes.c_int,
-        ctypes.POINTER(OfFuseOptions),
+        ctypes.c_void_p,
         ctypes.c_void_p,
         OF_PROGRESS_CB,
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.POINTER(OfImageBuffer)),
     ]
     lib.of_fuse_tiff_stack.restype = ctypes.c_int
+
+    lib.of_canvas_pyramid_create_u8.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.of_canvas_pyramid_create_u8.restype = ctypes.c_int
+
+    lib.of_canvas_pyramid_create_u16.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.of_canvas_pyramid_create_u16.restype = ctypes.c_int
+
+    lib.of_canvas_pyramid_destroy.argtypes = [ctypes.c_void_p]
+    lib.of_canvas_pyramid_destroy.restype = None
+
+    lib.of_canvas_pyramid_memory_bytes.argtypes = [ctypes.c_void_p]
+    lib.of_canvas_pyramid_memory_bytes.restype = ctypes.c_size_t
+
+    lib.of_canvas_pyramid_dimensions.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    lib.of_canvas_pyramid_dimensions.restype = ctypes.c_int
+
+    lib.of_canvas_render_viewport_bgra.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.POINTER(OfViewportSpec),
+        ctypes.c_int32,
+    ]
+    lib.of_canvas_render_viewport_bgra.restype = ctypes.c_int
+
+    lib.of_canvas_render_wipe_viewport_bgra.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.POINTER(OfViewportSpec),
+        ctypes.POINTER(OfWipeSpec),
+        ctypes.c_int32,
+    ]
+    lib.of_canvas_render_wipe_viewport_bgra.restype = ctypes.c_int
+
+    lib.of_canvas_update_dirty_rect_u8.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.c_int32,
+        OfDirtyRect,
+        ctypes.c_int32,
+        ctypes.POINTER(OfDirtyRect),
+    ]
+    lib.of_canvas_update_dirty_rect_u8.restype = ctypes.c_int
+
+    lib.of_canvas_update_dirty_rect_u16.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.c_int32,
+        OfDirtyRect,
+        ctypes.c_int32,
+        ctypes.POINTER(OfDirtyRect),
+    ]
+    lib.of_canvas_update_dirty_rect_u16.restype = ctypes.c_int
+
+    lib.of_canvas_composite_brush_dab_u8.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.POINTER(OfBrushDabSpec),
+        ctypes.POINTER(OfDirtyRect),
+    ]
+    lib.of_canvas_composite_brush_dab_u8.restype = ctypes.c_int
+
+    lib.of_canvas_composite_brush_dab_u16.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.POINTER(OfBrushDabSpec),
+        ctypes.POINTER(OfDirtyRect),
+    ]
+    lib.of_canvas_composite_brush_dab_u16.restype = ctypes.c_int
     return lib
 
 
@@ -449,6 +683,7 @@ def test_pure_c11_consumer_compiles_and_runs_cleanly(openfocus_c_shared_lib: Pat
 typedef struct progress_ctx {
     int count;
     int last_frame;
+    int saw_align;
 } progress_ctx;
 
 static void on_progress(int current_frame, int total_frames, const char* stage, void* user_data) {
@@ -456,6 +691,9 @@ static void on_progress(int current_frame, int total_frames, const char* stage, 
     if (ctx != NULL && current_frame >= 1 && current_frame <= total_frames && stage != NULL && stage[0] != '\0') {
         ctx->count += 1;
         ctx->last_frame = current_frame;
+        if (strcmp(stage, "align") == 0) {
+            ctx->saw_align = 1;
+        }
     }
 }
 
@@ -470,7 +708,7 @@ int main(int argc, char** argv) {
     if (api_ver == NULL || eng_ver == NULL || simd == NULL) {
         return 3;
     }
-    if (strcmp(api_ver, "1.0.0") != 0) {
+    if (strcmp(api_ver, "1.1.0") != 0) {
         fprintf(stderr, "unexpected api version: %s\n", api_ver);
         return 4;
     }
@@ -490,6 +728,7 @@ int main(int argc, char** argv) {
         return 7;
     }
     opts.method = OF_METHOD_C;
+    opts.align_mode = OF_ALIGN_ECC;
     opts.num_threads = 2;
 
     of_cancel_token_t* cancel = of_cancel_token_create();
@@ -497,7 +736,7 @@ int main(int argc, char** argv) {
         return 8;
     }
 
-    progress_ctx ctx = {0, 0};
+    progress_ctx ctx = {0, 0, 0};
     of_image_buffer_t* image = NULL;
     of_status_t st = of_fuse_tiff_stack(
         (const char* const*)(argv + 2),
@@ -514,16 +753,137 @@ int main(int argc, char** argv) {
         fprintf(stderr, "fuse failed (%d): %s\n", (int)st, of_last_error_message());
         return 9;
     }
-    if (ctx.count < (argc - 2) || image->width != 80u || image->height != 64u || image->channels != 3u || image->bits_per_sample != 8u) {
+    if (!ctx.saw_align || ctx.count < (argc - 2) || image->width != 80u || image->height != 64u || image->channels != 3u || image->bits_per_sample != 8u) {
         of_image_buffer_destroy(image);
         return 10;
     }
     st = of_image_buffer_write_tiff(image, argv[1]);
-    of_image_buffer_destroy(image);
     if (st != OF_STATUS_OK) {
+        of_image_buffer_destroy(image);
         fprintf(stderr, "write failed (%d): %s\n", (int)st, of_last_error_message());
         return 11;
     }
+
+    /* Exercise full Canvas C11 API (u8 & u16 pyramids, viewport, wipe, dirty rect, brush dabs). */
+    of_display_pyramid_t* pyr_a = NULL;
+    of_display_pyramid_t* pyr_b = NULL;
+    st = of_canvas_pyramid_create_u8(
+        image->data, (int32_t)image->width, (int32_t)image->height,
+        (int64_t)image->row_stride_bytes, OF_PIXEL_FORMAT_RGB, 32, 2, &pyr_a);
+    if (st != OF_STATUS_OK || pyr_a == NULL) {
+        of_image_buffer_destroy(image);
+        fprintf(stderr, "pyramid_create_u8 failed: %s\n", of_last_error_message());
+        return 12;
+    }
+
+    int32_t pw = 0, ph = 0, plvls = 0;
+    if (of_canvas_pyramid_dimensions(pyr_a, &pw, &ph, &plvls) != OF_STATUS_OK
+            || pw != 80 || ph != 64 || plvls < 2
+            || of_canvas_pyramid_memory_bytes(pyr_a) < (size_t)(80 * 64 * 4)) {
+        of_canvas_pyramid_destroy(pyr_a);
+        of_image_buffer_destroy(image);
+        return 13;
+    }
+
+    uint8_t* canvas_u8 = (uint8_t*)malloc(80u * 64u * 3u);
+    uint8_t* source_u8 = (uint8_t*)malloc(80u * 64u * 3u);
+    uint16_t* canvas_u16 = (uint16_t*)malloc(80u * 64u * 3u * sizeof(uint16_t));
+    uint16_t* source_u16 = (uint16_t*)malloc(80u * 64u * 3u * sizeof(uint16_t));
+    uint8_t* vp_out = (uint8_t*)malloc(40u * 32u * 4u);
+    if (canvas_u8 == NULL || source_u8 == NULL || canvas_u16 == NULL || source_u16 == NULL || vp_out == NULL) {
+        free(canvas_u8); free(source_u8); free(canvas_u16); free(source_u16); free(vp_out);
+        of_canvas_pyramid_destroy(pyr_a);
+        of_image_buffer_destroy(image);
+        return 14;
+    }
+    memcpy(canvas_u8, image->data, 80u * 64u * 3u);
+    memset(source_u8, 200, 80u * 64u * 3u);
+    for (size_t i = 0; i < 80u * 64u * 3u; ++i) {
+        canvas_u16[i] = (uint16_t)(canvas_u8[i] * 257u);
+        source_u16[i] = 50000u;
+    }
+
+    of_brush_dab_spec_t dab;
+    memset(&dab, 0, sizeof(dab));
+    dab.struct_size = (uint32_t)sizeof(dab);
+    dab.mask_kind = OF_MASK_NONE;
+    dab.cx = 40.0;
+    dab.cy = 32.0;
+    dab.radius = 12.0;
+    dab.hardness = 0.5;
+    dab.opacity = 0.8;
+    dab.num_threads = 2;
+
+    of_dirty_rect_t dirty_u8 = {0, 0, 0, 0};
+    st = of_canvas_composite_brush_dab_u8(canvas_u8, source_u8, 80, 64, 3, 0, 0, &dab, &dirty_u8);
+    if (st != OF_STATUS_OK || dirty_u8.x1 <= dirty_u8.x0 || dirty_u8.y1 <= dirty_u8.y0) {
+        fprintf(stderr, "brush_dab_u8 failed: %s\n", of_last_error_message());
+        return 15;
+    }
+
+    of_dirty_rect_t updated_u8 = {0, 0, 0, 0};
+    st = of_canvas_update_dirty_rect_u8(
+        pyr_a, canvas_u8, 80, 64, 0, OF_PIXEL_FORMAT_RGB, dirty_u8, 2, &updated_u8);
+    if (st != OF_STATUS_OK || updated_u8.x1 <= updated_u8.x0) {
+        fprintf(stderr, "update_dirty_rect_u8 failed: %s\n", of_last_error_message());
+        return 16;
+    }
+
+    st = of_canvas_pyramid_create_u16(canvas_u16, 80, 64, 0, OF_PIXEL_FORMAT_RGB, 32, 2, &pyr_b);
+    if (st != OF_STATUS_OK || pyr_b == NULL) {
+        fprintf(stderr, "pyramid_create_u16 failed: %s\n", of_last_error_message());
+        return 17;
+    }
+
+    of_dirty_rect_t dirty_u16 = {0, 0, 0, 0};
+    st = of_canvas_composite_brush_dab_u16(canvas_u16, source_u16, 80, 64, 3, 0, 0, &dab, &dirty_u16);
+    if (st != OF_STATUS_OK || dirty_u16.x1 <= dirty_u16.x0) {
+        fprintf(stderr, "brush_dab_u16 failed: %s\n", of_last_error_message());
+        return 18;
+    }
+
+    of_dirty_rect_t updated_u16 = {0, 0, 0, 0};
+    st = of_canvas_update_dirty_rect_u16(
+        pyr_b, canvas_u16, 80, 64, 0, OF_PIXEL_FORMAT_RGB, dirty_u16, 2, &updated_u16);
+    if (st != OF_STATUS_OK || updated_u16.x1 <= updated_u16.x0) {
+        fprintf(stderr, "update_dirty_rect_u16 failed: %s\n", of_last_error_message());
+        return 19;
+    }
+
+    of_viewport_spec_t vp;
+    memset(&vp, 0, sizeof(vp));
+    vp.struct_size = (uint32_t)sizeof(vp);
+    vp.interp = OF_INTERP_AUTO;
+    vp.src_x = 0.0;
+    vp.src_y = 0.0;
+    vp.zoom = 0.5;
+    vp.bg_color.b = 30u; vp.bg_color.g = 30u; vp.bg_color.r = 30u; vp.bg_color.a = 255u;
+
+    st = of_canvas_render_viewport_bgra(pyr_a, vp_out, 40, 32, 0, &vp, 2);
+    if (st != OF_STATUS_OK) {
+        fprintf(stderr, "render_viewport_bgra failed: %s\n", of_last_error_message());
+        return 20;
+    }
+
+    of_wipe_spec_t wipe;
+    memset(&wipe, 0, sizeof(wipe));
+    wipe.struct_size = (uint32_t)sizeof(wipe);
+    wipe.orientation = OF_WIPE_VERTICAL;
+    wipe.peek = OF_WIPE_PEEK_NONE;
+    wipe.divider_thickness = 2;
+    wipe.split_pos = 0.5;
+    wipe.divider_color.b = 255u; wipe.divider_color.g = 255u; wipe.divider_color.r = 255u; wipe.divider_color.a = 255u;
+
+    st = of_canvas_render_wipe_viewport_bgra(pyr_a, pyr_b, vp_out, 40, 32, 0, &vp, &wipe, 2);
+    if (st != OF_STATUS_OK) {
+        fprintf(stderr, "render_wipe_viewport_bgra failed: %s\n", of_last_error_message());
+        return 21;
+    }
+
+    free(canvas_u8); free(source_u8); free(canvas_u16); free(source_u16); free(vp_out);
+    of_canvas_pyramid_destroy(pyr_b);
+    of_canvas_pyramid_destroy(pyr_a);
+    of_image_buffer_destroy(image);
     printf("ok %s %s %s callbacks=%d\n", api_ver, eng_ver, simd, ctx.count);
     return 0;
 }
@@ -575,15 +935,17 @@ int main(int argc, char** argv) {
 
 
 def test_version_capabilities_and_cancel_token(c_api: ctypes.CDLL):
-    assert c_api.of_c_api_version().decode("utf-8") == "1.0.0"
+    assert c_api.of_c_api_version().decode("utf-8") == "1.1.0"
     assert c_api.of_engine_version().decode("utf-8") == APP_VERSION
     assert c_api.of_simd_isa_name().decode("utf-8") in {"AVX-512", "AVX2", "NEON", "Scalar"}
 
-    # Null-safety on cancel token operations.
+    # Null-safety on cancel token, image buffer, and canvas pyramid operations.
     assert c_api.of_cancel_token_is_cancelled(None) == 0
     c_api.of_cancel_token_cancel(None)
     c_api.of_cancel_token_destroy(None)
     c_api.of_image_buffer_destroy(None)
+    c_api.of_canvas_pyramid_destroy(None)
+    assert c_api.of_canvas_pyramid_memory_bytes(None) == 0
 
     token = c_api.of_cancel_token_create()
     assert token is not None
@@ -859,3 +1221,472 @@ def test_fuse_and_write_error_codes_and_thread_local_errors(c_api: ctypes.CDLL, 
     assert len(worker_msgs) == 1
     assert "of_fuse_options_init_defaults" in worker_msgs[0]
     assert c_api.of_last_error_message().decode("utf-8") == main_msg_before
+
+
+def _make_shifted_focus_stack(
+    *,
+    shifts: list[tuple[int, int]],
+    height: int = 160,
+    width: int = 200,
+    dtype: np.dtype = np.dtype(np.uint8),
+) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    pad = max(max(abs(dx), abs(dy)) for dx, dy in shifts) + 4
+    big_h, big_w = height + 2 * pad, width + 2 * pad
+    yy, xx = np.mgrid[0:big_h, 0:big_w].astype(np.float32)
+    scale = 255.0 if dtype == np.uint8 else 65535.0
+
+    rng = np.random.default_rng(20260401)
+    r_tex = 0.35 + 0.15 * (xx / big_w) + 0.12 * np.sin(xx * 0.23 + 0.002 * yy * yy) * np.cos(yy * 0.19)
+    g_tex = 0.38 + 0.14 * (yy / big_h) + 0.12 * np.cos(xx * 0.17 - 0.0015 * xx * yy) * np.sin(yy * 0.27)
+    b_tex = 0.42 - 0.12 * (xx / big_w) + 0.12 * np.sin((xx + 0.6 * yy) * 0.21)
+    for _ in range(32):
+        cx = float(rng.uniform(pad * 0.5, big_w - pad * 0.5))
+        cy = float(rng.uniform(pad * 0.5, big_h - pad * 0.5))
+        rad = float(rng.uniform(5.0, 18.0))
+        amp = rng.uniform(-0.35, 0.35, size=3).astype(np.float32)
+        blob = np.exp(-0.5 * (((xx - cx) ** 2 + (yy - cy) ** 2) / (rad * rad)))
+        r_tex += amp[0] * blob
+        g_tex += amp[1] * blob
+        b_tex += amp[2] * blob
+    sharp = np.clip(np.stack([r_tex, g_tex, b_tex], axis=-1), 0.04, 0.96)
+
+    kx = np.arange(-7, 8, dtype=np.float32)
+    kern = np.exp(-0.5 * (kx / 3.5) ** 2)
+    kern /= kern.sum()
+    padded_x = np.pad(sharp, ((0, 0), (7, 7), (0, 0)), mode="reflect")
+    blur_x = sum(kern[k] * padded_x[:, k : k + big_w, :] for k in range(len(kern)))
+    padded_y = np.pad(blur_x, ((7, 7), (0, 0), (0, 0)), mode="reflect")
+    blurred = sum(kern[k] * padded_y[k : k + big_h, :, :] for k in range(len(kern)))
+
+    num_frames = len(shifts)
+    centers = np.linspace(pad + 0.15 * width, pad + 0.85 * width, num_frames, dtype=np.float32)
+    sigma = max(18.0, width / (num_frames * 0.95))
+
+    unshifted: list[np.ndarray] = []
+    shifted: list[np.ndarray] = []
+    for cx, (dx, dy) in zip(centers, shifts):
+        focus_mask = (0.25 + 0.75 * np.exp(-0.5 * ((xx - cx) / sigma) ** 2))[:, :, None]
+        blended = focus_mask * sharp + (1.0 - focus_mask) * blurred
+        full = np.clip(np.rint(blended * scale), 0.0, scale).astype(dtype)
+        unshifted.append(np.ascontiguousarray(full[pad : pad + height, pad : pad + width]))
+        shifted.append(np.ascontiguousarray(full[pad - dy : pad - dy + height, pad - dx : pad - dx + width]))
+    return unshifted, shifted
+
+
+def _interior_psnr_mse(actual: np.ndarray, reference: np.ndarray, margin: int = 12) -> tuple[float, float]:
+    max_val = 255.0 if reference.dtype == np.uint8 else 65535.0
+    a = actual[margin:-margin, margin:-margin].astype(np.float64)
+    r = reference[margin:-margin, margin:-margin].astype(np.float64)
+    mse = float(np.mean((a - r) ** 2))
+    psnr = float("inf") if mse <= 1e-12 else float(10.0 * np.log10((max_val * max_val) / mse))
+    return psnr, mse
+
+
+def test_v10_fuse_options_abi_backwards_compatibility(c_api: ctypes.CDLL, tmp_path: Path):
+    """A binary compiled against C ABI 1.0.0 passes a 32-byte of_fuse_options_t and must keep working."""
+    assert ctypes.sizeof(OfFuseOptionsV10) == 32
+    assert ctypes.sizeof(OfFuseOptions) == 40
+
+    frames = _make_synthetic_focus_stack(num_frames=3, height=64, width=80, dtype=np.dtype(np.uint8))
+    paths = []
+    for idx, frame in enumerate(frames):
+        p = tmp_path / f"v10_{idx}.tif"
+        tifffile.imwrite(p, frame, photometric="rgb", compression=None)
+        paths.append(p)
+    c_paths, _keep = _make_c_paths(paths)
+
+    v10 = OfFuseOptionsV10(
+        struct_size=ctypes.sizeof(OfFuseOptionsV10),
+        method=OF_METHOD_C,
+        radius=8,
+        feather=3,
+        smoothing=4.0,
+        num_threads=2,
+        flags=0,
+    )
+    out_v10 = ctypes.POINTER(OfImageBuffer)()
+    st10 = c_api.of_fuse_tiff_stack(
+        c_paths, len(paths), ctypes.byref(v10), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_v10)
+    )
+    assert st10 == OF_STATUS_OK, f"v1.0 struct failed: {c_api.of_last_error_message().decode()}"
+
+    v11 = OfFuseOptions()
+    assert c_api.of_fuse_options_init_defaults(ctypes.byref(v11)) == OF_STATUS_OK
+    v11.method = OF_METHOD_C
+    v11.num_threads = 2
+    assert v11.align_mode == OF_ALIGN_NONE
+    out_v11 = ctypes.POINTER(OfImageBuffer)()
+    st11 = c_api.of_fuse_tiff_stack(
+        c_paths, len(paths), ctypes.byref(v11), None, OF_PROGRESS_CB(0), None, ctypes.byref(out_v11)
+    )
+    assert st11 == OF_STATUS_OK
+    try:
+        np.testing.assert_array_equal(_image_buffer_to_numpy(out_v10), _image_buffer_to_numpy(out_v11))
+    finally:
+        c_api.of_image_buffer_destroy(out_v10)
+        c_api.of_image_buffer_destroy(out_v11)
+
+    # Invalid align_mode & non-zero reserved_v11 are rejected cleanly.
+    v11.align_mode = 99
+    bad_out = ctypes.POINTER(OfImageBuffer)()
+    assert c_api.of_fuse_tiff_stack(
+        c_paths, len(paths), ctypes.byref(v11), None, OF_PROGRESS_CB(0), None, ctypes.byref(bad_out)
+    ) == OF_STATUS_INVALID_ARG
+    assert c_api.of_fuse_options_init_defaults(ctypes.byref(v11)) == OF_STATUS_OK
+    v11.reserved_v11 = 1
+    assert c_api.of_fuse_tiff_stack(
+        c_paths, len(paths), ctypes.byref(v11), None, OF_PROGRESS_CB(0), None, ctypes.byref(bad_out)
+    ) == OF_STATUS_UNSUPPORTED
+
+
+@pytest.mark.parametrize("method", [OF_METHOD_A, OF_METHOD_B, OF_METHOD_C])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16], ids=["u8", "u16"])
+def test_fuse_align_ecc_recovers_shifted_stack(c_api: ctypes.CDLL, tmp_path: Path, method: int, dtype):
+    shifts = [(-6, -4), (-3, 2), (0, 0), (4, -3), (6, 5)]
+    unshifted, shifted = _make_shifted_focus_stack(shifts=shifts, height=160, width=200, dtype=np.dtype(dtype))
+
+    gt_paths, sh_paths = [], []
+    for idx, (u_img, s_img) in enumerate(zip(unshifted, shifted)):
+        pu = tmp_path / f"gt_{method}_{dtype.__name__}_{idx}.tif"
+        ps = tmp_path / f"sh_{method}_{dtype.__name__}_{idx}.tif"
+        tifffile.imwrite(pu, u_img, photometric="rgb", compression=None)
+        tifffile.imwrite(ps, s_img, photometric="rgb", compression=None)
+        gt_paths.append(pu)
+        sh_paths.append(ps)
+
+    def _run_c(paths: list[Path], align_mode: int) -> tuple[np.ndarray, list[str]]:
+        c_paths, _keep = _make_c_paths(paths)
+        opts = OfFuseOptions()
+        assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+        opts.method = method
+        opts.align_mode = align_mode
+        opts.num_threads = 2
+
+        stages: list[str] = []
+
+        @OF_PROGRESS_CB
+        def on_prog(_cur: int, _tot: int, stage: bytes, _ud: int) -> None:
+            stages.append(stage.decode("utf-8"))
+
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        st = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), None, on_prog, None, ctypes.byref(out_ptr)
+        )
+        assert st == OF_STATUS_OK, f"fuse failed: {c_api.of_last_error_message().decode()}"
+        try:
+            return _image_buffer_to_numpy(out_ptr), stages
+        finally:
+            c_api.of_image_buffer_destroy(out_ptr)
+
+    gt_img, _ = _run_c(gt_paths, OF_ALIGN_NONE)
+    none_img, none_stages = _run_c(sh_paths, OF_ALIGN_NONE)
+    ecc_img, ecc_stages = _run_c(sh_paths, OF_ALIGN_ECC)
+
+    assert "align" not in none_stages
+    assert ecc_stages.count("align") == len(shifts) - 1
+
+    psnr_none, mse_none = _interior_psnr_mse(none_img, gt_img, margin=24)
+    psnr_ecc, mse_ecc = _interior_psnr_mse(ecc_img, gt_img, margin=24)
+    print(
+        f"[c-api-ecc] method={method} dtype={dtype.__name__}: "
+        f"none PSNR={psnr_none:.2f} dB (MSE={mse_none:.2f}) -> "
+        f"ecc PSNR={psnr_ecc:.2f} dB (MSE={mse_ecc:.2f})"
+    )
+    assert psnr_ecc >= 40.0, f"Expected sharp ECC recovery >= 40 dB, got {psnr_ecc:.2f} dB"
+    assert psnr_ecc > psnr_none + 15.0
+    assert mse_ecc < mse_none * 0.03
+
+
+def test_align_stage_cancellation(c_api: ctypes.CDLL, tmp_path: Path):
+    shifts = [(-4, -2), (0, 0), (3, 2), (6, 4), (-2, 5)]
+    _, shifted = _make_shifted_focus_stack(shifts=shifts, height=128, width=160, dtype=np.dtype(np.uint8))
+    paths = []
+    for idx, img in enumerate(shifted):
+        p = tmp_path / f"ac_{idx}.tif"
+        tifffile.imwrite(p, img, photometric="rgb", compression=None)
+        paths.append(p)
+    c_paths, _keep = _make_c_paths(paths)
+
+    opts = OfFuseOptions()
+    assert c_api.of_fuse_options_init_defaults(ctypes.byref(opts)) == OF_STATUS_OK
+    opts.method = OF_METHOD_B
+    opts.align_mode = OF_ALIGN_ECC
+    opts.num_threads = 2
+
+    token = c_api.of_cancel_token_create()
+    assert token is not None
+    align_events: list[int] = []
+
+    @OF_PROGRESS_CB
+    def cancel_during_align(cur: int, _tot: int, stage: bytes, _ud: int) -> None:
+        if stage.decode("utf-8") == "align":
+            align_events.append(cur)
+            if cur == 1:
+                c_api.of_cancel_token_cancel(token)
+
+    try:
+        out_ptr = ctypes.POINTER(OfImageBuffer)()
+        st = c_api.of_fuse_tiff_stack(
+            c_paths, len(paths), ctypes.byref(opts), token, cancel_during_align, None, ctypes.byref(out_ptr)
+        )
+        assert st == OF_STATUS_CANCELLED
+        assert not bool(out_ptr)
+        assert align_events == [1]
+    finally:
+        c_api.of_cancel_token_destroy(token)
+
+
+@pytest.mark.parametrize("fmt_name,fmt_code,channels", [
+    ("rgb", OF_PIXEL_FORMAT_RGB, 3),
+    ("bgr", OF_PIXEL_FORMAT_BGR, 3),
+    ("rgba", OF_PIXEL_FORMAT_RGBA, 4),
+    ("bgra", OF_PIXEL_FORMAT_BGRA, 4),
+    ("gray", OF_PIXEL_FORMAT_GRAY, 1),
+])
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16], ids=["u8", "u16"])
+def test_canvas_c_api_pyramid_and_viewport_parity(
+    c_api: ctypes.CDLL,
+    fmt_name: str,
+    fmt_code: int,
+    channels: int,
+    dtype,
+):
+    rng = np.random.default_rng(100 + fmt_code + (1 if dtype == np.uint16 else 0))
+    h, w = 137, 193
+    high = 256 if dtype == np.uint8 else 65536
+    shape = (h, w) if channels == 1 else (h, w, channels)
+    img = np.ascontiguousarray(rng.integers(0, high, size=shape, dtype=dtype))
+
+    py_pyr = PyDisplayPyramid(img, pixel_format=fmt_name, min_dim=32, use_native=False)  # type: ignore[arg-type]
+
+    pyr_handle = ctypes.c_void_p()
+    if dtype == np.uint8:
+        st = c_api.of_canvas_pyramid_create_u8(
+            img.ctypes.data, w, h, 0, fmt_code, 32, 2, ctypes.byref(pyr_handle)
+        )
+    else:
+        st = c_api.of_canvas_pyramid_create_u16(
+            img.ctypes.data, w, h, 0, fmt_code, 32, 2, ctypes.byref(pyr_handle)
+        )
+    assert st == OF_STATUS_OK, c_api.of_last_error_message().decode()
+    assert bool(pyr_handle)
+
+    try:
+        out_w, out_h, out_lvls = ctypes.c_int32(), ctypes.c_int32(), ctypes.c_int32()
+        assert c_api.of_canvas_pyramid_dimensions(
+            pyr_handle, ctypes.byref(out_w), ctypes.byref(out_h), ctypes.byref(out_lvls)
+        ) == OF_STATUS_OK
+        assert (out_w.value, out_h.value, out_lvls.value) == (py_pyr.width, py_pyr.height, py_pyr.num_levels)
+        assert c_api.of_canvas_pyramid_memory_bytes(pyr_handle) == py_pyr.memory_bytes
+
+        bg = (17, 34, 51, 255)
+        for zoom, interp_code, interp_name in (
+            (0.25, OF_INTERP_AUTO, "auto"),
+            (1.25, OF_INTERP_BILINEAR, "bilinear"),
+            (4.0, OF_INTERP_NEAREST, "nearest"),
+        ):
+            out_c = np.empty((96, 128, 4), dtype=np.uint8)
+            out_py = np.empty((96, 128, 4), dtype=np.uint8)
+            vp = OfViewportSpec(
+                struct_size=ctypes.sizeof(OfViewportSpec),
+                interp=interp_code,
+                src_x=-12.5,
+                src_y=-7.25,
+                zoom=zoom,
+                bg_color=OfBgraColor(*bg),
+                reserved=0,
+            )
+            assert c_api.of_canvas_render_viewport_bgra(
+                pyr_handle, out_c.ctypes.data, 128, 96, 0, ctypes.byref(vp), 2
+            ) == OF_STATUS_OK
+            py_render_viewport_bgra(
+                py_pyr, out_py, src_x=-12.5, src_y=-7.25, zoom=zoom,
+                interp=interp_name, bg_bgra=bg,  # type: ignore[arg-type]
+            )
+            diff = np.abs(out_c.astype(np.int16) - out_py.astype(np.int16))
+            assert int(diff.max()) <= (0 if interp_name == "nearest" else 1)
+
+        # Also check exact 0-diff parity against native DisplayPyramid even at non-power-of-2 zoom=3.0.
+        py_pyr_native = PyDisplayPyramid(img, pixel_format=fmt_name, min_dim=32, use_native=True)  # type: ignore[arg-type]
+        if py_pyr_native.is_native:
+            out_c3 = np.empty((96, 128, 4), dtype=np.uint8)
+            out_nat3 = np.empty((96, 128, 4), dtype=np.uint8)
+            vp3 = OfViewportSpec(
+                struct_size=ctypes.sizeof(OfViewportSpec),
+                interp=OF_INTERP_NEAREST,
+                src_x=-12.5,
+                src_y=-7.25,
+                zoom=3.0,
+                bg_color=OfBgraColor(*bg),
+                reserved=0,
+            )
+            assert c_api.of_canvas_render_viewport_bgra(
+                pyr_handle, out_c3.ctypes.data, 128, 96, 0, ctypes.byref(vp3), 2
+            ) == OF_STATUS_OK
+            py_render_viewport_bgra(
+                py_pyr_native, out_nat3, src_x=-12.5, src_y=-7.25, zoom=3.0,
+                interp="nearest", bg_bgra=bg,
+            )
+            np.testing.assert_array_equal(out_c3, out_nat3)
+    finally:
+        c_api.of_canvas_pyramid_destroy(pyr_handle)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16], ids=["u8", "u16"])
+def test_canvas_c_api_wipe_dirty_rect_and_brush_dab_parity(c_api: ctypes.CDLL, dtype):
+    rng = np.random.default_rng(77 if dtype == np.uint8 else 88)
+    h, w = 140, 180
+    high = 256 if dtype == np.uint8 else 65536
+    img_a = np.ascontiguousarray(rng.integers(0, high, size=(h, w, 3), dtype=dtype))
+    img_b = np.ascontiguousarray(rng.integers(0, high, size=(h, w, 3), dtype=dtype))
+
+    pyr_a = ctypes.c_void_p()
+    pyr_b = ctypes.c_void_p()
+    create_fn = c_api.of_canvas_pyramid_create_u8 if dtype == np.uint8 else c_api.of_canvas_pyramid_create_u16
+    update_fn = c_api.of_canvas_update_dirty_rect_u8 if dtype == np.uint8 else c_api.of_canvas_update_dirty_rect_u16
+    dab_fn = c_api.of_canvas_composite_brush_dab_u8 if dtype == np.uint8 else c_api.of_canvas_composite_brush_dab_u16
+
+    assert create_fn(img_a.ctypes.data, w, h, 0, OF_PIXEL_FORMAT_RGB, 32, 2, ctypes.byref(pyr_a)) == OF_STATUS_OK
+    assert create_fn(img_b.ctypes.data, w, h, 0, OF_PIXEL_FORMAT_RGB, 32, 2, ctypes.byref(pyr_b)) == OF_STATUS_OK
+    try:
+        py_pyr_a = PyDisplayPyramid(img_a, pixel_format="rgb", min_dim=32, use_native=False)
+        py_pyr_b = PyDisplayPyramid(img_b, pixel_format="rgb", min_dim=32, use_native=False)
+
+        # 1. Wipe viewport parity (vertical + horizontal + divider + peek).
+        vp = OfViewportSpec(
+            struct_size=ctypes.sizeof(OfViewportSpec),
+            interp=OF_INTERP_AUTO,
+            src_x=-8.0,
+            src_y=-4.0,
+            zoom=0.75,
+            bg_color=OfBgraColor(20, 20, 20, 255),
+            reserved=0,
+        )
+        for orient_code, orient_name in ((OF_WIPE_VERTICAL, "vertical"), (OF_WIPE_HORIZONTAL, "horizontal")):
+            for peek_code, peek_name in ((OF_WIPE_PEEK_NONE, "none"), (OF_WIPE_PEEK_SHOW_A, "a"), (OF_WIPE_PEEK_SHOW_B, "b")):
+                wipe = OfWipeSpec(
+                    struct_size=ctypes.sizeof(OfWipeSpec),
+                    orientation=orient_code,
+                    peek=peek_code,
+                    divider_thickness=2,
+                    split_pos=0.45,
+                    divider_color=OfBgraColor(255, 200, 10, 255),
+                    reserved=0,
+                )
+                out_c = np.empty((100, 130, 4), dtype=np.uint8)
+                out_py = np.empty((100, 130, 4), dtype=np.uint8)
+                assert c_api.of_canvas_render_wipe_viewport_bgra(
+                    pyr_a, pyr_b, out_c.ctypes.data, 130, 100, 0, ctypes.byref(vp), ctypes.byref(wipe), 2
+                ) == OF_STATUS_OK
+                py_render_wipe_viewport_bgra(
+                    py_pyr_a, py_pyr_b, out_py, src_x=-8.0, src_y=-4.0, zoom=0.75,
+                    split_pos=0.45, orientation=orient_name, peek=peek_name,  # type: ignore[arg-type]
+                    divider_thickness=2, divider_bgra=(255, 200, 10, 255), bg_bgra=(20, 20, 20, 255),
+                )
+                diff = np.abs(out_c.astype(np.int16) - out_py.astype(np.int16))
+                assert int(diff.max()) <= 1
+
+        # 2. Brush dab compositing (unmasked & float32-masked) + dirty-rect pyramid update.
+        canvas_c = img_a.copy()
+        canvas_py = img_a.copy()
+        mask = np.ascontiguousarray(rng.uniform(0.0, 1.0, size=(h, w)).astype(np.float32))
+
+        for use_mask, cx, cy in ((False, 70.5, 60.25), (True, 110.0, 85.0)):
+            dab = OfBrushDabSpec(
+                struct_size=ctypes.sizeof(OfBrushDabSpec),
+                mask_kind=OF_MASK_FLOAT32 if use_mask else OF_MASK_NONE,
+                cx=cx,
+                cy=cy,
+                radius=22.0,
+                hardness=0.4,
+                opacity=0.75,
+                mask_data=mask.ctypes.data if use_mask else None,
+                mask_row_stride_elems=0,
+                offset_x=2,
+                offset_y=-1,
+                num_threads=2,
+                reserved=0,
+            )
+            dirty_c = OfDirtyRect()
+            assert dab_fn(
+                canvas_c.ctypes.data, img_b.ctypes.data, w, h, 3, 0, 0,
+                ctypes.byref(dab), ctypes.byref(dirty_c),
+            ) == OF_STATUS_OK
+            dirty_py = py_composite_brush_dab(
+                canvas_py, img_b, cx=cx, cy=cy, radius=22.0, hardness=0.4, opacity=0.75,
+                mask=mask if use_mask else None, offset=(2, -1), use_native=False,
+            )
+            assert (dirty_c.x0, dirty_c.y0, dirty_c.x1, dirty_c.y1) == dirty_py
+            max_dab_diff = int(np.max(np.abs(canvas_c.astype(np.int32) - canvas_py.astype(np.int32))))
+            assert max_dab_diff <= (1 if dtype == np.uint8 else 2)
+
+            updated_c = OfDirtyRect()
+            assert update_fn(
+                pyr_a, canvas_c.ctypes.data, w, h, 0, OF_PIXEL_FORMAT_RGB,
+                dirty_c, 2, ctypes.byref(updated_c),
+            ) == OF_STATUS_OK
+            assert (updated_c.x0, updated_c.y0, updated_c.x1, updated_c.y1) == dirty_py
+
+        # Compare incrementally updated pyramid against a freshly rebuilt pyramid.
+        pyr_rebuilt = ctypes.c_void_p()
+        assert create_fn(canvas_c.ctypes.data, w, h, 0, OF_PIXEL_FORMAT_RGB, 32, 2, ctypes.byref(pyr_rebuilt)) == OF_STATUS_OK
+        try:
+            for zoom in (0.25, 0.5, 1.0, 2.5):
+                vp_cmp = OfViewportSpec(
+                    struct_size=ctypes.sizeof(OfViewportSpec),
+                    interp=OF_INTERP_AUTO,
+                    src_x=0.0, src_y=0.0, zoom=zoom,
+                    bg_color=OfBgraColor(0, 0, 0, 255),
+                    reserved=0,
+                )
+                out_inc = np.empty((100, 120, 4), dtype=np.uint8)
+                out_reb = np.empty((100, 120, 4), dtype=np.uint8)
+                assert c_api.of_canvas_render_viewport_bgra(
+                    pyr_a, out_inc.ctypes.data, 120, 100, 0, ctypes.byref(vp_cmp), 2
+                ) == OF_STATUS_OK
+                assert c_api.of_canvas_render_viewport_bgra(
+                    pyr_rebuilt, out_reb.ctypes.data, 120, 100, 0, ctypes.byref(vp_cmp), 2
+                ) == OF_STATUS_OK
+                np.testing.assert_array_equal(out_inc, out_reb)
+        finally:
+            c_api.of_canvas_pyramid_destroy(pyr_rebuilt)
+    finally:
+        c_api.of_canvas_pyramid_destroy(pyr_a)
+        c_api.of_canvas_pyramid_destroy(pyr_b)
+
+
+def test_canvas_c_api_error_handling_and_shared_thread_local_errors(c_api: ctypes.CDLL):
+    out_pyr = ctypes.c_void_p()
+    assert c_api.of_canvas_pyramid_create_u8(None, 16, 16, 0, OF_PIXEL_FORMAT_RGB, 16, 1, ctypes.byref(out_pyr)) == OF_STATUS_INVALID_ARG
+    assert len(c_api.of_last_error_message()) > 0
+    assert not bool(out_pyr)
+
+    buf = np.zeros((16, 16, 3), dtype=np.uint8)
+    assert c_api.of_canvas_pyramid_create_u8(buf.ctypes.data, 16, 16, 0, 99, 16, 1, ctypes.byref(out_pyr)) == OF_STATUS_INVALID_ARG
+    assert b"pixel_format" in c_api.of_last_error_message()
+
+    assert c_api.of_canvas_pyramid_dimensions(None, None, None, None) == OF_STATUS_INVALID_ARG
+    assert b"of_canvas_pyramid_dimensions" in c_api.of_last_error_message()
+
+    assert c_api.of_canvas_pyramid_create_u8(buf.ctypes.data, 16, 16, 0, OF_PIXEL_FORMAT_RGB, 16, 1, ctypes.byref(out_pyr)) == OF_STATUS_OK
+    try:
+        out_bgra = np.empty((16, 16, 4), dtype=np.uint8)
+        bad_vp = OfViewportSpec(struct_size=0, interp=0, src_x=0.0, src_y=0.0, zoom=1.0, bg_color=OfBgraColor(0, 0, 0, 255), reserved=0)
+        assert c_api.of_canvas_render_viewport_bgra(out_pyr, out_bgra.ctypes.data, 16, 16, 0, ctypes.byref(bad_vp), 1) == OF_STATUS_INVALID_ARG
+
+        bad_vp.struct_size = ctypes.sizeof(OfViewportSpec)
+        bad_vp.reserved = 1
+        assert c_api.of_canvas_render_viewport_bgra(out_pyr, out_bgra.ctypes.data, 16, 16, 0, ctypes.byref(bad_vp), 1) == OF_STATUS_UNSUPPORTED
+
+        bad_dab = OfBrushDabSpec(
+            struct_size=ctypes.sizeof(OfBrushDabSpec),
+            mask_kind=OF_MASK_FLOAT32,
+            cx=8.0, cy=8.0, radius=4.0, hardness=0.5, opacity=1.0,
+            mask_data=None, mask_row_stride_elems=0, offset_x=0, offset_y=0, num_threads=1, reserved=0,
+        )
+        assert c_api.of_canvas_composite_brush_dab_u8(
+            buf.ctypes.data, buf.ctypes.data, 16, 16, 3, 0, 0, ctypes.byref(bad_dab), None
+        ) == OF_STATUS_INVALID_ARG
+        assert b"mask_data" in c_api.of_last_error_message()
+    finally:
+        c_api.of_canvas_pyramid_destroy(out_pyr)
