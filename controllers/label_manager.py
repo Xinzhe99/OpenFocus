@@ -323,14 +323,16 @@ class LabelManager:
             return str(getattr(frame, "name", "") or getattr(getattr(frame, "source", None), "path", "") or "")
         return ""
 
-    def frame_ids(self, target: str) -> list[str]:
+    def frame_ids(self, target: str, indices=None) -> list[str]:
         """Stable file/page identities; ordering follows the target stack."""
-        if hasattr(self, "_snapshot_frame_ids"):
-            return self._snapshot_frame_ids.get(target, [])
-        if target == "registered" and (identities := getattr(self.window, "registration_frame_ids", None)) is not None:
-            return list(identities)
-        names = getattr(self.window, "image_filenames", None) or ()
-        return [self._source_frame_id(index, name) for index, name in enumerate(names)]
+        if hasattr(self, "_snapshot_frame_ids") or (target == "registered" and getattr(self.window, "registration_frame_ids", None) is not None):
+            ids = self._snapshot_frame_ids.get(target, []) if hasattr(self, "_snapshot_frame_ids") else list(self.window.registration_frame_ids)
+            return [ids[i] for i in indices if 0 <= i < len(ids)] if indices is not None else ids
+        names, paths = getattr(self.window, "image_filenames", None) or (), getattr(self.window, "image_source_paths", None) or ()
+        folder, n_names, n_paths = getattr(self.window, "current_folder_path", "") or "", len(names), len(paths)
+        normcase, abspath, join = os.path.normcase, os.path.abspath, os.path.join
+        return [normcase(abspath(paths[i] if i < n_paths and paths[i] else join(folder, names[i]))) + "::" + names[i]
+                for i in (range(n_names) if indices is None else (i for i in indices if 0 <= i < n_names))]
 
     def _source_frame_id(self, index: int, name: str) -> str:
         paths = getattr(self.window, "image_source_paths", None) or ()
@@ -456,7 +458,8 @@ class LabelManager:
     def snapshot(self, *, frame_ids_override=None):
         frozen = LabelManager(self.window)
         frozen._labels = self._labels.copy()
-        frozen._snapshot_frame_ids = {t: tuple(self.frame_ids(t)) for t in ("input", "registered")}
+        input_ids = tuple(self.frame_ids("input"))
+        frozen._snapshot_frame_ids = {"input": input_ids, "registered": tuple(self.frame_ids("registered")) if (hasattr(self, "_snapshot_frame_ids") or getattr(self.window, "registration_frame_ids", None) is not None) else input_ids}
         for target, identities in (frame_ids_override or {}).items():
             frozen._snapshot_frame_ids[normalize_target(target)] = tuple(identities or ())
         frozen._snapshot_output_id = (

@@ -372,7 +372,8 @@ def test_cli_openfocus_registration_keeps_descriptors_through_depth(tmp_path, mo
 
 def test_comparison_batch_cleanup_and_lifetime_contracts(qapp, tmp_path, monkeypatch):
     from PyQt6 import sip
-    from ui import compare_worker, workers
+    from core import workers
+    from ui import compare_worker
     from utils import align_cache
 
     c1, c1_orig = _source(tmp_path, "compare-aligned-first.png", 18001)

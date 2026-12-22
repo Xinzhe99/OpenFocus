@@ -384,23 +384,30 @@ class TestWipeZoomAnchor:
 
 
 def test_result_controls_survive_shutdown_in_either_qobject_order():
-    """A deleted translator must not crash the process while the panel closes."""
+    """Deleting result panels or clearing translator signals must never crash during shutdown."""
     import os
     import subprocess
     import sys
 
     script = '''
 from PyQt6 import sip
+from PyQt6.QtCore import QObject
 from PyQt6.QtWidgets import QApplication
 from locales import trans
 from ui.image_panels import create_result_panel
+from ui.qt_runtime import install_qt_bridges
 app = QApplication([])
+install_qt_bridges()
+assert not isinstance(trans, QObject)
 first = create_result_panel()
 sip.delete(first.widget)
 trans.set_language("zh")
+assert all(not (isinstance(getattr(s, "__self__", None), QObject) and sip.isdeleted(s.__self__))
+           for s in trans.languageChanged._slots)
 second = create_result_panel()
-sip.delete(trans)
+trans.languageChanged.disconnect()
 sip.delete(second.widget)
+trans.set_language("en")
 '''
     environment = dict(os.environ, QT_QPA_PLATFORM='offscreen')
     result = subprocess.run([sys.executable, '-c', script], env=environment,

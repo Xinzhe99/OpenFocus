@@ -160,8 +160,7 @@ def test_shell_request_file_must_be_private_temp_file(tmp_path, monkeypatch):
 
 @pytest.fixture
 def external_import(tmp_path, monkeypatch):
-    from ui import app as app_module
-    import utils
+    from ui import app as app_module, ui_utils
 
     folder = tmp_path / 'folder'
     folder.mkdir()
@@ -186,7 +185,7 @@ def external_import(tmp_path, monkeypatch):
                              open_project_path=lambda path: calls.append(('project', path)))
     monkeypatch.setattr(PlatformFileHandler, 'is_image', lambda path: path.endswith('.png'))
     monkeypatch.setattr(PlatformFileHandler, 'is_video', lambda path: path.endswith('.mp4'))
-    monkeypatch.setattr(utils, 'show_warning_box', lambda *args: warnings.append(args))
+    monkeypatch.setattr(ui_utils, 'show_warning_box', lambda *args: warnings.append(args))
     monkeypatch.setattr(app_module.QApplication, 'instance', lambda: None)
     monkeypatch.setattr(app_module.QTimer, 'singleShot', lambda delay, callback: callback())
 

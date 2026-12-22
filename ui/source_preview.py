@@ -119,12 +119,19 @@ class SourcePreviewMixin:
             active_worker.request_cancel()
             return
         self._source_preview_pending = None
-        indices = ([selected_index] if selected_index is not None else
-                   [i for i in self.included_indices()
-                    if not preview_ready(self.raw_images[i])
-                    or (self.file_list.item(i) is not None and self.file_list.item(i).icon().isNull())
-                    or (resolve_lazy("TransformManager")._is_heavy_non_source(self.raw_images[i])
-                        and not self._has_bounded_source_score(self.raw_images[i]))])
+        if selected_index is not None:
+            indices = [selected_index]
+        else:
+            raw_images = self.raw_images
+            file_list = self.file_list
+            is_heavy = resolve_lazy("TransformManager")._is_heavy_non_source
+            has_score = getattr(self, "_has_bounded_source_score", None)
+            indices = [
+                i for i in self.included_indices()
+                if not preview_ready(raw_images[i])
+                or ((item := file_list.item(i)) is not None and item.icon().isNull())
+                or (is_heavy(raw_images[i]) and not (has_score is not None and has_score(raw_images[i])))
+            ]
         if not indices:
             if not getattr(self, "_skip_redundant_sharpness_sync", False):
                 resolve_lazy("TransformManager")._update_sharpness_curve(self)
@@ -222,8 +229,16 @@ class SourcePreviewMixin:
         worker_icc = (iccs[index] if 0 <= index < len(iccs) else b"") if (lin_meta is None and managed) else b""
         wm_cfg = watermark.export_cfg(self, target="source")
         wm_meta = watermark.context_exif_meta(self, target="source", frame_index=index) if wm_cfg else None
+        lm = self.label_manager
+        store = getattr(lm, "_labels", None)
+        labels_active = (
+            bool(store.any_enabled("input"))
+            if store is not None
+            else (bool(fn("input")) if callable(fn := getattr(lm, "any_enabled", None)) else True)
+        )
+        labels_snap = lm.snapshot() if (labels_active or (wm_cfg and wm_meta is None)) else None
         worker = workers[key] = SourceRegionWorker(
-            frame, key, labels=self.label_manager.snapshot(), index=index,
+            frame, key, labels=labels_snap, index=index,
             scale_cfg=scalebar.export_cfg(self, target="source"), watermark_cfg=wm_cfg,
             watermark_meta=wm_meta, metadata=lin_meta, icc_profile=worker_icc,
             display_profile=display_profile_for(self) if managed else b"",

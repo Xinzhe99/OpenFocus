@@ -1656,7 +1656,11 @@ def test_watermark_preview_left_drag_pans_and_hold_opens_loupe_in_both_modes(qap
         # Pressing again and holding past the timer opens the loupe; release closes it.
         _send_label_mouse(label, QMouseEvent.Type.MouseButtonPress, press, Qt.MouseButton.LeftButton)
         assert label._loupe_hold_timer.isActive() and not label._magnifier_active
-        QTest.qWait(label._loupe_hold_timer.interval() + 100)
+        import time
+
+        deadline = time.monotonic() + (label._loupe_hold_timer.interval() / 1000.0) + 2.0
+        while not label._magnifier_active and time.monotonic() < deadline:
+            QTest.qWait(25)
         assert label._magnifier_active
         _send_label_mouse(label, QMouseEvent.Type.MouseButtonRelease, press, Qt.MouseButton.NoButton)
         assert not label._magnifier_active

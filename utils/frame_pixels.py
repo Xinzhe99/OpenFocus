@@ -62,13 +62,11 @@ class PixelProgress:
         return self._cancel.is_set()
 
 
-def run_pixel_worker(parent, title, operation, *, show_progress=True,
-                     progress=None, cancellable=False, delay_ms=PIXEL_PROGRESS_DELAY_MS):
+def run_pixel_worker(parent, title, operation, **kwargs):
     """Run ``operation`` via the registered desktop worker, or directly when headless."""
     runner = _pixel_worker_runner
     if runner is not None:
-        return runner(parent, title, operation, show_progress=show_progress,
-                      progress=progress, cancellable=cancellable, delay_ms=delay_ms)
+        return runner(parent, title, operation, **kwargs)
     return operation()
 
 

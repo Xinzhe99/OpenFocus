@@ -1779,11 +1779,11 @@ class SourceManager(QObject):
             self.window.stack_slider.setValue(bisect_left(rows, row))
 
     def _selected_source_rows(self) -> set[int]:
-        window, file_list = self.window, self.window.file_list
-        count = len(window.raw_images)
-        if (sel_model := file_list.selectionModel() if hasattr(file_list, "selectionModel") else None) is not None:
-            return {row for idx in sel_model.selectedIndexes() if idx.isValid() and 0 <= (row := idx.row()) < count}
-        return {row for item in file_list.selectedItems() if 0 <= (row := file_list.row(item)) < count}
+        file_list, count = self.window.file_list, len(self.window.raw_images)
+        if (sel := file_list.selectionModel() if hasattr(file_list, "selectionModel") else None) is None:
+            return {row for item in file_list.selectedItems() if 0 <= (row := file_list.row(item)) < count}
+        return ({r for rng in sel.selection() for r in range(max(0, rng.top()), min(count, rng.bottom() + 1))} if hasattr(sel, "selection")
+                else {row for idx in sel.selectedIndexes() if idx.isValid() and 0 <= (row := idx.row()) < count})
 
     def _exposure_reference_editable(self) -> bool:
         button = getattr(getattr(self.window, "right_panel_components", None), "btn_render_settings", None)
