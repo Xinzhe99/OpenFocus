@@ -16,6 +16,7 @@ CORE_SOURCES = (
     "cpp/background_area.cpp",
     "cpp/bayer_ahd.cpp",
     "cpp/bayer_ahd_avx2.cpp",
+    "cpp/canvas_engine.cpp",
     "cpp/dtcwt_kernels.cpp",
     "cpp/ecc_solver.cpp",
     "cpp/fused_saliency_simd.cpp",
@@ -54,6 +55,7 @@ def test_core_sources_have_no_python_or_nanobind_includes(source):
 
 
 @pytest.mark.parametrize("header", (
+    "cpp/canvas_engine.hpp",
     "cpp/dtcwt_kernels.hpp",
     "cpp/fused_saliency_simd.hpp",
     "cpp/gff_kernels.hpp",
@@ -137,6 +139,10 @@ def test_native_module_exposes_core_backed_entrypoints():
         "of_gff_sum_to_f32_rows",
         "of_lp_update_max",
         "of_gff_fused_saliency_map",
+        "OfDisplayPyramid",
+        "of_canvas_render_viewport_bgra",
+        "of_canvas_render_wipe_viewport_bgra",
+        "of_canvas_composite_brush_dab",
     ):
         assert hasattr(mod, name), f"_openfocus_native missing {name}"
         assert callable(getattr(mod, name))

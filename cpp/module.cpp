@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "canvas_engine_py.hpp"
 #include "dtcwt_kernels_py.hpp"
 #include "fused_saliency_simd_py.hpp"
 #include "gfg_kernels_py.hpp"
@@ -97,6 +98,7 @@ NB_MODULE(_openfocus_native, m) {
     openfocus::register_fusion_bindings(m);
     openfocus::register_pipeline_bindings(m);
     openfocus::register_misc_bindings(m);
+    openfocus::register_canvas_engine(m);
     openfocus::register_dtcwt_kernels(m);
     openfocus::register_gfg_kernels(m);
     openfocus::register_gff_kernels(m);
