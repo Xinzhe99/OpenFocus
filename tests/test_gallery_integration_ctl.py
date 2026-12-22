@@ -363,6 +363,11 @@ def test_danmaku_composer_pauses_and_resumes_slide_timer_and_screensaver(integra
 
     showcase.open_danmaku_composer()
     qapp.processEvents()
+    # A delayed startup timer firing after the user opened showcase must not reset active slides or close the composer.
+    window._gallery_start_timer.stop()
+    window.gallery_controller.start(fetch_remote=False)
+    qapp.processEvents()
+    assert [w.id for w in showcase.works] == ["w1", "w2"]
     assert showcase.is_slideshow_paused() and "danmaku_compose" in showcase.active_pause_reasons()
     assert not showcase.slide_timer.isActive()
 

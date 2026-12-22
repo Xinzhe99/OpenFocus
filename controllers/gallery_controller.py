@@ -465,7 +465,7 @@ class GalleryController(QObject):
             return
         self._started = True
         self._active_account_key = _account_identity(getattr(self.window, "_account_client", None))
-        if is_qobject_alive(self._showcase):
+        if is_qobject_alive(self._showcase) and not self._showcase.works:
             self._set_showcase_works(self.state_store.effective_showcase_works())
         self.update_unread_indicators()
         if fetch_remote:
