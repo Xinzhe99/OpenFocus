@@ -60,7 +60,7 @@ def test_multipage_tiff_export_is_cancellable(qapp, tmp_path, monkeypatch, expor
     """The modal export offers Cancel, and cancelling skips the error box."""
     from PyQt6.QtCore import QTimer
 
-    import utils.frame_pixels as frame_pixels
+    import ui.frame_pixels as frame_pixels
     from controllers import export_manager
 
     window = export_window

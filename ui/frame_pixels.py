@@ -317,4 +317,8 @@ def preview_pixels(frame, parent=None):
     return display_image(frame)
 
 
-register_pixel_worker_runner(run_pixel_worker)
+def _dispatch_pixel_worker(*args, **kwargs):
+    return run_pixel_worker(*args, **kwargs)
+
+
+register_pixel_worker_runner(_dispatch_pixel_worker)

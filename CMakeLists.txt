@@ -319,6 +319,7 @@ if(MINGW)
     target_link_options(
       openfocus_c
       PRIVATE
+      -static
       -static-libgcc
       -static-libstdc++
       -Wl,--gc-sections

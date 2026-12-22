@@ -607,6 +607,23 @@ def test_shared_library_dependencies_and_exported_symbols(openfocus_c_shared_lib
                 assert not sym_name.startswith("_Z"), f"leaked C++ symbol in libopenfocus_c: {line}"
         assert exported_funcs == EXPECTED_EXPORTED_SYMBOLS
 
+    if sys.platform == "win32" and shutil.which("objdump"):
+        objdump = subprocess.run(
+            ["objdump", "-p", str(openfocus_c_shared_lib)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        imported_dlls = [
+            line.split(":", 1)[1].strip().lower()
+            for line in objdump.stdout.splitlines()
+            if "dll name:" in line.lower()
+        ]
+        for forbidden in ("libwinpthread", "libstdc++", "libgcc", "python", "qt", "opencv", "tiff"):
+            assert not any(forbidden in dll for dll in imported_dlls), (
+                f"openfocus_c DLL must not depend on {forbidden}: {imported_dlls}"
+            )
+
 
 def _find_windows_import_lib(lib_dir: Path) -> Path | None:
     for name in ("openfocus_c.lib", "libopenfocus_c.dll.a", "libopenfocus_c.a"):

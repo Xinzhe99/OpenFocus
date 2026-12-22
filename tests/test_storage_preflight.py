@@ -709,7 +709,7 @@ def test_cpu_confirmation_is_not_repeated_after_storage_preflight(window, fake_w
 @pytest.mark.parametrize('outcome', ['advisory', 'cancel', 'stale'])
 def test_pending_storage_preserves_previous_result(window, fake_worker, monkeypatch, qapp, outcome):
     from controllers import render_manager
-    from ui.control.server import _render_state
+    from ui.control._helpers import _render_state
 
     probes = []
     monkeypatch.setattr(frame_storage, 'automatic_preflight_may_block', lambda: True)

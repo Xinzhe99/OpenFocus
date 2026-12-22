@@ -9,16 +9,13 @@ def test_concurrent_first_reads_create_one_settings_store(monkeypatch, tmp_path)
     created = []
 
     class SlowSettings:
-        Format = settings_store.QSettings.Format
-        Scope = settings_store.QSettings.Scope
-
         def __init__(self, *args):
             created.append(threading.current_thread().name)
             # Hold the constructor open so racing threads overlap in it.
             time.sleep(0.05)
 
     monkeypatch.setenv("OPENFOCUS_DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(settings_store, "QSettings", SlowSettings)
+    monkeypatch.setattr(settings_store, "_settings_backend_factory", SlowSettings)
     monkeypatch.setattr(settings_store, "_settings_singleton", None)
 
     threads_count = 8

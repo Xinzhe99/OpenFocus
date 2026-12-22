@@ -196,7 +196,7 @@ def test_aligned_stack_click_uses_loading_title_not_retouch(qapp, tmp_path, monk
 
 
 def test_drag_reuses_persistent_export_and_resolves_source_frames_off_ui_thread(qapp, tmp_path, monkeypatch):
-    import utils.frame_pixels as frame_pixels
+    import ui.frame_pixels as frame_pixels
     import widgets.output_list as output_list_mod
     from core.source_frames import PREVIEW_CACHE, ensure_preview, scan_source
     from utils import scalebar

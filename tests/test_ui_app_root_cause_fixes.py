@@ -161,14 +161,25 @@ def test_raw_develop_refresh_preserves_source_identity(tmp_path, monkeypatch):
 def test_locales_headless_stubs_and_narrowed_pack_errors(monkeypatch):
     import locales
 
-    obj = locales._FallbackQObject()
-    sig = locales._fallback_pyqt_signal()
-    sig.connect(lambda: None)
+    calls = []
+    sig = locales._Signal()
+    slot = lambda *a: calls.append(a)
+    sig.connect(slot)
+    sig.emit("zh")
+    assert calls == [("zh",)]
+    sig.disconnect(slot)
+    sig.emit("en")
+    assert calls == [("zh",)]
+
+    def broken_slot(*_a):
+        raise RuntimeError("wrapped C/C++ object has been deleted")
+
+    sig.connect(broken_slot)
     sig.emit()
-    sig.disconnect()
-    assert isinstance(obj, locales._FallbackQObject)
+    assert broken_slot not in sig._slots
 
     mgr = locales.TranslationManager()
+    assert isinstance(mgr.languageChanged, locales._Signal)
     original_import = importlib.import_module
 
     def raise_runtime(name, package=None):

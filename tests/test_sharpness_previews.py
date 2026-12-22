@@ -626,3 +626,53 @@ def test_failed_curve_export_preserves_previous_csv_and_removes_stage(qapp, monk
         assert list(tmp_path.iterdir()) == [path]
     finally:
         curve.close()
+
+
+def test_sharpness_curve_evicted_previews_never_collide_on_reused_array_ids(qapp, monkeypatch, tmp_path):
+    """Evicting PreviewPixels during scoring must not reuse stale scores via freed id(img)."""
+    from types import SimpleNamespace
+    import cv2
+    from core.source_frames import PREVIEW_CACHE, SourceFrame, store_preview
+    from core.frame_storage import scratch_directory
+    from controllers.transform_manager import TransformManager
+
+    recorded = {}
+
+    class SpyCurve:
+        def clear(self):
+            recorded.clear()
+
+        def set_data(self, values, rows=None, sources=None):
+            recorded['values'] = list(values)
+
+        def set_current(self, index):
+            recorded['current'] = index
+
+    expected = []
+    frames = []
+    with scratch_directory(explicit_directory=tmp_path):
+        for i in range(12):
+            img = np.zeros((32, 32, 3), dtype=np.uint8)
+            img[::2, ::2] = min(255, 10 + i * 20)
+            gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+            dev = cv2.meanStdDev(cv2.Laplacian(gray, cv2.CV_64F))[1].item()
+            expected.append(dev * dev)
+            preview = store_preview(img)
+            # Force _update_sharpness_curve through preview.get() instead of PreviewPixels.sharpness.
+            preview._sharpness = None
+            frames.append(SourceFrame(f'f_{i}.png', 0, img.shape, img.dtype, preview, ()))
+
+        PREVIEW_CACHE.clear()
+        monkeypatch.setattr(PREVIEW_CACHE, 'max_bytes', frames[0].preview.nbytes * 2)
+        window = SimpleNamespace(
+            sharpness_curve=SpyCurve(),
+            raw_images=frames,
+            image_filenames=[f'f_{i}.png' for i in range(len(frames))],
+            current_display_index=0,
+            included_indices=lambda: list(range(len(frames))),
+        )
+        TransformManager._update_sharpness_curve(window)
+
+    assert len(recorded.get('values', ())) == len(expected)
+    for got, want in zip(recorded['values'], expected):
+        assert got == pytest.approx(want)

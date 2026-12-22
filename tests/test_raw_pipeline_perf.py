@@ -1910,11 +1910,15 @@ def test_ecc_then_openfocus_c_develops_kept_sessions_with_identical_output(
     monkeypatch.setenv("OPENFOCUS_RAW_SESSION_BYTES", str(1 << 30))
     original = rawpy.RawPy
 
+    # Settle the per-camera native AHD verdict once before comparing fresh vs kept
+    # sessions so multi-threaded decode order cannot pick different frames to probe.
+    monkeypatch.setattr(raw_native_demosaic, "_verdicts", {})
+    source_frames.resolve_frame(frames[0])
+    source_frames.SOURCE_CACHE.clear()
+
     def render(in_scope: bool):
         calls: list[str] = []
         monkeypatch.setattr(rawpy, "RawPy", _counting_rawpy(calls))
-        # The native AHD kernel checks its first develop per camera against LibRaw; repeat that check each time.
-        monkeypatch.setattr(raw_native_demosaic, "_verdicts", {})
         source_frames.SOURCE_CACHE.clear()
         scope = frame_resolution_cache.render_scope(frames) if in_scope else contextlib.nullcontext()
         with scope:
