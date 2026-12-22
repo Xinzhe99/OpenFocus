@@ -202,7 +202,7 @@ OTHER DEALINGS IN THE SOFTWARE.
   modification, and frozen builds keep their distribution metadata and license
   files.
 - **Reimplemented arithmetic**: `cpp/lanczos_warp.cpp` and the
-  `lanczos4_interior_c3_u16_avx2` kernel in `cpp/simd_avx2.cpp` reproduce the
+  `lanczos4_interior_c3_u16_avx2` kernel in `cpp/simd_avx2_warp_ecc.cpp` reproduce the
   INTER_LANCZOS4 perspective warp in OpenCV's `modules/imgproc/src/imgwarp.cpp`.
   They follow its block-wise source positions, its 1/32-pixel phases, and the
   order in which it sums interior and border taps, so that they return the same

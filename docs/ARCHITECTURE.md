@@ -31,10 +31,11 @@ plus `main.py`, `constants.py`, `build_identity.py`; tests are exempt):
   `utils/file_dialogs.py` (allowlisted: `utils/ui_utils.py`,
   `core/control/server.py`) so the agent control channel and cross-platform
   pickers behave consistently.
-- **Line budgets (OF-ARCH-004)** — `tools/arch_baseline.json`
-  `file_line_budgets` anchors per-file line ceilings (default 1500). Existing
-  budgets ratchet down only; a fresh anchor may only seed at or below the
-  default ceiling, so registering or splitting a file never loosens the map
+- **Line budgets (OF-ARCH-004 & OF-CPP-002)** — `tools/arch_baseline.json`
+  `file_line_budgets` (Python default 1500) and `cpp_file_line_budgets` (`cpp/`
+  default 2000) anchor per-file line ceilings. Existing budgets ratchet down
+  only; a fresh anchor may only seed at or below the default ceiling, so
+  registering or splitting a file never loosens the map
   (`check_arch.py --check-baseline-ratchet` compares against the base commit).
 
 ## Pipeline data flow
