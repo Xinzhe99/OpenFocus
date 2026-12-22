@@ -125,7 +125,8 @@ class NativeSession {
 public:
     static constexpr size_t kDefaultMaxPyramidCacheBytes = 256ULL * 1024ULL * 1024ULL;
 
-    explicit NativeSession(size_t max_pyramid_cache_bytes = kDefaultMaxPyramidCacheBytes) noexcept;
+    NativeSession() noexcept = default;
+    explicit NativeSession(size_t max_pyramid_cache_bytes) noexcept;
     ~NativeSession() noexcept;
 
     NativeSession(const NativeSession&) = delete;

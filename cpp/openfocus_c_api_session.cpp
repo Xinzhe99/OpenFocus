@@ -59,7 +59,7 @@ extern "C" {
 
 OF_API of_session_t* of_session_create(void) {
     try {
-        return new (std::nothrow) of_session_t{};
+        return new (std::nothrow) of_session_t();
     } catch (...) {
         return nullptr;
     }
