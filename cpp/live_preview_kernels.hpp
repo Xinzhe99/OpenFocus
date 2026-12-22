@@ -1,14 +1,37 @@
 #pragma once
 
-#include <nanobind/nanobind.h>
+#include <cstdint>
 
-namespace openfocus {
+namespace openfocus::lp {
 
-// Registers the real-time color live-preview CPU kernels ported from
-// core/live_preview.py. Every export is bound under an ``of_lp_*`` name,
-// converts its NumPy arguments to element-strided views (up to 4-D), and
-// releases the GIL around the C++17 computation, mirroring the kernel
-// exports in cpp/gff_kernels.*.
-void register_live_preview_kernels(nanobind::module_& m);
+// Element-strided view of up to a 4-D array. openfocus::ArrayView stops at
+// three dimensions, which the (M, H, W, 3) stacks here do not fit.
+struct LpView {
+    void* data = nullptr;
+    int64_t shape[4]{1, 1, 1, 1};
+    int64_t stride[4]{1, 1, 1, 1};
+    int ndim = 2;
+    int itemsize = 1;
+    bool is_signed = false;
+    bool is_float = false;
+};
 
-}  // namespace openfocus
+void update_max(const LpView& cur, const LpView& best, const LpView& win, int64_t idx);
+
+void merge_max(const LpView& src_v, const LpView& src_i, const LpView& dst_v, const LpView& dst_i);
+
+void argmax_u8_chunk(const LpView& w_sub, int64_t c_s, int64_t c_e,
+                     const LpView& best_out, const LpView& win_out);
+
+void gather_indexed_band(const LpView& stack, const LpView& indices, const LpView& out,
+                         int64_t rs, int64_t re);
+
+void gather_continuous_band(const LpView& stack, const LpView& depth, const LpView& out,
+                            int64_t rs, int64_t re);
+
+void gather_normalized_detail_band(const LpView& fine, const LpView& coarse, const LpView& winner,
+                                   const LpView& x0, const LpView& x1, const LpView& fx,
+                                   const LpView& y0, const LpView& y1, const LpView& fy,
+                                   const LpView& out, int64_t rs, int64_t re);
+
+}  // namespace openfocus::lp

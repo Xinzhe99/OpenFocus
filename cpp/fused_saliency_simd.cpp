@@ -24,8 +24,6 @@
 
 #include "fused_saliency_simd.hpp"
 
-#include <nanobind/ndarray.h>
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -36,9 +34,7 @@
 #include "thread_pool.hpp"
 #include "thread_scratch.hpp"
 
-namespace nb = nanobind;
-
-namespace openfocus {
+namespace openfocus::fused_saliency {
 namespace {
 
 // Row-band height for the parallel saliency pass: small enough that the
@@ -530,27 +526,23 @@ void run_map(const SaliencyCtx& ctx, float* out_sal, int num_threads) {
                  });
 }
 
-using ConstAnyCpuArray = nb::ndarray<nb::ro, nb::device::cpu>;
-using AnyCpuArray = nb::ndarray<nb::device::cpu>;
-
-RawSource extract_raw(const ConstAnyCpuArray& arr) {
-  const int ndim = static_cast<int>(arr.ndim());
+RawSource extract_raw(const ArrayView& arr) {
+  const int ndim = arr.ndim;
   if (ndim != 2 && ndim != 3) {
     throw std::invalid_argument("raw must be 2-D gray or 3-D 3/4-channel");
   }
   RawSource src;
-  const auto dt = arr.dtype();
-  if (dt == nb::dtype<uint8_t>()) {
+  if (!arr.is_float && !arr.is_signed && arr.itemsize == 1) {
     src.kind = RawKind::kU8;
-  } else if (dt == nb::dtype<uint16_t>()) {
+  } else if (!arr.is_float && !arr.is_signed && arr.itemsize == 2) {
     src.kind = RawKind::kU16;
-  } else if (dt == nb::dtype<float>()) {
+  } else if (arr.is_float && arr.itemsize == 4) {
     src.kind = RawKind::kF32;
   } else {
     throw std::invalid_argument("raw must be uint8, uint16, or float32");
   }
-  const int64_t h = static_cast<int64_t>(arr.shape(0));
-  const int64_t w = static_cast<int64_t>(arr.shape(1));
+  const int64_t h = arr.shape[0];
+  const int64_t w = arr.shape[1];
   if (h <= 0 || w <= 0) {
     throw std::invalid_argument("raw dimensions must be positive");
   }
@@ -558,43 +550,39 @@ RawSource extract_raw(const ConstAnyCpuArray& arr) {
   src.width = w;
   if (ndim == 2) {
     src.channels = 1;
-    if ((w > 1 && static_cast<int64_t>(arr.stride(1)) != 1) ||
-        (h > 1 && static_cast<int64_t>(arr.stride(0)) != w)) {
+    if ((w > 1 && arr.stride[1] != 1) || (h > 1 && arr.stride[0] != w)) {
       throw std::invalid_argument("raw must be C-contiguous");
     }
   } else {
-    const int64_t c = static_cast<int64_t>(arr.shape(2));
+    const int64_t c = arr.shape[2];
     if (c != 3 && c != 4) {
       throw std::invalid_argument("raw must have 3 or 4 channels");
     }
     src.channels = static_cast<int>(c);
-    if (static_cast<int64_t>(arr.stride(2)) != 1 ||
-        (w > 1 && static_cast<int64_t>(arr.stride(1)) != c) ||
-        (h > 1 && static_cast<int64_t>(arr.stride(0)) != w * c)) {
+    if (arr.stride[2] != 1 || (w > 1 && arr.stride[1] != c) ||
+        (h > 1 && arr.stride[0] != w * c)) {
       throw std::invalid_argument("raw must be C-contiguous");
     }
   }
-  src.data = arr.data();
+  src.data = arr.data;
   return src;
 }
 
-float* extract_f32_2d(const AnyCpuArray& arr, int64_t h, int64_t w,
+float* extract_f32_2d(const ArrayView& arr, int64_t h, int64_t w,
                       const char* what) {
-  if (static_cast<int>(arr.ndim()) != 2 ||
-      arr.dtype() != nb::dtype<float>() ||
-      static_cast<int64_t>(arr.shape(0)) != h ||
-      static_cast<int64_t>(arr.shape(1)) != w ||
-      (w > 1 && static_cast<int64_t>(arr.stride(1)) != 1) ||
-      (h > 1 && static_cast<int64_t>(arr.stride(0)) != w)) {
+  if (arr.ndim != 2 || !arr.is_float || arr.itemsize != 4 ||
+      arr.shape[0] != h || arr.shape[1] != w ||
+      (w > 1 && arr.stride[1] != 1) || (h > 1 && arr.stride[0] != w)) {
     throw std::invalid_argument(what);
   }
-  return static_cast<float*>(arr.data());
+  return static_cast<float*>(arr.data);
 }
 
-void of_gff_fused_saliency_argmax_py(ConstAnyCpuArray raw, AnyCpuArray best_saliency,
-                                     AnyCpuArray max_indices, int frame_k,
-                                     float sigma, bool downsample_2x,
-                                     int num_threads) {
+}  // namespace
+
+void saliency_argmax(const ArrayView& raw, const ArrayView& best_saliency,
+                     const ArrayView& max_indices, int frame_k, float sigma,
+                     bool downsample_2x, int num_threads) {
   const RawSource src = extract_raw(raw);
   const int64_t out_h = downsample_2x ? src.height / 2 : src.height;
   const int64_t out_w = downsample_2x ? src.width / 2 : src.width;
@@ -604,16 +592,18 @@ void of_gff_fused_saliency_argmax_py(ConstAnyCpuArray raw, AnyCpuArray best_sali
   float* const best = extract_f32_2d(
       best_saliency, out_h, out_w,
       "best_saliency must be a C-contiguous float32 (out_h, out_w) array");
-  if (static_cast<int>(max_indices.ndim()) != 2) {
+  if (max_indices.ndim != 2) {
     throw std::invalid_argument("max_indices must be a 2-D array");
   }
-  const int64_t idx_h = static_cast<int64_t>(max_indices.shape(0));
-  const int64_t idx_w = static_cast<int64_t>(max_indices.shape(1));
-  const bool idx_u16 = max_indices.dtype() == nb::dtype<uint16_t>();
-  const bool idx_ok = idx_u16 || max_indices.dtype() == nb::dtype<int32_t>();
-  if (!idx_ok || idx_h != out_h || idx_w != out_w ||
-      (out_w > 1 && static_cast<int64_t>(max_indices.stride(1)) != 1) ||
-      (out_h > 1 && static_cast<int64_t>(max_indices.stride(0)) != out_w)) {
+  const int64_t idx_h = max_indices.shape[0];
+  const int64_t idx_w = max_indices.shape[1];
+  const bool idx_u16 =
+      !max_indices.is_float && !max_indices.is_signed && max_indices.itemsize == 2;
+  const bool idx_i32 =
+      !max_indices.is_float && max_indices.is_signed && max_indices.itemsize == 4;
+  if ((!idx_u16 && !idx_i32) || idx_h != out_h || idx_w != out_w ||
+      (out_w > 1 && max_indices.stride[1] != 1) ||
+      (out_h > 1 && max_indices.stride[0] != out_w)) {
     throw std::invalid_argument(
         "max_indices must be a C-contiguous int32 or uint16 (out_h, out_w) array");
   }
@@ -621,20 +611,15 @@ void of_gff_fused_saliency_argmax_py(ConstAnyCpuArray raw, AnyCpuArray best_sali
     throw std::invalid_argument("frame_k must fit uint16 max_indices");
   }
   const SaliencyCtx ctx = build_ctx(src, out_h, out_w, sigma, downsample_2x);
-  void* const idx_data = max_indices.data();
-  {
-    nb::gil_scoped_release release;
-    if (idx_u16) {
-      run_argmax(ctx, best, static_cast<uint16_t*>(idx_data), frame_k, num_threads);
-    } else {
-      run_argmax(ctx, best, static_cast<int32_t*>(idx_data), frame_k, num_threads);
-    }
+  if (idx_u16) {
+    run_argmax(ctx, best, static_cast<uint16_t*>(max_indices.data), frame_k, num_threads);
+  } else {
+    run_argmax(ctx, best, static_cast<int32_t*>(max_indices.data), frame_k, num_threads);
   }
 }
 
-void of_gff_fused_saliency_map_py(ConstAnyCpuArray raw, AnyCpuArray out_sal,
-                                  float sigma, bool downsample_2x,
-                                  int num_threads) {
+void saliency_map(const ArrayView& raw, const ArrayView& out_sal, float sigma,
+                  bool downsample_2x, int num_threads) {
   const RawSource src = extract_raw(raw);
   const int64_t out_h = downsample_2x ? src.height / 2 : src.height;
   const int64_t out_w = downsample_2x ? src.width / 2 : src.width;
@@ -645,22 +630,7 @@ void of_gff_fused_saliency_map_py(ConstAnyCpuArray raw, AnyCpuArray out_sal,
       out_sal, out_h, out_w,
       "out_sal must be a C-contiguous float32 (out_h, out_w) array");
   const SaliencyCtx ctx = build_ctx(src, out_h, out_w, sigma, downsample_2x);
-  nb::gil_scoped_release release;
   run_map(ctx, sal, num_threads);
 }
 
-}  // namespace
-
-void register_fused_saliency_kernels(nb::module_& m) {
-  m.def("of_gff_fused_saliency_argmax", &of_gff_fused_saliency_argmax_py,
-        nb::arg("raw"), nb::arg("best_saliency"), nb::arg("max_indices"),
-        nb::arg("frame_k"), nb::arg("sigma") = 5.0f,
-        nb::arg("downsample_2x") = false, nb::arg("num_threads") = 0,
-        "Fused GFF saliency map plus argmax update for one raw frame.");
-  m.def("of_gff_fused_saliency_map", &of_gff_fused_saliency_map_py,
-        nb::arg("raw"), nb::arg("out_sal"), nb::arg("sigma") = 5.0f,
-        nb::arg("downsample_2x") = false, nb::arg("num_threads") = 0,
-        "Fused GFF saliency map for one raw frame.");
-}
-
-}  // namespace openfocus
+}  // namespace openfocus::fused_saliency

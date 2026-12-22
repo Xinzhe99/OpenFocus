@@ -1,8 +1,10 @@
 #pragma once
 
-#include <nanobind/nanobind.h>
+#include "openfocus_ab.hpp"
 
-namespace openfocus {
+#include <cstdint>
+
+namespace openfocus::fused_saliency {
 
 // Fused guided-filter focus saliency engine (GFF Pass 1). One cache-resident
 // pass per frame replaces the separate channel-sum, Laplacian, Gaussian-blur,
@@ -12,6 +14,12 @@ namespace openfocus {
 // float32 temporaries. The Laplacian, separable Gaussian kernel, BORDER_REFLECT
 // folding, channel normalization, and argmax update reproduce the OpenCV
 // reference semantics used by fusion_methods/gff.py.
-void register_fused_saliency_kernels(nanobind::module_& m);
 
-}  // namespace openfocus
+void saliency_argmax(const ArrayView& raw, const ArrayView& best_saliency,
+                     const ArrayView& max_indices, int frame_k, float sigma,
+                     bool downsample_2x, int num_threads);
+
+void saliency_map(const ArrayView& raw, const ArrayView& out_sal, float sigma,
+                  bool downsample_2x, int num_threads);
+
+}  // namespace openfocus::fused_saliency

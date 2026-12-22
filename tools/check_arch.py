@@ -96,7 +96,16 @@ _RULE_META: dict[str, tuple[str, str, str]] = {
                 "Remove the new violation in code and keep arch_baseline.json <= base commit counts."),
     "new_module_size": ("OF-ARCH-007", "Brand-new modules past 700 lines restart the god-file problem that the line budgets ratchet down.",
                         "Split the new module along a cohesive seam before committing it; only pre-existing files may grow into budgets."),
+    "cpp_core_no_python": ("OF-CPP-001", "openfocus_core is a pure C++17 static library built with -DOPENFOCUS_BUILD_PYTHON=OFF and must stay decoupled from Python and nanobind.",
+                           "Keep pure C++17 algorithms in openfocus_core sources/headers and place nanobind bindings in a separate *_py.cpp / *_py.hpp file linked into _openfocus_native."),
 }
+
+_CPP_CORE_ADD_LIB_RE = re.compile(r"add_library\s*\(\s*openfocus_core\s+STATIC\s+(.*?)\)", re.DOTALL)
+_CPP_CORE_SRC_RE = re.compile(r'["\']?([A-Za-z0-9_./-]+\.(?:cpp|cc|cxx|c))["\']?')
+_CPP_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_CPP_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+_CPP_PYTHON_INCLUDE_RE = re.compile(r'#\s*include\s*[<"](?:nanobind(?:/[^>"]*)?|Python\.h)[>"]')
+_CPP_NANOBIND_TOKEN_RE = re.compile(r"\b(?:nb::|nanobind::|NB_MODULE\b)")
 
 
 @dataclass(frozen=True)
@@ -281,6 +290,61 @@ def _check_feature_map_paths(root: Path) -> list[Violation]:
                             missing = True
                 if missing:
                     violations.append(_err("docs", doc_rel, lineno, f"references missing repository path '{tok}'."))
+    return violations
+
+
+def _strip_cpp_comments(text: str) -> str:
+    """Strip C++ // and /* */ comments while preserving newline counts."""
+    no_block = _CPP_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return _CPP_LINE_COMMENT_RE.sub("", no_block)
+
+
+def _check_cpp_core_no_python(root: Path) -> list[Violation]:
+    """OF-CPP-001: openfocus_core sources and paired headers must not use Python/nanobind."""
+    cmake_path = root / "CMakeLists.txt"
+    if not cmake_path.is_file():
+        return []
+    cmake_text = cmake_path.read_text(encoding="utf-8", errors="replace")
+    match = _CPP_CORE_ADD_LIB_RE.search(cmake_text)
+    if match is None:
+        return []
+    block_no_comments = re.sub(r"#[^\n]*", "", match.group(1))
+    core_sources = _CPP_CORE_SRC_RE.findall(block_no_comments)
+    seen: set[str] = set()
+    targets: list[str] = []
+    for rel_src in core_sources:
+        norm = Path(rel_src).as_posix()
+        for cand in (
+            norm,
+            Path(norm).with_suffix(".hpp").as_posix(),
+            Path(norm).with_suffix(".h").as_posix(),
+        ):
+            if cand not in seen and (root / cand).is_file():
+                seen.add(cand)
+                targets.append(cand)
+    violations: list[Violation] = []
+    for rel in targets:
+        raw = (root / rel).read_text(encoding="utf-8", errors="replace")
+        cleaned = _strip_cpp_comments(raw)
+        for lineno, line in enumerate(cleaned.splitlines(), 1):
+            if inc := _CPP_PYTHON_INCLUDE_RE.search(line):
+                violations.append(
+                    _err(
+                        "cpp_core_no_python",
+                        rel,
+                        lineno,
+                        f"openfocus_core file includes Python/nanobind header '{inc.group(0).strip()}'.",
+                    )
+                )
+            elif tok := _CPP_NANOBIND_TOKEN_RE.search(line):
+                violations.append(
+                    _err(
+                        "cpp_core_no_python",
+                        rel,
+                        lineno,
+                        f"openfocus_core file references nanobind symbol '{tok.group(0)}'.",
+                    )
+                )
     return violations
 
 
@@ -1105,6 +1169,7 @@ def _scan_repo(root: Path):
         violations.append(_err("cycle", scc[0].replace(".", "/") + ".py", 1,
                                f"top-level circular import cycle detected: {' -> '.join(scc)}"))
     violations.extend(_check_feature_map_paths(root))
+    violations.extend(_check_cpp_core_no_python(root))
     violations.extend(_check_control_protocol(root, parsed_trees))
     violations.extend(_check_context_help_topics(root, parsed_trees))
     return (prod_files, {b: dict(sorted(c.items())) for b, c in sorted(counts.items())},

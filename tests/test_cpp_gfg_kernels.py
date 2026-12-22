@@ -399,8 +399,8 @@ def test_gfgfgf_impl_end_to_end_matches_numpy_fallback():
 # --------------------------------------------------------------------------
 
 def test_cpp_bindings_cover_python_symbols():
-    hpp = (_REPO_ROOT / 'cpp' / 'gfg_kernels.hpp').read_text(encoding='utf-8')
-    cpp = (_REPO_ROOT / 'cpp' / 'gfg_kernels.cpp').read_text(encoding='utf-8')
+    hpp = (_REPO_ROOT / 'cpp' / 'gfg_kernels_py.hpp').read_text(encoding='utf-8')
+    cpp = (_REPO_ROOT / 'cpp' / 'gfg_kernels_py.cpp').read_text(encoding='utf-8')
     py = (_REPO_ROOT / 'fusion_methods' / '_gfg_kernels.py').read_text(encoding='utf-8')
 
     assert 'namespace openfocus' in hpp

@@ -28,13 +28,13 @@
 #include "thread_pool.hpp"
 #include "sensor_cleanup.hpp"
 #include "misc_kernels.hpp"
-#include "dtcwt_kernels.hpp"
-#include "gfg_kernels.hpp"
-#include "gff_kernels.hpp"
+#include "dtcwt_kernels_py.hpp"
+#include "gfg_kernels_py.hpp"
+#include "gff_kernels_py.hpp"
 #include "io_kernels_py.hpp"
-#include "live_preview_kernels.hpp"
+#include "live_preview_kernels_py.hpp"
 #include "openfocus_a_weber_py.hpp"
-#include "fused_saliency_simd.hpp"
+#include "fused_saliency_simd_py.hpp"
 
 namespace nb = nanobind;
 
